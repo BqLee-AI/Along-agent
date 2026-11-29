@@ -3,6 +3,7 @@ import { HttpError } from './http.mjs';
 
 const documentUrl = 'https://static.invalid/';
 const renderMs = 5_000;
+const startupMs = 15_000;
 const cleanupMs = 1_000;
 
 export async function launchChromium() {
@@ -12,14 +13,14 @@ export async function launchChromium() {
     headless: true,
     args: ['--disable-setuid-sandbox'], // Require the namespace sandbox, not a privileged helper.
     ignoreDefaultArgs: ['--disable-dev-shm-usage'],
-    timeout: renderMs,
+    timeout: startupMs,
   });
   // Check Chromium's own renderer sandbox verdict before accepting input.
   // This separate boot-only context visits a trusted browser diagnostic page.
   try {
     const probe = await browser.newPage();
-    await probe.goto('chrome://sandbox/', { timeout: renderMs });
-    const verdict = await probe.locator('#evaluation').innerText({ timeout: renderMs });
+    await probe.goto('chrome://sandbox/', { waitUntil: 'commit', timeout: startupMs });
+    const verdict = await probe.locator('#evaluation').innerText({ timeout: startupMs });
     if (verdict !== 'You are adequately sandboxed.')
       throw new Error('Chromium renderer sandbox is not active');
     await probe.close();
