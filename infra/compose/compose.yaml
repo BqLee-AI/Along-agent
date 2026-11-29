@@ -48,14 +48,68 @@ services:
       HARNESS_ROUTING_ENCODER_URL: ${HARNESS_ROUTING_ENCODER_URL:-}
       HARNESS_ROUTING_INTENTS: ${HARNESS_ROUTING_INTENTS:-}
       WORKSPACE_REGISTRY_FILE: ${WORKSPACE_REGISTRY_FILE:-}
+      BROWSER_RUNNER_SOCKET: ${BROWSER_RUNNER_SOCKET:-}
     ports:
       - '3000:3000'
     volumes:
       - workspace_data:/var/lib/along/workspaces
+      - browser_runner_socket:/run/along-browser:ro
     depends_on:
       postgres:
         condition: service_healthy
 
+  browser-runner:
+    profiles: [browser]
+    restart: unless-stopped
+    build:
+      context: ../../apps/browser-runner
+      target: runner
+    network_mode: none
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      # Chromium runs sandboxed and will not fall back if host user namespaces are blocked.
+      - seccomp=../../apps/browser-runner/seccomp-chromium.json
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777
+    shm_size: 128m
+    mem_limit: 768m
+    cpus: 2
+    pids_limit: 256
+    volumes:
+      - browser_runner_socket:/run/along-browser
+      - browser_egress_socket:/run/along-egress:ro
+    depends_on:
+      browser-egress:
+        condition: service_started
+
+  browser-egress:
+    profiles: [browser]
+    restart: unless-stopped
+    build:
+      context: ../../apps/browser-runner
+      target: egress
+    networks: [browser_internet]
+    environment:
+      BROWSER_EGRESS_BLOCK_CIDRS: ${BROWSER_EGRESS_BLOCK_CIDRS:-}
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 128m
+    cpus: 1
+    pids_limit: 32
+    volumes:
+      - browser_egress_socket:/run/along-egress
+
+networks:
+  browser_internet:
+    driver: bridge
+
 volumes:
   pgdata:
   workspace_data:
+  browser_runner_socket:
+  browser_egress_socket:

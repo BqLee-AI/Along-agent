@@ -29,6 +29,7 @@ import { invokeMemorySource, invokeMemoryRecall, runRememberMemory } from './mem
 import { invokeRunObservation } from './observations/handler.js';
 import { invokeFeishuDocxRead } from './feishu/docx-read.js';
 import { invokeLearnDocsSearch } from './remote-mcp/learn-search.js';
+import { invokeBrowserRead } from './browser-read.js';
 
 interface ToolDefinition {
   executionKind: ExecutionKind;
@@ -106,6 +107,7 @@ const definitions: Record<ToolId, ToolDefinition> = {
   workspace_read: { executionKind: 'read_only', invoke: invokeWorkspaceRead },
   feishu_docx_read: { executionKind: 'read_only', invoke: invokeFeishuDocxRead },
   learn_docs_search: { executionKind: 'read_only', invoke: invokeLearnDocsSearch },
+  browser_read_public_page: { executionKind: 'read_only', invoke: invokeBrowserRead },
   workspace_propose_replace: {
     executionKind: 'local',
     invoke: local((_pool, client, ctx, input) => runWorkspaceProposal(client, ctx, input.args)),

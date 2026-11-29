@@ -3,10 +3,14 @@ import { configureTestModel } from '../helpers/model-selection.js';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { z } from 'zod';
 import {
+  BrowserReadPublicPagePayloadSchema,
   HARNESS_PROTOCOL_VERSION,
   HarnessStartSchema,
   HarnessApprovalDecisionSchema,
@@ -14,6 +18,7 @@ import {
   RunViewSchema,
 } from '@along/contracts';
 import { ThreadEventSchema } from '@along/stream-protocol';
+import { createRunDriver, type RunDriver } from '../../src/agent/execution/driver/driver.js';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { handleRequest } from '../helpers/http-app.js';
 import { createLocalFixtureModelTransport } from '../helpers/local-fixture-model.js';
@@ -89,12 +94,23 @@ const LearnObservation = z.object({
   }),
 });
 
+const browserUrl = 'https://example.com/article';
+const browserObservation = z.object({
+  tool_id: z.literal('browser_read_public_page'),
+  result: z.discriminatedUnion('status', [
+    z.object({ status: z.literal('ok'), result: BrowserReadPublicPagePayloadSchema }),
+    z.object({ status: z.literal('denied'), error: z.object({ code: z.string() }) }),
+    z.object({ status: z.literal('failed'), error: z.object({ code: z.string() }) }),
+  ]),
+});
+
 maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', () => {
   let database: IntegrationDatabase;
   let server: Server;
   let modelServer: Server;
   let base: string;
   let maxIterations = 8;
+  let browserRunDriver: RunDriver | undefined;
   const modelCalls = new Map<string, number>();
   const modelRequests = new Map<string, z.infer<typeof ModelBody>[]>();
   const hold = new Map<
@@ -127,6 +143,46 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         const requests = modelRequests.get(id) ?? [];
         requests.push(body);
         modelRequests.set(id, requests);
+        if (kind === 'browser' || kind === 'browserinvented' || kind === 'browserdisabled') {
+          const observation = findModelObservation(body.messages, browserObservation);
+          const allowed = body.tools?.some(
+            (tool) => tool.function.name === 'browser_read_public_page',
+          );
+          const call =
+            allowed && requests.length === 1
+              ? {
+                  name: 'browser_read_public_page',
+                  arguments: JSON.stringify({
+                    url: kind === 'browserinvented' ? `${browserUrl}?extra=1` : browserUrl,
+                  }),
+                }
+              : {
+                  name: 'finish_goal',
+                  arguments: JSON.stringify({
+                    status: observation?.result.status === 'ok' ? 'completed' : 'blocked',
+                    outcomes: [
+                      {
+                        description: '读取网页',
+                        status: observation?.result.status === 'ok' ? 'achieved' : 'blocked',
+                        receipt_refs: [],
+                      },
+                    ],
+                    clarification: null,
+                    answer:
+                      observation?.result.status === 'ok'
+                        ? observation.result.result.text
+                        : '未能读取网页',
+                  }),
+                };
+          sendModelSse(res, {
+            message: {
+              content: null,
+              tool_calls: [{ id: `browser-${requests.length}`, type: 'function', function: call }],
+            },
+            usage: { total_tokens: 5 },
+          });
+          return;
+        }
         const learnCase = learnCases.find((scenario) => scenario.kind === kind);
         if (learnCase) {
           const observed = findModelObservation(body.messages, LearnObservation);
@@ -285,6 +341,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
       void handleRequest(req, res, {
         pool: database.pool,
         tzdbVersion: 'fixture-v1',
+        ...(browserRunDriver ? { runDriver: browserRunDriver } : {}),
         harness: {
           binaryPath,
           libraryPath: process.env.HARNESS_LIBRARY_PATH ?? '/app/harness/lib',
@@ -592,6 +649,85 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
       ).status,
     ).toBe(403);
   });
+
+  it('offers public browser reads only to granted Bots and rejects a model-modified URL', async () => {
+    const socketRoot = await mkdtemp(join(tmpdir(), 'along-browser-'));
+    const path = join(socketRoot, 'runner.sock');
+    const dispatched: unknown[] = [];
+    const original = process.env.BROWSER_RUNNER_SOCKET;
+    const runner = Bun.serve({
+      unix: path,
+      async fetch(request) {
+        dispatched.push(await request.json());
+        return Response.json({
+          kind: 'browser_read_public_page',
+          url: 'https://example.com/final',
+          title: 'Example page',
+          text: 'A real observation from the controlled runner.',
+          truncated: false,
+        });
+      },
+    });
+    process.env.BROWSER_RUNNER_SOCKET = path;
+    browserRunDriver = createRunDriver(database.pool);
+    try {
+      for (const kind of ['browser', 'browserinvented', 'browserdisabled'] as const) {
+        const { headers, conversationId } = await actor();
+        if (kind !== 'browserdisabled') {
+          await database.pool.query(
+            `UPDATE personal_bots
+             SET config = jsonb_set(config, '{tool_ids}', config->'tool_ids' || '"browser_read_public_page"'::jsonb)
+             WHERE id = (SELECT bot_id FROM conversations WHERE id = $1)`,
+            [conversationId],
+          );
+        }
+        const id = randomUUID();
+        const response = await post(
+          '/api/v1/conversations/messages',
+          {
+            ...input(conversationId, id, kind),
+            authorization_revision: 'delegation/1',
+            raw_text: `Along chat with files v1\nnativeCase:${id}:${kind} 请读取\n${browserUrl}`,
+          },
+          headers,
+        );
+        expect(response.status).toBe(200);
+        const terminal = frames(await response.text()).at(-1);
+        expect(terminal).toMatchObject({
+          type: 'thread.completed',
+          payload: { goal_result: { status: kind === 'browser' ? 'completed' : 'blocked' } },
+        });
+        const calls = modelRequests.get(id) ?? [];
+        expect(
+          calls[0]?.tools?.some((tool) => tool.function.name === 'browser_read_public_page'),
+        ).toBe(kind !== 'browserdisabled');
+        if (kind === 'browser') {
+          expect(
+            findModelObservation(calls[1]!.messages, browserObservation)?.result,
+          ).toMatchObject({
+            status: 'ok',
+            result: { url: 'https://example.com/final' },
+          });
+        }
+        if (kind === 'browserinvented') {
+          expect(
+            findModelObservation(calls[1]!.messages, browserObservation)?.result,
+          ).toMatchObject({
+            status: 'denied',
+            error: { code: 'TOOL_INPUT_INVALID' },
+          });
+        }
+        expect(dispatched).toEqual([{ url: browserUrl }]);
+      }
+    } finally {
+      await browserRunDriver.shutdown();
+      browserRunDriver = undefined;
+      if (original === undefined) delete process.env.BROWSER_RUNNER_SOCKET;
+      else process.env.BROWSER_RUNNER_SOCKET = original;
+      await runner.stop(true);
+      await rm(socketRoot, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   for (const scenario of learnCases) {
     it(`isolates the Microsoft Learn query and lets the native model handle ${scenario.code}`, async () => {

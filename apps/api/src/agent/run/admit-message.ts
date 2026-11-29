@@ -3,6 +3,7 @@ import {
   listReminderClarifications,
   readReminderTimeErrors,
 } from '../tools/reminders/reminder-source.js';
+import { browserLinks } from '../tools/browser-links.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import {
@@ -516,6 +517,17 @@ export async function startConversationRun(
         : undefined;
       if (useR3Context && allowedTools.has(R3_MEMORY_SOURCE_TOOL_ID))
         allowlist = [...allowlist, R3_MEMORY_SOURCE_TOOL_ID];
+      const browserRead =
+        useR3Context &&
+        delegation &&
+        !feishuDocx &&
+        !input.files &&
+        !!process.env.BROWSER_RUNNER_SOCKET &&
+        allowedTools.has('browser_read_public_page') &&
+        !browserLinks(text).next().done;
+      // An untrusted page may inform the answer, but this Run cannot use its
+      // contents to drive other capabilities.
+      if (browserRead) allowlist = ['browser_read_public_page'];
       const configuredModel = bot.config.model_selection;
       const selected =
         execution === 'harness'
@@ -686,7 +698,9 @@ export async function startConversationRun(
         ...(ownership ? { leaseToken: ownership.token } : {}),
       });
       const routingPolicy =
-        execution === 'harness' && !feishuDocx && !skill ? routingRuntimeOf(deps).policy() : null;
+        execution === 'harness' && !feishuDocx && !skill && !browserRead
+          ? routingRuntimeOf(deps).policy()
+          : null;
       if (routingPolicy)
         await insertRoutingPolicy(
           client,

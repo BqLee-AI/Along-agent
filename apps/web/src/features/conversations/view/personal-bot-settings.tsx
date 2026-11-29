@@ -37,6 +37,7 @@ const tools: Record<string, string> = {
   workspace_create: '在登记范围内新建文件',
   feishu_docx_read: '读取飞书文档',
   learn_docs_search: '搜索公开文档',
+  browser_read_public_page: '读取公开网页（需启用浏览器服务）',
   read_run_observation: '回读运行观察',
   recall_memories: '召回记忆',
   read_memory_source: '读取记忆来源',

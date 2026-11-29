@@ -107,6 +107,7 @@ extend Harness {
         let toolId = ref(field(o, "tool_id"))
         if (toolId == "feishu_docx_read") { require(tools.contains(toolId) && view == "full") }
         if (toolId == "learn_docs_search") { require(view == "full") }
+        if (toolId == "browser_read_public_page") { require(tools.contains(toolId) && view == "full") }
         if (view == "full") {
             keys(o, ["view", "invocation_id", "tool_id", "result"])
             resultCheck(field(o, "result"), false, "", toolId)
@@ -263,6 +264,7 @@ extend Harness {
     }
     func resultCheck(v: JsonValue, outcome: Bool, id: String, toolId: String): Unit {
         if (toolId == "feishu_docx_read" || toolId == "learn_docs_search") { require(delegated) }
+        if (toolId == "browser_read_public_page") { require(delegated && pipe.protocol == "harness/v8") }
         let o = v.asObject()
         let status = str(field(o, "status"), 16)
         require(status == "ok" || status == "denied" || status == "failed" || status == "unknown")
@@ -285,7 +287,16 @@ extend Harness {
                 learnSearchCheck(payload)
                 return
             }
-            require(toolId != "feishu_docx_read" && toolId != "learn_docs_search")
+            if (kind == "browser_read_public_page") {
+                require(toolId == "browser_read_public_page")
+                keys(payload, ["kind", "url", "title", "text", "truncated"])
+                require(nonempty(field(payload, "url"), 2048).startsWith("https://"))
+                str(field(payload, "title"), 512)
+                nonempty(field(payload, "text"), 12000)
+                field(payload, "truncated").asBool()
+                return
+            }
+            require(toolId != "feishu_docx_read" && toolId != "learn_docs_search" && toolId != "browser_read_public_page")
             if (kind == "timezone_setting") {
                 keys(payload, ["kind", "timezone_id", "previous_timezone_id", "alias_version"])
                 for (name in ["timezone_id", "previous_timezone_id"]) {

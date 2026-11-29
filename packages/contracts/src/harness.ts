@@ -255,6 +255,24 @@ export const LearnDocsSearchPayloadSchema = z
   });
 export type LearnDocsSearchPayload = z.infer<typeof LearnDocsSearchPayloadSchema>;
 
+export const BrowserReadPublicPagePayloadSchema = z
+  .object({
+    kind: z.literal('browser_read_public_page'),
+    url: boundedUtf8(2048).refine((value) => {
+      try {
+        const url = new URL(value);
+        return url.protocol === 'https:' && !url.username && !url.password && !url.port;
+      } catch {
+        return false;
+      }
+    }),
+    title: boundedUtf8(512),
+    text: boundedUtf8(12000).refine((value) => value.length > 0),
+    truncated: z.boolean(),
+  })
+  .strict();
+export type BrowserReadPublicPagePayload = z.infer<typeof BrowserReadPublicPagePayloadSchema>;
+
 export const HarnessToolPayloadSchema = z.union([
   z
     .object({
@@ -398,6 +416,7 @@ export const HarnessToolPayloadSchema = z.union([
   HarnessMemorySourceSchema,
   feishuDocxReadSchema,
   LearnDocsSearchPayloadSchema,
+  BrowserReadPublicPagePayloadSchema,
   taskCreatedSchema,
   z.object({ kind: z.literal('effect_evidence'), evidence_ref: small }).strict(),
   z

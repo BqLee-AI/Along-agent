@@ -1,0 +1,214 @@
+import { Resolver } from 'node:dns/promises';
+import { request } from 'node:https';
+import { BlockList, isIP } from 'node:net';
+import { MIMEType } from 'node:util';
+import { HttpError, MAX_PAGE_BYTES, MAX_URL_BYTES, readBytes } from './http.mjs';
+
+const blocked = new BlockList();
+// IANA special-purpose, loopback, LAN, link-local, multicast and reserved ranges;
+// include Azure's platform virtual address, which is not in a private range.
+for (const [network, bits] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['168.63.129.16', 32],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.88.99.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
+])
+  blocked.addSubnet(network, bits, 'ipv4');
+const globalV6 = new BlockList();
+globalV6.addSubnet('2000::', 3, 'ipv6');
+for (const [network, bits] of [
+  ['2001::', 23],
+  ['2001:db8::', 32],
+  ['2002::', 16],
+  ['3fff::', 20],
+]) {
+  blocked.addSubnet(network, bits, 'ipv6');
+}
+
+export function deploymentBlockList(value) {
+  const list = new BlockList();
+  for (const prefix of value
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean)) {
+    const [address, length, extra] = prefix.split('/');
+    const family = isIP(address);
+    if (!family || !/^\d{1,3}$/.test(length ?? '') || extra !== undefined) {
+      throw new Error('BROWSER_EGRESS_BLOCK_CIDRS must contain comma-separated CIDR prefixes');
+    }
+    list.addSubnet(address, Number(length), family === 4 ? 'ipv4' : 'ipv6');
+  }
+  return list;
+}
+
+const forbidden = () => new HttpError(403, 'destination_not_public');
+const invalidUrl = () => new HttpError(400, 'invalid_url');
+const unsupported = () => new HttpError(415, 'unsupported_page');
+const redirects = new Set([301, 302, 303, 307, 308]);
+
+export function publicUrl(input, base) {
+  // eslint-disable-next-line no-control-regex -- Delimiters and C0 controls must not be silently normalized as URL input.
+  if (!input || Buffer.byteLength(input) > MAX_URL_BYTES || /[\u0000-\u0020\u007f\\]/u.test(input))
+    throw invalidUrl();
+  // URL parsing elides empty userinfo, so check the supplied authority as well.
+  const authority = /^(?:https:)?\/{2,}([^/?#]*)/iu.exec(input)?.[1];
+  let url;
+  try {
+    url = new URL(input, base);
+  } catch {
+    throw invalidUrl();
+  }
+  if (
+    (!base && !/^https:\/\/[^/]/iu.test(input)) ||
+    url.protocol !== 'https:' ||
+    !url.hostname ||
+    url.username ||
+    url.password ||
+    authority?.includes('@') ||
+    url.port
+  )
+    throw invalidUrl();
+  url.hash = '';
+  if (Buffer.byteLength(url.href) > MAX_URL_BYTES) throw invalidUrl();
+  return url;
+}
+
+function hostnameOf(url) {
+  return url.hostname.replace(/^\[|\]$/g, '');
+}
+
+function isPublic(address, family) {
+  if (family === 4) return !blocked.check(address, 'ipv4');
+  return family === 6 && globalV6.check(address, 'ipv6') && !blocked.check(address, 'ipv6');
+}
+
+function onlyAddresses(result) {
+  return result.catch((error) => {
+    if (error.code === 'ENODATA' || error.code === 'ENOTFOUND') return [];
+    throw error;
+  });
+}
+
+async function resolveName(hostname, signal) {
+  signal.throwIfAborted();
+  const resolver = new Resolver({ timeout: 1500, tries: 2 });
+  const abort = () => resolver.cancel();
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    const [v4, v6] = await Promise.all([
+      onlyAddresses(resolver.resolve4(hostname)),
+      onlyAddresses(resolver.resolve6(hostname)),
+    ]);
+    return [...v4, ...v6];
+  } finally {
+    signal.removeEventListener('abort', abort);
+    resolver.cancel();
+    signal.throwIfAborted();
+  }
+}
+
+export async function resolvePublicAddress(url, signal, resolve = resolveName, deploymentBlocked) {
+  const hostname = hostnameOf(url);
+  const addresses = isIP(hostname) ? [hostname] : await resolve(hostname, signal);
+  // Reject mixed public/private DNS answers too. Prefer A when both are available.
+  const validated = addresses.map((address) => ({ address, family: isIP(address) }));
+  if (
+    !validated.length ||
+    validated.some(
+      ({ address, family }) =>
+        !isPublic(address, family) ||
+        deploymentBlocked?.check(address, family === 4 ? 'ipv4' : 'ipv6'),
+    )
+  )
+    throw forbidden();
+  return validated.find(({ family }) => family === 4) ?? validated[0];
+}
+
+function get(url, { address, family }, signal) {
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        hostname: hostnameOf(url),
+        port: 443,
+        path: `${url.pathname}${url.search}`,
+        method: 'GET',
+        agent: false,
+        autoSelectFamily: false,
+        family,
+        signal,
+        rejectUnauthorized: true,
+        maxHeaderSize: 8192,
+        // Keep the original hostname for Host, SNI and certificate verification;
+        // the connection itself cannot resolve the name again.
+        lookup: (_host, _options, callback) => callback(null, address, family),
+        headers: {
+          accept: 'text/html, text/plain, application/xhtml+xml',
+          'accept-encoding': 'identity',
+        },
+      },
+      resolve,
+    );
+    req.once('error', reject);
+    req.end();
+  });
+}
+
+function contentType(header) {
+  let mime;
+  try {
+    mime = new MIMEType(header ?? '');
+  } catch {
+    throw unsupported();
+  }
+  if (!['text/html', 'text/plain', 'application/xhtml+xml'].includes(mime.essence))
+    throw unsupported();
+  const charset = mime.params.get('charset');
+  return charset && /^[a-z0-9_:.-]{1,64}$/iu.test(charset)
+    ? `${mime.essence}; charset=${charset}`
+    : mime.essence;
+}
+
+export async function fetchPublicPage(
+  input,
+  signal,
+  { resolve, open = get, deploymentBlocked } = {},
+) {
+  let url = publicUrl(input);
+  for (let hop = 0; ; hop++) {
+    signal.throwIfAborted();
+    const pin = await resolvePublicAddress(url, signal, resolve, deploymentBlocked);
+    const response = await open(url, pin, signal);
+    try {
+      if (redirects.has(response.statusCode)) {
+        if (hop >= 4 || typeof response.headers.location !== 'string')
+          throw new HttpError(502, 'redirect_failed');
+        url = publicUrl(response.headers.location, url);
+        continue;
+      }
+      if (response.statusCode !== 200) throw new HttpError(502, 'upstream_failed');
+      const encoding = response.headers['content-encoding'];
+      if (encoding && encoding.toLowerCase() !== 'identity') throw unsupported();
+      const type = contentType(response.headers['content-type']);
+      const tooLarge = new HttpError(413, 'page_too_large');
+      if (Number(response.headers['content-length']) > MAX_PAGE_BYTES) throw tooLarge;
+      const payload = await readBytes(response, MAX_PAGE_BYTES, signal, tooLarge);
+      return { headers: { 'content-type': type, 'x-page-url': url.href }, payload };
+    } finally {
+      // Never follow Node's redirects or download bodies for rejected hops.
+      response.on('error', () => {});
+      response.destroy();
+    }
+  }
+}

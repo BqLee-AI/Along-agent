@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import type { HarnessRequest } from '@along/contracts';
+import { decodeChatMessage, type HarnessRequest } from '@along/contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { ApplicationError, forbidden, stateConflict } from '../../../platform/errors.js';
 import { invokeTool, reserveToolInvocation } from '../../tools/gateway.js';
@@ -158,6 +158,12 @@ export function createToolHandlers(
         signal: sessionSignal,
         ...(request.tool_id === 'learn_docs_search'
           ? { formLearnQuery: (signal: AbortSignal) => formLearnQuery(environment, signal) }
+          : {}),
+        ...(request.tool_id === 'browser_read_public_page'
+          ? {
+              browserInputText:
+                decodeChatMessage(context.inputText)?.instruction ?? context.inputText,
+            }
           : {}),
       },
       {
