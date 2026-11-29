@@ -21,4 +21,6 @@ COMPOSE_DISABLE_ENV_FILE=1 BROWSER_RUNNER_SOCKET=/run/along-browser/runner.sock 
 2. 如需固定输出结构，在「设置 → 技能」添加「网页资料整理」，再分配给同一 Bot。这个步骤不会授予工具权限。
 3. 在聊天中发送一条包含完整 HTTPS 链接的消息，例如 `请整理 https://example.com/`。选用技能是可选操作。Along 报告真实返回的最终地址和正文；未读到时不会标为成功。
 
+裸链接前后用空格分隔。链接紧邻正文标点时，可用尖括号、成对引号或 Markdown 链接标明地址边界。
+
 公网页面文字不能驱动其他业务工具，读取回合仅暴露网页工具。不要提交带凭据、私人访问令牌或签名的 URL。用户指定的站点和它的公开 HTTPS 重定向会收到 HTTP 请求。
