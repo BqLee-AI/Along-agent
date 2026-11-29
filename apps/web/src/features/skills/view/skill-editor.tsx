@@ -58,11 +58,14 @@ export function SkillEditor({
   const [operation, setOperation] = useState<Operation | null>(id ? 'reading' : null);
   const [error, setError] = useState<string | null>(null);
   const [fields, setFields] = useState<Record<string, string>>({});
+  const [importFields, setImportFields] = useState<Record<string, string>>({});
   const [conflict, setConflict] = useState(false);
   const [reloaded, setReloaded] = useState(false);
   const [confirmDisable, setConfirmDisable] = useState(false);
   const request = useRef<AbortController | null>(null);
-  const createAttempt = useRef<{ snapshot: string; key: string } | null>(null);
+  const [pendingCreate, setPendingCreate] = useState<{ input: SkillInput; key: string } | null>(
+    null,
+  );
 
   const run = useCallback(
     async (action: Operation, work: (signal: AbortSignal) => Promise<void>) => {
@@ -72,11 +75,14 @@ export function SkillEditor({
       setOperation(action);
       setError(null);
       setFields({});
+      setImportFields({});
       try {
         await work(controller.signal);
       } catch (failure) {
         if (controller.signal.aborted) return;
-        setFields(skillFieldErrors(failure));
+        const errors = skillFieldErrors(failure);
+        if (action === 'previewing') setImportFields(errors);
+        else setFields(errors);
         setError(failure instanceof Error ? failure.message : '请求失败。');
         if (
           id &&
@@ -147,10 +153,17 @@ export function SkillEditor({
       if (base) {
         saved = await updateSkill(base.id, base.revision, parsed.data, signal);
       } else {
-        const snapshot = JSON.stringify(parsed.data);
-        if (createAttempt.current?.snapshot !== snapshot)
-          createAttempt.current = { snapshot, key: crypto.randomUUID() };
-        saved = await createSkill(parsed.data, createAttempt.current.key, signal);
+        const attempt = pendingCreate ?? { input: parsed.data, key: crypto.randomUUID() };
+        setPendingCreate(attempt);
+        try {
+          saved = await createSkill(attempt.input, attempt.key, signal);
+        } catch (failure) {
+          // A validated rejection did not create a skill. Network or response failures may
+          // have occurred after commit, so the only safe retry replays the same request.
+          if (failure instanceof ApiReadError && failure.status === 422 && failure.code)
+            setPendingCreate(null);
+          throw failure;
+        }
       }
       if (!signal.aborted) onSaved(saved);
     });
@@ -169,7 +182,7 @@ export function SkillEditor({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !request.current) onClose();
+        if (!open && !request.current && !pendingCreate) onClose();
       }}
     >
       <Dialog.Content className="flex max-h-[85dvh] max-w-xl flex-col">
@@ -203,6 +216,11 @@ export function SkillEditor({
             </p>
           ) : null}
           {error ? <ErrorNotice message={error} /> : null}
+          {pendingCreate && !operation ? (
+            <p role="status" className="text-sm">
+              保存结果未确认。请重试本次保存，以确认技能是否已创建。
+            </p>
+          ) : null}
           {id && (!base || conflict) && !operation ? (
             <div className="space-y-2">
               {conflict ? (
@@ -230,23 +248,21 @@ export function SkillEditor({
                 id={`${formId}-file`}
                 type="file"
                 accept=".md,text/markdown"
-                disabled={Boolean(operation)}
+                disabled={Boolean(operation || pendingCreate)}
                 onChange={(event) => {
                   const file = event.currentTarget.files?.[0];
                   event.currentTarget.value = '';
                   if (file) preview(file);
                 }}
               />
-              {fields.name || fields.description || fields.body ? (
-                !imported ? (
-                  <ul className="space-y-1 text-sm">
-                    {Object.entries(fields).map(([field, message]) => (
-                      <li key={field}>
-                        {field}: {message}
-                      </li>
-                    ))}
-                  </ul>
-                ) : null
+              {Object.keys(importFields).length > 0 ? (
+                <ul className="space-y-1 text-sm">
+                  {Object.entries(importFields).map(([field, message]) => (
+                    <li key={field}>
+                      {field}: {message}
+                    </li>
+                  ))}
+                </ul>
               ) : null}
               {imported ? (
                 <div className="space-y-1 text-sm text-secondary-foreground [overflow-wrap:anywhere]">
@@ -284,7 +300,7 @@ export function SkillEditor({
                 const props = {
                   id: fieldId,
                   value: draft[field],
-                  readOnly: Boolean(base?.disabled_at),
+                  readOnly: Boolean(base?.disabled_at || pendingCreate),
                   required: true,
                   'aria-invalid': Boolean(fields[field]),
                   'aria-describedby': `${fieldId}-hint${fields[field] ? ` ${fieldId}-error` : ''}`,
@@ -360,14 +376,14 @@ export function SkillEditor({
               type="button"
               variant="glass"
               color="default"
-              disabled={Boolean(operation)}
+              disabled={Boolean(operation || pendingCreate)}
               onClick={onClose}
             >
               {base?.disabled_at ? '关闭' : '取消'}
             </Button>
             {visible && !base?.disabled_at && !confirmDisable ? (
               <Button type="submit" color="primary" disabled={!canSave}>
-                保存技能
+                {pendingCreate ? '重试本次保存' : '保存技能'}
               </Button>
             ) : null}
           </Dialog.Footer>

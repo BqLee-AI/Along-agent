@@ -508,7 +508,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
         run: task.run,
         runs: task.runs,
         ambiguous: Boolean(task.ambiguousProposal && !task.foldChoice),
-        active: task.active,
+        active: task.active || Boolean(task.skill && task.intent === 'reminder'),
         eligibilityReason: task.eligibility.reason,
       }) ?? task.fileBlockedReason);
   return (
