@@ -1,7 +1,7 @@
 ## 1. 执行边界
 
-- [ ] 1.1 将 Chromium renderer 与公网取页拆开，确认 renderer 无网络且沙箱启用。
-- [ ] 1.2 验证真实 HTTPS 页面、禁止私网和重定向绕过，以及页面脚本不执行。
+- [x] 1.1 将 Chromium renderer 与公网取页拆开，确认 renderer 无网络且沙箱启用。Linux Compose 容器通过 Chromium 自检。
+- [x] 1.2 Linux Compose 通过 Unix socket 读到真实 HTTPS 正文。测试覆盖禁止私网访问、重定向逐跳校验和页面脚本不执行。
 
 ## 2. 产品接入与验证
 
