@@ -26,11 +26,14 @@ const runInvocationStateSchema = z
 export type RunInvocationState = z.infer<typeof runInvocationStateSchema>;
 
 export function hasBlockingInvocationFailure(row: RunInvocationState): boolean {
-  // A completed Learn failure is an observation, not an unresolved effect.
+  // These completed reads are failure observations, not unresolved effects.
   return (
     row.state === 'unknown' ||
     (row.outcome_kind === 'failed' &&
-      !(row.state === 'completed' && row.tool_id === 'learn_docs_search'))
+      !(
+        row.state === 'completed' &&
+        (row.tool_id === 'learn_docs_search' || row.tool_id === 'browser_read_public_page')
+      ))
   );
 }
 

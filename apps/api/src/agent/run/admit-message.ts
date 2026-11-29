@@ -516,6 +516,17 @@ export async function startConversationRun(
         : undefined;
       if (useR3Context && allowedTools.has(R3_MEMORY_SOURCE_TOOL_ID))
         allowlist = [...allowlist, R3_MEMORY_SOURCE_TOOL_ID];
+      const browserRead =
+        useR3Context &&
+        delegation &&
+        !feishuDocx &&
+        !input.files &&
+        !!process.env.BROWSER_RUNNER_SOCKET &&
+        allowedTools.has('browser_read_public_page') &&
+        text.includes('https://');
+      // An untrusted page may inform the answer, but this Run cannot use its
+      // contents to drive other capabilities.
+      if (browserRead) allowlist = ['browser_read_public_page'];
       const configuredModel = bot.config.model_selection;
       const selected =
         execution === 'harness'
@@ -686,7 +697,9 @@ export async function startConversationRun(
         ...(ownership ? { leaseToken: ownership.token } : {}),
       });
       const routingPolicy =
-        execution === 'harness' && !feishuDocx && !skill ? routingRuntimeOf(deps).policy() : null;
+        execution === 'harness' && !feishuDocx && !skill && !browserRead
+          ? routingRuntimeOf(deps).policy()
+          : null;
       if (routingPolicy)
         await insertRoutingPolicy(
           client,

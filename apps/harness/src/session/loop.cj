@@ -7,8 +7,9 @@ import std.collection.*
 import stdx.encoding.json.*
 
 extend Harness {
-    func isRecoverableLearnFailure(name: String, status: String): Bool {
-        return delegated && name == "learn_docs_search" && status == "failed"
+    func isRecoverablePublicReadFailure(name: String, status: String): Bool {
+        return delegated && status == "failed" &&
+            (name == "learn_docs_search" || (name == "browser_read_public_page" && pipe.protocol == "harness/v8"))
     }
 
     protected func loop(): Unit {
@@ -181,7 +182,7 @@ extend Harness {
             toolRefs.add(text(id))
             let deferFailure = name == "feishu_docx_read" && status == "failed" && pipe.protocol == "harness/v8"
             if (status != "ok" && (!delegated || status == "failed") &&
-                !deferFailure && !isRecoverableLearnFailure(name, status)) {
+                !deferFailure && !isRecoverablePublicReadFailure(name, status)) {
                 let code = errorCheck(field(result.asObject(), "error"))
                 checkpoint()
                 finish("failed", code)

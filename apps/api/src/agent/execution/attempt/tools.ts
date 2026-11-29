@@ -159,6 +159,9 @@ export function createToolHandlers(
         ...(request.tool_id === 'learn_docs_search'
           ? { formLearnQuery: (signal: AbortSignal) => formLearnQuery(environment, signal) }
           : {}),
+        ...(request.tool_id === 'browser_read_public_page'
+          ? { browserInputText: context.inputText }
+          : {}),
       },
       {
         invocationId: request.invocation_id,
