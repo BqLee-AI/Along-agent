@@ -13,6 +13,8 @@ COMPOSE_DISABLE_ENV_FILE=1 BROWSER_RUNNER_SOCKET=/run/along-browser/runner.sock 
 
 部署需要允许 Chromium 的用户命名空间沙箱；不支持的环境不得改用 `--no-sandbox`。`BROWSER_RUNNER_SOCKET` 留空时，Along 不为新 Run 提供网页读取工具。浏览器服务不发布宿主端口。API 仅挂载请求 socket，Chromium 不接入 Docker 网络，公网取页服务不接入数据库网络。
 
+出站网络必须由部署侧限制为公网，不得通过宿主机路由访问内网。启用前在宿主机或上游防火墙拒绝取页容器访问宿主机地址与部署内网，其中包括使用公网编号的网段。Docker bridge 只隔离容器网络，不能区分宿主机上的内部路由。也可用 `BROWSER_EGRESS_BLOCK_CIDRS` 将部署内部网段加入取页进程的逐跳拒绝列表，值为逗号分隔的 IPv4 或 IPv6 CIDR。没有可用的公网出口隔离时保持浏览器 profile 关闭。
+
 ## 使用
 
 1. 在个人 Bot 的「工具与资料范围」勾选「读取公开网页」。

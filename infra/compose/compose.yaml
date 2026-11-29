@@ -92,6 +92,8 @@ services:
       context: ../../apps/browser-runner
       target: egress
     networks: [browser_internet]
+    environment:
+      BROWSER_EGRESS_BLOCK_CIDRS: ${BROWSER_EGRESS_BLOCK_CIDRS:-}
     read_only: true
     init: true
     cap_drop: [ALL]

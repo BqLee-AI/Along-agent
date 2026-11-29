@@ -6,6 +6,7 @@ import { withRunTransaction } from '../execution/driver/ownership.js';
 import type { InvocationInput, ToolContext, ToolResult } from './contracts.js';
 import { executeReadOnlyInvocation } from './invocations/invocations.js';
 import { TOOL_INPUT_SCHEMAS } from './schemas.js';
+import { hasBrowserLink } from './browser-links.js';
 
 const toolId = 'browser_read_public_page';
 const denied: ToolResult = {
@@ -35,10 +36,7 @@ export async function invokeBrowserRead(pool: Pool, ctx: ToolContext, input: Inv
     ctx,
     input,
     async () => {
-      if (
-        !args.success ||
-        !ctx.browserInputText?.match(/https:\/\/[^\s<>"'`]+/gu)?.includes(args.data.url)
-      ) {
+      if (!args.success || !hasBrowserLink(ctx.browserInputText ?? '', args.data.url)) {
         return {
           status: 'denied',
           error: { code: 'TOOL_INPUT_INVALID', message: '请使用本条消息中的完整 HTTPS 链接。' },

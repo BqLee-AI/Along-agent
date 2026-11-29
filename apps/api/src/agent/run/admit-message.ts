@@ -3,6 +3,7 @@ import {
   listReminderClarifications,
   readReminderTimeErrors,
 } from '../tools/reminders/reminder-source.js';
+import { browserLinks } from '../tools/browser-links.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import {
@@ -523,7 +524,7 @@ export async function startConversationRun(
         !input.files &&
         !!process.env.BROWSER_RUNNER_SOCKET &&
         allowedTools.has('browser_read_public_page') &&
-        text.includes('https://');
+        !browserLinks(text).next().done;
       // An untrusted page may inform the answer, but this Run cannot use its
       // contents to drive other capabilities.
       if (browserRead) allowlist = ['browser_read_public_page'];

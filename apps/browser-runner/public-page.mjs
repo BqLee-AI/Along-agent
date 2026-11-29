@@ -37,6 +37,22 @@ for (const [network, bits] of [
   blocked.addSubnet(network, bits, 'ipv6');
 }
 
+export function deploymentBlockList(value) {
+  const list = new BlockList();
+  for (const prefix of value
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean)) {
+    const [address, length, extra] = prefix.split('/');
+    const family = isIP(address);
+    if (!family || !/^\d{1,3}$/.test(length ?? '') || extra !== undefined) {
+      throw new Error('BROWSER_EGRESS_BLOCK_CIDRS must contain comma-separated CIDR prefixes');
+    }
+    list.addSubnet(address, Number(length), family === 4 ? 'ipv4' : 'ipv6');
+  }
+  return list;
+}
+
 const forbidden = () => new HttpError(403, 'destination_not_public');
 const invalidUrl = () => new HttpError(400, 'invalid_url');
 const unsupported = () => new HttpError(415, 'unsupported_page');
@@ -103,12 +119,19 @@ async function resolveName(hostname, signal) {
   }
 }
 
-export async function resolvePublicAddress(url, signal, resolve = resolveName) {
+export async function resolvePublicAddress(url, signal, resolve = resolveName, deploymentBlocked) {
   const hostname = hostnameOf(url);
   const addresses = isIP(hostname) ? [hostname] : await resolve(hostname, signal);
   // Reject mixed public/private DNS answers too. Prefer A when both are available.
   const validated = addresses.map((address) => ({ address, family: isIP(address) }));
-  if (!validated.length || validated.some(({ address, family }) => !isPublic(address, family)))
+  if (
+    !validated.length ||
+    validated.some(
+      ({ address, family }) =>
+        !isPublic(address, family) ||
+        deploymentBlocked?.check(address, family === 4 ? 'ipv4' : 'ipv6'),
+    )
+  )
     throw forbidden();
   return validated.find(({ family }) => family === 4) ?? validated[0];
 }
@@ -157,11 +180,15 @@ function contentType(header) {
     : mime.essence;
 }
 
-export async function fetchPublicPage(input, signal, { resolve, open = get } = {}) {
+export async function fetchPublicPage(
+  input,
+  signal,
+  { resolve, open = get, deploymentBlocked } = {},
+) {
   let url = publicUrl(input);
   for (let hop = 0; ; hop++) {
     signal.throwIfAborted();
-    const pin = await resolvePublicAddress(url, signal, resolve);
+    const pin = await resolvePublicAddress(url, signal, resolve, deploymentBlocked);
     const response = await open(url, pin, signal);
     try {
       if (redirects.has(response.statusCode)) {

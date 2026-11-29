@@ -2,13 +2,30 @@ import assert from 'node:assert/strict';
 import { PassThrough, Readable } from 'node:stream';
 import test from 'node:test';
 import { MAX_PAGE_BYTES } from '../http.mjs';
-import { fetchPublicPage } from '../public-page.mjs';
+import { deploymentBlockList, fetchPublicPage } from '../public-page.mjs';
 
 const signal = AbortSignal.timeout(5_000);
 const source = 'https://source.example/';
 const forbidden = (error) => error.status === 403 && error.message === 'destination_not_public';
 const fakeResponse = (statusCode, headers, chunks = []) =>
   Object.assign(Readable.from(chunks), { statusCode, headers });
+
+test('rejects deployment-owned addresses before opening TLS on a redirect', async () => {
+  const deploymentBlocked = deploymentBlockList('8.8.4.0/24,2606:4700::/32');
+  const opened = [];
+  await assert.rejects(
+    fetchPublicPage(source, signal, {
+      deploymentBlocked,
+      resolve: async (name) => (name === 'source.example' ? ['1.1.1.1'] : ['8.8.4.4']),
+      open: async (url) => {
+        opened.push(url.hostname);
+        return fakeResponse(302, { location: 'https://deployment.example/' });
+      },
+    }),
+    forbidden,
+  );
+  assert.deepEqual(opened, ['source.example']);
+});
 
 const nonPublic = [
   'https://127.1/',
