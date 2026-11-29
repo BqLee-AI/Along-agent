@@ -687,7 +687,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
           {
             ...input(conversationId, id, kind),
             authorization_revision: 'delegation/1',
-            raw_text: `nativeCase:${id}:${kind} 请读取 ${browserUrl}`,
+            raw_text: `Along chat with files v1\nnativeCase:${id}:${kind} 请读取\n${browserUrl}`,
           },
           headers,
         );
