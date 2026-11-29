@@ -51,7 +51,7 @@ jobs:
           assert.equal(page.kind, 'browser_read_public_page');
           assert.equal(page.url, 'https://example.com/');
           assert.equal(page.title, 'Example Domain');
-          assert.match(page.text, /Example Domain/);
+          assert.match(page.text, /\bdocumentation examples\b/i);
           JS
       - name: Browser service logs
         if: failure()
