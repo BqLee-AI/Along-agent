@@ -185,10 +185,11 @@ it.each([
   { newsEditionId: undefined, withSkill: false, explicitSearch: false },
   { newsEditionId: secondCid, withSkill: false, explicitSearch: false },
   { newsEditionId: undefined, withSkill: true, explicitSearch: false },
-  { newsEditionId: undefined, withSkill: true, explicitSearch: true },
+  { newsEditionId: undefined, withSkill: true, explicitSearch: true, unsupportedConnection: false },
+  { newsEditionId: undefined, withSkill: true, explicitSearch: true, unsupportedConnection: true },
 ])(
-  'preserves explicit sends and draft choices (edition $newsEditionId, skill $withSkill, search $explicitSearch)',
-  async ({ newsEditionId, withSkill, explicitSearch }) => {
+  'preserves explicit sends and draft choices (edition $newsEditionId, skill $withSkill, search $explicitSearch, unsupported connection $unsupportedConnection)',
+  async ({ newsEditionId, withSkill, explicitSearch, unsupportedConnection }) => {
     const text = '搜索网页：今天有哪些公开新闻？';
     const browser = new Window({ url: `${base}${botHref(a, cid)}` });
     const globals = {
@@ -221,6 +222,8 @@ it.each([
         if (!withSkill) return rejected(403, 'FORBIDDEN');
         if (submitted.length === 1) {
           available = { ...available, revision: 2 };
+          if (unsupportedConnection)
+            return rejected(409, 'STATE_CONFLICT', { reason: 'WEB_SEARCH_UNSUPPORTED_CONNECTION' });
           if (explicitSearch) return rejected(503, 'NOT_READY');
           return rejected(409, 'STATE_CONFLICT', { reason: 'SKILL_REVISION_CHANGED' });
         }
@@ -367,6 +370,16 @@ it.each([
       expect(submitted[0]?.skill).toEqual({ id: key, revision: 1 });
       expect(task.skill).toEqual({ id: key, name: 'weekly-report', revision: 1 });
       expect(task.error).toContain(explicitSearch ? '原请求未被接受' : '请刷新技能');
+      if (unsupportedConnection) {
+        const revised = '改用普通对话';
+        await act(async () => {
+          task.setWebSearch(false);
+          task.setInput(revised);
+        });
+        expect(task.webSearch).toBe(false);
+        expect(task.input).toBe(revised);
+        return;
+      }
       await act(async () => {
         browser.dispatchEvent(new browser.Event(skillCatalogChanged));
       });

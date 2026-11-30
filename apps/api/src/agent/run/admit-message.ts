@@ -546,7 +546,9 @@ export async function startConversationRun(
         input.web_search &&
         (!selected?.has_api_key || !isDeepSeekSearchOrigin(selected.base_url))
       )
-        throw stateConflict('当前模型接入不支持网页搜索。请在模型设置中检测联网搜索。');
+        throw stateConflict('当前模型接入不支持网页搜索。请在模型设置中检测联网搜索。', {
+          reason: 'WEB_SEARCH_UNSUPPORTED_CONNECTION',
+        });
       const modelContextPolicy =
         selected && deps.harness
           ? {

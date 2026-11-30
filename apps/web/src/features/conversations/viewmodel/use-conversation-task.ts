@@ -688,7 +688,14 @@ export function useConversationTask({
           skillConflict ||
           (failure instanceof ApiReadError &&
             ([400, 401, 403, 404, 422].includes(failure.status) ||
-              ('web_search' in body && failure.status === 503 && failure.code === 'NOT_READY')));
+              ('web_search' in body &&
+                ((failure.status === 503 && failure.code === 'NOT_READY') ||
+                  (failure.status === 409 &&
+                    failure.code === 'STATE_CONFLICT' &&
+                    typeof failure.details === 'object' &&
+                    failure.details !== null &&
+                    'reason' in failure.details &&
+                    failure.details.reason === 'WEB_SEARCH_UNSUPPORTED_CONNECTION')))));
         setError(
           `${failure instanceof Error ? failure.message : '连接中断。'}${skillConflict ? ' 原请求未被接受；请刷新技能、改选版本，或选择不使用技能后再发送。' : rejected ? ' 原请求未被接受；请核对输入、权限或资源后明确提交。' : ' 请读取原运行事实；连接中断不等于完成或取消。'}`,
         );

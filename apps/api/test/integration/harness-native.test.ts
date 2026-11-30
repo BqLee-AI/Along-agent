@@ -845,7 +845,11 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
          WHERE id = (SELECT bot_id FROM conversations WHERE id = $1)`,
         [conversationId],
       );
-      expect((await post('/api/v1/conversations/messages', payload, headers)).status).toBe(409);
+      const unsupportedSearch = await post('/api/v1/conversations/messages', payload, headers);
+      expect(unsupportedSearch.status).toBe(409);
+      expect(await unsupportedSearch.json()).toMatchObject({
+        error: { code: 'STATE_CONFLICT', details: { reason: 'WEB_SEARCH_UNSUPPORTED_CONNECTION' } },
+      });
       const configured = await post(
         `${providerPath}/actions/update`,
         {
