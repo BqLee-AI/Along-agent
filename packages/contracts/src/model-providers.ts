@@ -94,10 +94,6 @@ export const ProviderTestResultSchema = z
       .strict(),
   })
   .strict();
-export const ProviderWebSearchTestResultSchema = z.strictObject({
-  status: z.enum(['passed', 'failed', 'unsupported']),
-});
-export type ProviderWebSearchTestResult = z.infer<typeof ProviderWebSearchTestResultSchema>;
 export type ModelSelection = z.infer<typeof ModelSelectionSchema>;
 export type ProviderUpdate = z.infer<typeof ProviderUpdateSchema>;
 export type ProviderConnectionTest = z.infer<typeof ProviderConnectionTestSchema>;

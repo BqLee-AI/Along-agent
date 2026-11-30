@@ -493,7 +493,7 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
 }
 
 const webSearchDisclosure =
-  '发送时，只将本条输入作为查询发送给当前所选模型的 DeepSeek 官方接入，不发送对话历史。中转接入不支持搜索。请勿输入敏感信息。';
+  '发送时，仅将本条输入去除首尾空白后的原文作为查询发送给部署配置的搜索服务，不发送对话历史。请勿输入敏感信息。';
 
 export function TaskComposer({ task, botName }: { task: ConversationTask; botName: string }) {
   const workspace = task.workspaces.find((item) => item.workspace_id === task.workspaceId);

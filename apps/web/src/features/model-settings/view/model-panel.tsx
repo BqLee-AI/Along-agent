@@ -9,20 +9,13 @@ import { Input } from '@lorelum/lumen-ui/components/input';
 import { Label } from '@lorelum/lumen-ui/components/label';
 import { Select } from '@lorelum/lumen-ui/components/select';
 import { ErrorNotice } from '@/shared/ui/page';
-import type { ModelSettings, TestResult, WebSearchTestResult } from '../model/http-gateway';
-import {
-  describeModelTest,
-  isConfigured,
-  validateModelId,
-  type Provider,
-} from '../model/model-config';
+import type { ModelSettings, TestResult } from '../model/http-gateway';
+import { describeModelTest, validateModelId, type Provider } from '../model/model-config';
 import type { TestState } from '../viewmodel/use-model-settings';
 
 type ModelTests = {
   model: TestState<TestResult> | undefined;
-  webSearch: TestState<WebSearchTestResult> | undefined;
   runModel: () => void;
-  runWebSearch: () => void;
 };
 
 const imageOptions = [
@@ -30,7 +23,6 @@ const imageOptions = [
   { value: 'supported', label: '声明支持' },
   { value: 'unsupported', label: '声明不支持' },
 ];
-const webSearchLabels = { passed: '通过', failed: '失败', unsupported: '不支持 API' } as const;
 
 function parseTokenLimit(input: string): number | null | undefined {
   const trimmed = input.trim();
@@ -39,77 +31,29 @@ function parseTokenLimit(input: string): number | null | undefined {
   return /^\d+$/.test(trimmed) && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
-function ModelChecks({
-  tests,
-  working,
-  configured,
-}: {
-  tests: ModelTests;
-  working: boolean;
-  configured: boolean;
-}) {
-  const { model, webSearch } = tests;
+function ModelCheck({ tests, working }: { tests: ModelTests; working: boolean }) {
+  const { model, runModel } = tests;
   return (
-    <section aria-label="实测结果" className="space-y-3 border-t border-border pt-4">
-      <div className="space-y-1.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-medium">模型检测</h3>
-          <Button
-            type="button"
-            variant="glass"
-            color="default"
-            disabled={working}
-            onClick={tests.runModel}
-          >
-            检测模型
-          </Button>
-        </div>
-        <p className="text-xs text-muted-foreground">
-          使用当前接入草稿检测文本流、工具往返和用量。
-        </p>
-        <div role="status" className="text-xs leading-5 text-muted-foreground">
-          {model?.kind === 'failed' ? (
-            <p className="text-destructive">检测失败：{model.message}</p>
-          ) : model?.kind === 'testing' ? (
-            <p>正在检测模型…</p>
-          ) : (
-            <ul className="flex flex-wrap gap-x-3">
-              {describeModelTest(model?.kind === 'ok' ? model.result : undefined).map((line) => (
-                <li key={line}>{line}</li>
-              ))}
-            </ul>
-          )}
-        </div>
+    <section aria-label="实测结果" className="space-y-1.5 border-t border-border pt-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-medium">模型检测</h3>
+        <Button type="button" variant="glass" color="default" disabled={working} onClick={runModel}>
+          检测模型
+        </Button>
       </div>
-      <div className="space-y-1.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-medium">联网搜索接入</h3>
-          <Button
-            type="button"
-            variant="glass"
-            color="default"
-            aria-describedby="model-panel-search-help"
-            disabled={working || !configured}
-            onClick={tests.runWebSearch}
-          >
-            检测联网搜索接入
-          </Button>
-        </div>
-        <p id="model-panel-search-help" className="text-xs leading-5 text-muted-foreground">
-          {!configured && '请先保存接入地址。'}
-          仅使用已保存的地址和凭据，发送固定的合成公开查询，可能计费。检测的是 Along 的 DeepSeek
-          官方搜索 API 接入，不是模型原生联网能力。
-        </p>
-        <p role="status" className="text-xs leading-5 text-muted-foreground">
-          联网搜索接入：
-          {webSearch?.kind === 'ok'
-            ? webSearchLabels[webSearch.result.status]
-            : webSearch?.kind === 'failed'
-              ? `失败：${webSearch.message}`
-              : webSearch?.kind === 'testing'
-                ? '正在检测…'
-                : '未测'}
-        </p>
+      <p className="text-xs text-muted-foreground">使用当前接入草稿检测文本流、工具往返和用量。</p>
+      <div role="status" className="text-xs leading-5 text-muted-foreground">
+        {model?.kind === 'failed' ? (
+          <p className="text-destructive">检测失败：{model.message}</p>
+        ) : model?.kind === 'testing' ? (
+          <p>正在检测模型…</p>
+        ) : (
+          <ul className="flex flex-wrap gap-x-3">
+            {describeModelTest(model?.kind === 'ok' ? model.result : undefined).map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        )}
       </div>
     </section>
   );
@@ -310,9 +254,7 @@ export function ModelPanel({
                 仅记录你的声明，不做图片能力检测；Along 尚未开放图片上传。
               </p>
             </div>
-            {tests ? (
-              <ModelChecks tests={tests} working={working} configured={isConfigured(provider)} />
-            ) : null}
+            {tests ? <ModelCheck tests={tests} working={working} /> : null}
             {submitted && error ? <ErrorNotice message={error} /> : null}
           </Dialog.Body>
           <Dialog.Footer className="border-t border-foreground/10 pt-4">

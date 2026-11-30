@@ -7,8 +7,6 @@ export type ModelSelection = { provider_id: string; model_id: string };
 export type ResolvedSelection = ModelSelection & {
   provider_name: string;
   version_id: string;
-  base_url: string;
-  has_api_key: boolean;
   context_window_tokens: number | null;
   max_output_tokens: number | null;
 };
@@ -41,10 +39,8 @@ export async function resolveSelection(
     deleted_at: Date | null;
     current_version_id: string;
     base_url: string;
-    has_api_key: boolean;
   }>(
-    `SELECT p.owner_id, p.name, p.enabled, p.deleted_at, p.current_version_id, v.base_url,
-            v.credential_ciphertext IS NOT NULL AS has_api_key
+    `SELECT p.owner_id, p.name, p.enabled, p.deleted_at, p.current_version_id, v.base_url
        FROM model_providers p JOIN model_provider_versions v ON v.id = p.current_version_id
       WHERE p.id = $1 FOR UPDATE OF p`,
     [selected.provider_id],
@@ -68,8 +64,6 @@ export async function resolveSelection(
     ...selected,
     provider_name: row.name,
     version_id: row.current_version_id,
-    base_url: row.base_url,
-    has_api_key: row.has_api_key,
     ...parameters,
   };
 }

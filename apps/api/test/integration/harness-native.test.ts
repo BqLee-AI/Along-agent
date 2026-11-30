@@ -772,7 +772,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
     const socket = join(socketRoot, 'runner.sock');
     const originalSocket = process.env.BROWSER_RUNNER_SOCKET;
     const originalKey = process.env.MODEL_PROVIDER_ENCRYPTION_KEY;
-    const originalFetch = globalThis.fetch;
+    const originalSearch = process.env.WEB_SEARCH_URL;
     const sentQueries: string[] = [];
     const fetchedPages: unknown[] = [];
     const runner = Bun.serve({
@@ -792,45 +792,41 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
     });
     process.env.BROWSER_RUNNER_SOCKET = socket;
     process.env.MODEL_PROVIDER_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
-    globalThis.fetch = Object.assign(
-      async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-        if (!(input instanceof URL) || input.href !== 'https://api.deepseek.com/v1/tools/search')
-          return originalFetch(input, init);
-        expect(init?.method).toBe('POST');
-        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-search-key');
-        const { query } = z.object({ query: z.string() }).parse(JSON.parse(String(init?.body)));
+    const search = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(request) {
+        expect(new URL(request.url).pathname).toBe('/search');
+        expect(request.method).toBe('POST');
+        expect(request.headers.has('authorization')).toBe(false);
+        const form = await request.formData();
+        const query = String(form.get('q'));
+        expect([...form.entries()]).toEqual([
+          ['q', query],
+          ['format', 'json'],
+        ]);
         sentQueries.push(query);
         if (query.includes(':websearchfailure')) return new Response(null, { status: 429 });
         return Response.json({
           results: [
-            { url: 'http://example.com/cleartext', title: 'Excluded', snippet: 'No' },
-            { url: 'https://example.com/a', title: 'A search title', snippet: 'Search preview' },
-            { url: 'https://example.com/a#same', title: 'Duplicate', snippet: 'No' },
+            { url: 'http://example.com/cleartext', title: 'Excluded', content: 'No' },
+            { url: 'https://example.com/a', title: 'A search title', content: 'Search preview' },
+            { url: 'https://example.com/a#same', title: 'Duplicate', content: 'No' },
             {
               url: 'https://example.com/b',
               title: 'Preview only',
-              snippet: 'Unable to open this page',
+              content: 'Unable to open this page',
             },
           ],
         });
       },
-      { preconnect: originalFetch.preconnect },
-    );
+    });
+    process.env.WEB_SEARCH_URL = new URL('/search', search.url).href;
     browserRunDriver = createRunDriver(database.pool);
     try {
       const { headers, conversationId, session } = await actor();
       const provider = (await listProviders(database.pool, session.userId)).items[0]!;
       const providerPath = `/api/v1/model-providers/${provider.id}`;
-      const probe = async () => {
-        const response = await post(
-          `${providerPath}/actions/test-web-search`,
-          { model_id: 'fixture-transport-only' },
-          headers,
-        );
-        expect(response.status).toBe(200);
-        return response.json();
-      };
-      expect(await probe()).toMatchObject({ data: { status: 'unsupported' } });
       const id = randomUUID();
       const payload = {
         ...input(conversationId, id, 'websearch'),
@@ -845,16 +841,17 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
          WHERE id = (SELECT bot_id FROM conversations WHERE id = $1)`,
         [conversationId],
       );
-      const unsupportedSearch = await post('/api/v1/conversations/messages', payload, headers);
-      expect(unsupportedSearch.status).toBe(409);
-      expect(await unsupportedSearch.json()).toMatchObject({
-        error: { code: 'STATE_CONFLICT', details: { reason: 'WEB_SEARCH_UNSUPPORTED_CONNECTION' } },
-      });
+      delete process.env.WEB_SEARCH_URL;
+      const unconfigured = await post('/api/v1/conversations/messages', payload, headers);
+      expect(unconfigured.status).toBe(503);
+      expect(await unconfigured.json()).toMatchObject({ error: { code: 'NOT_READY' } });
+      expect(sentQueries).toEqual([]);
+      process.env.WEB_SEARCH_URL = new URL('/search', search.url).href;
       const configured = await post(
         `${providerPath}/actions/update`,
         {
-          base_url: 'https://api.deepseek.com/v1',
-          credential: { action: 'replace', api_key: 'fixture-search-key' },
+          base_url: 'https://relay.example.com/v1',
+          credential: { action: 'replace', api_key: 'fixture-model-key' },
         },
         headers,
       );
@@ -877,8 +874,6 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
           },
         },
       });
-      expect(await probe()).toMatchObject({ data: { status: 'passed' } });
-      expect(sentQueries.splice(0)).toEqual(['DeepSeek API documentation']);
       const tooLong = await post(
         '/api/v1/conversations/messages',
         { ...payload, raw_text: '界'.repeat(129) },
@@ -934,15 +929,16 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
       const changed = { ...payload, web_search: undefined };
       expect((await post('/api/v1/conversations/messages', changed, headers)).status).toBe(409);
 
-      const failedId = randomUUID();
-      const failure = await post(
-        '/api/v1/conversations/messages',
-        {
-          ...payload,
-          ...input(conversationId, failedId, 'websearchfailure'),
-        },
+      const cleared = await post(
+        `${providerPath}/actions/update`,
+        { credential: { action: 'clear' } },
         headers,
       );
+      expect(cleared.status).toBe(200);
+      expect(await cleared.json()).toMatchObject({ data: { has_api_key: false } });
+      const failedId = randomUUID();
+      const failurePayload = { ...payload, ...input(conversationId, failedId, 'websearchfailure') };
+      const failure = await post('/api/v1/conversations/messages', failurePayload, headers);
       expect(frames(await failure.text()).at(-1)).toMatchObject({
         type: 'thread.completed',
         payload: { goal_result: { status: 'blocked' } },
@@ -950,15 +946,18 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
       expect(
         findModelObservation(modelRequests.get(failedId)![1]!.messages, searchObservation)?.result,
       ).toMatchObject({ status: 'failed', error: { code: 'WEB_SEARCH_UNAVAILABLE' } });
+      expect(sentQueries).toEqual([payload.raw_text, failurePayload.raw_text]);
       expect(fetchedPages).toEqual(['https://example.com/a', 'https://example.com/b']);
     } finally {
       await browserRunDriver.shutdown();
       browserRunDriver = undefined;
-      globalThis.fetch = originalFetch;
+      if (originalSearch === undefined) delete process.env.WEB_SEARCH_URL;
+      else process.env.WEB_SEARCH_URL = originalSearch;
       if (originalSocket === undefined) delete process.env.BROWSER_RUNNER_SOCKET;
       else process.env.BROWSER_RUNNER_SOCKET = originalSocket;
       if (originalKey === undefined) delete process.env.MODEL_PROVIDER_ENCRYPTION_KEY;
       else process.env.MODEL_PROVIDER_ENCRYPTION_KEY = originalKey;
+      await search.stop(true);
       await runner.stop(true);
       await rm(socketRoot, { recursive: true, force: true });
     }
