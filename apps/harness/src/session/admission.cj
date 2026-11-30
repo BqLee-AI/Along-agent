@@ -63,7 +63,8 @@ extend Harness {
                     keys(receipt, ["invocation_id", "tool_id", "result"])
                     require(receiptIds.add(uuid(field(receipt, "invocation_id"))))
                     let toolId = ref(field(receipt, "tool_id"))
-                    require(toolId != "feishu_docx_read")
+                    // Keep public search data inside its isolated Run.
+                    require(toolId != "feishu_docx_read" && toolId != "browser_search_public_web")
                     resultCheck(field(receipt, "result"), false, "", toolId)
                     require(ref(field(field(receipt, "result").asObject(), "status")) == "ok")
                     acceptedReceipts.add(uuid(field(receipt, "invocation_id")))
@@ -73,7 +74,7 @@ extend Harness {
                     keys(source, ["invocation_id", "tool_id", "result"])
                     uuid(field(source, "invocation_id"))
                     let toolId = ref(field(source, "tool_id"))
-                    require(toolId != "feishu_docx_read")
+                    require(toolId != "feishu_docx_read" && toolId != "browser_search_public_web")
                     resultCheck(field(source, "result"), false, "", toolId)
                 }
                 if (!isNull(field(continuation, "goal_result"))) {
@@ -131,13 +132,14 @@ extend Harness {
             if (name == "read_memory_source") { require(pipe.protocol == "harness/v8") }
             if (name == "remember_memory" || name == "recall_memories") { require(pipe.protocol != "harness/v6") }
             if (name == "feishu_docx_read" || name == "learn_docs_search") { require(delegated) }
-            if (name == "browser_read_public_page") { require(delegated && pipe.protocol == "harness/v8" && definitions.size() == 1) }
+            let publicBrowser = name == "browser_read_public_page" || name == "browser_search_public_web"
+            if (publicBrowser) { require(delegated && pipe.protocol == "harness/v8" && definitions.size() == 1) }
             require(delegated || (name != "create_reminder" && name != "get_task" && name != "cancel_reminder" && name != "workspace_replace" && name != "workspace_create"))
             if (delegated) {
                 let workspaceRead = name == "workspace_list" || name == "workspace_grep" || name == "workspace_read"
                 let workspaceWrite = name == "workspace_replace" || name == "workspace_propose_replace" || name == "workspace_apply_replace"
                 let workspaceCreate = name == "workspace_create"
-                require(name == "get_user_prefs" || name == "set_user_timezone" || name == "create_reminder" || name == "get_task" || name == "cancel_reminder" || name == "read_run_observation" || name == "list_tasks" || name == "read_brief_cards" || name == "feishu_docx_read" || name == "learn_docs_search" || name == "browser_read_public_page" || (pipe.protocol != "harness/v6" && (name == "remember_memory" || name == "recall_memories")) || (pipe.protocol == "harness/v8" && name == "read_memory_source") || workspaceRead || workspaceWrite || workspaceCreate)
+                require(name == "get_user_prefs" || name == "set_user_timezone" || name == "create_reminder" || name == "get_task" || name == "cancel_reminder" || name == "read_run_observation" || name == "list_tasks" || name == "read_brief_cards" || name == "feishu_docx_read" || name == "learn_docs_search" || publicBrowser || (pipe.protocol != "harness/v6" && (name == "remember_memory" || name == "recall_memories")) || (pipe.protocol == "harness/v8" && name == "read_memory_source") || workspaceRead || workspaceWrite || workspaceCreate)
                 if (workspaceRead) { require(workspaceIds.size > 0) }
                 if (workspaceWrite) { require(hasWritableWorkspace) }
                 if (workspaceCreate) { require(hasOutputWorkspace) }

@@ -182,12 +182,15 @@ describe('Bot navigation and settings over the Web proxy', () => {
 });
 
 it.each([
-  { newsEditionId: undefined, withSkill: false },
-  { newsEditionId: secondCid, withSkill: false },
-  { newsEditionId: undefined, withSkill: true },
+  { newsEditionId: undefined, withSkill: false, explicitSearch: false },
+  { newsEditionId: secondCid, withSkill: false, explicitSearch: false },
+  { newsEditionId: undefined, withSkill: true, explicitSearch: false },
+  { newsEditionId: undefined, withSkill: true, explicitSearch: true, unsupportedConnection: false },
+  { newsEditionId: undefined, withSkill: true, explicitSearch: true, unsupportedConnection: true },
 ])(
-  'preserves explicit sends and checks skill admission (edition $newsEditionId, skill $withSkill)',
-  async ({ newsEditionId, withSkill }) => {
+  'preserves explicit sends and draft choices (edition $newsEditionId, skill $withSkill, search $explicitSearch, unsupported connection $unsupportedConnection)',
+  async ({ newsEditionId, withSkill, explicitSearch, unsupportedConnection }) => {
+    const text = '搜索网页：今天有哪些公开新闻？';
     const browser = new Window({ url: `${base}${botHref(a, cid)}` });
     const globals = {
       window: browser,
@@ -219,12 +222,15 @@ it.each([
         if (!withSkill) return rejected(403, 'FORBIDDEN');
         if (submitted.length === 1) {
           available = { ...available, revision: 2 };
+          if (unsupportedConnection)
+            return rejected(409, 'STATE_CONFLICT', { reason: 'WEB_SEARCH_UNSUPPORTED_CONNECTION' });
+          if (explicitSearch) return rejected(503, 'NOT_READY');
           return rejected(409, 'STATE_CONFLICT', { reason: 'SKILL_REVISION_CHANGED' });
         }
         archived = {
           message_id: b,
           role: 'user',
-          content: '第一条消息',
+          content: text,
           created_at: '2026-11-26T12:00:00.000000Z',
           skill: { id: key, name: available.name, revision: available.revision },
         };
@@ -279,7 +285,7 @@ it.each([
         conversationId: cid,
         newsEditionId,
         workspaceIds: [],
-        toolIds: [],
+        toolIds: ['browser_search_public_web'],
         skillIds: withSkill ? [key] : [],
       });
       return null;
@@ -292,33 +298,88 @@ it.each([
       expect(task.messages).toEqual([]);
       expect(task.runs).toEqual([]);
       expect(task.pendingNewsEditionId).toBe(newsEditionId ?? null);
+      expect(task.webSearch).toBe(false);
+      expect(task.webSearchAvailable).toBe(!newsEditionId);
       await act(async () => {
-        task.setInput('第一条消息');
+        task.setInput(text);
         if (withSkill) {
           const { id, name, revision } = task.availableSkills[0]!;
           task.setSkill({ id, name, revision });
         }
       });
+      if (explicitSearch) {
+        const attachment = new File(['仅用于本地处理'], 'note.txt');
+        await act(async () => {
+          await task.addFiles([attachment]);
+        });
+        expect(task.files).toHaveLength(1);
+        expect(task.webSearchAvailable).toBe(false);
+        await act(async () => {
+          task.setWebSearch(true);
+        });
+        expect(task.webSearch).toBe(false);
+        await act(async () => {
+          task.removeFile(0);
+        });
+      }
+      if (explicitSearch || newsEditionId) {
+        await act(async () => {
+          task.setWebSearch(true);
+        });
+        expect(task.webSearch).toBe(explicitSearch);
+      }
+      if (explicitSearch) {
+        await act(async () => {
+          await task.addFiles([new File(['仅用于本地处理'], 'note.txt')]);
+          task.setIntent('reminder');
+          task.setInput('x'.repeat(129));
+        });
+        expect(task.intent).toBe('chat');
+        expect(task.files).toHaveLength(0);
+        expect(task.eligibility.allowed).toBe(false);
+        await act(async () => {
+          await task.send();
+          task.setInput('/compact');
+        });
+        expect(task.compactAvailable).toBe(false);
+        await act(async () => {
+          await task.send();
+          task.setInput(text);
+        });
+      }
       expect(submitted).toEqual([]);
       await act(async () => {
         await task.send();
       });
       expect(submitted).toHaveLength(1);
-      expect(submitted[0]).toMatchObject({ conversation_id: cid, raw_text: '第一条消息' });
+      expect(submitted[0]).toMatchObject({ conversation_id: cid, raw_text: text });
       expect(submitted[0]).not.toHaveProperty('model_selection');
+      if (explicitSearch) expect(submitted[0]).toHaveProperty('web_search', true);
+      else expect(submitted[0]).not.toHaveProperty('web_search');
       if (newsEditionId) expect(submitted[0]).toHaveProperty('news_edition_id', newsEditionId);
       else expect(submitted[0]).not.toHaveProperty('news_edition_id');
       expect(task.messages).toEqual([]);
       expect(task.sendUncertain).toBe(false);
       expect(task.eligibility.allowed).toBe(true);
-      expect(task.input).toBe('第一条消息');
+      expect(task.input).toBe(text);
+      expect(task.webSearch).toBe(explicitSearch);
       if (!withSkill) {
         expect(submitted[0]).not.toHaveProperty('skill');
         return;
       }
       expect(submitted[0]?.skill).toEqual({ id: key, revision: 1 });
       expect(task.skill).toEqual({ id: key, name: 'weekly-report', revision: 1 });
-      expect(task.error).toContain('请刷新技能');
+      expect(task.error).toContain(explicitSearch ? '原请求未被接受' : '请刷新技能');
+      if (unsupportedConnection) {
+        const revised = '改用普通对话';
+        await act(async () => {
+          task.setWebSearch(false);
+          task.setInput(revised);
+        });
+        expect(task.webSearch).toBe(false);
+        expect(task.input).toBe(revised);
+        return;
+      }
       await act(async () => {
         browser.dispatchEvent(new browser.Event(skillCatalogChanged));
       });
@@ -332,7 +393,10 @@ it.each([
         await task.send();
       });
       expect(submitted[1]?.skill).toEqual({ id: key, revision: 2 });
+      if (explicitSearch) expect(submitted[1]).toHaveProperty('web_search', true);
+      else expect(submitted[1]).not.toHaveProperty('web_search');
       expect(task.input).toBe('');
+      expect(task.webSearch).toBe(false);
       expect(task.skill).toBeNull();
       expect(task.messages[0]?.skill).toEqual({ id: key, name: 'weekly-report', revision: 2 });
     } finally {

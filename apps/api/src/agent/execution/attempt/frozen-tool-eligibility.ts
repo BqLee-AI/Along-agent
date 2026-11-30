@@ -31,7 +31,7 @@ export function supportsFrozenTools(run: RunRow): boolean {
     (name) =>
       (name === 'feishu_docx_read' && !!frozen.authorization_revision && !!frozen.feishuDocx) ||
       (name === 'learn_docs_search' && !!frozen.authorization_revision && !frozen.feishuDocx) ||
-      (name === 'browser_read_public_page' &&
+      ((name === 'browser_read_public_page' || name === 'browser_search_public_web') &&
         !!frozen.authorization_revision &&
         frozen.execution_profile === 'compact-memory/1' &&
         !frozen.feishuDocx) ||

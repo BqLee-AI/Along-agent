@@ -1,7 +1,11 @@
 import type { CreatedApproval } from '../../features/approvals/public.js';
 import type { TimeContext, TimeFailure } from '../../features/time/public.js';
 import type { FeishuBotDocxGrant } from '../../features/office-connectors/public.js';
-import type { BrowserReadPublicPagePayload, LearnDocsSearchPayload } from '@along/contracts';
+import type {
+  BrowserReadPublicPagePayload,
+  BrowserSearchPublicWebPayload,
+  LearnDocsSearchPayload,
+} from '@along/contracts';
 import type {
   WorkspaceGrant,
   WorkspaceResult,
@@ -61,7 +65,8 @@ export type ToolId =
   | typeof R3_MEMORY_SOURCE_TOOL_ID
   | 'feishu_docx_read'
   | 'learn_docs_search'
-  | 'browser_read_public_page';
+  | 'browser_read_public_page'
+  | 'browser_search_public_web';
 
 export const TASK_STATES = [
   'saved',
@@ -253,6 +258,7 @@ export type ToolPayload =
   | FeishuDocxPayload
   | LearnDocsSearchPayload
   | BrowserReadPublicPagePayload
+  | BrowserSearchPublicWebPayload
   | EvidencePayload
   | WorkspaceResult;
 export type ToolResult =

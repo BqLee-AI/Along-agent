@@ -1,7 +1,9 @@
 import {
   ProviderListSchema,
+  ProviderModelContextWindowSchema,
   ProviderTestResultSchema,
   ProviderViewSchema,
+  ProviderWebSearchTestResultSchema,
   type ModelSelection,
   type ProviderUpdate as SharedProviderUpdate,
   type ProviderView,
@@ -20,6 +22,10 @@ export type Credential = NonNullable<ProviderUpdate['credential']>;
 export type Draft = { base_url: string; credential: Credential };
 const ConnectionResultSchema = z.object({ status: z.literal('passed'), latency_ms: z.number() });
 export type ConnectionResult = z.infer<typeof ConnectionResultSchema>;
+export type WebSearchTestResult = z.infer<typeof ProviderWebSearchTestResultSchema>;
+export type ModelSettings = Required<
+  Omit<z.infer<typeof ProviderModelContextWindowSchema>, 'model_id'>
+>;
 
 async function csrfOptions() {
   const me = MeSchema.parse(await readEnvelope(await api.api.v1.me.get()));
@@ -65,32 +71,22 @@ export async function syncModels(id: string) {
     ),
   );
 }
-export async function addModel(id: string, model_id: string, context_window_tokens: number | null) {
+export async function addModel(id: string, model_id: string, settings: ModelSettings) {
   return ProviderViewSchema.parse(
     await readEnvelope(
       await api.api.v1['model-providers']({ id: encodeURIComponent(id) }).models.post(
-        { model_id, context_window_tokens },
+        { model_id, ...settings },
         await csrfOptions(),
       ),
     ),
   );
 }
-export async function updateModelContextWindow(
-  id: string,
-  model_id: string,
-  context_window_tokens: number | null,
-) {
+export async function updateModelSettings(id: string, model_id: string, settings: ModelSettings) {
   return ProviderViewSchema.parse(
     await readEnvelope(
       await api.api.v1['model-providers']({ id: encodeURIComponent(id) }).models.actions[
         'context-window'
-      ].post(
-        {
-          model_id,
-          context_window_tokens,
-        },
-        await csrfOptions(),
-      ),
+      ].post({ model_id, ...settings }, await csrfOptions()),
     ),
   );
 }
@@ -119,6 +115,15 @@ export async function testModel(id: string, draft: Draft & { model_id: string })
         draft,
         await csrfOptions(),
       ),
+    ),
+  );
+}
+export async function testWebSearch(id: string, model_id: string) {
+  return ProviderWebSearchTestResultSchema.parse(
+    await readEnvelope(
+      await api.api.v1['model-providers']({ id: encodeURIComponent(id) }).actions[
+        'test-web-search'
+      ].post({ model_id }, await csrfOptions()),
     ),
   );
 }

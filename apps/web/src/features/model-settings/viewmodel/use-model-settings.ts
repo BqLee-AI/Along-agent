@@ -50,6 +50,7 @@ function fromApi(provider: api.Provider): Provider {
     models: provider.models,
     defaultModelId: provider.default_model_id,
     modelContextWindows: provider.model_context_windows,
+    modelParameters: provider.model_parameters ?? {},
   };
 }
 function credential(draft: ProviderDraft, saved: Provider | null): api.Credential {
@@ -93,6 +94,10 @@ export function useModelSettings() {
     kind: 'idle',
   });
   const [modelTests, setModelTests] = useState<Record<string, TestState<api.TestResult>>>({});
+  const [webSearchRun, setWebSearchRun] = useState<{
+    provider: api.Provider;
+    tests: Record<string, TestState<api.WebSearchTestResult>>;
+  } | null>(null);
   const clearTests = useCallback(() => {
     setConnectionTest({ kind: 'idle' });
     setModelTests({});
@@ -103,6 +108,9 @@ export function useModelSettings() {
     );
   }, [providers]);
   const selected = providers.find((item) => item.id === selectedId) ?? null;
+  const savedProvider = catalog.snapshot.items.find((item) => item.id === selectedId);
+  // A provider snapshot changes after a write or refresh, even for key rotations.
+  const webSearchTests = webSearchRun?.provider === savedProvider ? webSearchRun?.tests : undefined;
   const draft = (selectedId && drafts[selectedId]) || draftFrom(selected);
   const errors = validateDraft(draft, selected);
   const dirty = isDirty(draft, selected);
@@ -180,7 +188,15 @@ export function useModelSettings() {
   const runTest = async (modelId?: string) => {
     if (!selectedId || working) return;
     setShowErrors(true);
-    if (Object.keys(errors).length) return;
+    if (Object.keys(errors).length) {
+      if (modelId) {
+        setModelTests((all) => ({
+          ...all,
+          [modelId]: { kind: 'failed', message: Object.values(errors).join(' ') },
+        }));
+      }
+      return;
+    }
     setBusy('testing');
     setNotice(null);
     if (modelId) setModelTests((all) => ({ ...all, [modelId]: { kind: 'testing' } }));
@@ -201,6 +217,25 @@ export function useModelSettings() {
       const state = { kind: 'failed' as const, message: messageOf(error) };
       if (modelId) setModelTests((all) => ({ ...all, [modelId]: state }));
       else setConnectionTest(state);
+    } finally {
+      setBusy('idle');
+    }
+  };
+  const runWebSearchTest = async (modelId: string) => {
+    if (!savedProvider?.base_url || working) return;
+    const updateState = (state: TestState<api.WebSearchTestResult>) => {
+      setWebSearchRun({
+        provider: savedProvider,
+        tests: { ...webSearchTests, [modelId]: state },
+      });
+    };
+    setBusy('testing');
+    updateState({ kind: 'testing' });
+    try {
+      const result = await api.testWebSearch(savedProvider.id, modelId);
+      updateState({ kind: 'ok', result });
+    } catch (error) {
+      updateState({ kind: 'failed', message: messageOf(error) });
     } finally {
       setBusy('idle');
     }
@@ -243,22 +278,22 @@ export function useModelSettings() {
       enabled ? '已启用。' : '已停用；如为全局默认，已清除全局默认。',
     );
   };
-  const addModel = async (id: string, contextWindow: number | null) =>
+  const addModel = async (id: string, settings: api.ModelSettings) =>
     selectedId
       ? run(
           'models',
           async () => {
-            replace(await api.addModel(selectedId, id.trim(), contextWindow));
+            replace(await api.addModel(selectedId, id.trim(), settings));
           },
           '已添加模型。',
         )
       : false;
-  const updateModel = async (id: string, contextWindow: number | null) =>
+  const updateModel = async (id: string, settings: api.ModelSettings) =>
     selectedId
       ? run(
           'models',
           async () => {
-            replace(await api.updateModelContextWindow(selectedId, id, contextWindow));
+            replace(await api.updateModelSettings(selectedId, id, settings));
           },
           '模型设置已保存。',
         )
@@ -316,6 +351,7 @@ export function useModelSettings() {
         await api.deleteProvider(selectedId);
         publish((current) => removeCatalogProvider(current, selectedId));
         setSelectedId(null);
+        clearTests();
         setDrafts((all) => {
           const next = { ...all };
           delete next[selectedId];
@@ -351,6 +387,7 @@ export function useModelSettings() {
     notice,
     connectionTest,
     modelTests,
+    webSearchTests,
     select,
     edit,
     save,
@@ -366,6 +403,7 @@ export function useModelSettings() {
     deleteProvider,
     setDefault,
     runModelTest: (id: string) => runTest(id),
+    runWebSearchTest,
     reload: catalog.refresh,
   };
 }

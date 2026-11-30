@@ -67,8 +67,15 @@ function validateBaseUrl(value: string): void {
 }
 
 async function providerView(client: PoolClient, row: ProviderRow): Promise<ProviderView> {
-  const models = await client.query<{ model_id: string; context_window_tokens: number | null }>(
-    'SELECT model_id, context_window_tokens::float8 AS context_window_tokens FROM model_provider_models WHERE provider_id = $1 ORDER BY model_id',
+  const models = await client.query<{
+    model_id: string;
+    context_window_tokens: number | null;
+    max_output_tokens: number | null;
+    image_input: boolean | null;
+  }>(
+    `SELECT model_id, context_window_tokens::float8 AS context_window_tokens,
+            max_output_tokens::float8 AS max_output_tokens, image_input
+       FROM model_provider_models WHERE provider_id = $1 ORDER BY model_id`,
     [row.id],
   );
   return {
@@ -82,6 +89,12 @@ async function providerView(client: PoolClient, row: ProviderRow): Promise<Provi
     models: models.rows.map((model) => model.model_id),
     model_context_windows: Object.fromEntries(
       models.rows.map((model) => [model.model_id, model.context_window_tokens]),
+    ),
+    model_parameters: Object.fromEntries(
+      models.rows.map(({ model_id, max_output_tokens, image_input }) => [
+        model_id,
+        { max_output_tokens, image_input },
+      ]),
     ),
   };
 }
@@ -194,19 +207,26 @@ export async function deleteProvider(pool: Pool, ownerId: string, id: string): P
   });
 }
 
+interface ModelParameterUpdates {
+  max_output_tokens?: number | null;
+  image_input?: boolean | null;
+}
+
 export async function addModel(
   pool: Pool,
   ownerId: string,
   id: string,
   modelId: string,
   contextWindowTokens: number | null = null,
+  { max_output_tokens = null, image_input = null }: ModelParameterUpdates = {},
 ): Promise<ProviderView> {
   return withTransaction(pool, async (client) => {
     await lockOwner(client, ownerId);
     const row = await ownedProvider(client, ownerId, id);
     await client.query(
-      'INSERT INTO model_provider_models(provider_id,model_id,context_window_tokens) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING',
-      [id, modelId, contextWindowTokens],
+      `INSERT INTO model_provider_models(provider_id, model_id, context_window_tokens, max_output_tokens, image_input)
+       VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`,
+      [id, modelId, contextWindowTokens, max_output_tokens, image_input],
     );
     return providerView(client, row);
   });
@@ -218,13 +238,26 @@ export async function setModelContextWindow(
   id: string,
   modelId: string,
   contextWindowTokens: number | null,
+  { max_output_tokens, image_input }: ModelParameterUpdates = {},
 ): Promise<ProviderView> {
   return withTransaction(pool, async (client) => {
     await lockOwner(client, ownerId);
     const row = await ownedProvider(client, ownerId, id);
     const result = await client.query(
-      'UPDATE model_provider_models SET context_window_tokens = $3 WHERE provider_id = $1 AND model_id = $2',
-      [id, modelId, contextWindowTokens],
+      `UPDATE model_provider_models
+          SET context_window_tokens = $3,
+              max_output_tokens = CASE WHEN $4 THEN $5 ELSE max_output_tokens END,
+              image_input = CASE WHEN $6 THEN $7 ELSE image_input END
+        WHERE provider_id = $1 AND model_id = $2`,
+      [
+        id,
+        modelId,
+        contextWindowTokens,
+        max_output_tokens !== undefined,
+        max_output_tokens ?? null,
+        image_input !== undefined,
+        image_input ?? null,
+      ],
     );
     if (!result.rowCount) throw notFound('model not found');
     return providerView(client, row);

@@ -58,6 +58,7 @@ import { withTransaction } from '../../db/transaction.js';
 import {
   forbidden,
   notFound,
+  notReady,
   stateConflict,
   validationError,
   ApplicationError,
@@ -76,6 +77,7 @@ import {
   resolveSelection,
   bindRunSelection,
   lockOwner,
+  isDeepSeekSearchOrigin,
 } from '../../features/model-providers/public.js';
 import {
   freezeFeishuBotDocxGrant,
@@ -104,6 +106,7 @@ function requestHashOf(input: {
   conversationId: string | undefined;
   text: string;
   hasFiles?: boolean;
+  webSearch?: true;
   timezone: string | null;
   fold: string;
   execution: ExecutionKind;
@@ -122,6 +125,7 @@ function requestHashOf(input: {
     input.fold,
   ];
   if (input.hasFiles) material.push({ files: true });
+  if (input.webSearch) material.push({ web_search: true });
   if (input.workspaceId !== undefined) material.push(input.workspaceId);
   if (input.workspaceIds !== undefined) material.push([...input.workspaceIds].sort());
   if (input.clarificationOfRunId !== undefined) material.push(input.clarificationOfRunId);
@@ -174,6 +178,7 @@ export async function startConversationRun(
     conversationId: input.conversation_id,
     text: input.files ? requestContent : text,
     ...(input.files ? { hasFiles: true } : {}),
+    ...(input.web_search ? { webSearch: true } : {}),
     timezone,
     fold: input.fold_choice,
     execution,
@@ -512,9 +517,6 @@ export async function startConversationRun(
         execution === 'harness' ? deps.harness!.maxIterations : BUSINESS_MAX_ITERATIONS;
       const maxTokens = execution === 'harness' ? deps.harness!.maxTokens : BUSINESS_MAX_TOKENS;
       const useR3Context = execution === 'harness' && !!ownership;
-      const compactCompletionCap = useR3Context
-        ? (deps.harness!.compactCompletionCap ?? deps.harness!.contextPolicy.completion_cap)
-        : undefined;
       if (useR3Context && allowedTools.has(R3_MEMORY_SOURCE_TOOL_ID))
         allowlist = [...allowlist, R3_MEMORY_SOURCE_TOOL_ID];
       const browserRead =
@@ -528,11 +530,45 @@ export async function startConversationRun(
       // An untrusted page may inform the answer, but this Run cannot use its
       // contents to drive other capabilities.
       if (browserRead) allowlist = ['browser_read_public_page'];
+      if (input.web_search) {
+        if (!useR3Context || !allowedTools.has('browser_search_public_web'))
+          throw forbidden('当前 Bot 没有网页搜索权限。');
+        if (feishuUrl) throw validationError('网页搜索不能与飞书文档读取同时使用。');
+        if (!process.env.BROWSER_RUNNER_SOCKET) throw notReady('网页读取服务未配置。');
+        allowlist = ['browser_search_public_web'];
+      }
       const configuredModel = bot.config.model_selection;
       const selected =
         execution === 'harness'
           ? await resolveSelection(client, ownerId, configuredModel ?? undefined)
           : null;
+      if (
+        input.web_search &&
+        (!selected?.has_api_key || !isDeepSeekSearchOrigin(selected.base_url))
+      )
+        throw stateConflict('当前模型接入不支持网页搜索。请在模型设置中检测联网搜索。', {
+          reason: 'WEB_SEARCH_UNSUPPORTED_CONNECTION',
+        });
+      const modelContextPolicy =
+        selected && deps.harness
+          ? {
+              ...deps.harness.contextPolicy,
+              model_window_tokens:
+                selected.context_window_tokens ?? deps.harness.contextPolicy.model_window_tokens,
+              completion_cap:
+                selected.max_output_tokens ?? deps.harness.contextPolicy.completion_cap,
+              model_binding: {
+                ...deps.harness.contextPolicy.model_binding,
+                model: selected.model_id,
+              },
+            }
+          : undefined;
+      const compactCompletionCap = useR3Context
+        ? Math.min(
+            deps.harness!.compactCompletionCap ?? modelContextPolicy!.completion_cap,
+            selected?.max_output_tokens ?? Infinity,
+          )
+        : undefined;
       if (
         input.model_selection &&
         (input.model_selection.provider_id !== selected?.provider_id ||
@@ -543,13 +579,7 @@ export async function startConversationRun(
         ? deps.harness?.autoCompactPolicy
           ? AutoCompactPolicySchema.parse(deps.harness.autoCompactPolicy)
           : (createAutoCompactPolicy(
-              {
-                ...deps.harness!.contextPolicy,
-                model_binding: {
-                  ...deps.harness!.contextPolicy.model_binding,
-                  model: selected!.model_id,
-                },
-              },
+              modelContextPolicy!,
               deps.harness!.autoCompactPlanningTokens,
             ) ?? undefined)
         : undefined;
@@ -678,18 +708,9 @@ export async function startConversationRun(
           })
         : undefined;
       if (selected) await bindRunSelection(client, ownerId, runId, selected);
-      const contextPolicy =
-        execution === 'harness'
-          ? await ensureRunContextPolicy(client, ownerId, runId, {
-              ...deps.harness!.contextPolicy,
-              model_window_tokens:
-                selected!.context_window_tokens ?? deps.harness!.contextPolicy.model_window_tokens,
-              model_binding: {
-                ...deps.harness!.contextPolicy.model_binding,
-                model: selected!.model_id,
-              },
-            })
-          : undefined;
+      const contextPolicy = modelContextPolicy
+        ? await ensureRunContextPolicy(client, ownerId, runId, modelContextPolicy)
+        : undefined;
       await insertAttempt(client, {
         attemptId,
         ownerId,
@@ -698,7 +719,7 @@ export async function startConversationRun(
         ...(ownership ? { leaseToken: ownership.token } : {}),
       });
       const routingPolicy =
-        execution === 'harness' && !feishuDocx && !skill && !browserRead
+        execution === 'harness' && !feishuDocx && !skill && !browserRead && !input.web_search
           ? routingRuntimeOf(deps).policy()
           : null;
       if (routingPolicy)

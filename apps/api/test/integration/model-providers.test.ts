@@ -112,10 +112,21 @@ suite('provider settings', () => {
         'utf8',
       ),
     );
-    expect(
-      (await listProviders(pool, other)).items.find((item) => item.id === legacyProvider)
-        ?.default_model_id,
-    ).toBe('old');
+    // This isolated provider-only fixture also omits unrelated 0039–0045 tables.
+    await pool.query("INSERT INTO schema_migrations(version) VALUES ('0045')");
+    await pool.query(
+      await readFile(
+        new URL('../../../../infra/migrations/0046_model_parameters.sql', import.meta.url),
+        'utf8',
+      ),
+    );
+    const legacy = (await listProviders(pool, other)).items.find(
+      (item) => item.id === legacyProvider,
+    );
+    expect(legacy?.default_model_id).toBe('old');
+    expect(legacy?.model_parameters).toEqual({
+      old: { max_output_tokens: null, image_input: null },
+    });
     expect((await listProviders(pool, other)).default_selection).toEqual({
       provider_id: legacyProvider,
       model_id: 'old',
@@ -127,7 +138,7 @@ suite('provider settings', () => {
     await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
     await admin.end();
   });
-  test('HTTP model windows support create, edit, clearing and owner isolation', async () => {
+  test('HTTP model settings support create, edit, clearing and owner isolation', async () => {
     const provider = await createProvider(pool, owner, 'HTTP windows');
     const actor = {
       ownerId: owner,
@@ -152,29 +163,66 @@ suite('provider settings', () => {
     const post = (suffix: string, body: unknown) =>
       fetch(base + suffix, { method: 'POST', headers, body: JSON.stringify(body) });
     try {
-      let response = await post('', { model_id: 'vendor/model', context_window_tokens: 8192 });
+      let response = await post('', {
+        model_id: 'vendor/model',
+        context_window_tokens: 8192,
+        max_output_tokens: 1024,
+        image_input: true,
+      });
       expect(response.status).toBe(200);
       let body: unknown = await response.json();
       if (!body || typeof body !== 'object' || !('data' in body)) throw new Error('missing data');
-      expect(ProviderViewSchema.parse(body.data).model_context_windows).toEqual({
-        'vendor/model': 8192,
+      const created = ProviderViewSchema.parse(body.data);
+      expect(created.model_context_windows).toEqual({ 'vendor/model': 8192 });
+      expect(created.model_parameters).toEqual({
+        'vendor/model': { max_output_tokens: 1024, image_input: true },
       });
+      expect((await post('', { model_id: 'vendor/model' })).status).toBe(200);
       response = await post('', {
         model_id: 'large',
         context_window_tokens: Number.MAX_SAFE_INTEGER,
+        max_output_tokens: Number.MAX_SAFE_INTEGER,
       });
       body = await response.json();
       if (!body || typeof body !== 'object' || !('data' in body)) throw new Error('missing data');
-      expect(ProviderViewSchema.parse(body.data).model_context_windows.large).toBe(
-        Number.MAX_SAFE_INTEGER,
-      );
+      const withLarge = ProviderViewSchema.parse(body.data);
+      expect(withLarge.model_context_windows.large).toBe(Number.MAX_SAFE_INTEGER);
+      expect(withLarge.model_parameters?.large).toEqual({
+        max_output_tokens: Number.MAX_SAFE_INTEGER,
+        image_input: null,
+      });
       response = await post('/actions/context-window', {
         model_id: 'vendor/model',
         context_window_tokens: 16384,
       });
       body = await response.json();
       if (!body || typeof body !== 'object' || !('data' in body)) throw new Error('missing data');
-      expect(ProviderViewSchema.parse(body.data).model_context_windows['vendor/model']).toBe(16384);
+      const legacyEdit = ProviderViewSchema.parse(body.data);
+      expect(legacyEdit.model_context_windows['vendor/model']).toBe(16384);
+      expect(legacyEdit.model_parameters?.['vendor/model']).toEqual({
+        max_output_tokens: 1024,
+        image_input: true,
+      });
+      response = await post('/actions/context-window', {
+        model_id: 'vendor/model',
+        context_window_tokens: 16384,
+        image_input: false,
+      });
+      expect(response.status).toBe(200);
+      body = await response.json();
+      if (!body || typeof body !== 'object' || !('data' in body)) throw new Error('missing data');
+      expect(ProviderViewSchema.parse(body.data).model_parameters?.['vendor/model']).toEqual({
+        max_output_tokens: 1024,
+        image_input: false,
+      });
+      for (const invalid of [{ max_output_tokens: 0 }, { image_input: 'false' }]) {
+        const invalidResponse = await post('/actions/context-window', {
+          model_id: 'vendor/model',
+          context_window_tokens: 16384,
+          ...invalid,
+        });
+        expect(invalidResponse.status).toBe(400);
+      }
       expect(
         (
           await post('/actions/context-window', {
@@ -196,10 +244,17 @@ suite('provider settings', () => {
       response = await post('/actions/context-window', {
         model_id: 'vendor/model',
         context_window_tokens: null,
+        max_output_tokens: null,
+        image_input: null,
       });
       body = await response.json();
       if (!body || typeof body !== 'object' || !('data' in body)) throw new Error('missing data');
-      expect(ProviderViewSchema.parse(body.data).model_context_windows['vendor/model']).toBeNull();
+      const cleared = ProviderViewSchema.parse(body.data);
+      expect(cleared.model_context_windows['vendor/model']).toBeNull();
+      expect(cleared.model_parameters?.['vendor/model']).toEqual({
+        max_output_tokens: null,
+        image_input: null,
+      });
       expect(
         (
           await post('/actions/context-window', {
@@ -430,7 +485,10 @@ suite('provider settings', () => {
   test('sync merges unique models and retains manual models on failure', async () => {
     const provider = await createProvider(pool, owner, 'Sync');
     await updateProvider(pool, owner, provider.id, { base_url: 'https://example.test/v1' });
-    await addModel(pool, owner, provider.id, 'manual/model', 8192);
+    await addModel(pool, owner, provider.id, 'manual/model', 8192, {
+      max_output_tokens: 1024,
+      image_input: false,
+    });
     const result = await syncModels(pool, owner, provider.id, async () => ({
       data: [{ id: 'remote/model' }, { id: 'remote/model' }, { id: 'manual/model' }],
     }));
@@ -439,6 +497,10 @@ suite('provider settings', () => {
     expect(result.provider.model_context_windows).toEqual({
       'manual/model': 8192,
       'remote/model': null,
+    });
+    expect(result.provider.model_parameters).toEqual({
+      'manual/model': { max_output_tokens: 1024, image_input: false },
+      'remote/model': { max_output_tokens: null, image_input: null },
     });
     await expect(
       syncModels(pool, owner, provider.id, async () => {
@@ -493,7 +555,7 @@ suite('provider settings', () => {
       base_url: 'https://example.test/v1',
       credential: { action: 'replace', api_key: 'first-key' },
     });
-    await addModel(pool, owner, provider.id, 'vendor/model', 16384);
+    await addModel(pool, owner, provider.id, 'vendor/model', 16384, { max_output_tokens: 2048 });
     const runId = randomUUID();
     const client = await pool.connect();
     try {
@@ -503,6 +565,12 @@ suite('provider settings', () => {
         provider_id: provider.id,
         model_id: 'vendor/model',
       });
+      expect(selected).toMatchObject({
+        base_url: 'https://example.test/v1',
+        has_api_key: true,
+        max_output_tokens: 2048,
+      });
+      expect(selected).not.toHaveProperty('credential_ciphertext');
       await bindRunSelection(client, owner, runId, selected);
       await client.query('COMMIT');
       await setModelContextWindow(pool, owner, provider.id, 'vendor/model', 32768);

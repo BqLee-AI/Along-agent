@@ -1,0 +1,29 @@
+{
+  "version": "0046",
+  "tables": [],
+  "columns": [
+    {
+      "table": "model_provider_models",
+      "name": "max_output_tokens",
+      "type": "int8",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "model_provider_models",
+      "name": "image_input",
+      "type": "bool",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "constraints": [
+    {
+      "table": "model_provider_models",
+      "name": "model_provider_models_max_output_tokens_check",
+      "type": "c",
+      "columns": ["max_output_tokens"],
+      "expression": "((max_output_tokens > 0) AND (max_output_tokens <= '9007199254740991'::bigint))"
+    }
+  ]
+}

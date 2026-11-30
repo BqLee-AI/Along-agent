@@ -90,7 +90,7 @@ maybe('harness frozen admission context', () => {
     return { ownerId, conversationId, runId, userMessageId, attemptId };
   }
 
-  it('freezes the selected model window and falls back to the global window when unset', async () => {
+  it('freezes the selected model window and output cap with fallbacks when unset', async () => {
     const pool = database.pool;
     const ownerId = randomUUID();
     await pool.query('INSERT INTO users(id,auth_email) VALUES($1,$2)', [
@@ -102,7 +102,7 @@ maybe('harness frozen admission context', () => {
     await updateProvider(pool, ownerId, provider.id, {
       base_url: 'https://controlled-fixture.invalid/v1',
     });
-    await addModel(pool, ownerId, provider.id, 'bounded', 150);
+    await addModel(pool, ownerId, provider.id, 'bounded', 150, { max_output_tokens: 125 });
     await addModel(pool, ownerId, provider.id, 'unset');
     await setDefault(pool, ownerId, { provider_id: provider.id, model_id: 'bounded' });
     const globalPolicy = createContextPolicy({
@@ -133,13 +133,21 @@ maybe('harness frozen admission context', () => {
     const unset = await start('unset');
     expect(bounded.context?.maxTokens).toBe(8000);
     expect(bounded.context?.contextPolicy?.model_window_tokens).toBe(150);
+    expect(bounded.context?.contextPolicy?.completion_cap).toBe(125);
     expect(unset.context?.contextPolicy?.model_window_tokens).toBe(300);
-    await setModelContextWindow(pool, ownerId, provider.id, 'bounded', 200);
+    expect(unset.context?.contextPolicy?.completion_cap).toBe(100);
+    await setModelContextWindow(pool, ownerId, provider.id, 'bounded', 200, {
+      max_output_tokens: 25,
+    });
     const changed = await start('bounded');
-    await setModelContextWindow(pool, ownerId, provider.id, 'bounded', null);
+    await setModelContextWindow(pool, ownerId, provider.id, 'bounded', null, {
+      max_output_tokens: null,
+    });
     const cleared = await start('bounded');
     expect(cleared.context?.contextPolicy?.model_window_tokens).toBe(300);
+    expect(cleared.context?.contextPolicy?.completion_cap).toBe(100);
     expect(changed.context?.contextPolicy?.model_window_tokens).toBe(200);
+    expect(changed.context?.contextPolicy?.completion_cap).toBe(25);
     const frozen = await readRunContextPolicy(pool, ownerId, bounded.runId);
     expect(frozen).toEqual(bounded.context!.contextPolicy!);
     const meter = () => ({
@@ -157,6 +165,11 @@ maybe('harness frozen admission context', () => {
     };
     expect(await measureSdkContext(request, [], frozen!, meter)).toMatchObject({
       output_ceiling: 40,
+    });
+    expect(
+      await measureSdkContext(request, [], changed.context!.contextPolicy!, meter),
+    ).toMatchObject({
+      output_ceiling: 25,
     });
     expect(
       await measureSdkContext(request, [], unset.context!.contextPolicy!, meter),

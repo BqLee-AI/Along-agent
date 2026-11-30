@@ -1,4 +1,4 @@
-import type { Selection } from './http-gateway';
+import type { Provider as ApiProvider, Selection, TestResult } from './http-gateway';
 import { providerPresets } from './provider-presets';
 
 export interface Provider {
@@ -10,6 +10,7 @@ export interface Provider {
   models: string[];
   defaultModelId: string | null;
   modelContextWindows: Record<string, number | null>;
+  modelParameters: NonNullable<ApiProvider['model_parameters']>;
 }
 
 export interface ProviderDraft {
@@ -86,4 +87,17 @@ export function groupModels(provider: Provider): { group: string; models: string
 export function modelLabel(modelId: string): string {
   const slash = modelId.indexOf('/');
   return slash > 0 ? modelId.slice(slash + 1) : modelId;
+}
+
+export function describeModelTest(result?: TestResult) {
+  const entries = [
+    ['文本流', result?.text_stream],
+    ['工具往返', result?.tool_round_trip],
+    ['用量（usage）', result?.usage],
+  ] as const;
+  return entries.map(([label, check]) => {
+    const verdict =
+      check?.status === 'passed' ? '通过' : check?.status === 'failed' ? '失败' : '未测';
+    return `${label}：${verdict}${check?.latency_ms == null ? '' : ` ${check.latency_ms} ms`}`;
+  });
 }

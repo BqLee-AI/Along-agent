@@ -2,7 +2,17 @@
 
 import { useRef } from 'react';
 import Link from '@/shell/view/workspace-link';
-import { ArrowUp, Bell, Files, MessageSquare, Plus, RefreshCw, Square, X } from 'lucide-react';
+import {
+  ArrowUp,
+  Bell,
+  Files,
+  Globe,
+  MessageSquare,
+  Plus,
+  RefreshCw,
+  Square,
+  X,
+} from 'lucide-react';
 import type { GoalResult } from '@along/contracts';
 import { Dropdown } from '@lorelum/lumen-ui/components/dropdown';
 import { Button } from '@lorelum/lumen-ui/components/button';
@@ -482,6 +492,9 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
   );
 }
 
+const webSearchDisclosure =
+  '发送时，只将本条输入作为查询发送给当前所选模型的 DeepSeek 官方接入，不发送对话历史。中转接入不支持搜索。请勿输入敏感信息。';
+
 export function TaskComposer({ task, botName }: { task: ConversationTask; botName: string }) {
   const workspace = task.workspaces.find((item) => item.workspace_id === task.workspaceId);
   const textarea = useComposerDisplay(task.input);
@@ -499,16 +512,18 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
     : task.eligibility.allowed && !(task.ambiguousProposal && !task.foldChoice);
   const canStop = task.streaming || task.run?.status === 'running';
   const blockedReason = command
-    ? task.compactAvailable
-      ? null
-      : '当前压缩请求尚不可提交。'
+    ? task.webSearch
+      ? '请先关闭「搜索网页」，再执行压缩命令。'
+      : task.compactAvailable
+        ? null
+        : '当前压缩请求尚不可提交。'
     : (composerBlockedReason({
         effectsUnknown: task.effectsUnknown,
         reading: task.reading,
         run: task.run,
         runs: task.runs,
         ambiguous: Boolean(task.ambiguousProposal && !task.foldChoice),
-        active: task.active || Boolean(task.skill && task.intent === 'reminder'),
+        active: task.active || task.webSearch || Boolean(task.skill && task.intent === 'reminder'),
         eligibilityReason: task.eligibility.reason,
       }) ?? task.fileBlockedReason);
   return (
@@ -636,6 +651,28 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
           if (allowed) void task.send();
         }}
       >
+        {task.webSearch ? (
+          <div className="flex shrink-0 flex-wrap items-center gap-x-2 px-1 pb-1">
+            <span className="inline-flex items-center gap-2 px-1 text-sm font-medium text-brand-ink">
+              <Globe className="size-4" aria-hidden="true" />
+              搜索网页已开启
+              <Button
+                type="button"
+                variant="clear"
+                color="default"
+                size="icon"
+                disabled={task.active}
+                aria-label="关闭搜索网页"
+                onClick={() => task.setWebSearch(false)}
+              >
+                <X aria-hidden="true" />
+              </Button>
+            </span>
+            <p id="task-web-search-note" className="px-1 text-xs leading-5 text-muted-foreground">
+              {webSearchDisclosure}
+            </p>
+          </div>
+        ) : null}
         {task.files.length ? (
           <ul
             aria-label="待发送文件"
@@ -857,7 +894,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
               variant="glass"
               color="default"
               aria-pressed={task.clarificationReply}
-              disabled={task.active}
+              disabled={task.active || task.webSearch}
               onClick={() => task.setClarificationReply(!task.clarificationReply)}
             >
               补充上一个问题
@@ -919,6 +956,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
             >
               <Dropdown.Item
                 className="min-h-8 max-lg:min-h-11 gap-3"
+                disabled={task.webSearch}
                 onClick={() => fileInput.current?.click()}
               >
                 <Files className="size-4" aria-hidden="true" />
@@ -940,15 +978,32 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
                   <Dropdown.Item
                     key={value}
                     className="min-h-8 max-lg:min-h-11 gap-3"
+                    disabled={task.webSearch && value !== 'chat'}
                     onClick={() => task.setIntent(value)}
                   >
                     <Icon className="size-4" aria-hidden="true" />
                     {label}
                   </Dropdown.Item>
                 ))}
+              {task.webSearchAllowed && !task.webSearch ? (
+                <>
+                  <Dropdown.Separator />
+                  <Dropdown.Item
+                    className="min-h-8 max-lg:min-h-11 gap-3"
+                    disabled={!task.webSearchAvailable}
+                    onClick={() => task.setWebSearch(true)}
+                  >
+                    <Globe className="size-4 shrink-0" aria-hidden="true" />
+                    <span className="max-w-52">
+                      搜索网页
+                      <span className="block text-xs leading-5">{webSearchDisclosure}</span>
+                    </span>
+                  </Dropdown.Item>
+                </>
+              ) : null}
               <Dropdown.Separator />
               <p className="max-w-52 px-3 py-2 text-xs leading-5 text-muted-foreground">
-                公开检索可能使用从问题提取的搜索词，请勿输入敏感信息。
+                搜索公开文档可能使用从问题提取的搜索词，请勿输入敏感信息。
               </p>
             </Dropdown.Content>
           </Dropdown>
@@ -971,7 +1026,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
             }
             value={task.input}
             disabled={task.sendUncertain || task.admitting}
-            aria-describedby={`task-ai-note${blockedReason ? ' task-send-reason' : ''}${task.intent === 'reminder' ? ' task-help' : ''}${task.error ? ' task-form-error' : ''}`}
+            aria-describedby={`task-ai-note${blockedReason ? ' task-send-reason' : ''}${task.webSearch ? ' task-web-search-note' : ''}${task.intent === 'reminder' ? ' task-help' : ''}${task.error ? ' task-form-error' : ''}`}
             onChange={(event) => task.setInput(event.target.value)}
             onCompositionStart={() => {
               composing.current = true;

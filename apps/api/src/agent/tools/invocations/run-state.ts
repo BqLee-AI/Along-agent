@@ -32,7 +32,9 @@ export function hasBlockingInvocationFailure(row: RunInvocationState): boolean {
     (row.outcome_kind === 'failed' &&
       !(
         row.state === 'completed' &&
-        (row.tool_id === 'learn_docs_search' || row.tool_id === 'browser_read_public_page')
+        (row.tool_id === 'learn_docs_search' ||
+          row.tool_id === 'browser_read_public_page' ||
+          row.tool_id === 'browser_search_public_web')
       ))
   );
 }

@@ -31,13 +31,21 @@ export const ProviderTestSchema = ProviderConnectionTestSchema.extend({
 export const ProviderConnectionTestResultSchema = z
   .object({ status: z.literal('passed'), latency_ms: z.number().nonnegative() })
   .strict();
-const contextWindowTokens = z.number().int().positive().safe().nullable();
+const tokenLimit = z.number().int().positive().safe().nullable();
+const modelParameters = z
+  .object({ max_output_tokens: tokenLimit, image_input: z.boolean().nullable() })
+  .strict();
+const modelParameterUpdates = modelParameters.partial().shape;
 export const ProviderModelSchema = z.object({ model_id: modelId }).strict();
 export const ProviderModelCreateSchema = z
-  .object({ model_id: modelId, context_window_tokens: contextWindowTokens.optional() })
+  .object({
+    model_id: modelId,
+    context_window_tokens: tokenLimit.optional(),
+    ...modelParameterUpdates,
+  })
   .strict();
 export const ProviderModelContextWindowSchema = z
-  .object({ model_id: modelId, context_window_tokens: contextWindowTokens })
+  .object({ model_id: modelId, context_window_tokens: tokenLimit, ...modelParameterUpdates })
   .strict();
 export const ProviderDefaultSchema = z
   .object({ selection: ModelSelectionSchema.nullable() })
@@ -54,7 +62,8 @@ export const ProviderViewSchema = z
     key_hint: z.null(),
     default_model_id: modelId.nullable(),
     models: z.array(modelId),
-    model_context_windows: z.record(z.string(), contextWindowTokens),
+    model_context_windows: z.record(z.string(), tokenLimit),
+    model_parameters: z.record(z.string(), modelParameters).optional(),
   })
   .strict();
 export const ProviderListSchema = z
@@ -85,6 +94,10 @@ export const ProviderTestResultSchema = z
       .strict(),
   })
   .strict();
+export const ProviderWebSearchTestResultSchema = z.strictObject({
+  status: z.enum(['passed', 'failed', 'unsupported']),
+});
+export type ProviderWebSearchTestResult = z.infer<typeof ProviderWebSearchTestResultSchema>;
 export type ModelSelection = z.infer<typeof ModelSelectionSchema>;
 export type ProviderUpdate = z.infer<typeof ProviderUpdateSchema>;
 export type ProviderConnectionTest = z.infer<typeof ProviderConnectionTestSchema>;

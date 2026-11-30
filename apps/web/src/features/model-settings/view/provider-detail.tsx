@@ -28,6 +28,7 @@ import { Toast, useToastManager } from '@lorelum/lumen-ui/components/toast';
 import { ErrorNotice } from '@/shared/ui/page';
 import {
   canSetDefault,
+  describeModelTest,
   groupModels,
   isConfigured,
   modelLabel,
@@ -48,6 +49,7 @@ function FieldError({ id, message }: { id: string; message?: string }) {
 
 function ModelList({ provider, vm }: { provider: Provider; vm: Vm }) {
   const [panel, setPanel] = useState<{ modelId: string | null } | null>(null);
+  const modelId = panel?.modelId ?? null;
   const [closed, setClosed] = useState<Record<string, boolean>>({});
   const groups = groupModels(provider);
   const defaultOptions = provider.models.map((model) => ({ value: model, label: model }));
@@ -196,12 +198,22 @@ function ModelList({ provider, vm }: { provider: Provider; vm: Vm }) {
       )}
       {panel ? (
         <ModelPanel
-          key={panel.modelId ?? 'new'}
+          key={modelId ?? 'new'}
           provider={provider}
-          modelId={panel.modelId}
+          modelId={modelId}
           working={vm.working}
           error={vm.notice?.kind === 'failed' ? vm.notice.message : null}
-          onSave={panel.modelId ? vm.updateModel : vm.addModel}
+          tests={
+            modelId === null
+              ? null
+              : {
+                  model: vm.modelTests[modelId],
+                  webSearch: vm.webSearchTests?.[modelId],
+                  runModel: () => void vm.runModelTest(modelId),
+                  runWebSearch: () => void vm.runWebSearchTest(modelId),
+                }
+          }
+          onSave={modelId === null ? vm.addModel : vm.updateModel}
           onClose={() => setPanel(null)}
         />
       ) : null}
@@ -244,22 +256,14 @@ function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm })
     for (const [id, test] of Object.entries(vm.modelTests)) {
       if (before.models[id] === test) continue;
       if (test.kind === 'ok') {
-        const entries = [
-          ['文本／流', test.result.text_stream],
-          ['工具往返', test.result.tool_round_trip],
-          ['用量', test.result.usage],
-        ] as const;
-        const complete = entries.every(([, result]) => result.status === 'passed');
-        const description = entries
-          .map(
-            ([label, result]) =>
-              `${label} ${result.status === 'passed' ? '通过' : result.status === 'failed' ? '失败' : '未测试'}${result.latency_ms === null ? '' : ` ${result.latency_ms} ms`}`,
-          )
-          .join(' · ');
+        const complete =
+          test.result.text_stream.status === 'passed' &&
+          test.result.tool_round_trip.status === 'passed' &&
+          test.result.usage.status === 'passed';
         toast.add({
           type: complete ? 'success' : 'warning',
           title: `${id} 检测${complete ? '通过' : '未全部通过'}`,
-          description,
+          description: describeModelTest(test.result).join(' · '),
         });
       } else if (test.kind === 'failed') {
         toast.add({
