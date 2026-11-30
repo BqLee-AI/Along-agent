@@ -12,6 +12,7 @@ export {
   ProviderViewSchema,
   ProviderListSchema,
   ProviderTestResultSchema,
+  ProviderWebSearchTestResultSchema,
   ProviderConnectionTestResultSchema,
   ModelSelectionSchema,
 } from '@along/contracts';

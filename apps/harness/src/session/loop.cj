@@ -9,7 +9,8 @@ import stdx.encoding.json.*
 extend Harness {
     func isRecoverablePublicReadFailure(name: String, status: String): Bool {
         return delegated && status == "failed" &&
-            (name == "learn_docs_search" || (name == "browser_read_public_page" && pipe.protocol == "harness/v8"))
+            (name == "learn_docs_search" || (pipe.protocol == "harness/v8" &&
+                (name == "browser_read_public_page" || name == "browser_search_public_web")))
     }
 
     protected func loop(): Unit {

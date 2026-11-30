@@ -7,7 +7,10 @@ export type ModelSelection = { provider_id: string; model_id: string };
 export type ResolvedSelection = ModelSelection & {
   provider_name: string;
   version_id: string;
+  base_url: string;
+  has_api_key: boolean;
   context_window_tokens: number | null;
+  max_output_tokens: number | null;
 };
 export type RunSelectionView = ModelSelection & { state: 'available'; provider_name: string };
 
@@ -38,8 +41,10 @@ export async function resolveSelection(
     deleted_at: Date | null;
     current_version_id: string;
     base_url: string;
+    has_api_key: boolean;
   }>(
-    `SELECT p.owner_id, p.name, p.enabled, p.deleted_at, p.current_version_id, v.base_url
+    `SELECT p.owner_id, p.name, p.enabled, p.deleted_at, p.current_version_id, v.base_url,
+            v.credential_ciphertext IS NOT NULL AS has_api_key
        FROM model_providers p JOIN model_provider_versions v ON v.id = p.current_version_id
       WHERE p.id = $1 FOR UPDATE OF p`,
     [selected.provider_id],
@@ -47,17 +52,25 @@ export async function resolveSelection(
   const row = provider.rows[0];
   if (!row || row.deleted_at) throw notFound('provider not found');
   if (row.owner_id !== ownerId) throw forbidden();
-  const model = await client.query<{ context_window_tokens: number | null }>(
-    'SELECT context_window_tokens::float8 AS context_window_tokens FROM model_provider_models WHERE provider_id = $1 AND model_id = $2',
+  const model = await client.query<{
+    context_window_tokens: number | null;
+    max_output_tokens: number | null;
+  }>(
+    `SELECT context_window_tokens::float8 AS context_window_tokens,
+            max_output_tokens::float8 AS max_output_tokens
+       FROM model_provider_models WHERE provider_id = $1 AND model_id = $2`,
     [selected.provider_id, selected.model_id],
   );
-  if (!row.enabled || !row.base_url || !model.rowCount)
+  const parameters = model.rows[0];
+  if (!row.enabled || !row.base_url || !parameters)
     throw stateConflict('model selection unavailable');
   return {
     ...selected,
     provider_name: row.name,
     version_id: row.current_version_id,
-    context_window_tokens: model.rows[0]!.context_window_tokens,
+    base_url: row.base_url,
+    has_api_key: row.has_api_key,
+    ...parameters,
   };
 }
 

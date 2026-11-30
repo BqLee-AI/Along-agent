@@ -18,6 +18,27 @@ const unavailable: ToolResult = {
   error: { code: 'BROWSER_READ_UNAVAILABLE', message: '未能读取公开网页。' },
 };
 
+export async function readPublicPage(socket: string, url: string, signal: AbortSignal) {
+  try {
+    const response = await fetch('http://browser-runner/read', {
+      unix: socket,
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url }),
+      signal,
+      redirect: 'error',
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return null;
+    }
+    const parsed = BrowserReadPublicPagePayloadSchema.safeParse(await response.json());
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function invokeBrowserRead(pool: Pool, ctx: ToolContext, input: InvocationInput) {
   const socket = process.env.BROWSER_RUNNER_SOCKET;
   const args = TOOL_INPUT_SCHEMAS.browser_read_public_page.safeParse(input.args);
@@ -49,30 +70,14 @@ export async function invokeBrowserRead(pool: Pool, ctx: ToolContext, input: Inv
       const dispatch = await withRunTransaction(pool, ctx.ownership, async (client) => {
         if (!(await authorized(client))) return null;
         signal.throwIfAborted();
-        return {
-          response: fetch('http://browser-runner/read', {
-            unix: socket,
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(args.data),
-            signal,
-            redirect: 'error',
-          }).catch(() => null),
-        };
+        return { response: readPublicPage(socket, args.data.url, signal) };
       }).catch((error: unknown) => {
         if (signal.aborted) return { response: Promise.resolve(null) };
         throw error;
       });
       if (!dispatch) return denied;
-      const response = await dispatch.response;
-      if (!response?.ok) {
-        await response?.body?.cancel().catch(() => undefined);
-        return unavailable;
-      }
-      const parsed = BrowserReadPublicPagePayloadSchema.safeParse(
-        await response.json().catch(() => null),
-      );
-      return parsed.success ? { status: 'ok', result: parsed.data } : unavailable;
+      const page = await dispatch.response;
+      return page ? { status: 'ok', result: page } : unavailable;
     },
     async (client) => {
       if (!(await authorized(client))) return denied;

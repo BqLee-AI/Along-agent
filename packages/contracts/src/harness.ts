@@ -255,9 +255,8 @@ export const LearnDocsSearchPayloadSchema = z
   });
 export type LearnDocsSearchPayload = z.infer<typeof LearnDocsSearchPayloadSchema>;
 
-export const BrowserReadPublicPagePayloadSchema = z
+const PublicWebPageSchema = z
   .object({
-    kind: z.literal('browser_read_public_page'),
     url: boundedUtf8(2048).refine((value) => {
       try {
         const url = new URL(value);
@@ -271,7 +270,34 @@ export const BrowserReadPublicPagePayloadSchema = z
     truncated: z.boolean(),
   })
   .strict();
+
+export const BrowserReadPublicPagePayloadSchema = PublicWebPageSchema.extend({
+  kind: z.literal('browser_read_public_page'),
+});
 export type BrowserReadPublicPagePayload = z.infer<typeof BrowserReadPublicPagePayloadSchema>;
+
+export const PublicWebSearchQuerySchema = z
+  .string()
+  .trim()
+  .regex(/^[^\uD800-\uDFFF]{1,128}$/u);
+export const BrowserSearchPublicWebPayloadSchema = z
+  .object({
+    kind: z.literal('browser_search_public_web'),
+    items: z
+      .array(
+        z
+          .object({
+            url: PublicWebPageSchema.shape.url,
+            title: PublicWebPageSchema.shape.title,
+            snippet: boundedUtf8(1024),
+            page: PublicWebPageSchema.nullable(),
+          })
+          .strict(),
+      )
+      .max(3),
+  })
+  .strict();
+export type BrowserSearchPublicWebPayload = z.infer<typeof BrowserSearchPublicWebPayloadSchema>;
 
 export const HarnessToolPayloadSchema = z.union([
   z
@@ -417,6 +443,7 @@ export const HarnessToolPayloadSchema = z.union([
   feishuDocxReadSchema,
   LearnDocsSearchPayloadSchema,
   BrowserReadPublicPagePayloadSchema,
+  BrowserSearchPublicWebPayloadSchema,
   taskCreatedSchema,
   z.object({ kind: z.literal('effect_evidence'), evidence_ref: small }).strict(),
   z

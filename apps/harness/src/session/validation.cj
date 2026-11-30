@@ -108,6 +108,9 @@ extend Harness {
         if (toolId == "feishu_docx_read") { require(tools.contains(toolId) && view == "full") }
         if (toolId == "learn_docs_search") { require(view == "full") }
         if (toolId == "browser_read_public_page") { require(tools.contains(toolId) && view == "full") }
+        if (toolId == "browser_search_public_web" || tools.contains("browser_search_public_web")) {
+            require(toolId == "browser_search_public_web" && tools.contains(toolId) && view == "full")
+        }
         if (view == "full") {
             keys(o, ["view", "invocation_id", "tool_id", "result"])
             resultCheck(field(o, "result"), false, "", toolId)
@@ -262,9 +265,68 @@ extend Harness {
             require(bytes <= 65536)
         }
     }
+    func publicSearchUrlCheck(value: JsonValue): Unit {
+        let url = value.asString().getValue()
+        let prefix = "https://"
+        require(url.size > prefix.size && url.size <= 2048 && url.startsWith(prefix))
+        var authorityEnd = prefix.size
+        while (authorityEnd < url.size) {
+            let b = url[authorityEnd]
+            if (b == b'/' || b == b'?' || b == b'#') { break }
+            require(b != b'@')
+            authorityEnd++
+        }
+        require(authorityEnd > prefix.size)
+        // Search and render emit normalized URLs with no explicit port. A
+        // bracketed IPv6 host may contain colons, but a DNS host may not.
+        if (url[prefix.size] == b'[') {
+            require(authorityEnd > prefix.size + 2 && url[authorityEnd - 1] == b']')
+            var colon = false
+            for (i in prefix.size + 1..authorityEnd - 1) {
+                let b = url[i]
+                require(b == b':' || (b >= b'0' && b <= b'9') || (b >= b'a' && b <= b'f'))
+                if (b == b':') { colon = true }
+            }
+            require(colon)
+        } else {
+            for (i in prefix.size..authorityEnd) {
+                let b = url[i]
+                require(b != b':' && b != b'[' && b != b']' && b != b'<' && b != b'>' &&
+                    b != b'^' && b != b'|' && b != b'%')
+            }
+        }
+        for (r in url.runes()) {
+            let code = UInt32(r)
+            require(code > 0x20 && code != 0x5C && code != 0x7F && !learnWhitespace(code))
+        }
+    }
+    func publicSearchCheck(payload: JsonObject): Unit {
+        keys(payload, ["kind", "items"])
+        let items = field(payload, "items").asArray()
+        require(items.size() <= 3)
+        for (value in items.getItems()) {
+            let item = value.asObject()
+            keys(item, ["url", "title", "snippet", "page"])
+            publicSearchUrlCheck(field(item, "url"))
+            require(field(item, "title").asString().getValue().size <= 512)
+            require(field(item, "snippet").asString().getValue().size <= 1024)
+            let page = field(item, "page")
+            if (!isNull(page)) {
+                let read = page.asObject()
+                keys(read, ["url", "title", "text", "truncated"])
+                publicSearchUrlCheck(field(read, "url"))
+                require(field(read, "title").asString().getValue().size <= 512)
+                let content = field(read, "text").asString().getValue()
+                require(content.size > 0 && content.size <= 12000)
+                field(read, "truncated").asBool()
+            }
+        }
+    }
     func resultCheck(v: JsonValue, outcome: Bool, id: String, toolId: String): Unit {
         if (toolId == "feishu_docx_read" || toolId == "learn_docs_search") { require(delegated) }
-        if (toolId == "browser_read_public_page") { require(delegated && pipe.protocol == "harness/v8") }
+        if (toolId == "browser_read_public_page" || toolId == "browser_search_public_web") {
+            require(delegated && pipe.protocol == "harness/v8")
+        }
         let o = v.asObject()
         let status = str(field(o, "status"), 16)
         require(status == "ok" || status == "denied" || status == "failed" || status == "unknown")
@@ -296,7 +358,13 @@ extend Harness {
                 field(payload, "truncated").asBool()
                 return
             }
-            require(toolId != "feishu_docx_read" && toolId != "learn_docs_search" && toolId != "browser_read_public_page")
+            if (kind == "browser_search_public_web") {
+                require(toolId == "browser_search_public_web")
+                publicSearchCheck(payload)
+                return
+            }
+            require(toolId != "feishu_docx_read" && toolId != "learn_docs_search" &&
+                toolId != "browser_read_public_page" && toolId != "browser_search_public_web")
             if (kind == "timezone_setting") {
                 keys(payload, ["kind", "timezone_id", "previous_timezone_id", "alias_version"])
                 for (name in ["timezone_id", "previous_timezone_id"]) {

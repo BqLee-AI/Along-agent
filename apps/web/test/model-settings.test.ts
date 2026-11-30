@@ -9,6 +9,8 @@ import {
   syncModels,
   testConnection,
   testModel,
+  testWebSearch,
+  updateModelSettings,
   updateProvider,
   type Provider,
 } from '../src/features/model-settings/model/http-gateway';
@@ -137,15 +139,50 @@ describe('model settings HTTP contract', () => {
     installFetch(null, 409);
     await expect(testConnection(provider.id, draft)).rejects.toThrow('配置已变化');
   });
-  it('uses saved configuration for sync and preserves opaque IDs in request bodies', async () => {
+  it('probes only saved search integration independently of draft credentials and model tests', async () => {
+    for (const status of ['passed', 'failed', 'unsupported'] as const) {
+      const calls = installFetch({ status });
+      expect(await testWebSearch(provider.id, 'vendor/model')).toEqual({ status });
+      expect(calls[1]?.url).toBe(`/api/v1/model-providers/${provider.id}/actions/test-web-search`);
+      expect(new Headers(calls[1]?.init?.headers).get('x-csrf-token')).toBe('csrf');
+      expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({ model_id: 'vendor/model' });
+    }
+    installFetch({ status: 'not_tested' });
+    await expect(testWebSearch(provider.id, 'vendor/model')).rejects.toThrow();
+  });
+  it('uses saved configuration for sync and preserves opaque IDs and model settings in request bodies', async () => {
     const syncCalls = installFetch({ provider, added_model_ids: ['vendor/model'] });
     await syncModels(provider.id);
     expect(JSON.parse(String(syncCalls[1]?.init?.body))).toEqual({});
-    const calls = installFetch(provider);
-    await addModel(provider.id, 'vendor/model', null);
+    const settings = {
+      context_window_tokens: 32_768,
+      max_output_tokens: 1_024,
+      image_input: false,
+    };
+    const saved = {
+      ...provider,
+      model_context_windows: { 'vendor/model': settings.context_window_tokens },
+      model_parameters: {
+        'vendor/model': { max_output_tokens: settings.max_output_tokens, image_input: false },
+      },
+    };
+    const calls = installFetch(saved);
+    expect(await addModel(provider.id, 'vendor/model', settings)).toEqual(saved);
+    expect(calls[1]?.url).toEndWith('/models');
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({
+      model_id: 'vendor/model',
+      ...settings,
+    });
+    const cleared = { context_window_tokens: null, max_output_tokens: null, image_input: null };
+    await updateModelSettings(provider.id, 'vendor/model', cleared);
+    expect(calls[3]?.url).toEndWith('/models/actions/context-window');
+    expect(JSON.parse(String(calls[3]?.init?.body))).toEqual({
+      model_id: 'vendor/model',
+      ...cleared,
+    });
     await removeModel(provider.id, 'vendor/model');
-    expect(calls[3]?.url).toEndWith('/models/actions/remove');
-    expect(JSON.parse(String(calls[3]?.init?.body))).toEqual({ model_id: 'vendor/model' });
+    expect(calls[5]?.url).toEndWith('/models/actions/remove');
+    expect(JSON.parse(String(calls[5]?.init?.body))).toEqual({ model_id: 'vendor/model' });
   });
   it('sets and clears a provider default with the provider write route', async () => {
     const updated = { ...provider, default_model_id: 'vendor/model' };
@@ -185,6 +222,7 @@ describe('model settings form helpers', () => {
     models: ['a/one', 'a/two', 'plain'],
     defaultModelId: null,
     modelContextWindows: {},
+    modelParameters: {},
   };
 
   it('finds presets by alias and excludes providers already added', () => {

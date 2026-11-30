@@ -63,6 +63,14 @@ suite('draft model provider probe', () => {
         'utf8',
       ),
     );
+    // This isolated provider-only fixture also omits unrelated 0039–0045 tables.
+    await pool.query("INSERT INTO schema_migrations(version) VALUES ('0045')");
+    await pool.query(
+      await readFile(
+        new URL('../../../../infra/migrations/0046_model_parameters.sql', import.meta.url),
+        'utf8',
+      ),
+    );
   });
   afterAll(async () => {
     delete process.env.MODEL_PROVIDER_ENCRYPTION_KEY;

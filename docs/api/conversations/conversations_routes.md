@@ -57,6 +57,7 @@ Bot 配置字段为 `name`、`introduction`、`role`、`instructions`、`model_s
 - `card_ref`：可选，围绕某卡片追问时带；服务端只做关联，不做授权旁路。
 - `raw_text`：用户原话，按不可信输入解析，原样进回显引用。
 - `files` 可选。普通 `delegation/1` Harness 消息可随指令提交 1–5 项 `{name,text}`。文件正文作为分析数据随消息保存并参与幂等校验，序列化后的完整消息上限为 20,000 字符。带文件的 Run 使用只读工具范围，不接纳目录绑定、运行澄清引用、飞书读取或 Microsoft Learn 搜索。
+- `web_search: true`：仅用于显式 `delegation/1` 的独立公开查询，去除首尾空白后长度为 1–128 个 Unicode 字符。不能与附件、工作区选择、新闻简报、卡片、飞书读取或澄清续接合用。Bot 须单独获得网页搜索授权（否则 403）；没有浏览器服务返回 503，已选模型不是带凭据的 DeepSeek 官方接入返回 409。模式参与幂等，不会在旧请求重放时重新搜索。详见[网页搜索指南](../../guides/browser-runner.md#按主题搜索网页)。
 - `execution`：可选 `business | harness`，省略为兼容的确定性业务。harness 明确进入正式仓颉，`mode=chat` 不作隐式分派；缺实际依赖在任何新写入/SSE 前503 `HARNESS_UNAVAILABLE`，不自动改走 TS/fixture。
 - Web 默认 Agent 对话显式传 `execution:'harness',authorization_revision:'delegation/1'`；提醒快捷入口仍为 business，资料快捷入口传 harness 与显式 `workspace_id`，均保持 legacy。HTTP 省略 execution 的默认值不变。
 - `authorization_revision`：可选，唯一值 `delegation/1`；必须显式 `execution:'harness'` 且省略单数 `workspace_id`，否则400。省略按 legacy 合同执行，不能从部署、wire 或历史推断升级。实际工具以该 Run 冻结 allowlist 和资源为准。

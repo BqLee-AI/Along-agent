@@ -90,6 +90,32 @@ test('provider model windows are nullable positive integers and create differs f
   expect(
     ProviderViewSchema.safeParse({ ...provider, model_context_windows: undefined }).success,
   ).toBe(false);
+  expect(ProviderViewSchema.parse(provider).model_parameters).toBeUndefined();
+  const model_parameters = { x: { max_output_tokens: 768, image_input: null } };
+  expect(ProviderViewSchema.parse({ ...provider, model_parameters }).model_parameters).toEqual(
+    model_parameters,
+  );
+  expect(
+    ProviderViewSchema.safeParse({ ...provider, model_parameters: { x: { image_input: true } } })
+      .success,
+  ).toBe(false);
+});
+
+test('provider model settings distinguish absent, null, and explicit values', () => {
+  const legacy = { model_id: 'x', context_window_tokens: null };
+  for (const schema of [ProviderModelCreateSchema, ProviderModelContextWindowSchema]) {
+    expect(schema.parse(legacy)).toEqual(legacy);
+    const settings = { ...legacy, max_output_tokens: Number.MAX_SAFE_INTEGER, image_input: false };
+    expect(schema.parse(settings)).toEqual(settings);
+    const cleared = { ...legacy, max_output_tokens: null, image_input: null };
+    expect(schema.parse(cleared)).toEqual(cleared);
+    for (const invalid of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '1024']) {
+      expect(schema.safeParse({ ...legacy, max_output_tokens: invalid }).success).toBe(false);
+    }
+    for (const invalid of [0, 'false', {}]) {
+      expect(schema.safeParse({ ...legacy, image_input: invalid }).success).toBe(false);
+    }
+  }
 });
 
 test('provider default model contract requires a nullable model id and rejects extra fields', () => {

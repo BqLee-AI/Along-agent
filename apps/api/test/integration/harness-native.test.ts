@@ -11,6 +11,7 @@ import type { Server } from 'node:http';
 import { z } from 'zod';
 import {
   BrowserReadPublicPagePayloadSchema,
+  BrowserSearchPublicWebPayloadSchema,
   HARNESS_PROTOCOL_VERSION,
   HarnessStartSchema,
   HarnessApprovalDecisionSchema,
@@ -24,7 +25,7 @@ import { handleRequest } from '../helpers/http-app.js';
 import { createLocalFixtureModelTransport } from '../helpers/local-fixture-model.js';
 import { runNativeHarness } from '../../src/agent/harness/harness-process.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
-import { measureSdkContext } from '../../src/features/model-providers/public.js';
+import { listProviders, measureSdkContext } from '../../src/features/model-providers/public.js';
 import { seedAdmittedSession as seedSession } from './setup.js';
 import { createIntegrationDatabase, databaseUrl, type IntegrationDatabase } from './setup.js';
 import {
@@ -103,6 +104,13 @@ const browserObservation = z.object({
     z.object({ status: z.literal('failed'), error: z.object({ code: z.string() }) }),
   ]),
 });
+const searchObservation = z.object({
+  tool_id: z.literal('browser_search_public_web'),
+  result: z.discriminatedUnion('status', [
+    z.object({ status: z.literal('ok'), result: BrowserSearchPublicWebPayloadSchema }),
+    z.object({ status: z.literal('failed'), error: z.object({ code: z.string() }) }),
+  ]),
+});
 
 maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', () => {
   let database: IntegrationDatabase;
@@ -143,6 +151,36 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         const requests = modelRequests.get(id) ?? [];
         requests.push(body);
         modelRequests.set(id, requests);
+        if (kind === 'websearch' || kind === 'websearchfailure') {
+          const observed = findModelObservation(body.messages, searchObservation)?.result;
+          const source = observed?.status === 'ok' ? observed.result.items[0]?.page : null;
+          const call =
+            requests.length === 1
+              ? { name: 'browser_search_public_web', arguments: '{}' }
+              : {
+                  name: 'finish_goal',
+                  arguments: JSON.stringify({
+                    status: source ? 'completed' : 'blocked',
+                    outcomes: [
+                      {
+                        description: '查询公网来源',
+                        status: source ? 'achieved' : 'blocked',
+                        receipt_refs: [],
+                      },
+                    ],
+                    clarification: null,
+                    answer: source ? `${source.text} [来源](${source.url})` : '未能核实公开来源。',
+                  }),
+                };
+          sendModelSse(res, {
+            message: {
+              content: null,
+              tool_calls: [{ id: `web-${requests.length}`, type: 'function', function: call }],
+            },
+            usage: { total_tokens: 5 },
+          });
+          return;
+        }
         if (kind === 'browser' || kind === 'browserinvented' || kind === 'browserdisabled') {
           const observation = findModelObservation(body.messages, browserObservation);
           const allowed = body.tools?.some(
@@ -724,6 +762,199 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
       browserRunDriver = undefined;
       if (original === undefined) delete process.env.BROWSER_RUNNER_SOCKET;
       else process.env.BROWSER_RUNNER_SOCKET = original;
+      await runner.stop(true);
+      await rm(socketRoot, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('searches only an explicitly requested public topic and gives native the actual page and snippet-only fallback', async () => {
+    const socketRoot = await mkdtemp(join(tmpdir(), 'along-search-'));
+    const socket = join(socketRoot, 'runner.sock');
+    const originalSocket = process.env.BROWSER_RUNNER_SOCKET;
+    const originalKey = process.env.MODEL_PROVIDER_ENCRYPTION_KEY;
+    const originalFetch = globalThis.fetch;
+    const sentQueries: string[] = [];
+    const fetchedPages: unknown[] = [];
+    const runner = Bun.serve({
+      unix: socket,
+      async fetch(request) {
+        const { url } = z.object({ url: z.string() }).parse(await request.json());
+        fetchedPages.push(url);
+        if (url !== 'https://example.com/a') return new Response(null, { status: 415 });
+        return Response.json({
+          kind: 'browser_read_public_page',
+          url: 'https://example.com/final',
+          title: 'Verified source',
+          text: 'A fact present only in the page.',
+          truncated: false,
+        });
+      },
+    });
+    process.env.BROWSER_RUNNER_SOCKET = socket;
+    process.env.MODEL_PROVIDER_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
+    globalThis.fetch = Object.assign(
+      async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        if (!(input instanceof URL) || input.href !== 'https://api.deepseek.com/v1/tools/search')
+          return originalFetch(input, init);
+        expect(init?.method).toBe('POST');
+        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-search-key');
+        const { query } = z.object({ query: z.string() }).parse(JSON.parse(String(init?.body)));
+        sentQueries.push(query);
+        if (query.includes(':websearchfailure')) return new Response(null, { status: 429 });
+        return Response.json({
+          results: [
+            { url: 'http://example.com/cleartext', title: 'Excluded', snippet: 'No' },
+            { url: 'https://example.com/a', title: 'A search title', snippet: 'Search preview' },
+            { url: 'https://example.com/a#same', title: 'Duplicate', snippet: 'No' },
+            {
+              url: 'https://example.com/b',
+              title: 'Preview only',
+              snippet: 'Unable to open this page',
+            },
+          ],
+        });
+      },
+      { preconnect: originalFetch.preconnect },
+    );
+    browserRunDriver = createRunDriver(database.pool);
+    try {
+      const { headers, conversationId, session } = await actor();
+      const provider = (await listProviders(database.pool, session.userId)).items[0]!;
+      const providerPath = `/api/v1/model-providers/${provider.id}`;
+      const probe = async () => {
+        const response = await post(
+          `${providerPath}/actions/test-web-search`,
+          { model_id: 'fixture-transport-only' },
+          headers,
+        );
+        expect(response.status).toBe(200);
+        return response.json();
+      };
+      expect(await probe()).toMatchObject({ data: { status: 'unsupported' } });
+      const id = randomUUID();
+      const payload = {
+        ...input(conversationId, id, 'websearch'),
+        authorization_revision: 'delegation/1',
+        raw_text: `nativeCase:${id}:websearch public topic`,
+        web_search: true,
+      };
+      expect((await post('/api/v1/conversations/messages', payload, headers)).status).toBe(403);
+      expect(sentQueries).toEqual([]);
+      await database.pool.query(
+        `UPDATE personal_bots SET config = jsonb_set(config, '{tool_ids}', config->'tool_ids' || '"browser_search_public_web"'::jsonb)
+         WHERE id = (SELECT bot_id FROM conversations WHERE id = $1)`,
+        [conversationId],
+      );
+      expect((await post('/api/v1/conversations/messages', payload, headers)).status).toBe(409);
+      const configured = await post(
+        `${providerPath}/actions/update`,
+        {
+          base_url: 'https://api.deepseek.com/v1',
+          credential: { action: 'replace', api_key: 'fixture-search-key' },
+        },
+        headers,
+      );
+      expect(configured.status).toBe(200);
+      const parameters = await post(
+        `${providerPath}/models/actions/context-window`,
+        {
+          model_id: 'fixture-transport-only',
+          context_window_tokens: null,
+          max_output_tokens: 384,
+          image_input: true,
+        },
+        headers,
+      );
+      expect(parameters.status).toBe(200);
+      expect(await parameters.json()).toMatchObject({
+        data: {
+          model_parameters: {
+            'fixture-transport-only': { max_output_tokens: 384, image_input: true },
+          },
+        },
+      });
+      expect(await probe()).toMatchObject({ data: { status: 'passed' } });
+      expect(sentQueries.splice(0)).toEqual(['DeepSeek API documentation']);
+      const tooLong = await post(
+        '/api/v1/conversations/messages',
+        { ...payload, raw_text: '界'.repeat(129) },
+        headers,
+      );
+      expect(tooLong.status).toBe(400);
+      expect(sentQueries).toEqual([]);
+      const priorId = randomUUID();
+      const history = await post(
+        '/api/v1/conversations/messages',
+        {
+          ...input(conversationId, priorId, 'read'),
+          raw_text: `nativeCase:${priorId}:read private history`,
+          authorization_revision: 'delegation/1',
+        },
+        headers,
+      );
+      expect(history.status).toBe(200);
+      await history.text();
+      expect(sentQueries).toEqual([]);
+      const response = await post('/api/v1/conversations/messages', payload, headers);
+      expect(response.status).toBe(200);
+      const terminal = frames(await response.text()).at(-1);
+      expect(terminal).toMatchObject({
+        type: 'thread.completed',
+        payload: {
+          goal_result: {
+            status: 'completed',
+            answer: 'A fact present only in the page. [来源](https://example.com/final)',
+          },
+        },
+      });
+      const calls = modelRequests.get(id)!;
+      expect(calls[0]?.max_tokens).toBe(384);
+      expect(calls[0]?.tools?.map((tool) => tool.function.name).sort()).toEqual([
+        'browser_search_public_web',
+        'finish_goal',
+      ]);
+      expect(findModelObservation(calls[1]!.messages, searchObservation)?.result).toMatchObject({
+        status: 'ok',
+        result: {
+          items: [
+            {
+              url: 'https://example.com/a',
+              page: { url: 'https://example.com/final', text: 'A fact present only in the page.' },
+            },
+            { url: 'https://example.com/b', snippet: 'Unable to open this page', page: null },
+          ],
+        },
+      });
+      expect(sentQueries).toEqual([payload.raw_text]);
+      expect(fetchedPages).toEqual(['https://example.com/a', 'https://example.com/b']);
+      const changed = { ...payload, web_search: undefined };
+      expect((await post('/api/v1/conversations/messages', changed, headers)).status).toBe(409);
+
+      const failedId = randomUUID();
+      const failure = await post(
+        '/api/v1/conversations/messages',
+        {
+          ...payload,
+          ...input(conversationId, failedId, 'websearchfailure'),
+        },
+        headers,
+      );
+      expect(frames(await failure.text()).at(-1)).toMatchObject({
+        type: 'thread.completed',
+        payload: { goal_result: { status: 'blocked' } },
+      });
+      expect(
+        findModelObservation(modelRequests.get(failedId)![1]!.messages, searchObservation)?.result,
+      ).toMatchObject({ status: 'failed', error: { code: 'WEB_SEARCH_UNAVAILABLE' } });
+      expect(fetchedPages).toEqual(['https://example.com/a', 'https://example.com/b']);
+    } finally {
+      await browserRunDriver.shutdown();
+      browserRunDriver = undefined;
+      globalThis.fetch = originalFetch;
+      if (originalSocket === undefined) delete process.env.BROWSER_RUNNER_SOCKET;
+      else process.env.BROWSER_RUNNER_SOCKET = originalSocket;
+      if (originalKey === undefined) delete process.env.MODEL_PROVIDER_ENCRYPTION_KEY;
+      else process.env.MODEL_PROVIDER_ENCRYPTION_KEY = originalKey;
       await runner.stop(true);
       await rm(socketRoot, { recursive: true, force: true });
     }
