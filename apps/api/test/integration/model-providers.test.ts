@@ -565,11 +565,7 @@ suite('provider settings', () => {
         provider_id: provider.id,
         model_id: 'vendor/model',
       });
-      expect(selected).toMatchObject({
-        base_url: 'https://example.test/v1',
-        has_api_key: true,
-        max_output_tokens: 2048,
-      });
+      expect(selected).toMatchObject({ context_window_tokens: 16384, max_output_tokens: 2048 });
       expect(selected).not.toHaveProperty('credential_ciphertext');
       await bindRunSelection(client, owner, runId, selected);
       await client.query('COMMIT');
