@@ -4,21 +4,23 @@
 
 `Provider = {id,name,enabled,base_url,has_api_key,key_hint,models,model_context_windows,model_parameters,default_model_id}`。ID 为 UUID，模型 ID 区分大小写。`has_api_key` 只表示已保存凭据，不证明有效。`models` 保持字符串数组；`model_context_windows` 与 `model_parameters` 按模型 ID 索引。`Selection = {provider_id,model_id}`。
 
-| 方法/路径                                                           | 请求                                     | 成功 data                                                     |
-| ------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------- |
-| GET `/model-providers`                                              | —                                        | `{items:Provider[],default_selection:Selection                | null}`        |
-| POST `/model-providers`                                             | `{name}`                                 | 未配置的 `Provider`                                           |
-| POST `/model-providers/{provider_id}/actions/update`                | `{name?,enabled?,base_url?,credential?}` | 更新后的 `Provider`                                           |
-| POST `/model-providers/{provider_id}/actions/delete`                | `{}`                                     | `{deleted:true}`                                              |
-| POST `/model-providers/{provider_id}/models/actions/sync`           | `{}`                                     | `{provider:Provider,added_model_ids:string[]}`                |
-| POST `/model-providers/{provider_id}/models` | `{model_id,context_window_tokens?,max_output_tokens?,image_input?}` | 更新后的 `Provider`；重复不覆盖已有设置 |
-| POST `/model-providers/{provider_id}/models/actions/context-window` | `{model_id,context_window_tokens,max_output_tokens?,image_input?}` | 更新已有模型的高级设置 |
-| POST `/model-providers/{provider_id}/models/actions/remove`         | `{model_id}`                             | 更新后的 `Provider`；使用 body 以保留 `/` 等字符              |
-| POST `/model-providers/{provider_id}/actions/default-model`         | `{model_id:string \| null}`              | 更新后的 `Provider`；设置时同时更新对话全局默认               |
-| POST `/model-providers/{provider_id}/actions/test-connection`       | `{base_url?,credential?}`                | `{status:'passed',latency_ms:number}`                         |
-| POST `/model-providers/{provider_id}/actions/test`                  | `{model_id,base_url?,credential?}`       | `{text_stream,tool_round_trip,usage}`，每项 `{status:'passed' | 'failed'      | 'not_tested',latency_ms:number | null}` |
-| POST `/model-providers/{provider_id}/actions/test-web-search` | `{model_id}` | `{status:'passed' \| 'failed' \| 'unsupported'}` |
-| POST `/model-selection/actions/set-default`                         | `{selection:Selection                    | null}`                                                        | `{selection}` |
+| 方法/路径                                                           | 请求                                                                | 成功 data                                                   |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------- |
+| GET `/model-providers`                                              | —                                                                   | `{items:Provider[],default_selection:Selection \| null}`    |
+| POST `/model-providers`                                             | `{name}`                                                            | 未配置的 `Provider`                                         |
+| POST `/model-providers/{provider_id}/actions/update`                | `{name?,enabled?,base_url?,credential?}`                            | 更新后的 `Provider`                                         |
+| POST `/model-providers/{provider_id}/actions/delete`                | `{}`                                                                | `{deleted:true}`                                            |
+| POST `/model-providers/{provider_id}/models/actions/sync`           | `{}`                                                                | `{provider:Provider,added_model_ids:string[]}`              |
+| POST `/model-providers/{provider_id}/models`                        | `{model_id,context_window_tokens?,max_output_tokens?,image_input?}` | 更新后的 `Provider`；重复不覆盖已有设置                     |
+| POST `/model-providers/{provider_id}/models/actions/context-window` | `{model_id,context_window_tokens,max_output_tokens?,image_input?}`  | 更新已有模型的高级设置                                      |
+| POST `/model-providers/{provider_id}/models/actions/remove`         | `{model_id}`                                                        | 更新后的 `Provider`；使用 body 以保留 `/` 等字符            |
+| POST `/model-providers/{provider_id}/actions/default-model`         | `{model_id:string \| null}`                                         | 更新后的 `Provider`；设置时同时更新对话全局默认             |
+| POST `/model-providers/{provider_id}/actions/test-connection`       | `{base_url?,credential?}`                                           | `{status:'passed',latency_ms:number}`                       |
+| POST `/model-providers/{provider_id}/actions/test`                  | `{model_id,base_url?,credential?}`                                  | `{text_stream,tool_round_trip,usage}`，各项为 `ProbeStatus` |
+| POST `/model-providers/{provider_id}/actions/test-web-search`       | `{model_id}`                                                        | `{status:'passed' \| 'failed' \| 'unsupported'}`            |
+| POST `/model-selection/actions/set-default`                         | `{selection:Selection \| null}`                                     | `{selection}`                                               |
+
+`ProbeStatus = {status:'passed' | 'failed' | 'not_tested',latency_ms:number | null}`。
 
 `credential` 为 `{action:'keep'}`、`{action:'replace',api_key:'…'}` 或 `{action:'clear'}`；省略等同 keep，空输入不删除。修改地址不可静默将旧 Key 发往新地址；未保存地址的两种检测都必须显式提供新 Key 或明确不发送 Key。接口连通性检测通过受控出站路径请求 `GET {base_url}/models`，仅在请求成功并收到兼容 JSON 响应时返回 passed；不保存配置或同步模型，成功不保证任何模型可用。同步只使用已保存配置、网络前后比较版本，失败不删除模型；模型检测必须提供 `model_id`，用合成内容，不创建 Run、不发历史或调用业务工具，按实际执行的文本流、合成工具往返与 usage 结果分别报告，检测整体无法完成返回脱敏失败 envelope。列表出现模型不保证 Key 具有调用权限或流式/工具可用。
 
