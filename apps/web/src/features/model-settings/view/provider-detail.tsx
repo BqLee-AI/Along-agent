@@ -208,9 +208,7 @@ function ModelList({ provider, vm }: { provider: Provider; vm: Vm }) {
               ? null
               : {
                   model: vm.modelTests[modelId],
-                  webSearch: vm.webSearchTests?.[modelId],
                   runModel: () => void vm.runModelTest(modelId),
-                  runWebSearch: () => void vm.runWebSearchTest(modelId),
                 }
           }
           onSave={modelId === null ? vm.addModel : vm.updateModel}

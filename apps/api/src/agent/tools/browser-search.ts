@@ -6,16 +6,13 @@ import {
 import type { Pool, PoolClient } from 'pg';
 import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
 import { lockToolRunBinding } from '../../features/conversations/public.js';
-import {
-  lockUsableRunModel,
-  resolveRunSelection,
-  searchDeepSeekWeb,
-} from '../../features/model-providers/public.js';
+import { lockUsableRunModel } from '../../features/model-providers/public.js';
 import { withRunTransaction } from '../execution/driver/ownership.js';
 import { readPublicPage } from './browser-read.js';
 import type { InvocationInput, ToolContext, ToolResult } from './contracts.js';
 import { executeReadOnlyInvocation } from './invocations/invocations.js';
 import { TOOL_INPUT_SCHEMAS } from './schemas.js';
+import { searchPublicWeb, webSearchEndpoint } from './web-search-client.js';
 
 const toolId = 'browser_search_public_web';
 const maxSources = 3;
@@ -61,7 +58,8 @@ export function invokeBrowserSearch(pool: Pool, ctx: ToolContext, input: Invocat
         };
       }
       const socket = process.env.BROWSER_RUNNER_SOCKET;
-      if (!socket) return unavailable;
+      const endpoint = webSearchEndpoint();
+      if (!socket || !endpoint) return unavailable;
       const dispatch = await withRunTransaction(pool, ctx.ownership, async (client) => {
         if (!(await authorized(client))) return null;
         const prior = await client.query(
@@ -69,12 +67,7 @@ export function invokeBrowserSearch(pool: Pool, ctx: ToolContext, input: Invocat
           [ctx.runId, toolId, input.invocationId],
         );
         if (prior.rowCount) return null;
-        const selected = await resolveRunSelection(client, ctx.ownerId, ctx.runId);
-        return {
-          result: selected
-            ? searchDeepSeekWeb(selected.base_url, selected.api_key, query.data, ctx.signal)
-            : null,
-        };
+        return { result: searchPublicWeb(endpoint, query.data, ctx.signal) };
       });
       if (!dispatch) return denied;
       const rows = await dispatch.result;

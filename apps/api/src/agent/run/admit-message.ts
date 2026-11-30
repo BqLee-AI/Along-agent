@@ -77,7 +77,6 @@ import {
   resolveSelection,
   bindRunSelection,
   lockOwner,
-  isDeepSeekSearchOrigin,
 } from '../../features/model-providers/public.js';
 import {
   freezeFeishuBotDocxGrant,
@@ -88,6 +87,7 @@ import {
 import { lockPersonalBot } from '../../features/bots/public.js';
 import { readEdition } from '../../features/news-briefings/public.js';
 import { lockAdmittedSkill } from '../../features/skills/public.js';
+import { webSearchEndpoint } from '../tools/web-search-client.js';
 
 const BUSINESS_MAX_ITERATIONS = 10;
 const BUSINESS_MAX_TOKENS = 8000;
@@ -535,6 +535,7 @@ export async function startConversationRun(
           throw forbidden('当前 Bot 没有网页搜索权限。');
         if (feishuUrl) throw validationError('网页搜索不能与飞书文档读取同时使用。');
         if (!process.env.BROWSER_RUNNER_SOCKET) throw notReady('网页读取服务未配置。');
+        if (!webSearchEndpoint()) throw notReady('网页搜索服务未配置。');
         allowlist = ['browser_search_public_web'];
       }
       const configuredModel = bot.config.model_selection;
@@ -542,13 +543,6 @@ export async function startConversationRun(
         execution === 'harness'
           ? await resolveSelection(client, ownerId, configuredModel ?? undefined)
           : null;
-      if (
-        input.web_search &&
-        (!selected?.has_api_key || !isDeepSeekSearchOrigin(selected.base_url))
-      )
-        throw stateConflict('当前模型接入不支持网页搜索。请在模型设置中检测联网搜索。', {
-          reason: 'WEB_SEARCH_UNSUPPORTED_CONNECTION',
-        });
       const modelContextPolicy =
         selected && deps.harness
           ? {

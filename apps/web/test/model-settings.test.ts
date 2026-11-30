@@ -9,7 +9,6 @@ import {
   syncModels,
   testConnection,
   testModel,
-  testWebSearch,
   updateModelSettings,
   updateProvider,
   type Provider,
@@ -138,17 +137,6 @@ describe('model settings HTTP contract', () => {
     await expect(testConnection(provider.id, draft)).rejects.toThrow();
     installFetch(null, 409);
     await expect(testConnection(provider.id, draft)).rejects.toThrow('配置已变化');
-  });
-  it('probes only saved search integration independently of draft credentials and model tests', async () => {
-    for (const status of ['passed', 'failed', 'unsupported'] as const) {
-      const calls = installFetch({ status });
-      expect(await testWebSearch(provider.id, 'vendor/model')).toEqual({ status });
-      expect(calls[1]?.url).toBe(`/api/v1/model-providers/${provider.id}/actions/test-web-search`);
-      expect(new Headers(calls[1]?.init?.headers).get('x-csrf-token')).toBe('csrf');
-      expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({ model_id: 'vendor/model' });
-    }
-    installFetch({ status: 'not_tested' });
-    await expect(testWebSearch(provider.id, 'vendor/model')).rejects.toThrow();
   });
   it('uses saved configuration for sync and preserves opaque IDs and model settings in request bodies', async () => {
     const syncCalls = installFetch({ provider, added_model_ids: ['vendor/model'] });

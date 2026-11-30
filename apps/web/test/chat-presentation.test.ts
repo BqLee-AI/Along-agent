@@ -441,8 +441,9 @@ describe('composer consumer states', () => {
       }),
     );
     expect(markup).toContain('搜索网页已开启');
-    expect(markup).toContain('当前所选模型的 DeepSeek 官方接入，不发送对话历史。');
-    expect(markup).toContain('中转接入不支持搜索。');
+    expect(markup).toContain(
+      '仅将本条输入去除首尾空白后的原文作为查询发送给部署配置的搜索服务，不发送对话历史。',
+    );
     expect(markup).toContain('aria-label="关闭搜索网页"');
     expect(markup).toContain('aria-describedby="task-ai-note task-web-search-note"');
   });

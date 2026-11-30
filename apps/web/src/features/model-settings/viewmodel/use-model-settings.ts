@@ -94,10 +94,6 @@ export function useModelSettings() {
     kind: 'idle',
   });
   const [modelTests, setModelTests] = useState<Record<string, TestState<api.TestResult>>>({});
-  const [webSearchRun, setWebSearchRun] = useState<{
-    provider: api.Provider;
-    tests: Record<string, TestState<api.WebSearchTestResult>>;
-  } | null>(null);
   const clearTests = useCallback(() => {
     setConnectionTest({ kind: 'idle' });
     setModelTests({});
@@ -108,9 +104,6 @@ export function useModelSettings() {
     );
   }, [providers]);
   const selected = providers.find((item) => item.id === selectedId) ?? null;
-  const savedProvider = catalog.snapshot.items.find((item) => item.id === selectedId);
-  // A provider snapshot changes after a write or refresh, even for key rotations.
-  const webSearchTests = webSearchRun?.provider === savedProvider ? webSearchRun?.tests : undefined;
   const draft = (selectedId && drafts[selectedId]) || draftFrom(selected);
   const errors = validateDraft(draft, selected);
   const dirty = isDirty(draft, selected);
@@ -217,25 +210,6 @@ export function useModelSettings() {
       const state = { kind: 'failed' as const, message: messageOf(error) };
       if (modelId) setModelTests((all) => ({ ...all, [modelId]: state }));
       else setConnectionTest(state);
-    } finally {
-      setBusy('idle');
-    }
-  };
-  const runWebSearchTest = async (modelId: string) => {
-    if (!savedProvider?.base_url || working) return;
-    const updateState = (state: TestState<api.WebSearchTestResult>) => {
-      setWebSearchRun({
-        provider: savedProvider,
-        tests: { ...webSearchTests, [modelId]: state },
-      });
-    };
-    setBusy('testing');
-    updateState({ kind: 'testing' });
-    try {
-      const result = await api.testWebSearch(savedProvider.id, modelId);
-      updateState({ kind: 'ok', result });
-    } catch (error) {
-      updateState({ kind: 'failed', message: messageOf(error) });
     } finally {
       setBusy('idle');
     }
@@ -387,7 +361,6 @@ export function useModelSettings() {
     notice,
     connectionTest,
     modelTests,
-    webSearchTests,
     select,
     edit,
     save,
@@ -403,7 +376,6 @@ export function useModelSettings() {
     deleteProvider,
     setDefault,
     runModelTest: (id: string) => runTest(id),
-    runWebSearchTest,
     reload: catalog.refresh,
   };
 }

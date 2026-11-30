@@ -3,7 +3,6 @@ import {
   ProviderModelContextWindowSchema,
   ProviderTestResultSchema,
   ProviderViewSchema,
-  ProviderWebSearchTestResultSchema,
   type ModelSelection,
   type ProviderUpdate as SharedProviderUpdate,
   type ProviderView,
@@ -22,7 +21,6 @@ export type Credential = NonNullable<ProviderUpdate['credential']>;
 export type Draft = { base_url: string; credential: Credential };
 const ConnectionResultSchema = z.object({ status: z.literal('passed'), latency_ms: z.number() });
 export type ConnectionResult = z.infer<typeof ConnectionResultSchema>;
-export type WebSearchTestResult = z.infer<typeof ProviderWebSearchTestResultSchema>;
 export type ModelSettings = Required<
   Omit<z.infer<typeof ProviderModelContextWindowSchema>, 'model_id'>
 >;
@@ -115,15 +113,6 @@ export async function testModel(id: string, draft: Draft & { model_id: string })
         draft,
         await csrfOptions(),
       ),
-    ),
-  );
-}
-export async function testWebSearch(id: string, model_id: string) {
-  return ProviderWebSearchTestResultSchema.parse(
-    await readEnvelope(
-      await api.api.v1['model-providers']({ id: encodeURIComponent(id) }).actions[
-        'test-web-search'
-      ].post({ model_id }, await csrfOptions()),
     ),
   );
 }

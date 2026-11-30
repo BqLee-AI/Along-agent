@@ -21,7 +21,6 @@ import {
   testProviderConnection,
 } from '../public.js';
 import { MAX_OFFICE_NOTES_BYTES, summarizeOfficeNotes } from '../summarize-office-notes.js';
-import { testProviderWebSearch } from '../outbound/web-search.js';
 
 export const modelSelectionWritePath = '/api/v1/model-selection/actions/set-default' as const;
 export const modelProviderWriteScopes = ['/api/v1/model-providers'] as const;
@@ -156,25 +155,6 @@ export function createModelProviderController(
         parse,
         body: model.ProviderTestSchema,
         response: responses(model.ProviderTestResultSchema),
-      },
-    )
-    .post(
-      '/api/v1/model-providers/:id/actions/test-web-search',
-      async ({ pool, owner, params, body, requestId, request }) =>
-        okEnvelope(
-          await testProviderWebSearch(
-            pool,
-            owner,
-            providerId(params.id),
-            body.model_id,
-            request.signal,
-          ),
-          requestId,
-        ),
-      {
-        parse,
-        body: model.ProviderModelSchema,
-        response: responses(model.ProviderWebSearchTestResultSchema),
       },
     )
     .post(

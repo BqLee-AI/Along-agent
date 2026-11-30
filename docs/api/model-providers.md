@@ -17,7 +17,6 @@
 | POST `/model-providers/{provider_id}/actions/default-model`         | `{model_id:string \| null}`                                         | 更新后的 `Provider`；设置时同时更新对话全局默认             |
 | POST `/model-providers/{provider_id}/actions/test-connection`       | `{base_url?,credential?}`                                           | `{status:'passed',latency_ms:number}`                       |
 | POST `/model-providers/{provider_id}/actions/test`                  | `{model_id,base_url?,credential?}`                                  | `{text_stream,tool_round_trip,usage}`，各项为 `ProbeStatus` |
-| POST `/model-providers/{provider_id}/actions/test-web-search`       | `{model_id}`                                                        | `{status:'passed' \| 'failed' \| 'unsupported'}`            |
 | POST `/model-selection/actions/set-default`                         | `{selection:Selection \| null}`                                     | `{selection}`                                               |
 
 `ProbeStatus = {status:'passed' | 'failed' | 'not_tested',latency_ms:number | null}`。
@@ -26,7 +25,7 @@
 
 上下文窗口和最大输出是可空正安全整数（单位 token）；null 沿用部署默认，Run 接纳时冻结。`model_parameters[model_id] = {max_output_tokens,image_input}`。图片输入为 `true`（声明支持）、`false`（声明不支持）或 `null`（未声明），不启用图片上传。编辑时省略新增字段保持原值，显式 null 清除；同步只新增，不覆盖设置。模型不存在时编辑返回 404。
 
-联网检测只使用已保存的接入：向 DeepSeek 官方 Search API 发送固定公开查询，可产生供应商调用费用。不发送聊天内容、不创建 Run、不修改配置。未接入此 API 的供应商返回 `unsupported`；已接入但未取得结构化公开来源返回 `failed`。`passed` 只证明该接入当次返回了来源，不代表模型原生联网，也不授予 Bot 搜索权限。
+Along 的公开网页搜索由部署独立配置，不属于模型接入或模型检测，也不使用模型 Key。启用方式与 Bot 授权见[网页搜索指南](../guides/browser-runner.md#按主题搜索网页)。
 
 公网模型地址仅支持 HTTPS；HTTP 仅用于部署者显式放行的本地 IP origin。出站前统一拦截不符合条件的地址，不发送 Key 或对话内容。
 
