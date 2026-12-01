@@ -69,6 +69,7 @@ export type {
 } from './harness.js';
 export * from './workspaces.js';
 export * from './document-approvals.js';
+export { AvatarDataUrlSchema } from './avatar.js';
 export {
   authInitializeSchema,
   authClaimSchema,

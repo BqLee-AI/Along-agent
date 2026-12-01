@@ -13,6 +13,7 @@ import {
   seedApproval,
   type IntegrationDatabase,
 } from './setup.js';
+import { createHostAccount } from '../../src/bin/host-account.js';
 import { type AccountService } from '../../src/features/identity/public.js';
 import { createConfiguredAccountService } from '../../src/bootstrap/identity.js';
 import { createAuth } from '../../src/features/identity/session/better-auth.js';
@@ -22,6 +23,7 @@ import {
   hashSessionToken,
   verifySignedCookieValue,
 } from '../../src/features/identity/session/crypto.js';
+import { loadTimeContext } from '../../src/features/time/public.js';
 import { handleRequest } from '../helpers/http-app.js';
 
 const maybe = databaseUrl ? describe : describe.skip;
@@ -534,6 +536,67 @@ maybe('R1 account application service and public HTTP', () => {
     expect(cleared.status).toBe(200);
     expect(await readMe()).toMatchObject({
       data: { user: { display_name: 'Along Tester' }, confirmed_timezone: null },
+    });
+  });
+
+  it('persists and clears an avatar across the Host and TypeScript account routes', async () => {
+    const result = await service.initialize(fields);
+    await listen();
+    const cookie = sessionCookie(result.cookies);
+    const readMe = async () => (await fetch(`${base}/api/v1/me`, { headers: { cookie } })).json();
+    const initial = await readMe();
+    expect(initial).toMatchObject({ data: { user: { avatar: null } } });
+    const token = signedMeSchema.parse(initial).data.csrf_token;
+    const headers = { cookie, 'x-csrf-token': token };
+    const host = createHostAccount({
+      pool,
+      accountService: service,
+      timeContext: loadTimeContext('2024a'),
+    });
+    const hostProfile = async (body: unknown, auth: Record<string, string>) =>
+      (await host(
+        new Request('http://localhost/api/v1/auth/account/profile', {
+          method: 'POST',
+          headers: { origin, 'content-type': 'application/json', ...auth },
+          body: JSON.stringify(body),
+        }),
+      ))!;
+    const avatar = 'data:image/jpeg;base64,/9j/2Q==';
+
+    expect((await hostProfile({ avatar }, { cookie })).status).toBe(403);
+    expect(
+      (await hostProfile({ avatar }, { ...headers, origin: 'https://other.test' })).status,
+    ).toBe(403);
+    expect(await readMe()).toMatchObject({ data: { user: { avatar: null } } });
+
+    const saved = await hostProfile({ avatar }, headers);
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({ data: { avatar } });
+    expect(await readMe()).toMatchObject({ data: { user: { avatar } } });
+
+    const invalid = await post(
+      'account/profile',
+      { avatar: 'https://other.test/avatar.jpg' },
+      headers,
+    );
+    expect(invalid.status).toBe(400);
+    await expect(
+      pool.query('UPDATE users SET avatar=$1', ['not a JPEG data URL']),
+    ).rejects.toMatchObject({ code: '23514', constraint: 'users_avatar_check' });
+
+    const renamed = await post('account/profile', { display_name: 'Renamed' }, headers);
+    expect(renamed.status).toBe(200);
+    expect(await renamed.json()).toMatchObject({ data: { display_name: 'Renamed', avatar } });
+
+    const cleared = await post('account/profile', { avatar: null }, headers);
+    expect(cleared.status).toBe(200);
+    expect(await cleared.json()).toMatchObject({ data: { display_name: 'Renamed', avatar: null } });
+    const hostMe = (await host(
+      new Request('http://localhost/api/v1/me', { headers: { cookie } }),
+    ))!;
+    expect(hostMe.status).toBe(200);
+    expect(await hostMe.json()).toMatchObject({
+      data: { user: { display_name: 'Renamed', avatar: null } },
     });
   });
 

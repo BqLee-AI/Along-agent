@@ -13,6 +13,7 @@ import {
   FolderOpen,
   Globe,
   History,
+  Image,
   ListChecks,
   Plus,
   Save,
@@ -31,8 +32,11 @@ import { Textarea } from '@lorelum/lumen-ui/components/textarea';
 import { useModelCatalog } from '@/features/model-settings/viewmodel/model-catalog-context';
 import { readSkills } from '@/features/skills/model/skill';
 import { useHistoryPage } from '@/shared/http/use-page';
+import { prepareAvatar } from '@/shared/ui/avatar-image';
+import { AvatarPicker } from '@/shared/ui/avatar-picker';
 import { ErrorNotice } from '@/shared/ui/page';
 import { ReadControls } from '@/shared/ui/read-controls';
+import { BotAvatar } from '@/shared/ui/workspace-icons';
 import {
   readSelectedBot,
   saveBot,
@@ -219,6 +223,8 @@ export function PersonalBotSettings({
   const loading = Boolean(botId && !base && !readError);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [preparingAvatar, setPreparingAvatar] = useState(false);
+  const [avatarError, setAvatarError] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
   const catalog = useModelCatalog();
   const workspaces = useHistoryPage('bot-workspace-choices', readWorkspaceChoices);
@@ -257,9 +263,25 @@ export function PersonalBotSettings({
     setDraft((current) => ({ ...current, [field]: value }));
   }
 
+  async function chooseAvatar(file: File) {
+    setPreparingAvatar(true);
+    setAvatarError(null);
+    try {
+      setValue('avatar', await prepareAvatar(file));
+    } catch (failure) {
+      setAvatarError(
+        failure instanceof Error && failure.name === 'Error'
+          ? failure.message
+          : '无法读取这张图片。',
+      );
+    } finally {
+      setPreparingAvatar(false);
+    }
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (request.current || (botId && !base) || !draft.name.trim()) return;
+    if (request.current || preparingAvatar || (botId && !base) || !draft.name.trim()) return;
     const controller = new AbortController();
     request.current = controller;
     setError(null);
@@ -331,6 +353,28 @@ export function PersonalBotSettings({
             hidden={Boolean(botId && !base)}
             className="min-w-0 space-y-5"
           >
+            <Field>
+              <p className="flex items-center gap-2 text-sm font-medium">
+                <Image className={sectionIconClass} aria-hidden="true" /> 头像
+              </p>
+              <div className="flex min-w-0 items-center gap-2">
+                <BotAvatar id={botId ?? ''} avatar={draft.avatar} className="size-11" />
+                <AvatarPicker
+                  hasAvatar={Boolean(draft.avatar)}
+                  disabled={preparingAvatar || saving}
+                  onSelect={(file) => void chooseAvatar(file)}
+                  onRemove={() => {
+                    setValue('avatar', undefined);
+                    setAvatarError(null);
+                  }}
+                />
+              </div>
+              {avatarError ? (
+                <p role="alert" className="text-sm text-destructive">
+                  {avatarError}
+                </p>
+              ) : null}
+            </Field>
             <Field>
               <Field.Label htmlFor={`${formId}-name`} className="flex items-center gap-2">
                 <Bot className={sectionIconClass} aria-hidden="true" /> 名称
@@ -546,7 +590,7 @@ export function PersonalBotSettings({
             type="submit"
             form={formId}
             color="primary"
-            disabled={saving || Boolean(botId && !base) || !draft.name.trim()}
+            disabled={saving || preparingAvatar || Boolean(botId && !base) || !draft.name.trim()}
           >
             {bot ? (
               <Save className="size-4" aria-hidden="true" />

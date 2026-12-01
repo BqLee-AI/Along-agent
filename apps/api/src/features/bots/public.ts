@@ -22,14 +22,22 @@ export async function lockPersonalBot(
   return rows[0] ?? null;
 }
 
-export async function listPersonalBots(pool: Pool, ownerId: string): Promise<PersonalBot[]> {
+// A persisted config from the Bot HTTP routes fits in a 128 KiB JSON request.
+// Seven full configs leave room for row metadata and the envelope in the 1 MiB Host response.
+const botPageSize = 7;
+
+export async function listPersonalBots(pool: Pool, ownerId: string, cursor?: string) {
   return withClient(pool, async (client) => {
     if (!(await isActiveOwner(client, ownerId))) throw forbidden('owner authorization revoked');
     const { rows } = await client.query<PersonalBot>(
-      'SELECT id, revision, config FROM personal_bots WHERE owner_id=$1 ORDER BY id',
-      [ownerId],
+      `SELECT id, revision, config FROM personal_bots
+       WHERE owner_id=$1 AND ($2::uuid IS NULL OR id>$2::uuid)
+       ORDER BY id LIMIT $3`,
+      [ownerId, cursor ?? null, botPageSize + 1],
     );
-    return rows;
+    const hasMore = rows.length > botPageSize;
+    if (hasMore) rows.pop();
+    return { items: rows, ...(hasMore ? { next_cursor: rows[rows.length - 1]!.id } : {}) };
   });
 }
 

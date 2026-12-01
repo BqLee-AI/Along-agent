@@ -1,10 +1,15 @@
-import { ModelSelectionSchema, workspaceSummarySchema } from '@along/contracts';
+import {
+  AvatarDataUrlSchema,
+  ModelSelectionSchema,
+  workspaceSummarySchema,
+} from '@along/contracts';
 import { z } from 'zod';
 const revision = z.number().int().positive().max(2_147_483_647);
 
 export const PersonalBotConfigSchema = z
   .object({
     name: z.string().trim().min(1).max(200),
+    avatar: AvatarDataUrlSchema.optional(),
     introduction: z.string().max(2000),
     role: z.string().max(4000),
     instructions: z.string().max(16000),
@@ -36,5 +41,13 @@ export const UpdatePersonalBotSchema = PersonalBotConfigSchema.extend({ revision
 export const PersonalBotSchema = z
   .object({ id: z.string().uuid(), revision, config: PersonalBotConfigSchema })
   .strict();
+
+export const PersonalBotListQuerySchema = z
+  .object({ cursor: z.string().uuid().optional() })
+  .strict();
+export const PersonalBotListSchema = z
+  .object({ items: z.array(PersonalBotSchema), next_cursor: z.string().uuid().optional() })
+  .strict();
+
 export type PersonalBotConfig = z.infer<typeof PersonalBotConfigSchema>;
 export type PersonalBot = z.infer<typeof PersonalBotSchema>;

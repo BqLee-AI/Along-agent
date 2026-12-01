@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AvatarDataUrlSchema } from './avatar.js';
 
 const loginName = z
   .string()
@@ -16,11 +17,21 @@ export const authAccountProfileUpdateSchema = z
   .object({
     display_name: displayName.optional(),
     timezone_id: z.string().trim().min(1).max(100).nullable().optional(),
+    avatar: AvatarDataUrlSchema.nullable().optional(),
   })
   .strict()
-  .refine((value) => value.display_name !== undefined || value.timezone_id !== undefined);
+  .refine(
+    (value) =>
+      value.display_name !== undefined ||
+      value.timezone_id !== undefined ||
+      value.avatar !== undefined,
+  );
 export const authAccountProfileSchema = z
-  .object({ display_name: z.string(), timezone_id: z.string().nullable() })
+  .object({
+    display_name: z.string(),
+    timezone_id: z.string().nullable(),
+    avatar: AvatarDataUrlSchema.nullable().optional(),
+  })
   .strict();
 // Syntax only here; identity owns the single mailbox policy and normalization.
 const email = z

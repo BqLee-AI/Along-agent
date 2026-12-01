@@ -38,9 +38,11 @@ export default function PersonalBotPane({
   runId,
   initialIntent,
   newsEditionId,
+  userAvatar,
   headerActions,
   sidebar,
 }: ConversationLocation & {
+  userAvatar?: string | null;
   headerActions?: ReactNode;
   sidebar: boolean;
 }) {
@@ -181,7 +183,7 @@ export default function PersonalBotPane({
                     onClick={creatingBot && active ? () => setEditor(null) : undefined}
                     className={`along-control flex min-h-11 items-center gap-2 rounded-control px-2 text-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${active ? 'bg-(--along-selection) font-semibold text-foreground' : 'text-secondary-foreground hover:bg-muted hover:text-foreground'}`}
                   >
-                    <BotAvatar id={item.id} className="size-7" />
+                    <BotAvatar id={item.id} avatar={item.config.avatar} className="size-7" />
                     <span className={`${sidebarLabel} min-w-0 truncate`}>{item.config.name}</span>
                   </Link>
                 </li>
@@ -231,6 +233,7 @@ export default function PersonalBotPane({
         <BotConversations
           key={bot.id}
           bot={bot}
+          userAvatar={userAvatar}
           conversationId={conversationId}
           runId={runId}
           initialIntent={newIntent?.id === conversationId ? newIntent.intent : initialIntent}
@@ -326,7 +329,7 @@ function BotHeader({
       <div className="flex min-w-0 items-center gap-2 max-sm:w-full">
         {bot ? (
           <>
-            <BotAvatar id={bot.id} className="size-7" />
+            <BotAvatar id={bot.id} avatar={bot.config.avatar} className="size-7" />
             <h1 className="min-w-0 truncate text-sm font-semibold" title={bot.config.name}>
               {bot.config.name}
             </h1>
@@ -355,6 +358,7 @@ function BotHeader({
 
 function BotConversations({
   bot,
+  userAvatar,
   conversationId,
   runId,
   initialIntent,
@@ -366,6 +370,7 @@ function BotConversations({
   onCreated,
 }: {
   bot: PersonalBot;
+  userAvatar?: string | null;
   conversationId: string | null;
   runId: string | null;
   initialIntent: TaskIntent | null;
@@ -447,6 +452,7 @@ function BotConversations({
         <ConversationPane
           key={conversationId}
           bot={bot}
+          userAvatar={userAvatar}
           conversationId={conversationId}
           runId={runId}
           initialIntent={initialIntent}
@@ -458,7 +464,7 @@ function BotConversations({
         <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label="当前 Bot">
           {header(false)}
           <div className="mx-auto flex min-h-0 w-full max-w-xl flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-5 py-8 text-center">
-            <BotAvatar id={bot.id} className="size-12" />
+            <BotAvatar id={bot.id} avatar={bot.config.avatar} className="size-12" />
             <h2 className="text-2xl font-semibold [overflow-wrap:anywhere]">{bot.config.name}</h2>
             {bot.config.introduction ? (
               <p className="whitespace-pre-wrap text-sm text-muted-foreground [overflow-wrap:anywhere]">

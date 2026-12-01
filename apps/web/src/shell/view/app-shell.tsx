@@ -26,9 +26,11 @@ const workspaceItemClass =
 export function AppShell({
   children,
   displayName,
+  userAvatar,
 }: {
   children: ReactNode;
   displayName: string | null;
+  userAvatar: string | null;
 }) {
   const { pathname, location: rawLocation, selection, href, switchSurface } = useWorkspaceShell();
   const router = useRouter();
@@ -91,6 +93,7 @@ export function AppShell({
                 <div className="relative flex min-h-0 w-full min-w-0 flex-1 lg:overflow-hidden">
                   <PersonalBotPane
                     {...selection}
+                    userAvatar={userAvatar}
                     sidebar={!location.workspaceOpen}
                     headerActions={
                       <div className="contents lg:hidden">

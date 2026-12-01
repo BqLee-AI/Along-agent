@@ -23,7 +23,11 @@ export function createMeController(access: HttpAccess) {
       const actor = await access.requireActor(request);
       return okEnvelope(
         {
-          user: { id: actor.ownerId, display_name: actor.displayName },
+          user: {
+            id: actor.ownerId,
+            display_name: actor.displayName,
+            avatar: actor.avatar ?? null,
+          },
           csrf_token: csrfTokenFor(actor),
           confirmed_timezone: actor.timezoneId,
         },

@@ -146,10 +146,13 @@ describe('assistant Markdown consumer', () => {
   });
 });
 
-it('renders assistant Markdown in both streaming and saved messages', () => {
+it('renders the Bot avatar to the left of Markdown in both streaming and saved replies', () => {
+  const botId = 'bot-1';
+  const botAvatar = 'data:image/jpeg;base64,Ym90';
   const saved = renderToStaticMarkup(
     createElement(MessageRow, {
-      botId: 'bot-1',
+      botId,
+      botAvatar,
       message: {
         message_id: 'reply',
         role: 'assistant',
@@ -160,14 +163,58 @@ it('renders assistant Markdown in both streaming and saved messages', () => {
   );
   const streaming = renderToStaticMarkup(
     createElement(StreamingMessage, {
-      botId: 'bot-1',
+      botId,
+      botAvatar,
       original: null,
       text: '**An answer**',
       streaming: true,
     }),
   );
   for (const markup of [saved, streaming]) {
-    expect(markup).toContain('<strong>An answer</strong>');
+    expect(markup).toMatch(
+      /<img [^>]*src="data:image\/jpeg;base64,Ym90"[^>]*>.*<strong>An answer<\/strong>/,
+    );
+  }
+});
+
+it('renders the account avatar to the right of saved and live user messages, with an icon when unset', () => {
+  const botId = 'bot-1';
+  const accountAvatar = 'data:image/jpeg;base64,dXNlcg==';
+
+  for (const userAvatar of [accountAvatar, null]) {
+    const saved = renderToStaticMarkup(
+      createElement(MessageRow, {
+        botId,
+        userAvatar,
+        message: {
+          message_id: 'question',
+          role: 'user',
+          content: 'A question',
+          created_at: '2026-11-11T00:00:00.000000Z',
+        },
+      }),
+    );
+    const live = renderToStaticMarkup(
+      createElement(StreamingMessage, {
+        botId,
+        userAvatar,
+        original: 'A question',
+        text: '',
+        streaming: true,
+      }),
+    );
+
+    for (const markup of [saved, live]) {
+      const userMessage = markup.match(
+        /<article [^>]*data-message-role="user"[^>]*>.*?<\/article>/,
+      )?.[0];
+      expect(userMessage).toBeDefined();
+      if (userAvatar) {
+        expect(userMessage).toMatch(/A question.*<img [^>]*src="data:image\/jpeg;base64,dXNlcg=="/);
+      } else {
+        expect(userMessage).toMatch(/A question.*<svg [^>]*lucide-user-round/);
+      }
+    }
   }
 });
 

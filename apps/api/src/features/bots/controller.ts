@@ -19,12 +19,17 @@ import {
   listPersonalBots,
   updatePersonalBot,
 } from './public.js';
-import { PersonalBotConfigSchema, PersonalBotSchema, UpdatePersonalBotSchema } from './schemas.js';
+import {
+  PersonalBotConfigSchema,
+  PersonalBotListQuerySchema,
+  PersonalBotListSchema,
+  PersonalBotSchema,
+  UpdatePersonalBotSchema,
+} from './schemas.js';
 
 export const botWriteScopes = ['/api/v1/bots'] as const;
 const ConversationCreatedSchema = z.object({ conversation_id: z.string().uuid() }).strict();
 const BotConversationBodySchema = z.object({}).strict();
-const BotListSchema = z.object({ items: z.array(PersonalBotSchema) }).strict();
 
 function botIdOf(path: string) {
   return literalUuidAt(path, 3, 'Bot not found').toLowerCase();
@@ -46,9 +51,15 @@ export function createBotController(pool: Pool | null, access: HttpAccess) {
     }))
     .get(
       '/api/v1/bots',
-      async ({ actor, requestId }) =>
-        okEnvelope({ items: await listPersonalBots(db(), actor.ownerId) }, requestId),
-      { response: responses(BotListSchema) },
+      async ({ actor, request, requestId }) => {
+        const query = PersonalBotListQuerySchema.safeParse(queryOf(request));
+        if (!query.success) throw validationError('invalid Bot list cursor');
+        return okEnvelope(
+          await listPersonalBots(db(), actor.ownerId, query.data.cursor),
+          requestId,
+        );
+      },
+      { response: responses(PersonalBotListSchema) },
     )
     .post(
       '/api/v1/bots',

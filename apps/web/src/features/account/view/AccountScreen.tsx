@@ -4,6 +4,7 @@ import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { loginHref } from '@/shared/session/navigation';
+import { UserAvatar } from '@/shared/ui/workspace-icons';
 import type { AccountScreenState, AccountView } from '../model/account';
 import AccountDashboard from './AccountDashboard';
 import AccountForm from './AccountForm';
@@ -317,6 +318,7 @@ export default function AccountScreen({
           <AccountProfileForm
             key={actor.user.id}
             displayName={name}
+            avatar={actor.user.avatar ?? null}
             timezone={actor.confirmed_timezone}
             csrfToken={csrfToken}
           />
@@ -369,12 +371,16 @@ export default function AccountScreen({
         className="flex min-w-0 flex-wrap items-center gap-3 rounded-xl border border-separator bg-foreground/5 p-4"
         aria-label="当前用户"
       >
-        <span
-          className="grid size-14 shrink-0 place-items-center rounded-full bg-foreground/10 text-xl font-semibold"
-          aria-hidden="true"
-        >
-          {name.slice(0, 1).toUpperCase()}
-        </span>
+        {actor.user.avatar ? (
+          <UserAvatar avatar={actor.user.avatar} className="size-14 rounded-full!" />
+        ) : (
+          <span
+            className="grid size-14 shrink-0 place-items-center rounded-full bg-foreground/10 text-xl font-semibold"
+            aria-hidden="true"
+          >
+            {name.slice(0, 1).toUpperCase()}
+          </span>
+        )}
         <div className="min-w-0 flex-1 space-y-1">
           <p className="wrap-anywhere text-lg leading-6 font-semibold">{name}</p>
           {canSignOut ? null : <Badge variant="glass">临时身份</Badge>}

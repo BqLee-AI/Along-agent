@@ -1,19 +1,22 @@
 import {
+  AvatarDataUrlSchema,
   ConversationListPageSchema,
   ModelSelectionSchema,
   workspaceSummarySchema,
 } from '@along/contracts';
 import { z } from 'zod';
-import { readEnvelope } from '@/shared/http/client';
+import { ApiReadError, readEnvelope } from '@/shared/http/client';
 import { api, writeOptions, type ApiClient } from '@/shared/http/eden';
 import { readHistoryCollectionPage } from '@/shared/http/page';
 import { MeSchema } from '@/shared/session/identity';
+import { prepareAvatar } from '@/shared/ui/avatar-image';
 import type { TaskIntent } from './task';
 
 const id = z.string().uuid();
 const BotConfigSchema = z
   .object({
     name: z.string(),
+    avatar: AvatarDataUrlSchema.optional(),
     introduction: z.string(),
     role: z.string(),
     instructions: z.string(),
@@ -26,9 +29,11 @@ const BotConfigSchema = z
 const BotSchema = z
   .object({ id, revision: z.number().int().positive(), config: BotConfigSchema })
   .strict();
-const BotListSchema = z.object({ items: z.array(BotSchema) }).strict();
+const BotListSchema = z.object({ items: z.array(BotSchema), next_cursor: id.optional() }).strict();
 const BotRelationSchema = z.object({ bot_id: id }).strict();
 const ConversationCreatedSchema = z.object({ conversation_id: id }).strict();
+const botRequestLimit = 128 * 1024;
+const botSizeMessage = 'Bot 配置超过 128 KiB。请缩短设置中的文字，或移除头像后再保存。';
 
 export type PersonalBotConfig = z.infer<typeof BotConfigSchema>;
 export type PersonalBot = z.infer<typeof BotSchema>;
@@ -49,8 +54,19 @@ export async function readBots(
   signal: AbortSignal,
   client: ApiClient = api,
 ) {
-  const result = await client.api.v1.bots.get({ fetch: { signal } });
-  return { items: BotListSchema.parse(await readEnvelope(result)).items, nextCursor: null };
+  const items: PersonalBot[] = [];
+  let cursor: string | undefined;
+  do {
+    signal.throwIfAborted();
+    const result = await client.api.v1.bots.get({
+      ...(cursor ? { query: { cursor } } : {}),
+      fetch: { signal },
+    });
+    const page = BotListSchema.parse(await readEnvelope(result));
+    for (const item of page.items) items.push(item);
+    cursor = page.next_cursor;
+  } while (cursor !== undefined);
+  return { items, nextCursor: null };
 }
 
 export async function readSelectedBot(
@@ -103,14 +119,43 @@ export async function saveBot(
   signal: AbortSignal,
   client: ApiClient = api,
 ): Promise<PersonalBot> {
+  signal.throwIfAborted();
+  const avatar = config.avatar;
+  if (avatar !== undefined && !AvatarDataUrlSchema.safeParse(avatar).success) {
+    throw new Error('头像必须是有效的 JPEG 图片，且编码长度不能超过 65,536 字符。');
+  }
+  const byteLength = new TextEncoder().encode(
+    JSON.stringify(previous ? { ...config, revision: previous.revision } : config),
+  ).byteLength;
+  if (byteLength > botRequestLimit) {
+    const available = (avatar?.length ?? 0) - (byteLength - botRequestLimit);
+    if (!avatar || available <= 0) throw new Error(botSizeMessage);
+    // The validated data URL is ASCII and needs no JSON escaping.
+    const bytes = Uint8Array.from(atob(avatar.slice(avatar.indexOf(',') + 1)), (char) =>
+      char.charCodeAt(0),
+    );
+    const file = new File([bytes], 'avatar.jpg', { type: 'image/jpeg' });
+    const compressed = await prepareAvatar(file, available);
+    signal.throwIfAborted();
+    if (!AvatarDataUrlSchema.safeParse(compressed).success) throw new Error(botSizeMessage);
+    config = { ...config, avatar: compressed };
+  }
   const options = await botWriteOptions(client, signal);
-  const data = previous
-    ? await readEnvelope(
-        await client.api.v1
-          .bots({ botId: previous.id })
-          .post({ ...config, revision: previous.revision }, options),
-      )
-    : await readEnvelope(await client.api.v1.bots.post(config, options));
+  let data: unknown;
+  try {
+    data = previous
+      ? await readEnvelope(
+          await client.api.v1
+            .bots({ botId: previous.id })
+            .post({ ...config, revision: previous.revision }, options),
+        )
+      : await readEnvelope(await client.api.v1.bots.post(config, options));
+  } catch (error) {
+    if (error instanceof ApiReadError && error.status === 413) {
+      throw new Error(botSizeMessage, { cause: error });
+    }
+    throw error;
+  }
   const saved = BotSchema.parse(data);
   if (previous && (saved.id !== previous.id || saved.revision <= previous.revision))
     throw new Error('保存回执与原 Bot 设置不匹配。');

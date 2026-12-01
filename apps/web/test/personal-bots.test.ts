@@ -22,6 +22,7 @@ import {
 } from '../src/features/conversations/viewmodel/use-conversation-task';
 import { createBrowserApi } from '../src/shared/http/eden';
 import { skillCatalogChanged } from '../src/features/skills/model/skill';
+import { smallJpegAvatar } from './personal-bot-avatar-fixture';
 
 const a = '11111111-1111-4111-8111-111111111111';
 const b = '22222222-2222-4222-8222-222222222222';
@@ -234,7 +235,7 @@ describe('Bot navigation and settings over the Web proxy', () => {
       const { AssistantScreen } =
         await import('../src/features/conversations/view/assistant-screen');
       const { AppTheme } = await import('../src/shared/ui/app-theme');
-      let bot = botA;
+      let bot: PersonalBot = { ...botA, config: { ...botA.config, avatar: smallJpegAvatar } };
       let listReads = 0;
       let switchedAccount = false;
       let created = false;
@@ -314,6 +315,7 @@ describe('Bot navigation and settings over the Web proxy', () => {
                   initialMode: 'light',
                   children: createElement(AppShell, {
                     displayName: 'Owner',
+                    userAvatar: null,
                     children: pathname === '/profile' ? createElement(AssistantScreen) : null,
                   }),
                 }),
@@ -348,6 +350,8 @@ describe('Bot navigation and settings over the Web proxy', () => {
 
       await act(async () => render(profile));
       expect(listReads).toBe(1);
+      expect(sidebarBot()?.querySelector('img')?.getAttribute('src')).toBe(smallJpegAvatar);
+      expect(workspaceBot()?.querySelector('img')?.getAttribute('src')).toBe(smallJpegAvatar);
 
       const composer = container.querySelector<HTMLTextAreaElement>('#task-message')!;
       const draft = '不应因列表更新而丢失的草稿';
@@ -357,12 +361,14 @@ describe('Bot navigation and settings over the Web proxy', () => {
         '[data-testid="bot-settings-panel"] input[id$="-name"]',
       )!;
       await typeInto(name, 'Alpha renamed');
+      await click('移除头像');
       await act(async () =>
         name.form!.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })),
       );
       expect(listReads).toBe(2);
       for (const link of [sidebarBot(), workspaceBot()]) {
         expect(link?.textContent).toContain('Alpha renamed');
+        expect(link?.querySelector('img')).toBeNull();
       }
       expect(container.querySelector('#task-message')).toBe(composer);
       expect(composer.value).toBe(draft);

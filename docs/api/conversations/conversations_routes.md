@@ -18,7 +18,7 @@ Bot 是对话归属的入口。下列路由与既有对话接口同属 `/api/v1`
 
 | 方法 | 路径                       | 行为                                                         |
 | ---- | -------------------------- | ------------------------------------------------------------ |
-| GET  | `/bots`                    | 列出本人 Bot                                                 |
+| GET  | `/bots`                    | 按 `cursor` 分页列出本人 Bot                                 |
 | POST | `/bots`                    | 创建 Bot                                                     |
 | GET  | `/bots/{id}`               | 读取 Bot 的配置和修订                                        |
 | POST | `/bots/{id}`               | 携带当前 `revision` 保存完整配置，修订过时返回 `409`         |
@@ -26,7 +26,13 @@ Bot 是对话归属的入口。下列路由与既有对话接口同属 `/api/v1`
 | POST | `/bots/{id}/conversations` | `{}` 和 `Idempotency-Key` 创建空对话，返回 `conversation_id` |
 | GET  | `/conversations/{id}/bot`  | 由本人对话深链解析持久 `bot_id`                              |
 
+`GET /bots` 返回 `{items,next_cursor?}`，每页最多 7 项，含完整配置与修订。按 Bot ID 升序读取，续页将响应里的 `next_cursor` 原样作为 `?cursor=` 提交。末页省略 `next_cursor`。无效、重复或未知的查询参数返回 `400`。Web 入口会连续读取直到末页。
+
 Bot 配置字段为 `name`、`introduction`、`role`、`instructions`、`model_selection`、`tool_ids` 和 `workspace_ids`。`model_selection:null` 继承个人默认模型。工具与资料的空列表表示无权限。所有 POST 沿用认证、写入准入和 CSRF。
+
+可选字段 `avatar` 接收最长 65,536 字符的 Base64 JPEG data URL，仅用于展示。保存完整配置时省略该字段会恢复默认图标。
+
+创建和更新的完整 JSON 请求体上限均为 131,072 个 UTF-8 字节，包含头像、转义后的文本和更新时的 `revision`。超限返回 `413 PAYLOAD_TOO_LARGE`，不会创建 Bot 或修改现有修订。若整份配置超限，Web 会尝试按剩余空间缩小头像，保留文字和授权设置。仍无法装入时，Web 会提示缩短文字或移除头像。
 
 | 方法 | 路径                                             | 鉴权 | CSRF | 幂等键      | 说明                             |
 | ---- | ------------------------------------------------ | ---- | ---- | ----------- | -------------------------------- |
