@@ -224,7 +224,8 @@ stack; unit coverage alone is not provider or complete R1 evidence.
   memory and immediately clear them on entry and subsequent token hash changes.
   A new token resets the prior form result; opening a link performs GET reads
   only, and consumption always requires explicit submission.
-- 登录页只常驻用户名、密码、输入内显示/隐藏按钮与登录动作；维护及返回位置说明收进登录帮助。新密码提示至少 8 位，最大 128 位是兼容上限，不是建议长度。原口令不因界面改版被替换；服务端通过 Better Auth 使用随机盐和 scrypt 哈希，不存明文口令。
+- 登录页使用居中的 LumenUI 卡片。用户名和已验证邮箱可在同一表单内切换，密码找回入口位于密码字段下方，账户状态和返回位置收在「登录帮助」。新密码提示至少 8 位，最大 128 位是兼容上限。服务端通过 Better Auth 使用随机盐和 scrypt 哈希。
+- 登录页自托管 Noto Sans SC 可变字体，字体子集覆盖账户界面文案和 ASCII。其他字符沿用系统字体，许可证与字体文件同目录。
 - 账户设置不显示登录会话列表；保留批量撤销登录会话的操作。
 - `/logout` requires an explicit submission and reports success only after the
   API confirms revocation. A failed/unknown response is not a completed logout;

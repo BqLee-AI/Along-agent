@@ -15,6 +15,8 @@ import type { AccountActionPath } from '../model/account-actions';
 export type AccountActionFormProps = {
   path: AccountActionPath;
   title: string;
+  description?: string;
+  danger?: boolean;
   fields: AccountActionField[];
   inputSchema: z.ZodType;
   resultSchema: z.ZodType;
@@ -28,6 +30,8 @@ const SIGN_IN_AFTER = /(?:password\/(?:reset|change)|deletion-request|invitation
 export default function AccountActionForm({
   path,
   title,
+  description,
+  danger = false,
   fields,
   inputSchema,
   resultSchema,
@@ -65,9 +69,10 @@ export default function AccountActionForm({
       onSubmit={submit}
       noValidate
       aria-busy={state.kind === 'submitting'}
+      aria-label={title}
       className="min-w-0 space-y-4"
     >
-      <h3 className="text-sm font-medium">{title}</h3>
+      {description ? <p className="text-sm text-muted-foreground">{description}</p> : null}
       {state.kind === 'failure' || state.kind === 'success' ? (
         <Alert
           ref={feedback}
@@ -75,7 +80,7 @@ export default function AccountActionForm({
           color={state.kind === 'failure' ? 'danger' : undefined}
           role={state.kind === 'failure' ? 'alert' : 'status'}
           variant="glass"
-          className="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className="along-feedback focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
           <Alert.Content className="space-y-3">
             <Alert.Description className="space-y-3">
@@ -102,7 +107,7 @@ export default function AccountActionForm({
                   nativeButton={false}
                   render={<WorkspaceLink href="/account" />}
                 >
-                  只读核对账户状态
+                  查看账户状态
                 </Button>
                 {signInNext ? (
                   <Button
@@ -191,18 +196,22 @@ export default function AccountActionForm({
             </p>
           </div>
         ) : null}
-        {fields.some((field) => field.type === 'password') ? (
-          <Button
-            type="button"
-            variant="clear"
-            color="default"
-            aria-pressed={showPasswords}
-            onClick={() => setShowPasswords(!showPasswords)}
-          >
-            {showPasswords ? '隐藏密码' : '显示密码'}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="submit" color={danger ? 'danger' : 'primary'}>
+            {state.kind === 'submitting' ? '正在提交…' : title}
           </Button>
-        ) : null}
-        <Button type="submit">{state.kind === 'submitting' ? '正在提交…' : title}</Button>
+          {fields.some((field) => field.type === 'password') ? (
+            <Button
+              type="button"
+              variant="clear"
+              color="default"
+              aria-pressed={showPasswords}
+              onClick={() => setShowPasswords(!showPasswords)}
+            >
+              {showPasswords ? '隐藏密码' : '显示密码'}
+            </Button>
+          ) : null}
+        </div>
       </fieldset>
     </form>
   );

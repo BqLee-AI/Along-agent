@@ -1,13 +1,13 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Eye, EyeOff, LoaderCircle } from 'lucide-react';
+import { ArrowRight, Eye, EyeOff, LoaderCircle } from 'lucide-react';
 import { Alert } from '@lorelum/lumen-ui/components/alert';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Input } from '@lorelum/lumen-ui/components/input';
 import { Label } from '@lorelum/lumen-ui/components/label';
 import { Checkbox } from '@lorelum/lumen-ui/components/checkbox';
-import { m, useReducedMotion } from 'motion/react';
+import { Radio } from '@lorelum/lumen-ui/components/radio';
 import WorkspaceLink from '@/shell/view/workspace-link';
 import { loginHref } from '@/shared/session/navigation';
 import type { AccountOperation } from '../model/account-operation';
@@ -27,7 +27,6 @@ export default function AccountForm({
   const [showPassword, setShowPassword] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [loginMethod, setLoginMethod] = useState<'login_name' | 'email'>('login_name');
-  const reducedMotion = useReducedMotion();
   const errorRef = useRef<HTMLDivElement>(null);
   const successRef = useRef<HTMLDivElement>(null);
   const newPassword = operation === 'initialize' || operation === 'claim';
@@ -70,7 +69,7 @@ export default function AccountForm({
   if (state.workspacePending) {
     return (
       <div className="space-y-6" ref={successRef} tabIndex={-1}>
-        <Alert role="status" variant="glass">
+        <Alert role="status" variant="glass" className="along-feedback">
           <Alert.Content>
             <Alert.Title>账户设置已接受，当前会话已核验</Alert.Title>
             <Alert.Description>
@@ -115,7 +114,7 @@ export default function AccountForm({
           tabIndex={-1}
           color="danger"
           role="alert"
-          className="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className="along-feedback focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           variant="glass"
         >
           <Alert.Content className="space-y-3">
@@ -168,8 +167,8 @@ export default function AccountForm({
         </Alert>
       ) : null}
       {!signingOut ? (
-        <fieldset className="min-w-0 space-y-6">
-          <legend className="sr-only">管理员登录凭据</legend>
+        <fieldset className={signingIn ? 'min-w-0 space-y-4' : 'min-w-0 space-y-6'}>
+          <legend className="sr-only">{signingIn ? '登录凭据' : '管理员登录凭据'}</legend>
           {operation === 'initialize' ? (
             <div className="space-y-2">
               <Label htmlFor="display_name">展示名（必填）</Label>
@@ -193,33 +192,29 @@ export default function AccountForm({
             </div>
           ) : null}
           {signingIn ? (
-            <fieldset className="min-w-0 space-y-2">
-              <legend className="text-sm font-medium">登录方式</legend>
-              <div className="flex flex-wrap gap-6">
-                {(['login_name', 'email'] as const).map((method) => (
-                  <label
-                    key={method}
-                    className="inline-flex min-h-8 max-lg:min-h-11 cursor-pointer items-center gap-2 text-sm"
-                  >
-                    <input
-                      type="radio"
-                      name="login_method"
-                      value={method}
-                      className="accent-primary"
-                      checked={loginMethod === method}
-                      disabled={state.busy || state.rereadRequired}
-                      onChange={() => setLoginMethod(method)}
-                    />
-                    {method === 'email' ? '已验证邮箱' : '用户名'}
-                  </label>
-                ))}
-              </div>
-            </fieldset>
+            <Radio.Group<'login_name' | 'email'>
+              aria-label="登录方式"
+              name="login_method"
+              value={loginMethod}
+              onValueChange={setLoginMethod}
+              disabled={state.busy || state.rereadRequired}
+              className="grid grid-cols-2 gap-2"
+            >
+              <Label className="flex min-h-11 items-center gap-2">
+                <Radio value="login_name" variant="solid" />
+                用户名
+              </Label>
+              <Label className="flex min-h-11 items-center gap-2">
+                <Radio value="email" variant="solid" />
+                已验证邮箱
+              </Label>
+            </Radio.Group>
           ) : null}
           {signingIn && loginMethod === 'email' ? (
             <div className="space-y-2">
               <Label htmlFor="email">已验证联系邮箱</Label>
               <Input
+                key="email"
                 id="email"
                 name="email"
                 type="email"
@@ -230,17 +225,23 @@ export default function AccountForm({
                 maxLength={254}
                 readOnly={state.busy || state.rereadRequired}
                 aria-invalid={Boolean(state.fieldErrors.email || state.fieldErrors.form)}
-                aria-describedby="email-error"
-                variant="glass"
+                aria-describedby={
+                  state.fieldErrors.email || state.fieldErrors.form ? 'email-error' : undefined
+                }
+                size="lg"
+                className="text-base"
               />
-              <p id="email-error" className="text-sm leading-[22px] text-destructive">
-                {state.fieldErrors.email ?? state.fieldErrors.form}
-              </p>
+              {state.fieldErrors.email || state.fieldErrors.form ? (
+                <p id="email-error" className="text-sm leading-[22px] text-destructive">
+                  {state.fieldErrors.email ?? state.fieldErrors.form}
+                </p>
+              ) : null}
             </div>
           ) : (
             <div className="space-y-2">
               <Label htmlFor="login_name">{signingIn ? '用户名' : '登录名（必填）'}</Label>
               <Input
+                key="login_name"
                 id="login_name"
                 name="login_name"
                 autoComplete="username"
@@ -260,7 +261,9 @@ export default function AccountForm({
                       ? 'login_name-help login_name-error'
                       : 'login_name-help'
                 }
-                variant="glass"
+                size={signingIn ? 'lg' : undefined}
+                variant={signingIn ? 'flat' : 'glass'}
+                className={signingIn ? 'text-base' : undefined}
               />
               {!signingIn ? (
                 <p id="login_name-help" className="text-sm leading-[22px] text-muted-foreground">
@@ -276,11 +279,11 @@ export default function AccountForm({
           )}
           <div className="space-y-2">
             <Label htmlFor="password">{newPassword ? '设置密码（必填）' : '密码'}</Label>
-            <div className="relative">
+            <div className="relative isolate">
               <Input
                 id="password"
                 name="password"
-                className="pr-14"
+                className={signingIn ? 'pr-14 text-base' : 'pr-14'}
                 type={showPassword ? 'text' : 'password'}
                 autoComplete={newPassword ? 'new-password' : 'current-password'}
                 required
@@ -297,14 +300,19 @@ export default function AccountForm({
                       ? 'password-error'
                       : undefined
                 }
-                variant="glass"
+                variant={signingIn ? 'flat' : 'glass'}
+                size={signingIn ? 'lg' : undefined}
               />
               <Button
                 type="button"
                 variant="clear"
                 color="default"
-                size="icon"
-                className="absolute right-0 top-0"
+                size={signingIn ? 'icon-lg' : 'icon'}
+                className={
+                  signingIn
+                    ? 'absolute end-0 top-1/2 z-10 -translate-y-1/2'
+                    : 'absolute right-0 top-0'
+                }
                 aria-label={showPassword ? '隐藏密码' : '显示密码'}
                 aria-controls={newPassword ? 'password password_confirmation' : 'password'}
                 aria-pressed={showPassword}
@@ -328,6 +336,18 @@ export default function AccountForm({
               </p>
             ) : null}
           </div>
+          {signingIn ? (
+            <Button
+              variant="clear"
+              color="primary"
+              className="min-h-11 px-2"
+              role="link"
+              nativeButton={false}
+              render={<WorkspaceLink href="/forgot-password" />}
+            >
+              忘记密码？
+            </Button>
+          ) : null}
           {newPassword ? (
             <div className="space-y-2">
               <Label htmlFor="password_confirmation">再次输入密码（必填）</Label>
@@ -389,21 +409,14 @@ export default function AccountForm({
         <Button
           type="submit"
           className="w-full"
+          size={signingIn ? 'lg' : undefined}
           color={signingOut ? 'danger' : 'primary'}
           disabled={Boolean(disabledReason)}
           aria-describedby={submitHelp ? 'account-submit-help' : undefined}
         >
-          {state.busy ? (
-            <m.span
-              className="inline-flex"
-              animate={reducedMotion ? undefined : { rotate: 360 }}
-              transition={{ duration: 1, repeat: Infinity, ease: 'linear' }}
-              aria-hidden="true"
-            >
-              <LoaderCircle className="size-4" />
-            </m.span>
-          ) : null}
+          {state.busy ? <LoaderCircle className="along-spinner size-4" aria-hidden="true" /> : null}
           {state.busy ? `正在${label}…` : label}
+          {signingIn && !state.busy ? <ArrowRight className="size-4" aria-hidden="true" /> : null}
         </Button>
         {submitHelp ? (
           <p

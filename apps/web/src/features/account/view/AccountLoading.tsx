@@ -16,12 +16,12 @@ export default function AccountLoading({ summary = false }: { summary?: boolean 
           正在读取账户与原安装状态…
         </p>
       </header>
-      <div className="min-w-0 space-y-5" aria-hidden="true">
-        <Skeleton className="h-6 w-1/2" />
-        <Skeleton className="h-11 w-full" />
-        <Skeleton className="h-6 w-1/3" />
-        <Skeleton className="h-11 w-full" />
-        <Skeleton className="h-11 w-full" />
+      <div className="along-pulse min-w-0 space-y-5" aria-hidden="true">
+        <Skeleton animate={false} className="h-6 w-1/2" />
+        <Skeleton animate={false} className="h-11 w-full" />
+        <Skeleton animate={false} className="h-6 w-1/3" />
+        <Skeleton animate={false} className="h-11 w-full" />
+        <Skeleton animate={false} className="h-11 w-full" />
       </div>
     </section>
   );

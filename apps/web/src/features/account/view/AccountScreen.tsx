@@ -1,12 +1,13 @@
 import WorkspaceLink from '@/shell/view/workspace-link';
 import type { ReactNode } from 'react';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
-import { ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { loginHref } from '@/shared/session/navigation';
 import type { AccountScreenState, AccountView } from '../model/account';
 import AccountDashboard from './AccountDashboard';
 import AccountForm from './AccountForm';
+import { AccountLoginHelp } from './AccountLoginHelp';
 import { AccountFrame } from './AccountFrame';
 import { AccountProfileForm } from './AccountProfileForm';
 import { AccountMaintenance, AccountReadError, AccountStatusNotice } from './AccountSupport';
@@ -53,7 +54,8 @@ function AccountSectionLink({
   return (
     <WorkspaceLink
       href={`/account?section=${section}`}
-      className="flex min-h-12 items-center justify-between gap-3 px-4 py-2 text-sm transition-colors hover:bg-foreground/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+      scroll={false}
+      className="along-control flex min-h-12 items-center justify-between gap-3 px-4 py-2 text-sm hover:bg-foreground/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
     >
       <span className="font-medium">{children}</span>
       <span className="flex min-w-0 items-center gap-2 text-right text-muted-foreground">
@@ -155,25 +157,16 @@ export default function AccountScreen({
   }
   if (state.mode === 'login') {
     return (
-      <AccountFrame view={view} title="欢迎回来" description="登录 Along，继续你的对话与日常安排。">
+      <AccountFrame view={view} title="登录" description="使用你的 Along 账户继续。">
         <AccountForm key={destination} operation="sign-in" returnTo={destination} />
-        <details className="border-t border-border/60 pt-3 text-sm">
-          <summary className="min-h-8 max-lg:min-h-11 cursor-pointer content-center text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
-            登录遇到问题？
-          </summary>
-          <div className="space-y-3 pt-3 leading-[22px] text-muted-foreground">
-            <p>可明确选择用户名或已验证联系邮箱登录；用户名不区分大小写。</p>
-            <p>
-              支持密码管理器自动填充和粘贴。不开放公众注册；受邀者通过邮件链接设置账户后正式登录。
-            </p>
-            <AccountLink href="/forgot-password">使用已验证邮箱找回密码</AccountLink>
-            <p>
-              登录成功后返回{state.destinationLabel}
-              ，不会自动发送消息或提交批准等操作。登录请求的口令不会保存在本应用中。
-            </p>
-            <AccountLink href="/account">查看账户状态</AccountLink>
-          </div>
-        </details>
+        <AccountLoginHelp>
+          <p>用户名不区分大小写。受邀者可通过邮件链接设置账户；不开放公众注册。</p>
+          <p>
+            支持密码管理器自动填充和粘贴。登录后返回{state.destinationLabel}
+            ，不会自动发送消息或提交批准。
+          </p>
+          <AccountLink href="/account">查看账户状态</AccountLink>
+        </AccountLoginHelp>
       </AccountFrame>
     );
   }
@@ -265,7 +258,7 @@ export default function AccountScreen({
           {view !== 'account' ? (
             <AccountLink href="/account">返回账户</AccountLink>
           ) : (
-            <AccountLink href="/?surface=workspace">返回今日</AccountLink>
+            <AccountLink href="/?surface=workspace">返回概览</AccountLink>
           )}
           {view === 'account' && canSignOut ? (
             <AccountLink href="/logout">退出当前会话</AccountLink>
@@ -319,8 +312,7 @@ export default function AccountScreen({
 
   if (section === 'profile') {
     return (
-      <AccountFrame view="account" title="个人资料" description="">
-        <AccountLink href="/account">返回账户</AccountLink>
+      <AccountFrame view="account" title="个人资料" description="" actions={<AccountBackLink />}>
         {signed ? (
           <AccountProfileForm
             key={actor.user.id}
@@ -343,8 +335,7 @@ export default function AccountScreen({
 
   if (section === 'workspace') {
     return (
-      <AccountFrame view="account" title="工作区登记" description="">
-        <AccountLink href="/account">返回账户</AccountLink>
+      <AccountFrame view="account" title="工作区登记" description="" actions={<AccountBackLink />}>
         <WorkspaceRegistration workspaces={state.workspaces} />
       </AccountFrame>
     );
@@ -366,8 +357,7 @@ export default function AccountScreen({
       admin: '账户管理',
     }[section];
     return (
-      <AccountFrame view="account" title={title} description="">
-        <AccountLink href="/account">返回账户</AccountLink>
+      <AccountFrame view="account" title={title} description="" actions={<AccountBackLink />}>
         <AccountDashboard key={section} account={account} csrfToken={csrfToken} section={section} />
       </AccountFrame>
     );
@@ -375,19 +365,22 @@ export default function AccountScreen({
 
   return (
     <AccountFrame view="account" title={titles.account} description="">
-      <section className="flex items-center gap-4" aria-label="当前用户">
+      <section
+        className="flex min-w-0 flex-wrap items-center gap-3 rounded-xl border border-separator bg-foreground/5 p-4"
+        aria-label="当前用户"
+      >
         <span
           className="grid size-14 shrink-0 place-items-center rounded-full bg-foreground/10 text-xl font-semibold"
           aria-hidden="true"
         >
           {name.slice(0, 1).toUpperCase()}
         </span>
-        <div className="min-w-0 space-y-1">
-          <p className="truncate text-lg leading-6 font-semibold">{name}</p>
-          <Badge variant="glass">{canSignOut ? '已登录' : '临时身份'}</Badge>
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="wrap-anywhere text-lg leading-6 font-semibold">{name}</p>
+          {canSignOut ? null : <Badge variant="glass">临时身份</Badge>}
         </div>
       </section>
-      <nav aria-label="账户设置分区" className="space-y-5">
+      <nav aria-label="账户设置分区" className="space-y-4">
         <div className="divide-y divide-separator rounded-xl border border-separator bg-foreground/5">
           <AccountSectionLink section="profile" summary={actor.confirmed_timezone ?? '时区未设置'}>
             个人资料
@@ -416,18 +409,30 @@ export default function AccountScreen({
               </AccountSectionLink>
               <AccountSectionLink section="password">修改密码</AccountSectionLink>
               <AccountSectionLink section="sessions">会话管理</AccountSectionLink>
-              {!account.installation_admin ? (
-                <AccountSectionLink section="deletion">删除申请</AccountSectionLink>
-              ) : null}
             </div>
           </section>
         ) : null}
         {signed && account.installation_admin ? (
-          <div className="rounded-xl border border-separator bg-foreground/5">
-            <AccountSectionLink section="admin" summary="邀请与账户">
-              管理员设置
-            </AccountSectionLink>
-          </div>
+          <section className="space-y-2" aria-labelledby="account-admin">
+            <h2 id="account-admin" className="text-sm font-semibold text-muted-foreground">
+              管理
+            </h2>
+            <div className="divide-y divide-separator rounded-xl border border-separator bg-foreground/5">
+              <AccountSectionLink section="admin" summary="邀请与账户">
+                管理员设置
+              </AccountSectionLink>
+            </div>
+          </section>
+        ) : null}
+        {signed && !account.installation_admin ? (
+          <section className="space-y-2" aria-labelledby="account-deletion">
+            <h2 id="account-deletion" className="text-sm font-semibold text-muted-foreground">
+              删除账户
+            </h2>
+            <div className="rounded-xl border border-separator bg-foreground/5">
+              <AccountSectionLink section="deletion">删除申请</AccountSectionLink>
+            </div>
+          </section>
         ) : null}
       </nav>
       <div className="flex flex-wrap gap-3">
@@ -439,6 +444,14 @@ export default function AccountScreen({
       </div>
       {!signed ? <AccountMaintenance /> : null}
     </AccountFrame>
+  );
+}
+
+function AccountBackLink() {
+  return (
+    <AccountLink href="/account">
+      <ChevronLeft className="size-4" aria-hidden="true" /> 返回账户
+    </AccountLink>
   );
 }
 
@@ -454,9 +467,9 @@ function WorkspaceRegistration({
       className="space-y-3 rounded-xl border border-separator bg-foreground/5 p-4 text-sm"
     >
       {workspaces === null ? (
-        <p className="text-muted-foreground">暂时无法读取登记。</p>
+        <p className="along-feedback text-muted-foreground">暂时无法读取登记。</p>
       ) : workspaces.length === 0 ? (
-        <p className="text-muted-foreground">还没有登记工作区。</p>
+        <p className="along-feedback text-muted-foreground">还没有登记工作区。</p>
       ) : (
         <ul className="divide-y divide-separator">
           {workspaces.map((workspace) => (
@@ -482,7 +495,7 @@ function WorkspaceRegistration({
           ))}
         </ul>
       )}
-      <details>
+      <details className="along-disclosure">
         <summary className="w-fit cursor-pointer font-medium text-brand-ink">登记目录</summary>
         <p className="mt-2 text-muted-foreground">
           在 Along 所在的主机运行以下命令，并按提示选择账户和目录。

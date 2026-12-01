@@ -63,7 +63,7 @@ export function AccountProfileForm({
       className="scroll-mt-4 space-y-4 rounded-xl border border-separator bg-foreground/5 p-4"
     >
       <form onSubmit={submit} aria-busy={pending} className="space-y-4">
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-4 @xl/workspace:grid-cols-2">
           <div className="min-w-0 space-y-2">
             <Label htmlFor="account-display-name">显示名称</Label>
             <Input
@@ -108,7 +108,9 @@ export function AccountProfileForm({
             <p
               role={message.error ? 'alert' : 'status'}
               className={
-                message.error ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'
+                message.error
+                  ? 'along-feedback text-sm text-destructive'
+                  : 'along-feedback text-sm text-muted-foreground'
               }
             >
               {message.text}
