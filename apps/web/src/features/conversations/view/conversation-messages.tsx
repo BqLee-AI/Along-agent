@@ -1,19 +1,21 @@
 'use client';
 
-import { memo } from 'react';
+import { memo, type ReactNode } from 'react';
 import { decodeChatMessage, type MessageHistoryItem, type RunView } from '@along/contracts';
 import { Message } from '@lorelum/lumen-ui/pro/message';
 import { Tooltip } from '@lorelum/lumen-ui/components/tooltip';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { Info } from 'lucide-react';
+import { BotAvatar, UserAvatar } from '@/shared/ui/workspace-icons';
 import { modelSelectionLabel, runStatusLabel, type RunTranscript } from '../model/conversation-run';
 import { AssistantMarkdown } from './assistant-markdown';
 import { CopyReplyButton } from './copy-reply-button';
 
-const bubbleClass =
-  'min-w-0 self-start rounded-xl! bg-(--chat-bubble)! text-sm leading-6 [overflow-wrap:anywhere] after:pointer-events-none after:absolute after:top-3.5 after:h-2.5 after:w-2 after:bg-(--chat-bubble) after:content-[""]';
-const userBubbleClass = `${bubbleClass} [--chat-bubble:color-mix(in_oklab,var(--brand-ink)_26%,var(--background))] after:-right-1.5 after:[clip-path:polygon(0_0,100%_50%,0_100%)]`;
-const assistantBubbleClass = `${bubbleClass} [--chat-bubble:color-mix(in_oklab,var(--foreground)_10%,var(--background))] after:-left-1.5 after:[clip-path:polygon(100%_0,0_50%,100%_100%)]`;
+const messageLayoutClass = 'flex-row items-start gap-2 sm:gap-3';
+const avatarClass = 'size-7 sm:size-8';
+const bubbleClass = 'min-w-0 text-sm leading-6 [overflow-wrap:anywhere]';
+const userBubbleClass = `${bubbleClass} self-start! rounded-xl! bg-(--along-user-bubble)!`;
+const assistantBubbleClass = `${bubbleClass} bg-transparent! px-0!`;
 
 function UserMessage({ content, skill }: { content: string; skill?: MessageHistoryItem['skill'] }) {
   const attached = decodeChatMessage(content);
@@ -31,8 +33,10 @@ function UserMessage({ content, skill }: { content: string; skill?: MessageHisto
         <ul aria-label="附件" className="mb-1 space-y-1 text-xs">
           {attached.files_to_analyze_as_data.map((file, index) => (
             <li key={index}>
-              <details>
-                <summary className="cursor-pointer">{file.name}</summary>
+              <details className="along-disclosure">
+                <summary className="along-control cursor-pointer hover:text-foreground">
+                  {file.name}
+                </summary>
                 <pre className="max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]">
                   {file.text}
                 </pre>
@@ -72,24 +76,26 @@ function ReplyActions({
   text,
   run,
   facts,
+  feedback = false,
 }: {
   text: string;
   run?: ReplyRun | null;
   facts?: ReplyFacts;
+  feedback?: boolean;
 }) {
   const goal = facts?.goal_result;
   const usage = facts?.usage;
   const tokens = usage?.tokens;
   const completed = goal?.outcomes.filter((outcome) => outcome.status === 'achieved').length;
   return (
-    <div className="flex items-center gap-1">
+    <div className={`flex items-center gap-1${feedback ? ' along-feedback' : ''}`}>
       <CopyReplyButton text={text} />
       {run ? (
         <Tooltip>
           <Tooltip.Trigger
             type="button"
             aria-label="本次运行信息"
-            className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring max-lg:size-11"
+            className="along-control inline-flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring max-lg:size-11"
           >
             <Info className="size-4" aria-hidden="true" />
           </Tooltip.Trigger>
@@ -149,37 +155,87 @@ function ReplyActions({
   );
 }
 
+function UserBubble({
+  content,
+  skill,
+  reveal = false,
+}: {
+  content: string;
+  skill?: MessageHistoryItem['skill'];
+  reveal?: boolean;
+}) {
+  return (
+    <Message
+      from="user"
+      className={`${messageLayoutClass} justify-end${reveal ? ' along-reveal' : ''}`}
+      data-message-role="user"
+    >
+      <Message.Content variant="bubble" className={userBubbleClass}>
+        <UserMessage content={content} skill={skill} />
+      </Message.Content>
+      <UserAvatar className={avatarClass} />
+    </Message>
+  );
+}
+
+function AssistantReply({
+  botId,
+  busy,
+  children,
+  actions,
+}: {
+  botId: string;
+  busy?: boolean;
+  children: ReactNode;
+  actions?: ReactNode;
+}) {
+  return (
+    <Message
+      from="assistant"
+      className={messageLayoutClass}
+      data-message-role="assistant"
+      aria-busy={busy}
+    >
+      <BotAvatar id={botId} className={avatarClass} />
+      <div className="min-w-0 flex-1 space-y-2">
+        <Message.Content variant="bubble" className={assistantBubbleClass}>
+          {children}
+        </Message.Content>
+        {actions}
+      </div>
+    </Message>
+  );
+}
+
 export const MessageRow = memo(function MessageRow({
   message,
+  botId,
   run,
   facts,
 }: {
   message: MessageHistoryItem;
+  botId: string;
   run?: ReplyRun | null;
   facts?: ReplyFacts;
 }) {
   return (
-    <li className="min-w-0 space-y-2" data-message-role={message.role}>
-      <Message from={message.role === 'user' ? 'user' : 'assistant'}>
-        <Message.Content
-          variant="bubble"
-          className={message.role === 'user' ? userBubbleClass : assistantBubbleClass}
+    <li className="min-w-0">
+      {message.role === 'user' ? (
+        <UserBubble content={message.content} skill={message.skill} />
+      ) : (
+        <AssistantReply
+          botId={botId}
+          actions={<ReplyActions text={message.content} run={run} facts={facts} />}
         >
-          {message.role === 'user' ? (
-            <UserMessage content={message.content} skill={message.skill} />
-          ) : (
-            <AssistantMarkdown text={message.content} />
-          )}
-        </Message.Content>
-      </Message>
-      {message.role === 'assistant' ? (
-        <ReplyActions text={message.content} run={run} facts={facts} />
-      ) : null}
+          <AssistantMarkdown text={message.content} />
+        </AssistantReply>
+      )}
     </li>
   );
 });
 
 export function StreamingMessage({
+  botId,
   original,
   skill,
   text,
@@ -188,6 +244,7 @@ export function StreamingMessage({
   run,
   facts,
 }: {
+  botId: string;
   original: string | null;
   skill?: MessageHistoryItem['skill'];
   text: string;
@@ -199,36 +256,32 @@ export function StreamingMessage({
 }) {
   return (
     <section id="run-reply" className="min-w-0 space-y-6" aria-label="当前回复">
-      {original !== null ? (
-        <Message from="user" data-message-role="user">
-          <Message.Content variant="bubble" className={userBubbleClass}>
-            <UserMessage content={original} skill={skill} />
-          </Message.Content>
-        </Message>
-      ) : null}
-      <Message from="assistant" data-message-role="assistant" aria-busy={streaming}>
-        <Message.Content variant="bubble" className={assistantBubbleClass}>
-          {text ? <AssistantMarkdown text={text} streaming={streaming && !answerFinal} /> : null}
-          {streaming ? (
-            <p
-              role="status"
-              className={`flex items-center gap-2 ${text ? 'mt-2' : ''} text-[13px] text-muted-foreground`}
-              data-testid="reply-waiting"
-            >
-              <span
-                className="size-2 animate-pulse rounded-full bg-foreground motion-reduce:animate-none"
-                aria-hidden="true"
-              />
-              {text ? <span className="sr-only">正在回复…</span> : '正在思考…'}
-            </p>
-          ) : !text ? (
-            <p className="text-sm leading-[22px] text-secondary-foreground">
-              尚未收到回复，请核对运行状态。
-            </p>
-          ) : null}
-        </Message.Content>
-        {!streaming && text ? <ReplyActions text={text} run={run} facts={facts} /> : null}
-      </Message>
+      {original !== null ? <UserBubble content={original} skill={skill} reveal /> : null}
+      <AssistantReply
+        botId={botId}
+        busy={streaming}
+        actions={
+          !streaming && text ? (
+            <ReplyActions text={text} run={run} facts={facts} feedback={original !== null} />
+          ) : null
+        }
+      >
+        {text ? <AssistantMarkdown text={text} streaming={streaming && !answerFinal} /> : null}
+        {streaming ? (
+          <p
+            role="status"
+            className={`along-feedback flex items-center gap-2 ${text ? 'mt-2' : ''} text-[13px] text-muted-foreground`}
+            data-testid="reply-waiting"
+          >
+            <span className="along-pulse size-2 rounded-full bg-foreground" aria-hidden="true" />
+            {text ? <span className="sr-only">正在回复…</span> : '正在思考…'}
+          </p>
+        ) : !text ? (
+          <p className="text-sm leading-[22px] text-secondary-foreground">
+            尚未收到回复，请核对运行状态。
+          </p>
+        ) : null}
+      </AssistantReply>
     </section>
   );
 }

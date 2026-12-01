@@ -260,8 +260,10 @@ export default function ApprovalHistory(props: ApprovalHistoryOptions) {
                 {documentError}
               </p>
             ) : null}
-            <details className="text-sm">
-              <summary className="cursor-pointer py-2 font-medium">版本与执行证据</summary>
+            <details className="along-disclosure text-sm">
+              <summary className="along-control cursor-pointer py-2 font-medium hover:text-brand-ink">
+                版本与执行证据
+              </summary>
               <dl className="space-y-3 font-mono">
                 <div>
                   <dt>基线 SHA-256</dt>
@@ -304,8 +306,10 @@ export default function ApprovalHistory(props: ApprovalHistoryOptions) {
           </div>
         ) : null}
         <ReadControls state={state} read={read} label="本项批准与效果" />
-        <details className="text-sm text-muted-foreground">
-          <summary className="cursor-pointer py-2">批准技术信息</summary>
+        <details className="along-disclosure text-sm text-muted-foreground">
+          <summary className="along-control cursor-pointer py-2 hover:text-foreground">
+            批准技术信息
+          </summary>
           <p className="font-mono">{approvalId}</p>
           {item?.kind === 'task' ? (
             <dl className="mt-3 space-y-2">

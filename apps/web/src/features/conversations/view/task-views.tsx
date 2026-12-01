@@ -8,6 +8,7 @@ import {
   Files,
   Globe,
   MessageSquare,
+  Pause,
   Plus,
   RefreshCw,
   Square,
@@ -139,8 +140,8 @@ export function GoalResultPanel({
                 {outcome.description}
               </p>
               {outcome.receipt_refs.length ? (
-                <details className="text-xs text-secondary-foreground">
-                  <summary className="min-h-8 max-lg:min-h-11 content-center">
+                <details className="along-disclosure text-xs text-secondary-foreground">
+                  <summary className="along-control min-h-8 max-lg:min-h-11 content-center hover:text-foreground">
                     已接受回执 · {outcome.receipt_refs.length}
                   </summary>
                   <ul className="space-y-1 font-mono">
@@ -159,7 +160,7 @@ export function GoalResultPanel({
       ) : null}
       {showAnswer ? (
         <details>
-          <summary className="min-h-11 content-center text-secondary-foreground">
+          <summary className="along-control min-h-11 content-center text-secondary-foreground hover:text-foreground">
             查看已保存的最终答复
           </summary>
           <AssistantMarkdown text={result.answer} />
@@ -235,8 +236,10 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
                 ) ? (
                   <p>此次撞名未写入；该目标的改名结果见已核对的文件及最终答复。</p>
                 ) : null}
-                <details className="text-xs text-secondary-foreground">
-                  <summary className="min-h-8 max-lg:min-h-11 content-center">查看文件证据</summary>
+                <details className="along-disclosure text-xs text-secondary-foreground">
+                  <summary className="along-control min-h-8 max-lg:min-h-11 content-center hover:text-foreground">
+                    查看文件证据
+                  </summary>
                   <p>
                     {effect.operation === 'create' ? '创建调用' : '写入调用'}：
                     {effect.invocation_id}
@@ -268,8 +271,10 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
                 <p className="text-xs text-secondary-foreground">
                   已保存；排期、触发和通知请查看任务的真实记录。
                 </p>
-                <details className="text-xs text-secondary-foreground">
-                  <summary className="min-h-8 max-lg:min-h-11 content-center">查看创建回执</summary>
+                <details className="along-disclosure text-xs text-secondary-foreground">
+                  <summary className="along-control min-h-8 max-lg:min-h-11 content-center hover:text-foreground">
+                    查看创建回执
+                  </summary>
                   <p className="font-mono">{receipt.invocation_id}</p>
                 </details>
               </li>
@@ -277,16 +282,10 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
           </ul>
         </>
       ) : null}
-      {run && (run.status === 'running' || run.status === 'paused') ? (
+      {run && (run.status === 'paused' || run.pause?.status === 'pending') ? (
         <section className="space-y-3 border-y border-separator py-4" aria-label="运行暂停控制">
           <p role="status" aria-live="polite" className="font-medium">
-            {task.pauseBusy
-              ? '正在请求暂停…'
-              : run.pause?.status === 'pending'
-                ? '已请求暂停，正在等待安全点'
-                : run.status === 'paused'
-                  ? '运行已暂停'
-                  : '运行中'}
+            {run.status === 'paused' ? '运行已暂停' : '已请求暂停，正在等待安全点'}
           </p>
           {run.pause?.status === 'pending' ? (
             <p className="text-secondary-foreground">
@@ -300,16 +299,6 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
             </p>
           ) : null}
           <div className="flex flex-wrap gap-2">
-            {run.status === 'running' && run.can_pause && !run.pause ? (
-              <Button
-                variant="glass"
-                color="default"
-                disabled={task.pauseBusy || task.stopping || task.reading}
-                onClick={() => void task.pause()}
-              >
-                暂停此运行
-              </Button>
-            ) : null}
             {userPauseCanContinue(run) ? (
               <Button
                 disabled={
@@ -411,7 +400,7 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
       !run?.workspace &&
       (task.streaming || run?.status === 'done') ? null : (
         <details id="run-facts" className="py-1" data-testid="run-facts">
-          <summary className="min-h-8 max-lg:min-h-11 cursor-pointer content-center text-[13px] text-muted-foreground hover:text-foreground">
+          <summary className="along-control min-h-8 max-lg:min-h-11 cursor-pointer content-center text-[13px] text-muted-foreground hover:text-foreground">
             {task.streaming ? '正在回复' : run ? runStatusLabel[run.status] : '运行状态尚未确认'} ·
             运行详情
           </summary>
@@ -520,6 +509,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
     : (composerBlockedReason({
         effectsUnknown: task.effectsUnknown,
         reading: task.reading,
+        streaming: task.streaming,
         run: task.run,
         runs: task.runs,
         ambiguous: Boolean(task.ambiguousProposal && !task.foldChoice),
@@ -552,7 +542,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
         ) : null}
       </AnimatePresence>
       {task.error ? (
-        <div id="task-form-error">
+        <div id="task-form-error" className="along-feedback">
           <ErrorNotice message={task.error} />
         </div>
       ) : null}
@@ -689,7 +679,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
                 </span>
                 <button
                   type="button"
-                  className="grid size-8 shrink-0 place-items-center rounded-control hover:bg-background focus-visible:outline-2 focus-visible:outline-ring max-lg:size-11"
+                  className="along-control grid size-8 shrink-0 place-items-center rounded-control hover:bg-background focus-visible:outline-2 focus-visible:outline-ring max-lg:size-11"
                   disabled={task.active}
                   aria-label={`移除 ${file.name}`}
                   onClick={() => task.removeFile(index)}
@@ -709,20 +699,20 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
                 </Label>
                 <select
                   id="task-skill"
-                  className="min-h-8 min-w-0 max-w-full rounded-control border border-separator bg-background px-2 text-sm focus-visible:outline-2 focus-visible:outline-ring max-lg:min-h-11"
+                  className="along-select along-control min-h-8 min-w-0 max-w-full rounded-control border border-separator bg-background px-2 text-sm focus-visible:outline-2 focus-visible:outline-ring max-lg:min-h-11"
                   value={skillValue}
                   disabled={task.busy || task.sendUncertain}
                   onChange={(event) => {
                     const value = event.currentTarget.value;
                     if (!value) {
                       task.setSkill(null);
-                    } else {
-                      const item = selectableSkills.find(
-                        ({ id, revision }) => `${id}:${revision}` === value,
-                      );
-                      if (item) {
-                        task.setSkill({ id: item.id, revision: item.revision, name: item.name });
-                      }
+                      return;
+                    }
+                    const item = selectableSkills.find(
+                      ({ id, revision }) => `${id}:${revision}` === value,
+                    );
+                    if (item) {
+                      task.setSkill({ id: item.id, revision: item.revision, name: item.name });
                     }
                   }}
                 >
@@ -774,7 +764,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
           {task.intent !== 'chat' ? (
             <div className="flex flex-wrap items-center gap-2">
               <span
-                className="inline-flex min-w-0 items-center gap-2 text-sm font-medium text-brand-ink"
+                className="along-feedback inline-flex min-w-0 items-center gap-2 text-sm font-medium text-brand-ink"
                 data-testid="selected-tool"
               >
                 {task.intent === 'reminder' ? (
@@ -833,7 +823,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
                 </Select.Content>
               </Select>
               {task.workspaceState === 'loading' ? (
-                <p role="status" className="text-sm text-secondary-foreground">
+                <p role="status" className="along-feedback text-sm text-secondary-foreground">
                   正在读取登记…
                 </p>
               ) : null}
@@ -844,7 +834,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
                 </p>
               ) : null}
               <details className="py-1 text-sm" data-testid="workspace-scope">
-                <summary className="min-h-8 max-lg:min-h-11 content-center">
+                <summary className="along-control min-h-8 max-lg:min-h-11 content-center hover:text-brand-ink">
                   {workspace && task.workspaceState === 'ready'
                     ? `${workspace.label} · 查看登记范围`
                     : '资料登记与范围说明'}
@@ -1048,6 +1038,21 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
               }
             }}
           />
+          {task.run?.status === 'running' && task.run.can_pause && !task.run.pause ? (
+            <Button
+              type="button"
+              size="icon"
+              variant="glass"
+              color="default"
+              className="shrink-0 rounded-full"
+              disabled={!task.selected || task.pauseBusy || task.stopping || task.reading}
+              aria-label="暂停此运行"
+              title="在安全点暂停，可继续"
+              onClick={() => void task.pause()}
+            >
+              <Pause className="size-4" aria-hidden="true" />
+            </Button>
+          ) : null}
           {canStop ? (
             <Button
               type="button"
@@ -1061,7 +1066,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
               onClick={() => void task.stop()}
               data-testid="stop-reply"
             >
-              <Square className="size-3.5 fill-current" aria-hidden="true" />
+              <Square className="along-feedback size-3.5 fill-current" aria-hidden="true" />
             </Button>
           ) : null}
           {!canStop || command ? (
@@ -1074,7 +1079,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
               aria-label={command ? '执行压缩命令' : '发送消息'}
               data-testid="send-message"
             >
-              <ArrowUp className="size-4" aria-hidden="true" />
+              <ArrowUp className="along-feedback size-4" aria-hidden="true" />
             </Button>
           ) : null}
         </div>

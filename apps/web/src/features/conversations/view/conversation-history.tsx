@@ -36,8 +36,8 @@ const HistoryRow = memo(function HistoryRow({
         </Link>
         <Badge variant="glass">{item.status === 'open' ? '开放' : '已关闭'}</Badge>
       </div>
-      <details className="text-sm leading-[22px] text-secondary-foreground">
-        <summary className="min-h-8 max-lg:min-h-11 cursor-pointer content-center">
+      <details className="along-disclosure text-sm leading-[22px] text-secondary-foreground">
+        <summary className="along-control min-h-8 max-lg:min-h-11 cursor-pointer content-center hover:text-foreground">
           建立时间与记录信息
         </summary>
         <p>
@@ -67,7 +67,7 @@ export const ConversationHistory = memo(function ConversationHistory({
     <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
       <Dialog.Trigger
         aria-label="历史会话"
-        className="inline-flex min-h-8 min-w-8 items-center justify-center gap-1.5 rounded-full px-2 text-[13px] text-secondary-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring max-lg:min-h-11 max-lg:min-w-11"
+        className="along-control inline-flex min-h-8 min-w-8 items-center justify-center gap-1.5 rounded-full px-2 text-[13px] text-secondary-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring max-lg:min-h-11 max-lg:min-w-11"
       >
         <History className="size-4" aria-hidden="true" />
         <span className="hidden sm:inline">历史</span>
@@ -79,8 +79,11 @@ export const ConversationHistory = memo(function ConversationHistory({
             查找当前 Bot 的对话。打开只读取原记录，不会发送或继续运行。
           </Dialog.Description>
         </Dialog.Header>
-        <div className="flex items-center gap-3 py-3">
-          <Search className="size-4 shrink-0 text-secondary-foreground" aria-hidden="true" />
+        <div className="group flex items-center gap-3 py-3">
+          <Search
+            className="along-control size-4 shrink-0 text-secondary-foreground group-focus-within:text-brand-ink"
+            aria-hidden="true"
+          />
           <Label htmlFor="conversation-search" className="sr-only">
             筛选已加载的会话
           </Label>
@@ -101,7 +104,7 @@ export const ConversationHistory = memo(function ConversationHistory({
             </p>
           ) : null}
           {search.trim() && state.items.length > 0 && !matches.length ? (
-            <p className="py-6 text-sm leading-[22px] text-secondary-foreground">
+            <p className="along-feedback py-6 text-sm leading-[22px] text-secondary-foreground">
               已加载的会话中没有匹配项。可以清空筛选，或继续读取更多记录。
             </p>
           ) : null}

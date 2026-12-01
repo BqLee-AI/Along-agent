@@ -41,7 +41,7 @@ const RunHistoryRow = memo(function RunHistoryRow({
       open={(isSelected && (needsAction || showReminderResult)) || undefined}
       key={entry.runId}
     >
-      <summary className="min-h-8 max-lg:min-h-11 content-center text-sm font-medium [overflow-wrap:anywhere]">
+      <summary className="along-control min-h-8 max-lg:min-h-11 content-center text-sm font-medium [overflow-wrap:anywhere] hover:text-brand-ink">
         运行 {entry.runId.slice(0, 8)} ·{' '}
         {task?.run
           ? runStatusLabel[task.run.status]
@@ -65,7 +65,9 @@ const RunHistoryRow = memo(function RunHistoryRow({
           读取此运行并操作原等待点
         </Link>
         <details className="text-sm">
-          <summary className="min-h-8 max-lg:min-h-11 content-center">原话与运行文本</summary>
+          <summary className="along-control min-h-8 max-lg:min-h-11 content-center hover:text-brand-ink">
+            原话与运行文本
+          </summary>
           <div className="space-y-3 py-3">
             {entry.history?.original.state === 'available' ? (
               <>
