@@ -66,6 +66,14 @@ describe('workspace URL ownership', () => {
     expect(location.selection.conversationId).toBeNull();
     expect(location.selection.runId).toBeNull();
   });
+  it('opens chat at the home URL until the overview surface is requested explicitly', () => {
+    expect(shellLocation('/', `conversation_id=${conversationId}`).workspaceOpen).toBe(false);
+    const href = new URL(workspaceHref('/?surface=workspace', selection), 'http://local.test');
+    expect(shellLocation(href.pathname, href.search)).toMatchObject({
+      workspaceOpen: true,
+      selection: { botId, conversationId, runId },
+    });
+  });
   it('distinguishes a retained workspace surface from explicit new conversation selection', () => {
     expect(shellLocation('/tasks', 'surface=chat')).toMatchObject({
       explicit: false,

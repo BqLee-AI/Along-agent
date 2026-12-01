@@ -33,18 +33,17 @@ export function useWorkspaceShell() {
     afterSettings.current = settings;
     if (skip || location.authPage) return;
     const target = location.workspaceOpen
-      ? document.querySelector<HTMLElement>('[data-testid="workspace-body"] h1')
-      : document.getElementById('workspace-toggle');
-    if (target) {
-      if (location.workspaceOpen) target.tabIndex = -1;
-      target.focus({ preventScroll: true });
-    }
+      ? (document.querySelector<HTMLElement>('[data-testid="workspace-body"] h1[tabindex="-1"]') ??
+        document.querySelector<HTMLElement>('[data-testid="workspace-body"]'))
+      : Array.from(
+          document.querySelectorAll<HTMLElement>('[data-workspace-return], #mobile-chat-toggle'),
+        ).find((element) => element.getClientRects().length > 0);
+    target?.focus({ preventScroll: true });
   }, [pathname, location.workspaceOpen, location.authPage]);
   const href = (target: string) => workspaceHref(target, selection);
-  const switchSurface = (open: boolean) => {
+  const switchSurface = () => {
     const query = new URLSearchParams(search);
-    if (open) query.delete('surface');
-    else query.set('surface', 'chat');
+    query.set('surface', 'chat');
     const target = pathname === '/conversations' ? '/' : pathname;
     router.push(workspaceHref(`${target}${query.size ? `?${query}` : ''}`, selection), {
       scroll: false,

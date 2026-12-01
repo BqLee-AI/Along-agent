@@ -3,31 +3,32 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
-import { Bot as BotIcon, PanelLeftOpen, Plus, Settings } from 'lucide-react';
+import { Bot, MessageSquareText, PanelLeft, Pencil, Plus, RefreshCw } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
-import { Dialog } from '@lorelum/lumen-ui/components/dialog';
 import Link from '@/shell/view/workspace-link';
 import type { ConversationLocation } from '@/shell/model/navigation';
-import { useHistoryPage } from '@/shared/http/use-page';
 import { Brand } from '@/shared/ui/brand';
+import { BotAvatar, SectionIcon } from '@/shared/ui/workspace-icons';
 import { ErrorNotice } from '@/shared/ui/page';
-import { ReadControls } from '@/shared/ui/read-controls';
 import {
   botHref,
   createBotConversation,
-  readBots,
   readSelectedBot,
   type PersonalBot,
 } from '../model/personal-bot';
 import type { TaskIntent } from '../model/task';
-import { useConversationHistory } from '../viewmodel/use-conversation-history';
+import { usePersonalBotList } from '../viewmodel/personal-bot-list-context';
+import {
+  useConversationHistory,
+  type ConversationHistoryResource,
+} from '../viewmodel/use-conversation-history';
 import { ConversationHistory } from './conversation-history';
 import ConversationPane from './conversation-pane';
 import { ConversationSidebar } from './conversation-sidebar';
 import { PersonalBotSettings } from './personal-bot-settings';
 
 const actionClass =
-  'inline-flex min-h-8 min-w-8 items-center justify-center gap-1.5 rounded-control px-2 text-[13px] text-secondary-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 max-lg:min-h-11 max-lg:min-w-11';
+  'along-control inline-flex min-h-8 min-w-8 items-center justify-center gap-1.5 rounded-control px-2 text-[13px] text-secondary-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 max-lg:min-h-11 max-lg:min-w-11';
 
 type Selection = { key: string; bot: PersonalBot | null; error: string | null };
 
@@ -44,26 +45,30 @@ export default function PersonalBotPane({
   sidebar: boolean;
 }) {
   const router = useRouter();
-  const bots = useHistoryPage('personal-bots', readBots);
+  const bots = usePersonalBotList();
   const [selection, setSelection] = useState<Selection | null>(null);
   const [retry, setRetry] = useState(0);
   const selectionKey = conversationId ? `conversation:${conversationId}` : `bot:${botId ?? ''}`;
   const [lastKey, setLastKey] = useState(selectionKey);
+  const [lastVerifiedBotId, setLastVerifiedBotId] = useState<string | null>(null);
   const current = selection?.key === selectionKey ? selection : null;
   const resolvedBot = current?.bot ?? null;
   const wrongParent = Boolean(resolvedBot && botId && resolvedBot.id !== botId);
   const bot = wrongParent ? null : resolvedBot;
   const error = wrongParent ? '此会话不属于所选的 Bot。' : current?.error;
   const loading = Boolean(botId || conversationId) && !current;
-  const [chooser, setChooser] = useState(false);
   const [editor, setEditor] = useState<'create' | string | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const creatingBot = editor === 'create';
+  // Keep same-Bot history mounted while validating a different conversation's parent.
+  const historyBotId = bot?.id ?? (loading && botId === lastVerifiedBotId ? botId : null);
+  const history = useConversationHistory(historyBotId ?? '');
   const [newIntent, setNewIntent] = useState<{ id: string; intent: TaskIntent | null } | null>(
     null,
   );
   if (lastKey !== selectionKey) {
     setLastKey(selectionKey);
     setSelection(null);
-    setChooser(false);
     setEditor(null);
   }
 
@@ -72,7 +77,9 @@ export default function PersonalBotPane({
     const request = new AbortController();
     void readSelectedBot(botId, conversationId, request.signal).then(
       (result) => {
-        if (!request.signal.aborted) setSelection({ key: selectionKey, bot: result, error: null });
+        if (request.signal.aborted) return;
+        setLastVerifiedBotId(result?.id ?? null);
+        setSelection({ key: selectionKey, bot: result, error: null });
       },
       (failure: unknown) => {
         if (!request.signal.aborted)
@@ -93,80 +100,133 @@ export default function PersonalBotPane({
     else router.push(botHref(result.id, null, initialIntent), { scroll: false });
   }
 
-  const botControls = (
-    <>
-      <Dialog open={chooser} onOpenChange={setChooser}>
-        <Dialog.Trigger className={actionClass} aria-label="选择 Bot" data-testid="bot-picker">
-          <BotIcon className="size-4 shrink-0" aria-hidden="true" />
-          <span className="hidden max-w-40 truncate sm:inline" title={bot?.config.name}>
-            {bot?.config.name ?? '选择 Bot'}
-          </span>
-        </Dialog.Trigger>
-        <Dialog.Content className="flex max-h-[85dvh] max-w-md flex-col">
-          <Dialog.Header>
-            <Dialog.Title>我的 Bot</Dialog.Title>
-            <Dialog.Description>选择一个 Bot，查看或创建它的对话。</Dialog.Description>
-          </Dialog.Header>
-          <div className="min-h-0 overflow-y-auto overscroll-contain">
-            <ul className="space-y-1">
-              {bots.state.items.map((item) => (
-                <li key={item.id}>
-                  <Link
-                    href={botHref(item.id, null, initialIntent)}
-                    className="block min-h-11 rounded-control px-2 py-2 text-sm hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring [overflow-wrap:anywhere]"
-                    aria-current={item.id === bot?.id ? 'page' : undefined}
-                    onClick={() => {
-                      setChooser(false);
-                      setEditor(null);
-                    }}
-                  >
-                    <span className="block font-medium">{item.config.name}</span>
-                    {item.config.introduction ? (
-                      <span className="block text-muted-foreground">
-                        {item.config.introduction}
-                      </span>
-                    ) : null}
-                  </Link>
-                </li>
-              ))}
-            </ul>
-            {bots.state.loaded && !bots.state.items.length ? (
-              <p className="p-2 text-sm text-muted-foreground">还没有 Bot。</p>
-            ) : null}
-            <ReadControls state={bots.state} read={bots.read} label="Bot 列表" />
-          </div>
-          <Dialog.Footer className="flex flex-wrap gap-2">
-            {bot ? (
-              <Button
-                type="button"
-                variant="glass"
-                color="default"
-                onClick={() => {
-                  setChooser(false);
-                  setEditor(bot.id);
-                }}
-              >
-                <Settings className="size-4" aria-hidden="true" /> 当前 Bot 设置
-              </Button>
-            ) : null}
-            <Button
-              type="button"
-              color="primary"
-              onClick={() => {
-                setChooser(false);
-                setEditor('create');
-              }}
-            >
-              创建 Bot
-            </Button>
-          </Dialog.Footer>
-        </Dialog.Content>
-      </Dialog>
-    </>
-  );
+  const sidebarExpanded = sidebar && !sidebarCollapsed;
+  const sidebarLabel = sidebarExpanded ? 'sr-only lg:not-sr-only' : 'sr-only';
+  const desktopWidth = creatingBot ? 'lg:w-80' : 'lg:w-64';
+  const sidebarActionLabel = sidebarExpanded ? '收起侧栏' : '展开侧栏';
 
   return (
     <>
+      <aside
+        id="bot-conversation-sidebar"
+        aria-label="我的 Bot"
+        data-collapsed={sidebarCollapsed}
+        className={`along-glass-sidebar relative flex w-14 shrink-0 flex-col rounded-r-xl ${sidebarExpanded ? desktopWidth : ''}`}
+      >
+        <div className="flex h-12 shrink-0 items-center">
+          {sidebar ? (
+            <button
+              type="button"
+              className="along-sidebar-toggle mx-1.5 hidden size-11 shrink-0 cursor-pointer place-items-center rounded-control text-secondary-foreground hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring lg:grid"
+              aria-controls="bot-conversation-sidebar"
+              aria-expanded={sidebarExpanded}
+              aria-label={sidebarActionLabel}
+              title={sidebarActionLabel}
+              onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}
+            >
+              <span className="grid size-8 place-items-center rounded-lg">
+                <PanelLeft className="size-[18px]" strokeWidth={1.5} aria-hidden="true" />
+              </span>
+            </button>
+          ) : null}
+          <Link
+            href="/conversations"
+            aria-label="Along 欢迎页"
+            className={`flex h-full min-w-0 flex-1 items-center justify-center px-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${sidebar ? (sidebarExpanded ? 'lg:mr-14' : 'lg:hidden') : ''}`}
+          >
+            <Bot
+              className={
+                sidebarExpanded ? 'size-5 text-brand-ink lg:hidden' : 'size-5 text-brand-ink'
+              }
+              aria-hidden="true"
+            />
+            {sidebarExpanded ? (
+              <span className="hidden lg:block">
+                <Brand height={22} />
+              </span>
+            ) : null}
+          </Link>
+        </div>
+        <div className="shrink-0 px-1.5 pb-3">
+          <Button
+            type="button"
+            variant="clear"
+            color="default"
+            className={`w-full justify-center overflow-hidden border border-separator bg-(--surface) px-1 ${sidebarExpanded ? 'lg:justify-start' : ''}`}
+            title="创建 Bot"
+            aria-expanded={creatingBot}
+            aria-controls={creatingBot ? 'create-personal-bot' : undefined}
+            onClick={() => setEditor('create')}
+          >
+            <Plus className="size-4 shrink-0" aria-hidden="true" />
+            <span className={sidebarLabel}>创建 Bot</span>
+          </Button>
+        </div>
+        <nav
+          aria-label="Bot 列表"
+          className="max-h-[30dvh] min-h-0 overflow-y-auto overscroll-contain px-1.5 pb-3"
+        >
+          <h2 className={`${sidebarLabel} px-2 pb-1 text-xs font-medium text-muted-foreground`}>
+            我的 Bot
+          </h2>
+          <ul className="space-y-1">
+            {bots.state.items.map((item) => {
+              const active = item.id === bot?.id;
+              return (
+                <li key={item.id}>
+                  <Link
+                    href={botHref(item.id, null, initialIntent)}
+                    title={item.config.name}
+                    aria-current={active ? 'page' : undefined}
+                    onClick={creatingBot && active ? () => setEditor(null) : undefined}
+                    className={`along-control flex min-h-11 items-center gap-2 rounded-control px-2 text-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${active ? 'bg-(--along-selection) font-semibold text-foreground' : 'text-secondary-foreground hover:bg-muted hover:text-foreground'}`}
+                  >
+                    <BotAvatar id={item.id} className="size-7" />
+                    <span className={`${sidebarLabel} min-w-0 truncate`}>{item.config.name}</span>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+          {bots.state.reading && !bots.state.loaded ? (
+            <p
+              role="status"
+              className={`${sidebarLabel} along-feedback px-2 py-2 text-xs text-muted-foreground`}
+            >
+              正在读取 Bot…
+            </p>
+          ) : null}
+          {bots.state.error ? (
+            <Button
+              type="button"
+              variant="glass"
+              color="default"
+              className="mt-2 w-full px-1"
+              disabled={bots.state.reading}
+              onClick={() => void bots.read(true)}
+            >
+              <RefreshCw className="size-4 shrink-0" aria-hidden="true" />
+              <span className={sidebarLabel}>重试读取 Bot</span>
+            </Button>
+          ) : null}
+        </nav>
+        {creatingBot ? (
+          <div
+            id="create-personal-bot"
+            className={`absolute inset-y-0 left-full z-20 flex w-[min(20rem,calc(100vw-3.5rem))] flex-col border-r border-separator bg-background ${sidebarExpanded ? 'lg:static lg:z-auto lg:min-h-0 lg:w-full lg:flex-1 lg:border-r-0' : ''}`}
+          >
+            <PersonalBotSettings bot={null} onClose={() => setEditor(null)} onSaved={saved} />
+          </div>
+        ) : null}
+        {sidebar && historyBotId && !creatingBot ? (
+          <div
+            inert={!sidebarExpanded}
+            className="along-bot-history hidden min-h-0 flex-1 overflow-clip border-t border-separator"
+          >
+            <ConversationSidebar history={history} activeId={conversationId} />
+          </div>
+        ) : null}
+      </aside>
       {bot ? (
         <BotConversations
           key={bot.id}
@@ -176,97 +236,72 @@ export default function PersonalBotPane({
           initialIntent={newIntent?.id === conversationId ? newIntent.intent : initialIntent}
           newsEditionId={newsEditionId}
           headerActions={headerActions}
-          botControls={botControls}
-          sidebar={sidebar}
+          history={history}
+          onOpenSettings={() => setEditor(bot.id)}
+          sidebar={sidebarExpanded}
           onCreated={(id) => {
             setNewIntent({ id, intent: initialIntent });
             router.push(botHref(bot.id, id), { scroll: false });
           }}
         />
       ) : (
-        <section className="flex min-h-0 w-full min-w-0 flex-1 flex-col" aria-label="Bot 与对话">
-          <BotHeader actions={headerActions}>{botControls}</BotHeader>
-          <div className="mx-auto flex min-h-0 w-full max-w-xl flex-1 flex-col justify-center gap-4 overflow-y-auto px-5 py-8">
-            {loading ? (
-              <p role="status" className="text-sm text-muted-foreground">
-                正在读取 Bot…
-              </p>
-            ) : null}
-            {error ? (
-              <ErrorNotice message={error}>
-                {!wrongParent ? (
-                  <Button
-                    type="button"
-                    variant="glass"
-                    color="default"
-                    onClick={() => {
-                      setSelection(null);
-                      setRetry((value) => value + 1);
-                    }}
-                  >
-                    重新读取
-                  </Button>
-                ) : null}
-                <Link
-                  href="/conversations"
-                  className="inline-flex min-h-11 items-center px-2 text-brand-ink underline"
-                >
-                  返回 Bot 列表
-                </Link>
-              </ErrorNotice>
-            ) : null}
-            {!loading && !error ? (
-              <>
-                <h1 className="text-2xl font-semibold">选择 Bot 开始对话</h1>
-                {bots.state.items.length ? (
-                  <ul className="space-y-1">
-                    {bots.state.items.map((item) => (
-                      <li key={item.id}>
-                        <Link
-                          className="block min-h-11 rounded-control px-2 py-2 font-medium text-brand-ink hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring [overflow-wrap:anywhere]"
-                          href={botHref(item.id, null, initialIntent)}
-                        >
-                          {item.config.name}
-                        </Link>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="text-sm text-muted-foreground">
-                    每个 Bot 保存自己的设置和对话。打开 Bot 不会开始运行。
-                  </p>
-                )}
-                {bots.state.reading ? (
-                  <p role="status" className="text-sm text-muted-foreground">
-                    正在读取 Bot 列表…
-                  </p>
-                ) : null}
-                {bots.state.error ? (
-                  <ErrorNotice message={bots.state.error}>
+        <>
+          <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label="Bot 与对话">
+            <BotHeader actions={headerActions} />
+            <div className="mx-auto flex min-h-0 w-full max-w-xl flex-1 flex-col justify-center gap-4 overflow-y-auto px-5 py-8">
+              {loading ? (
+                <p role="status" className="along-feedback text-sm text-muted-foreground">
+                  正在读取 Bot…
+                </p>
+              ) : null}
+              {error ? (
+                <ErrorNotice message={error}>
+                  {!wrongParent ? (
                     <Button
                       type="button"
                       variant="glass"
                       color="default"
-                      onClick={() => void bots.read(true)}
+                      onClick={() => {
+                        setSelection(null);
+                        setRetry((value) => value + 1);
+                      }}
                     >
-                      重新读取 Bot 列表
+                      重新读取
                     </Button>
-                  </ErrorNotice>
-                ) : null}
-                <div>
-                  <Button type="button" color="primary" onClick={() => setEditor('create')}>
-                    创建 Bot
-                  </Button>
+                  ) : null}
+                  <Link
+                    href="/conversations"
+                    className="inline-flex min-h-11 items-center px-2 text-brand-ink underline"
+                  >
+                    返回欢迎页
+                  </Link>
+                </ErrorNotice>
+              ) : null}
+              {!loading && !error ? (
+                <div className="mx-auto w-full max-w-md space-y-3 text-center">
+                  <SectionIcon icon={MessageSquareText} className="mx-auto size-12" />
+                  <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
+                    欢迎来到 Along
+                  </h1>
+                  <p className="text-sm leading-6 text-secondary-foreground sm:text-base">
+                    {bots.state.items.length
+                      ? '选择一个 Bot，开始对话或继续之前的会话。'
+                      : bots.state.error
+                        ? '暂时无法读取 Bot，请在侧栏重试。'
+                        : bots.state.loaded
+                          ? '在侧栏创建你的第一个 Bot，即可开始对话。'
+                          : '正在读取你的 Bot…'}
+                  </p>
                 </div>
-              </>
-            ) : null}
-          </div>
-        </section>
+              ) : null}
+            </div>
+          </section>
+        </>
       )}
-      {editor === 'create' || (bot && editor === bot.id) ? (
+      {bot && editor === bot.id ? (
         <PersonalBotSettings
-          key={editor}
-          bot={editor === 'create' ? null : bot}
+          key={`settings:${bot.id}`}
+          bot={bot}
           onClose={() => setEditor(null)}
           onSaved={saved}
         />
@@ -278,23 +313,37 @@ export default function PersonalBotPane({
 function BotHeader({
   children,
   actions,
-  label,
+  bot,
+  onEditBot,
 }: {
-  children: ReactNode;
+  children?: ReactNode;
   actions?: ReactNode;
-  label?: string;
+  bot?: PersonalBot;
+  onEditBot?: () => void;
 }) {
   return (
-    <header className="flex shrink-0 items-center justify-between gap-1 px-2 py-2 sm:gap-2 sm:px-4">
-      {label ? (
-        <h1 className="min-w-0 truncate text-sm font-semibold sm:sr-only" title={label}>
-          {label}
-        </h1>
-      ) : (
-        <Brand height={20} />
-      )}
+    <header className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-1 px-2 py-2 sm:px-4">
+      <div className="flex min-w-0 items-center gap-2 max-sm:w-full">
+        {bot ? (
+          <>
+            <BotAvatar id={bot.id} className="size-7" />
+            <h1 className="min-w-0 truncate text-sm font-semibold" title={bot.config.name}>
+              {bot.config.name}
+            </h1>
+            <button
+              type="button"
+              className={`${actionClass} shrink-0`}
+              title="编辑 Bot"
+              onClick={onEditBot}
+            >
+              <Pencil className="size-3.5" aria-hidden="true" />
+              编辑 Bot
+            </button>
+          </>
+        ) : null}
+      </div>
       <nav
-        className="chat-dock ml-auto flex shrink-0 items-center rounded-full p-1"
+        className="along-floating-surface ml-auto flex max-w-full shrink-0 flex-wrap justify-end gap-0.5 rounded-full p-0.5 empty:hidden"
         aria-label="Bot 与会话操作"
       >
         {children}
@@ -311,7 +360,8 @@ function BotConversations({
   initialIntent,
   newsEditionId,
   headerActions,
-  botControls,
+  history,
+  onOpenSettings,
   sidebar,
   onCreated,
 }: {
@@ -321,13 +371,11 @@ function BotConversations({
   initialIntent: TaskIntent | null;
   newsEditionId?: string;
   headerActions?: ReactNode;
-  botControls: ReactNode;
+  history: ConversationHistoryResource;
+  onOpenSettings: () => void;
   sidebar: boolean;
   onCreated: (id: string) => void;
 }) {
-  const history = useConversationHistory(bot.id);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const sidebarShown = sidebar && sidebarOpen;
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
@@ -346,6 +394,7 @@ function BotConversations({
       const id = await createBotConversation(bot.id, key.current, controller.signal);
       if (!controller.signal.aborted) {
         key.current = null;
+        void history.read(true);
         onCreated(id);
       }
     } catch (failure) {
@@ -362,32 +411,23 @@ function BotConversations({
   function header(blockNewConversation: boolean) {
     return (
       <>
-        <BotHeader actions={headerActions} label={bot.config.name}>
-          {sidebar && !sidebarOpen ? (
-            <button
-              type="button"
-              className={`hidden lg:inline-flex ${actionClass}`}
-              aria-label="展开会话栏"
-              onClick={() => setSidebarOpen(true)}
-            >
-              <PanelLeftOpen className="size-4" aria-hidden="true" />
-            </button>
-          ) : null}
-          {botControls}
-          <div className={sidebarShown ? 'contents lg:hidden' : 'contents'}>
+        <BotHeader actions={headerActions} bot={bot} onEditBot={onOpenSettings}>
+          <div className={sidebar ? 'contents lg:hidden' : 'contents'}>
             <ConversationHistory history={history} />
           </div>
-          <button
-            type="button"
-            className={actionClass}
-            aria-label={creating ? '正在创建对话' : '新对话'}
-            title={blockNewConversation ? '请先处理当前会话' : '新对话'}
-            disabled={creating || blockNewConversation}
-            onClick={() => void create()}
-          >
-            <Plus className="size-4" aria-hidden="true" />
-            <span className="hidden sm:inline">{creating ? '正在创建…' : '新对话'}</span>
-          </button>
+          {conversationId ? (
+            <button
+              type="button"
+              className={actionClass}
+              aria-label={creating ? '正在创建对话' : '新对话'}
+              title={blockNewConversation ? '请先处理当前会话' : '新对话'}
+              disabled={creating || blockNewConversation}
+              onClick={() => void create()}
+            >
+              <Plus className="size-4" aria-hidden="true" />
+              <span className="hidden sm:inline">{creating ? '正在创建…' : '新对话'}</span>
+            </button>
+          ) : null}
         </BotHeader>
         {error ? (
           <div className="px-3">
@@ -402,16 +442,7 @@ function BotConversations({
   }
 
   return (
-    <div className="flex h-full min-h-0 w-full min-w-0">
-      {sidebarShown ? (
-        <div className="hidden shrink-0 lg:block">
-          <ConversationSidebar
-            history={history}
-            activeId={conversationId}
-            onCollapse={() => setSidebarOpen(false)}
-          />
-        </div>
-      ) : null}
+    <>
       {conversationId ? (
         <ConversationPane
           key={conversationId}
@@ -426,19 +457,28 @@ function BotConversations({
       ) : (
         <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label="当前 Bot">
           {header(false)}
-          <div className="mx-auto flex min-h-0 w-full max-w-xl flex-1 flex-col justify-center gap-3 overflow-y-auto px-5 py-8">
+          <div className="mx-auto flex min-h-0 w-full max-w-xl flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-5 py-8 text-center">
+            <BotAvatar id={bot.id} className="size-12" />
             <h2 className="text-2xl font-semibold [overflow-wrap:anywhere]">{bot.config.name}</h2>
             {bot.config.introduction ? (
               <p className="whitespace-pre-wrap text-sm text-muted-foreground [overflow-wrap:anywhere]">
                 {bot.config.introduction}
               </p>
             ) : null}
-            <p className="text-sm text-muted-foreground">
-              打开历史会话，或新建此 Bot 的空对话。只有发送消息才会开始运行。
-            </p>
+            <div>
+              <Button
+                type="button"
+                color="primary"
+                disabled={creating}
+                onClick={() => void create()}
+              >
+                <Plus className="size-4" aria-hidden="true" />
+                {creating ? '正在创建对话…' : '新对话'}
+              </Button>
+            </div>
           </div>
         </section>
       )}
-    </div>
+    </>
   );
 }

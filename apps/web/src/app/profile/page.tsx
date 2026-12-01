@@ -1,4 +1,4 @@
-import { CapabilityScreen } from '@/features/capabilities/view/capability-screen';
+import { AssistantScreen } from '@/features/conversations/view/assistant-screen';
 export default function ProfilePage() {
-  return <CapabilityScreen capability="profile" />;
+  return <AssistantScreen />;
 }
