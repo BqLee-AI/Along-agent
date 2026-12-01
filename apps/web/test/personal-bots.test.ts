@@ -76,7 +76,7 @@ describe('Bot navigation and settings over the Web proxy', () => {
       const url = String(input);
       requests.push(url);
       if (url === `/api/v1/conversations/${cid}/bot`) return ok({ bot_id: a });
-      if (url === `/api/v1/bots/${a}`) return ok(botA);
+      if (url === `/api/v1/bots/${a}?format=avatars-v1`) return ok(botA);
       throw new Error(`unexpected request: ${url}`);
     });
     await expect(readSelectedBot(null, cid, signal(), client)).resolves.toEqual(botA);
@@ -85,7 +85,7 @@ describe('Bot navigation and settings over the Web proxy', () => {
     );
     expect(requests).toEqual([
       `/api/v1/conversations/${cid}/bot`,
-      `/api/v1/bots/${a}`,
+      `/api/v1/bots/${a}?format=avatars-v1`,
       `/api/v1/conversations/${cid}/bot`,
     ]);
     expect(botHref(a, cid)).toBe(`/conversations?bot_id=${a}&conversation_id=${cid}`);
@@ -155,14 +155,15 @@ describe('Bot navigation and settings over the Web proxy', () => {
     const client = createBrowserApi(async (input, init) => {
       const url = String(input);
       if (url === '/api/v1/me') return ok(me);
-      if (url === '/api/v1/bots' && init?.method === 'GET') return ok({ items: [alpha, botB] });
-      if (url === `/api/v1/bots/${a}` && init?.method === 'POST') {
+      if (url === '/api/v1/bots?format=avatars-v1' && init?.method === 'GET')
+        return ok({ format: 'avatars-v1', items: [alpha, botB] });
+      if (url === `/api/v1/bots/${a}?format=avatars-v1` && init?.method === 'POST') {
         writes++;
         expect(new Headers(init.headers).get('x-csrf-token')).toBe('csrf');
         const { revision, ...config } = JSON.parse(String(init.body));
         if (revision !== alpha.revision) return rejected(409, 'STATE_CONFLICT');
         alpha = { id: a, revision: revision + 1, config };
-        return ok(alpha);
+        return ok({ ...alpha, format: 'avatars-v1' });
       }
       throw new Error(`unexpected request: ${url}`);
     });
@@ -252,7 +253,7 @@ describe('Bot navigation and settings over the Web proxy', () => {
           return ok(empty);
         if (pathname === '/api/v1/bots') {
           listReads++;
-          return ok({ items: [switchedAccount ? botB : bot] });
+          return ok({ format: 'avatars-v1', items: [switchedAccount ? botB : bot] });
         }
         if (pathname === `/api/v1/bots/${a}`) {
           if (init?.method === 'POST') {
@@ -261,7 +262,7 @@ describe('Bot navigation and settings over the Web proxy', () => {
             } & PersonalBot['config'];
             bot = { ...bot, config, revision: revision + 1 };
           }
-          return ok(bot);
+          return ok({ ...bot, format: 'avatars-v1' });
         }
         if (pathname === `/api/v1/bots/${a}/conversations`) {
           if (init?.method === 'POST') {

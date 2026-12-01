@@ -22,18 +22,30 @@ export async function lockPersonalBot(
   return rows[0] ?? null;
 }
 
-// A persisted config from the Bot HTTP routes fits in a 128 KiB JSON request.
-// Seven full configs leave room for row metadata and the envelope in the 1 MiB Host response.
-const botPageSize = 7;
+// A legacy request can store 128 KiB of config while retaining a hidden 64 KiB
+// avatar. Five such rows still leave room for metadata in the 1 MiB Host reply.
+const botPageSize = 5;
 
-export async function listPersonalBots(pool: Pool, ownerId: string, cursor?: string) {
+export async function listPersonalBots(
+  pool: Pool,
+  ownerId: string,
+  page?: { cursor: string | undefined },
+) {
   return withClient(pool, async (client) => {
     if (!(await isActiveOwner(client, ownerId))) throw forbidden('owner authorization revoked');
+    if (!page) {
+      const { rows } = await client.query<PersonalBot>(
+        `SELECT id, revision, config - 'avatar' AS config
+         FROM personal_bots WHERE owner_id=$1 ORDER BY id`,
+        [ownerId],
+      );
+      return { items: rows };
+    }
     const { rows } = await client.query<PersonalBot>(
       `SELECT id, revision, config FROM personal_bots
        WHERE owner_id=$1 AND ($2::uuid IS NULL OR id>$2::uuid)
        ORDER BY id LIMIT $3`,
-      [ownerId, cursor ?? null, botPageSize + 1],
+      [ownerId, page.cursor ?? null, botPageSize + 1],
     );
     const hasMore = rows.length > botPageSize;
     if (hasMore) rows.pop();
@@ -112,6 +124,7 @@ export async function updatePersonalBot(
   botId: string,
   revision: number,
   config: PersonalBotConfig,
+  preserveAvatar = false,
 ) {
   return withTransaction(pool, async (client) => {
     if (!(await lockViewerAccess(client, actor.ownerId, actor.sessionId)))
@@ -131,6 +144,8 @@ export async function updatePersonalBot(
       config.skill_ids ?? [],
       current.rows[0].config.skill_ids ?? [],
     );
+    const avatar = current.rows[0].config.avatar;
+    if (preserveAvatar && avatar !== undefined) config = { ...config, avatar };
     const { rows } = await client.query<PersonalBot>(
       `UPDATE personal_bots SET revision=revision+1, config=$3 WHERE owner_id=$1 AND id=$2
        RETURNING id, revision, config`,

@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from 'bun:test';
+import { z } from 'zod';
 import {
+  authAccountProfileSchema,
   authPasswordChangedSchema,
   authInvitationAcceptedSchema,
   authPasswordForgottenSchema,
@@ -12,6 +14,7 @@ import {
 } from '../src/features/account/model/account-actions';
 import { validateAccountFields } from '../src/features/account/model/account-operation';
 import { safeReturnTo } from '../src/shared/session/navigation';
+import { MeSchema } from '../src/shared/session/identity';
 
 const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
 afterEach(() => {
@@ -46,6 +49,58 @@ function response(status: number, data: unknown = null) {
 }
 
 describe('explicit invited-account action controller states', () => {
+  it.each([
+    { body: { display_name: 'Renamed' }, receipt: { display_name: 'Renamed', timezone_id: null } },
+    {
+      body: { avatar: 'data:image/jpeg;base64,/9j/2Q==' },
+      receipt: {
+        display_name: 'Renamed',
+        timezone_id: null,
+        avatar: 'data:image/jpeg;base64,/9j/2Q==',
+      },
+    },
+    {
+      body: { avatar: null },
+      receipt: { display_name: 'Renamed', timezone_id: null, avatar: null },
+    },
+  ])(
+    'sends only changed profile fields and accepts the matching receipt',
+    async ({ body, receipt }) => {
+      const outcome = await submitAccountAction(
+        'account/profile',
+        body,
+        'csrf',
+        authAccountProfileSchema,
+        async (path, init) => {
+          expect(String(path)).toBe('/api/v1/auth/account/profile');
+          expect(init?.method).toBe('POST');
+          expect(JSON.parse(String(init?.body))).toEqual(body);
+          return response(200, receipt);
+        },
+      );
+      expect(outcome).toEqual({ kind: 'success', data: receipt });
+    },
+  );
+
+  it('preserves legacy /me parsing while the new consumer sees the avatar', () => {
+    const legacyMe = z.object({
+      user: z.object({ id: z.string().uuid(), display_name: z.string() }),
+      csrf_token: z.string().nullable(),
+      confirmed_timezone: z.string().nullable(),
+    });
+    const before = {
+      user: { id: '550e8400-e29b-41d4-a716-446655440000', display_name: 'Renamed' },
+      csrf_token: 'csrf',
+      confirmed_timezone: 'Asia/Shanghai',
+    };
+    const current = {
+      ...before,
+      user: { ...before.user, avatar: 'data:image/jpeg;base64,/9j/2Q==' },
+    };
+    expect(legacyMe.parse(current)).toEqual(before);
+    expect(MeSchema.parse(current)).toEqual(current);
+  });
+
   it('captures only fragment tokens into memory and removes fragment/query before any subsequent work', () => {
     const location = { hash: `#token=${'a'.repeat(43)}`, pathname: '/invite' };
     const urls: Array<string | URL | null | undefined> = [];

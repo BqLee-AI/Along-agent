@@ -1,6 +1,7 @@
 import { expect, it } from 'bun:test';
 import {
   readBots,
+  readSelectedBot,
   saveBot,
   type PersonalBot,
 } from '../src/features/conversations/model/personal-bot';
@@ -9,6 +10,9 @@ import { largeJpegAvatar, smallJpegAvatar } from './personal-bot-avatar-fixture'
 
 const id = '11111111-1111-4111-8111-111111111111';
 const otherId = '22222222-2222-4222-8222-222222222222';
+const format = 'avatars-v1';
+const path = '/api/v1/bots?format=avatars-v1';
+const detail = `/api/v1/bots/${id}?format=avatars-v1`;
 const limit = 128 * 1024;
 const config = {
   name: 'Research',
@@ -31,17 +35,56 @@ it('returns the complete Bot list through one readBots call', async () => {
   const paths: string[] = [];
   const client = createBrowserApi(async (input, init) => {
     expect(init?.signal).toBe(signal);
-    const path = String(input);
-    paths.push(path);
-    if (path === '/api/v1/bots') return ok({ items: [bot], next_cursor: id });
-    if (path === `/api/v1/bots?cursor=${id}`) return ok({ items: [{ ...bot, id: otherId }] });
-    throw new Error(`unexpected request: ${path}`);
+    const url = String(input);
+    paths.push(url);
+    if (url === path) return ok({ format, items: [bot], next_cursor: id });
+    if (url === `${path}&cursor=${id}`) return ok({ format, items: [{ ...bot, id: otherId }] });
+    throw new Error(`unexpected request: ${url}`);
   });
   expect(await readBots(null, signal, client)).toEqual({
     items: [bot, { ...bot, id: otherId }],
     nextCursor: null,
   });
-  expect(paths).toEqual(['/api/v1/bots', `/api/v1/bots?cursor=${id}`]);
+  expect(paths).toEqual([path, `${path}&cursor=${id}`]);
+});
+
+const legacyConfig = { ...config, avatar: undefined };
+
+it.each([false, true])('uses the full legacy list even during pagination (%s)', async (partial) => {
+  const legacyItems = [
+    { ...bot, config: legacyConfig },
+    { ...bot, id: otherId, config: legacyConfig },
+  ];
+  const paths: string[] = [];
+  const client = createBrowserApi(async (input) => {
+    const url = String(input);
+    paths.push(url);
+    if (partial && url === path) return ok({ format, items: [bot], next_cursor: id });
+    return ok({ items: legacyItems });
+  });
+  expect(await readBots(null, new AbortController().signal, client)).toEqual({
+    items: legacyItems,
+    nextCursor: null,
+  });
+  expect(paths).toEqual(partial ? [path, `${path}&cursor=${id}`] : [path]);
+});
+
+it('accepts legacy Bot reads and text saves but never confirms an unacknowledged avatar change', async () => {
+  const legacy = { ...bot, config: legacyConfig };
+  const signal = new AbortController().signal;
+  const client = createBrowserApi(async (input, init) => {
+    if (input === '/api/v1/me') return ok(me);
+    expect(input).toBe(detail);
+    if (init?.method === 'GET') return ok(legacy);
+    return ok({ ...legacy, revision: 2 });
+  });
+  await expect(readSelectedBot(id, null, signal, client)).resolves.toEqual(legacy);
+  await expect(saveBot(legacy, legacyConfig, signal, client)).resolves.toEqual({
+    ...legacy,
+    revision: 2,
+  });
+  await expect(saveBot(legacy, config, signal, client)).rejects.toThrow('尚未确认 Bot 头像变更');
+  await expect(saveBot(bot, legacyConfig, signal, client)).rejects.toThrow('尚未确认 Bot 头像变更');
 });
 
 it('preserves an avatar that already fits, and rejects non-JPEG avatars at the read and save boundaries', async () => {
@@ -50,10 +93,11 @@ it('preserves an avatar that already fits, and rejects non-JPEG avatars at the r
   const invalid = { ...config, avatar: 'https://example.com/image.jpg' };
   const client = createBrowserApi(async (input, init) => {
     if (input === '/api/v1/me') return ok(me);
-    if (init?.method === 'GET') return ok({ items: [{ ...bot, config: invalid }] });
+    expect(input).toBe(path);
+    if (init?.method === 'GET') return ok({ format, items: [{ ...bot, config: invalid }] });
     writes++;
     expect(JSON.parse(String(init?.body))).toEqual(config);
-    return ok(bot);
+    return ok({ ...bot, format });
   });
   await expect(saveBot(null, config, signal, client)).resolves.toEqual(bot);
   await expect(saveBot(null, invalid, signal, client)).rejects.toThrow('JPEG');
@@ -75,12 +119,12 @@ it('fits a large avatar through the browser JPEG codec boundary and keeps text, 
   const qualities: number[] = [];
   const client = createBrowserApi(async (input, init) => {
     if (input === '/api/v1/me') return ok(me);
-    expect(input).toBe(`/api/v1/bots/${id}`);
+    expect(input).toBe(detail);
     const body = String(init?.body);
     expect(Buffer.byteLength(body)).toBeLessThanOrEqual(limit);
     expect(JSON.parse(body)).toEqual({ ...expected, revision: 1 });
     writes++;
-    return ok({ ...bot, config: expected, revision: 2 });
+    return ok({ ...bot, config: expected, revision: 2, format });
   });
   const document = Object.getOwnPropertyDescriptor(globalThis, 'document');
   const createImageBitmap = Object.getOwnPropertyDescriptor(globalThis, 'createImageBitmap');

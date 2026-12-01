@@ -26,6 +26,7 @@ export const authAccountProfileUpdateSchema = z
       value.timezone_id !== undefined ||
       value.avatar !== undefined,
   );
+// Echo avatar only for requests that explicitly set or clear it; legacy consumers are strict.
 export const authAccountProfileSchema = z
   .object({
     display_name: z.string(),

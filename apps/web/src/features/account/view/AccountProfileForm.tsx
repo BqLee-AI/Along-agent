@@ -73,7 +73,7 @@ export function AccountProfileForm({
       const next = {
         name: result.data.display_name,
         zone: result.data.timezone_id ?? '',
-        avatar: result.data.avatar ?? null,
+        avatar: result.data.avatar === undefined ? saved.avatar : result.data.avatar,
       };
       setSaved(next);
       setDraft(next);

@@ -38,6 +38,10 @@ const unconfigured = async () => ({ state: 'unconfigured' as const, ownerIds: []
 const signedMeSchema = EnvelopeSchema.extend({
   data: z.object({ user: z.object({ id: z.string().uuid() }), csrf_token: z.string() }),
 });
+// Frozen write receipt from the pre-avatar Web; additional keys fail its save confirmation.
+const legacyProfileReceipt = EnvelopeSchema.extend({
+  data: z.object({ display_name: z.string(), timezone_id: z.string().nullable() }).strict(),
+});
 function sessionCookie(cookies: string[]): string {
   return cookies.map((value) => value.split(';')[0]).join('; ');
 }
@@ -513,11 +517,17 @@ maybe('R1 account application service and public HTTP', () => {
     expect(unauthorized.status).toBe(403);
     const invalid = await post(
       'account/profile',
-      { display_name: 'Not saved', timezone_id: 'Unsupported/Zone' },
+      {
+        display_name: 'Not saved',
+        timezone_id: 'Unsupported/Zone',
+        avatar: 'data:image/jpeg;base64,/9j/2Q==',
+      },
       headers,
     );
     expect(invalid.status).toBe(422);
-    expect(await readMe()).toMatchObject({ data: { user: { display_name: fields.display_name } } });
+    expect(await readMe()).toMatchObject({
+      data: { user: { display_name: fields.display_name, avatar: null }, confirmed_timezone: null },
+    });
 
     const saved = await post(
       'account/profile',
@@ -525,8 +535,9 @@ maybe('R1 account application service and public HTTP', () => {
       headers,
     );
     expect(saved.status).toBe(200);
-    expect(await saved.json()).toMatchObject({
-      data: { display_name: 'Along Tester', timezone_id: 'Asia/Shanghai' },
+    expect(legacyProfileReceipt.parse(await saved.json()).data).toEqual({
+      display_name: 'Along Tester',
+      timezone_id: 'Asia/Shanghai',
     });
     expect(await readMe()).toMatchObject({
       data: { user: { display_name: 'Along Tester' }, confirmed_timezone: 'Asia/Shanghai' },
@@ -534,6 +545,10 @@ maybe('R1 account application service and public HTTP', () => {
 
     const cleared = await post('account/profile', { timezone_id: null }, headers);
     expect(cleared.status).toBe(200);
+    expect(legacyProfileReceipt.parse(await cleared.json()).data).toEqual({
+      display_name: 'Along Tester',
+      timezone_id: null,
+    });
     expect(await readMe()).toMatchObject({
       data: { user: { display_name: 'Along Tester' }, confirmed_timezone: null },
     });
@@ -541,7 +556,7 @@ maybe('R1 account application service and public HTTP', () => {
 
   it('persists and clears an avatar across the Host and TypeScript account routes', async () => {
     const result = await service.initialize(fields);
-    await listen();
+    await listen('fixture-v1');
     const cookie = sessionCookie(result.cookies);
     const readMe = async () => (await fetch(`${base}/api/v1/me`, { headers: { cookie } })).json();
     const initial = await readMe();
@@ -551,7 +566,7 @@ maybe('R1 account application service and public HTTP', () => {
     const host = createHostAccount({
       pool,
       accountService: service,
-      timeContext: loadTimeContext('2024a'),
+      timeContext: loadTimeContext('fixture-v1'),
     });
     const hostProfile = async (body: unknown, auth: Record<string, string>) =>
       (await host(
@@ -569,10 +584,17 @@ maybe('R1 account application service and public HTTP', () => {
     ).toBe(403);
     expect(await readMe()).toMatchObject({ data: { user: { avatar: null } } });
 
-    const saved = await hostProfile({ avatar }, headers);
+    const saved = await hostProfile(
+      { display_name: 'With avatar', timezone_id: 'Asia/Shanghai', avatar },
+      headers,
+    );
     expect(saved.status).toBe(200);
-    expect(await saved.json()).toMatchObject({ data: { avatar } });
-    expect(await readMe()).toMatchObject({ data: { user: { avatar } } });
+    expect(await saved.json()).toMatchObject({
+      data: { display_name: 'With avatar', timezone_id: 'Asia/Shanghai', avatar },
+    });
+    expect(await readMe()).toMatchObject({
+      data: { user: { display_name: 'With avatar', avatar }, confirmed_timezone: 'Asia/Shanghai' },
+    });
 
     const invalid = await post(
       'account/profile',
@@ -586,11 +608,19 @@ maybe('R1 account application service and public HTTP', () => {
 
     const renamed = await post('account/profile', { display_name: 'Renamed' }, headers);
     expect(renamed.status).toBe(200);
-    expect(await renamed.json()).toMatchObject({ data: { display_name: 'Renamed', avatar } });
+    expect(legacyProfileReceipt.parse(await renamed.json()).data).toEqual({
+      display_name: 'Renamed',
+      timezone_id: 'Asia/Shanghai',
+    });
+    expect(await readMe()).toMatchObject({
+      data: { user: { display_name: 'Renamed', avatar }, confirmed_timezone: 'Asia/Shanghai' },
+    });
 
     const cleared = await post('account/profile', { avatar: null }, headers);
     expect(cleared.status).toBe(200);
-    expect(await cleared.json()).toMatchObject({ data: { display_name: 'Renamed', avatar: null } });
+    expect(await cleared.json()).toMatchObject({
+      data: { display_name: 'Renamed', timezone_id: 'Asia/Shanghai', avatar: null },
+    });
     const hostMe = (await host(
       new Request('http://localhost/api/v1/me', { headers: { cookie } }),
     ))!;

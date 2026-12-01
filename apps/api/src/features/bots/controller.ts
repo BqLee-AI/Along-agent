@@ -20,16 +20,36 @@ import {
   updatePersonalBot,
 } from './public.js';
 import {
+  FormattedPersonalBotSchema,
+  LegacyPersonalBotListSchema,
+  LegacyPersonalBotSchema,
   PersonalBotConfigSchema,
+  PersonalBotFormatQuerySchema,
   PersonalBotListQuerySchema,
   PersonalBotListSchema,
-  PersonalBotSchema,
   UpdatePersonalBotSchema,
+  type PersonalBot,
+  type PersonalBotFormat,
 } from './schemas.js';
 
 export const botWriteScopes = ['/api/v1/bots'] as const;
 const ConversationCreatedSchema = z.object({ conversation_id: z.string().uuid() }).strict();
 const BotConversationBodySchema = z.object({}).strict();
+const botResponse = responses(z.union([FormattedPersonalBotSchema, LegacyPersonalBotSchema]));
+
+function botFormatOf(request: Request) {
+  const query = PersonalBotFormatQuerySchema.safeParse(queryOf(request));
+  if (!query.success) throw validationError('invalid Bot format');
+  return query.data.format;
+}
+
+function personalBotReply(bot: PersonalBot, format: PersonalBotFormat | undefined) {
+  if (format) return { ...bot, format };
+  if (bot.config.avatar === undefined) return bot;
+  const config = { ...bot.config };
+  delete config.avatar;
+  return { ...bot, config };
+}
 
 function botIdOf(path: string) {
   return literalUuidAt(path, 3, 'Bot not found').toLowerCase();
@@ -53,31 +73,38 @@ export function createBotController(pool: Pool | null, access: HttpAccess) {
       '/api/v1/bots',
       async ({ actor, request, requestId }) => {
         const query = PersonalBotListQuerySchema.safeParse(queryOf(request));
-        if (!query.success) throw validationError('invalid Bot list cursor');
-        return okEnvelope(
-          await listPersonalBots(db(), actor.ownerId, query.data.cursor),
-          requestId,
-        );
+        if (!query.success) throw validationError('invalid Bot list format or cursor');
+        const { format, cursor } = query.data;
+        if (!format) return okEnvelope(await listPersonalBots(db(), actor.ownerId), requestId);
+        const page = await listPersonalBots(db(), actor.ownerId, { cursor });
+        return okEnvelope({ format, ...page }, requestId);
       },
-      { response: responses(PersonalBotListSchema) },
+      { response: responses(z.union([PersonalBotListSchema, LegacyPersonalBotListSchema])) },
     )
     .post(
       '/api/v1/bots',
-      async ({ actor, body, requestId }) =>
-        okEnvelope(await createPersonalBot(db(), actor, body), requestId),
+      async ({ actor, body, request, requestId }) => {
+        const format = botFormatOf(request);
+        if (!format && body.avatar !== undefined)
+          throw validationError('Bot avatar requires format=avatars-v1');
+        const bot = await createPersonalBot(db(), actor, body);
+        return okEnvelope(personalBotReply(bot, format), requestId);
+      },
       {
         parse: access.parser(),
         body: PersonalBotConfigSchema,
-        response: responses(PersonalBotSchema),
+        response: botResponse,
       },
     )
     .get(
       '/api/v1/bots/:botId',
-      async ({ actor, path, requestId }) => {
+      async ({ actor, path, request, requestId }) => {
         const botId = botIdOf(path);
-        return okEnvelope(await getPersonalBot(db(), actor.ownerId, botId), requestId);
+        const format = botFormatOf(request);
+        const bot = await getPersonalBot(db(), actor.ownerId, botId);
+        return okEnvelope(personalBotReply(bot, format), requestId);
       },
-      { response: responses(PersonalBotSchema) },
+      { response: botResponse },
     )
     .get(
       '/api/v1/bots/:botId/skills',
@@ -90,13 +117,18 @@ export function createBotController(pool: Pool | null, access: HttpAccess) {
     )
     .post(
       '/api/v1/bots/:botId',
-      async ({ actor, params, body: { revision, ...config }, requestId }) =>
-        okEnvelope(await updatePersonalBot(db(), actor, params.botId, revision, config), requestId),
+      async ({ actor, params, body: { revision, ...config }, request, requestId }) => {
+        const format = botFormatOf(request);
+        if (!format && config.avatar !== undefined)
+          throw validationError('Bot avatar requires format=avatars-v1');
+        const bot = await updatePersonalBot(db(), actor, params.botId, revision, config, !format);
+        return okEnvelope(personalBotReply(bot, format), requestId);
+      },
       {
         parse: access.parser(),
         transform: validateBotPath,
         body: UpdatePersonalBotSchema,
-        response: responses(PersonalBotSchema),
+        response: botResponse,
       },
     )
     .get(

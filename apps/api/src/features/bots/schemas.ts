@@ -42,12 +42,27 @@ export const PersonalBotSchema = z
   .object({ id: z.string().uuid(), revision, config: PersonalBotConfigSchema })
   .strict();
 
-export const PersonalBotListQuerySchema = z
-  .object({ cursor: z.string().uuid().optional() })
+const avatarFormat = z.literal('avatars-v1');
+export const PersonalBotFormatQuerySchema = z.object({ format: avatarFormat.optional() }).strict();
+export const PersonalBotListQuerySchema = PersonalBotFormatQuerySchema.extend({
+  cursor: z.string().uuid().optional(),
+}).refine(({ cursor, format }) => cursor === undefined || format !== undefined);
+
+export const LegacyPersonalBotSchema = PersonalBotSchema.extend({
+  config: PersonalBotConfigSchema.omit({ avatar: true }),
+});
+export const FormattedPersonalBotSchema = PersonalBotSchema.extend({ format: avatarFormat });
+export const LegacyPersonalBotListSchema = z
+  .object({ items: z.array(LegacyPersonalBotSchema) })
   .strict();
 export const PersonalBotListSchema = z
-  .object({ items: z.array(PersonalBotSchema), next_cursor: z.string().uuid().optional() })
+  .object({
+    format: avatarFormat,
+    items: z.array(PersonalBotSchema),
+    next_cursor: z.string().uuid().optional(),
+  })
   .strict();
 
 export type PersonalBotConfig = z.infer<typeof PersonalBotConfigSchema>;
 export type PersonalBot = z.infer<typeof PersonalBotSchema>;
+export type PersonalBotFormat = z.infer<typeof avatarFormat>;
