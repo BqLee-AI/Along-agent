@@ -48,7 +48,7 @@ export function TaskSummary({ task }: { task: TaskDetail }) {
             查看来源提醒确认
           </Button>
         ) : task.source_invocation_id ? (
-          <details className="text-sm text-muted-foreground">
+          <details className="along-disclosure text-sm text-muted-foreground">
             <summary className="cursor-pointer py-2">本人委托直接创建 · 来源调用</summary>
             <p className="select-text font-mono">{task.source_invocation_id}</p>
           </details>
@@ -98,7 +98,7 @@ export function TaskContent({ task, meResult }: { task: TaskDetail; meResult: Ap
                           )}
                         </dd>
                       </dl>
-                      <details className="text-sm text-muted-foreground">
+                      <details className="along-disclosure text-sm text-muted-foreground">
                         <summary className="cursor-pointer py-2">通知技术信息</summary>
                         <p className="select-text font-mono">{notice.id}</p>
                       </details>
@@ -121,7 +121,7 @@ export function TaskContent({ task, meResult }: { task: TaskDetail; meResult: Ap
           meResult={meResult}
         />
         <div className="min-w-0 border-t border-separator pt-4">
-          <details className="text-sm [overflow-wrap:anywhere]">
+          <details className="along-disclosure text-sm [overflow-wrap:anywhere]">
             <summary className="cursor-pointer py-2 font-medium">任务技术信息</summary>
             <dl className="mt-4 space-y-2 font-mono">
               <dt className="text-muted-foreground">task_id</dt>

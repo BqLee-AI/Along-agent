@@ -65,7 +65,7 @@ export default function CancelAction({
         </div>
       ) : null}
       {controller.uncertain ? (
-        <Alert variant="glass">
+        <Alert variant="glass" className="along-feedback">
           <Alert.Content>
             <Alert.Title>取消结果待确认</Alert.Title>
             <Alert.Description>
@@ -75,7 +75,7 @@ export default function CancelAction({
         </Alert>
       ) : null}
       {controller.accepted && ['cancelled', 'cancel_pending'].includes(controller.state) ? (
-        <Alert variant="glass">
+        <Alert variant="glass" className="along-feedback">
           <Alert.Content>
             <Alert.Title>
               {controller.state === 'cancelled' ? '已取得取消完成回执' : '取消请求已接受'}
@@ -97,7 +97,7 @@ export default function CancelAction({
       ) : null}
       {controller.error ? <ResourceError error={controller.error} returnTo={returnTo} /> : null}
       {confirming && controller.canCancel ? (
-        <div className="space-y-4">
+        <div className="along-reveal space-y-4">
           <p>确定取消这条冻结时间为当前详情所示的提醒？</p>
           <div className="flex flex-wrap gap-4">
             <Button variant="glass" color="default" onClick={() => setConfirming(false)}>

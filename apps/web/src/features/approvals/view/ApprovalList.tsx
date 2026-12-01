@@ -15,13 +15,19 @@ export default function ApprovalList(props: ApprovalListProps) {
   return (
     <div className="min-w-0 space-y-6" aria-busy={state.reading}>
       <p className="text-sm leading-[22px] text-muted-foreground" role="status" aria-atomic="true">
-        读取到 {state.items.length} 条 · {approvalStatusLabels[status]} ·{' '}
-        {state.loaded
-          ? state.nextCursor
-            ? '仍有后续页，尚未读完'
-            : '本筛选读取至末页'
-          : '范围尚未读取'}
-        。按建立时间倒序，每页最多 50 条。
+        {state.reading ? (
+          '正在读取提醒确认，已有内容仍可审阅…'
+        ) : (
+          <>
+            读取到 {state.items.length} 条 · {approvalStatusLabels[status]} ·{' '}
+            {state.loaded
+              ? state.nextCursor
+                ? '仍有后续页，尚未读完'
+                : '本筛选读取至末页'
+              : '范围尚未读取'}
+            。按建立时间倒序，每页最多 50 条。
+          </>
+        )}
       </p>
       {state.items.length ? (
         <ul className="divide-y divide-border">
@@ -80,11 +86,6 @@ export default function ApprovalList(props: ApprovalListProps) {
             重试{!state.loaded || state.resetting ? '首批读取' : '后续页'}
           </Button>
         </ErrorNotice>
-      ) : null}
-      {state.reading ? (
-        <p role="status" className="text-muted-foreground">
-          正在读取提醒确认，已有内容仍可审阅…
-        </p>
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
         {state.nextCursor ? (

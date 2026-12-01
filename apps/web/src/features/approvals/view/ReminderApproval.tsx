@@ -116,7 +116,7 @@ export default function ReminderApproval({
             </Alert.Content>
           </Alert>
           {state.editing ? (
-            <section className="border-t border-border pt-6">
+            <section className="along-reveal border-t border-border pt-6">
               <form
                 className="space-y-6"
                 aria-labelledby="revision-title"
@@ -175,7 +175,7 @@ export default function ReminderApproval({
                 </div>
                 {state.ambiguity ? (
                   <fieldset
-                    className="space-y-3 p-4"
+                    className="along-feedback space-y-3 p-4"
                     disabled={state.busy !== null || state.uncertain || state.blocked}
                   >
                     <legend id="revision-fold-label" className="font-medium">
@@ -301,7 +301,7 @@ export default function ReminderApproval({
             </div>
           ) : null}
           {state.notice ? (
-            <Alert variant="glass">
+            <Alert variant="glass" className="along-feedback">
               <Alert.Content>
                 <Alert.Title>已接收决议</Alert.Title>
                 <Alert.Description>
@@ -317,9 +317,13 @@ export default function ReminderApproval({
                 <p className="text-sm leading-[22px] text-muted-foreground">
                   原提议已被替代，新提议仍需单独审阅确认。这里读取后继不会自动批准。
                 </p>
-                {state.successorReading ? <p role="status">正在读取实际后继冻结内容…</p> : null}
+                {state.successorReading ? (
+                  <p role="status" className="along-pulse">
+                    正在读取实际后继冻结内容…
+                  </p>
+                ) : null}
                 {state.successorDetail ? (
-                  <>
+                  <div className="along-reveal space-y-3">
                     <Badge variant="glass">
                       {approvalStatusLabels[state.successorDetail.status]}
                     </Badge>
@@ -341,7 +345,7 @@ export default function ReminderApproval({
                     >
                       打开后继详情并审阅
                     </Button>
-                  </>
+                  </div>
                 ) : null}
                 {state.successorError ? (
                   <ErrorNotice message={state.successorError}>

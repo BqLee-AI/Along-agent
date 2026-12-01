@@ -1,4 +1,4 @@
-import { ArrowUpRight, BookOpen, Cable, ListChecks, Monitor, UserRound } from 'lucide-react';
+import { ArrowUpRight, BookOpen, ListChecks, Monitor } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import WorkspaceLink from '@/shell/view/workspace-link';
 import { PageHeading } from '@/shared/ui/page';
@@ -7,8 +7,6 @@ import type { Capability } from '../model/capabilities';
 
 const icons: Record<Capability, LucideIcon> = {
   journal: BookOpen,
-  profile: UserRound,
-  connectors: Cable,
   devices: Monitor,
   todos: ListChecks,
 };
@@ -18,30 +16,22 @@ export function CapabilityScreen({ capability }: { capability: Capability }) {
   const Icon = icons[capability];
   return (
     <div className="w-full min-w-0" data-testid="capability-page">
-      <PageHeading title={page.title} description={page.description} />
+      <PageHeading title={page.title} />
       <section
-        className="flex min-w-0 flex-col items-center rounded-2xl bg-muted px-6 py-14 text-center ring-1 ring-foreground/[0.05]"
+        className="flex min-w-0 flex-wrap items-center gap-3 rounded-xl border border-separator bg-muted px-4 py-3"
         aria-label="开放状态"
       >
-        <span className="relative flex size-14 items-center justify-center rounded-2xl bg-foreground/[0.06] ring-1 ring-foreground/[0.08]">
-          <Icon className="size-6" strokeWidth={1.5} aria-hidden="true" />
+        <span className="grid size-9 shrink-0 place-items-center rounded-control bg-foreground/5">
+          <Icon className="size-4" strokeWidth={1.5} aria-hidden="true" />
         </span>
-        <span className="mt-5 inline-flex h-6 items-center rounded-full bg-foreground/[0.08] px-2.5 text-xs font-medium text-secondary-foreground">
-          暂未开放
-        </span>
-        {page.boundary && (
-          <p className="mt-3 max-w-sm text-sm leading-6 text-muted-foreground">{page.boundary}</p>
-        )}
+        <p className="min-w-0 flex-1 text-sm text-muted-foreground">{page.boundary}</p>
         {page.related.length ? (
-          <nav
-            aria-label="相关入口"
-            className="mt-6 flex flex-wrap items-center justify-center gap-2"
-          >
+          <nav aria-label="相关入口" className="flex flex-wrap gap-2">
             {page.related.map((link) => (
               <WorkspaceLink
                 key={link.href}
                 href={link.href}
-                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-foreground px-4 text-[13px] font-medium text-background transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring max-lg:min-h-11"
+                className="along-control inline-flex h-9 items-center gap-1.5 rounded-full bg-foreground px-4 text-[13px] font-medium text-background hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring max-lg:min-h-11"
               >
                 {link.label}
                 <ArrowUpRight className="size-3.5" aria-hidden="true" />

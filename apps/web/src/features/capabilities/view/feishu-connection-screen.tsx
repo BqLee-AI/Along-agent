@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Image from 'next/image';
+import { LoaderCircle } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Card } from '@lorelum/lumen-ui/components/card';
 import WorkspaceLink from '@/shell/view/workspace-link';
@@ -14,7 +15,7 @@ import {
 import { PageHeading } from '@/shared/ui/page';
 
 const button =
-  'min-h-11 rounded-lg bg-foreground px-4 text-sm font-medium text-background disabled:opacity-50';
+  'along-control min-h-11 rounded-lg bg-foreground px-4 text-sm font-medium text-background hover:opacity-85 disabled:opacity-50';
 
 function FeishuBotConnection() {
   const [bot, setBot] = useState<FeishuBotStatus>();
@@ -62,16 +63,27 @@ function FeishuBotConnection() {
   return (
     <div className="space-y-3">
       <div role="status" className="text-sm empty:absolute">
-        {!bot && !error && '正在检查连接…'}
-        {bot?.state === 'connected' && `已连接 ${bot.name}`}
-        {bot?.state === 'preparing' && '正在生成二维码…'}
-        {bot?.state === 'waiting' && '请在飞书扫码并选择机器人。'}
-        {bot?.state === 'failed' && '扫码未完成，请重试。'}
-        {bot?.state === 'other_session' && '另一个会话正在扫码。'}
-        {error && <p>{error}</p>}
+        {busy && <p className="sr-only">正在处理连接请求…</p>}
+        {!bot && !error && (
+          <p className="flex items-center gap-2">
+            <LoaderCircle className="along-spinner size-4 shrink-0" aria-hidden="true" />
+            正在检查连接…
+          </p>
+        )}
+        {bot?.state === 'connected' && <p className="along-feedback">已连接 {bot.name}</p>}
+        {bot?.state === 'preparing' && (
+          <p className="flex items-center gap-2">
+            <LoaderCircle className="along-spinner size-4 shrink-0" aria-hidden="true" />
+            正在生成二维码…
+          </p>
+        )}
+        {bot?.state === 'waiting' && <p>请在飞书扫码并选择机器人。</p>}
+        {bot?.state === 'failed' && <p className="along-feedback">扫码未完成，请重试。</p>}
+        {bot?.state === 'other_session' && <p>另一个会话正在扫码。</p>}
+        {error && <p className="along-feedback">{error}</p>}
       </div>
       {bot?.state === 'waiting' && (
-        <div className="space-y-2">
+        <div className="along-reveal space-y-2">
           {/* Locally generated PNG for the current sign-in session; never fetched from a third party. */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={bot.scan.qr} alt="连接飞书机器人二维码" width={192} height={192} />
@@ -85,7 +97,7 @@ function FeishuBotConnection() {
           </a>
         </div>
       )}
-      <div className="flex flex-wrap gap-3">
+      <div className="flex min-h-11 flex-wrap gap-3">
         {(bot?.state === 'idle' || bot?.state === 'failed') && (
           <button className={button} disabled={busy} onClick={() => void act('scan')}>
             扫码连接
@@ -113,6 +125,9 @@ function FeishuBotConnection() {
             重新检查
           </button>
         )}
+        <span className="inline-flex size-4 shrink-0 self-center" aria-hidden="true">
+          {busy ? <LoaderCircle className="along-spinner size-4" /> : null}
+        </span>
       </div>
     </div>
   );
