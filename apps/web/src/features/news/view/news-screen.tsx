@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Checkbox } from '@lorelum/lumen-ui/components/checkbox';
-import { Combobox } from '@lorelum/lumen-ui/components/combobox';
 import { Switch } from '@lorelum/lumen-ui/components/switch';
 import WorkspaceLink from '@/shell/view/workspace-link';
 import { EmptyState, ErrorNotice, PageHeading } from '@/shared/ui/page';
@@ -213,7 +212,10 @@ function SubscriptionForm({
 }) {
   const [topics, setTopics] = useState(initial.topics);
   const [region, setRegion] = useState(initial.region);
-  const availableTopics = [...new Set([...topicChoices, ...initial.topics])];
+  const [draftTopic, setDraftTopic] = useState('');
+  const topic = draftTopic.trim();
+  const availableTopics = [...new Set([...topicChoices, ...initial.topics, ...topics])];
+  const selectedTopics = topic && !topics.includes(topic) ? [...topics, topic] : topics;
   const [enabled, setEnabled] = useState(initial.enabled);
   const [timezone, setTimezone] = useState(initial.timezone_id);
   const [error, setError] = useState('');
@@ -235,7 +237,12 @@ function SubscriptionForm({
       setError('请先设置账户时区。');
       return;
     }
-    if (enabled && !topics.length && !region) {
+    const selectedRegion = region?.trim() || null;
+    if (selectedTopics.length > maxTopics) {
+      setError(`最多可选择 ${maxTopics} 个主题。`);
+      return;
+    }
+    if (enabled && !selectedTopics.length && !selectedRegion) {
       setError('请至少选择一个关注主题或地区。');
       return;
     }
@@ -246,12 +253,13 @@ function SubscriptionForm({
     try {
       const csrf = await readNewsCsrf(signal);
       const result = await writeSubscription(
-        { topics, region, enabled, binding_id: currentBinding },
+        { topics: selectedTopics, region: selectedRegion, enabled, binding_id: currentBinding },
         csrf,
         signal,
       );
       if (signal.aborted) return;
       setTopics(result.topics);
+      setDraftTopic('');
       setRegion(result.region);
       setEnabled(result.enabled);
       setTimezone(result.timezone_id);
@@ -305,9 +313,34 @@ function SubscriptionForm({
               );
             })}
           </div>
+          <label htmlFor="news-custom-topic" className="mt-3 block text-sm font-medium">
+            自定义主题
+          </label>
+          <div className="mt-1 flex gap-2">
+            <input
+              id="news-custom-topic"
+              className="min-w-0 flex-1 rounded-control border border-separator px-3"
+              maxLength={80}
+              value={draftTopic}
+              onChange={(event) => {
+                setDraftTopic(event.target.value);
+                setSaved(false);
+              }}
+            />
+            <Button
+              type="button"
+              variant="glass"
+              disabled={!topic || selectedTopics.length > maxTopics}
+              onClick={() => {
+                setTopics(selectedTopics);
+                setDraftTopic('');
+              }}
+            >
+              添加主题
+            </Button>
+          </div>
         </fieldset>
         <RegionPicker
-          initialRegion={initial.region}
           region={region}
           disabled={saving}
           onChange={(value) => {
@@ -368,40 +401,34 @@ function SubscriptionForm({
 }
 
 function RegionPicker({
-  initialRegion,
   region,
   disabled,
   onChange,
 }: {
-  initialRegion: string | null;
   region: string | null;
   disabled: boolean;
   onChange: (region: string | null) => void;
 }) {
-  const options =
-    initialRegion && !cities.includes(initialRegion) ? [initialRegion, ...cities] : cities;
   return (
     <div className="grid gap-2">
       <label htmlFor="news-region" className="text-sm font-medium">
         新闻地区 <span className="font-normal text-muted-foreground">（可选）</span>
       </label>
-      <Combobox items={options} value={region} onValueChange={onChange} disabled={disabled}>
-        <Combobox.Control className="min-h-11 w-full">
-          <Combobox.Input id="news-region" placeholder="搜索城市" />
-          <Combobox.Clear aria-label="清除新闻地区" />
-          <Combobox.Trigger aria-label="展开城市列表" />
-        </Combobox.Control>
-        <Combobox.Content align="start">
-          <Combobox.Empty>没有匹配的城市</Combobox.Empty>
-          <Combobox.List>
-            {(city: string) => (
-              <Combobox.Item key={city} value={city}>
-                {city}
-              </Combobox.Item>
-            )}
-          </Combobox.List>
-        </Combobox.Content>
-      </Combobox>
+      <input
+        id="news-region"
+        list="news-city-options"
+        className="min-h-11 rounded-control border border-separator px-3"
+        placeholder="输入或选择地区"
+        maxLength={80}
+        disabled={disabled}
+        value={region ?? ''}
+        onChange={(event) => onChange(event.target.value || null)}
+      />
+      <datalist id="news-city-options">
+        {cities.map((city) => (
+          <option key={city} value={city} />
+        ))}
+      </datalist>
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label="热门城市">
         <span className="text-sm text-muted-foreground">热门城市</span>
         {popularCities.map((city) => (
