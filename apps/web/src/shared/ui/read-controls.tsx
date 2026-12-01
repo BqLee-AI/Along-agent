@@ -1,6 +1,5 @@
 'use client';
 
-import { RefreshCw } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { ErrorNotice } from '@/shared/ui/page';
 import type { HistoryPageState } from '../http/page';
@@ -10,6 +9,7 @@ export function ReadControls({
   read,
   label,
   compact = false,
+  showRefresh = true,
 }: {
   state: Pick<
     HistoryPageState<unknown>,
@@ -18,6 +18,7 @@ export function ReadControls({
   read: (reset: boolean) => Promise<void>;
   label: string;
   compact?: boolean;
+  showRefresh?: boolean;
 }) {
   return (
     <div className={compact ? 'space-y-3' : 'space-y-3 py-4'}>
@@ -41,31 +42,32 @@ export function ReadControls({
           </Button>
         </ErrorNotice>
       ) : null}
-      <div className="flex flex-wrap gap-3">
-        <Button
-          variant="glass"
-          color="default"
-          type="button"
-          size={compact ? 'icon' : undefined}
-          aria-label={compact ? `刷新${label}` : undefined}
-          title={compact ? `刷新${label}` : undefined}
-          disabled={state.reading}
-          onClick={() => void read(true)}
-        >
-          {compact ? <RefreshCw className="size-4" aria-hidden="true" /> : `刷新${label}`}
-        </Button>
-        {state.loaded && state.nextCursor !== null ? (
-          <Button
-            variant="glass"
-            color="default"
-            type="button"
-            disabled={state.reading}
-            onClick={() => void read(false)}
-          >
-            继续读取{label}
-          </Button>
-        ) : null}
-      </div>
+      {(showRefresh || (state.loaded && state.nextCursor !== null)) && (
+        <div className="flex flex-wrap gap-3">
+          {showRefresh && (
+            <Button
+              variant="glass"
+              color="default"
+              type="button"
+              disabled={state.reading}
+              onClick={() => void read(true)}
+            >
+              刷新{label}
+            </Button>
+          )}
+          {state.loaded && state.nextCursor !== null ? (
+            <Button
+              variant="glass"
+              color="default"
+              type="button"
+              disabled={state.reading}
+              onClick={() => void read(false)}
+            >
+              {compact ? '加载更多' : `继续读取${label}`}
+            </Button>
+          ) : null}
+        </div>
+      )}
       {state.loaded && (!compact || state.reading || state.error) ? (
         <p className="text-xs leading-6 text-muted-foreground">
           {state.reading || state.error

@@ -13,16 +13,12 @@ export function ThemeToggle({ className }: { className?: string }) {
       className={`${headerIconClass} ${className ?? ''}`}
       aria-label={label}
       title={label}
-      onClick={(event) => {
-        const box = event.currentTarget.getBoundingClientRect();
-        toggle({ x: box.left + box.width / 2, y: box.top + box.height / 2 });
-      }}
+      onClick={(event) => void toggle(event.currentTarget)}
     >
-      {mode === 'dark' ? (
-        <Sun className="size-4" aria-hidden="true" />
-      ) : (
-        <Moon className="size-4" aria-hidden="true" />
-      )}
+      <span className="along-theme-icon" aria-hidden="true">
+        <Sun className="size-4" data-visible={mode === 'dark'} />
+        <Moon className="size-4" data-visible={mode === 'light'} />
+      </span>
     </button>
   );
 }

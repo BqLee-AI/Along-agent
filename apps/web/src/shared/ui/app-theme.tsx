@@ -1,23 +1,39 @@
 'use client';
 
-import { createContext, useCallback, useContext, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { LumenProvider } from '@lorelum/lumen-ui/themes';
+import { defineTheme, LumenProvider } from '@lorelum/lumen-ui/themes';
 import { domAnimation, LazyMotion, MotionConfig } from 'motion/react';
 import { THEME_COOKIE, type ThemeMode } from './theme-mode';
 
-export interface ThemeOrigin {
-  x: number;
-  y: number;
-}
-
 interface ThemeControl {
   mode: ThemeMode;
-  toggle: (origin?: ThemeOrigin) => void;
+  toggle: (anchor: HTMLElement) => void;
 }
 
 const ThemeControlContext = createContext<ThemeControl | null>(null);
+
+const alongTheme = defineTheme({
+  materials: {
+    clear: { transmission: 88, blur: 6, highlight: 37, edgeSoftness: 1.25 },
+    balanced: {
+      transmission: 28,
+      blur: 12,
+      highlight: 48,
+      edgeSoftness: 1.75,
+      shadow: 18,
+      dark: { transmission: 22, highlight: 42 },
+    },
+    panel: {
+      transmission: 24,
+      blur: 28,
+      highlight: 51,
+      edgeSoftness: 2.5,
+      dark: { transmission: 18, highlight: 45 },
+    },
+  },
+});
 
 export function useThemeMode(): ThemeControl {
   const value = useContext(ThemeControlContext);
@@ -33,85 +49,82 @@ export function AppTheme({
   initialMode: ThemeMode;
 }) {
   const [mode, setMode] = useState(initialMode);
+  const switching = useRef(false);
   const toggle = useCallback(
-    (origin?: ThemeOrigin) => {
+    async (anchor: HTMLElement) => {
+      if (switching.current) return;
       const next: ThemeMode = mode === 'dark' ? 'light' : 'dark';
+      const root = document.documentElement;
       const apply = () => {
-        document.documentElement.classList.toggle('dark', next === 'dark');
+        root.classList.toggle('dark', next === 'dark');
         document.cookie = `${THEME_COOKIE}=${next}; path=/; max-age=31536000; samesite=lax`;
         flushSync(() => setMode(next));
       };
-      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      if (
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
+        !Element.prototype.animate
+      ) {
         apply();
         return;
       }
-      const x = origin?.x ?? window.innerWidth / 2;
-      const y = origin?.y ?? window.innerHeight / 2;
+
+      const box = anchor.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const y = box.top + box.height / 2;
       const radius = Math.hypot(
         Math.max(x, window.innerWidth - x),
         Math.max(y, window.innerHeight - y),
       );
-      // 变深：一块深色的布从按钮处向外盖满页面；变亮：一团光从按钮处向外铺满页面。
-      // 页面在被盖住时才真正换主题，再让布淡去。整页位图过渡实测每帧 50–100ms，遮罩只合成一层，帧率稳定。
       const cover = document.createElement('div');
+      cover.className = 'along-theme-cover';
       cover.setAttribute('aria-hidden', 'true');
-      Object.assign(cover.style, {
-        position: 'fixed',
-        inset: '0',
-        zIndex: '2147483000',
-        overflow: 'hidden',
-        pointerEvents: 'none',
-      });
-      // 圆本身只做 transform 缩放，由合成器处理，比逐帧重绘 clip-path 更稳。
       const disc = document.createElement('div');
       Object.assign(disc.style, {
-        position: 'absolute',
         left: `${x - radius}px`,
         top: `${y - radius}px`,
         width: `${radius * 2}px`,
         height: `${radius * 2}px`,
-        borderRadius: '50%',
         background: next === 'dark' ? '#151517' : '#fafafb',
-        transform: 'scale(0)',
-        willChange: 'transform',
       });
       cover.append(disc);
+      switching.current = true;
       document.body.append(cover);
-      const root = document.documentElement;
-      void (async () => {
-        try {
-          await disc.animate(
-            { transform: ['scale(0)', 'scale(1)'] },
-            {
-              duration: next === 'dark' ? 560 : 480,
-              easing:
-                next === 'dark'
-                  ? 'cubic-bezier(0.65, 0, 0.35, 1)'
-                  : 'cubic-bezier(0.22, 1, 0.36, 1)',
-              fill: 'forwards',
-            },
-          ).finished;
-          root.classList.add('theme-switching');
-          apply();
-          const painted = Promise.withResolvers<void>();
-          requestAnimationFrame(() => requestAnimationFrame(() => painted.resolve()));
-          await painted.promise;
-          root.classList.remove('theme-switching');
-          await cover.animate(
-            { opacity: [1, 0] },
-            { duration: 420, easing: 'ease-out', fill: 'forwards' },
-          ).finished;
-        } finally {
-          cover.remove();
-        }
-      })();
+      try {
+        await disc.animate(
+          { transform: ['scale(0)', 'scale(1)'] },
+          {
+            duration: next === 'dark' ? 560 : 480,
+            easing:
+              next === 'dark' ? 'cubic-bezier(0.65, 0, 0.35, 1)' : 'cubic-bezier(0.22, 1, 0.36, 1)',
+            fill: 'forwards',
+          },
+        ).finished;
+        root.classList.add('theme-switching');
+        apply();
+        const { promise, resolve } = Promise.withResolvers<void>();
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        await promise;
+        root.classList.remove('theme-switching');
+        await cover.animate(
+          { opacity: [1, 0] },
+          { duration: 420, easing: 'ease-out', fill: 'forwards' },
+        ).finished;
+      } finally {
+        root.classList.remove('theme-switching');
+        cover.remove();
+        switching.current = false;
+      }
     },
     [mode],
   );
   const control = useMemo(() => ({ mode, toggle }), [mode, toggle]);
   return (
     <ThemeControlContext value={control}>
-      <LumenProvider mode={mode} className="min-h-dvh bg-background text-foreground">
+      <LumenProvider
+        theme={alongTheme}
+        mode={mode}
+        className="min-h-dvh bg-background text-foreground"
+      >
         <LazyMotion features={domAnimation}>
           <MotionConfig reducedMotion="user">{children}</MotionConfig>
         </LazyMotion>

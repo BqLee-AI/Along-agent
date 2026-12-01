@@ -7,57 +7,442 @@
   --font-mono: ui-monospace, 'Cascadia Code', Consolas, monospace;
 }
 
-/* 工具型产品尺度：小圆角、实线 1px 边框、近黑墨色、无放大动效。 */
+:root {
+  --along-motion-fast: 120ms;
+  --along-motion-enter: 300ms;
+  --along-motion-exit: 210ms;
+  --along-motion-ease: cubic-bezier(0.22, 0.75, 0.25, 1);
+  --along-motion-panel-enter: 340ms;
+  --along-motion-panel-exit: 230ms;
+  --along-motion-popup-enter: 200ms;
+  --along-motion-popup-exit: 140ms;
+  --along-motion-arrive: cubic-bezier(0.16, 1, 0.3, 1);
+  --along-motion-depart: cubic-bezier(0.32, 0, 0.67, 0);
+}
+
+@utility along-control {
+  transition:
+    color var(--along-motion-fast) var(--along-motion-ease),
+    background-color var(--along-motion-fast) var(--along-motion-ease),
+    border-color var(--along-motion-fast) var(--along-motion-ease),
+    opacity var(--along-motion-fast) var(--along-motion-ease),
+    rotate var(--along-motion-fast) var(--along-motion-ease);
+}
+
+@utility along-reveal {
+  animation: along-reveal var(--along-motion-enter) var(--along-motion-arrive);
+}
+
+@utility along-module-entry {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: along-module-entry var(--along-motion-popup-enter) var(--along-motion-arrive);
+  }
+}
+
+@utility along-feedback {
+  animation: along-feedback var(--along-motion-fast) var(--along-motion-ease);
+}
+
+.along-workbench {
+  background-color: var(--along-chat-base);
+}
+
+.along-chat-surface {
+  background: linear-gradient(155deg, var(--along-chat-base) 25%, var(--along-chat-edge));
+}
+
+.along-workspace-surface {
+  border-color: var(--along-light-rim);
+  background:
+    radial-gradient(ellipse at 45% 0%, var(--along-workspace-halo), transparent 58%),
+    linear-gradient(
+      166deg,
+      var(--along-workspace-top),
+      var(--along-workspace-base) 55%,
+      var(--along-workspace-end)
+    );
+}
+
+.chat-dock,
+.along-floating-surface,
+.along-workspace-card,
+.along-glass-sidebar,
+.chat-composer[data-slot='prompt-input'] {
+  border: 1px solid var(--along-light-rim);
+  background-color: var(--along-glass-fill, var(--along-floating-fill));
+  background-image: linear-gradient(150deg, var(--along-glass-glint), transparent 55%);
+  box-shadow:
+    inset 0 1px 0 var(--along-light-rim),
+    0 var(--along-glass-shadow-y, 5px) var(--along-glass-shadow-blur, 16px)
+      var(--along-floating-shadow);
+  backdrop-filter: blur(var(--along-glass-blur, 20px)) saturate(1.15);
+}
+
+.along-glass-sidebar {
+  --along-glass-fill: var(--along-sidebar-fill);
+  --along-glass-blur: 16px;
+  --along-glass-shadow-y: 2px;
+  --along-glass-shadow-blur: 8px;
+}
+
+.along-theme-cover {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.along-theme-cover > div {
+  position: absolute;
+  border-radius: 50%;
+  transform: scale(0);
+  will-change: transform;
+}
+
+.theme-switching *,
+.theme-switching *::before,
+.theme-switching *::after {
+  backdrop-filter: none !important;
+  transition: none !important;
+}
+
+.along-disclosure::details-content {
+  block-size: 0;
+  overflow: clip;
+  opacity: 0;
+  transition:
+    block-size var(--along-motion-popup-exit) var(--along-motion-depart),
+    opacity var(--along-motion-popup-exit) var(--along-motion-depart),
+    content-visibility var(--along-motion-popup-exit) allow-discrete;
+  interpolate-size: allow-keywords;
+}
+
+.along-disclosure[open]::details-content {
+  block-size: auto;
+  opacity: 1;
+  transition-duration: var(--along-motion-popup-enter);
+  transition-timing-function: var(--along-motion-arrive);
+}
+
+[data-slot='accordion-panel'] {
+  transition-duration: var(--along-motion-popup-enter);
+  transition-timing-function: var(--along-motion-arrive);
+}
+
+[data-slot='accordion-panel'][data-ending-style] {
+  transition-duration: var(--along-motion-popup-exit);
+  transition-timing-function: var(--along-motion-depart);
+}
+
+.along-theme-icon {
+  display: grid;
+}
+
+.along-theme-icon > svg {
+  grid-area: 1 / 1;
+  opacity: 0;
+  scale: 0.84;
+  transition:
+    opacity var(--along-motion-fast) var(--along-motion-ease),
+    scale var(--along-motion-fast) var(--along-motion-ease);
+}
+
+.along-theme-icon > svg[data-visible='true'] {
+  opacity: 1;
+  scale: 1;
+}
+
+@utility along-spinner {
+  animation: along-spin 900ms linear infinite;
+}
+
+@utility along-pulse {
+  animation: along-pulse 1400ms ease-in-out infinite;
+}
+
+@keyframes along-reveal {
+  from {
+    opacity: 0.45;
+    translate: 0 6px;
+  }
+}
+
+@keyframes along-module-entry {
+  from {
+    opacity: 0.72;
+    translate: 0 8px;
+  }
+}
+
+@keyframes along-feedback {
+  from {
+    opacity: 0.55;
+  }
+}
+
+@keyframes along-spin {
+  to {
+    rotate: 1turn;
+  }
+}
+
+@keyframes along-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+:is(
+  [data-slot='dialog-overlay'],
+  [data-slot='dialog-content'],
+  [data-slot='alert-dialog-content']
+) {
+  --along-overlay-duration: var(--along-motion-panel-enter);
+  --along-overlay-ease: var(--along-motion-arrive);
+  opacity: 1;
+  transition: opacity var(--along-overlay-duration) var(--along-overlay-ease);
+}
+
+[data-slot='dialog-overlay'] {
+  backdrop-filter: none;
+}
+
+:is([data-slot='dialog-content'], [data-slot='alert-dialog-content']) {
+  --along-dialog-offset: 0 14px;
+  --along-dialog-scale: 0.975;
+  scale: 1;
+  translate: 0 0;
+  transition-property: opacity, scale, translate;
+}
+
+:is([data-slot='dialog-content'], [data-slot='alert-dialog-content']):is(
+  [data-starting-style],
+  [data-ending-style]
+) {
+  scale: var(--along-dialog-scale);
+  translate: var(--along-dialog-offset);
+}
+
+:is(
+  [data-slot='dialog-overlay'],
+  [data-slot='dialog-content'],
+  [data-slot='alert-dialog-content']
+):is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+}
+
+:is(
+  [data-slot='dialog-overlay'],
+  [data-slot='dialog-content'],
+  [data-slot='alert-dialog-content']
+)[data-ending-style] {
+  --along-overlay-duration: var(--along-motion-panel-exit);
+  --along-overlay-ease: var(--along-motion-depart);
+}
+
+@starting-style {
+  [data-slot='dialog-overlay'] {
+    opacity: 0;
+  }
+
+  :is([data-slot='dialog-content'], [data-slot='alert-dialog-content']) {
+    opacity: 0;
+    scale: var(--along-dialog-scale);
+    translate: var(--along-dialog-offset);
+  }
+}
+
+:is(
+  [data-slot='select-content'],
+  [data-slot='combobox-content'],
+  [data-slot='dropdown-content'],
+  [data-slot='dropdown-sub-content']
+) {
+  /* Options must fully cover the form beneath the menu. */
+  background-color: var(--popover) !important;
+  animation: none;
+  scale: 1;
+  transform-origin: var(--transform-origin, top center);
+  transition: scale var(--along-motion-popup-enter) var(--along-motion-arrive);
+
+  @starting-style {
+    scale: 0.96;
+  }
+
+  &:is([data-starting-style], [data-ending-style]) {
+    scale: 0.96;
+  }
+
+  &[data-ending-style] {
+    pointer-events: none;
+    transition-duration: var(--along-motion-popup-exit);
+    transition-timing-function: var(--along-motion-depart);
+  }
+}
+
+:is([data-slot='input-surface'], [data-slot='select-trigger'], [data-slot='combobox-control']) {
+  transition:
+    background-color var(--along-motion-fast) var(--along-motion-ease),
+    border-color var(--along-motion-fast) var(--along-motion-ease);
+}
+
+[data-slot='radio-indicator'] {
+  transition:
+    opacity var(--along-motion-fast) var(--along-motion-ease),
+    scale var(--along-motion-fast) var(--along-motion-ease);
+}
+
+/* Keep native selection, labels and form submission. Animate the picker where supported. */
+@supports (appearance: base-select) and selector(::picker(select)) {
+  select.along-select,
+  select.along-select::picker(select) {
+    appearance: base-select;
+  }
+
+  select.along-select::picker-icon {
+    transition: rotate var(--along-motion-fast) var(--along-motion-ease);
+  }
+
+  select.along-select:open::picker-icon {
+    rotate: 180deg;
+  }
+
+  select.along-select::picker(select) {
+    margin-block: 4px;
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: var(--control-radius);
+    background: var(--popover);
+    color: var(--foreground);
+    opacity: 0;
+    scale: 0.96;
+    transform-origin: top center;
+    transition:
+      opacity var(--along-motion-popup-exit) var(--along-motion-depart),
+      scale var(--along-motion-popup-exit) var(--along-motion-depart),
+      display var(--along-motion-popup-exit) allow-discrete,
+      overlay var(--along-motion-popup-exit) allow-discrete;
+  }
+
+  select.along-select:open::picker(select) {
+    opacity: 1;
+    scale: 1;
+    transition-duration: var(--along-motion-popup-enter);
+    transition-timing-function: var(--along-motion-arrive);
+  }
+
+  select.along-select option {
+    padding: 0.5rem;
+    border-radius: calc(var(--control-radius) - 4px);
+  }
+
+  select.along-select option:is(:hover, :focus-visible) {
+    background: var(--muted);
+  }
+
+  @starting-style {
+    select.along-select:open::picker(select) {
+      opacity: 0;
+      scale: 0.96;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --along-motion-fast: 0ms;
+    --along-motion-enter: 0ms;
+    --along-motion-exit: 0ms;
+    --along-motion-panel-enter: 0ms;
+    --along-motion-panel-exit: 0ms;
+    --along-motion-popup-enter: 0ms;
+    --along-motion-popup-exit: 0ms;
+  }
+
+  .along-spinner,
+  .along-pulse {
+    animation: none;
+  }
+}
+
+/* 中性底色区分导航与内容，Along 品牌绿用于主要操作和选中状态。 */
 /* 主题类同时出现在 html 与 Provider 容器上，叠加类名以压过组件库的容器级令牌。 */
 .lumen-ui.lumen-ui.lumen-ui {
-  --radius: 8px;
-  --control-radius: 6px;
-  --control-press-scale: 1;
+  --radius: 16px;
+  --control-radius: 14px;
+  --control-press-scale: 0.97;
   --control-thumb-scale: 1;
-  --control-motion-duration: 120ms;
+  --control-motion-duration: var(--along-motion-fast);
+  --control-motion-easing: var(--along-motion-ease);
   --background: #fff;
-  --foreground: #171717;
-  --muted: #fafafa;
-  --secondary: #f5f5f5;
-  --brand: #171717;
+  --foreground: #242925;
+  --muted: #f2f4f3;
+  --secondary: #e9eeeb;
+  --surface: #fff;
+  --surface-control: #f4f6f4;
+  --material-panel-tint: #fbfaf7;
+  --brand: #1f6f4a;
   --primary-foreground: #fff;
-  --secondary-foreground: #52525b;
-  --muted-foreground: #8f8f8f;
-  --border: #ebebeb;
-  --separator: #ebebeb;
-  --input: #d4d4d8;
-  --brand-ink: #1f6f4a;
+  --secondary-foreground: #46564c;
+  --muted-foreground: #56675c;
+  --border: #cddacf;
+  --separator: #e0e9e0;
+  --input: #7a9382;
+  --brand-ink: #255c4e;
+  --ring: var(--brand);
+  --along-sidebar: #fafbf9;
+  --along-selection: #e5f0e8;
+  --along-user-bubble: #eef2ef;
+  --along-chat-base: #f0f4f1;
+  --along-chat-edge: #f6f3ec;
+  --along-workspace-top: #cee1d5;
+  --along-workspace-base: #e8eee5;
+  --along-workspace-end: #f4e5d2;
+  --along-workspace-halo: #f9fcf2;
+  --along-light-rim: #ffffffab;
+  --along-floating-fill: #ffffffa8;
+  --along-floating-shadow: #283b301c;
+  --along-card-fill: #ffffff80;
+  --along-sidebar-fill: #ffffff58;
+  --along-glass-glint: #ffffff55;
 }
 
-/* 深色：取自 DeepSeek 的黑：主区 #151517，侧栏与面板略亮，输入框 #2c2c2e，带极轻的冷调。 */
+/* 深色以中性灰为底，绿色用于交互状态。 */
 .lumen-ui.lumen-ui.lumen-ui.dark {
-  --background: #151517;
-  --foreground: #f9fafb;
-  --muted: #1b1b1c;
-  --secondary: #2c2c2e;
-  --brand: #f9fafb;
-  --primary-foreground: #151517;
-  --secondary-foreground: #adb2b8;
-  --muted-foreground: #81858c;
-  --border: #38383a;
-  --separator: #262628;
-  --input: #38383a;
-  --popover: #222224;
-  --brand-ink: #47b585;
+  --background: #1d211f;
+  --foreground: #f2f8f3;
+  --muted: #282e2a;
+  --secondary: #343d37;
+  --surface: #242a26;
+  --surface-control: #363b38;
+  --material-panel-tint: #2a2d2a;
+  --brand: #a4dfc5;
+  --primary-foreground: #193529;
+  --secondary-foreground: #d2e0d6;
+  --muted-foreground: #b4c8ba;
+  --border: #465e50;
+  --separator: #354b3d;
+  --input: #6e8e7a;
+  --popover: var(--surface);
+  --brand-ink: #a4dfc5;
+  --ring: var(--brand);
+  --along-sidebar: #242925;
+  --along-selection: #314c3c;
+  --along-user-bubble: #303a33;
+  --along-chat-base: #202824;
+  --along-chat-edge: #292923;
+  --along-workspace-top: #243b32;
+  --along-workspace-base: #222e29;
+  --along-workspace-end: #362d23;
+  --along-workspace-halo: #334e40;
+  --along-light-rim: #ffffff24;
+  --along-floating-fill: #27362cbf;
+  --along-floating-shadow: #0005;
+  --along-card-fill: #27332bd1;
+  --along-sidebar-fill: #26352e9c;
+  --along-glass-glint: #e9ffef12;
 }
-
-.chat-dock {
-  border: 1px solid rgb(24 24 24 / 7%);
-  background: rgb(255 255 255 / 84%);
-  box-shadow: 0 4px 14px rgb(24 24 24 / 7%);
-}
-
-.lumen-ui.dark .chat-dock {
-  border-color: rgb(255 255 255 / 12%);
-  background: rgb(43 43 44 / 90%);
-  box-shadow: 0 4px 14px rgb(0 0 0 / 24%);
-}
-
 /* 桌面端控件采用紧凑尺寸；触控屏保持 46px 的组件库默认值。 */
 @media (min-width: 1024px) {
   [data-slot='button'] {
@@ -79,23 +464,21 @@
 }
 
 .chat-composer[data-slot='prompt-input'] {
-  --composer-fill: rgb(255 255 255 / 78%);
-  --composer-rim: rgb(255 255 255 / 90%);
-  --composer-control: rgb(0 0 0 / 6%);
-  --composer-send: #343431;
-  --composer-send-ink: #fff;
-  border: 1px solid var(--composer-rim);
+  --composer-control: var(--along-selection);
+  --composer-send: var(--brand);
+  --composer-send-ink: var(--primary-foreground);
   border-radius: 28px;
-  background: var(--composer-fill);
-  box-shadow: 0 3px 10px rgb(0 0 0 / 4%);
+  transition: background-color var(--along-motion-fast) var(--along-motion-ease);
 }
 
-.lumen-ui.dark .chat-composer[data-slot='prompt-input'] {
-  --composer-fill: rgb(49 49 49 / 82%);
-  --composer-rim: rgb(255 255 255 / 13%);
-  --composer-control: rgb(255 255 255 / 9%);
-  --composer-send: #e3e3e0;
-  --composer-send-ink: #222;
+@media (hover: hover) {
+  .chat-composer[data-slot='prompt-input']:hover {
+    background-color: color-mix(in oklab, var(--along-floating-fill), var(--foreground) 4%);
+  }
+}
+
+.chat-composer textarea:focus-visible {
+  caret-color: var(--brand-ink);
 }
 
 /* The composer supplies its own glass tint and rim; don't stack the library's highlights. */
@@ -114,36 +497,20 @@
   color: var(--composer-send-ink);
 }
 
-/* 背景模糊在过渡中逐帧重算，实测会掉帧：设置面板打开时页面与遮罩不模糊，面板自身仅在静止后模糊。 */
-:root:has([data-testid='settings-panel'])
+/* 设置弹窗的遮罩与后层使用纯色合成，避免过渡期间逐帧重算背景模糊。 */
+:root:has(:is([data-testid='settings-panel'], [data-testid='bot-settings-panel']))
   *:not(
     [data-testid='settings-panel'],
     [data-testid='settings-panel'] *,
+    [data-testid='bot-settings-panel'] *,
     [data-testid='model-panel']
   ) {
   backdrop-filter: none !important;
-  box-shadow: none !important;
-  border-color: transparent !important;
-  outline-color: transparent !important;
 }
-[data-testid='settings-panel']:not([data-settled]),
-[data-testid='settings-panel']:not([data-settled]) * {
-  backdrop-filter: none !important;
-}
-[data-testid='settings-panel']:not([data-settled]) {
-  background-color: color-mix(in oklab, var(--popover) 92%, transparent) !important;
-}
-.dark [data-testid='settings-panel'] {
-  background-color: color-mix(in oklab, var(--popover) 94%, transparent) !important;
-}
-.dark [data-testid='settings-panel'] > aside {
-  background-color: rgb(255 255 255 / 0.03);
-}
-.theme-switching *,
-.theme-switching *::before,
-.theme-switching *::after {
-  backdrop-filter: none !important;
-  transition: none !important;
+
+[data-testid='settings-panel'],
+[data-testid='bot-settings-panel'] {
+  background-color: var(--popover) !important;
 }
 /* 工作台自己管理滚动。弹层解除滚动锁定的瞬间，文档会短暂出现滚动条，把整个页面挤窄 8px 再弹回，所以这里固定为不滚动。 */
 :root:has([data-testid='workspace-shell']),
