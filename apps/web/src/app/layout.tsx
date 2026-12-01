@@ -16,6 +16,7 @@ export const metadata: Metadata = {
 export default async function RootLayout({ children }: { children: ReactNode }) {
   const identity = await apiGet((api) => api.api.v1.me.get());
   const displayName = identity.ok ? identity.data.user.display_name : null;
+  const avatar = identity.ok ? (identity.data.user.avatar ?? null) : null;
   const mode = parseThemeMode((await cookies()).get(THEME_COOKIE)?.value);
   return (
     <html
@@ -41,7 +42,9 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
               </div>
             }
           >
-            <AppShell displayName={displayName}>{children}</AppShell>
+            <AppShell displayName={displayName} userAvatar={avatar}>
+              {children}
+            </AppShell>
           </Suspense>
         </AppTheme>
       </body>

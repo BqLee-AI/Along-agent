@@ -29,7 +29,7 @@
 {
   "code": 0,
   "data": {
-    "user": { "id": "550e8400-e29b-41d4-a716-446655440000", "display_name": "…" },
+    "user": { "id": "550e8400-e29b-41d4-a716-446655440000", "display_name": "…", "avatar": null },
     "csrf_token": "csrf_…",
     "confirmed_timezone": "Asia/Shanghai"
   },
@@ -40,6 +40,7 @@
 ```
 
 - `user.id`：多租户隔离键，后续所有资源按此过滤 [Required]。
+- `user.avatar`：本人当前头像，未设置或已清除为 `null`。旧版 Web 的 `MeSchema.user` 会忽略新增字段，仍能读取原有会话字段。
 - `csrf_token`：签名会话下发字符串，后续 POST 在 `X-CSRF-Token` 头回传。显式受控开发桥接可返回 `null`；客户端仍按完整 `Me` 合同判断身份有效，仅在 token 非 `null` 时添加该头，不把合法 `null` 当作登录失败，也不能借此绕过签名会话的 CSRF 校验 [Required]。
 - `confirmed_timezone`：identity 当前保存的本人默认时区，未设置或已清除为 `null`。GET 只读取、不保存偏好；Web 普通 Agent 不把缓存值当作新的明确时区提示，而由接纳事务读取实际偏好。legacy 提醒入口仍沿既有冻结/澄清合同 [Required]。
 - [Deferred] 不返回：session 过期时间、provider 信息、权限列表（v0 无 RBAC，owner 即全权）。
@@ -140,7 +141,7 @@ initialize 原子提交 user/credential/session/安装绑定后才发 Cookie。c
 | ----------------------------------- | -------------------- | --------------------------------------------- | ----------------------------------------------------------------------------- |
 | POST `/auth/sign-in`（变更）        | O                    | `{login_name,password}` 或 `{email,password}` | 200 `{authenticated:true}`；原七天库 Cookie                                   |
 | GET `/auth/account`                 | 签名会话             | 无                                            | 200 `AccountView`                                                             |
-| POST `/auth/account/profile`        | S                    | `{display_name?,timezone_id?}`                | 200 `{display_name,timezone_id}`                                              |
+| POST `/auth/account/profile`        | S                    | `{display_name?,timezone_id?,avatar?}`        | 200 `{display_name,timezone_id,avatar?}`                                      |
 | POST `/auth/contact/request`        | S                    | `{email,current_password}`                    | 202 `{contact_state:"pending",delivery:DeliveryView}`；同路径显式重发产生新代 |
 | POST `/auth/contact/verify`         | S，必须为发起本人    | `{token}`                                     | 200 `{contact_state:"verified"}`；不签新会话                                  |
 | GET `/auth/invitations`             | 管理员签名会话       | `limit?,cursor?`                              | 200 `{items:InvitationView[],next_cursor:string                               | null}`                                                |
@@ -160,7 +161,7 @@ initialize 原子提交 user/credential/session/安装绑定后才发 Cookie。c
 
 本人任一写入都以当前 actor 为 owner。唯一管理员禁止 disable/deletion-request；无在线启用/交接/任意代改密码/通用 users PATCH/公开注册。既有 status/initialize/claim/sign-out 保留，status 匿名仍只返回安装状态；有会话时本人 workspace 摘要不泄漏其他 owner 或全安装诊断。无 workspace 不阻断任何账户流程，初始化仍受原空安装防接管门。
 
-`/auth/account/profile` 至少提供一个字段，省略表示保留，`timezone_id: null` 表示清除。名称去除首尾空白后为 1–128 字符。时区校验沿用 identity 的默认时区用例，响应返回规范 ID。两项同时修改时原子提交。
+`/auth/account/profile` 至少提供一个字段，省略表示保留。`timezone_id: null` 清除默认时区，`avatar: null` 恢复默认头像。头像接受最多 65,536 字符的 Base64 JPEG data URL。保存回执始终返回名称、规范时区，仅当请求显式传入 `avatar` 时才返回保存后的 `avatar`（包括 `null`），兼容只接受原有两字段的旧版 Web。读取当前头像使用 `/me` 的 `user.avatar`。名称去除首尾空白后为 1–128 字符。时区校验沿用 identity 的默认时区用例；多项同时修改时原子提交。
 
 GET 列表 query strict：`limit` 默认 20、1–50，cursor 为最多 2048 字节的不透明签名站内游标，绑定 actor、集合/过滤和 `(created_at,id)` 降序边界；跨 actor/集合或畸形游标 400，不泄漏记录。GET 零副作用，不续 session、不修复、不重发。管理 GET 不要求在 URL/query 传密码，但仍当次核验管理员身份，不取得业务读取特权。
 

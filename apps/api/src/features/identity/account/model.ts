@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  AvatarDataUrlSchema,
   authContactVerifySchema,
   authInvitationAcceptSchema,
   authPasswordResetSchema,
@@ -17,7 +18,11 @@ export const PasswordResetInputSchema = z.custom<z.input<typeof authPasswordRese
   () => true,
 );
 export const MeSchema = z.object({
-  user: z.object({ id: z.string(), display_name: z.string() }),
+  user: z.object({
+    id: z.string(),
+    display_name: z.string(),
+    avatar: AvatarDataUrlSchema.nullable().optional(),
+  }),
   csrf_token: z.string().nullable(),
   confirmed_timezone: z.string().nullable(),
 });

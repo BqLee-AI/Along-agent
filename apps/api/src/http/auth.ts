@@ -66,12 +66,14 @@ interface SessionRow {
   user_id: string;
   display_name: string;
   timezone_id: string | null;
+  avatar: string | null;
 }
 
 async function resolveSession(
   pool: Pool,
   signed: string,
   allowLegacyClaim: boolean,
+  includeAvatar: boolean,
 ): Promise<SessionRow | null> {
   let tokenHash: string;
   try {
@@ -84,7 +86,8 @@ async function resolveSession(
     return null;
   }
   const { rows } = await pool.query<SessionRow>(
-    `SELECT s.id AS session_id, u.id AS user_id, u.display_name, u.timezone_id
+    `SELECT s.id AS session_id, u.id AS user_id, u.display_name, u.timezone_id,
+            CASE WHEN $3::boolean THEN u.avatar END AS avatar
        FROM sessions s JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = $1
         AND s.expires_at > now()
@@ -97,7 +100,7 @@ async function resolveSession(
             AND NOT EXISTS (SELECT 1 FROM auth_accounts a WHERE a.user_id=u.id
               AND (a.password_hash IS NOT NULL OR a.account_id NOT IN (u.id::text,'seed:' || u.id::text)))))
       LIMIT 1`,
-    [tokenHash, allowLegacyClaim],
+    [tokenHash, allowLegacyClaim, includeAvatar],
   );
   return rows[0] ?? null;
 }
@@ -108,24 +111,27 @@ export function createActorResolver(deps: ResolverDeps = { pool: null }): ActorR
   return async (req: ActorRequest, context?: ActorResolutionContext) => {
     if (allowDevAuth && devOwnerId) {
       if (!deps.pool) throw notReady('session dependency unavailable');
-      // Local dev bridge: still read the seeded user's display name/timezone so
-      // brief/agent routes exercise the same timezone semantics as production.
-      let displayName = '';
-      let timezoneId: string | null = null;
-      if (deps.pool) {
-        const { rows } = await deps.pool.query<{
-          display_name: string;
-          timezone_id: string | null;
-        }>(
-          `SELECT display_name, timezone_id FROM users u WHERE id=$1 AND status='active'
+      // Local dev bridge still reads the admitted user's identity from storage.
+      const includeAvatar = new URL(req.url ?? '/', 'http://localhost').pathname === '/api/v1/me';
+      const { rows } = await deps.pool.query<{
+        display_name: string;
+        timezone_id: string | null;
+        avatar: string | null;
+      }>(
+        `SELECT display_name, timezone_id, CASE WHEN $2::boolean THEN avatar END AS avatar
+           FROM users u WHERE id=$1 AND status='active'
             AND EXISTS (SELECT 1 FROM identity_account_admissions a WHERE a.user_id=u.id)`,
-          [devOwnerId],
-        );
-        if (!rows[0]) return null;
-        displayName = rows[0]?.display_name ?? '';
-        timezoneId = rows[0]?.timezone_id ?? null;
-      }
-      return { ownerId: devOwnerId, sessionId: null, displayName, timezoneId };
+        [devOwnerId, includeAvatar],
+      );
+      const row = rows[0];
+      if (!row) return null;
+      return {
+        ownerId: devOwnerId,
+        sessionId: null,
+        displayName: row.display_name,
+        timezoneId: row.timezone_id,
+        avatar: row.avatar,
+      };
     }
     const pool = deps.pool;
     const token = sessionTokenOf(req);
@@ -137,7 +143,7 @@ export function createActorResolver(deps: ResolverDeps = { pool: null }): ActorR
       const allowLegacyClaim =
         context?.allowLegacyClaim === true &&
         (pathname === '/api/v1/auth/status' || pathname === '/api/v1/auth/claim');
-      row = await resolveSession(pool, token, allowLegacyClaim);
+      row = await resolveSession(pool, token, allowLegacyClaim, pathname === '/api/v1/me');
     } catch {
       throw notReady('session dependency unavailable');
     }
@@ -147,6 +153,7 @@ export function createActorResolver(deps: ResolverDeps = { pool: null }): ActorR
       sessionId: row.session_id,
       displayName: row.display_name,
       timezoneId: row.timezone_id,
+      avatar: row.avatar,
     };
   };
 }

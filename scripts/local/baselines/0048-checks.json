@@ -1,0 +1,21 @@
+{
+  "version": "0048",
+  "tables": [],
+  "columns": [
+    {
+      "table": "users",
+      "name": "avatar",
+      "type": "text",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "constraints": [],
+  "additional_checks": [
+    {
+      "table": "users",
+      "name": "users_avatar_check",
+      "expression": "((avatar IS NULL) OR ((length(avatar) <= 65536) AND (avatar ~ '^data:image/jpeg;base64,/9j/(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$'::text)))"
+    }
+  ]
+}

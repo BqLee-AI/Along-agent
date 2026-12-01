@@ -58,18 +58,29 @@ export async function setUserTimezoneWithinTransaction(
 export async function updateAccountProfile(
   pool: Pool,
   ownerId: string,
-  input: { display_name?: string; timezone_id?: string | null },
+  input: { display_name?: string; timezone_id?: string | null; avatar?: string | null },
   timeContext: TimeContext,
-): Promise<{ display_name: string; timezone_id: string | null }> {
+): Promise<{ display_name: string; timezone_id: string | null; avatar?: string | null }> {
   return withTransaction(pool, async (client) => {
     if (input.timezone_id !== undefined)
       await setUserTimezoneWithinTransaction(client, ownerId, input.timezone_id, timeContext);
 
-    const { rows } = await client.query<{ display_name: string; timezone_id: string | null }>(
-      input.display_name === undefined
-        ? "SELECT display_name,timezone_id FROM users WHERE id=$1 AND status='active'"
-        : "UPDATE users SET display_name=$2,updated_at=clock_timestamp() WHERE id=$1 AND status='active' RETURNING display_name,timezone_id",
-      input.display_name === undefined ? [ownerId] : [ownerId, input.display_name],
+    const writesAvatar = input.avatar !== undefined;
+    const update = input.display_name !== undefined || writesAvatar;
+    const { rows } = await client.query<{
+      display_name: string;
+      timezone_id: string | null;
+      avatar?: string | null;
+    }>(
+      update
+        ? `UPDATE users
+            SET display_name=COALESCE($2,display_name),
+                avatar=CASE WHEN $3::boolean THEN $4 ELSE avatar END,
+                updated_at=clock_timestamp()
+          WHERE id=$1 AND status='active'
+          RETURNING display_name,timezone_id${writesAvatar ? ',avatar' : ''}`
+        : "SELECT display_name,timezone_id FROM users WHERE id=$1 AND status='active'",
+      update ? [ownerId, input.display_name, writesAvatar, input.avatar] : [ownerId],
     );
     const profile = rows[0];
     if (!profile) throw forbidden('owner cannot update account profile');

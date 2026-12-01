@@ -6,32 +6,55 @@ import { authAccountProfileSchema, authAccountProfileUpdateSchema } from '@along
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Input } from '@lorelum/lumen-ui/components/input';
 import { Label } from '@lorelum/lumen-ui/components/label';
+import { prepareAvatar } from '@/shared/ui/avatar-image';
+import { AvatarPicker } from '@/shared/ui/avatar-picker';
+import { UserAvatar } from '@/shared/ui/workspace-icons';
 import { submitAccountAction } from '../model/account-actions';
 
 export function AccountProfileForm({
   displayName,
+  avatar,
   timezone,
   csrfToken,
 }: {
   displayName: string;
+  avatar: string | null;
   timezone: string | null;
   csrfToken: string;
 }) {
   const router = useRouter();
-  const [saved, setSaved] = useState({ name: displayName, zone: timezone ?? '' });
+  const [saved, setSaved] = useState({ name: displayName, zone: timezone ?? '', avatar });
   const [draft, setDraft] = useState(saved);
   const [pending, setPending] = useState(false);
+  const [preparing, setPreparing] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
   const name = draft.name.trim();
   const zone = draft.zone.trim();
-  const changed = name !== saved.name || zone !== saved.zone;
+  const changed = name !== saved.name || zone !== saved.zone || draft.avatar !== saved.avatar;
+
+  async function chooseAvatar(file: File) {
+    setPreparing(true);
+    setMessage(null);
+    try {
+      const avatar = await prepareAvatar(file);
+      setDraft((current) => ({ ...current, avatar }));
+    } catch (error) {
+      setMessage({
+        text: error instanceof Error ? error.message : '无法读取这张图片。',
+        error: true,
+      });
+    } finally {
+      setPreparing(false);
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending || !changed) return;
+    if (pending || preparing || !changed) return;
     const input = authAccountProfileUpdateSchema.safeParse({
       ...(name !== saved.name ? { display_name: name } : {}),
       ...(zone !== saved.zone ? { timezone_id: zone || null } : {}),
+      ...(draft.avatar !== saved.avatar ? { avatar: draft.avatar } : {}),
     });
     if (!input.success) {
       setMessage({ text: '请填写显示名称，时区最多 100 个字符。', error: true });
@@ -47,7 +70,11 @@ export function AccountProfileForm({
     );
     setPending(false);
     if (result.kind === 'success') {
-      const next = { name: result.data.display_name, zone: result.data.timezone_id ?? '' };
+      const next = {
+        name: result.data.display_name,
+        zone: result.data.timezone_id ?? '',
+        avatar: result.data.avatar === undefined ? saved.avatar : result.data.avatar,
+      };
       setSaved(next);
       setDraft(next);
       setMessage({ text: '已保存', error: false });
@@ -63,6 +90,24 @@ export function AccountProfileForm({
       className="scroll-mt-4 space-y-4 rounded-xl border border-separator bg-foreground/5 p-4"
     >
       <form onSubmit={submit} aria-busy={pending} className="space-y-4">
+        <div className="space-y-2">
+          <p className="text-sm font-medium">头像</p>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <UserAvatar avatar={draft.avatar} className="size-11" />
+            <AvatarPicker
+              hasAvatar={Boolean(draft.avatar)}
+              disabled={pending || preparing}
+              onSelect={(file) => void chooseAvatar(file)}
+              onRemove={() => {
+                setDraft((current) => ({ ...current, avatar: null }));
+                setMessage(null);
+              }}
+            />
+          </div>
+          <p className="text-xs leading-5 text-muted-foreground">
+            JPG、PNG 或 WebP，最多 8 MB。保存后显示在你的聊天消息旁。
+          </p>
+        </div>
         <div className="grid gap-4 @xl/workspace:grid-cols-2">
           <div className="min-w-0 space-y-2">
             <Label htmlFor="account-display-name">显示名称</Label>
@@ -101,7 +146,7 @@ export function AccountProfileForm({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <Button type="submit" disabled={pending || !changed}>
+          <Button type="submit" disabled={pending || preparing || !changed}>
             {pending ? '正在保存…' : '保存资料'}
           </Button>
           {message ? (

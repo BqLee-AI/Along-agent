@@ -47,7 +47,7 @@ export function AssistantScreen() {
                 href={botHref(id)}
                 className="along-control along-workspace-card flex min-h-18 items-center gap-3 px-4 py-2 focus-visible:outline-2 focus-visible:outline-ring"
               >
-                <BotAvatar id={id} className="size-9" />
+                <BotAvatar id={id} avatar={config.avatar} className="size-9" />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium">{config.name}</span>
                   {config.introduction ? (

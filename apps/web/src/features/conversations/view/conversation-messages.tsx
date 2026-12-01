@@ -158,10 +158,12 @@ function ReplyActions({
 function UserBubble({
   content,
   skill,
+  avatar,
   reveal = false,
 }: {
   content: string;
   skill?: MessageHistoryItem['skill'];
+  avatar?: string | null;
   reveal?: boolean;
 }) {
   return (
@@ -173,18 +175,20 @@ function UserBubble({
       <Message.Content variant="bubble" className={userBubbleClass}>
         <UserMessage content={content} skill={skill} />
       </Message.Content>
-      <UserAvatar className={avatarClass} />
+      <UserAvatar avatar={avatar} className={avatarClass} />
     </Message>
   );
 }
 
 function AssistantReply({
   botId,
+  avatar,
   busy,
   children,
   actions,
 }: {
   botId: string;
+  avatar?: string;
   busy?: boolean;
   children: ReactNode;
   actions?: ReactNode;
@@ -196,7 +200,7 @@ function AssistantReply({
       data-message-role="assistant"
       aria-busy={busy}
     >
-      <BotAvatar id={botId} className={avatarClass} />
+      <BotAvatar id={botId} avatar={avatar} className={avatarClass} />
       <div className="min-w-0 flex-1 space-y-2">
         <Message.Content variant="bubble" className={assistantBubbleClass}>
           {children}
@@ -210,21 +214,26 @@ function AssistantReply({
 export const MessageRow = memo(function MessageRow({
   message,
   botId,
+  botAvatar,
+  userAvatar,
   run,
   facts,
 }: {
   message: MessageHistoryItem;
   botId: string;
+  botAvatar?: string;
+  userAvatar?: string | null;
   run?: ReplyRun | null;
   facts?: ReplyFacts;
 }) {
   return (
     <li className="min-w-0">
       {message.role === 'user' ? (
-        <UserBubble content={message.content} skill={message.skill} />
+        <UserBubble content={message.content} skill={message.skill} avatar={userAvatar} />
       ) : (
         <AssistantReply
           botId={botId}
+          avatar={botAvatar}
           actions={<ReplyActions text={message.content} run={run} facts={facts} />}
         >
           <AssistantMarkdown text={message.content} />
@@ -236,6 +245,8 @@ export const MessageRow = memo(function MessageRow({
 
 export function StreamingMessage({
   botId,
+  botAvatar,
+  userAvatar,
   original,
   skill,
   text,
@@ -245,6 +256,8 @@ export function StreamingMessage({
   facts,
 }: {
   botId: string;
+  botAvatar?: string;
+  userAvatar?: string | null;
   original: string | null;
   skill?: MessageHistoryItem['skill'];
   text: string;
@@ -256,9 +269,12 @@ export function StreamingMessage({
 }) {
   return (
     <section id="run-reply" className="min-w-0 space-y-6" aria-label="当前回复">
-      {original !== null ? <UserBubble content={original} skill={skill} reveal /> : null}
+      {original !== null ? (
+        <UserBubble content={original} skill={skill} avatar={userAvatar} reveal />
+      ) : null}
       <AssistantReply
         botId={botId}
+        avatar={botAvatar}
         busy={streaming}
         actions={
           !streaming && text ? (

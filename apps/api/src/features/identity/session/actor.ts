@@ -3,4 +3,5 @@ export interface Actor {
   sessionId: string | null;
   displayName: string;
   timezoneId: string | null;
+  avatar?: string | null;
 }

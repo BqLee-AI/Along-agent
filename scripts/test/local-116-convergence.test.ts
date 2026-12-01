@@ -183,7 +183,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
       await client.query(
         `SELECT jsonb_build_object(
       'ledger',(SELECT jsonb_agg(to_jsonb(m) ORDER BY version) FROM schema_migrations m WHERE version <= $1),
-      'users',(SELECT jsonb_agg(to_jsonb(u) ORDER BY id) FROM users u),
+      'users',(SELECT jsonb_agg(to_jsonb(u) - 'avatar' ORDER BY id) FROM users u),
       'credentials',(SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM auth_accounts a),
       'sessions',(SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM sessions s),
       'admin',(SELECT jsonb_agg(to_jsonb(i) ORDER BY user_id) FROM installation_admin i),
@@ -197,8 +197,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
   it('initializes an empty database at the converged version', async () => {
     await isolated(async (url) => {
       await deployment(url, async (db) => {
-        expect((await db.initialize()).version).toBe('0046');
-        expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0046' });
+        expect((await db.initialize()).version).toBe('0048');
+        expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0048' });
       });
       await sql(url, async (client) => {
         expect(
@@ -234,6 +234,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
           '0044',
           '0045',
           '0046',
+          '0047',
+          '0048',
         ]);
       });
     });
@@ -257,8 +259,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         );
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0028' });
-          expect((await db.upgrade()).version).toBe('0046');
-          expect((await db.initialize()).version).toBe('0046');
+          expect((await db.upgrade()).version).toBe('0048');
+          expect((await db.initialize()).version).toBe('0048');
         });
         await sql(url, async (client) => {
           await client.query(
@@ -321,8 +323,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         });
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0037' });
-          expect((await db.upgrade()).version).toBe('0046');
-          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0046' });
+          expect((await db.upgrade()).version).toBe('0048');
+          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0048' });
         });
         await sql(url, async (client) => {
           expect((await client.query('SELECT * FROM model_provider_defaults')).rows).toEqual(
@@ -439,8 +441,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         });
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0043' });
-          expect((await db.upgrade()).version).toBe('0046');
-          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0046' });
+          expect((await db.upgrade()).version).toBe('0048');
+          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0048' });
         });
         await sql(url, async (client) => {
           expect((await client.query(query, [owner, id])).rows).toEqual(before);
@@ -478,7 +480,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
     }
   }, 30000);
 
-  it('upgrades 0044 without rewriting Bot configs or backfilling skills on old messages', async () => {
+  it('upgrades 0044 through skills and avatars without rewriting existing facts', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'personal-skills-0044-'));
     try {
       await copyMigrationsThrough(directory, '0044');
@@ -500,6 +502,9 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
           tool_ids: [],
           workspace_ids: [],
         };
+        const updateBot = 'UPDATE personal_bots SET config=$2 WHERE id=$1';
+        const withSkills = { ...config, skill_ids: [randomUUID()] };
+        const avatar = 'data:image/jpeg;base64,/9j/2Q==';
         await sql(url, async (client) => {
           await client.query(
             "INSERT INTO users(id,auth_email,display_name,status) VALUES($1,$2,'owner','active')",
@@ -520,11 +525,19 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
             [conversation, owner],
           );
         });
-        await deployment(url, async (db) => {
-          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0044' });
-          expect((await db.upgrade()).version).toBe('0046');
-          expect((await db.initialize()).version).toBe('0046');
-        });
+        await copyFile(
+          new URL('0045_personal_skills.sql', migrations),
+          join(directory, '0045_personal_skills.sql'),
+        );
+        await deployment(
+          url,
+          async (db) => {
+            expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0044' });
+            expect((await db.upgrade()).version).toBe('0045');
+            expect((await db.initialize()).version).toBe('0045');
+          },
+          directory,
+        );
         await sql(url, async (client) => {
           expect(
             (await client.query('SELECT config FROM personal_bots WHERE id=$1', [bot])).rows,
@@ -535,17 +548,66 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
           expect(
             (await client.query('SELECT count(*)::int AS count FROM personal_skills')).rows,
           ).toEqual([{ count: 0 }]);
-          const update = 'UPDATE personal_bots SET config=$2 WHERE id=$1';
-          await client.query(update, [bot, { ...config, skill_ids: [randomUUID()] }]);
+          await client.query(updateBot, [bot, withSkills]);
           await expect(
-            client.query(update, [bot, { ...config, skill_ids: [42] }]),
+            client.query(updateBot, [bot, { ...config, skill_ids: [42] }]),
           ).rejects.toMatchObject({ code: '23514' });
+        });
+
+        await copyFile(
+          new URL('0046_model_parameters.sql', migrations),
+          join(directory, '0046_model_parameters.sql'),
+        );
+        await copyFile(
+          new URL('0047_personal_bot_avatars.sql', migrations),
+          join(directory, '0047_personal_bot_avatars.sql'),
+        );
+        await deployment(
+          url,
+          async (db) => {
+            expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0045' });
+            expect((await db.upgrade()).version).toBe('0047');
+            expect((await db.initialize()).version).toBe('0047');
+          },
+          directory,
+        );
+        await sql(url, async (client) => {
+          const readBot = 'SELECT config FROM personal_bots WHERE id=$1';
+          expect((await client.query(readBot, [bot])).rows).toEqual([{ config: withSkills }]);
+          const withAvatar = { ...withSkills, avatar };
+          await client.query(updateBot, [bot, withAvatar]);
+          for (const invalid of [
+            { ...withAvatar, avatar: 'data:image/png;base64,/9j/2Q==' },
+            { ...withAvatar, skill_ids: [42] },
+          ]) {
+            await expect(client.query(updateBot, [bot, invalid])).rejects.toMatchObject({
+              code: '23514',
+              constraint: 'personal_bot_config_shape',
+            });
+          }
+          expect((await client.query(readBot, [bot])).rows).toEqual([{ config: withAvatar }]);
+        });
+
+        await deployment(url, async (db) => {
+          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0047' });
+          expect((await db.upgrade()).version).toBe('0048');
+          expect((await db.initialize()).version).toBe('0048');
+        });
+        await sql(url, async (client) => {
+          const readAvatar = 'SELECT avatar FROM users WHERE id=$1';
+          const updateAvatar = 'UPDATE users SET avatar=$2 WHERE id=$1';
+          expect((await client.query(readAvatar, [owner])).rows).toEqual([{ avatar: null }]);
+          await client.query(updateAvatar, [owner, avatar]);
+          await expect(
+            client.query(updateAvatar, [owner, 'data:image/png;base64,/9j/2Q==']),
+          ).rejects.toMatchObject({ code: '23514', constraint: 'users_avatar_check' });
+          expect((await client.query(readAvatar, [owner])).rows).toEqual([{ avatar }]);
           await client.query('DROP TRIGGER personal_skill_state_guard ON personal_skills');
         });
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({
             kind: 'unknown',
-            version: '0046',
+            version: '0048',
             reason: 'baseline_additional_triggers_mismatch',
           });
         });
@@ -586,8 +648,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         });
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0045' });
-          expect((await db.upgrade()).version).toBe('0046');
-          expect((await db.initialize()).version).toBe('0046');
+          expect((await db.upgrade()).version).toBe('0048');
+          expect((await db.initialize()).version).toBe('0048');
         });
         await sql(url, async (client) => {
           expect((await client.query('SELECT * FROM model_provider_models')).rows).toEqual([
@@ -617,7 +679,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({
             kind: 'unknown',
-            version: '0046',
+            version: '0048',
             reason: 'baseline_additional_constraints_mismatch',
           });
         });
@@ -628,7 +690,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
   }, 30000);
 
   for (const history of ['main', 'legacy'] as const) {
-    const target = history === 'legacy' ? '0041' : '0046';
+    const target = history === 'legacy' ? '0041' : '0048';
     it(`upgrades the actual ${history} migration history without rewriting facts or granting ordinary accounts admission`, async () => {
       await isolated(async (url) => {
         const ids = await historical(url, history);
@@ -649,6 +711,12 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         );
         await sql(url, async (client) => {
           expect(await facts(client, history)).toEqual(before);
+          if (history === 'main') {
+            expect(
+              (await client.query('SELECT count(*)::int AS n FROM users WHERE avatar IS NOT NULL'))
+                .rows[0].n,
+            ).toBe(0);
+          }
           expect(
             (
               await client.query(
@@ -688,7 +756,9 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
             '0039',
             '0040',
             '0041',
-            ...(history === 'legacy' ? [] : ['0042', '0043', '0044', '0045', '0046']),
+            ...(history === 'legacy'
+              ? []
+              : ['0042', '0043', '0044', '0045', '0046', '0047', '0048']),
           ]);
         });
         await deployment(

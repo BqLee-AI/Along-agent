@@ -19,6 +19,7 @@ import { LeaveRunDialog, RunStatusPanel, TaskComposer } from './task-views';
 
 interface ConversationPaneProps {
   bot: PersonalBot;
+  userAvatar?: string | null;
   conversationId: string;
   runId: string | null;
   initialIntent: TaskIntent | null;
@@ -29,6 +30,7 @@ interface ConversationPaneProps {
 
 export default function ConversationPane({
   bot,
+  userAvatar,
   conversationId,
   runId,
   initialIntent,
@@ -159,6 +161,8 @@ export default function ConversationPane({
                         key={message.message_id}
                         message={message}
                         botId={bot.id}
+                        botAvatar={message.role === 'assistant' ? bot.config.avatar : undefined}
+                        userAvatar={message.role === 'user' ? userAvatar : undefined}
                         run={run}
                         facts={runId ? task.transcript.get(runId) : undefined}
                       />
@@ -177,6 +181,8 @@ export default function ConversationPane({
               {task.liveReply ? (
                 <StreamingMessage
                   botId={bot.id}
+                  botAvatar={bot.config.avatar}
+                  userAvatar={userAvatar}
                   run={currentRun ?? (selected ? runsById.get(selected.runId) : undefined)}
                   facts={transcript ?? undefined}
                   original={task.liveOriginal}

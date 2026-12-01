@@ -18,7 +18,7 @@ Bot 是对话归属的入口。下列路由与既有对话接口同属 `/api/v1`
 
 | 方法 | 路径                       | 行为                                                         |
 | ---- | -------------------------- | ------------------------------------------------------------ |
-| GET  | `/bots`                    | 列出本人 Bot                                                 |
+| GET  | `/bots`                    | 全量列出本人 Bot；明确协商新格式时改用游标分页               |
 | POST | `/bots`                    | 创建 Bot                                                     |
 | GET  | `/bots/{id}`               | 读取 Bot 的配置和修订                                        |
 | POST | `/bots/{id}`               | 携带当前 `revision` 保存完整配置，修订过时返回 `409`         |
@@ -26,7 +26,22 @@ Bot 是对话归属的入口。下列路由与既有对话接口同属 `/api/v1`
 | POST | `/bots/{id}/conversations` | `{}` 和 `Idempotency-Key` 创建空对话，返回 `conversation_id` |
 | GET  | `/conversations/{id}/bot`  | 由本人对话深链解析持久 `bot_id`                              |
 
+`GET /bots` 默认返回完整的 `{items}`，按 Bot ID 升序，配置不含 `avatar`。这是旧 Web 的严格响应格式；兼容模式不截断列表，仍受 Host 原有的整份响应上限约束。
+
+头像客户端须在 `GET /bots`、`POST /bots`、`GET /bots/{id}` 和 `POST /bots/{id}` 上显式传 `?format=avatars-v1`。协商后的列表返回 `{format:"avatars-v1",items,next_cursor?}`，每页最多 5 项，含完整配置与修订。按 Bot ID 升序读取，续页提交 `?format=avatars-v1&cursor=<next_cursor>`，末页省略 `next_cursor`。无效、重复或未知参数，以及未协商格式时使用 `cursor`，均返回 `400`。Web 连续读到末页；若旧 API 忽略查询并返回 `{items}`，则以该全量结果为准，不追加到之前的分页。
+
 Bot 配置字段为 `name`、`introduction`、`role`、`instructions`、`model_selection`、`tool_ids` 和 `workspace_ids`。`model_selection:null` 继承个人默认模型。工具与资料的空列表表示无权限。所有 POST 沿用认证、写入准入和 CSRF。
+
+协商后的可选字段 `avatar` 接收最长 65,536 字符的 Base64 JPEG data URL，仅用于展示。协商后保存完整配置时省略 `avatar` 表示恢复默认图标。协商后的单项响应在 `{id,revision,config}` 外另带顶层 `format:"avatars-v1"`；没有该回执标记不能确认头像写入或移除。未协商时单项读写响应同样不含 `avatar`；创建或更新显式传入头像返回 `400`，更新时省略头像会保留数据库内已有的隐藏头像，并照常校验 `revision`。
+
+创建和更新的完整 JSON 请求体上限均为 131,072 个 UTF-8 字节，包含头像、转义后的文本和更新时的 `revision`。超限返回 `413 PAYLOAD_TOO_LARGE`，不会创建 Bot 或修改现有修订。若整份配置超限，Web 会尝试按剩余空间缩小头像，保留文字和授权设置。仍无法装入时，Web 会提示缩短文字或移除头像。
+
+**整版降级与恢复（0048 → 0046 → 0048）。** 旧 API 的严格解析不接受数据库中的 `config.avatar`；旧安装器也拒绝新版本 ledger。不能在旧 API 与头像版 API 共用数据库时开放头像写入。旧 Web 可以继续访问新 API。
+
+1. 此流程仅适用于恰好在 `0048` 的库；发现 `0049` 或更高版本时停止，不应用脚本、不手动改 ledger。进入维护窗口，禁止流量，停止并排空所有 API、Host、Worker、部署器和其他写入者。对目标库做完整、持久且可恢复的备份，核对数据库、应用 schema 和源版本。
+2. 以应用表所有者在正确的 `search_path` 执行 [bot-avatar-rollback-prepare.sql](bot-avatar-rollback-prepare.sql)（例如 `psql -X -v ON_ERROR_STOP=1 --dbname="$APP_DSN" -f docs/api/conversations/bot-avatar-rollback-prepare.sql`）。脚本在同一锁表事务中持久备份账号和 Bot 头像，逆向还原 `0046` 的 `users` 列和 Bot `CHECK` 约束，递增移除头像的 Bot 修订，最后移除 `0047` 和 `0048` 的 ledger 记录。确认事务提交、旧安装器认定数据库为受支持的 `0046`，并保护备份表 `account_avatar_rollback_backup` 和 `personal_bot_avatar_rollback_backup`，才允许启用旧运行时和流量。
+3. 恢复时重新进入维护窗口并停写。先用官方未修改的 `0047_personal_bot_avatars.sql` 和 `0048_account_avatars.sql` 按序升级到 `0048`；这两步均提交后，且尚未运行 `0049` 或更高版本，执行 [bot-avatar-rollback-restore.sql](bot-avatar-rollback-restore.sql)。它仅按账号 ID 或同一 owner/Bot ID 合并头像，不覆盖降级期间保存的资料、权限和 Bot 文本，同时递增已恢复头像的 Bot 修订。已删除的 Bot 不会恢复；其头像保存在归档。核验恢复与归档后，才可继续后续迁移并启动目标运行时。
+4. 任一脚本失败时该脚本的事务会撤销；保持停写并核对错误和当前版本。恢复拒绝覆盖目标上已有的头像；遇到冲突须逐项核对。恢复成功后两个备份表分别重命名为 `account_avatar_rollback_archive`、`personal_bot_avatar_rollback_archive` 并保留数据。再次降级前须将两个归档分别重命名为唯一的批次名，不得复用旧归档。不要修改既有迁移文件。
 
 | 方法 | 路径                                             | 鉴权 | CSRF | 幂等键      | 说明                             |
 | ---- | ------------------------------------------------ | ---- | ---- | ----------- | -------------------------------- |
