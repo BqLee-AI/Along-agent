@@ -48,7 +48,7 @@ export function EditionScreen({ id }: { id: string }) {
         href="/news"
         className="inline-flex min-h-11 items-center text-sm text-brand-ink underline"
       >
-        返回新闻订阅
+        返回每日简报
       </WorkspaceLink>
       <PageHeading title={edition ? `${edition.local_date} 新闻简报` : '新闻简报'} />
       {error ? (
@@ -232,7 +232,7 @@ function DiscussionForm({ editionId, onCancel }: { editionId: string; onCancel: 
             value={botId}
             onChange={(event) => setBotId(event.target.value)}
             disabled={creating}
-            className="min-h-11 rounded-control border border-separator bg-background px-3 text-base focus-visible:outline-2 focus-visible:outline-ring"
+            className="along-select along-control min-h-11 rounded-control border border-separator bg-background px-3 text-base focus-visible:outline-2 focus-visible:outline-ring"
           >
             <option value="">请选择</option>
             {bots.map((bot) => (

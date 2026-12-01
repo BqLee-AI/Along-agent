@@ -3,8 +3,10 @@
 import Image from 'next/image';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { LoaderCircle, ScanLine } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
-import WorkspaceLink from '@/shell/view/workspace-link';
+import { Card } from '@lorelum/lumen-ui/components/card';
+import { Dialog } from '@lorelum/lumen-ui/components/dialog';
 import { ErrorNotice, PageHeading } from '@/shared/ui/page';
 import {
   pairWechat,
@@ -39,6 +41,7 @@ const failureMessage = (failure: unknown) =>
 export function WechatConnectionScreen() {
   const [bindingId, setBindingId] = useState<string | null>();
   const [revision, setRevision] = useState(0);
+  const [scanOpen, setScanOpen] = useState(false);
   const [pairing, setPairing] = useState<Pairing | null>(null);
   const [pairStatus, setPairStatus] = useState<PairStatus>('waiting');
   const [pin, setPin] = useState('');
@@ -70,6 +73,7 @@ export function WechatConnectionScreen() {
         setBindingId(undefined);
         setRevision((value) => value + 1);
       }
+      setScanOpen(false);
       setPairing(null);
       setPin('');
       setMessage('微信已绑定。');
@@ -79,7 +83,7 @@ export function WechatConnectionScreen() {
   }, []);
 
   const polling = Boolean(
-    pairing && !pollError && pairStatus !== 'expired' && pairStatus !== 'pin_required',
+    scanOpen && pairing && !pollError && pairStatus !== 'expired' && pairStatus !== 'pin_required',
   );
   useEffect(() => {
     if (!pairing || !polling) return;
@@ -139,6 +143,22 @@ export function WechatConnectionScreen() {
     });
   }
 
+  function changeScanOpen(open: boolean) {
+    setScanOpen(open);
+    if (open) {
+      startPairing();
+      return;
+    }
+    request.current?.abort();
+    request.current = null;
+    setBusy(false);
+    setPairing(null);
+    setPin('');
+    setPollError('');
+    setError('');
+    setRevision((value) => value + 1);
+  }
+
   function submitPin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!pairing) return;
@@ -176,96 +196,126 @@ export function WechatConnectionScreen() {
 
   return (
     <div className="w-full min-w-0">
-      <PageHeading title="聊天工具" description="管理用于接收每日新闻简报的微信连接。" />
-      <section
-        aria-labelledby="wechat-heading"
-        className="space-y-4 rounded-lg border border-separator p-4 sm:p-5"
-      >
-        <h2 id="wechat-heading" className="text-base font-semibold">
-          微信
-        </h2>
-        <p role="status" className="text-sm text-secondary-foreground">
-          {bindingId === undefined
-            ? error
-              ? '连接状态未知。'
-              : '正在读取连接状态…'
-            : bindingId
-              ? '已绑定'
-              : pairing
-                ? pairLabels[pairStatus]
-                : '未绑定'}
-        </p>
-        {pairing && pairStatus !== 'expired' && pairStatus !== 'activation_required' ? (
-          <Image
-            src={pairing.qr_data_url}
-            alt="微信绑定二维码"
-            width={220}
-            height={220}
-            unoptimized
-            className="max-w-full rounded-control border-8 border-white bg-white"
-          />
-        ) : null}
-        {pairing && pairStatus === 'pin_required' ? (
-          <form onSubmit={submitPin} className="flex flex-wrap items-end gap-2">
-            <label className="grid gap-1 text-sm">
-              微信验证码
-              <input
-                name="pin"
-                required
-                pattern="[0-9]{1,16}"
-                maxLength={16}
-                autoComplete="one-time-code"
-                inputMode="numeric"
-                value={pin}
-                onChange={(event) => setPin(event.target.value)}
-                className="min-h-11 rounded-control border border-separator bg-background px-3 focus-visible:outline-2 focus-visible:outline-ring"
-              />
-            </label>
-            <Button type="submit" color="primary" disabled={busy}>
-              提交验证码
-            </Button>
-          </form>
-        ) : null}
-        {error && <ErrorNotice message={error} />}
-        {pollError && (
-          <ErrorNotice message={pollError}>
-            <Button type="button" variant="glass" color="default" onClick={() => setPollError('')}>
-              继续检查扫码状态
-            </Button>
-          </ErrorNotice>
-        )}
-        <p role="status" className="text-sm text-secondary-foreground" hidden={!message && !busy}>
-          {busy ? '正在处理…' : message}
-        </p>
-        {bindingId === undefined && error ? (
-          <Button type="button" variant="glass" color="default" onClick={readStatusAgain}>
-            重新读取
-          </Button>
-        ) : null}
-        {bindingId === null ? (
-          <div className="flex flex-wrap gap-2">
-            {!pairing || pairStatus === 'expired' ? (
-              <Button type="button" color="primary" disabled={busy} onClick={startPairing}>
-                {pairing ? '重新获取二维码' : '扫码绑定微信'}
-              </Button>
+      <PageHeading title="聊天工具" />
+      <Dialog open={scanOpen} onOpenChange={changeScanOpen}>
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),13rem))] gap-3">
+          <Card
+            variant="soft"
+            className="flex-row items-center justify-between gap-3 rounded-2xl p-3"
+          >
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-(--along-selection) text-brand">
+                {/* WeChat mark from Simple Icons. */}
+                <svg viewBox="0 0 24 24" fill="currentColor" className="size-5" aria-hidden="true">
+                  <path d="M8.691 2.188C3.891 2.188 0 5.476 0 9.53c0 2.212 1.17 4.203 3.002 5.55a.59.59 0 0 1 .213.665l-.39 1.48c-.019.07-.048.141-.048.213 0 .163.13.295.29.295a.326.326 0 0 0 .167-.054l1.903-1.114a.864.864 0 0 1 .717-.098 10.16 10.16 0 0 0 2.837.403c.276 0 .543-.027.811-.05-.857-2.578.157-4.972 1.932-6.446 1.703-1.415 3.882-1.98 5.853-1.838-.576-3.583-4.196-6.348-8.596-6.348zM5.785 5.991c.642 0 1.162.529 1.162 1.18a1.17 1.17 0 0 1-1.162 1.178A1.17 1.17 0 0 1 4.623 7.17c0-.651.52-1.18 1.162-1.18zm5.813 0c.642 0 1.162.529 1.162 1.18a1.17 1.17 0 0 1-1.162 1.178 1.17 1.17 0 0 1-1.162-1.178c0-.651.52-1.18 1.162-1.18zm5.34 2.867c-1.797-.052-3.746.512-5.28 1.786-1.72 1.428-2.687 3.72-1.78 6.22.942 2.453 3.666 4.229 6.884 4.229.826 0 1.622-.12 2.361-.336a.722.722 0 0 1 .598.082l1.584.926a.272.272 0 0 0 .14.047c.134 0 .24-.111.24-.247 0-.06-.023-.12-.038-.177l-.327-1.233a.582.582 0 0 1-.023-.156.49.49 0 0 1 .201-.398C23.024 18.48 24 16.82 24 14.98c0-3.21-2.931-5.837-6.656-6.088V8.89c-.135-.01-.27-.027-.407-.03zm-2.53 3.274c.535 0 .969.44.969.982a.976.976 0 0 1-.969.983.976.976 0 0 1-.969-.983c0-.542.434-.982.97-.982zm4.844 0c.535 0 .969.44.969.982a.976.976 0 0 1-.969.983.976.976 0 0 1-.969-.983c0-.542.434-.982.969-.982z" />
+                </svg>
+              </span>
+              <span className="text-sm font-medium">微信</span>
+            </div>
+            {bindingId === null ? (
+              <Dialog.Trigger
+                render={
+                  <Button variant="glass" color="primary" size="sm" className="rounded-full" />
+                }
+                aria-label="连接微信"
+              >
+                连接
+                <ScanLine className="size-3.5" aria-hidden="true" />
+              </Dialog.Trigger>
+            ) : bindingId ? (
+              <span role="status" className="text-xs text-secondary-foreground">
+                已连接
+              </span>
+            ) : !error ? (
+              <span role="status" className="text-xs text-secondary-foreground">
+                读取中…
+              </span>
             ) : null}
-            {pairing ? (
+          </Card>
+        </div>
+        <Dialog.Content className="along-wechat-dialog max-h-[85dvh] max-w-sm overflow-y-auto rounded-3xl p-5 sm:p-6">
+          <Dialog.Header className="items-center text-center">
+            <div className="mx-auto grid size-11 place-items-center rounded-full bg-(--along-selection) text-brand-ink">
+              <ScanLine className="size-5" aria-hidden="true" />
+            </div>
+            <Dialog.Title>扫码连接微信</Dialog.Title>
+            {pairing || busy ? (
+              <p role="status" className="text-sm text-secondary-foreground">
+                {busy ? (pairing ? '正在处理…' : '正在获取二维码…') : pairLabels[pairStatus]}
+              </p>
+            ) : null}
+          </Dialog.Header>
+          {(!pairing && busy) ||
+          (pairing && pairStatus !== 'expired' && pairStatus !== 'activation_required') ? (
+            <div className="mx-auto my-4 grid aspect-square w-full max-w-56 place-items-center rounded-2xl border border-separator bg-muted p-3">
+              {pairing ? (
+                <Image
+                  src={pairing.qr_data_url}
+                  alt="微信绑定二维码"
+                  width={196}
+                  height={196}
+                  unoptimized
+                  className="along-feedback h-auto w-full rounded-lg border-8 border-white bg-white"
+                />
+              ) : (
+                <LoaderCircle className="along-spinner size-6 text-brand-ink" aria-hidden="true" />
+              )}
+            </div>
+          ) : null}
+          {pairing && pairStatus === 'pin_required' ? (
+            <form onSubmit={submitPin} className="grid gap-2">
+              <label className="grid gap-1 text-sm">
+                微信验证码
+                <input
+                  name="pin"
+                  required
+                  pattern="[0-9]{1,16}"
+                  maxLength={16}
+                  autoComplete="one-time-code"
+                  inputMode="numeric"
+                  value={pin}
+                  onChange={(event) => setPin(event.target.value)}
+                  className="min-h-11 min-w-0 rounded-control border border-separator bg-background px-3 focus-visible:outline-2 focus-visible:outline-ring"
+                />
+              </label>
+              <Button type="submit" color="primary" disabled={busy}>
+                提交验证码
+              </Button>
+            </form>
+          ) : null}
+          {error && <ErrorNotice message={error} />}
+          {pollError && (
+            <ErrorNotice message={pollError}>
               <Button
                 type="button"
                 variant="glass"
                 color="default"
-                disabled={busy}
-                onClick={() => {
-                  setPairing(null);
-                  setPin('');
-                  setPollError('');
-                  readStatusAgain();
-                }}
+                onClick={() => setPollError('')}
               >
-                取消扫码
+                继续检查扫码状态
               </Button>
-            ) : null}
-          </div>
+            </ErrorNotice>
+          )}
+          {!busy && (pairStatus === 'expired' || (!pairing && error)) ? (
+            <Dialog.Footer className="mt-4">
+              <Button type="button" color="primary" onClick={startPairing}>
+                重新获取二维码
+              </Button>
+            </Dialog.Footer>
+          ) : null}
+        </Dialog.Content>
+      </Dialog>
+      <div className="space-y-3 pt-3">
+        {!scanOpen && error ? <ErrorNotice message={error} /> : null}
+        {!scanOpen && (message || busy) ? (
+          <p role="status" className="text-sm text-secondary-foreground">
+            {busy ? '正在处理…' : message}
+          </p>
+        ) : null}
+        {bindingId === undefined && error && !scanOpen ? (
+          <Button type="button" variant="glass" color="default" onClick={readStatusAgain}>
+            重新读取
+          </Button>
         ) : null}
         {bindingId ? (
           confirmUnbind ? (
@@ -303,13 +353,7 @@ export function WechatConnectionScreen() {
             </div>
           )
         ) : null}
-      </section>
-      <WorkspaceLink
-        href="/news"
-        className="inline-flex min-h-11 items-center text-sm text-brand-ink underline"
-      >
-        查看新闻订阅
-      </WorkspaceLink>
+      </div>
     </div>
   );
 }

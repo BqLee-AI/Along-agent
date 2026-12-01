@@ -105,12 +105,3 @@ export const writeSubscription = (body: NewsPreferences, csrf: string, signal: A
 export const readEditions = (signal: AbortSignal) => read(`${news}/editions`, editions, signal);
 export const readEdition = (id: string, signal: AbortSignal) =>
   read(`${news}/editions/${uuid.parse(id)}`, detail, signal);
-
-export function parseNewsTopics(text: string) {
-  return preferences.shape.topics.safeParse(
-    text
-      .split(/[\n,，、]/)
-      .map((term) => term.trim())
-      .filter(Boolean),
-  );
-}

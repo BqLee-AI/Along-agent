@@ -2,17 +2,18 @@
 
 import { use } from 'react';
 import Link from '@/shell/view/workspace-link';
-import { RefreshCw } from 'lucide-react';
+import { CalendarDays, History, RefreshCw } from 'lucide-react';
 import { Alert } from '@lorelum/lumen-ui/components/alert';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
+import { SectionIcon } from '@/shared/ui/workspace-icons';
 import { ErrorNotice } from '@/shared/ui/page';
 import { ElapsedBasis } from '@/features/reminders/view/elapsed-basis';
 import type { TodayWorkspace } from '../model/brief-server';
 
 const helperClass = 'text-[13px] leading-5 text-muted-foreground';
 const linkClass =
-  'inline-flex items-center gap-1 rounded-control text-[13px] leading-5 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring max-lg:min-h-11';
-const panelClass = 'rounded-xl bg-muted ring-1 ring-foreground/[0.05]';
+  'along-control inline-flex items-center gap-1 rounded-control text-[13px] leading-5 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring max-lg:min-h-11';
+const panelClass = 'along-workspace-card';
 
 export function BriefSections({ workspace }: { workspace: TodayWorkspace }) {
   const response = use(workspace.result);
@@ -28,46 +29,39 @@ export function BriefSections({ workspace }: { workspace: TodayWorkspace }) {
   }
   const { brief, groups } = response.data;
   return (
-    <div className="min-w-0 space-y-6 [overflow-wrap:anywhere]">
-      <div>
+    <div className="min-w-0 space-y-5 [overflow-wrap:anywhere]">
+      <header className="along-reveal">
         <div className="mb-3 flex items-center justify-between gap-3">
-          <h2 className="text-sm font-semibold">
-            <time dateTime={brief.date}>{brief.date}</time>
-            <span className="ml-2 text-xs font-normal text-secondary-foreground">
-              {brief.timezone_id}
-            </span>
-          </h2>
-          <Link
-            href={workspace.refreshHref}
-            aria-label="刷新简报"
-            title="刷新简报"
-            className={`${linkClass} size-8 justify-center hover:bg-muted max-lg:size-11`}
-          >
-            <RefreshCw className="size-4" aria-hidden="true" />
-          </Link>
+          <div className="flex min-w-0 items-center gap-4">
+            <SectionIcon icon={CalendarDays} className="size-9" />
+            <h2 className="text-sm font-semibold">
+              <time className="block tabular-nums" dateTime={brief.date}>
+                {brief.date}
+              </time>
+              <span className="block text-xs font-normal text-secondary-foreground">
+                {brief.timezone_id}
+              </span>
+            </h2>
+          </div>
+          <nav aria-label="简报操作" className="flex shrink-0 flex-wrap justify-end gap-2">
+            <Link href={workspace.refreshHref} className={linkClass}>
+              <RefreshCw className="size-4" aria-hidden="true" />
+              刷新
+            </Link>
+            <Link href="/activity" className={linkClass}>
+              <History className="size-4" aria-hidden="true" />
+              活动记录
+            </Link>
+          </nav>
         </div>
-        <dl className={`grid grid-cols-2 divide-x divide-separator ${panelClass}`}>
-          <div className="min-w-0 px-4 py-3">
-            <dt className={helperClass}>待确认</dt>
-            <dd className="text-2xl leading-8 font-semibold tabular-nums">
-              {brief.summary.pending_count}
-            </dd>
-          </div>
-          <div className="min-w-0 px-4 py-3">
-            <dt className={helperClass}>已记录触发</dt>
-            <dd className="text-2xl leading-8 font-semibold tabular-nums">
-              {brief.summary.fired_count}
-            </dd>
-          </div>
-        </dl>
-      </div>
+      </header>
       {brief.meta.timezone_note && (
         <Alert variant="glass">
           <Alert.Content>{brief.meta.timezone_note}</Alert.Content>
         </Alert>
       )}
       {brief.meta.brief_state === 'stale' && (
-        <Alert color="warning" variant="glass">
+        <Alert color="warning" variant="glass" className="along-feedback">
           <Alert.Content>
             <Alert.Title>简报可能过期</Alert.Title>
             <Alert.Description className={helperClass}>
@@ -87,6 +81,11 @@ export function BriefSections({ workspace }: { workspace: TodayWorkspace }) {
               >
                 {title}
               </h2>
+              {id === 'approvals' && (
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {brief.summary.pending_count}
+                </span>
+              )}
             </div>
             {href && (
               <Link href={href} aria-label={`查看全部${title}`} className={`shrink-0 ${linkClass}`}>
@@ -95,7 +94,9 @@ export function BriefSections({ workspace }: { workspace: TodayWorkspace }) {
             )}
           </div>
           {items.length === 0 ? (
-            <p className={`border-t border-separator pt-3 ${helperClass}`}>{empty}</p>
+            <p className={`along-workspace-card px-4 py-3 ${helperClass}`}>
+              {id === 'approvals' ? '暂无待确认事项' : id === 'reminders' ? '暂无提醒' : empty}
+            </p>
           ) : (
             <ul className={`${panelClass} divide-y divide-separator`}>
               {items.map((item) => (
@@ -131,11 +132,9 @@ export function BriefSections({ workspace }: { workspace: TodayWorkspace }) {
           )}
         </section>
       ))}
-      <p className={helperClass}>
-        <Link href="/conversations" className={linkClass}>
-          找回会话与结果
-        </Link>
-      </p>
+      <Link href="/activity" className={linkClass}>
+        已记录触发 <span className="font-semibold tabular-nums">{brief.summary.fired_count}</span>
+      </Link>
     </div>
   );
 }
