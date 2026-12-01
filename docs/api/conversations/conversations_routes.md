@@ -36,12 +36,12 @@ Bot 配置字段为 `name`、`introduction`、`role`、`instructions`、`model_s
 
 创建和更新的完整 JSON 请求体上限均为 131,072 个 UTF-8 字节，包含头像、转义后的文本和更新时的 `revision`。超限返回 `413 PAYLOAD_TOO_LARGE`，不会创建 Bot 或修改现有修订。若整份配置超限，Web 会尝试按剩余空间缩小头像，保留文字和授权设置。仍无法装入时，Web 会提示缩短文字或移除头像。
 
-**整版降级与恢复（Bot 数据）。** 旧 API 的严格解析不接受数据库中的 `config.avatar`。如果库内已有头像，不可将旧 API 和头像版 API 同时接入；首次滚动升级时也应先替换所有旧 API/Worker，再放开头像流量。旧 Web 可以继续访问新 API。需要回退旧 API 时：
+**整版降级与恢复（0048 → 0046 → 0048）。** 旧 API 的严格解析不接受数据库中的 `config.avatar`；旧安装器也拒绝新版本 ledger。不能在旧 API 与头像版 API 共用数据库时开放头像写入。旧 Web 可以继续访问新 API。
 
-1. 进入维护窗口，禁止流量，停止并排空所有 API、Host、Worker 和运维写入者。对目标库做持久备份，并核对连接的数据库与应用 schema。不要回滚、重放或编辑已执行的 `0047`–`0049`。
-2. 以应用表所有者在正确的 `search_path` 执行 [bot-avatar-rollback-prepare.sql](bot-avatar-rollback-prepare.sql)（例如 `psql -X -v ON_ERROR_STOP=1 --dbname="$APP_DSN" -f docs/api/conversations/bot-avatar-rollback-prepare.sql`）。它在同一事务中锁表，将头像按 owner/Bot ID 复制到持久表 `personal_bot_avatar_rollback_backup`，移除在线头像并递增受影响修订，最后加暂时约束阻止再写头像。确认事务提交、`personal_bots` 中 `config ? 'avatar'` 的记录数为零，并将备份表纳入数据保护和访问控制，随后才可启用旧 API 和流量。
-3. 恢复时再次停机、停写并排空旧运行时，以相同方式执行 [bot-avatar-rollback-restore.sql](bot-avatar-rollback-restore.sql)。它只为仍存在的同一 owner/Bot 合并 `avatar`，保留旧版期间编辑过的文本、权限和当前配置，并递增修订。它不会恢复已删除的 Bot；这些头像仍保留在 `personal_bot_avatar_rollback_archive`。验证恢复及归档后，再启动头像版运行时和流量。
-4. 任一脚本失败会整笔撤销：不要放行流量，先核对错误和当前结构。恢复会在目标已有头像时拒绝覆盖；如遇冲突，须在维护窗口逐项核对，不能盲目重跑。归档不可作为后续批次的输入；另一次降级前以唯一的批次名重命名 `personal_bot_avatar_rollback_archive`、保留旧归档，再重新执行准备脚本。
+1. 此流程仅适用于恰好在 `0048` 的库；发现 `0049` 或更高版本时停止，不应用脚本、不手动改 ledger。进入维护窗口，禁止流量，停止并排空所有 API、Host、Worker、部署器和其他写入者。对目标库做完整、持久且可恢复的备份，核对数据库、应用 schema 和源版本。
+2. 以应用表所有者在正确的 `search_path` 执行 [bot-avatar-rollback-prepare.sql](bot-avatar-rollback-prepare.sql)（例如 `psql -X -v ON_ERROR_STOP=1 --dbname="$APP_DSN" -f docs/api/conversations/bot-avatar-rollback-prepare.sql`）。脚本在同一锁表事务中持久备份账号和 Bot 头像，逆向还原 `0046` 的 `users` 列和 Bot `CHECK` 约束，递增移除头像的 Bot 修订，最后移除 `0047` 和 `0048` 的 ledger 记录。确认事务提交、旧安装器认定数据库为受支持的 `0046`，并保护备份表 `account_avatar_rollback_backup` 和 `personal_bot_avatar_rollback_backup`，才允许启用旧运行时和流量。
+3. 恢复时重新进入维护窗口并停写。先用官方未修改的 `0047_personal_bot_avatars.sql` 和 `0048_account_avatars.sql` 按序升级到 `0048`；这两步均提交后，且尚未运行 `0049` 或更高版本，执行 [bot-avatar-rollback-restore.sql](bot-avatar-rollback-restore.sql)。它仅按账号 ID 或同一 owner/Bot ID 合并头像，不覆盖降级期间保存的资料、权限和 Bot 文本，同时递增已恢复头像的 Bot 修订。已删除的 Bot 不会恢复；其头像保存在归档。核验恢复与归档后，才可继续后续迁移并启动目标运行时。
+4. 任一脚本失败时该脚本的事务会撤销；保持停写并核对错误和当前版本。恢复拒绝覆盖目标上已有的头像；遇到冲突须逐项核对。恢复成功后两个备份表分别重命名为 `account_avatar_rollback_archive`、`personal_bot_avatar_rollback_archive` 并保留数据。再次降级前须将两个归档分别重命名为唯一的批次名，不得复用旧归档。不要修改既有迁移文件。
 
 | 方法 | 路径                                             | 鉴权 | CSRF | 幂等键      | 说明                             |
 | ---- | ------------------------------------------------ | ---- | ---- | ----------- | -------------------------------- |

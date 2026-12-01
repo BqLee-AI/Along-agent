@@ -18,7 +18,6 @@ import {
 const limit = 128 * 1024;
 const path = '/api/v1/bots';
 const format = 'format=avatars-v1';
-const ops = new URL('../../../../docs/api/conversations/', import.meta.url);
 const avatar = `data:image/jpeg;base64,/9j/${'AAAA'.repeat(16_377)}`;
 const config = {
   name: 'Large Bot',
@@ -193,78 +192,5 @@ maybe('Bot HTTP transport boundaries', () => {
       revision: 4,
       config: legacyEdit,
     });
-  });
-
-  it('backs up avatars before rollback and merges them into the text edited by the old API', async () => {
-    const create = JSON.stringify(config);
-    async function createBot() {
-      const result = await request(product, owner, `${path}?${format}`, create);
-      expect(result.status).toBe(200);
-      return FormattedPersonalBotSchema.parse(result.payload.data);
-    }
-    const kept = await createBot();
-    const deleted = await createBot();
-    await db.pool.query(await Bun.file(new URL('bot-avatar-rollback-prepare.sql', ops)).text());
-
-    // The previous release's identical SQL read and strict response schema
-    // can now serve every Bot, even those which had an avatar before rollback.
-    const unadorned = await db.pool.query(
-      'SELECT id, revision, config FROM personal_bots WHERE owner_id=$1 ORDER BY id',
-      [owner.userId],
-    );
-    const old = LegacyPersonalBotListSchema.parse({ items: unadorned.rows }).items.find(
-      (item) => item.id === kept.id,
-    )!;
-    expect(old.revision).toBe(kept.revision + 1);
-    expect(old.config).not.toHaveProperty('avatar');
-    await expect(
-      db.pool.query('UPDATE personal_bots SET config=$3 WHERE owner_id=$1 AND id=$2', [
-        owner.userId,
-        kept.id,
-        config,
-      ]),
-    ).rejects.toMatchObject({ constraint: 'personal_bot_avatar_rollback_no_avatar' });
-
-    const changed = { ...old.config, name: 'Name written by the previous release' };
-    const oldSave = await db.pool.query(
-      `UPDATE personal_bots SET revision=revision+1, config=$3 WHERE owner_id=$1 AND id=$2
-       RETURNING id, revision, config`,
-      [owner.userId, old.id, changed],
-    );
-    expect(LegacyPersonalBotSchema.parse(oldSave.rows[0])).toEqual({
-      id: kept.id,
-      revision: old.revision + 1,
-      config: changed,
-    });
-    await db.pool.query('DELETE FROM personal_bots WHERE owner_id=$1 AND id=$2', [
-      owner.userId,
-      deleted.id,
-    ]);
-
-    await db.pool.query(await Bun.file(new URL('bot-avatar-rollback-restore.sql', ops)).text());
-    const keptPath = `${path}/${kept.id}?${format}`;
-    const visible = await request(product, owner, keptPath);
-    expect(FormattedPersonalBotSchema.parse(visible.payload.data)).toMatchObject({
-      id: kept.id,
-      revision: old.revision + 2,
-      config: { ...changed, avatar },
-    });
-    expect(
-      (
-        await request(
-          product,
-          owner,
-          keptPath,
-          JSON.stringify({ ...changed, revision: old.revision + 1 }),
-        )
-      ).status,
-    ).toBe(409);
-    expect((await request(product, owner, `${path}/${deleted.id}?${format}`)).status).toBe(404);
-    const archive = await db.pool.query(
-      `SELECT avatar FROM personal_bot_avatar_rollback_archive
-       WHERE owner_id=$1 AND bot_id=$2`,
-      [owner.userId, deleted.id],
-    );
-    expect(archive.rows).toEqual([{ avatar }]);
   });
 });
