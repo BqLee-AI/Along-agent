@@ -1,4 +1,9 @@
 import { describe, expect, it } from 'bun:test';
+import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime';
+import {
+  PathnameContext,
+  SearchParamsContext,
+} from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Window } from 'happy-dom';
@@ -178,6 +183,222 @@ describe('Bot navigation and settings over the Web proxy', () => {
     });
     expect(writes).toBe(2);
     expect((await readBots(null, signal(), client)).items).toEqual([alpha, botB]);
+  });
+
+  it('refreshes same-Bot history and keeps the workspace and chat lists in sync across navigation', async () => {
+    const profile = `/profile?bot_id=${a}&conversation_id=${cid}`;
+    const browser = new Window({ url: `${base}${profile}` });
+    // Model a browser with the Navigation API so the shell does not install its
+    // document-lifetime history shim in this disposable test window.
+    Object.defineProperty(browser, 'navigation', { value: new browser.EventTarget() });
+    // React DOM loads before Happy DOM and may use its legacy change-event path.
+    const legacyEvents = ['attachEvent', 'detachEvent'].map(
+      (name) =>
+        [name, Object.getOwnPropertyDescriptor(browser.HTMLElement.prototype, name)] as const,
+    );
+    Object.assign(browser.HTMLElement.prototype, { attachEvent() {}, detachEvent() {} });
+    const globals = {
+      window: browser,
+      document: browser.document,
+      navigator: browser.navigator,
+      location: browser.location,
+      sessionStorage: browser.sessionStorage,
+      Node: browser.Node,
+      Element: browser.Element,
+      HTMLElement: browser.HTMLElement,
+      HTMLButtonElement: browser.HTMLButtonElement,
+      HTMLInputElement: browser.HTMLInputElement,
+      HTMLTextAreaElement: browser.HTMLTextAreaElement,
+      HTMLSelectElement: browser.HTMLSelectElement,
+      IntersectionObserver: browser.IntersectionObserver,
+      MutationObserver: browser.MutationObserver,
+      ResizeObserver: browser.ResizeObserver,
+      matchMedia: browser.matchMedia.bind(browser),
+      getComputedStyle: browser.getComputedStyle.bind(browser),
+      requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
+      cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
+      IS_REACT_ACT_ENVIRONMENT: true,
+    };
+    const original = new Map(
+      Object.keys(globals).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]),
+    );
+    for (const [name, value] of Object.entries(globals))
+      Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    const oldFetch = globalThis.fetch;
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      // Base UI must first evaluate with a document to mount the settings portal.
+      const { AppShell } = await import('../src/shell/view/app-shell');
+      const { AssistantScreen } =
+        await import('../src/features/conversations/view/assistant-screen');
+      const { AppTheme } = await import('../src/shared/ui/app-theme');
+      let bot = botA;
+      let listReads = 0;
+      let switchedAccount = false;
+      let created = false;
+      const historyCursors: (string | null)[] = [];
+      const navigations: string[] = [];
+      globalThis.fetch = (async (input, init) => {
+        const url = new URL(String(input), base);
+        const { pathname } = url;
+        if (pathname === '/api/v1/me') return ok(me);
+        if (pathname === '/api/v1/model-providers')
+          return ok({ items: [], default_selection: null });
+        if (pathname === '/api/v1/workspaces') return ok({ items: [] });
+        if (pathname === '/api/v1/skills' || pathname === `/api/v1/bots/${a}/skills`)
+          return ok(empty);
+        if (pathname === '/api/v1/bots') {
+          listReads++;
+          return ok({ items: [switchedAccount ? botB : bot] });
+        }
+        if (pathname === `/api/v1/bots/${a}`) {
+          if (init?.method === 'POST') {
+            const { revision, ...config } = JSON.parse(String(init.body)) as {
+              revision: number;
+            } & PersonalBot['config'];
+            bot = { ...bot, config, revision: revision + 1 };
+          }
+          return ok(bot);
+        }
+        if (pathname === `/api/v1/bots/${a}/conversations`) {
+          if (init?.method === 'POST') {
+            created = true;
+            return ok({ conversation_id: secondCid });
+          }
+          const cursor = url.searchParams.get('cursor');
+          historyCursors.push(cursor);
+          return ok(
+            cursor
+              ? empty
+              : {
+                  items: created ? [listing(secondCid), listing(cid)] : [listing(cid)],
+                  next_cursor: 'older',
+                },
+          );
+        }
+        for (const id of [cid, secondCid]) {
+          if (pathname === `/api/v1/conversations/${id}/bot`) return ok({ bot_id: a });
+          if (
+            pathname === `/api/v1/conversations/${id}/messages` ||
+            pathname === `/api/v1/conversations/${id}/runs`
+          )
+            return ok(empty);
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }) as typeof fetch;
+      const router = {
+        push(href: string) {
+          navigations.push(href);
+          render(href);
+        },
+        back() {},
+        forward() {},
+        refresh() {},
+        replace() {},
+        prefetch() {},
+        bfcacheId: 'workspace-test',
+      };
+      function render(href: string) {
+        const { pathname, searchParams } = new URL(href, base);
+        browser.history.replaceState(null, '', href);
+        root.render(
+          createElement(AppRouterContext, {
+            value: router,
+            children: createElement(PathnameContext, {
+              value: pathname,
+              children: createElement(SearchParamsContext, {
+                value: searchParams,
+                children: createElement(AppTheme, {
+                  initialMode: 'light',
+                  children: createElement(AppShell, {
+                    displayName: 'Owner',
+                    children: pathname === '/profile' ? createElement(AssistantScreen) : null,
+                  }),
+                }),
+              }),
+            }),
+          }),
+        );
+      }
+      const sidebarBot = () => container.querySelector('nav[aria-label="Bot 列表"] a');
+      const workspaceBot = () => container.querySelector('ul[aria-label="我的 Bot"] a');
+      const historyLink = (id: string) =>
+        container.querySelector(`[data-testid="conversation-sidebar"] a[href="${botHref(a, id)}"]`);
+      const click = async (label: string) => {
+        const button = [...document.querySelectorAll('button')].find(
+          (item) => item.textContent?.trim() === label || item.getAttribute('aria-label') === label,
+        );
+        if (!button || button.disabled) throw new Error(`Missing enabled button: ${label}`);
+        await act(async () => button.click());
+      };
+      async function typeInto(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
+        await act(async () => {
+          element.focus();
+          Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value')!.set!.call(
+            element,
+            value,
+          );
+          element.dispatchEvent(new window.Event('input', { bubbles: true }));
+          element.dispatchEvent(new window.KeyboardEvent('keyup', { bubbles: true }));
+          element.blur();
+        });
+      }
+
+      await act(async () => render(profile));
+      expect(listReads).toBe(1);
+
+      const composer = container.querySelector<HTMLTextAreaElement>('#task-message')!;
+      const draft = '不应因列表更新而丢失的草稿';
+      await typeInto(composer, draft);
+      await click('编辑 Bot');
+      const name = document.querySelector<HTMLInputElement>(
+        '[data-testid="bot-settings-panel"] input[id$="-name"]',
+      )!;
+      await typeInto(name, 'Alpha renamed');
+      await act(async () =>
+        name.form!.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })),
+      );
+      expect(listReads).toBe(2);
+      for (const link of [sidebarBot(), workspaceBot()]) {
+        expect(link?.textContent).toContain('Alpha renamed');
+      }
+      expect(container.querySelector('#task-message')).toBe(composer);
+      expect(composer.value).toBe(draft);
+      expect(navigations).toEqual([]);
+
+      await act(async () => render(botHref(a, cid)));
+      expect(historyLink(cid)?.getAttribute('aria-current')).toBe('page');
+      await click('继续读取会话列表');
+      expect(historyCursors).toEqual([null, 'older']);
+      await click('新对话');
+      expect(navigations).toEqual([botHref(a, secondCid)]);
+      expect(historyCursors).toEqual([null, 'older', null]);
+      expect(historyLink(secondCid)?.getAttribute('aria-current')).toBe('page');
+      expect(historyLink(cid)).not.toBeNull();
+
+      await act(async () => render(`/profile?bot_id=${a}&conversation_id=${secondCid}`));
+      expect(workspaceBot()?.textContent).toContain('Alpha renamed');
+      expect(listReads).toBe(2);
+
+      await act(async () => render('/login'));
+      switchedAccount = true;
+      await act(async () => render('/profile'));
+      expect(listReads).toBe(3);
+      expect(sidebarBot()?.textContent).toBe('Beta');
+      expect(workspaceBot()?.textContent).toContain('Beta');
+    } finally {
+      await act(async () => root.unmount());
+      globalThis.fetch = oldFetch;
+      for (const [name, descriptor] of original)
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      for (const [name, descriptor] of legacyEvents)
+        if (descriptor) Object.defineProperty(browser.HTMLElement.prototype, name, descriptor);
+        else Reflect.deleteProperty(browser.HTMLElement.prototype, name);
+      await browser.happyDOM.close();
+    }
   });
 });
 

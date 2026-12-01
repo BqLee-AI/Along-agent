@@ -1,10 +1,33 @@
 'use client';
 
-import { useEffect, useId, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import { Fragment, useEffect, useId, useRef, useState } from 'react';
+import type { FormEvent, ReactNode } from 'react';
+import {
+  Bell,
+  Bot,
+  Brain,
+  ChevronRight,
+  ClipboardList,
+  Cpu,
+  FileText,
+  FolderOpen,
+  Globe,
+  History,
+  ListChecks,
+  Plus,
+  Save,
+  Shield,
+  SlidersHorizontal,
+  UserRound,
+  type LucideIcon,
+} from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
+import { Checkbox } from '@lorelum/lumen-ui/components/checkbox';
 import { Dialog } from '@lorelum/lumen-ui/components/dialog';
+import { Field } from '@lorelum/lumen-ui/components/field';
 import { Input } from '@lorelum/lumen-ui/components/input';
+import { Select } from '@lorelum/lumen-ui/components/select';
+import { Textarea } from '@lorelum/lumen-ui/components/textarea';
 import { useModelCatalog } from '@/features/model-settings/viewmodel/model-catalog-context';
 import { readSkills } from '@/features/skills/model/skill';
 import { useHistoryPage } from '@/shared/http/use-page';
@@ -18,44 +41,110 @@ import {
 } from '../model/personal-bot';
 import { readWorkspaceRegistration } from '../model/workspace-registration';
 
-const tools: Record<string, string> = {
-  propose_task: '提议创建提醒',
-  request_cancel_task: '提议取消提醒',
-  list_tasks: '列出提醒',
-  create_reminder: '创建提醒',
-  cancel_reminder: '取消提醒',
-  get_task: '查看单条提醒',
-  get_user_prefs: '读取用户偏好',
-  set_user_timezone: '设置用户时区',
-  read_brief_cards: '读取概览卡片',
-  workspace_list: '列出登记资料',
-  workspace_grep: '在登记资料中搜索',
-  workspace_read: '读取登记资料',
-  workspace_propose_replace: '提议修改登记资料',
-  workspace_apply_replace: '执行已批准的修改',
-  workspace_replace: '修改登记资料',
-  workspace_create: '在登记范围内新建文件',
-  feishu_docx_read: '读取飞书文档',
-  learn_docs_search: '搜索公开文档',
-  browser_read_public_page: '读取公开网页（需启用浏览器服务）',
-  browser_search_public_web: '搜索公开网页（仅授予权限；需部署配置搜索服务，并由用户逐条开启）',
-  read_run_observation: '回读运行观察',
-  recall_memories: '召回记忆',
-  read_memory_source: '读取记忆来源',
-  remember_memory: '保存记忆',
-};
+const toolGroups = [
+  {
+    title: '提醒',
+    Icon: Bell,
+    tools: {
+      propose_task: '提议创建提醒',
+      request_cancel_task: '提议取消提醒',
+      list_tasks: '列出提醒',
+      create_reminder: '创建提醒',
+      cancel_reminder: '取消提醒',
+      get_task: '查看单条提醒',
+    },
+  },
+  {
+    title: '偏好与概览',
+    Icon: SlidersHorizontal,
+    tools: {
+      get_user_prefs: '读取用户偏好',
+      set_user_timezone: '设置用户时区',
+      read_brief_cards: '读取概览卡片',
+    },
+  },
+  {
+    title: '工作区文件',
+    Icon: FolderOpen,
+    tools: {
+      workspace_list: '列出登记资料',
+      workspace_grep: '在登记资料中搜索',
+      workspace_read: '读取登记资料',
+      workspace_propose_replace: '提议修改登记资料',
+      workspace_apply_replace: '执行已批准的修改',
+      workspace_replace: '修改登记资料',
+      workspace_create: '在登记范围内新建文件',
+    },
+  },
+  {
+    title: '外部文档',
+    Icon: Globe,
+    tools: {
+      feishu_docx_read: '读取飞书文档',
+      learn_docs_search: '搜索公开文档',
+      browser_read_public_page: '读取公开网页（需启用浏览器服务）',
+      browser_search_public_web: '搜索公开网页（仅授予权限；需部署配置搜索服务，并由用户逐条开启）',
+    },
+  },
+  {
+    title: '记忆与运行记录',
+    Icon: Brain,
+    tools: {
+      read_run_observation: '回读运行观察',
+      recall_memories: '召回记忆',
+      read_memory_source: '读取记忆来源',
+      remember_memory: '保存记忆',
+    },
+  },
+].map(({ title, Icon, tools }) => ({
+  title,
+  Icon,
+  options: Object.entries(tools).map(([id, label]) => ({ id, label: label!, code: id })),
+}));
+const knownToolIds = new Set(toolGroups.flatMap(({ options }) => options.map(({ id }) => id)));
 
-const emptyConfig: PersonalBotConfig = {
-  name: '',
-  introduction: '',
-  role: '',
-  instructions: '',
+const sectionIconClass = 'size-4 shrink-0 text-brand-ink';
+
+function PermissionSection({
+  title,
+  Icon,
+  count,
+  children,
+  countLabel = '已授权',
+}: {
+  title: string;
+  Icon: LucideIcon;
+  count: number;
+  children: ReactNode;
+  countLabel?: string;
+}) {
+  return (
+    <details className="along-disclosure rounded-control border border-separator bg-(--surface) [&[open]>summary>svg:last-child]:rotate-90">
+      <summary className="along-control flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-control px-3 text-sm font-medium hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+        <Icon className={sectionIconClass} aria-hidden="true" />
+        <span className="flex-1">{title}</span>
+        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+          {countLabel} {count}
+        </span>
+        <ChevronRight
+          className="size-4 shrink-0 text-muted-foreground transition-[rotate] duration-(--along-motion-fast) ease-(--along-motion-ease)"
+          aria-hidden="true"
+        />
+      </summary>
+      <div className="space-y-2 border-t border-separator p-2">{children}</div>
+    </details>
+  );
+}
+
+const defaultConfig: PersonalBotConfig = {
+  name: '通用助理',
+  introduction: '帮你梳理想法、整理信息和起草内容。',
+  role: '你是一名通用个人助理。',
+  instructions: '先给出简明结论，再补充必要细节。遇到会影响结果的关键信息缺失时，先提问。',
   model_selection: null,
   tool_ids: [],
   workspace_ids: [],
 };
-const textClass =
-  'min-h-11 w-full rounded-control border border-separator bg-background px-3 py-2 text-base focus-visible:outline-2 focus-visible:outline-ring';
 
 async function readWorkspaceChoices(_cursor: string | null, signal: AbortSignal) {
   return { items: await readWorkspaceRegistration(signal), nextCursor: null };
@@ -68,31 +157,46 @@ function ScopeChoices({
   onChange,
 }: {
   title: string;
-  options: { id: string; label: string }[];
+  options: { id: string; label: string; code?: string; description?: string }[];
   selected: string[];
   onChange: (values: string[]) => void;
 }) {
+  const groupId = useId();
   return (
     <fieldset className="space-y-1">
-      <legend className="font-medium">{title}</legend>
-      {options.map(({ id, label }) => (
-        <label
-          key={id}
-          className="flex min-h-10 items-center gap-3 text-sm [overflow-wrap:anywhere]"
-        >
-          <input
-            type="checkbox"
-            checked={selected.includes(id)}
-            className="size-4 shrink-0 focus-visible:outline-2 focus-visible:outline-ring"
-            onChange={(event) =>
-              onChange(
-                event.target.checked ? [...selected, id] : selected.filter((value) => value !== id),
-              )
-            }
-          />
-          <span>{label}</span>
-        </label>
-      ))}
+      <legend className="sr-only">{title}</legend>
+      {options.map(({ id, label, code, description }) => {
+        const inputId = `${groupId}-${id}`;
+        const descriptionId = description ? `${inputId}-description` : undefined;
+        return (
+          <Fragment key={id}>
+            <label
+              htmlFor={inputId}
+              className="flex min-h-10 items-center gap-3 rounded-control px-2 text-sm hover:bg-muted [overflow-wrap:anywhere]"
+            >
+              <Checkbox
+                id={inputId}
+                checked={selected.includes(id)}
+                aria-describedby={descriptionId}
+                onCheckedChange={(checked) =>
+                  onChange(checked ? [...selected, id] : selected.filter((value) => value !== id))
+                }
+              />
+              <span className="min-w-0 py-1">
+                <span className="block">{label}</span>
+                {code ? (
+                  <span className="block font-mono text-xs text-muted-foreground">{code}</span>
+                ) : null}
+              </span>
+            </label>
+            {description ? (
+              <p id={descriptionId} className="px-2 pb-2 text-xs leading-5 text-muted-foreground">
+                {description}
+              </p>
+            ) : null}
+          </Fragment>
+        );
+      })}
     </fieldset>
   );
 }
@@ -108,7 +212,7 @@ export function PersonalBotSettings({
 }) {
   const formId = useId();
   const botId = bot?.id ?? null;
-  const [draft, setDraft] = useState(emptyConfig);
+  const [draft, setDraft] = useState(bot?.config ?? defaultConfig);
   const [base, setBase] = useState<PersonalBot | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
   const [readRevision, setReadRevision] = useState(0);
@@ -196,26 +300,15 @@ export function PersonalBotSettings({
   const missingWorkspaces = draft.workspace_ids.filter(
     (id) => !workspaceOptions.some((item) => item.id === id),
   );
-  const unknownTools = draft.tool_ids.filter((id) => !Object.hasOwn(tools, id));
+  const unknownTools = draft.tool_ids.filter((id) => !knownToolIds.has(id));
   const assignedSkills = draft.skill_ids ?? [];
   const skillOptions = skills.state.items.filter(
     (item) => !item.disabled_at || assignedSkills.includes(item.id),
   );
   const missingSkills = assignedSkills.filter((id) => !skillOptions.some((item) => item.id === id));
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !request.current) onClose();
-      }}
-    >
-      <Dialog.Content className="flex max-h-[85dvh] max-w-xl flex-col">
-        <Dialog.Header>
-          <Dialog.Title>{bot ? `${bot.config.name} · Bot 设置` : '创建 Bot'}</Dialog.Title>
-          <Dialog.Description>
-            设置仅应用于这个 Bot。工具和资料范围不能扩大账户权限。
-          </Dialog.Description>
-        </Dialog.Header>
+  const form = (
+    <>
+      <div className="flex min-h-0 flex-1 flex-col gap-4">
         {loading ? (
           <p role="status" className="text-sm text-muted-foreground">
             正在读取 Bot 设置…
@@ -229,73 +322,86 @@ export function PersonalBotSettings({
           </ErrorNotice>
         ) : null}
         <form
+          id={formId}
           className="min-h-0 space-y-5 overflow-y-auto overscroll-contain px-1 py-2"
           onSubmit={(event) => void submit(event)}
         >
           <fieldset
             disabled={saving || Boolean(botId && !base)}
             hidden={Boolean(botId && !base)}
-            className="space-y-5"
+            className="min-w-0 space-y-5"
           >
-            <label className="block space-y-1 font-medium">
-              <span>名称（必填）</span>
+            <Field>
+              <Field.Label htmlFor={`${formId}-name`} className="flex items-center gap-2">
+                <Bot className={sectionIconClass} aria-hidden="true" /> 名称
+              </Field.Label>
               <Input
+                id={`${formId}-name`}
                 required
                 maxLength={200}
                 value={draft.name}
                 onChange={(event) => setValue('name', event.target.value)}
               />
-            </label>
+            </Field>
             {(
               [
-                ['introduction', '简介', 2000, 2],
-                ['role', '角色说明', 4000, 3],
-                ['instructions', '行为指令', 16000, 4],
+                ['introduction', '简介', 2000, 2, FileText],
+                ['role', '角色说明', 4000, 2, UserRound],
+                ['instructions', '行为指令', 16000, 3, ClipboardList],
               ] as const
-            ).map(([field, label, maxLength, rows]) => (
-              <label key={field} className="block space-y-1 font-medium">
-                <span>{label}</span>
-                <textarea
-                  className={textClass}
+            ).map(([field, label, maxLength, rows, Icon]) => (
+              <Field key={field}>
+                <Field.Label htmlFor={`${formId}-${field}`} className="flex items-center gap-2">
+                  <Icon className={sectionIconClass} aria-hidden="true" /> {label}
+                </Field.Label>
+                <Textarea
+                  id={`${formId}-${field}`}
+                  className="w-full"
                   maxLength={maxLength}
                   rows={rows}
                   value={draft[field]}
                   onChange={(event) => setValue(field, event.target.value)}
                 />
-              </label>
+              </Field>
             ))}
-            <div className="space-y-2">
-              <label htmlFor={`${formId}-model`} className="font-medium">
-                模型
-              </label>
-              <select
-                id={`${formId}-model`}
-                className={textClass}
+            <Field>
+              <Field.Label id={`${formId}-model-label`} className="flex items-center gap-2">
+                <Cpu className={sectionIconClass} aria-hidden="true" /> 模型
+              </Field.Label>
+              <Select
                 value={modelValue}
-                onChange={(event) =>
+                disabled={saving}
+                onValueChange={(value) =>
                   setValue(
                     'model_selection',
-                    models.find((model) => model.key === event.target.value)?.value ?? null,
+                    models.find((model) => model.key === value)?.value ?? null,
                   )
                 }
               >
-                <option value="">
-                  继承账户默认模型
+                <Select.Trigger aria-labelledby={`${formId}-model-label`} className="w-full">
+                  <Select.Value>
+                    {modelValue
+                      ? (models.find(({ key }) => key === modelValue)?.label ??
+                        `${draft.model_selection?.model_id}（当前不可选）`)
+                      : '继承账户默认模型'}
+                  </Select.Value>
+                </Select.Trigger>
+                <Select.Content alignItemWithTrigger={false}>
+                  <Select.Item value="">继承账户默认模型</Select.Item>
+                  {models.map((model) => (
+                    <Select.Item key={model.key} value={model.key}>
+                      {model.label}
+                    </Select.Item>
+                  ))}
+                </Select.Content>
+              </Select>
+              {!modelValue && catalog.state === 'ready' ? (
+                <Field.Description>
                   {catalog.snapshot.default_selection
-                    ? ` · ${catalog.snapshot.default_selection.model_id}`
-                    : ''}
-                </option>
-                {modelValue && !models.some(({ key }) => key === modelValue) ? (
-                  <option value={modelValue} disabled>
-                    已保存 · {draft.model_selection?.model_id}（不在当前可选列表）
-                  </option>
-                ) : null}
-                {models.map((model) => (
-                  <option key={model.key} value={model.key}>
-                    {model.label}
-                  </option>
-                ))}
-              </select>
+                    ? `当前默认模型为 ${catalog.snapshot.default_selection.model_id}。`
+                    : '账户还未设置默认模型。可以先创建 Bot，配置模型后再发送消息。'}
+                </Field.Description>
+              ) : null}
               {catalog.state === 'loading' ? (
                 <p role="status" className="text-sm text-muted-foreground">
                   正在读取可选模型…
@@ -313,61 +419,87 @@ export function PersonalBotSettings({
                   </Button>
                 </ErrorNotice>
               ) : null}
-            </div>
-            <details>
-              <summary className="min-h-11 cursor-pointer content-center font-medium">
-                工具与资料范围
-              </summary>
-              <p className="mb-4 text-sm text-muted-foreground">
-                未选择的工具和资料不会授予此 Bot。空范围表示不授权，而非全部授权。
+            </Field>
+            <PermissionSection
+              title="高级权限"
+              Icon={Shield}
+              count={draft.tool_ids.length + draft.workspace_ids.length}
+            >
+              <p className="px-2 py-1 text-xs text-muted-foreground">
+                默认未授权工具和资料。启用后仍受账户权限限制。
               </p>
-              <ScopeChoices
-                title="允许使用的工具"
-                options={[
-                  ...Object.entries(tools).map(([id, label]) => ({
-                    id,
-                    label: `${label} · ${id}`,
-                  })),
-                  ...unknownTools.map((id) => ({ id, label: `${id}（不在当前可选列表）` })),
-                ]}
-                selected={draft.tool_ids}
-                onChange={(values) => setValue('tool_ids', values)}
-              />
-              <ScopeChoices
-                title="允许使用的已登记资料"
-                options={[
-                  ...workspaceOptions,
-                  ...missingWorkspaces.map((id) => ({ id, label: `${id}（不在当前可选列表）` })),
-                ]}
-                selected={draft.workspace_ids}
-                onChange={(values) => setValue('workspace_ids', values)}
-              />
-              {workspaces.state.reading ? (
-                <p role="status" className="text-sm text-muted-foreground">
-                  正在读取资料登记…
-                </p>
+              {toolGroups.map(({ title, Icon, options }) => (
+                <PermissionSection
+                  key={title}
+                  title={title}
+                  Icon={Icon}
+                  count={options.filter(({ id }) => draft.tool_ids.includes(id)).length}
+                >
+                  <ScopeChoices
+                    title={title}
+                    options={options}
+                    selected={draft.tool_ids}
+                    onChange={(values) => setValue('tool_ids', values)}
+                  />
+                </PermissionSection>
+              ))}
+              {unknownTools.length ? (
+                <PermissionSection
+                  title="已保存的其他工具"
+                  Icon={History}
+                  count={unknownTools.length}
+                >
+                  <ScopeChoices
+                    title="已保存的其他工具"
+                    options={unknownTools.map((id) => ({ id, label: `${id}（不在当前可选列表）` }))}
+                    selected={draft.tool_ids}
+                    onChange={(values) => setValue('tool_ids', values)}
+                  />
+                </PermissionSection>
               ) : null}
-              {workspaces.state.error ? (
-                <ErrorNotice message={workspaces.state.error}>
-                  <Button
-                    type="button"
-                    variant="glass"
-                    color="default"
-                    onClick={() => void workspaces.read(true)}
-                  >
-                    重新读取资料登记
-                  </Button>
-                </ErrorNotice>
-              ) : null}
-              {workspaces.state.loaded && !workspaceOptions.length ? (
-                <p className="text-sm text-muted-foreground">账户目前没有可选的资料登记。</p>
-              ) : null}
-            </details>
-            <details>
-              <summary className="min-h-11 cursor-pointer content-center font-medium">
-                技能{assignedSkills.length ? ` · ${assignedSkills.length} 项已分配` : ''}
-              </summary>
-              <p className="mb-4 text-sm text-muted-foreground">
+              <PermissionSection
+                title="已登记资料"
+                Icon={ListChecks}
+                count={draft.workspace_ids.length}
+              >
+                <ScopeChoices
+                  title="允许使用的已登记资料"
+                  options={[
+                    ...workspaceOptions,
+                    ...missingWorkspaces.map((id) => ({ id, label: `${id}（不在当前可选列表）` })),
+                  ]}
+                  selected={draft.workspace_ids}
+                  onChange={(values) => setValue('workspace_ids', values)}
+                />
+                {workspaces.state.reading ? (
+                  <p role="status" className="text-sm text-muted-foreground">
+                    正在读取资料登记…
+                  </p>
+                ) : null}
+                {workspaces.state.error ? (
+                  <ErrorNotice message={workspaces.state.error}>
+                    <Button
+                      type="button"
+                      variant="glass"
+                      color="default"
+                      onClick={() => void workspaces.read(true)}
+                    >
+                      重新读取资料登记
+                    </Button>
+                  </ErrorNotice>
+                ) : null}
+                {workspaces.state.loaded && !workspaceOptions.length ? (
+                  <p className="text-sm text-muted-foreground">账户目前没有可选的资料登记。</p>
+                ) : null}
+              </PermissionSection>
+            </PermissionSection>
+            <PermissionSection
+              title="技能"
+              Icon={FileText}
+              count={assignedSkills.length}
+              countLabel="已分配"
+            >
+              <p className="px-2 py-1 text-xs text-muted-foreground">
                 分配后，可在对话中为单条消息选用。技能是文本指令，不授予工具或资料权限。
               </p>
               <ScopeChoices
@@ -389,12 +521,12 @@ export function PersonalBotSettings({
               !skills.state.nextCursor &&
               !skillOptions.length &&
               !missingSkills.length ? (
-                <p className="text-sm text-muted-foreground">
+                <p className="px-2 text-sm text-muted-foreground">
                   还没有可分配的技能。请先在「设置 → 技能」创建。
                 </p>
               ) : null}
               <ReadControls state={skills.state} read={skills.read} label="技能" compact />
-            </details>
+            </PermissionSection>
           </fieldset>
           {error ? (
             <ErrorNotice message={error}>
@@ -405,25 +537,63 @@ export function PersonalBotSettings({
               ) : null}
             </ErrorNotice>
           ) : null}
-          <Dialog.Footer>
-            <Button
-              type="button"
-              variant="glass"
-              color="default"
-              disabled={saving}
-              onClick={onClose}
-            >
-              取消
-            </Button>
-            <Button
-              type="submit"
-              color="primary"
-              disabled={saving || Boolean(botId && !base) || !draft.name.trim()}
-            >
-              {saving ? '正在保存…' : bot ? '保存设置' : '创建 Bot'}
-            </Button>
-          </Dialog.Footer>
         </form>
+        <div className="flex shrink-0 justify-end gap-2">
+          <Button type="button" variant="glass" color="default" disabled={saving} onClick={onClose}>
+            取消
+          </Button>
+          <Button
+            type="submit"
+            form={formId}
+            color="primary"
+            disabled={saving || Boolean(botId && !base) || !draft.name.trim()}
+          >
+            {bot ? (
+              <Save className="size-4" aria-hidden="true" />
+            ) : (
+              <Plus className="size-4" aria-hidden="true" />
+            )}
+            {saving ? '正在保存…' : bot ? '保存设置' : '创建 Bot'}
+          </Button>
+        </div>
+      </div>
+    </>
+  );
+
+  if (!bot) {
+    return (
+      <section
+        aria-labelledby={`${formId}-title`}
+        className="flex min-h-0 flex-1 flex-col gap-3 border-t border-separator p-3"
+      >
+        <div className="shrink-0">
+          <h2 id={`${formId}-title`} className="font-semibold">
+            创建 Bot
+          </h2>
+          <p className="mt-1 text-xs text-muted-foreground">通用助理配置已填好，可直接创建。</p>
+        </div>
+        {form}
+      </section>
+    );
+  }
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !request.current) onClose();
+      }}
+    >
+      <Dialog.Content
+        material="panel"
+        data-testid="bot-settings-panel"
+        className="flex max-h-[85dvh] max-w-xl flex-col overflow-hidden"
+      >
+        <Dialog.Header className="shrink-0">
+          <Dialog.Title>{bot.config.name} · Bot 设置</Dialog.Title>
+          <Dialog.Description>修改此 Bot 的角色、模型和可用范围。</Dialog.Description>
+        </Dialog.Header>
+        {form}
       </Dialog.Content>
     </Dialog>
   );

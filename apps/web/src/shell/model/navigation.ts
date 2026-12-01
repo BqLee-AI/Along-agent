@@ -77,7 +77,13 @@ export function shellLocation(pathname: string, search: string) {
     invalid,
     selection,
     identityKey: `${selection.botId ?? ''}:${selection.conversationId ?? ''}:${selection.runId ?? ''}:${selection.initialIntent ?? ''}:${selection.newsEditionId ?? ''}`,
-    workspaceOpen: pathname !== '/conversations' && query.get('surface') !== 'chat',
+    workspaceOpen:
+      pathname !== '/conversations' &&
+      query.get('surface') !== 'chat' &&
+      (pathname !== '/' ||
+        query.get('surface') === 'workspace' ||
+        query.has('date') ||
+        query.has('timezone')),
     authPage:
       /^\/(?:login|setup|claim|logout|invite|reset-password|verify-contact|forgot-password)(?:\/|$)/.test(
         pathname,

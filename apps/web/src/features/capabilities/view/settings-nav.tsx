@@ -1,6 +1,10 @@
-import { Cpu, Laptop, FolderOpen, MessagesSquare, Plug, Sparkles, UserRound } from 'lucide-react';
+import { useContext } from 'react';
+import { useRouter } from 'next/navigation';
+import { Select } from '@lorelum/lumen-ui/components/select';
+import { Cpu, FolderOpen, Laptop, MessagesSquare, Plug, Sparkles, UserRound } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import WorkspaceLink from '@/shell/view/workspace-link';
+import { WorkspaceNavigationContext } from '@/shell/viewmodel/workspace-navigation-context';
 import { settingsGroups } from '../model/capabilities';
 
 const icons: Record<string, LucideIcon> = {
@@ -12,6 +16,46 @@ const icons: Record<string, LucideIcon> = {
   '/channels': MessagesSquare,
   '/devices': Laptop,
 };
+
+const settingsOptions = settingsGroups.flatMap(({ items }) =>
+  items.map(({ href, label }) => ({ value: href, label })),
+);
+
+export function SettingsCategoryPicker({ pathname }: { pathname: string }) {
+  const router = useRouter();
+  const workspaceHref = useContext(WorkspaceNavigationContext);
+  const active = settingsGroups.some((group) => group.items.some((item) => item.href === pathname))
+    ? pathname
+    : '/account';
+
+  return (
+    <div className="min-w-0 flex-1 lg:hidden">
+      <Select
+        items={settingsOptions}
+        value={active}
+        onValueChange={(href) => {
+          if (href) router.push(workspaceHref?.(href) ?? href, { scroll: false });
+        }}
+      >
+        <Select.Trigger aria-label="设置类别" className="min-h-11 w-full text-base font-medium">
+          <Select.Value />
+        </Select.Trigger>
+        <Select.Content>
+          {settingsGroups.map((group) => (
+            <Select.Group key={group.title}>
+              <Select.Label>{group.title}</Select.Label>
+              {group.items.map((item) => (
+                <Select.Item key={item.href} value={item.href}>
+                  {item.label}
+                </Select.Item>
+              ))}
+            </Select.Group>
+          ))}
+        </Select.Content>
+      </Select>
+    </div>
+  );
+}
 
 export function SettingsNav({ pathname }: { pathname: string }) {
   return (
@@ -27,11 +71,12 @@ export function SettingsNav({ pathname }: { pathname: string }) {
                 <li key={item.href}>
                   <WorkspaceLink
                     href={item.href}
+                    scroll={false}
                     aria-current={active ? 'page' : undefined}
-                    className={`flex h-8 items-center gap-2.5 rounded-control px-2.5 text-[13px] leading-5 transition-colors focus-visible:outline-2 focus-visible:outline-ring max-lg:h-11 ${active ? 'bg-foreground/10 font-medium text-foreground' : 'text-secondary-foreground hover:bg-foreground/5 hover:text-foreground'}`}
+                    className={`along-control flex min-h-9 items-center gap-2.5 rounded-control px-2.5 py-1.5 text-[13px] leading-5 focus-visible:outline-2 focus-visible:outline-ring ${active ? 'bg-(--along-selection) font-semibold text-foreground' : 'text-secondary-foreground hover:bg-muted hover:text-foreground'}`}
                   >
                     {Icon ? <Icon className="size-4 shrink-0" aria-hidden="true" /> : null}
-                    <span className="truncate">{item.label}</span>
+                    <span>{item.label}</span>
                   </WorkspaceLink>
                 </li>
               );
