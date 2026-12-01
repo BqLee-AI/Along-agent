@@ -3,10 +3,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Button } from '@lorelum/lumen-ui/components/button';
+import { Checkbox } from '@lorelum/lumen-ui/components/checkbox';
+import { Switch } from '@lorelum/lumen-ui/components/switch';
 import WorkspaceLink from '@/shell/view/workspace-link';
 import { EmptyState, ErrorNotice, PageHeading } from '@/shared/ui/page';
 import {
-  parseNewsTopics,
   readEditions,
   readNewsCsrf,
   readSubscription,
@@ -17,8 +18,63 @@ import {
 } from '../model/news-api';
 import { EditionStatuses } from './edition-statuses';
 
-const inputClass =
-  'min-h-11 w-full rounded-control border border-separator bg-background px-3 py-2 text-base focus-visible:outline-2 focus-visible:outline-ring';
+const topicChoices = [
+  '时事',
+  '财经',
+  '科技',
+  '人工智能',
+  '商业',
+  '教育',
+  '健康',
+  '文化',
+  '体育',
+  '娱乐',
+  '环境',
+  '国际',
+];
+const maxTopics = 12;
+const popularCities = ['北京', '上海', '广州', '深圳', '杭州', '成都'];
+const cities = [
+  ...popularCities,
+  '天津',
+  '重庆',
+  '南京',
+  '苏州',
+  '宁波',
+  '无锡',
+  '合肥',
+  '福州',
+  '厦门',
+  '南昌',
+  '济南',
+  '青岛',
+  '郑州',
+  '武汉',
+  '长沙',
+  '西安',
+  '太原',
+  '石家庄',
+  '昆明',
+  '贵阳',
+  '南宁',
+  '海口',
+  '珠海',
+  '东莞',
+  '佛山',
+  '沈阳',
+  '大连',
+  '长春',
+  '哈尔滨',
+  '呼和浩特',
+  '兰州',
+  '西宁',
+  '银川',
+  '乌鲁木齐',
+  '拉萨',
+  '香港',
+  '澳门',
+  '台北',
+];
 const linkClass =
   'inline-flex min-h-11 items-center text-brand-ink underline focus-visible:outline-2 focus-visible:outline-ring';
 
@@ -65,8 +121,8 @@ export function NewsScreen() {
   return (
     <div className="mx-auto w-full min-w-0 max-w-3xl space-y-6 [overflow-wrap:anywhere]">
       <PageHeading
-        title="新闻订阅"
-        description="按关注主题和地区生成每日简报，并发送到你绑定的微信。"
+        title="每日简报"
+        description="按关注主题和地区生成新闻简报，推送到绑定的微信。"
       />
       <section
         aria-labelledby="news-preferences"
@@ -154,17 +210,18 @@ function SubscriptionForm({
   initial: Subscription;
   currentBinding: string | null;
 }) {
-  const [topicsText, setTopicsText] = useState(initial.topics.join('\n'));
-  const [region, setRegion] = useState(initial.region ?? '');
+  const [topics, setTopics] = useState(initial.topics);
+  const [region, setRegion] = useState(initial.region);
+  const [draftTopic, setDraftTopic] = useState('');
+  const topic = draftTopic.trim();
+  const availableTopics = [...new Set([...topicChoices, ...initial.topics, ...topics])];
+  const selectedTopics = topic && !topics.includes(topic) ? [...topics, topic] : topics;
   const [enabled, setEnabled] = useState(initial.enabled);
-  const [bindingId, setBindingId] = useState(initial.binding_id ?? '');
   const [timezone, setTimezone] = useState(initial.timezone_id);
-  const [topicsError, setTopicsError] = useState('');
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const request = useRef<AbortController | null>(null);
-  const topicsInput = useRef<HTMLTextAreaElement>(null);
   useEffect(() => () => request.current?.abort(), []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -172,17 +229,21 @@ function SubscriptionForm({
     if (request.current) return;
     setError('');
     setSaved(false);
-    setTopicsError('');
-    const topics = parseNewsTopics(topicsText);
-    if (!topics.success) {
-      setTopicsError('最多填写 12 个主题，每个不超过 80 个字符。');
-      topicsInput.current?.focus();
+    if (enabled && !currentBinding) {
+      setError('请先绑定微信。');
       return;
     }
-    const target = bindingId && bindingId === currentBinding ? bindingId : null;
-    const localRegion = region.trim() || null;
-    if (enabled && (!timezone || !target || (!topics.data.length && !localRegion))) {
-      setError('启用订阅需要账户时区、接收微信，以及至少一个关注主题或地区。');
+    if (enabled && !timezone) {
+      setError('请先设置账户时区。');
+      return;
+    }
+    const selectedRegion = region?.trim() || null;
+    if (selectedTopics.length > maxTopics) {
+      setError(`最多可选择 ${maxTopics} 个主题。`);
+      return;
+    }
+    if (enabled && !selectedTopics.length && !selectedRegion) {
+      setError('请至少选择一个关注主题或地区。');
       return;
     }
     const controller = new AbortController();
@@ -192,14 +253,14 @@ function SubscriptionForm({
     try {
       const csrf = await readNewsCsrf(signal);
       const result = await writeSubscription(
-        { topics: topics.data, region: localRegion, enabled, binding_id: target },
+        { topics: selectedTopics, region: selectedRegion, enabled, binding_id: currentBinding },
         csrf,
         signal,
       );
       if (signal.aborted) return;
-      setTopicsText(result.topics.join('\n'));
-      setRegion(result.region ?? '');
-      setBindingId(result.binding_id ?? '');
+      setTopics(result.topics);
+      setDraftTopic('');
+      setRegion(result.region);
       setEnabled(result.enabled);
       setTimezone(result.timezone_id);
       setSaved(true);
@@ -213,60 +274,87 @@ function SubscriptionForm({
   }
 
   return (
-    <form onSubmit={(event) => void submit(event)} onChange={() => setSaved(false)}>
-      <fieldset disabled={saving} className="space-y-4">
-        <div className="grid gap-1">
-          <label htmlFor="news-topics" className="text-sm font-medium">
-            关注主题
+    <form onSubmit={(event) => void submit(event)}>
+      <fieldset disabled={saving} className="space-y-5">
+        <fieldset className="min-w-0">
+          <legend className="text-sm font-medium">
+            关注主题{' '}
+            <span className="ml-1 font-normal text-muted-foreground">
+              {topics.length}/{maxTopics}
+            </span>
+          </legend>
+          <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {availableTopics.map((topic, index) => {
+              const checked = topics.includes(topic);
+              const id = `news-topic-${index}`;
+              return (
+                <label
+                  key={topic}
+                  htmlFor={id}
+                  className={`flex min-h-11 min-w-0 items-center gap-2 rounded-control border px-3 text-sm ${
+                    checked
+                      ? 'border-brand/30 bg-(--along-selection)'
+                      : 'border-separator hover:bg-muted'
+                  }`}
+                >
+                  <Checkbox
+                    id={id}
+                    checked={checked}
+                    disabled={saving || (!checked && topics.length >= maxTopics)}
+                    onCheckedChange={(next) => {
+                      setTopics((previous) =>
+                        next ? [...previous, topic] : previous.filter((item) => item !== topic),
+                      );
+                      setSaved(false);
+                    }}
+                  />
+                  <span className="min-w-0 wrap-anywhere">{topic}</span>
+                </label>
+              );
+            })}
+          </div>
+          <label htmlFor="news-custom-topic" className="mt-3 block text-sm font-medium">
+            自定义主题
           </label>
-          <textarea
-            ref={topicsInput}
-            id="news-topics"
-            rows={3}
-            value={topicsText}
-            onChange={(event) => setTopicsText(event.target.value)}
-            aria-invalid={Boolean(topicsError)}
-            aria-describedby={
-              topicsError ? 'news-topics-help news-topics-error' : 'news-topics-help'
-            }
-            className={inputClass}
-          />
-          <p id="news-topics-help" className="text-sm text-muted-foreground">
-            用换行或逗号分隔，最多 12 个。
+          <div className="mt-1 flex gap-2">
+            <input
+              id="news-custom-topic"
+              className="min-w-0 flex-1 rounded-control border border-separator px-3"
+              maxLength={80}
+              value={draftTopic}
+              onChange={(event) => {
+                setDraftTopic(event.target.value);
+                setSaved(false);
+              }}
+            />
+            <Button
+              type="button"
+              variant="glass"
+              disabled={!topic || selectedTopics.length > maxTopics}
+              onClick={() => {
+                setTopics(selectedTopics);
+                setDraftTopic('');
+              }}
+            >
+              添加主题
+            </Button>
+          </div>
+        </fieldset>
+        <RegionPicker
+          region={region}
+          disabled={saving}
+          onChange={(value) => {
+            setRegion(value);
+            setSaved(false);
+          }}
+        />
+        <div className="flex flex-wrap items-center justify-between gap-x-4 rounded-control border border-separator px-3 py-1 text-sm">
+          <p className="flex flex-wrap items-center gap-x-2">
+            <span className="font-medium">微信推送</span>
+            <span className="text-muted-foreground">{currentBinding ? '已绑定' : '未绑定'}</span>
           </p>
-          {topicsError ? (
-            <p id="news-topics-error" role="alert" className="text-sm">
-              {topicsError}
-            </p>
-          ) : null}
-        </div>
-        <div className="grid gap-1">
-          <label htmlFor="news-region" className="text-sm font-medium">
-            新闻地区（可选）
-          </label>
-          <input
-            id="news-region"
-            maxLength={80}
-            value={region}
-            onChange={(event) => setRegion(event.target.value)}
-            className={inputClass}
-          />
-        </div>
-        <div className="grid gap-1">
-          <label htmlFor="news-binding" className="text-sm font-medium">
-            接收微信
-          </label>
-          <select
-            id="news-binding"
-            value={bindingId === currentBinding ? bindingId : ''}
-            onChange={(event) => setBindingId(event.target.value)}
-            className={inputClass}
-          >
-            <option value="">不选择</option>
-            {currentBinding ? <option value={currentBinding}>本人已绑定的微信</option> : null}
-          </select>
           <WorkspaceLink href="/channels" className={`${linkClass} text-sm`}>
-            管理微信绑定
+            {currentBinding ? '管理绑定' : '绑定微信'}
           </WorkspaceLink>
         </div>
         <dl className="space-y-2 text-sm">
@@ -284,14 +372,21 @@ function SubscriptionForm({
             设置账户时区
           </WorkspaceLink>
         ) : null}
-        <label className="flex min-h-11 items-center gap-2 text-sm font-medium">
-          <input
-            type="checkbox"
+        <label
+          htmlFor="news-enabled"
+          className="flex min-h-11 items-center justify-between gap-4 border-t border-separator pt-2 text-sm font-medium"
+        >
+          每日订阅
+          <Switch
+            id="news-enabled"
+            color="success"
             checked={enabled}
-            onChange={(event) => setEnabled(event.target.checked)}
-            className="size-4 focus-visible:outline-2 focus-visible:outline-ring"
+            disabled={saving}
+            onCheckedChange={(value) => {
+              setEnabled(value);
+              setSaved(false);
+            }}
           />
-          启用每日订阅
         </label>
         {error ? <ErrorNotice message={error} /> : null}
         <Button type="submit" color="primary" disabled={saving}>
@@ -302,5 +397,55 @@ function SubscriptionForm({
         </p>
       </fieldset>
     </form>
+  );
+}
+
+function RegionPicker({
+  region,
+  disabled,
+  onChange,
+}: {
+  region: string | null;
+  disabled: boolean;
+  onChange: (region: string | null) => void;
+}) {
+  return (
+    <div className="grid gap-2">
+      <label htmlFor="news-region" className="text-sm font-medium">
+        新闻地区 <span className="font-normal text-muted-foreground">（可选）</span>
+      </label>
+      <input
+        id="news-region"
+        list="news-city-options"
+        className="min-h-11 rounded-control border border-separator px-3"
+        placeholder="输入或选择地区"
+        maxLength={80}
+        disabled={disabled}
+        value={region ?? ''}
+        onChange={(event) => onChange(event.target.value || null)}
+      />
+      <datalist id="news-city-options">
+        {cities.map((city) => (
+          <option key={city} value={city} />
+        ))}
+      </datalist>
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="热门城市">
+        <span className="text-sm text-muted-foreground">热门城市</span>
+        {popularCities.map((city) => (
+          <Button
+            key={city}
+            type="button"
+            variant="glass"
+            color={region === city ? 'primary' : 'default'}
+            aria-pressed={region === city}
+            disabled={disabled}
+            className="min-h-11"
+            onClick={() => onChange(city)}
+          >
+            {city}
+          </Button>
+        ))}
+      </div>
+    </div>
   );
 }

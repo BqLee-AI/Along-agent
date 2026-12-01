@@ -356,6 +356,10 @@ a.along-workspace-card:hover {
   transition-property: opacity, scale, translate;
 }
 
+[data-slot='dialog-content'].along-wechat-dialog {
+  --along-dialog-scale: 0.96;
+}
+
 :is([data-slot='dialog-content'], [data-slot='alert-dialog-content']):is(
   [data-starting-style],
   [data-ending-style]
