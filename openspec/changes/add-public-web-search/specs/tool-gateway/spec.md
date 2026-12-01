@@ -7,7 +7,7 @@
 #### Scenario: 用户只提供主题
 
 - **WHEN** 用户选择网页搜索并发送一条独立的公开查询，当前 Bot 和部署均有资格
-- **THEN** 系统 MUST 只向部署配置的可信 SearXNG `/search` 端点发送表单字段 `q`（本轮查询）和 `format=json`，不跟随重定向，不发送模型凭据、历史、附件、技能正文或模型改写的查询
+- **THEN** 系统 MUST 只向部署配置的可信 SearXNG `/search` 端点发送表单字段 `q`（本轮查询）、`format=json` 和 `locale=en`（[固定来源诊断语言](../../../classify-web-search-failures/specs/tool-gateway/spec.md)），不跟随重定向，不发送模型凭据、历史、附件、技能正文或模型改写的查询
 - **AND** 系统通过现有隔离浏览器，读取至多三个不同的公开 HTTPS 候选
 - **AND** 搜索观察区分实际读取的正文及最终 URL、只获摘要的原始 URL、零结果和搜索请求失败。
 
