@@ -804,6 +804,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         expect([...form.entries()]).toEqual([
           ['q', query],
           ['format', 'json'],
+          ['locale', 'en'],
         ]);
         sentQueries.push(query);
         if (query.includes(':websearchfailure')) return new Response(null, { status: 429 });
