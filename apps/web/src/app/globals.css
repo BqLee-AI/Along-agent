@@ -160,6 +160,23 @@
   transition: none !important;
 }
 
+/* Account UI subset. User-entered characters outside it use the platform fallback. */
+@font-face {
+  font-family: 'Along Account Sans';
+  src: url('/fonts/noto-sans-sc-account.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+}
+
+.along-login-typography {
+  font-family: 'Along Account Sans', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+}
+
+.along-login-typography :is(input, button) {
+  font-family: inherit;
+}
+
 button.along-floating-surface:hover,
 a.along-workspace-card:hover {
   background-color: color-mix(in srgb, var(--surface) 34%, var(--along-floating-fill));

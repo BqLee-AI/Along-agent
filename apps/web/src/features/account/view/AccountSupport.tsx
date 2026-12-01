@@ -5,7 +5,7 @@ import type { AccountFailure } from '../model/account-operation';
 
 export function AccountMaintenance({ pending = false }: { pending?: boolean }) {
   return (
-    <details className="min-w-0 border-t border-border/60 pt-3">
+    <details className="along-disclosure min-w-0 border-t border-border/60 pt-3">
       <summary className="min-h-8 max-lg:min-h-11 cursor-pointer content-center text-sm font-medium text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
         {pending ? '资料位置待部署者设置' : '需要部署者处理时'}
       </summary>
@@ -33,7 +33,7 @@ export function AccountDiagnostics({
 }) {
   if (failure.status === null && !failure.code && !failure.requestId) return null;
   return (
-    <details className="min-w-0 text-sm">
+    <details className="along-disclosure min-w-0 text-sm">
       <summary className="flex min-h-8 max-lg:min-h-11 cursor-pointer items-center text-primary underline-offset-4 hover:underline focus-visible:rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
         查看安全诊断
       </summary>
@@ -73,7 +73,7 @@ export function AccountReadError({
   accountOnly?: boolean;
 }) {
   return (
-    <Alert color="danger" role="alert" variant="glass">
+    <Alert color="danger" role="alert" variant="glass" className="along-feedback">
       <Alert.Content>
         <Alert.Title>
           {failure.status === 403 ? '当前请求无权读取' : '账户信息暂不可核验'}

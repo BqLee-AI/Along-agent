@@ -2,6 +2,7 @@
 
 import type { ReactNode } from 'react';
 import * as auth from '@along/contracts';
+import { LoaderCircle } from 'lucide-react';
 import type { z } from 'zod';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { useAccountCollection } from '../viewmodel/use-account-collection';
@@ -70,7 +71,7 @@ function Collection<T extends { id: string }>({
     <section className="min-w-0 space-y-4 border-t border-border/60 pt-6" aria-busy={busy}>
       <h2 className="text-base font-semibold">{title}</h2>
       {error ? (
-        <p role="alert" className="text-sm leading-6 text-destructive">
+        <p role="alert" className="along-feedback text-sm leading-6 text-destructive">
           {error}
         </p>
       ) : null}
@@ -85,22 +86,24 @@ function Collection<T extends { id: string }>({
       {!busy && !error && items.length === 0 ? (
         <p className="text-sm text-muted-foreground">暂无记录。</p>
       ) : null}
-      {busy ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          正在读取…
-        </p>
-      ) : (
-        <div className="flex flex-wrap gap-3">
-          <Button variant="glass" color="default" onClick={() => void load()}>
-            重新读取
+      <div className="flex flex-wrap items-center gap-3">
+        <Button variant="glass" color="default" disabled={busy} onClick={() => void load()}>
+          重新读取
+        </Button>
+        {cursor ? (
+          <Button variant="glass" color="default" disabled={busy} onClick={() => void load(cursor)}>
+            读取下一页
           </Button>
-          {cursor ? (
-            <Button variant="glass" color="default" onClick={() => void load(cursor)}>
-              读取下一页
-            </Button>
+        ) : null}
+        <span role="status" className="inline-flex size-4 shrink-0">
+          {busy ? (
+            <>
+              <LoaderCircle className="along-spinner size-4" aria-hidden="true" />
+              <span className="sr-only">正在读取…</span>
+            </>
           ) : null}
-        </div>
-      )}
+        </span>
+      </div>
     </section>
   );
 }
@@ -117,8 +120,8 @@ export default function AccountDashboard({
 }) {
   if (section === 'contact')
     return (
-      <div className="space-y-4">
-        <p className="text-sm leading-6">
+      <div className="space-y-5">
+        <p className="rounded-xl border border-separator bg-foreground/5 px-4 py-3 text-sm leading-6">
           {account.contact.state === 'verified'
             ? `已验证：${account.contact.masked_email}`
             : '尚未绑定已验证邮箱'}
@@ -141,7 +144,7 @@ export default function AccountDashboard({
         ) : null}
         <AccountActionForm
           path="contact/request"
-          title={account.pending_contact ? '请求新一代验证邮件' : '绑定或更换联系邮箱'}
+          title={account.pending_contact ? '重发验证邮件' : '发送验证邮件'}
           fields={[
             { name: 'email', label: '联系邮箱', type: 'email', autoComplete: 'email' },
             currentPassword,
@@ -149,7 +152,7 @@ export default function AccountDashboard({
           inputSchema={auth.authContactRequestSchema}
           resultSchema={auth.authContactRequestedSchema}
           csrfToken={csrfToken}
-          success="验证请求已接受，请读取账户状态并检查邮件；不表示已经送达。"
+          success="验证请求已接受。请检查邮件；目前无法确认是否送达。"
         />
       </div>
     );
@@ -158,7 +161,8 @@ export default function AccountDashboard({
     return (
       <AccountActionForm
         path="password/change"
-        title="修改密码并退出所有会话"
+        title="保存新密码"
+        description="密码更新后，所有会话将退出。"
         fields={[
           currentPassword,
           {
@@ -171,27 +175,30 @@ export default function AccountDashboard({
         inputSchema={auth.authPasswordChangeSchema}
         resultSchema={auth.authPasswordChangedSchema}
         csrfToken={csrfToken}
-        success="密码已更新，所有会话已撤销，请正式登录。"
+        success="密码已更新，所有会话已撤销。请重新登录。"
       />
     );
 
   if (section === 'sessions')
     return (
-      <div className="space-y-4">
+      <div className="grid gap-4 @2xl/workspace:grid-cols-2">
         {(['others', 'all'] as const).map((scope) => (
-          <AccountActionForm
-            key={scope}
-            path="sessions/revoke"
-            title={scope === 'others' ? '撤销其他全部会话' : '撤销全部会话（含当前）'}
-            values={{ scope }}
-            fields={[currentPassword]}
-            inputSchema={auth.authSessionsRevokeSchema}
-            resultSchema={auth.authSessionRevokedSchema}
-            csrfToken={csrfToken}
-            success={
-              scope === 'all' ? '全部会话已撤销，请重新登录。' : '其他会话已撤销，当前会话保留。'
-            }
-          />
+          <div key={scope} className="rounded-xl border border-separator p-4">
+            <AccountActionForm
+              danger={scope === 'all'}
+              path="sessions/revoke"
+              title={scope === 'others' ? '撤销其他全部会话' : '撤销全部会话'}
+              description={scope === 'others' ? '保留当前会话。' : '此设备也会退出，需要重新登录。'}
+              values={{ scope }}
+              fields={[currentPassword]}
+              inputSchema={auth.authSessionsRevokeSchema}
+              resultSchema={auth.authSessionRevokedSchema}
+              csrfToken={csrfToken}
+              success={
+                scope === 'all' ? '全部会话已撤销，请重新登录。' : '其他会话已撤销，当前会话保留。'
+              }
+            />
+          </div>
         ))}
       </div>
     );
@@ -248,6 +255,7 @@ export default function AccountDashboard({
                   <AccountActionForm
                     path={{ kind: 'invitation-revoke', id: invitation.id }}
                     title="撤销邀请"
+                    danger
                     fields={[currentPassword]}
                     inputSchema={auth.authInvitationRevokeSchema}
                     resultSchema={auth.authInvitationRevokedSchema}
@@ -276,6 +284,7 @@ export default function AccountDashboard({
                 <AccountActionForm
                   path={{ kind: 'user-disable', id: user.id }}
                   title="停用此普通账户"
+                  danger
                   fields={[currentPassword, confirmed]}
                   inputSchema={auth.authDisableUserSchema}
                   resultSchema={auth.authUserDisabledSchema}
@@ -303,6 +312,7 @@ export default function AccountDashboard({
           <AccountActionForm
             path="deletion-request"
             title="提交删除申请并退出"
+            danger
             fields={[currentPassword, confirmed]}
             inputSchema={auth.authDeletionRequestSchema}
             resultSchema={auth.authDeletionRequestedSchema}
