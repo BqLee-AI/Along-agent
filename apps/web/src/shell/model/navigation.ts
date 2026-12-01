@@ -80,7 +80,10 @@ export function shellLocation(pathname: string, search: string) {
     workspaceOpen:
       pathname !== '/conversations' &&
       query.get('surface') !== 'chat' &&
-      (pathname !== '/' || query.get('surface') === 'workspace'),
+      (pathname !== '/' ||
+        query.get('surface') === 'workspace' ||
+        query.has('date') ||
+        query.has('timezone')),
     authPage:
       /^\/(?:login|setup|claim|logout|invite|reset-password|verify-contact|forgot-password)(?:\/|$)/.test(
         pathname,

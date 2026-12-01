@@ -265,7 +265,7 @@ export default function AccountScreen({
           {view !== 'account' ? (
             <AccountLink href="/account">返回账户</AccountLink>
           ) : (
-            <AccountLink href="/">返回今日</AccountLink>
+            <AccountLink href="/?surface=workspace">返回今日</AccountLink>
           )}
           {view === 'account' && canSignOut ? (
             <AccountLink href="/logout">退出当前会话</AccountLink>

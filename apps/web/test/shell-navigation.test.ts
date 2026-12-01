@@ -74,6 +74,11 @@ describe('workspace URL ownership', () => {
       selection: { botId, conversationId, runId },
     });
   });
+  it('opens bookmarked daily overviews unless chat was explicitly requested', () => {
+    const bookmark = 'date=2026-11-27&timezone=Asia%2FShanghai';
+    expect(shellLocation('/', bookmark).workspaceOpen).toBe(true);
+    expect(shellLocation('/', `${bookmark}&surface=chat`).workspaceOpen).toBe(false);
+  });
   it('distinguishes a retained workspace surface from explicit new conversation selection', () => {
     expect(shellLocation('/tasks', 'surface=chat')).toMatchObject({
       explicit: false,

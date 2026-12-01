@@ -16,7 +16,6 @@ import {
   saveBot,
   type PersonalBot,
 } from '../src/features/conversations/model/personal-bot';
-import { ModelCatalogProvider } from '../src/features/model-settings/viewmodel/model-catalog-context';
 import {
   useConversationTask,
   type ConversationTask,
