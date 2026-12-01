@@ -1,32 +1,17 @@
 export const capabilities = {
   journal: {
     title: '日记',
-    description: '按日期记录每天发生的事。',
-    boundary: '这个功能还在准备中，现在不会保存任何日记。',
-    related: [],
-  },
-  profile: {
-    title: '助理资料',
-    description: '',
-    boundary: '',
-    related: [],
-  },
-  connectors: {
-    title: '连接应用',
-    description: '把日历、邮箱等应用连给 Along，让它帮你处理。',
-    boundary: '这个功能还在准备中，现在不会向任何应用请求授权。',
+    boundary: '暂不能保存日记。',
     related: [],
   },
   devices: {
     title: '设备',
-    description: '把你的电脑或手机连给 Along。',
-    boundary: '这个功能还在准备中，现在不能添加或控制设备。',
+    boundary: '暂不能添加设备。',
     related: [],
   },
   todos: {
     title: '待办',
-    description: '记下不需要定时提醒的事。',
-    boundary: '这个功能还在准备中。需要到点提醒的事，请到「提醒」页。',
+    boundary: '需要定时提醒？请前往「提醒」。',
     related: [{ href: '/tasks', label: '查看提醒' }],
   },
 } as const;

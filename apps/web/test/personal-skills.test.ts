@@ -1,4 +1,7 @@
 import { expect, it } from 'bun:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import SkillsScreen from '../src/features/skills/view/skills-screen';
 import {
   createSkill,
   disableSkill,
@@ -37,6 +40,11 @@ const failure = (status: number, code: string, details: unknown) =>
     },
     { status },
   );
+
+it('offers a manual refresh of the skill catalog alongside the editing actions', () => {
+  const html = renderToStaticMarkup(createElement(SkillsScreen));
+  expect(html).toMatch(/<button\b[^>]*>刷新技能<\/button>/);
+});
 
 it('previews the original file bytes without saving, and creates only the confirmed text fields with a key', async () => {
   const calls: string[] = [];

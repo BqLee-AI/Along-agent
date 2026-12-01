@@ -1,7 +1,7 @@
 'use client';
 
 import { useRef, useState } from 'react';
-import { FileUp, Plus } from 'lucide-react';
+import { FileUp, LoaderCircle, Plus } from 'lucide-react';
 import type { SkillInput } from '@along/contracts';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { Button } from '@lorelum/lumen-ui/components/button';
@@ -91,10 +91,7 @@ export default function SkillsScreen() {
 
   return (
     <div className="w-full min-w-0" data-testid="skills-page">
-      <PageHeading
-        title="技能"
-        description="保存常用的文本工作步骤，分配给自己的 Bot 后即可为单条消息选用。技能不会授予工具或资料权限。"
-      />
+      <PageHeading title="技能" />
       <div className="mb-4 flex flex-wrap gap-2">
         <Button type="button" color="primary" onClick={() => setEditor({ kind: 'create' })}>
           <Plus aria-hidden="true" /> 新建技能
@@ -109,27 +106,38 @@ export default function SkillsScreen() {
         </Button>
       </div>
       <section aria-labelledby="preset-skills-title" className="mb-6">
-        <h2 id="preset-skills-title" className="mb-1 text-sm font-semibold">
+        <h2 id="preset-skills-title" className="mb-2 text-sm font-semibold">
           预置技能
         </h2>
-        <p className="mb-3 text-sm text-secondary-foreground">添加后可在「我的技能」编辑副本。</p>
         <ul className="grid gap-2 sm:grid-cols-2">
           {presets.map((preset) => (
             <li
               key={preset.input.name}
-              className="flex min-w-0 flex-col items-start gap-2 rounded-lg border border-separator p-3"
+              className="flex min-w-0 items-center gap-3 rounded-lg border border-separator p-3"
             >
-              <h3 className="text-sm font-semibold">{preset.title}</h3>
-              <p className="flex-1 text-sm text-secondary-foreground">{preset.input.description}</p>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-sm font-semibold">{preset.title}</h3>
+                <p className="mt-0.5 text-sm text-secondary-foreground">
+                  {preset.input.description}
+                </p>
+              </div>
               <Button
                 type="button"
                 variant="glass"
                 color="default"
+                size="icon"
+                className="size-11 shrink-0"
                 aria-label={`添加${preset.title}到我的技能`}
+                title={`添加${preset.title}到我的技能`}
+                aria-busy={adding === preset.input.name}
                 aria-disabled={adding !== null}
                 onClick={() => void addPreset(preset)}
               >
-                {adding === preset.input.name ? '正在添加…' : '添加到我的技能'}
+                {adding === preset.input.name ? (
+                  <LoaderCircle className="along-spinner size-4" aria-hidden="true" />
+                ) : (
+                  <Plus className="size-4" aria-hidden="true" />
+                )}
               </Button>
             </li>
           ))}
@@ -174,7 +182,7 @@ export default function SkillsScreen() {
           ))}
         </ul>
       ) : skills.state.loaded && !skills.state.error ? (
-        <EmptyState title="还没有技能" description="添加预置技能、新建或导入本地 SKILL.md。" />
+        <EmptyState title="还没有技能" />
       ) : null}
       <ReadControls state={skills.state} read={skills.read} label="技能" compact />
       {editor ? (

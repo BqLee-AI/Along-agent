@@ -140,7 +140,7 @@ export default function DocumentApproval({
             </article>
           </div>
           {state.notice ? (
-            <Alert variant="glass">
+            <Alert variant="glass" className="along-feedback">
               <Alert.Content>
                 <Alert.Title>
                   {state.decision === 'approved' ? '已授权，不代表已保存' : '已拒绝'}
@@ -251,7 +251,7 @@ export default function DocumentApproval({
                     {documentEffectLabel[effect.status]}
                   </p>
                   {effect.status === 'unknown' ? (
-                    <Alert color="warning" variant="glass">
+                    <Alert color="warning" variant="glass" className="along-feedback">
                       <Alert.Content>
                         <Alert.Title>可能已写入，原动作结果未知</Alert.Title>
                         <Alert.Description>
@@ -261,7 +261,7 @@ export default function DocumentApproval({
                     </Alert>
                   ) : null}
                   {effect.status === 'conflict' ? (
-                    <Alert color="warning" variant="glass">
+                    <Alert color="warning" variant="glass" className="along-feedback">
                       <Alert.Content>
                         <Alert.Title>原版本写前冲突，此次未写入</Alert.Title>
                         <Alert.Description>
@@ -295,7 +295,7 @@ export default function DocumentApproval({
                 </p>
               ) : null}
               {state.run?.status === 'cancelled' ? (
-                <Alert variant="glass">
+                <Alert variant="glass" className="along-feedback">
                   <Alert.Content>
                     <Alert.Title>原运行已停止</Alert.Title>
                     <Alert.Description>

@@ -19,12 +19,17 @@ export function ResourceError({
   children?: ReactNode;
 }) {
   return (
-    <Alert color="danger" role="alert" className="[overflow-wrap:anywhere]" variant="glass">
+    <Alert
+      color="danger"
+      role="alert"
+      className="along-feedback [overflow-wrap:anywhere]"
+      variant="glass"
+    >
       <Alert.Content>
         <Alert.Title>此区域未能读取</Alert.Title>
         <Alert.Description className="space-y-3">
           <p>{failureExplanation(error)}</p>
-          <details className="text-sm">
+          <details className="along-disclosure text-sm">
             <summary className="cursor-pointer py-2">诊断信息</summary>
             <dl className="space-y-1 font-mono">
               <dt>HTTP</dt>

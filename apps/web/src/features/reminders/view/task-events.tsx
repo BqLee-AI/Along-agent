@@ -73,7 +73,7 @@ export function TaskEvents({
                     {event.evidence_ref || '服务端记录（无外部凭据）'}
                   </dd>
                 </dl>
-                <details className="text-sm text-muted-foreground">
+                <details className="along-disclosure text-sm text-muted-foreground">
                   <summary className="cursor-pointer py-2">事件技术信息</summary>
                   <dl className="space-y-2 font-mono">
                     <dt>event_id</dt>

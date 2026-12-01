@@ -1,9 +1,10 @@
 'use client';
 
 import Link from '@/shell/view/workspace-link';
-import { Clock3 } from 'lucide-react';
+import { CalendarDays, Clock3 } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
+import { WorkspaceEmpty } from '@/shared/ui/workspace-icons';
 import type { TaskListItem } from '../model/types';
 import { TaskListPageSchema, taskListRequest } from '../model/data';
 import type { PageSnapshot, TaskFilter } from '../model/data';
@@ -39,18 +40,19 @@ export function TaskCollection({
         </p>
       )}
       {page?.items.length === 0 ? (
-        <p className="rounded-xl bg-muted px-4 py-6 text-sm text-secondary-foreground">
-          {status === 'all' ? '暂无提醒' : '此状态暂无提醒'}
-        </p>
+        <WorkspaceEmpty
+          icon={CalendarDays}
+          title={status === 'all' ? '暂无提醒' : '此状态暂无提醒'}
+        />
       ) : null}
       {page && page.items.length > 0 ? (
         <ul className="space-y-3">
           {page.items.map((task) => (
             <li key={task.task_id} className="min-w-0">
-              <article className="min-w-0 rounded-xl bg-muted p-4 ring-1 ring-foreground/[0.05]">
+              <article className="along-workspace-card min-w-0 p-4">
                 <div className="flex min-w-0 flex-wrap items-start justify-between gap-4">
                   <div className="flex min-w-0 items-start gap-3 [overflow-wrap:anywhere]">
-                    <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-foreground/[0.06]">
+                    <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-(--along-selection) text-brand">
                       <Clock3 className="size-4" strokeWidth={1.75} aria-hidden="true" />
                     </span>
                     <div className="min-w-0">
@@ -79,7 +81,7 @@ export function TaskCollection({
                 </div>
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-separator pt-3">
                   {index ? (
-                    <details className="min-w-0 text-[13px] text-muted-foreground">
+                    <details className="along-disclosure min-w-0 text-[13px] text-muted-foreground">
                       <summary className="cursor-pointer py-1">
                         技术信息 · {task.task_id.slice(0, 8)}
                       </summary>
@@ -91,7 +93,7 @@ export function TaskCollection({
                   <Button
                     variant="clear"
                     color="default"
-                    className="shrink-0 justify-between"
+                    className="along-control shrink-0 justify-between aria-[current=true]:text-primary"
                     role="link"
                     nativeButton={false}
                     render={

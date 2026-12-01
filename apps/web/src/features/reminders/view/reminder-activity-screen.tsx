@@ -72,7 +72,7 @@ export async function ReminderActivityScreen({ query }: { query: PageQuery }) {
                 选择其他提醒
               </Button>
             </div>
-            <details className="text-sm leading-[22px] text-muted-foreground">
+            <details className="along-disclosure text-sm leading-[22px] text-muted-foreground">
               <summary className="cursor-pointer py-2">当前提醒技术信息</summary>
               <p className="select-text font-mono [overflow-wrap:anywhere]">
                 task_id: {detail.data.task_id}

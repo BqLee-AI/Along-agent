@@ -1,48 +1,42 @@
 'use client';
 
+import { useContext } from 'react';
+import { useRouter } from 'next/navigation';
 import { ListFilter } from 'lucide-react';
-import { Button } from '@lorelum/lumen-ui/components/button';
-import { Label } from '@lorelum/lumen-ui/components/label';
 import { Select } from '@lorelum/lumen-ui/components/select';
 import { taskStates, taskStateLabel } from '../model/data';
 import type { TaskFilter } from '../model/data';
-import { WorkspaceFilterForm } from '@/shell/view/workspace-filter-form';
+import { WorkspaceNavigationContext } from '@/shell/viewmodel/workspace-navigation-context';
 
 export function TaskStatusFilter({ status }: { status: TaskFilter }) {
+  const router = useRouter();
+  const workspaceHref = useContext(WorkspaceNavigationContext);
   return (
-    <WorkspaceFilterForm
-      action="/tasks"
-      className="flex w-full flex-wrap items-end gap-3 sm:w-auto"
-    >
-      <div className="grid min-w-0 flex-1 gap-2 sm:flex-none">
-        <Label htmlFor="task-status">任务状态</Label>
-        <Select
-          name="status"
-          defaultValue={status}
-          items={taskStates.map((value) => ({ value, label: taskStateLabel(value) }))}
-        >
-          <Select.Trigger id="task-status" className="w-full sm:w-56" variant="glass">
-            <Select.Value />
-          </Select.Trigger>
-          <Select.Content>
-            {taskStates.map((value) => (
-              <Select.Item key={value} value={value}>
-                {taskStateLabel(value)}
-              </Select.Item>
-            ))}
-          </Select.Content>
-        </Select>
-      </div>
-      <Button
-        variant="glass"
-        color="default"
-        type="submit"
-        size="icon"
-        aria-label="应用筛选"
-        title="应用筛选"
+    <div className="flex min-w-0 items-center gap-2">
+      <ListFilter className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <span id="task-status-label" className="shrink-0 text-sm text-muted-foreground">
+        状态
+      </span>
+      <Select
+        value={status}
+        items={taskStates.map((value) => ({ value, label: taskStateLabel(value) }))}
+        onValueChange={(value) => {
+          if (!value || value === status) return;
+          const href = `/tasks?${new URLSearchParams({ status: value })}`;
+          router.push(workspaceHref?.(href) ?? href, { scroll: false });
+        }}
       >
-        <ListFilter className="size-4" aria-hidden="true" />
-      </Button>
-    </WorkspaceFilterForm>
+        <Select.Trigger aria-labelledby="task-status-label" className="min-w-0" variant="glass">
+          <Select.Value />
+        </Select.Trigger>
+        <Select.Content>
+          {taskStates.map((value) => (
+            <Select.Item key={value} value={value}>
+              {taskStateLabel(value)}
+            </Select.Item>
+          ))}
+        </Select.Content>
+      </Select>
+    </div>
   );
 }

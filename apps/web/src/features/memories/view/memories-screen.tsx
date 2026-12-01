@@ -1,12 +1,13 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Pencil, Plus, RefreshCw, X } from 'lucide-react';
+import { ChevronDown, NotebookPen, Pencil, Plus, RefreshCw, X } from 'lucide-react';
 import type { MessageHistoryItem } from '@along/contracts';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import Link from '@/shell/view/workspace-link';
 import { ApiReadError } from '@/shared/http/client';
 import { useHistoryPage } from '@/shared/http/use-page';
+import { WorkspaceEmpty } from '@/shared/ui/workspace-icons';
 import { ErrorNotice, PageHeading } from '@/shared/ui/page';
 import { ReadControls } from '@/shared/ui/read-controls';
 import {
@@ -56,33 +57,32 @@ function ManualMemoryForm({
         if (canSave) void onSave({ category, content });
       }}
     >
-      <label className="block space-y-1">
-        <span className="block font-medium">分类</span>
-        <select
-          className="min-h-11 w-full rounded-lg border border-border bg-background px-3"
-          value={category}
-          onChange={(event) => {
-            const value = event.currentTarget.value;
-            if (value === 'project' || value === 'preference' || value === 'goal')
-              setCategory(value);
-          }}
-          required
-          disabled={busy}
-        >
-          <option value="" disabled>
-            选择分类
-          </option>
-          {Object.entries(categoryLabels).map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
+      <fieldset className="space-y-1.5" disabled={busy}>
+        <legend className="font-medium">分类</legend>
+        <div className="grid grid-cols-3 gap-1 rounded-xl bg-foreground/5 p-1">
+          {(Object.keys(categoryLabels) as ManualMemoryInput['category'][]).map((value) => (
+            <label
+              key={value}
+              className="along-control flex min-h-11 cursor-pointer items-center justify-center rounded-lg px-1 text-center text-secondary-foreground has-checked:bg-surface has-checked:font-semibold has-checked:text-brand-ink has-focus-visible:outline-2 has-focus-visible:outline-ring"
+            >
+              <input
+                type="radio"
+                name="memory-category"
+                value={value}
+                className="sr-only"
+                checked={category === value}
+                onChange={() => setCategory(value)}
+                required
+              />
+              {categoryLabels[value]}
+            </label>
           ))}
-        </select>
-      </label>
+        </div>
+      </fieldset>
       <label className="block space-y-1">
         <span className="block font-medium">记忆内容</span>
         <textarea
-          className="block w-full rounded-lg border border-border bg-background px-3 py-2"
+          className="block w-full resize-y rounded-xl border border-border bg-background/75 px-3 py-2 focus-visible:outline-2 focus-visible:outline-ring"
           value={content}
           onChange={(event) => setContent(event.currentTarget.value)}
           rows={4}
@@ -122,7 +122,7 @@ function Correction({
   const selected = state.items.find((message) => message.message_id === chosen);
   return (
     <section className="space-y-3 border-t border-separator pt-4" aria-label="选择更正来源">
-      <p>在来源会话写下完整更正，再选择该条消息。所选内容会原样保存。</p>
+      <p>先在来源会话写下更正，再在这里选择。消息原文会作为新记忆。</p>
       <Link
         className="inline-flex min-h-11 items-center text-primary underline"
         href={`/conversations?${new URLSearchParams({ conversation_id: memory.conversationId })}`}
@@ -136,7 +136,7 @@ function Correction({
           .map((message) => (
             <label
               key={message.message_id}
-              className="flex cursor-pointer gap-3 rounded-lg border border-border p-3"
+              className="along-control flex cursor-pointer gap-3 rounded-lg border border-border p-3 has-checked:border-primary has-checked:bg-(--along-selection)"
             >
               <input
                 type="radio"
@@ -153,7 +153,7 @@ function Correction({
           ))}
       </fieldset>
       {state.loaded && !state.error && !state.items.some((item) => item.role === 'user') ? (
-        <p className="text-muted-foreground">当前消息列表中没有本人消息；请先在会话中写下更正。</p>
+        <p className="along-feedback text-muted-foreground">没有可选消息。先在来源会话写下更正。</p>
       ) : null}
       <ReadControls state={state} read={read} label="来源消息" />
       <Button
@@ -175,10 +175,12 @@ function Correction({
             void onCorrect({ ...selected, role: 'user' });
         }}
       >
-        {busy ? '正在提交…' : '使用所选本人消息更正'}
+        {busy ? '正在保存…' : '保存更正'}
       </Button>
       {selected && selected.content.length > 12000 ? (
-        <p role="alert">所选消息超过更正长度限制，请先在会话中写一条较短的完整更正。</p>
+        <p role="alert" className="along-feedback">
+          消息过长，请在来源会话写一条较短的更正。
+        </p>
       ) : null}
     </section>
   );
@@ -237,11 +239,7 @@ function MemoryCard({
         if (!controller.signal.aborted) {
           setStopped(true);
           setConfirmStop(false);
-          setNotice(
-            manual
-              ? '已停止召回；正在读取最新列表。'
-              : '已停止召回；正在读取最新列表。原始会话不会被删除。',
-          );
+          setNotice('已停止使用这条记忆。');
           await changed(memory.id);
         }
       } else {
@@ -255,16 +253,15 @@ function MemoryCard({
         if (!controller.signal.aborted) {
           setReadback(current);
           setEditingRevision(null);
-          setNotice(manual ? '更正已保存为新修订。' : '更正已保存为新修订。原始消息不变。');
+          setNotice('已保存更正。');
           if (!manual) await changed();
         }
       }
     } catch (failure) {
       if (!controller.signal.aborted) {
+        const message = failure instanceof Error ? failure.message : '操作失败。';
         if (action.kind !== 'detail') setNeedsRead(true);
-        setError(
-          `${failure instanceof Error ? failure.message : '操作失败。'} 请先重新读取最新记忆；结果未知时不要重复提交。`,
-        );
+        setError(action.kind === 'detail' ? message : `${message} 请先重新读取，再决定是否重试。`);
       }
     } finally {
       if (request.current === controller) request.current = null;
@@ -275,17 +272,21 @@ function MemoryCard({
   return (
     <li>
       <article
-        className="min-w-0 space-y-4 rounded-xl bg-foreground/5 p-4 text-sm leading-6 [overflow-wrap:anywhere]"
+        className="along-workspace-card min-w-0 space-y-4 p-4 text-sm leading-6 [overflow-wrap:anywhere]"
         aria-busy={busy}
       >
         <p className="whitespace-pre-wrap">{memory.content}</p>
         {memory.sourceKind === 'manual' ? (
-          <p className="text-xs text-secondary-foreground">
-            {categoryLabels[memory.category]} · 本人手动添加
-          </p>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-secondary-foreground">
+            <span className="rounded-full bg-(--along-selection) px-2.5 py-0.5 font-medium text-brand-ink">
+              {categoryLabels[memory.category]}
+            </span>
+            手动添加
+          </div>
         ) : null}
-        <details className="text-xs text-secondary-foreground">
-          <summary className="inline-flex min-h-8 cursor-pointer list-none items-center underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring max-lg:min-h-11 [&::-webkit-details-marker]:hidden">
+        <details className="along-disclosure text-xs text-secondary-foreground">
+          <summary className="along-control group inline-flex min-h-8 cursor-pointer list-none items-center gap-1.5 rounded-control focus-visible:outline-2 focus-visible:outline-ring max-lg:min-h-11 [&::-webkit-details-marker]:hidden">
+            <ChevronDown className="size-3.5 group-open:rotate-180" aria-hidden="true" />
             来源与版本
           </summary>
           <dl className="space-y-1 pt-1">
@@ -341,27 +342,26 @@ function MemoryCard({
               </div>
             ) : null}
           </dl>
-        </details>
-        {error && !(manual && correcting) ? <ErrorNotice message={error} /> : null}
-        {notice ? <p role="status">{notice}</p> : null}
-        <div className="flex flex-wrap gap-2">
           <Button
-            variant="glass"
+            variant="clear"
             color="default"
-            size="icon"
-            aria-label="刷新这条记忆"
-            title="刷新这条记忆"
             disabled={busy}
             onClick={() => void perform({ kind: 'detail' })}
           >
             <RefreshCw className="size-4" aria-hidden="true" />
+            刷新这条记忆
           </Button>
+        </details>
+        {error && !(manual && correcting) ? <ErrorNotice message={error} /> : null}
+        {notice ? (
+          <p role="status" className="along-feedback">
+            {notice}
+          </p>
+        ) : null}
+        <div className="flex flex-wrap gap-2 border-t border-separator pt-2">
           <Button
-            variant="glass"
+            variant="clear"
             color="default"
-            size="icon"
-            aria-label={correcting ? '收起更正' : '更正记忆'}
-            title={correcting ? '收起更正' : '更正记忆'}
             aria-expanded={correcting}
             disabled={busy || (!correcting && (needsRead || stopped))}
             onClick={() => {
@@ -369,42 +369,51 @@ function MemoryCard({
               setConfirmStop(false);
             }}
           >
-            {correcting ? (
-              <X className="size-4" aria-hidden="true" />
-            ) : (
-              <Pencil className="size-4" aria-hidden="true" />
-            )}
+            <Pencil className="size-4" aria-hidden="true" />
+            {correcting ? '收起更正' : '更正记忆'}
           </Button>
           <Button
-            variant="glass"
+            variant="clear"
             color="default"
+            aria-expanded={confirmStop}
             disabled={busy || needsRead || stopped}
             onClick={() => {
               setConfirmStop(!confirmStop);
               setEditingRevision(null);
             }}
           >
-            {confirmStop ? '取消停止' : '停止召回'}
+            停止使用
           </Button>
+          {needsRead && (
+            <Button
+              variant="glass"
+              disabled={busy}
+              onClick={() => void perform({ kind: 'detail' })}
+            >
+              重新读取
+            </Button>
+          )}
         </div>
         {confirmStop ? (
-          <div className="space-y-2">
-            <p>
-              {manual
-                ? '停止后此记忆不再参与召回。确定停止？'
-                : '停止后此记忆不再参与召回；不会删除来源消息。确定停止？'}
-            </p>
-            <Button
-              disabled={busy || needsRead || stopped}
-              onClick={() => void perform({ kind: 'stop' })}
-            >
-              {busy ? '正在停止…' : '确认停止召回'}
-            </Button>
+          <div className="along-reveal space-y-2">
+            <p>助理将不再使用这条记忆。{manual ? null : '原会话不会被删除。'}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="glass" disabled={busy} onClick={() => setConfirmStop(false)}>
+                取消
+              </Button>
+              <Button
+                color="danger"
+                disabled={busy || needsRead || stopped}
+                onClick={() => void perform({ kind: 'stop' })}
+              >
+                {busy ? '正在停止…' : '确认停止使用'}
+              </Button>
+            </div>
           </div>
         ) : null}
         {correcting &&
           (memory.sourceKind === 'manual' ? (
-            <div className="space-y-3 border-t border-separator pt-4">
+            <div className="along-reveal space-y-3 border-t border-separator pt-4">
               {staleManualDraft ? (
                 <div className="space-y-2">
                   <p role="status">
@@ -430,12 +439,14 @@ function MemoryCard({
               {error ? <ErrorNotice message={error} /> : null}
             </div>
           ) : (
-            <Correction
-              key={`${memory.id}:${memory.revision}`}
-              memory={memory}
-              busy={busy || needsRead || stopped}
-              onCorrect={(source) => perform({ kind: 'correct', source })}
-            />
+            <div className="along-reveal">
+              <Correction
+                key={`${memory.id}:${memory.revision}`}
+                memory={memory}
+                busy={busy || needsRead || stopped}
+                onCorrect={(source) => perform({ kind: 'correct', source })}
+              />
+            </div>
           ))}
       </article>
     </li>
@@ -514,35 +525,53 @@ export default function MemoriesScreen() {
       <PageHeading
         title="记忆"
         actions={
-          <Button
-            type="button"
-            variant={adding ? 'glass' : undefined}
-            aria-expanded={adding}
-            disabled={saving}
-            onClick={() => {
-              setAdding(!adding);
-              setError(null);
-              setSaved(false);
-            }}
-          >
-            {adding ? <X aria-hidden="true" /> : <Plus aria-hidden="true" />}
-            {adding ? '取消添加' : '添加记忆'}
-          </Button>
+          <>
+            <Button
+              variant="glass"
+              color="default"
+              disabled={state.reading}
+              onClick={() => void read(true)}
+            >
+              <RefreshCw className="size-4" aria-hidden="true" />
+              刷新
+            </Button>
+            <Button
+              type="button"
+              variant={adding ? 'glass' : undefined}
+              aria-expanded={adding}
+              aria-controls={adding ? 'manual-memory-editor' : undefined}
+              disabled={saving}
+              onClick={() => {
+                setAdding(!adding);
+                setError(null);
+                setSaved(false);
+              }}
+            >
+              {adding ? <X aria-hidden="true" /> : <Plus aria-hidden="true" />}
+              {adding ? '取消添加' : '添加记忆'}
+            </Button>
+          </>
         }
       />
       {adding ? (
-        <div className="space-y-3 rounded-xl bg-foreground/5 p-4" aria-busy={saving}>
+        <div
+          id="manual-memory-editor"
+          className="along-reveal along-workspace-card space-y-3 p-4 sm:p-5"
+          aria-busy={saving}
+        >
           <ManualMemoryForm busy={saving} onSave={addMemory} />
           {error ? <ErrorNotice message={error} /> : null}
         </div>
       ) : null}
-      {saved ? <p role="status">记忆已保存。</p> : null}
-      {state.loaded && !state.error && items.length === 0 ? (
-        <p className="rounded-xl bg-muted px-4 py-6 text-secondary-foreground">
-          暂无可召回记忆。可以直接添加一条项目、偏好或目标记忆。
+      {saved ? (
+        <p role="status" className="along-feedback text-brand-ink">
+          记忆已保存。
         </p>
       ) : null}
-      <ul className="space-y-3" aria-label="可召回记忆">
+      {state.loaded && !state.error && items.length === 0 && !adding ? (
+        <WorkspaceEmpty icon={NotebookPen} title="暂无正在使用的记忆" />
+      ) : null}
+      <ul className="space-y-3" aria-label="正在使用的记忆">
         {items.map((item) => (
           <MemoryCard
             key={item.id}
@@ -554,7 +583,7 @@ export default function MemoriesScreen() {
           />
         ))}
       </ul>
-      <ReadControls state={state} read={read} label="记忆" compact />
+      <ReadControls state={state} read={read} label="记忆" compact showRefresh={false} />
     </section>
   );
 }
