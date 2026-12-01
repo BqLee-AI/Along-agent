@@ -22,7 +22,14 @@ const denied: ToolResult = {
 };
 const unavailable: ToolResult = {
   status: 'failed',
-  error: { code: 'WEB_SEARCH_UNAVAILABLE', message: '未能获取网页搜索结果。' },
+  error: { code: 'WEB_SEARCH_UNAVAILABLE', message: '公开网页搜索服务暂不可用。' },
+};
+const blocked: ToolResult = {
+  status: 'failed',
+  error: {
+    code: 'WEB_SEARCH_UNAVAILABLE',
+    message: '上游搜索来源要求验证或限制访问，此次未能检索。',
+  },
 };
 
 function fitUtf8(value: string, limit: number): string {
@@ -70,13 +77,14 @@ export function invokeBrowserSearch(pool: Pool, ctx: ToolContext, input: Invocat
         return { result: searchPublicWeb(endpoint, query.data, ctx.signal) };
       });
       if (!dispatch) return denied;
-      const rows = await dispatch.result;
-      if (!rows) return unavailable;
+      const response = await dispatch.result;
+      if (response.status === 'blocked') return blocked;
+      if (response.status === 'unavailable') return unavailable;
       // The existing runner handles one page at a time. Keep the search Run bounded
       // while allowing the next page to use time left by an early result.
       const readTimeout = AbortSignal.timeout(24_000);
       const items: BrowserSearchPublicWebPayload['items'] = [];
-      for (const candidate of rows) {
+      for (const candidate of response.results) {
         const pageTimeout = AbortSignal.timeout(18_000);
         const signal = AbortSignal.any(
           ctx.signal ? [ctx.signal, readTimeout, pageTimeout] : [readTimeout, pageTimeout],
