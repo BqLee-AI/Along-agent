@@ -8,7 +8,6 @@ import {
   ConversationMessagePageSchema,
   ConversationRunPageSchema,
   DocumentApprovalDetailSchema,
-  PublicWebSearchQuerySchema,
   RunViewSchema,
   SkillSelectionSchema,
 } from '@along/contracts';
@@ -108,10 +107,6 @@ export interface ConversationTask {
   removeFile: (index: number) => void;
   intent: TaskIntent;
   setIntent: (value: TaskIntent) => void;
-  webSearch: boolean;
-  webSearchAllowed: boolean;
-  webSearchAvailable: boolean;
-  setWebSearch: (value: boolean) => void;
   workspaces: WorkspaceSummary[];
   workspaceId: string;
   setWorkspaceId: (value: string) => void;
@@ -204,7 +199,6 @@ export function useConversationTask({
 }): ConversationTask {
   const { input, setInput, intent, setIntent, workspaceId, setWorkspaceId } =
     useConversationComposer(initialIntent);
-  const [webSearch, setWebSearch] = useState(false);
   const [skill, setSkill] = useState<ChosenSkill | null>(null);
   const availableSkillTarget = skillIds?.length ? JSON.stringify([botId, ...skillIds]) : '';
   const skillChoices = useCallback(
@@ -224,7 +218,6 @@ export function useConversationTask({
     return () => window.removeEventListener(skillCatalogChanged, refresh);
   }, [availableSkillTarget, readSkillChoices]);
   const reminderAllowed = toolIds.includes('propose_task');
-  const webSearchAllowed = toolIds.includes('browser_search_public_web');
   const documentAllowed =
     workspaceIds.length > 0 && toolIds.some((tool) => tool.startsWith('workspace_'));
   const [files, setFiles] = useState<ChatFile[]>([]);
@@ -252,10 +245,6 @@ export function useConversationTask({
 
   async function addFiles(incoming: readonly File[]) {
     if (!incoming.length || fileRead.current || busyRef.current || sendUncertain) return;
-    if (webSearch) {
-      setFileError({ message: '请先关闭「搜索网页」，再添加本地文件。' });
-      return;
-    }
     if (pendingNewsEditionId) {
       setFileError({ message: '附上新闻简报的首条消息不能同时添加本地文件。' });
       return;
@@ -686,9 +675,7 @@ export function useConversationTask({
         const skillConflict = text !== undefined && skillAdmissionConflict(failure);
         const rejected =
           skillConflict ||
-          (failure instanceof ApiReadError &&
-            ([400, 401, 403, 404, 422].includes(failure.status) ||
-              ('web_search' in body && failure.status === 503 && failure.code === 'NOT_READY')));
+          (failure instanceof ApiReadError && [400, 401, 403, 404, 422].includes(failure.status));
         setError(
           `${failure instanceof Error ? failure.message : '连接中断。'}${skillConflict ? ' 原请求未被接受；请刷新技能、改选版本，或选择不使用技能后再发送。' : rejected ? ' 原请求未被接受；请核对输入、权限或资源后明确提交。' : ' 请读取原运行事实；连接中断不等于完成或取消。'}`,
         );
@@ -753,22 +740,6 @@ export function useConversationTask({
       : null;
   const clarificationReply =
     clarificationSourceId !== null && clarificationSourceId === clarificationReplyTo;
-  const webSearchAvailable =
-    webSearchAllowed &&
-    intent === 'chat' &&
-    !files.length &&
-    !readingFiles &&
-    !pendingNewsEditionId &&
-    !clarificationReply &&
-    !ambiguousProposal &&
-    !compactCommand(input);
-  const webSearchBlockedReason = !webSearch
-    ? null
-    : !webSearchAvailable
-      ? '搜索网页仅适用于获授权的普通文本消息；请关闭搜索后再提交此请求。'
-      : !PublicWebSearchQuerySchema.safeParse(input).success
-        ? '请输入 1–128 个字符的公开搜索查询（不计首尾空白）。'
-        : null;
   const scopeBlockedReason =
     intent === 'reminder' && !reminderAllowed
       ? '此 Bot 未获准提议创建提醒。'
@@ -777,7 +748,6 @@ export function useConversationTask({
         : null;
   const blockedBeforeAdmission =
     fileBlockedReason ??
-    webSearchBlockedReason ??
     scopeBlockedReason ??
     (skill && intent === 'reminder' ? '请先移除技能，或切换到普通对话。' : null) ??
     (pendingNewsEditionId && (intent !== 'chat' || files.length)
@@ -887,7 +857,6 @@ export function useConversationTask({
 
   async function send(retry = false) {
     const command = compactCommand(retry ? (pendingSend.current?.text ?? '') : input);
-    if (command && webSearch && !retry) return;
     if (command && files.length && !retry) {
       setFileError({ message: '请移除附件后再使用 /compact。' });
       return;
@@ -929,7 +898,6 @@ export function useConversationTask({
             raw_text: text,
             ...(files.length ? { files } : {}),
             ...(skill ? { skill: { id: skill.id, revision: skill.revision } } : {}),
-            ...(webSearch ? { web_search: true } : {}),
             conversation_id: cid,
             ...(pendingNewsEditionId ? { news_edition_id: pendingNewsEditionId } : {}),
             confirmed_timezone:
@@ -959,7 +927,6 @@ export function useConversationTask({
       setSendUncertain(false);
       const submittedText = pending.text;
       const submittedNews = Boolean(pending.body.news_edition_id);
-      const submittedSearch = pending.body.web_search === true;
       // Keep the submitted draft intact until the server accepts the request.
       const submittedFiles = ChatFilesSchema.safeParse(pending.body.files);
       const sentFiles = submittedFiles.success ? submittedFiles.data : [];
@@ -992,7 +959,6 @@ export function useConversationTask({
             setInput('');
             clearFiles();
           }
-          if (submittedSearch) setWebSearch(false);
           setClarificationReplyTo(null);
           setAdmitting(false);
         },
@@ -1381,7 +1347,6 @@ export function useConversationTask({
       if (pending.body.conversation_id !== id) throw new Error('原发送的会话身份不匹配。');
       pendingSend.current = pending;
       setInput(pending.text);
-      setWebSearch(pending.body.web_search === true);
       const restoredFiles = ChatFilesSchema.safeParse(pending.body.files);
       if (restoredFiles.success) setFiles(restoredFiles.data);
       const restoredSkill = SkillSelectionSchema.safeParse(pending.body.skill).data;
@@ -1444,7 +1409,6 @@ export function useConversationTask({
     setRuns([]);
     setRun(null);
     setInput('');
-    setWebSearch(false);
     setSkill(null);
     clearFiles();
     setIntent(initialIntent ?? 'chat');
@@ -1692,19 +1656,10 @@ export function useConversationTask({
     },
     intent,
     setIntent: (next) => {
-      if (webSearch && next !== 'chat') return;
       if (next !== 'chat') clearFiles();
       setIntent(next);
       setAmbiguousProposal(null);
       setFoldChoice('');
-    },
-    webSearch,
-    webSearchAllowed,
-    webSearchAvailable,
-    setWebSearch: (value) => {
-      if (busyRef.current || sendUncertain || (value && (active || !webSearchAvailable))) return;
-      setWebSearch(value);
-      if (value && fileError) setFileError(null);
     },
     skill,
     setSkill: (value) => {
@@ -1744,7 +1699,7 @@ export function useConversationTask({
     clarificationSourceId,
     clarificationReply,
     setClarificationReply: (value) => {
-      if (!webSearch || !value) setClarificationReplyTo(value ? clarificationSourceId : null);
+      setClarificationReplyTo(value ? clarificationSourceId : null);
     },
     ambiguousProposal,
     foldChoice,
@@ -1768,7 +1723,6 @@ export function useConversationTask({
     compactStatus,
     compactBusy: compactStatus?.phase === 'submitting',
     compactAvailable:
-      !webSearch &&
       !stopping &&
       !pauseBusy &&
       !sendUncertain &&

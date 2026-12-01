@@ -62,6 +62,10 @@ const Observation = z.object({
   status: z.string(),
   result: z.object({ kind: z.string(), timezone_id: z.string().optional() }).passthrough(),
 });
+const PrefsObservation = z.object({
+  tool_id: z.literal('get_user_prefs'),
+  result: Observation,
+});
 const Confirmed = z.object({ data: z.object({ task_id: z.string().uuid() }) });
 const longAnswers = [
   { kind: 'longascii', content: 'a'.repeat(4001) },
@@ -104,11 +108,26 @@ const browserObservation = z.object({
     z.object({ status: z.literal('failed'), error: z.object({ code: z.string() }) }),
   ]),
 });
+const searchTool = 'browser_search_public_web';
+const searchGrant = 'browser_search_public_web_contextual';
+const oldSearchGrant = 'browser_search_public_web_on_demand';
+const releaseQuery = '2026年11月 AI 新模型发布';
+const searchQueries: Record<string, string> = {
+  websearchfailure: '公开模型 服务状态',
+  websearchcaptcha: '公开模型 发布公告',
+  websearchempty: '公开模型 无匹配结果',
+  websearchrevoked: '公开模型 发行记录',
+};
 const searchObservation = z.object({
-  tool_id: z.literal('browser_search_public_web'),
+  invocation_id: z.string().uuid(),
+  tool_id: z.literal(searchTool),
   result: z.discriminatedUnion('status', [
     z.object({ status: z.literal('ok'), result: BrowserSearchPublicWebPayloadSchema }),
-    z.object({ status: z.literal('failed'), error: z.object({ code: z.string() }) }),
+    z.object({ status: z.literal('denied'), error: z.object({ code: z.string() }) }),
+    z.object({
+      status: z.literal('failed'),
+      error: z.object({ code: z.string(), message: z.string() }),
+    }),
   ]),
 });
 
@@ -151,31 +170,73 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         const requests = modelRequests.get(id) ?? [];
         requests.push(body);
         modelRequests.set(id, requests);
-        if (kind === 'websearch' || kind === 'websearchfailure') {
-          const observed = findModelObservation(body.messages, searchObservation)?.result;
+        if (kind.startsWith('websearch')) {
+          const offered = new Set(body.tools?.map((tool) => tool.function.name));
+          const observation = findModelObservation(body.messages, searchObservation);
+          const observed = observation?.result;
           const source = observed?.status === 'ok' ? observed.result.items[0]?.page : null;
-          const call =
-            requests.length === 1
-              ? { name: 'browser_search_public_web', arguments: '{}' }
-              : {
-                  name: 'finish_goal',
-                  arguments: JSON.stringify({
-                    status: source ? 'completed' : 'blocked',
-                    outcomes: [
-                      {
-                        description: '查询公网来源',
-                        status: source ? 'achieved' : 'blocked',
-                        receipt_refs: [],
-                      },
-                    ],
-                    clarification: null,
-                    answer: source ? `${source.text} [来源](${source.url})` : '未能核实公开来源。',
-                  }),
-                };
+          const prefs = findModelObservation(body.messages, PrefsObservation)?.result;
+          const searchCall = {
+            name: searchTool,
+            arguments: JSON.stringify({ query: searchQueries[kind] ?? releaseQuery }),
+          };
+          const ordinaryCall = { name: 'get_user_prefs', arguments: '{}' };
+          let calls: { name: string; arguments: string }[];
+          if (requests.length === 1 && kind === 'websearchlate' && offered.has(ordinaryCall.name)) {
+            calls = [ordinaryCall];
+          } else if (requests.length === 2 && kind === 'websearchlate') {
+            // Intentionally disregard the new catalog to check that native never dispatches it.
+            calls = [searchCall];
+          } else if (requests.length === 2 && kind === 'websearchempty') {
+            // Neither an empty result nor a stale tool choice can reopen ordinary tools.
+            calls = [ordinaryCall];
+          } else if (requests.length === 1 && kind === 'websearchmixed') {
+            // Intentionally violate the single-call protocol while both tools are offered.
+            calls = [searchCall, ordinaryCall];
+          } else if (requests.length === 1 && kind !== 'websearchchat' && offered.has(searchTool)) {
+            calls = [searchCall];
+          } else {
+            if (!offered.has('finish_goal')) throw new Error('missing delegated goal exit');
+            const completed = !!source || !observed;
+            const answer = source
+              ? `${source.text} [来源](${source.url})`
+              : observed?.status === 'ok'
+                ? '没有找到公开来源。'
+                : observed?.status === 'failed'
+                  ? observed.error.message.includes('验证')
+                    ? '搜索来源要求验证，此次未查成。'
+                    : '搜索服务不可用，未能核实公开来源。'
+                  : observed?.status === 'denied'
+                    ? '未能使用公开搜索。'
+                    : prefs?.status === 'ok'
+                      ? `prefs:${prefs.result.timezone_id}`
+                      : '普通回答，未查询公网。';
+            calls = [
+              {
+                name: 'finish_goal',
+                arguments: JSON.stringify({
+                  status: completed ? 'completed' : 'blocked',
+                  outcomes: [
+                    {
+                      description: observed ? '查询公网来源' : '回答本轮消息',
+                      status: completed ? 'achieved' : 'blocked',
+                      receipt_refs: source && observation ? [observation.invocation_id] : [],
+                    },
+                  ],
+                  clarification: null,
+                  answer,
+                }),
+              },
+            ];
+          }
           sendModelSse(res, {
             message: {
               content: null,
-              tool_calls: [{ id: `web-${requests.length}`, type: 'function', function: call }],
+              tool_calls: calls.map((call, index) => ({
+                id: `web-${requests.length}-${index}`,
+                type: 'function',
+                function: call,
+              })),
             },
             usage: { total_tokens: 5 },
           });
@@ -767,7 +828,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
     }
   }, 30_000);
 
-  it('searches only an explicitly requested public topic and gives native the actual page and snippet-only fallback', async () => {
+  it('offers search on authorized plain messages and dispatches only a first, sole search choice', async () => {
     const socketRoot = await mkdtemp(join(tmpdir(), 'along-search-'));
     const socket = join(socketRoot, 'runner.sock');
     const originalSocket = process.env.BROWSER_RUNNER_SOCKET;
@@ -775,6 +836,8 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
     const originalSearch = process.env.WEB_SEARCH_URL;
     const sentQueries: string[] = [];
     const fetchedPages: unknown[] = [];
+    const pendingSearch = Promise.withResolvers<void>();
+    const releaseSearch = Promise.withResolvers<void>();
     const runner = Bun.serve({
       unix: socket,
       async fetch(request) {
@@ -807,7 +870,14 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
           ['locale', 'en'],
         ]);
         sentQueries.push(query);
-        if (query.includes(':websearchfailure')) return new Response(null, { status: 429 });
+        if (query === searchQueries.websearchfailure) return new Response(null, { status: 503 });
+        if (query === searchQueries.websearchcaptcha)
+          return Response.json({ results: [], unresponsive_engines: [['duckduckgo', 'CAPTCHA']] });
+        if (query === searchQueries.websearchempty) return Response.json({ results: [] });
+        if (query === searchQueries.websearchrevoked) {
+          pendingSearch.resolve();
+          await releaseSearch.promise;
+        }
         return Response.json({
           results: [
             { url: 'http://example.com/cleartext', title: 'Excluded', content: 'No' },
@@ -822,32 +892,87 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         });
       },
     });
-    process.env.WEB_SEARCH_URL = new URL('/search', search.url).href;
+    const endpoint = new URL('/search', search.url).href;
+    process.env.WEB_SEARCH_URL = endpoint;
     browserRunDriver = createRunDriver(database.pool);
     try {
       const { headers, conversationId, session } = await actor();
       const provider = (await listProviders(database.pool, session.userId)).items[0]!;
       const providerPath = `/api/v1/model-providers/${provider.id}`;
-      const id = randomUUID();
-      const payload = {
-        ...input(conversationId, id, 'websearch'),
-        authorization_revision: 'delegation/1',
-        raw_text: `nativeCase:${id}:websearch public topic`,
-        web_search: true,
-      };
-      expect((await post('/api/v1/conversations/messages', payload, headers)).status).toBe(403);
-      expect(sentQueries).toEqual([]);
-      await database.pool.query(
-        `UPDATE personal_bots SET config = jsonb_set(config, '{tool_ids}', config->'tool_ids' || '"browser_search_public_web"'::jsonb)
-         WHERE id = (SELECT bot_id FROM conversations WHERE id = $1)`,
-        [conversationId],
-      );
+      const messagePath = '/api/v1/conversations/messages';
+      async function setSearchGrants(...grants: string[]) {
+        await database.pool.query(
+          `UPDATE personal_bots SET config = jsonb_set(
+             config, '{tool_ids}', ((config->'tool_ids') - ARRAY[$2, $3, $4]::text[]) || $5::jsonb)
+           WHERE id = (SELECT bot_id FROM conversations WHERE id = $1)`,
+          [conversationId, searchTool, oldSearchGrant, searchGrant, JSON.stringify(grants)],
+        );
+      }
+      function searchMessage(kind: string, topic = '公开发布动态') {
+        const id = randomUUID();
+        return {
+          id,
+          payload: {
+            ...input(conversationId, id, kind),
+            authorization_revision: 'delegation/1',
+            raw_text: ` \tnativeCase:${id}:${kind} ${topic} \n`,
+          },
+        };
+      }
+      function toolNames(request: z.infer<typeof ModelBody> | undefined) {
+        return request?.tools?.map((tool) => tool.function.name) ?? [];
+      }
+      async function ordinaryMessage(
+        kind: string,
+        topic?: string,
+        files?: { name: string; text: string }[],
+      ) {
+        const { id, payload } = searchMessage(kind, topic);
+        const response = await post(messagePath, files ? { ...payload, files } : payload, headers);
+        expect(response.status).toBe(200);
+        expect(frames(await response.text()).at(-1)).toMatchObject({
+          type: 'thread.completed',
+          payload: { goal_result: { status: 'completed', answer: '普通回答，未查询公网。' } },
+        });
+        const names = toolNames(modelRequests.get(id)?.[0]);
+        expect(names).toContain('get_user_prefs');
+        expect(names).not.toContain(searchGrant);
+        expect(names).not.toContain('browser_read_public_page');
+        expect(names.includes(searchTool)).toBe(kind === 'websearchchat');
+        expect(sentQueries).toEqual([]);
+        return payload.raw_text.trim();
+      }
+
+      await ordinaryMessage('websearchnogrant');
+      await setSearchGrants(searchTool);
+      await ordinaryMessage('websearchlegacygrant');
+      await setSearchGrants(oldSearchGrant);
+      await ordinaryMessage('websearchpreviousgrant');
+      await setSearchGrants(searchGrant);
       delete process.env.WEB_SEARCH_URL;
-      const unconfigured = await post('/api/v1/conversations/messages', payload, headers);
-      expect(unconfigured.status).toBe(503);
-      expect(await unconfigured.json()).toMatchObject({ error: { code: 'NOT_READY' } });
+      await ordinaryMessage('websearchnoendpoint');
+      process.env.WEB_SEARCH_URL = endpoint;
+      delete process.env.BROWSER_RUNNER_SOCKET;
+      await ordinaryMessage('websearchnosocket');
+      process.env.BROWSER_RUNNER_SOCKET = socket;
+      await ordinaryMessage('websearchattachment', '请阅读私有附件', [
+        { name: 'private.txt', text: 'Private file' },
+      ]);
+      await ordinaryMessage('websearchlink', browserUrl);
+      const privateHistory = await ordinaryMessage(
+        'websearchchat',
+        '正在讨论 AI 新模型发布。这是我的私人草稿',
+      );
+
+      const { id, payload } = searchMessage(
+        'websearch',
+        '那就上个月的。' + ' '.repeat(100) + '请附来源。',
+      );
+      const legacy = await post(messagePath, { ...payload, web_search: true }, headers);
+      expect(legacy.status).toBe(400);
+      expect(await legacy.json()).toMatchObject({ error: { code: 'VALIDATION_ERROR' } });
+      expect(modelRequests.has(id)).toBe(false);
       expect(sentQueries).toEqual([]);
-      process.env.WEB_SEARCH_URL = new URL('/search', search.url).href;
       const configured = await post(
         `${providerPath}/actions/update`,
         {
@@ -875,45 +1000,22 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
           },
         },
       });
-      const tooLong = await post(
-        '/api/v1/conversations/messages',
-        { ...payload, raw_text: '界'.repeat(129) },
-        headers,
-      );
-      expect(tooLong.status).toBe(400);
-      expect(sentQueries).toEqual([]);
-      const priorId = randomUUID();
-      const history = await post(
-        '/api/v1/conversations/messages',
-        {
-          ...input(conversationId, priorId, 'read'),
-          raw_text: `nativeCase:${priorId}:read private history`,
-          authorization_revision: 'delegation/1',
-        },
-        headers,
-      );
-      expect(history.status).toBe(200);
-      await history.text();
-      expect(sentQueries).toEqual([]);
-      const response = await post('/api/v1/conversations/messages', payload, headers);
+      const response = await post(messagePath, payload, headers);
       expect(response.status).toBe(200);
-      const terminal = frames(await response.text()).at(-1);
-      expect(terminal).toMatchObject({
-        type: 'thread.completed',
-        payload: {
-          goal_result: {
-            status: 'completed',
-            answer: 'A fact present only in the page. [来源](https://example.com/final)',
-          },
-        },
-      });
+      const text = await response.text();
       const calls = modelRequests.get(id)!;
+      expect(calls).toHaveLength(2);
       expect(calls[0]?.max_tokens).toBe(384);
-      expect(calls[0]?.tools?.map((tool) => tool.function.name).sort()).toEqual([
-        'browser_search_public_web',
-        'finish_goal',
-      ]);
-      expect(findModelObservation(calls[1]!.messages, searchObservation)?.result).toMatchObject({
+      expect(toolNames(calls[0])).toEqual(
+        expect.arrayContaining([searchTool, 'get_user_prefs', 'finish_goal']),
+      );
+      expect(toolNames(calls[0])).not.toContain(searchGrant);
+      expect(calls[0]?.messages.some((message) => message.content?.includes(privateHistory))).toBe(
+        true,
+      );
+      expect(toolNames(calls[1])).toEqual(['finish_goal']);
+      const observation = findModelObservation(calls[1]!.messages, searchObservation);
+      expect(observation?.result).toMatchObject({
         status: 'ok',
         result: {
           items: [
@@ -925,10 +1027,70 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
           ],
         },
       });
-      expect(sentQueries).toEqual([payload.raw_text]);
-      expect(fetchedPages).toEqual(['https://example.com/a', 'https://example.com/b']);
-      const changed = { ...payload, web_search: undefined };
-      expect((await post('/api/v1/conversations/messages', changed, headers)).status).toBe(409);
+      expect(frames(text).at(-1)).toMatchObject({
+        type: 'thread.completed',
+        payload: {
+          goal_result: {
+            status: 'completed',
+            outcomes: [{ status: 'achieved', receipt_refs: [observation!.invocation_id] }],
+            answer: 'A fact present only in the page. [来源](https://example.com/final)',
+          },
+        },
+      });
+      const successfulQuery = releaseQuery;
+      expect(sentQueries).toEqual([successfulQuery]);
+      const readPages = ['https://example.com/a', 'https://example.com/b'];
+      expect(fetchedPages).toEqual(readPages);
+
+      await setSearchGrants();
+      const replay = await post(messagePath, payload, headers);
+      expect(replay.status).toBe(200);
+      expect(await replay.text()).toBe(text);
+      expect((await post(messagePath, { ...payload, raw_text: 'changed' }, headers)).status).toBe(
+        409,
+      );
+      expect(modelCalls.get(id)).toBe(2);
+      expect(sentQueries).toEqual([successfulQuery]);
+      expect(fetchedPages).toEqual(readPages);
+      await setSearchGrants(searchGrant);
+
+      for (const kind of ['websearchmixed', 'websearchlate']) {
+        const scenario = searchMessage(kind);
+        const ordinary = await post(messagePath, scenario.payload, headers);
+        expect(ordinary.status).toBe(200);
+        const events = frames(await ordinary.text());
+        const late = kind === 'websearchlate';
+        expect(events.at(-1)).toMatchObject({
+          type: 'thread.completed',
+          payload: {
+            goal_result: {
+              status: 'completed',
+              answer: late ? 'prefs:Europe/London' : '普通回答，未查询公网。',
+            },
+          },
+        });
+        const requests = modelRequests.get(scenario.id)!;
+        expect(requests).toHaveLength(late ? 3 : 2);
+        expect(toolNames(requests[0])).toEqual(
+          expect.arrayContaining([searchTool, 'get_user_prefs']),
+        );
+        if (late) {
+          for (const request of requests.slice(1))
+            expect(toolNames(request)).not.toContain(searchTool);
+          expect(findModelObservation(requests[1]!.messages, PrefsObservation)).toMatchObject({
+            result: { status: 'ok', result: { kind: 'prefs', timezone_id: 'Europe/London' } },
+          });
+        }
+        expect(
+          (
+            await database.pool.query('SELECT tool_id FROM tool_invocations WHERE run_id=$1', [
+              started(events).run_id,
+            ])
+          ).rows,
+        ).toEqual(late ? [{ tool_id: 'get_user_prefs' }] : []);
+        expect(sentQueries).toEqual([successfulQuery]);
+        expect(fetchedPages).toEqual(readPages);
+      }
 
       const cleared = await post(
         `${providerPath}/actions/update`,
@@ -937,19 +1099,89 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
       );
       expect(cleared.status).toBe(200);
       expect(await cleared.json()).toMatchObject({ data: { has_api_key: false } });
-      const failedId = randomUUID();
-      const failurePayload = { ...payload, ...input(conversationId, failedId, 'websearchfailure') };
-      const failure = await post('/api/v1/conversations/messages', failurePayload, headers);
-      expect(frames(await failure.text()).at(-1)).toMatchObject({
+      const sent = [successfulQuery];
+      for (const scenario of [
+        {
+          kind: 'websearchfailure',
+          outcome: { status: 'failed', error: { code: 'WEB_SEARCH_UNAVAILABLE' } },
+          answer: '搜索服务不可用，未能核实公开来源。',
+        },
+        {
+          kind: 'websearchcaptcha',
+          outcome: { status: 'failed', error: { code: 'WEB_SEARCH_UNAVAILABLE' } },
+          answer: '搜索来源要求验证，此次未查成。',
+        },
+        {
+          kind: 'websearchempty',
+          outcome: { status: 'ok', result: { kind: searchTool, items: [] } },
+          answer: '没有找到公开来源。',
+        },
+      ]) {
+        const message = searchMessage(scenario.kind);
+        const result = await post(messagePath, message.payload, headers);
+        expect(result.status).toBe(200);
+        const events = frames(await result.text());
+        expect(events.at(-1)).toMatchObject({
+          type: 'thread.completed',
+          payload: { goal_result: { status: 'blocked', answer: scenario.answer } },
+        });
+        const requests = modelRequests.get(message.id)!;
+        const empty = scenario.kind === 'websearchempty';
+        expect(requests).toHaveLength(empty ? 3 : 2);
+        for (const request of requests.slice(1))
+          expect(toolNames(request)).toEqual(['finish_goal']);
+        expect(
+          findModelObservation(requests[1]!.messages, searchObservation)?.result,
+        ).toMatchObject(scenario.outcome);
+        expect(
+          (
+            await database.pool.query('SELECT tool_id FROM tool_invocations WHERE run_id=$1', [
+              started(events).run_id,
+            ])
+          ).rows,
+        ).toEqual([{ tool_id: searchTool }]);
+        sent.push(searchQueries[scenario.kind]!);
+        expect(sentQueries).toEqual(sent);
+        expect(fetchedPages).toEqual(readPages);
+      }
+
+      const revoked = searchMessage('websearchrevoked');
+      const inFlight = await post(messagePath, revoked.payload, headers);
+      expect(inFlight.status).toBe(200);
+      const resultText = inFlight.text();
+      try {
+        await Promise.race([
+          pendingSearch.promise,
+          resultText.then(() => {
+            throw new Error('run ended before dispatching the gated search');
+          }),
+        ]);
+        await setSearchGrants();
+      } finally {
+        releaseSearch.resolve();
+      }
+      const revokedEvents = frames(await resultText);
+      expect(revokedEvents.at(-1)).toMatchObject({
         type: 'thread.completed',
-        payload: { goal_result: { status: 'blocked' } },
+        payload: { goal_result: { status: 'blocked', answer: '未能使用公开搜索。' } },
       });
+      const revokedRequests = modelRequests.get(revoked.id)!;
+      expect(toolNames(revokedRequests[1])).toEqual(['finish_goal']);
       expect(
-        findModelObservation(modelRequests.get(failedId)![1]!.messages, searchObservation)?.result,
-      ).toMatchObject({ status: 'failed', error: { code: 'WEB_SEARCH_UNAVAILABLE' } });
-      expect(sentQueries).toEqual([payload.raw_text, failurePayload.raw_text]);
-      expect(fetchedPages).toEqual(['https://example.com/a', 'https://example.com/b']);
+        findModelObservation(revokedRequests[1]!.messages, searchObservation)?.result.status,
+      ).toBe('denied');
+      expect(
+        (
+          await database.pool.query(
+            'SELECT tool_id, outcome_kind FROM tool_invocations WHERE run_id=$1',
+            [started(revokedEvents).run_id],
+          )
+        ).rows,
+      ).toEqual([{ tool_id: searchTool, outcome_kind: 'denied' }]);
+      expect(sentQueries).toEqual([...sent, searchQueries.websearchrevoked]);
+      expect(fetchedPages).toEqual(readPages);
     } finally {
+      releaseSearch.resolve();
       await browserRunDriver.shutdown();
       browserRunDriver = undefined;
       if (originalSearch === undefined) delete process.env.WEB_SEARCH_URL;

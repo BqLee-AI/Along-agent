@@ -133,7 +133,8 @@ extend Harness {
             if (name == "remember_memory" || name == "recall_memories") { require(pipe.protocol != "harness/v6") }
             if (name == "feishu_docx_read" || name == "learn_docs_search") { require(delegated) }
             let publicBrowser = name == "browser_read_public_page" || name == "browser_search_public_web"
-            if (publicBrowser) { require(delegated && pipe.protocol == "harness/v8" && definitions.size() == 1) }
+            if (publicBrowser) { require(delegated && pipe.protocol == "harness/v8") }
+            if (name == "browser_read_public_page") { require(definitions.size() == 1) }
             require(delegated || (name != "create_reminder" && name != "get_task" && name != "cancel_reminder" && name != "workspace_replace" && name != "workspace_create"))
             if (delegated) {
                 let workspaceRead = name == "workspace_list" || name == "workspace_grep" || name == "workspace_read"

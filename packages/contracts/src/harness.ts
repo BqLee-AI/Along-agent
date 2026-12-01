@@ -276,10 +276,22 @@ export const BrowserReadPublicPagePayloadSchema = PublicWebPageSchema.extend({
 });
 export type BrowserReadPublicPagePayload = z.infer<typeof BrowserReadPublicPagePayloadSchema>;
 
+export const CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT = 'browser_search_public_web_contextual';
+
 export const PublicWebSearchQuerySchema = z
   .string()
+  .regex(
+    /^[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u061C\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]*$/u,
+  )
   .trim()
-  .regex(/^[^\uD800-\uDFFF]{1,128}$/u);
+  .regex(/^.{1,128}$/u)
+  .refine(
+    (value) =>
+      !/(?:[a-z][a-z\d+.-]*:[\\/]{2}|\b(?:data|file|javascript|mailto):|\bwww\.)/i.test(value) &&
+      !/\b(?:[\w-]+\.)+[a-z]{2,}(?=[:/?#])/i.test(value) &&
+      !/^(?:[\w-]+\.)+(?:[a-z]{2,}|xn--[\w-]+)\.?$/i.test(value) &&
+      !/[\w.+-]+@[\w.-]+\.[a-z]{2,}/i.test(value),
+  );
 export const BrowserSearchPublicWebPayloadSchema = z
   .object({
     kind: z.literal('browser_search_public_web'),

@@ -5,7 +5,6 @@ import {
   chatMessageLimit,
   encodeChatMessage,
   ModelSelectionSchema,
-  PublicWebSearchQuerySchema,
   SkillSelectionSchema,
   workspaceSummarySchema,
 } from '@along/contracts';
@@ -25,7 +24,6 @@ export const SendMessageBodySchema = z
     raw_text: z.string().min(1).max(chatMessageLimit),
     files: ChatFilesSchema.optional(),
     news_edition_id: z.string().uuid().optional(),
-    web_search: z.literal(true).optional(),
     skill: SkillSelectionSchema.transform(({ id, revision }) => ({
       id: id.toLowerCase(),
       revision,
@@ -39,23 +37,6 @@ export const SendMessageBodySchema = z
     client_sent_at: z.string().max(100).optional(),
   })
   .strict()
-  .refine(
-    (input) =>
-      !input.web_search ||
-      (input.execution === 'harness' &&
-        input.authorization_revision === 'delegation/1' &&
-        !input.files &&
-        !input.workspace_id &&
-        !input.workspace_ids &&
-        !input.news_edition_id &&
-        !input.card_ref &&
-        !input.clarification_of_run_id &&
-        PublicWebSearchQuerySchema.safeParse(input.raw_text).success),
-    {
-      message: 'web search requires a standalone public query of 1–128 characters',
-      path: ['web_search'],
-    },
-  )
   .refine((input) => !input.skill || input.execution === 'harness', {
     message: 'skill requires harness execution',
     path: ['skill'],

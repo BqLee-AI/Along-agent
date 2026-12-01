@@ -1,6 +1,5 @@
 import {
   BrowserSearchPublicWebPayloadSchema,
-  PublicWebSearchQuerySchema,
   type BrowserSearchPublicWebPayload,
 } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
@@ -37,12 +36,14 @@ function fitUtf8(value: string, limit: number): string {
 }
 
 export function invokeBrowserSearch(pool: Pool, ctx: ToolContext, input: InvocationInput) {
+  const args = TOOL_INPUT_SCHEMAS[toolId].safeParse(input.args);
+  const socket = process.env.BROWSER_RUNNER_SOCKET;
+  const endpoint = webSearchEndpoint();
   async function authorized(client: PoolClient): Promise<boolean> {
     return (
       ctx.authorizationRevision === 'delegation/1' &&
       !ctx.feishuDocx &&
-      ctx.allowlist.length === 1 &&
-      ctx.allowlist[0] === toolId &&
+      ctx.allowlist.includes(toolId) &&
       !ctx.signal?.aborted &&
       (await lockToolRunBinding(client, ctx)).canExecute &&
       botScopeAllows(await lockRunBotScope(client, ctx), toolId) &&
@@ -54,27 +55,20 @@ export function invokeBrowserSearch(pool: Pool, ctx: ToolContext, input: Invocat
     ctx,
     input,
     async () => {
-      const query = PublicWebSearchQuerySchema.safeParse(ctx.browserInputText);
-      if (!query.success || !TOOL_INPUT_SCHEMAS[toolId].safeParse(input.args).success) {
+      if (!args.success) {
         return {
           status: 'denied',
           error: {
             code: 'TOOL_INPUT_INVALID',
-            message: '网页搜索只使用本轮提交的查询，不接收工具参数。',
+            message: '网页搜索只接收 1–128 个字符的公开搜索词，不接受链接或其他参数。',
           },
         };
       }
-      const socket = process.env.BROWSER_RUNNER_SOCKET;
-      const endpoint = webSearchEndpoint();
       if (!socket || !endpoint) return unavailable;
+      // Start the request while the live authorization locks hold, then await it outside.
       const dispatch = await withRunTransaction(pool, ctx.ownership, async (client) => {
-        if (!(await authorized(client))) return null;
-        const prior = await client.query(
-          `SELECT 1 FROM tool_invocations WHERE run_id = $1 AND tool_id = $2 AND invocation_id <> $3 AND state = 'completed' LIMIT 1`,
-          [ctx.runId, toolId, input.invocationId],
-        );
-        if (prior.rowCount) return null;
-        return { result: searchPublicWeb(endpoint, query.data, ctx.signal) };
+        if (!(await authorized(client)) || ctx.signal?.aborted) return null;
+        return { result: searchPublicWeb(endpoint, args.data.query, ctx.signal) };
       });
       if (!dispatch) return denied;
       const response = await dispatch.result;

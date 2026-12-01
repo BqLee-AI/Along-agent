@@ -20,6 +20,7 @@ export {
   LearnDocsSearchPayloadSchema,
   BrowserReadPublicPagePayloadSchema,
   BrowserSearchPublicWebPayloadSchema,
+  CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT,
   PublicWebSearchQuerySchema,
   LearnDocsQuerySchema,
   HarnessToolResultSchema,
