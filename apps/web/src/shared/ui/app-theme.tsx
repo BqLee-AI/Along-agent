@@ -4,7 +4,6 @@ import { createContext, useCallback, useContext, useMemo, useRef, useState } fro
 import type { ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { defineTheme, LumenProvider } from '@lorelum/lumen-ui/themes';
-import { domAnimation, LazyMotion, MotionConfig } from 'motion/react';
 import { THEME_COOKIE, type ThemeMode } from './theme-mode';
 
 interface ThemeControl {
@@ -125,9 +124,7 @@ export function AppTheme({
         mode={mode}
         className="min-h-dvh bg-background text-foreground"
       >
-        <LazyMotion features={domAnimation}>
-          <MotionConfig reducedMotion="user">{children}</MotionConfig>
-        </LazyMotion>
+        {children}
       </LumenProvider>
     </ThemeControlContext>
   );

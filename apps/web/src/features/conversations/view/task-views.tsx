@@ -24,7 +24,6 @@ import { Alert } from '@lorelum/lumen-ui/components/alert';
 import { Dialog } from '@lorelum/lumen-ui/components/dialog';
 import { Select } from '@lorelum/lumen-ui/components/select';
 import { Radio } from '@lorelum/lumen-ui/components/radio';
-import { AnimatePresence, m, useReducedMotion } from 'motion/react';
 import { ErrorNotice } from '@/shared/ui/page';
 import {
   runStatusLabel,
@@ -494,7 +493,6 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
   const showPreviousSkill =
     skillValue !== '' &&
     !selectableSkills.some(({ id, revision }) => `${id}:${revision}` === skillValue);
-  const reduceMotion = useReducedMotion();
   const command = compactCommand(task.input);
   const allowed = command
     ? task.compactAvailable
@@ -534,13 +532,11 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
           void task.addFiles(files);
         }}
       />
-      <AnimatePresence initial={false}>
-        {task.fileError ? (
-          <m.div exit={{ opacity: 0 }} transition={{ duration: reduceMotion ? 0 : 0.18 }}>
-            <ErrorNotice message={task.fileError.message} />
-          </m.div>
-        ) : null}
-      </AnimatePresence>
+      {task.fileError ? (
+        <div className="along-feedback">
+          <ErrorNotice message={task.fileError.message} />
+        </div>
+      ) : null}
       {task.error ? (
         <div id="task-form-error" className="along-feedback">
           <ErrorNotice message={task.error} />

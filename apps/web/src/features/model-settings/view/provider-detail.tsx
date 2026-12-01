@@ -9,12 +9,10 @@ import {
   EyeOff,
   FlaskConical,
   LoaderCircle,
-  KeyRound,
   Minus,
   Plus,
   RefreshCw,
   RotateCcw,
-  Save,
   Settings2,
   Trash2,
 } from 'lucide-react';
@@ -77,42 +75,39 @@ function ModelList({ provider, vm }: { provider: Provider; vm: Vm }) {
           </Select.Content>
         </Select>
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-sm leading-5 font-semibold">模型</h3>
         <span className="text-xs text-muted-foreground">{provider.models.length}</span>
-        <div className="ml-auto flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-2 @md/workspace:ml-auto">
           <Button
             type="button"
             variant="glass"
             color="default"
-            size="icon"
-            aria-label="同步模型"
-            title="同步模型"
             disabled={vm.working || !isConfigured(provider)}
             onClick={() => void vm.syncModels()}
           >
             <RefreshCw
-              className={`size-4 ${vm.busy === 'syncing' ? 'animate-spin' : ''}`}
+              className={`size-4 ${vm.busy === 'syncing' ? 'along-spinner' : ''}`}
               aria-hidden="true"
             />
+            同步模型
           </Button>
           <Button
             type="button"
             variant="glass"
             color="default"
-            size="icon"
-            aria-label="手动添加模型"
             aria-haspopup="dialog"
             disabled={vm.working}
             onClick={() => setPanel({ modelId: null })}
           >
             <Plus className="size-4" aria-hidden="true" />
+            手动添加模型
           </Button>
         </div>
       </div>
 
       {groups.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-border px-3 py-6 text-center text-[13px] leading-5 text-muted-foreground">
+        <p className="along-feedback rounded-lg border border-dashed border-border px-3 py-6 text-center text-[13px] leading-5 text-muted-foreground">
           还没有模型。
           {isConfigured(provider) ? '点“同步模型”，或手动添加模型 ID。' : '先保存 baseURL。'}
         </p>
@@ -125,11 +120,11 @@ function ModelList({ provider, vm }: { provider: Provider; vm: Vm }) {
                 <button
                   type="button"
                   aria-expanded={!folded}
-                  className="flex h-8 w-full items-center gap-1.5 rounded-md px-2 text-left text-[13px] font-medium"
+                  className="along-control flex h-8 w-full items-center gap-1.5 rounded-md px-2 text-left text-[13px] font-medium hover:bg-foreground/5"
                   onClick={() => setClosed((all) => ({ ...all, [group]: !folded }))}
                 >
                   <ChevronDown
-                    className={`size-4 text-muted-foreground transition-transform ${folded ? '-rotate-90' : ''}`}
+                    className={`size-4 text-muted-foreground ${folded ? '-rotate-90' : ''}`}
                     aria-hidden="true"
                   />
                   {group}
@@ -167,7 +162,7 @@ function ModelList({ provider, vm }: { provider: Provider; vm: Vm }) {
                               onClick={() => void vm.runModelTest(id)}
                             >
                               {test?.kind === 'testing' ? (
-                                <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+                                <LoaderCircle className="along-spinner size-4" aria-hidden="true" />
                               ) : (
                                 <FlaskConical className="size-4" aria-hidden="true" />
                               )}
@@ -277,53 +272,33 @@ function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm })
 
   return (
     <div className="min-w-0 flex-1 space-y-6" aria-busy={vm.working}>
-      <div className="flex items-center gap-2 pr-10">
-        <h2 className="min-w-0 truncate text-base leading-6 font-semibold">{provider.name}</h2>
+      <div className="along-reveal flex flex-wrap items-center gap-2">
+        <h2 tabIndex={-1} className="min-w-0 wrap-anywhere text-base leading-6 font-semibold">
+          {provider.name}
+        </h2>
         <Badge variant="glass">{configured ? '已配置' : '未配置'}</Badge>
-        <Button
-          type="button"
-          className="ml-auto"
-          variant="clear"
-          color="danger"
-          size="icon"
-          aria-label="删除接入"
-          title="删除接入"
-          disabled={vm.working}
-          onClick={() => {
-            if (
-              window.confirm(
-                '删除该接入？依赖它的运行后续可能无法调用；已发送的数据和已接受的效果不能撤回。',
-              )
-            )
-              void vm.deleteProvider();
-          }}
-        >
-          <Trash2 className="size-4" aria-hidden="true" />
-        </Button>
-        <Switch
-          className="shrink-0"
-          color="success"
-          aria-label={`启用 ${provider.name}`}
-          checked={provider.enabled}
-          disabled={vm.working}
-          onCheckedChange={(checked) => void vm.setEnabled(checked)}
-        />
+        <Label className="ml-auto flex items-center gap-2 whitespace-nowrap text-sm">
+          启用接入
+          <Switch
+            className="shrink-0"
+            color="success"
+            aria-label={`启用 ${provider.name}`}
+            checked={provider.enabled}
+            disabled={vm.working}
+            onCheckedChange={(checked) => void vm.setEnabled(checked)}
+          />
+        </Label>
       </div>
 
-      {!configured ? (
-        <p className="text-[13px] leading-5 text-muted-foreground">
-          配置 baseURL 后可同步模型，也可使用不需要密钥的端点。
-        </p>
-      ) : null}
-
       <form
-        className="space-y-5"
+        className="space-y-4 rounded-xl border border-separator p-4"
         noValidate
         onSubmit={(event) => {
           event.preventDefault();
           void vm.save();
         }}
       >
+        <h3 className="text-sm font-semibold">连接配置</h3>
         <div className="space-y-1.5">
           <Label htmlFor="provider-api-key">API 密钥</Label>
           <div className="flex gap-2">
@@ -363,49 +338,12 @@ function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm })
                 )}
               </Button>
             </div>
-            <Button
-              type="button"
-              variant="glass"
-              color="default"
-              size="icon"
-              aria-label={vm.connectionTest.kind === 'testing' ? '检测服务商中' : '检测服务商连接'}
-              title="检测服务商连接"
-              disabled={vm.working}
-              onClick={() => void vm.runTest()}
-            >
-              {vm.connectionTest.kind === 'testing' ? (
-                <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <Activity className="size-4" aria-hidden="true" />
-              )}
-            </Button>
-            {provider.hasApiKey ? (
-              <Button
-                type="button"
-                variant="clear"
-                color="danger"
-                size="icon"
-                aria-label="清除密钥"
-                title="清除密钥"
-                disabled={vm.working}
-                onClick={() => {
-                  if (window.confirm('清除密钥会使使用旧密钥的运行无法继续调用模型。确定清除？'))
-                    void vm.clearKey();
-                }}
-              >
-                {vm.busy === 'clearing' ? (
-                  <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
-                ) : (
-                  <KeyRound className="size-4" aria-hidden="true" />
-                )}
-              </Button>
-            ) : null}
           </div>
           <FieldError id="provider-api-key-error" message={vm.errors.apiKey} />
         </div>
 
         <div className="space-y-1.5">
-          <Label htmlFor="provider-api-host">baseURL</Label>
+          <Label htmlFor="provider-api-host">服务地址（baseURL）</Label>
           <Input
             id="provider-api-host"
             type="url"
@@ -421,6 +359,11 @@ function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm })
             onChange={(event) => vm.edit('apiHost', event.target.value)}
           />
           <FieldError id="provider-api-host-error" message={vm.errors.apiHost} />
+          {!configured ? (
+            <p className="text-xs leading-5 text-muted-foreground">
+              保存服务地址后可同步模型。无需密钥的端点可将密钥留空。
+            </p>
+          ) : null}
         </div>
 
         <div className="space-y-2" aria-live="polite">
@@ -428,46 +371,87 @@ function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm })
             <ErrorNotice message={`没有完成：${vm.notice.message}`} />
           ) : null}
           {vm.notice?.kind === 'ok' ? (
-            <p className="flex items-center gap-1.5 text-[13px] leading-5 text-success">
+            <p className="along-feedback flex items-center gap-1.5 text-[13px] leading-5 text-success">
               <CheckCircle2 className="size-4" aria-hidden="true" />
               {vm.notice.message}
             </p>
           ) : null}
         </div>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" variant="solid" disabled={vm.working || !vm.dirty}>
+            {vm.busy === 'saving' ? '正在保存…' : '保存配置'}
+          </Button>
+          <Button
+            type="button"
+            variant="glass"
+            color="default"
+            disabled={vm.working}
+            onClick={() => void vm.runTest()}
+          >
+            {vm.connectionTest.kind === 'testing' ? (
+              <LoaderCircle className="along-spinner size-4" aria-hidden="true" />
+            ) : (
+              <Activity className="size-4" aria-hidden="true" />
+            )}
+            检测连接
+          </Button>
           {vm.dirty ? (
-            <>
-              <Button
-                type="submit"
-                variant="solid"
-                size="icon"
-                aria-label="保存"
-                title="保存"
-                disabled={vm.working}
-              >
-                {vm.busy === 'saving' ? (
-                  <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Save className="size-4" aria-hidden="true" />
-                )}
-              </Button>
-              <Button
-                type="button"
-                variant="glass"
-                color="default"
-                size="icon"
-                aria-label="还原修改"
-                title="还原修改"
-                disabled={vm.working}
-                onClick={vm.reset}
-              >
-                <RotateCcw className="size-4" aria-hidden="true" />
-              </Button>
-            </>
+            <Button
+              type="button"
+              variant="clear"
+              color="default"
+              disabled={vm.working}
+              onClick={vm.reset}
+            >
+              <RotateCcw className="size-4" aria-hidden="true" />
+              还原修改
+            </Button>
           ) : null}
         </div>
       </form>
+
+      <details className="along-disclosure rounded-xl border border-separator px-4">
+        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">
+          密钥与接入管理
+        </summary>
+        <div className="flex flex-wrap gap-2 border-t border-separator py-3">
+          {provider.hasApiKey ? (
+            <Button
+              type="button"
+              variant="clear"
+              color="danger"
+              disabled={vm.working}
+              onClick={() => {
+                if (window.confirm('清除密钥会使使用旧密钥的运行无法继续调用模型。确定清除？'))
+                  void vm.clearKey();
+              }}
+            >
+              {vm.busy === 'clearing' ? (
+                <LoaderCircle className="along-spinner size-4" aria-hidden="true" />
+              ) : null}
+              清除密钥
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            variant="clear"
+            color="danger"
+            disabled={vm.working}
+            onClick={() => {
+              if (
+                window.confirm(
+                  '删除该接入？依赖它的运行后续可能无法调用；已发送的数据和已接受的效果不能撤回。',
+                )
+              )
+                void vm.deleteProvider();
+            }}
+          >
+            <Trash2 className="size-4" aria-hidden="true" />
+            删除接入
+          </Button>
+        </div>
+      </details>
 
       <ModelList key={provider.id} provider={provider} vm={vm} />
     </div>

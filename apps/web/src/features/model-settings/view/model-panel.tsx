@@ -2,7 +2,6 @@
 
 import { useState } from 'react';
 import { Boxes } from 'lucide-react';
-import { m, useReducedMotion } from 'motion/react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Dialog } from '@lorelum/lumen-ui/components/dialog';
 import { Input } from '@lorelum/lumen-ui/components/input';
@@ -86,7 +85,6 @@ export function ModelPanel({
   );
   const [imageInput, setImageInput] = useState(savedParameters?.image_input ?? null);
   const [submitted, setSubmitted] = useState(false);
-  const reducedMotion = useReducedMotion();
   const idError = submitted && !modelId ? validateModelId(id, provider) : null;
   const contextLimit = parseTokenLimit(windowTokens);
   const outputLimit = parseTokenLimit(outputTokens);
@@ -161,12 +159,7 @@ export function ModelPanel({
           }}
         >
           <Dialog.Body className="space-y-4">
-            <m.div
-              initial={reducedMotion ? false : { opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.24, ease: 'easeOut' }}
-              className="space-y-1.5"
-            >
+            <div className="space-y-1.5">
               <Label htmlFor="model-panel-id">模型 ID</Label>
               <Input
                 id="model-panel-id"
@@ -181,17 +174,12 @@ export function ModelPanel({
                 placeholder="例如 vendor/model-name"
               />
               {idError ? (
-                <p id="model-panel-id-error" className="text-sm text-destructive">
+                <p id="model-panel-id-error" className="along-feedback text-sm text-destructive">
                   {idError}
                 </p>
               ) : null}
-            </m.div>
-            <m.div
-              initial={reducedMotion ? false : { opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.24, delay: reducedMotion ? 0 : 0.05, ease: 'easeOut' }}
-              className="space-y-1.5"
-            >
+            </div>
+            <div className="space-y-1.5">
               <h3 className="text-sm font-medium">高级设置</h3>
               {tokenFields.map((field) => {
                 const invalid = submitted && field.limit === undefined;
@@ -219,7 +207,7 @@ export function ModelPanel({
                   </div>
                 );
               })}
-            </m.div>
+            </div>
             <div className="space-y-1.5">
               <h3 className="text-sm font-medium">输入与输出</h3>
               <p className="text-xs text-muted-foreground">Along 支持文本输入与文本输出。</p>
