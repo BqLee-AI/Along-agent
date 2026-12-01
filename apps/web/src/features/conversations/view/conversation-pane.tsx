@@ -3,7 +3,7 @@
 import { useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import Link from '@/shell/view/workspace-link';
-import { ArrowDown, Bell, MessageSquareText } from 'lucide-react';
+import { ArrowDown, Bell } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import type { TaskIntent } from '../model/task';
 import type { PersonalBot } from '../model/personal-bot';
@@ -95,7 +95,7 @@ export default function ConversationPane({
       }}
     >
       {fileDrag && !task.active && !task.webSearch && !creatingConversation ? (
-        <div className="pointer-events-none absolute inset-2 z-20 grid place-items-center rounded-xl border-2 border-dashed border-brand-ink bg-background/85 font-medium text-foreground">
+        <div className="along-feedback pointer-events-none absolute inset-2 z-20 grid place-items-center rounded-xl border-2 border-dashed border-brand-ink bg-background/85 font-medium text-foreground">
           松开以添加文件
         </div>
       ) : null}
@@ -129,34 +129,20 @@ export default function ConversationPane({
                       {bot.config.introduction}
                     </p>
                   ) : null}
-                  <div className="relative flex flex-wrap items-center justify-center gap-2">
-                    {[
-                      {
-                        intent: 'chat',
-                        title: '梳理一个想法',
-                        input: '我想和你一起梳理一个想法。',
-                        icon: MessageSquareText,
-                      },
-                      { intent: 'reminder', title: '安排提醒', input: '', icon: Bell },
-                    ]
-                      .filter(({ intent }) => intent === 'chat' || task.reminderAllowed)
-                      .map(({ intent, title, input, icon: Icon }) => (
-                        <button
-                          key={intent}
-                          type="button"
-                          className="inline-flex h-9 items-center gap-2 rounded-full border-0 bg-transparent px-4 text-sm text-foreground/80 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50 motion-reduce:transition-none max-lg:min-h-11"
-                          disabled={task.active || creatingConversation}
-                          onClick={() => {
-                            task.setIntent(intent as TaskIntent);
-                            if (input && !task.input.trim()) task.setInput(input);
-                            focusComposer();
-                          }}
-                        >
-                          <Icon className="size-4 shrink-0 text-brand-ink" aria-hidden="true" />
-                          {title}
-                        </button>
-                      ))}
-                  </div>
+                  {task.reminderAllowed ? (
+                    <button
+                      type="button"
+                      className="along-control inline-flex h-9 items-center gap-2 rounded-full border-0 bg-transparent px-4 text-sm text-foreground/80 hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50 max-lg:min-h-11"
+                      disabled={task.active || creatingConversation}
+                      onClick={() => {
+                        task.setIntent('reminder');
+                        focusComposer();
+                      }}
+                    >
+                      <Bell className="size-4 shrink-0 text-brand-ink" aria-hidden="true" />
+                      安排提醒
+                    </button>
+                  ) : null}
                 </div>
               ) : null}
               {task.messages.length ? (
@@ -172,6 +158,7 @@ export default function ConversationPane({
                       <MessageRow
                         key={message.message_id}
                         message={message}
+                        botId={bot.id}
                         run={run}
                         facts={runId ? task.transcript.get(runId) : undefined}
                       />
@@ -180,12 +167,16 @@ export default function ConversationPane({
                 </ol>
               ) : null}
               {task.reading && !task.messages.length ? (
-                <p role="status" className="text-sm leading-[22px] text-secondary-foreground">
+                <p
+                  role="status"
+                  className="along-feedback text-sm leading-[22px] text-secondary-foreground"
+                >
                   正在读取会话…
                 </p>
               ) : null}
               {task.liveReply ? (
                 <StreamingMessage
+                  botId={bot.id}
                   run={currentRun ?? (selected ? runsById.get(selected.runId) : undefined)}
                   facts={transcript ?? undefined}
                   original={task.liveOriginal}
@@ -225,7 +216,7 @@ export default function ConversationPane({
           </div>
         </div>
         {scroll.showLatest ? (
-          <div className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center">
+          <div className="along-feedback pointer-events-none absolute inset-x-0 bottom-4 flex justify-center">
             <Button
               variant="glass"
               color="default"

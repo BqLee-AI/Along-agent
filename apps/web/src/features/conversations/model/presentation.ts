@@ -79,6 +79,7 @@ export function archivedReplyRuns(
 export function composerBlockedReason(input: {
   effectsUnknown: boolean;
   reading: boolean;
+  streaming: boolean;
   run: RunView | null;
   runs: readonly ConversationRunHistoryItem[];
   ambiguous: boolean;
@@ -94,8 +95,12 @@ export function composerBlockedReason(input: {
     input.runs.some((run) => run.status === 'suspended_approval')
   )
     return '请先审阅并明确继续原运行，不能另发消息绕过等待点。';
-  if (input.run?.status === 'running' || input.runs.some((run) => run.status === 'running'))
-    return '原运行仍在处理。';
+  if (
+    input.streaming ||
+    input.run?.status === 'running' ||
+    input.runs.some((run) => run.status === 'running')
+  )
+    return null;
   if (input.ambiguous) return '请选择一次时刻，再明确提交。';
   return input.active ? input.eligibilityReason : null;
 }

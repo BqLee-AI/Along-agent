@@ -149,6 +149,7 @@ describe('assistant Markdown consumer', () => {
 it('renders assistant Markdown in both streaming and saved messages', () => {
   const saved = renderToStaticMarkup(
     createElement(MessageRow, {
+      botId: 'bot-1',
       message: {
         message_id: 'reply',
         role: 'assistant',
@@ -158,7 +159,12 @@ it('renders assistant Markdown in both streaming and saved messages', () => {
     }),
   );
   const streaming = renderToStaticMarkup(
-    createElement(StreamingMessage, { original: null, text: '**An answer**', streaming: true }),
+    createElement(StreamingMessage, {
+      botId: 'bot-1',
+      original: null,
+      text: '**An answer**',
+      streaming: true,
+    }),
   );
   for (const markup of [saved, streaming]) {
     expect(markup).toContain('<strong>An answer</strong>');
@@ -173,6 +179,7 @@ it('uses the frozen skill in history and shows a previous choice separately from
   };
   const saved = renderToStaticMarkup(
     createElement(MessageRow, {
+      botId: 'bot-1',
       message: {
         message_id: 'original',
         role: 'user',
@@ -385,6 +392,32 @@ describe('durable goal result consumer', () => {
     expect(unavailable).toContain('<strong>Accepted setting remains saved.</strong>');
   });
 
+  it('offers pause and stop independently while the selected run supports a user pause', () => {
+    const task = composerTask({
+      selected: { conversationId: cid, runId: rid },
+      run: { ...run, status: 'running', can_pause: true, goal_result: undefined },
+    });
+    expect(renderToStaticMarkup(createElement(RunStatusPanel, { task }))).not.toContain(
+      '运行暂停控制',
+    );
+    const composer = renderToStaticMarkup(createElement(TaskComposer, { botName, task }));
+    expect(composer).toContain('aria-label="暂停此运行"');
+    const unavailable = composerTask({
+      selected: task.selected,
+      run: { ...run, status: 'running', can_pause: false, goal_result: undefined },
+    });
+    expect(
+      renderToStaticMarkup(createElement(TaskComposer, { botName, task: unavailable })),
+    ).not.toContain('aria-label="暂停此运行"');
+    expect(openingTag(composer, 'stop-reply')).not.toMatch(/\sdisabled(?:=|[\s>])/);
+    expect(composer).not.toContain('task-send-reason');
+
+    const paused = { ...task, run: { ...run, status: 'paused' as const, goal_result: undefined } };
+    expect(renderToStaticMarkup(createElement(RunStatusPanel, { task: paused }))).toContain(
+      '读取最新状态',
+    );
+  });
+
   it('does not infer a lifecycle or goal result for a completed legacy Run', () => {
     const markup = renderToStaticMarkup(
       createElement(RunStatusPanel, {
@@ -422,6 +455,8 @@ describe('composer consumer states', () => {
       expect(openingTag(markup, 'chat-tools')).toContain('type="button"');
       expect(openingTag(markup, 'send-message')).toContain('type="submit"');
       expect(markup).not.toContain('name="task-intent"');
+      expect(markup).not.toContain('搜索网页');
+      expect(markup).not.toContain('task-web-search-note');
       expect(markup).toContain(`aria-label="发给 ${botName} 的消息"`);
       expect(markup.includes('data-testid="selected-tool"')).toBe(intent !== 'chat');
       expect(markup.includes('id="workspace"')).toBe(intent === 'document');
@@ -463,6 +498,7 @@ describe('composer consumer states', () => {
     expect(openingTag(markup, 'stop-reply')).toContain('type="button"');
     expect(openingTag(markup, 'stop-reply')).not.toMatch(/\sdisabled(?:=|[\s>])/);
     expect(markup).not.toContain('data-testid="send-message"');
+    expect(markup).not.toContain('task-send-reason');
     expect(openingTag(markup, 'chat-tools')).toMatch(/\sdisabled(?:=|[\s>])/);
     const input = markup.match(/<textarea\b[^>]*id="task-message"[^>]*>/)?.[0];
     expect(input).toBeDefined();

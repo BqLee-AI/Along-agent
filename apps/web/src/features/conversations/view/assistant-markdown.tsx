@@ -14,7 +14,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
 }) {
   return (
     <Markdown
-      className="min-w-0"
+      className={streaming ? 'along-feedback min-w-0' : 'min-w-0'}
       data-testid="assistant-markdown"
       streaming={streaming}
       components={{
