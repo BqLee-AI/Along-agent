@@ -49,7 +49,9 @@ test('returns usable HTTPS results despite failed engines and unusable rows', as
     expect(url).toBe(endpoint);
     expect(options).toMatchObject({ method: 'POST', redirect: 'error' });
     expect([...new Headers(options?.headers)]).toEqual([['accept', 'application/json']]);
-    expect([...(options?.body as URLSearchParams)]).toEqual([
+    const body = options?.body;
+    if (!(body instanceof URLSearchParams)) throw new Error('expected a form-encoded request');
+    expect([...body]).toEqual([
       ['q', query],
       ['format', 'json'],
       ['locale', 'en'],
@@ -146,13 +148,16 @@ test('caps the search request at six seconds and forwards caller cancellation', 
   const deadline = new AbortController();
   const caller = new AbortController();
   const timeout = spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
-  const fetch = spyOn(globalThis, 'fetch').mockImplementation(async (_url, options) => {
+  const respond = async (...[, options]: Parameters<typeof globalThis.fetch>) => {
     const signal = options?.signal;
     if (!signal) throw new Error('missing signal');
     const { promise, reject } = Promise.withResolvers<Response>();
     signal.addEventListener('abort', () => reject(signal.reason), { once: true });
     return promise;
-  });
+  };
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation(
+    Object.assign(respond, { preconnect: globalThis.fetch.preconnect }),
+  );
   try {
     const timed = searchPublicWeb(endpoint, query, caller.signal);
     deadline.abort(new DOMException('private timeout detail', 'TimeoutError'));
