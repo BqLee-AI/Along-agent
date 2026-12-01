@@ -87,7 +87,7 @@ import {
 import { botScopeAllows, lockPersonalBot } from '../../features/bots/public.js';
 import { readEdition } from '../../features/news-briefings/public.js';
 import { lockAdmittedSkill } from '../../features/skills/public.js';
-import { webSearchEndpoint } from '../tools/web-search-client.js';
+import { webSearchEndpoints } from '../tools/web-search-client.js';
 
 const BUSINESS_MAX_ITERATIONS = 10;
 const BUSINESS_MAX_TOKENS = 8000;
@@ -539,7 +539,7 @@ export async function startConversationRun(
         !skill &&
         botScopeAllows(bot.config, 'browser_search_public_web') &&
         !!process.env.BROWSER_RUNNER_SOCKET &&
-        !!webSearchEndpoint() &&
+        Object.values(webSearchEndpoints()).some(Boolean) &&
         /\S/u.test(text);
       if (browserSearch) allowlist = [...allowlist, 'browser_search_public_web'];
       const configuredModel = bot.config.model_selection;

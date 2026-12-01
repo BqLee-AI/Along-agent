@@ -295,6 +295,7 @@ export const PublicWebSearchQuerySchema = z
 export const BrowserSearchPublicWebPayloadSchema = z
   .object({
     kind: z.literal('browser_search_public_web'),
+    baidu_quota: z.enum(['personal_limit', 'platform_limit']).optional(),
     items: z
       .array(
         z

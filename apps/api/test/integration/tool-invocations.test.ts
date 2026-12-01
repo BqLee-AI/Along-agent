@@ -1,13 +1,19 @@
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
+import { configureTestModel } from '../helpers/model-selection.js';
 import { admitTestUser } from './setup.js';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { Pool } from 'pg';
+import type { ConversationDeps } from '../../src/agent/execution/contracts.js';
+import { RunOwnership } from '../../src/agent/execution/driver/ownership.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { confirmApproval } from '../../src/features/approvals/reminder/confirm.js';
 import { invokeTool, reserveToolInvocation } from '../../src/agent/tools/gateway.js';
 import type { ToolContext, ToolOutcome } from '../../src/agent/tools/contracts.js';
+import { withTransaction } from '../../src/db/transaction.js';
+import { createContextPolicy } from '../../src/features/conversations/public.js';
+import { readSearchBudget, reserveBaiduSearch } from '../../src/features/search-budget/public.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
 import {
   createIntegrationDatabase,
@@ -227,6 +233,173 @@ maybe('persistent tool invocation identity and local results', () => {
     } finally {
       await left.end();
       await right.end();
+    }
+  });
+
+  it('keeps the paid search receipt authoritative across concurrent gateway calls', async () => {
+    const toolId = 'browser_search_public_web';
+    const searchArgs = { query: '公开模型 发布记录' };
+    const ownerId = randomUUID();
+    await pool.query(
+      'INSERT INTO users (id,auth_email,display_name,timezone_id) VALUES ($1,$2,$3,$4)',
+      [ownerId, `${ownerId}@fixture.test`, 'search tester', 'Asia/Shanghai'],
+    );
+    await admitTestUser(pool, ownerId);
+    await configureTestModel(pool, ownerId, 'fixture-search');
+    const entered = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    let outbound = 0;
+    const upstream = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(request) {
+        expect((await request.formData()).get('q')).toBe(searchArgs.query);
+        outbound += 1;
+        entered.resolve();
+        await released.promise;
+        return Response.json({ results: [] });
+      },
+    });
+    const env = {
+      WEB_SEARCH_URL: '',
+      WEB_SEARCH_FREE_URL: '',
+      WEB_SEARCH_BAIDU_URL: new URL('/search', upstream.url).href,
+      BROWSER_RUNNER_SOCKET: '/unused-for-empty-search-results',
+    };
+    const previous = Object.keys(env).map((key) => [key, process.env[key]] as const);
+    Object.assign(process.env, env);
+    const owners: RunOwnership[] = [];
+    let captureContext: (ctx: ToolContext) => void;
+    const deps: ConversationDeps = {
+      pool,
+      timeContext: loadTimeContext('fixture-v1'),
+      harness: {
+        binaryPath: '/unused',
+        maxIterations: 8,
+        maxTokens: 8000,
+        contextPolicy: createContextPolicy({ completionCap: 512, model: 'fixture-search' }),
+      },
+      runDriver: {
+        async acquire(runId) {
+          const owner = await RunOwnership.tryAcquire(pool, runId);
+          if (!owner) throw new Error('expected to acquire test Run');
+          owners.push(owner);
+          return owner;
+        },
+        release: (owner) => owner.close(),
+        start(_deps, ctx) {
+          captureContext(ctx);
+        },
+      },
+    };
+    async function openSearch() {
+      const conversationId = await createFixtureConversation(pool, ownerId);
+      await pool.query(
+        `UPDATE personal_bots SET config = jsonb_set(config,'{tool_ids}',
+           (config->'tool_ids') || '["browser_search_public_web_contextual"]'::jsonb)
+         WHERE id=(SELECT bot_id FROM conversations WHERE id=$1)`,
+        [conversationId],
+      );
+      const context = Promise.withResolvers<ToolContext>();
+      captureContext = context.resolve;
+      const started = await startConversationRun(
+        deps,
+        ownerId,
+        randomUUID(),
+        {
+          conversation_id: conversationId,
+          execution: 'harness',
+          authorization_revision: 'delegation/1',
+          raw_text: searchArgs.query,
+        },
+        randomUUID(),
+      );
+      if (!started.serverOwned) throw new Error('missing server-owned search context');
+      const ctx = await context.promise;
+      expect(ctx.allowlist).toContain(toolId);
+      return { ctx, input: await reserve(ctx, 'search/1', toolId, searchArgs) };
+    }
+    try {
+      const { ctx, input } = await openSearch();
+      const first = invokeTool(pool, ctx, input);
+      const duplicate = { ...ctx, requestId: randomUUID() };
+      try {
+        await Promise.race([
+          entered.promise,
+          first.then(() => {
+            throw new Error('search finished before issuing its paid request');
+          }),
+        ]);
+        expect((await readSearchBudget(pool, ownerId, false)).personal.used).toBe(1);
+        await expect(invokeTool(pool, duplicate, input)).rejects.toMatchObject({
+          errorCode: 'STATE_CONFLICT',
+          message: 'web search invocation is still in flight',
+        });
+        expect(await invokeTool(pool, { ...duplicate, allowlist: [] }, input)).toMatchObject({
+          status: 'denied',
+        });
+        expect(outbound).toBe(1);
+        expect(
+          (
+            await pool.query(
+              'SELECT state, accepted_result FROM tool_invocations WHERE invocation_id=$1',
+              [input.invocationId],
+            )
+          ).rows[0],
+        ).toEqual({ state: 'reserved', accepted_result: null });
+      } finally {
+        released.resolve();
+        await first.catch(() => undefined);
+      }
+      const paid = await first;
+      expect(paid).toMatchObject({
+        status: 'ok',
+        replayed: false,
+        result: { kind: toolId, items: [] },
+      });
+      expect(await invokeTool(pool, duplicate, input)).toEqual({ ...paid, replayed: true });
+      expect(
+        (
+          await pool.query(
+            'SELECT outcome_kind, accepted_result FROM tool_invocations WHERE invocation_id=$1',
+            [input.invocationId],
+          )
+        ).rows[0],
+      ).toEqual({
+        outcome_kind: 'success',
+        accepted_result: { status: 'ok', result: { kind: toolId, items: [] } },
+      });
+
+      const orphaned = await openSearch();
+      // Model process loss after the permit COMMIT, with no accepted result.
+      await withTransaction(pool, async (client) => {
+        expect(await reserveBaiduSearch(client, ownerId, orphaned.input.invocationId)).toBe('all');
+      });
+      delete process.env.WEB_SEARCH_BAIDU_URL;
+      process.env.WEB_SEARCH_URL = env.WEB_SEARCH_BAIDU_URL;
+      expect(await invokeTool(pool, orphaned.ctx, orphaned.input)).toMatchObject({
+        status: 'unknown',
+        replayed: true,
+        error: { code: 'TOOL_EFFECT_UNKNOWN' },
+      });
+      expect(
+        (
+          await pool.query(
+            'SELECT state, accepted_result FROM tool_invocations WHERE invocation_id=$1',
+            [orphaned.input.invocationId],
+          )
+        ).rows[0],
+      ).toEqual({ state: 'reserved', accepted_result: null });
+      expect(outbound).toBe(1);
+      expect((await readSearchBudget(pool, ownerId, false)).personal.used).toBe(2);
+    } finally {
+      released.resolve();
+      for (const [key, value] of previous) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      await upstream.stop(true);
+      await Promise.all(owners.map((owner) => owner.close()));
     }
   });
 

@@ -299,7 +299,11 @@ extend Harness {
         }
     }
     func publicSearchCheck(payload: JsonObject): Unit {
-        keys(payload, ["kind", "items"])
+        keys(payload, ["kind", "items"], optional: "baidu_quota")
+        if (payload.containsKey("baidu_quota")) {
+            let reason = ref(field(payload, "baidu_quota"))
+            require(reason == "personal_limit" || reason == "platform_limit")
+        }
         let items = field(payload, "items").asArray()
         require(items.size() <= 3)
         for (value in items.getItems()) {

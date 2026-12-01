@@ -20,6 +20,7 @@ import {
   type SessionView,
   type ManagedAccountView,
 } from '@along/contracts';
+import { isInstallationAdmin } from './installation-admin.js';
 import type { Actor } from '../session/actor.js';
 import {
   ApplicationError,
@@ -273,12 +274,6 @@ export function createInvitedAccountService(
     await client.query('SELECT id FROM users WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE', [
       [...new Set(ids)].sort(),
     ]);
-  }
-  async function isInstallationAdmin(client: PoolClient, userId: string) {
-    const result = await client.query('SELECT 1 FROM installation_admin WHERE user_id=$1', [
-      userId,
-    ]);
-    return !!result.rowCount;
   }
   async function deactivateAccount(
     client: PoolClient,

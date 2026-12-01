@@ -10,6 +10,7 @@ let finiteUploadLimit = 131072
 
 func isAccountPath(path: String): Bool {
     return path == "/api/v1/me" || path.startsWith("/api/v1/auth/") ||
+        path == "/api/v1/me/search-budget" || path == "/api/v1/admin/search-budget" ||
         path == "/api/v1/model-selection/actions/set-default" ||
         path == "/api/v1/model-providers" ||
         (path.startsWith("/api/v1/model-providers/") &&
