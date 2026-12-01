@@ -112,6 +112,12 @@ extend Harness {
         for (v in observations.getItems()) {
             let o = v.asObject()
             observationCheck(o)
+            let name = ref(field(o, "tool_id"))
+            if (name == "browser_search_public_web") {
+                // Only a same-Run observation can restore the exclusive branch.
+                require(observations.size() == 1)
+                searchedPublicWeb = true
+            }
             let id = uuid(field(o, "invocation_id"))
             require(observationIds.add(id))
             let projected = str(field(o, "view"), 16) == "projected"
@@ -121,7 +127,7 @@ extend Harness {
                 if (status == "unknown") { bootstrapFailure = "TOOL_EFFECT_UNKNOWN" }
                 if (status == "ok") { acceptedReceipts.add(id) }
                 else if (status != "ok" && bootstrapFailure != "TOOL_EFFECT_UNKNOWN" &&
-                    !isRecoverablePublicReadFailure(ref(field(o, "tool_id")), status) &&
+                    !isRecoverablePublicReadFailure(name, status) &&
                     !(delegated && status == "denied" && !isNull(field(start, "snapshot")) &&
                         integer(field(field(start, "snapshot").asObject(), "version"), 2) >= 3)) {
                     bootstrapFailure = errorCheck(field(result, "error"))
@@ -202,6 +208,8 @@ extend Harness {
                     let observation = field(saved, "observation").asObject()
                     observationCheck(observation)
                     require(uuid(field(observation, "invocation_id")) == uuid(frozenTools.get(i).getOrThrow()))
+                    require(ref(field(observation, "tool_id")) ==
+                        ref(field(observations.get(i).getOrThrow().asObject(), "tool_id")))
                     let projected = field(saved, "projected").asBool().getValue()
                     require(projected == (str(field(observation, "view"), 16) == "projected"))
                     let unit = ContextUnit(observation, field(saved, "seen").asBool().getValue(), projected)

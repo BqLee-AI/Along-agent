@@ -78,8 +78,7 @@ export default function ConversationPane({
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes('Files')) return;
         event.preventDefault();
-        event.dataTransfer.dropEffect =
-          task.active || task.webSearch || creatingConversation ? 'none' : 'copy';
+        event.dataTransfer.dropEffect = task.active || creatingConversation ? 'none' : 'copy';
       }}
       onDragLeave={() => {
         fileDragDepth.current = Math.max(0, fileDragDepth.current - 1);
@@ -96,7 +95,7 @@ export default function ConversationPane({
         }
       }}
     >
-      {fileDrag && !task.active && !task.webSearch && !creatingConversation ? (
+      {fileDrag && !task.active && !creatingConversation ? (
         <div className="along-feedback pointer-events-none absolute inset-2 z-20 grid place-items-center rounded-xl border-2 border-dashed border-brand-ink bg-background/85 font-medium text-foreground">
           松开以添加文件
         </div>

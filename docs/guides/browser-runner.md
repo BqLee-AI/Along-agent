@@ -15,11 +15,11 @@ COMPOSE_DISABLE_ENV_FILE=1 BROWSER_RUNNER_SOCKET=/run/along-browser/runner.sock 
 
 出站网络必须由部署侧限制为公网，不得通过宿主机路由访问内网。启用前在宿主机或上游防火墙拒绝取页容器访问宿主机地址与部署内网，其中包括使用公网编号的网段。Docker bridge 只隔离容器网络，不能区分宿主机上的内部路由。也可用 `BROWSER_EGRESS_BLOCK_CIDRS` 将部署内部网段加入取页进程的逐跳拒绝列表，值为逗号分隔的 IPv4 或 IPv6 CIDR。没有可用的公网出口隔离时保持浏览器 profile 关闭。
 
-搜索另需在上述启动命令的环境中设置 `WEB_SEARCH_URL`，例如 `WEB_SEARCH_URL=https://search.example.org/search`（替换为受部署方信任的实际地址）。使用 API 容器可直接访问的完整 SearXNG `/search` 地址；支持 HTTP(S)，不含用户信息、查询参数或片段，不得依赖重定向。API 直接向该端点 POST 表单 `q=<查询>&format=json&locale=en`，`locale` 固定引擎错误说明的语言，候选页面仍由隔离的 runner 读取。私有网络中也须确保 API 容器能解析并访问该地址，而不是宿主机独有的回环地址。
+搜索另需在上述启动命令的环境中设置 `WEB_SEARCH_URL`，例如 `WEB_SEARCH_URL=https://search.example.org/search`（替换为受部署方信任的实际地址）。使用 API 容器可直接访问的完整 SearXNG `/search` 地址；支持 HTTP(S)，不含用户信息、查询参数或片段，不得依赖重定向。API 直接向该端点 POST 表单 `q=<检索词>&format=json&locale=en`，`locale` 固定引擎错误说明的语言，候选页面由隔离的 runner 读取。私有网络中也须确保 API 容器能解析并访问该地址，而不是宿主机独有的回环地址。
 
 在 SearXNG 的 `settings.yml` 中将 `json` 加入 `search.formats` 列表（保留仍需使用的格式），并确保端点无需 Along 提供认证即可从 API 容器请求 JSON。Along 不发送模型 Key，不提供默认公网搜索端点，也不会在搜索不可用时改走其他搜索服务或普通聊天。直接读取网页无需配置搜索端点。
 
-部署后确认 `WEB_SEARCH_URL` 和 `BROWSER_RUNNER_SOCKET` 已传入实际运行的 API 容器，再从同一网络验证 SearXNG 的表单 POST 能直接返回 JSON，再用获授权的 Bot 发送一条公开查询。只在宿主 shell 设置变量或仅确认容器启动不代表搜索已可用。
+部署后确认 `WEB_SEARCH_URL` 和 `BROWSER_RUNNER_SOCKET` 已传入实际运行的 API 容器，再从同一网络验证 SearXNG 的表单 POST 能直接返回 JSON，并用获授权的 Bot 发送一条公开查询。只在宿主 shell 设置变量或仅确认容器启动不代表搜索已可用。
 
 ## 使用
 
@@ -34,8 +34,8 @@ COMPOSE_DISABLE_ENV_FILE=1 BROWSER_RUNNER_SOCKET=/run/along-browser/runner.sock 
 ## 按主题搜索网页
 
 1. 部署方按上文启用浏览器服务与 SearXNG。无需在模型设置中开启搜索、切换供应商或配置搜索 Key；生成回答仍使用所选模型。
-2. 在个人 Bot 的「工具与资料范围」单独勾选「搜索网页」。只勾选「读取公开网页」不会开放搜索；搜索不要求同时勾选直接读取。
-3. 在聊天中选中「搜索网页」再发送 1–128 字的主题，例如「最近发布的 PostgreSQL 18 小版本更新」。仅本轮输入作为查询发给部署配置的 SearXNG，不带附件、历史或技能正文。请勿输入私人资料。用于总结的已读取来源会引用最终链接；仅获得摘要的来源不表示打开过页面。
+2. 在 Bot 设置的外部文档权限里开启按需搜索并保存。旧授权只同意逐条搜索或发送本轮原文，不自动升级。搜索和直接读取分别授权。
+3. 直接发送需要查证的公开主题，再追问「那就上个月的」。模型可以承接你在对话中提出的公开主题，将主题和时间提炼成 1–128 字符的检索词。搜索服务会收到这些词，不接收整段对话或文件。不要在公开搜索主题中提供敏感信息。
 
 搜索最多尝试读取三篇结果，沿用同一个 Chromium 沙箱及公网出口限制。阅读失败时可能只返回搜索摘要；没有搜索结果或服务不可用时，不应将其写成已核实的结论。
 

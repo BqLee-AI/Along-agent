@@ -328,6 +328,259 @@ test('delegated Learn search restores accepted R3 receipts, continues after fail
   }
 }, 30_000);
 
+test('contextual public web search sends the model query as its sole tool and preserves the outcome on v8 restore', async () => {
+  const inputId = randomUUID();
+  const topicId = randomUUID();
+  const query = 'Firefox release notes October 2026';
+  const search = 'browser_search_public_web';
+  const ordinary = 'set_user_timezone';
+  const context = {
+    manifest: { message_ids: [topicId] },
+    summary: null,
+    messages: [
+      { message_id: topicId, role: 'user', content: 'Find the current Firefox release notes.' },
+    ],
+    input: { type: 'user', message_id: inputId, content: 'How about last month?' },
+  };
+  const trusted = {
+    version: 1,
+    authorization_revision: 'delegation/1',
+    execution_lifecycle: 'server-owned',
+    input_message_id: inputId,
+    received_at_utc: '2026-11-23T10:20:30Z',
+    request_anchor_utc: '2026-11-23T10:20:30Z',
+    continuation: null,
+    timezone: null,
+    time_capabilities: { elapsed_revision: null, wall_rules: null },
+    workspaces: [],
+  };
+  const searchParameters = {
+    type: 'object',
+    properties: { query: { type: 'string', minLength: 1, maxLength: 128 } },
+    required: ['query'],
+    additionalProperties: false,
+  };
+  const tools = [search, ordinary].map((name) => ({
+    name,
+    description: 'Fixture',
+    parameters: name === search ? searchParameters : {},
+    risk: 'low',
+  }));
+  const start = {
+    ...base,
+    protocol: 'harness/v8',
+    trusted_context: trusted,
+    r3_context: context,
+    tools,
+    budget: { max_iterations: 6, max_tokens: 1000 },
+  };
+  const measure = {
+    value: {
+      wire_bytes: 1,
+      http_bytes: 1,
+      input_meter: { quality: 'unavailable', input_tokens: null, meter_revision: 'fixture/1' },
+      output_ceiling: 37,
+      limit_reason: null,
+    },
+  };
+  const toolCall = (name: string, args: object = {}) => ({
+    id: `call-${name}`,
+    type: 'function',
+    function: { name, arguments: JSON.stringify(args) },
+  });
+  const searchCall = toolCall(search, { query });
+  const model = (...tool_calls: ReturnType<typeof toolCall>[]) => ({
+    value: {
+      type: 'complete',
+      reply: { message: { content: null, tool_calls }, usage: { total_tokens: 5 } },
+    },
+  });
+  const successfulSearch = { status: 'ok', result: { kind: search, items: [] } };
+  for (const invalid of [
+    { ...start, trusted_context: null },
+    { ...start, tools: [...tools, { ...tools[0], name: 'browser_read_public_page' }] },
+    {
+      ...start,
+      protocol: 'harness/v7',
+      r3_context: undefined,
+      messages: [{ message_id: inputId, role: 'user', content: context.input.content }],
+    },
+    {
+      ...start,
+      trusted_context: {
+        ...trusted,
+        continuation: {
+          run_id: randomUUID(),
+          invocation_id: null,
+          original_input_message_id: randomUUID(),
+          original_text: 'Earlier public query',
+          goal_result: null,
+          receipts: [{ invocation_id: randomUUID(), tool_id: search, result: successfulSearch }],
+          source_result: null,
+        },
+      },
+    },
+  ]) {
+    expect(await run(invalid, () => ({}), 2)).toEqual([]);
+  }
+
+  for (const [firstTool, result] of [
+    [search, successfulSearch],
+    [
+      search,
+      {
+        status: 'failed',
+        error: {
+          code: 'WEB_SEARCH_UNAVAILABLE',
+          message: 'The upstream search sources require verification.',
+        },
+      },
+    ],
+    [
+      search,
+      {
+        status: 'failed',
+        error: { code: 'WEB_SEARCH_UNAVAILABLE', message: 'The search service is unavailable.' },
+      },
+    ],
+    [
+      ordinary,
+      {
+        status: 'ok',
+        result: {
+          kind: 'timezone_setting',
+          timezone_id: 'UTC',
+          previous_timezone_id: null,
+          alias_version: 'fixture',
+        },
+      },
+    ],
+  ] as const) {
+    const invocationId = randomUUID();
+    const observation = { view: 'full', invocation_id: invocationId, tool_id: firstTool, result };
+    const ordinaryCall = toolCall(ordinary, { timezone_id: 'UTC' });
+    const firstCall = firstTool === search ? searchCall : ordinaryCall;
+    const expectedArgs = JSON.parse(firstCall.function.arguments);
+    let invoked = false;
+    let proposedStale = false;
+    let probesAfterStale = 0;
+    let firstRound = true;
+    const initial = await run(start, (request) => {
+      switch (request.type) {
+        case 'pause_probe':
+          // Let the stale reply reach the native guard before pausing at the next boundary.
+          return { value: { pending: proposedStale && ++probesAfterStale === 2 } };
+        case 'measure_context':
+          return measure;
+        case 'model':
+          if (firstRound) {
+            firstRound = false;
+            const instruction = request.messages.find(
+              (message) =>
+                message.role === 'system' &&
+                message.content.startsWith('Use browser_search_public_web'),
+            );
+            expect(instruction?.content).toContain('Pass exactly {"query":"..."}');
+            expect(instruction?.content).toContain(
+              'earlier conversation messages marked role=user',
+            );
+            expect(instruction?.content).toContain('received_at_utc');
+            expect(instruction?.content).toContain('historical summaries');
+            expect(instruction?.content).toContain('successful empty result');
+            expect(instruction?.content).toContain('Do not ask the user to rephrase');
+            expect(request.messages.some((message) => message.content.includes(topicId))).toBe(
+              true,
+            );
+            expect(request.messages.at(-1)).toEqual({
+              role: 'user',
+              content: context.input.content,
+            });
+            return model(searchCall, ordinaryCall);
+          }
+          if (invoked) {
+            proposedStale = true;
+            return model(firstTool === search ? ordinaryCall : searchCall);
+          }
+          return model(firstCall);
+        case 'reserve':
+          expect(request).toMatchObject({
+            tool_id: firstTool,
+            call_key: 'harness/1',
+            args: expectedArgs,
+          });
+          return { value: { invocation_id: invocationId } };
+        case 'invoke':
+          expect(request).toMatchObject({
+            tool_id: firstTool,
+            invocation_id: invocationId,
+            args: expectedArgs,
+          });
+          invoked = true;
+          return { value: { ...result, invocationId, replayed: false } };
+        case 'pause_point':
+          return { value: { paused: true } };
+        default:
+          throw new Error(`Unexpected initial request ${request.type}`);
+      }
+    });
+    const pause = initial.at(-1);
+    if (pause?.type !== 'pause_point' || pause.context.version !== 4) {
+      throw new Error('Expected a v8 snapshot at the pause point');
+    }
+    expect(initial.filter((request) => request.type === 'reserve')).toHaveLength(1);
+    expect(pause.context.tool_refs).toEqual([invocationId]);
+    expect(pause.context.usage).toEqual({ iterations: 3, tokens: 15 });
+
+    const stale = firstTool === search ? [ordinaryCall, searchCall] : [searchCall];
+    const staleCount = stale.length;
+    const goal = {
+      status: result.status === 'ok' ? 'completed' : 'blocked',
+      outcomes: [
+        {
+          description: 'Report the actual outcome',
+          status: result.status === 'ok' ? 'achieved' : 'blocked',
+          receipt_refs: result.status === 'ok' ? [invocationId] : [],
+        },
+      ],
+      clarification: null,
+      answer:
+        result.status === 'failed'
+          ? result.error.message
+          : firstTool === search
+            ? 'The search completed and returned no results.'
+            : 'The timezone is set to UTC.',
+    };
+    const resumed = await run(
+      { ...start, snapshot: pause.context, observations: [observation] },
+      (request) => {
+        switch (request.type) {
+          case 'pause_probe':
+            return { value: { pending: false } };
+          case 'measure_context':
+            return measure;
+          case 'model': {
+            const originatingCall = request.messages.find((message) => 'tool_calls' in message);
+            expect(originatingCall).toMatchObject({ tool_calls: [firstCall] });
+            const receipt = request.messages.find((message) => message.role === 'tool');
+            expect(receipt && JSON.parse(receipt.content)).toEqual(observation);
+            const proposed = stale.shift();
+            return model(proposed ?? toolCall('finish_goal', goal));
+          }
+          case 'finish_goal':
+            return { value: { accepted: true } };
+          default:
+            throw new Error(`Unexpected resumed request ${request.type}`);
+        }
+      },
+    );
+    expect(resumed.at(-1)).toMatchObject({
+      type: 'finish_goal',
+      goal_result: goal,
+      usage: { iterations: 4 + staleCount, tokens: 20 + staleCount * 5 },
+    });
+  }
+}, 30_000);
+
 test('only v8 restores successful Docx bodies from saved units without bootstrap duplicates', async () => {
   const inputId = randomUUID();
   const context = {

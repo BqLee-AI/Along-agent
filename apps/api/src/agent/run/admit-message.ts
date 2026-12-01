@@ -7,6 +7,7 @@ import { browserLinks } from '../tools/browser-links.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import {
+  CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT,
   chatMessageLimit,
   encodeChatMessage,
   TrustedExecutionContextSchema,
@@ -58,7 +59,6 @@ import { withTransaction } from '../../db/transaction.js';
 import {
   forbidden,
   notFound,
-  notReady,
   stateConflict,
   validationError,
   ApplicationError,
@@ -84,7 +84,7 @@ import {
   readFeishuBotObservationKey,
   suppliedFeishuDocxUrl,
 } from '../../features/office-connectors/public.js';
-import { lockPersonalBot } from '../../features/bots/public.js';
+import { botScopeAllows, lockPersonalBot } from '../../features/bots/public.js';
 import { readEdition } from '../../features/news-briefings/public.js';
 import { lockAdmittedSkill } from '../../features/skills/public.js';
 import { webSearchEndpoint } from '../tools/web-search-client.js';
@@ -106,7 +106,6 @@ function requestHashOf(input: {
   conversationId: string | undefined;
   text: string;
   hasFiles?: boolean;
-  webSearch?: true;
   timezone: string | null;
   fold: string;
   execution: ExecutionKind;
@@ -125,7 +124,6 @@ function requestHashOf(input: {
     input.fold,
   ];
   if (input.hasFiles) material.push({ files: true });
-  if (input.webSearch) material.push({ web_search: true });
   if (input.workspaceId !== undefined) material.push(input.workspaceId);
   if (input.workspaceIds !== undefined) material.push([...input.workspaceIds].sort());
   if (input.clarificationOfRunId !== undefined) material.push(input.clarificationOfRunId);
@@ -178,7 +176,6 @@ export async function startConversationRun(
     conversationId: input.conversation_id,
     text: input.files ? requestContent : text,
     ...(input.files ? { hasFiles: true } : {}),
-    ...(input.web_search ? { webSearch: true } : {}),
     timezone,
     fold: input.fold_choice,
     execution,
@@ -455,14 +452,10 @@ export async function startConversationRun(
         allowlist = [...allowlist, ...R3_MEMORY_TOOL_IDS.filter((tool) => allowedTools.has(tool))];
       if (delegation && execution === 'harness' && allowedTools.has('learn_docs_search'))
         allowlist = [...allowlist, 'learn_docs_search'];
+      const suppliedFeishuUrl =
+        delegation && execution === 'harness' && !input.files ? suppliedFeishuDocxUrl(text) : null;
       const feishuUrl =
-        allowedTools.has('feishu_docx_read') &&
-        !input.files &&
-        delegation &&
-        execution === 'harness' &&
-        sessionId
-          ? suppliedFeishuDocxUrl(text)
-          : null;
+        allowedTools.has('feishu_docx_read') && sessionId ? suppliedFeishuUrl : null;
       const feishuConfig = feishuUrl ? loadFeishuBotDocxConfiguration() : null;
       const feishuDocx =
         feishuConfig &&
@@ -519,25 +512,36 @@ export async function startConversationRun(
       const useR3Context = execution === 'harness' && !!ownership;
       if (useR3Context && allowedTools.has(R3_MEMORY_SOURCE_TOOL_ID))
         allowlist = [...allowlist, R3_MEMORY_SOURCE_TOOL_ID];
+      const hasBrowserLink = useR3Context && delegation && !browserLinks(text).next().done;
       const browserRead =
-        useR3Context &&
-        delegation &&
+        hasBrowserLink &&
         !feishuDocx &&
         !input.files &&
         !!process.env.BROWSER_RUNNER_SOCKET &&
-        allowedTools.has('browser_read_public_page') &&
-        !browserLinks(text).next().done;
+        allowedTools.has('browser_read_public_page');
       // An untrusted page may inform the answer, but this Run cannot use its
       // contents to drive other capabilities.
       if (browserRead) allowlist = ['browser_read_public_page'];
-      if (input.web_search) {
-        if (!useR3Context || !allowedTools.has('browser_search_public_web'))
-          throw forbidden('当前 Bot 没有网页搜索权限。');
-        if (feishuUrl) throw validationError('网页搜索不能与飞书文档读取同时使用。');
-        if (!process.env.BROWSER_RUNNER_SOCKET) throw notReady('网页读取服务未配置。');
-        if (!webSearchEndpoint()) throw notReady('网页搜索服务未配置。');
-        allowlist = ['browser_search_public_web'];
-      }
+      const browserSearch =
+        useR3Context &&
+        delegation &&
+        !hasBrowserLink &&
+        !suppliedFeishuUrl &&
+        !input.files &&
+        !input.workspace_id &&
+        !input.workspace_ids &&
+        workspaceSet.grants.length === 0 &&
+        !input.news_edition_id &&
+        !input.card_ref &&
+        !input.clarification_of_run_id &&
+        !targetContinuation &&
+        reminderDate.source.kind !== 'clarification' &&
+        !skill &&
+        botScopeAllows(bot.config, 'browser_search_public_web') &&
+        !!process.env.BROWSER_RUNNER_SOCKET &&
+        !!webSearchEndpoint() &&
+        /\S/u.test(text);
+      if (browserSearch) allowlist = [...allowlist, 'browser_search_public_web'];
       const configuredModel = bot.config.model_selection;
       const selected =
         execution === 'harness'
@@ -660,6 +664,7 @@ export async function startConversationRun(
         ...(workspaceGrant ? { workspaceGrant, workspaceSummary } : {}),
         ...(delegation ? { workspaceGrants: workspaceSet.grants } : {}),
         ...(feishuDocx ? { feishuDocx } : {}),
+        ...(browserSearch ? { publicWebSearchGrant: CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT } : {}),
         ...(delegation &&
         (!targetContinuation || targetContinuation.createdArtifactReadAllowed) &&
         workspaceSet.grants.some((grant) => (grant.output_directories?.length ?? 0) > 0)
@@ -713,7 +718,7 @@ export async function startConversationRun(
         ...(ownership ? { leaseToken: ownership.token } : {}),
       });
       const routingPolicy =
-        execution === 'harness' && !feishuDocx && !skill && !browserRead && !input.web_search
+        execution === 'harness' && !feishuDocx && !skill && !browserRead && !browserSearch
           ? routingRuntimeOf(deps).policy()
           : null;
       if (routingPolicy)

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT } from '@along/contracts';
 import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import {
   PathnameContext,
@@ -16,6 +17,7 @@ import {
   saveBot,
   type PersonalBot,
 } from '../src/features/conversations/model/personal-bot';
+import { ModelCatalogProvider } from '../src/features/model-settings/viewmodel/model-catalog-context';
 import {
   useConversationTask,
   type ConversationTask,
@@ -43,6 +45,7 @@ const botA: PersonalBot = { id: a, revision: 1, config: { name: 'Alpha', ...scop
 const botB: PersonalBot = { id: b, revision: 1, config: { name: 'Beta', ...scope } };
 const base = 'http://bots.test';
 const signal = () => new AbortController().signal;
+const legacySearch = ['browser_search_public_web', 'browser_search_public_web_on_demand'];
 const ok = (data: unknown) =>
   Response.json({ code: 0, data, msg: 'ok', error: null, request_id: 'web-bots' });
 const rejected = (status: number, code: string, details?: unknown) =>
@@ -185,6 +188,108 @@ describe('Bot navigation and settings over the Web proxy', () => {
     });
     expect(writes).toBe(2);
     expect((await readBots(null, signal(), client)).items).toEqual([alpha, botB]);
+  });
+
+  it('keeps both legacy search grants inactive until the contextual checkbox is enabled and saved', async () => {
+    const browser = new Window({ url: base });
+    const globals = {
+      window: browser,
+      document: browser.document,
+      navigator: browser.navigator,
+      location: browser.location,
+      Node: browser.Node,
+      Element: browser.Element,
+      HTMLElement: browser.HTMLElement,
+      HTMLButtonElement: browser.HTMLButtonElement,
+      HTMLInputElement: browser.HTMLInputElement,
+      HTMLTextAreaElement: browser.HTMLTextAreaElement,
+      HTMLSelectElement: browser.HTMLSelectElement,
+      MutationObserver: browser.MutationObserver,
+      ResizeObserver: browser.ResizeObserver,
+      getComputedStyle: browser.getComputedStyle.bind(browser),
+      requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
+      cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
+      IS_REACT_ACT_ENVIRONMENT: true,
+    };
+    const original = new Map(
+      Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
+    );
+    for (const [key, value] of Object.entries(globals))
+      Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+    const oldFetch = globalThis.fetch;
+    // Base UI decides whether it can mount a portal when the module is loaded.
+    const { PersonalBotSettings } =
+      await import('../src/features/conversations/view/personal-bot-settings');
+    let bot = {
+      ...botA,
+      config: { ...botA.config, tool_ids: [...legacySearch, 'get_user_prefs'] },
+    };
+    const writes: string[][] = [];
+    globalThis.fetch = (async (input, init) => {
+      const { pathname } = new URL(String(input), base);
+      if (pathname === '/api/v1/me') return ok(me);
+      if (pathname === '/api/v1/model-providers') return ok({ items: [], default_selection: null });
+      if (pathname === '/api/v1/workspaces') return ok({ items: [] });
+      if (pathname === '/api/v1/skills') return ok(empty);
+      if (pathname === `/api/v1/bots/${a}`) {
+        if (init?.method === 'POST') {
+          const { revision, ...config } = JSON.parse(String(init.body)) as {
+            revision: number;
+          } & PersonalBot['config'];
+          writes.push(config.tool_ids);
+          bot = { ...bot, config, revision: revision + 1 };
+        }
+        return ok(bot);
+      }
+      throw new Error(`unexpected request: ${pathname}`);
+    }) as typeof fetch;
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const render = (key: string) =>
+      root.render(
+        createElement(ModelCatalogProvider, {
+          children: createElement(PersonalBotSettings, {
+            bot,
+            key,
+            onClose: () => undefined,
+            onSaved: () => undefined,
+          }),
+        }),
+      );
+    const checkbox = () =>
+      document.querySelector<HTMLElement>(
+        `label[for$="-${CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT}"] [role="checkbox"]`,
+      )!;
+    const submit = () => {
+      const form = checkbox().closest('form')!;
+      form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    };
+    try {
+      await act(async () => render('original'));
+      expect(document.querySelector('[data-testid="bot-settings-panel"]')).not.toBeNull();
+      expect(checkbox().getAttribute('aria-checked')).toBe('false');
+      const description = document.getElementById(checkbox().getAttribute('aria-describedby')!);
+      expect(description?.textContent).toContain('本轮及前文由你提出的公开主题');
+      expect(description?.textContent).toContain('重新勾选并保存');
+      await act(async () => submit());
+      expect(writes).toEqual([[...legacySearch, 'get_user_prefs']]);
+
+      await act(async () => render('upgrade'));
+      for (const detail of document.querySelectorAll('details')) detail.open = true;
+      await act(async () => checkbox().closest('label')!.click());
+      expect(checkbox().getAttribute('aria-checked')).toBe('true');
+      expect(writes).toHaveLength(1);
+      await act(async () => submit());
+      expect(writes.at(-1)).toEqual(['get_user_prefs', CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT]);
+    } finally {
+      await act(async () => root.unmount());
+      globalThis.fetch = oldFetch;
+      for (const [key, descriptor] of original)
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else Reflect.deleteProperty(globalThis, key);
+      await browser.happyDOM.close();
+    }
   });
 
   it('refreshes same-Bot history and keeps the workspace and chat lists in sync across navigation', async () => {
@@ -410,14 +515,29 @@ describe('Bot navigation and settings over the Web proxy', () => {
 });
 
 it.each([
-  { newsEditionId: undefined, withSkill: false, explicitSearch: false },
-  { newsEditionId: secondCid, withSkill: false, explicitSearch: false },
-  { newsEditionId: undefined, withSkill: true, explicitSearch: false },
-  { newsEditionId: undefined, withSkill: true, explicitSearch: true },
+  { newsEditionId: undefined, withSkill: false, withFiles: false, toolIds: [] },
+  {
+    newsEditionId: secondCid,
+    withSkill: false,
+    withFiles: true,
+    toolIds: [CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT],
+  },
+  {
+    newsEditionId: undefined,
+    withSkill: true,
+    withFiles: true,
+    toolIds: [CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT],
+  },
+  {
+    newsEditionId: undefined,
+    withSkill: false,
+    withFiles: false,
+    toolIds: [CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT],
+  },
 ])(
-  'preserves explicit sends and draft choices (edition $newsEditionId, skill $withSkill, search $explicitSearch)',
-  async ({ newsEditionId, withSkill, explicitSearch }) => {
-    const text = '搜索网页：今天有哪些公开新闻？';
+  'uses ordinary sends and preserves draft choices (edition $newsEditionId, skill $withSkill, files $withFiles, tools $toolIds)',
+  async ({ newsEditionId, withSkill, withFiles, toolIds }) => {
+    const text = '今天有哪些值得关注的公开新闻？';
     const browser = new Window({ url: `${base}${botHref(a, cid)}` });
     const globals = {
       window: browser,
@@ -449,7 +569,6 @@ it.each([
         if (!withSkill) return rejected(403, 'FORBIDDEN');
         if (submitted.length === 1) {
           available = { ...available, revision: 2 };
-          if (explicitSearch) return rejected(503, 'NOT_READY');
           return rejected(409, 'STATE_CONFLICT', { reason: 'SKILL_REVISION_CHANGED' });
         }
         archived = {
@@ -510,7 +629,7 @@ it.each([
         conversationId: cid,
         newsEditionId,
         workspaceIds: [],
-        toolIds: ['browser_search_public_web'],
+        toolIds,
         skillIds: withSkill ? [key] : [],
       });
       return null;
@@ -523,8 +642,12 @@ it.each([
       expect(task.messages).toEqual([]);
       expect(task.runs).toEqual([]);
       expect(task.pendingNewsEditionId).toBe(newsEditionId ?? null);
-      expect(task.webSearch).toBe(false);
-      expect(task.webSearchAvailable).toBe(!newsEditionId);
+      if (!newsEditionId && !withSkill && toolIds.length) {
+        await act(async () => {
+          task.setInput(text.repeat(10));
+        });
+        expect(task.eligibility.allowed).toBe(true);
+      }
       await act(async () => {
         task.setInput(text);
         if (withSkill) {
@@ -532,46 +655,16 @@ it.each([
           task.setSkill({ id, name, revision });
         }
       });
-      if (explicitSearch) {
-        const attachment = new File(['仅用于本地处理'], 'note.txt');
-        await act(async () => {
-          await task.addFiles([attachment]);
-        });
-        expect(task.files).toHaveLength(1);
-        expect(task.webSearchAvailable).toBe(false);
-        await act(async () => {
-          task.setWebSearch(true);
-        });
-        expect(task.webSearch).toBe(false);
-        await act(async () => {
-          task.removeFile(0);
-        });
-      }
-      if (explicitSearch || newsEditionId) {
-        await act(async () => {
-          task.setWebSearch(true);
-        });
-        expect(task.webSearch).toBe(explicitSearch);
-      }
-      if (explicitSearch) {
+      const files =
+        withFiles && !newsEditionId ? [{ name: 'note.txt', text: '仅用于本地处理' }] : [];
+      if (withFiles) {
         await act(async () => {
           await task.addFiles([new File(['仅用于本地处理'], 'note.txt')]);
-          task.setIntent('reminder');
-          task.setInput('x'.repeat(129));
         });
-        expect(task.intent).toBe('chat');
-        expect(task.files).toHaveLength(0);
-        expect(task.eligibility.allowed).toBe(false);
-        await act(async () => {
-          await task.send();
-          task.setInput('/compact');
-        });
-        expect(task.compactAvailable).toBe(false);
-        await act(async () => {
-          await task.send();
-          task.setInput(text);
-        });
+        expect(task.files).toEqual(files);
+        if (newsEditionId) expect(task.fileError?.message).toContain('新闻简报');
       }
+      expect(task.compactAvailable).toBe(true);
       expect(submitted).toEqual([]);
       await act(async () => {
         await task.send();
@@ -579,22 +672,24 @@ it.each([
       expect(submitted).toHaveLength(1);
       expect(submitted[0]).toMatchObject({ conversation_id: cid, raw_text: text });
       expect(submitted[0]).not.toHaveProperty('model_selection');
-      if (explicitSearch) expect(submitted[0]).toHaveProperty('web_search', true);
-      else expect(submitted[0]).not.toHaveProperty('web_search');
+      expect(submitted[0]).not.toHaveProperty('web_search');
+      expect(submitted[0]).not.toHaveProperty('query');
+      if (files.length) expect(submitted[0]).toHaveProperty('files', files);
+      else expect(submitted[0]).not.toHaveProperty('files');
       if (newsEditionId) expect(submitted[0]).toHaveProperty('news_edition_id', newsEditionId);
       else expect(submitted[0]).not.toHaveProperty('news_edition_id');
       expect(task.messages).toEqual([]);
       expect(task.sendUncertain).toBe(false);
       expect(task.eligibility.allowed).toBe(true);
       expect(task.input).toBe(text);
-      expect(task.webSearch).toBe(explicitSearch);
+      expect(task.files).toEqual(files);
       if (!withSkill) {
         expect(submitted[0]).not.toHaveProperty('skill');
         return;
       }
       expect(submitted[0]?.skill).toEqual({ id: key, revision: 1 });
       expect(task.skill).toEqual({ id: key, name: 'weekly-report', revision: 1 });
-      expect(task.error).toContain(explicitSearch ? '原请求未被接受' : '请刷新技能');
+      expect(task.error).toContain('请刷新技能');
       await act(async () => {
         browser.dispatchEvent(new browser.Event(skillCatalogChanged));
       });
@@ -608,10 +703,10 @@ it.each([
         await task.send();
       });
       expect(submitted[1]?.skill).toEqual({ id: key, revision: 2 });
-      if (explicitSearch) expect(submitted[1]).toHaveProperty('web_search', true);
-      else expect(submitted[1]).not.toHaveProperty('web_search');
+      expect(submitted[1]).not.toHaveProperty('web_search');
+      expect(submitted[1]).toHaveProperty('files', files);
       expect(task.input).toBe('');
-      expect(task.webSearch).toBe(false);
+      expect(task.files).toEqual([]);
       expect(task.skill).toBeNull();
       expect(task.messages[0]?.skill).toEqual({ id: key, name: 'weekly-report', revision: 2 });
     } finally {

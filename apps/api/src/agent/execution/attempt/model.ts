@@ -117,12 +117,18 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     const { selected, permittedTools } = await guarded(async (client) => {
       const selected = await resolveRunSelection(client, context.ownerId, context.runId);
       const scope = context.personalBot ? await lockRunBotScope(client, context) : null;
-      return {
-        selected,
-        permittedTools: scope
-          ? tools.filter((tool) => tool.name === 'finish_goal' || botScopeAllows(scope, tool.name))
-          : tools,
-      };
+      const states = context.allowlist.includes('browser_search_public_web')
+        ? await readRunInvocationStates(client, context)
+        : [];
+      const searched = states.some((row) => row.tool_id === 'browser_search_public_web');
+      const permittedTools = tools.filter(
+        ({ name }) =>
+          name === 'finish_goal' ||
+          (!searched &&
+            (name !== 'browser_search_public_web' || states.length === 0) &&
+            (!scope || botScopeAllows(scope, name))),
+      );
+      return { selected, permittedTools };
     });
     if (!selected) throw stateConflict('legacy Run model binding unavailable');
     if (selected.model_id !== context.contextPolicy.model_binding.model) throw unavailable();

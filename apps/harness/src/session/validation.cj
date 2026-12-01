@@ -108,9 +108,7 @@ extend Harness {
         if (toolId == "feishu_docx_read") { require(tools.contains(toolId) && view == "full") }
         if (toolId == "learn_docs_search") { require(view == "full") }
         if (toolId == "browser_read_public_page") { require(tools.contains(toolId) && view == "full") }
-        if (toolId == "browser_search_public_web" || tools.contains("browser_search_public_web")) {
-            require(toolId == "browser_search_public_web" && tools.contains(toolId) && view == "full")
-        }
+        if (toolId == "browser_search_public_web") { require(tools.contains(toolId) && view == "full") }
         if (view == "full") {
             keys(o, ["view", "invocation_id", "tool_id", "result"])
             resultCheck(field(o, "result"), false, "", toolId)

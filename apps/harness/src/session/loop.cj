@@ -135,7 +135,6 @@ extend Harness {
                 message("system", "Correct only the structured result using the accepted receipts; no further business actions are allowed. The original iteration/token budget still applies.")
                 continue
             }
-            let args = JsonValue.fromStr(arguments).asObject()
             if (hardDenied != "" || closingGoal) {
                 // Rejected control arguments never reopen business execution.
                 // No reservation, invocation, invented receipt, or reset budget.
@@ -145,6 +144,15 @@ extend Harness {
                 continue
             }
             if (!tools.contains(name)) { finish("failed", "TOOL_DENIED"); return }
+            if (searchedPublicWeb) {
+                message("system", "Public web search was this Run's sole business tool. The proposed call was not executed. Call finish_goal only, using the actual search outcome.")
+                continue
+            }
+            if (name == "browser_search_public_web" && toolRefs.size() > 0) {
+                message("system", "Public web search is only available as the first and sole business tool. The proposed search was not executed. Continue without public web search.")
+                continue
+            }
+            let args = JsonValue.fromStr(arguments).asObject()
             if (toolRefs.size() >= 64) { finish("failed", "HARNESS_CONTEXT_LIMIT"); return }
             require(nextCall < SAFE_INTEGER)
             let reservation = pipe.request("reserve", obj([("call_key", text("harness/${nextCall}")), ("tool_id", text(name)), ("args", args)])).asObject()
@@ -181,6 +189,7 @@ extend Harness {
             if (status == "unknown") { finish("failed", "TOOL_EFFECT_UNKNOWN"); return }
             nextCall++
             toolRefs.add(text(id))
+            if (name == "browser_search_public_web") { searchedPublicWeb = true }
             let deferFailure = name == "feishu_docx_read" && status == "failed" && pipe.protocol == "harness/v8"
             if (status != "ok" && (!delegated || status == "failed") &&
                 !deferFailure && !isRecoverablePublicReadFailure(name, status)) {

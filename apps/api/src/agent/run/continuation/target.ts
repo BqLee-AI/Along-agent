@@ -90,14 +90,14 @@ export async function acceptTargetContinuation(
     goal.data.clarification?.kind !== kind
   )
     return null;
-  // A predecessor can have disclosed private text in its user-visible response or goal result.
-  // Never copy that result or its private receipt into a new Run's frozen continuation.
-  const privateReceipt = await client.query(
+  // Do not promote private or isolated web content into trusted continuation facts.
+  const isolatedRun = await client.query(
     `SELECT 1 FROM tool_invocations WHERE owner_id=$1 AND conversation_id=$2 AND run_id=$3
-     AND tool_id='feishu_docx_read' AND state='completed' AND outcome_kind='success' LIMIT 1`,
+     AND ((tool_id='feishu_docx_read' AND state='completed' AND outcome_kind='success')
+       OR tool_id='browser_search_public_web') LIMIT 1`,
     [input.ownerId, input.conversationId, run.id],
   );
-  if (privateReceipt.rowCount) return null;
+  if (isolatedRun.rowCount) return null;
   const candidates = await client.query<{
     id: string;
     frozen_context: Frozen;
@@ -110,6 +110,8 @@ export async function acceptTargetContinuation(
       AND r.frozen_context->>'authorization_revision'='delegation/1'
       AND r.goal_result->>'status' IN ('blocked','partial')
       AND r.goal_result->'clarification'->>'kind' = ANY($3::text[])
+      AND NOT EXISTS (SELECT 1 FROM tool_invocations i WHERE i.run_id=r.id
+        AND i.tool_id='browser_search_public_web')
       AND NOT EXISTS (SELECT 1 FROM agent_runs n WHERE n.owner_id=$1 AND n.conversation_id=$2
         AND (n.frozen_context->'trustedExecutionContext'->'continuation'->>'run_id'=r.id::text
           OR n.frozen_context->'reminderDateSource'->>'sourceRunId'=r.id::text))`,
@@ -263,8 +265,12 @@ export async function readContinuationReceipts(
     const matching = (await readRunInvocationStates(client, { ...binding, runId: current })).filter(
       (r) => remaining.has(r.invocation_id),
     );
-    if (matching.some((r) => r.tool_id === 'feishu_docx_read'))
-      throw stateConflict('private Feishu receipts cannot be inherited');
+    if (
+      matching.some(
+        (r) => r.tool_id === 'feishu_docx_read' || r.tool_id === 'browser_search_public_web',
+      )
+    )
+      throw stateConflict('isolated source receipts cannot be inherited');
     const own = matching.map((r) => r.invocation_id);
     if (own.length) {
       const f = row.frozen_context;

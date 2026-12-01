@@ -2,6 +2,7 @@
 
 import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
+import { CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT } from '@along/contracts';
 import {
   Bell,
   Bot,
@@ -45,6 +46,15 @@ import {
 } from '../model/personal-bot';
 import { readWorkspaceRegistration } from '../model/workspace-registration';
 
+function isLegacyWebSearch(id: string): boolean {
+  return id === 'browser_search_public_web' || id === 'browser_search_public_web_on_demand';
+}
+
+const webSearchDisclosure =
+  '需要公开资料时，Bot 可从本轮及前文由你提出的公开主题中提炼简短检索词，发送给部署配置的搜索服务。发送内容仅限检索词。Bot 负责排除私密信息和附件内容，当前消息含附件或所选私有资料时不会搜索。请勿让 Bot 搜索敏感信息。';
+const webSearchReauthorizationHint =
+  '旧版搜索授权已失效。若要允许基于上下文搜索，请重新勾选并保存。';
+
 const toolGroups = [
   {
     title: '提醒',
@@ -87,7 +97,7 @@ const toolGroups = [
       feishu_docx_read: '读取飞书文档',
       learn_docs_search: '搜索公开文档',
       browser_read_public_page: '读取公开网页（需启用浏览器服务）',
-      browser_search_public_web: '搜索公开网页（仅授予权限；需部署配置搜索服务，并由用户逐条开启）',
+      [CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT]: '允许按需搜索公开网页',
     },
   },
   {
@@ -322,7 +332,11 @@ export function PersonalBotSettings({
   const missingWorkspaces = draft.workspace_ids.filter(
     (id) => !workspaceOptions.some((item) => item.id === id),
   );
-  const unknownTools = draft.tool_ids.filter((id) => !knownToolIds.has(id));
+  const legacyWebSearchCount = draft.tool_ids.filter(isLegacyWebSearch).length;
+  const contextualWebSearch = draft.tool_ids.includes(CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT);
+  const unknownTools = draft.tool_ids.filter(
+    (id) => !isLegacyWebSearch(id) && !knownToolIds.has(id),
+  );
   const assignedSkills = draft.skill_ids ?? [];
   const skillOptions = skills.state.items.filter(
     (item) => !item.disabled_at || assignedSkills.includes(item.id),
@@ -467,7 +481,7 @@ export function PersonalBotSettings({
             <PermissionSection
               title="高级权限"
               Icon={Shield}
-              count={draft.tool_ids.length + draft.workspace_ids.length}
+              count={draft.tool_ids.length + draft.workspace_ids.length - legacyWebSearchCount}
             >
               <p className="px-2 py-1 text-xs text-muted-foreground">
                 默认未授权工具和资料。启用后仍受账户权限限制。
@@ -481,9 +495,26 @@ export function PersonalBotSettings({
                 >
                   <ScopeChoices
                     title={title}
-                    options={options}
+                    options={options.map((option) =>
+                      option.id === CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT
+                        ? {
+                            ...option,
+                            description:
+                              legacyWebSearchCount > 0 && !contextualWebSearch
+                                ? `${webSearchDisclosure} ${webSearchReauthorizationHint}`
+                                : webSearchDisclosure,
+                          }
+                        : option,
+                    )}
                     selected={draft.tool_ids}
-                    onChange={(values) => setValue('tool_ids', values)}
+                    onChange={(values) =>
+                      setValue(
+                        'tool_ids',
+                        !contextualWebSearch && values.includes(CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT)
+                          ? values.filter((id) => !isLegacyWebSearch(id))
+                          : values,
+                      )
+                    }
                   />
                 </PermissionSection>
               ))}

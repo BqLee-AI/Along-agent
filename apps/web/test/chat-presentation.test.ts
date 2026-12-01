@@ -26,10 +26,6 @@ function composerTask(overrides: Partial<ConversationTask> = {}): ConversationTa
     removeFile() {},
     intent: 'chat',
     setIntent() {},
-    webSearch: false,
-    webSearchAllowed: false,
-    webSearchAvailable: false,
-    setWebSearch() {},
     workspaces: [],
     workspaceId: '',
     setWorkspaceId() {},
@@ -509,25 +505,6 @@ describe('composer consumer states', () => {
       expect(markup.includes('id="workspace"')).toBe(intent === 'document');
     }
     expect(sends).toBe(0);
-  });
-
-  it('keeps the external search disclosure visible and linked to the selected draft', () => {
-    const markup = renderToStaticMarkup(
-      createElement(TaskComposer, {
-        botName,
-        task: composerTask({
-          webSearch: true,
-          webSearchAllowed: true,
-          webSearchAvailable: true,
-        }),
-      }),
-    );
-    expect(markup).toContain('搜索网页已开启');
-    expect(markup).toContain(
-      '仅将本条输入去除首尾空白后的原文作为查询发送给部署配置的搜索服务，不发送对话历史。',
-    );
-    expect(markup).toContain('aria-label="关闭搜索网页"');
-    expect(markup).toContain('aria-describedby="task-ai-note task-web-search-note"');
   });
 
   it('exposes real stopping instead of a second send while a stream is active', () => {

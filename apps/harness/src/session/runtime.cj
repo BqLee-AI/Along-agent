@@ -80,6 +80,7 @@ protected class Harness {
     var hasOutputWorkspace: Bool = false
     var hardDenied: String = ""
     var closingGoal: Bool = false
+    var searchedPublicWeb: Bool = false
     let acceptedReceipts = HashSet<String>()
     var pendingModel: JsonValue = JsonNull()
     var restoredPause: Bool = false

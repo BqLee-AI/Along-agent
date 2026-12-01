@@ -321,6 +321,17 @@ export async function reserveInvocation(
       return { invocationId: row.invocation_id };
     }
     if (!binding.canExecute) throw stateConflict('Run/attempt cannot reserve new tool execution');
+    if (ctx.allowlist.includes('browser_search_public_web')) {
+      // Under the Run lock, an existing slot fixes which branch may execute.
+      // Exact slot replays above are not new reservations.
+      const prior = await client.query(
+        `SELECT 1 FROM tool_invocations
+         WHERE run_id=$1 AND ($2='browser_search_public_web' OR tool_id='browser_search_public_web')
+         LIMIT 1`,
+        [ctx.runId, input.toolId],
+      );
+      if (prior.rowCount) throw forbidden('web search must be the only tool in this Run');
+    }
     // Pause registration takes the same attempt → Run locks, so the
     // reservation and pause request have a single ordering.
     if (options?.deferOnPause) {

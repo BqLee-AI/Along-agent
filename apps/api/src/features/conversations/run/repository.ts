@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from 'pg';
 import type {
   ExecutionKind,
   RunView,
+  CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT,
   WorkspaceGrant,
   WorkspaceSummary,
   GoalResult,
@@ -46,6 +47,7 @@ export interface FrozenContext {
   workspaceGrants?: WorkspaceGrant[];
   createdArtifactReadRevision?: 'owner-created/1';
   feishuDocx?: { connectionId: string; sessionId: string; url: string } | FeishuBotDocxGrant;
+  publicWebSearchGrant?: typeof CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT;
   createResolutionRevision?: 'create-resolution/1' | 'create-resolution/2';
   authorization_revision?: 'delegation/1';
   execution_lifecycle?: 'request-bound' | 'server-owned';

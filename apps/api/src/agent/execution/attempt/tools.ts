@@ -159,8 +159,7 @@ export function createToolHandlers(
         ...(request.tool_id === 'learn_docs_search'
           ? { formLearnQuery: (signal: AbortSignal) => formLearnQuery(environment, signal) }
           : {}),
-        ...(request.tool_id === 'browser_read_public_page' ||
-        request.tool_id === 'browser_search_public_web'
+        ...(request.tool_id === 'browser_read_public_page'
           ? {
               browserInputText:
                 decodeChatMessage(context.inputText)?.instruction ?? context.inputText,
