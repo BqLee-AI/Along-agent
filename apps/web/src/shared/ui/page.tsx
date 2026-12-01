@@ -21,7 +21,9 @@ export function PageHeading({
         {eyebrow && (
           <p className="mb-1 text-xs leading-4 font-medium text-muted-foreground">{eyebrow}</p>
         )}
-        <h1 className="text-xl leading-7 font-semibold tracking-tight">{title}</h1>
+        <h1 tabIndex={-1} className="text-xl leading-7 font-semibold tracking-tight">
+          {title}
+        </h1>
         {description && (
           <div className="mt-0.5 max-w-2xl text-[13px] leading-5 text-muted-foreground">
             {description}
@@ -43,7 +45,7 @@ export function EmptyState({
   children?: ReactNode;
 }) {
   return (
-    <section className="rounded-lg border border-dashed border-border px-6 py-10">
+    <section className="along-feedback rounded-lg border border-dashed border-border px-6 py-10">
       <div className="flex max-w-md flex-col items-start">
         <Inbox className="mb-3 size-5 text-muted-foreground" strokeWidth={1.5} aria-hidden="true" />
         <h3 className="text-sm leading-5 font-medium">{title}</h3>
@@ -58,7 +60,7 @@ export function EmptyState({
 
 export function ErrorNotice({ message, children }: { message: string; children?: ReactNode }) {
   return (
-    <Alert color="danger" role="alert" variant="glass">
+    <Alert color="danger" role="alert" variant="glass" className="along-feedback">
       <Alert.Icon>
         <AlertCircle aria-hidden="true" />
       </Alert.Icon>

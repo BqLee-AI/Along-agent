@@ -6,7 +6,7 @@ Next.js App Router Web，采用自有 LumenUI 与 Tailwind CSS v4。工作区以
 
 基础组件直接从 `@lorelum/lumen-ui/components/*` 导入，不维护本地 `components/ui` 副本、Radix 兼容包装或 shadcn CLI 配置。根布局保留服务端组装，客户端主题边界使用库的 `LumenProvider`，让下拉菜单、选择器和弹窗 portal 继承同一 Linen 主题；CSS 导入官方 `theme.css` 并显式扫描已安装包的样式。应用只负责页面布局和业务状态，外观通过库公开的 variant、color、material 定制，不逐页覆写基础控件。
 
-工作区使用应用主题令牌统一浅色与深色外观，紧凑控件、分隔线和对话输入区沿用 frontend 的视觉；组件交互仍使用库公开的控件和材质。
+沿用 LumenUI 的材质配置和应用明暗主题令牌，Along 品牌绿标记主要操作及选中状态。切换主题时，遮罩从按钮中心扩散后换色；启用系统的减少动态效果偏好时即时换色。
 
 包使用固定上游 commit 生成的官方 scoped 分发包，以 `file:vendor/...` 与单一 `bun.lock` 安装，不要求部署机访问私有 GitHub 或依赖 npm 发布。`vendor` 中的 tgz 是有意保留的版本化依赖，不是临时构建日志；Docker 在冻结安装前复制它，本地生命周期将它纳入构建输入摘要。升级时从获准源码版本运行上游官方构建/打包入口，替换归档并更新锁文件，不直接修改归档内的产物。自有代码沿用上游 UNLICENSED 标记，第三方许可包含在分发包中；不对外发布。
 
