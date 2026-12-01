@@ -15,11 +15,15 @@ COMPOSE_DISABLE_ENV_FILE=1 BROWSER_RUNNER_SOCKET=/run/along-browser/runner.sock 
 
 出站网络必须由部署侧限制为公网，不得通过宿主机路由访问内网。启用前在宿主机或上游防火墙拒绝取页容器访问宿主机地址与部署内网，其中包括使用公网编号的网段。Docker bridge 只隔离容器网络，不能区分宿主机上的内部路由。也可用 `BROWSER_EGRESS_BLOCK_CIDRS` 将部署内部网段加入取页进程的逐跳拒绝列表，值为逗号分隔的 IPv4 或 IPv6 CIDR。没有可用的公网出口隔离时保持浏览器 profile 关闭。
 
-搜索另需在上述启动命令的环境中设置 `WEB_SEARCH_URL`，例如 `WEB_SEARCH_URL=https://search.example.org/search`（替换为受部署方信任的实际地址）。使用 API 容器可直接访问的完整 SearXNG `/search` 地址；支持 HTTP(S)，不含用户信息、查询参数或片段，不得依赖重定向。API 直接向该端点 POST 表单 `q=<检索词>&format=json&locale=en`，`locale` 固定引擎错误说明的语言，候选页面由隔离的 runner 读取。私有网络中也须确保 API 容器能解析并访问该地址，而不是宿主机独有的回环地址。
+搜索使用 API 容器可直接访问的完整 SearXNG `/search` 地址。仅配置旧变量 `WEB_SEARCH_URL`（例如 `https://search.example.org/search`）时，该实例须只启用免费引擎，搜索不计入百度额度。也可以仅设置 `WEB_SEARCH_FREE_URL`。地址支持 HTTP(S)，不含用户信息、查询参数或片段，不得依赖重定向。API 向该端点 POST `q=<检索词>&format=json&locale=en`。`locale` 固定引擎错误说明的语言，候选页面由隔离的 runner 读取。
 
 在 SearXNG 的 `settings.yml` 中将 `json` 加入 `search.formats` 列表（保留仍需使用的格式），并确保端点无需 Along 提供认证即可从 API 容器请求 JSON。Along 不发送模型 Key，不提供默认公网搜索端点，也不会在搜索不可用时改走其他搜索服务或普通聊天。直接读取网页无需配置搜索端点。
 
-部署后确认 `WEB_SEARCH_URL` 和 `BROWSER_RUNNER_SOCKET` 已传入实际运行的 API 容器，再从同一网络验证 SearXNG 的表单 POST 能直接返回 JSON，并用获授权的 Bot 发送一条公开查询。只在宿主 shell 设置变量或仅确认容器启动不代表搜索已可用。
+已有同时配置 `WEB_SEARCH_URL` 和 `WEB_SEARCH_FREE_URL` 的部署继续按百度额度管理 `WEB_SEARCH_URL`。新部署可用 `WEB_SEARCH_BAIDU_URL` 显式指定含千帆的实例，该变量优先于 `WEB_SEARCH_URL`。仅配置 `WEB_SEARCH_BAIDU_URL` 时，额度耗尽会直接报告额度不足。空值视为未配置。格式无效或指向同址的非空 `WEB_SEARCH_FREE_URL` 同样会让旧主端点继续按百度额度管理，此时额度耗尽会直接报告额度不足。
+
+免费备用端点应指向独立的受信实例，只配置 Hacker News、Mwmbl 等免费引擎。密钥只挂载在含千帆的实例中。额度用完后，检索词里的引擎指令只能触及免费实例已启用的来源。
+
+部署后确认选用的搜索变量和 `BROWSER_RUNNER_SOCKET` 已传入实际运行的 API 容器，再从同一网络验证 SearXNG 的表单 POST 能直接返回 JSON，并用获授权的 Bot 发送一条公开查询。
 
 ## 使用
 
@@ -40,3 +44,11 @@ COMPOSE_DISABLE_ENV_FILE=1 BROWSER_RUNNER_SOCKET=/run/along-browser/runner.sock 
 搜索最多尝试读取三篇结果，沿用同一个 Chromium 沙箱及公网出口限制。阅读失败时可能只返回搜索摘要；没有搜索结果或服务不可用时，不应将其写成已核实的结论。
 
 部署时为需要的主题配置独立来源（例如新闻源与通用索引），并用目标语言的真实公开查询验证相关性。不要尝试绕过上游验证码。只要有可用结果，单一来源故障不会丢弃其他结果；全无可用结果且有引擎报错，应报告搜索受阻或服务不可用，而不是「没有相关新闻」。
+
+## 百度搜索额度
+
+个人额度按账号计算，名下所有 Bot 共用。管理员可以设置每人每日次数、分配给本部署的千帆每日免费次数及每日额外付费预算。默认值分别为 10 次、50 次和 0 元。每天北京时间零点开启新周期。个人或全站额度耗尽后，已获搜索授权的 Bot 可以继续使用已配置的独立免费实例。直接打开网页和普通聊天不消耗百度额度。
+
+额度按准备发往含千帆实例的请求预占。一轮返回多个链接只占一次，网络超时也可能已经产生费用。标准版按每次 0.036 元估算。若千帆账号还用于其他部署，管理员应只填分配给本部署的免费次数；同一千帆账号上的其他调用和实际账单以百度控制台为准。
+
+保存被拒绝时，页面会重新读取当前额度和管理权限。若无法确认保存结果，请点击「刷新额度」核对已生效的设置后再决定是否提交。

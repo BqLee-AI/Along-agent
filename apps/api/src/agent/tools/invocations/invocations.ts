@@ -772,6 +772,7 @@ async function gate(
   input: InvocationInput,
   canExecute: boolean,
   validateReplay?: (client: PoolClient, result: ToolResult) => Promise<boolean>,
+  denialMode: 'audit' | 'complete-reservation' = 'complete-reservation',
 ): Promise<ToolOutcome | null> {
   const digest = digestInvocationArgs(input.args);
   if (
@@ -797,16 +798,16 @@ async function gate(
   if (!workspaceAuthorized(ctx, row) || ctx.signal?.aborted)
     return denyInvocation(client, ctx, row);
   if (!ctx.allowlist.includes(row.tool_id))
-    return denyInvocation(client, ctx, row, permissionDenied, 'complete-reservation');
+    return denyInvocation(client, ctx, row, permissionDenied, denialMode);
   // A previously issued permit may still be reconciled without granting another effect.
   if (row.state !== 'unknown' && !(await liveBotAllows(client, ctx, row)))
-    return denyInvocation(client, ctx, row, permissionDenied, 'complete-reservation');
+    return denyInvocation(client, ctx, row, permissionDenied, denialMode);
   if (
     ['set_user_timezone', 'create_reminder', 'get_task', 'cancel_reminder'].includes(row.tool_id) &&
     (ctx.authorizationRevision !== 'delegation/1' ||
       row.frozen_context.authorizationRevision !== 'delegation/1')
   )
-    return denyInvocation(client, ctx, row, denied, 'complete-reservation');
+    return denyInvocation(client, ctx, row, denied, denialMode);
   if (row.tool_id === 'read_run_observation') {
     if (!canExecute || ctx.signal?.aborted) return denyInvocation(client, ctx, row);
     const parsed = ReadRunObservationInputSchema.safeParse(input.args);
@@ -820,7 +821,7 @@ async function gate(
         authorized = false;
       }
     }
-    if (!authorized) return denyInvocation(client, ctx, row, denied, 'complete-reservation');
+    if (!authorized) return denyInvocation(client, ctx, row, denied, denialMode);
   }
   if (row.state === 'completed') {
     if (row.tool_id === 'feishu_docx_read' && !canExecute) return denyInvocation(client, ctx, row);
@@ -882,14 +883,33 @@ export async function executeReadOnlyInvocation(
   execute: (frozenContext: ToolContext) => Promise<ToolResult>,
   validateBeforeAccept?: (client: PoolClient, observed: ToolResult) => Promise<void | ToolResult>,
   validateBeforeReplay?: (client: PoolClient, accepted: ToolResult) => Promise<boolean>,
+  prepareRead?: (client: PoolClient) => Promise<'unknown' | void>,
 ): Promise<ToolOutcome> {
   const qualified = await withRunTransaction(pool, ctx.ownership, async (client) => {
     const { row, canExecute } = await loadInvocation(client, ctx, input);
-    const gated = await gate(client, ctx, row, input, canExecute, validateBeforeReplay);
+    const gated = await gate(
+      client,
+      ctx,
+      row,
+      input,
+      canExecute,
+      validateBeforeReplay,
+      prepareRead ? 'audit' : 'complete-reservation',
+    );
     if (gated) return { outcome: gated, frozen: null };
     if (row.execution_kind !== 'read_only' || row.state !== 'reserved')
       throw stateConflict('invocation is not a reserved read');
-    return { outcome: null, frozen: executionContext(ctx, row) };
+    const frozen = executionContext(ctx, row);
+    // Reads with a durable dispatch permit must acquire it in the same
+    // transaction that checks for a completed receipt.
+    if ((await prepareRead?.(client)) === 'unknown') {
+      await audit(client, ctx, row, 'unknown', unknown);
+      return {
+        outcome: { ...unknown, invocationId: row.invocation_id, replayed: true },
+        frozen: null,
+      };
+    }
+    return { outcome: null, frozen };
   });
   if (qualified.outcome) return qualified.outcome;
   let observed: ToolResult;

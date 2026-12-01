@@ -1,0 +1,115 @@
+{
+  "version": "0049",
+  "tables": ["search_budget_settings", "search_budget_reservations"],
+  "columns": [
+    {
+      "table": "search_budget_settings",
+      "name": "singleton",
+      "type": "bool",
+      "required": true,
+      "default": "true"
+    },
+    {
+      "table": "search_budget_settings",
+      "name": "personal_daily_limit",
+      "type": "int4",
+      "required": true,
+      "default": "10"
+    },
+    {
+      "table": "search_budget_settings",
+      "name": "free_daily_calls",
+      "type": "int4",
+      "required": true,
+      "default": "50"
+    },
+    {
+      "table": "search_budget_settings",
+      "name": "paid_daily_budget_fen",
+      "type": "int4",
+      "required": true,
+      "default": "0"
+    },
+    {
+      "table": "search_budget_reservations",
+      "name": "invocation_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "search_budget_reservations",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "search_budget_reservations",
+      "name": "budget_day",
+      "type": "date",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "search_budget_reservations",
+      "name": "baidu_reserved",
+      "type": "bool",
+      "required": true,
+      "default": ""
+    }
+  ],
+  "constraints": [
+    {
+      "table": "search_budget_settings",
+      "name": "search_budget_settings_pkey",
+      "type": "p",
+      "columns": ["singleton"]
+    },
+    {
+      "table": "search_budget_settings",
+      "name": "search_budget_settings_singleton_check",
+      "type": "c",
+      "columns": ["singleton"],
+      "expression": "singleton"
+    },
+    {
+      "table": "search_budget_settings",
+      "name": "search_budget_settings_personal_daily_limit_check",
+      "type": "c",
+      "columns": ["personal_daily_limit"],
+      "expression": "((personal_daily_limit >= 0) AND (personal_daily_limit <= 1000000))"
+    },
+    {
+      "table": "search_budget_settings",
+      "name": "search_budget_settings_free_daily_calls_check",
+      "type": "c",
+      "columns": ["free_daily_calls"],
+      "expression": "((free_daily_calls >= 0) AND (free_daily_calls <= 1000000))"
+    },
+    {
+      "table": "search_budget_settings",
+      "name": "search_budget_settings_paid_daily_budget_fen_check",
+      "type": "c",
+      "columns": ["paid_daily_budget_fen"],
+      "expression": "((paid_daily_budget_fen >= 0) AND (paid_daily_budget_fen <= 1000000))"
+    },
+    {
+      "table": "search_budget_reservations",
+      "name": "search_budget_reservations_pkey",
+      "type": "p",
+      "columns": ["invocation_id"]
+    }
+  ],
+  "indexes": [
+    {
+      "table": "search_budget_reservations",
+      "name": "search_budget_reservations_day_owner_idx",
+      "method": "btree",
+      "unique": false,
+      "keys": ["budget_day", "owner_id"],
+      "options": [0, 0],
+      "predicate": "baidu_reserved"
+    }
+  ]
+}

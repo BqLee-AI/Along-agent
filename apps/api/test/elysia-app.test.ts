@@ -9,10 +9,15 @@ const actor: Actor = {
   displayName: 'HTTP owner',
   timezoneId: null,
 };
-function upload(path: string, body = 'not JSON', headers: Record<string, string> = {}) {
+function upload(
+  path: string,
+  body = 'not JSON',
+  headers: Record<string, string> = {},
+  method = 'POST',
+) {
   let reads = 0;
   const request = new Request('http://localhost' + path, {
-    method: 'POST',
+    method,
     headers: { 'content-type': 'application/json', ...headers },
     body: new ReadableStream<Uint8Array>(
       {
@@ -42,6 +47,24 @@ describe('Elysia application admission', () => {
     expect(EnvelopeSchema.parse(await forbidden.json()).error?.details).toMatchObject({
       reason: 'CSRF_MISMATCH',
     });
+  });
+  it('requires a session and CSRF before reading a search budget write', async () => {
+    const path = '/api/v1/admin/search-budget';
+    const anonymous = createApp({ pool: null, resolveActor: async () => null });
+    const signed = createApp({ pool: null, resolveActor: async () => actor });
+    const unauthenticated = upload(path, undefined, {}, 'PUT');
+    expect((await anonymous.handle(unauthenticated.request)).status).toBe(401);
+    expect(unauthenticated.reads()).toBe(0);
+    const noCsrf = upload(path, undefined, {}, 'PUT');
+    const failure = await signed.handle(noCsrf.request);
+    expect(failure.status).toBe(403);
+    expect(noCsrf.reads()).toBe(0);
+    expect(EnvelopeSchema.parse(await failure.json()).error?.details).toMatchObject({
+      reason: 'CSRF_MISMATCH',
+    });
+    const unknown = upload(`${path}/`, undefined, {}, 'PUT');
+    expect((await signed.handle(unknown.request)).status).toBe(404);
+    expect(unknown.reads()).toBe(0);
   });
   it('uses the actual Request without consuming an unauthenticated upload', async () => {
     const input = upload('/api/v1/model-providers');

@@ -99,7 +99,11 @@ async function proxy(req: NextRequest, context: RouteContext): Promise<Response>
     for (const cookie of cookies) responseHeaders.append('set-cookie', cookie);
   }
   const feishuBot = path[1] === 'office' && path[2] === 'feishu' && path[3] === 'bot';
-  if (path[0] === 'v1' && (path[1] === 'auth' || path[1] === 'me' || feishuBot)) {
+  const searchBudgetAdmin = path.length === 3 && path[1] === 'admin' && path[2] === 'search-budget';
+  if (
+    path[0] === 'v1' &&
+    (path[1] === 'auth' || path[1] === 'me' || feishuBot || searchBudgetAdmin)
+  ) {
     responseHeaders.set('cache-control', 'no-store');
   }
   if (!upstream.body) {

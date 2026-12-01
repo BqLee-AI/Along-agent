@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import type { NextRequest } from 'next/server';
-import { GET, POST } from '../src/app/api/[...path]/route';
+import { GET, POST, PUT } from '../src/app/api/[...path]/route';
 
 describe('account proxy security and response boundaries', () => {
   it('preserves every Cookie, actual Origin and retry metadata without trusting forwarding headers', async () => {
@@ -81,6 +81,40 @@ describe('account proxy security and response boundaries', () => {
       expect(observations).toEqual([{ origin: null, method: 'GET', body: undefined }]);
       expect(result.headers.get('cache-control')).toBe('no-store');
       expect(result.status).toBe(204);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+  it('forwards search budget updates with the session and CSRF token and forces no-store', async () => {
+    const original = globalThis.fetch;
+    const body = '{"personalDailyLimit":12,"freeDailyCalls":50,"paidDailyBudgetFen":123}';
+    globalThis.fetch = (async (url, init) => {
+      expect(new URL(String(url)).pathname).toBe('/api/v1/admin/search-budget');
+      expect(init?.method).toBe('PUT');
+      const headers = new Headers(init?.headers);
+      expect(headers.get('cookie')).toBe('session=current');
+      expect(headers.get('x-csrf-token')).toBe('csrf');
+      expect(headers.get('origin')).toBe('http://web.test');
+      expect(await new Response(init?.body).text()).toBe(body);
+      return Response.json({ saved: true }, { headers: { 'cache-control': 'public' } });
+    }) as typeof fetch;
+    try {
+      const result = await PUT(
+        new Request('http://web.test/api/v1/admin/search-budget', {
+          method: 'PUT',
+          headers: {
+            cookie: 'session=current',
+            'x-csrf-token': 'csrf',
+            origin: 'http://web.test',
+            'content-type': 'application/json',
+          },
+          body,
+        }) as NextRequest,
+        { params: Promise.resolve({ path: ['v1', 'admin', 'search-budget'] }) },
+      );
+      expect(result.status).toBe(200);
+      expect(result.headers.get('cache-control')).toBe('no-store');
+      expect(await result.json()).toEqual({ saved: true });
     } finally {
       globalThis.fetch = original;
     }

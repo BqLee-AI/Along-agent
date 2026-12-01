@@ -21,6 +21,10 @@ import { createTaskController, taskWriteScopes } from '../features/tasks/control
 import { createMemoryController, memoryWriteScopes } from '../features/memory/controller.js';
 import { createNewsController } from '../features/news-briefings/controller.js';
 import { createWechatController } from '../features/news-briefings/wechat-controller.js';
+import {
+  adminSearchBudgetPath,
+  createSearchBudgetController,
+} from '../features/search-budget/controller.js';
 import { createFeishuController } from '../features/office-connectors/controller.js';
 import {
   createSkillController,
@@ -66,11 +70,19 @@ export function createApp(deps: AppDeps) {
           (request.method === 'PUT' && pathname === '/api/v1/news/subscription') ||
           (request.method === 'DELETE' && pathname === '/api/v1/channels/wechat');
         const skillPatch = isSkillPatch(request.method, pathname);
-        if (!newsWrite && !skillPatch && request.method !== 'GET' && request.method !== 'POST')
+        const searchBudgetWrite = request.method === 'PUT' && pathname === adminSearchBudgetPath;
+        if (
+          !newsWrite &&
+          !skillPatch &&
+          !searchBudgetWrite &&
+          request.method !== 'GET' &&
+          request.method !== 'POST'
+        )
           return unsupportedMethod(request, !!deps.pool, access);
         if (
           newsWrite ||
           skillPatch ||
+          searchBudgetWrite ||
           (request.method === 'POST' &&
             (pathname === modelSelectionWritePath ||
               writeScopes.some((scope) =>
@@ -84,6 +96,7 @@ export function createApp(deps: AppDeps) {
       .onError({ as: 'global' }, createErrorHandler(!!deps.pool, access))
       .use(createHealthController(deps.pool, timeContext))
       .use(createMeController(access))
+      .use(createSearchBudgetController(deps.pool, access))
       .use(
         createBriefController(
           { pool: deps.pool, tzdbVersion: deps.tzdbVersion, timeContext },

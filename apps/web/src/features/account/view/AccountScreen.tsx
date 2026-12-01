@@ -11,6 +11,7 @@ import AccountForm from './AccountForm';
 import { AccountLoginHelp } from './AccountLoginHelp';
 import { AccountFrame } from './AccountFrame';
 import { AccountProfileForm } from './AccountProfileForm';
+import { AccountSearchBudget } from './AccountSearchBudget';
 import { AccountMaintenance, AccountReadError, AccountStatusNotice } from './AccountSupport';
 
 const titles: Record<AccountView, string> = {
@@ -343,6 +344,19 @@ export default function AccountScreen({
     );
   }
 
+  if (signed && section === 'search-budget') {
+    return (
+      <AccountFrame
+        view="account"
+        title="联网搜索额度"
+        description=""
+        actions={<AccountBackLink />}
+      >
+        <AccountSearchBudget key={actor.user.id} csrfToken={csrfToken} />
+      </AccountFrame>
+    );
+  }
+
   if (
     signed &&
     (section === 'contact' ||
@@ -394,6 +408,9 @@ export default function AccountScreen({
           <AccountSectionLink section="workspace" summary={workspaceSummary}>
             工作区登记
           </AccountSectionLink>
+          {signed ? (
+            <AccountSectionLink section="search-budget">联网搜索额度</AccountSectionLink>
+          ) : null}
         </div>
         {signed ? (
           <section className="space-y-2" aria-labelledby="account-security">

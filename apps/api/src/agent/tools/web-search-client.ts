@@ -18,9 +18,7 @@ type SearchResponse =
   | { status: 'blocked' }
   | { status: 'unavailable' };
 
-/** Only deployment configuration chooses where a query can be sent. */
-export function webSearchEndpoint(): URL | null {
-  const configured = process.env.WEB_SEARCH_URL;
+function parseEndpoint(configured: string | undefined): URL | null {
   const url = configured && URL.parse(configured);
   if (
     !url ||
@@ -32,6 +30,26 @@ export function webSearchEndpoint(): URL | null {
   )
     return null;
   return url;
+}
+
+/** Only deployment configuration can select the endpoints for either route. */
+export function webSearchEndpoints(): { all: URL | null; free: URL | null } {
+  const baidu = process.env.WEB_SEARCH_BAIDU_URL;
+  const primary = process.env.WEB_SEARCH_URL;
+  const fallback = process.env.WEB_SEARCH_FREE_URL;
+  // A non-empty fallback opts the legacy primary into metering even if the
+  // fallback cannot be used. Compose passes unset variables as empty strings.
+  if (!baidu && !fallback) return { all: null, free: parseEndpoint(primary) };
+  const all = parseEndpoint(baidu || primary);
+  const free = parseEndpoint(fallback);
+  const sameAddress =
+    all &&
+    free &&
+    all.hostname.replace(/\.$/, '') === free.hostname.replace(/\.$/, '') &&
+    (all.port === free.port ||
+      (all.port || (all.protocol === 'https:' ? '443' : '80')) ===
+        (free.port || (free.protocol === 'https:' ? '443' : '80')));
+  return { all, free: sameAddress ? null : free };
 }
 
 export async function searchPublicWeb(

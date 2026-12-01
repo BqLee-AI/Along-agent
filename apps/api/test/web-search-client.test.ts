@@ -1,8 +1,48 @@
 import { expect, spyOn, test } from 'bun:test';
-import { searchPublicWeb } from '../src/agent/tools/web-search-client.js';
+import { searchPublicWeb, webSearchEndpoints } from '../src/agent/tools/web-search-client.js';
 
 const endpoint = new URL('https://search.example.org/search');
 const query = '公开模型发布 2026-11';
+
+test('uses only independently configured, valid search origins', () => {
+  const originalAll = process.env.WEB_SEARCH_URL;
+  const originalFree = process.env.WEB_SEARCH_FREE_URL;
+  const originalBaidu = process.env.WEB_SEARCH_BAIDU_URL;
+  try {
+    delete process.env.WEB_SEARCH_BAIDU_URL;
+    delete process.env.WEB_SEARCH_FREE_URL;
+    process.env.WEB_SEARCH_URL = endpoint.href;
+    expect(webSearchEndpoints()).toEqual({ all: null, free: endpoint });
+    process.env.WEB_SEARCH_FREE_URL = '';
+    expect(webSearchEndpoints()).toEqual({ all: null, free: endpoint });
+    process.env.WEB_SEARCH_FREE_URL = 'https://search.example.org/free';
+    expect(webSearchEndpoints()).toEqual({ all: endpoint, free: null });
+    process.env.WEB_SEARCH_FREE_URL = 'http://search.example.org/free';
+    expect(webSearchEndpoints()).toEqual({ all: endpoint, free: null });
+    process.env.WEB_SEARCH_FREE_URL = 'http://search.example.org.:443/free';
+    expect(webSearchEndpoints()).toEqual({ all: endpoint, free: null });
+    process.env.WEB_SEARCH_FREE_URL = 'http://free.example.org/search?engines=baidu';
+    expect(webSearchEndpoints()).toEqual({ all: endpoint, free: null });
+    process.env.WEB_SEARCH_FREE_URL = 'http://free.example.org/search';
+    const free = new URL(process.env.WEB_SEARCH_FREE_URL);
+    expect(webSearchEndpoints()).toEqual({ all: endpoint, free });
+    delete process.env.WEB_SEARCH_URL;
+    expect(webSearchEndpoints()).toEqual({ all: null, free });
+    delete process.env.WEB_SEARCH_FREE_URL;
+    process.env.WEB_SEARCH_BAIDU_URL = endpoint.href;
+    process.env.WEB_SEARCH_URL = free.href;
+    expect(webSearchEndpoints()).toEqual({ all: endpoint, free: null });
+    process.env.WEB_SEARCH_FREE_URL = free.href;
+    expect(webSearchEndpoints()).toEqual({ all: endpoint, free });
+  } finally {
+    if (originalAll === undefined) delete process.env.WEB_SEARCH_URL;
+    else process.env.WEB_SEARCH_URL = originalAll;
+    if (originalFree === undefined) delete process.env.WEB_SEARCH_FREE_URL;
+    else process.env.WEB_SEARCH_FREE_URL = originalFree;
+    if (originalBaidu === undefined) delete process.env.WEB_SEARCH_BAIDU_URL;
+    else process.env.WEB_SEARCH_BAIDU_URL = originalBaidu;
+  }
+});
 
 async function withSearchResponse(response: Response) {
   const fetch = spyOn(globalThis, 'fetch').mockResolvedValue(response);

@@ -26,6 +26,8 @@ import { createLocalFixtureModelTransport } from '../helpers/local-fixture-model
 import { runNativeHarness } from '../../src/agent/harness/harness-process.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { listProviders, measureSdkContext } from '../../src/features/model-providers/public.js';
+import { readSearchBudget } from '../../src/features/search-budget/public.js';
+import { setTestSearchBudget } from '../helpers/search-budget.js';
 import { seedAdmittedSession as seedSession } from './setup.js';
 import { createIntegrationDatabase, databaseUrl, type IntegrationDatabase } from './setup.js';
 import {
@@ -117,6 +119,14 @@ const searchQueries: Record<string, string> = {
   websearchcaptcha: '公开模型 发布公告',
   websearchempty: '公开模型 无匹配结果',
   websearchrevoked: '公开模型 发行记录',
+  websearchpersonal: '公开模型 个人额度',
+  websearchplatform: '公开模型 平台额度',
+  websearchfreefailure: '公开模型 免费来源状态',
+  websearchnofree: '公开模型 无免费端点',
+  websearchfreeonly: '公开模型 免费来源',
+  websearchlegacyfree: '公开模型 旧版免费地址',
+  websearchinvalidfree: '公开模型 无效备用地址',
+  websearchsamefree: '公开模型 同址备用地址',
 };
 const searchObservation = z.object({
   invocation_id: z.string().uuid(),
@@ -201,7 +211,11 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
             const answer = source
               ? `${source.text} [来源](${source.url})`
               : observed?.status === 'ok'
-                ? '没有找到公开来源。'
+                ? observed.result.baidu_quota
+                  ? observed.result.items.length
+                    ? '百度额度已用完，免费来源只有搜索摘要。'
+                    : '百度额度已用完，免费来源未找到匹配结果。'
+                  : '没有找到公开来源。'
                 : observed?.status === 'failed'
                   ? observed.error.message.includes('验证')
                     ? '搜索来源要求验证，此次未查成。'
@@ -834,6 +848,14 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
     const originalSocket = process.env.BROWSER_RUNNER_SOCKET;
     const originalKey = process.env.MODEL_PROVIDER_ENCRYPTION_KEY;
     const originalSearch = process.env.WEB_SEARCH_URL;
+    const originalFreeSearch = process.env.WEB_SEARCH_FREE_URL;
+    const originalBaiduSearch = process.env.WEB_SEARCH_BAIDU_URL;
+    delete process.env.WEB_SEARCH_BAIDU_URL;
+    delete process.env.WEB_SEARCH_FREE_URL;
+    let ownerId: string;
+    let restoreBudget: (() => Promise<unknown>) | undefined;
+    const paidUsageAtDispatch: number[] = [];
+    const freeQueries: string[] = [];
     const sentQueries: string[] = [];
     const fetchedPages: unknown[] = [];
     const pendingSearch = Promise.withResolvers<void>();
@@ -870,9 +892,13 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
           ['locale', 'en'],
         ]);
         sentQueries.push(query);
+        paidUsageAtDispatch.push(
+          (await readSearchBudget(database.pool, ownerId, false)).personal.used,
+        );
         if (query === searchQueries.websearchfailure) return new Response(null, { status: 503 });
         if (query === searchQueries.websearchcaptcha)
           return Response.json({ results: [], unresponsive_engines: [['duckduckgo', 'CAPTCHA']] });
+        if (query === searchQueries.websearchlegacyfree) return Response.json({ results: [] });
         if (query === searchQueries.websearchempty) return Response.json({ results: [] });
         if (query === searchQueries.websearchrevoked) {
           pendingSearch.resolve();
@@ -892,11 +918,44 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         });
       },
     });
+    const freeSearch = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(request) {
+        expect(new URL(request.url).pathname).toBe('/search');
+        expect(request.method).toBe('POST');
+        expect(request.headers.has('authorization')).toBe(false);
+        const form = await request.formData();
+        const query = String(form.get('q'));
+        expect([...form.entries()]).toEqual([
+          ['q', query],
+          ['format', 'json'],
+          ['locale', 'en'],
+        ]);
+        freeQueries.push(query);
+        if (query === searchQueries.websearchfreefailure)
+          return new Response(null, { status: 503 });
+        if (query !== searchQueries.websearchplatform) return Response.json({ results: [] });
+        return Response.json({
+          results: [{ url: 'https://example.com/b', title: 'A free source', content: 'A preview' }],
+          unresponsive_engines: [['mwmbl', 'network error']],
+        });
+      },
+    });
     const endpoint = new URL('/search', search.url).href;
     process.env.WEB_SEARCH_URL = endpoint;
+    const freeEndpoint = new URL('/search', freeSearch.url).href;
     browserRunDriver = createRunDriver(database.pool);
     try {
       const { headers, conversationId, session } = await actor();
+      ownerId = session.userId;
+      const initialBudget = (await readSearchBudget(database.pool, ownerId, true)).admin!;
+      const initialSettings = {
+        personalDailyLimit: initialBudget.personalDailyLimit,
+        freeDailyCalls: initialBudget.freeDailyCalls,
+        paidDailyBudgetFen: initialBudget.paidDailyBudgetFen,
+      };
+      restoreBudget = () => setTestSearchBudget(database.pool, ownerId, initialSettings);
       const provider = (await listProviders(database.pool, session.userId)).items[0]!;
       const providerPath = `/api/v1/model-providers/${provider.id}`;
       const messagePath = '/api/v1/conversations/messages';
@@ -963,6 +1022,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         'websearchchat',
         '正在讨论 AI 新模型发布。这是我的私人草稿',
       );
+      process.env.WEB_SEARCH_FREE_URL = freeEndpoint;
 
       const { id, payload } = searchMessage(
         'websearch',
@@ -1180,19 +1240,120 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
       ).toEqual([{ tool_id: searchTool, outcome_kind: 'denied' }]);
       expect(sentQueries).toEqual([...sent, searchQueries.websearchrevoked]);
       expect(fetchedPages).toEqual(readPages);
+      expect(paidUsageAtDispatch).toEqual([1, 2, 3, 4, 5]);
+      expect(freeQueries).toEqual([]);
+
+      await setSearchGrants(searchGrant);
+      await setTestSearchBudget(database.pool, ownerId, {
+        ...initialSettings,
+        personalDailyLimit: 5,
+      });
+
+      async function searchResult(kind: string) {
+        const message = searchMessage(kind);
+        const response = await post(messagePath, message.payload, headers);
+        expect(response.status).toBe(200);
+        const events = frames(await response.text());
+        const requests = modelRequests.get(message.id)!;
+        expect(requests).toHaveLength(2);
+        expect(toolNames(requests[1])).toEqual(['finish_goal']);
+        return {
+          observation: findModelObservation(requests[1]!.messages, searchObservation)?.result,
+          terminal: events.at(-1),
+        };
+      }
+
+      expect(await searchResult('websearchpersonal')).toMatchObject({
+        observation: { status: 'ok', result: { baidu_quota: 'personal_limit', items: [] } },
+        terminal: {
+          payload: {
+            goal_result: { status: 'blocked', answer: '百度额度已用完，免费来源未找到匹配结果。' },
+          },
+        },
+      });
+      expect((await searchResult('websearchfreefailure')).observation).toMatchObject({
+        status: 'failed',
+        error: { code: 'WEB_SEARCH_UNAVAILABLE' },
+      });
+
+      process.env.WEB_SEARCH_FREE_URL = new URL('/search?format=json', freeEndpoint).href;
+      expect((await searchResult('websearchinvalidfree')).observation).toMatchObject({
+        status: 'failed',
+        error: { code: 'WEB_SEARCH_PERSONAL_LIMIT' },
+      });
+      process.env.WEB_SEARCH_FREE_URL = new URL('/alternate', endpoint).href;
+      expect((await searchResult('websearchsamefree')).observation).toMatchObject({
+        status: 'failed',
+        error: { code: 'WEB_SEARCH_PERSONAL_LIMIT' },
+      });
+
+      delete process.env.WEB_SEARCH_FREE_URL;
+      process.env.WEB_SEARCH_BAIDU_URL = endpoint;
+      delete process.env.WEB_SEARCH_URL;
+      expect((await searchResult('websearchnofree')).observation).toMatchObject({
+        status: 'failed',
+        error: { code: 'WEB_SEARCH_PERSONAL_LIMIT' },
+      });
+      delete process.env.WEB_SEARCH_BAIDU_URL;
+      process.env.WEB_SEARCH_URL = endpoint;
+      expect((await searchResult('websearchlegacyfree')).observation).toEqual({
+        status: 'ok',
+        result: { kind: searchTool, items: [] },
+      });
+      expect(freeQueries).toEqual([
+        searchQueries.websearchpersonal,
+        searchQueries.websearchfreefailure,
+      ]);
+
+      process.env.WEB_SEARCH_FREE_URL = freeEndpoint;
+      await setTestSearchBudget(database.pool, ownerId, {
+        ...initialSettings,
+        freeDailyCalls: initialBudget.used + 5,
+        paidDailyBudgetFen: 0,
+      });
+      expect((await searchResult('websearchplatform')).observation).toMatchObject({
+        status: 'ok',
+        result: {
+          baidu_quota: 'platform_limit',
+          items: [{ url: 'https://example.com/b', snippet: 'A preview', page: null }],
+        },
+      });
+
+      delete process.env.WEB_SEARCH_URL;
+      expect((await searchResult('websearchfreeonly')).observation).toEqual({
+        status: 'ok',
+        result: { kind: searchTool, items: [] },
+      });
+      expect(freeQueries.slice(2)).toEqual([
+        searchQueries.websearchplatform,
+        searchQueries.websearchfreeonly,
+      ]);
+      expect(sentQueries).toEqual([
+        ...sent,
+        searchQueries.websearchrevoked,
+        searchQueries.websearchlegacyfree,
+      ]);
+      expect(paidUsageAtDispatch).toEqual([1, 2, 3, 4, 5, 5]);
+      expect((await readSearchBudget(database.pool, ownerId, false)).personal.used).toBe(5);
     } finally {
       releaseSearch.resolve();
       await browserRunDriver.shutdown();
       browserRunDriver = undefined;
       if (originalSearch === undefined) delete process.env.WEB_SEARCH_URL;
       else process.env.WEB_SEARCH_URL = originalSearch;
+      if (originalFreeSearch === undefined) delete process.env.WEB_SEARCH_FREE_URL;
+      else process.env.WEB_SEARCH_FREE_URL = originalFreeSearch;
+      if (originalBaiduSearch === undefined) delete process.env.WEB_SEARCH_BAIDU_URL;
+      else process.env.WEB_SEARCH_BAIDU_URL = originalBaiduSearch;
       if (originalSocket === undefined) delete process.env.BROWSER_RUNNER_SOCKET;
       else process.env.BROWSER_RUNNER_SOCKET = originalSocket;
       if (originalKey === undefined) delete process.env.MODEL_PROVIDER_ENCRYPTION_KEY;
       else process.env.MODEL_PROVIDER_ENCRYPTION_KEY = originalKey;
       await search.stop(true);
+      await freeSearch.stop(true);
       await runner.stop(true);
       await rm(socketRoot, { recursive: true, force: true });
+      await restoreBudget?.();
     }
   }, 30_000);
 
