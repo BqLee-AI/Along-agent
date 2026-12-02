@@ -12,6 +12,7 @@ import { createModelProviderController } from '../features/model-providers/http/
 import { createNewsController } from '../features/news-briefings/controller.js';
 import { createWechatController } from '../features/news-briefings/wechat-controller.js';
 import { createFeishuController } from '../features/office-connectors/controller.js';
+import { createTencentDocsController } from '../features/office-connectors/tencent-docs/controller.js';
 import {
   createSkillController,
   isSkillPatch,
@@ -30,12 +31,14 @@ const productScopes = [
   '/api/v1/tasks',
   '/api/v1/memories',
   '/api/v1/office/feishu/bot',
+  '/api/v1/office/tencent-docs',
   '/api/v1/channels/wechat',
   '/api/v1/news',
 ];
 const writeScopes = [
   '/api/v1/channels/wechat',
   '/api/v1/news',
+  '/api/v1/office/tencent-docs',
   ...approvalWriteScopes,
   ...taskWriteScopes,
   ...memoryWriteScopes,
@@ -88,6 +91,7 @@ export function createHostProductRoutes(deps: AppDeps) {
     .use(createWorkspaceController(access))
     .use(createMemoryController(deps.memoryService, access))
     .use(createFeishuController(deps.pool, access))
+    .use(createTencentDocsController(deps.pool, access))
     .use(createNewsController(deps.pool, access))
     .use(createWechatController(deps.pool, access))
     .use(

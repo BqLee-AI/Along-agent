@@ -197,8 +197,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
   it('initializes an empty database at the converged version', async () => {
     await isolated(async (url) => {
       await deployment(url, async (db) => {
-        expect((await db.initialize()).version).toBe('0049');
-        expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0049' });
+        expect((await db.initialize()).version).toBe('0051');
+        expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0051' });
       });
       await sql(url, async (client) => {
         expect(
@@ -237,6 +237,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
           '0047',
           '0048',
           '0049',
+          '0050',
+          '0051',
         ]);
       });
     });
@@ -260,8 +262,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         );
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0028' });
-          expect((await db.upgrade()).version).toBe('0049');
-          expect((await db.initialize()).version).toBe('0049');
+          expect((await db.upgrade()).version).toBe('0051');
+          expect((await db.initialize()).version).toBe('0051');
         });
         await sql(url, async (client) => {
           await client.query(
@@ -324,8 +326,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         });
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0037' });
-          expect((await db.upgrade()).version).toBe('0049');
-          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0049' });
+          expect((await db.upgrade()).version).toBe('0051');
+          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0051' });
         });
         await sql(url, async (client) => {
           expect((await client.query('SELECT * FROM model_provider_defaults')).rows).toEqual(
@@ -442,8 +444,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         });
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0043' });
-          expect((await db.upgrade()).version).toBe('0049');
-          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0049' });
+          expect((await db.upgrade()).version).toBe('0051');
+          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0051' });
         });
         await sql(url, async (client) => {
           expect((await client.query(query, [owner, id])).rows).toEqual(before);
@@ -591,8 +593,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
 
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0047' });
-          expect((await db.upgrade()).version).toBe('0049');
-          expect((await db.initialize()).version).toBe('0049');
+          expect((await db.upgrade()).version).toBe('0051');
+          expect((await db.initialize()).version).toBe('0051');
         });
         await sql(url, async (client) => {
           const readAvatar = 'SELECT avatar FROM users WHERE id=$1';
@@ -608,7 +610,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({
             kind: 'unknown',
-            version: '0049',
+            version: '0051',
             reason: 'baseline_additional_triggers_mismatch',
           });
         });
@@ -649,8 +651,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         });
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0045' });
-          expect((await db.upgrade()).version).toBe('0049');
-          expect((await db.initialize()).version).toBe('0049');
+          expect((await db.upgrade()).version).toBe('0051');
+          expect((await db.initialize()).version).toBe('0051');
         });
         await sql(url, async (client) => {
           expect((await client.query('SELECT * FROM model_provider_models')).rows).toEqual([
@@ -680,7 +682,156 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({
             kind: 'unknown',
-            version: '0049',
+            version: '0051',
+            reason: 'baseline_additional_constraints_mismatch',
+          });
+        });
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 30000);
+
+  it('upgrades main 0049 through Tencent Docs and retires unscoped credentials', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'tencent-docs-from-0049-'));
+    try {
+      await copyMigrationsThrough(directory, '0049');
+      await isolated(async (url) => {
+        await deployment(
+          url,
+          async (db) => expect((await db.initialize()).version).toBe('0049'),
+          directory,
+        );
+        const owner = randomUUID();
+        const bot = randomUUID();
+        const invocation = randomUUID();
+        const oldRevision = randomUUID();
+        const avatar = 'data:image/jpeg;base64,/9j/AAAA';
+        const config = {
+          name: 'Existing Bot',
+          introduction: '',
+          role: '',
+          instructions: '',
+          model_selection: null,
+          tool_ids: [],
+          workspace_ids: [],
+          skill_ids: [randomUUID()],
+          avatar,
+        };
+        await sql(url, async (client) => {
+          await client.query(
+            "INSERT INTO users(id,auth_email,display_name,status,avatar) VALUES($1,$2,'Existing user','active',$3)",
+            [owner, `${owner}@local.invalid`, avatar],
+          );
+          await client.query('INSERT INTO personal_bots(id,owner_id,config) VALUES($1,$2,$3)', [
+            bot,
+            owner,
+            config,
+          ]);
+          await client.query(
+            'UPDATE search_budget_settings SET personal_daily_limit=23, free_daily_calls=42, paid_daily_budget_fen=123',
+          );
+          await client.query(
+            "INSERT INTO search_budget_reservations VALUES ($1, $2, '2026-12-03', true)",
+            [invocation, owner],
+          );
+        });
+
+        const connectionMigration = '0050_tencent_docs_connections.sql';
+        await copyFile(
+          new URL(connectionMigration, migrations),
+          join(directory, connectionMigration),
+        );
+        await deployment(
+          url,
+          async (db) => {
+            expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0049' });
+            await expect(db.initialize()).rejects.toMatchObject({
+              code: 'explicit_upgrade_required',
+            });
+            expect((await db.upgrade()).version).toBe('0050');
+          },
+          directory,
+        );
+        await sql(url, async (client) => {
+          await client.query(
+            `INSERT INTO tencent_docs_connections (owner_id, revision, token_ciphertext)
+             VALUES ($1, $2, 'unscoped-ciphertext')`,
+            [owner, oldRevision],
+          );
+        });
+        await deployment(url, async (db) => {
+          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0050' });
+          expect((await db.upgrade()).version).toBe('0051');
+          expect((await db.initialize()).version).toBe('0051');
+        });
+        await sql(url, async (client) => {
+          expect(
+            (await client.query('SELECT avatar FROM users WHERE id=$1', [owner])).rows,
+          ).toEqual([{ avatar }]);
+          expect(
+            (await client.query('SELECT config FROM personal_bots WHERE id=$1', [bot])).rows,
+          ).toEqual([{ config }]);
+          expect((await client.query('SELECT * FROM search_budget_settings')).rows).toEqual([
+            {
+              singleton: true,
+              personal_daily_limit: 23,
+              free_daily_calls: 42,
+              paid_daily_budget_fen: 123,
+            },
+          ]);
+          expect(
+            (
+              await client.query(
+                'SELECT invocation_id, owner_id, budget_day::text, baidu_reserved FROM search_budget_reservations',
+              )
+            ).rows,
+          ).toEqual([
+            {
+              invocation_id: invocation,
+              owner_id: owner,
+              budget_day: '2026-12-03',
+              baidu_reserved: true,
+            },
+          ]);
+          const {
+            rows: [binding],
+          } = await client.query('SELECT * FROM tencent_docs_connections WHERE owner_id = $1', [
+            owner,
+          ]);
+          expect(binding).toEqual({
+            owner_id: owner,
+            revision: expect.any(String),
+            token_ciphertext: '',
+            space_id: null,
+            space_title: null,
+          });
+          expect(binding.revision).not.toBe(oldRevision);
+          const bind = `UPDATE tencent_docs_connections
+            SET token_ciphertext = 'scoped-ciphertext', space_id = 'space', space_title = 'Space'
+            WHERE owner_id = $1 AND revision = $2`;
+          expect((await client.query(bind, [owner, oldRevision])).rowCount).toBe(0);
+          await expect(
+            client.query("UPDATE tencent_docs_connections SET token_ciphertext = 'unscoped'"),
+          ).rejects.toMatchObject({
+            code: '23514',
+            constraint: 'tencent_docs_connections_space_binding_check',
+          });
+          expect((await client.query(bind, [owner, binding.revision])).rowCount).toBe(1);
+          await expect(
+            client.query("UPDATE tencent_docs_connections SET token_ciphertext = ''"),
+          ).rejects.toMatchObject({
+            code: '23514',
+            constraint: 'tencent_docs_connections_space_binding_check',
+          });
+          await client.query(
+            'ALTER TABLE tencent_docs_connections DROP CONSTRAINT tencent_docs_connections_space_binding_check',
+          );
+        });
+        await deployment(url, async (db) => {
+          expect(await db.classify()).toMatchObject({
+            kind: 'unknown',
+            version: '0051',
             reason: 'baseline_additional_constraints_mismatch',
           });
         });
@@ -691,7 +842,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
   }, 30000);
 
   for (const history of ['main', 'legacy'] as const) {
-    const target = history === 'legacy' ? '0041' : '0049';
+    const target = history === 'legacy' ? '0041' : '0051';
     it(`upgrades the actual ${history} migration history without rewriting facts or granting ordinary accounts admission`, async () => {
       await isolated(async (url) => {
         const ids = await historical(url, history);
@@ -759,7 +910,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
             '0041',
             ...(history === 'legacy'
               ? []
-              : ['0042', '0043', '0044', '0045', '0046', '0047', '0048', '0049']),
+              : ['0042', '0043', '0044', '0045', '0046', '0047', '0048', '0049', '0050', '0051']),
           ]);
         });
         await deployment(

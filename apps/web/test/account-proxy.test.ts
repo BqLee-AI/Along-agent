@@ -119,7 +119,7 @@ describe('account proxy security and response boundaries', () => {
       globalThis.fetch = original;
     }
   });
-  it('injects only the server capability for model routes and never exposes or trusts the client header', async () => {
+  it('injects only the server capability for the scoped routes and never trusts the client header', async () => {
     const originalFetch = globalThis.fetch;
     const originalToken = process.env.ALONG_LOCAL_MODEL_PROXY_TOKEN;
     const token = 'a'.repeat(64);
@@ -140,7 +140,7 @@ describe('account proxy security and response boundaries', () => {
       });
       return new Response('saved', {
         status: 200,
-        headers: { 'x-along-local-model-proxy': token },
+        headers: { 'cache-control': 'public', 'x-along-local-model-proxy': token },
       });
     }) as typeof fetch;
     try {
@@ -149,31 +149,47 @@ describe('account proxy security and response boundaries', () => {
         { path: ['v1', 'model-providers', 'provider-id'], token },
         { path: ['v1', 'model-selection', 'actions', 'set-default', 'other'], token: null },
         { path: ['v1', 'auth', 'account'], token: null },
+        { path: ['v1', 'office', 'tencent-docs'], token: null, method: 'GET' },
+        { path: ['v1', 'office', 'tencent-docs', 'connect'], token },
+        { path: ['v1', 'office', 'tencent-docs', 'connect'], token: null, method: 'GET' },
+        {
+          path: ['v1', 'office', 'tencent-docs', 'spaces'],
+          token,
+          body: '{"token":"test-personal-token","page":0}',
+        },
+        { path: ['v1', 'office', 'tencent-docs', 'spaces'], token: null, method: 'GET' },
+        { path: ['v1', 'office', 'tencent-docs', 'spaces', 'extra'], token: null },
+        { path: ['v1', 'office', 'tencent-docs', 'create'], token: null },
+        { path: ['v1', 'office', 'tencent-docs', 'connect', 'extra'], token: null },
       ];
       for (const entry of cases) {
         const path = `/api/${entry.path.join('/')}`;
-        const response = await POST(
+        const method = entry.method ?? 'POST';
+        const response = await (method === 'GET' ? GET : POST)(
           new Request(`http://web.test${path}`, {
-            method: 'POST',
+            method,
             headers: {
               'content-type': 'application/json',
               'x-csrf-token': 'csrf-value',
               'x-along-local-model-proxy': 'spoofed',
             },
-            body: '{"selection":null}',
+            body: method === 'GET' ? undefined : (entry.body ?? '{"selection":null}'),
           }) as NextRequest,
           { params: Promise.resolve({ path: entry.path }) },
         );
         expect(response.status).toBe(200);
         expect(await response.text()).toBe('saved');
         expect(response.headers.get('x-along-local-model-proxy')).toBeNull();
+        if (entry.path[2] === 'tencent-docs') {
+          expect(response.headers.get('cache-control')).toBe('no-store');
+        }
       }
       expect(observations).toEqual(
         cases.map((entry) => ({
           path: `/api/${entry.path.join('/')}`,
           token: entry.token,
           csrf: 'csrf-value',
-          body: '{"selection":null}',
+          body: entry.method === 'GET' ? '' : (entry.body ?? '{"selection":null}'),
         })),
       );
 

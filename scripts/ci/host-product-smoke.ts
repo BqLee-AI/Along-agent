@@ -269,6 +269,11 @@ try {
   assert.deepEqual(await request(`${bot}/disconnect`, {}), { state: 'idle' });
   assert.deepEqual(await request(bot), { state: 'idle' });
   assert.equal((await database.pool.query('SELECT 1 FROM feishu_bot_connections')).rowCount, 0);
+  assert.deepEqual(await request('/office/tencent-docs'), {
+    connected: false,
+    revision: null,
+    ownerId: owner.userId,
+  });
 
   const provider = await createProvider(database.pool, owner.userId, 'Office summary fixture');
   await updateProvider(database.pool, owner.userId, provider.id, {
