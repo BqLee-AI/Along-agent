@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
-import { executeRun } from '../../src/agent/run/execute-turn.js';
+import { cancelConversationRun } from '../../src/agent/run/run-actions.js';
+import { createContextPolicy } from '../../src/features/conversations/public.js';
+import { configureTestModel, controlledModelDeps } from '../helpers/model-selection.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import {
@@ -106,13 +108,32 @@ maybe('agent event inbox admission', () => {
     }
   });
 
-  it('serializes distinct chat sources in one conversation and leaves rejected input uncommitted', async () => {
+  it('serializes delegated chat sources and leaves the losing input uncommitted', async () => {
     const { pool } = database;
     const { userId } = await seedAdmittedSession(pool);
     const conversationId = await createFixtureConversation(pool, userId);
-    const deps = { pool, timeContext };
-    const first = { conversation_id: conversationId, raw_text: '第一条' };
-    const second = { conversation_id: conversationId, raw_text: '第二条' };
+    const model = 'inbox-fixture';
+    await configureTestModel(pool, userId, model);
+    const deps = controlledModelDeps({
+      pool,
+      timeContext,
+      harness: {
+        binaryPath: '/unused',
+        maxIterations: 8,
+        maxTokens: 8000,
+        contextPolicy: createContextPolicy({ completionCap: 512, model }),
+        model() {
+          throw new Error('admission and cancellation must not call the model');
+        },
+      },
+    });
+    const chat = {
+      conversation_id: conversationId,
+      execution: 'harness',
+      authorization_revision: 'delegation/1',
+    };
+    const first = { ...chat, raw_text: '第一条' };
+    const second = { ...chat, raw_text: '第二条' };
     const replies = await Promise.allSettled([
       startConversationRun(deps, userId, randomUUID(), first, 'first'),
       startConversationRun(deps, userId, randomUUID(), second, 'second'),
@@ -133,7 +154,9 @@ maybe('agent event inbox admission', () => {
     expect(counts.rows[0]).toEqual({ messages: 1, runs: 1, events: 1 });
     if (success?.status !== 'fulfilled' || !success.value.context)
       throw new Error('chat did not start');
-    await executeRun(deps, success.value.context, async () => true);
+    await cancelConversationRun(deps, userId, conversationId, success.value.runId, randomUUID(), {
+      idempotency_key: randomUUID(),
+    });
     const retry = await startConversationRun(
       deps,
       userId,

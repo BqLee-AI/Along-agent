@@ -155,7 +155,8 @@ export async function admitDueFollowup(
         if (error instanceof WorkspaceDeniedError) return reject('document_scope_revoked');
         throw error;
       }
-      if (await findBlockingRun(client, ownerId, conversationId)) return { kind: 'pending' };
+      if (await findBlockingRun(client, ownerId, conversationId, 'delegated'))
+        return { kind: 'pending' };
 
       let selected;
       try {

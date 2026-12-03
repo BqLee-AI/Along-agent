@@ -335,7 +335,12 @@ export async function startConversationRun(
          WHERE id=$1 AND anchor_received_at_utc IS NULL`,
         [conversation.id, receivedAtUtc, text.slice(0, 40)],
       );
-      const blocking = await findBlockingRun(client, ownerId, conversation.id);
+      const blocking = await findBlockingRun(
+        client,
+        ownerId,
+        conversation.id,
+        delegation ? 'delegated' : 'legacy-chat',
+      );
       if (blocking) throw stateConflict(`conversation has a ${blocking} Run`);
       // A reused idempotency key gets a new durable source identity after expiry.
       const sourceKey = JSON.stringify([key, candidateRunId]);

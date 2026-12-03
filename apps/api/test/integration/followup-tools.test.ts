@@ -209,6 +209,24 @@ maybe('chat follow-up tools', () => {
     });
   });
 
+  it('asks for a new deadline when inference takes longer than the delegated interval', async () => {
+    const f = await fixture();
+    await f.setTools(['workspace_read', ...followupTools]);
+    const rawTime = '1秒后';
+    const ctx = await f.start(`${rawTime}帮我复查 ${path}，只在${condition}时通知我`);
+    await db.pool.query('SELECT pg_sleep(1.1)');
+    expect(
+      await call(ctx, 'register_followup', { ...input, raw_time_text: rawTime }),
+    ).toMatchObject({
+      status: 'ok',
+      result: { kind: 'clarify', reason: 'FOLLOWUP_DUE_PASSED' },
+    });
+    expect(
+      (await db.pool.query('SELECT id FROM agent_followups WHERE source_run_id=$1', [ctx.runId]))
+        .rows,
+    ).toEqual([]);
+  });
+
   it('asks which follow-up when two cancellable checks refer to the same document', async () => {
     const f = await fixture();
     await f.setTools(['workspace_read', ...followupTools]);

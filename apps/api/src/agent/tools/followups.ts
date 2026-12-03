@@ -191,7 +191,8 @@ export async function runRegisterFollowup(
   } catch (error) {
     if (!(error instanceof ApplicationError)) throw error;
     if (error.errorCode === 'FORBIDDEN') return denied('复查授权已失效。');
-    if (error.errorCode === 'VALIDATION_ERROR') return clarify('FOLLOWUP_TIME_UNCLEAR', timeHelp);
+    if (error.errorCode === 'VALIDATION_ERROR')
+      return clarify('FOLLOWUP_DUE_PASSED', '登记时指定的复查时间已经过去。请给一个新的复查时间。');
     if (error.errorCode === 'STATE_CONFLICT')
       return clarify(
         'FOLLOWUP_ALREADY_REGISTERED',

@@ -64,11 +64,18 @@ export async function rejectEvent(client: PoolClient, eventId: string, reason: s
 }
 
 /** All admissions hold the conversation row before consulting this gate. */
-export async function findBlockingRun(client: PoolClient, ownerId: string, conversationId: string) {
+export async function findBlockingRun(
+  client: PoolClient,
+  ownerId: string,
+  conversationId: string,
+  incoming: 'legacy-chat' | 'delegated',
+) {
   const { rows } = await client.query<{ status: string }>(
     `SELECT status FROM agent_runs WHERE owner_id=$1 AND conversation_id=$2
-      AND status IN ('running','suspended_approval','paused') LIMIT 1`,
-    [ownerId, conversationId],
+      AND status IN ('running','suspended_approval','paused')
+      AND ($3 OR status='paused' OR frozen_context->>'authorization_revision'='delegation/1')
+      LIMIT 1`,
+    [ownerId, conversationId, incoming === 'delegated'],
   );
   return rows[0]?.status;
 }
