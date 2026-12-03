@@ -11,4 +11,4 @@
 
 ## Impact
 
-连接由办公模块管理。请求和响应见 [API §15](../../../docs/api/README.md#15-腾讯文档空间)，用户操作见[本机指南](../../../docs/guides/local-lifecycle.md#腾讯文档会议纪要)。
+连接由办公模块管理。空间绑定、按账号选材和显式发布的行为见[办公连接器规范](specs/office-connectors/spec.md)。
