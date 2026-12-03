@@ -103,6 +103,7 @@
 
 - [Required] 本清单限定既有 v0 与正式 Harness Run 入口；不因此新增任意 checkpoint 恢复、自动执行或其他通道。WS + ws-ticket 自 P2 起，Web Push 仅兜底，均不在 v0。
 - [Required] 全链路 `request_id` + 幂等键；POST confirm/cancel 连点只回同一结果。
+- 腾讯文档的搜索、选材、生成与外部创建从连接应用页面发起。一次摘要和一次显式创建有各自的结果，均不占用提醒账本。[办公接口](../api/README.md#15-腾讯文档空间)
 
 ### 3.1 任务详情的站内通知投影 [Required，#26 契约增量]
 

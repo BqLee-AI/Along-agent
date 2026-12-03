@@ -1,0 +1,29 @@
+{
+  "version": "0051",
+  "tables": [],
+  "columns": [
+    {
+      "table": "tencent_docs_connections",
+      "name": "space_id",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "tencent_docs_connections",
+      "name": "space_title",
+      "type": "text",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "constraints": [
+    {
+      "table": "tencent_docs_connections",
+      "name": "tencent_docs_connections_space_binding_check",
+      "type": "c",
+      "columns": ["token_ciphertext", "space_id", "space_title"],
+      "expression": "(((token_ciphertext = ''::text) AND (space_id IS NULL) AND (space_title IS NULL)) OR ((token_ciphertext <> ''::text) AND (space_id IS NOT NULL) AND (space_title IS NOT NULL)))"
+    }
+  ]
+}

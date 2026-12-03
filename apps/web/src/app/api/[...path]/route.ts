@@ -30,6 +30,7 @@ async function proxy(req: NextRequest, context: RouteContext): Promise<Response>
   const { path } = await context.params;
   const target = new URL(`/api/${path.join('/')}`, API_BASE);
   target.search = new URL(req.url).search;
+  const tencentDocs = path[1] === 'office' && path[2] === 'tencent-docs';
 
   const headers = new Headers();
   for (const name of FORWARD_REQUEST) {
@@ -45,7 +46,11 @@ async function proxy(req: NextRequest, context: RouteContext): Promise<Response>
       (path.length === 4 &&
         path[1] === 'model-selection' &&
         path[2] === 'actions' &&
-        path[3] === 'set-default'))
+        path[3] === 'set-default') ||
+      (req.method === 'POST' &&
+        path.length === 4 &&
+        tencentDocs &&
+        (path[3] === 'spaces' || path[3] === 'connect')))
   ) {
     headers.set('x-along-local-model-proxy', process.env.ALONG_LOCAL_MODEL_PROXY_TOKEN);
   }
@@ -102,7 +107,7 @@ async function proxy(req: NextRequest, context: RouteContext): Promise<Response>
   const searchBudgetAdmin = path.length === 3 && path[1] === 'admin' && path[2] === 'search-budget';
   if (
     path[0] === 'v1' &&
-    (path[1] === 'auth' || path[1] === 'me' || feishuBot || searchBudgetAdmin)
+    (path[1] === 'auth' || path[1] === 'me' || feishuBot || searchBudgetAdmin || tencentDocs)
   ) {
     responseHeaders.set('cache-control', 'no-store');
   }

@@ -1,10 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import Image from 'next/image';
 import { LoaderCircle } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
-import { Card } from '@lorelum/lumen-ui/components/card';
 import WorkspaceLink from '@/shell/view/workspace-link';
 import {
   changeFeishuBotConnection,
@@ -133,47 +131,21 @@ function FeishuBotConnection() {
   );
 }
 
-export function FeishuConnectionScreen({ showConnection }: { showConnection: boolean }) {
-  if (showConnection) {
-    return (
-      <div className="w-full min-w-0">
-        <PageHeading title="飞书机器人" />
-        <div className="space-y-4">
-          <Button
-            render={<WorkspaceLink href="/connectors" />}
-            nativeButton={false}
-            role="link"
-            variant="clear"
-            size="sm"
-          >
-            返回连接应用
-          </Button>
-          <FeishuBotConnection />
-        </div>
-      </div>
-    );
-  }
-
+export function FeishuConnectionScreen() {
   return (
     <div className="w-full min-w-0">
-      <PageHeading title="连接应用" />
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),13rem))] gap-3">
-        <Card variant="soft" className="flex-row items-center justify-between gap-3 px-3 py-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <Image src="/feishu.png" alt="" width={32} height={32} unoptimized />
-            <span className="text-sm font-medium">飞书</span>
-          </div>
-          <Button
-            render={<WorkspaceLink href="/connectors?app=feishu" />}
-            nativeButton={false}
-            role="link"
-            variant="glass"
-            size="sm"
-            aria-label="连接飞书"
-          >
-            连接
-          </Button>
-        </Card>
+      <PageHeading title="飞书机器人" />
+      <div className="space-y-4">
+        <Button
+          render={<WorkspaceLink href="/connectors" />}
+          nativeButton={false}
+          role="link"
+          variant="clear"
+          size="sm"
+        >
+          返回连接应用
+        </Button>
+        <FeishuBotConnection />
       </div>
     </div>
   );

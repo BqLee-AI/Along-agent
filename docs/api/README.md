@@ -234,3 +234,25 @@
 - `POST /skills/actions/preview-import` 接收 `text/markdown` 单文件并返回校验后的预览。`POST /skills` 使用 `Idempotency-Key` 创建技能，可提交 `{name, description, body}` 或单文件正文。
 - `PATCH /skills/{id}` 带 `expected_revision` 保存新内容版本。`POST /skills/{id}/actions/disable` 带同一版本字段停用技能，保留已经接纳的历史。
 - 个人 Bot 配置包含可选的 `skill_ids`，`GET /bots/{botId}/skills` 返回仍可用于该 Bot 的技能元数据。`POST /conversations/messages` 的可选 `skill: {id, revision}` 绑定到一次 Harness Run。消息历史用 `skill: {id, revision, name}` 展示该选择。
+
+## 15. 腾讯文档空间
+
+`/api/v1/office/tencent-docs` 服务于已登录用户的「连接应用」页面。个人 token 识别腾讯账号，每个 Along 账户另行绑定一个空间。`GET` 返回当前登录用户的 `ownerId` 及其连接状态。已连接时状态为 `{connected: true, revision, space: {id, title}}`，初始为 `{connected: false, revision: null}`。页面用同一次响应中的账户和连接发起操作，向 `/me` 核对账户并取得该会话的 CSRF 后才提交凭据或资料。
+
+`POST /spaces` 接收 `{token, page}`，从第 `0` 页开始返回 `{spaces: [{id, title}], nextPage}`，末页 `nextPage` 为 `null`。列出候选不会改变绑定。`POST /connect` 接收 `{token, revision, spaceId, spacePage}`，其中 `revision` 是用户打开表单时看到的版本。服务端重新向腾讯核实所选空间的编号和名称，仅在版本仍匹配时保存凭据及目标空间，并返回新连接状态。验证失败时保留现有绑定。
+
+从旧版空间 token 升级时，系统清除没有目标空间编号的旧凭据，并轮换这些连接的版本。用户重新连接后即可选材。
+
+`POST /disconnect` 接收已连接的 `{revision}`，清除凭据并返回 `{connected: false, revision: "<新 UUID>"}`。断开后 `GET` 返回同一个断开版本，再连接时须提交该版本。版本冲突返回 HTTP `409`，`error.code` 为 `STATE_CONFLICT`，`error.details.reason` 为 `TENCENT_DOCS_CONNECTION_CHANGED`。连接表单须刷新状态并由用户重新确认。
+
+下列 POST 都带绑定时返回的 `revision`。替换或断开连接后，原页面必须重新选材。
+
+| 操作      | 请求中除 `revision` 外的字段                                | 成功时的 `data`                                                   |
+| --------- | ----------------------------------------------------------- | ----------------------------------------------------------------- |
+| `/search` | `query`、可选 `page`（首次为 `0`，翻页传上次的 `nextPage`） | `{documents: [{id, title}], nextPage}`，末页 `nextPage` 为 `null` |
+| `/read`   | `id`                                                        | `{text}`                                                          |
+| `/create` | `title`, `markdown`                                         | `{url}`                                                           |
+
+服务端用绑定的空间编号限定搜索范围，再按标题保留候选。一页没有匹配项时仍可按 `nextPage` 继续查找。读取正文前再次向腾讯核对文件编号和所属空间，因此直接提交其他空间的文件编号也无法读取。
+
+生成草稿使用[现有单次纪要摘要接口](../design/24-native-office-delivery.md#3-可选纪要摘要)。提交后，服务端用 `create_space_node` 的 `space_id` 在绑定空间根目录新建 Word 文档，再向该文档写入审阅过的 Markdown 正文。两步成功后才返回文档链接。如果已创建节点但正文写入失败，腾讯空间可能留下一份空白或部分写入的文档。用户按标题核对空间，确认文档未创建后可解除该原文的提交限制。下一次创建仍须用户显式提交。

@@ -26,6 +26,7 @@ import {
   createSearchBudgetController,
 } from '../features/search-budget/controller.js';
 import { createFeishuController } from '../features/office-connectors/controller.js';
+import { createTencentDocsController } from '../features/office-connectors/tencent-docs/controller.js';
 import {
   createSkillController,
   isSkillPatch,
@@ -51,6 +52,7 @@ export function createApp(deps: AppDeps) {
   const writeScopes = [
     '/api/v1/channels/wechat',
     '/api/v1/news',
+    '/api/v1/office/tencent-docs',
     ...modelProviderWriteScopes,
     ...approvalWriteScopes,
     ...taskWriteScopes,
@@ -127,6 +129,7 @@ export function createApp(deps: AppDeps) {
       .use(createTaskController({ pool: deps.pool }, access))
       .use(createMemoryController(deps.memoryService, access))
       .use(createFeishuController(deps.pool, access))
+      .use(createTencentDocsController(deps.pool, access))
       .use(createNewsController(deps.pool, access))
       .use(createWechatController(deps.pool, access))
       .use(
