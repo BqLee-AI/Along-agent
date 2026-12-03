@@ -61,12 +61,15 @@ suite('WeChat result admission', () => {
       const foreign = await seedAdmittedSession(db.pool);
       await expect(send(body, randomUUID(), foreign.userId)).rejects.toThrow();
 
-      const stored = await db.pool.query<{ content: string }>(
-        `SELECT m.content FROM agent_runs r JOIN messages m ON m.id=r.input_message_id
+      const stored = await db.pool.query<{ content: string; source: string }>(
+        `SELECT m.content,e.source
+         FROM agent_runs r JOIN messages m ON m.id=r.input_message_id
+         JOIN agent_event_inbox e ON (e.run_id,e.owner_id,e.conversation_id) =
+           (r.id,r.owner_id,r.conversation_id)
          WHERE r.id=$1 AND r.owner_id=$2`,
         [run.runId, userId],
       );
-      expect(stored.rows).toEqual([{ content: raw_text }]);
+      expect(stored.rows).toEqual([{ content: raw_text, source: 'chat' }]);
 
       received = Promise.withResolvers<NativeHarnessOptions['start']>();
       const files = [{ name: 'source.txt', text: '查另外一项当地法规，查完发我微信。' }];

@@ -7,10 +7,12 @@ func runWorker(call: (String, String) -> Bool, workerId: String, stopping: () ->
     let mail = spawn { runWorkerPhases(call, workerId, stopping, ["identity-mail"], due) }
     let news = spawn { runWorkerPhases(call, workerId, stopping, ["news"], due) }
     let wechat = spawn { runWorkerPhases(call, workerId, stopping, ["bot-result-wechat"], due) }
+    let followups = spawn { runWorkerPhases(call, workerId, stopping, ["followups"], due) }
     runWorkerPhases(call, workerId, stopping, ["cancel", "schedule", "claim", "send", "ack", "missed"], due)
     mail.get()
     news.get()
     wechat.get()
+    followups.get()
 }
 
 func runWorkerPhases(call: (String, String) -> Bool, workerId: String, stopping: () -> Bool,

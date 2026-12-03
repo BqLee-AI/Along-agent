@@ -3,6 +3,7 @@ import type { ThreadEvent } from '@along/stream-protocol';
 import type {
   RunContext as RunFacts,
   AutoCompactPolicy,
+  FollowupRunScope,
 } from '../../features/conversations/public.js';
 import type { TimeContext } from '../../features/time/public.js';
 import type {
@@ -30,6 +31,7 @@ export interface HarnessServices extends HarnessProcessServices {
 export interface RunContext extends Omit<RunFacts, 'ownership'> {
   feishuDocx?: { connectionId: string; sessionId: string; url: string } | FeishuBotDocxGrant;
   ownership?: RunOwnership;
+  followup?: FollowupRunScope;
 }
 
 export type ContinueCompact = (

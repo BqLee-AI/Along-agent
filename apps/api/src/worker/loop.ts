@@ -28,6 +28,7 @@ export interface WorkerLoopOptions {
   workerId?: string;
   onError?: (phase: string, err: unknown) => void;
   timeContext?: TimeContext;
+  runFollowups?: () => Promise<void>;
 }
 
 export interface WorkerLoopHandle {
@@ -50,6 +51,7 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
   let activeMailTick: Promise<void> | null = null;
   let activeNewsTick: Promise<void> | null = null;
   let activeWechatTick: Promise<void> | null = null;
+  let activeFollowups: Promise<void> | null = null;
   let stopped = false;
   let stopping: Promise<void> | null = null;
 
@@ -110,6 +112,14 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
           activeWechatTick = null;
         });
     }
+    if (options.runFollowups && !activeFollowups && !stopped) {
+      activeFollowups = options
+        .runFollowups()
+        .catch((error: unknown) => onError('followups', error))
+        .finally(() => {
+          activeFollowups = null;
+        });
+    }
   }, intervalMs);
 
   return {
@@ -119,7 +129,13 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
         clearInterval(timer);
         stopping = (async () => {
           try {
-            await Promise.all([activeTick, activeMailTick, activeNewsTick, activeWechatTick]);
+            await Promise.all([
+              activeTick,
+              activeMailTick,
+              activeNewsTick,
+              activeWechatTick,
+              activeFollowups,
+            ]);
           } finally {
             await receivePool?.end();
           }

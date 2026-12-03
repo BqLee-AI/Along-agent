@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ThreadEvent } from '@along/stream-protocol';
 import type { ConversationDeps } from '../agent/execution/contracts.js';
 import { executeRun } from '../agent/run/public.js';
+import { runFollowupTick } from '../worker/followups.js';
 import { RunDriver } from '../agent/execution/driver/driver.js';
 import type { AppDeps } from '../http/contracts.js';
 import { loadTimeContext } from '../features/time/public.js';
@@ -27,7 +28,7 @@ export function createHostBusinessCapability(deps: AppDeps) {
       close: () => Promise<void>;
     }
   >();
-  async function open(request: Request, entry: string) {
+  function nativeAdmission() {
     let native: HostHarnessRun | undefined;
     function allocateNative() {
       const run = createHostHarnessRun();
@@ -74,8 +75,13 @@ export function createHostBusinessCapability(deps: AppDeps) {
             }
           : driver,
     };
+    return { domain, nativeId: () => native?.id, allocateNative, finishNative };
+  }
+
+  async function open(request: Request, entry: string) {
+    const { domain, nativeId, allocateNative, finishNative } = nativeAdmission();
     const result = await dispatch(domain, entry, request);
-    if ('data' in result) return { data: result.data, native: native?.id };
+    if ('data' in result) return { data: result.data, native: nativeId() };
     const { actor, stream: started } = result;
     const ids = { runId: started.runId, conversationId: started.conversationId };
     const lease = randomUUID();
@@ -198,7 +204,7 @@ export function createHostBusinessCapability(deps: AppDeps) {
       streamed,
       subscribed,
       afterSeq: started.afterSeq ?? null,
-      native: native?.id,
+      native: nativeId(),
     };
   }
 
@@ -238,6 +244,11 @@ export function createHostBusinessCapability(deps: AppDeps) {
   }
   return {
     open,
+    async runFollowups() {
+      const { domain, nativeId } = nativeAdmission();
+      await runFollowupTick(domain);
+      return nativeId();
+    },
     step,
     harnessStep,
     close: () => {

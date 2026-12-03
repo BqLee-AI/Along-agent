@@ -410,6 +410,8 @@ export async function upgradeInstallation(file, { stopWaiting } = {}) {
       });
       await stopWriters(config, directory);
       await database.assertNoOtherClients();
+      const originalSchema = await database.classify();
+      if (originalSchema.kind !== 'supported') throw failure('DATABASE_UNSUPPORTED');
       const waiting = await inspectWaitingForUpgrade(
         config,
         directory,
@@ -468,14 +470,17 @@ export async function upgradeInstallation(file, { stopWaiting } = {}) {
         await database.assertLease();
         await database.assertNoOtherClients();
       }
-      await backupInstallation(config, directory, postgres);
+      const backup = await backupInstallation(config, directory, postgres);
+      await writeJson(
+        path.join(backup, 'event-cutover-before.json'),
+        await database.inspectEventCutover(originalSchema.version),
+      );
       await database.assertLease();
       await writeJson(path.join(directory, 'upgrade.json'), {
         phase: 'migrating',
         target: artifact.digest,
       });
-      await database.upgrade();
-      const state = await database.classify();
+      const state = await database.upgrade();
       assertInstallationSchema(state, database.targetVersion);
       if (selection) {
         await database.assertLease();
@@ -508,6 +513,10 @@ export async function upgradeInstallation(file, { stopWaiting } = {}) {
         await database.assertLease();
       }
       await inspectWaitingForUpgrade(config, directory, artifact, database, 'after-migration');
+      await writeJson(
+        path.join(backup, 'event-cutover-after.json'),
+        await database.inspectEventCutover(state.version),
+      );
       await writeJson(path.join(directory, 'upgrade.json'), {
         phase: 'starting',
         target: artifact.digest,

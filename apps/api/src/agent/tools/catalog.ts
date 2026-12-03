@@ -310,6 +310,37 @@ export const DELEGATION_TOOL_DEFINITIONS = [
     ),
   },
   {
+    name: 'register_followup',
+    description:
+      '在本人本轮明确委托时，登记一次到期复查已授权工作区的一份文档，条件成立时仅站内通知本人。path、condition、raw_time_text 必须分别逐字引用本轮原话，时间须包含原文中明确的时区（如有）；禁止传入计算后的 UTC、其他接收者或渠道。若文档、时间、判断条件或通知意图不明确，先澄清。只凭 followup_registered 回执报告已登记。',
+    risk: 'medium' as const,
+    parameters: workspaceParameters(
+      {
+        workspace_id: { type: 'string', minLength: 1, maxLength: 128 },
+        path: { type: 'string', minLength: 1, maxLength: 2048 },
+        condition: { type: 'string', minLength: 1, maxLength: 1000 },
+        raw_time_text: { type: 'string', minLength: 1, maxLength: 1000 },
+      },
+      ['workspace_id', 'path', 'condition', 'raw_time_text'],
+    ),
+  },
+  {
+    name: 'list_followups',
+    description:
+      '查询本人当前会话的一次性到期复查和实际状态。用 next_cursor 继续查询其余记录。选择取消目标时使用返回的资料、条件、时间和 ID；有歧义则向本人澄清。',
+    risk: 'low' as const,
+    parameters: workspaceParameters({ after_followup_id: { type: 'string', format: 'uuid' } }),
+  },
+  {
+    name: 'cancel_followup',
+    description:
+      '仅在本人本轮明确取消一次性复查时使用。先用 list_followups 匹配目标，传入对应 ID；不要猜测或批量取消。只凭 followup_cancelled 回执报告取消。',
+    risk: 'medium' as const,
+    parameters: workspaceParameters({ followup_id: { type: 'string', format: 'uuid' } }, [
+      'followup_id',
+    ]),
+  },
+  {
     name: 'set_user_timezone',
     description:
       '在本人明确委托内直接保存默认时区；timezone_id 为 null 时清除。仅支持实际规则包中的规范时区或已登记别名，不修改历史提醒；单次时区不保存。只按 timezone_setting 接受回执报告已保存或已清除，不生成批准。',

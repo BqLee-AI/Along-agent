@@ -1,0 +1,324 @@
+import { createHash } from 'node:crypto';
+import type { Pool, PoolClient } from 'pg';
+import { workspaceGrantSchema, type WorkspaceGrant } from '@along/contracts';
+import {
+  forbidden,
+  isUuid,
+  notFound,
+  stateConflict,
+  validationError,
+} from '../../platform/errors.js';
+import { botScopeAllows, lockRunBotScope } from '../bots/public.js';
+import type { RunRow } from '../conversations/public.js';
+import { isActiveOwner } from '../identity/public.js';
+import { isWorkspaceReadablePath } from '../workspaces/public.js';
+import type { FollowupDeliveryStatus, FollowupOutcome } from './results.js';
+
+export interface RegisterFollowupInput {
+  ownerId: string;
+  conversationId: string;
+  runId: string;
+  workspaceId: string;
+  path: string;
+  condition: string;
+  dueAt: Date;
+  expiresAt: Date;
+}
+
+export interface FollowupRegistration {
+  id: string;
+  dueAt: Date;
+  expiresAt: Date;
+}
+
+export interface FollowupView extends FollowupRegistration {
+  status: RunRow['status'] | 'scheduled' | 'queued' | 'expired' | 'rejected';
+  reason: string | null;
+  runId: string | null;
+  path: string;
+  condition: string;
+  outcome: FollowupOutcome | null;
+  deliveryStatus: FollowupDeliveryStatus | null;
+  receiptId: string | null;
+}
+
+/** The caller derives the entire request from the original user's explicit delegation. */
+export async function registerFollowup(
+  client: PoolClient,
+  input: RegisterFollowupInput,
+): Promise<FollowupRegistration> {
+  const { ownerId, conversationId, runId, workspaceId, path, condition, dueAt, expiresAt } = input;
+  if (
+    !Number.isFinite(dueAt.getTime()) ||
+    !Number.isFinite(expiresAt.getTime()) ||
+    dueAt >= expiresAt ||
+    !condition.trim() ||
+    !path
+  )
+    throw validationError('explicit followup document, condition and time window required');
+  if (!(await isActiveOwner(client, ownerId, { lock: 'share' })))
+    throw forbidden('followup authorization revoked');
+
+  const {
+    rows: [source],
+  } = await client.query<
+    Pick<RunRow, 'frozen_context' | 'tools_allowlist'> & {
+      input_message_id: string;
+      bot_id: string;
+      content: string;
+    }
+  >(
+    `SELECT r.frozen_context,r.tools_allowlist,r.input_message_id,c.bot_id,m.content
+       FROM agent_runs r
+       JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
+       JOIN messages m ON m.id=r.input_message_id AND m.owner_id=r.owner_id
+        AND m.conversation_id=r.conversation_id AND m.role='user' AND m.source_run_id IS NULL
+      WHERE r.id=$1 AND r.owner_id=$2 AND r.conversation_id=$3
+        AND r.execution='harness' AND c.status='open'`,
+    [runId, ownerId, conversationId],
+  );
+  const frozen = source?.frozen_context;
+  if (
+    !source ||
+    frozen?.authorization_revision !== 'delegation/1' ||
+    frozen.followup ||
+    frozen.personalBot?.id !== source.bot_id ||
+    !source.tools_allowlist.includes('workspace_read') ||
+    !source.content.includes(path) ||
+    !source.content.includes(condition)
+  )
+    throw forbidden('followup is outside the original delegation');
+
+  const parsed = workspaceGrantSchema.safeParse(
+    frozen.workspaceGrants?.find(
+      (grant) => grant.workspace_id === workspaceId && grant.owner_id === ownerId,
+    ),
+  );
+  const scope = await lockRunBotScope(client, { ownerId, conversationId, runId });
+  if (
+    !parsed.success ||
+    !botScopeAllows(scope, 'workspace_read', workspaceId) ||
+    !isWorkspaceReadablePath(ownerId, parsed.data, path)
+  )
+    throw forbidden('followup document authorization denied');
+
+  const { workspace_id, owner_id, root_identity, registration_digest } = parsed.data;
+  const grant: WorkspaceGrant = { workspace_id, owner_id, root_identity, registration_digest };
+  const hash = createHash('sha256')
+    .update(
+      JSON.stringify([
+        ownerId,
+        conversationId,
+        source.bot_id,
+        runId,
+        source.input_message_id,
+        grant,
+        path,
+        condition,
+        dueAt,
+        expiresAt,
+        'owner_in_app',
+      ]),
+    )
+    .digest('hex');
+  const params = [
+    ownerId,
+    conversationId,
+    source.bot_id,
+    runId,
+    source.input_message_id,
+    workspaceId,
+    path,
+    condition,
+    grant,
+    dueAt,
+    expiresAt,
+    hash,
+  ];
+  const inserted = await client.query<FollowupRegistration>(
+    `INSERT INTO agent_followups(owner_id,conversation_id,bot_id,source_run_id,input_message_id,
+       workspace_id,document_path,condition,workspace_grant,due_at,expires_at,payload_hash)
+     SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12 WHERE $10::timestamptz > clock_timestamp()
+     ON CONFLICT (source_run_id) DO NOTHING
+     RETURNING id,due_at AS "dueAt",expires_at AS "expiresAt"`,
+    params,
+  );
+  if (inserted.rows[0]) return inserted.rows[0];
+  const {
+    rows: [existing],
+  } = await client.query<FollowupRegistration & { payload_hash: string }>(
+    `SELECT id,due_at AS "dueAt",expires_at AS "expiresAt",payload_hash FROM agent_followups
+      WHERE source_run_id=$1 AND owner_id=$2 AND conversation_id=$3`,
+    [runId, ownerId, conversationId],
+  );
+  if (!existing) throw validationError('followup time must be in the future');
+  if (existing.payload_hash !== hash)
+    throw stateConflict('source Run already registered a different followup');
+  return { id: existing.id, dueAt: existing.dueAt, expiresAt: existing.expiresAt };
+}
+
+const viewQuery = `SELECT f.id,f.due_at AS "dueAt",f.expires_at AS "expiresAt",e.run_id AS "runId",
+  f.document_path AS path,f.condition,
+  COALESCE(x.outcome, CASE
+    WHEN e.rejection_reason='document_scope_revoked' THEN 'needs_input'
+    WHEN e.rejection_reason IN ('window_expired','cancelled_by_owner') THEN NULL
+    WHEN e.rejected_at IS NOT NULL THEN 'failed' END) AS outcome,
+  CASE WHEN n.id IS NOT NULL THEN 'accepted'
+       WHEN x.delivery_status='accepted' THEN 'unknown' ELSE x.delivery_status END AS "deliveryStatus",
+  CASE WHEN n.id IS NOT NULL THEN 'inapp:' || n.id::text END AS "receiptId",
+  CASE WHEN f.status='cancelled' THEN 'cancelled'
+       WHEN e.run_id IS NOT NULL THEN r.status
+       WHEN f.status='expired' OR e.rejection_reason='window_expired' THEN 'expired'
+       WHEN e.rejected_at IS NOT NULL THEN 'rejected'
+       WHEN f.expires_at <= statement_timestamp() THEN 'expired'
+       ELSE f.status END AS status,
+  CASE WHEN f.status='cancelled' THEN 'cancelled_by_owner'
+       WHEN e.run_id IS NOT NULL THEN COALESCE(x.reason,x.delivery_reason)
+       WHEN e.rejected_at IS NOT NULL THEN e.rejection_reason
+       WHEN f.expires_at <= statement_timestamp() THEN 'window_expired' END AS reason
+  FROM agent_followups f
+  LEFT JOIN agent_event_inbox e ON e.owner_id=f.owner_id AND e.conversation_id=f.conversation_id
+    AND e.source='followup' AND e.source_key=f.id::text AND e.payload_hash=f.payload_hash
+  LEFT JOIN agent_runs r ON r.id=e.run_id
+  LEFT JOIN agent_followup_results x ON x.followup_id=f.id AND x.run_id=e.run_id
+  LEFT JOIN agent_followup_notices n ON n.followup_id=x.followup_id
+  WHERE f.owner_id=$1 AND f.conversation_id=$2`;
+
+export async function listFollowups(
+  client: PoolClient,
+  ownerId: string,
+  conversationId: string,
+  options: { afterId?: string; path?: string } = {},
+): Promise<FollowupView[]> {
+  if (!(await isActiveOwner(client, ownerId, { lock: 'share' })))
+    throw forbidden('followup authorization revoked');
+  const { rows } = await client.query<FollowupView>(
+    `${viewQuery}
+     AND ($3::uuid IS NULL OR (f.created_at,f.id) < (
+       SELECT created_at,id FROM agent_followups WHERE owner_id=$1 AND conversation_id=$2 AND id=$3
+     ))
+     AND ($4::text IS NULL OR (f.document_path=$4 AND f.status IN ('scheduled','queued')
+       AND e.run_id IS NULL AND e.rejected_at IS NULL AND f.expires_at > statement_timestamp()))
+     ORDER BY f.created_at DESC,f.id DESC LIMIT CASE WHEN $4::text IS NULL THEN 21 ELSE 2 END`,
+    [ownerId, conversationId, options.afterId ?? null, options.path ?? null],
+  );
+  return rows;
+}
+
+export async function cancelFollowup(
+  client: PoolClient,
+  ownerId: string,
+  conversationId: string,
+  followupId: string,
+): Promise<FollowupView> {
+  if (!isUuid(followupId)) throw notFound('followup not found');
+  if (!(await isActiveOwner(client, ownerId, { lock: 'share' })))
+    throw forbidden('followup authorization revoked');
+  const binding = [ownerId, conversationId, followupId];
+  // Admission holds inbox then plan. Cancellation holds only the plan and reads
+  // the committed inbox decision in a fresh statement after acquiring that lock.
+  await client.query(
+    `SELECT id FROM agent_followups WHERE owner_id=$1 AND conversation_id=$2 AND id=$3 FOR UPDATE`,
+    binding,
+  );
+  const {
+    rows: [view],
+  } = await client.query<FollowupView>(`${viewQuery} AND f.id=$3`, binding);
+  if (!view) throw notFound('followup not found');
+  if (view.status === 'cancelled' && view.runId === null) return view;
+  if (view.runId !== null || (view.status !== 'scheduled' && view.status !== 'queued'))
+    throw stateConflict('followup can no longer be cancelled');
+  await client.query(
+    `UPDATE agent_followups SET status='cancelled' WHERE owner_id=$1 AND conversation_id=$2 AND id=$3`,
+    binding,
+  );
+  return { ...view, status: 'cancelled', reason: 'cancelled_by_owner' };
+}
+
+export async function enqueueDueFollowups(pool: Pool): Promise<void> {
+  // Selection, out-of-window transition and event publication share one PG
+  // statement. A failed insert rolls back the plan transition as well.
+  await pool.query(
+    `WITH due AS (
+       SELECT id FROM agent_followups WHERE status='scheduled' AND due_at <= statement_timestamp()
+       ORDER BY due_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
+     ), advanced AS (
+       UPDATE agent_followups f SET status=CASE
+         WHEN f.expires_at <= clock_timestamp() THEN 'expired' ELSE 'queued' END
+       FROM due WHERE f.id=due.id
+       RETURNING f.id,f.owner_id,f.conversation_id,f.payload_hash,f.status
+     )
+     INSERT INTO agent_event_inbox(owner_id,conversation_id,source,source_key,payload_hash)
+     SELECT owner_id,conversation_id,'followup',id::text,payload_hash FROM advanced WHERE status='queued'`,
+  );
+}
+
+export async function listDueFollowupEvents(pool: Pool, limit: number): Promise<string[]> {
+  const { rows } = await pool.query<{ id: string }>(
+    `SELECT e.id FROM agent_event_inbox e
+       LEFT JOIN agent_followups f ON f.id=CASE WHEN e.source_key ~
+         '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+         THEN e.source_key::uuid END AND f.owner_id=e.owner_id AND f.conversation_id=e.conversation_id
+      WHERE e.source='followup' AND e.run_id IS NULL AND e.rejected_at IS NULL
+        AND f.status IS DISTINCT FROM 'cancelled'
+        AND (f.expires_at <= statement_timestamp() OR NOT EXISTS (
+          SELECT 1 FROM agent_runs r WHERE r.owner_id=e.owner_id AND r.conversation_id=e.conversation_id
+            AND r.status IN ('running','suspended_approval','paused')
+        ))
+      ORDER BY e.created_at,e.id LIMIT $1`,
+    [limit],
+  );
+  return rows.map((row) => row.id);
+}
+
+interface DueFollowupBinding {
+  ownerId: string;
+  conversationId: string;
+  followupId: string;
+  payloadHash: string;
+}
+
+export async function lockDueFollowup(client: PoolClient, binding: DueFollowupBinding) {
+  const {
+    rows: [plan],
+  } = await client.query<{
+    botId: string;
+    workspaceId: string;
+    path: string;
+    condition: string;
+    sourceRunId: string;
+    inputMessageId: string;
+    workspaceGrant: WorkspaceGrant;
+    due_at: Date;
+    expires_at: Date;
+    status: 'scheduled' | 'queued' | 'cancelled' | 'expired';
+  }>(
+    `SELECT bot_id AS "botId",workspace_id AS "workspaceId",document_path AS path,condition,
+       source_run_id AS "sourceRunId",input_message_id AS "inputMessageId",
+       workspace_grant AS "workspaceGrant",due_at,expires_at,status
+       FROM agent_followups WHERE id=$1 AND owner_id=$2 AND conversation_id=$3 AND payload_hash=$4
+       FOR UPDATE`,
+    [binding.followupId, binding.ownerId, binding.conversationId, binding.payloadHash],
+  );
+  if (!plan) return { kind: 'rejected', reason: 'invalid_followup_binding' } as const;
+  if (plan.status === 'cancelled')
+    return { kind: 'rejected', reason: 'cancelled_by_owner' } as const;
+  const {
+    rows: [clock],
+  } = await client.query<{ now: Date }>('SELECT clock_timestamp() AS now');
+  if (plan.status === 'expired' || plan.expires_at <= clock!.now)
+    return { kind: 'rejected', reason: 'window_expired' } as const;
+  if (plan.status !== 'queued' || plan.due_at > clock!.now)
+    return { kind: 'rejected', reason: 'followup_not_ready' } as const;
+  const { botId, workspaceId, path, condition, sourceRunId, inputMessageId, workspaceGrant } = plan;
+  return {
+    kind: 'ready',
+    botId,
+    workspaceId,
+    path,
+    condition,
+    sourceRunId,
+    inputMessageId,
+    workspaceGrant,
+  } as const;
+}

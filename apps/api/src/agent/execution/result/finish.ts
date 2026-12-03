@@ -22,6 +22,7 @@ import {
 import { approvalAuthorizesActions, type AttemptEnvironment } from '../attempt/state.js';
 import { persistAttemptOutput } from './private-output.js';
 import { validateGoalResult } from './goal-result.js';
+import { finishFollowupGoal } from './followup-goal.js';
 import { readRunApprovalDecision } from '../load-approval-decision.js';
 import { commitTerminal } from './commit.js';
 
@@ -57,7 +58,9 @@ export function createFinishHandlers(
     const result = await guarded(async (client) => {
       let goal: GoalResult;
       try {
-        goal = await validateGoalResult(client, context, request.goal_result);
+        goal = context.followup
+          ? await finishFollowupGoal(client, context, context.followup, request.goal_result)
+          : await validateGoalResult(client, context, request.goal_result);
       } catch (error) {
         if (error instanceof ApplicationError && error.errorCode === 'STATE_CONFLICT')
           return {

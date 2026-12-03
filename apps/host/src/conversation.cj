@@ -13,6 +13,7 @@ func conversationOperation(path: String, method: String): String {
         if (parts.size == 5) { return "detail" }
         if (parts.size == 6 && parts[5] == "bot") { return "bot" }
         if (parts.size == 6 && parts[5] == "messages") { return "messages" }
+        if (parts.size == 6 && parts[5] == "followups") { return "followups" }
         if (parts[5] != "runs") { return "" }
         if (parts.size == 6) { return "runs" }
         if (parts[6].isEmpty()) { return "" }
@@ -21,6 +22,9 @@ func conversationOperation(path: String, method: String): String {
         if (parts.size == 9 && parts[7] == "compacts" && !parts[8].isEmpty()) { return "compact-receipt" }
     } else if (method == "POST") {
         if (parts.size == 7 && parts[5] == "actions" && parts[6] == "compact") { return "compact-idle" }
+        if (parts.size == 9 && parts[5] == "followups" && !parts[6].isEmpty() && parts[7] == "actions" && parts[8] == "cancel") {
+            return "followup-cancel"
+        }
         if (parts.size == 9 && parts[5] == "runs" && !parts[6].isEmpty() && parts[7] == "actions") {
             match (parts[8]) {
                 case "cancel" | "pause" | "resume" | "continue" => return parts[8]

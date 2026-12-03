@@ -58,6 +58,8 @@ docker exec "$native" bash -ec '
 docker exec "$native" bun scripts/ci/host-worker-smoke.ts
 docker exec "$native" bun scripts/ci/host-chat-smoke.ts
 docker exec "$native" bun scripts/ci/host-run-smoke.ts
+docker exec "$native" bun scripts/ci/host-waiting-followup-smoke.ts
+docker exec "$native" bun scripts/ci/host-followup-smoke.ts
 docker exec "$native" bun scripts/ci/host-account-smoke.ts
 docker exec "$native" bun scripts/ci/host-product-smoke.ts
 docker stop -t 5 "$pg" >/dev/null

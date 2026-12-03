@@ -1,0 +1,263 @@
+{
+  "version": "0054",
+  "tables": ["agent_followups"],
+  "columns": [
+    {
+      "table": "agent_followups",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": "gen_random_uuid()"
+    },
+    {
+      "table": "agent_followups",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "agent_followups",
+      "name": "conversation_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "agent_followups",
+      "name": "bot_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "agent_followups",
+      "name": "source_run_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "agent_followups",
+      "name": "input_message_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "agent_followups",
+      "name": "workspace_id",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "agent_followups",
+      "name": "document_path",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "agent_followups",
+      "name": "condition",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "agent_followups",
+      "name": "workspace_grant",
+      "type": "jsonb",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "agent_followups",
+      "name": "notification_scope",
+      "type": "text",
+      "required": true,
+      "default": "'owner_in_app'::text"
+    },
+    {
+      "table": "agent_followups",
+      "name": "due_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "agent_followups",
+      "name": "expires_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "agent_followups",
+      "name": "payload_hash",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "agent_followups",
+      "name": "status",
+      "type": "text",
+      "required": true,
+      "default": "'scheduled'::text"
+    },
+    {
+      "table": "agent_followups",
+      "name": "created_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "clock_timestamp()"
+    }
+  ],
+  "constraints": [
+    {
+      "table": "agent_followups",
+      "name": "agent_followups_pkey",
+      "type": "p",
+      "columns": ["id"]
+    },
+    {
+      "table": "agent_followups",
+      "name": "agent_followups_source_run_id_key",
+      "type": "u",
+      "columns": ["source_run_id"]
+    },
+    {
+      "table": "agent_followups",
+      "name": "agent_followups_bot_id_fkey",
+      "type": "f",
+      "columns": ["bot_id"],
+      "target": "personal_bots",
+      "target_columns": ["id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "agent_followups",
+      "name": "agent_followups_input_message_id_fkey",
+      "type": "f",
+      "columns": ["input_message_id"],
+      "target": "messages",
+      "target_columns": ["id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "agent_followups",
+      "name": "agent_followups_source_run_id_owner_id_conversation_id_fkey",
+      "type": "f",
+      "columns": ["source_run_id", "owner_id", "conversation_id"],
+      "target": "agent_runs",
+      "target_columns": ["id", "owner_id", "conversation_id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "agent_followups",
+      "name": "agent_followups_workspace_id_check",
+      "type": "c",
+      "columns": ["workspace_id"],
+      "expression": "(workspace_id <> ''::text)"
+    },
+    {
+      "table": "agent_followups",
+      "name": "agent_followups_document_path_check",
+      "type": "c",
+      "columns": ["document_path"],
+      "expression": "(document_path <> ''::text)"
+    },
+    {
+      "table": "agent_followups",
+      "name": "agent_followups_condition_check",
+      "type": "c",
+      "columns": ["condition"],
+      "expression": "(condition <> ''::text)"
+    },
+    {
+      "table": "agent_followups",
+      "name": "agent_followups_workspace_grant_check",
+      "type": "c",
+      "columns": ["workspace_grant"],
+      "expression": "(jsonb_typeof(workspace_grant) = 'object'::text)"
+    },
+    {
+      "table": "agent_followups",
+      "name": "agent_followups_notification_scope_check",
+      "type": "c",
+      "columns": ["notification_scope"],
+      "expression": "(notification_scope = 'owner_in_app'::text)"
+    },
+    {
+      "table": "agent_followups",
+      "name": "agent_followups_check",
+      "type": "c",
+      "columns": ["expires_at", "due_at"],
+      "expression": "(expires_at > due_at)"
+    },
+    {
+      "table": "agent_followups",
+      "name": "agent_followups_payload_hash_check",
+      "type": "c",
+      "columns": ["payload_hash"],
+      "expression": "(payload_hash ~ '^[a-f0-9]{64}$'::text)"
+    },
+    {
+      "table": "agent_followups",
+      "name": "agent_followups_status_check",
+      "type": "c",
+      "columns": ["status"],
+      "expression": "(status = ANY (ARRAY['scheduled'::text, 'queued'::text, 'cancelled'::text, 'expired'::text]))"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "agent_followups",
+      "name": "agent_followups_pkey",
+      "method": "btree",
+      "unique": true,
+      "keys": ["id"],
+      "predicate": null,
+      "options": [0],
+      "plain": true
+    },
+    {
+      "table": "agent_followups",
+      "name": "agent_followups_source_run_id_key",
+      "method": "btree",
+      "unique": true,
+      "keys": ["source_run_id"],
+      "predicate": null,
+      "options": [0],
+      "plain": true
+    },
+    {
+      "table": "agent_followups",
+      "name": "agent_followups_due",
+      "method": "btree",
+      "unique": false,
+      "keys": ["due_at", "id"],
+      "predicate": "(status = 'scheduled'::text)",
+      "options": [0, 0],
+      "plain": true
+    },
+    {
+      "table": "agent_followups",
+      "name": "agent_followups_history",
+      "method": "btree",
+      "unique": false,
+      "keys": ["owner_id", "conversation_id", "created_at", "id"],
+      "predicate": null,
+      "options": [0, 0, 3, 0],
+      "plain": true
+    }
+  ]
+}

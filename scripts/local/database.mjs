@@ -474,6 +474,62 @@ export class DeploymentDatabase {
     if (result.rows[0].present) fail('unmanaged_database_clients');
     await this.assertLease();
   }
+  async inspectEventCutover(version) {
+    await this.assertNoOtherClients();
+    const inventory = await this.#readOnly(async () => {
+      const rows = async (sql) => (await this.#query(sql)).rows;
+      const hasIdentityMail = (
+        await rows("SELECT to_regclass('public.identity_mail_deliveries') IS NOT NULL AS present")
+      )[0].present;
+      return {
+        version,
+        runsRequiringReview: await rows(`SELECT id, status FROM agent_runs
+          WHERE status IN ('running', 'suspended_approval', 'paused') ORDER BY id`),
+        unknownEffects: {
+          toolInvocations: await rows(`SELECT invocation_id, run_id, state FROM tool_invocations
+            WHERE state='unknown' ORDER BY invocation_id`),
+          reminderCommands: await rows(`SELECT id, task_id, status FROM outbox
+            WHERE status='acked_unknown' ORDER BY id`),
+          identityMail: hasIdentityMail
+            ? await rows(`SELECT id, status FROM identity_mail_deliveries
+                WHERE status IN ('submitting', 'unknown') ORDER BY id`)
+            : [],
+          news:
+            version >= '0043'
+              ? await rows(`SELECT edition_id, status FROM news_deliveries
+                WHERE status IN ('sending', 'unknown') ORDER BY edition_id`)
+              : [],
+          followupNotices:
+            version >= '0055'
+              ? await rows(`SELECT x.followup_id, x.run_id, x.delivery_status
+                FROM agent_followup_results x LEFT JOIN agent_followup_notices n USING (followup_id)
+                WHERE x.delivery_status IN ('unknown', 'accepted') AND n.followup_id IS NULL
+                ORDER BY x.followup_id`)
+              : [],
+        },
+        events:
+          version >= '0053'
+            ? await rows(`SELECT e.id, e.source, e.run_id, r.status AS run_status,
+              CASE WHEN e.run_id IS NOT NULL THEN 'handed_off'
+                   WHEN e.rejected_at IS NOT NULL THEN 'rejected'
+                   ELSE 'unhanded' END AS state
+              FROM agent_event_inbox e LEFT JOIN agent_runs r ON r.id=e.run_id ORDER BY e.id`)
+            : [],
+        followups:
+          version >= '0054'
+            ? await rows(`SELECT id, source_run_id, status FROM agent_followups ORDER BY id`)
+            : [],
+        followupResults:
+          version >= '0055'
+            ? await rows(`SELECT x.followup_id, x.run_id, x.outcome, x.delivery_status,
+              n.id AS notice_id FROM agent_followup_results x
+              LEFT JOIN agent_followup_notices n USING (followup_id) ORDER BY x.followup_id`)
+            : [],
+      };
+    });
+    await this.assertNoOtherClients();
+    return inventory;
+  }
   async #loadMigrations() {
     try {
       const entries = (await readdir(this.migrationsDirectory))
@@ -765,6 +821,7 @@ export class DeploymentDatabase {
       await this.#query(
         `SELECT c.relname AS table_name,k.conname AS name,k.contype AS type,
       k.convalidated AS valid,k.condeferrable AS deferred,k.confdeltype AS delete_action,ref.relname AS target,
+      k.confupdtype AS update_action,k.confmatchtype AS match_type,
       (ref.oid IS NULL OR ref.relnamespace='public'::regnamespace) AS target_public,
       (k.conindid=0 OR EXISTS (SELECT 1 FROM pg_index ix WHERE ix.indexrelid=k.conindid AND ix.indisvalid AND ix.indisready)) AS index_valid,
       ARRAY(SELECT a.attname::text FROM unnest(k.conkey) WITH ORDINALITY x(num,pos)
@@ -798,6 +855,8 @@ export class DeploymentDatabase {
         actual.type !== expected.type ||
         actual.columns.join(',') !== expected.columns.join(',') ||
         (expected.expression !== undefined && actual.expression !== expected.expression) ||
+        (expected.update_action !== undefined && actual.update_action !== expected.update_action) ||
+        (expected.match_type !== undefined && actual.match_type !== expected.match_type) ||
         (expected.target !== undefined &&
           (actual.target !== expected.target ||
             actual.target_columns.join(',') !== expected.target_columns.join(',') ||
@@ -870,6 +929,15 @@ export class DeploymentDatabase {
         await this.#query(
           `SELECT i.indisvalid AS valid,i.indisready AS ready,i.indislive AS live,i.indisunique AS unique,
           i.indoption::smallint[] AS options,
+          (i.indnatts=i.indnkeyatts AND i.indexprs IS NULL AND i.indimmediate
+            AND NOT i.indnullsnotdistinct AND NOT i.indisexclusion AND NOT i.indisreplident
+            AND NOT EXISTS (
+              SELECT 1 FROM generate_series(0,i.indnkeyatts-1) AS key_col(pos)
+              LEFT JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=i.indkey[key_col.pos]
+              LEFT JOIN pg_opclass op ON op.oid=i.indclass[key_col.pos]
+              WHERE NOT COALESCE(op.opcdefault,false)
+                OR a.attcollation IS DISTINCT FROM i.indcollation[key_col.pos]
+            )) AS plain,
           am.amname AS method,pg_get_expr(i.indpred,i.indrelid) AS predicate,
           ARRAY(SELECT pg_get_indexdef(i.indexrelid,n,true)
             FROM generate_series(1,i.indnkeyatts) n) AS keys
@@ -886,6 +954,7 @@ export class DeploymentDatabase {
         !actual.live ||
         actual.unique !== expected.unique ||
         actual.method !== expected.method ||
+        (expected.plain === true && !actual.plain) ||
         actual.keys.join(',') !== expected.keys.join(',') ||
         (expected.options !== undefined &&
           actual.options.join(',') !== expected.options.join(',')) ||

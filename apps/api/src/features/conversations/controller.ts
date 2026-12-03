@@ -6,6 +6,7 @@ import { errorResponses, responses } from '../../http/model.js';
 import { literalUuidAt } from '../../http/request/path.js';
 import { validationError } from '../../platform/errors.js';
 import type { ConversationDeps } from '../../agent/execution/contracts.js';
+import { getConversationFollowups, revokeConversationFollowup } from '../followups/public.js';
 import {
   startConversationRun,
   startIdleCompact,
@@ -78,6 +79,38 @@ export function createConversationController(deps: ConversationDeps, access: Htt
           requestId,
         ),
       { response: responses(model.ConversationDetailSchema) },
+    )
+    .get(
+      '/api/v1/conversations/:id/followups',
+      async ({ actor, path, request, requestId }) =>
+        okEnvelope(
+          await getConversationFollowups(
+            deps,
+            actor,
+            conversationId(path),
+            new URL(request.url).searchParams.get('after'),
+          ),
+          requestId,
+        ),
+      { response: responses(model.FollowupPageSchema) },
+    )
+    .post(
+      '/api/v1/conversations/:id/followups/:followup/actions/cancel',
+      async ({ actor, path, requestId }) =>
+        okEnvelope(
+          await revokeConversationFollowup(
+            deps,
+            actor,
+            conversationId(path),
+            literalUuidAt(path, 5, 'followup not found'),
+          ),
+          requestId,
+        ),
+      {
+        parse: access.parser(),
+        body: model.CancelFollowupBodySchema,
+        response: responses(model.FollowupViewSchema),
+      },
     )
     .get(
       '/api/v1/conversations/:id/bot',

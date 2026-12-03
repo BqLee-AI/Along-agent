@@ -55,6 +55,18 @@ export const CancelReminderInputSchema = TaskIdInputSchema.extend({
   expected_timezone_id: z.string().min(1).max(100).optional(),
 });
 
+const followupSourceText = z.string().trim().min(1).max(1000);
+const registerFollowupInput = z
+  .object({
+    workspace_id: z.string().min(1).max(128),
+    path: z.string().min(1).max(2048),
+    condition: followupSourceText,
+    raw_time_text: followupSourceText,
+  })
+  .strict();
+const listFollowupsInput = z.object({ after_followup_id: z.string().uuid().optional() }).strict();
+const cancelFollowupInput = z.object({ followup_id: z.string().uuid() }).strict();
+
 export const ReadBriefCardsInputSchema = z
   .object({
     date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -142,6 +154,9 @@ export const TOOL_INPUT_SCHEMAS = {
   list_tasks: ListTasksInputSchema,
   get_task: TaskIdInputSchema,
   cancel_reminder: CancelReminderInputSchema,
+  register_followup: registerFollowupInput,
+  list_followups: listFollowupsInput,
+  cancel_followup: cancelFollowupInput,
   read_brief_cards: ReadBriefCardsInputSchema,
   get_user_prefs: GetUserPrefsInputSchema,
   set_user_timezone: SetUserTimezoneInputSchema,

@@ -69,6 +69,15 @@ const toolGroups = [
     },
   },
   {
+    title: '一次性资料复查',
+    Icon: ClipboardList,
+    tools: {
+      register_followup: '登记到期复查（需读取登记资料，条件成立时站内通知本人）',
+      list_followups: '查询本会话的复查',
+      cancel_followup: '取消本会话的复查',
+    },
+  },
+  {
     title: '偏好与概览',
     Icon: SlidersHorizontal,
     tools: {
