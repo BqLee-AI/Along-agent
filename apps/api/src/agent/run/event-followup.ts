@@ -1,25 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { TrustedExecutionContextSchema } from '@along/contracts';
 import { executeRuntimeCompact } from '../compact/runtime-compact.js';
-import { AGENT_REVISION, buildHarnessStart, contextOf } from '../execution/attempt/context.js';
+import { buildHarnessStart, contextOf } from '../execution/attempt/context.js';
 import type { ConversationDeps, RunContext } from '../execution/contracts.js';
 import type { RunOwnership } from '../execution/driver/ownership.js';
 import { botScopeAllows, lockPersonalBot } from '../../features/bots/public.js';
 import {
-  ensureRunContextPolicy,
-  insertAttempt,
-  insertRun,
   requirePool,
   type FollowupRunScope,
   type RunRow,
 } from '../../features/conversations/public.js';
 import { lockDueFollowup } from '../../features/followups/public.js';
 import { isActiveOwner } from '../../features/identity/public.js';
-import {
-  bindRunSelection,
-  lockOwner,
-  resolveSelection,
-} from '../../features/model-providers/public.js';
+import { lockOwner, resolveSelection } from '../../features/model-providers/public.js';
 import { utcSecondIso } from '../../features/time/public.js';
 import {
   isWorkspaceReadablePath,
@@ -28,6 +21,7 @@ import {
 } from '../../features/workspaces/public.js';
 import { ApplicationError, isUuid } from '../../platform/errors.js';
 import { findBlockingRun, findDueEvent, handOffEvent, rejectEvent } from './event-inbox.js';
+import { initializeRun, policyForSelectedModel } from './initialize-run.js';
 
 export type DueFollowupAdmission =
   | { kind: 'admitted'; runId: string }
@@ -213,34 +207,27 @@ export async function admitDueFollowup(
       // Retain the inbox and plan locks while staging the Run. A late handoff
       // must discard every staged write but still record why it was rejected.
       await client.query('SAVEPOINT stage_followup_run');
-      await insertRun(client, {
-        runId,
-        ownerId,
-        conversationId,
-        agentRevision: AGENT_REVISION,
-        mode: 'chat',
-        maxIterations: harness.maxIterations,
-        maxTokens: harness.maxTokens,
-        execution: 'harness',
-        allowlist,
-        frozenContext,
-        inputMessageId: target.inputMessageId,
-      });
-      await bindRunSelection(client, ownerId, runId, selected);
-      await ensureRunContextPolicy(client, ownerId, runId, {
-        ...harness.contextPolicy,
-        model_window_tokens:
-          selected.context_window_tokens ?? harness.contextPolicy.model_window_tokens,
-        completion_cap: selected.max_output_tokens ?? harness.contextPolicy.completion_cap,
-        model_binding: { ...harness.contextPolicy.model_binding, model: selected.model_id },
-      });
-      await insertAttempt(client, {
-        attemptId,
-        ownerId,
-        runId,
-        attemptNo: 1,
-        leaseToken: ownership.token,
-      });
+      await initializeRun(
+        client,
+        {
+          runId,
+          ownerId,
+          conversationId,
+          mode: 'chat',
+          maxIterations: harness.maxIterations,
+          maxTokens: harness.maxTokens,
+          execution: 'harness',
+          allowlist,
+          frozenContext,
+          inputMessageId: target.inputMessageId,
+        },
+        {
+          attemptId,
+          leaseToken: ownership.token,
+          selected,
+          modelContextPolicy: policyForSelectedModel(harness.contextPolicy, selected),
+        },
+      );
       const context = await contextOf(
         client,
         deps,

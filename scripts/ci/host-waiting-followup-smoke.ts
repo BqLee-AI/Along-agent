@@ -9,13 +9,7 @@ import type { Subprocess } from 'bun';
 import { createRunDriver } from '../../apps/api/src/agent/execution/driver/driver.js';
 import { loadHarnessServices } from '../../apps/api/src/bootstrap/harness-services.js';
 import { getApprovalDetail } from '../../apps/api/src/features/approvals/reminder/service.js';
-import {
-  addModel,
-  createProvider,
-  createUserModelTransport,
-  setDefault,
-  updateProvider,
-} from '../../apps/api/src/features/model-providers/public.js';
+import { createUserModelTransport } from '../../apps/api/src/features/model-providers/public.js';
 import { loadTimeContext } from '../../apps/api/src/features/time/public.js';
 import { loadWorkspaceRegistry } from '../../apps/api/src/features/workspaces/public.js';
 import { runFollowupTick } from '../../apps/api/src/worker/followups.js';
@@ -23,15 +17,18 @@ import { fixtureBotConfig } from '../../apps/api/test/helpers/bot-conversation.j
 import {
   frames,
   jsonBody,
-  listen,
   pending,
-  sendModelSse,
   started,
 } from '../../apps/api/test/helpers/harness-consumer.js';
 import {
   createIntegrationDatabase,
   seedAdmittedSession,
 } from '../../apps/api/test/integration/setup.js';
+import {
+  configureNativeSmokeModel,
+  createNativeSmokeClient,
+  sendNativeSmokeReply,
+} from './host-smoke-fixtures.js';
 
 const db = await createIntegrationDatabase();
 const workspaceId = randomUUID();
@@ -115,21 +112,7 @@ const upstream = createServer(async (req, res) => {
         content = 'Reminder decision observed';
       }
     }
-    sendModelSse(res, {
-      message: {
-        content,
-        tool_calls: name
-          ? [
-              {
-                id: randomUUID(),
-                type: 'function',
-                function: { name, arguments: JSON.stringify(args) },
-              },
-            ]
-          : [],
-      },
-      usage: { total_tokens: 12 },
-    });
+    sendNativeSmokeReply(res, { content, name, args, totalTokens: 12 });
   } catch (error) {
     modelErrors.push(error);
     res.destroy();
@@ -155,19 +138,13 @@ try {
     ]),
   );
   assert.equal((await loadWorkspaceRegistry(registry)).state, 'loaded');
-  const origin = await listen(upstream);
-  process.env.MODEL_PROVIDER_ALLOWED_LOCAL_ORIGINS = origin;
-  process.env.MODEL_PROVIDER_ENCRYPTION_KEY = Buffer.alloc(32).toString('base64');
-  const provider = await createProvider(db.pool, session.userId, 'Native waiting follow-up proof');
-  await updateProvider(db.pool, session.userId, provider.id, {
-    base_url: `${origin}/v1`,
-    credential: { action: 'replace', api_key: 'fixture-only' },
-  });
-  await addModel(db.pool, session.userId, provider.id, 'native-waiting-followup');
-  await setDefault(db.pool, session.userId, {
-    provider_id: provider.id,
-    model_id: 'native-waiting-followup',
-  });
+  await configureNativeSmokeModel(
+    db.pool,
+    session.userId,
+    upstream,
+    'Native waiting follow-up proof',
+    'native-waiting-followup',
+  );
   const apiOrigin = 'http://localhost:3000';
   const hostEnv = {
     ...process.env,
@@ -185,29 +162,18 @@ try {
     stdout: 'inherit',
     stderr: 'inherit',
   });
-  const base = 'http://127.0.0.1:3003';
-  const headers = {
-    cookie: `better-auth.session_token=${session.token}`,
-    'x-csrf-token': session.csrfToken,
+  const { get, post } = createNativeSmokeClient('http://127.0.0.1:3003', session, {
+    timeoutMs: 12_000,
     origin: apiOrigin,
-  };
-  const request = (url: string, body?: unknown) =>
-    fetch(base + url, {
-      headers:
-        body === undefined
-          ? headers
-          : { ...headers, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
-      ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(12_000),
-    });
+  });
   async function json(url: string, body?: unknown) {
-    const response = await request(url, body);
+    const response = await (body === undefined ? get(url) : post(url, body));
     const text = await response.text();
     assert.equal(response.status, 200, `${url}: ${text}`);
     return JSON.parse(text).data;
   }
   async function stream(url: string, body: unknown) {
-    const response = await request(url, body);
+    const response = await post(url, body);
     const text = await response.text();
     assert.deepEqual(modelErrors, []);
     assert.equal(response.status, 200, text);
@@ -216,7 +182,7 @@ try {
   }
   const deadline = Date.now() + 10_000;
   while (
-    !(await request('/readyz').then(
+    !(await get('/readyz').then(
       (r) => r.ok,
       () => false,
     ))
@@ -301,7 +267,7 @@ try {
   assert.deepEqual(cancelled, { ...queued, status: 'cancelled', reason: 'cancelled_by_owner' });
   assert.deepEqual(await getPlan(), cancelled);
   await assertStillWaiting();
-  assert.equal((await request(`${runUrl}/actions/resume`, resume)).status, 409);
+  assert.equal((await post(`${runUrl}/actions/resume`, resume)).status, 409);
   const { detail } = await getApprovalDetail(db, session.userId, approvalId);
   await json(`/api/v1/approvals/${approvalId}/actions/confirm`, {
     presentation_hash: detail.presentation_hash,

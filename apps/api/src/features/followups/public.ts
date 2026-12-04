@@ -4,10 +4,11 @@ export {
   listDueFollowupEvents,
   listFollowups,
   lockDueFollowup,
-  registerFollowup,
+  readFollowupSource,
+  registerFollowupFromSource,
+  type AuthenticatedFollowupSource,
   type FollowupRegistration,
   type FollowupView,
-  type RegisterFollowupInput,
 } from './plans.js';
 export { followupReceipt, followupView, readFollowupPage } from './view.js';
 export { getConversationFollowups, revokeConversationFollowup } from './controls.js';

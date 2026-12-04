@@ -1,8 +1,8 @@
-import { workspaceGrantSchema } from '@along/contracts';
+import { workspaceGrantSchema, type WorkspaceGrant } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../../db/transaction.js';
 import { ApplicationError, stateConflict } from '../../platform/errors.js';
-import { botScopeAllows, lockRunBotScope } from '../bots/public.js';
+import { botScopeAllows, lockRunBotScope, type BotScope } from '../bots/public.js';
 import { isActiveOwner } from '../identity/public.js';
 import { isWorkspaceReadablePath, WorkspaceDeniedError } from '../workspaces/public.js';
 
@@ -15,6 +15,18 @@ type Result =
   | { outcome: 'condition_met' | 'condition_not_met'; readInvocationId: string }
   | { outcome: 'needs_input' | 'failed'; reason: string };
 
+export function canReadFollowupDocument(
+  scope: BotScope,
+  ownerId: string,
+  grant: WorkspaceGrant,
+  path: string,
+): boolean {
+  return (
+    botScopeAllows(scope, 'workspace_read', grant.workspace_id) &&
+    isWorkspaceReadablePath(ownerId, grant, path)
+  );
+}
+
 /** Both result acceptance and new in-app intake recheck current authority. */
 export async function hasFollowupDocumentAuthority(client: PoolClient, target: Target) {
   const { ownerId, workspaceId, path } = target;
@@ -24,10 +36,7 @@ export async function hasFollowupDocumentAuthority(client: PoolClient, target: T
     return false;
   try {
     const scope = await lockRunBotScope(client, target);
-    return (
-      botScopeAllows(scope, 'workspace_read', workspaceId) &&
-      isWorkspaceReadablePath(ownerId, grant.data, path)
-    );
+    return canReadFollowupDocument(scope, ownerId, grant.data, path);
   } catch (error) {
     if (
       error instanceof WorkspaceDeniedError ||

@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { workspaceGrantSchema, type WorkspaceGrant } from '@along/contracts';
+import {
+  TrustedExecutionContextSchema,
+  workspaceGrantSchema,
+  type TrustedExecutionContext,
+  type WorkspaceGrant,
+} from '@along/contracts';
 import {
   forbidden,
   isUuid,
@@ -8,16 +13,18 @@ import {
   stateConflict,
   validationError,
 } from '../../platform/errors.js';
-import { botScopeAllows, lockRunBotScope } from '../bots/public.js';
+import { lockRunBotScope } from '../bots/public.js';
 import type { RunRow } from '../conversations/public.js';
 import { isActiveOwner } from '../identity/public.js';
-import { isWorkspaceReadablePath } from '../workspaces/public.js';
-import type { FollowupDeliveryStatus, FollowupOutcome } from './results.js';
+import {
+  canReadFollowupDocument,
+  type FollowupDeliveryStatus,
+  type FollowupOutcome,
+} from './results.js';
 
-export interface RegisterFollowupInput {
-  ownerId: string;
-  conversationId: string;
-  runId: string;
+type SourceBinding = { ownerId: string; conversationId: string; runId: string };
+
+interface FollowupDetails {
   workspaceId: string;
   path: string;
   condition: string;
@@ -42,12 +49,75 @@ export interface FollowupView extends FollowupRegistration {
   receiptId: string | null;
 }
 
-/** The caller derives the entire request from the original user's explicit delegation. */
-export async function registerFollowup(
+type Source = Pick<RunRow, 'frozen_context' | 'tools_allowlist'> & {
+  input_message_id: string;
+  bot_id: string | null;
+  content: string;
+  conversation_open: boolean | null;
+  delegated_source: boolean | null;
+};
+
+export interface AuthenticatedFollowupSource {
+  content: string;
+  trusted: TrustedExecutionContext;
+}
+
+async function loadFollowupSource(
   client: PoolClient,
-  input: RegisterFollowupInput,
+  { ownerId, conversationId, runId }: SourceBinding,
+): Promise<Source | undefined> {
+  const {
+    rows: [source],
+  } = await client.query<Source>(
+    `SELECT r.frozen_context,r.tools_allowlist,r.input_message_id,c.bot_id,m.content,
+            c.status='open' AS conversation_open,
+            (r.frozen_context->>'authorization_revision'='delegation/1'
+             AND r.frozen_context->'followup' IS NULL) AS delegated_source
+       FROM agent_runs r
+       LEFT JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
+       JOIN messages m ON m.id=r.input_message_id AND m.owner_id=r.owner_id
+        AND m.conversation_id=r.conversation_id AND m.role='user' AND m.source_run_id IS NULL
+      WHERE r.id=$1 AND r.owner_id=$2 AND r.conversation_id=$3 AND r.execution='harness'`,
+    [runId, ownerId, conversationId],
+  );
+  return source;
+}
+
+function authenticatedSource(source: Source | undefined): AuthenticatedFollowupSource | null {
+  if (!source?.delegated_source) return null;
+  const trusted = TrustedExecutionContextSchema.safeParse(
+    source.frozen_context?.trustedExecutionContext,
+  );
+  return trusted.success && source.input_message_id === trusted.data.input_message_id
+    ? { content: source.content, trusted: trusted.data }
+    : null;
+}
+
+export async function readFollowupSource(client: PoolClient, binding: SourceBinding) {
+  return authenticatedSource(await loadFollowupSource(client, binding));
+}
+
+/** Derive the tool request from the authenticated message and reuse that row for the write. */
+export async function registerFollowupFromSource<T>(
+  client: PoolClient,
+  { ownerId, conversationId, runId }: SourceBinding,
+  prepare: (source: AuthenticatedFollowupSource) => FollowupDetails | { failure: T },
+): Promise<FollowupRegistration | { failure: T } | null> {
+  const binding = { ownerId, conversationId, runId };
+  const source = await loadFollowupSource(client, binding);
+  const authenticated = authenticatedSource(source);
+  if (!source || !authenticated) return null;
+  const details = prepare(authenticated);
+  if ('failure' in details) return details;
+  return registerPlan(client, binding, source, details);
+}
+
+async function registerPlan(
+  client: PoolClient,
+  { ownerId, conversationId, runId }: SourceBinding,
+  source: Source,
+  { workspaceId, path, condition, dueAt, expiresAt }: FollowupDetails,
 ): Promise<FollowupRegistration> {
-  const { ownerId, conversationId, runId, workspaceId, path, condition, dueAt, expiresAt } = input;
   if (
     !Number.isFinite(dueAt.getTime()) ||
     !Number.isFinite(expiresAt.getTime()) ||
@@ -59,27 +129,9 @@ export async function registerFollowup(
   if (!(await isActiveOwner(client, ownerId, { lock: 'share' })))
     throw forbidden('followup authorization revoked');
 
-  const {
-    rows: [source],
-  } = await client.query<
-    Pick<RunRow, 'frozen_context' | 'tools_allowlist'> & {
-      input_message_id: string;
-      bot_id: string;
-      content: string;
-    }
-  >(
-    `SELECT r.frozen_context,r.tools_allowlist,r.input_message_id,c.bot_id,m.content
-       FROM agent_runs r
-       JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
-       JOIN messages m ON m.id=r.input_message_id AND m.owner_id=r.owner_id
-        AND m.conversation_id=r.conversation_id AND m.role='user' AND m.source_run_id IS NULL
-      WHERE r.id=$1 AND r.owner_id=$2 AND r.conversation_id=$3
-        AND r.execution='harness' AND c.status='open'`,
-    [runId, ownerId, conversationId],
-  );
-  const frozen = source?.frozen_context;
+  const frozen = source.frozen_context;
   if (
-    !source ||
+    !source.conversation_open ||
     frozen?.authorization_revision !== 'delegation/1' ||
     frozen.followup ||
     frozen.personalBot?.id !== source.bot_id ||
@@ -95,11 +147,7 @@ export async function registerFollowup(
     ),
   );
   const scope = await lockRunBotScope(client, { ownerId, conversationId, runId });
-  if (
-    !parsed.success ||
-    !botScopeAllows(scope, 'workspace_read', workspaceId) ||
-    !isWorkspaceReadablePath(ownerId, parsed.data, path)
-  )
+  if (!parsed.success || !canReadFollowupDocument(scope, ownerId, parsed.data, path))
     throw forbidden('followup document authorization denied');
 
   const { workspace_id, owner_id, root_identity, registration_digest } = parsed.data;

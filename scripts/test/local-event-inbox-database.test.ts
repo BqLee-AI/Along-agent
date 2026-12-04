@@ -4,33 +4,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
-import { DeploymentDatabase } from '../local/database.mjs';
+import { deployment, sql } from './fixtures/deployment-database.js';
 import { copyMigrationsThrough } from './fixtures/migrations.js';
 
 const connectionString = process.env.DATABASE_URL;
 const databaseTests = connectionString ? describe : describe.skip;
 const hash = 'a'.repeat(64);
-
-async function deploy<T>(url: string, use: (db: DeploymentDatabase) => Promise<T>, dir?: string) {
-  const db = new DeploymentDatabase({ connectionString: url, migrationsDirectory: dir });
-  try {
-    await db.connect();
-    await db.acquireLease();
-    return await use(db);
-  } finally {
-    await db.close();
-  }
-}
-
-async function sql<T>(url: string, use: (client: pg.Client) => Promise<T>) {
-  const client = new pg.Client({ connectionString: url });
-  try {
-    await client.connect();
-    return await use(client);
-  } finally {
-    await client.end();
-  }
-}
 
 async function originalFacts(client: pg.Client) {
   return (
@@ -177,7 +156,7 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
     url.pathname = `/${name}`;
     await admin.query(`CREATE DATABASE "${name}"`);
     try {
-      await deploy(
+      await deployment(
         url.toString(),
         async (db) => expect((await db.initialize()).version).toBe('0052'),
         oldDirectory,
@@ -208,7 +187,7 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
         followups: [],
         followupResults: [],
       };
-      await deploy(url, async (db) => {
+      await deployment(url, async (db) => {
         expect(await db.classify()).toEqual({
           kind: 'supported',
           version: '0052',
@@ -245,7 +224,7 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
         { id: rejected, source: 'chat', run_id: null, run_status: null, state: 'rejected' },
       ].sort((left, right) => left.id.localeCompare(right.id));
       for (let restart = 0; restart < 2; restart++) {
-        await deploy(url, async (db) => {
+        await deployment(url, async (db) => {
           expect((await db.initialize()).version).toBe('0055');
           expect((await db.upgrade()).version).toBe('0055');
           expect(await db.inspectEventCutover('0055')).toEqual({
@@ -272,7 +251,7 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
           CREATE EVENT TRIGGER cutover_index_failure ON ddl_command_start WHEN TAG IN ('CREATE INDEX') EXECUTE FUNCTION reject_0053_index()`);
         return originalFacts(client);
       });
-      await deploy(url, async (db) => {
+      await deployment(url, async (db) => {
         await expect(db.upgrade()).rejects.toMatchObject({
           code: 'migration_failed_reconcile_before_retry',
         });
@@ -290,7 +269,7 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
         expect(await originalFacts(client)).toEqual(before);
         await client.query('DROP EVENT TRIGGER cutover_index_failure');
       });
-      await deploy(url, async (db) => expect((await db.upgrade()).version).toBe('0055'));
+      await deployment(url, async (db) => expect((await db.upgrade()).version).toBe('0055'));
       await sql(url, async (client) => expect(await originalFacts(client)).toEqual(before));
     });
   }, 30000);
@@ -302,7 +281,7 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
           'ALTER TABLE conversations ADD CONSTRAINT conversations_inbox_owner_key UNIQUE (id,owner_id)',
         ),
       );
-      await deploy(url, async (db) => {
+      await deployment(url, async (db) => {
         expect(await db.classify()).toEqual({
           kind: 'unknown',
           version: '0052',
@@ -314,18 +293,18 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
         client.query(`ALTER TABLE conversations DROP CONSTRAINT conversations_inbox_owner_key;
         INSERT INTO schema_migrations(version) VALUES ('0053')`),
       );
-      await deploy(url, async (db) =>
+      await deployment(url, async (db) =>
         expect(await db.classify()).toMatchObject({ kind: 'unknown', version: '0053' }),
       );
       await sql(url, (client) =>
         client.query("DELETE FROM schema_migrations WHERE version='0053'"),
       );
-      await deploy(url, async (db) => expect((await db.upgrade()).version).toBe('0055'));
+      await deployment(url, async (db) => expect((await db.upgrade()).version).toBe('0055'));
       await sql(url, (client) =>
         client.query(`ALTER TABLE agent_followups DROP CONSTRAINT agent_followups_check;
         ALTER TABLE agent_followups ADD CONSTRAINT agent_followups_check CHECK (expires_at >= due_at)`),
       );
-      await deploy(url, async (db) =>
+      await deployment(url, async (db) =>
         expect(await db.classify()).toMatchObject({
           kind: 'unknown',
           version: '0055',
@@ -339,7 +318,7 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
         CREATE INDEX agent_followup_results_pending ON agent_followup_results (recorded_at, followup_id)
         WHERE delivery_status='unknown'`),
       );
-      await deploy(url, async (db) =>
+      await deployment(url, async (db) =>
         expect(await db.classify()).toMatchObject({
           kind: 'unknown',
           version: '0055',

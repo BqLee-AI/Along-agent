@@ -4,7 +4,7 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
-import { DeploymentDatabase } from '../local/database.mjs';
+import { deployment, sql } from './fixtures/deployment-database.js';
 import { copyMigrationsThrough } from './fixtures/migrations.js';
 
 const connectionString = process.env.DATABASE_URL;
@@ -47,34 +47,6 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
       await action(url.toString());
     } finally {
       await admin.query(`DROP DATABASE "${name}"`);
-    }
-  }
-
-  async function deployment(
-    url: string,
-    action: (db: DeploymentDatabase) => Promise<void>,
-    directory?: string,
-  ) {
-    const db = new DeploymentDatabase({
-      connectionString: url,
-      ...(directory ? { migrationsDirectory: directory } : {}),
-    });
-    try {
-      await db.connect();
-      await db.acquireLease();
-      await action(db);
-    } finally {
-      await db.close();
-    }
-  }
-
-  async function sql<T>(url: string, action: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = new pg.Client({ connectionString: url });
-    try {
-      await client.connect();
-      return await action(client);
-    } finally {
-      await client.end();
     }
   }
 

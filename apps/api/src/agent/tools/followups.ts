@@ -1,10 +1,11 @@
-import { TrustedExecutionContextSchema, type TrustedExecutionContext } from '@along/contracts';
+import type { TrustedExecutionContext } from '@along/contracts';
 import { addElapsed } from '@along/time-core';
 import type { PoolClient } from 'pg';
 import {
   cancelFollowup,
   listFollowups,
-  registerFollowup,
+  readFollowupSource,
+  registerFollowupFromSource,
   followupReceipt,
   followupView,
   readFollowupPage,
@@ -25,25 +26,6 @@ function clarify(reason: string, text: string, phrase = reason): ToolResult {
 
 function denied(message: string): ToolResult {
   return { status: 'denied', error: { code: 'TOOL_FORBIDDEN', message } };
-}
-
-async function readSource(client: PoolClient, ctx: ToolContext) {
-  const {
-    rows: [source],
-  } = await client.query<{ id: string; content: string; trusted: unknown }>(
-    `SELECT m.id,m.content,r.frozen_context->'trustedExecutionContext' AS trusted
-     FROM agent_runs r
-     JOIN messages m ON m.id=r.input_message_id AND m.owner_id=r.owner_id
-       AND m.conversation_id=r.conversation_id AND m.role='user' AND m.source_run_id IS NULL
-     WHERE r.id=$1 AND r.owner_id=$2 AND r.conversation_id=$3 AND r.execution='harness'
-       AND r.frozen_context->>'authorization_revision'='delegation/1'
-       AND r.frozen_context->'followup' IS NULL`,
-    [ctx.runId, ctx.ownerId, ctx.conversationId],
-  );
-  const trusted = TrustedExecutionContextSchema.safeParse(source?.trusted);
-  return source && trusted.success && source.id === trusted.data.input_message_id
-    ? { content: source.content, trusted: trusted.data }
-    : null;
 }
 
 const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
@@ -162,34 +144,36 @@ export async function runRegisterFollowup(
   if (!parsed.success || !ctx.allowlist.includes('workspace_read'))
     return denied('复查参数或资料读取权限不合法。');
   const input = parsed.data;
-  const source = await readSource(client, ctx);
-  const request = source && matchSource(source.content, input);
-  if (!source || !request) return clarify('FOLLOWUP_SOURCE_UNCLEAR', sourceHelp);
-  const matches = source.trusted.workspaces.filter(({ readable_paths }) =>
-    readable_paths.includes(input.path),
-  );
-  if (matches.length > 1)
-    return clarify(
-      'FOLLOWUP_DOCUMENT_AMBIGUOUS',
-      '多个工作区有同名资料。请选择一个工作区后重述复查要求。',
-    );
-  if (matches[0]?.workspace_id !== input.workspace_id)
-    return denied('没有该工作区资料的读取权限。');
-  const time = followupTime(ctx, source.trusted, input.raw_time_text);
-  if (time.failure) return time.failure;
-  const expires = addElapsed(time.utc, request.window);
-  if (!expires) return clarify('FOLLOWUP_TIME_UNCLEAR', timeHelp);
   try {
-    const row = await registerFollowup(client, {
-      ownerId: ctx.ownerId,
-      conversationId: ctx.conversationId,
-      runId: ctx.runId,
-      workspaceId: input.workspace_id,
-      path: input.path,
-      condition: request.condition,
-      dueAt: new Date(time.utc),
-      expiresAt: new Date(expires),
+    const row = await registerFollowupFromSource<ToolResult>(client, ctx, (source) => {
+      const request = matchSource(source.content, input);
+      if (!request) return { failure: clarify('FOLLOWUP_SOURCE_UNCLEAR', sourceHelp) };
+      const matches = source.trusted.workspaces.filter(({ readable_paths }) =>
+        readable_paths.includes(input.path),
+      );
+      if (matches.length > 1)
+        return {
+          failure: clarify(
+            'FOLLOWUP_DOCUMENT_AMBIGUOUS',
+            '多个工作区有同名资料。请选择一个工作区后重述复查要求。',
+          ),
+        };
+      if (matches[0]?.workspace_id !== input.workspace_id)
+        return { failure: denied('没有该工作区资料的读取权限。') };
+      const time = followupTime(ctx, source.trusted, input.raw_time_text);
+      if (time.failure) return { failure: time.failure };
+      const expires = addElapsed(time.utc, request.window);
+      if (!expires) return { failure: clarify('FOLLOWUP_TIME_UNCLEAR', timeHelp) };
+      return {
+        workspaceId: input.workspace_id,
+        path: input.path,
+        condition: request.condition,
+        dueAt: new Date(time.utc),
+        expiresAt: new Date(expires),
+      };
     });
+    if (!row) return clarify('FOLLOWUP_SOURCE_UNCLEAR', sourceHelp);
+    if ('failure' in row) return row.failure;
     return { status: 'ok', result: { kind: 'followup_registered', ...followupReceipt(row) } };
   } catch (error) {
     if (!(error instanceof ApplicationError)) throw error;
@@ -245,7 +229,7 @@ export async function runCancelFollowup(
 ): Promise<ToolResult> {
   const parsed = TOOL_INPUT_SCHEMAS.cancel_followup.safeParse(args);
   if (!parsed.success) return denied('复查取消参数不合法。');
-  const source = await readSource(client, ctx);
+  const source = await readFollowupSource(client, ctx);
   const target = source && cancelTarget(source.content);
   if (!target) return clarify('FOLLOWUP_TARGET_UNCLEAR', cancelHelp);
   const id = parsed.data.followup_id;

@@ -6,23 +6,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FollowupPageSchema, type FollowupListedPayload } from '@along/contracts';
 import type { Subprocess } from 'bun';
-import {
-  addModel,
-  createProvider,
-  setDefault,
-  updateProvider,
-} from '../../apps/api/src/features/model-providers/public.js';
-import {
-  frames,
-  jsonBody,
-  listen,
-  sendModelSse,
-  started,
-} from '../../apps/api/test/helpers/harness-consumer.js';
+import { frames, jsonBody, started } from '../../apps/api/test/helpers/harness-consumer.js';
 import {
   createIntegrationDatabase,
   seedAdmittedSession,
 } from '../../apps/api/test/integration/setup.js';
+import {
+  configureNativeSmokeModel,
+  createNativeSmokeClient,
+  sendNativeSmokeReply,
+} from './host-smoke-fixtures.js';
 
 // Linux host-runtime proof. The model speaks the production provider protocol but is
 // deterministic; aborting HTTP simulates an absent subscriber, not a browser test.
@@ -228,19 +221,7 @@ const upstream = createServer(async (req, res) => {
         params = goal('已登记一次复查。', receipt.invocation_id);
       }
     }
-    sendModelSse(res, {
-      message: {
-        content: null,
-        tool_calls: [
-          {
-            id: randomUUID(),
-            type: 'function',
-            function: { name, arguments: JSON.stringify(params) },
-          },
-        ],
-      },
-      usage: { total_tokens: 20 },
-    });
+    sendNativeSmokeReply(res, { content: null, name, args: params, totalTokens: 20 });
   } catch (error) {
     failures.push(error);
     res.destroy();
@@ -431,33 +412,20 @@ try {
       },
     ]),
   );
-  const origin = await listen(upstream);
-  process.env.MODEL_PROVIDER_ALLOWED_LOCAL_ORIGINS = origin;
-  process.env.MODEL_PROVIDER_ENCRYPTION_KEY = Buffer.alloc(32).toString('base64');
-  const provider = await createProvider(database.pool, session.userId, 'Native follow-up probe');
-  await updateProvider(database.pool, session.userId, provider.id, {
-    base_url: `${origin}/v1`,
-    credential: { action: 'replace', api_key: 'fixture-only' },
-  });
-  await addModel(database.pool, session.userId, provider.id, 'native-followup');
-  await setDefault(database.pool, session.userId, {
-    provider_id: provider.id,
-    model_id: 'native-followup',
-  });
-  const headers = {
-    cookie: `better-auth.session_token=${session.token}`,
-    'x-csrf-token': session.csrfToken,
-    'content-type': 'application/json',
+  await configureNativeSmokeModel(
+    database.pool,
+    session.userId,
+    upstream,
+    'Native follow-up probe',
+    'native-followup',
+  );
+  const { get, post } = createNativeSmokeClient(base, session, {
+    timeoutMs: 12_000,
     origin: apiOrigin,
-  };
-  const request = (path: string, body?: unknown, shutdown?: AbortSignal) =>
-    fetch(base + path, {
-      headers: { ...headers, ...(body === undefined ? {} : { 'idempotency-key': randomUUID() }) },
-      ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
-      signal: AbortSignal.any([AbortSignal.timeout(12_000), ...(shutdown ? [shutdown] : [])]),
-    });
+    jsonOnGet: true,
+  });
   async function json<T>(path: string, body?: unknown): Promise<T> {
-    const response = await request(path, body);
+    const response = await (body === undefined ? get(path) : post(path, body));
     const text = await response.text();
     assert.equal(response.status, 200, `${path}: ${text}`);
     const envelope = JSON.parse(text) as { code: number; data: T; error: unknown };
@@ -474,7 +442,7 @@ try {
   await until(
     'native API did not become ready',
     () =>
-      request('/readyz').then(
+      get('/readyz').then(
         (r) => r.ok,
         () => false,
       ),
@@ -529,7 +497,7 @@ try {
     const tab = new AbortController();
     let events;
     try {
-      const reply = await request(
+      const reply = await post(
         root + '/messages',
         {
           raw_text: text,
@@ -538,7 +506,7 @@ try {
           authorization_revision: 'delegation/1',
           workspace_ids: [workspaceId],
         },
-        tab.signal,
+        { signal: tab.signal },
       );
       const body = await reply.text();
       checkModel();

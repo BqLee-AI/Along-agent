@@ -15,9 +15,8 @@ import {
   type SkillSelection,
 } from '@along/contracts';
 import type { ConversationDeps, RunContext, StartResult } from '../execution/contracts.js';
-import { AGENT_REVISION, buildHarnessStart } from '../execution/attempt/context.js';
+import { buildHarnessStart } from '../execution/attempt/context.js';
 import {
-  freezeR3Context,
   AutoCompactPolicySchema,
   createAutoCompactPolicy,
   SendMessageBodySchema,
@@ -27,10 +26,8 @@ import {
   findIdempotency,
   freezeConversationTimezone,
   getConversation,
-  insertAttempt,
   insertIdempotency,
   insertMessage,
-  insertRun,
   listHarnessMessageRefs,
   listRunEvents,
   acceptReminderDate,
@@ -65,7 +62,6 @@ import {
   validationError,
   ApplicationError,
 } from '../../platform/errors.js';
-import { ensureRunContextPolicy } from '../../features/conversations/public.js';
 import { insertRoutingPolicy } from '../routing/routing-checkpoints.js';
 import { routingRuntimeOf } from '../routing/runtime-policy.js';
 import { acceptTargetContinuation } from './continuation/target.js';
@@ -75,11 +71,7 @@ import {
   readUserPreferences,
 } from '../../features/identity/public.js';
 import { withRunTransaction, type RunOwnership } from '../execution/driver/ownership.js';
-import {
-  resolveSelection,
-  bindRunSelection,
-  lockOwner,
-} from '../../features/model-providers/public.js';
+import { resolveSelection, lockOwner } from '../../features/model-providers/public.js';
 import {
   freezeFeishuBotDocxGrant,
   loadFeishuBotDocxConfiguration,
@@ -98,6 +90,7 @@ import {
   insertChatEvent,
   readChatEventHash,
 } from './event-inbox.js';
+import { initializeRun, policyForSelectedModel } from './initialize-run.js';
 
 const BUSINESS_MAX_ITERATIONS = 10;
 const BUSINESS_MAX_TOKENS = 8000;
@@ -603,17 +596,7 @@ export async function startConversationRun(
           : null;
       const modelContextPolicy =
         selected && deps.harness
-          ? {
-              ...deps.harness.contextPolicy,
-              model_window_tokens:
-                selected.context_window_tokens ?? deps.harness.contextPolicy.model_window_tokens,
-              completion_cap:
-                selected.max_output_tokens ?? deps.harness.contextPolicy.completion_cap,
-              model_binding: {
-                ...deps.harness.contextPolicy.model_binding,
-                model: selected.model_id,
-              },
-            }
+          ? policyForSelectedModel(deps.harness.contextPolicy, selected)
           : undefined;
       const compactCompletionCap = useR3Context
         ? Math.min(
@@ -741,41 +724,31 @@ export async function startConversationRun(
             }
           : {}),
       };
-      await insertRun(client, {
-        runId,
-        ownerId,
-        conversationId: conversation.id,
-        agentRevision: AGENT_REVISION,
-        mode,
-        maxIterations,
-        maxTokens,
-        execution,
-        allowlist,
-        frozenContext,
-        inputMessageId: userMessageId,
-      });
+      const { r3Context, contextPolicy } = await initializeRun(
+        client,
+        {
+          runId,
+          ownerId,
+          conversationId: conversation.id,
+          mode,
+          maxIterations,
+          maxTokens,
+          execution,
+          allowlist,
+          frozenContext,
+          inputMessageId: userMessageId,
+        },
+        {
+          attemptId,
+          leaseToken: ownership?.token,
+          selected: selected ?? undefined,
+          modelContextPolicy,
+          freezeChatHistory: useR3Context,
+          ...(wechatTask === null ? {} : { executionInputText }),
+        },
+      );
       if (wechatTask !== null)
         await freezeRunWechat(client, { ownerId, runId, botName: bot.config.name });
-      const r3Context = useR3Context
-        ? await freezeR3Context(client, {
-            ownerId,
-            conversationId: conversation.id,
-            runId,
-            userMessageId,
-            ...(wechatTask === null ? {} : { executionInputText }),
-          })
-        : undefined;
-      if (selected) await bindRunSelection(client, ownerId, runId, selected);
-      const contextPolicy = modelContextPolicy
-        ? await ensureRunContextPolicy(client, ownerId, runId, modelContextPolicy)
-        : undefined;
-      await insertAttempt(client, {
-        attemptId,
-        ownerId,
-        runId,
-        attemptNo: 1,
-        ...(ownership ? { leaseToken: ownership.token } : {}),
-      });
       const routingPolicy =
         execution === 'harness' && !feishuDocx && !skill && !browserRead && !browserSearch
           ? routingRuntimeOf(deps).policy()

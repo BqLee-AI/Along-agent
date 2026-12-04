@@ -21,7 +21,7 @@ import {
   listDueFollowupEvents,
   listFollowups,
   processFollowupResults,
-  registerFollowup,
+  registerFollowupFromSource,
 } from '../../src/features/followups/public.js';
 import { loadTimeContext } from '../../src/features/time/public.js';
 import { runFollowupTick } from '../../src/worker/followups.js';
@@ -121,13 +121,16 @@ maybe('followup scheduling and eligibility against PostgreSQL', () => {
     } = await pool.query<{ now: Date }>('SELECT clock_timestamp() AS now');
     const dueAt = new Date(clock!.now.getTime() + delayMs);
     const input = {
-      ...binding,
+      workspaceId: binding.workspaceId,
       path,
       condition,
       dueAt,
       expiresAt: new Date(dueAt.getTime() + windowMs),
     };
-    const plan = await withTransaction(pool, (client) => registerFollowup(client, input));
+    const plan = await withTransaction(pool, (client) =>
+      registerFollowupFromSource(client, binding, () => input),
+    );
+    if (!plan || 'failure' in plan) throw new Error('Fixture registration failed');
     return { plan, input };
   }
 
@@ -395,21 +398,25 @@ maybe('followup scheduling and eligibility against PostgreSQL', () => {
     const binding = await source();
     const { plan, input } = await registration(binding, 1000);
     expect((await eventFor(plan.id)).rows).toEqual([]);
-    expect(await withTransaction(pool, (client) => registerFollowup(client, input))).toEqual(plan);
+    expect(
+      await withTransaction(pool, (client) =>
+        registerFollowupFromSource(client, binding, () => input),
+      ),
+    ).toEqual(plan);
     await expect(
       withTransaction(pool, (client) =>
-        registerFollowup(client, {
+        registerFollowupFromSource(client, binding, () => ({
           ...input,
           expiresAt: new Date(input.expiresAt.getTime() + 1000),
-        }),
+        })),
       ),
     ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
     await expect(
       withTransaction(pool, (client) =>
-        registerFollowup(client, {
+        registerFollowupFromSource(client, binding, () => ({
           ...input,
           condition: '模型附加的条件',
-        }),
+        })),
       ),
     ).rejects.toMatchObject({ errorCode: 'FORBIDDEN' });
 
