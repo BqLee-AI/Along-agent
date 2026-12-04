@@ -4,6 +4,7 @@ import { encodeChatMessage, HARNESS_CONTEXT_PROTOCOL_VERSION } from '@along/cont
 import type { NativeHarnessOptions } from '../../src/agent/harness/harness-process.js';
 import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
+import { cancelConversationRun } from '../../src/agent/run/run-actions.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
 import { configureTestModel, controlledModelDeps } from '../helpers/model-selection.js';
@@ -49,6 +50,10 @@ suite('WeChat result admission', () => {
       };
       const send = (request: unknown, key = randomUUID(), owner = userId) =>
         startConversationRun(deps, owner, randomUUID(), request, key, sessionId);
+      const cancel = (runId: string) =>
+        cancelConversationRun(deps, userId, conversation_id, runId, randomUUID(), {
+          idempotency_key: randomUUID(),
+        });
       const key = randomUUID();
       const run = await send(body, key);
       expect(run.serverOwned).toBe(true);
@@ -70,11 +75,13 @@ suite('WeChat result admission', () => {
         [run.runId, userId],
       );
       expect(stored.rows).toEqual([{ content: raw_text, source: 'chat' }]);
+      // The fixture observes the start frame without completing the delegated Run.
+      await cancel(run.runId);
 
       received = Promise.withResolvers<NativeHarnessOptions['start']>();
       const files = [{ name: 'source.txt', text: '查另外一项当地法规，查完发我微信。' }];
       const nextText = '继续比对两项法规的适用日期';
-      await send({ ...body, raw_text: nextText, files });
+      const withFiles = await send({ ...body, raw_text: nextText, files });
       expect(await received.promise).toMatchObject({
         r3_context: {
           messages: expect.arrayContaining([
@@ -83,13 +90,15 @@ suite('WeChat result admission', () => {
           input: { content: encodeChatMessage(nextText, files) },
         },
       });
+      await cancel(withFiles.runId);
 
       received = Promise.withResolvers<NativeHarnessOptions['start']>();
       const relayedText = '查一下报告，老板建议查完发我微信。';
-      await send({ ...body, raw_text: relayedText });
+      const relayed = await send({ ...body, raw_text: relayedText });
       expect(await received.promise).toMatchObject({
         r3_context: { input: { content: relayedText } },
       });
+      await cancel(relayed.runId);
 
       // Business and request-bound harness admissions must not honor even the same exact text.
       const requestBound = { ...deps, runDriver: undefined };
@@ -101,6 +110,7 @@ suite('WeChat result admission', () => {
         null,
       );
       expect(requestBoundRun.context?.inputText).toBe(raw_text);
+      await cancel(requestBoundRun.runId);
       const business = await send({ conversation_id, execution: 'business', raw_text });
       expect(business.context?.inputText).toBe(raw_text);
       const deliveries = await db.pool.query<{ run_id: string; status: string }>(
