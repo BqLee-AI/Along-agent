@@ -1,6 +1,6 @@
 import { prepareRunWechatResult } from '../agent/execution/result/wechat-summary.js';
 import { createPool, type Pool } from '../db/pool.js';
-import { runBotResultWechatTick } from '../features/bot-result-wechat/public.js';
+import { runBotResultWechatTick } from '../features/run-result-wechat/public.js';
 import { createLocalInAppProvider, type InAppProvider } from '../features/notifications/public.js';
 import { runIdentityMailTick } from '../features/identity/public.js';
 import { runNewsTick } from '../features/news-briefings/worker.js';

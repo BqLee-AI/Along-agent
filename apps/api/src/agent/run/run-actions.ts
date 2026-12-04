@@ -9,7 +9,7 @@ import {
   validationError,
 } from '../../platform/errors.js';
 import { getDocumentApproval } from '../../features/approvals/public.js';
-import { readRunWechatStatus } from '../../features/bot-result-wechat/public.js';
+import { readRunWechatStatus } from '../../features/run-result-wechat/public.js';
 import { validateWorkspaceGrant } from '../../features/workspaces/public.js';
 import type { ConversationDeps, StartResult } from '../execution/contracts.js';
 import {

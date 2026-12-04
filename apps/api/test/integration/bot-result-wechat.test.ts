@@ -5,7 +5,7 @@ import {
   freezeRunWechat,
   readRunWechatStatus,
   runBotResultWechatTick,
-} from '../../src/features/bot-result-wechat/public.js';
+} from '../../src/features/run-result-wechat/public.js';
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import {
   createIntegrationDatabase,

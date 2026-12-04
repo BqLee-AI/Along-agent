@@ -8,7 +8,7 @@ import { channel } from 'node:diagnostics_channel';
 import { createPool, type Pool } from '../db/pool.js';
 import { OUTBOX_POLL_INTERVAL_MS } from '@along/scheduler-core';
 import { prepareRunWechatResult } from '../agent/execution/result/wechat-summary.js';
-import { runBotResultWechatTick } from '../features/bot-result-wechat/public.js';
+import { runBotResultWechatTick } from '../features/run-result-wechat/public.js';
 import { runCancelPhase } from '../features/tasks/public.js';
 import { runSchedulePhase } from '../features/tasks/public.js';
 import { runClaimPhase } from '../features/tasks/public.js';

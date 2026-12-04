@@ -28,7 +28,7 @@ import { isActiveOwner } from '../../identity/public.js';
 import { withClient } from '../../../db/transaction.js';
 import { getRunSelections } from '../../model-providers/public.js';
 import { requirePersonalBot } from '../../bots/public.js';
-import { listRunWechatStatuses } from '../../bot-result-wechat/public.js';
+import { listRunWechatStatuses } from '../../run-result-wechat/public.js';
 
 async function requireEligibleHistoryOwner(pool: Pool, ownerId: string): Promise<void> {
   const client = await pool.connect();
