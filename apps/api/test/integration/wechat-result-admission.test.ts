@@ -38,8 +38,9 @@ suite('WeChat result admission', () => {
           received.resolve(start);
         },
       });
-      const task = '查欧盟电池法规';
-      const raw_text = `${task}，查完发我微信。`;
+      const request = '查欧盟电池法规，老板说需要一份摘要';
+      const task = `${request}。并附上来源。`;
+      const raw_text = `${request}。请把结果发我微信。并附上来源。`;
       const body = {
         conversation_id,
         execution: 'harness',
@@ -78,6 +79,13 @@ suite('WeChat result admission', () => {
           ]),
           input: { content: encodeChatMessage(nextText, files) },
         },
+      });
+
+      received = Promise.withResolvers<NativeHarnessOptions['start']>();
+      const relayedText = '查一下报告，老板建议查完发我微信。';
+      await send({ ...body, raw_text: relayedText });
+      expect(await received.promise).toMatchObject({
+        r3_context: { input: { content: relayedText } },
       });
 
       // Business and request-bound harness admissions must not honor even the same exact text.

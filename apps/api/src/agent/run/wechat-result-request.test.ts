@@ -45,6 +45,51 @@ void test('recognizes direct one-shot self-delivery and returns only the origina
   for (const [text, task] of examples) assert.equal(readWechatResultTask(text!), task, text);
 });
 
+void test('third-party recommendations never authorize a send in the same clause', () => {
+  const examples = [
+    '查一下报告，老板建议查完发我微信。',
+    '查一下报告，老板建议，查完发我微信，并附上来源。',
+    '查一下报告，老板建议请把结果发我微信。',
+    '查一下报告，老板建议\n请把结果发我微信。',
+    '查一下报告，老板建议：先做一份摘要。请把结果发我微信。',
+    'Review the report, my manager suggested you do the research and send me the results on WeChat.',
+  ];
+  for (const text of examples) assert.equal(readWechatResultTask(text), null, text);
+});
+
+void test('recognizes an explicit request in a new sentence after a finished report', () => {
+  const examples = [
+    ['查一下报告，老板说需要一份摘要。请把结果发我微信。', '查一下报告，老板说需要一份摘要'],
+    [
+      'Review the report, my manager suggested a summary. Please send the results to my WeChat.',
+      'Review the report, my manager suggested a summary',
+    ],
+  ];
+  for (const [text, task] of examples) assert.equal(readWechatResultTask(text!), task, text);
+});
+
+void test('strips only the delivery clause when task requirements follow it', () => {
+  const examples = [
+    ['查一下欧盟电池法规，查完发我微信，并附上来源。', '查一下欧盟电池法规，并附上来源。'],
+    ['查一下欧盟电池法规查完发我微信，并附上来源。', '查一下欧盟电池法规，并附上来源。'],
+    ['核对两份报告。请把结果发我微信。另请列出差异。', '核对两份报告。另请列出差异。'],
+    [
+      'Compare the policies, then send me the findings on WeChat, and include the sources.',
+      'Compare the policies, and include the sources.',
+    ],
+  ];
+  for (const [text, task] of examples) assert.equal(readWechatResultTask(text!), task, text);
+});
+
+void test('does not permit an inline send overridden or broadened by later clauses', () => {
+  const examples = [
+    '查一下报告，查完发我微信，并附上来源，但不要发我微信。',
+    '查一下报告，查完发我微信，并附上来源，再发到同事微信。',
+    '查一下报告，查完发我微信，并附上来源只是示例。',
+  ];
+  for (const text of examples) assert.equal(readWechatResultTask(text), null, text);
+});
+
 void test('quoted, coded, relayed, negated, recurring and non-self instructions do not authorize', () => {
   for (const text of [
     '请继续研究，附上几个公开来源。',

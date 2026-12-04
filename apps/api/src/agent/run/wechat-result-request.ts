@@ -28,12 +28,17 @@ const englishFinish =
   "(?:(?:once|when|after)\\s+(?:(?:you(?:[’']re|\\s+are)\\s+)?(?:done|finished)|(?:you\\s+)?(?:finish|complete)(?:\\s+the\\s+(?:task|research|search))?|(?:the\\s+)?(?:task|research|search)\\s+is\\s+(?:done|complete)))";
 const english = `(?:(?:and\\s+then|and|then)\\s+)?(?:(?:${englishFinish}),?\\s+)?(?:(?:please|(?:could|can|would|will)\\s+you)\\s+)?${englishDelivery}(?:\\s+${englishFinish})?`;
 
-const separatedTail = new RegExp(
-  `[，,。.;；!！\\r\\n]\\s*(?:${chinese}|${english})[。.!！?？]*$`,
+// Only a recognizable task supplement can follow the delivery clause. Leave
+// its separator and text in the task input.
+const supplement =
+  '(?:(?:并(?:且)?|另(?:外)?|同时|还要)\\s*(?:请\\s*)?(?:附[上带]|给出|提供|注明|标注|列[出明]|说明|引用|补充)|(?:and|also)\\s+(?:please\\s+)?(?:attach|cite|include|list|provide)\\b)';
+const deliveryEnd = `(?:[。.!！?？]*$|(?=[，,。.!！]\\s*${supplement}))`;
+const separatedDelivery = new RegExp(
+  `[，,。.;；!！\\r\\n]\\s*(?<instruction>${chinese}|${english})${deliveryEnd}`,
   'iu',
 );
-const joinedTail = new RegExp(
-  `(?:(?:然后|之后|并且|并|再)\\s*(?:${directive})?(?:${chineseDelivery})|${finish}\\s*[，,、]?\\s*(?:${directive})?(?:${chineseDelivery})|(?<!\\s)\\s+(?=(?:and|then)\\b)${english})[。.!！?？]*$`,
+const joinedDelivery = new RegExp(
+  `(?:(?:然后|之后|并且|并|再)\\s*(?:${directive})?(?:${chineseDelivery})|${finish}\\s*[，,、]?\\s*(?:${directive})?(?:${chineseDelivery})|(?<!\\s)\\s+(?=(?:and|then)\\b)${english})${deliveryEnd}`,
   'iu',
 );
 const lead = new RegExp(`^(?:${chinese}|${english})\\s*[：:]\\s*`, 'iu');
@@ -66,10 +71,14 @@ const quotedTextTask =
   /^(?:(?:请|帮我|麻烦(?:你)?)\s*)*(?:解释|翻译|复述|总结|看)\s*[：:]?\s*\0|^(?:please\s+)?(?:explain|translate|quote|summari[sz]e)\s*:?\s*\0/iu;
 const embeddedPrompt =
   /为什么|怎样|怎么(?:说|写|表达)|要不要|是否应该|\b(?:why|whether|how to)\b/iu;
-// Reported speech scopes over commas and joined clauses, regardless of who
-// said it. A separate user sentence after a closed quotation can delegate.
+// A comma or a bare newline can continue reported speech. Ending the
+// sentence and addressing the assistant explicitly starts a new instruction.
 const attribution =
-  /(?:(?<!小)说(?!明|服)|写道|提到|表示|转述|转达|转告|吩咐|嘱咐|要求|让我|叫我)|\b(?:says?|said|tells?|told|asks?|asked|requests?|requested|instructs?|instructed|writes?|wrote|reads?|states?|stated)\b/iu;
+  /(?:(?<!小)说(?!明|服)|写道|提到|表示|转述|转达|转告|吩咐|嘱咐|要求|让我|叫我|建议)|\b(?:says?|said|tells?|told|asks?|asked|requests?|requested|instructs?|instructed|writes?|wrote|reads?|states?|stated|suggest(?:s|ed)?|recommend(?:s|ed)?|advis(?:e|es|ed))\b/iu;
+const openAttribution = new RegExp(`(?:${attribution.source})(?:是|如下)?\\s*$`, 'iu');
+const explicitDirective = /^(?:请|麻烦|please\b|(?:could|can|would|will)\s+you\b)/iu;
+const illustration =
+  /(?:只是|仅是|作为)(?:个|一个)?(?:示例|例子|演示)|\b(?:just|only) an example\b/iu;
 const scoped =
   /(?:^|[，,。.;；!！\r\n])\s*(?:(?:但|不过|请|先|暂时)\s*)?(?:如果|假如|假设|要是|倘若|以后|今后|每天|每周|每月|每次|不(?:要|用|必|需要|准|得)|无需|请勿|别|禁止|取消|if\b)|(?:不要|不用|不需要|不准|不得|别)\s*$|\b(?:unless|never|do not|don['’]t|always|whenever|every (?:day|week|month|time)|from now on)\b/iu;
 const competingDelivery =
@@ -79,26 +88,39 @@ const competingDelivery =
 export function readWechatResultTask(text: string): string | null {
   if (!/微信|wechat/iu.test(text)) return null;
   const visible = text.trimEnd().replace(opaque, (match) => '\0'.repeat(match.length));
-  const separated = separatedTail.exec(visible);
-  const suffix = separated ?? joinedTail.exec(visible);
+  const separated = separatedDelivery.exec(visible);
+  const delivery = separated ?? joinedDelivery.exec(visible);
   const trimmed = visible.trimStart();
-  const prefix = suffix ? null : lead.exec(trimmed);
-  if (!suffix && !prefix) return null;
+  const prefix = delivery ? null : lead.exec(trimmed);
+  if (!delivery && !prefix) return null;
   const start = prefix ? visible.length - trimmed.length + prefix[0].length : 0;
-  const end = suffix?.index ?? text.length;
-  const task = visible
+  const end = delivery?.index ?? visible.length;
+  const after = delivery ? end + delivery[0].length : visible.length;
+  const beforeDelivery = visible
     .slice(start, end)
     .trim()
     .replace(/^(?:\0+[。.!！;；\s]*)+/u, '');
-  const separateSentence = separated && /^[。.;；!！\r\n]/u.test(separated[0]);
+  const remainder = visible.slice(after);
+  const task = beforeDelivery + remainder;
+  const boundary = separated?.[0][0] ?? '';
+  const separateSentence = /^[。.;；!！\r\n]$/u.test(boundary);
+  const instruction = separated?.groups?.instruction ?? '';
+  const independentRequest =
+    separateSentence &&
+    (beforeDelivery.endsWith('\0') ||
+      (/^[。.!！]$/u.test(boundary) &&
+        explicitDirective.test(instruction) &&
+        !openAttribution.test(beforeDelivery)));
   if (
-    (!taskHead.test(task) && !((prefix || separateSentence) && quotedTextTask.test(task))) ||
+    (!taskHead.test(beforeDelivery) &&
+      !((prefix || separateSentence) && quotedTextTask.test(beforeDelivery))) ||
     dataSection.test(task) ||
-    (!prefix && attribution.test(task) && !(separateSentence && /\0$/u.test(task))) ||
-    (!separated && embeddedPrompt.test(task)) ||
+    (!prefix && attribution.test(beforeDelivery) && !independentRequest) ||
+    (!separated && embeddedPrompt.test(beforeDelivery)) ||
+    (remainder !== '' && (embeddedPrompt.test(remainder) || illustration.test(remainder))) ||
     scoped.test(task) ||
     competingDelivery.test(task)
   )
     return null;
-  return text.slice(start, end).trim();
+  return (text.slice(start, end) + text.slice(after)).trim();
 }
