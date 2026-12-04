@@ -28,7 +28,7 @@ const phases: Partial<Record<string, PhaseRunner>> = {
 export function createHostWorker(
   pool: Pool | null,
   time: TimeContext,
-  runFollowups: () => Promise<string | undefined>,
+  runFollowups: () => Promise<string[]>,
 ) {
   // pg hides explicit passwords from enumeration on Pool.options.
   const receivePool = pool
@@ -39,10 +39,10 @@ export function createHostWorker(
   let activeMail: Promise<unknown> | null = null;
   let activeNews: Promise<void> | null = null;
   let activeWechat: Promise<void> | null = null;
-  let activeFollowup: Promise<string | undefined> | null = null;
+  let activeFollowup: Promise<string[]> | null = null;
   let stopping: Promise<void> | null = null;
 
-  async function runPhase(phase: string, workerId: string): Promise<string | void> {
+  async function runPhase(phase: string, workerId: string): Promise<string[] | void> {
     if (phase === 'followups') {
       if (stopping || activeFollowup) throw new Error('host follow-up worker unavailable');
       activeFollowup = runFollowups();

@@ -16,6 +16,7 @@ import {
   modelSelectionWritePath,
 } from '../features/model-providers/http/controller.js';
 import { createApprovalController, approvalWriteScopes } from '../features/approvals/controller.js';
+import { createFollowupNoticeController } from '../features/followups/controller.js';
 import { botWriteScopes, createBotController } from '../features/bots/controller.js';
 import { createTaskController, taskWriteScopes } from '../features/tasks/controller.js';
 import { createMemoryController, memoryWriteScopes } from '../features/memory/controller.js';
@@ -124,6 +125,7 @@ export function createApp(deps: AppDeps) {
         ),
       )
       .use(createApprovalController({ pool: deps.pool, timeContext }, access))
+      .use(createFollowupNoticeController(deps.pool, access))
       .use(createBotController(deps.pool, access))
       .use(createSkillController(deps.pool, access))
       .use(createTaskController({ pool: deps.pool }, access))

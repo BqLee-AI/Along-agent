@@ -42,7 +42,11 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
               </div>
             }
           >
-            <AppShell displayName={displayName} userAvatar={avatar}>
+            <AppShell
+              ownerId={identity.ok ? identity.data.user.id : null}
+              displayName={displayName}
+              userAvatar={avatar}
+            >
               {children}
             </AppShell>
           </Suspense>

@@ -3,12 +3,20 @@ package along_host
 import std.time.MonoTime
 
 func runWorker(call: (String, String) -> Bool, workerId: String, stopping: () -> Bool): Unit {
-    let due = MonoTime.now() + 30 * Duration.second
-    let mail = spawn { runWorkerPhases(call, workerId, stopping, ["identity-mail"], due) }
-    let news = spawn { runWorkerPhases(call, workerId, stopping, ["news"], due) }
-    let wechat = spawn { runWorkerPhases(call, workerId, stopping, ["bot-result-wechat"], due) }
-    let followups = spawn { runWorkerPhases(call, workerId, stopping, ["followups"], due) }
-    runWorkerPhases(call, workerId, stopping, ["cancel", "schedule", "claim", "send", "ack", "missed"], due)
+    // Keep ordinary phases on scheduler-core's cadence; a follow-up may have
+    // a one-second validity window. Match FOLLOWUP_POLL_INTERVAL_MS for it.
+    let regularInterval = 30 * Duration.second
+    let followupInterval = 500 * Duration.millisecond
+    let now = MonoTime.now()
+    let due = now + regularInterval
+    let mail = spawn { runWorkerPhases(call, workerId, stopping, ["identity-mail"], due, regularInterval) }
+    let news = spawn { runWorkerPhases(call, workerId, stopping, ["news"], due, regularInterval) }
+    let wechat = spawn { runWorkerPhases(call, workerId, stopping, ["bot-result-wechat"], due, regularInterval) }
+    let followups = spawn {
+        runWorkerPhases(call, workerId, stopping, ["followups"], now + followupInterval, followupInterval)
+    }
+    runWorkerPhases(call, workerId, stopping, ["cancel", "schedule", "claim", "send", "ack", "missed"],
+                    due, regularInterval)
     mail.get()
     news.get()
     wechat.get()
@@ -16,9 +24,7 @@ func runWorker(call: (String, String) -> Bool, workerId: String, stopping: () ->
 }
 
 func runWorkerPhases(call: (String, String) -> Bool, workerId: String, stopping: () -> Bool,
-                     phases: Array<String>, firstDue: MonoTime): Unit {
-    // Match OUTBOX_POLL_INTERVAL_MS in scheduler-core, including the first delay.
-    let interval = 30 * Duration.second
+                     phases: Array<String>, firstDue: MonoTime, interval: Duration): Unit {
     let stopPollInterval = 50 * Duration.millisecond
     var due = firstDue
 

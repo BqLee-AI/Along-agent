@@ -114,12 +114,21 @@ maybe('followup scheduling and eligibility against PostgreSQL', () => {
     return { ownerId, conversationId, runId: result.runId, workspaceId };
   }
 
-  async function registration(binding: SourceBinding, delayMs = 500, windowMs = 60000) {
+  async function registration(
+    binding: SourceBinding,
+    timing: number | Date = 500,
+    windowMs = 60000,
+  ) {
     const { pool } = database;
-    const {
-      rows: [clock],
-    } = await pool.query<{ now: Date }>('SELECT clock_timestamp() AS now');
-    const dueAt = new Date(clock!.now.getTime() + delayMs);
+    const dueAt =
+      timing instanceof Date
+        ? timing
+        : (
+            await pool.query<{ due: Date }>(
+              "SELECT clock_timestamp() + $1 * interval '1 millisecond' AS due",
+              [timing],
+            )
+          ).rows[0]!.due;
     const input = {
       workspaceId: binding.workspaceId,
       path,
@@ -592,6 +601,84 @@ maybe('followup scheduling and eligibility against PostgreSQL', () => {
       expect((await eventFor(second.id)).rows[0]?.run_id).toEqual(expect.any(String));
     } finally {
       await driver.shutdown();
+    }
+  });
+
+  it('fills available capacity in one due burst, reports a failed admission, and leaves excess queued', async () => {
+    const { pool } = database;
+    const first = await source();
+    const bindings = [first];
+    for (let index = 1; index < 4; index++) bindings.push(await source(first.ownerId));
+    const {
+      rows: [clock],
+    } = await pool.query<{ due: Date }>("SELECT clock_timestamp() + interval '2 seconds' AS due");
+    const due = clock!.due;
+    const plans = await Promise.all(bindings.map((binding) => registration(binding, due)));
+    await pool.query("UPDATE agent_runs SET status='done' WHERE id=ANY($1::uuid[])", [
+      bindings.map(({ runId }) => runId),
+    ]);
+    await reach(due);
+    await enqueueDueFollowups(pool);
+    const events = new Set(
+      await Promise.all(plans.map(async ({ plan }) => (await eventFor(plan.id)).rows[0]!.id)),
+    );
+    const order = (await listDueFollowupEvents(pool, 16)).filter((eventId) => events.has(eventId));
+    expect(order).toHaveLength(4);
+    await pool.query(`CREATE FUNCTION fail_burst_handoff() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'injected admission failure'; END $$;
+      CREATE TRIGGER fail_burst_handoff BEFORE UPDATE ON agent_event_inbox
+      FOR EACH ROW WHEN (OLD.id='${order[1]}' AND NEW.run_id IS NOT NULL)
+      EXECUTE FUNCTION fail_burst_handoff()`);
+    const driver = createRunDriver(pool);
+    const hold = Promise.withResolvers<void>();
+    const deps = controlledModelDeps({
+      pool,
+      timeContext,
+      harness,
+      runDriver: driver,
+      async runHarness() {
+        await hold.promise;
+        throw new Error('end controlled execution');
+      },
+    });
+    const errors: unknown[] = [];
+    const reportError = (error: unknown) => errors.push(error);
+    const handoffs = async () =>
+      (
+        await pool.query<{ run_id: string | null; rejection_reason: string | null }>(
+          `SELECT run_id,rejection_reason FROM agent_event_inbox WHERE id=ANY($1::uuid[])
+           ORDER BY array_position($1::uuid[],id)`,
+          [order],
+        )
+      ).rows;
+    const pending = { run_id: null, rejection_reason: null };
+    const started = { run_id: expect.any(String), rejection_reason: null };
+    try {
+      const reservation = await driver.acquire(randomUUID());
+      await driver.acquire(randomUUID());
+      await runFollowupTick(deps, reportError);
+      expect(await handoffs()).toEqual([started, pending, started, pending]);
+      expect(errors).toEqual([
+        expect.objectContaining({
+          message: `follow-up event ${order[1]} admission failed`,
+          cause: expect.objectContaining({ message: 'injected admission failure' }),
+        }),
+      ]);
+      await expect(driver.acquire(randomUUID())).rejects.toMatchObject({
+        errorCode: 'STATE_CONFLICT',
+      });
+
+      await pool.query('ALTER TABLE agent_event_inbox DISABLE TRIGGER fail_burst_handoff');
+      await driver.release(reservation);
+      await runFollowupTick(deps, reportError);
+      expect(await handoffs()).toEqual([started, started, started, pending]);
+      expect(errors).toHaveLength(1);
+    } finally {
+      hold.resolve();
+      await driver.shutdown();
+      await pool.query(
+        'DROP TRIGGER fail_burst_handoff ON agent_event_inbox; DROP FUNCTION fail_burst_handoff()',
+      );
     }
   });
 

@@ -149,6 +149,7 @@ export type {
   AuthListQuery,
 } from './auth.js';
 export * from './conversations.js';
+export * from './followup-notices.js';
 export * from './chat-files.js';
 export * from './approvals.js';
 export * from './routing.js';

@@ -84,7 +84,11 @@ export async function startApplication(): Promise<Application> {
       server = serve({ port: Number(process.env.PORT ?? 3000), deps });
     }
     if (role === 'worker' || role === 'all')
-      worker = startWorkerLoop({ pool, timeContext, runFollowups: () => runFollowupTick(runtime) });
+      worker = startWorkerLoop({
+        pool,
+        timeContext,
+        runFollowups: (reportError) => runFollowupTick(runtime, reportError),
+      });
     return { role, stop };
   } catch (error) {
     await stop();

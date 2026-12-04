@@ -28,7 +28,7 @@ export function createHostBusinessCapability(deps: AppDeps) {
       close: () => Promise<void>;
     }
   >();
-  function nativeAdmission() {
+  function nativeAdmission(onStarted?: (id: string) => void) {
     let native: HostHarnessRun | undefined;
     function allocateNative() {
       const run = createHostHarnessRun();
@@ -71,6 +71,7 @@ export function createHostBusinessCapability(deps: AppDeps) {
                   nativeRuns.delete(run.id);
                   throw error;
                 }
+                onStarted?.(run.id);
               },
             }
           : driver,
@@ -244,10 +245,11 @@ export function createHostBusinessCapability(deps: AppDeps) {
   }
   return {
     open,
-    async runFollowups() {
-      const { domain, nativeId } = nativeAdmission();
-      await runFollowupTick(domain);
-      return nativeId();
+    async runFollowups(reportError: (error: unknown) => void) {
+      const handoffs: string[] = [];
+      const { domain } = nativeAdmission((id) => handoffs.push(id));
+      await runFollowupTick(domain, reportError);
+      return handoffs;
     },
     step,
     harnessStep,

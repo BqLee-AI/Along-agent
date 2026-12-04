@@ -43,7 +43,12 @@ const business = createHostBusinessCapability({
   routing: apiPool ? createRoutingRuntime() : undefined,
   runDriver: driver,
 });
-const worker = createHostWorker(workerPool, time, business.runFollowups);
+function reportWorkerError(path: string, error: unknown) {
+  console.error('[host worker]', path, error);
+}
+const worker = createHostWorker(workerPool, time, () =>
+  business.runFollowups((error) => reportWorkerError('/worker/followups', error)),
+);
 if (executionPool) await loadWorkspaceRegistry();
 const product = createHostProductRoutes({
   pool: apiPool,
@@ -139,11 +144,11 @@ const handleRequest: RequestListener = async (request, response) => {
       response
         .writeHead(204, {
           'x-request-id': requestId,
-          ...(native ? { 'x-native-handoff': native } : {}),
+          ...(native?.length ? { 'x-native-handoffs': native.join(',') } : {}),
         })
         .end();
     } catch (error) {
-      console.error('[host worker]', path, error);
+      reportWorkerError(path, error);
       response.writeHead(500, { 'x-request-id': requestId }).end();
     }
     return;

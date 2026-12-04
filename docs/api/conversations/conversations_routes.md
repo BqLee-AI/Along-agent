@@ -52,9 +52,12 @@ Bot 配置字段为 `name`、`introduction`、`role`、`instructions`、`model_s
 | POST | `/conversations/{cid}/runs/{rid}/actions/cancel`      | 是   | 是   | strict body | 先持久取消，再收回执行                       |
 | POST | `/conversations/{cid}/runs/{rid}/actions/resume`      | 是   | 是   | strict body | 仅显式继续有效批准等待点；SSE                |
 | GET  | `/conversations/{cid}/followups`                      | 是   | 否   | —           | 查看本会话的复查计划、判断结果与站内受理回执 |
+| GET  | `/followup-notices`                                   | 是   | 否   | —           | 查看本人最近已受理的复查通知                 |
 | POST | `/conversations/{cid}/followups/{fid}/actions/cancel` | 是   | 是   | `{}`        | 撤销尚未交给 Run 的复查，重复撤销返回原计划  |
 
 复查按登记时间从新到旧排列，每页最多 20 项。将返回的 `next_cursor` 作为 `after` 参数读取下一页。`due_at`、`expires_at` 分别是计划到期时刻和执行截止时刻。`outcome` 区分条件成立、条件不成立、需要补充信息和执行失败。只有站内渠道已受理时才显示 `delivery_status: "accepted"` 和 `receipt_id`。会话里的 Run 正在执行、已暂停或等待批准时，本人仍可查询和撤销待执行的复查。计划已交给 Run 后撤销返回 `409`。
+
+`GET /api/v1/followup-notices` 不限定当前会话。成功响应的 `data` 为 `{ notices: [{ notice_id, conversation_id, condition, accepted_at }] }`，按受理时间倒序最多 20 条；同一时刻按通知 ID 倒序。只有条件成立且已有站内受理回执才入列，不含文档路径、内容、内部结果或授权材料。会话已关闭但仍可查历史时，通知保留至原会话的入口，历史读取仍由会话端点独立授权。读取不标记已读，也不会创建提醒任务。
 
 ## 2. POST /conversations/messages [Required]
 

@@ -23,6 +23,7 @@ const binary = '/app/host/bin/along-host';
 const setsid = Bun.which('setsid');
 assert.ok(process.platform === 'linux' && setsid, 'requires Linux host-runtime and setsid');
 assert.ok(process.env.HARNESS_BINARY, 'requires the production native Harness');
+const batchOnly = process.argv.includes('--batch');
 
 const database = await createIntegrationDatabase();
 const workspace = await mkdtemp(join(tmpdir(), 'along-followup-smoke-'));
@@ -69,6 +70,7 @@ interface Scenario {
   text: string;
   expectedBytes?: string;
   crashAfterRead: boolean;
+  finishGate?: Promise<void>;
   dueCalls: number;
   registrations: number;
   registration?: Observation;
@@ -198,6 +200,7 @@ const upstream = createServer(async (req, res) => {
             res.write(': holding after accepted read\n\n');
             return;
           }
+          await scenario.finishGate;
           name = 'finish_goal';
           params = goal(
             result.content.includes('验收签名：缺失') ? 'condition_met' : 'condition_not_met',
@@ -329,6 +332,7 @@ async function faultWindow(
   table: 'agent_event_inbox' | 'agent_followup_notices',
   operation: 'BEFORE INSERT' | 'BEFORE UPDATE' | 'AFTER INSERT',
   predicate: string,
+  start: () => void | Promise<void>,
   observe: (worker: string) => Promise<void>,
 ) {
   const latch = await database.pool.connect();
@@ -346,6 +350,7 @@ async function faultWindow(
       END $$;
       CREATE TRIGGER smoke_latch ${operation} ON ${table}
         FOR EACH ROW WHEN (${predicate}) EXECUTE FUNCTION smoke_latch()`);
+    await start();
     const blocked = await until(
       `fault window ${stage} not reached`,
       async () => {
@@ -385,7 +390,7 @@ async function faultWindow(
   }
 }
 
-try {
+smoke: try {
   const session = await seedAdmittedSession(database.pool);
   const names = [
     'recovered',
@@ -474,7 +479,7 @@ try {
   async function register(
     name: string,
     expectedBytes?: string,
-    options: { revoke?: boolean; expires?: boolean; crash?: boolean } = {},
+    options: { revoke?: boolean; rawTime?: string; windowSeconds?: number; crash?: boolean } = {},
   ): Promise<Registered> {
     const path = `${name}.txt`;
     const bot = options.revoke ? revokedBot : botId;
@@ -482,8 +487,9 @@ try {
       `/api/v1/bots/${bot}/conversations`,
       {},
     );
-    const rawTime = '15秒后';
-    const text = `请在${rawTime}复查${path}，只在${condition}时通知我${options.expires ? '，复查有效期为1秒' : ''}。`;
+    const rawTime = options.rawTime ?? '15秒后';
+    const window = options.windowSeconds ? `，复查有效期为${options.windowSeconds}秒` : '';
+    const text = `请在${rawTime}复查${path}，只在${condition}时通知我${window}。`;
     const scenario = {
       path,
       rawTime,
@@ -593,14 +599,44 @@ try {
     assert.equal(facts.run_id, null);
   }
 
+  if (batchOnly) {
+    const { rows } = await database.pool.query<{ due: Date; wall: string }>(
+      `SELECT due, to_char(due AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS') AS wall
+       FROM (SELECT date_trunc('second', clock_timestamp()) + interval '10 seconds' AS due) clock`,
+    );
+    const { due, wall } = rows[0]!;
+    const burst = await Promise.all(
+      names
+        .slice(0, 4)
+        .map((name) => register(name, complete, { rawTime: `${wall} 北京时间`, windowSeconds: 1 })),
+    );
+    for (const { plan } of burst) {
+      assert.equal(Date.parse(plan.due_at), due.getTime());
+      assert.equal(Date.parse(plan.expires_at), due.getTime() + 1_000);
+    }
+    launch('followup-batch', 'worker');
+    await Promise.all(
+      burst.map(async (entry) => {
+        const view = await settled(entry, (value) => value.outcome !== null, 15_000);
+        assert.equal(view.outcome, 'condition_not_met');
+        await verifyRun(entry, view);
+      }),
+    );
+    checkModel();
+    console.log(
+      'Native follow-up batch: four real Harness Runs completed in one shared due window.',
+    );
+    break smoke;
+  }
+
   const recovered = await register('recovered', complete);
   const key = recovered.plan.followup_id;
-  launch('schedule-victim', 'worker');
   await faultWindow(
     1,
     'agent_event_inbox',
     'BEFORE INSERT',
     `NEW.source='followup' AND NEW.source_key='${key}'`,
+    () => launch('schedule-victim', 'worker'),
     async (worker) => {
       assert.equal(worker, 'schedule-victim');
       assert.equal((await inspect(recovered)).plan_status, 'scheduled');
@@ -610,12 +646,12 @@ try {
   assert.equal((await inspect(recovered)).plan_status, 'scheduled');
   await verifyNoRun(recovered, 0);
 
-  launch('handoff-victim', 'worker');
   await faultWindow(
     2,
     'agent_event_inbox',
     'BEFORE UPDATE',
     `NEW.source='followup' AND NEW.source_key='${key}' AND NEW.run_id IS NOT NULL`,
+    () => launch('handoff-victim', 'worker'),
     async (worker) => {
       assert.equal(worker, 'handoff-victim');
       assert.equal((await inspect(recovered)).plan_status, 'queued');
@@ -632,7 +668,7 @@ try {
   const unreadable = await register('unreadable');
   const revoked = await register('revoked', missing, { revoke: true });
   const cancelled = await register('cancelled', missing);
-  const expired = await register('expired', missing, { expires: true });
+  const expired = await register('expired', missing, { windowSeconds: 1 });
   await rm(join(workspace, unreadable.scenario.path));
   await json(`/api/v1/bots/${revokedBot}`, {
     ...config,
@@ -645,40 +681,59 @@ try {
     `${root}/${cancelled.conversationId}/followups/${cancelled.plan.followup_id}/actions/cancel`,
     {},
   );
-  // The recovered event is already queued and precedes the other cases. Hold
-  // the ordinary owner configuration lock until both production workers try
-  // to admit it. Merely starting two processes need not exercise contention.
-  const contenderLatch = await database.pool.connect();
-  try {
-    await contenderLatch.query('BEGIN');
-    await contenderLatch.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
-      session.userId,
-    ]);
-    launch('followup-a', 'worker');
-    launch('followup-b', 'worker');
-    await until(
-      'both workers did not contend on the queued event',
-      async () => {
-        const { rows } = await database.pool.query<{ application_name: string }>(
-          `SELECT DISTINCT application_name FROM pg_stat_activity
-         WHERE application_name IN ('followup-a','followup-b')
-           AND wait_event_type='Lock' AND wait_event='advisory'
-           AND query LIKE 'SELECT pg_advisory_xact_lock(hashtextextended%'`,
-        );
-        return rows.map(({ application_name }) => application_name);
-      },
-      (workers) => workers.length === 2,
-    );
-    await verifyNoRun(recovered, 1);
-    await contenderLatch.query('ROLLBACK');
-  } finally {
-    contenderLatch.release(true);
-  }
+  // Intentionally miss the one-second validity window with no worker running.
+  await database.pool.query(
+    'SELECT pg_sleep(GREATEST(0, extract(epoch FROM $1::timestamptz-clock_timestamp())))',
+    [expired.plan.expires_at],
+  );
+  const positiveFinish = Promise.withResolvers<void>();
+  positive.scenario.finishGate = positiveFinish.promise;
   await faultWindow(
     3,
     'agent_followup_notices',
     'AFTER INSERT',
     `NEW.followup_id='${positive.plan.followup_id}'`,
+    async () => {
+      // Hold the ordinary owner configuration lock until both production
+      // workers try the recovered event. Merely starting both need not contend.
+      const contenderLatch = await database.pool.connect();
+      try {
+        await contenderLatch.query('BEGIN');
+        await contenderLatch.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+          session.userId,
+        ]);
+        launch('followup-a', 'worker');
+        launch('followup-b', 'worker');
+        await until(
+          'both workers did not contend on the queued event',
+          async () => {
+            const { rows } = await database.pool.query<{ application_name: string }>(
+              `SELECT DISTINCT application_name FROM pg_stat_activity
+               WHERE application_name IN ('followup-a','followup-b')
+                 AND wait_event_type='Lock' AND wait_event='advisory'
+                 AND query LIKE 'SELECT pg_advisory_xact_lock(hashtextextended%'`,
+            );
+            return rows.map(({ application_name }) => application_name);
+          },
+          (workers) => workers.length === 2,
+        );
+        await verifyNoRun(recovered, 1);
+        await contenderLatch.query('ROLLBACK');
+      } finally {
+        contenderLatch.release(true);
+      }
+      // A tick may start several Runs. Let the other Runs finish before
+      // publishing the positive result that will trigger the deliberate kill.
+      try {
+        await Promise.all(
+          [recovered, silent, unreadable].map((entry) =>
+            settled(entry, (view) => view.outcome !== null),
+          ),
+        );
+      } finally {
+        positiveFinish.resolve();
+      }
+    },
     async () => {
       const view = await report(positive.conversationId);
       assert.deepEqual(
