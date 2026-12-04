@@ -2,7 +2,7 @@
 
 ### Requirement: 聊天与后台事件按真实来源接单
 
-系统 SHALL 为需要助理判断的工作持久保存来源、归属与接单结果；同一事件最多交给一次逻辑执行，后台信号不能成为用户发言。见本 change 的 `design.md` §1–3 及 `docs/design/09-agent-runtime-and-checkpoint.md` §4、§6。
+系统 SHALL 为需要助理判断的工作持久保存来源、归属与接单结果；同一事件最多交给一次逻辑执行，后台信号不能成为用户发言。见 `docs/design/09-agent-runtime-and-checkpoint.md` §1、§4、§6。
 
 #### Scenario: 聊天即时接纳及重复提交（D8）
 
@@ -21,7 +21,7 @@
 
 ### Requirement: 明确的一次性跟进到期才唤醒助理
 
-系统 SHALL 仅针对已登记、到期且仍有资格的跟进发出就绪事件；调度不运行模型，固定提醒不改走助理推理。见 `design.md` §2 及 `docs/design/08-scheduler-and-delivery.md` §2–3。
+系统 SHALL 仅针对已登记、到期且仍有资格的跟进发出就绪事件；调度不运行模型，固定提醒不改走助理推理。见 `docs/design/09-agent-runtime-and-checkpoint.md` §1 及 `docs/design/08-scheduler-and-delivery.md` §2–3。
 
 #### Scenario: 关页后复查原委托（D8/A1）
 
@@ -40,7 +40,7 @@
 
 ### Requirement: 事件交接与业务执行分别恢复
 
-系统 SHALL 让一个事件持久对应唯一执行目标；重新认领不是再次运行模型、工具或外部效果的许可。见 `design.md` §3、`docs/design/09-agent-runtime-and-checkpoint.md` §4–6、`docs/design/20-goal-scoped-delegation.md` §8。
+系统 SHALL 让一个事件持久对应唯一执行目标；重新认领不是再次运行模型、工具或外部效果的许可。见 `docs/design/09-agent-runtime-and-checkpoint.md` §4–6、`docs/design/20-goal-scoped-delegation.md` §8。
 
 #### Scenario: 两个 Worker 争用或交接前崩溃（D8/A3）
 
@@ -59,7 +59,7 @@
 
 ### Requirement: 后台唤醒不改变授权及等待点
 
-后台 Run SHALL 仅在原委托范围与当前资格的交集内行动；记忆、事件文本和时间到达均不构成授权。只有现行合同允许的显式操作可以继续原等待点。见 `design.md` §2–3 及 `docs/design/20-goal-scoped-delegation.md` §3、§8。
+后台 Run SHALL 仅在原委托范围与当前资格的交集内行动；记忆、事件文本和时间到达均不构成授权。只有现行合同允许的显式操作可以继续原等待点。见 `docs/design/09-agent-runtime-and-checkpoint.md` §1 及 `docs/design/20-goal-scoped-delegation.md` §3、§8。
 
 #### Scenario: 权限在登记之后变化（D8/D9）
 
@@ -78,7 +78,7 @@
 
 ### Requirement: 运行结果与通知投递分别留证
 
-系统 SHALL 区分无需通知、需要本人输入和按委托通知；业务结果与投递结果独立，不能用内部命令、模型输出或记忆推断用户已收到。见 `design.md` §1–3 及 `docs/design/08-scheduler-and-delivery.md` §6–9。
+系统 SHALL 区分无需通知、需要本人输入和按委托通知；业务结果与投递结果独立，不能用内部命令、模型输出或记忆推断用户已收到。见 `docs/design/09-agent-runtime-and-checkpoint.md` §1 及 `docs/design/08-scheduler-and-delivery.md` §6–9。
 
 #### Scenario: 区分不满足条件和无法判断（D8/D10）
 
