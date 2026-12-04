@@ -87,6 +87,14 @@ type AmbiguousProposal = z.infer<typeof AmbiguousTimeDetailsSchema> & {
   source_run_id: string;
 };
 type Identity = { conversationId: string; runId: string };
+type WechatDelivery = NonNullable<RunView['wechat_delivery']>;
+type WechatReceipts = ReadonlyMap<string, WechatDelivery>;
+const emptyWechatReceipts: WechatReceipts = new Map();
+
+function awaitingWechatDelivery(status: WechatDelivery) {
+  return status === 'pending' || status === 'sending';
+}
+
 const PendingSendSchema = z
   .object({ text: z.string(), body: z.record(z.unknown()), skillName: z.string().optional() })
   .strict();
@@ -125,6 +133,7 @@ export interface ConversationTask {
   events: ThreadEvent[];
   messages: MessageHistoryItem[];
   runs: ConversationRunHistoryItem[];
+  wechatReceipts: WechatReceipts;
   liveReply: boolean;
   liveOriginal: string | null;
   liveSkill: ChosenSkill | null;
@@ -282,6 +291,12 @@ export function useConversationTask({
   const [events, setEvents] = useState<ThreadEvent[]>([]);
   const [messages, setMessages] = useState<MessageHistoryItem[]>([]);
   const [runs, setRuns] = useState<ConversationRunHistoryItem[]>([]);
+  const [receiptState, setReceiptState] = useState<{
+    conversationId: string;
+    receipts: WechatReceipts;
+  } | null>(null);
+  const wechatReceipts =
+    receiptState?.conversationId === conversationId ? receiptState.receipts : emptyWechatReceipts;
   const [historyReady, setHistoryReady] = useState(false);
   const [newsAdmitted, setNewsAdmitted] = useState(false);
   const [liveReply, setLiveReply] = useState(false);
@@ -333,6 +348,8 @@ export function useConversationTask({
   const followed = useRef<string | null>(null);
   const [followGeneration, setFollowGeneration] = useState(0);
   const readRef = useRef<AbortController | null>(null);
+  const admissionReadRef = useRef<AbortController | null>(null);
+  const receiptPollRef = useRef<AbortController | null>(null);
   const cancelRef = useRef<AbortController | null>(null);
   const sendRef = useRef<AbortController | null>(null);
   const reminderController = useRef<AbortController | null>(null);
@@ -348,6 +365,30 @@ export function useConversationTask({
     if (!unknown || !mounted.current) return;
     unknownRef.current = true;
     setEffectsUnknown(true);
+  }, []);
+
+  const recordWechatReceipts = useCallback(function recordWechatReceipts(
+    cid: string,
+    observations: readonly Pick<RunView, 'run_id' | 'wechat_delivery'>[],
+  ) {
+    setReceiptState((state) => {
+      const existing = state?.conversationId === cid ? state.receipts : emptyWechatReceipts;
+      let updates: Map<string, WechatDelivery> | undefined;
+      for (const { run_id, wechat_delivery: delivery } of observations) {
+        if (!delivery) continue;
+        const previous = (updates ?? existing).get(run_id);
+        // Admission, history and detail reads can finish in a different order.
+        // A consumed permit never goes back to pending or changes its final result.
+        if (
+          previous === delivery ||
+          (previous && !awaitingWechatDelivery(previous)) ||
+          (previous === 'sending' && delivery === 'pending')
+        )
+          continue;
+        (updates ??= new Map(existing)).set(run_id, delivery);
+      }
+      return updates ? { conversationId: cid, receipts: updates } : state;
+    });
   }, []);
 
   async function loadMe(signal?: AbortSignal) {
@@ -374,19 +415,27 @@ export function useConversationTask({
       // Passing Next's internal history state would skip its URL-state synchronization.
       window.history.replaceState(null, '', destination);
       const version = selectionVersion.current;
-      void readRun(cid, rid)
+      const request = new AbortController();
+      admissionReadRef.current = request;
+      void readRun(cid, rid, request.signal)
         .then((current) => {
           if (
             mounted.current &&
+            !request.signal.aborted &&
             version === selectionVersion.current &&
             current.conversation_id === cid &&
             current.run_id === rid
-          )
+          ) {
+            recordWechatReceipts(cid, [current]);
             setRun(current);
+          }
         })
         .catch(() => {
-          if (mounted.current && version === selectionVersion.current)
+          if (mounted.current && !request.signal.aborted && version === selectionVersion.current)
             setReadError('运行状态读取失败，请重新读取会话。');
+        })
+        .finally(() => {
+          if (admissionReadRef.current === request) admissionReadRef.current = null;
         });
     }
     cursors.current.set(rid, Math.max(cursors.current.get(rid) ?? 0, event.seq));
@@ -424,6 +473,8 @@ export function useConversationTask({
     const cid = conversationRef.current;
     if (!mounted.current) return;
     readRef.current?.abort();
+    admissionReadRef.current?.abort();
+    receiptPollRef.current?.abort();
     const request = new AbortController();
     readRef.current = request;
     const version = selectionVersion.current;
@@ -435,7 +486,8 @@ export function useConversationTask({
       const history: ConversationRunHistoryItem[] = [];
       let next: string | null = null;
       do {
-        const query: { limit: string; cursor?: string } = {
+        const query: { format: 'wechat-v1'; limit: string; cursor?: string } = {
+          format: 'wechat-v1',
           limit: '50',
           ...(next !== null ? { cursor: next } : {}),
         };
@@ -451,6 +503,7 @@ export function useConversationTask({
         history.push(...page.items);
         next = page.next_cursor;
       } while (next !== null);
+      recordWechatReceipts(cid, history);
       let target = selectedRef.current;
       if (!target && history.length && !pendingSend.current) {
         target = { conversationId: cid, runId: history[history.length - 1]!.run_id };
@@ -473,6 +526,7 @@ export function useConversationTask({
           if (!valid()) return;
           if (historical.conversation_id !== cid || historical.run_id !== item.run_id)
             throw new Error('历史运行身份不匹配，不能确认发送资格。');
+          recordWechatReceipts(cid, [historical]);
           if (historical.document_effects?.some((effect) => effect.status === 'unknown')) {
             unknownRef.current = true;
             setEffectsUnknown(true);
@@ -509,6 +563,7 @@ export function useConversationTask({
         if (!valid()) return;
         if (current.conversation_id !== cid || current.run_id !== target.runId)
           throw new Error('运行身份不匹配，未接纳状态。');
+        recordWechatReceipts(cid, [current]);
         setRun(current);
         if (
           current.goal_result?.status === 'unknown' ||
@@ -591,6 +646,7 @@ export function useConversationTask({
       if (valid())
         setReadError(failure instanceof Error ? failure.message : '无法读取会话与运行状态。');
     } finally {
+      if (readRef.current === request) readRef.current = null;
       if (valid()) setReading(false);
     }
   }
@@ -917,6 +973,7 @@ export function useConversationTask({
       pendingStorage.current = storageKey;
       selectionVersion.current++;
       readRef.current?.abort();
+      receiptPollRef.current?.abort();
       selectedRef.current = null;
       setSelected(null);
       setRun(null);
@@ -997,6 +1054,7 @@ export function useConversationTask({
     setError(null);
     const requestController = new AbortController();
     readRef.current?.abort();
+    receiptPollRef.current?.abort();
     readRef.current = requestController;
     try {
       const current = await readRun(target.conversationId, target.runId, requestController.signal);
@@ -1008,6 +1066,7 @@ export function useConversationTask({
         return;
       if (current.conversation_id !== target.conversationId || current.run_id !== target.runId)
         throw new Error('运行身份不匹配。');
+      recordWechatReceipts(target.conversationId, [current]);
       setRun(current);
       if (
         expected &&
@@ -1044,6 +1103,7 @@ export function useConversationTask({
       )
         setError(failure instanceof Error ? failure.message : '继续结果待确认，请读取原运行。');
     } finally {
+      if (readRef.current === requestController) readRef.current = null;
       busyRef.current = false;
       if (mounted.current && version === selectionVersion.current) setBusy(false);
     }
@@ -1370,6 +1430,7 @@ export function useConversationTask({
       streamRef.current?.abort();
       followRef.current?.abort();
       readRef.current?.abort();
+      admissionReadRef.current?.abort();
       cancelRef.current?.abort();
       pauseController.current?.abort();
       sendRef.current?.abort();
@@ -1387,6 +1448,8 @@ export function useConversationTask({
     streamRef.current?.abort();
     streamRef.current = null;
     readRef.current?.abort();
+    admissionReadRef.current?.abort();
+    receiptPollRef.current?.abort();
     cancelRef.current?.abort();
     pauseController.current?.abort();
     pauseActionRef.current = false;
@@ -1407,6 +1470,7 @@ export function useConversationTask({
     setEvents([]);
     setMessages([]);
     setRuns([]);
+    if (!sameConversation) setReceiptState(null);
     setRun(null);
     setInput('');
     setSkill(null);
@@ -1547,6 +1611,60 @@ export function useConversationTask({
   });
 
   useEffect(() => {
+    const outstanding = [...wechatReceipts].flatMap(([id, status]) =>
+      awaitingWechatDelivery(status) ? [id] : [],
+    );
+    if (!outstanding.length) return;
+    let stopped = false;
+    let timer = 0;
+    let inFlight: AbortController | null = null;
+    const schedule = () => {
+      timer = window.setTimeout(() => void poll(), 5000);
+    };
+    async function poll() {
+      if (stopped || conversationRef.current !== conversationId) return;
+      if (receiptPollRef.current || readRef.current || admissionReadRef.current) {
+        schedule();
+        return;
+      }
+      const request = new AbortController();
+      inFlight = request;
+      receiptPollRef.current = request;
+      const version = selectionVersion.current;
+      const valid = () =>
+        mounted.current &&
+        !stopped &&
+        !request.signal.aborted &&
+        conversationRef.current === conversationId &&
+        version === selectionVersion.current;
+      try {
+        const receipts: Pick<RunView, 'run_id' | 'wechat_delivery'>[] = [];
+        for (const id of outstanding) {
+          if (!valid()) return;
+          try {
+            const current = await readRun(conversationId, id, request.signal);
+            if (current.conversation_id === conversationId && current.run_id === id)
+              receipts.push(current);
+          } catch {
+            // An unavailable receipt must not block other receipts or conversation actions.
+          }
+        }
+        if (valid()) recordWechatReceipts(conversationId, receipts);
+      } finally {
+        if (receiptPollRef.current === request) receiptPollRef.current = null;
+        inFlight = null;
+        if (!stopped) schedule();
+      }
+    }
+    schedule();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      inFlight?.abort();
+    };
+  }, [conversationId, wechatReceipts, recordWechatReceipts]);
+
+  useEffect(() => {
     if (
       !selected ||
       run?.run_id !== selected.runId ||
@@ -1572,6 +1690,7 @@ export function useConversationTask({
           current.run_id !== selected.runId
         )
           throw new Error('运行身份不匹配。');
+        recordWechatReceipts(selected.conversationId, [current]);
         if (automatic && current.status === 'running' && !current.pause) {
           // Drop the old attempt's streams and reconnect read-only from the
           // persisted cursor. The accepted admission is never sent again.
@@ -1596,7 +1715,7 @@ export function useConversationTask({
         else if (!automatic) void refresh();
       } catch (failure) {
         if (mounted.current && !controller.signal.aborted && version === selectionVersion.current) {
-          setReadError(failure instanceof Error ? failure.message : '暂停状态读取失败。');
+          setReadError(failure instanceof Error ? failure.message : '运行状态读取失败。');
           timer = window.setTimeout(() => void poll(), 1500);
         }
       }
@@ -1614,6 +1733,7 @@ export function useConversationTask({
     run?.pause?.status,
     run?.pause?.reason,
     run?.pause?.purpose,
+    recordWechatReceipts,
   ]);
 
   const previousTranscript = useRef<Map<string, RunTranscript>>(new Map());
@@ -1682,6 +1802,7 @@ export function useConversationTask({
     events,
     messages,
     runs,
+    wechatReceipts,
     liveReply,
     liveOriginal,
     liveSkill,

@@ -2,6 +2,29 @@ import type { Pool, PoolClient } from 'pg';
 import { notFound } from '../../platform/errors.js';
 import type { collectNews } from './content.js';
 
+export { sendWechat, type WechatSendResult } from './wechat-provider.js';
+
+export async function readActiveWechatBindingId(client: PoolClient, ownerId: string) {
+  const { rows } = await client.query<{ id: string }>(
+    'SELECT id FROM news_wechat_bindings WHERE owner_id=$1 AND revoked_at IS NULL',
+    [ownerId],
+  );
+  return rows[0]?.id ?? null;
+}
+
+export async function lockActiveWechatBinding(
+  client: PoolClient,
+  ownerId: string,
+  bindingId: string,
+) {
+  const { rows } = await client.query<{ platform_user_id: string; credential_ciphertext: string }>(
+    `SELECT platform_user_id,credential_ciphertext FROM news_wechat_bindings
+     WHERE owner_id=$1 AND id=$2 AND revoked_at IS NULL FOR SHARE`,
+    [ownerId, bindingId],
+  );
+  return rows[0] ?? null;
+}
+
 type Items = Awaited<ReturnType<typeof collectNews>>['items'];
 
 export async function readEdition(db: Pool | PoolClient, owner: string, id: string) {

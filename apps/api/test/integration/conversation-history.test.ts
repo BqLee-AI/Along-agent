@@ -372,6 +372,31 @@ maybe('owner-scoped read-only conversation history HTTP', () => {
     expect(new Set([...rf.items, ...rl.items].map((item) => item.run_id)).size).toBe(51);
   });
 
+  it('returns the WeChat receipt only in the requested run and history formats', async () => {
+    const owner = await user(pool);
+    const cid = await conversation(pool, owner);
+    const rid = await run(pool, owner, cid, '2026-10-28T09:00:00.123456Z');
+    await pool.query(
+      `INSERT INTO bot_run_wechat_deliveries(run_id,owner_id,bot_name,status)
+       VALUES ($1,$2,'History','unbound')`,
+      [rid, owner],
+    );
+    await withTransaction(pool, (client) =>
+      insertAttempt(client, { ownerId: owner, runId: rid, attemptId: randomUUID(), attemptNo: 1 }),
+    );
+    const path = `${base}/${cid}/runs`;
+    for (const format of ['', '?format=wechat-v1']) {
+      const list = await get(pool, owner, path + format);
+      const status = await get(pool, owner, `${path}/${rid}${format}`);
+      expect([list.status, status.status]).toEqual([200, 200]);
+      const { items } = ConversationRunPageSchema.parse(list.body.data);
+      for (const item of [items[0], status.body.data]) {
+        if (format) expect(item).toHaveProperty('wechat_delivery', 'unbound');
+        else expect(item).not.toHaveProperty('wechat_delivery');
+      }
+    }
+  });
+
   it('discovers a delayed commit at an already-passed position only on explicit refresh', async () => {
     const owner = await user(pool);
     const known: string[] = [];

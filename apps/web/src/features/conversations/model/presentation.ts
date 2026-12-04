@@ -76,6 +76,15 @@ export function archivedReplyRuns(
   return result;
 }
 
+export function archivedReceiptMessages(messages: readonly MessageHistoryItem[]) {
+  const byRun = new Map<string, string>();
+  for (const message of messages) {
+    if (message.role === 'assistant' && message.source_run_id)
+      byRun.set(message.source_run_id, message.message_id);
+  }
+  return byRun;
+}
+
 export function composerBlockedReason(input: {
   effectsUnknown: boolean;
   reading: boolean;

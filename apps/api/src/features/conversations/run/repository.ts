@@ -33,6 +33,7 @@ export interface RunRow {
 }
 export interface FrozenContext {
   personalBot?: RunContext['personalBot'];
+  executionInputText?: string;
   confirmedTimezone: string | null;
   anchorReceivedAtUtc: string;
   receivedAtUtc: string;

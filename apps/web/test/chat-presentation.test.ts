@@ -5,8 +5,10 @@ import { RunViewSchema, type GoalResult } from '@along/contracts';
 import { archivedReplyRuns } from '../src/features/conversations/model/presentation';
 import { AssistantMarkdown } from '../src/features/conversations/view/assistant-markdown';
 import {
+  ConversationReplies,
   MessageRow,
   StreamingMessage,
+  WechatReceipt,
 } from '../src/features/conversations/view/conversation-messages';
 import { RunStatusPanel, TaskComposer } from '../src/features/conversations/view/task-views';
 import type { ConversationTask } from '../src/features/conversations/viewmodel/use-conversation-task';
@@ -44,6 +46,7 @@ function composerTask(overrides: Partial<ConversationTask> = {}): ConversationTa
     events: [],
     messages: [],
     runs: [],
+    wechatReceipts: new Map(),
     liveReply: false,
     liveOriginal: null,
     liveSkill: null,
@@ -171,6 +174,113 @@ it('renders the Bot avatar to the left of Markdown in both streaming and saved r
       /<img [^>]*src="data:image\/jpeg;base64,Ym90"[^>]*>.*<strong>An answer<\/strong>/,
     );
   }
+});
+
+it('keeps the answer visible when WeChat is unavailable or its receipt is uncertain', () => {
+  for (const [delivery, explanation] of [
+    ['unbound', '未绑定微信'],
+    ['failed', '微信投递失败'],
+    ['unknown', '微信投递结果未知'],
+  ] as const) {
+    const markup = renderToStaticMarkup(
+      createElement(StreamingMessage, {
+        botId: 'bot-1',
+        receipt: createElement(WechatReceipt, { runId: 'run-1', delivery }),
+        original: null,
+        streaming: false,
+        text: '已核实其中两项。',
+      }),
+    );
+    expect(markup).toContain('已核实其中两项。');
+    expect(markup).toContain(explanation);
+    expect(markup).not.toContain('微信已受理');
+  }
+});
+
+it('shows the selected run’s receipt after reopening before the first assistant text', () => {
+  const task = composerTask({
+    selected: { conversationId: 'conversation-1', runId: 'run-1' },
+    wechatReceipts: new Map([['run-1', 'pending']]),
+  });
+  const markup = renderToStaticMarkup(
+    createElement(ConversationReplies, {
+      botId: 'bot-1',
+      task,
+      replyRuns: archivedReplyRuns(task.messages, task.transcript),
+    }),
+  );
+  expect(markup).toContain('data-wechat-run-id="run-1"');
+  expect(markup).toContain('已接收本次微信委托，可以关闭网页。');
+  expect(markup).not.toContain('data-message-role="assistant"');
+});
+
+it('places receipts on their own turns when archived answers are identical', () => {
+  const assistant = {
+    role: 'assistant' as const,
+    content: '相同回复',
+    created_at: '2026-11-11T00:00:00.000000Z',
+  };
+  const first = {
+    message_id: 'request-1',
+    role: 'user' as const,
+    content: '第一条请求',
+    created_at: assistant.created_at,
+  };
+  const second = { ...first, message_id: 'request-2', content: '第二条请求' };
+  const task = composerTask({
+    selected: { conversationId: 'conversation-1', runId: 'run-1' },
+    liveReply: true,
+    transcript: new Map([['run-1', { text: assistant.content, approvals: [] }]]),
+    runs: [first, second].map((message, index) => ({
+      run_id: `run-${index + 1}`,
+      conversation_id: 'conversation-1',
+      execution: 'harness',
+      status: 'done',
+      model_selection: { state: 'legacy_unavailable' },
+      created_at: assistant.created_at,
+      ended_at: assistant.created_at,
+      original: {
+        state: 'available',
+        source: 'input_message',
+        message: {
+          message_id: message.message_id,
+          content: message.content,
+          created_at: message.created_at,
+        },
+      },
+    })),
+    messages: [
+      first,
+      { ...assistant, message_id: 'reply-1' },
+      second,
+      { ...assistant, message_id: 'reply-2' },
+      { ...assistant, message_id: 'reply-3', source_run_id: 'run-3' },
+      { ...assistant, message_id: 'reply-4', source_run_id: 'run-3' },
+    ],
+    wechatReceipts: new Map([
+      ['run-2', 'failed'],
+      ['run-1', 'accepted'],
+      ['run-3', 'skipped'],
+    ]),
+  });
+  const markup = renderToStaticMarkup(
+    createElement(ConversationReplies, {
+      botId: 'bot-1',
+      task,
+      replyRuns: archivedReplyRuns(task.messages, task.transcript),
+    }),
+  );
+  const archived = markup.slice(markup.indexOf('<ol'), markup.indexOf('</ol>'));
+  const firstTurn = archived.slice(
+    archived.indexOf(first.content),
+    archived.indexOf(second.content),
+  );
+  const secondTurn = archived.slice(archived.indexOf(second.content));
+  expect(firstTurn).toContain('data-wechat-run-id="run-1">微信已受理');
+  expect(firstTurn).not.toContain('data-wechat-run-id="run-2"');
+  expect(secondTurn).toContain('data-wechat-run-id="run-2">微信投递失败');
+  expect(secondTurn).toContain('data-wechat-run-id="run-3">本次结果未发送到微信');
+  expect(markup.match(/data-wechat-run-id/g)).toHaveLength(3);
 });
 
 it('renders the account avatar to the right of saved and live user messages, with an icon when unset', () => {

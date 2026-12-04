@@ -9,6 +9,7 @@ import {
   validationError,
 } from '../../platform/errors.js';
 import { getDocumentApproval } from '../../features/approvals/public.js';
+import { readRunWechatStatus } from '../../features/bot-result-wechat/public.js';
 import { validateWorkspaceGrant } from '../../features/workspaces/public.js';
 import type { ConversationDeps, StartResult } from '../execution/contracts.js';
 import {
@@ -173,10 +174,16 @@ export async function getRunView(
   ownerId: string,
   conversationId: string,
   runId: string,
+  includeWechatDelivery = false,
 ): Promise<RunView> {
-  return withLatest(deps, ownerId, conversationId, runId, (client, locked) =>
-    viewOf(client, locked, !!deps.modelTransport),
-  );
+  return withLatest(deps, ownerId, conversationId, runId, async (client, locked) => {
+    const view = await viewOf(client, locked, !!deps.modelTransport);
+    if (includeWechatDelivery) {
+      const delivery = await readRunWechatStatus(client, { ownerId, runId });
+      if (delivery) view.wechat_delivery = delivery;
+    }
+    return view;
+  });
 }
 
 export async function cancelConversationRun(

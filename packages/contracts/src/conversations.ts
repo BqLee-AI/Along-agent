@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { ExecutionKindSchema, RunModelSelectionSchema, RunStatusSchema } from './harness.js';
+import {
+  ExecutionKindSchema,
+  RunModelSelectionSchema,
+  RunStatusSchema,
+  RunViewSchema,
+} from './harness.js';
 import { SkillMetadataSchema, SkillSelectionSchema } from './skills.js';
 
 // PostgreSQL timestamps are rendered in UTC at their stored microsecond
@@ -18,7 +23,7 @@ const pageQuery = { cursor: cursor.optional(), limit };
 export const ConversationListQuerySchema = z.object(pageQuery).strict();
 export const ConversationMessagesQuerySchema = z.object(pageQuery).strict();
 export const ConversationRunsQuerySchema = z
-  .object({ ...pageQuery, run_id: uuid.optional() })
+  .object({ ...pageQuery, run_id: uuid.optional(), format: z.literal('wechat-v1').optional() })
   .strict()
   .refine((query) => query.run_id === undefined || query.cursor === undefined, {
     message: 'run_id and cursor are mutually exclusive',
@@ -59,6 +64,7 @@ export const ConversationRunHistoryItemSchema = z
     status: RunStatusSchema,
     created_at: utcMicrosecond,
     ended_at: utcMicrosecond.nullable(),
+    wechat_delivery: RunViewSchema.shape.wechat_delivery,
     original: z.discriminatedUnion('state', [
       z
         .object({

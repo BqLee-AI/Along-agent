@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { createServer } from 'node:http';
 import {
-  isPublicAddress,
   outboundFetch,
   outboundFetchForTest,
   outboundJson,
@@ -9,6 +8,7 @@ import {
 import * as http from 'node:http';
 import type { LookupFunction } from 'node:net';
 import { once } from 'node:events';
+import { isPublicAddress } from '../src/platform/public-address.js';
 
 describe('provider outbound address policy', () => {
   test('denies internal, mapped and non-global destinations', () => {

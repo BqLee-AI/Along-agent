@@ -1,0 +1,105 @@
+import { describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { encodeChatMessage, HARNESS_CONTEXT_PROTOCOL_VERSION } from '@along/contracts';
+import type { NativeHarnessOptions } from '../../src/agent/harness/harness-process.js';
+import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
+import { startConversationRun } from '../../src/agent/run/admit-message.js';
+import { createContextPolicy } from '../../src/features/conversations/public.js';
+import { loadTimeContext } from '../../src/features/time/context.js';
+import { configureTestModel, controlledModelDeps } from '../helpers/model-selection.js';
+import { createFixtureConversation } from '../helpers/bot-conversation.js';
+import { createIntegrationDatabase, databaseUrl, seedAdmittedSession } from './setup.js';
+
+const suite = databaseUrl ? describe : describe.skip;
+suite('WeChat result admission', () => {
+  test('freezes one server-owned Run; the harness gets its task, and chat retains the user text', async () => {
+    const db = await createIntegrationDatabase();
+    const driver = createRunDriver(db.pool);
+    try {
+      const { userId, sessionId } = await seedAdmittedSession(db.pool);
+      await configureTestModel(db.pool, userId, 'fixture-model');
+      const conversation_id = await createFixtureConversation(db.pool, userId);
+      let received = Promise.withResolvers<NativeHarnessOptions['start']>();
+      const deps = controlledModelDeps({
+        pool: db.pool,
+        timeContext: loadTimeContext('fixture-v1'),
+        runDriver: driver,
+        harness: {
+          binaryPath: '/unused',
+          maxIterations: 8,
+          maxTokens: 8000,
+          contextPolicy: createContextPolicy({ completionCap: 512, model: 'fixture-model' }),
+          // oxlint-disable-next-line require-yield -- The fixture stops at the validated start frame.
+          model: async function* () {
+            throw new Error('unexpected model call');
+          },
+        },
+        async runHarness({ start }: NativeHarnessOptions) {
+          received.resolve(start);
+        },
+      });
+      const task = '查欧盟电池法规';
+      const raw_text = `${task}，查完发我微信。`;
+      const body = {
+        conversation_id,
+        execution: 'harness',
+        authorization_revision: 'delegation/1',
+        raw_text,
+      };
+      const send = (request: unknown, key = randomUUID(), owner = userId) =>
+        startConversationRun(deps, owner, randomUUID(), request, key, sessionId);
+      const key = randomUUID();
+      const run = await send(body, key);
+      expect(run.serverOwned).toBe(true);
+      const start = await received.promise;
+      expect(start.protocol).toBe(HARNESS_CONTEXT_PROTOCOL_VERSION);
+      expect(start).toMatchObject({ r3_context: { input: { content: task } } });
+      expect(start.tools.some((tool) => /wechat/i.test(tool.name))).toBe(false);
+      expect((await send(body, key)).runId).toBe(run.runId);
+      await expect(send({ ...body, raw_text: task }, key)).rejects.toThrow('idempotency key');
+      const foreign = await seedAdmittedSession(db.pool);
+      await expect(send(body, randomUUID(), foreign.userId)).rejects.toThrow();
+
+      const stored = await db.pool.query<{ content: string }>(
+        `SELECT m.content FROM agent_runs r JOIN messages m ON m.id=r.input_message_id
+         WHERE r.id=$1 AND r.owner_id=$2`,
+        [run.runId, userId],
+      );
+      expect(stored.rows).toEqual([{ content: raw_text }]);
+
+      received = Promise.withResolvers<NativeHarnessOptions['start']>();
+      const files = [{ name: 'source.txt', text: '查另外一项当地法规，查完发我微信。' }];
+      const nextText = '继续比对两项法规的适用日期';
+      await send({ ...body, raw_text: nextText, files });
+      expect(await received.promise).toMatchObject({
+        r3_context: {
+          messages: expect.arrayContaining([
+            expect.objectContaining({ role: 'user', content: raw_text }),
+          ]),
+          input: { content: encodeChatMessage(nextText, files) },
+        },
+      });
+
+      // Business and request-bound harness admissions must not honor even the same exact text.
+      const requestBound = { ...deps, runDriver: undefined };
+      const requestBoundRun = await startConversationRun(
+        requestBound,
+        userId,
+        randomUUID(),
+        body,
+        null,
+      );
+      expect(requestBoundRun.context?.inputText).toBe(raw_text);
+      const business = await send({ conversation_id, execution: 'business', raw_text });
+      expect(business.context?.inputText).toBe(raw_text);
+      const deliveries = await db.pool.query<{ run_id: string; status: string }>(
+        'SELECT run_id,status FROM bot_run_wechat_deliveries WHERE owner_id=$1',
+        [userId],
+      );
+      expect(deliveries.rows).toEqual([{ run_id: run.runId, status: 'unbound' }]);
+    } finally {
+      await driver.shutdown();
+      await db.close();
+    }
+  });
+});

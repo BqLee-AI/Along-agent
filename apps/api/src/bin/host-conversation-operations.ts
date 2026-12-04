@@ -160,7 +160,15 @@ export function createHostConversationOperations(deps: AppDeps) {
         case 'runs':
           return read(await getConversationRuns(domain, ownerId, conversationId(), query));
         case 'status':
-          return read(await getRunView(domain, ownerId, conversationId('Run not found'), runId()));
+          return read(
+            await getRunView(
+              domain,
+              ownerId,
+              conversationId('Run not found'),
+              runId(),
+              query.format === 'wechat-v1',
+            ),
+          );
         case 'compact-receipt': {
           const message = 'compact operation not found';
           return read(

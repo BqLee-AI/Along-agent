@@ -13,7 +13,7 @@ import { useConversationTask } from '../viewmodel/use-conversation-task';
 import { useConversationPresentation } from '../viewmodel/use-conversation-presentation';
 import { useConversationScroll } from '../viewmodel/use-conversation-scroll';
 import { useComposerFocus } from '../viewmodel/use-composer-display';
-import { MessageRow, StreamingMessage } from './conversation-messages';
+import { ConversationReplies } from './conversation-messages';
 import { RunResults } from './run-results';
 import { LeaveRunDialog, RunStatusPanel, TaskComposer } from './task-views';
 
@@ -51,15 +51,10 @@ export default function ConversationPane({
   const { entries, blockedRuns, needsAction, showReminderResult } =
     useConversationPresentation(task);
   const selected = task.selected;
-  const currentRun = task.run?.run_id === selected?.runId ? task.run : null;
-  const runsById = useMemo(() => new Map(task.runs.map((run) => [run.run_id, run])), [task.runs]);
   const replyRuns = useMemo(
     () => archivedReplyRuns(task.messages, task.transcript),
     [task.messages, task.transcript],
   );
-  const transcript = selected ? task.transcript.get(selected.runId) : null;
-  const goalResult = currentRun?.goal_result ?? transcript?.goal_result;
-  const replyText = goalResult ? goalResult.answer : transcript?.text;
   const scroll = useConversationScroll(conversationId);
   const focusComposer = useComposerFocus();
   const fileDragDepth = useRef(0);
@@ -117,7 +112,11 @@ export default function ConversationPane({
               aria-label="会话消息"
               aria-busy={task.reading}
             >
-              {!task.messages.length && !task.liveReply && !task.reading && !task.readError ? (
+              {!task.messages.length &&
+              !task.liveReply &&
+              !task.wechatReceipts.size &&
+              !task.reading &&
+              !task.readError ? (
                 <div
                   className="relative flex min-h-[min(56dvh,520px)] flex-col items-center justify-center gap-6 py-10 text-center"
                   data-testid="chat-greeting"
@@ -146,51 +145,13 @@ export default function ConversationPane({
                   ) : null}
                 </div>
               ) : null}
-              {task.messages.length ? (
-                <ol className="space-y-6" data-testid="chat-messages">
-                  {task.messages.map((message) => {
-                    const runId = replyRuns.get(message.message_id);
-                    const run = runId
-                      ? currentRun?.run_id === runId
-                        ? currentRun
-                        : runsById.get(runId)
-                      : undefined;
-                    return (
-                      <MessageRow
-                        key={message.message_id}
-                        message={message}
-                        botId={bot.id}
-                        botAvatar={message.role === 'assistant' ? bot.config.avatar : undefined}
-                        userAvatar={message.role === 'user' ? userAvatar : undefined}
-                        run={run}
-                        facts={runId ? task.transcript.get(runId) : undefined}
-                      />
-                    );
-                  })}
-                </ol>
-              ) : null}
-              {task.reading && !task.messages.length ? (
-                <p
-                  role="status"
-                  className="along-feedback text-sm leading-[22px] text-secondary-foreground"
-                >
-                  正在读取会话…
-                </p>
-              ) : null}
-              {task.liveReply ? (
-                <StreamingMessage
-                  botId={bot.id}
-                  botAvatar={bot.config.avatar}
-                  userAvatar={userAvatar}
-                  run={currentRun ?? (selected ? runsById.get(selected.runId) : undefined)}
-                  facts={transcript ?? undefined}
-                  original={task.liveOriginal}
-                  skill={task.liveSkill ?? undefined}
-                  text={replyText ?? ''}
-                  streaming={task.streaming}
-                  answerFinal={Boolean(goalResult)}
-                />
-              ) : null}
+              <ConversationReplies
+                task={task}
+                replyRuns={replyRuns}
+                botId={bot.id}
+                botAvatar={bot.config.avatar}
+                userAvatar={userAvatar}
+              />
               <span id="latest-reply" />
             </section>
             {blockedRuns.length && selected ? (

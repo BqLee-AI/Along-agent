@@ -4,8 +4,8 @@ import { withTransaction } from '../../db/transaction.js';
 import { isActiveOwner, readUserPreferences } from '../identity/public.js';
 import type { TimeContext } from '../time/public.js';
 import { collectNews } from './content.js';
+import { lockActiveWechatBinding, sendWechat } from './public.js';
 import { dailySlot } from './schedule.js';
-import { sendWechat } from './wechat-provider.js';
 
 interface Claim {
   id: string;
@@ -96,17 +96,7 @@ async function permit(client: PoolClient, ownerId: string, claim: Claim) {
   if (!edition) return null;
   const binding =
     active && subscription?.enabled && subscription.binding_id === edition.binding_id
-      ? (
-          await client.query<{
-            id: string;
-            platform_user_id: string;
-            credential_ciphertext: string;
-          }>(
-            `SELECT id,platform_user_id,credential_ciphertext FROM news_wechat_bindings
-         WHERE owner_id=$1 AND id=$2 AND revoked_at IS NULL FOR SHARE`,
-            [ownerId, edition.binding_id],
-          )
-        ).rows[0]
+      ? await lockActiveWechatBinding(client, ownerId, edition.binding_id)
       : null;
   const send = binding && edition.coverage !== 'failed';
   const reserved = await client.query(
@@ -166,7 +156,7 @@ export async function runNewsTick(
     const { status } = await send(
       binding.credential_ciphertext,
       ownerId,
-      binding.id,
+      edition.binding_id,
       binding.platform_user_id,
       formatEdition(edition),
     );

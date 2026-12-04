@@ -1,0 +1,205 @@
+import { isIP } from 'node:net';
+import {
+  BrowserReadPublicPagePayloadSchema,
+  BrowserSearchPublicWebPayloadSchema,
+  GoalResultSchema,
+} from '@along/contracts';
+import type { PoolClient } from 'pg';
+import { isPublicAddress } from '../../../platform/public-address.js';
+
+type Binding = { ownerId: string; conversationId: string; runId: string };
+type Source = {
+  url: string;
+  title: string;
+  evidence: 'page_read' | 'page_excerpt' | 'search_summary';
+};
+
+const maxMessageBytes = 4096;
+const maxGapBytes = 450;
+const gapsHeading = '\n\n未完成或未核实\n';
+const evidenceLabel: Record<Source['evidence'], string> = {
+  page_read: '已阅读网页',
+  page_excerpt: '已阅读网页节选',
+  search_summary: '仅检索摘要',
+};
+const evidenceRank = { page_read: 0, page_excerpt: 1, search_summary: 2 };
+
+function fit(text: string, bytes: number): string {
+  if (Buffer.byteLength(text) <= bytes) return text;
+  const prefix = new TextDecoder().decode(Buffer.from(text).subarray(0, bytes - 3), {
+    stream: true,
+  });
+  return `${prefix.trimEnd()}…`;
+}
+
+// Source links come from accepted receipts, separately from the model's text.
+function plain(text: string): string {
+  return text
+    .replace(/!?\[([^\]\r\n]*)\]\((?:[a-z][a-z\d+.-]*:|www\.)[^\r\n]*?\)/giu, '$1')
+    .replace(/<?(?:https?:\/\/|www\.)[^\s<>，。；、）】]+>?/giu, '')
+    .replace(/^\s{0,3}#{1,6}[ \t]+/gm, '')
+    .replace(/\*\*([^*]+)\*\*/gu, '$1')
+    .replace(/\n{3,}/gu, '\n\n')
+    .trim();
+}
+
+function formatSources(sources: Source[]): string {
+  let list = '';
+  const seen = new Set<string>();
+  sources.sort((a, b) => evidenceRank[a.evidence] - evidenceRank[b.evidence]);
+  for (const { url, title, evidence } of sources) {
+    const link = URL.parse(url);
+    if (!link || link.protocol !== 'https:' || link.username || link.password || link.port)
+      continue;
+    const host = link.hostname.replace(/\.$/u, '');
+    const address = host.startsWith('[') ? host.slice(1, -1) : host;
+    if (
+      isIP(address)
+        ? !isPublicAddress(address)
+        : !host.includes('.') || /\.(?:localhost|local|internal|test|invalid)$/u.test(host)
+    )
+      continue;
+    link.hash = '';
+    if (seen.has(link.href)) continue;
+    const name = fit(plain(title).replace(/\s+/gu, ' '), 96);
+    const entry = `\n- ${name ? `${name}（${evidenceLabel[evidence]}）` : evidenceLabel[evidence]}\n  ${link.href}`;
+    if (Buffer.byteLength(list) + Buffer.byteLength(entry) > 2300) continue;
+    list += entry;
+    seen.add(link.href);
+    if (seen.size === 3) break;
+  }
+  return list ? `\n\n关键来源${list}` : '';
+}
+
+async function readPublicEvidence(
+  client: PoolClient,
+  { ownerId, conversationId, runId }: Binding,
+  receiptRefs: ReadonlySet<string>,
+) {
+  const { rows } = await client.query<{ tool_id: string; cited: boolean; payload: unknown }>(
+    `SELECT tool_id,invocation_id=ANY($4::uuid[]) AS cited,
+       CASE WHEN state='completed' AND outcome_kind='success' AND accepted_result->>'status'='ok'
+         THEN accepted_result->'result' END AS payload
+       FROM tool_invocations
+       WHERE owner_id=$1 AND conversation_id=$2 AND run_id=$3
+         AND tool_id IN ('browser_search_public_web','browser_read_public_page')
+       ORDER BY created_at,invocation_id`,
+    [ownerId, conversationId, runId, [...receiptRefs]],
+  );
+  const sources: Source[] = [];
+  let searchIncomplete = false;
+  let pageIncomplete = false;
+  for (const { tool_id: toolId, cited, payload } of rows) {
+    if (toolId === 'browser_read_public_page') {
+      const page = BrowserReadPublicPagePayloadSchema.safeParse(payload);
+      if (!page.success) {
+        pageIncomplete = true;
+      } else if (cited) {
+        const { url, title, truncated } = page.data;
+        sources.push({ url, title, evidence: truncated ? 'page_excerpt' : 'page_read' });
+      }
+      continue;
+    }
+    const search = BrowserSearchPublicWebPayloadSchema.safeParse(payload);
+    if (!search.success || search.data.items.length === 0) {
+      searchIncomplete = true;
+      continue;
+    }
+    if (!cited) continue;
+    for (const { page, url, title } of search.data.items) {
+      if (page) {
+        sources.push({
+          url: page.url,
+          title: page.title,
+          evidence: page.truncated ? 'page_excerpt' : 'page_read',
+        });
+      } else {
+        sources.push({ url, title, evidence: 'search_summary' });
+        pageIncomplete = true;
+      }
+    }
+  }
+  return {
+    attempted: rows.length > 0,
+    sources: formatSources(sources),
+    searchIncomplete,
+    pageIncomplete,
+  };
+}
+
+/** Only the accepted delegated terminal answer is eligible for the external sink. */
+export async function prepareRunWechatResult(
+  client: PoolClient,
+  binding: Binding,
+  botName: string,
+): Promise<string | null> {
+  const { ownerId, conversationId, runId } = binding;
+  const {
+    rows: [run],
+  } = await client.query<{ goal_result: unknown }>(
+    `SELECT r.goal_result
+       FROM agent_runs r
+       JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
+       JOIN messages m ON m.id=r.input_message_id AND m.owner_id=r.owner_id
+         AND m.conversation_id=r.conversation_id AND m.role='user'
+       WHERE r.owner_id=$1 AND r.conversation_id=$2 AND r.id=$3
+         AND r.status='done' AND r.mode='chat' AND r.execution='harness'
+         AND r.frozen_context->>'authorization_revision'='delegation/1'
+         AND NOT EXISTS (SELECT 1 FROM messages restricted
+           WHERE restricted.owner_id=r.owner_id AND restricted.conversation_id=r.conversation_id
+             AND restricted.source_run_id=r.id)
+         AND NOT EXISTS (SELECT 1 FROM feishu_pending_disclosures p WHERE p.run_id=r.id)
+         AND NOT EXISTS (SELECT 1 FROM tool_invocations i
+           WHERE i.owner_id=r.owner_id AND i.conversation_id=r.conversation_id AND i.run_id=r.id
+             AND i.state='completed' AND i.outcome_kind='success'
+             AND (i.tool_id='feishu_docx_read' OR starts_with(i.tool_id, 'workspace_')
+               OR (i.tool_id='read_run_observation'
+                 AND starts_with(i.accepted_result->'result'->>'source_tool_id', 'workspace_'))))`,
+    [ownerId, conversationId, runId],
+  );
+  if (!run) return null;
+  const parsed = GoalResultSchema.safeParse(run.goal_result);
+  if (!parsed.success) return null;
+  const goal = parsed.data;
+  if (goal.status !== 'completed' && goal.status !== 'partial') return null;
+  const answer = plain(goal.answer);
+  if (!answer) return null;
+
+  const receiptRefs = new Set<string>();
+  for (const item of goal.outcomes) {
+    if (item.status !== 'achieved') continue;
+    for (const ref of item.receipt_refs) receiptRefs.add(ref);
+  }
+  const { attempted, sources, searchIncomplete, pageIncomplete } = await readPublicEvidence(
+    client,
+    binding,
+    receiptRefs,
+  );
+  const gaps = new Set<string>();
+  if (goal.status === 'partial') {
+    for (const item of goal.outcomes) {
+      if (item.status === 'achieved') continue;
+      const gap = plain(item.description).replace(/\s+/gu, ' ');
+      if (gap) gaps.add(gap);
+    }
+  }
+  if (searchIncomplete) gaps.add('部分检索未取得可用结果。');
+  if (pageIncomplete) gaps.add('部分来源未取得网页正文。');
+  if (attempted && !sources) gaps.add('没有可引用的公开来源。');
+  const partial = goal.status === 'partial' || gaps.size > 0;
+  const header = `${fit(botName.replace(/\s+/gu, ' ').trim(), 160)} · ${partial ? '部分结果' : '任务结果'}\n\n`;
+  // Reserve every distinct gap before truncating. Only suppress gaps whose text
+  // survives in the final answer; do not expand it again after deduping.
+  const gapLines = [...gaps].map((gap) => `- ${gap}`);
+  const gapBytes = gapLines.length
+    ? Buffer.byteLength(gapsHeading) + Math.min(maxGapBytes, Buffer.byteLength(gapLines.join('\n')))
+    : 0;
+  const answerBytes = maxMessageBytes - Buffer.byteLength(header + sources) - gapBytes;
+  const visibleAnswer = fit(answer, answerBytes);
+  const visibleText = visibleAnswer === answer ? visibleAnswer : visibleAnswer.slice(0, -1);
+  const missingLines = gapLines.filter((line) => !visibleText.includes(line.slice(2)));
+  const gapText = missingLines.length
+    ? gapsHeading + fit(missingLines.join('\n'), maxGapBytes)
+    : '';
+  return header + visibleAnswer + gapText + sources;
+}

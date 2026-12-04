@@ -7,6 +7,8 @@ import { randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 import { createPool, type Pool } from '../db/pool.js';
 import { OUTBOX_POLL_INTERVAL_MS } from '@along/scheduler-core';
+import { prepareRunWechatResult } from '../agent/execution/result/wechat-summary.js';
+import { runBotResultWechatTick } from '../features/bot-result-wechat/public.js';
 import { runCancelPhase } from '../features/tasks/public.js';
 import { runSchedulePhase } from '../features/tasks/public.js';
 import { runClaimPhase } from '../features/tasks/public.js';
@@ -47,6 +49,7 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
   let activeTick: Promise<void> | null = null;
   let activeMailTick: Promise<void> | null = null;
   let activeNewsTick: Promise<void> | null = null;
+  let activeWechatTick: Promise<void> | null = null;
   let stopped = false;
   let stopping: Promise<void> | null = null;
 
@@ -100,6 +103,13 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
           activeNewsTick = null;
         });
     }
+    if (pool && !activeWechatTick && !stopped) {
+      activeWechatTick = runBotResultWechatTick(pool, prepareRunWechatResult)
+        .catch((error: unknown) => onError('bot-result-wechat', error))
+        .finally(() => {
+          activeWechatTick = null;
+        });
+    }
   }, intervalMs);
 
   return {
@@ -109,7 +119,7 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
         clearInterval(timer);
         stopping = (async () => {
           try {
-            await Promise.all([activeTick, activeMailTick, activeNewsTick]);
+            await Promise.all([activeTick, activeMailTick, activeNewsTick, activeWechatTick]);
           } finally {
             await receivePool?.end();
           }
