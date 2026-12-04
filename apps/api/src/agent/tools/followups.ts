@@ -65,40 +65,43 @@ function durationSeconds(text: string): number | null {
 
 // Recognize the order of the request clauses and bind each extracted span to its
 // role. A substring match alone would accept an example, a negation, or a partial condition.
-function sourceWindow(
+function matchSource(
   text: string,
   input: { path: string; condition: string; raw_time_text: string },
-): number | null {
-  if (/[\r\n“”「」"`,，.。!?！？;；]/u.test(input.condition)) return null;
+): { condition: string; window: number } | null {
   const time = escapeRegex(input.raw_time_text);
+  const predicate = '[^\\r\\n“”「」"`，,。.!?！？;；]{1,1000}?';
   const escapedPath = escapeRegex(input.path);
   const path = `(?:${escapedPath}|\`${escapedPath}\`|「${escapedPath}」|“${escapedPath}”)`;
-  const condition = escapeRegex(input.condition);
   const cnAction = '(?:(?:帮我|请你|请帮我|请)\\s*)?(?:再)?(?:复查|检查|核对|看一下|看看)(?:一下)?';
   const cnNotify =
-    `(?:只在|仅在|只有在|在)\\s*${condition}\\s*(?:时才?|才)\\s*(?:通知|告诉|告知|提醒)我` +
-    `|(?:如果|若)\\s*${condition}\\s*(?:的话\\s*)?(?:[,，]\\s*)?(?:(?:就|才)\\s*)?(?:通知|告诉|告知|提醒)我`;
+    `(?<whenClause>(?:只在|仅在|只有在|在)\\s*(?<when>${predicate}))\\s*(?:时才?|才)\\s*(?:通知|告诉|告知|提醒)我` +
+    `|(?<ifClause>(?:如果|若)\\s*(?<ifCondition>${predicate}))\\s*(?:的话\\s*)?(?:[,，]\\s*)?(?:(?:就|才)\\s*)?(?:通知|告诉|告知|提醒)我`;
   const cnWindow =
     '(?:\\s*[,，。；]\\s*(?:复查)?有效期(?:为|是)?\\s*(?<window>\\d{1,8}\\s*(?:秒|分钟|小时)))?';
   const cnSource = new RegExp(
     `^(?:(?:(?:请帮我|帮我|请你|请)?在|到|请)?\\s*${time}\\s*${cnAction}\\s*${path}` +
       `|${cnAction}\\s*在?${time}\\s*${path}` +
       `|${cnAction}\\s*${path}\\s*[,，]\\s*(?:时间是|安排在|定在)\\s*${time})` +
-      `\\s*(?:这份(?:文档|资料)\\s*)?[,，；]\\s*(?:${cnNotify})${cnWindow}\\s*[。！!]?$`,
+      `\\s*(?:这份(?:文档|资料)\\s*)?[,，；]\\s*(?<clause>${cnNotify})${cnWindow}\\s*[。！!]?$`,
     'u',
   );
   const enSource = new RegExp(
     `^(?:[Pp]lease\\s+)?(?:[Rr]echeck|[Rr]eview|[Cc]heck)\\s+${path}` +
       `\\s+(?:at\\s+|on\\s+)?${time}\\s*[,;]?\\s+and\\s+(?:(?:notify|tell) me|let me know)` +
-      `\\s+(?:only\\s+)?if\\s+${condition}(?:\\s*[,;.]\\s*(?:check )?expires after\\s+` +
+      `\\s+(?<clause>(?:only\\s+)?if\\s+(?<english>${predicate}))(?:\\s*[,;.]\\s*(?:check )?expires after\\s+` +
       `(?<window>\\d{1,8}\\s*(?:seconds?|minutes?|hours?)))?\\s*[.!]?$`,
     'u',
   );
-  const match = cnSource.exec(text.trim()) ?? enSource.exec(text.trim());
-  if (!match) return null;
-  if (!match.groups?.window) return WINDOW_SECONDS;
-  const seconds = durationSeconds(match.groups.window);
-  return seconds !== null && seconds <= WINDOW_SECONDS ? seconds : null;
+  const groups = (cnSource.exec(text.trim()) ?? enSource.exec(text.trim()))?.groups;
+  if (!groups) return null;
+  const condition = (groups.when ?? groups.ifCondition ?? groups.english)!.trim();
+  if (!condition) return null;
+  // A model may quote the predicate, its introducing words, or the whole notification clause.
+  if (![condition, groups.whenClause, groups.ifClause, groups.clause].includes(input.condition))
+    return null;
+  const window = groups.window ? durationSeconds(groups.window) : WINDOW_SECONDS;
+  return window !== null && window <= WINDOW_SECONDS ? { condition, window } : null;
 }
 
 // time-core interprets a date embedded in prose. Require this span to be a
@@ -160,8 +163,8 @@ export async function runRegisterFollowup(
     return denied('复查参数或资料读取权限不合法。');
   const input = parsed.data;
   const source = await readSource(client, ctx);
-  const window = source ? sourceWindow(source.content, input) : null;
-  if (!source || window === null) return clarify('FOLLOWUP_SOURCE_UNCLEAR', sourceHelp);
+  const request = source && matchSource(source.content, input);
+  if (!source || !request) return clarify('FOLLOWUP_SOURCE_UNCLEAR', sourceHelp);
   const matches = source.trusted.workspaces.filter(({ readable_paths }) =>
     readable_paths.includes(input.path),
   );
@@ -174,7 +177,7 @@ export async function runRegisterFollowup(
     return denied('没有该工作区资料的读取权限。');
   const time = followupTime(ctx, source.trusted, input.raw_time_text);
   if (time.failure) return time.failure;
-  const expires = addElapsed(time.utc, window);
+  const expires = addElapsed(time.utc, request.window);
   if (!expires) return clarify('FOLLOWUP_TIME_UNCLEAR', timeHelp);
   try {
     const row = await registerFollowup(client, {
@@ -183,7 +186,7 @@ export async function runRegisterFollowup(
       runId: ctx.runId,
       workspaceId: input.workspace_id,
       path: input.path,
-      condition: input.condition,
+      condition: request.condition,
       dueAt: new Date(time.utc),
       expiresAt: new Date(expires),
     });

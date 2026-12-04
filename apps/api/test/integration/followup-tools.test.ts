@@ -209,6 +209,32 @@ maybe('chat follow-up tools', () => {
     });
   });
 
+  it('stores the source predicate when the model quotes its surrounding notification clause', async () => {
+    const f = await fixture();
+    await f.setTools(['workspace_read', ...followupTools]);
+    for (const [clause, quoted, expected] of [
+      ['只在预算金额仍待补充时通知我', '只在预算金额仍待补充时通知我', '预算金额仍待补充'],
+      ['如果预算金额为待补充，就通知我', '如果预算金额为待补充，就通知我', '预算金额为待补充'],
+      ['如果预算金额为待补充，就通知我', '如果预算金额为待补充', '预算金额为待补充'],
+    ] as const) {
+      const ctx = await f.start(`请在2分钟后检查 ${path}，${clause}。`);
+      const result = await call(ctx, 'register_followup', {
+        ...input,
+        raw_time_text: '2分钟后',
+        condition: quoted,
+      });
+      expect(result).toMatchObject({ status: 'ok', result: { kind: 'followup_registered' } });
+      const { rows } = await db.pool.query(
+        'SELECT condition,due_at FROM agent_followups WHERE source_run_id=$1',
+        [ctx.runId],
+      );
+      expect(rows).toEqual([
+        { condition: expected, due_at: new Date(Date.parse(ctx.receivedAtUtc) + 120_000) },
+      ]);
+      await f.finish(ctx);
+    }
+  });
+
   it('asks for a new deadline when inference takes longer than the delegated interval', async () => {
     const f = await fixture();
     await f.setTools(['workspace_read', ...followupTools]);
