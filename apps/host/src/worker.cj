@@ -6,9 +6,11 @@ func runWorker(call: (String, String) -> Bool, workerId: String, stopping: () ->
     let due = MonoTime.now() + 30 * Duration.second
     let mail = spawn { runWorkerPhases(call, workerId, stopping, ["identity-mail"], due) }
     let news = spawn { runWorkerPhases(call, workerId, stopping, ["news"], due) }
+    let wechat = spawn { runWorkerPhases(call, workerId, stopping, ["bot-result-wechat"], due) }
     runWorkerPhases(call, workerId, stopping, ["cancel", "schedule", "claim", "send", "ack", "missed"], due)
     mail.get()
     news.get()
+    wechat.get()
 }
 
 func runWorkerPhases(call: (String, String) -> Bool, workerId: String, stopping: () -> Bool,

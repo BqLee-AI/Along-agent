@@ -160,7 +160,7 @@ export async function readRun(
   const response = await api.api.v1
     .conversations({ id: encodeURIComponent(conversationId) })
     .runs({ run: encodeURIComponent(runId) })
-    .get({ fetch: { signal } });
+    .get({ query: { format: 'wechat-v1' }, fetch: { signal } });
   return RunViewSchema.parse(await readEnvelope(response));
 }
 

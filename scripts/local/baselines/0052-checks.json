@@ -1,0 +1,122 @@
+{
+  "version": "0052",
+  "tables": ["bot_run_wechat_deliveries"],
+  "columns": [
+    {
+      "table": "bot_run_wechat_deliveries",
+      "name": "run_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "bot_run_wechat_deliveries",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "bot_run_wechat_deliveries",
+      "name": "binding_id",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "bot_run_wechat_deliveries",
+      "name": "bot_name",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "bot_run_wechat_deliveries",
+      "name": "status",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "bot_run_wechat_deliveries",
+      "name": "requested_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "clock_timestamp()"
+    },
+    {
+      "table": "bot_run_wechat_deliveries",
+      "name": "permitted_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "constraints": [
+    {
+      "table": "bot_run_wechat_deliveries",
+      "name": "bot_run_wechat_deliveries_pkey",
+      "type": "p",
+      "columns": ["run_id"]
+    },
+    {
+      "table": "bot_run_wechat_deliveries",
+      "name": "bot_run_wechat_run_fk",
+      "type": "f",
+      "columns": ["run_id", "owner_id"],
+      "target": "agent_runs",
+      "target_columns": ["id", "owner_id"],
+      "delete_action": "c"
+    },
+    {
+      "table": "bot_run_wechat_deliveries",
+      "name": "bot_run_wechat_binding_fk",
+      "type": "f",
+      "columns": ["owner_id", "binding_id"],
+      "target": "news_wechat_bindings",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "a"
+    },
+    {
+      "table": "bot_run_wechat_deliveries",
+      "name": "bot_run_wechat_status_check",
+      "type": "c",
+      "columns": ["status"],
+      "expression": "(status = ANY (ARRAY['pending'::text, 'unbound'::text, 'sending'::text, 'accepted'::text, 'failed'::text, 'unknown'::text, 'skipped'::text]))"
+    },
+    {
+      "table": "bot_run_wechat_deliveries",
+      "name": "bot_run_wechat_binding_check",
+      "type": "c",
+      "columns": ["binding_id", "status"],
+      "expression": "((binding_id IS NULL) = (status = 'unbound'::text))"
+    },
+    {
+      "table": "bot_run_wechat_deliveries",
+      "name": "bot_run_wechat_permit_check",
+      "type": "c",
+      "columns": ["permitted_at", "status"],
+      "expression": "((permitted_at IS NOT NULL) = (status = ANY (ARRAY['sending'::text, 'accepted'::text, 'failed'::text, 'unknown'::text])))"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "bot_run_wechat_deliveries",
+      "name": "bot_run_wechat_pending_idx",
+      "method": "btree",
+      "unique": false,
+      "keys": ["requested_at", "run_id"],
+      "options": [0, 0],
+      "predicate": "(status = 'pending'::text)"
+    },
+    {
+      "table": "bot_run_wechat_deliveries",
+      "name": "bot_run_wechat_sending_idx",
+      "method": "btree",
+      "unique": false,
+      "keys": ["permitted_at"],
+      "options": [0],
+      "predicate": "(status = 'sending'::text)"
+    }
+  ]
+}

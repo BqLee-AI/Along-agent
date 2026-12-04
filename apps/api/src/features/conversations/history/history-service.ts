@@ -28,6 +28,7 @@ import { isActiveOwner } from '../../identity/public.js';
 import { withClient } from '../../../db/transaction.js';
 import { getRunSelections } from '../../model-providers/public.js';
 import { requirePersonalBot } from '../../bots/public.js';
+import { listRunWechatStatuses } from '../../bot-result-wechat/public.js';
 
 async function requireEligibleHistoryOwner(pool: Pool, ownerId: string): Promise<void> {
   const client = await pool.connect();
@@ -208,14 +209,13 @@ export async function getConversationRuns(
   const cursor = cursorOf(raw, 'runs', ownerId, conversationId);
   const rows = await listRunHistory(pool, { ownerId, conversationId, cursor, limit, runId });
   if (runId && rows.length === 0) throw notFound('Run not found');
-  const selections = await withClient(pool, (client) =>
-    getRunSelections(
-      client,
-      ownerId,
-      rows.slice(0, limit).map((row) => row.run_id),
-    ),
-  );
-  const items = rows.slice(0, limit).map((row) => ({
+  const page = rows.slice(0, limit);
+  const runIds = page.map((row) => row.run_id);
+  const [selections, wechat] = await Promise.all([
+    withClient(pool, (client) => getRunSelections(client, ownerId, runIds)),
+    parsed.data.format === 'wechat-v1' ? listRunWechatStatuses(pool, ownerId, runIds) : undefined,
+  ]);
+  const items = page.map((row) => ({
     run_id: row.run_id,
     conversation_id: row.conversation_id,
     execution: row.execution,
@@ -228,6 +228,7 @@ export async function getConversationRuns(
     created_at: row.created_at,
     ended_at: row.ended_at,
     original: row.original,
+    ...(wechat?.has(row.run_id) ? { wechat_delivery: wechat.get(row.run_id)! } : {}),
   }));
   const last = items.at(-1);
   return {

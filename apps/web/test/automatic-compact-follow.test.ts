@@ -109,8 +109,15 @@ async function fixture(
     storage: Pick<Storage, 'getItem'>;
     publishArchive: (message: MessageHistoryItem) => void;
   }) => Promise<void>,
-  stored?: string,
-  pauseFirst = false,
+  {
+    stored,
+    pauseFirst = false,
+    intercept,
+  }: {
+    stored?: string;
+    pauseFirst?: boolean;
+    intercept?: (url: URL, init?: RequestInit) => Response | Promise<Response> | undefined;
+  } = {},
 ) {
   const originalFetch = globalThis.fetch;
   const originalClearTimeout = globalThis.clearTimeout;
@@ -158,6 +165,8 @@ async function fixture(
   globalThis.fetch = (async (input, init) => {
     const url = String(input);
     calls.push({ url, method: init?.method ?? 'GET' });
+    const response = intercept?.(new URL(url, 'http://web.test'), init);
+    if (response) return response;
     if (url.includes('/events?')) {
       if (pauseFirst) {
         pauseFirst = false;
@@ -304,8 +313,7 @@ describe('automatic compact view model', () => {
         expect(calls.filter((call) => call.url.includes('/events?'))).toHaveLength(2);
         expect(calls.filter((call) => call.method !== 'GET')).toHaveLength(0);
       },
-      undefined,
-      true,
+      { pauseFirst: true },
     );
   });
 
@@ -358,7 +366,205 @@ describe('automatic compact view model', () => {
         expect(storage.getItem(`conversation-compact:${cid}`)).toBeNull();
         expect(calls.filter((call) => call.method !== 'GET')).toHaveLength(0);
       },
-      stored,
+      { stored },
+    );
+  });
+});
+
+describe('WeChat receipt polling', () => {
+  const selected: RunView = {
+    ...paused('user', 'none'),
+    status: 'done',
+    pause: null,
+    wechat_delivery: 'pending',
+  };
+  const background: RunView = { ...selected, run_id: other };
+  const readEmptyEvents = () =>
+    envelope({
+      conversation_id: cid,
+      status: 'done',
+      confirmed_timezone_id: null,
+      anchor_received_at_utc: null,
+      events: [],
+      next_after_seq: null,
+    });
+  const history = (items: RunView[], nextCursor: string | null = null) =>
+    envelope({
+      items: items.map((run) => ({
+        run_id: run.run_id,
+        conversation_id: run.conversation_id,
+        execution: run.execution,
+        model_selection: run.model_selection,
+        status: run.status,
+        wechat_delivery: run.wechat_delivery,
+        created_at: '2026-11-20T00:00:00.000000Z',
+        ended_at: null,
+        original: { state: 'legacy_unavailable' },
+      })),
+      next_cursor: nextCursor,
+    });
+
+  it('polls outstanding deliveries from all history pages without overlap or execution traffic', async () => {
+    const blocked = Promise.withResolvers<Response>();
+    let polling = false;
+    const reads: string[] = [];
+    const cursors: Array<string | null> = [];
+    await fixture(
+      selected,
+      async ({ task, calls }) => {
+        await until(() => !task.value.reading);
+        expect(task.value.readError).toBeNull();
+        expect(task.value.liveReply).toBe(false);
+        expect(cursors).toEqual([null, 'second-page']);
+        expect(task.value.wechatReceipts.get(rid)).toBe('pending');
+        expect(task.value.wechatReceipts.get(other)).toBe('pending');
+        polling = true;
+        await advance();
+        expect(reads).toHaveLength(1);
+        await advance();
+        expect(reads).toHaveLength(1);
+
+        await act(async () => {
+          const run = reads[0] === rid ? selected : background;
+          blocked.resolve(
+            envelope({ ...run, wechat_delivery: run === selected ? 'accepted' : 'failed' }),
+          );
+        });
+        await until(() => task.value.wechatReceipts.get(other) === 'failed');
+        expect(task.value.wechatReceipts.get(rid)).toBe('accepted');
+        expect(new Set(reads)).toEqual(new Set([rid, other]));
+        await advance();
+        expect(reads).toHaveLength(2);
+        expect(calls.every((call) => call.method === 'GET' && !call.url.includes('/events?'))).toBe(
+          true,
+        );
+      },
+      {
+        intercept(url) {
+          if (url.pathname.endsWith('/runs')) {
+            expect(url.searchParams.get('format')).toBe('wechat-v1');
+            const cursor = url.searchParams.get('cursor');
+            cursors.push(cursor);
+            return cursor === null ? history([selected], 'second-page') : history([background]);
+          }
+          if (url.searchParams.has('run_id')) return readEmptyEvents();
+          const run = [selected, background].find((item) =>
+            url.pathname.endsWith(`/runs/${item.run_id}`),
+          );
+          if (!run) return;
+          expect(url.searchParams.get('format')).toBe('wechat-v1');
+          if (!polling) return envelope(run);
+          reads.push(run.run_id);
+          if (reads.length === 1) return blocked.promise;
+          return envelope({ ...run, wechat_delivery: run === selected ? 'accepted' : 'failed' });
+        },
+      },
+    );
+  });
+
+  it('ignores a delayed receipt from the old conversation after selection changes', async () => {
+    const blocked = Promise.withResolvers<Response>();
+    let polling = false;
+    let signal: AbortSignal | undefined;
+    const next = { ...selected, conversation_id: other, run_id: other, wechat_delivery: 'unbound' };
+    await fixture(
+      selected,
+      async ({ task }) => {
+        await until(() => !task.value.reading);
+        polling = true;
+        await advance();
+        expect(signal?.aborted).toBe(false);
+        await task.select({ conversationId: other, runId: other });
+        expect(signal?.aborted).toBe(true);
+        await until(() => task.value.wechatReceipts.get(other) === 'unbound');
+        await act(async () => {
+          blocked.resolve(envelope({ ...selected, wechat_delivery: 'accepted' }));
+        });
+        expect([...task.value.wechatReceipts]).toEqual([[other, 'unbound']]);
+        expect(task.value.selected).toEqual({ conversationId: other, runId: other });
+      },
+      {
+        intercept(url, init) {
+          if (url.pathname.endsWith(`/runs/${rid}`) && polling) {
+            signal = init?.signal ?? undefined;
+            return blocked.promise;
+          }
+          if (url.pathname.endsWith(`/runs/${other}`)) return envelope(next);
+        },
+      },
+    );
+  });
+
+  it('retains a previous final receipt when a new send refreshes from an older list snapshot', async () => {
+    const original: RunView = {
+      ...paused('user', 'none'),
+      status: 'done',
+      pause: null,
+      wechat_delivery: 'pending',
+    };
+    const submitted: RunView = { ...original, run_id: other, wechat_delivery: 'unbound' };
+    let originalDelivery = original.wechat_delivery;
+    let sent = false;
+    await fixture(
+      original,
+      async ({ task }) => {
+        await until(() => !task.value.reading);
+        originalDelivery = 'accepted';
+        await until(() => task.value.wechatReceipts.get(rid) === 'accepted');
+        await act(async () => task.value.setInput('下一条消息'));
+        expect(task.value.eligibility.allowed).toBe(true);
+        await act(async () => task.value.send());
+        expect(task.value.selected?.runId).toBe(other);
+        expect(task.value.readError).toBeNull();
+        expect(task.value.runs.map((item) => item.run_id)).toEqual([rid, other]);
+        expect([...task.value.wechatReceipts]).toEqual([
+          [rid, 'accepted'],
+          [other, 'unbound'],
+        ]);
+      },
+      {
+        intercept(url, init) {
+          if (url.pathname.endsWith('/me'))
+            return envelope({
+              user: { id: pid, display_name: 'Owner' },
+              csrf_token: null,
+              confirmed_timezone: null,
+            });
+          if (init?.method === 'POST' && url.pathname.endsWith('/conversations/messages')) {
+            sent = true;
+            const events = [
+              {
+                type: 'thread.started',
+                payload: {
+                  stream_protocol_version: 'v1',
+                  ruleset_id: 'rules-v1',
+                  tzdb_version: '2026a',
+                },
+              },
+              { type: 'thread.completed', payload: { approval_id: null } },
+            ];
+            const body = events
+              .map(
+                ({ type, payload }, index) =>
+                  `data: ${JSON.stringify({
+                    type,
+                    request_id: 'test',
+                    protocol_version: 'v1',
+                    seq: index + 1,
+                    payload: { conversation_id: cid, run_id: other, ...payload },
+                  })}\n\n`,
+              )
+              .join('');
+            return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+          }
+          if (url.pathname.endsWith('/runs'))
+            return history(sent ? [original, submitted] : [original]);
+          if (url.searchParams.has('run_id')) return readEmptyEvents();
+          if (url.pathname.endsWith(`/runs/${rid}`))
+            return envelope({ ...original, wechat_delivery: originalDelivery });
+          if (url.pathname.endsWith(`/runs/${other}`)) return envelope(submitted);
+        },
+      },
     );
   });
 });

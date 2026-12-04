@@ -44,9 +44,16 @@ function capacity(): never {
  * the Run before this call; no model or tool I/O belongs in this transaction. */
 export async function freezeR3Context(
   client: PoolClient,
-  binding: R3ContextBinding,
+  binding: R3ContextBinding & { executionInputText?: string },
 ): Promise<R3Context> {
-  return freezeContext(client, binding, binding.userMessageId) as Promise<R3Context>;
+  // Keep the original user message in history. Only the current Run's immutable
+  // harness input can be projected by its admitting transaction.
+  return freezeContext(
+    client,
+    binding,
+    binding.userMessageId,
+    binding.executionInputText,
+  ) as Promise<R3Context>;
 }
 
 /** The control Run must already have a null input_message_id; the caller holds
@@ -62,6 +69,7 @@ async function freezeContext(
   client: PoolClient,
   binding: R3ControlBinding,
   userMessageId: string | null,
+  executionInputText?: string,
 ): Promise<R3Context | R3ControlContext> {
   const { ownerId, conversationId, runId } = binding;
   const locked = await client.query(
@@ -165,7 +173,14 @@ async function freezeContext(
     messages,
   };
   const context: R3Context | R3ControlContext = input
-    ? { ...shared, input: { type: 'user', message_id: input.message_id, content: input.content } }
+    ? {
+        ...shared,
+        input: {
+          type: 'user',
+          message_id: input.message_id,
+          content: executionInputText ?? input.content,
+        },
+      }
     : { ...shared, input: { type: 'compact_control' } };
   const json = JSON.stringify(context);
   if (Buffer.byteLength(json, 'utf8') > HARNESS_MAX_FRAME_BYTES) capacity();

@@ -1216,6 +1216,9 @@ export const RunViewSchema = z
     execution: ExecutionKindSchema,
     model_selection: RunModelSelectionSchema,
     status: RunStatusSchema,
+    wechat_delivery: z
+      .enum(['pending', 'unbound', 'sending', 'accepted', 'failed', 'unknown', 'skipped'])
+      .optional(),
     attempt_id: uuid,
     attempt_no: z.number().int().positive(),
     waiting: z

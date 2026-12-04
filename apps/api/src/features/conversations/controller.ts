@@ -110,13 +110,14 @@ export function createConversationController(deps: ConversationDeps, access: Htt
     )
     .get(
       '/api/v1/conversations/:id/runs/:run',
-      async ({ actor, path, requestId }) =>
+      async ({ actor, path, request, requestId }) =>
         okEnvelope(
           await getRunView(
             deps,
             actor.ownerId,
             literalUuidAt(path, 3, 'Run not found'),
             literalUuidAt(path, 5, 'Run not found'),
+            queryOf(request).format === 'wechat-v1',
           ),
           requestId,
         ),

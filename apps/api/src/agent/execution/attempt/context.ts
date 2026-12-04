@@ -112,6 +112,7 @@ export async function contextOf(
         )
       ).rows[0];
   if (!control && !message) throw stateConflict('Run accepted message missing');
+  const inputText = frozen.executionInputText ?? message?.content ?? '';
   if (
     deps.timeContext.ruleset_id !== frozen.rulesetId ||
     deps.timeContext.tzdb_version !== frozen.tzdbVersion ||
@@ -160,7 +161,7 @@ export async function contextOf(
       ? r3Context.input.type !== 'compact_control'
       : r3Context.input.type !== 'user' ||
         r3Context.input.message_id !== run.input_message_id ||
-        r3Context.input.content !== message!.content)
+        r3Context.input.content !== inputText)
   )
     throw stateConflict('R3 context input differs from accepted message');
   const messageRefs = frozen.messageRefs ?? (run.input_message_id ? [run.input_message_id] : []);
@@ -173,7 +174,7 @@ export async function contextOf(
               {
                 message_id: run.input_message_id!,
                 role: 'user' as const,
-                content: message!.content,
+                content: inputText,
               },
             ]),
       ]
@@ -195,7 +196,7 @@ export async function contextOf(
     execution: run.execution,
     userMessageId: run.input_message_id,
     ...(control ? { compactControl: true as const } : {}),
-    inputText: message?.content ?? '',
+    inputText,
     confirmedTimezone: frozen.confirmedTimezone,
     anchorReceivedAtUtc: frozen.anchorReceivedAtUtc,
     receivedAtUtc: frozen.receivedAtUtc,

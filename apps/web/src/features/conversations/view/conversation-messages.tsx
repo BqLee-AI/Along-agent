@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, type ReactNode } from 'react';
+import { memo, useMemo, type ReactNode } from 'react';
 import { decodeChatMessage, type MessageHistoryItem, type RunView } from '@along/contracts';
 import { Message } from '@lorelum/lumen-ui/pro/message';
 import { Tooltip } from '@lorelum/lumen-ui/components/tooltip';
@@ -8,6 +8,8 @@ import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { Info } from 'lucide-react';
 import { BotAvatar, UserAvatar } from '@/shared/ui/workspace-icons';
 import { modelSelectionLabel, runStatusLabel, type RunTranscript } from '../model/conversation-run';
+import { archivedReceiptMessages } from '../model/presentation';
+import type { ConversationTask } from '../viewmodel/use-conversation-task';
 import { AssistantMarkdown } from './assistant-markdown';
 import { CopyReplyButton } from './copy-reply-button';
 
@@ -53,7 +55,41 @@ function UserMessage({ content, skill }: { content: string; skill?: MessageHisto
 }
 
 type ReplyRun = Pick<RunView, 'status' | 'model_selection'>;
+type WechatDelivery = NonNullable<RunView['wechat_delivery']>;
 type ReplyFacts = Pick<RunTranscript, 'goal_result' | 'usage'>;
+
+const wechatDeliveryLabels = {
+  pending: '已接收本次微信委托，可以关闭网页。',
+  unbound: '未绑定微信，本次结果仅保存在对话中。',
+  sending: '正在向微信提交本次结果。',
+  accepted: '微信已受理本次结果。',
+  failed: '微信投递失败，可在对话中查看结果。',
+  unknown: '微信投递结果未知，不会自动重发。',
+  skipped: '本次结果未发送到微信。',
+} satisfies Record<WechatDelivery, string>;
+
+export function WechatReceipt({
+  runId,
+  delivery,
+  detached = false,
+  originalText,
+}: {
+  runId: string;
+  delivery: WechatDelivery;
+  detached?: boolean;
+  originalText?: string;
+}) {
+  return (
+    <p
+      role="status"
+      className="text-sm leading-5 text-secondary-foreground [overflow-wrap:anywhere]"
+      data-wechat-run-id={runId}
+    >
+      {detached ? (originalText ? `“${originalText}” · ` : `运行 ${runId} · `) : null}
+      {wechatDeliveryLabels[delivery]}
+    </p>
+  );
+}
 
 const goalLabels = {
   completed: '已完成',
@@ -186,12 +222,14 @@ function AssistantReply({
   busy,
   children,
   actions,
+  receipt,
 }: {
   botId: string;
   avatar?: string;
   busy?: boolean;
   children: ReactNode;
   actions?: ReactNode;
+  receipt?: ReactNode;
 }) {
   return (
     <Message
@@ -205,6 +243,7 @@ function AssistantReply({
         <Message.Content variant="bubble" className={assistantBubbleClass}>
           {children}
         </Message.Content>
+        {receipt}
         {actions}
       </div>
     </Message>
@@ -218,6 +257,7 @@ export const MessageRow = memo(function MessageRow({
   userAvatar,
   run,
   facts,
+  receipt,
 }: {
   message: MessageHistoryItem;
   botId: string;
@@ -225,15 +265,20 @@ export const MessageRow = memo(function MessageRow({
   userAvatar?: string | null;
   run?: ReplyRun | null;
   facts?: ReplyFacts;
+  receipt?: ReactNode;
 }) {
   return (
     <li className="min-w-0">
       {message.role === 'user' ? (
-        <UserBubble content={message.content} skill={message.skill} avatar={userAvatar} />
+        <>
+          <UserBubble content={message.content} skill={message.skill} avatar={userAvatar} />
+          {receipt ? <div className="mt-2 space-y-1 text-right">{receipt}</div> : null}
+        </>
       ) : (
         <AssistantReply
           botId={botId}
           avatar={botAvatar}
+          receipt={receipt}
           actions={<ReplyActions text={message.content} run={run} facts={facts} />}
         >
           <AssistantMarkdown text={message.content} />
@@ -254,6 +299,7 @@ export function StreamingMessage({
   answerFinal = false,
   run,
   facts,
+  receipt,
 }: {
   botId: string;
   botAvatar?: string;
@@ -266,6 +312,7 @@ export function StreamingMessage({
   answerFinal?: boolean;
   run?: ReplyRun | null;
   facts?: ReplyFacts;
+  receipt?: ReactNode;
 }) {
   return (
     <section id="run-reply" className="min-w-0 space-y-6" aria-label="当前回复">
@@ -276,6 +323,7 @@ export function StreamingMessage({
         botId={botId}
         avatar={botAvatar}
         busy={streaming}
+        receipt={receipt}
         actions={
           !streaming && text ? (
             <ReplyActions text={text} run={run} facts={facts} feedback={original !== null} />
@@ -299,5 +347,137 @@ export function StreamingMessage({
         ) : null}
       </AssistantReply>
     </section>
+  );
+}
+
+export function ConversationReplies({
+  task,
+  replyRuns,
+  botId,
+  botAvatar,
+  userAvatar,
+}: {
+  task: Pick<
+    ConversationTask,
+    | 'messages'
+    | 'runs'
+    | 'run'
+    | 'selected'
+    | 'transcript'
+    | 'liveReply'
+    | 'liveOriginal'
+    | 'liveSkill'
+    | 'streaming'
+    | 'reading'
+    | 'wechatReceipts'
+  >;
+  replyRuns: ReadonlyMap<string, string>;
+  botId: string;
+  botAvatar?: string;
+  userAvatar?: string | null;
+}) {
+  const { selected } = task;
+  const currentRun = task.run?.run_id === selected?.runId ? task.run : null;
+  const runsById = useMemo(() => new Map(task.runs.map((run) => [run.run_id, run])), [task.runs]);
+  const archivedReceipts = useMemo(() => archivedReceiptMessages(task.messages), [task.messages]);
+  const userMessages = useMemo(
+    () =>
+      new Set(
+        task.messages
+          .filter((message) => message.role === 'user')
+          .map((message) => message.message_id),
+      ),
+    [task.messages],
+  );
+  const receiptsByMessage = new Map<string, ReactNode[]>();
+  const detachedReceipts: ReactNode[] = [];
+  let liveReceipt: ReactNode = null;
+  for (const [id, delivery] of task.wechatReceipts) {
+    const history = runsById.get(id);
+    const original = history?.original.state === 'available' ? history.original.message : null;
+    // Public replies may not carry a source ID. Use the frozen original message
+    // identity for these turns so identical answers never swap their receipts.
+    const messageId =
+      archivedReceipts.get(id) ??
+      (original && userMessages.has(original.message_id) ? original.message_id : null);
+    if (messageId) {
+      const receipt = <WechatReceipt key={id} runId={id} delivery={delivery} />;
+      const placements = receiptsByMessage.get(messageId);
+      if (placements) placements.push(receipt);
+      else receiptsByMessage.set(messageId, [receipt]);
+    } else if (task.liveReply && selected?.runId === id) {
+      liveReceipt = <WechatReceipt key={id} runId={id} delivery={delivery} />;
+    } else {
+      const content = original?.content;
+      const instruction = content
+        ? (decodeChatMessage(content)?.instruction ?? content).trim()
+        : '';
+      const originalText = instruction.length > 64 ? `${instruction.slice(0, 64)}…` : instruction;
+      detachedReceipts.push(
+        <WechatReceipt
+          key={id}
+          runId={id}
+          delivery={delivery}
+          originalText={originalText}
+          detached
+        />,
+      );
+    }
+  }
+  const transcript = selected ? task.transcript.get(selected.runId) : null;
+  const goalResult = currentRun?.goal_result ?? transcript?.goal_result;
+  const replyText = goalResult ? goalResult.answer : transcript?.text;
+
+  return (
+    <>
+      {task.messages.length ? (
+        <ol className="space-y-6" data-testid="chat-messages">
+          {task.messages.map((message) => {
+            const runId = replyRuns.get(message.message_id);
+            const run = runId
+              ? currentRun?.run_id === runId
+                ? currentRun
+                : runsById.get(runId)
+              : undefined;
+            return (
+              <MessageRow
+                key={message.message_id}
+                message={message}
+                botId={botId}
+                botAvatar={message.role === 'assistant' ? botAvatar : undefined}
+                userAvatar={message.role === 'user' ? userAvatar : undefined}
+                run={run}
+                facts={runId ? task.transcript.get(runId) : undefined}
+                receipt={receiptsByMessage.get(message.message_id)}
+              />
+            );
+          })}
+        </ol>
+      ) : null}
+      {task.reading && !task.messages.length ? (
+        <p
+          role="status"
+          className="along-feedback text-sm leading-[22px] text-secondary-foreground"
+        >
+          正在读取会话…
+        </p>
+      ) : null}
+      {task.liveReply ? (
+        <StreamingMessage
+          botId={botId}
+          botAvatar={botAvatar}
+          userAvatar={userAvatar}
+          run={currentRun ?? (selected ? runsById.get(selected.runId) : undefined)}
+          facts={transcript ?? undefined}
+          original={task.liveOriginal}
+          skill={task.liveSkill ?? undefined}
+          text={replyText ?? ''}
+          streaming={task.streaming}
+          answerFinal={Boolean(goalResult)}
+          receipt={liveReceipt}
+        />
+      ) : null}
+      {detachedReceipts}
+    </>
   );
 }

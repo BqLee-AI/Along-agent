@@ -87,6 +87,8 @@ import {
 import { botScopeAllows, lockPersonalBot } from '../../features/bots/public.js';
 import { readEdition } from '../../features/news-briefings/public.js';
 import { lockAdmittedSkill } from '../../features/skills/public.js';
+import { freezeRunWechat } from '../../features/bot-result-wechat/public.js';
+import { readWechatResultTask } from './wechat-result-request.js';
 import { webSearchEndpoints } from '../tools/web-search-client.js';
 
 const BUSINESS_MAX_ITERATIONS = 10;
@@ -510,6 +512,20 @@ export async function startConversationRun(
         execution === 'harness' ? deps.harness!.maxIterations : BUSINESS_MAX_ITERATIONS;
       const maxTokens = execution === 'harness' ? deps.harness!.maxTokens : BUSINESS_MAX_TOKENS;
       const useR3Context = execution === 'harness' && !!ownership;
+      const wechatTask =
+        useR3Context &&
+        delegation &&
+        !input.news_edition_id &&
+        !input.card_ref &&
+        !input.clarification_of_run_id &&
+        !targetContinuation &&
+        reminderDate.source.kind !== 'clarification'
+          ? readWechatResultTask(text)
+          : null;
+      // Keep the submitted message/key intact. Only this Run's execution view
+      // loses the delivery clause, and attached data remains in its envelope.
+      const executionInputText =
+        wechatTask === null ? content : encodeChatMessage(wechatTask, input.files ?? []);
       if (useR3Context && allowedTools.has(R3_MEMORY_SOURCE_TOOL_ID))
         allowlist = [...allowlist, R3_MEMORY_SOURCE_TOOL_ID];
       const hasBrowserLink = useR3Context && delegation && !browserLinks(text).next().done;
@@ -633,6 +649,7 @@ export async function startConversationRun(
           })
         : undefined;
       const frozenContext = {
+        ...(wechatTask === null ? {} : { executionInputText }),
         personalBot: {
           id: bot.id,
           revision: bot.revision,
@@ -698,12 +715,15 @@ export async function startConversationRun(
         frozenContext,
         inputMessageId: userMessageId,
       });
+      if (wechatTask !== null)
+        await freezeRunWechat(client, { ownerId, runId, botName: bot.config.name });
       const r3Context = useR3Context
         ? await freezeR3Context(client, {
             ownerId,
             conversationId: conversation.id,
             runId,
             userMessageId,
+            ...(wechatTask === null ? {} : { executionInputText }),
           })
         : undefined;
       if (selected) await bindRunSelection(client, ownerId, runId, selected);
@@ -743,7 +763,7 @@ export async function startConversationRun(
         attemptId,
         requestId,
         ...(ownership ? { ownership } : {}),
-        inputText: content,
+        inputText: executionInputText,
         ...(reminderDate.originalText ? { reminderInputText: reminderDate.originalText } : {}),
         ...(reminderDate.source.kind === 'unresolved' ? { reminderNeedsRestatement: true } : {}),
         confirmedTimezone,
@@ -771,7 +791,7 @@ export async function startConversationRun(
               r3Context,
               messages: [
                 ...r3Context.messages,
-                { message_id: userMessageId, role: 'user' as const, content },
+                { message_id: userMessageId, role: 'user' as const, content: executionInputText },
               ],
             }
           : {}),
