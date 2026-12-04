@@ -81,7 +81,7 @@ import {
 import { botScopeAllows, lockPersonalBot } from '../../features/bots/public.js';
 import { readEdition } from '../../features/news-briefings/public.js';
 import { lockAdmittedSkill } from '../../features/skills/public.js';
-import { freezeRunWechat } from '../../features/bot-result-wechat/public.js';
+import { freezeRunWechat } from '../../features/run-result-wechat/public.js';
 import { readWechatResultTask } from './wechat-result-request.js';
 import { webSearchEndpoints } from '../tools/web-search-client.js';
 import {
