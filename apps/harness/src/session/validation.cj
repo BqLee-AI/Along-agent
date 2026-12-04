@@ -326,6 +326,8 @@ extend Harness {
     }
     func resultCheck(v: JsonValue, outcome: Bool, id: String, toolId: String): Unit {
         if (toolId == "feishu_docx_read" || toolId == "learn_docs_search") { require(delegated) }
+        let followupTool = toolId == "register_followup" || toolId == "list_followups" || toolId == "cancel_followup"
+        if (followupTool) { require(delegated) }
         if (toolId == "browser_read_public_page" || toolId == "browser_search_public_web") {
             require(delegated && pipe.protocol == "harness/v8")
         }
@@ -367,6 +369,32 @@ extend Harness {
             }
             require(toolId != "feishu_docx_read" && toolId != "learn_docs_search" &&
                 toolId != "browser_read_public_page" && toolId != "browser_search_public_web")
+            if (kind == "followup_registered") {
+                require(toolId == "register_followup")
+                keys(payload, ["kind", "followup_id", "due_at", "expires_at"])
+                followupReceiptCheck(payload)
+                return
+            }
+            if (kind == "followups_listed") {
+                require(toolId == "list_followups")
+                keys(payload, ["kind", "followups", "next_cursor"])
+                let followups = field(payload, "followups").asArray()
+                require(followups.size() <= 20)
+                for (value in followups.getItems()) { followupViewCheck(value.asObject(), false) }
+                let cursor = field(payload, "next_cursor")
+                if (!isNull(cursor)) { uuid(cursor) }
+                return
+            }
+            if (kind == "followup_cancelled") {
+                require(toolId == "cancel_followup")
+                keys(payload, ["kind", "followup"])
+                followupViewCheck(field(payload, "followup").asObject(), true)
+                return
+            }
+            if (followupTool) {
+                require(kind == "clarify" || (toolId == "register_followup" && kind == "time_error"))
+                return
+            }
             if (kind == "timezone_setting") {
                 keys(payload, ["kind", "timezone_id", "previous_timezone_id", "alias_version"])
                 for (name in ["timezone_id", "previous_timezone_id"]) {
@@ -466,6 +494,43 @@ extend Harness {
             }
         }
         else { errorCheck(field(o, "error")) }
+    }
+    func followupReceiptCheck(payload: JsonObject): Unit {
+        uuid(field(payload, "followup_id"))
+        utcCheck(field(payload, "due_at"))
+        utcCheck(field(payload, "expires_at"))
+    }
+    func followupViewCheck(payload: JsonObject, cancelled: Bool): Unit {
+        keys(payload, ["followup_id", "due_at", "expires_at", "status", "reason", "run_id", "path", "condition", "outcome", "delivery_status", "receipt_id"])
+        followupReceiptCheck(payload)
+        let status = ref(field(payload, "status"))
+        require(status == "scheduled" || status == "queued" || status == "expired" || status == "rejected" ||
+            status == "running" || status == "paused" || status == "suspended_approval" ||
+            status == "done" || status == "failed" || status == "cancelled")
+        let runId = field(payload, "run_id")
+        let outcome = field(payload, "outcome")
+        let delivery = field(payload, "delivery_status")
+        let receipt = field(payload, "receipt_id")
+        if (cancelled) {
+            require(status == "cancelled" && isNull(runId) && isNull(outcome) && isNull(delivery) && isNull(receipt))
+        }
+        if (!isNull(outcome)) {
+            let value = ref(outcome)
+            require(value == "condition_met" || value == "condition_not_met" || value == "needs_input" || value == "failed")
+        }
+        if (isNull(delivery)) { require(isNull(receipt)) }
+        else {
+            require(!isNull(outcome) && ref(outcome) == "condition_met")
+            let value = ref(delivery)
+            require(value == "pending" || value == "unknown" || value == "accepted")
+            if (value == "accepted") { ref(receipt) }
+            else { require(isNull(receipt)) }
+        }
+        if (!isNull(runId)) { uuid(runId) }
+        let reason = field(payload, "reason")
+        if (!isNull(reason)) { str(reason, 2048) }
+        workspacePath(field(payload, "path"))
+        nonempty(field(payload, "condition"), 4000)
     }
     func pendingApproval(v: JsonValue): String {
         let o = v.asObject()

@@ -12,6 +12,10 @@ import {
 } from '../agent/run/public.js';
 import * as model from '../features/conversations/model.js';
 import {
+  getConversationFollowups,
+  revokeConversationFollowup,
+} from '../features/followups/public.js';
+import {
   ActionKeySchema,
   ConversationEventsQuerySchema,
   getConversationBot,
@@ -64,6 +68,17 @@ export function createHostConversationOperations(deps: AppDeps) {
     const stream = (started: StartResult): Result => ({ actor, stream: started });
 
     if (post) {
+      if (operation === 'followup-cancel') {
+        input(model.CancelFollowupBodySchema);
+        return read(
+          await revokeConversationFollowup(
+            domain,
+            actor,
+            conversationId(),
+            literalUuidAt(path, 5, 'followup not found'),
+          ),
+        );
+      }
       if (operation === 'send') {
         return stream(
           await startConversationRun(
@@ -149,6 +164,15 @@ export function createHostConversationOperations(deps: AppDeps) {
       }
     } else if (request.method === 'GET' && query) {
       switch (operation) {
+        case 'followups':
+          return read(
+            await getConversationFollowups(
+              domain,
+              actor,
+              conversationId(),
+              url.searchParams.get('after'),
+            ),
+          );
         case 'list':
           return read(await getConversationList(domain, ownerId, query));
         case 'detail':

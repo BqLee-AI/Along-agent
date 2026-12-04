@@ -7,6 +7,10 @@ import { httpStatusForError } from '@along/contracts';
 import { approvalWriteScopes, createApprovalController } from '../features/approvals/controller.js';
 import { botWriteScopes, createBotController } from '../features/bots/controller.js';
 import { createBriefController } from '../features/brief/controller.js';
+import {
+  createFollowupNoticeController,
+  followupNoticesPath,
+} from '../features/followups/controller.js';
 import { createMemoryController, memoryWriteScopes } from '../features/memory/controller.js';
 import { createModelProviderController } from '../features/model-providers/http/controller.js';
 import { createNewsController } from '../features/news-briefings/controller.js';
@@ -79,6 +83,7 @@ export function createHostProductRoutes(deps: AppDeps) {
     })
     .onError({ as: 'global' }, createErrorHandler(!!deps.pool, access))
     .use(createApprovalController({ pool: deps.pool, timeContext }, access))
+    .use(createFollowupNoticeController(deps.pool, access))
     .use(createBotController(deps.pool, access))
     .use(createSkillController(deps.pool, access))
     .use(
@@ -107,6 +112,7 @@ export function createHostProductRoutes(deps: AppDeps) {
       path !== summaryPath &&
       path !== '/api/v1/brief' &&
       path !== '/api/v1/workspaces' &&
+      path !== followupNoticesPath &&
       !productScopes.some((scope) => withinScope(path, scope))
     )
       return null;

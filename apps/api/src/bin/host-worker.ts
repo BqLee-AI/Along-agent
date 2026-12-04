@@ -25,7 +25,11 @@ const phases: Partial<Record<string, PhaseRunner>> = {
   missed: (pool) => runMissedPhase(pool),
 };
 
-export function createHostWorker(pool: Pool | null, time: TimeContext) {
+export function createHostWorker(
+  pool: Pool | null,
+  time: TimeContext,
+  runFollowups: () => Promise<string[]>,
+) {
   // pg hides explicit passwords from enumeration on Pool.options.
   const receivePool = pool
     ? createPool({ ...pool.options, password: pool.options.password, max: 1 })
@@ -35,9 +39,19 @@ export function createHostWorker(pool: Pool | null, time: TimeContext) {
   let activeMail: Promise<unknown> | null = null;
   let activeNews: Promise<void> | null = null;
   let activeWechat: Promise<void> | null = null;
+  let activeFollowup: Promise<string[]> | null = null;
   let stopping: Promise<void> | null = null;
 
-  async function runPhase(phase: string, workerId: string): Promise<void> {
+  async function runPhase(phase: string, workerId: string): Promise<string[] | void> {
+    if (phase === 'followups') {
+      if (stopping || activeFollowup) throw new Error('host follow-up worker unavailable');
+      activeFollowup = runFollowups();
+      try {
+        return await activeFollowup;
+      } finally {
+        activeFollowup = null;
+      }
+    }
     if (phase === 'news') {
       if (stopping) throw new Error('host worker is stopping');
       if (!pool) return;
@@ -91,7 +105,7 @@ export function createHostWorker(pool: Pool | null, time: TimeContext) {
   function stop(): Promise<void> {
     stopping ??= (async () => {
       // A phase failure is reported to its own caller; only pool close can fail shutdown.
-      await Promise.allSettled([activePhase, activeMail, activeNews, activeWechat]);
+      await Promise.allSettled([activePhase, activeMail, activeNews, activeWechat, activeFollowup]);
       await receivePool?.end();
     })();
     return stopping;

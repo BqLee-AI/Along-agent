@@ -15,21 +15,19 @@ import {
   type SkillSelection,
 } from '@along/contracts';
 import type { ConversationDeps, RunContext, StartResult } from '../execution/contracts.js';
-import { AGENT_REVISION, buildHarnessStart } from '../execution/attempt/context.js';
+import { buildHarnessStart } from '../execution/attempt/context.js';
 import {
-  freezeR3Context,
   AutoCompactPolicySchema,
   createAutoCompactPolicy,
   SendMessageBodySchema,
   type SendMessageBody,
+  type IdempotencyRow,
   deleteExpiredIdempotency,
   findIdempotency,
   freezeConversationTimezone,
   getConversation,
-  insertAttempt,
   insertIdempotency,
   insertMessage,
-  insertRun,
   listHarnessMessageRefs,
   listRunEvents,
   acceptReminderDate,
@@ -43,6 +41,7 @@ import {
   R3_MEMORY_TOOL_IDS,
   R3_MEMORY_SOURCE_TOOL_ID,
   DELEGATION_TOOL_IDS,
+  FOLLOWUP_TOOL_IDS,
   DELEGATION_WORKSPACE_READ_TOOL_IDS,
   DELEGATION_WORKSPACE_WRITE_TOOL_IDS,
   DELEGATION_WORKSPACE_CREATE_TOOL_IDS,
@@ -63,7 +62,6 @@ import {
   validationError,
   ApplicationError,
 } from '../../platform/errors.js';
-import { ensureRunContextPolicy } from '../../features/conversations/public.js';
 import { insertRoutingPolicy } from '../routing/routing-checkpoints.js';
 import { routingRuntimeOf } from '../routing/runtime-policy.js';
 import { acceptTargetContinuation } from './continuation/target.js';
@@ -73,11 +71,7 @@ import {
   readUserPreferences,
 } from '../../features/identity/public.js';
 import { withRunTransaction, type RunOwnership } from '../execution/driver/ownership.js';
-import {
-  resolveSelection,
-  bindRunSelection,
-  lockOwner,
-} from '../../features/model-providers/public.js';
+import { resolveSelection, lockOwner } from '../../features/model-providers/public.js';
 import {
   freezeFeishuBotDocxGrant,
   loadFeishuBotDocxConfiguration,
@@ -90,6 +84,13 @@ import { lockAdmittedSkill } from '../../features/skills/public.js';
 import { freezeRunWechat } from '../../features/bot-result-wechat/public.js';
 import { readWechatResultTask } from './wechat-result-request.js';
 import { webSearchEndpoints } from '../tools/web-search-client.js';
+import {
+  findBlockingRun,
+  handOffEvent,
+  insertChatEvent,
+  readChatEventHash,
+} from './event-inbox.js';
+import { initializeRun, policyForSelectedModel } from './initialize-run.js';
 
 const BUSINESS_MAX_ITERATIONS = 10;
 const BUSINESS_MAX_TOKENS = 8000;
@@ -193,6 +194,13 @@ export async function startConversationRun(
       ? { clarificationOfRunId: input.clarification_of_run_id }
       : {}),
   });
+  // Card binding affects routing eligibility but was absent from the legacy ledger.
+  const payloadHash =
+    input.card_ref === undefined
+      ? requestHash
+      : createHash('sha256')
+          .update(JSON.stringify([requestHash, input.card_ref]))
+          .digest('hex');
   const pool = requirePool(deps);
   const candidateRunId = randomUUID();
   const serverOwnedEligible =
@@ -207,8 +215,9 @@ export async function startConversationRun(
     }
   }
 
-  const replayOf = (existing: NonNullable<Awaited<ReturnType<typeof findIdempotency>>>) => {
-    if (existing.request_hash !== requestHash)
+  const replayOf = async (client: PoolClient, existing: IdempotencyRow) => {
+    const eventHash = await readChatEventHash(client, ownerId, existing.run_id);
+    if (eventHash === undefined ? existing.request_hash !== requestHash : eventHash !== payloadHash)
       throw stateConflict('idempotency key reused with a different body');
     return { conversationId: existing.conversation_id, runId: existing.run_id, context: null };
   };
@@ -223,7 +232,7 @@ export async function startConversationRun(
         JSON.stringify([ownerId, key]),
       ]);
       const existing = await findIdempotency(client, ownerId, key);
-      if (existing) return replayOf(existing);
+      if (existing) return replayOf(client, existing);
       if (serverOwnedEligible && !ownership)
         throw stateConflict('server-owned execution capacity unavailable');
       if (ownership) await ownership.assert(client, candidateRunId);
@@ -319,11 +328,22 @@ export async function startConversationRun(
          WHERE id=$1 AND anchor_received_at_utc IS NULL`,
         [conversation.id, receivedAtUtc, text.slice(0, 40)],
       );
-      const paused = await client.query(
-        "SELECT 1 FROM agent_runs WHERE owner_id=$1 AND conversation_id=$2 AND status='paused' LIMIT 1",
-        [ownerId, conversation.id],
+      const blocking = await findBlockingRun(
+        client,
+        ownerId,
+        conversation.id,
+        delegation ? 'delegated' : 'legacy-chat',
       );
-      if (paused.rowCount) throw stateConflict('conversation has a paused Run');
+      if (blocking) throw stateConflict(`conversation has a ${blocking} Run`);
+      // A reused idempotency key gets a new durable source identity after expiry.
+      const sourceKey = JSON.stringify([key, candidateRunId]);
+      const eventId = await insertChatEvent(
+        client,
+        ownerId,
+        conversation.id,
+        sourceKey,
+        payloadHash,
+      );
 
       const preferences = delegation ? await readUserPreferences(client, ownerId) : null;
       let confirmedTimezone = delegation
@@ -450,6 +470,16 @@ export async function startConversationRun(
         ];
       }
       allowlist = allowlist.filter((tool) => allowedTools.has(tool));
+      if (execution === 'harness' && delegation) {
+        allowlist = [
+          ...allowlist,
+          ...FOLLOWUP_TOOL_IDS.filter(
+            (tool) =>
+              allowedTools.has(tool) &&
+              (tool !== 'register_followup' || allowlist.includes('workspace_read')),
+          ),
+        ];
+      }
       if (execution === 'harness')
         allowlist = [...allowlist, ...R3_MEMORY_TOOL_IDS.filter((tool) => allowedTools.has(tool))];
       if (delegation && execution === 'harness' && allowedTools.has('learn_docs_search'))
@@ -472,6 +502,7 @@ export async function startConversationRun(
         const privateReadTools: Partial<Record<string, true>> = {
           list_tasks: true,
           get_task: true,
+          list_followups: true,
           read_brief_cards: true,
           get_user_prefs: true,
           read_run_observation: true,
@@ -565,17 +596,7 @@ export async function startConversationRun(
           : null;
       const modelContextPolicy =
         selected && deps.harness
-          ? {
-              ...deps.harness.contextPolicy,
-              model_window_tokens:
-                selected.context_window_tokens ?? deps.harness.contextPolicy.model_window_tokens,
-              completion_cap:
-                selected.max_output_tokens ?? deps.harness.contextPolicy.completion_cap,
-              model_binding: {
-                ...deps.harness.contextPolicy.model_binding,
-                model: selected.model_id,
-              },
-            }
+          ? policyForSelectedModel(deps.harness.contextPolicy, selected)
           : undefined;
       const compactCompletionCap = useR3Context
         ? Math.min(
@@ -634,9 +655,10 @@ export async function startConversationRun(
                 }
               : null,
             time_capabilities: {
-              elapsed_revision: (allowlist as readonly string[]).includes('create_reminder')
-                ? 'elapsed/1'
-                : null,
+              elapsed_revision:
+                allowlist.includes('create_reminder') || allowlist.includes('register_followup')
+                  ? 'elapsed/1'
+                  : null,
               wall_rules: deps.timeContext.available
                 ? {
                     ruleset_id: deps.timeContext.ruleset_id,
@@ -702,41 +724,31 @@ export async function startConversationRun(
             }
           : {}),
       };
-      await insertRun(client, {
-        runId,
-        ownerId,
-        conversationId: conversation.id,
-        agentRevision: AGENT_REVISION,
-        mode,
-        maxIterations,
-        maxTokens,
-        execution,
-        allowlist,
-        frozenContext,
-        inputMessageId: userMessageId,
-      });
+      const { r3Context, contextPolicy } = await initializeRun(
+        client,
+        {
+          runId,
+          ownerId,
+          conversationId: conversation.id,
+          mode,
+          maxIterations,
+          maxTokens,
+          execution,
+          allowlist,
+          frozenContext,
+          inputMessageId: userMessageId,
+        },
+        {
+          attemptId,
+          leaseToken: ownership?.token,
+          selected: selected ?? undefined,
+          modelContextPolicy,
+          freezeChatHistory: useR3Context,
+          ...(wechatTask === null ? {} : { executionInputText }),
+        },
+      );
       if (wechatTask !== null)
         await freezeRunWechat(client, { ownerId, runId, botName: bot.config.name });
-      const r3Context = useR3Context
-        ? await freezeR3Context(client, {
-            ownerId,
-            conversationId: conversation.id,
-            runId,
-            userMessageId,
-            ...(wechatTask === null ? {} : { executionInputText }),
-          })
-        : undefined;
-      if (selected) await bindRunSelection(client, ownerId, runId, selected);
-      const contextPolicy = modelContextPolicy
-        ? await ensureRunContextPolicy(client, ownerId, runId, modelContextPolicy)
-        : undefined;
-      await insertAttempt(client, {
-        attemptId,
-        ownerId,
-        runId,
-        attemptNo: 1,
-        ...(ownership ? { leaseToken: ownership.token } : {}),
-      });
       const routingPolicy =
         execution === 'harness' && !feishuDocx && !skill && !browserRead && !browserSearch
           ? routingRuntimeOf(deps).policy()
@@ -756,6 +768,7 @@ export async function startConversationRun(
         runId,
         userMessageId,
       });
+      await handOffEvent(client, eventId, runId);
       const runContext: RunContext = {
         ownerId,
         conversationId: conversation.id,
@@ -830,10 +843,11 @@ export async function startConversationRun(
       const existing = await withTransaction(pool, async (client) => {
         if (!(await isActiveOwner(client, ownerId, { lock: 'share' })))
           throw forbidden('owner authorization revoked');
-        return findIdempotency(client, ownerId, key);
+        const binding = await findIdempotency(client, ownerId, key);
+        return binding ? replayOf(client, binding) : null;
       });
       if (!existing) throw err;
-      started = replayOf(existing);
+      started = existing;
     } else {
       throw err;
     }

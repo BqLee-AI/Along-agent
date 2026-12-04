@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
-import { DeploymentDatabase } from '../local/database.mjs';
+import { deployment } from './fixtures/deployment-database.js';
 import { copyMigrationsThrough } from './fixtures/migrations.js';
 
 const connectionString = process.env.DATABASE_URL;
@@ -26,21 +26,6 @@ databaseTests('0042 personal Bot cutover against isolated PG16', () => {
     await admin.end();
     if (directory) await rm(directory, { recursive: true, force: true });
   });
-
-  async function deployment(
-    url: string,
-    action: (database: DeploymentDatabase) => Promise<void>,
-    migrationsDirectory?: string,
-  ) {
-    const database = new DeploymentDatabase({ connectionString: url, migrationsDirectory });
-    try {
-      await database.connect();
-      await database.acquireLease();
-      await action(database);
-    } finally {
-      await database.close();
-    }
-  }
 
   it('refuses untreated history, preserves retained sources and cleans only selected terminal facts', async () => {
     const name = `along_bot_cutover_${randomUUID().replaceAll('-', '')}`;
@@ -191,8 +176,8 @@ databaseTests('0042 personal Bot cutover against isolated PG16', () => {
       }
 
       await deployment(url, async (database) => {
-        expect((await database.upgrade()).version).toBe('0052');
-        expect((await database.initialize()).version).toBe('0052');
+        expect((await database.upgrade()).version).toBe('0055');
+        expect((await database.initialize()).version).toBe('0055');
       });
       const drift = new pg.Client({ connectionString: url });
       await drift.connect();

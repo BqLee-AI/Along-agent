@@ -31,6 +31,14 @@ export interface RunRow {
   waiting_approval_id: string | null;
   goal_result: GoalResult | null;
 }
+export interface FollowupRunScope {
+  eventId: string;
+  followupId: string;
+  workspaceId: string;
+  path: string;
+  condition: string;
+}
+
 export interface FrozenContext {
   personalBot?: RunContext['personalBot'];
   executionInputText?: string;
@@ -56,6 +64,7 @@ export interface FrozenContext {
   autoCompactPolicy?: AutoCompactPolicy;
   compactCompletionCap?: number;
   trustedExecutionContext?: TrustedExecutionContext;
+  followup?: FollowupRunScope;
 }
 export interface LockedRun {
   run: RunRow;

@@ -3,6 +3,7 @@ import { createPool } from '../db/pool.js';
 import type { AppDeps } from '../http/contracts.js';
 import { serve } from '../http/server.js';
 import { createRunDriver, type RunDriver } from '../agent/execution/driver/driver.js';
+import { runFollowupTick } from '../worker/followups.js';
 import { loadHarnessServices } from './harness-services.js';
 import { createRoutingRuntime } from '../agent/routing/index.js';
 import { conversationMemorySources } from '../features/conversations/public.js';
@@ -50,8 +51,17 @@ export async function startApplication(): Promise<Application> {
   }
 
   try {
+    const registry = await loadWorkspaceRegistry();
+    const timeContext = loadTimeContext(process.env.TZDB_VERSION);
+    driver = pool ? createRunDriver(pool) : undefined;
+    const runtime = {
+      pool,
+      timeContext,
+      runDriver: driver,
+      harness: loadHarnessServices(),
+      modelTransport: createUserModelTransport,
+    };
     if (role === 'api' || role === 'all') {
-      const registry = await loadWorkspaceRegistry();
       console.info(
         'Workspace registry:',
         registry.state,
@@ -60,14 +70,9 @@ export async function startApplication(): Promise<Application> {
         'rejected:',
         registry.rejected,
       );
-      driver = pool ? createRunDriver(pool) : undefined;
       const deps: AppDeps = {
-        pool,
-        harness: loadHarnessServices(),
-        modelTransport: createUserModelTransport,
+        ...runtime,
         routing: createRoutingRuntime(),
-        runDriver: driver,
-        timeContext: loadTimeContext(process.env.TZDB_VERSION),
         ...(pool
           ? {
               accountService: createConfiguredAccountService(pool),
@@ -79,7 +84,11 @@ export async function startApplication(): Promise<Application> {
       server = serve({ port: Number(process.env.PORT ?? 3000), deps });
     }
     if (role === 'worker' || role === 'all')
-      worker = startWorkerLoop({ pool, timeContext: loadTimeContext(process.env.TZDB_VERSION) });
+      worker = startWorkerLoop({
+        pool,
+        timeContext,
+        runFollowups: (reportError) => runFollowupTick(runtime, reportError),
+      });
     return { role, stop };
   } catch (error) {
     await stop();

@@ -19,6 +19,7 @@ import { createLocalInAppProvider } from '../features/notifications/public.js';
 import { runIdentityMailTick } from '../features/identity/public.js';
 import { runNewsTick } from '../features/news-briefings/worker.js';
 import type { TimeContext } from '../features/time/public.js';
+import { FOLLOWUP_POLL_INTERVAL_MS } from './followups.js';
 
 const schedulerTicks = channel('along.scheduler.tick');
 
@@ -28,6 +29,7 @@ export interface WorkerLoopOptions {
   workerId?: string;
   onError?: (phase: string, err: unknown) => void;
   timeContext?: TimeContext;
+  runFollowups?: (reportError: (error: unknown) => void) => Promise<void>;
 }
 
 export interface WorkerLoopHandle {
@@ -50,6 +52,7 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
   let activeMailTick: Promise<void> | null = null;
   let activeNewsTick: Promise<void> | null = null;
   let activeWechatTick: Promise<void> | null = null;
+  let activeFollowups: Promise<void> | null = null;
   let stopped = false;
   let stopping: Promise<void> | null = null;
 
@@ -112,14 +115,38 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
     }
   }, intervalMs);
 
+  const { runFollowups } = options;
+  function reportFollowupError(error: unknown): void {
+    if (options.onError) options.onError('followups', error);
+    else console.error('[worker] phase failed: followups', error);
+  }
+  const followupTimer =
+    pool && runFollowups
+      ? setInterval(() => {
+          if (activeFollowups || stopped) return;
+          activeFollowups = runFollowups(reportFollowupError)
+            .catch(reportFollowupError)
+            .finally(() => {
+              activeFollowups = null;
+            });
+        }, FOLLOWUP_POLL_INTERVAL_MS)
+      : undefined;
+
   return {
     stop: () => {
       if (!stopping) {
         stopped = true;
         clearInterval(timer);
+        clearInterval(followupTimer);
         stopping = (async () => {
           try {
-            await Promise.all([activeTick, activeMailTick, activeNewsTick, activeWechatTick]);
+            await Promise.all([
+              activeTick,
+              activeMailTick,
+              activeNewsTick,
+              activeWechatTick,
+              activeFollowups,
+            ]);
           } finally {
             await receivePool?.end();
           }

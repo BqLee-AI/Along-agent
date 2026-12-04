@@ -4,7 +4,7 @@ import { copyFile, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
-import { DeploymentDatabase } from '../local/database.mjs';
+import { deployment, sql } from './fixtures/deployment-database.js';
 import { copyMigrationsThrough } from './fixtures/migrations.js';
 
 const connectionString = process.env.DATABASE_URL;
@@ -26,34 +26,6 @@ databaseTests('direct reminder source schema admission against PG16', () => {
       await action(url.toString());
     } finally {
       await admin.query(`DROP DATABASE "${name}"`);
-    }
-  }
-
-  async function deployment(
-    url: string,
-    action: (database: DeploymentDatabase) => Promise<void>,
-    migrationsDirectory?: string,
-  ) {
-    const database = new DeploymentDatabase({
-      connectionString: url,
-      ...(migrationsDirectory ? { migrationsDirectory } : {}),
-    });
-    try {
-      await database.connect();
-      await database.acquireLease();
-      await action(database);
-    } finally {
-      await database.close();
-    }
-  }
-
-  async function sql(url: string, action: (client: pg.Client) => Promise<void>) {
-    const client = new pg.Client({ connectionString: url });
-    try {
-      await client.connect();
-      await action(client);
-    } finally {
-      await client.end();
     }
   }
 
@@ -151,7 +123,7 @@ databaseTests('direct reminder source schema admission against PG16', () => {
           await expect(database.initialize()).rejects.toMatchObject({
             code: 'explicit_upgrade_required',
           });
-          expect((await database.upgrade()).version).toBe('0052');
+          expect((await database.upgrade()).version).toBe('0055');
         });
         await sql(url, async (client) => {
           expect(
@@ -211,8 +183,8 @@ databaseTests('direct reminder source schema admission against PG16', () => {
           }
         });
         await deployment(url, async (database) => {
-          expect(await database.classify()).toMatchObject({ kind: 'supported', version: '0052' });
-          expect((await database.initialize()).version).toBe('0052');
+          expect(await database.classify()).toMatchObject({ kind: 'supported', version: '0055' });
+          expect((await database.initialize()).version).toBe('0055');
         });
       });
     } finally {
@@ -253,7 +225,7 @@ databaseTests('direct reminder source schema admission against PG16', () => {
             version: '0023',
             reason: 'explicit_upgrade_required',
           });
-          expect((await database.upgrade()).version).toBe('0052');
+          expect((await database.upgrade()).version).toBe('0055');
         });
         await sql(url, async (client) => {
           expect(
@@ -520,7 +492,7 @@ databaseTests('direct reminder source schema admission against PG16', () => {
   it('enforces source cardinality, real invocation references and uniqueness on inserts and source updates', async () => {
     await isolated(async (url) => {
       await deployment(url, async (database) => {
-        expect((await database.initialize()).version).toBe('0052');
+        expect((await database.initialize()).version).toBe('0055');
       });
       await sql(url, async (client) => {
         const ownerId = randomUUID();
@@ -683,7 +655,7 @@ databaseTests('direct reminder source schema admission against PG16', () => {
     async (_name, mutation) => {
       await isolated(async (url) => {
         await deployment(url, async (database) => {
-          expect((await database.initialize()).version).toBe('0052');
+          expect((await database.initialize()).version).toBe('0055');
         });
         const snapshot = `SELECT jsonb_build_object(
         'ledger',(SELECT jsonb_agg(to_jsonb(m) ORDER BY version) FROM schema_migrations m),

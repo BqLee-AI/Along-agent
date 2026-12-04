@@ -6,6 +6,7 @@ import { invokeTool, reserveToolInvocation } from '../../tools/gateway.js';
 import { readRunInvocationStates } from '../../tools/invocations/run-state.js';
 import type { ToolPayload } from '../../tools/contracts.js';
 import { appendEvent } from '../../../features/conversations/public.js';
+import { DelegatedWorkspaceReadInputSchema } from '../../tools/schemas.js';
 import { routingIdentity } from '../../routing/routing-checkpoints.js';
 import { formLearnQuery } from './learn-query.js';
 import {
@@ -82,6 +83,16 @@ export function createToolHandlers(
       throw forbidden('rejected approval cannot authorize another action');
     if (!context.allowlist.includes(request.tool_id))
       throw forbidden('tool outside frozen Run grant');
+    if (context.followup) {
+      const args = DelegatedWorkspaceReadInputSchema.safeParse(request.args);
+      if (
+        request.tool_id !== 'workspace_read' ||
+        !args.success ||
+        args.data.workspace_id !== context.followup.workspaceId ||
+        args.data.path !== context.followup.path
+      )
+        throw forbidden('tool target outside scheduled followup');
+    }
     if (
       attemptState.routingDecision?.payload.decision === 'direct' &&
       (request.call_key !== 'harness/1' ||

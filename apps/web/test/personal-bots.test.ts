@@ -354,6 +354,7 @@ describe('Bot navigation and settings over the Web proxy', () => {
         if (pathname === '/api/v1/model-providers')
           return ok({ items: [], default_selection: null });
         if (pathname === '/api/v1/workspaces') return ok({ items: [] });
+        if (pathname === '/api/v1/followup-notices') return ok({ notices: [] });
         if (pathname === '/api/v1/skills' || pathname === `/api/v1/bots/${a}/skills`)
           return ok(empty);
         if (pathname === '/api/v1/bots') {
@@ -420,6 +421,7 @@ describe('Bot navigation and settings over the Web proxy', () => {
                 children: createElement(AppTheme, {
                   initialMode: 'light',
                   children: createElement(AppShell, {
+                    ownerId: switchedAccount ? a : me.user.id,
                     displayName: 'Owner',
                     userAvatar: null,
                     children: pathname === '/profile' ? createElement(AssistantScreen) : null,
@@ -455,6 +457,7 @@ describe('Bot navigation and settings over the Web proxy', () => {
       }
 
       await act(async () => render(profile));
+      expect(container.querySelector('header button')?.textContent).toContain('复查通知');
       expect(listReads).toBe(1);
       expect(sidebarBot()?.querySelector('img')?.getAttribute('src')).toBe(smallJpegAvatar);
       expect(workspaceBot()?.querySelector('img')?.getAttribute('src')).toBe(smallJpegAvatar);
@@ -495,6 +498,7 @@ describe('Bot navigation and settings over the Web proxy', () => {
       expect(listReads).toBe(2);
 
       await act(async () => render('/login'));
+      expect(container.textContent).not.toContain('复查通知');
       switchedAccount = true;
       await act(async () => render('/profile'));
       expect(listReads).toBe(3);

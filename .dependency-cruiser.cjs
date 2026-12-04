@@ -27,6 +27,7 @@ const featureAdapters = exactPaths([
   ...conversationAdapters,
   'apps/api/src/features/bots/controller.ts',
   'apps/api/src/features/brief/controller.ts',
+  'apps/api/src/features/followups/controller.ts',
   'apps/api/src/features/identity/account/controller.ts',
   'apps/api/src/features/memory/controller.ts',
   'apps/api/src/features/news-briefings/controller.ts',

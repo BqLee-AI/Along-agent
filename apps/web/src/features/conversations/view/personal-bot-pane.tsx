@@ -23,6 +23,7 @@ import {
   type ConversationHistoryResource,
 } from '../viewmodel/use-conversation-history';
 import { ConversationHistory } from './conversation-history';
+import { ConversationFollowups } from './conversation-followups';
 import ConversationPane from './conversation-pane';
 import { ConversationSidebar } from './conversation-sidebar';
 import { PersonalBotSettings } from './personal-bot-settings';
@@ -420,6 +421,13 @@ function BotConversations({
           <div className={sidebar ? 'contents lg:hidden' : 'contents'}>
             <ConversationHistory history={history} />
           </div>
+          {conversationId && (
+            <ConversationFollowups
+              key={conversationId}
+              conversationId={conversationId}
+              triggerClass={actionClass}
+            />
+          )}
           {conversationId ? (
             <button
               type="button"

@@ -1,0 +1,234 @@
+{
+  "version": "0053",
+  "tables": ["agent_event_inbox"],
+  "columns": [
+    {
+      "table": "agent_event_inbox",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": "gen_random_uuid()"
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "conversation_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "source",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "source_key",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "payload_hash",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "run_id",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "created_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "clock_timestamp()"
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "handed_off_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "rejected_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "rejection_reason",
+      "type": "text",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "constraints": [
+    {
+      "table": "conversations",
+      "name": "conversations_inbox_owner_key",
+      "type": "u",
+      "columns": ["id", "owner_id"]
+    },
+    {
+      "table": "agent_runs",
+      "name": "agent_runs_inbox_scope_key",
+      "type": "u",
+      "columns": ["id", "owner_id", "conversation_id"]
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "agent_event_inbox_pkey",
+      "type": "p",
+      "columns": ["id"]
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "agent_event_inbox_run_id_key",
+      "type": "u",
+      "columns": ["run_id"]
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "agent_event_inbox_owner_id_source_source_key_key",
+      "type": "u",
+      "columns": ["owner_id", "source", "source_key"]
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "agent_event_inbox_conversation_id_owner_id_fkey",
+      "type": "f",
+      "columns": ["conversation_id", "owner_id"],
+      "target": "conversations",
+      "target_columns": ["id", "owner_id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "agent_event_inbox_run_id_owner_id_conversation_id_fkey",
+      "type": "f",
+      "columns": ["run_id", "owner_id", "conversation_id"],
+      "target": "agent_runs",
+      "target_columns": ["id", "owner_id", "conversation_id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "agent_event_inbox_source_check",
+      "type": "c",
+      "columns": ["source"],
+      "expression": "(source = ANY (ARRAY['chat'::text, 'followup'::text]))"
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "agent_event_inbox_payload_hash_check",
+      "type": "c",
+      "columns": ["payload_hash"],
+      "expression": "(payload_hash ~ '^[a-f0-9]{64}$'::text)"
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "agent_event_inbox_check",
+      "type": "c",
+      "columns": ["run_id", "handed_off_at"],
+      "expression": "((run_id IS NULL) = (handed_off_at IS NULL))"
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "agent_event_inbox_check1",
+      "type": "c",
+      "columns": ["rejected_at", "rejection_reason"],
+      "expression": "((rejected_at IS NULL) = (rejection_reason IS NULL))"
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "agent_event_inbox_check2",
+      "type": "c",
+      "columns": ["run_id", "rejected_at"],
+      "expression": "((run_id IS NULL) OR (rejected_at IS NULL))"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "conversations",
+      "name": "conversations_inbox_owner_key",
+      "method": "btree",
+      "unique": true,
+      "keys": ["id", "owner_id"],
+      "predicate": null,
+      "options": [0, 0],
+      "plain": true
+    },
+    {
+      "table": "agent_runs",
+      "name": "agent_runs_inbox_scope_key",
+      "method": "btree",
+      "unique": true,
+      "keys": ["id", "owner_id", "conversation_id"],
+      "predicate": null,
+      "options": [0, 0, 0],
+      "plain": true
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "agent_event_inbox_pkey",
+      "method": "btree",
+      "unique": true,
+      "keys": ["id"],
+      "predicate": null,
+      "options": [0],
+      "plain": true
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "agent_event_inbox_run_id_key",
+      "method": "btree",
+      "unique": true,
+      "keys": ["run_id"],
+      "predicate": null,
+      "options": [0],
+      "plain": true
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "agent_event_inbox_owner_id_source_source_key_key",
+      "method": "btree",
+      "unique": true,
+      "keys": ["owner_id", "source", "source_key"],
+      "predicate": null,
+      "options": [0, 0, 0],
+      "plain": true
+    },
+    {
+      "table": "agent_event_inbox",
+      "name": "agent_event_inbox_pending",
+      "method": "btree",
+      "unique": false,
+      "keys": ["source", "created_at", "id"],
+      "predicate": "((run_id IS NULL) AND (rejected_at IS NULL))",
+      "options": [0, 0, 0],
+      "plain": true
+    }
+  ]
+}

@@ -1,0 +1,247 @@
+{
+  "version": "0055",
+  "tables": ["agent_followup_results", "agent_followup_notices"],
+  "columns": [
+    {
+      "table": "agent_followup_results",
+      "name": "followup_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "agent_followup_results",
+      "name": "run_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "agent_followup_results",
+      "name": "outcome",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "agent_followup_results",
+      "name": "reason",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "agent_followup_results",
+      "name": "read_invocation_id",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "agent_followup_results",
+      "name": "delivery_status",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "agent_followup_results",
+      "name": "delivery_reason",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "agent_followup_results",
+      "name": "recorded_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "clock_timestamp()"
+    },
+    {
+      "table": "agent_followup_notices",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": "gen_random_uuid()"
+    },
+    {
+      "table": "agent_followup_notices",
+      "name": "followup_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "agent_followup_notices",
+      "name": "accepted_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "clock_timestamp()"
+    }
+  ],
+  "constraints": [
+    {
+      "table": "agent_followup_results",
+      "name": "agent_followup_results_pkey",
+      "type": "p",
+      "columns": ["followup_id"]
+    },
+    {
+      "table": "agent_followup_results",
+      "name": "agent_followup_results_run_id_key",
+      "type": "u",
+      "columns": ["run_id"]
+    },
+    {
+      "table": "agent_followup_results",
+      "name": "agent_followup_results_followup_id_fkey",
+      "type": "f",
+      "columns": ["followup_id"],
+      "target": "agent_followups",
+      "target_columns": ["id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "agent_followup_results",
+      "name": "agent_followup_results_run_id_fkey",
+      "type": "f",
+      "columns": ["run_id"],
+      "target": "agent_event_inbox",
+      "target_columns": ["run_id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "agent_followup_results",
+      "name": "agent_followup_results_read_invocation_id_fkey",
+      "type": "f",
+      "columns": ["read_invocation_id"],
+      "target": "tool_invocations",
+      "target_columns": ["invocation_id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "agent_followup_results",
+      "name": "agent_followup_results_outcome_check",
+      "type": "c",
+      "columns": ["outcome"],
+      "expression": "(outcome = ANY (ARRAY['condition_met'::text, 'condition_not_met'::text, 'needs_input'::text, 'failed'::text]))"
+    },
+    {
+      "table": "agent_followup_results",
+      "name": "agent_followup_results_delivery_status_check",
+      "type": "c",
+      "columns": ["delivery_status"],
+      "expression": "(delivery_status = ANY (ARRAY['pending'::text, 'unknown'::text, 'accepted'::text]))"
+    },
+    {
+      "table": "agent_followup_results",
+      "name": "agent_followup_results_check",
+      "type": "c",
+      "columns": ["outcome", "read_invocation_id"],
+      "expression": "((outcome = ANY (ARRAY['condition_met'::text, 'condition_not_met'::text])) = (read_invocation_id IS NOT NULL))"
+    },
+    {
+      "table": "agent_followup_results",
+      "name": "agent_followup_results_check1",
+      "type": "c",
+      "columns": ["read_invocation_id", "reason"],
+      "expression": "((read_invocation_id IS NULL) = (reason IS NOT NULL))"
+    },
+    {
+      "table": "agent_followup_results",
+      "name": "agent_followup_results_check2",
+      "type": "c",
+      "columns": ["delivery_status", "outcome"],
+      "expression": "((delivery_status IS NULL) OR (outcome = 'condition_met'::text))"
+    },
+    {
+      "table": "agent_followup_results",
+      "name": "agent_followup_results_check3",
+      "type": "c",
+      "columns": ["delivery_reason", "outcome", "delivery_status"],
+      "expression": "((delivery_reason IS NULL) OR ((outcome = 'condition_met'::text) AND (delivery_status IS NULL)))"
+    },
+    {
+      "table": "agent_followup_notices",
+      "name": "agent_followup_notices_pkey",
+      "type": "p",
+      "columns": ["id"]
+    },
+    {
+      "table": "agent_followup_notices",
+      "name": "agent_followup_notices_followup_id_key",
+      "type": "u",
+      "columns": ["followup_id"]
+    },
+    {
+      "table": "agent_followup_notices",
+      "name": "agent_followup_notices_followup_id_fkey",
+      "type": "f",
+      "columns": ["followup_id"],
+      "target": "agent_followup_results",
+      "target_columns": ["followup_id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "agent_followup_results",
+      "name": "agent_followup_results_pkey",
+      "method": "btree",
+      "unique": true,
+      "keys": ["followup_id"],
+      "predicate": null,
+      "options": [0],
+      "plain": true
+    },
+    {
+      "table": "agent_followup_results",
+      "name": "agent_followup_results_run_id_key",
+      "method": "btree",
+      "unique": true,
+      "keys": ["run_id"],
+      "predicate": null,
+      "options": [0],
+      "plain": true
+    },
+    {
+      "table": "agent_followup_notices",
+      "name": "agent_followup_notices_pkey",
+      "method": "btree",
+      "unique": true,
+      "keys": ["id"],
+      "predicate": null,
+      "options": [0],
+      "plain": true
+    },
+    {
+      "table": "agent_followup_notices",
+      "name": "agent_followup_notices_followup_id_key",
+      "method": "btree",
+      "unique": true,
+      "keys": ["followup_id"],
+      "predicate": null,
+      "options": [0],
+      "plain": true
+    },
+    {
+      "table": "agent_followup_results",
+      "name": "agent_followup_results_pending",
+      "method": "btree",
+      "unique": false,
+      "keys": ["recorded_at", "followup_id"],
+      "predicate": "(delivery_status = 'pending'::text)",
+      "options": [0, 0],
+      "plain": true
+    }
+  ]
+}

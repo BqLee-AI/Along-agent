@@ -39,7 +39,16 @@ func callWorkerPhase(socketPath: String, phase: String, workerId: String): Bool 
     try {
         let request = HttpRequestBuilder().post().url("http://localhost/worker/" + phase)
             .header("x-request-id", workerId + ":" + phase).header("x-worker-id", workerId).build()
-        return client.send(request).status == 204
+        let response = client.send(request)
+        if (response.status != 204 || response.headers.getFirst("x-request-id") != Some(workerId + ":" + phase)) {
+            return false
+        }
+        if (let Some(handoffs) <- response.headers.getFirst("x-native-handoffs")) {
+            for (native in handoffs.split(",")) {
+                spawn { driveNativeRun(socketPath, workerId + ":" + phase, native) }
+            }
+        }
+        return true
     } catch (_: Exception) {
         return false
     } finally {

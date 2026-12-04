@@ -4,7 +4,7 @@ package along_host
 // adapter applies the existing method, path validation and error precedence.
 func isProductPath(path: String): Bool {
     match (path) {
-        case "/api/v1/brief" | "/api/v1/workspaces" |
+        case "/api/v1/brief" | "/api/v1/workspaces" | "/api/v1/followup-notices" |
              "/api/v1/model-providers/actions/summarize-notes" => true
         case _ =>
             for (base in ["/api/v1/approvals", "/api/v1/document-approvals", "/api/v1/tasks",

@@ -312,7 +312,70 @@ export const BrowserSearchPublicWebPayloadSchema = z
   .strict();
 export type BrowserSearchPublicWebPayload = z.infer<typeof BrowserSearchPublicWebPayloadSchema>;
 
+const followupReceipt = {
+  followup_id: uuid,
+  due_at: z.string().datetime({ precision: 0 }),
+  expires_at: z.string().datetime({ precision: 0 }),
+};
+const followupView = z
+  .object({
+    ...followupReceipt,
+    status: z.enum([
+      'scheduled',
+      'queued',
+      'expired',
+      'rejected',
+      'running',
+      'paused',
+      'suspended_approval',
+      'done',
+      'failed',
+      'cancelled',
+    ]),
+    reason: small.nullable(),
+    run_id: uuid.nullable(),
+    path: z.string().min(1).max(2048),
+    condition: z.string().min(1).max(1000),
+    outcome: z.enum(['condition_met', 'condition_not_met', 'needs_input', 'failed']).nullable(),
+    delivery_status: z.enum(['pending', 'unknown', 'accepted']).nullable(),
+    receipt_id: reference.nullable(),
+  })
+  .strict();
+const validFollowupDelivery = (row: z.infer<typeof followupView>) =>
+  (row.delivery_status === null || row.outcome === 'condition_met') &&
+  (row.delivery_status === 'accepted' ? row.receipt_id !== null : row.receipt_id === null);
+export const FollowupViewSchema = followupView.refine(validFollowupDelivery);
+const followupRegistered = z
+  .object({ kind: z.literal('followup_registered'), ...followupReceipt })
+  .strict();
+const followupListed = z
+  .object({
+    kind: z.literal('followups_listed'),
+    followups: z.array(FollowupViewSchema).max(20),
+    next_cursor: uuid.nullable(),
+  })
+  .strict();
+const followupCancelled = z
+  .object({
+    kind: z.literal('followup_cancelled'),
+    followup: followupView.extend({
+      status: z.literal('cancelled'),
+      run_id: z.null(),
+      outcome: z.null(),
+      delivery_status: z.null(),
+      receipt_id: z.null(),
+    }),
+  })
+  .strict();
+export type FollowupRegisteredPayload = z.infer<typeof followupRegistered>;
+export type FollowupListedPayload = z.infer<typeof followupListed>;
+export type FollowupCancelledPayload = z.infer<typeof followupCancelled>;
+export { followupListed as FollowupPageSchema };
+
 export const HarnessToolPayloadSchema = z.union([
+  followupRegistered,
+  followupListed,
+  followupCancelled,
   z
     .object({
       kind: z.literal('approval'),

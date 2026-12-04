@@ -1131,6 +1131,94 @@ test('legacy start cannot advertise the delegation-only create_reminder capabili
   ).toEqual([]);
 });
 
+test('native carries follow-up registration, listing and cancellation receipts through chat', async () => {
+  const followupId = randomUUID();
+  const document = 'reports/budget.md';
+  const condition = '预算有缺项';
+  const registration = {
+    workspace_id: 'reports',
+    path: document,
+    condition,
+    raw_time_text: '明天上午9点',
+  };
+  const receipt = {
+    followup_id: followupId,
+    due_at: '2026-11-03T01:00:00Z',
+    expires_at: '2026-11-04T01:00:00Z',
+  };
+  const entry = {
+    ...receipt,
+    path: document,
+    condition,
+    status: 'scheduled',
+    reason: null,
+    run_id: null,
+    outcome: null,
+    delivery_status: null,
+    receipt_id: null,
+  };
+  const names = ['register_followup', 'list_followups', 'cancel_followup', 'workspace_read'];
+  let cancelRef = '';
+  const requests = await nativeCase({
+    start: {
+      trusted_context: {
+        ...trusted,
+        workspaces: [
+          {
+            workspace_id: 'reports',
+            label: 'Reports',
+            readable_paths: [document],
+            writable_paths: [],
+          },
+        ],
+      },
+      tools: names.map((name) => ({
+        name,
+        description: name,
+        risk: 'low',
+        parameters: { type: 'object', properties: {} },
+      })),
+    },
+    model: (request, index) => {
+      if (index === 0) return call('register_followup', registration);
+      const messages = request.messages as { role: string; content: string }[];
+      if (index === 1) {
+        expect(
+          messages.some((m) => m.role === 'tool' && m.content.includes(receipt.expires_at)),
+        ).toBe(true);
+        return call('list_followups', {});
+      }
+      if (index === 2) {
+        expect(messages.some((m) => m.role === 'tool' && m.content.includes(condition))).toBe(true);
+        return call('cancel_followup', { followup_id: followupId });
+      }
+      expect(
+        messages.some((m) => m.role === 'tool' && m.content.includes('cancelled_by_owner')),
+      ).toBe(true);
+      return call('finish_goal', goal([cancelRef]));
+    },
+    invoke: (request) => {
+      let result: unknown;
+      if (request.tool_id === 'register_followup')
+        result = { kind: 'followup_registered', ...receipt };
+      else if (request.tool_id === 'list_followups')
+        result = { kind: 'followups_listed', followups: [entry], next_cursor: null };
+      else {
+        expect(request.tool_id).toBe('cancel_followup');
+        cancelRef = request.invocation_id as string;
+        result = {
+          kind: 'followup_cancelled',
+          followup: { ...entry, status: 'cancelled', reason: 'cancelled_by_owner' },
+        };
+      }
+      return { status: 'ok', invocationId: request.invocation_id, replayed: false, result };
+    },
+  });
+  expect(
+    requests.filter((request) => request.type === 'invoke').map((request) => request.tool_id),
+  ).toEqual(names.slice(0, 3));
+});
+
 const taskTools = [
   {
     name: 'list_tasks',

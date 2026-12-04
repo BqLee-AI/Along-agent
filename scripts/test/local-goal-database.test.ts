@@ -4,7 +4,7 @@ import { copyFile, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
-import { DeploymentDatabase } from '../local/database.mjs';
+import { deployment, sql } from './fixtures/deployment-database.js';
 import { copyMigrationsThrough } from './fixtures/migrations.js';
 
 const connectionString = process.env.DATABASE_URL;
@@ -26,34 +26,6 @@ databaseTests('trusted goal schema lifecycle admission against PG16', () => {
       await action(url.toString());
     } finally {
       await admin.query(`DROP DATABASE "${name}"`);
-    }
-  }
-
-  async function deployment(
-    url: string,
-    action: (database: DeploymentDatabase) => Promise<void>,
-    migrationsDirectory?: string,
-  ) {
-    const database = new DeploymentDatabase({
-      connectionString: url,
-      ...(migrationsDirectory ? { migrationsDirectory } : {}),
-    });
-    try {
-      await database.connect();
-      await database.acquireLease();
-      await action(database);
-    } finally {
-      await database.close();
-    }
-  }
-
-  async function sql(url: string, action: (client: pg.Client) => Promise<void>) {
-    const client = new pg.Client({ connectionString: url });
-    try {
-      await client.connect();
-      await action(client);
-    } finally {
-      await client.end();
     }
   }
 
@@ -242,7 +214,7 @@ databaseTests('trusted goal schema lifecycle admission against PG16', () => {
   it('requires true delegated terminal facts rather than SQL NULL from missing legacy or goal keys', async () => {
     await isolated(async (url) => {
       await deployment(url, async (database) => {
-        expect((await database.initialize()).version).toBe('0052');
+        expect((await database.initialize()).version).toBe('0055');
       });
       await sql(url, async (client) => {
         const ownerId = randomUUID();
@@ -404,7 +376,7 @@ databaseTests('trusted goal schema lifecycle admission against PG16', () => {
     async (_name, mutation) => {
       await isolated(async (url) => {
         await deployment(url, async (database) => {
-          expect((await database.initialize()).version).toBe('0052');
+          expect((await database.initialize()).version).toBe('0055');
         });
         await sql(url, async (client) => {
           await client.query(mutation);
@@ -453,7 +425,7 @@ databaseTests('trusted goal schema lifecycle admission against PG16', () => {
     async (_name, mutation) => {
       await isolated(async (url) => {
         await deployment(url, async (database) => {
-          expect((await database.initialize()).version).toBe('0052');
+          expect((await database.initialize()).version).toBe('0055');
         });
         let before: unknown;
         const snapshot = `SELECT jsonb_build_object(

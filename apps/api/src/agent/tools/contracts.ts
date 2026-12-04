@@ -7,6 +7,11 @@ import type {
   LearnDocsSearchPayload,
 } from '@along/contracts';
 import type {
+  FollowupRegisteredPayload,
+  FollowupListedPayload,
+  FollowupCancelledPayload,
+} from '@along/contracts';
+import type {
   WorkspaceGrant,
   WorkspaceResult,
   DocumentApprovalReceipt,
@@ -56,9 +61,15 @@ export const DELEGATION_TOOL_IDS = [
   'read_run_observation',
 ] as const;
 export const TOOL_IDS = [...BUSINESS_TOOL_IDS, ...WORKSPACE_TOOL_IDS, ...CONTEXT_TOOL_IDS] as const;
+export const FOLLOWUP_TOOL_IDS = [
+  'register_followup',
+  'list_followups',
+  'cancel_followup',
+] as const;
 export type ToolId =
   | (typeof TOOL_IDS)[number]
   | (typeof DELEGATION_TOOL_IDS)[number]
+  | (typeof FOLLOWUP_TOOL_IDS)[number]
   | (typeof DELEGATION_WORKSPACE_WRITE_TOOL_IDS)[number]
   | (typeof DELEGATION_WORKSPACE_CREATE_TOOL_IDS)[number]
   | (typeof R3_MEMORY_TOOL_IDS)[number]
@@ -248,6 +259,9 @@ export type ToolPayload =
   | ListTasksPayload
   | TaskDetailPayload
   | ReminderCancelledPayload
+  | FollowupRegisteredPayload
+  | FollowupListedPayload
+  | FollowupCancelledPayload
   | BriefPayload
   | PrefsPayload
   | TimezoneSettingPayload

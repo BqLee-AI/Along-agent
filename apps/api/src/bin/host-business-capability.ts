@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ThreadEvent } from '@along/stream-protocol';
 import type { ConversationDeps } from '../agent/execution/contracts.js';
 import { executeRun } from '../agent/run/public.js';
+import { runFollowupTick } from '../worker/followups.js';
 import { RunDriver } from '../agent/execution/driver/driver.js';
 import type { AppDeps } from '../http/contracts.js';
 import { loadTimeContext } from '../features/time/public.js';
@@ -27,7 +28,7 @@ export function createHostBusinessCapability(deps: AppDeps) {
       close: () => Promise<void>;
     }
   >();
-  async function open(request: Request, entry: string) {
+  function nativeAdmission(onStarted?: (id: string) => void) {
     let native: HostHarnessRun | undefined;
     function allocateNative() {
       const run = createHostHarnessRun();
@@ -70,12 +71,18 @@ export function createHostBusinessCapability(deps: AppDeps) {
                   nativeRuns.delete(run.id);
                   throw error;
                 }
+                onStarted?.(run.id);
               },
             }
           : driver,
     };
+    return { domain, nativeId: () => native?.id, allocateNative, finishNative };
+  }
+
+  async function open(request: Request, entry: string) {
+    const { domain, nativeId, allocateNative, finishNative } = nativeAdmission();
     const result = await dispatch(domain, entry, request);
-    if ('data' in result) return { data: result.data, native: native?.id };
+    if ('data' in result) return { data: result.data, native: nativeId() };
     const { actor, stream: started } = result;
     const ids = { runId: started.runId, conversationId: started.conversationId };
     const lease = randomUUID();
@@ -198,7 +205,7 @@ export function createHostBusinessCapability(deps: AppDeps) {
       streamed,
       subscribed,
       afterSeq: started.afterSeq ?? null,
-      native: native?.id,
+      native: nativeId(),
     };
   }
 
@@ -238,6 +245,12 @@ export function createHostBusinessCapability(deps: AppDeps) {
   }
   return {
     open,
+    async runFollowups(reportError: (error: unknown) => void) {
+      const handoffs: string[] = [];
+      const { domain } = nativeAdmission((id) => handoffs.push(id));
+      await runFollowupTick(domain, reportError);
+      return handoffs;
+    },
     step,
     harnessStep,
     close: () => {

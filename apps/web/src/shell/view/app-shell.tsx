@@ -18,6 +18,7 @@ import { workspaceItems } from '../model/navigation';
 import { useWorkspaceShell } from '../viewmodel/use-workspace-shell';
 import WorkspaceLink from './workspace-link';
 import { WorkspaceNavigationContext } from '../viewmodel/workspace-navigation-context';
+import { FollowupNoticesControl } from './followup-notices';
 
 const icons = { today: CalendarDays, reminders: Bell, memory: Brain, profile: UserRound };
 const workspaceItemClass =
@@ -25,10 +26,12 @@ const workspaceItemClass =
 
 export function AppShell({
   children,
+  ownerId,
   displayName,
   userAvatar,
 }: {
   children: ReactNode;
+  ownerId: string | null;
   displayName: string | null;
   userAvatar: string | null;
 }) {
@@ -79,6 +82,7 @@ export function AppShell({
           className="along-workbench flex h-dvh w-full min-w-0 flex-col overflow-hidden"
           data-testid="workspace-shell"
         >
+          {ownerId && <FollowupNoticesControl key={ownerId} />}
           <LumenAppShell.Main
             id="main-content"
             tabIndex={-1}

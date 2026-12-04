@@ -17,6 +17,7 @@ import {
   runGetTask,
   runCancelReminder,
 } from './reminders/reminder-handlers.js';
+import { runRegisterFollowup, runListFollowups, runCancelFollowup } from './followups.js';
 import { runReadBriefCards, runGetUserPrefs, runSetUserTimezone } from './preference-handlers.js';
 import {
   runWorkspaceProposal,
@@ -80,6 +81,18 @@ const definitions: Record<ToolId, ToolDefinition> = {
     invoke: local((_pool, client, ctx, input) =>
       runCancelReminder(client, ctx, input.args, input.invocationId),
     ),
+  },
+  register_followup: {
+    executionKind: 'local',
+    invoke: local((_pool, client, ctx, input) => runRegisterFollowup(client, ctx, input.args)),
+  },
+  list_followups: {
+    executionKind: 'read_only',
+    invoke: local((_pool, client, ctx, input) => runListFollowups(client, ctx, input.args)),
+  },
+  cancel_followup: {
+    executionKind: 'local',
+    invoke: local((_pool, client, ctx, input) => runCancelFollowup(client, ctx, input.args)),
   },
   set_user_timezone: {
     executionKind: 'local',

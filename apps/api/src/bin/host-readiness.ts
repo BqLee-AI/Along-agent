@@ -32,18 +32,24 @@ const pool = connectionString
 const time = loadTimeContext(process.env.TZDB_VERSION);
 const role = process.argv[3];
 const workerPool = role === 'all' || role === 'worker' ? createPool() : null;
-const worker = createHostWorker(workerPool, time);
 const apiPool = role === 'all' || role === 'api' ? createPool() : null;
-const driver = apiPool ? createRunDriver(apiPool) : undefined;
+const executionPool = apiPool ?? workerPool;
+const driver = executionPool ? createRunDriver(executionPool) : undefined;
 const business = createHostBusinessCapability({
-  pool: apiPool,
+  pool: executionPool,
   timeContext: time,
-  harness: apiPool ? loadHarnessServices() : undefined,
+  harness: executionPool ? loadHarnessServices() : undefined,
   modelTransport: createUserModelTransport,
   routing: apiPool ? createRoutingRuntime() : undefined,
   runDriver: driver,
 });
-if (apiPool) await loadWorkspaceRegistry();
+function reportWorkerError(path: string, error: unknown) {
+  console.error('[host worker]', path, error);
+}
+const worker = createHostWorker(workerPool, time, () =>
+  business.runFollowups((error) => reportWorkerError('/worker/followups', error)),
+);
+if (executionPool) await loadWorkspaceRegistry();
 const product = createHostProductRoutes({
   pool: apiPool,
   timeContext: time,
@@ -134,10 +140,15 @@ const handleRequest: RequestListener = async (request, response) => {
       return;
     }
     try {
-      await worker.runPhase(path.slice('/worker/'.length), workerId);
-      response.writeHead(204, { 'x-request-id': requestId }).end();
+      const native = await worker.runPhase(path.slice('/worker/'.length), workerId);
+      response
+        .writeHead(204, {
+          'x-request-id': requestId,
+          ...(native?.length ? { 'x-native-handoffs': native.join(',') } : {}),
+        })
+        .end();
     } catch (error) {
-      console.error('[host worker]', path, error);
+      reportWorkerError(path, error);
       response.writeHead(500, { 'x-request-id': requestId }).end();
     }
     return;

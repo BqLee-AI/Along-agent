@@ -610,6 +610,10 @@ export async function createHarnessSession(
             request.delta !== attemptState.modelStream.pendingDelta
           )
             throw stateConflict('native answer must match the accepted model delta');
+          if (context.followup) {
+            attemptState.modelStream.pendingDelta = null;
+            return { accepted: true };
+          }
           const { event, privateOutput } = await guarded((client) =>
             persistAttemptOutput(client, context, () =>
               appendEvent(client, context, 'message.delta', {

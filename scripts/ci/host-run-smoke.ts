@@ -5,22 +5,19 @@ import {
   createIntegrationDatabase,
   seedAdmittedSession,
 } from '../../apps/api/test/integration/setup.js';
-import {
-  addModel,
-  createProvider,
-  setDefault,
-  updateProvider,
-} from '../../apps/api/src/features/model-providers/public.js';
 import { getApprovalDetail } from '../../apps/api/src/features/approvals/reminder/service.js';
 import {
   frames,
   jsonBody,
-  listen,
   pending,
-  sendModelSse,
   started,
 } from '../../apps/api/test/helpers/harness-consumer.js';
 import { fixtureBotConfig } from '../../apps/api/test/helpers/bot-conversation.js';
+import {
+  configureNativeSmokeModel,
+  createNativeSmokeClient,
+  sendNativeSmokeReply,
+} from './host-smoke-fixtures.js';
 
 const db = await createIntegrationDatabase();
 const modelCalls = { approval: 0, pause: 0, compact: 0 };
@@ -111,21 +108,7 @@ const upstream = createServer(async (req, res) => {
       content = 'Native answer';
     }
     if (res.destroyed) return;
-    sendModelSse(res, {
-      message: {
-        content,
-        tool_calls: name
-          ? [
-              {
-                id: randomUUID(),
-                type: 'function',
-                function: { name, arguments: JSON.stringify(args) },
-              },
-            ]
-          : [],
-      },
-      usage: { total_tokens: 12 },
-    });
+    sendNativeSmokeReply(res, { content, name, args, totalTokens: 12 });
   } catch (error) {
     console.error(error);
     res.destroy();
@@ -134,16 +117,13 @@ const upstream = createServer(async (req, res) => {
 let host: ReturnType<typeof Bun.spawn> | undefined;
 try {
   const session = await seedAdmittedSession(db.pool);
-  const origin = await listen(upstream);
-  process.env.MODEL_PROVIDER_ALLOWED_LOCAL_ORIGINS = origin;
-  process.env.MODEL_PROVIDER_ENCRYPTION_KEY = Buffer.alloc(32).toString('base64');
-  const provider = await createProvider(db.pool, session.userId, 'Native Run proof');
-  await updateProvider(db.pool, session.userId, provider.id, {
-    base_url: `${origin}/v1`,
-    credential: { action: 'replace', api_key: 'fixture-only' },
-  });
-  await addModel(db.pool, session.userId, provider.id, 'native-run');
-  await setDefault(db.pool, session.userId, { provider_id: provider.id, model_id: 'native-run' });
+  await configureNativeSmokeModel(
+    db.pool,
+    session.userId,
+    upstream,
+    'Native Run proof',
+    'native-run',
+  );
   host = Bun.spawn(['/app/host/bin/along-host', '3003'], {
     env: {
       ...process.env,
@@ -156,21 +136,10 @@ try {
     stdout: 'inherit',
     stderr: 'inherit',
   });
-  const base = 'http://127.0.0.1:3003';
   const root = '/api/v1/conversations';
-  const auth = {
-    cookie: `better-auth.session_token=${session.token}`,
-    'x-csrf-token': session.csrfToken,
-  };
-  const get = (path: string) =>
-    fetch(base + path, { headers: auth, signal: AbortSignal.timeout(20_000) });
-  const post = (path: string, body: unknown, key = randomUUID()) =>
-    fetch(base + path, {
-      method: 'POST',
-      headers: { ...auth, 'content-type': 'application/json', 'idempotency-key': key },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(20_000),
-    });
+  const { get, post } = createNativeSmokeClient('http://127.0.0.1:3003', session, {
+    timeoutMs: 20_000,
+  });
   const until = async <T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T> => {
     const deadline = Date.now() + 12_000;
     let value: T;
@@ -337,9 +306,13 @@ try {
   assert.equal(modelCalls.compact, 1);
   const active = await openBlocked('active compact', true, waitingIds.conversation_id);
   const activeKey = randomUUID();
-  const activeReceipt = await json(await post(`${active.path}/actions/compact`, {}, activeKey));
+  const activeReceipt = await json(
+    await post(`${active.path}/actions/compact`, {}, { idempotencyKey: activeKey }),
+  );
   assert.equal(activeReceipt.status, 'pending');
-  const repeatedCompact = await json(await post(`${active.path}/actions/compact`, {}, activeKey));
+  const repeatedCompact = await json(
+    await post(`${active.path}/actions/compact`, {}, { idempotencyKey: activeKey }),
+  );
   assert.equal(repeatedCompact.pause_id, activeReceipt.pause_id);
   active.release();
   const activeResult = await until(

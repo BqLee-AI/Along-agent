@@ -43,14 +43,21 @@ Bot 配置字段为 `name`、`introduction`、`role`、`instructions`、`model_s
 3. 恢复时重新进入维护窗口并停写。先用官方未修改的 `0047_personal_bot_avatars.sql` 和 `0048_account_avatars.sql` 按序升级到 `0048`；这两步均提交后，且尚未运行 `0049` 或更高版本，执行 [bot-avatar-rollback-restore.sql](bot-avatar-rollback-restore.sql)。它仅按账号 ID 或同一 owner/Bot ID 合并头像，不覆盖降级期间保存的资料、权限和 Bot 文本，同时递增已恢复头像的 Bot 修订。已删除的 Bot 不会恢复；其头像保存在归档。核验恢复与归档后，才可继续后续迁移并启动目标运行时。
 4. 任一脚本失败时该脚本的事务会撤销；保持停写并核对错误和当前版本。恢复拒绝覆盖目标上已有的头像；遇到冲突须逐项核对。恢复成功后两个备份表分别重命名为 `account_avatar_rollback_archive`、`personal_bot_avatar_rollback_archive` 并保留数据。再次降级前须将两个归档分别重命名为唯一的批次名，不得复用旧归档。不要修改既有迁移文件。
 
-| 方法 | 路径                                             | 鉴权 | CSRF | 幂等键      | 说明                             |
-| ---- | ------------------------------------------------ | ---- | ---- | ----------- | -------------------------------- |
-| POST | `/conversations/messages`                        | 是   | 是   | body 或头部 | 默认 business，显式 harness；SSE |
-| GET  | `/conversations/{id}`                            | 是   | 否   | —           | 只读已存外部事件                 |
-| GET  | `/conversations/{cid}/runs/{rid}`                | 是   | 否   | —           | 当前 Run/attempt/等待引用        |
-| GET  | `/conversations/{cid}/runs/{rid}/events`         | 是   | 否   | —           | 按游标只读跟随已持久事件         |
-| POST | `/conversations/{cid}/runs/{rid}/actions/cancel` | 是   | 是   | strict body | 先持久取消，再收回执行           |
-| POST | `/conversations/{cid}/runs/{rid}/actions/resume` | 是   | 是   | strict body | 仅显式继续有效批准等待点；SSE    |
+| 方法 | 路径                                                  | 鉴权 | CSRF | 幂等键      | 说明                                         |
+| ---- | ----------------------------------------------------- | ---- | ---- | ----------- | -------------------------------------------- |
+| POST | `/conversations/messages`                             | 是   | 是   | body 或头部 | 默认 business，显式 harness；SSE             |
+| GET  | `/conversations/{id}`                                 | 是   | 否   | —           | 只读已存外部事件                             |
+| GET  | `/conversations/{cid}/runs/{rid}`                     | 是   | 否   | —           | 当前 Run/attempt/等待引用                    |
+| GET  | `/conversations/{cid}/runs/{rid}/events`              | 是   | 否   | —           | 按游标只读跟随已持久事件                     |
+| POST | `/conversations/{cid}/runs/{rid}/actions/cancel`      | 是   | 是   | strict body | 先持久取消，再收回执行                       |
+| POST | `/conversations/{cid}/runs/{rid}/actions/resume`      | 是   | 是   | strict body | 仅显式继续有效批准等待点；SSE                |
+| GET  | `/conversations/{cid}/followups`                      | 是   | 否   | —           | 查看本会话的复查计划、判断结果与站内受理回执 |
+| GET  | `/followup-notices`                                   | 是   | 否   | —           | 查看本人最近已受理的复查通知                 |
+| POST | `/conversations/{cid}/followups/{fid}/actions/cancel` | 是   | 是   | `{}`        | 撤销尚未交给 Run 的复查，重复撤销返回原计划  |
+
+复查按登记时间从新到旧排列，每页最多 20 项。将返回的 `next_cursor` 作为 `after` 参数读取下一页。`due_at`、`expires_at` 分别是计划到期时刻和执行截止时刻。`outcome` 区分条件成立、条件不成立、需要补充信息和执行失败。只有站内渠道已受理时才显示 `delivery_status: "accepted"` 和 `receipt_id`。会话里的 Run 正在执行、已暂停或等待批准时，本人仍可查询和撤销待执行的复查。计划已交给 Run 后撤销返回 `409`。
+
+`GET /api/v1/followup-notices` 不限定当前会话。成功响应的 `data` 为 `{ notices: [{ notice_id, conversation_id, condition, accepted_at }] }`，按受理时间倒序最多 20 条；同一时刻按通知 ID 倒序。只有条件成立且已有站内受理回执才入列，不含文档路径、内容、内部结果或授权材料。会话已关闭但仍可查历史时，通知保留至原会话的入口，历史读取仍由会话端点独立授权。读取不标记已读，也不会创建提醒任务。
 
 ## 2. POST /conversations/messages [Required]
 

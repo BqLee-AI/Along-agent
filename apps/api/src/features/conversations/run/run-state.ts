@@ -56,6 +56,7 @@ export interface TerminalFactOptions {
   preserveAttemptStatus?: boolean;
   /** The terminal answer may depend on a Run-scoped private receipt. */
   excludeAssistantFromHistory?: boolean;
+  suppressAssistantMessage?: boolean;
   /** Combines other owners' evidence with this transaction's one delta aggregation. */
   prepareGoal?: (client: PoolClient, answer: string) => Promise<GoalResult>;
 }
@@ -89,7 +90,7 @@ export async function commitTerminalFacts(
   // Only accepted assistant deltas become a message. A structured failure
   // without assistant output is a terminal event, not a synthesized turn.
   const text = goal?.answer ?? answer;
-  if (text) {
+  if (text && !options?.suppressAssistantMessage) {
     // Admission and compact publication freeze visible history under this same
     // owner-scoped row lock. Hold it until the assistant message commits.
     const conversation = await client.query(

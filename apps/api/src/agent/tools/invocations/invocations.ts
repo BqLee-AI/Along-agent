@@ -779,7 +779,11 @@ async function gate(
     !(await isActiveOwner(
       client,
       ctx.ownerId,
-      ['create_reminder', 'cancel_reminder'].includes(row.tool_id) ? { lock: 'share' } : {},
+      ['create_reminder', 'cancel_reminder', 'register_followup', 'cancel_followup'].includes(
+        row.tool_id,
+      )
+        ? { lock: 'share' }
+        : {},
     ))
   )
     return denyInvocation(client, ctx, row);
@@ -803,7 +807,15 @@ async function gate(
   if (row.state !== 'unknown' && !(await liveBotAllows(client, ctx, row)))
     return denyInvocation(client, ctx, row, permissionDenied, denialMode);
   if (
-    ['set_user_timezone', 'create_reminder', 'get_task', 'cancel_reminder'].includes(row.tool_id) &&
+    [
+      'set_user_timezone',
+      'create_reminder',
+      'get_task',
+      'cancel_reminder',
+      'register_followup',
+      'list_followups',
+      'cancel_followup',
+    ].includes(row.tool_id) &&
     (ctx.authorizationRevision !== 'delegation/1' ||
       row.frozen_context.authorizationRevision !== 'delegation/1')
   )

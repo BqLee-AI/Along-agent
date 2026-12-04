@@ -4,8 +4,8 @@ import { copyFile, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
-import { DeploymentDatabase } from '../local/database.mjs';
 import { createAuth } from '../../apps/api/src/features/identity/session/better-auth.js';
+import { deployment, sql } from './fixtures/deployment-database.js';
 import { copyMigrationsThrough } from './fixtures/migrations.js';
 
 const connectionString = process.env.DATABASE_URL;
@@ -45,32 +45,6 @@ databaseTests('invited account schema explicit local upgrade against isolated PG
       await action(url.toString());
     } finally {
       await admin.query(`DROP DATABASE "${name}"`);
-    }
-  }
-  async function deployment(
-    url: string,
-    action: (database: DeploymentDatabase) => Promise<void>,
-    migrationsDirectory?: string,
-  ) {
-    const database = new DeploymentDatabase({
-      connectionString: url,
-      ...(migrationsDirectory ? { migrationsDirectory } : {}),
-    });
-    try {
-      await database.connect();
-      await database.acquireLease();
-      await action(database);
-    } finally {
-      await database.close();
-    }
-  }
-  async function sql(url: string, action: (client: pg.Client) => Promise<void>) {
-    const client = new pg.Client({ connectionString: url });
-    try {
-      await client.connect();
-      await action(client);
-    } finally {
-      await client.end();
     }
   }
   async function oldDatabase(url: string) {
@@ -288,7 +262,7 @@ databaseTests('invited account schema explicit local upgrade against isolated PG
         await client.query('DROP EVENT TRIGGER identity_upgrade_failure');
       });
       await deployment(url, async (database) => {
-        expect((await database.upgrade()).version).toBe('0052');
+        expect((await database.upgrade()).version).toBe('0055');
       });
     });
   }, 30000);

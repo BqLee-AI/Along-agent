@@ -4,6 +4,8 @@ export {
   ConversationListPageSchema,
   ConversationMessagePageSchema,
   ConversationRunPageSchema,
+  FollowupPageSchema,
+  FollowupViewSchema,
   RunViewSchema,
 } from '@along/contracts';
 export {
@@ -15,6 +17,7 @@ export {
   CompactRunBodySchema,
 } from './schemas.js';
 export const ConversationBotSchema = z.object({ bot_id: z.string().uuid() }).strict();
+export const CancelFollowupBodySchema = z.object({}).strict();
 export const ConversationDetailSchema = z.object({
   conversation_id: z.string(),
   status: z.string(),

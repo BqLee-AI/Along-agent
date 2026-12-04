@@ -20,8 +20,10 @@ export async function commitTerminal(
   // The caller holds current attempt -> Run; the message and visible terminal
   // checkpoint are part of that same transaction, including persistence faults.
   const run = (
-    await client.query<{ revision: string | null }>(
-      `SELECT frozen_context->>'authorization_revision' AS revision FROM agent_runs WHERE id=$1 AND owner_id=$2`,
+    await client.query<{ revision: string | null; followup: boolean }>(
+      `SELECT frozen_context->>'authorization_revision' AS revision,
+              COALESCE(frozen_context ? 'followup', false) AS followup
+         FROM agent_runs WHERE id=$1 AND owner_id=$2`,
       [context.runId, context.ownerId],
     )
   ).rows[0];
@@ -45,5 +47,6 @@ export async function commitTerminal(
   return commitTerminalFacts(client, context, status, payload, goal, {
     ...options,
     excludeAssistantFromHistory,
+    ...(run?.followup ? { suppressAssistantMessage: true } : {}),
   });
 }

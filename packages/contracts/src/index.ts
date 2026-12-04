@@ -24,6 +24,8 @@ export {
   PublicWebSearchQuerySchema,
   LearnDocsQuerySchema,
   HarnessToolResultSchema,
+  FollowupViewSchema,
+  FollowupPageSchema,
   HarnessSnapshotSchema,
   HarnessR3ContextSchema,
   HarnessR3SnapshotSchema,
@@ -55,6 +57,9 @@ export type {
   LearnDocsSearchPayload,
   BrowserReadPublicPagePayload,
   BrowserSearchPublicWebPayload,
+  FollowupRegisteredPayload,
+  FollowupListedPayload,
+  FollowupCancelledPayload,
   HarnessSnapshot,
   HarnessPauseSnapshot,
   HarnessR3Context,
@@ -144,6 +149,7 @@ export type {
   AuthListQuery,
 } from './auth.js';
 export * from './conversations.js';
+export * from './followup-notices.js';
 export * from './chat-files.js';
 export * from './approvals.js';
 export * from './routing.js';
