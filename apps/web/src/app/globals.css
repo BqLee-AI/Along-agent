@@ -554,38 +554,38 @@ a.along-workspace-card:hover {
 
 /* 深色以中性灰为底，绿色用于交互状态。 */
 .lumen-ui.lumen-ui.lumen-ui.dark {
-  --background: #1d211f;
-  --foreground: #f2f8f3;
-  --muted: #282e2a;
-  --secondary: #343d37;
-  --surface: #242a26;
-  --surface-control: #363b38;
-  --material-panel-tint: #2a2d2a;
+  --background: #151515;
+  --foreground: #ededed;
+  --muted: #242424;
+  --secondary: #303030;
+  --surface: #212121;
+  --surface-control: #303030;
+  --material-panel-tint: var(--surface);
   --brand: #a4dfc5;
   --primary-foreground: #193529;
-  --secondary-foreground: #d2e0d6;
-  --muted-foreground: #b4c8ba;
-  --border: #465e50;
-  --separator: #354b3d;
-  --input: #6e8e7a;
+  --secondary-foreground: #d0d0d0;
+  --muted-foreground: #ababab;
+  --border: #414141;
+  --separator: #333;
+  --input: #767676;
   --popover: var(--surface);
   --brand-ink: #a4dfc5;
   --ring: var(--brand);
-  --along-sidebar: #242925;
-  --along-selection: #314c3c;
-  --along-user-bubble: #303a33;
-  --along-chat-base: #202824;
-  --along-chat-edge: #292923;
-  --along-workspace-top: #243b32;
-  --along-workspace-base: #222e29;
-  --along-workspace-end: #362d23;
-  --along-workspace-halo: #334e40;
+  --along-sidebar: #1c1c1c;
+  --along-selection: #303a35;
+  --along-user-bubble: var(--muted);
+  --along-chat-base: var(--background);
+  --along-chat-edge: #191919;
+  --along-workspace-top: #232323;
+  --along-workspace-base: #1b1b1b;
+  --along-workspace-end: var(--background);
+  --along-workspace-halo: #292929;
   --along-light-rim: #ffffff24;
-  --along-floating-fill: #27362cbf;
+  --along-floating-fill: #262626e0;
   --along-floating-shadow: #0005;
-  --along-card-fill: #27332bd1;
-  --along-sidebar-fill: #26352e9c;
-  --along-glass-glint: #e9ffef12;
+  --along-card-fill: #232323d1;
+  --along-sidebar-fill: #202020bf;
+  --along-glass-glint: #ffffff0d;
 }
 /* 桌面端控件采用紧凑尺寸；触控屏保持 46px 的组件库默认值。 */
 @media (min-width: 1024px) {

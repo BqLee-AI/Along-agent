@@ -43,7 +43,7 @@ const failure = (status: number, code: string, details: unknown) =>
 
 it('offers a manual refresh of the skill catalog alongside the editing actions', () => {
   const html = renderToStaticMarkup(createElement(SkillsScreen));
-  expect(html).toMatch(/<button\b[^>]*>刷新技能<\/button>/);
+  expect(html).toMatch(/<button\b[^>]*\baria-label="刷新技能"/);
 });
 
 it('previews the original file bytes without saving, and creates only the confirmed text fields with a key', async () => {

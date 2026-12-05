@@ -457,7 +457,8 @@ describe('Bot navigation and settings over the Web proxy', () => {
       }
 
       await act(async () => render(profile));
-      expect(container.querySelector('header button')?.textContent).toContain('复查通知');
+      const noticesTrigger = () => container.querySelector('button[aria-label^="复查通知"]');
+      expect(noticesTrigger()?.closest('nav')?.getAttribute('aria-label')).toBe('工作区工具');
       expect(listReads).toBe(1);
       expect(sidebarBot()?.querySelector('img')?.getAttribute('src')).toBe(smallJpegAvatar);
       expect(workspaceBot()?.querySelector('img')?.getAttribute('src')).toBe(smallJpegAvatar);
@@ -498,7 +499,7 @@ describe('Bot navigation and settings over the Web proxy', () => {
       expect(listReads).toBe(2);
 
       await act(async () => render('/login'));
-      expect(container.textContent).not.toContain('复查通知');
+      expect(noticesTrigger()).toBeNull();
       switchedAccount = true;
       await act(async () => render('/profile'));
       expect(listReads).toBe(3);

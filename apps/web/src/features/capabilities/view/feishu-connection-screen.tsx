@@ -1,8 +1,10 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { LoaderCircle } from 'lucide-react';
+import Image from 'next/image';
+import { LoaderCircle, ScanLine, Unlink2 } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
+import { ConnectionAction, ConnectionCard, DisconnectConfirmation } from './connection-card';
 import WorkspaceLink from '@/shell/view/workspace-link';
 import {
   changeFeishuBotConnection,
@@ -12,14 +14,12 @@ import {
 } from '../model/feishu-connection';
 import { PageHeading } from '@/shared/ui/page';
 
-const button =
-  'along-control min-h-11 rounded-lg bg-foreground px-4 text-sm font-medium text-background hover:opacity-85 disabled:opacity-50';
-
-function FeishuBotConnection() {
+export function FeishuBotConnection() {
   const [bot, setBot] = useState<FeishuBotStatus>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   useEffect(() => {
     if (busy) return;
     const abort = new AbortController();
@@ -49,6 +49,7 @@ function FeishuBotConnection() {
     setError('');
     try {
       setBot(await changeFeishuBotConnection(action));
+      setConfirmDisconnect(false);
     } catch (cause) {
       setError(
         cause instanceof Error && cause.name !== 'ZodError' ? cause.message : '操作失败，请重试。',
@@ -59,8 +60,38 @@ function FeishuBotConnection() {
   }
 
   return (
-    <div className="space-y-3">
-      <div role="status" className="text-sm empty:absolute">
+    <ConnectionCard
+      name="飞书"
+      logo={<Image src="/feishu.png" alt="" width={44} height={44} unoptimized />}
+      connected={bot?.state === 'connected'}
+      detail={bot?.state === 'connected' ? bot.name : undefined}
+      actions={
+        bot?.state === 'connected' ? (
+          <ConnectionAction
+            icon={Unlink2}
+            label="断开飞书机器人"
+            destructive
+            disabled={busy || confirmDisconnect}
+            onClick={() => setConfirmDisconnect(true)}
+          />
+        ) : bot?.state === 'idle' || bot?.state === 'failed' ? (
+          <Button
+            type="button"
+            variant="glass"
+            color="primary"
+            size="sm"
+            className="rounded-full"
+            aria-label="连接飞书"
+            disabled={busy}
+            onClick={() => void act('scan')}
+          >
+            连接
+            <ScanLine className="size-3.5" aria-hidden="true" />
+          </Button>
+        ) : null
+      }
+    >
+      <div role="status" className="text-sm empty:hidden">
         {busy && <p className="sr-only">正在处理连接请求…</p>}
         {!bot && !error && (
           <p className="flex items-center gap-2">
@@ -68,7 +99,6 @@ function FeishuBotConnection() {
             正在检查连接…
           </p>
         )}
-        {bot?.state === 'connected' && <p className="along-feedback">已连接 {bot.name}</p>}
         {bot?.state === 'preparing' && (
           <p className="flex items-center gap-2">
             <LoaderCircle className="along-spinner size-4 shrink-0" aria-hidden="true" />
@@ -95,39 +125,42 @@ function FeishuBotConnection() {
           </a>
         </div>
       )}
-      <div className="flex min-h-11 flex-wrap gap-3">
-        {(bot?.state === 'idle' || bot?.state === 'failed') && (
-          <button className={button} disabled={busy} onClick={() => void act('scan')}>
-            扫码连接
-          </button>
-        )}
-        {bot?.state === 'connected' && (
-          <button className={button} disabled={busy} onClick={() => void act('disconnect')}>
-            断开机器人
-          </button>
-        )}
-        {bot && bot.state !== 'idle' && bot.state !== 'connected' && (
-          <button className={button} disabled={busy} onClick={() => void act('cancel')}>
-            {bot.state === 'other_session' ? '取消旧扫码' : '取消扫码'}
-          </button>
-        )}
-        {error && (
-          <button
-            className={button}
-            disabled={busy}
-            onClick={() => {
-              setError('');
-              setRevision((n) => n + 1);
-            }}
-          >
-            重新检查
-          </button>
-        )}
-        <span className="inline-flex size-4 shrink-0 self-center" aria-hidden="true">
-          {busy ? <LoaderCircle className="along-spinner size-4" /> : null}
-        </span>
-      </div>
-    </div>
+      {bot?.state === 'connected' && confirmDisconnect && (
+        <DisconnectConfirmation
+          label="确认断开"
+          busy={busy}
+          onConfirm={() => void act('disconnect')}
+          onCancel={() => setConfirmDisconnect(false)}
+        >
+          断开与「{bot.name}」的连接？
+        </DisconnectConfirmation>
+      )}
+      {bot && bot.state !== 'idle' && bot.state !== 'connected' && (
+        <Button
+          type="button"
+          variant="glass"
+          size="sm"
+          disabled={busy}
+          onClick={() => void act('cancel')}
+        >
+          {bot.state === 'other_session' ? '取消旧扫码' : '取消扫码'}
+        </Button>
+      )}
+      {error && (
+        <Button
+          type="button"
+          variant="glass"
+          size="sm"
+          disabled={busy}
+          onClick={() => {
+            setError('');
+            setRevision((n) => n + 1);
+          }}
+        >
+          重新检查
+        </Button>
+      )}
+    </ConnectionCard>
   );
 }
 

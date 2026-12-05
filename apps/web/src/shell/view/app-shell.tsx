@@ -22,7 +22,7 @@ import { FollowupNoticesControl } from './followup-notices';
 
 const icons = { today: CalendarDays, reminders: Bell, memory: Brain, profile: UserRound };
 const workspaceItemClass =
-  'along-control relative flex min-h-14 w-full flex-col items-center justify-center gap-1 rounded-control text-xs text-secondary-foreground hover:bg-(--along-selection) focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:bg-(--along-selection) aria-[current=page]:font-semibold aria-[current=page]:text-brand-ink aria-[current=page]:after:absolute aria-[current=page]:after:inset-e-0 aria-[current=page]:after:h-5 aria-[current=page]:after:w-0.5 aria-[current=page]:after:rounded-full aria-[current=page]:after:bg-current';
+  'along-control relative flex min-h-16 w-full flex-col items-center justify-center gap-1 rounded-control text-xs text-secondary-foreground hover:bg-(--along-selection) focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:font-semibold aria-[current=page]:text-brand-ink lg:min-h-14 lg:aria-[current=page]:bg-(--along-selection) lg:aria-[current=page]:after:absolute lg:aria-[current=page]:after:inset-e-0 lg:aria-[current=page]:after:h-5 lg:aria-[current=page]:after:w-0.5 lg:aria-[current=page]:after:rounded-full lg:aria-[current=page]:after:bg-current';
 
 export function AppShell({
   children,
@@ -79,10 +79,9 @@ export function AppShell({
     <WorkspaceNavigationContext value={href}>
       <ModelCatalogProvider>
         <LumenAppShell
-          className="along-workbench flex h-dvh w-full min-w-0 flex-col overflow-hidden"
+          className="along-workbench flex h-dvh w-full min-w-0 flex-col overflow-hidden lg:flex-row"
           data-testid="workspace-shell"
         >
-          {ownerId && <FollowupNoticesControl key={ownerId} />}
           <LumenAppShell.Main
             id="main-content"
             tabIndex={-1}
@@ -161,68 +160,49 @@ export function AppShell({
                 )}
               </div>
             </section>
-            <nav
-              aria-label="工作区工具"
-              className="hidden w-16 shrink-0 flex-col gap-1 border-s border-separator bg-surface px-1.5 py-3 lg:flex"
-            >
-              {workspaceItems.map((item) => {
-                const Icon = icons[item.icon];
-                const current = location.workspaceOpen && active === item.href;
-                return (
-                  <WorkspaceLink
-                    key={item.href}
-                    href={item.href === '/' ? '/?surface=workspace' : item.href}
-                    scroll={false}
-                    aria-controls="assistant-workspace"
-                    aria-current={current ? 'page' : undefined}
-                    data-workspace-return={active === item.href ? '' : undefined}
-                    className={workspaceItemClass}
-                    onNavigate={(event) => {
-                      if (!current) return;
-                      event.preventDefault();
-                      switchSurface();
-                    }}
-                  >
-                    <Icon className="size-[18px]" aria-hidden="true" />
-                    {item.label}
-                  </WorkspaceLink>
-                );
-              })}
-              <div className="mt-auto mb-8 flex flex-col items-center gap-1">
-                <ThemeToggle />
-                {settingsLink}
-              </div>
-            </nav>
           </LumenAppShell.Main>
           <nav
-            aria-label="移动端主要导航"
-            className="along-floating-surface z-10 grid shrink-0 grid-cols-5 rounded-t-2xl px-1 pb-[env(safe-area-inset-bottom)] lg:hidden"
+            aria-label="工作区工具"
+            className={`z-10 grid shrink-0 border-separator bg-surface max-lg:rounded-t-2xl max-lg:border-t max-lg:px-1 max-lg:pb-[env(safe-area-inset-bottom)] lg:flex lg:w-16 lg:flex-col lg:gap-1 lg:border-s lg:px-1.5 lg:py-3 ${ownerId ? 'grid-cols-6' : 'grid-cols-5'}`}
           >
             <button
               type="button"
               id="mobile-chat-toggle"
               aria-current={!location.workspaceOpen ? 'page' : undefined}
-              className="along-mobile-nav-item along-control flex min-h-16 flex-col items-center justify-center gap-1 text-xs text-secondary-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:font-semibold aria-[current=page]:text-brand-ink"
+              className={`along-mobile-nav-item ${workspaceItemClass} lg:hidden`}
               onClick={switchSurface}
             >
               <MessageSquareText className="size-5" aria-hidden="true" />
               聊天
             </button>
+            {ownerId && <FollowupNoticesControl key={ownerId} className={workspaceItemClass} />}
             {workspaceItems.map((item) => {
               const Icon = icons[item.icon];
+              const current = location.workspaceOpen && active === item.href;
               return (
                 <WorkspaceLink
                   key={item.href}
                   href={item.href === '/' ? '/?surface=workspace' : item.href}
                   scroll={false}
-                  aria-current={location.workspaceOpen && active === item.href ? 'page' : undefined}
-                  className="along-mobile-nav-item along-control flex min-h-16 flex-col items-center justify-center gap-1 text-xs text-secondary-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:font-semibold aria-[current=page]:text-brand-ink"
+                  aria-controls="assistant-workspace"
+                  aria-current={current ? 'page' : undefined}
+                  data-workspace-return={active === item.href ? '' : undefined}
+                  className={`along-mobile-nav-item ${workspaceItemClass}`}
+                  onNavigate={(event) => {
+                    if (!current || !window.matchMedia('(min-width: 1024px)').matches) return;
+                    event.preventDefault();
+                    switchSurface();
+                  }}
                 >
-                  <Icon className="size-5" aria-hidden="true" />
+                  <Icon className="size-5 lg:size-[18px]" aria-hidden="true" />
                   {item.label}
                 </WorkspaceLink>
               );
             })}
+            <div className="mt-auto mb-8 hidden flex-col items-center gap-1 lg:flex">
+              <ThemeToggle />
+              {settingsLink}
+            </div>
           </nav>
           {settingsOpen ? (
             <SettingsPanel
