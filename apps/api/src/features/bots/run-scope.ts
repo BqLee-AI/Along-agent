@@ -46,7 +46,9 @@ export async function lockRunBotScope(
 export function botScopeAllows(scope: BotScope, toolId: string, workspaceId?: string): boolean {
   // Neither the old per-message grant nor the raw-text grant permits contextual egress.
   const grant =
-    toolId === 'browser_search_public_web' ? CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT : toolId;
+    toolId === 'browser_search_public_web' || toolId === 'browser_research_public_web'
+      ? CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT
+      : toolId;
   return (
     scope.tool_ids.includes(grant) && (!workspaceId || scope.workspace_ids.includes(workspaceId))
   );

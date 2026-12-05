@@ -22,6 +22,7 @@ import {
   listConversationHistory,
   listMessageHistory,
   listRunHistory,
+  listRunResearchReceipts,
   type HistoryBoundary,
 } from './history-repository.js';
 import { isActiveOwner } from '../../identity/public.js';
@@ -211,9 +212,13 @@ export async function getConversationRuns(
   if (runId && rows.length === 0) throw notFound('Run not found');
   const page = rows.slice(0, limit);
   const runIds = page.map((row) => row.run_id);
-  const [selections, wechat] = await Promise.all([
+  const [selections, wechat, research] = await Promise.all([
     withClient(pool, (client) => getRunSelections(client, ownerId, runIds)),
-    parsed.data.format === 'wechat-v1' ? listRunWechatStatuses(pool, ownerId, runIds) : undefined,
+    // The web's research format also carries the existing WeChat delivery status.
+    parsed.data.format ? listRunWechatStatuses(pool, ownerId, runIds) : undefined,
+    parsed.data.format === 'research-v1'
+      ? listRunResearchReceipts(pool, ownerId, conversationId, runIds)
+      : undefined,
   ]);
   const items = page.map((row) => ({
     run_id: row.run_id,
@@ -229,6 +234,7 @@ export async function getConversationRuns(
     ended_at: row.ended_at,
     original: row.original,
     ...(wechat?.has(row.run_id) ? { wechat_delivery: wechat.get(row.run_id)! } : {}),
+    ...(research?.has(row.run_id) ? { public_web_research: research.get(row.run_id)! } : {}),
   }));
   const last = items.at(-1);
   return {

@@ -1,7 +1,12 @@
 'use client';
 
 import { memo, useMemo, type ReactNode } from 'react';
-import { decodeChatMessage, type MessageHistoryItem, type RunView } from '@along/contracts';
+import {
+  decodeChatMessage,
+  type MessageHistoryItem,
+  type PublicWebResearchReceipt,
+  type RunView,
+} from '@along/contracts';
 import { Message } from '@lorelum/lumen-ui/pro/message';
 import { Tooltip } from '@lorelum/lumen-ui/components/tooltip';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
@@ -107,6 +112,65 @@ const outcomeLabels = {
 } satisfies Record<NonNullable<ReplyFacts['goal_result']>['outcomes'][number]['status'], string>;
 
 const tokenFormat = new Intl.NumberFormat('zh-CN');
+
+const researchEvidenceLabels = {
+  search_summary: '搜索摘要',
+  page_read: '已读网页',
+  page_excerpt: '已读网页（部分内容）',
+} satisfies Record<PublicWebResearchReceipt['sources'][number]['evidence'], string>;
+
+export function PublicWebResearch({ receipt }: { receipt: PublicWebResearchReceipt }) {
+  const unconfirmedSearches =
+    receipt.search_attempts - receipt.searches_completed - receipt.searches_failed;
+  const unconfirmedReads = receipt.read_attempts - receipt.pages_read - receipt.page_reads_failed;
+  const incomplete = [
+    receipt.searches_failed > 0 && `搜索失败 ${receipt.searches_failed} 次`,
+    unconfirmedSearches > 0 && `搜索结果待确认 ${unconfirmedSearches} 次`,
+    receipt.page_reads_failed > 0 && `网页读取失败 ${receipt.page_reads_failed} 页`,
+    unconfirmedReads > 0 && `网页读取结果待确认 ${unconfirmedReads} 页`,
+  ].filter(Boolean);
+  return (
+    <div
+      className="min-w-0 rounded-lg border border-separator px-3 py-2 text-sm"
+      data-testid="public-web-research"
+    >
+      <p className="font-medium">DeepSeek 公开网页研究</p>
+      <p className="text-secondary-foreground tabular-nums">
+        已记录搜索尝试 {receipt.search_attempts} 次 · 已读 {receipt.pages_read} 页
+      </p>
+      {incomplete.length ? (
+        <p className="text-secondary-foreground">{incomplete.join(' · ')}</p>
+      ) : null}
+      {receipt.sources.length ? (
+        <details className="mt-1">
+          <summary className="along-control min-h-8 cursor-pointer content-center text-brand-ink max-lg:min-h-11">
+            查看实际来源（{receipt.sources.length}）
+          </summary>
+          <ul className="space-y-2 border-t border-separator pt-2" aria-label="公开网页研究来源">
+            {receipt.sources.map((source, index) => (
+              <li key={`${source.url}:${index}`} className="[overflow-wrap:anywhere]">
+                <a
+                  className="along-control inline-block min-h-6 text-brand-ink underline"
+                  href={source.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {source.title || source.url}
+                </a>
+                <span className="ml-2 text-secondary-foreground">
+                  {researchEvidenceLabels[source.evidence]}
+                </span>
+                {source.evidence === 'search_summary' && source.snippet ? (
+                  <p className="text-secondary-foreground">{source.snippet}</p>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </div>
+  );
+}
 
 function ReplyActions({
   text,
@@ -258,6 +322,7 @@ export const MessageRow = memo(function MessageRow({
   run,
   facts,
   receipt,
+  research,
 }: {
   message: MessageHistoryItem;
   botId: string;
@@ -266,6 +331,7 @@ export const MessageRow = memo(function MessageRow({
   run?: ReplyRun | null;
   facts?: ReplyFacts;
   receipt?: ReactNode;
+  research?: PublicWebResearchReceipt;
 }) {
   return (
     <li className="min-w-0">
@@ -282,6 +348,7 @@ export const MessageRow = memo(function MessageRow({
           actions={<ReplyActions text={message.content} run={run} facts={facts} />}
         >
           <AssistantMarkdown text={message.content} />
+          {research ? <PublicWebResearch receipt={research} /> : null}
         </AssistantReply>
       )}
     </li>
@@ -300,6 +367,7 @@ export function StreamingMessage({
   run,
   facts,
   receipt,
+  research,
 }: {
   botId: string;
   botAvatar?: string;
@@ -313,6 +381,7 @@ export function StreamingMessage({
   run?: ReplyRun | null;
   facts?: ReplyFacts;
   receipt?: ReactNode;
+  research?: PublicWebResearchReceipt;
 }) {
   return (
     <section id="run-reply" className="min-w-0 space-y-6" aria-label="当前回复">
@@ -345,6 +414,7 @@ export function StreamingMessage({
             尚未收到回复，请核对运行状态。
           </p>
         ) : null}
+        {!streaming && research ? <PublicWebResearch receipt={research} /> : null}
       </AssistantReply>
     </section>
   );
@@ -449,6 +519,7 @@ export function ConversationReplies({
                 run={run}
                 facts={runId ? task.transcript.get(runId) : undefined}
                 receipt={receiptsByMessage.get(message.message_id)}
+                research={runId ? runsById.get(runId)?.public_web_research : undefined}
               />
             );
           })}
@@ -475,6 +546,7 @@ export function ConversationReplies({
           streaming={task.streaming}
           answerFinal={Boolean(goalResult)}
           receipt={liveReceipt}
+          research={selected ? runsById.get(selected.runId)?.public_web_research : undefined}
         />
       ) : null}
       {detachedReceipts}

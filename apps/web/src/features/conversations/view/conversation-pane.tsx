@@ -55,6 +55,8 @@ export default function ConversationPane({
     () => archivedReplyRuns(task.messages, task.transcript),
     [task.messages, task.transcript],
   );
+  const researchInChat = new Set(replyRuns.values());
+  if (task.liveReply && !task.streaming && selected) researchInChat.add(selected.runId);
   const scroll = useConversationScroll(conversationId);
   const focusComposer = useComposerFocus();
   const fileDragDepth = useRef(0);
@@ -176,6 +178,7 @@ export default function ConversationPane({
               task={task}
               conversationId={selected?.conversationId ?? conversationId}
               entries={entries}
+              researchInChat={researchInChat}
               needsAction={needsAction}
               showReminderResult={showReminderResult}
             />

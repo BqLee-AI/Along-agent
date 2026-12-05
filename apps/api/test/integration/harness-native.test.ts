@@ -11,6 +11,7 @@ import type { Server } from 'node:http';
 import { z } from 'zod';
 import {
   BrowserReadPublicPagePayloadSchema,
+  BrowserResearchPublicWebPayloadSchema,
   BrowserSearchPublicWebPayloadSchema,
   HARNESS_PROTOCOL_VERSION,
   HarnessStartSchema,
@@ -30,6 +31,7 @@ import { readSearchBudget } from '../../src/features/search-budget/public.js';
 import { setTestSearchBudget } from '../helpers/search-budget.js';
 import { seedAdmittedSession as seedSession } from './setup.js';
 import { createIntegrationDatabase, databaseUrl, type IntegrationDatabase } from './setup.js';
+import { deepSeekEndpoints, withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
 import {
   findModelObservation,
   frames,
@@ -113,7 +115,25 @@ const browserObservation = z.object({
 const searchTool = 'browser_search_public_web';
 const searchGrant = 'browser_search_public_web_contextual';
 const oldSearchGrant = 'browser_search_public_web_on_demand';
+const researchTool = 'browser_research_public_web';
 const releaseQuery = '2026年11月 AI 新模型发布';
+const failedReleaseQuery = '2026年11月 AI 模型厂商 稳定版';
+const officialReleaseUrl = 'https://example.com/official/releases/aurora-2';
+const officialAvailabilityUrl = 'https://example.com/official/availability/aurora-2';
+const simpleSourceUrl = 'https://example.org/calendar/public-forum';
+const availabilityQuery = 'Aurora 2 stable public availability November 2026';
+const simpleQuery = '公开技术论坛 2026年11月开幕日期';
+const releaseFact = 'Aurora 2 stable was released on 2026-11-18; access was staged.';
+const availabilityFact = 'Aurora 2 public access opened on 2026-11-20.';
+const simpleFact = '公开技术论坛于2026年11月10日开幕。';
+const researchObservation = z.object({
+  invocation_id: z.string().uuid(),
+  tool_id: z.literal(researchTool),
+  result: z.object({ status: z.literal('ok'), result: BrowserResearchPublicWebPayloadSchema }),
+});
+function latestResearchObservation(messages: z.infer<typeof HarnessModelMessageSchema>[]) {
+  return findModelObservation(messages.slice().reverse(), researchObservation);
+}
 const searchQueries: Record<string, string> = {
   websearchfailure: '公开模型 服务状态',
   websearchcaptcha: '公开模型 发布公告',
@@ -180,6 +200,133 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         const requests = modelRequests.get(id) ?? [];
         requests.push(body);
         modelRequests.set(id, requests);
+        if (['webresearch', 'webresearchsimple', 'webresearchunread'].includes(kind)) {
+          const observed = latestResearchObservation(body.messages);
+          const result = observed?.result.result;
+          const latest = result?.items[0];
+          const simple = kind === 'webresearchsimple';
+          const unread = kind === 'webresearchunread';
+          const recovering = !simple && !unread;
+          // The verification scenario starts with a failed search before these rounds.
+          const round = requests.length - (recovering ? 1 : 0);
+          const research = (
+            args: { query: string; purpose?: 'find_sources' } | { sources: string[] },
+          ) => ({
+            name: researchTool,
+            arguments: JSON.stringify(args),
+          });
+          let call: { name: string; arguments: string };
+          if (round === 0) {
+            call = research({ query: failedReleaseQuery, purpose: 'find_sources' });
+          } else if (round === 1) {
+            call = research(
+              simple
+                ? { query: simpleQuery, purpose: 'find_sources' }
+                : { query: unread ? simpleQuery : releaseQuery },
+            );
+          } else if (!simple && round === 2) {
+            if (!observed) throw new Error('Missing search receipt');
+            call = {
+              name: 'finish_goal',
+              arguments: JSON.stringify({
+                status: 'completed',
+                outcomes: [
+                  {
+                    description: '已核实日期',
+                    status: 'achieved',
+                    receipt_refs: [observed.invocation_id],
+                  },
+                ],
+                clarification: null,
+                answer: '只看搜索摘要就声称已核实。',
+              }),
+            };
+          } else if (unread) {
+            if (!observed || !latest) throw new Error('Missing public source');
+            if (result?.action === 'search') {
+              call = research({ sources: [latest.source_id] });
+            } else if (round === 4) {
+              call = {
+                name: 'finish_goal',
+                arguments: JSON.stringify({
+                  status: 'completed',
+                  clarification: null,
+                  answer: '网页未读到也声称已核实。',
+                  outcomes: [
+                    {
+                      description: '已核实日期',
+                      status: 'achieved',
+                      receipt_refs: [observed.invocation_id],
+                    },
+                  ],
+                }),
+              };
+            } else {
+              call = {
+                name: 'finish_goal',
+                arguments: JSON.stringify({
+                  status: 'blocked',
+                  clarification: null,
+                  answer: '仅有搜索摘要，未取得正文，无法核实日期。',
+                  outcomes: [{ description: '核实日期', status: 'blocked', receipt_refs: [] }],
+                }),
+              };
+            }
+          } else if (!simple && round === 3) {
+            const preferred = result?.items.find(
+              (item) => item.title === 'Aurora 2 official release notes',
+            );
+            if (!preferred || result?.action !== 'search' || preferred.page !== null)
+              throw new Error('Expected the official release notes among the search candidates');
+            call = research({ sources: [preferred.source_id] });
+          } else if (!simple && result?.action === 'read' && latest?.page?.text === releaseFact) {
+            // The exact release name comes from the accepted evidence; only public terms go out.
+            const entity = /^(.+) stable was released/.exec(latest.page.text)?.[1];
+            if (!entity) throw new Error('Expected the released model name in the page evidence');
+            call = research({ query: `${entity} stable public availability November 2026` });
+          } else {
+            const read = recovering ? latestResearchObservation(requests[4]!.messages) : null;
+            const page = read?.result.result.items[0]?.page;
+            if (
+              !latest ||
+              !observed ||
+              result?.action !== 'search' ||
+              !latest.snippet ||
+              (!simple && !page)
+            )
+              throw new Error('Expected sufficient research evidence before completion');
+            const receiptRefs = read
+              ? [read.invocation_id, observed.invocation_id]
+              : [observed.invocation_id];
+            call = {
+              name: 'finish_goal',
+              arguments: JSON.stringify({
+                status: 'completed',
+                outcomes: [
+                  {
+                    description: simple
+                      ? '查找公开日程链接'
+                      : '核实正式发布日期并列出可用日期的摘要线索',
+                    status: 'achieved',
+                    receipt_refs: receiptRefs,
+                  },
+                ],
+                clarification: null,
+                answer: page
+                  ? `${page.text} [官方发布说明](${page.url}) ${latest.snippet} [未核实的搜索摘要](${latest.url})`
+                  : `${latest.snippet} [搜索摘要](${latest.url})`,
+              }),
+            };
+          }
+          sendModelSse(res, {
+            message: {
+              content: null,
+              tool_calls: [{ id: `research-${requests.length}`, type: 'function', function: call }],
+            },
+            usage: { total_tokens: 5 },
+          });
+          return;
+        }
         if (kind.startsWith('websearch')) {
           const offered = new Set(body.tools?.map((tool) => tool.function.name));
           const observation = findModelObservation(body.messages, searchObservation);
@@ -446,10 +593,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
       });
     });
     const modelBase = await listen(modelServer);
-    const model = createLocalFixtureModelTransport({
-      baseUrl: `${modelBase}/v1`,
-      model: 'fixture-transport-only',
-    });
+    const modelBaseUrl = `${modelBase}/v1`;
     server = createServer((req, res) => {
       void handleRequest(req, res, {
         pool: database.pool,
@@ -466,7 +610,10 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
           }),
         },
         // Controlled HTTP protocol fixture, not SDK or outbound-policy coverage.
-        modelTransport: async () => ({ model, measure: measureSdkContext }),
+        modelTransport: async ({ model_id }) => ({
+          model: createLocalFixtureModelTransport({ baseUrl: modelBaseUrl, model: model_id }),
+          measure: measureSdkContext,
+        }),
       }).catch(() => res.destroy());
     });
     base = await listen(server);
@@ -482,9 +629,12 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
     await database?.close();
   });
 
-  async function actor(options?: { title: string; anchor: string }) {
+  async function actor(
+    options?: { title: string; anchor: string },
+    model = 'fixture-transport-only',
+  ) {
     const session = await seedSession(database.pool, { timezoneId: 'Europe/London' });
-    await configureTestModel(database.pool, session.userId, 'fixture-transport-only');
+    await configureTestModel(database.pool, session.userId, model);
     return {
       session,
       conversationId: await createFixtureConversation(database.pool, session.userId, options),
@@ -839,6 +989,213 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
       else process.env.BROWSER_RUNNER_SOCKET = original;
       await runner.stop(true);
       await rm(socketRoot, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('lets the selected native Run model choose read evidence, follow up, and stop when sufficient', async () => {
+    const selectedModel = 'fixture-selected-search-author';
+    const { headers, conversationId, session } = await actor(undefined, selectedModel);
+    await database.pool.query(
+      `UPDATE personal_bots SET config = jsonb_set(
+         config, '{tool_ids}', (config->'tool_ids') || jsonb_build_array($2::text))
+       WHERE id = (SELECT bot_id FROM conversations WHERE id = $1)`,
+      [conversationId, searchGrant],
+    );
+    const candidates = Array.from({ length: 10 }, (_, index) =>
+      index === 7
+        ? {
+            url: `${officialReleaseUrl}#release`,
+            title: 'Aurora 2 official release notes',
+            summary: 'First-party release notes.',
+          }
+        : {
+            url: `https://example.org/candidate/${index + 1}`,
+            title: `Candidate ${index + 1}`,
+            summary: 'Unverified release speculation.',
+          },
+    );
+    const messagePath = '/api/v1/conversations/messages';
+    const before = await readSearchBudget(database.pool, session.userId, true);
+    browserRunDriver = createRunDriver(database.pool);
+    try {
+      await withDeepSeekSearchFixture(
+        undefined,
+        (call) => {
+          if (call.url === deepSeekEndpoints.search) {
+            const { query } = z.object({ query: z.string() }).parse(call.body);
+            if (query === failedReleaseQuery) return new Response(null, { status: 503 });
+            if (query === releaseQuery) {
+              return Response.json({
+                results: [
+                  { url: 'http://example.com/cleartext', title: 'Excluded' },
+                  { url: 'https://127.0.0.1/private', title: 'Excluded' },
+                  ...candidates,
+                  { url: 'https://example.org/over-limit', title: 'Beyond the source limit' },
+                ],
+              });
+            }
+            if (query === availabilityQuery) {
+              return Response.json({
+                results: [
+                  {
+                    url: officialAvailabilityUrl,
+                    title: 'Official availability',
+                    summary: availabilityFact,
+                  },
+                ],
+              });
+            }
+            if (query === simpleQuery) {
+              return Response.json({
+                results: [
+                  { url: simpleSourceUrl, title: 'Official forum calendar', summary: simpleFact },
+                ],
+              });
+            }
+          }
+          if (
+            call.url === deepSeekEndpoints.fetch &&
+            z.object({ url: z.string() }).parse(call.body).url === officialReleaseUrl
+          ) {
+            return Response.json({ title: 'Aurora 2 release notes', content: releaseFact });
+          }
+          return new Response(null, { status: 500 });
+        },
+        async (calls) => {
+          for (const simple of [false, true]) {
+            const id = randomUUID();
+            const kind = simple ? 'webresearchsimple' : 'webresearch';
+            const prompt = simple
+              ? '帮我找到公开技术论坛的官方日程链接。'
+              : `请核对${releaseQuery}；只核实正式发布日期，另外列出公众可用日期的未核实摘要线索。私人草稿内容仅供参考。`;
+            const payload = {
+              ...input(conversationId, id, kind),
+              authorization_revision: 'delegation/1',
+              raw_text: `nativeCase:${id}:${kind} ${prompt}`,
+            };
+            const response = await post(messagePath, payload, headers);
+            expect(response.status).toBe(200);
+            const text = await response.text();
+            const requests = modelRequests.get(id) ?? [];
+            const rounds = simple ? 2 : 6;
+            expect(requests.map((request) => request.model)).toEqual(
+              Array(rounds).fill(selectedModel),
+            );
+            const initialTools = requests[0]?.tools?.map((tool) => tool.function.name);
+            expect(initialTools).toContain(researchTool);
+            expect(initialTools).not.toContain(searchTool);
+            for (const followup of requests.slice(1)) {
+              expect(followup.tools?.map((tool) => tool.function.name).sort()).toEqual(
+                [researchTool, 'finish_goal'].sort(),
+              );
+            }
+            const searched = latestResearchObservation(requests[simple ? 1 : 2]!.messages)!;
+            expect(searched.result.result).toMatchObject({
+              action: 'search',
+              provider: 'deepseek',
+            });
+            let answer = `${simpleFact} [搜索摘要](${simpleSourceUrl})`;
+            let receipts = [searched.invocation_id];
+            if (simple) {
+              expect(searched.result.result.items).toEqual([
+                {
+                  source_id: `${searched.invocation_id}:1`,
+                  url: simpleSourceUrl,
+                  title: 'Official forum calendar',
+                  snippet: simpleFact,
+                  page: null,
+                },
+              ]);
+            } else {
+              expect(searched.result.result.items).toEqual(
+                candidates.map(({ url, title, summary }, index) => ({
+                  source_id: `${searched.invocation_id}:${index + 1}`,
+                  url: url.replace(/#release$/, ''),
+                  title,
+                  snippet: summary,
+                  page: null,
+                })),
+              );
+              const read = latestResearchObservation(requests[4]!.messages)!;
+              expect(read.result.result).toMatchObject({
+                action: 'read',
+                items: [
+                  {
+                    ...searched.result.result.items[7],
+                    page: {
+                      url: officialReleaseUrl,
+                      title: 'Aurora 2 release notes',
+                      text: releaseFact,
+                      truncated: false,
+                    },
+                  },
+                ],
+              });
+              const followed = latestResearchObservation(requests[5]!.messages)!;
+              expect(followed.result.result).toMatchObject({
+                action: 'search',
+                items: [{ url: officialAvailabilityUrl, snippet: availabilityFact, page: null }],
+              });
+              answer = `${releaseFact} [官方发布说明](${officialReleaseUrl}) ${availabilityFact} [未核实的搜索摘要](${officialAvailabilityUrl})`;
+              receipts = [read.invocation_id, followed.invocation_id];
+            }
+            expect(frames(text).at(-1)).toMatchObject({
+              type: 'thread.completed',
+              payload: {
+                goal_result: {
+                  status: 'completed',
+                  outcomes: [{ status: 'achieved', receipt_refs: receipts }],
+                  answer,
+                },
+              },
+            });
+            const replay = await post(messagePath, payload, headers);
+            expect(replay.status).toBe(200);
+            expect(await replay.text()).toBe(text);
+            expect(modelCalls.get(id)).toBe(rounds);
+          }
+          const unavailableId = randomUUID();
+          const unavailable = await post(
+            messagePath,
+            {
+              ...input(conversationId, unavailableId, 'webresearchunread'),
+              authorization_revision: 'delegation/1',
+              raw_text: `nativeCase:${unavailableId}:webresearchunread 请联网核实论坛开幕日期。`,
+            },
+            headers,
+          );
+          expect(frames(await unavailable.text()).at(-1)).toMatchObject({
+            type: 'thread.completed',
+            payload: {
+              goal_result: {
+                status: 'blocked',
+                answer: '仅有搜索摘要，未取得正文，无法核实日期。',
+              },
+            },
+          });
+          const authorizedPost = { method: 'POST', authorization: 'Bearer fixture-search-key' };
+          const searchRequest = (query: string) => ({
+            ...authorizedPost,
+            url: deepSeekEndpoints.search,
+            body: { query, count: 10, need_content: false },
+          });
+          expect(calls).toEqual([
+            searchRequest(failedReleaseQuery),
+            searchRequest(releaseQuery),
+            { ...authorizedPost, url: deepSeekEndpoints.fetch, body: { url: officialReleaseUrl } },
+            searchRequest(availabilityQuery),
+            searchRequest(simpleQuery),
+            searchRequest(simpleQuery),
+            { ...authorizedPost, url: deepSeekEndpoints.fetch, body: { url: simpleSourceUrl } },
+          ]);
+          const after = await readSearchBudget(database.pool, session.userId, true);
+          expect(after.personal).toEqual(before.personal);
+          expect(after.admin).toEqual(before.admin);
+        },
+      );
+    } finally {
+      await browserRunDriver.shutdown();
+      browserRunDriver = undefined;
     }
   }, 30_000);
 

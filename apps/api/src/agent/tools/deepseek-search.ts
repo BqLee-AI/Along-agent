@@ -16,6 +16,7 @@ const maxUrlBytes = 2048;
 const maxTitleBytes = 512;
 const maxSummaryBytes = 1024;
 const maxPageBytes = 12_000;
+const maxResearchCandidates = 10;
 
 const searchSchema = z.object({ results: z.array(z.unknown()) });
 const rowSchema = z.object({
@@ -53,6 +54,12 @@ function canonicalPublicUrl(input: string): string | null {
   // The provider resolves and checks the destination on its own network.
   url.hash = '';
   return Buffer.byteLength(url.href) <= maxUrlBytes ? url.href : null;
+}
+
+function evidenceText(text: string, maxBytes: number): string {
+  // PostgreSQL JSONB cannot represent a NUL or unpaired surrogate.
+  // eslint-disable-next-line no-control-regex -- Remove NUL before storing provider evidence.
+  return fitSearchText(text.replace(/[\u0000\p{Cs}]/gu, '\uFFFD'), maxBytes);
 }
 
 async function readJson(body: ReadableStream<Uint8Array>, signal: AbortSignal): Promise<unknown> {
@@ -115,6 +122,7 @@ export async function searchDeepSeek(
   key: string,
   query: string,
   signal?: AbortSignal,
+  limit: typeof maxSearchSources | typeof maxResearchCandidates = maxSearchSources,
 ): Promise<SearchResponse> {
   const validated = PublicWebSearchQuerySchema.safeParse(query);
   if (!validated.success) return { status: 'unavailable' };
@@ -122,7 +130,7 @@ export async function searchDeepSeek(
   const response = await post(
     'search',
     key,
-    { query: validated.data, count: 10, need_content: false },
+    { query: validated.data, count: maxResearchCandidates, need_content: false },
     signal,
   );
   if (response?.status === 429) return { status: 'blocked' };
@@ -136,14 +144,22 @@ export async function searchDeepSeek(
     if (!candidate.success) continue;
     const { title, summary, snippet } = candidate.data;
     const url = canonicalPublicUrl(candidate.data.url);
-    if (!url || seen.has(url)) continue;
+    const description = summary || snippet;
+    if (
+      !url ||
+      seen.has(url) ||
+      url.includes(key) ||
+      title.includes(key) ||
+      description.includes(key)
+    )
+      continue;
     seen.add(url);
     results.push({
       url,
-      title: fitSearchText(title, maxTitleBytes),
-      snippet: fitSearchText(summary || snippet, maxSummaryBytes),
+      title: evidenceText(title, maxTitleBytes),
+      snippet: evidenceText(description, limit === maxResearchCandidates ? 384 : maxSummaryBytes),
     });
-    if (results.length === maxSearchSources) break;
+    if (results.length === limit) break;
   }
   if (parsed.data.results.length && !results.length) return { status: 'unavailable' };
   return { status: 'ok', results };
@@ -153,19 +169,21 @@ export async function fetchDeepSeekPage(
   key: string,
   url: string,
   signal: AbortSignal,
+  pageByteLimit = maxPageBytes,
 ): Promise<Page | null> {
   const requestedUrl = canonicalPublicUrl(url);
-  if (!requestedUrl) return null;
+  if (!requestedUrl || requestedUrl.includes(key)) return null;
   const response = await post('fetch', key, { url: requestedUrl }, signal);
   const parsed = pageSchema.safeParse(response?.data);
   if (!parsed.success) return null;
   const { title, content } = parsed.data;
-  const text = fitSearchText(content, maxPageBytes);
+  if (title.includes(key) || content.includes(key)) return null;
+  const text = evidenceText(content, Math.min(pageByteLimit, maxPageBytes));
   if (!text.trim()) return null;
   // Fetch does not report the final redirect destination. Keep the requested URL.
   return {
     url: requestedUrl,
-    title: fitSearchText(title, maxTitleBytes),
+    title: evidenceText(title, maxTitleBytes),
     text,
     truncated: text !== content,
   };

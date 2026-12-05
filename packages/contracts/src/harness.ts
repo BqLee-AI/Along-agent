@@ -312,6 +312,33 @@ export const BrowserSearchPublicWebPayloadSchema = z
   .strict();
 export type BrowserSearchPublicWebPayload = z.infer<typeof BrowserSearchPublicWebPayloadSchema>;
 
+export const ResearchSourceIdSchema = z
+  .string()
+  .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(?:[1-9]|10)$/);
+export const WebResearchPurposeSchema = z.enum(['find_sources', 'verify_facts']);
+const researchSource = BrowserSearchPublicWebPayloadSchema.shape.items.element.extend({
+  source_id: ResearchSourceIdSchema,
+});
+export const BrowserResearchPublicWebPayloadSchema = z
+  .object({
+    kind: z.literal('browser_research_public_web'),
+    provider: z.literal('deepseek'),
+    action: z.enum(['search', 'read']),
+    purpose: WebResearchPurposeSchema.optional(),
+    items: z.array(researchSource).max(10),
+  })
+  .strict()
+  .refine(({ action, items, purpose }) =>
+    action === 'search'
+      ? items.every((item) => item.page === null)
+      : purpose === undefined &&
+        items.length > 0 &&
+        items.length <= 6 &&
+        new Set(items.map(({ source_id }) => source_id)).size === items.length &&
+        items.every(({ page }) => page === null || page.text.trim().length > 0),
+  );
+export type BrowserResearchPublicWebPayload = z.infer<typeof BrowserResearchPublicWebPayloadSchema>;
+
 const followupReceipt = {
   followup_id: uuid,
   due_at: z.string().datetime({ precision: 0 }),
@@ -520,6 +547,7 @@ export const HarnessToolPayloadSchema = z.union([
   LearnDocsSearchPayloadSchema,
   BrowserReadPublicPagePayloadSchema,
   BrowserSearchPublicWebPayloadSchema,
+  BrowserResearchPublicWebPayloadSchema,
   taskCreatedSchema,
   z.object({ kind: z.literal('effect_evidence'), evidence_ref: small }).strict(),
   z

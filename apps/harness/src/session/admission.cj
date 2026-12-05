@@ -64,7 +64,7 @@ extend Harness {
                     require(receiptIds.add(uuid(field(receipt, "invocation_id"))))
                     let toolId = ref(field(receipt, "tool_id"))
                     // Keep public search data inside its isolated Run.
-                    require(toolId != "feishu_docx_read" && toolId != "browser_search_public_web")
+                    require(toolId != "feishu_docx_read" && toolId != "browser_search_public_web" && toolId != "browser_research_public_web")
                     resultCheck(field(receipt, "result"), false, "", toolId)
                     require(ref(field(field(receipt, "result").asObject(), "status")) == "ok")
                     acceptedReceipts.add(uuid(field(receipt, "invocation_id")))
@@ -74,7 +74,7 @@ extend Harness {
                     keys(source, ["invocation_id", "tool_id", "result"])
                     uuid(field(source, "invocation_id"))
                     let toolId = ref(field(source, "tool_id"))
-                    require(toolId != "feishu_docx_read" && toolId != "browser_search_public_web")
+                    require(toolId != "feishu_docx_read" && toolId != "browser_search_public_web" && toolId != "browser_research_public_web")
                     resultCheck(field(source, "result"), false, "", toolId)
                 }
                 if (!isNull(field(continuation, "goal_result"))) {
@@ -132,7 +132,8 @@ extend Harness {
             if (name == "read_memory_source") { require(pipe.protocol == "harness/v8") }
             if (name == "remember_memory" || name == "recall_memories") { require(pipe.protocol != "harness/v6") }
             if (name == "feishu_docx_read" || name == "learn_docs_search") { require(delegated) }
-            let publicBrowser = name == "browser_read_public_page" || name == "browser_search_public_web"
+            let publicWebSearch = name == "browser_search_public_web" || name == "browser_research_public_web"
+            let publicBrowser = name == "browser_read_public_page" || publicWebSearch
             if (publicBrowser) { require(delegated && pipe.protocol == "harness/v8") }
             if (name == "browser_read_public_page") { require(definitions.size() == 1) }
             let followup = name == "register_followup" || name == "list_followups" || name == "cancel_followup"
@@ -153,5 +154,6 @@ extend Harness {
             require(risk == "low" || risk == "medium" || risk == "high")
         }
         if (tools.contains("register_followup")) { require(tools.contains("workspace_read")) }
+        require(!tools.contains("browser_search_public_web") || !tools.contains("browser_research_public_web"))
     }
 }

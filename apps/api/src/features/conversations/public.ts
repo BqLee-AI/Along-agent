@@ -96,6 +96,7 @@ export {
   getConversationMessages,
   getConversationRuns,
 } from './history/history-service.js';
+export { listRunResearchReceipts } from './history/history-repository.js';
 export { getConversationDetail } from './history/conversation-detail.js';
 export { createBotConversation } from './bot-conversations.js';
 export {

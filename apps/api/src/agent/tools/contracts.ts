@@ -3,6 +3,7 @@ import type { TimeContext, TimeFailure } from '../../features/time/public.js';
 import type { FeishuBotDocxGrant } from '../../features/office-connectors/public.js';
 import type {
   BrowserReadPublicPagePayload,
+  BrowserResearchPublicWebPayload,
   BrowserSearchPublicWebPayload,
   LearnDocsSearchPayload,
 } from '@along/contracts';
@@ -77,7 +78,8 @@ export type ToolId =
   | 'feishu_docx_read'
   | 'learn_docs_search'
   | 'browser_read_public_page'
-  | 'browser_search_public_web';
+  | 'browser_search_public_web'
+  | 'browser_research_public_web';
 
 export const TASK_STATES = [
   'saved',
@@ -273,6 +275,7 @@ export type ToolPayload =
   | LearnDocsSearchPayload
   | BrowserReadPublicPagePayload
   | BrowserSearchPublicWebPayload
+  | BrowserResearchPublicWebPayload
   | EvidencePayload
   | WorkspaceResult;
 export type ToolResult =
