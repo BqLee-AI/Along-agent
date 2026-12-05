@@ -7,6 +7,12 @@ import { SEARCH_BUDGET_MAX_SETTING } from '@along/contracts';
 import { AccountSearchBudget } from '../src/features/account/view/AccountSearchBudget';
 
 const personal = {
+  backend: 'baidu',
+  dailyUsage: Array.from({ length: 7 }, (_, index) => ({
+    date: `2026-12-${String(7 - index).padStart(2, '0')}`,
+    searches: 2,
+    pages: index,
+  })),
   personal: { used: 2, limit: 10, remaining: 8 },
   resetsAt: '2026-12-01T16:00:00.000Z',
   resetsAtDisplay: '2026/12/02 00:00',
@@ -85,7 +91,7 @@ async function withPanel(
       click: (label) =>
         act(async () => {
           const button = Array.from(container.querySelectorAll('button')).find(
-            (element) => element.textContent === label,
+            (element) => (element.getAttribute('aria-label') ?? element.textContent) === label,
           );
           if (!button) throw new Error(`Missing button: ${label}`);
           if (button.type === 'submit' && !button.disabled) {
@@ -129,16 +135,35 @@ describe('account search budget settings', () => {
         expect(reads).toBe(0);
         await open();
         expect(container.textContent).toContain('今日剩余9 次');
-        expect(container.querySelector('time')?.dateTime).toBe(personal.resetsAt);
-        expect(container.querySelector('time')?.textContent).toBe(personal.resetsAtDisplay);
+        expect(container.querySelector(`time[datetime="${personal.resetsAt}"]`)?.textContent).toBe(
+          personal.resetsAtDisplay,
+        );
         expect(container.textContent).toContain('北京时间 UTC+8');
         expect(container.querySelector('form')).toBeNull();
-        await click('刷新额度');
+        await click('刷新用量');
         expect(container.textContent).toContain('今日剩余8 次');
         await close();
         await open();
         expect(reads).toBe(3);
         expect(container.textContent).toContain('今日剩余7 次');
+      },
+    );
+  });
+
+  it('shows personal search and page read counts without provider branding or quota controls', async () => {
+    await withPanel(
+      () => envelope({ ...personal, backend: 'deepseek', admin }),
+      async ({ open, container }) => {
+        await open();
+        expect(container.textContent).toMatch(/今日搜索2 次.*今日网页读取0 页/);
+        const oldest = container.querySelector('tbody tr:last-child');
+        expect(oldest?.querySelector('time')?.dateTime).toBe('2026-12-01');
+        expect([...oldest!.querySelectorAll('td')].map((cell) => cell.textContent)).toEqual([
+          '2',
+          '6',
+        ]);
+        expect(container.textContent).not.toMatch(/DeepSeek|百度/);
+        expect(container.querySelector('form')).toBeNull();
       },
     );
   });
@@ -172,7 +197,7 @@ describe('account search budget settings', () => {
         )!;
         expect(money.value).toBe('0.60');
         expect(container.textContent).toContain('¥0.036');
-        expect(container.textContent).toContain('实际费用以百度账单为准');
+        expect(container.textContent).toContain('实际费用以服务账单为准');
         await edit('personalDailyLimit', '10.5');
         await edit('paidDailyBudgetFen', '1.235');
         await click('保存额度设置');
@@ -198,7 +223,7 @@ describe('account search budget settings', () => {
         expect(container.textContent).toContain('今日剩余10 次');
         expect(container.textContent).toContain('¥0.072');
         includeAdmin = false;
-        await click('刷新额度');
+        await click('刷新用量');
         expect(container.querySelector('form')).toBeNull();
         expect(container.textContent).not.toContain('预估付费');
       },
@@ -304,7 +329,7 @@ describe('account search budget settings', () => {
           expect(container.querySelector('[role=alert]')?.textContent).toContain(
             '无法确认保存结果',
           );
-          await click('刷新额度');
+          await click('刷新用量');
           expect(writes).toBe(1);
           expect(reads).toBe(2);
           expect(container.textContent).not.toContain('搜索额度已保存。');

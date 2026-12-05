@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { FileText, RefreshCw, Search } from 'lucide-react';
 import {
   SEARCH_BUDGET_MAX_SETTING,
   SearchBudgetSettingsSchema,
@@ -85,7 +86,8 @@ export function AccountSearchBudget({ csrfToken }: { csrfToken: string }) {
   const [pending, setPending] = useState<'read' | 'save' | null>('read');
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
   const active = useRef<AbortController | null>(null);
-  const admin = budget?.admin;
+  const backend = budget?.backend;
+  const admin = backend === 'baidu' ? budget?.admin : undefined;
   const saved = admin
     ? {
         personalDailyLimit: String(admin.personalDailyLimit),
@@ -117,7 +119,7 @@ export function AccountSearchBudget({ csrfToken }: { csrfToken: string }) {
       }
     } catch {
       if (!request.signal.aborted) {
-        setMessage({ text: '暂时无法读取搜索额度，请刷新重试。', error: true });
+        setMessage({ text: '暂时无法读取联网搜索用量，请刷新重试。', error: true });
       }
     } finally {
       if (active.current === request) {
@@ -216,6 +218,9 @@ export function AccountSearchBudget({ csrfToken }: { csrfToken: string }) {
     }
   }
 
+  const dailyUsage = budget?.dailyUsage;
+  const today = dailyUsage?.[0];
+
   return (
     <div className="space-y-4">
       <section
@@ -224,32 +229,106 @@ export function AccountSearchBudget({ csrfToken }: { csrfToken: string }) {
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id="search-budget-personal" className="font-semibold">
-            我的百度搜索额度
+            我的用量
           </h2>
           <Button
             type="button"
             variant="clear"
-            className="min-h-11"
+            size="icon"
+            className="size-11"
+            aria-label="刷新用量"
+            title="刷新用量"
             disabled={pending !== null}
             onClick={() => void reload()}
           >
-            {pending === 'read' ? '正在读取…' : '刷新额度'}
+            <RefreshCw
+              className={pending === 'read' ? 'along-spinner size-4' : 'size-4'}
+              aria-hidden="true"
+            />
           </Button>
         </div>
-        {budget ? (
+        {today ? (
           <>
-            <Usage value={budget.personal} />
+            <dl className="grid grid-cols-2 gap-3">
+              <div className="rounded-lg border border-separator p-3">
+                <dt className="flex items-center gap-2 text-secondary-foreground">
+                  <Search className="size-4 text-brand-ink" aria-hidden="true" />
+                  今日搜索
+                </dt>
+                <dd className="mt-2 text-xl font-semibold tabular-nums">
+                  {counts.format(today.searches)} 次
+                </dd>
+              </div>
+              <div className="rounded-lg border border-separator p-3">
+                <dt className="flex items-center gap-2 text-secondary-foreground">
+                  <FileText className="size-4 text-brand-ink" aria-hidden="true" />
+                  今日网页读取
+                </dt>
+                <dd className="mt-2 text-xl font-semibold tabular-nums">
+                  {counts.format(today.pages)} 页
+                </dd>
+              </div>
+            </dl>
             <p className="text-muted-foreground">
-              下次重置：
-              <time dateTime={budget.resetsAt}>{budget.resetsAtDisplay}</time>
-              （北京时间 UTC+8）
+              按北京时间统计已完成的搜索和成功读取的网页，不代表实际账单。
             </p>
           </>
+        ) : pending === 'read' ? (
+          <p role="status" className="text-muted-foreground">
+            正在读取用量…
+          </p>
         ) : null}
-        <p className="text-muted-foreground">
-          百度额度用完后仍可使用免费的 Hacker News 和 Mwmbl 搜索。
-        </p>
       </section>
+      {dailyUsage ? (
+        <section
+          aria-labelledby="search-usage-history"
+          className="space-y-3 rounded-xl border border-separator bg-foreground/5 p-4 text-sm"
+        >
+          <h2 id="search-usage-history" className="font-semibold">
+            最近 7 天
+          </h2>
+          <table aria-labelledby="search-usage-history" className="w-full text-left tabular-nums">
+            <thead className="text-secondary-foreground">
+              <tr>
+                <th scope="col" className="pb-2 font-medium">
+                  日期
+                </th>
+                <th scope="col" className="pb-2 text-right font-medium">
+                  搜索（次）
+                </th>
+                <th scope="col" className="pb-2 text-right font-medium">
+                  网页读取（页）
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-separator border-t border-separator">
+              {dailyUsage.map((day) => (
+                <tr key={day.date}>
+                  <th scope="row" className="py-2 font-normal">
+                    <time dateTime={day.date}>{day.date}</time>
+                  </th>
+                  <td className="py-2 text-right">{counts.format(day.searches)}</td>
+                  <td className="py-2 text-right">{counts.format(day.pages)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      ) : null}
+      {budget?.backend === 'baidu' ? (
+        <section
+          aria-label="我的每日搜索额度"
+          className="space-y-3 rounded-xl border border-separator bg-foreground/5 p-4 text-sm"
+        >
+          <h2 className="font-semibold">我的每日搜索额度</h2>
+          <Usage value={budget.personal} />
+          <p className="text-muted-foreground">
+            下次重置：
+            <time dateTime={budget.resetsAt}>{budget.resetsAtDisplay}</time>
+            （北京时间 UTC+8）
+          </p>
+        </section>
+      ) : null}
       {admin && saved ? (
         <section
           aria-labelledby="search-budget-admin"
@@ -266,11 +345,11 @@ export function AccountSearchBudget({ csrfToken }: { csrfToken: string }) {
             </strong>
           </p>
           <p className="text-muted-foreground">
-            按本安装超出所填免费额度的调用量和 0.036 元/次估算，实际费用以百度账单为准。
+            按本安装超出所填免费额度的调用量和 0.036 元/次估算，实际费用以服务账单为准。
           </p>
           <form className="space-y-3" onSubmit={save}>
             <p id="search-budget-free-note" className="text-muted-foreground">
-              仅填写本安装实际可用的免费次数。若共用百度密钥，其他应用也会消耗免费额度，调高此值可能产生付费调用。
+              仅填写本安装实际可用的免费次数。共用搜索密钥的其他应用也会消耗免费额度，调高此值可能产生付费调用。
             </p>
             <div className="grid gap-3 sm:grid-cols-3">
               {settings.map(({ key, label, mode, error }) => {

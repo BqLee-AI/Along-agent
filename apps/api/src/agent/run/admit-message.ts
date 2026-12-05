@@ -83,7 +83,7 @@ import { readEdition } from '../../features/news-briefings/public.js';
 import { lockAdmittedSkill } from '../../features/skills/public.js';
 import { freezeRunWechat } from '../../features/run-result-wechat/public.js';
 import { readWechatResultTask } from './wechat-result-request.js';
-import { webSearchEndpoints } from '../tools/web-search-client.js';
+import { webSearchBackend } from '../tools/web-search-client.js';
 import {
   findBlockingRun,
   handOffEvent,
@@ -585,8 +585,7 @@ export async function startConversationRun(
         reminderDate.source.kind !== 'clarification' &&
         !skill &&
         botScopeAllows(bot.config, 'browser_search_public_web') &&
-        !!process.env.BROWSER_RUNNER_SOCKET &&
-        Object.values(webSearchEndpoints()).some(Boolean) &&
+        webSearchBackend() !== null &&
         /\S/u.test(text);
       if (browserSearch) allowlist = [...allowlist, 'browser_search_public_web'];
       const configuredModel = bot.config.model_selection;

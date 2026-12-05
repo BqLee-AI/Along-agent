@@ -16,6 +16,10 @@ export const SearchBudgetSettingsSchema = z
 const usage = z.object({ used: count, limit: count, remaining: count });
 
 export const SearchBudgetViewSchema = z.object({
+  backend: z.enum(['deepseek', 'baidu', 'free', 'unavailable']),
+  dailyUsage: z
+    .array(z.object({ date: z.string().date(), searches: count, pages: count }))
+    .length(7),
   personal: usage,
   resetsAt: z.string().datetime({ offset: true }),
   resetsAtDisplay: z.string().min(1),

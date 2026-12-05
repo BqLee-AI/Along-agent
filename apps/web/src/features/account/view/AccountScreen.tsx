@@ -346,12 +346,7 @@ export default function AccountScreen({
 
   if (signed && section === 'search-budget') {
     return (
-      <AccountFrame
-        view="account"
-        title="联网搜索额度"
-        description=""
-        actions={<AccountBackLink />}
-      >
+      <AccountFrame view="account" title="联网搜索" description="" actions={<AccountBackLink />}>
         <AccountSearchBudget key={actor.user.id} csrfToken={csrfToken} />
       </AccountFrame>
     );
@@ -409,7 +404,7 @@ export default function AccountScreen({
             工作区登记
           </AccountSectionLink>
           {signed ? (
-            <AccountSectionLink section="search-budget">联网搜索额度</AccountSectionLink>
+            <AccountSectionLink section="search-budget">联网搜索</AccountSectionLink>
           ) : null}
         </div>
         {signed ? (

@@ -52,6 +52,7 @@ services:
       WEB_SEARCH_URL: ${WEB_SEARCH_URL:-}
       WEB_SEARCH_FREE_URL: ${WEB_SEARCH_FREE_URL:-}
       WEB_SEARCH_BAIDU_URL: ${WEB_SEARCH_BAIDU_URL:-}
+      DEEPSEEK_SEARCH_API_KEY:
     ports:
       - '3000:3000'
     volumes:

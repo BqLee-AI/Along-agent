@@ -129,10 +129,11 @@ export async function compose(
   config,
   directory,
   args,
-  { image, source = repositoryRoot, input, withFeishu = false } = {},
+  { image, source = repositoryRoot, input, withApiCredentials = false } = {},
 ) {
   const registration = path.join(directory, 'registry.compose.json');
-  const feishu = withFeishu ? feishuApiEnvironment() : {};
+  const feishu = withApiCredentials ? feishuApiEnvironment() : {};
+  const searchKey = withApiCredentials ? process.env.DEEPSEEK_SEARCH_API_KEY : undefined;
   const feishuNames = Object.keys(feishu);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   let readableRegistration = false;
@@ -208,7 +209,11 @@ export async function compose(
       ...args,
     ],
     {
-      env: { ...installationEnvironment(config, image), ...feishu },
+      env: {
+        ...installationEnvironment(config, image),
+        ...feishu,
+        ...(searchKey ? { DEEPSEEK_SEARCH_API_KEY: searchKey } : {}),
+      },
       code: 'COMPOSE_FAILED',
       input,
     },

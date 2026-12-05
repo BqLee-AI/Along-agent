@@ -10,7 +10,7 @@ import {
   adminSearchBudgetPath,
   createSearchBudgetController,
   personalSearchBudgetPath,
-} from '../features/search-budget/controller.js';
+} from '../http/search-budget-controller.js';
 import type { TimeContext } from '../features/time/public.js';
 import { createAccess } from '../http/access.js';
 import type { AppDeps } from '../http/contracts.js';
