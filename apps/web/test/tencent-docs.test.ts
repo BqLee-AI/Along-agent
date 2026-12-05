@@ -69,6 +69,10 @@ function installWindow(page: Window) {
     window: browser,
     document: browser.document,
     navigator: browser.navigator,
+    Node: browser.Node,
+    Element: browser.Element,
+    HTMLElement: browser.HTMLElement,
+    HTMLButtonElement: browser.HTMLButtonElement,
     IS_REACT_ACT_ENVIRONMENT: true,
   })) {
     if (!originalGlobals.has(key))
@@ -133,11 +137,19 @@ function draftRead(call: Call) {
 
 describe('Tencent Docs connectors screen', () => {
   it('registers the settings destination, preserves conversation context, and keeps both cards', async () => {
-    const list = renderToStaticMarkup(await ConnectorsPage({ searchParams: Promise.resolve({}) }));
-    expect(list).toContain('/connectors?app=feishu');
-    expect(list).toContain('/connectors?app=tencent-docs');
-    expect(list).toContain('aria-label="连接飞书"');
-    expect(list).toContain('aria-label="连接腾讯文档"');
+    const page = await ConnectorsPage({ searchParams: Promise.resolve({}) });
+    installWindow(new Window({ url: 'http://web.test/connectors' }));
+    globalThis.fetch = (async (input) => {
+      if (String(input) !== '/api/v1/office/feishu/bot') throw new Error('Unexpected request');
+      return ok({ state: 'idle' });
+    }) as typeof fetch;
+    const list = document.createElement('div');
+    root = createRoot(list);
+    await act(async () => root?.render(page));
+    expect(list.querySelector('button[aria-label="连接飞书"]')).not.toBeNull();
+    expect(list.querySelector('a[aria-label="连接腾讯文档"]')?.getAttribute('href')).toBe(
+      '/connectors?app=tencent-docs',
+    );
     expect(isSettingsPath('/connectors')).toBe(true);
     const href = workspaceHref('/connectors?app=tencent-docs', {
       botId: null,
