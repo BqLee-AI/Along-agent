@@ -117,6 +117,11 @@ extend Harness {
                 // Only a same-Run observation can restore the exclusive branch.
                 require(observations.size() == 1)
                 searchedPublicWeb = true
+            } else if (name == "browser_research_public_web") {
+                require(researchingPublicWeb || toolRefs.size() == 0)
+                researchingPublicWeb = true
+            } else {
+                require(!researchingPublicWeb)
             }
             let id = uuid(field(o, "invocation_id"))
             require(observationIds.add(id))
@@ -125,7 +130,12 @@ extend Harness {
                 let result = field(o, "result").asObject()
                 let status = str(field(result, "status"), 16)
                 if (status == "unknown") { bootstrapFailure = "TOOL_EFFECT_UNKNOWN" }
-                if (status == "ok") { acceptedReceipts.add(id) }
+                if (status == "ok") {
+                    acceptedReceipts.add(id)
+                    if (name == "browser_research_public_web") {
+                        acceptResearchResult(id, field(result, "result").asObject(), JsonObject())
+                    }
+                }
                 else if (status != "ok" && bootstrapFailure != "TOOL_EFFECT_UNKNOWN" &&
                     !isRecoverablePublicReadFailure(name, status) &&
                     !(delegated && status == "denied" && !isNull(field(start, "snapshot")) &&
@@ -216,6 +226,13 @@ extend Harness {
                     if (ref(field(observation, "tool_id")) == "feishu_docx_read") {
                         // Reapply the same model disclosure bound to the accepted result on resume.
                         unit.entries.add(observationEntry(observation))
+                    } else if (ref(field(observation, "tool_id")) == "browser_research_public_web") {
+                        // Restore the validated, accepted Run observation, not a saved model message.
+                        let accepted = observations.get(i).getOrThrow().asObject()
+                        let restored = ContextUnit(accepted, unit.seen, false)
+                        restored.entries.add(observationEntry(accepted))
+                        contextState.units.add(restored)
+                        continue
                     } else { unit.entries = field(saved, "entries").asArray() }
                     contextState.units.add(unit)
                 }

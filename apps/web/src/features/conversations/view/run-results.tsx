@@ -8,6 +8,7 @@ import { runApprovalReferences } from '../model/presentation';
 import type { RunHistoryEntry } from '../model/presentation';
 import type { ConversationTask } from '../viewmodel/use-conversation-task';
 import { AssistantMarkdown } from './assistant-markdown';
+import { PublicWebResearch } from './conversation-messages';
 import ApprovalHistory from './approval-history';
 import { GoalResultPanel } from './task-views';
 
@@ -20,6 +21,7 @@ const RunHistoryRow = memo(function RunHistoryRow({
   showReminderResult,
   task,
   observeEffect,
+  showResearch,
 }: {
   entry: RunHistoryEntry;
   reply: RunTranscript | undefined;
@@ -29,16 +31,18 @@ const RunHistoryRow = memo(function RunHistoryRow({
   showReminderResult: boolean;
   task?: ConversationTask;
   observeEffect: ConversationTask['observeEffect'];
+  showResearch: boolean;
 }) {
   const waiting = task?.run?.waiting;
   const approvals = useMemo(
     () => runApprovalReferences(reply?.approvals, waiting),
     [reply?.approvals, waiting],
   );
+  const research = showResearch ? entry.history?.public_web_research : undefined;
   return (
     <details
       className="min-w-0 border-t border-separator pt-4"
-      open={(isSelected && (needsAction || showReminderResult)) || undefined}
+      open={Boolean(research || (isSelected && (needsAction || showReminderResult))) || undefined}
       key={entry.runId}
     >
       <summary className="along-control min-h-8 max-lg:min-h-11 content-center text-sm font-medium [overflow-wrap:anywhere] hover:text-brand-ink">
@@ -57,6 +61,7 @@ const RunHistoryRow = memo(function RunHistoryRow({
             entry.history?.model_selection ?? (isSelected ? task?.run?.model_selection : undefined),
           )}
         </p>
+        {research ? <PublicWebResearch receipt={research} /> : null}
         {!isSelected && reply?.goal_result ? <GoalResultPanel result={reply.goal_result} /> : null}
         <Link
           className="inline-flex min-h-8 max-lg:min-h-11 items-center text-sm text-brand-ink underline"
@@ -116,12 +121,14 @@ export function RunResults({
   task,
   conversationId,
   entries,
+  researchInChat,
   needsAction,
   showReminderResult,
 }: {
   task: ConversationTask;
   conversationId: string | null;
   entries: RunHistoryEntry[];
+  researchInChat?: ReadonlySet<string>;
   needsAction: boolean;
   showReminderResult: boolean;
 }) {
@@ -143,6 +150,7 @@ export function RunResults({
             reply={task.transcript.get(entry.runId)}
             conversationId={conversationId}
             isSelected={isSelected}
+            showResearch={!researchInChat?.has(entry.runId)}
             needsAction={isSelected && needsAction}
             showReminderResult={isSelected && showReminderResult}
             task={isSelected ? task : undefined}

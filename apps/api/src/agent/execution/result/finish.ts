@@ -21,7 +21,7 @@ import {
 } from '../../routing/routing-checkpoints.js';
 import { approvalAuthorizesActions, type AttemptEnvironment } from '../attempt/state.js';
 import { persistAttemptOutput } from './private-output.js';
-import { validateGoalResult } from './goal-result.js';
+import { MissingResearchEvidence, validateGoalResult } from './goal-result.js';
 import { finishFollowupGoal } from './followup-goal.js';
 import { readRunApprovalDecision } from '../load-approval-decision.js';
 import { commitTerminal } from './commit.js';
@@ -62,11 +62,16 @@ export function createFinishHandlers(
           ? await finishFollowupGoal(client, context, context.followup, request.goal_result)
           : await validateGoalResult(client, context, request.goal_result);
       } catch (error) {
-        if (error instanceof ApplicationError && error.errorCode === 'STATE_CONFLICT')
+        const missingEvidence = error instanceof MissingResearchEvidence;
+        if (
+          missingEvidence ||
+          (error instanceof ApplicationError && error.errorCode === 'STATE_CONFLICT')
+        )
           return {
             accepted: false as const,
             code: 'INVALID_GOAL_RESULT',
             message: error.message,
+            closeGoal: !missingEvidence,
           };
         throw error;
       }
@@ -83,8 +88,9 @@ export function createFinishHandlers(
       );
     });
     if ('accepted' in result) {
-      attemptState.correctingGoal = true;
-      return result;
+      const { closeGoal, ...feedback } = result;
+      if (closeGoal) attemptState.correctingGoal = true;
+      return feedback;
     }
     attemptState.stopped = true;
     await send(result.event, result.privateOutput);

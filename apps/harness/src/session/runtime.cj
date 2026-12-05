@@ -81,6 +81,13 @@ protected class Harness {
     var hardDenied: String = ""
     var closingGoal: Bool = false
     var searchedPublicWeb: Bool = false
+    var researchingPublicWeb: Bool = false
+    let researchSources = HashMap<String, JsonObject>()
+    var researchPurpose: String = ""
+    let researchSourceUrls = HashSet<String>()
+    let researchReadUrls = HashSet<String>()
+    let researchSourceReceipts = HashSet<String>()
+    let researchPageReceipts = HashSet<String>()
     let acceptedReceipts = HashSet<String>()
     var pendingModel: JsonValue = JsonNull()
     var restoredPause: Bool = false

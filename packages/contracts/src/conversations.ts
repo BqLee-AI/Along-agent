@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  BrowserSearchPublicWebPayloadSchema,
   ExecutionKindSchema,
   RunModelSelectionSchema,
   RunStatusSchema,
@@ -23,7 +24,11 @@ const pageQuery = { cursor: cursor.optional(), limit };
 export const ConversationListQuerySchema = z.object(pageQuery).strict();
 export const ConversationMessagesQuerySchema = z.object(pageQuery).strict();
 export const ConversationRunsQuerySchema = z
-  .object({ ...pageQuery, run_id: uuid.optional(), format: z.literal('wechat-v1').optional() })
+  .object({
+    ...pageQuery,
+    run_id: uuid.optional(),
+    format: z.enum(['wechat-v1', 'research-v1']).optional(),
+  })
   .strict()
   .refine((query) => query.run_id === undefined || query.cursor === undefined, {
     message: 'run_id and cursor are mutually exclusive',
@@ -55,6 +60,29 @@ export const MessageHistoryItemSchema = z
 const originalMessage = z
   .object({ message_id: uuid, content: z.string(), created_at: utcMicrosecond })
   .strict();
+const searchItem = BrowserSearchPublicWebPayloadSchema.shape.items.element.shape;
+const publicWebResearchSource = z
+  .object({
+    url: searchItem.url,
+    title: searchItem.title,
+    snippet: searchItem.snippet,
+    evidence: z.enum(['search_summary', 'page_read', 'page_excerpt']),
+  })
+  .strict();
+export const PublicWebResearchReceiptSchema = z
+  .object({
+    provider: z.literal('deepseek'),
+    search_attempts: z.number().int().min(0).max(3),
+    searches_completed: z.number().int().min(0).max(3),
+    searches_failed: z.number().int().min(0).max(3),
+    read_attempts: z.number().int().min(0).max(6),
+    pages_read: z.number().int().min(0).max(6),
+    page_reads_failed: z.number().int().min(0).max(6),
+    sources: z.array(publicWebResearchSource).max(30),
+  })
+  .strict();
+export type PublicWebResearchReceipt = z.infer<typeof PublicWebResearchReceiptSchema>;
+
 export const ConversationRunHistoryItemSchema = z
   .object({
     run_id: uuid,
@@ -65,6 +93,7 @@ export const ConversationRunHistoryItemSchema = z
     created_at: utcMicrosecond,
     ended_at: utcMicrosecond.nullable(),
     wechat_delivery: RunViewSchema.shape.wechat_delivery,
+    public_web_research: PublicWebResearchReceiptSchema.optional(),
     original: z.discriminatedUnion('state', [
       z
         .object({

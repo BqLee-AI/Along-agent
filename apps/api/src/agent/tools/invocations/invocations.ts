@@ -170,7 +170,7 @@ const permissionDenied: ToolResult = {
 
 // Conversations owns execution qualification; tools owns the immutable result
 // ledger. Keep the permission-stop check under the same Run lock as acceptance.
-async function lockToolRunBinding(client: PoolClient, ctx: ToolContext) {
+export async function lockToolRunBinding(client: PoolClient, ctx: ToolContext) {
   const binding = await lockConversationToolBinding(client, ctx);
   if (!binding.canExecute || ctx.authorizationRevision !== 'delegation/1') return binding;
   const result = await client.query<{ denied: boolean }>(
@@ -321,16 +321,20 @@ export async function reserveInvocation(
       return { invocationId: row.invocation_id };
     }
     if (!binding.canExecute) throw stateConflict('Run/attempt cannot reserve new tool execution');
-    if (ctx.allowlist.includes('browser_search_public_web')) {
+    if (
+      ctx.allowlist.includes('browser_search_public_web') ||
+      ctx.allowlist.includes('browser_research_public_web')
+    ) {
       // Under the Run lock, an existing slot fixes which branch may execute.
       // Exact slot replays above are not new reservations.
       const prior = await client.query(
-        `SELECT 1 FROM tool_invocations
-         WHERE run_id=$1 AND ($2='browser_search_public_web' OR tool_id='browser_search_public_web')
-         LIMIT 1`,
+        `SELECT 1 FROM tool_invocations WHERE run_id=$1 AND (
+           $2='browser_search_public_web' OR tool_id='browser_search_public_web'
+           OR (($2='browser_research_public_web') <> (tool_id='browser_research_public_web'))
+         ) LIMIT 1`,
         [ctx.runId, input.toolId],
       );
-      if (prior.rowCount) throw forbidden('web search must be the only tool in this Run');
+      if (prior.rowCount) throw forbidden('public web research cannot mix with other tools');
     }
     // Pause registration takes the same attempt → Run locks, so the
     // reservation and pause request have a single ordering.
@@ -698,6 +702,14 @@ async function accept(
     result.status === 'ok' && result.result.kind === 'feishu_docx_read' ? result.result : undefined;
   if (result.status === 'ok' && Boolean(docx) !== (row.tool_id === 'feishu_docx_read'))
     throw stateConflict('invalid Feishu observation tool');
+  if (
+    result.status === 'ok' &&
+    (result.result.kind === 'browser_research_public_web') !==
+      (row.tool_id === 'browser_research_public_web')
+  )
+    throw stateConflict('invalid public web research tool');
+  // Research normalizes NULs at the provider boundary. Keep its receipts
+  // queryable even when ordinary page text contains the literal "\u0000".
   let serialized = logical;
   if (docx) {
     const grant = row.frozen_context.feishuDocx;
@@ -726,7 +738,7 @@ async function accept(
         logical,
       ),
     });
-  } else if (logical.includes('\\u0000')) {
+  } else if (row.tool_id !== 'browser_research_public_web' && logical.includes('\\u0000')) {
     serialized = JSON.stringify({
       encoding: 'json-base64/1',
       data: Buffer.from(logical, 'utf8').toString('base64'),

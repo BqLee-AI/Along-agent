@@ -569,6 +569,7 @@ export async function startConversationRun(
       // An untrusted page may inform the answer, but this Run cannot use its
       // contents to drive other capabilities.
       if (browserRead) allowlist = ['browser_read_public_page'];
+      const searchBackend = webSearchBackend();
       const browserSearch =
         useR3Context &&
         delegation &&
@@ -585,9 +586,15 @@ export async function startConversationRun(
         reminderDate.source.kind !== 'clarification' &&
         !skill &&
         botScopeAllows(bot.config, 'browser_search_public_web') &&
-        webSearchBackend() !== null &&
+        searchBackend !== null &&
         /\S/u.test(text);
-      if (browserSearch) allowlist = [...allowlist, 'browser_search_public_web'];
+      if (browserSearch)
+        allowlist = [
+          ...allowlist,
+          searchBackend.kind === 'deepseek'
+            ? 'browser_research_public_web'
+            : 'browser_search_public_web',
+        ];
       const configuredModel = bot.config.model_selection;
       const selected =
         execution === 'harness'

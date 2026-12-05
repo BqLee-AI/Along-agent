@@ -5,6 +5,7 @@ import {
   GoalResultSchema,
 } from '@along/contracts';
 import type { PoolClient } from 'pg';
+import { listRunResearchReceipts } from '../../../features/conversations/public.js';
 import { isPublicAddress } from '../../../platform/public-address.js';
 
 type Binding = { ownerId: string; conversationId: string; runId: string };
@@ -121,7 +122,7 @@ async function readPublicEvidence(
   }
   return {
     attempted: rows.length > 0,
-    sources: formatSources(sources),
+    sources,
     searchIncomplete,
     pageIncomplete,
   };
@@ -170,11 +171,11 @@ export async function prepareRunWechatResult(
     if (item.status !== 'achieved') continue;
     for (const ref of item.receipt_refs) receiptRefs.add(ref);
   }
-  const { attempted, sources, searchIncomplete, pageIncomplete } = await readPublicEvidence(
-    client,
-    binding,
-    receiptRefs,
-  );
+  const legacy = await readPublicEvidence(client, binding, receiptRefs);
+  const research = (
+    await listRunResearchReceipts(client, ownerId, conversationId, [runId], receiptRefs)
+  ).get(runId);
+  const sources = formatSources([...legacy.sources, ...(research?.sources ?? [])]);
   const gaps = new Set<string>();
   if (goal.status === 'partial') {
     for (const item of goal.outcomes) {
@@ -183,9 +184,19 @@ export async function prepareRunWechatResult(
       if (gap) gaps.add(gap);
     }
   }
-  if (searchIncomplete) gaps.add('部分检索未取得可用结果。');
-  if (pageIncomplete) gaps.add('部分来源未取得网页正文。');
-  if (attempted && !sources) gaps.add('没有可引用的公开来源。');
+  if (
+    legacy.searchIncomplete ||
+    (goal.status === 'partial' &&
+      research &&
+      research.search_attempts > research.searches_completed)
+  )
+    gaps.add('部分检索未取得可用结果。');
+  if (
+    legacy.pageIncomplete ||
+    (goal.status === 'partial' && research && research.read_attempts > research.pages_read)
+  )
+    gaps.add('部分来源未取得网页正文。');
+  if ((legacy.attempted || research) && !sources) gaps.add('没有可引用的公开来源。');
   const partial = goal.status === 'partial' || gaps.size > 0;
   const header = `${fit(botName.replace(/\s+/gu, ' ').trim(), 160)} · ${partial ? '部分结果' : '任务结果'}\n\n`;
   // Reserve every distinct gap before truncating. Only suppress gaps whose text

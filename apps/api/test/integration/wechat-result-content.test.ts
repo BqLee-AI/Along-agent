@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   encodeChatMessage,
   type BrowserSearchPublicWebPayload,
@@ -166,6 +166,64 @@ suite('Bot Run WeChat content on PostgreSQL', () => {
     ]) {
       expect(result).not.toContain(omitted);
     }
+  });
+
+  it('includes only cited research receipts and preserves completion after a failed search', async () => {
+    const failed = randomUUID();
+    const search = randomUUID();
+    const read = randomUUID();
+    const run = await seedRun({
+      goal: {
+        ...completed,
+        outcomes: [{ ...completed.outcomes[0]!, receipt_refs: [read] }],
+      },
+    });
+    const toolId = 'browser_research_public_web';
+    await recordInvocation(
+      run,
+      failed,
+      toolId,
+      { status: 'failed', error: { code: 'WEB_SEARCH_UNAVAILABLE', message: 'failed' } },
+      'failed',
+    );
+    await recordInvocation(run, search, toolId, {
+      status: 'ok',
+      result: {
+        kind: toolId,
+        provider: 'deepseek',
+        action: 'search',
+        items: [
+          { ...searchItem('accepted'), source_id: `${search}:1` },
+          { ...searchItem('uncited-summary'), source_id: `${search}:2` },
+        ],
+      },
+    });
+    await recordInvocation(run, read, toolId, {
+      status: 'ok',
+      result: {
+        kind: toolId,
+        provider: 'deepseek',
+        action: 'read',
+        items: [{ ...searchItem('accepted', page('accepted')), source_id: `${search}:1` }],
+      },
+    });
+    await db.pool.query(
+      `INSERT INTO web_research_dispatches (run_id, invocation_id, action, target_hash)
+       VALUES ($1, $2, 'search', repeat('a', 64)), ($1, $3, 'search', repeat('b', 64)),
+              ($1, $4, 'read', $5)`,
+      [
+        run.runId,
+        failed,
+        search,
+        read,
+        createHash('sha256').update(page('accepted').url).digest('hex'),
+      ],
+    );
+    const result = await prepare(run);
+    expect(result).toContain('研究助理 · 任务结果');
+    expect(result).toContain('accepted（已阅读网页）\n  https://example.org/accepted');
+    expect(result).not.toContain('uncited-summary');
+    expect(result).not.toContain('未完成或未核实');
   });
 
   it('limits links to three distinct sources ranked by strength of achieved evidence', async () => {

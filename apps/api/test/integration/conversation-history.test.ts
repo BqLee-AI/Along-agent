@@ -1,6 +1,6 @@
 import { admitTestUser } from './setup.js';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Pool } from 'pg';
 import {
@@ -15,6 +15,7 @@ import type {
 } from '@along/contracts';
 import { handleRequest } from '../helpers/http-app.js';
 import { withTransaction } from '../../src/db/transaction.js';
+import { listRunResearchReceipts } from '../../src/features/conversations/public.js';
 import { appendCheckpoint } from '../../src/features/conversations/run/checkpoints.js';
 import { insertAttempt } from '../../src/features/conversations/run/repository.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
@@ -505,6 +506,195 @@ maybe('owner-scoped read-only conversation history HTTP', () => {
     );
   });
 
+  it('projects only accepted in-scope DeepSeek evidence without exposing private tool data', async () => {
+    const owner = await user(pool);
+    const stranger = await user(pool);
+    const cid = await conversation(pool, owner);
+    const at = '2026-10-28T09:00:00.123456Z';
+    const rid = await run(pool, owner, cid, at);
+    const legacy = await run(pool, owner, cid, at);
+    const attempt = randomUUID();
+    const search = randomUUID();
+    const read = randomUUID();
+    const item = (index: number, name: string) => ({
+      source_id: `${search}:${index}`,
+      url: `https://example.org/${name}`,
+      title: name,
+      snippet: `Summary of ${name}`,
+      page: null,
+    });
+    const selected = item(1, 'selected');
+    const unavailable = item(2, 'unavailable');
+    const unselected = item(3, 'unselected');
+    const result = (action: 'search' | 'read', items: unknown[]) => ({
+      status: 'ok',
+      result: { kind: 'browser_research_public_web', provider: 'deepseek', action, items },
+    });
+    const fixture = async (
+      invocation: string,
+      action: 'search' | 'read',
+      targets: string[],
+      accepted: { status: string; error?: { message: string }; result?: unknown } | null,
+    ) => {
+      await pool.query(
+        `INSERT INTO tool_invocations(invocation_id,owner_id,conversation_id,run_id,call_key,
+          first_attempt_id,first_request_id,tool_id,args_hash,args_bytes,execution_kind,frozen_context,
+          state,outcome_kind,result_version,accepted_result,accepted_attempt_id,accepted_request_id,accepted_at)
+         VALUES($1,$2,$3,$4,$1::uuid::text,$5,'history','browser_research_public_web',repeat('e',64),1,
+           'read_only','{}',CASE WHEN $6::jsonb IS NULL THEN 'reserved' ELSE 'completed' END,
+           CASE $6::jsonb->>'status' WHEN 'ok' THEN 'success' ELSE $6::jsonb->>'status' END,
+           CASE WHEN $6::jsonb IS NOT NULL THEN 1 END,$6::jsonb,
+           CASE WHEN $6::jsonb IS NOT NULL THEN $5::uuid END,
+           CASE WHEN $6::jsonb IS NOT NULL THEN 'history' END,
+           CASE WHEN $6::jsonb IS NOT NULL THEN now() END)`,
+        [invocation, owner, cid, rid, attempt, accepted],
+      );
+      await pool.query(
+        `INSERT INTO web_research_dispatches(run_id,invocation_id,action,target_hash)
+         SELECT $1,$2,$3,target_hash FROM unnest($4::text[]) AS permits(target_hash)`,
+        [
+          rid,
+          invocation,
+          action,
+          targets.map((target) => createHash('sha256').update(target).digest('hex')),
+        ],
+      );
+    };
+    await fixture(
+      search,
+      'search',
+      ['public topic'],
+      result('search', [selected, unavailable, unselected]),
+    );
+    await fixture(randomUUID(), 'search', ['public topic retry'], {
+      status: 'failed',
+      error: { message: 'private tool failure detail' },
+    });
+    await fixture(randomUUID(), 'search', ['new public topic'], null);
+    await fixture(
+      read,
+      'read',
+      [selected.url, unavailable.url],
+      result('read', [
+        {
+          ...selected,
+          page: {
+            url: 'https://example.org/read',
+            title: 'Read page',
+            text: 'raw provider page body',
+            truncated: true,
+          },
+        },
+        unavailable,
+      ]),
+    );
+    await fixture(
+      randomUUID(),
+      'read',
+      ['https://example.org/different-permit'],
+      result('read', [
+        {
+          ...unselected,
+          page: {
+            url: 'https://example.org/unpermitted-read',
+            title: 'Unpermitted read',
+            text: 'must not establish page evidence',
+            truncated: false,
+          },
+        },
+      ]),
+    );
+    await fixture(randomUUID(), 'read', [], { status: 'denied' });
+    await pool.query(
+      `INSERT INTO web_research_dispatches(run_id,invocation_id,action,target_hash)
+       VALUES ($1,$2,'search',repeat('0',64))`,
+      [legacy, search],
+    );
+    await pool.query("UPDATE agent_runs SET status='done',ended_at=now() WHERE id=$1", [rid]);
+    await pool.query(
+      `INSERT INTO bot_run_wechat_deliveries(run_id,owner_id,bot_name,status)
+       VALUES ($1,$2,'History','unbound')`,
+      [rid, owner],
+    );
+
+    const path = `${base}/${cid}/runs`;
+    for (const query of ['', '?format=wechat-v1']) {
+      const response = await get(pool, owner, path + query);
+      expect(response.status).toBe(200);
+      expect(JSON.stringify(response.body)).not.toContain('public_web_research');
+    }
+    const researchPath = `${path}?format=research-v1`;
+    const response = await get(pool, owner, researchPath);
+    expect(response.status).toBe(200);
+    const page = ConversationRunPageSchema.parse(response.body.data);
+    expect(page.items.find(({ run_id }) => run_id === legacy)?.public_web_research).toBeUndefined();
+    const current = page.items.find(({ run_id }) => run_id === rid);
+    const excerpt = {
+      url: 'https://example.org/read',
+      title: 'Read page',
+      snippet: selected.snippet,
+      evidence: 'page_excerpt' as const,
+    };
+    const summary = ({ url, title, snippet }: typeof selected) => ({
+      url,
+      title,
+      snippet,
+      evidence: 'search_summary' as const,
+    });
+    expect(current?.wechat_delivery).toBe('unbound');
+    expect(current?.public_web_research).toEqual({
+      provider: 'deepseek',
+      search_attempts: 3,
+      searches_completed: 1,
+      searches_failed: 1,
+      read_attempts: 3,
+      pages_read: 1,
+      page_reads_failed: 1,
+      sources: [excerpt, summary(unavailable), summary(unselected)],
+    });
+    const raw = JSON.stringify(response.body);
+    for (const privateValue of [
+      'raw provider page body',
+      'private tool failure detail',
+      search,
+      read,
+      'unpermitted-read',
+    ]) {
+      expect(raw).not.toContain(privateValue);
+    }
+    expect((await get(pool, stranger, researchPath)).status).toBe(403);
+
+    // The adapter runs these projections inside its existing transaction.
+    await withTransaction(pool, async (client) => {
+      const searchOnly = await listRunResearchReceipts(
+        client,
+        owner,
+        cid,
+        [rid],
+        new Set([search]),
+      );
+      expect(searchOnly.get(rid)).toMatchObject({
+        read_attempts: 0,
+        pages_read: 0,
+        sources: [summary(selected), summary(unavailable), summary(unselected)],
+      });
+      const readOnly = await listRunResearchReceipts(client, owner, cid, [rid], new Set([read]));
+      expect(readOnly.get(rid)).toMatchObject({
+        search_attempts: 0,
+        pages_read: 1,
+        sources: [excerpt],
+      });
+      const foreignPermit = await listRunResearchReceipts(
+        client,
+        owner,
+        cid,
+        [legacy],
+        new Set([search]),
+      );
+      expect(foreignPermit.size).toBe(0);
+    });
+  });
+
   it('pages every externally visible event for one Run across attempts without snapshots or other Runs', async () => {
     const owner = await user(pool);
     const cid = await conversation(pool, owner);
@@ -641,6 +831,7 @@ maybe('owner-scoped read-only conversation history HTTP', () => {
         base,
         `${base}/${cid}/messages`,
         `${base}/${cid}/runs`,
+        `${base}/${cid}/runs?format=research-v1`,
         `${base}/${cid}?run_id=${rid}`,
       ])
         expect((await get(readPool, owner, path)).status).toBe(200);

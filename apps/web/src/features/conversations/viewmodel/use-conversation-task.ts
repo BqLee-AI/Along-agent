@@ -486,8 +486,8 @@ export function useConversationTask({
       const history: ConversationRunHistoryItem[] = [];
       let next: string | null = null;
       do {
-        const query: { format: 'wechat-v1'; limit: string; cursor?: string } = {
-          format: 'wechat-v1',
+        const query: { format: 'research-v1'; limit: string; cursor?: string } = {
+          format: 'research-v1',
           limit: '50',
           ...(next !== null ? { cursor: next } : {}),
         };

@@ -118,6 +118,31 @@ test('filters malformed and duplicate rows without dropping other ranked candida
   }
 });
 
+test('research returns ten ranked candidates and discards an echoed deployment credential', async () => {
+  const fetch = spyOn(globalThis, 'fetch').mockResolvedValue(
+    Response.json({
+      results: [
+        { ...officialRow, title: key },
+        ...Array.from({ length: 11 }, (_, index) => ({
+          ...officialRow,
+          url: `https://example.com/result/${index + 1}`,
+        })),
+      ],
+    }),
+  );
+  try {
+    const response = await searchDeepSeek(key, query, undefined, 10);
+    expect(response.status).toBe('ok');
+    if (response.status !== 'ok') throw new Error('expected ranked candidates');
+    expect(response.results.map(({ url }) => url)).toEqual(
+      Array.from({ length: 10 }, (_, index) => `https://example.com/result/${index + 1}`),
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
 test('rejects unsafe candidate URLs before issuing any page requests', async () => {
   const fetch = spyOn(globalThis, 'fetch').mockResolvedValue(
     Response.json({ results: unsafeUrls.map((url) => ({ ...officialRow, url })) }),

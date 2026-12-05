@@ -1,12 +1,18 @@
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { configureTestModel } from '../helpers/model-selection.js';
 import { admitTestUser } from './setup.js';
+import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import type { GoalResult } from '@along/contracts';
 import { fileURLToPath } from 'node:url';
 import type { Pool } from 'pg';
 import type { ConversationDeps } from '../../src/agent/execution/contracts.js';
 import { RunOwnership } from '../../src/agent/execution/driver/ownership.js';
+import {
+  MissingResearchEvidence,
+  validateGoalResult,
+} from '../../src/agent/execution/result/goal-result.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { confirmApproval } from '../../src/features/approvals/reminder/confirm.js';
 import { invokeTool, reserveToolInvocation } from '../../src/agent/tools/gateway.js';
@@ -399,6 +405,508 @@ maybe('persistent tool invocation identity and local results', () => {
         else process.env[key] = value;
       }
       await upstream.stop(true);
+      await Promise.all(owners.map((owner) => owner.close()));
+    }
+  });
+
+  const searchTool = 'browser_search_public_web';
+  const researchTool = 'browser_research_public_web';
+
+  async function searchActor() {
+    const ownerId = randomUUID();
+    await pool.query(
+      'INSERT INTO users (id,auth_email,display_name,timezone_id) VALUES ($1,$2,$3,$4)',
+      [ownerId, `${ownerId}@fixture.test`, 'search tester', 'Asia/Shanghai'],
+    );
+    await admitTestUser(pool, ownerId);
+    await configureTestModel(pool, ownerId, 'fixture-search');
+    return ownerId;
+  }
+
+  async function openSearch(
+    ownerId: string,
+    query: string,
+    owners: RunOwnership[],
+    toolId = searchTool,
+    purpose?: 'find_sources' | 'verify_facts',
+  ) {
+    const context = Promise.withResolvers<ToolContext>();
+    const deps: ConversationDeps = {
+      pool,
+      timeContext: loadTimeContext('fixture-v1'),
+      harness: {
+        binaryPath: '/unused',
+        maxIterations: 8,
+        maxTokens: 8000,
+        contextPolicy: createContextPolicy({ completionCap: 512, model: 'fixture-search' }),
+      },
+      runDriver: {
+        async acquire(runId) {
+          const owner = await RunOwnership.tryAcquire(pool, runId);
+          if (!owner) throw new Error('expected to acquire test Run');
+          owners.push(owner);
+          return owner;
+        },
+        release: (owner) => owner.close(),
+        start(_deps, ctx) {
+          context.resolve(ctx);
+        },
+      },
+    };
+    const conversationId = await createFixtureConversation(pool, ownerId);
+    await pool.query(
+      `UPDATE personal_bots SET config = jsonb_set(config,'{tool_ids}',
+         (config->'tool_ids') || '["browser_search_public_web_contextual"]'::jsonb)
+       WHERE id=(SELECT bot_id FROM conversations WHERE id=$1)`,
+      [conversationId],
+    );
+    const started = await startConversationRun(
+      deps,
+      ownerId,
+      randomUUID(),
+      {
+        conversation_id: conversationId,
+        execution: 'harness',
+        authorization_revision: 'delegation/1',
+        raw_text: query,
+      },
+      randomUUID(),
+    );
+    if (!started.serverOwned) throw new Error('missing server-owned search context');
+    const ctx = await context.promise;
+    expect(ctx.allowlist).toContain(toolId);
+    expect(ctx.allowlist).not.toContain(toolId === researchTool ? searchTool : researchTool);
+    return {
+      ctx,
+      input: await reserve(ctx, 'search/1', toolId, { query, ...(purpose ? { purpose } : {}) }),
+    };
+  }
+
+  it('replays an accepted DeepSeek failure without retrying or charging Baidu', async () => {
+    const ownerId = await searchActor();
+    const query = '公开模型 服务状态';
+    const owners: RunOwnership[] = [];
+    const before = await readSearchBudget(pool, ownerId, true);
+    try {
+      await withDeepSeekSearchFixture(
+        '/unused-legacy-runner-socket',
+        () => new Response(null, { status: 503 }),
+        async (calls) => {
+          const { ctx, input } = await openSearch(ownerId, query, owners, researchTool);
+          const first = await invokeTool(pool, ctx, input);
+          expect(first).toMatchObject({
+            status: 'failed',
+            replayed: false,
+            error: { code: 'WEB_SEARCH_UNAVAILABLE' },
+          });
+          const replayContext = { ...ctx, requestId: randomUUID() };
+          expect(await invokeTool(pool, { ...replayContext, allowlist: [] }, input)).toMatchObject({
+            status: 'denied',
+          });
+          expect(await invokeTool(pool, replayContext, input)).toEqual({
+            ...first,
+            replayed: true,
+          });
+          expect(calls).toEqual([
+            {
+              url: 'https://api.deepseek.com/v1/tools/search',
+              method: 'POST',
+              authorization: 'Bearer fixture-search-key',
+              body: { query, count: 10, need_content: false },
+            },
+          ]);
+          const after = await readSearchBudget(pool, ownerId, true);
+          expect(after.personal).toEqual(before.personal);
+          expect(after.admin).toEqual(before.admin);
+          expect(await researchDispatches(ctx)).toEqual([{ action: 'search', count: 1 }]);
+          const serialized = JSON.stringify(first);
+          expect(serialized).not.toContain('fixture-search-key');
+          expect(serialized).not.toContain('baidu');
+        },
+      );
+    } finally {
+      await Promise.all(owners.map((owner) => owner.close()));
+    }
+  });
+
+  async function researchDispatches(ctx: ToolContext) {
+    return (
+      await pool.query<{ action: 'search' | 'read'; count: number }>(
+        `SELECT action, count(*)::int AS count FROM web_research_dispatches
+         WHERE run_id=$1 GROUP BY action ORDER BY action`,
+        [ctx.runId],
+      )
+    ).rows;
+  }
+
+  function researchResults(outcome: ToolOutcome) {
+    if (outcome.status !== 'ok' || outcome.result.kind !== researchTool)
+      throw new Error('expected an accepted research receipt');
+    return outcome.result;
+  }
+
+  function candidate(index: number) {
+    return {
+      url: `https://example.com/result/${index}`,
+      title: `Source ${index}`,
+      snippet: 'Summary',
+    };
+  }
+
+  it('accepts a verified goal after a failed search but rejects summary-only completion', async () => {
+    const owners: RunOwnership[] = [];
+    const ownerId = await searchActor();
+    const failedQuery = '公开模型 初步发布记录';
+    const officialQuery = '公开模型 官方发布记录';
+    const source = { ...candidate(1), snippet: 'Before\u0000after; literal \\u0000' };
+    const pageText = 'The official release took place on November 18. Literal \\u0000.';
+    try {
+      await withDeepSeekSearchFixture(
+        undefined,
+        ({ url, body }) => {
+          if (url.endsWith('/fetch'))
+            return Response.json({ title: 'Official release', content: pageText });
+          if (JSON.stringify(body).includes(failedQuery))
+            return new Response(null, { status: 503 });
+          return Response.json({ results: [source] });
+        },
+        async (calls) => {
+          const { ctx, input } = await openSearch(
+            ownerId,
+            failedQuery,
+            owners,
+            researchTool,
+            'find_sources',
+          );
+          expect(await invokeTool(pool, ctx, input)).toMatchObject({ status: 'failed' });
+
+          const search = await reserve(ctx, 'search/2', researchTool, { query: officialQuery });
+          const [item] = researchResults(await invokeTool(pool, ctx, search)).items;
+          expect(item?.snippet).toBe('Before�after; literal \\u0000');
+          const later = await reserve(ctx, 'search/3', researchTool, {
+            query: '公开模型 发行公告',
+            purpose: 'find_sources',
+          });
+          expect(researchResults(await invokeTool(pool, ctx, later)).purpose).toBe('find_sources');
+          const goal = (receipt: string): GoalResult => ({
+            status: 'completed',
+            clarification: null,
+            answer: `${pageText} [Official release](${source.url})`,
+            outcomes: [{ description: '发布日期', status: 'achieved', receipt_refs: [receipt] }],
+          });
+          await expect(
+            withTransaction(pool, (client) =>
+              validateGoalResult(client, ctx, goal(later.invocationId)),
+            ),
+          ).rejects.toBeInstanceOf(MissingResearchEvidence);
+
+          const read = await reserve(ctx, 'read/1', researchTool, { sources: [item!.source_id] });
+          expect(researchResults(await invokeTool(pool, ctx, read)).items[0]?.page?.text).toBe(
+            pageText,
+          );
+          const completed = goal(read.invocationId);
+          await expect(
+            withTransaction(pool, (client) => validateGoalResult(client, ctx, completed)),
+          ).resolves.toEqual(completed);
+          await expect(
+            withTransaction(pool, (client) =>
+              validateGoalResult(client, ctx, goal(input.invocationId)),
+            ),
+          ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+          expect(calls).toHaveLength(4);
+        },
+      );
+    } finally {
+      await Promise.all(owners.map((owner) => owner.close()));
+    }
+  });
+
+  it('selects explicit sources across searches and attempts without exceeding either durable cap', async () => {
+    const owners: RunOwnership[] = [];
+    const ownerId = await searchActor();
+    const initialQuery = '公开模型 发布记录';
+    const secondQuery = '公开模型 历史版本';
+    const thirdQuery = '公开模型 版本公告';
+    const before = await readSearchBudget(pool, ownerId, true);
+    try {
+      await withDeepSeekSearchFixture(
+        undefined,
+        ({ url, body }) => {
+          if (!body || typeof body !== 'object') throw new Error('missing provider request body');
+          if (url.endsWith('/search') && 'query' in body) {
+            const offset = body.query === initialQuery ? 1 : 6;
+            return Response.json({
+              results: Array.from({ length: 10 }, (_, i) => candidate(offset + i)),
+            });
+          }
+          if (url.endsWith('/fetch') && 'url' in body && typeof body.url === 'string') {
+            const target = body.url;
+            if (target === candidate(4).url)
+              return Response.json({ title: 'Echo', content: 'Bearer fixture-search-key' });
+            if (target === candidate(6).url) return new Response(null, { status: 503 });
+            return Response.json({ title: 'Page', content: `Article from ${target}` });
+          }
+          throw new Error(`unexpected endpoint ${url}`);
+        },
+        async (calls) => {
+          const { ctx, input } = await openSearch(
+            ownerId,
+            initialQuery,
+            owners,
+            researchTool,
+            'find_sources',
+          );
+          await expect(reserve(ctx, 'business', 'get_user_prefs', {})).rejects.toMatchObject({
+            errorCode: 'FORBIDDEN',
+          });
+          await expect(
+            reserve(ctx, 'legacy', searchTool, { query: initialQuery }),
+          ).rejects.toMatchObject({
+            errorCode: 'FORBIDDEN',
+          });
+          const first = await invokeTool(pool, ctx, input);
+          const search = researchResults(first);
+          expect(search).toMatchObject({
+            provider: 'deepseek',
+            action: 'search',
+            purpose: 'find_sources',
+          });
+          expect(search.items.map((item) => item.source_id)).toEqual(
+            Array.from({ length: 10 }, (_, i) => `${input.invocationId}:${i + 1}`),
+          );
+          expect(search.items.every(({ page }) => page === null)).toBe(true);
+          expect(calls.map(({ body }) => body)).toEqual([
+            { query: initialQuery, count: 10, need_content: false },
+          ]);
+
+          const attemptId = randomUUID();
+          await withTransaction(pool, async (client) => {
+            await client.query("UPDATE run_attempts SET status='fenced_out' WHERE id=$1", [
+              ctx.attemptId,
+            ]);
+            await client.query(
+              `INSERT INTO run_attempts(id,owner_id,run_id,attempt_no,status,lease_token)
+               VALUES($1,$2,$3,2,'running',$4)`,
+              [attemptId, ctx.ownerId, ctx.runId, ctx.ownership!.token],
+            );
+          });
+          const current = { ...ctx, attemptId, requestId: randomUUID() };
+          expect(await invokeTool(pool, ctx, input)).toMatchObject({ status: 'denied' });
+          expect(await invokeTool(pool, current, input)).toEqual({ ...first, replayed: true });
+          const action = async (callKey: string, toolArgs: unknown) =>
+            invokeTool(pool, current, await reserve(current, callKey, researchTool, toolArgs));
+          expect(
+            await action('search/duplicate', {
+              query: ` ${initialQuery.replace(' ', '  ')} `,
+              purpose: 'verify_facts',
+            }),
+          ).toMatchObject({
+            status: 'denied',
+            error: { code: 'WEB_RESEARCH_DUPLICATE' },
+          });
+          expect(
+            await action('search/invalid-purpose', { query: secondQuery, purpose: 'unknown' }),
+          ).toMatchObject({ status: 'denied', error: { code: 'TOOL_INPUT_INVALID' } });
+          const second = researchResults(await action('search/2', { query: secondQuery }));
+          expect(second).not.toHaveProperty('purpose');
+          expect(researchResults(await action('search/3', { query: thirdQuery })).action).toBe(
+            'search',
+          );
+          expect(await action('search/4', { query: '公开模型 第四次查询' })).toMatchObject({
+            status: 'denied',
+            error: { code: 'WEB_RESEARCH_LIMIT' },
+          });
+          expect(calls).toHaveLength(3);
+
+          const fromFirst = (index: number) => search.items[index - 1]!.source_id;
+          const fromSecond = (index: number) => second.items[index - 1]!.source_id;
+          const foreign = await openSearch(ownerId, secondQuery, owners, researchTool);
+          const foreignRead = await reserve(foreign.ctx, 'read/foreign', researchTool, {
+            sources: [fromFirst(10)],
+          });
+          expect(await invokeTool(pool, foreign.ctx, foreignRead)).toMatchObject({
+            status: 'denied',
+            error: { code: 'TOOL_INPUT_INVALID' },
+          });
+          expect(
+            await action('read/invalid-purpose', {
+              sources: [fromFirst(10)],
+              purpose: 'find_sources',
+            }),
+          ).toMatchObject({ status: 'denied', error: { code: 'TOOL_INPUT_INVALID' } });
+          expect(
+            await action('read/duplicate-input', { sources: [fromFirst(6), fromFirst(6)] }),
+          ).toMatchObject({
+            status: 'denied',
+            error: { code: 'TOOL_INPUT_INVALID' },
+          });
+          expect(calls).toHaveLength(3);
+          const readInput = await reserve(current, 'read/1', researchTool, {
+            sources: [fromFirst(10), fromFirst(4), fromFirst(6), fromSecond(10), fromSecond(9)],
+          });
+          const read = await invokeTool(pool, current, readInput);
+          const receipt = researchResults(read);
+          expect(receipt).toMatchObject({
+            action: 'read',
+            items: [
+              { source_id: fromFirst(10), page: { url: candidate(10).url } },
+              { source_id: fromFirst(4), page: null },
+              { source_id: fromFirst(6), page: null },
+              { source_id: fromSecond(10), page: { url: candidate(15).url } },
+              { source_id: fromSecond(9), page: { url: candidate(14).url } },
+            ],
+          });
+          expect(receipt).not.toHaveProperty('purpose');
+          expect(await invokeTool(pool, current, readInput)).toEqual({ ...read, replayed: true });
+          expect(await action('read/repeated-target', { sources: [fromSecond(1)] })).toMatchObject({
+            status: 'denied',
+            error: { code: 'WEB_RESEARCH_DUPLICATE' },
+          });
+          expect(
+            await action('read/overflow', { sources: [fromFirst(2), fromFirst(3)] }),
+          ).toMatchObject({
+            status: 'denied',
+            error: { code: 'WEB_RESEARCH_LIMIT' },
+          });
+          const last = await action('read/last', { sources: [fromFirst(2)] });
+          expect(researchResults(last)).toMatchObject({
+            action: 'read',
+            items: [{ page: { url: candidate(2).url } }],
+          });
+          expect(await researchDispatches(ctx)).toEqual([
+            { action: 'read', count: 6 },
+            { action: 'search', count: 3 },
+          ]);
+          expect(calls.map(({ url }) => url)).toEqual([
+            ...Array(3).fill('https://api.deepseek.com/v1/tools/search'),
+            ...Array(6).fill('https://api.deepseek.com/v1/tools/fetch'),
+          ]);
+          const stored = (
+            await pool.query(
+              'SELECT accepted_result FROM tool_invocations WHERE invocation_id=$1',
+              [readInput.invocationId],
+            )
+          ).rows[0]!.accepted_result;
+          expect(stored).toEqual({ status: 'ok', result: receipt });
+          expect(JSON.stringify(stored)).not.toContain('fixture-search-key');
+          expect(JSON.stringify(stored)).not.toContain('baidu');
+          expect(await readSearchBudget(pool, ownerId, true)).toEqual(before);
+        },
+      );
+    } finally {
+      await Promise.all(owners.map((owner) => owner.close()));
+    }
+  });
+
+  it('never retries an uncertain paid search and blocks reserved work after a Run stops', async () => {
+    const owners: RunOwnership[] = [];
+    const ownerId = await searchActor();
+    const query = '公开模型 服务状态';
+    try {
+      await withDeepSeekSearchFixture(
+        undefined,
+        () => Response.json({ results: [] }),
+        async (calls) => {
+          const { ctx, input } = await openSearch(ownerId, query, owners, researchTool);
+          // A process was lost after committing this permit with no accepted result.
+          await pool.query(
+            `INSERT INTO web_research_dispatches (run_id,invocation_id,action,target_hash)
+             VALUES ($1,$2,'search',$3)`,
+            [
+              ctx.runId,
+              input.invocationId,
+              new Bun.CryptoHasher('sha256').update(query).digest('hex'),
+            ],
+          );
+          expect(await invokeTool(pool, ctx, input)).toMatchObject({
+            status: 'unknown',
+            replayed: true,
+            error: { code: 'TOOL_EFFECT_UNKNOWN' },
+          });
+          const duplicate = await reserve(ctx, 'search/duplicate', researchTool, { query });
+          expect(await invokeTool(pool, ctx, duplicate)).toMatchObject({
+            status: 'denied',
+            error: { code: 'WEB_RESEARCH_DUPLICATE' },
+          });
+          for (const index of [2, 3]) {
+            const args = { query: `公开模型 查询 ${index}` };
+            const admitted = await reserve(ctx, `search/${index}`, researchTool, args);
+            expect(researchResults(await invokeTool(pool, ctx, admitted)).items).toEqual([]);
+          }
+          const overflow = await reserve(ctx, 'search/4', researchTool, {
+            query: '公开模型 查询 4',
+          });
+          expect(await invokeTool(pool, ctx, overflow)).toMatchObject({
+            status: 'denied',
+            error: { code: 'WEB_RESEARCH_LIMIT' },
+          });
+          const pending = await reserve(ctx, 'search/stopped', researchTool, {
+            query: '公开模型 新公告',
+          });
+          await pool.query("UPDATE agent_runs SET status='cancelled' WHERE id=$1", [ctx.runId]);
+          expect(await invokeTool(pool, ctx, pending)).toMatchObject({ status: 'denied' });
+          expect(await researchDispatches(ctx)).toEqual([{ action: 'search', count: 3 }]);
+          expect(calls).toHaveLength(2);
+        },
+      );
+    } finally {
+      await Promise.all(owners.map((owner) => owner.close()));
+    }
+  });
+
+  it('retains the committed search charge when the Bot grant is revoked in flight', async () => {
+    const owners: RunOwnership[] = [];
+    const ownerId = await searchActor();
+    const entered = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    try {
+      await withDeepSeekSearchFixture(
+        undefined,
+        async () => {
+          entered.resolve();
+          await released.promise;
+          return Response.json({ results: [candidate(1)] });
+        },
+        async (calls) => {
+          const { ctx, input } = await openSearch(
+            ownerId,
+            '公开模型 官方网站',
+            owners,
+            researchTool,
+          );
+          const pending = await reserve(ctx, 'search/2', researchTool, {
+            query: '公开模型 发布日期',
+          });
+          const first = invokeTool(pool, ctx, input);
+          try {
+            await Promise.race([
+              entered.promise,
+              first.then(() => {
+                throw new Error('search finished before dispatch');
+              }),
+            ]);
+            expect(await researchDispatches(ctx)).toEqual([{ action: 'search', count: 1 }]);
+            expect(await invokeTool(pool, ctx, input)).toMatchObject({
+              status: 'unknown',
+              replayed: true,
+            });
+            await pool.query(
+              `UPDATE personal_bots SET config=jsonb_set(config,'{tool_ids}',
+                 (config->'tool_ids') - 'browser_search_public_web_contextual')
+               WHERE id=(SELECT bot_id FROM conversations WHERE id=$1)`,
+              [ctx.conversationId],
+            );
+            expect(await invokeTool(pool, ctx, pending)).toMatchObject({ status: 'denied' });
+          } finally {
+            released.resolve();
+            await first.catch(() => undefined);
+          }
+          expect(await first).toMatchObject({ status: 'denied' });
+          expect(calls).toHaveLength(1);
+        },
+      );
+    } finally {
+      released.resolve();
       await Promise.all(owners.map((owner) => owner.close()));
     }
   });
