@@ -115,8 +115,8 @@ const tokenFormat = new Intl.NumberFormat('zh-CN');
 
 const researchEvidenceLabels = {
   search_summary: '搜索摘要',
-  page_read: '已读网页',
-  page_excerpt: '已读网页（部分内容）',
+  page_read: '取得网页正文',
+  page_excerpt: '取得网页节选',
 } satisfies Record<PublicWebResearchReceipt['sources'][number]['evidence'], string>;
 
 export function PublicWebResearch({ receipt }: { receipt: PublicWebResearchReceipt }) {
@@ -136,7 +136,7 @@ export function PublicWebResearch({ receipt }: { receipt: PublicWebResearchRecei
     >
       <p className="font-medium">DeepSeek 公开网页研究</p>
       <p className="text-secondary-foreground tabular-nums">
-        已记录搜索尝试 {receipt.search_attempts} 次 · 已读 {receipt.pages_read} 页
+        已记录搜索尝试 {receipt.search_attempts} 次 · 取得 {receipt.pages_read} 页正文或节选
       </p>
       {incomplete.length ? (
         <p className="text-secondary-foreground">{incomplete.join(' · ')}</p>

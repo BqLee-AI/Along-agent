@@ -244,12 +244,12 @@ it('renders durable research in current and reopened chat without confusing a su
   expect(liveMarkup).toContain('微信已受理本次结果');
   for (const markup of [renderReply(reopened), liveMarkup]) {
     expect(markup).toContain('DeepSeek 公开网页研究');
-    expect(markup).toContain('已记录搜索尝试 3 次 · 已读 1 页');
+    expect(markup).toContain('已记录搜索尝试 3 次 · 取得 1 页正文或节选');
     expect(markup).toContain('搜索失败 1 次 · 搜索结果待确认 1 次');
     expect(markup).toContain('网页读取失败 1 页 · 网页读取结果待确认 1 页');
     expect(markup).toContain('查看实际来源（2）');
     expect(markup).toContain('href="https://example.org/read"');
-    expect(markup).toContain('已读网页（部分内容）');
+    expect(markup).toContain('取得网页节选');
     expect(markup).toContain('href="https://example.org/summary"');
     expect(markup).toContain('搜索摘要');
     expect(markup).toContain('&lt;img src=x&gt; is a literal summary');
