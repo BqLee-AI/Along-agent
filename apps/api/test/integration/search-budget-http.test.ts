@@ -124,6 +124,8 @@ suite('search budget HTTP', () => {
     expect(updated.status).toBe(200);
     expect(updated.headers.get('cache-control')).toBe('no-store');
     const expected = {
+      backend: 'unavailable' as const,
+      dailyUsage: expect.any(Array),
       personal: { used: 0, limit: 0, remaining: 0 },
       resetsAt: expect.any(String),
       resetsAtDisplay: expect.stringMatching(/00:00$/),
@@ -148,6 +150,8 @@ suite('search budget HTTP', () => {
     expect(
       SearchBudgetViewSchema.parse(EnvelopeSchema.parse(await memberRead.json()).data),
     ).toEqual({
+      backend: 'unavailable' as const,
+      dailyUsage: expect.any(Array),
       personal: { used: 1, limit: 0, remaining: 0 },
       resetsAt: expect.any(String),
       resetsAtDisplay: expect.stringMatching(/00:00$/),
@@ -155,5 +159,48 @@ suite('search budget HTTP', () => {
 
     const upperBound = await put({ ...settings, freeDailyCalls: SEARCH_BUDGET_MAX_SETTING }, admin);
     expect(upperBound.status).toBe(200);
+  });
+
+  test('counts only the viewer’s completed searches and successful page reads by Beijing day', async () => {
+    const hit = { page: { text: 'Page text' } };
+    const miss = { page: null };
+    const search = 'browser_search_public_web';
+    const read = 'browser_read_public_page';
+    for (const [ownerId, tool, outcome, daysAgo, items] of [
+      [member.userId, search, 'success', 0, [hit, hit, miss]],
+      [member.userId, search, 'success', 0, []],
+      [member.userId, read, 'success', 1, []],
+      [member.userId, search, 'failed', 0, []],
+      [member.userId, search, 'success', 7, [hit]],
+      [admin.userId, search, 'success', 0, [hit]],
+    ] as const) {
+      await database.pool.query(
+        `INSERT INTO tool_invocations
+         (invocation_id, owner_id, conversation_id, run_id, call_key, first_attempt_id,
+          first_request_id, tool_id, args_hash, args_bytes, execution_kind, frozen_context,
+          state, outcome_kind, result_version, accepted_result, accepted_attempt_id,
+          accepted_request_id, accepted_at)
+         VALUES (gen_random_uuid(), $1, gen_random_uuid(), gen_random_uuid(), 'search-usage',
+          gen_random_uuid(), 'usage', $2, repeat('0', 64), 0, 'read_only', '{}',
+          'completed', $3, 1, $4::jsonb, gen_random_uuid(), 'usage',
+          (((now() AT TIME ZONE 'Asia/Shanghai')::date - $5::integer)::timestamp
+           AT TIME ZONE 'Asia/Shanghai'))`,
+        [ownerId, tool, outcome, JSON.stringify({ result: { items } }), daysAgo],
+      );
+    }
+    const result = await request(personalPath, {}, member);
+    expect(result.status).toBe(200);
+    const { dailyUsage } = SearchBudgetViewSchema.parse(
+      EnvelopeSchema.parse(await result.json()).data,
+    );
+    expect(dailyUsage.map(({ searches, pages }) => [searches, pages])).toEqual([
+      [2, 2],
+      [0, 1],
+      [0, 0],
+      [0, 0],
+      [0, 0],
+      [0, 0],
+      [0, 0],
+    ]);
   });
 });

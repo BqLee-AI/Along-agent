@@ -22,10 +22,7 @@ import { createTaskController, taskWriteScopes } from '../features/tasks/control
 import { createMemoryController, memoryWriteScopes } from '../features/memory/controller.js';
 import { createNewsController } from '../features/news-briefings/controller.js';
 import { createWechatController } from '../features/news-briefings/wechat-controller.js';
-import {
-  adminSearchBudgetPath,
-  createSearchBudgetController,
-} from '../features/search-budget/controller.js';
+import { adminSearchBudgetPath, createSearchBudgetController } from './search-budget-controller.js';
 import { createFeishuController } from '../features/office-connectors/controller.js';
 import { createTencentDocsController } from '../features/office-connectors/tencent-docs/controller.js';
 import {

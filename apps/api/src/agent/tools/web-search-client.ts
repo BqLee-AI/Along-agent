@@ -13,10 +13,20 @@ const engineErrorsSchema = z.array(z.tuple([z.string(), z.string()])).optional()
 // SearXNG also prefixes suspended engines' diagnostic with "Suspended: ".
 const blockedEngine = /^(?:Suspended: )?(?:CAPTCHA|too many requests)$/i;
 
-type SearchResponse =
+export type SearchResponse =
   | { status: 'ok'; results: { url: string; title: string; snippet: string }[] }
   | { status: 'blocked' }
   | { status: 'unavailable' };
+
+export const maxSearchSources = 3;
+
+export function fitSearchText(text: string, maxBytes: number): string {
+  if (Buffer.byteLength(text) <= maxBytes) return text;
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(
+    Buffer.from(text).subarray(0, maxBytes),
+    { stream: true },
+  );
+}
 
 function parseEndpoint(configured: string | undefined): URL | null {
   const url = configured && URL.parse(configured);
@@ -50,6 +60,14 @@ export function webSearchEndpoints(): { all: URL | null; free: URL | null } {
       (all.port || (all.protocol === 'https:' ? '443' : '80')) ===
         (free.port || (free.protocol === 'https:' ? '443' : '80')));
   return { all, free: sameAddress ? null : free };
+}
+
+export function webSearchBackend() {
+  const key = process.env.DEEPSEEK_SEARCH_API_KEY?.trim();
+  if (key) return { kind: 'deepseek' as const, key };
+  const socket = process.env.BROWSER_RUNNER_SOCKET;
+  const { all, free } = webSearchEndpoints();
+  return socket && (all || free) ? { kind: 'searxng' as const, socket, all, free } : null;
 }
 
 export async function searchPublicWeb(

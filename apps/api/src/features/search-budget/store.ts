@@ -1,6 +1,8 @@
 import type { Pool, PoolClient } from 'pg';
 import type { SearchBudgetSettings, SearchBudgetView } from '@along/contracts';
 
+type Budget = Omit<SearchBudgetView, 'backend' | 'dailyUsage'>;
+
 const BAIDU_COST_MILLI_YUAN = 36;
 const resetDisplay = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai',
@@ -99,7 +101,7 @@ export async function readSearchBudget(
   db: Pool | PoolClient,
   ownerId: string,
   admin: boolean,
-): Promise<SearchBudgetView> {
+): Promise<Budget> {
   const {
     rows: [row],
   } = await db.query<SearchBudgetSettings & BudgetDay>(
@@ -108,7 +110,7 @@ export async function readSearchBudget(
     [ownerId, admin],
   );
   const { personalDailyLimit, freeDailyCalls, paidDailyBudgetFen } = row;
-  const result: SearchBudgetView = {
+  const result: Budget = {
     personal: usageView(row.personal_used, personalDailyLimit),
     resetsAt: row.resets_at.toISOString(),
     resetsAtDisplay: resetDisplay.format(row.resets_at),
@@ -130,7 +132,7 @@ export async function updateSearchBudget(
   client: PoolClient,
   ownerId: string,
   settings: SearchBudgetSettings,
-): Promise<SearchBudgetView> {
+): Promise<Budget> {
   await client.query(
     `UPDATE search_budget_settings
      SET personal_daily_limit = $1, free_daily_calls = $2, paid_daily_budget_fen = $3`,

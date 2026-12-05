@@ -1,22 +1,31 @@
 import { Elysia } from 'elysia';
 import type { Pool } from 'pg';
 import { SearchBudgetSettingsSchema, SearchBudgetViewSchema } from '@along/contracts';
-import { withTransaction } from '../../db/transaction.js';
-import type { HttpAccess } from '../../http/access.js';
-import { okEnvelope } from '../../http/errors.js';
-import { responses } from '../../http/model.js';
-import { forbidden, notReady, unauthorized } from '../../platform/errors.js';
+import { readWebSearchUsage } from '../agent/tools/invocations/web-search-usage.js';
+import { webSearchBackend } from '../agent/tools/web-search-client.js';
+import { withTransaction } from '../db/transaction.js';
 import {
   isInstallationAdmin,
   lockInstallationAdmin,
   lockViewerAccess,
-} from '../identity/public.js';
-import { readSearchBudget, updateSearchBudget } from './public.js';
+} from '../features/identity/public.js';
+import { readSearchBudget, updateSearchBudget } from '../features/search-budget/public.js';
+import { forbidden, notReady, unauthorized } from '../platform/errors.js';
+import type { HttpAccess } from './access.js';
+import { okEnvelope } from './errors.js';
+import { responses } from './model.js';
 
 export const personalSearchBudgetPath = '/api/v1/me/search-budget';
 export const adminSearchBudgetPath = '/api/v1/admin/search-budget';
 
 const budgetResponses = responses(SearchBudgetViewSchema);
+
+function currentSearchBackend() {
+  const backend = webSearchBackend();
+  if (!backend) return 'unavailable';
+  if (backend.kind === 'deepseek') return 'deepseek';
+  return backend.all ? 'baidu' : 'free';
+}
 
 export function createSearchBudgetController(pool: Pool | null, access: HttpAccess) {
   return new Elysia({ name: 'search-budget', strictPath: true })
@@ -26,7 +35,14 @@ export function createSearchBudgetController(pool: Pool | null, access: HttpAcce
         const { ownerId } = await access.requireActor(request);
         if (!pool) throw notReady();
         const admin = await isInstallationAdmin(pool, ownerId);
-        return okEnvelope(await readSearchBudget(pool, ownerId, admin), access.requestId(request));
+        const [budget, dailyUsage] = await Promise.all([
+          readSearchBudget(pool, ownerId, admin),
+          readWebSearchUsage(pool, ownerId),
+        ]);
+        return okEnvelope(
+          { ...budget, backend: currentSearchBackend(), dailyUsage },
+          access.requestId(request),
+        );
       },
       { response: budgetResponses },
     )
@@ -39,9 +55,13 @@ export function createSearchBudgetController(pool: Pool | null, access: HttpAcce
         const budget = await withTransaction(pool, async (client) => {
           if (!(await lockViewerAccess(client, ownerId, sessionId))) throw unauthorized();
           if (!(await lockInstallationAdmin(client, ownerId))) throw forbidden();
-          return updateSearchBudget(client, ownerId, body);
+          const updated = await updateSearchBudget(client, ownerId, body);
+          return { ...updated, dailyUsage: await readWebSearchUsage(client, ownerId) };
         });
-        return okEnvelope(budget, access.requestId(request));
+        return okEnvelope(
+          { ...budget, backend: currentSearchBackend() },
+          access.requestId(request),
+        );
       },
       { parse: access.parser(), body: SearchBudgetSettingsSchema, response: budgetResponses },
     );
