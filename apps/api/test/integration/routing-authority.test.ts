@@ -95,7 +95,7 @@ interface Fixture {
   session: Omit<HarnessSession, 'start'> & { start: HarnessStart };
   frame: HarnessSession['handleRequest'];
   counts(): { factsCalls: number; embeddingCalls: number; modelCalls: number; renderCalls: number };
-  modelInputs: Extract<HarnessRequest, { type: 'model' }>[];
+  modelInputs: Parameters<HarnessServices['model']>[0][];
   body: { conversation_id: string; execution: string; raw_text: string; idempotency_key: string };
   key: string;
 }
@@ -130,7 +130,7 @@ maybe('routing authority durable consumer behavior', () => {
       embeddingCalls = 0,
       modelCalls = 0,
       renderCalls = 0;
-    const modelInputs: Extract<HarnessRequest, { type: 'model' }>[] = [];
+    const modelInputs: Parameters<HarnessServices['model']>[0][] = [];
     const policy: RoutingPolicy =
       options.mode === 'off'
         ? { revision: 'r2b/1', mode: 'off' }

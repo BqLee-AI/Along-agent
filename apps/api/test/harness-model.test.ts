@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { createServer, type Server, type RequestListener, type ServerResponse } from 'node:http';
-import { HARNESS_PROTOCOL_VERSION, httpStatusForError } from '@along/contracts';
+import { httpStatusForError } from '@along/contracts';
 import { createLocalFixtureModelTransport } from './helpers/local-fixture-model.js';
 import { loadHarnessServices } from '../src/bootstrap/harness-services.js';
 import { failEnvelope } from '../src/http/errors.js';
@@ -39,9 +39,7 @@ function request(baseUrl: string, signal = new AbortController().signal, network
     : createLocalFixtureModelTransport(config);
   return model(
     {
-      protocol: HARNESS_PROTOCOL_VERSION,
       type: 'model',
-      request_ref: 'm1',
       messages: [{ role: 'user', content: 'hello' }],
       remaining_tokens: 8000,
       max_output_tokens: 512,
@@ -95,9 +93,7 @@ describe('harness incremental model HTTP transport', () => {
     await Array.fromAsync(
       model(
         {
-          protocol: HARNESS_PROTOCOL_VERSION,
           type: 'model',
-          request_ref: 'm1',
           messages: [{ role: 'user', content: 'hello' }],
           remaining_tokens: 8000,
           max_output_tokens: 512,
@@ -370,9 +366,7 @@ describe('harness incremental model HTTP transport', () => {
       const steps = await Array.fromAsync(
         model(
           {
-            protocol: HARNESS_PROTOCOL_VERSION,
             type: 'model',
-            request_ref: 'compact-model',
             messages: [{ role: 'user', content: 'private input' }],
             remaining_tokens: 8000,
             max_output_tokens: 512,

@@ -2,8 +2,8 @@ import { hasPendingPauseWithinTransaction } from '../../../features/conversation
 import {
   HarnessContextMeasurementSchema,
   HarnessModelStepSchema,
+  type HarnessContextMeasurement,
   type HarnessModelStep,
-  type HarnessRequest,
 } from '@along/contracts';
 import { ApplicationError, forbidden, stateConflict } from '../../../platform/errors.js';
 import { resolveRunSelection } from '../../../features/model-providers/public.js';
@@ -12,12 +12,20 @@ import { assertContextSourcesAuthorized } from '../../tools/invocations/context-
 import { requireCurrentFeishuBotAuthority } from '../../tools/invocations/accepted-result.js';
 import { readRunInvocationStates } from '../../tools/invocations/run-state.js';
 import { assertBotPromptScope, withBotInstructions } from './bot-prompt-scope.js';
+import type {
+  ModelContextMeasurement,
+  ModelStepTransport,
+} from '../../../features/model-providers/public.js';
 import { unavailable } from './context.js';
 import {
   approvalAuthorizesActions,
   assertActionsUnblocked,
   type AttemptEnvironment,
 } from './state.js';
+
+type ModelInput = Parameters<ModelStepTransport>[0];
+type MeasureInput = Parameters<ModelContextMeasurement>[0];
+export type ModelStartReply = HarnessModelStep | { type: 'pause_requested' };
 
 /** Single-step transport handling shares the attempt's accepted usage and delta state. */
 export function createModelHandlers(environment: AttemptEnvironment) {
@@ -86,12 +94,17 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       current.pulling = false;
     }
   }
-  async function next(request: Extract<HarnessRequest, { type: 'model_next' }>) {
-    if (!attemptState.modelStream || request.model_ref !== attemptState.modelStream.ref)
+  async function next(modelRef: string) {
+    if (!attemptState.modelStream || modelRef !== attemptState.modelStream.ref)
       throw stateConflict('model continuation reference conflict');
     return nextModelStep();
   }
-  async function model(request: Extract<HarnessRequest, { type: 'model' | 'measure_context' }>) {
+  function model(request: ModelInput, modelRef: string): Promise<ModelStartReply>;
+  function model(request: MeasureInput): Promise<HarnessContextMeasurement>;
+  async function model(
+    request: ModelInput | MeasureInput,
+    modelRef?: string,
+  ): Promise<ModelStartReply | HarnessContextMeasurement> {
     attemptState.measuredForCompact = false;
     if (
       (context.executionProfile === 'pause/1' ||
@@ -272,7 +285,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       // Establish the model reservation under the same attempt → Run
       // locks used by pause registration, before invoking the transport.
       attemptState.modelStream = {
-        ref: request.request_ref,
+        ref: modelRef!,
         iterator: transport
           .model({ ...effective, type: 'model' }, permittedTools, modelSignal, authorizeDispatch)
           [Symbol.asyncIterator](),

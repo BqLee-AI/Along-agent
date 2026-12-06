@@ -5,9 +5,9 @@ import {
   HarnessApprovalDecisionSchema,
   HarnessToolResultSchema,
   type HarnessModelReply,
-  type HarnessRequest,
 } from '@along/contracts';
 import type { ThreadEvent, ThreadStartedEvent } from '@along/stream-protocol';
+import type { ModelStepTransport } from '../../src/features/model-providers/public.js';
 import {
   createHarnessConsumer,
   findModelObservation,
@@ -22,7 +22,7 @@ import {
 // real propose_task, HTTP/local consumers and isolated PostgreSQL approvals.
 // This does not evaluate a real provider's natural-language understanding.
 let fixture: HarnessConsumer;
-type ModelRequest = Extract<HarnessRequest, { type: 'model' }>;
+type ModelRequest = Parameters<ModelStepTransport>[0];
 type ModelStep = (request: ModelRequest) => HarnessModelReply;
 let steps: ModelStep[] = [];
 let modelCalls = 0;

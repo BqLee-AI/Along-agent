@@ -7,15 +7,20 @@ import type {
 } from '@along/contracts';
 import type { AuthorizeDispatch } from '../outbound/outbound.js';
 
+type ModelInput = Pick<
+  Extract<HarnessRequest, { type: 'model' }>,
+  'messages' | 'remaining_tokens' | 'max_output_tokens'
+>;
+
 export type ModelStepTransport = (
-  request: Extract<HarnessRequest, { type: 'model' }>,
+  request: ModelInput & { type: 'model' },
   tools: readonly HarnessTool[],
   signal: AbortSignal,
   authorizeDispatch?: AuthorizeDispatch,
 ) => AsyncGenerator<HarnessModelStep, void, unknown>;
 
 export type ModelContextMeasurement = (
-  request: Extract<HarnessRequest, { type: 'measure_context' }>,
+  request: ModelInput & { type: 'measure_context' },
   tools: readonly HarnessTool[],
   policy: ContextPolicy,
 ) => HarnessContextMeasurement | Promise<HarnessContextMeasurement>;

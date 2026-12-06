@@ -3,7 +3,6 @@ import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
 import { Pool } from 'pg';
-import { HARNESS_PROTOCOL_VERSION } from '@along/contracts';
 import { cancelConversationRun, getRunView } from '../../src/agent/run/run-actions.js';
 import { createHarnessSession } from '../../src/agent/execution/attempt/session.js';
 import { loadHarnessSession } from '../../src/agent/execution/attempt/load.js';
@@ -288,14 +287,15 @@ run(
           sessionSignal: session.signal,
           modelSignal: model.signal,
           modelController: model,
-        }).model({
-          protocol: HARNESS_PROTOCOL_VERSION,
-          type: 'model',
-          request_ref: 'm1',
-          messages: [{ role: 'user', content: text }],
-          remaining_tokens: context.maxTokens,
-          max_output_tokens: 32,
-        });
+        }).model(
+          {
+            type: 'model',
+            messages: [{ role: 'user', content: text }],
+            remaining_tokens: context.maxTokens,
+            max_output_tokens: 32,
+          },
+          'm1',
+        );
       }
       expect(await dispatchModel(fresh, content)).toMatchObject({ type: 'failed', usage: null });
       expect(modelCalls).toBe(0);
@@ -319,6 +319,7 @@ run(
         for (const afterCommit of [
           false,
           true,
+          ...(type === 'answer' ? (['handoff'] as const) : []),
           ...(type === 'finish_goal' ? (['publish', 'unread'] as const) : []),
         ]) {
           const context = await admit(`Read ${url}`);
@@ -334,6 +335,7 @@ run(
           if (!ownership) throw new Error('fixture ownership unavailable');
           try {
             const published: unknown[] = [];
+            let revokedBeforeHandoff = false;
             const session = await createHarnessSession(
               {
                 ...deps,
@@ -341,6 +343,10 @@ run(
                   measure: measureSdkContext,
                   model: async function* (_request, _tools, _signal, authorizeDispatch) {
                     await authorizeDispatch?.(() => {});
+                    if (afterCommit === 'handoff') {
+                      await disconnect();
+                      revokedBeforeHandoff = true;
+                    }
                     yield { type: 'delta', delta: delivered };
                     if (type === 'answer') yield { type: 'delta', delta: content };
                     yield {
@@ -360,6 +366,29 @@ run(
             );
             const frame = () => ({ protocol: session.start.protocol, request_ref: randomUUID() });
             try {
+              if (afterCommit === 'handoff') {
+                await session.operations.pauseProbe({});
+                let transferred = false;
+                await expect(
+                  session.operations.startModel(
+                    {
+                      model_ref: randomUUID(),
+                      messages: [{ role: 'user', content }],
+                      remaining_tokens: context.maxTokens,
+                      max_output_tokens: 32,
+                    },
+                    () => {
+                      transferred = true;
+                      return undefined;
+                    },
+                  ),
+                ).rejects.toMatchObject({ errorCode: 'FORBIDDEN' });
+                expect(revokedBeforeHandoff).toBe(true);
+                expect(transferred).toBe(false);
+                expect(published).toEqual([]);
+                await connect();
+                continue;
+              }
               await session.handleRequest({ ...frame(), type: 'pause_probe' });
               const model = {
                 ...frame(),

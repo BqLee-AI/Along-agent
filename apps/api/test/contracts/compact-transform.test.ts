@@ -110,7 +110,7 @@ const assemblyFailures: [CompactAssemblyInput, string][] = [
 
 test('applies coverage, then budget, then raw source bytes, and accepts unknown token budgets', () => {
   for (const [value, status] of assemblyFailures) {
-    expect(assembleCompact(value)).toEqual({ status });
+    expect<string>(assembleCompact(value).status).toBe(status);
   }
   const one = { sequence: Number.MAX_SAFE_INTEGER, id: 'id', role: 'user' } as const;
   const atLimit = '\u0000'.repeat(1000) + 'x'.repeat(frame - 1704 - 100 - Buffer.byteLength(one.id) - 1000);
@@ -206,7 +206,7 @@ const interpretationCases: [string, unknown][] = [
 
 test('interprets ordered original-message provenance and independent summary/candidate limits', () => {
   for (const [raw, expected] of interpretationCases) {
-    expect(interpretCompact(decode(raw))).toEqual(expected);
+    expect<unknown>(interpretCompact(decode(raw))).toEqual(expected);
   }
 });
 
@@ -236,7 +236,7 @@ test.skipIf(!binaryPath)('matches the real native compact commands on the contra
             Buffer.byteLength(previous.text, 'utf8'),
           )
         : 0);
-    expect(assembleCompact(value)).toEqual(
+    expect<unknown>(assembleCompact(value)).toEqual(
       await callNativeCompact(
         services,
         'assemble',
@@ -257,7 +257,7 @@ test.skipIf(!binaryPath)('matches the real native compact commands on the contra
       value.responseBytes <= frame && candidates !== undefined
         ? Buffer.byteLength(JSON.stringify(candidates), 'utf8')
         : 0;
-    expect(interpretCompact(value)).toEqual(
+    expect<unknown>(interpretCompact(value)).toEqual(
       await callNativeCompact(
         services,
         'interpret',
