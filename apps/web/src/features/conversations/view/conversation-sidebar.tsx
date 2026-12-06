@@ -20,8 +20,8 @@ export const ConversationSidebar = memo(function ConversationSidebar({
   const { botId, state, read } = history;
   return (
     <section aria-label="会话" data-testid="conversation-sidebar" className="flex h-full flex-col">
-      <div className="flex items-center justify-between pr-2 pl-4">
-        <h2 className="py-2 text-xs font-semibold text-muted-foreground">会话记录</h2>
+      <div className="flex items-center justify-between pr-3 pl-5">
+        <h2 className="py-2 text-xs font-medium text-muted-foreground">会话记录</h2>
         <button
           type="button"
           className={iconButton}
@@ -38,7 +38,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
       </div>
       <nav
         aria-label="历史会话"
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3"
       >
         {state.reading && !state.loaded ? (
           <p role="status" className="along-feedback px-2 py-2 text-sm text-muted-foreground">
@@ -59,7 +59,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
               <Link
                 href={botHref(botId, item.conversation_id)}
                 aria-current={item.conversation_id === activeId ? 'page' : undefined}
-                className={`along-control flex min-w-0 items-center gap-2 rounded-control px-2 py-1.5 text-[13px] leading-5 focus-visible:outline-2 focus-visible:outline-ring ${item.conversation_id === activeId ? 'bg-(--along-selection) font-medium text-foreground' : 'text-secondary-foreground hover:bg-muted hover:text-foreground'}`}
+                className={`along-control flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] leading-5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${item.conversation_id === activeId ? 'bg-secondary font-medium text-foreground' : 'text-secondary-foreground hover:bg-muted hover:text-foreground'}`}
               >
                 <MessageSquare
                   className="size-3.5 shrink-0 text-muted-foreground"

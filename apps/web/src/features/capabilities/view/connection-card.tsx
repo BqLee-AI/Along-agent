@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
-import { Check, type LucideIcon } from 'lucide-react';
-import { Card } from '@lorelum/lumen-ui/components/card';
+import { Badge } from '@lorelum/lumen-ui/components/badge';
+import type { LucideIcon } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Tooltip } from '@lorelum/lumen-ui/components/tooltip';
 
@@ -20,39 +20,24 @@ export function ConnectionCard({
   children?: ReactNode;
 }) {
   return (
-    <Card variant="soft" className="w-full max-w-72 gap-3 rounded-2xl p-3">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <span className="relative grid size-11 shrink-0 place-items-center">
-            {logo}
-            {connected && (
-              <span
-                role="status"
-                title="已连接"
-                className="absolute -end-0.5 -bottom-0.5 grid size-4 place-items-center rounded-full bg-brand text-primary-foreground ring-2 ring-surface"
-              >
-                <Check className="size-2.5 stroke-[3]" aria-hidden="true" />
-                <span className="sr-only">已连接</span>
-              </span>
-            )}
-          </span>
-          <div className="min-w-0">
-            <span className="text-sm font-medium">{name}</span>
-            {detail && (
-              <p className="truncate text-xs text-muted-foreground" title={detail}>
-                {detail}
-              </p>
-            )}
+    <section aria-label={name} className="along-settings-surface flex flex-col gap-3 p-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="flex min-w-0 flex-1 basis-36 items-center gap-3">
+          <span className="grid size-9 shrink-0 place-items-center [&_img]:max-h-full">{logo}</span>
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <h2 className="type-title-sm wrap-anywhere">{name}</h2>
+              {connected && <Badge variant="glass">已连接</Badge>}
+            </div>
+            {detail && <p className="type-body-sm text-muted-foreground wrap-anywhere">{detail}</p>}
           </div>
         </div>
-        <div
-          className={`flex shrink-0 items-center gap-1${connected ? ' border-s border-separator ps-2' : ''}`}
-        >
-          {actions}
-        </div>
+        {actions && (
+          <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1">{actions}</div>
+        )}
       </div>
       {children}
-    </Card>
+    </section>
   );
 }
 
@@ -103,8 +88,8 @@ export function DisconnectConfirmation({
   onCancel: () => void;
 }) {
   return (
-    <div className="space-y-2">
-      <p className="text-sm">{children}</p>
+    <div className="space-y-3 border-t border-separator pt-3">
+      <p className="type-body-sm text-muted-foreground">{children}</p>
       <div className="flex flex-wrap gap-2">
         <Button type="button" color="danger" disabled={busy} onClick={onConfirm}>
           {label}

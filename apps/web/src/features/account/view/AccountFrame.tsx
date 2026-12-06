@@ -34,7 +34,7 @@ export function AccountFrame({
         </div>
         <Card material="panel" shadow="sm" className="gap-0 rounded-3xl wrap-anywhere">
           <header className="space-y-2 px-6 pt-7 pb-6 sm:px-9 sm:pt-9">
-            <h1 className="text-2xl leading-8 font-semibold">{title}</h1>
+            <h1 className="type-headline-md">{title}</h1>
             <p className="text-sm leading-6 text-secondary-foreground">{description}</p>
             {actions}
           </header>

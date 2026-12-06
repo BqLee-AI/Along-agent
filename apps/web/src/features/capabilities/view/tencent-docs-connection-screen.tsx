@@ -21,9 +21,9 @@ const pendingText = {
   create: '正在创建在线纪要。离开后可返回本页查看回执。',
   confirm: '正在检查当前连接…',
 };
-const section = 'space-y-4 border-t border-separator pt-5';
-const heading = 'text-sm font-semibold';
-const help = 'text-sm leading-6 text-muted-foreground';
+const section = 'along-settings-surface space-y-4 p-4';
+const heading = 'type-title-md';
+const help = 'type-body-sm text-muted-foreground';
 const touch = 'min-h-11';
 
 export function TencentDocsConnectionScreen() {
@@ -199,9 +199,9 @@ export function TencentDocsConnectionScreen() {
         <>
           <section
             aria-label="腾讯文档连接状态"
-            className="flex flex-wrap items-center justify-between gap-3 border-t border-separator pt-5"
+            className="along-settings-surface flex flex-wrap items-center justify-between gap-3 p-4"
           >
-            <p className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">
+            <p className="type-label-md min-w-0 wrap-anywhere">
               已连接腾讯文档空间“{connection.space.title}”
             </p>
             <Button

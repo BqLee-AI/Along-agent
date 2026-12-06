@@ -104,7 +104,7 @@ export default function ApprovalHistory(props: ApprovalHistoryOptions) {
               </div>
             </dl>
             <h4 className="font-medium">本次完整冻结确认正文</h4>
-            <pre className="whitespace-pre-wrap font-sans text-sm leading-7 [overflow-wrap:anywhere]">
+            <pre className="type-body-lg font-sans whitespace-pre-wrap [overflow-wrap:anywhere]">
               {item.detail.echo_text}
             </pre>
             <p className="text-sm text-muted-foreground">

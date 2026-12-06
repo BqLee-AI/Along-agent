@@ -1,12 +1,76 @@
 'use client';
 
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useContext, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useSearchParams } from 'next/navigation';
+import { LayoutRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { X } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Dialog } from '@lorelum/lumen-ui/components/dialog';
+import { AnimatePresence, motion, useIsPresent, usePresenceData } from 'motion/react';
+import {
+  contentEnter,
+  contentExit,
+  contentStart,
+  instant,
+  useReducedContentMotion,
+} from '@/shared/ui/content-motion';
 import { SettingsCategoryPicker, SettingsNav } from './settings-nav';
+
+const moduleHeading = '[data-settings-module]:not([inert]) h1[tabindex="-1"]';
+
+function SettingsModule({
+  children,
+  reduced,
+  sectionKey,
+}: {
+  children: ReactNode;
+  reduced: boolean;
+  sectionKey: string;
+}) {
+  const present = useIsPresent();
+  const activeSection: unknown = usePresenceData();
+  const router = useContext(LayoutRouterContext);
+  const lastRouter = useRef(router);
+  const layer = useRef<HTMLDivElement>(null);
+  const [discarded, setDiscarded] = useState(false);
+  useLayoutEffect(() => {
+    if (present) lastRouter.current = router;
+  }, [present, router]);
+  // Next's route slot reads live context even when AnimatePresence retains its old React element.
+  // Keep the outgoing slot on its old route; don't render two copies of a revisited section.
+  // Portaled overlays don't inherit DOM inert. Unmount those branches on navigation.
+  const outgoing = present || discarded ? null : layer.current;
+  const hasOpenPortal =
+    outgoing?.closest('[data-nested-dialog-open]') ||
+    (outgoing &&
+      Array.from(outgoing.querySelectorAll('[aria-expanded="true"][aria-controls]')).some(
+        (trigger) => {
+          const popup = document.getElementById(trigger.getAttribute('aria-controls') ?? '');
+          return popup && !outgoing.contains(popup);
+        },
+      ));
+  if (outgoing && (activeSection === sectionKey || hasOpenPortal)) setDiscarded(true);
+  return (
+    <motion.div
+      data-settings-module
+      inert={!present}
+      ref={layer}
+      className={
+        present
+          ? 'relative z-[1] motion-reduce:transform-none! motion-reduce:opacity-100!'
+          : 'pointer-events-none absolute inset-0 overflow-hidden motion-reduce:hidden'
+      }
+      initial={reduced ? false : contentStart}
+      animate={reduced ? { ...contentEnter, transition: instant } : contentEnter}
+      exit={reduced ? undefined : contentExit}
+    >
+      <LayoutRouterContext.Provider value={present ? router : lastRouter.current}>
+        {!discarded && children}
+      </LayoutRouterContext.Provider>
+    </motion.div>
+  );
+}
 
 export function SettingsPanel({
   pathname,
@@ -22,7 +86,13 @@ export function SettingsPanel({
   const body = useRef<HTMLDivElement>(null);
   const search = useSearchParams();
   const section = pathname === '/account' ? search.get('section') : null;
-  const sectionKey = `${pathname}:${section ?? ''}`;
+  const app = pathname === '/connectors' ? search.get('app') : null;
+  const sectionKey = `${pathname}:${section ?? app ?? ''}`;
+  const [module, setModule] = useState({ sectionKey, revision: 0 });
+  if (module.sectionKey !== sectionKey) {
+    setModule({ sectionKey, revision: module.revision + 1 });
+  }
+  const reduced = useReducedContentMotion();
   const previousSection = useRef(sectionKey);
 
   useLayoutEffect(() => {
@@ -30,13 +100,13 @@ export function SettingsPanel({
     if (previousSection.current === sectionKey || !content) return;
     previousSection.current = sectionKey;
     content.scrollTop = 0;
-    const heading = content.querySelector<HTMLElement>('h1[tabindex="-1"]');
+    const heading = content.querySelector<HTMLElement>(moduleHeading);
     (heading ?? content).focus({ preventScroll: true });
     if (heading) return;
 
     // A streamed route may first render a loading state without its page heading.
     const observer = new MutationObserver(() => {
-      const loadedHeading = content.querySelector<HTMLElement>('h1[tabindex="-1"]');
+      const loadedHeading = content.querySelector<HTMLElement>(moduleHeading);
       if (!loadedHeading) return;
       observer.disconnect();
       if (document.activeElement === content) loadedHeading.focus({ preventScroll: true });
@@ -77,8 +147,12 @@ export function SettingsPanel({
             data-testid="workspace-body"
             tabIndex={-1}
           >
-            <div key={sectionKey} className="along-module-entry">
-              {children}
+            <div className="relative">
+              <AnimatePresence custom={sectionKey}>
+                <SettingsModule key={module.revision} reduced={reduced} sectionKey={sectionKey}>
+                  {children}
+                </SettingsModule>
+              </AnimatePresence>
             </div>
           </div>
         </div>

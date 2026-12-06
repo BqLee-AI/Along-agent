@@ -48,8 +48,8 @@ function Delivery({ delivery }: { delivery: auth.DeliveryView }) {
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="min-w-0 space-y-4 border-t border-border/60 pt-6">
-      <h2 className="text-base font-semibold">{title}</h2>
+    <section className="along-settings-surface space-y-4 p-4">
+      <h2 className="type-title-md">{title}</h2>
       {children}
     </section>
   );
@@ -68,8 +68,8 @@ function Collection<T extends { id: string }>({
 }) {
   const { items, cursor, busy, error, load } = useAccountCollection(path, schema);
   return (
-    <section className="min-w-0 space-y-4 border-t border-border/60 pt-6" aria-busy={busy}>
-      <h2 className="text-base font-semibold">{title}</h2>
+    <section className="along-settings-surface space-y-4 p-4" aria-busy={busy}>
+      <h2 className="type-title-md">{title}</h2>
       {error ? (
         <p role="alert" className="along-feedback text-sm leading-6 text-destructive">
           {error}

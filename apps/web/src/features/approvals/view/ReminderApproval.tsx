@@ -97,7 +97,7 @@ export default function ReminderApproval({
               </dl>
               <section className="space-y-3">
                 <h2 className="text-sm font-semibold leading-6">本次完整冻结确认正文</h2>
-                <pre className="whitespace-pre-wrap font-mono text-sm leading-6">{view.echo}</pre>
+                <pre className="type-body-lg font-sans whitespace-pre-wrap">{view.echo}</pre>
               </section>
               <section className="space-y-3">
                 <h2 className="text-sm font-semibold leading-6">你的原话</h2>

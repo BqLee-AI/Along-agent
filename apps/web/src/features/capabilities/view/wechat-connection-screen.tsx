@@ -196,11 +196,12 @@ export function WechatConnectionScreen() {
 
   return (
     <div className="w-full min-w-0">
-      <PageHeading title="聊天工具" />
+      <PageHeading title="聊天工具" description="绑定微信，在微信接收每日简报。" />
       <Dialog open={scanOpen} onOpenChange={changeScanOpen}>
         <ConnectionCard
           name="微信"
           connected={Boolean(bindingId)}
+          detail={bindingId === null ? '未连接' : undefined}
           logo={
             /* 微信官网页眉标志，来自 https://weixin.qq.com/。 */
             <span className="grid size-full place-items-center rounded-xl bg-[#2aae67]">
@@ -209,12 +210,7 @@ export function WechatConnectionScreen() {
           }
           actions={
             bindingId === null ? (
-              <Dialog.Trigger
-                render={
-                  <Button variant="glass" color="primary" size="sm" className="rounded-full" />
-                }
-                aria-label="连接微信"
-              >
+              <Dialog.Trigger render={<Button variant="solid" />} aria-label="连接微信">
                 连接
                 <ScanLine className="size-3.5" aria-hidden="true" />
               </Dialog.Trigger>
@@ -235,7 +231,7 @@ export function WechatConnectionScreen() {
                 />
               </>
             ) : !error ? (
-              <span role="status" className="text-xs text-secondary-foreground">
+              <span role="status" className="type-body-sm text-muted-foreground">
                 读取中…
               </span>
             ) : null

@@ -6,12 +6,14 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Bell, Brain, CalendarDays, MessageSquareText, Settings, UserRound, X } from 'lucide-react';
 import { AppShell as LumenAppShell } from '@lorelum/lumen-ui/pro/app-shell';
+import { motion } from 'motion/react';
 import { PersonalBotListProvider } from '@/features/conversations/viewmodel/personal-bot-list-context';
 import PersonalBotPane from '@/features/conversations/view/personal-bot-pane';
 import { isSettingsPath } from '@/features/capabilities/model/capabilities';
 import { ModelCatalogProvider } from '@/features/model-settings/viewmodel/model-catalog-context';
 import { SettingsPanel } from '@/features/capabilities/view/settings-panel';
 import { ErrorNotice } from '@/shared/ui/page';
+import { panelVariants, useReducedContentMotion } from '@/shared/ui/content-motion';
 import { headerIconClass } from '@/shared/ui/header-icon';
 import { ThemeToggle } from '@/shared/ui/theme-toggle';
 import { workspaceItems } from '../model/navigation';
@@ -21,8 +23,10 @@ import { WorkspaceNavigationContext } from '../viewmodel/workspace-navigation-co
 import { FollowupNoticesControl } from './followup-notices';
 
 const icons = { today: CalendarDays, reminders: Bell, memory: Brain, profile: UserRound };
+const animateWorkspace = panelVariants(false, true);
+const instantWorkspace = panelVariants(true, true);
 const workspaceItemClass =
-  'along-control relative flex min-h-16 w-full flex-col items-center justify-center gap-1 rounded-control text-xs text-secondary-foreground hover:bg-(--along-selection) focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:font-semibold aria-[current=page]:text-brand-ink lg:min-h-14 lg:aria-[current=page]:bg-(--along-selection) lg:aria-[current=page]:after:absolute lg:aria-[current=page]:after:inset-e-0 lg:aria-[current=page]:after:h-5 lg:aria-[current=page]:after:w-0.5 lg:aria-[current=page]:after:rounded-full lg:aria-[current=page]:after:bg-current';
+  'along-control type-label-sm relative flex min-h-16 w-full flex-col items-center justify-center gap-1 rounded-control text-secondary-foreground hover:bg-(--along-selection) focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:font-semibold aria-[current=page]:text-brand-ink lg:min-h-14 lg:aria-[current=page]:bg-(--along-selection) lg:aria-[current=page]:after:absolute lg:aria-[current=page]:after:inset-e-0 lg:aria-[current=page]:after:h-5 lg:aria-[current=page]:after:w-0.5 lg:aria-[current=page]:after:rounded-full lg:aria-[current=page]:after:bg-current';
 
 export function AppShell({
   children,
@@ -36,6 +40,7 @@ export function AppShell({
   userAvatar: string | null;
 }) {
   const { pathname, location: rawLocation, selection, href, switchSurface } = useWorkspaceShell();
+  const reduced = useReducedContentMotion();
   const router = useRouter();
   const [settingsPending, setSettingsPending] = useState(false);
   const settingsRoute = isSettingsPath(pathname);
@@ -120,15 +125,22 @@ export function AppShell({
                 </section>
               ) : null}
             </div>
-            <section
+            <motion.section
               id="assistant-workspace"
               aria-label="助理工作区"
-              className={`${location.workspaceOpen ? 'flex w-full' : 'hidden'} along-workspace-entry min-h-0 min-w-0 flex-col overflow-hidden bg-background lg:shrink-0 lg:border-s lg:border-separator`}
+              className={`w-full min-h-0 min-w-0 flex-col overflow-hidden bg-background motion-reduce:transform-none! motion-reduce:opacity-100! lg:w-[min(27.5rem,42vw)] lg:shrink-0 lg:border-s lg:border-separator ${
+                location.workspaceOpen
+                  ? 'flex!'
+                  : 'pointer-events-none absolute inset-0 z-[1] motion-reduce:hidden! lg:start-auto'
+              }`}
               data-testid="assistant-workspace"
               inert={!location.workspaceOpen}
+              initial={false}
+              animate={location.workspaceOpen ? 'shown' : 'hidden'}
+              variants={reduced ? instantWorkspace : animateWorkspace}
             >
               <header className="flex min-h-14 shrink-0 items-center justify-end px-4 lg:justify-between lg:border-b lg:border-separator">
-                <span className="hidden text-xs font-semibold text-secondary-foreground lg:inline">
+                <span className="type-label-sm hidden text-secondary-foreground lg:inline">
                   工作区
                 </span>
                 <div className="along-floating-surface flex rounded-full lg:hidden">
@@ -151,15 +163,12 @@ export function AppShell({
                 tabIndex={-1}
               >
                 {settingsOpen ? null : (
-                  <div
-                    key={pathname}
-                    className={`${location.workspaceOpen ? 'along-module-entry' : ''} mx-auto w-full max-w-[41rem]`}
-                  >
+                  <div key={pathname} className="mx-auto w-full max-w-[41rem]">
                     {children}
                   </div>
                 )}
               </div>
-            </section>
+            </motion.section>
           </LumenAppShell.Main>
           <nav
             aria-label="工作区工具"

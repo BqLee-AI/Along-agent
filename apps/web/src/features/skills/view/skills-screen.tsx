@@ -17,7 +17,7 @@ import type { SkillInput } from '@along/contracts';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { useHistoryPage } from '@/shared/http/use-page';
-import { EmptyState, ErrorNotice, PageHeading } from '@/shared/ui/page';
+import { ErrorNotice, PageHeading } from '@/shared/ui/page';
 import { ReadControls } from '@/shared/ui/read-controls';
 import { createSkill, readSkills, skillCatalogChanged } from '../model/skill';
 import { SkillEditor, type SkillEditorTarget } from './skill-editor';
@@ -106,10 +106,10 @@ export default function SkillsScreen() {
   }
 
   return (
-    <div className="w-full min-w-0" data-testid="skills-page">
-      <PageHeading title="技能" />
-      <div className="mb-4 flex flex-wrap gap-2">
-        <Button type="button" color="primary" onClick={() => setEditor({ kind: 'create' })}>
+    <div className="w-full min-w-0 space-y-4" data-testid="skills-page">
+      <PageHeading title="技能" description="添加预置技能，或管理自己的技能和版本。" />
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="solid" onClick={() => setEditor({ kind: 'create' })}>
           <Plus aria-hidden="true" /> 新建技能
         </Button>
         <Button
@@ -121,28 +121,95 @@ export default function SkillsScreen() {
           <FileUp aria-hidden="true" /> 导入 SKILL.md
         </Button>
       </div>
-      <section aria-labelledby="preset-skills-title" className="mb-6">
-        <h2 id="preset-skills-title" className="mb-2 text-sm font-semibold">
+      <section aria-labelledby="my-skills-title" className="along-settings-surface">
+        <div className="flex items-center justify-between gap-2 px-4 py-3">
+          <h2 id="my-skills-title" className="type-title-md">
+            我的技能
+          </h2>
+          <Button
+            type="button"
+            variant="clear"
+            color="default"
+            size="icon"
+            title="刷新技能"
+            aria-label="刷新技能"
+            disabled={skills.state.reading}
+            onClick={() => void skills.read(true)}
+          >
+            <RefreshCw className="size-4" aria-hidden="true" />
+          </Button>
+        </div>
+        {notice ? (
+          <p role="status" className="type-body-sm px-4 pb-3 text-secondary-foreground">
+            {notice}
+          </p>
+        ) : null}
+        {skills.state.items.length ? (
+          <ul className="divide-y divide-separator border-t border-separator">
+            {skills.state.items.map((item) => (
+              <li
+                key={item.id}
+                className="flex min-w-0 flex-col items-start gap-3 px-4 py-3 @md/workspace:flex-row @md/workspace:items-center @md/workspace:justify-between"
+              >
+                <div className="min-w-0 flex-1 space-y-1 [overflow-wrap:anywhere]">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <h3 className="type-title-sm min-w-0">{item.name}</h3>
+                    <Badge variant="glass">{item.disabled_at ? '已停用' : '已启用'}</Badge>
+                  </div>
+                  <p className="type-body-sm whitespace-pre-wrap text-muted-foreground">
+                    {item.description}
+                  </p>
+                  <p className="type-body-sm text-muted-foreground tabular-nums">
+                    版本 {item.revision}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="clear"
+                  color="default"
+                  className="shrink-0"
+                  aria-label={`${item.disabled_at ? '查看' : '查看或编辑'}技能 ${item.name}`}
+                  onClick={() => setEditor({ kind: 'existing', id: item.id })}
+                >
+                  {item.disabled_at ? '查看' : '查看或编辑'}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : skills.state.loaded && !skills.state.error ? (
+          <p className="type-body-sm border-t border-separator px-4 py-6 text-muted-foreground">
+            还没有技能
+          </p>
+        ) : null}
+        <div className="px-4 [&>div:not(:empty)]:py-3">
+          <ReadControls
+            state={skills.state}
+            read={skills.read}
+            label="技能"
+            compact
+            showRefresh={false}
+          />
+        </div>
+      </section>
+      <section aria-labelledby="preset-skills-title" className="along-settings-surface">
+        <h2 id="preset-skills-title" className="type-title-md px-4 py-3">
           预置技能
         </h2>
-        <ul className="grid gap-2 sm:grid-cols-2">
+        <ul className="divide-y divide-separator border-t border-separator">
           {presets.map(({ icon: Icon, ...preset }) => (
-            <li
-              key={preset.input.name}
-              className="flex min-w-0 items-center gap-3 rounded-lg border border-separator p-3"
-            >
+            <li key={preset.input.name} className="flex min-w-0 items-center gap-3 px-4 py-3">
               <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-brand-ink">
                 <Icon className="size-4" aria-hidden="true" />
               </span>
               <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-semibold">{preset.title}</h3>
-                <p className="mt-0.5 text-sm text-secondary-foreground">
+                <h3 className="type-title-sm">{preset.title}</h3>
+                <p className="type-body-sm mt-1 text-muted-foreground">
                   {preset.input.description}
                 </p>
               </div>
               <Button
                 type="button"
-                variant="glass"
+                variant="clear"
                 color="default"
                 size="icon"
                 className="size-11 shrink-0"
@@ -161,69 +228,12 @@ export default function SkillsScreen() {
             </li>
           ))}
         </ul>
-        {addError ? <ErrorNotice message={addError} /> : null}
+        {addError ? (
+          <div className="px-4 pb-4">
+            <ErrorNotice message={addError} />
+          </div>
+        ) : null}
       </section>
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <h2 id="my-skills-title" className="text-sm font-semibold">
-          我的技能
-        </h2>
-        <Button
-          type="button"
-          variant="glass"
-          color="default"
-          size="icon"
-          title="刷新技能"
-          aria-label="刷新技能"
-          disabled={skills.state.reading}
-          onClick={() => void skills.read(true)}
-        >
-          <RefreshCw className="size-4" aria-hidden="true" />
-        </Button>
-      </div>
-      {notice ? (
-        <p role="status" className="mb-3 text-sm text-secondary-foreground">
-          {notice}
-        </p>
-      ) : null}
-      {skills.state.items.length ? (
-        <ul className="divide-y divide-separator" aria-labelledby="my-skills-title">
-          {skills.state.items.map((item) => (
-            <li
-              key={item.id}
-              className="flex min-w-0 flex-wrap items-start justify-between gap-2 py-4"
-            >
-              <div className="min-w-0 flex-1 basis-52 [overflow-wrap:anywhere]">
-                <div className="mb-1 flex flex-wrap items-center gap-2">
-                  <h3 className="text-sm font-semibold">{item.name}</h3>
-                  <Badge variant="glass">版本 {item.revision}</Badge>
-                  {item.disabled_at ? <Badge variant="glass">已停用</Badge> : null}
-                </div>
-                <p className="whitespace-pre-wrap text-sm text-secondary-foreground">
-                  {item.description}
-                </p>
-              </div>
-              <Button
-                type="button"
-                variant="glass"
-                color="default"
-                aria-label={`${item.disabled_at ? '查看' : '查看或编辑'}技能 ${item.name}`}
-                onClick={() => setEditor({ kind: 'existing', id: item.id })}
-              >
-                {item.disabled_at ? '查看' : '查看或编辑'}
-              </Button>
-            </li>
-          ))}
-        </ul>
-      ) : skills.state.loaded && !skills.state.error ? (
-        <EmptyState title="还没有技能" />
-      ) : null}
-      <ReadControls
-        state={skills.state}
-        read={skills.read}
-        label="技能"
-        compact
-        showRefresh={false}
-      />
       {editor ? (
         <SkillEditor
           target={editor}

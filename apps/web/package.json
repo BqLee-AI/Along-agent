@@ -10,6 +10,7 @@
     "typecheck": "next typegen && tsc --noEmit",
     "test": "bun test --parallel=4 ./test",
     "test:unit": "bun test --parallel=4 ./test",
+    "test:browser": "bun test ./browser-test",
     "test:contracts": "bun test --parallel=4 ./test"
   },
   "devDependencies": {
@@ -19,6 +20,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "happy-dom": "21.0.4",
+    "playwright-core": "1.64.1",
     "tailwindcss": "^4.3.3"
   },
   "dependencies": {
@@ -29,6 +31,7 @@
     "csv-parse": "7.0.3",
     "csv-stringify": "6.9.0",
     "lucide-react": "^1.63.0",
+    "motion": "^12.38.0",
     "next": "^16.4.5",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

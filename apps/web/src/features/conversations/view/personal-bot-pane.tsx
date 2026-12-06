@@ -105,7 +105,7 @@ export default function PersonalBotPane({
 
   const sidebarExpanded = sidebar && !sidebarCollapsed;
   const sidebarLabel = sidebarExpanded ? 'sr-only lg:not-sr-only' : 'sr-only';
-  const desktopWidth = creatingBot ? 'lg:w-80' : 'lg:w-64';
+  const desktopWidth = creatingBot ? 'lg:w-80' : 'lg:w-68';
   const sidebarActionLabel = sidebarExpanded ? '收起侧栏' : '展开侧栏';
 
   return (
@@ -114,9 +114,9 @@ export default function PersonalBotPane({
         id="bot-conversation-sidebar"
         aria-label="我的 Bot"
         data-collapsed={sidebarCollapsed}
-        className={`along-glass-sidebar relative flex w-14 shrink-0 flex-col rounded-r-xl ${sidebarExpanded ? desktopWidth : ''}`}
+        className={`along-chat-sidebar relative flex w-14 shrink-0 flex-col ${sidebarExpanded ? desktopWidth : ''}`}
       >
-        <div className="flex h-12 shrink-0 items-center">
+        <div className="flex h-14 shrink-0 items-center">
           {sidebar ? (
             <button
               type="button"
@@ -150,12 +150,12 @@ export default function PersonalBotPane({
             ) : null}
           </Link>
         </div>
-        <div className="shrink-0 px-1.5 pb-3">
+        <div className={`shrink-0 px-1.5 pb-4 ${sidebarExpanded ? 'lg:px-3' : ''}`}>
           <Button
             type="button"
             variant="clear"
             color="default"
-            className={`w-full justify-center overflow-hidden border border-separator bg-(--surface) px-1 ${sidebarExpanded ? 'lg:justify-start' : ''}`}
+            className={`w-full justify-center overflow-hidden rounded-lg border border-separator bg-(--surface) px-1 ${sidebarExpanded ? 'lg:justify-start' : ''}`}
             title="创建 Bot"
             aria-expanded={creatingBot}
             aria-controls={creatingBot ? 'create-personal-bot' : undefined}
@@ -167,9 +167,9 @@ export default function PersonalBotPane({
         </div>
         <nav
           aria-label="Bot 列表"
-          className="max-h-[30dvh] min-h-0 overflow-y-auto overscroll-contain px-1.5 pb-3"
+          className={`max-h-[30dvh] min-h-0 overflow-y-auto overscroll-contain px-1.5 pb-4 ${sidebarExpanded ? 'lg:px-3' : ''}`}
         >
-          <h2 className={`${sidebarLabel} px-2 pb-1 text-xs font-medium text-muted-foreground`}>
+          <h2 className={`${sidebarLabel} px-2 pb-2 text-xs font-medium text-muted-foreground`}>
             我的 Bot
           </h2>
           <ul className="space-y-1">
@@ -182,9 +182,13 @@ export default function PersonalBotPane({
                     title={item.config.name}
                     aria-current={active ? 'page' : undefined}
                     onClick={creatingBot && active ? () => setEditor(null) : undefined}
-                    className={`along-control flex min-h-11 items-center gap-2 rounded-control px-2 text-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${active ? 'bg-(--along-selection) font-semibold text-foreground' : 'text-secondary-foreground hover:bg-muted hover:text-foreground'}`}
+                    className={`along-control type-label-md flex min-h-11 items-center gap-2 rounded-lg px-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring lg:min-h-9 ${active ? 'bg-secondary font-semibold text-foreground' : 'text-secondary-foreground hover:bg-muted hover:text-foreground'}`}
                   >
-                    <BotAvatar id={item.id} avatar={item.config.avatar} className="size-7" />
+                    <BotAvatar
+                      id={item.id}
+                      avatar={item.config.avatar}
+                      className="size-7 lg:size-6"
+                    />
                     <span className={`${sidebarLabel} min-w-0 truncate`}>{item.config.name}</span>
                   </Link>
                 </li>
@@ -224,7 +228,7 @@ export default function PersonalBotPane({
         {sidebar && historyBotId && !creatingBot ? (
           <div
             inert={!sidebarExpanded}
-            className="along-bot-history hidden min-h-0 flex-1 overflow-clip border-t border-separator"
+            className="along-bot-history hidden min-h-0 flex-1 overflow-clip border-t border-separator pt-2"
           >
             <ConversationSidebar history={history} activeId={conversationId} />
           </div>
@@ -284,9 +288,7 @@ export default function PersonalBotPane({
               {!loading && !error ? (
                 <div className="mx-auto w-full max-w-md space-y-3 text-center">
                   <SectionIcon icon={MessageSquareText} className="mx-auto size-12" />
-                  <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
-                    欢迎来到 Along
-                  </h1>
+                  <h1 className="type-headline-md sm:type-headline-lg">欢迎来到 Along</h1>
                   <p className="text-sm leading-6 text-secondary-foreground sm:text-base">
                     {bots.state.items.length
                       ? '选择一个 Bot，开始对话或继续之前的会话。'
@@ -473,7 +475,7 @@ function BotConversations({
           {header(false)}
           <div className="mx-auto flex min-h-0 w-full max-w-xl flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-5 py-8 text-center">
             <BotAvatar id={bot.id} avatar={bot.config.avatar} className="size-12" />
-            <h2 className="text-2xl font-semibold [overflow-wrap:anywhere]">{bot.config.name}</h2>
+            <h2 className="type-headline-md [overflow-wrap:anywhere]">{bot.config.name}</h2>
             {bot.config.introduction ? (
               <p className="whitespace-pre-wrap text-sm text-muted-foreground [overflow-wrap:anywhere]">
                 {bot.config.introduction}
