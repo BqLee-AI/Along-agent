@@ -9,10 +9,10 @@ const candidates = Array.from({ length: 10 }, (_, i) => ({
   snippet: 'Search summary',
   page: null,
 }));
-const result = { kind: 'browser_research_public_web', provider: 'deepseek' };
+const result = { kind: 'browser_research_public_web', provider: 'deepseek' } as const;
 
 test('keeps late-ranked candidates available without treating summaries as read evidence', () => {
-  const search = { ...result, action: 'search', items: candidates };
+  const search = { ...result, action: 'search' as const, items: candidates };
   expect(HarnessToolPayloadSchema.parse(search)).toEqual(search);
   const selected = candidates[7]!;
   const page = {
@@ -21,7 +21,7 @@ test('keeps late-ranked candidates available without treating summaries as read 
     text: 'Release notes',
     truncated: false,
   };
-  const read = { ...result, action: 'read', items: [{ ...selected, page }] };
+  const read = { ...result, action: 'read' as const, items: [{ ...selected, page }] };
   expect(HarnessToolPayloadSchema.parse(read)).toEqual(read);
   expect(HarnessToolPayloadSchema.safeParse({ ...search, items: read.items }).success).toBe(false);
   expect(
@@ -36,11 +36,11 @@ test('keeps late-ranked candidates available without treating summaries as read 
 });
 
 test('accepts optional search purpose on receipts but not on reads', () => {
-  const search = { ...result, action: 'search', items: candidates };
-  const read = { ...result, action: 'read', items: candidates.slice(0, 1) };
+  const search = { ...result, action: 'search' as const, items: candidates };
+  const read = { ...result, action: 'read' as const, items: candidates.slice(0, 1) };
   expect(HarnessToolPayloadSchema.parse(search)).toEqual(search);
   expect(HarnessToolPayloadSchema.parse(read)).toEqual(read);
-  for (const purpose of ['find_sources', 'verify_facts']) {
+  for (const purpose of ['find_sources', 'verify_facts'] as const) {
     const declared = { ...search, purpose };
     expect(HarnessToolPayloadSchema.parse(declared)).toEqual(declared);
     expect(HarnessToolPayloadSchema.safeParse({ ...read, purpose }).success).toBe(false);
