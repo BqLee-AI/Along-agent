@@ -5,6 +5,7 @@ import { Plus } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Input } from '@lorelum/lumen-ui/components/input';
 import { Label } from '@lorelum/lumen-ui/components/label';
+import { ErrorNotice } from '@/shared/ui/page';
 import type { Provider } from '../model/model-config';
 import { availablePresets } from '../model/provider-presets';
 import { ProviderIcon } from './provider-icon';
@@ -17,6 +18,7 @@ export function ProviderList({
   previewName,
   selectedId,
   disabled,
+  addError,
   onSelect,
   onPreview,
   onAdd,
@@ -25,6 +27,7 @@ export function ProviderList({
   previewName: string | null;
   selectedId: string | null;
   disabled: boolean;
+  addError: string | null;
   onPreview: (name: string) => void;
   onSelect: (id: string) => void;
   onAdd: (name: string, apiHost?: string) => Promise<boolean>;
@@ -140,6 +143,7 @@ export function ProviderList({
             value={name}
             onChange={(event) => setName(event.target.value)}
           />
+          {addError ? <ErrorNotice message={addError} /> : null}
           <div className="flex gap-1.5">
             <Button
               type="submit"

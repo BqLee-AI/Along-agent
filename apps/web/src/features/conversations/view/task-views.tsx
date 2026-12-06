@@ -517,6 +517,13 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
     : task.stopping
       ? '正在停止'
       : '停止回复';
+  const showReadRun =
+    run?.status === 'running' &&
+    run.execution_lifecycle === 'request-bound' &&
+    !task.streaming &&
+    !task.readError;
+  const showStopFallback =
+    usePause && run.pause?.status !== 'pending' && (task.pauseBusy || task.error);
   const blockedReason = command
     ? task.compactAvailable
       ? null
@@ -1048,6 +1055,34 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
           ) : null}
         </div>
       </PromptInput>
+      {showReadRun || showStopFallback ? (
+        <div className="flex flex-wrap gap-2">
+          {showReadRun ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="clear"
+              color="default"
+              disabled={task.reading}
+              onClick={() => void task.refresh(true)}
+            >
+              {task.reading ? '正在读取…' : '读取最新状态'}
+            </Button>
+          ) : null}
+          {showStopFallback ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="clear"
+              color="default"
+              disabled={!task.selected || task.stopping}
+              onClick={() => void task.stop()}
+            >
+              {task.stopping ? '正在停止' : '停止此运行'}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       {blockedReason ? (
         <p id="task-send-reason" className="px-1 text-xs leading-5 text-muted-foreground">
           {blockedReason}

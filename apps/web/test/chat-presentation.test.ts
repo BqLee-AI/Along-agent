@@ -541,6 +541,13 @@ describe('durable goal result consumer', () => {
       readError: '事件连接中断',
     });
     expect(renderToStaticMarkup(createElement(RunStatusPanel, { task }))).toContain('读取最新状态');
+    const otherTab = composerTask({
+      selected,
+      run: { ...chat, status: 'running', execution_lifecycle: 'request-bound' },
+    });
+    expect(
+      renderToStaticMarkup(createElement(TaskComposer, { botName: 'Bot', task: otherTab })),
+    ).toContain('读取最新状态');
   });
 
   it('renders user pause controls separately from approval resume without executing actions', () => {
@@ -672,6 +679,14 @@ describe('durable goal result consumer', () => {
     const composer = renderToStaticMarkup(createElement(TaskComposer, { botName, task }));
     expect(openingTag(composer, 'pause-reply')).toContain('aria-label="暂停此运行"');
     expect(composer).not.toContain('data-testid="stop-reply"');
+    expect(composer).not.toContain('停止此运行');
+    for (const recovery of [{ pauseBusy: true }, { error: '暂停未确认' }]) {
+      const markup = renderToStaticMarkup(
+        createElement(TaskComposer, { botName, task: { ...task, ...recovery } }),
+      );
+      expect(markup).toContain('停止此运行');
+      expect(markup).not.toContain('data-testid="stop-reply"');
+    }
     const pending = renderToStaticMarkup(
       createElement(TaskComposer, {
         botName,

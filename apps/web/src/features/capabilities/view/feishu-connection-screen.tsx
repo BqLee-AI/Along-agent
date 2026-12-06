@@ -102,6 +102,7 @@ export function FeishuBotConnection() {
           </p>
         )}
         {bot?.state === 'waiting' && <p>请在飞书扫码并选择机器人。</p>}
+        {bot?.state === 'connected' && <p className="sr-only">已连接飞书机器人「{bot.name}」。</p>}
         {bot?.state === 'failed' && <p className="along-feedback">扫码未完成，请重试。</p>}
         {bot?.state === 'other_session' && <p>另一个会话正在扫码。</p>}
         {error && <p className="along-feedback">{error}</p>}

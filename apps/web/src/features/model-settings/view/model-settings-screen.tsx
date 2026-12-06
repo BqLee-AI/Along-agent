@@ -133,6 +133,7 @@ export default function ModelSettingsScreen() {
               previewName={previewName}
               selectedId={preview ? null : (vm.selected?.id ?? null)}
               disabled={vm.working}
+              addError={!detailActive && vm.notice?.kind === 'failed' ? vm.notice.message : null}
               onSelect={(id) => {
                 setPreviewName(null);
                 vm.select(id);

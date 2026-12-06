@@ -490,6 +490,7 @@ describe('Bot navigation and settings over the Web proxy', () => {
         expect(link?.querySelector('img')).toBeNull();
       }
       expect(container.querySelector('#task-message')).toBe(composer);
+      expect(composer.getAttribute('aria-label')).toBe('发给 Alpha renamed 的消息');
       expect(composer.value).toBe(draft);
       expect(navigations).toEqual([]);
 

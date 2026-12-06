@@ -57,7 +57,13 @@ export default function PersonalBotPane({
   const current = selection?.key === selectionKey ? selection : null;
   const resolvedBot = current?.bot ?? null;
   const wrongParent = Boolean(resolvedBot && botId && resolvedBot.id !== botId);
-  const bot = wrongParent ? null : resolvedBot;
+  // A refresh after editing in the Bot list can provide a newer config for the verified parent.
+  const listedBot = resolvedBot && bots.state.items.find((item) => item.id === resolvedBot.id);
+  const bot = wrongParent
+    ? null
+    : listedBot && resolvedBot && listedBot.revision > resolvedBot.revision
+      ? listedBot
+      : resolvedBot;
   const error = wrongParent ? '此会话不属于所选的 Bot。' : current?.error;
   const loading = Boolean(botId || conversationId) && !current;
   const [editor, setEditor] = useState<'create' | string | null>(null);

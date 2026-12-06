@@ -36,7 +36,9 @@ test('快速重访设置子页时，退场内容不可交互且焦点跟随最�
       const data = new URL(route.request().url()).pathname.endsWith('/bots')
         ? { format: 'avatars-v1', items: [] }
         : { items: [], default_selection: null };
-      await route.fulfill({ json: { data, error: null } });
+      await route.fulfill({
+        json: { code: 0, msg: 'ok', data, error: null, request_id: 'settings-navigation' },
+      });
     });
     const browserTime = Date.UTC(2025, 0, 1);
     await page.clock.install({ time: browserTime });
