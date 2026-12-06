@@ -581,6 +581,228 @@ test('contextual public web search sends the model query as its sole tool and pr
   }
 }, 30_000);
 
+test('native research resumes with accepted source IDs and admits only one research action per turn', async () => {
+  const inputId = randomUUID();
+  const searchId = randomUUID();
+  const readId = randomUUID();
+  const research = 'browser_research_public_web';
+  const ordinary = 'get_user_prefs';
+  const query = 'Firefox October 2026 release notes';
+  const start = {
+    ...base,
+    protocol: 'harness/v8',
+    r3_context: {
+      manifest: { message_ids: [] },
+      messages: [],
+      summary: null,
+      input: {
+        type: 'user',
+        message_id: inputId,
+        content: 'Verify the October 2026 Firefox release.',
+      },
+    },
+    trusted_context: {
+      version: 1,
+      authorization_revision: 'delegation/1',
+      execution_lifecycle: 'server-owned',
+      input_message_id: inputId,
+      received_at_utc: '2026-11-23T10:20:30Z',
+      request_anchor_utc: '2026-11-23T10:20:30Z',
+      continuation: null,
+      timezone: null,
+      time_capabilities: { elapsed_revision: null, wall_rules: null },
+      workspaces: [],
+    },
+    tools: [research, ordinary].map((name) => ({
+      name,
+      description: 'Fixture',
+      parameters: {},
+      risk: 'low',
+    })),
+    budget: { max_iterations: 10, max_tokens: 1000 },
+  };
+  const measure = {
+    value: {
+      wire_bytes: 1,
+      http_bytes: 1,
+      input_meter: { quality: 'unavailable', input_tokens: null, meter_revision: 'fixture/1' },
+      output_ceiling: 37,
+      limit_reason: null,
+    },
+  };
+  type ResearchCall = {
+    id: string;
+    type: 'function';
+    function: { name: string; arguments: string };
+  };
+  const call = (name: string, args: object): ResearchCall => ({
+    id: `call-${name}`,
+    type: 'function',
+    function: { name, arguments: JSON.stringify(args) },
+  });
+  const model = (...tool_calls: ResearchCall[]) => ({
+    value: {
+      type: 'complete',
+      reply: { message: { content: null, tool_calls }, usage: { total_tokens: 5 } },
+    },
+  });
+  const source = {
+    source_id: `${searchId}:1`,
+    url: 'https://www.mozilla.org/firefox/releases/',
+    title: 'Official release notes',
+    snippet: 'Primary publication.',
+    page: null,
+  };
+  const searchResult = {
+    status: 'ok',
+    result: { kind: research, provider: 'deepseek', action: 'search', items: [source] },
+  };
+  const observation = {
+    view: 'full',
+    invocation_id: searchId,
+    tool_id: research,
+    result: searchResult,
+  };
+  const ordinaryCall = call(ordinary, {});
+  let round = 0;
+  let searched = false;
+  for (const candidate of [
+    { ...start, trusted_context: null },
+    {
+      ...start,
+      tools: [...start.tools, { ...start.tools[0]!, name: 'browser_search_public_web' }],
+    },
+    {
+      ...start,
+      trusted_context: {
+        ...start.trusted_context,
+        continuation: {
+          run_id: randomUUID(),
+          invocation_id: null,
+          original_input_message_id: randomUUID(),
+          original_text: 'Earlier query',
+          goal_result: null,
+          receipts: [{ invocation_id: searchId, tool_id: research, result: searchResult }],
+          source_result: null,
+        },
+      },
+    },
+  ]) {
+    expect(await run(candidate, () => ({}), 2)).toEqual([]);
+  }
+  const initial = await run(start, (request) => {
+    switch (request.type) {
+      case 'pause_probe':
+        return { value: { pending: searched } };
+      case 'measure_context':
+        return measure;
+      case 'model': {
+        const search = call(research, { query });
+        return ++round === 1 ? model(search, ordinaryCall) : model(search);
+      }
+      case 'reserve':
+        expect(request).toMatchObject({
+          tool_id: research,
+          call_key: 'harness/1',
+          args: { query },
+        });
+        return { value: { invocation_id: searchId } };
+      case 'invoke':
+        searched = true;
+        return { value: { ...searchResult, invocationId: searchId, replayed: false } };
+      case 'pause_point':
+        return { value: { paused: true } };
+      default:
+        throw new Error(`Unexpected initial request ${request.type}`);
+    }
+  });
+  expect(initial.filter((request) => request.type === 'invoke')).toHaveLength(1);
+  const pause = initial.at(-1);
+  if (pause?.type !== 'pause_point' || pause.context.version !== 4)
+    throw new Error('Expected a v8 research snapshot at the pause point');
+  const restored = { ...start, snapshot: pause.context, observations: [observation] };
+  const foreign = `${randomUUID()}:1`;
+  expect(
+    await run(
+      {
+        ...restored,
+        observations: [
+          {
+            ...observation,
+            result: {
+              ...searchResult,
+              result: { ...searchResult.result, items: [{ ...source, source_id: foreign }] },
+            },
+          },
+        ],
+      },
+      () => ({}),
+      2,
+    ),
+  ).toEqual([]);
+  const readResult = {
+    status: 'ok',
+    result: {
+      kind: research,
+      provider: 'deepseek',
+      action: 'read',
+      items: [
+        {
+          ...source,
+          page: {
+            url: source.url,
+            title: source.title,
+            text: 'Dated release evidence',
+            truncated: false,
+          },
+        },
+      ],
+    },
+  };
+  const goal = {
+    status: 'completed',
+    outcomes: [{ description: 'Verify the release', status: 'achieved', receipt_refs: [readId] }],
+    clarification: null,
+    answer: `Dated release evidence: ${source.url}`,
+  };
+  const foreignCall = call(research, { sources: [foreign] });
+  const duplicateCall = call(research, { sources: [source.source_id, source.source_id] });
+  const readCall = call(research, { sources: [source.source_id] });
+  const proposals = [foreignCall, duplicateCall, ordinaryCall, readCall, call('finish_goal', goal)];
+  const resumed = await run(restored, (request) => {
+    switch (request.type) {
+      case 'pause_probe':
+        return { value: { pending: false } };
+      case 'measure_context':
+        return measure;
+      case 'model':
+        expect(request.messages.some((message) => message.content.includes(source.source_id))).toBe(
+          true,
+        );
+        return model(proposals.shift()!);
+      case 'reserve':
+        expect(request).toMatchObject({
+          tool_id: research,
+          call_key: 'harness/2',
+          args: { sources: [source.source_id] },
+        });
+        return { value: { invocation_id: readId } };
+      case 'invoke':
+        return { value: { ...readResult, invocationId: readId, replayed: false } };
+      case 'finish_goal':
+        return { value: { accepted: true } };
+      default:
+        throw new Error(`Unexpected resumed request ${request.type}`);
+    }
+  });
+  expect(resumed.filter((request) => request.type === 'invoke')).toHaveLength(1);
+  expect(resumed.at(-1)).toMatchObject({
+    type: 'finish_goal',
+    goal_result: goal,
+    usage: { iterations: 7, tokens: 35 },
+  });
+}, 30_000);
+
 test('only v8 restores successful Docx bodies from saved units without bootstrap duplicates', async () => {
   const inputId = randomUUID();
   const context = {

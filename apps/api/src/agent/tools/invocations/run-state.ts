@@ -25,11 +25,20 @@ const runInvocationStateSchema = z
   .strict();
 export type RunInvocationState = z.infer<typeof runInvocationStateSchema>;
 
+export function isRecoverableResearchFailure(row: RunInvocationState): boolean {
+  return (
+    row.tool_id === 'browser_research_public_web' &&
+    row.state === 'completed' &&
+    row.outcome_kind === 'failed'
+  );
+}
+
 export function hasBlockingInvocationFailure(row: RunInvocationState): boolean {
   // These completed reads are failure observations, not unresolved effects.
   return (
     row.state === 'unknown' ||
     (row.outcome_kind === 'failed' &&
+      !isRecoverableResearchFailure(row) &&
       !(
         row.state === 'completed' &&
         (row.tool_id === 'learn_docs_search' ||

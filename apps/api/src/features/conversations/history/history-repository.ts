@@ -1,10 +1,13 @@
 // Read-only history projections. Every page and its first upper tuple come
 // from one SQL statement/snapshot; no Date conversion, ledger cleanup or writes.
-import type { Pool } from 'pg';
-import type {
-  ConversationListItem,
-  MessageHistoryItem,
-  ConversationRunHistoryItem,
+import { createHash } from 'node:crypto';
+import type { Pool, PoolClient } from 'pg';
+import {
+  BrowserResearchPublicWebPayloadSchema,
+  type ConversationListItem,
+  type ConversationRunHistoryItem,
+  type MessageHistoryItem,
+  type PublicWebResearchReceipt,
 } from '@along/contracts';
 import type { HistoryCursor } from '../schemas.js';
 
@@ -156,6 +159,141 @@ export async function listRunHistory(db: Pool, args: HistoryPageArgs): Promise<R
     [...values(args), args.runId ?? null],
   );
   return result.rows;
+}
+
+type ResearchObservation = {
+  source: PublicWebResearchReceipt['sources'][number];
+  included: boolean;
+};
+
+export async function listRunResearchReceipts(
+  db: Pool | PoolClient,
+  ownerId: string,
+  conversationId: string,
+  runIds: readonly string[],
+  achievedReceiptRefs?: ReadonlySet<string>,
+): Promise<Map<string, PublicWebResearchReceipt>> {
+  const receipts = new Map<string, PublicWebResearchReceipt>();
+  if (!runIds.length || achievedReceiptRefs?.size === 0) return receipts;
+  const { rows } = await db.query<{
+    run_id: string;
+    invocation_id: string;
+    action: 'search' | 'read';
+    target_hashes: string[];
+    result_status: string | null;
+    result: unknown;
+  }>(
+    `SELECT d.run_id,d.invocation_id,d.action,d.target_hashes,
+       CASE WHEN i.state='completed' AND i.result_version=1 THEN
+         CASE
+           WHEN i.outcome_kind='success' AND i.accepted_result->>'status'='ok' THEN 'ok'
+           WHEN i.outcome_kind='failed' AND i.accepted_result->>'status'='failed' THEN 'failed'
+         END
+       END AS result_status,
+       CASE WHEN i.state='completed' AND i.result_version=1 AND i.outcome_kind='success'
+         AND i.accepted_result->>'status'='ok' THEN i.accepted_result->'result'
+       END AS result
+     FROM (
+       SELECT run_id,invocation_id,action,array_agg(target_hash) AS target_hashes
+       FROM web_research_dispatches WHERE run_id=ANY($3::uuid[])
+       GROUP BY run_id,invocation_id,action
+     ) d
+     JOIN tool_invocations i USING (run_id,invocation_id)
+     JOIN agent_runs r ON r.id=d.run_id AND r.owner_id=i.owner_id AND r.conversation_id=i.conversation_id
+     JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
+     WHERE i.owner_id=$1 AND i.conversation_id=$2 AND i.tool_id='browser_research_public_web'
+       AND i.execution_kind='read_only'
+     ORDER BY (d.action='read'),i.created_at,i.invocation_id`,
+    [ownerId, conversationId, runIds],
+  );
+  const observationsByRun = new Map<string, Map<string, ResearchObservation>>();
+  for (const row of rows) {
+    // Only cited invocations contribute to a filtered receipt. Uncited searches
+    // may still establish the provenance of the specific pages read by a cited invocation.
+    const included = !achievedReceiptRefs || achievedReceiptRefs.has(row.invocation_id);
+    if (!included && row.action === 'read') continue;
+    let receipt = receipts.get(row.run_id);
+    if (included && !receipt) {
+      receipt = {
+        provider: 'deepseek',
+        search_attempts: 0,
+        searches_completed: 0,
+        searches_failed: 0,
+        read_attempts: 0,
+        pages_read: 0,
+        page_reads_failed: 0,
+        sources: [],
+      };
+      receipts.set(row.run_id, receipt);
+    }
+    const attempts = row.target_hashes.length;
+    if (included && receipt) {
+      if (row.action === 'search') {
+        receipt.search_attempts += attempts;
+        if (row.result_status === 'failed') receipt.searches_failed += attempts;
+      } else {
+        receipt.read_attempts += attempts;
+        if (row.result_status === 'failed') receipt.page_reads_failed += attempts;
+      }
+    }
+    if (row.result_status !== 'ok') continue;
+    const parsed = BrowserResearchPublicWebPayloadSchema.safeParse(row.result);
+    if (!parsed.success || parsed.data.action !== row.action) continue;
+    const { items } = parsed.data;
+    if (row.action === 'search') {
+      if (attempts !== 1) continue;
+      if (included && receipt) receipt.searches_completed++;
+      let observations = observationsByRun.get(row.run_id);
+      if (!observations) {
+        observations = new Map();
+        observationsByRun.set(row.run_id, observations);
+      }
+      for (const [index, item] of items.entries()) {
+        if (item.source_id !== `${row.invocation_id}:${index + 1}`) continue;
+        observations.set(item.source_id, {
+          source: {
+            url: item.url,
+            title: item.title,
+            snippet: item.snippet,
+            evidence: 'search_summary',
+          },
+          included,
+        });
+      }
+      continue;
+    }
+    const observations = observationsByRun.get(row.run_id);
+    if (!receipt || !observations || items.length !== attempts) continue;
+    // Page evidence needs both the same-Run search observation and its own dispatch permit.
+    const permits = new Set(row.target_hashes);
+    for (const item of items) {
+      const observation = observations.get(item.source_id);
+      if (
+        !observation ||
+        observation.source.evidence !== 'search_summary' ||
+        observation.source.url !== item.url ||
+        !permits.delete(createHash('sha256').update(item.url).digest('hex'))
+      )
+        continue;
+      if (!item.page) {
+        receipt.page_reads_failed++;
+        continue;
+      }
+      receipt.pages_read++;
+      observation.included = true;
+      observation.source.url = item.page.url;
+      observation.source.title = item.page.title || item.title;
+      observation.source.evidence = item.page.truncated ? 'page_excerpt' : 'page_read';
+    }
+  }
+  for (const [runId, observations] of observationsByRun) {
+    const receipt = receipts.get(runId);
+    if (!receipt) continue;
+    for (const { source, included } of observations.values()) {
+      if (included) receipt.sources.push(source);
+    }
+  }
+  return receipts;
 }
 
 export async function requireHistoryRun(

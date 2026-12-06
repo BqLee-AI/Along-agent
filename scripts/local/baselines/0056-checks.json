@@ -1,0 +1,76 @@
+{
+  "version": "0056",
+  "tables": ["web_research_dispatches"],
+  "columns": [
+    {
+      "table": "web_research_dispatches",
+      "name": "run_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "web_research_dispatches",
+      "name": "invocation_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "web_research_dispatches",
+      "name": "action",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "web_research_dispatches",
+      "name": "target_hash",
+      "type": "text",
+      "required": true,
+      "default": ""
+    }
+  ],
+  "constraints": [
+    {
+      "table": "web_research_dispatches",
+      "name": "web_research_dispatches_pkey",
+      "type": "p",
+      "columns": ["run_id", "action", "target_hash"]
+    },
+    {
+      "table": "web_research_dispatches",
+      "name": "web_research_dispatches_invocation_id_fkey",
+      "type": "f",
+      "columns": ["invocation_id"],
+      "target": "tool_invocations",
+      "target_columns": ["invocation_id"],
+      "delete_action": "r"
+    },
+    {
+      "table": "web_research_dispatches",
+      "name": "web_research_dispatches_action_check",
+      "type": "c",
+      "columns": ["action"],
+      "expression": "(action = ANY (ARRAY['search'::text, 'read'::text]))"
+    },
+    {
+      "table": "web_research_dispatches",
+      "name": "web_research_dispatches_target_hash_check",
+      "type": "c",
+      "columns": ["target_hash"],
+      "expression": "(target_hash ~ '^[0-9a-f]{64}$'::text)"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "web_research_dispatches",
+      "name": "web_research_dispatches_invocation_idx",
+      "method": "btree",
+      "unique": false,
+      "keys": ["invocation_id"],
+      "options": [0],
+      "predicate": null
+    }
+  ]
+}

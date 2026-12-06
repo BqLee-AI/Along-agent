@@ -1,8 +1,15 @@
 import type { PoolClient } from 'pg';
 import { GoalResultSchema, HarnessToolResultSchema, type GoalResult } from '@along/contracts';
 import type { ToolContext } from '../../tools/contracts.js';
-import { readRunInvocationStates } from '../../tools/invocations/run-state.js';
-import { readInvocationSnapshots } from '../../tools/invocations/invocations.js';
+import {
+  isRecoverableResearchFailure,
+  readRunInvocationStates,
+  type RunInvocationState,
+} from '../../tools/invocations/run-state.js';
+import {
+  readInvocationSnapshots,
+  type InvocationSnapshot,
+} from '../../tools/invocations/invocations.js';
 import {
   readRunTimezoneSettings,
   readRunCreatedReminders,
@@ -17,6 +24,7 @@ import {
   readContinuationReceipts,
 } from '../../run/continuation/target.js';
 import { stateConflict } from '../../../platform/errors.js';
+import { botScopeAllows, lockRunBotScope } from '../../../features/bots/public.js';
 import {
   readActiveSameNoteTasks,
   readRepeatedNotesMentioned,
@@ -205,6 +213,47 @@ async function applyCreateResolutions(
   }
 }
 
+/** Unlike a malformed final result, missing evidence can still be collected. */
+export class MissingResearchEvidence extends Error {}
+
+async function validateResearchCompletion(
+  client: PoolClient,
+  context: ToolContext,
+  states: readonly RunInvocationState[],
+  referenced: readonly InvocationSnapshot[],
+): Promise<void> {
+  const research = 'browser_research_public_web';
+  if (states.length === 0 || states.some((row) => row.tool_id !== research)) return;
+  if (!botScopeAllows(await lockRunBotScope(client, context), research))
+    throw stateConflict('public web research authorization revoked');
+  // Use acceptance order, not reservation order, and never let later searches
+  // or failed attempts change the first accepted search's purpose.
+  const { rows } = await client.query<{ purpose: string | null }>(
+    `SELECT accepted_result->'result'->>'purpose' AS purpose FROM tool_invocations
+     WHERE owner_id=$1 AND conversation_id=$2 AND run_id=$3 AND tool_id=$4
+       AND state='completed' AND outcome_kind='success' AND result_version=1
+       AND accepted_result->>'status'='ok' AND accepted_result->'result'->>'action'='search'
+     ORDER BY accepted_at, invocation_id LIMIT 1`,
+    [context.ownerId, context.conversationId, context.runId, research],
+  );
+  const discovery = rows[0]?.purpose === 'find_sources';
+  // This is a Run-level provenance floor, not a semantic check of each claim.
+  const supported = referenced.some(({ tool_id, result }) => {
+    if (tool_id !== research || result.status !== 'ok' || result.result.kind !== research)
+      return false;
+    const { action, items } = result.result;
+    return discovery
+      ? items.length > 0
+      : action === 'read' && items.some((item) => item.page !== null);
+  });
+  if (!supported)
+    throw new MissingResearchEvidence(
+      discovery
+        ? 'Completed source discovery must reference an accepted receipt that returned sources.'
+        : 'Completed verification must reference an accepted read receipt with actual page text.',
+    );
+}
+
 export async function validateGoalResult(
   client: PoolClient,
   context: ToolContext,
@@ -308,6 +357,7 @@ export async function validateGoalResult(
       (row) =>
         row.state !== 'completed' ||
         (row.outcome_kind !== 'success' &&
+          !isRecoverableResearchFailure(row) &&
           !(
             row.outcome_kind === 'approval_pending' &&
             documents.resolvedApprovalInvocationIds.includes(row.invocation_id)
@@ -315,6 +365,8 @@ export async function validateGoalResult(
     )
   )
     throw stateConflict('goal completion has unresolved or rejected actions');
+  if (goal.status === 'completed')
+    await validateResearchCompletion(client, context, states, accepted);
   if (
     goal.status === 'blocked' &&
     goal.clarification?.kind === 'target_selection' &&

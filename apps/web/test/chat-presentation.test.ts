@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { RunViewSchema, type GoalResult } from '@along/contracts';
+import { ConversationRunPageSchema, RunViewSchema, type GoalResult } from '@along/contracts';
 import { archivedReplyRuns } from '../src/features/conversations/model/presentation';
 import { AssistantMarkdown } from '../src/features/conversations/view/assistant-markdown';
 import {
@@ -174,6 +174,106 @@ it('renders the Bot avatar to the left of Markdown in both streaming and saved r
       /<img [^>]*src="data:image\/jpeg;base64,Ym90"[^>]*>.*<strong>An answer<\/strong>/,
     );
   }
+});
+
+it('renders durable research in current and reopened chat without confusing a summary with a page', () => {
+  const conversationId = '11111111-1111-4111-8111-111111111111';
+  const runId = '22222222-2222-4222-8222-222222222222';
+  const created = '2026-11-11T00:00:00.000000Z';
+  const history = ConversationRunPageSchema.parse({
+    items: [
+      {
+        run_id: runId,
+        conversation_id: conversationId,
+        execution: 'harness',
+        model_selection: { state: 'legacy_unavailable' },
+        status: 'done',
+        created_at: created,
+        ended_at: created,
+        original: { state: 'legacy_unavailable' },
+        public_web_research: {
+          provider: 'deepseek',
+          search_attempts: 3,
+          searches_completed: 1,
+          searches_failed: 1,
+          read_attempts: 3,
+          pages_read: 1,
+          page_reads_failed: 1,
+          sources: [
+            {
+              url: 'https://example.org/read',
+              title: 'Read page',
+              snippet: 'Earlier summary',
+              evidence: 'page_excerpt',
+            },
+            {
+              url: 'https://example.org/summary',
+              title: 'Search result',
+              snippet: '<img src=x> is a literal summary',
+              evidence: 'search_summary',
+            },
+          ],
+        },
+      },
+    ],
+    next_cursor: null,
+  }).items[0]!;
+  const message = {
+    message_id: 'reply',
+    role: 'assistant' as const,
+    content: 'Answer with a [model-provided link](https://example.org/answer).',
+    created_at: created,
+    source_run_id: runId,
+  };
+  const reopened = composerTask({ runs: [history], messages: [message] });
+  const live = composerTask({
+    runs: [history],
+    selected: { conversationId, runId },
+    liveReply: true,
+    wechatReceipts: new Map([[runId, 'accepted']]),
+  });
+  const renderReply = (task: ConversationTask) =>
+    renderToStaticMarkup(
+      createElement(ConversationReplies, {
+        task,
+        botId: 'bot-1',
+        replyRuns: archivedReplyRuns(task.messages, task.transcript),
+      }),
+    );
+  const liveMarkup = renderReply(live);
+  expect(liveMarkup).toContain('微信已受理本次结果');
+  for (const markup of [renderReply(reopened), liveMarkup]) {
+    expect(markup).toContain('DeepSeek 公开网页研究');
+    expect(markup).toContain('已记录搜索尝试 3 次 · 取得 1 页正文或节选');
+    expect(markup).toContain('搜索失败 1 次 · 搜索结果待确认 1 次');
+    expect(markup).toContain('网页读取失败 1 页 · 网页读取结果待确认 1 页');
+    expect(markup).toContain('查看实际来源（2）');
+    expect(markup).toContain('href="https://example.org/read"');
+    expect(markup).toContain('取得网页节选');
+    expect(markup).toContain('href="https://example.org/summary"');
+    expect(markup).toContain('搜索摘要');
+    expect(markup).toContain('&lt;img src=x&gt; is a literal summary');
+    expect(markup).not.toContain('Earlier summary');
+  }
+  expect(renderReply({ ...live, streaming: true })).not.toContain(
+    'data-testid="public-web-research"',
+  );
+  expect(renderReply(composerTask({ messages: [message] }))).not.toContain(
+    'data-testid="public-web-research"',
+  );
+  const resultProps = {
+    task: composerTask(),
+    entries: [{ runId, history }],
+    conversationId,
+    needsAction: false,
+    showReminderResult: false,
+  };
+  const unmatched = renderToStaticMarkup(createElement(RunResults, resultProps));
+  expect(unmatched).toContain('data-testid="public-web-research"');
+  const matched = renderToStaticMarkup(
+    createElement(RunResults, { ...resultProps, researchInChat: new Set([runId]) }),
+  );
+  expect(matched).not.toContain('data-testid="public-web-research"');
 });
 
 it('keeps the answer visible when WeChat is unavailable or its receipt is uncertain', () => {

@@ -94,7 +94,7 @@ export async function acceptTargetContinuation(
   const isolatedRun = await client.query(
     `SELECT 1 FROM tool_invocations WHERE owner_id=$1 AND conversation_id=$2 AND run_id=$3
      AND ((tool_id='feishu_docx_read' AND state='completed' AND outcome_kind='success')
-       OR tool_id='browser_search_public_web') LIMIT 1`,
+       OR tool_id IN ('browser_search_public_web','browser_research_public_web')) LIMIT 1`,
     [input.ownerId, input.conversationId, run.id],
   );
   if (isolatedRun.rowCount) return null;
@@ -111,7 +111,7 @@ export async function acceptTargetContinuation(
       AND r.goal_result->>'status' IN ('blocked','partial')
       AND r.goal_result->'clarification'->>'kind' = ANY($3::text[])
       AND NOT EXISTS (SELECT 1 FROM tool_invocations i WHERE i.run_id=r.id
-        AND i.tool_id='browser_search_public_web')
+        AND i.tool_id IN ('browser_search_public_web','browser_research_public_web'))
       AND NOT EXISTS (SELECT 1 FROM agent_runs n WHERE n.owner_id=$1 AND n.conversation_id=$2
         AND (n.frozen_context->'trustedExecutionContext'->'continuation'->>'run_id'=r.id::text
           OR n.frozen_context->'reminderDateSource'->>'sourceRunId'=r.id::text))`,
@@ -267,7 +267,10 @@ export async function readContinuationReceipts(
     );
     if (
       matching.some(
-        (r) => r.tool_id === 'feishu_docx_read' || r.tool_id === 'browser_search_public_web',
+        (r) =>
+          r.tool_id === 'feishu_docx_read' ||
+          r.tool_id === 'browser_search_public_web' ||
+          r.tool_id === 'browser_research_public_web',
       )
     )
       throw stateConflict('isolated source receipts cannot be inherited');

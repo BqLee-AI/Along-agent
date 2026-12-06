@@ -10,7 +10,9 @@ export async function readWebSearchUsage(db: Pool | PoolClient, ownerId: string)
        SELECT (statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date AS today
      ), daily AS (
        SELECT (t.accepted_at AT TIME ZONE 'Asia/Shanghai')::date AS day,
-         count(*) FILTER (WHERE t.tool_id = 'browser_search_public_web')::int AS searches,
+         count(*) FILTER (WHERE t.tool_id = 'browser_search_public_web'
+           OR (t.tool_id = 'browser_research_public_web'
+             AND t.accepted_result->'result'->>'action' = 'search'))::int AS searches,
          sum(CASE WHEN t.tool_id = 'browser_read_public_page' THEN 1 ELSE (
            SELECT count(*) FROM jsonb_array_elements(
              CASE WHEN jsonb_typeof(t.accepted_result->'result'->'items') = 'array'
@@ -22,7 +24,7 @@ export async function readWebSearchUsage(db: Pool | PoolClient, ownerId: string)
          ) AS encoded
        FROM tool_invocations t CROSS JOIN calendar
        WHERE t.owner_id = $1 AND t.state = 'completed' AND t.outcome_kind = 'success'
-         AND t.tool_id IN ('browser_search_public_web', 'browser_read_public_page')
+         AND t.tool_id IN ('browser_search_public_web', 'browser_read_public_page', 'browser_research_public_web')
          AND t.accepted_at >= ((today - 6)::timestamp AT TIME ZONE 'Asia/Shanghai')
          AND t.accepted_at < ((today + 1)::timestamp AT TIME ZONE 'Asia/Shanghai')
        GROUP BY 1

@@ -3,7 +3,12 @@
 // such as user_id/conversation_id/run_id/request_id and time internals such as
 // fire_at_utc/fold/offset) are rejected at the gateway and audited as deny.
 import { z } from 'zod';
-import { PublicWebSearchQuerySchema, ReadMemorySourceInputSchema } from '@along/contracts';
+import {
+  PublicWebSearchQuerySchema,
+  ReadMemorySourceInputSchema,
+  ResearchSourceIdSchema,
+  WebResearchPurposeSchema,
+} from '@along/contracts';
 
 import { TASK_STATES } from './contracts.js';
 
@@ -167,6 +172,20 @@ export const TOOL_INPUT_SCHEMAS = {
   learn_docs_search: z.object({}).strict(),
   browser_read_public_page: z.object({ url: z.string().startsWith('https://').max(2048) }).strict(),
   browser_search_public_web: z.object({ query: PublicWebSearchQuerySchema }).strict(),
+  browser_research_public_web: z.union([
+    z
+      .object({ query: PublicWebSearchQuerySchema, purpose: WebResearchPurposeSchema.optional() })
+      .strict(),
+    z
+      .object({
+        sources: z
+          .array(ResearchSourceIdSchema)
+          .min(1)
+          .max(6)
+          .refine((sources) => new Set(sources).size === sources.length),
+      })
+      .strict(),
+  ]),
   workspace_propose_replace: WorkspaceProposeReplaceInputSchema,
   workspace_replace: WorkspaceReplaceInputSchema,
   workspace_create: WorkspaceCreateInputSchema,

@@ -166,13 +166,19 @@ suite('search budget HTTP', () => {
     const miss = { page: null };
     const search = 'browser_search_public_web';
     const read = 'browser_read_public_page';
-    for (const [ownerId, tool, outcome, daysAgo, items] of [
+    const research = 'browser_research_public_web';
+    for (const [ownerId, tool, outcome, daysAgo, items, action] of [
       [member.userId, search, 'success', 0, [hit, hit, miss]],
       [member.userId, search, 'success', 0, []],
       [member.userId, read, 'success', 1, []],
       [member.userId, search, 'failed', 0, []],
       [member.userId, search, 'success', 7, [hit]],
       [admin.userId, search, 'success', 0, [hit]],
+      [member.userId, research, 'success', 0, [miss, miss], 'search'],
+      [member.userId, research, 'success', 0, [], 'search'],
+      [member.userId, research, 'success', 0, [hit, miss], 'read'],
+      [member.userId, research, 'failed', 0, [], 'search'],
+      [admin.userId, research, 'success', 0, [hit], 'read'],
     ] as const) {
       await database.pool.query(
         `INSERT INTO tool_invocations
@@ -185,7 +191,7 @@ suite('search budget HTTP', () => {
           'completed', $3, 1, $4::jsonb, gen_random_uuid(), 'usage',
           (((now() AT TIME ZONE 'Asia/Shanghai')::date - $5::integer)::timestamp
            AT TIME ZONE 'Asia/Shanghai'))`,
-        [ownerId, tool, outcome, JSON.stringify({ result: { items } }), daysAgo],
+        [ownerId, tool, outcome, JSON.stringify({ result: { items, action } }), daysAgo],
       );
     }
     const result = await request(personalPath, {}, member);
@@ -194,7 +200,7 @@ suite('search budget HTTP', () => {
       EnvelopeSchema.parse(await result.json()).data,
     );
     expect(dailyUsage.map(({ searches, pages }) => [searches, pages])).toEqual([
-      [2, 2],
+      [4, 3],
       [0, 1],
       [0, 0],
       [0, 0],

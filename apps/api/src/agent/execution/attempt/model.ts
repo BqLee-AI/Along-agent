@@ -114,7 +114,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     if (attemptState.cumulative.iterations >= context.maxIterations)
       throw new ApplicationError(429, 'BUDGET_EXCEEDED', '本轮推理预算用完，已停下。');
     if (!deps.modelTransport) throw unavailable();
-    const { selected, permittedTools } = await guarded(async (client) => {
+    const admitted = await guarded(async (client) => {
       const selected = await resolveRunSelection(client, context.ownerId, context.runId);
       const scope = context.personalBot ? await lockRunBotScope(client, context) : null;
       if (
@@ -122,19 +122,26 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         (!scope || !botScopeAllows(scope, 'workspace_read', context.followup.workspaceId))
       )
         throw forbidden('scheduled document scope revoked');
-      const states = context.allowlist.includes('browser_search_public_web')
+      const webResearch = 'browser_research_public_web';
+      const webSearch = 'browser_search_public_web';
+      const states = context.allowlist.some((id) => id === webSearch || id === webResearch)
         ? await readRunInvocationStates(client, context)
         : [];
-      const searched = states.some((row) => row.tool_id === 'browser_search_public_web');
-      const permittedTools = tools.filter(
-        ({ name }) =>
-          name === 'finish_goal' ||
-          (!searched &&
-            (name !== 'browser_search_public_web' || states.length === 0) &&
-            (!scope || botScopeAllows(scope, name))),
+      const researchOnly = states.length > 0 && states.every((row) => row.tool_id === webResearch);
+      const publicWebUsed = states.some(
+        (row) => row.tool_id === webSearch || row.tool_id === webResearch,
       );
-      return { selected, permittedTools };
+      const permittedTools = tools.filter(({ name }) => {
+        if (name === 'finish_goal') return true;
+        if (scope && !botScopeAllows(scope, name)) return false;
+        if (name === webResearch) return states.length === 0 || researchOnly;
+        if (name === webSearch) return states.length === 0;
+        return !publicWebUsed;
+      });
+      return { selected, permittedTools, researchOnly };
     });
+    const { selected } = admitted;
+    let { permittedTools } = admitted;
     if (!selected) throw stateConflict('legacy Run model binding unavailable');
     if (selected.model_id !== context.contextPolicy.model_binding.model) throw unavailable();
     const transport = await deps.modelTransport(selected, {
@@ -158,11 +165,41 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         ],
       };
     }
-    const measurement = await transport.measure(
+    let measurement = await transport.measure(
       { ...effective, type: 'measure_context' },
       permittedTools,
       context.contextPolicy,
     );
+    // Reserve room for the next observation as well as the final model input.
+    // Without an input meter, use the Run's observed cost per completed model call.
+    const { tokens, iterations } = attemptState.cumulative;
+    const inputTokens =
+      measurement.input_meter.input_tokens ?? Math.ceil((tokens ?? 0) / Math.max(iterations, 1));
+    if (
+      admitted.researchOnly &&
+      (attemptState.cumulative.iterations + 1 >= context.maxIterations ||
+        (remaining !== null &&
+          remaining <=
+            2 * (inputTokens + context.contextPolicy.completion_cap) + Math.min(inputTokens, 6000)))
+    ) {
+      permittedTools = permittedTools.filter(({ name }) => name === 'finish_goal');
+      effective = {
+        ...effective,
+        messages: [
+          ...effective.messages,
+          {
+            role: 'system',
+            content:
+              'Call finish_goal now. For fact verification, cite an accepted read containing the relevant text. With summaries alone, report partial or blocked and name the facts still unverified. For link discovery, cite the search results. Keep the answer concise.',
+          },
+        ],
+      };
+      measurement = await transport.measure(
+        { ...effective, type: 'measure_context' },
+        permittedTools,
+        context.contextPolicy,
+      );
+    }
     if (request.type === 'measure_context') {
       const measured = HarnessContextMeasurementSchema.parse(measurement);
       attemptState.measuredForCompact =

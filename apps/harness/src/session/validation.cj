@@ -103,15 +103,17 @@ extend Harness {
     }
     func observationCheck(o: JsonObject): Unit {
         let view = str(field(o, "view"), 16)
-        uuid(field(o, "invocation_id"))
+        let id = uuid(field(o, "invocation_id"))
         let toolId = ref(field(o, "tool_id"))
         if (toolId == "feishu_docx_read") { require(tools.contains(toolId) && view == "full") }
         if (toolId == "learn_docs_search") { require(view == "full") }
         if (toolId == "browser_read_public_page") { require(tools.contains(toolId) && view == "full") }
-        if (toolId == "browser_search_public_web") { require(tools.contains(toolId) && view == "full") }
+        if (toolId == "browser_search_public_web" || toolId == "browser_research_public_web") {
+            require(tools.contains(toolId) && view == "full")
+        }
         if (view == "full") {
             keys(o, ["view", "invocation_id", "tool_id", "result"])
-            resultCheck(field(o, "result"), false, "", toolId)
+            resultCheck(field(o, "result"), false, id, toolId)
             return
         }
         require(view == "projected" && tools.contains("read_run_observation"))
@@ -309,26 +311,135 @@ extend Harness {
         for (value in items.getItems()) {
             let item = value.asObject()
             keys(item, ["url", "title", "snippet", "page"])
-            publicSearchUrlCheck(field(item, "url"))
-            require(field(item, "title").asString().getValue().size <= 512)
-            require(field(item, "snippet").asString().getValue().size <= 1024)
-            let page = field(item, "page")
-            if (!isNull(page)) {
-                let read = page.asObject()
-                keys(read, ["url", "title", "text", "truncated"])
-                publicSearchUrlCheck(field(read, "url"))
-                require(field(read, "title").asString().getValue().size <= 512)
-                let content = field(read, "text").asString().getValue()
-                require(content.size > 0 && content.size <= 12000)
-                field(read, "truncated").asBool()
+            publicEvidenceItemCheck(item)
+        }
+    }
+    func publicEvidenceItemCheck(item: JsonObject): Unit {
+        publicSearchUrlCheck(field(item, "url"))
+        require(field(item, "title").asString().getValue().size <= 512)
+        require(field(item, "snippet").asString().getValue().size <= 1024)
+        let page = field(item, "page")
+        if (!isNull(page)) {
+            let read = page.asObject()
+            keys(read, ["url", "title", "text", "truncated"])
+            publicSearchUrlCheck(field(read, "url"))
+            require(field(read, "title").asString().getValue().size <= 512)
+            let content = field(read, "text").asString().getValue()
+            require(content.size > 0 && content.size <= 12000)
+            field(read, "truncated").asBool()
+        }
+    }
+    func researchResultCheck(payload: JsonObject, id: String): Unit {
+        keys(payload, ["kind", "provider", "action", "items"], optional: "purpose")
+        require(ref(field(payload, "provider")) == "deepseek")
+        let action = ref(field(payload, "action"))
+        require(action == "search" || action == "read")
+        if (payload.containsKey("purpose")) {
+            require(action == "search")
+            researchPurposeValue(payload)
+        }
+        let items = field(payload, "items").asArray()
+        require(if (action == "search") { items.size() <= 10 } else { items.size() > 0 && items.size() <= 6 })
+        for (i in 0..items.size()) {
+            let item = items.get(i).getOrThrow().asObject()
+            keys(item, ["source_id", "url", "title", "snippet", "page"])
+            publicEvidenceItemCheck(item)
+            if (action == "search") {
+                require(ref(field(item, "source_id")) == "${id}:${i + 1}" && isNull(field(item, "page")))
+            } else if (!isNull(field(item, "page"))) {
+                let content = field(field(item, "page").asObject(), "text").asString().getValue()
+                var hasText = false
+                for (r in content.runes()) {
+                    if (!learnWhitespace(UInt32(r))) { hasText = true; break }
+                }
+                require(hasText)
             }
+        }
+    }
+    func researchPurposeValue(value: JsonObject): String {
+        if (!value.containsKey("purpose")) { return "" }
+        let purpose = ref(field(value, "purpose"))
+        require(purpose == "find_sources" || purpose == "verify_facts")
+        return purpose
+    }
+    // The gateway owns durable dispatch limits. Native validation binds each read
+    // to the accepted search candidates in this same Run, not model-supplied URLs.
+    func acceptResearchResult(id: String, payload: JsonObject, args: JsonObject): Unit {
+        let search = ref(field(payload, "action")) == "search"
+        let items = field(payload, "items").asArray()
+        var requested = JsonArray()
+        if (args.size() > 0) {
+            require(search == args.containsKey("query"))
+            require(researchPurposeValue(payload) == researchPurposeValue(args))
+            if (!search) {
+                requested = field(args, "sources").asArray()
+                require(requested.size() == items.size())
+            }
+        }
+        if (search && researchPurpose == "") {
+            let purpose = researchPurposeValue(payload)
+            researchPurpose = if (purpose == "") { "verify_facts" } else { purpose }
+        }
+        if (items.size() > 0) { researchSourceReceipts.add(id) }
+        let seen = HashSet<String>()
+        for (i in 0..items.size()) {
+            let item = items.get(i).getOrThrow().asObject()
+            let sourceId = ref(field(item, "source_id"))
+            let url = field(item, "url").asString().getValue()
+            if (search) {
+                researchSources[sourceId] = item
+                researchSourceUrls.add(url)
+            } else {
+                require(seen.add(sourceId))
+                if (requested.size() > 0) { require(sourceId == ref(requested.get(i).getOrThrow())) }
+                let source = researchSources.get(sourceId).getOrThrow()
+                for (key in ["url", "title", "snippet"]) {
+                    require(field(item, key).asString().getValue() == field(source, key).asString().getValue())
+                }
+                researchReadUrls.add(url)
+                if (!isNull(field(item, "page"))) { researchPageReceipts.add(id) }
+            }
+        }
+    }
+    func researchArguments(arguments: String): Option<JsonObject> {
+        try {
+            let args = JsonValue.fromStr(arguments).asObject()
+            if (args.containsKey("query")) {
+                keys(args, ["query"], optional: "purpose")
+                researchPurposeValue(args)
+                let query = field(args, "query").asString().getValue()
+                var position: Int64 = 0
+                var first: Int64 = 0
+                var last: Int64 = 0
+                for (r in query.runes()) {
+                    position++
+                    if (!learnWhitespace(UInt32(r))) {
+                        if (first == 0) { first = position }
+                        last = position
+                    }
+                }
+                require(first > 0 && last - first < 128)
+            } else {
+                keys(args, ["sources"])
+                let sources = field(args, "sources").asArray()
+                require(sources.size() > 0 && sources.size() <= 6)
+                let seen = HashSet<String>()
+                for (value in sources.getItems()) {
+                    let sourceId = ref(value)
+                    require(seen.add(sourceId))
+                    researchSources.get(sourceId).getOrThrow()
+                }
+            }
+            return Some(args)
+        } catch (_: Exception) {
+            return None
         }
     }
     func resultCheck(v: JsonValue, outcome: Bool, id: String, toolId: String): Unit {
         if (toolId == "feishu_docx_read" || toolId == "learn_docs_search") { require(delegated) }
         let followupTool = toolId == "register_followup" || toolId == "list_followups" || toolId == "cancel_followup"
         if (followupTool) { require(delegated) }
-        if (toolId == "browser_read_public_page" || toolId == "browser_search_public_web") {
+        if (toolId == "browser_read_public_page" || toolId == "browser_search_public_web" || toolId == "browser_research_public_web") {
             require(delegated && pipe.protocol == "harness/v8")
         }
         let o = v.asObject()
@@ -367,8 +478,13 @@ extend Harness {
                 publicSearchCheck(payload)
                 return
             }
+            if (kind == "browser_research_public_web") {
+                require(toolId == "browser_research_public_web")
+                researchResultCheck(payload, id)
+                return
+            }
             require(toolId != "feishu_docx_read" && toolId != "learn_docs_search" &&
-                toolId != "browser_read_public_page" && toolId != "browser_search_public_web")
+                toolId != "browser_read_public_page" && toolId != "browser_search_public_web" && toolId != "browser_research_public_web")
             if (kind == "followup_registered") {
                 require(toolId == "register_followup")
                 keys(payload, ["kind", "followup_id", "due_at", "expires_at"])
