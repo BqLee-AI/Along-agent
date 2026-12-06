@@ -1,6 +1,6 @@
 ## 1. 生产基线
 
-- [ ] 固定通过宿主验收的混合镜像，记录源码、平台、schema、digest 和独立拉取启动证据。
+- [x] 固定通过宿主验收的混合镜像。源标签 `baseline/ts-host-4d6b219` 指向 `4d6b21912a1137a6472408ae8358bef1d219de42`，对应 `linux/amd64`、schema `0056`。镜像为 `ghcr.io/bqlee-ai/along-agent-runtime@sha256:e1369cd39219572e405a791f8ba40abaae7b996e2138bbf0a02766ee3374c1d1`。[独立 Runner](https://github.com/BqLee-AI/Along-agent/actions/runs/47674498570) 使用有包读取权限的凭据按 digest 拉取，验证源码标记、Bun 启动及原 Harness 可执行文件。
 - [ ] 对照公开 Run/SSE、积累用量、真实调用回执与历史快照，完成阶段验收映射。
 
 ## 2. 执行切片

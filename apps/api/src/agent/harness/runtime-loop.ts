@@ -1,0 +1,377 @@
+import {
+  GoalResultSchema,
+  HarnessObservationSchema,
+  type HarnessR3ContextStart,
+  type HarnessStart,
+} from '@along/contracts';
+import { ApplicationError } from '../../platform/errors.js';
+import type { HarnessSessionOperations } from '../execution/attempt/session.js';
+import type { ToolInvokeReply } from '../execution/attempt/tools.js';
+import type { ToolResult } from '../tools/contracts.js';
+import { modelObservationView, RuntimeContext } from './runtime-context.js';
+import { captureRuntimeReply, readRuntimeModel } from './runtime-model.js';
+import { RuntimeState } from './runtime-state.js';
+import { RuntimeResearch } from './runtime-research.js';
+import { routeRuntimeFirstStep } from './runtime-routing.js';
+
+type Start = HarnessStart | HarnessR3ContextStart;
+const invalidGoal = {
+  accepted: false as const,
+  code: 'INVALID_GOAL_RESULT' as const,
+  message:
+    'Goal result was not accepted. Follow the finish_goal schema: include status, nonempty outcomes, clarification (null or a valid question), and answer. Match aggregate and outcome statuses; receipt_refs must be unique accepted successful invocation UUIDs, never denied/failed/provider IDs.',
+};
+
+function protocolError(message: string): never {
+  throw new ApplicationError(502, 'HARNESS_PROTOCOL_ERROR', message);
+}
+
+function parseObject(text: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function approvalOf(
+  result:
+    | ToolResult
+    | Extract<ReturnType<typeof HarnessObservationSchema.parse>, { view: 'full' }>['result'],
+) {
+  if (result.status !== 'ok') return null;
+  const payload = result.result;
+  if (payload.kind === 'approval')
+    return { kind: 'task' as const, id: payload.approval.approvalId };
+  if (payload.kind === 'document_approval')
+    return { kind: 'document' as const, id: payload.approval.approval_id };
+  return null;
+}
+
+function recoverableFailure(state: RuntimeState, tool: string, status: string): boolean {
+  return (
+    state.delegated &&
+    status === 'failed' &&
+    (tool === 'learn_docs_search' ||
+      (state.protocol === 'harness/v8' &&
+        (tool === 'browser_read_public_page' ||
+          tool === 'browser_search_public_web' ||
+          tool === 'browser_research_public_web')))
+  );
+}
+
+export async function executeRuntimeLoop(
+  state: RuntimeState,
+  start: Start,
+  ops: HarnessSessionOperations,
+): Promise<void> {
+  const { budget, toolRefs, toolNames } = state;
+  const context = new RuntimeContext(ops, state.context);
+  const accepted = new Set<string>();
+  const continuation = start.trusted_context?.continuation;
+  if (continuation && 'receipts' in continuation) {
+    for (const { invocation_id } of continuation.receipts) accepted.add(invocation_id);
+  }
+  const research = new RuntimeResearch();
+  let searchedPublicWeb = false;
+  let bootstrapFailure: string | null = null;
+  for (const observation of state.observations) {
+    const { tool_id, invocation_id } = observation;
+    if (tool_id === 'browser_search_public_web') {
+      if (state.observations.length !== 1) protocolError('exclusive search receipt conflict');
+      searchedPublicWeb = true;
+    }
+    if (tool_id === 'browser_research_public_web') {
+      if (!research.active && observation !== state.observations[0])
+        protocolError('exclusive research receipt conflict');
+      research.restore(observation);
+    } else if (research.active) protocolError('exclusive research receipt conflict');
+    if (observation.view === 'projected' || observation.result.status === 'ok')
+      accepted.add(invocation_id);
+    else if (observation.result.status === 'unknown') bootstrapFailure = 'TOOL_EFFECT_UNKNOWN';
+    else if (
+      bootstrapFailure !== 'TOOL_EFFECT_UNKNOWN' &&
+      !recoverableFailure(state, tool_id, observation.result.status) &&
+      !(state.delegated && observation.result.status === 'denied' && state.restoredPause)
+    )
+      bootstrapFailure = observation.result.error.code;
+  }
+
+  const message = (role: 'system' | 'user' | 'assistant', content: string) => {
+    context.protectedMessages.push({ role, content });
+  };
+  const finish = async (code?: string) => {
+    await ops.finish({
+      outcome: code ? 'failed' : 'done',
+      usage: budget.usage(),
+      ...(code && { error: { code, message: `Harness stopped: ${code}` } }),
+    });
+  };
+  const checkpoint = async () => {
+    const snapshot = state.snapshot(false);
+    if (snapshot.version === 3) protocolError('pause snapshot cannot checkpoint approval');
+    return (await ops.writeSnapshot(snapshot)).checkpoint_ref;
+  };
+  const pausePoint = async (automatic = false) => {
+    if (state.protocol === 'harness/v6') return false;
+    if (!(await ops.pauseProbe(automatic ? { auto_compact: true } : {})).pending) return false;
+    const snapshot = state.snapshot(true);
+    if (snapshot.version === 2) protocolError('pause requires native state');
+    return (await ops.pausePoint({ context: snapshot })).paused;
+  };
+
+  if (bootstrapFailure) return finish(bootstrapFailure);
+  const { approval } = start;
+  if (state.waiting) {
+    const observation = state.observations.find(
+      ({ invocation_id }) => invocation_id === state.waiting!.invocation_id,
+    );
+    const pending = observation?.view === 'full' ? approvalOf(observation.result) : null;
+    if (
+      !approval ||
+      approval.approval_id !== state.waiting.approval_id ||
+      pending?.id !== approval.approval_id ||
+      pending.kind !== approval.kind ||
+      (state.delegated && pending.kind !== 'document')
+    )
+      protocolError('approval decision does not match the frozen observation');
+    if (approval.kind === 'task' ? approval.status !== 'consumed' : approval.status !== 'approved')
+      return finish(`APPROVAL_${approval.status}`);
+    state.waiting = null;
+    message(
+      'user',
+      (approval.kind === 'task'
+        ? 'Actual task approval decision for the original frozen observation (do not invoke it again): '
+        : 'Actual document authorization decision for the original frozen proposal. This is authorization, not a completed write. Choose workspace_apply_replace with {approval_id} from this original approval, then obtain a new workspace_read of the target to verify the actual outcome: ') +
+        JSON.stringify(approval),
+    );
+  } else if (approval) protocolError('approval has no corresponding waiting observation');
+
+  if (state.compactControl) {
+    if (state.waiting || state.pendingModel || context.units.length || toolRefs.length)
+      protocolError('invalid compact control context');
+    if (state.restoredPause) return finish();
+    if (await pausePoint()) return;
+    return finish('COMPACT_PAUSE_UNAVAILABLE');
+  }
+  if (await pausePoint()) return;
+  if (
+    start.eligible_phase === 'fresh_first_step' &&
+    !start.snapshot &&
+    !start.approval &&
+    (await routeRuntimeFirstStep(state, start.routing_policy, ops, pausePoint, checkpoint, finish))
+  )
+    return;
+  if (!state.restoredPause && budget.canStartModel) await context.restoreBootstrap(budget);
+  while (true) {
+    if (await pausePoint()) return;
+    let model = state.pendingModel;
+    if (!model) {
+      if (!budget.canStartModel) return finish('BUDGET_EXCEEDED');
+      const { candidate, autoCompactRequested } = await context.measure(budget, true);
+      if (state.protocol === 'harness/v8' && (await pausePoint(autoCompactRequested))) return;
+      const result = await readRuntimeModel(ops, budget, candidate, () => context.markSeen());
+      if (result.type === 'pause_requested') continue;
+      if (result.type === 'failed') return finish(result.error.code);
+      model = result.reply.message;
+    }
+    const { content, tool_calls } = model;
+    if (budget.knownTokens > budget.maxTokens) return finish('BUDGET_EXCEEDED');
+    if (tool_calls.length > 1) {
+      message(
+        'system',
+        'Your last response proposed multiple tool calls despite the single-call protocol. None of those proposed calls was executed. Continue with exactly one tool call per response, using actual results before choosing the next action.',
+      );
+      continue;
+    }
+    if (tool_calls.length && budget.knownTokens >= budget.maxTokens)
+      return finish('BUDGET_EXCEEDED');
+    state.pendingModel = model;
+    if (await pausePoint()) return;
+    state.pendingModel = null;
+    const call = tool_calls[0];
+    if (!call) {
+      if (!content) protocolError('model returned an empty answer');
+      if (!state.delegated) {
+        await checkpoint();
+        return finish();
+      }
+      message('assistant', content);
+      message(
+        'system',
+        'The previous prose has not finished this goal. ' +
+          (research.active && !state.closingGoal && !state.hardDenied
+            ? research.finishGuidance()
+            : 'Review the actual requested outcomes and accepted receipts; call finish_goal now with a truthful structured result. Do not repeat accepted effects.'),
+      );
+      continue;
+    }
+    const { name, arguments: raw } = call.function;
+    const assistant = { role: 'assistant' as const, content: content ?? '', tool_calls: [call] };
+    const toolEntry = (text: string) => ({
+      role: 'tool' as const,
+      tool_call_id: call.id,
+      content: text,
+    });
+    if (state.delegated && name === 'finish_goal') {
+      const parsed = GoalResultSchema.safeParse(parseObject(raw));
+      const valid =
+        parsed.success &&
+        parsed.data.outcomes.every(({ receipt_refs }) =>
+          receipt_refs.every((id) => accepted.has(id)),
+        );
+      const correction =
+        valid && !state.closingGoal && !state.hardDenied
+          ? research.missingEvidence(parsed.data)
+          : null;
+      const feedback = correction
+        ? { ...invalidGoal, message: correction }
+        : valid
+          ? await ops.finishGoal({ goal_result: parsed.data, usage: budget.usage() })
+          : invalidGoal;
+      if (feedback.accepted) return;
+      if (!correction) state.closingGoal = true;
+      context.protectedMessages.push(assistant, toolEntry(JSON.stringify(feedback)));
+      message(
+        'system',
+        correction
+          ? research.finishGuidance()
+          : 'Correct only the structured result using the accepted receipts; no further business actions are allowed. The original iteration/token budget still applies.',
+      );
+      continue;
+    }
+    if (state.hardDenied || state.closingGoal) {
+      message(
+        'system',
+        state.closingGoal
+          ? 'Goal completion is awaiting a valid structured result. The proposed business call was not executed. Call finish_goal only; preserve actual accepted receipts.'
+          : `This Run stopped business actions after ${state.hardDenied}. The proposed tool call was not executed. Call finish_goal with truthful blocked/partial outcomes and preserve already accepted receipts.`,
+      );
+      continue;
+    }
+    const isResearch = name === 'browser_research_public_web';
+    if (research.active && !isResearch) {
+      message(
+        'system',
+        "Public web research is this Run's sole business tool. The proposed call was not executed. Continue with browser_research_public_web only if evidence is still needed, or call finish_goal.",
+      );
+      continue;
+    }
+    if (!toolNames.has(name)) return finish('TOOL_DENIED');
+    if (searchedPublicWeb) {
+      message(
+        'system',
+        "Public web search was this Run's sole business tool. The proposed call was not executed. Call finish_goal only, using the actual search outcome.",
+      );
+      continue;
+    }
+    if (name === 'browser_search_public_web' && toolRefs.length) {
+      message(
+        'system',
+        'Public web search is only available as the first and sole business tool. The proposed search was not executed. Continue without public web search.',
+      );
+      continue;
+    }
+    if (isResearch && !research.active && toolRefs.length) {
+      message(
+        'system',
+        'Public web research must be the first and sole business tool. The proposed call was not executed. Continue without public web research.',
+      );
+      continue;
+    }
+    const args = isResearch ? research.arguments(raw) : parseObject(raw);
+    if (!args) {
+      if (!isResearch) protocolError('invalid tool arguments');
+      message(
+        'system',
+        'The proposed web research action was not executed. Pass {"query":"concise public terms"} with optional purpose (find_sources or verify_facts), or exactly {"sources":["accepted source_id"]} with one to six unique source IDs from this Run\'s search results. Do not supply URLs. If you already have enough evidence, call finish_goal instead.',
+      );
+      continue;
+    }
+    if (toolRefs.length >= 64) return finish('HARNESS_CONTEXT_LIMIT');
+    if (state.nextCall >= Number.MAX_SAFE_INTEGER) protocolError('tool call key overflow');
+    const reservation = await ops.reserveTool({
+      call_key: `harness/${state.nextCall}`,
+      tool_id: name,
+      args,
+    });
+    if ('pause_requested' in reservation) {
+      state.pendingModel = model;
+      continue;
+    }
+    const id = reservation.invocation_id;
+    const reply = await captureRuntimeReply<ToolInvokeReply>((accept) =>
+      ops.invokeTool({ invocation_id: id, tool_id: name, args }, accept),
+    );
+    const outcome = 'auxiliary_usage' in reply ? reply.outcome : reply;
+    if ('auxiliary_usage' in reply) {
+      if (!state.delegated || name !== 'learn_docs_search' || outcome.replayed)
+        protocolError('unexpected auxiliary usage');
+      budget.acceptAuxiliaryUsage(reply.auxiliary_usage);
+    }
+    if (outcome.invocationId !== id) protocolError('tool reply changed invocation');
+    if (outcome.status === 'unknown') return finish('TOOL_EFFECT_UNKNOWN');
+    if (isResearch) research.accept(id, outcome, args);
+    state.nextCall++;
+    toolRefs.push(id);
+    if (name === 'browser_search_public_web') searchedPublicWeb = true;
+    const deferFailure =
+      name === 'feishu_docx_read' && outcome.status === 'failed' && state.protocol === 'harness/v8';
+    if (
+      outcome.status !== 'ok' &&
+      (!state.delegated || outcome.status === 'failed') &&
+      !deferFailure &&
+      !recoverableFailure(state, name, outcome.status)
+    ) {
+      await checkpoint();
+      return finish(outcome.error.code);
+    }
+    if (
+      state.delegated &&
+      outcome.status === 'denied' &&
+      ['TOOL_DENIED', 'TOOL_FORBIDDEN'].includes(outcome.error.code)
+    )
+      state.hardDenied = outcome.error.code;
+    if (outcome.status === 'ok') accepted.add(id);
+    const result =
+      outcome.status === 'ok'
+        ? { status: outcome.status, result: outcome.result }
+        : { status: outcome.status, error: outcome.error };
+    const observation = HarnessObservationSchema.parse({
+      view: 'full',
+      invocation_id: id,
+      tool_id: name,
+      result,
+    });
+    const pending = approvalOf(outcome);
+    if (
+      pending &&
+      state.delegated &&
+      (pending.kind !== 'document' ||
+        name !== 'workspace_propose_replace' ||
+        !toolNames.has('workspace_apply_replace'))
+    )
+      protocolError('delegated proposal cannot suspend this Run');
+    if (!pending || state.protocol === 'harness/v8') {
+      const body = pending
+        ? observation
+        : state.delegated
+          ? modelObservationView(observation)
+          : outcome;
+      context.append(observation, [assistant, toolEntry(JSON.stringify(body))]);
+    }
+    if (pending) {
+      state.waiting = { approval_id: pending.id, invocation_id: id };
+      const ref = await checkpoint();
+      await ops.suspend({ checkpoint_ref: ref, invocation_id: id, approval_id: pending.id });
+      return;
+    }
+    if (deferFailure) {
+      await checkpoint();
+      return finish(outcome.error.code);
+    }
+  }
+}

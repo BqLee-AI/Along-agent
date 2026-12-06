@@ -48,7 +48,8 @@ import {
 } from '../../features/conversations/public.js';
 import { executeCompact } from './execute-compact.js';
 import { GOAL_CONTROL_TOOL } from '../tools/goal-control.js';
-import { runNativeHarness, type NativeHandoff } from '../harness/harness-process.js';
+import { captureRuntimeReply } from '../harness/runtime-model.js';
+import { RuntimeState } from '../harness/runtime-state.js';
 import { activeExecutions } from '../execution/driver/ownership.js';
 import {
   buildHarnessStart,
@@ -520,7 +521,7 @@ async function executeRuntimeCompactWork(
           });
           if (start.protocol !== HARNESS_CONTEXT_PROTOCOL_VERSION)
             throw stateConflict('compact requires v8');
-          const guardPreview: NativeHandoff = (enqueue) =>
+          const guardPreview = (enqueue: () => undefined) =>
             tx((client) =>
               assertCompactEligibility(client, binding, async (current) => {
                 await guard(current, frozen.coverageMessageIds);
@@ -538,54 +539,40 @@ async function executeRuntimeCompactWork(
                 enqueue();
               }),
             );
-          let seen = false;
-          await (deps.runHarness ?? runNativeHarness)({
-            services: deps.harness!,
-            start,
-            signal,
-            guardStart: guardPreview,
-            guardReply: (_request, _result, enqueue) => guardPreview(enqueue),
-            detachOnAbort: true,
-            handleRequest: async (request) => {
-              if (
-                seen ||
-                request.type !== 'context_preview' ||
-                request.pending_model !== (snapshot.native_state.pending_model !== null) ||
-                request.remaining_tokens !== (total === null ? null : context.maxTokens - total) ||
-                request.max_output_tokens === 0
-              )
-                throw stateConflict('compact continuation preview unavailable');
-              seen = true;
-              const { pending_model: _pending, ...preview } = request;
-              void _pending;
-              const scope = await tx((client) => lockRunBotScope(client, context));
-              const permittedTools = start.tools.filter((tool) => botScopeAllows(scope, tool.name));
-              const measurement = HarnessContextMeasurementSchema.parse(
-                await transport.measure(
-                  { ...withBotInstructions(preview, context.personalBot), type: 'measure_context' },
-                  context.authorizationRevision
-                    ? [...permittedTools, GOAL_CONTROL_TOOL]
-                    : permittedTools,
-                  context.contextPolicy!,
-                ),
-              );
-              const meter = measurement.input_meter;
-              if (
-                measurement.limit_reason ||
-                measurement.wire_bytes > HARNESS_MAX_FRAME_BYTES ||
-                measurement.http_bytes > HARNESS_MAX_FRAME_BYTES ||
-                measurement.output_ceiling < request.max_output_tokens ||
-                (request.remaining_tokens !== null &&
-                  meter.quality !== 'unavailable' &&
-                  (meter.input_tokens === null ||
-                    meter.input_tokens + request.max_output_tokens > request.remaining_tokens))
-              )
-                throw stateConflict('compact continuation exceeds measured capacity');
-              return { accepted: true };
-            },
-          });
-          if (!seen || signal.aborted)
+          const admitted = await captureRuntimeReply<typeof start>((accept) =>
+            guardPreview(() => accept(start)),
+          );
+          const { pending_model, ...request } = new RuntimeState(admitted).preview();
+          if (
+            pending_model !== (snapshot.native_state.pending_model !== null) ||
+            request.remaining_tokens !== (total === null ? null : context.maxTokens - total) ||
+            request.max_output_tokens === 0
+          )
             throw stateConflict('compact continuation preview unavailable');
+          const scope = await tx((client) => lockRunBotScope(client, context));
+          const permittedTools = start.tools.filter((tool) => botScopeAllows(scope, tool.name));
+          const measurement = HarnessContextMeasurementSchema.parse(
+            await transport.measure(
+              { ...withBotInstructions(request, context.personalBot), type: 'measure_context' },
+              context.authorizationRevision
+                ? [...permittedTools, GOAL_CONTROL_TOOL]
+                : permittedTools,
+              context.contextPolicy!,
+            ),
+          );
+          const meter = measurement.input_meter;
+          if (
+            measurement.limit_reason ||
+            measurement.wire_bytes > HARNESS_MAX_FRAME_BYTES ||
+            measurement.http_bytes > HARNESS_MAX_FRAME_BYTES ||
+            measurement.output_ceiling < request.max_output_tokens ||
+            (request.remaining_tokens !== null &&
+              meter.quality !== 'unavailable' &&
+              (meter.input_tokens === null ||
+                meter.input_tokens + request.max_output_tokens > request.remaining_tokens))
+          )
+            throw stateConflict('compact continuation exceeds measured capacity');
+          await guardPreview(() => undefined);
         },
       });
     }

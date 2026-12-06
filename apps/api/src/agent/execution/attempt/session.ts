@@ -71,6 +71,10 @@ type OperationInput<T extends HarnessRequest['type']> = Omit<
   Extract<HarnessRequest, { type: T }>,
   'type' | 'protocol' | 'request_ref'
 >;
+type RoutingOperation =
+  | (OperationInput<'route_probe'> & { type: 'route_probe' })
+  | (OperationInput<'route_decide'> & { type: 'route_decide' })
+  | (OperationInput<'render_route_result'> & { type: 'render_route_result' });
 type OperationControl =
   | { type: Exclude<HarnessRequest['type'], 'finish'> }
   | Pick<Extract<HarnessRequest, { type: 'finish' }>, 'type' | 'outcome'>;
@@ -97,10 +101,13 @@ export interface HarnessSessionOperations {
   ): Promise<void>;
   pauseProbe(input: OperationInput<'pause_probe'>): Promise<{ pending: boolean }>;
   pausePoint(input: OperationInput<'pause_point'>): Promise<{ paused: boolean }>;
-  writeSnapshot(snapshot: OperationInput<'snapshot'>['context']): Promise<{ checkpoint_ref: string }>;
+  writeSnapshot(
+    snapshot: OperationInput<'snapshot'>['context'],
+  ): Promise<{ checkpoint_ref: string }>;
   suspend(input: OperationInput<'suspend'>): Promise<{ suspended: true }>;
   finishGoal(input: OperationInput<'finish_goal'>): Promise<FinishGoalReply>;
   finish(input: OperationInput<'finish'>): Promise<{ accepted: true }>;
+  route(request: RoutingOperation): Promise<unknown>;
 }
 
 export interface HarnessSession {
@@ -124,6 +131,7 @@ export async function createHarnessSession(
   write: EventWriter,
   signal: AbortSignal,
   privateDelivery: 'inline' | 'subscription' = 'inline',
+  beforeDirectOperation?: () => Promise<void>,
 ): Promise<HarnessSession> {
   const pool = requirePool(deps);
   const initial = await loadHarnessSession(pool, deps, supplied);
@@ -430,6 +438,7 @@ export async function createHarnessSession(
 
   async function runDirect<T>(request: OperationControl, action: () => Promise<T>): Promise<T> {
     try {
+      await beforeDirectOperation?.();
       await beforeOperation(request);
       return await action();
     } catch (error) {
@@ -459,7 +468,12 @@ export async function createHarnessSession(
   const operations: HarnessSessionOperations = {
     measureContext: ({ messages, remaining_tokens, max_output_tokens }) =>
       runDirect({ type: 'measure_context' }, () =>
-        modelHandlers.model({ type: 'measure_context', messages, remaining_tokens, max_output_tokens }),
+        modelHandlers.model({
+          type: 'measure_context',
+          messages,
+          remaining_tokens,
+          max_output_tokens,
+        }),
       ),
     startModel: (input, accept) =>
       transferDirect(
@@ -479,8 +493,7 @@ export async function createHarnessSession(
     nextModel: (modelRef, accept) =>
       transferDirect({ type: 'model_next' }, () => modelHandlers.next(modelRef), accept),
     emitDelta: (delta) => runDirect({ type: 'answer' }, () => emitDelta(delta)),
-    reserveTool: (input) =>
-      runDirect({ type: 'reserve' }, () => toolHandlers.reserve(input)),
+    reserveTool: (input) => runDirect({ type: 'reserve' }, () => toolHandlers.reserve(input)),
     invokeTool: (input, accept) =>
       transferDirect({ type: 'invoke' }, () => toolHandlers.invoke(input), accept),
     readContextSource: (input, accept) =>
@@ -506,9 +519,14 @@ export async function createHarnessSession(
         return writeSnapshot(snapshot);
       }),
     suspend: (input) => runDirect({ type: 'suspend' }, () => suspend(input)),
-    finishGoal: (input) => runDirect({ type: 'finish_goal' }, () => finishHandlers.finishGoal(input)),
+    finishGoal: (input) =>
+      runDirect({ type: 'finish_goal' }, () => finishHandlers.finishGoal(input)),
     finish: (input) =>
       runDirect({ type: 'finish', outcome: input.outcome }, () => finishHandlers.finish(input)),
+    route: async (request) => {
+      await beforeDirectOperation?.();
+      return dispatchRequest(request);
+    },
   };
 
   return {
@@ -524,268 +542,267 @@ export async function createHarnessSession(
         sessionAborts.delete(context.runId);
       await modelHandlers.close();
     },
-    handleRequest: async (suppliedRequest: HarnessRequest): Promise<unknown> => {
+    handleRequest: async (suppliedRequest) => {
       try {
-        const request = decodeHarnessRequest(suppliedRequest, start.protocol);
-        await beforeOperation(request);
-        if (request.type === 'pause_probe') return pauseHandlers.pauseProbe(request);
-        if (request.type === 'pause_point') return await pauseHandlers.pausePoint(request);
-        if (request.type === 'route_probe') {
-          if (request.stage === 'facts') {
-            return await guarded(async (client, locked) => {
-              await routingEligible(client, locked);
-              if (attemptState.facts || attemptState.encodingCount || attemptState.encodingPending)
-                throw stateConflict('routing facts probe out of order');
-              const pending = await listPendingApprovalRuns(client, context);
-              let hasPendingApproval = false;
-              for (const run of pending) {
-                const decision = await readRunApprovalDecision(
-                  client,
-                  {
-                    ownerId: context.ownerId,
-                    conversationId: context.conversationId,
-                    runId: run.id,
-                  },
-                  run.waiting_invocation_id,
-                  run.waiting_approval_id,
-                );
-                if (decision.status === 'pending') hasPendingApproval = true;
-              }
-              attemptState.facts = validateRoutingFacts(
-                routing.facts(
-                  {
-                    messageId: context.userMessageId!,
-                    text: context.inputText,
-                    messages: context.messages!.map(({ role, content }) => ({ role, content })),
-                    hasPendingApproval,
-                    workspaceSelected:
-                      !!context.workspaceGrant || !!context.workspaceGrants?.length,
-                  },
-                  policy!,
-                ),
-                context,
-                policy,
-              );
-              return structuredClone(attemptState.facts);
-            });
-          }
-          const cached = await guarded(async (client, locked) => {
-            await routingEligible(client, locked);
-            if (
-              !attemptState.facts ||
-              request.facts_ref !== attemptState.facts.facts_ref ||
-              !attemptState.facts.eligible ||
-              attemptState.facts.rule_intent !== null ||
-              attemptState.encodingCount ||
-              attemptState.encodingPending
-            )
-              throw stateConflict('routing embedding probe out of order');
-            attemptState.encodingCount = 1;
-            attemptState.encodingPending = true;
-            return attemptState.facts;
-          });
-          try {
-            const encoded = RoutingEmbeddingSchema.parse(
-              await routing.embedding(context.inputText, cached, policy!, sessionSignal),
-            );
-            return await guarded(async (client, locked) => {
-              await routingEligible(client, locked);
-              if (
-                encoded.facts_ref !== cached.facts_ref ||
-                encoded.input_sha256 !== cached.input_sha256 ||
-                encoded.bundle_sha256 !== cached.bundle_sha256
-              )
-                throw stateConflict('routing embedding evidence binding conflict');
-              attemptState.embedding = encoded;
-              return structuredClone(encoded);
-            });
-          } finally {
-            attemptState.encodingPending = false;
-          }
-        }
-        if (request.type === 'route_decide') {
-          const accepted = await guarded(async (client, locked) => {
-            if (
-              attemptState.encodingPending ||
-              !attemptState.facts ||
-              request.facts_ref !== attemptState.facts.facts_ref ||
-              !initial.policy ||
-              !policy ||
-              policy.mode === 'off'
-            )
-              throw stateConflict('routing decision requires cached completed evidence');
-            const candidate =
-              request.decision === 'direct'
-                ? (attemptState.facts.candidates.find(
-                    (entry) => entry.intent === request.candidate_intent,
-                  ) ?? null)
-                : null;
-            const payload = decisionPayload(
-              context,
-              initial.policy.id,
-              attemptState.facts,
-              attemptState.embedding,
-              attemptState.encodingCount,
-              request.decision,
-              request.reason,
-              candidate,
-            );
-            const previous = await readRoutingRecord<RoutingDecisionPayload>(
-              client,
-              context,
-              'harness_routing_decision',
-            );
-            if (previous) {
-              if (request.candidate_intent !== previous.payload.intent)
-                throw stateConflict('routing decision is immutable');
-              return acceptRoutingDecision(client, context, payload);
-            }
-            if (
-              context.executionProfile === 'pause/1' ||
-              context.executionProfile === 'pause-memory/1' ||
-              context.executionProfile === 'compact-memory/1'
-            ) {
-              const pending = await hasPendingPauseWithinTransaction(client, context);
-              if (pending) return null;
-            }
-            await routingEligible(client, locked);
-            if (request.decision === 'fallback') {
-              if (request.candidate_intent !== null)
-                throw stateConflict('fallback cannot authorize candidate');
-            } else {
-              if (
-                !candidate ||
-                !attemptState.facts.eligible ||
-                policy.mode !== 'enforce' ||
-                !policy.direct_intents.includes(candidate.intent) ||
-                !context.allowlist.includes(candidate.tool_id) ||
-                routing.choose(attemptState.facts, attemptState.embedding, policy) !==
-                  candidate.intent
-              )
-                throw forbidden(
-                  'routing direct not authorized by cached evidence and frozen policy',
-                );
-            }
-            return acceptRoutingDecision(client, context, payload);
-          });
-          if (!accepted) return { pause_requested: true };
-          attemptState.routingDecision = accepted;
-          return routingDecisionReply(accepted);
-        }
-        if (request.type === 'render_route_result') {
-          const prepared = await guarded(async (client) => {
-            if (
-              !attemptState.routingDecision ||
-              attemptState.routingDecision.payload.decision !== 'direct' ||
-              request.decision_ref !== attemptState.routingDecision.id ||
-              !policy ||
-              policy.mode === 'off' ||
-              request.template_revision !== policy.renderer_revision ||
-              attemptState.modelStarted ||
-              !attemptState.lastSnapshot ||
-              attemptState.lastSnapshot.waiting ||
-              attemptState.lastSnapshot.tool_refs.length !== 1 ||
-              attemptState.lastSnapshot.tool_refs[0] !== request.invocation_ref ||
-              attemptState.lastSnapshot.usage.iterations !== 0 ||
-              attemptState.lastSnapshot.usage.tokens !== 0 ||
-              !attemptState.delivered.has(request.invocation_ref)
-            )
-              throw stateConflict(
-                'routing render requires accepted result and zero-model snapshot',
-              );
-            await directInvocation(client, request.invocation_ref);
-            const previous = await readRoutingRecord<RoutingRenderPayload>(
-              client,
-              context,
-              'harness_routing_render',
-            );
-            if (previous) {
-              if (
-                previous.payload.decision_ref !== request.decision_ref ||
-                previous.payload.invocation_ref !== request.invocation_ref ||
-                previous.payload.template_revision !== request.template_revision
-              )
-                throw stateConflict('routing render is immutable');
-              return null;
-            }
-            await assertContextSourcesAuthorized(client, context, [request.invocation_ref]);
-            const accepted = (
-              await readInvocationSnapshots(client, context, [request.invocation_ref])
-            )[0];
-            if (!accepted || accepted.result.status !== 'ok')
-              throw stateConflict('routing requires successful accepted result');
-            return accepted.result;
-          });
-          if (prepared === null) return { rendered: true };
-          // Pure projection and all byte/chunk preparation deliberately happen outside locks.
-          let text: string;
-          try {
-            text = routing.render(attemptState.routingDecision!.payload.intent!, prepared);
-          } catch (error) {
-            if (error instanceof Error && error.message === 'ROUTING_RENDER_CAPACITY')
-              throw new ApplicationError(
-                422,
-                'HARNESS_CONTEXT_LIMIT',
-                '只读结果超过完整展示容量。',
-              );
-            throw error;
-          }
-          if (!text || Buffer.byteLength(text, 'utf8') > HARNESS_MAX_FRAME_BYTES)
-            throw new ApplicationError(422, 'HARNESS_CONTEXT_LIMIT', '只读结果超过完整展示容量。');
-          const chunks: string[] = [];
-          let chunk = '';
-          for (const scalar of text) {
-            if (chunk.length + scalar.length > 4000) {
-              chunks.push(chunk);
-              chunk = '';
-            }
-            chunk += scalar;
-          }
-          if (chunk) chunks.push(chunk);
-          const events = await guarded(async (client) => {
-            await directInvocation(client, request.invocation_ref);
-            await assertContextSourcesAuthorized(client, context, [request.invocation_ref]);
-            if (await readRoutingRecord(client, context, 'harness_routing_render'))
-              throw stateConflict('routing render already accepted');
-            const events: ThreadEvent[] = [];
-            for (const delta of chunks)
-              events.push(
-                await appendEvent(client, context, 'message.delta', {
-                  ...eventPayload(context),
-                  delta,
-                }),
-              );
-            await insertRoutingRender(client, context, {
-              decision_ref: request.decision_ref,
-              invocation_ref: request.invocation_ref,
-              template_revision: request.template_revision,
-              body_sha256: routingHash(text),
-              chunk_count: chunks.length,
-            });
-            return events;
-          });
-          for (const event of events) {
-            await guarded(async () => undefined);
-            await send(event);
-          }
-          return { rendered: true };
-        }
-        if (request.type === 'model_next') return modelHandlers.next(request.model_ref);
-        if (request.type === 'context_source') return await readContextSource(request);
-        if (request.type === 'measure_context') return await modelHandlers.model(request);
-        if (request.type === 'model') return await modelHandlers.model(request, request.request_ref);
-        if (request.type === 'reserve') return await toolHandlers.reserve(request);
-        if (request.type === 'invoke') return await toolHandlers.invoke(request);
-        if (request.type === 'snapshot') return await writeSnapshot(request.context);
-        if (request.type === 'suspend') return await suspend(request);
-        if (request.type === 'answer') return await emitDelta(request.delta);
-        if (request.type === 'finish_goal') return await finishHandlers.finishGoal(request);
-        if (request.type !== 'finish') throw stateConflict('unsupported terminal control');
-        return await finishHandlers.finish(request);
+        return await dispatchRequest(decodeHarnessRequest(suppliedRequest, start.protocol));
       } catch (error) {
         stopOnRoutingError(suppliedRequest.type);
         throw error;
       }
     },
   };
+
+  async function dispatchRequest(request: HarnessRequest | RoutingOperation): Promise<unknown> {
+    try {
+      await beforeOperation(request);
+      if (request.type === 'pause_probe') return pauseHandlers.pauseProbe(request);
+      if (request.type === 'pause_point') return await pauseHandlers.pausePoint(request);
+      if (request.type === 'route_probe') {
+        if (request.stage === 'facts') {
+          return await guarded(async (client, locked) => {
+            await routingEligible(client, locked);
+            if (attemptState.facts || attemptState.encodingCount || attemptState.encodingPending)
+              throw stateConflict('routing facts probe out of order');
+            const pending = await listPendingApprovalRuns(client, context);
+            let hasPendingApproval = false;
+            for (const run of pending) {
+              const decision = await readRunApprovalDecision(
+                client,
+                {
+                  ownerId: context.ownerId,
+                  conversationId: context.conversationId,
+                  runId: run.id,
+                },
+                run.waiting_invocation_id,
+                run.waiting_approval_id,
+              );
+              if (decision.status === 'pending') hasPendingApproval = true;
+            }
+            attemptState.facts = validateRoutingFacts(
+              routing.facts(
+                {
+                  messageId: context.userMessageId!,
+                  text: context.inputText,
+                  messages: context.messages!.map(({ role, content }) => ({ role, content })),
+                  hasPendingApproval,
+                  workspaceSelected: !!context.workspaceGrant || !!context.workspaceGrants?.length,
+                },
+                policy!,
+              ),
+              context,
+              policy,
+            );
+            return structuredClone(attemptState.facts);
+          });
+        }
+        const cached = await guarded(async (client, locked) => {
+          await routingEligible(client, locked);
+          if (
+            !attemptState.facts ||
+            request.facts_ref !== attemptState.facts.facts_ref ||
+            !attemptState.facts.eligible ||
+            attemptState.facts.rule_intent !== null ||
+            attemptState.encodingCount ||
+            attemptState.encodingPending
+          )
+            throw stateConflict('routing embedding probe out of order');
+          attemptState.encodingCount = 1;
+          attemptState.encodingPending = true;
+          return attemptState.facts;
+        });
+        try {
+          const encoded = RoutingEmbeddingSchema.parse(
+            await routing.embedding(context.inputText, cached, policy!, sessionSignal),
+          );
+          return await guarded(async (client, locked) => {
+            await routingEligible(client, locked);
+            if (
+              encoded.facts_ref !== cached.facts_ref ||
+              encoded.input_sha256 !== cached.input_sha256 ||
+              encoded.bundle_sha256 !== cached.bundle_sha256
+            )
+              throw stateConflict('routing embedding evidence binding conflict');
+            attemptState.embedding = encoded;
+            return structuredClone(encoded);
+          });
+        } finally {
+          attemptState.encodingPending = false;
+        }
+      }
+      if (request.type === 'route_decide') {
+        const accepted = await guarded(async (client, locked) => {
+          if (
+            attemptState.encodingPending ||
+            !attemptState.facts ||
+            request.facts_ref !== attemptState.facts.facts_ref ||
+            !initial.policy ||
+            !policy ||
+            policy.mode === 'off'
+          )
+            throw stateConflict('routing decision requires cached completed evidence');
+          const candidate =
+            request.decision === 'direct'
+              ? (attemptState.facts.candidates.find(
+                  (entry) => entry.intent === request.candidate_intent,
+                ) ?? null)
+              : null;
+          const payload = decisionPayload(
+            context,
+            initial.policy.id,
+            attemptState.facts,
+            attemptState.embedding,
+            attemptState.encodingCount,
+            request.decision,
+            request.reason,
+            candidate,
+          );
+          const previous = await readRoutingRecord<RoutingDecisionPayload>(
+            client,
+            context,
+            'harness_routing_decision',
+          );
+          if (previous) {
+            if (request.candidate_intent !== previous.payload.intent)
+              throw stateConflict('routing decision is immutable');
+            return acceptRoutingDecision(client, context, payload);
+          }
+          if (
+            context.executionProfile === 'pause/1' ||
+            context.executionProfile === 'pause-memory/1' ||
+            context.executionProfile === 'compact-memory/1'
+          ) {
+            const pending = await hasPendingPauseWithinTransaction(client, context);
+            if (pending) return null;
+          }
+          await routingEligible(client, locked);
+          if (request.decision === 'fallback') {
+            if (request.candidate_intent !== null)
+              throw stateConflict('fallback cannot authorize candidate');
+          } else {
+            if (
+              !candidate ||
+              !attemptState.facts.eligible ||
+              policy.mode !== 'enforce' ||
+              !policy.direct_intents.includes(candidate.intent) ||
+              !context.allowlist.includes(candidate.tool_id) ||
+              routing.choose(attemptState.facts, attemptState.embedding, policy) !==
+                candidate.intent
+            )
+              throw forbidden('routing direct not authorized by cached evidence and frozen policy');
+          }
+          return acceptRoutingDecision(client, context, payload);
+        });
+        if (!accepted) return { pause_requested: true };
+        attemptState.routingDecision = accepted;
+        return routingDecisionReply(accepted);
+      }
+      if (request.type === 'render_route_result') {
+        const prepared = await guarded(async (client) => {
+          if (
+            !attemptState.routingDecision ||
+            attemptState.routingDecision.payload.decision !== 'direct' ||
+            request.decision_ref !== attemptState.routingDecision.id ||
+            !policy ||
+            policy.mode === 'off' ||
+            request.template_revision !== policy.renderer_revision ||
+            attemptState.modelStarted ||
+            !attemptState.lastSnapshot ||
+            attemptState.lastSnapshot.waiting ||
+            attemptState.lastSnapshot.tool_refs.length !== 1 ||
+            attemptState.lastSnapshot.tool_refs[0] !== request.invocation_ref ||
+            attemptState.lastSnapshot.usage.iterations !== 0 ||
+            attemptState.lastSnapshot.usage.tokens !== 0 ||
+            !attemptState.delivered.has(request.invocation_ref)
+          )
+            throw stateConflict('routing render requires accepted result and zero-model snapshot');
+          await directInvocation(client, request.invocation_ref);
+          const previous = await readRoutingRecord<RoutingRenderPayload>(
+            client,
+            context,
+            'harness_routing_render',
+          );
+          if (previous) {
+            if (
+              previous.payload.decision_ref !== request.decision_ref ||
+              previous.payload.invocation_ref !== request.invocation_ref ||
+              previous.payload.template_revision !== request.template_revision
+            )
+              throw stateConflict('routing render is immutable');
+            return null;
+          }
+          await assertContextSourcesAuthorized(client, context, [request.invocation_ref]);
+          const accepted = (
+            await readInvocationSnapshots(client, context, [request.invocation_ref])
+          )[0];
+          if (!accepted || accepted.result.status !== 'ok')
+            throw stateConflict('routing requires successful accepted result');
+          return accepted.result;
+        });
+        if (prepared === null) return { rendered: true };
+        // Pure projection and all byte/chunk preparation deliberately happen outside locks.
+        let text: string;
+        try {
+          text = routing.render(attemptState.routingDecision!.payload.intent!, prepared);
+        } catch (error) {
+          if (error instanceof Error && error.message === 'ROUTING_RENDER_CAPACITY')
+            throw new ApplicationError(422, 'HARNESS_CONTEXT_LIMIT', '只读结果超过完整展示容量。');
+          throw error;
+        }
+        if (!text || Buffer.byteLength(text, 'utf8') > HARNESS_MAX_FRAME_BYTES)
+          throw new ApplicationError(422, 'HARNESS_CONTEXT_LIMIT', '只读结果超过完整展示容量。');
+        const chunks: string[] = [];
+        let chunk = '';
+        for (const scalar of text) {
+          if (chunk.length + scalar.length > 4000) {
+            chunks.push(chunk);
+            chunk = '';
+          }
+          chunk += scalar;
+        }
+        if (chunk) chunks.push(chunk);
+        const events = await guarded(async (client) => {
+          await directInvocation(client, request.invocation_ref);
+          await assertContextSourcesAuthorized(client, context, [request.invocation_ref]);
+          if (await readRoutingRecord(client, context, 'harness_routing_render'))
+            throw stateConflict('routing render already accepted');
+          const events: ThreadEvent[] = [];
+          for (const delta of chunks)
+            events.push(
+              await appendEvent(client, context, 'message.delta', {
+                ...eventPayload(context),
+                delta,
+              }),
+            );
+          await insertRoutingRender(client, context, {
+            decision_ref: request.decision_ref,
+            invocation_ref: request.invocation_ref,
+            template_revision: request.template_revision,
+            body_sha256: routingHash(text),
+            chunk_count: chunks.length,
+          });
+          return events;
+        });
+        for (const event of events) {
+          await guarded(async () => undefined);
+          await send(event);
+        }
+        return { rendered: true };
+      }
+      if (request.type === 'model_next') return modelHandlers.next(request.model_ref);
+      if (request.type === 'context_source') return await readContextSource(request);
+      if (request.type === 'measure_context') return await modelHandlers.model(request);
+      if (request.type === 'model') return await modelHandlers.model(request, request.request_ref);
+      if (request.type === 'reserve') return await toolHandlers.reserve(request);
+      if (request.type === 'invoke') return await toolHandlers.invoke(request);
+      if (request.type === 'snapshot') return await writeSnapshot(request.context);
+      if (request.type === 'suspend') return await suspend(request);
+      if (request.type === 'answer') return await emitDelta(request.delta);
+      if (request.type === 'finish_goal') return await finishHandlers.finishGoal(request);
+      if (request.type !== 'finish') throw stateConflict('unsupported terminal control');
+      return await finishHandlers.finish(request);
+    } catch (error) {
+      stopOnRoutingError(request.type);
+      throw error;
+    }
+  }
 }

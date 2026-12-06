@@ -82,7 +82,10 @@ test('assembles the exact tool-free native prompt with canonical nested JSON ord
           content: JSON.stringify({
             previous: {
               text: quoted,
-              coverage: [{ sequence: 7, id: 'prior' }, { sequence: 9, id: 'retained' }],
+              coverage: [
+                { sequence: 7, id: 'prior' },
+                { sequence: 9, id: 'retained' },
+              ],
             },
             messages: [
               { sequence: 8, id: userId, role: 'user', text: quoted },
@@ -113,7 +116,8 @@ test('applies coverage, then budget, then raw source bytes, and accepts unknown 
     expect<string>(assembleCompact(value).status).toBe(status);
   }
   const one = { sequence: Number.MAX_SAFE_INTEGER, id: 'id', role: 'user' } as const;
-  const atLimit = '\u0000'.repeat(1000) + 'x'.repeat(frame - 1704 - 100 - Buffer.byteLength(one.id) - 1000);
+  const atLimit =
+    '\u0000'.repeat(1000) + 'x'.repeat(frame - 1704 - 100 - Buffer.byteLength(one.id) - 1000);
   const bound = {
     previous: null,
     messages: [{ ...one, text: atLimit }],
@@ -136,7 +140,12 @@ test('accepts at most 4096 merged coverage entries', () => {
     messages: [{ ...messages[0]!, sequence: 4095 }],
   };
   expect(assembleCompact(bound).status).toBe('assembled');
-  expect(assembleCompact({ ...bound, messages: [...bound.messages, { ...messages[1]!, sequence: 4096 }] })).toEqual({
+  expect(
+    assembleCompact({
+      ...bound,
+      messages: [...bound.messages, { ...messages[1]!, sequence: 4096 }],
+    }),
+  ).toEqual({
     status: 'invalid_coverage',
   });
 });
@@ -159,7 +168,9 @@ const limitCandidates = [
   { content: '🦉'.repeat(6000), messageIds: [userId] },
   { content: '', messageIds: [userId] },
 ];
-limitCandidates[2]!.content = 'x'.repeat(65536 - Buffer.byteLength(JSON.stringify(limitCandidates)));
+limitCandidates[2]!.content = 'x'.repeat(
+  65536 - Buffer.byteLength(JSON.stringify(limitCandidates)),
+);
 
 const rawSummary = JSON.stringify(summary);
 const paddedSummary = rawSummary + ' '.repeat(frame - Buffer.byteLength(rawSummary, 'utf8'));
@@ -170,16 +181,26 @@ const interpretationCases: [string, unknown][] = [
   [JSON.stringify({ ...summary, extra: true }), interpreted(invalidCandidates)],
   [JSON.stringify({ text: summary.text, coverage }), interpreted(invalidCandidates)],
   ...badProvenance.map((candidates): [string, unknown] => [
-    JSON.stringify({ ...summary, candidates }), interpreted(invalidCandidates),
+    JSON.stringify({ ...summary, candidates }),
+    interpreted(invalidCandidates),
   ]),
   [JSON.stringify({ ...summary, coverage: [...coverage].reverse() }), invalidSummary],
   [
-    JSON.stringify({ ...summary, coverage: [{ ...coverage[0]!, extra: true }, ...coverage.slice(1)] }),
+    JSON.stringify({
+      ...summary,
+      coverage: [{ ...coverage[0]!, extra: true }, ...coverage.slice(1)],
+    }),
     invalidSummary,
   ],
-  [JSON.stringify({ ...summary, coverage: [], candidates: null }).padEnd(frame + 1), invalidSummary],
+  [
+    JSON.stringify({ ...summary, coverage: [], candidates: null }).padEnd(frame + 1),
+    invalidSummary,
+  ],
   [JSON.stringify({ ...summary, text: '\ufeff\u2028' }), invalidSummary],
-  [JSON.stringify({ ...summary, text: '\u0085' }), interpreted({ ok: true, items: [item] }, '\u0085')],
+  [
+    JSON.stringify({ ...summary, text: '\u0085' }),
+    interpreted({ ok: true, items: [item] }, '\u0085'),
+  ],
   [
     JSON.stringify({ ...summary, text: maxSummary }),
     interpreted({ ok: true, items: [item] }, maxSummary),
@@ -219,57 +240,65 @@ test('retains the consumer error ordering when valid provider JSON cannot be res
 });
 
 const binaryPath = process.env.HARNESS_BINARY;
-test.skipIf(!binaryPath)('matches the real native compact commands on the contract fixtures', async () => {
-  const services = { binaryPath: binaryPath!, libraryPath: process.env.HARNESS_LIBRARY_PATH };
-  const signal = new AbortController().signal;
-  for (const value of [input, ...assemblyFailures.map(([fixture]) => fixture)]) {
-    const { previous, messages, budget } = value;
-    const estimatedSourceRefBytes = ({ id }: { id: string }) => Buffer.byteLength(id, 'utf8') + 100;
-    const sourceBytes =
-      messages.reduce(
-        (bytes, message) => bytes + estimatedSourceRefBytes(message) + Buffer.byteLength(message.text, 'utf8'),
-        0,
-      ) +
-      (previous
-        ? previous.coverage.reduce(
-            (bytes, entry) => bytes + estimatedSourceRefBytes(entry),
-            Buffer.byteLength(previous.text, 'utf8'),
-          )
-        : 0);
-    expect<unknown>(assembleCompact(value)).toEqual(
-      await callNativeCompact(
-        services,
-        'assemble',
-        {
-          previous: sourceBytes > frame && previous ? { ...previous, text: '' } : previous,
-          messages: sourceBytes > frame ? messages.map((message) => ({ ...message, text: '' })) : messages,
-          source_bytes: sourceBytes,
-          budget,
-        },
-        signal,
-      ),
-    );
-  }
-  for (const [raw] of interpretationCases) {
-    const value = decode(raw);
-    const candidates = (value.response as typeof summary).candidates;
-    const candidateBytes =
-      value.responseBytes <= frame && candidates !== undefined
-        ? Buffer.byteLength(JSON.stringify(candidates), 'utf8')
-        : 0;
-    expect<unknown>(interpretCompact(value)).toEqual(
-      await callNativeCompact(
-        services,
-        'interpret',
-        {
-          response: value.response,
-          response_bytes: value.responseBytes,
-          candidate_bytes: candidateBytes,
-          coverage,
-          sources: messages.map(({ id, role }) => [id, role]),
-        },
-        signal,
-      ),
-    );
-  }
-});
+test.skipIf(!binaryPath)(
+  'matches the real native compact commands on the contract fixtures',
+  async () => {
+    const services = { binaryPath: binaryPath!, libraryPath: process.env.HARNESS_LIBRARY_PATH };
+    const signal = new AbortController().signal;
+    for (const value of [input, ...assemblyFailures.map(([fixture]) => fixture)]) {
+      const { previous, messages, budget } = value;
+      const estimatedSourceRefBytes = ({ id }: { id: string }) =>
+        Buffer.byteLength(id, 'utf8') + 100;
+      const sourceBytes =
+        messages.reduce(
+          (bytes, message) =>
+            bytes + estimatedSourceRefBytes(message) + Buffer.byteLength(message.text, 'utf8'),
+          0,
+        ) +
+        (previous
+          ? previous.coverage.reduce(
+              (bytes, entry) => bytes + estimatedSourceRefBytes(entry),
+              Buffer.byteLength(previous.text, 'utf8'),
+            )
+          : 0);
+      expect<unknown>(assembleCompact(value)).toEqual(
+        await callNativeCompact(
+          services,
+          'assemble',
+          {
+            previous: sourceBytes > frame && previous ? { ...previous, text: '' } : previous,
+            messages:
+              sourceBytes > frame
+                ? messages.map((message) => ({ ...message, text: '' }))
+                : messages,
+            source_bytes: sourceBytes,
+            budget,
+          },
+          signal,
+        ),
+      );
+    }
+    for (const [raw] of interpretationCases) {
+      const value = decode(raw);
+      const candidates = (value.response as typeof summary).candidates;
+      const candidateBytes =
+        value.responseBytes <= frame && candidates !== undefined
+          ? Buffer.byteLength(JSON.stringify(candidates), 'utf8')
+          : 0;
+      expect<unknown>(interpretCompact(value)).toEqual(
+        await callNativeCompact(
+          services,
+          'interpret',
+          {
+            response: value.response,
+            response_bytes: value.responseBytes,
+            candidate_bytes: candidateBytes,
+            coverage,
+            sources: messages.map(({ id, role }) => [id, role]),
+          },
+          signal,
+        ),
+      );
+    }
+  },
+);

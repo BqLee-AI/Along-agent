@@ -8,7 +8,9 @@ import {
   requirePool,
 } from '../../../features/conversations/public.js';
 import { ApplicationError } from '../../../platform/errors.js';
-import { runNativeHarness } from '../../harness/harness-process.js';
+import { executeRuntimeLoop } from '../../harness/runtime-loop.js';
+import { RuntimeState } from '../../harness/runtime-state.js';
+import { captureRuntimeReply } from '../../harness/runtime-model.js';
 import { commitTerminal } from '../result/commit.js';
 import { createHarnessSession } from './session.js';
 import type { ConversationDeps, EventWriter, RunContext } from '../contracts.js';
@@ -47,6 +49,11 @@ export async function executeAttempt(
       cancellationFailure = { error };
     });
   };
+  async function beforeOperation() {
+    await cancellation;
+    if (cancellationFailure) throw cancellationFailure.error;
+    controller.signal.throwIfAborted();
+  }
   signal?.addEventListener('abort', disconnected, { once: true });
   try {
     if (signal?.aborted) {
@@ -71,6 +78,7 @@ export async function executeAttempt(
       sessionWrite,
       controller.signal,
       context.ownership ? 'subscription' : 'inline',
+      beforeOperation,
     );
     closeSession = session.close;
     if (session.start.snapshot === null) {
@@ -90,31 +98,52 @@ export async function executeAttempt(
         return;
       }
     }
-    await (deps.runHarness ?? runNativeHarness)({
-      services: deps.harness,
-      start: session.start,
-      signal: controller.signal,
-      guardStart: session.guardStart,
-      guardReply: session.guardReply,
-      detachOnAbort: !!context.ownership,
-      onExit: session.close,
-      handleRequest: (request) => {
-        const pending = (async () => {
-          // No next native action may overtake a disconnect's durable decision.
-          await cancellation;
-          if (cancellationFailure) throw cancellationFailure.error;
-          return session.handleRequest(request);
-        })();
-        if (context.ownership) {
-          inFlight.add(pending);
-          void pending.then(
-            () => inFlight.delete(pending),
-            () => inFlight.delete(pending),
-          );
+    if (!deps.runHarness) {
+      const run = (async () => {
+        const start = await captureRuntimeReply<typeof session.start>((accept) =>
+          session.guardStart(() => accept(session.start)),
+        );
+        await beforeOperation();
+        await executeRuntimeLoop(new RuntimeState(start), start, session.operations);
+      })();
+      if (context.ownership) {
+        inFlight.add(run);
+        let detach: () => void = () => undefined;
+        const stopped = new Promise<void>((resolve) => {
+          detach = () => resolve();
+          if (controller.signal.aborted) detach();
+          else controller.signal.addEventListener('abort', detach, { once: true });
+        });
+        try {
+          await Promise.race([run, stopped]);
+        } finally {
+          controller.signal.removeEventListener('abort', detach);
         }
-        return pending;
-      },
-    });
+      } else await run;
+    } else
+      await deps.runHarness({
+        services: deps.harness,
+        start: session.start,
+        signal: controller.signal,
+        guardStart: session.guardStart,
+        guardReply: session.guardReply,
+        detachOnAbort: !!context.ownership,
+        onExit: session.close,
+        handleRequest: (request) => {
+          const pending = (async () => {
+            await beforeOperation();
+            return session.handleRequest(request);
+          })();
+          if (context.ownership) {
+            inFlight.add(pending);
+            void pending.then(
+              () => inFlight.delete(pending),
+              () => inFlight.delete(pending),
+            );
+          }
+          return pending;
+        },
+      });
     // An external revocation stops the native process without throwing. Still
     // account for a disabled owner's running attempt while ownership is held;
     // a committed cancellation already wins the terminal-state check.
