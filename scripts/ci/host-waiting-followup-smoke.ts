@@ -27,6 +27,7 @@ import {
 import {
   configureNativeSmokeModel,
   createNativeSmokeClient,
+  hostSmokeCommand,
   sendNativeSmokeReply,
 } from './host-smoke-fixtures.js';
 
@@ -149,6 +150,7 @@ try {
   const hostEnv = {
     ...process.env,
     ROLE: 'api',
+    PORT: '3003',
     DATABASE_URL: db.connectionString,
     TZDB_VERSION: 'fixture-v1',
     APP_ORIGIN: apiOrigin,
@@ -157,7 +159,7 @@ try {
     ALONG_HOST_TLS_CERT: undefined,
     ALONG_HOST_TLS_KEY: undefined,
   };
-  host = Bun.spawn(['/app/host/bin/along-host', '3003'], {
+  host = Bun.spawn(hostSmokeCommand(), {
     env: hostEnv,
     stdout: 'inherit',
     stderr: 'inherit',
@@ -187,7 +189,7 @@ try {
       () => false,
     ))
   ) {
-    assert.ok(Date.now() < deadline && host.exitCode === null, 'native API did not become ready');
+    assert.ok(Date.now() < deadline && host.exitCode === null, 'API did not become ready');
     await Bun.sleep(100);
   }
   const fixture = fixtureBotConfig(session.userId);

@@ -4,6 +4,7 @@ import { confirmApproval } from '../../apps/api/src/features/approvals/reminder/
 import { getApprovalDetail } from '../../apps/api/src/features/approvals/reminder/service.js';
 import { requestCancel } from '../../apps/api/src/features/tasks/public.js';
 import { createIntegrationDatabase, seedApproval } from '../../apps/api/test/integration/setup.js';
+import { hostSmokeCommand } from './host-smoke-fixtures.js';
 
 const database = await createIntegrationDatabase();
 const workers: ReturnType<typeof Bun.spawn>[] = [];
@@ -48,7 +49,7 @@ try {
   );
   for (let index = 0; index < 2; index++) {
     workers.push(
-      Bun.spawn(['/app/host/bin/along-host'], {
+      Bun.spawn(hostSmokeCommand(), {
         env: { ...process.env, ROLE: 'worker', DATABASE_URL: database.connectionString },
         stdout: 'inherit',
         stderr: 'inherit',
@@ -75,7 +76,7 @@ try {
       break;
     }
     if (workers.some((worker) => worker.exitCode !== null) || performance.now() >= until) {
-      throw new Error(`native Worker did not reconcile reminders: ${JSON.stringify(result.rows)}`);
+      throw new Error(`Worker did not reconcile reminders: ${JSON.stringify(result.rows)}`);
     }
     await Bun.sleep(500);
   }
@@ -103,9 +104,7 @@ try {
       }
     }),
   );
-  console.log(
-    'Two native Workers recorded one reminder delivery and recovered an abandoned mail effect.',
-  );
+  console.log('Two Workers recorded one reminder delivery and recovered an abandoned mail effect.');
 } finally {
   await Promise.all(
     workers.map(async (worker) => {

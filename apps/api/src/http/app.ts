@@ -94,7 +94,7 @@ export function createApp(deps: AppDeps) {
           await access.admitWrite(request);
       })
       .onError({ as: 'global' }, createErrorHandler(!!deps.pool, access))
-      .use(createHealthController(deps.pool, timeContext))
+      .use(createHealthController(deps.readinessPool ?? deps.pool, timeContext))
       .use(createMeController(access))
       .use(createSearchBudgetController(deps.pool, access))
       .use(

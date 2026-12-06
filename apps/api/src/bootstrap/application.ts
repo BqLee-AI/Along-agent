@@ -1,4 +1,5 @@
 import type { Server } from 'node:http';
+import { readFileSync } from 'node:fs';
 import { createPool } from '../db/pool.js';
 import type { AppDeps } from '../http/contracts.js';
 import { serve } from '../http/server.js';
@@ -25,6 +26,7 @@ export interface Application {
 export async function startApplication(): Promise<Application> {
   const role = parseRole(process.env.ROLE);
   const pool = createPool();
+  let readinessPool: ReturnType<typeof createPool> = null;
   let driver: RunDriver | undefined;
   let server: Server | undefined;
   let worker: WorkerLoopHandle | undefined;
@@ -44,6 +46,7 @@ export async function startApplication(): Promise<Application> {
           ]);
         } finally {
           await pool?.end().catch(() => undefined);
+          await readinessPool?.end().catch(() => undefined);
         }
       })();
     }
@@ -62,6 +65,16 @@ export async function startApplication(): Promise<Application> {
       modelTransport: createUserModelTransport,
     };
     if (role === 'api' || role === 'all') {
+      const connectionString = process.env.DATABASE_URL;
+      if (connectionString) {
+        readinessPool = createPool({
+          connectionString,
+          max: 1,
+          connectionTimeoutMillis: 1500,
+          statement_timeout: 1500,
+          query_timeout: 1500,
+        });
+      }
       console.info(
         'Workspace registry:',
         registry.state,
@@ -72,6 +85,7 @@ export async function startApplication(): Promise<Application> {
       );
       const deps: AppDeps = {
         ...runtime,
+        readinessPool,
         routing: createRoutingRuntime(),
         ...(pool
           ? {
@@ -81,7 +95,18 @@ export async function startApplication(): Promise<Application> {
             }
           : {}),
       };
-      server = serve({ port: Number(process.env.PORT ?? 3000), deps });
+      const certPath = process.env.ALONG_HOST_TLS_CERT;
+      const keyPath = process.env.ALONG_HOST_TLS_KEY;
+      if ((certPath === undefined) !== (keyPath === undefined))
+        throw new Error('configure both host TLS certificate and key paths');
+      server = serve({
+        port: Number(process.env.PORT ?? 3000),
+        deps,
+        tls:
+          certPath !== undefined && keyPath !== undefined
+            ? { cert: readFileSync(certPath), key: readFileSync(keyPath) }
+            : undefined,
+      });
     }
     if (role === 'worker' || role === 'all')
       worker = startWorkerLoop({

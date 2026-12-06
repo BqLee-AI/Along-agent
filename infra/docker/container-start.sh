@@ -7,4 +7,4 @@ if [ -f "$source" ]; then
   cp "$source" /run/along-identity-keyring.json
   chmod 600 /run/along-identity-keyring.json
 fi
-exec /app/host/bin/along-host "$@"
+exec "$@"

@@ -14,14 +14,14 @@ import {
 import {
   configureNativeSmokeModel,
   createNativeSmokeClient,
+  hostSmokeCommand,
   sendNativeSmokeReply,
 } from './host-smoke-fixtures.js';
 
-// Linux host-runtime proof. The model speaks the production provider protocol but is
-// deterministic; aborting HTTP simulates an absent subscriber, not a browser test.
-const binary = '/app/host/bin/along-host';
+// Linux release proof. The deterministic model uses the production provider protocol.
+// Aborting HTTP simulates an absent subscriber, not a browser test.
 const setsid = Bun.which('setsid');
-assert.ok(process.platform === 'linux' && setsid, 'requires Linux host-runtime and setsid');
+assert.ok(process.platform === 'linux' && setsid, 'requires the Linux release and setsid');
 assert.ok(process.env.HARNESS_BINARY, 'requires the production native Harness');
 const batchOnly = process.argv.includes('--batch');
 
@@ -276,8 +276,11 @@ function launch(tag: string, role: 'api' | 'worker') {
     ALONG_HOST_TLS_CERT: undefined,
     ALONG_HOST_TLS_KEY: undefined,
   };
-  // New session: SIGKILL must include the real capability and any native Harness child.
-  processes.set(tag, Bun.spawn([setsid!, binary], { env, stdout: 'inherit', stderr: 'inherit' }));
+  // A fresh process group lets the fault kill the real role and its descendants.
+  processes.set(
+    tag,
+    Bun.spawn([setsid!, ...hostSmokeCommand()], { env, stdout: 'inherit', stderr: 'inherit' }),
+  );
 }
 
 async function stop(tag: string, force = false) {
