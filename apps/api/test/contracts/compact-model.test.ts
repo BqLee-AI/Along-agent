@@ -5,7 +5,7 @@ import {
   measureSdkContext,
 } from '../../src/features/model-providers/public.js';
 import {
-  requestCompactModel as requestNative,
+  requestCompactModel as requestModel,
   type CompactModelInput,
   type CompactModelTransport,
 } from '../../src/agent/compact/compact-model.js';
@@ -45,15 +45,7 @@ const requestWithReservation = (
   abort: AbortSignal,
   guard: () => Promise<void>,
   reserve: () => Promise<void>,
-) => {
-  const binaryPath = process.env.HARNESS_BINARY;
-  if (!binaryPath)
-    throw new Error('compact contracts require HARNESS_BINARY from the current production build');
-  return requestNative(value, model, abort, guard, reserve, {
-    binaryPath,
-    ...(process.env.HARNESS_LIBRARY_PATH ? { libraryPath: process.env.HARNESS_LIBRARY_PATH } : {}),
-  });
-};
+) => requestModel(value, model, abort, guard, reserve);
 const requestCompactModel = (
   value: CompactModelInput,
   model: CompactModelTransport,
