@@ -25,6 +25,7 @@ import {
   createIntegrationDatabase,
   seedAdmittedSession,
 } from '../../apps/api/test/integration/setup.js';
+import { hostSmokeCommand } from './host-smoke-fixtures.js';
 
 const database = await createIntegrationDatabase();
 const owner = await seedAdmittedSession(database.pool);
@@ -135,12 +136,13 @@ const upstream = createServer(async (request, response) => {
 const modelOrigin = await listen(upstream);
 process.env.MODEL_PROVIDER_ALLOWED_LOCAL_ORIGINS = modelOrigin;
 process.env.MODEL_PROVIDER_ENCRYPTION_KEY = Buffer.alloc(32).toString('base64');
-const host = Bun.spawn(['/app/host/bin/along-host', '3002'], {
+const host = Bun.spawn(hostSmokeCommand(), {
   env: {
     ...process.env,
     APP_ORIGIN: appOrigin,
     ALONG_LOCAL_MODEL_PROXY_TOKEN: proxyToken,
     ROLE: 'api',
+    PORT: '3002',
     TZDB_VERSION: 'fixture-v1',
     WORKSPACE_REGISTRY_FILE: registry,
     HARNESS_COMPLETION_CAP: '1024',
@@ -430,7 +432,7 @@ try {
   await request(bot, undefined, 401);
   await request(botPath, undefined, 401);
   console.log(
-    'Native product HTTP verified brief, workspaces, memory, Feishu disconnect, office summary, document approval, independent reread and session revocation.',
+    'Product HTTP verified brief, workspaces, memory, Feishu disconnect, office summary, document approval, independent reread and session revocation.',
   );
 } finally {
   if (host.exitCode === null) host.kill('SIGTERM');

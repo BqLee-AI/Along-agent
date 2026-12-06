@@ -9,6 +9,7 @@ import type { AccountService, InvitedAccountService } from '../features/identity
 
 export interface AppDeps {
   pool: Pool | null;
+  readinessPool?: Pool | null;
   resolveActor?: ActorResolver;
   tzdbVersion?: string;
   timeContext?: TimeContext;

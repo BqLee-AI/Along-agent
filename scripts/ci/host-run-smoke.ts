@@ -16,6 +16,7 @@ import { fixtureBotConfig } from '../../apps/api/test/helpers/bot-conversation.j
 import {
   configureNativeSmokeModel,
   createNativeSmokeClient,
+  hostSmokeCommand,
   sendNativeSmokeReply,
 } from './host-smoke-fixtures.js';
 
@@ -124,10 +125,11 @@ try {
     'Native Run proof',
     'native-run',
   );
-  host = Bun.spawn(['/app/host/bin/along-host', '3003'], {
+  host = Bun.spawn(hostSmokeCommand(), {
     env: {
       ...process.env,
       ROLE: 'api',
+      PORT: '3003',
       DATABASE_URL: db.connectionString,
       TZDB_VERSION: 'fixture-v1',
       HARNESS_COMPLETION_CAP: '1024',
@@ -137,7 +139,8 @@ try {
     stderr: 'inherit',
   });
   const root = '/api/v1/conversations';
-  const { get, post } = createNativeSmokeClient('http://127.0.0.1:3003', session, {
+  const base = process.env.ALONG_HOST_TLS_CERT ? 'https://localhost:3003' : 'http://127.0.0.1:3003';
+  const { get, post } = createNativeSmokeClient(base, session, {
     timeoutMs: 20_000,
   });
   const until = async <T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T> => {
@@ -208,6 +211,7 @@ try {
     gates.set(text, gate);
     const response = await send(`${text} scenario`, delegated, conversationId);
     assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type') ?? '', /^text\/event-stream/);
     const path = runPath(
       response.headers.get('x-conversation-id')!,
       response.headers.get('x-run-id')!,
@@ -230,6 +234,9 @@ try {
   }
   const disconnected = await openBlocked('disconnect', false);
   await disconnected.reader.cancel();
+  const healthy = await get('/healthz');
+  assert.equal(healthy.status, 200);
+  assert.deepEqual(await healthy.json(), { status: 'ok' });
   await until(
     async () => json(await get(disconnected.path)),
     (run) => run.status === 'cancelled',
@@ -354,7 +361,7 @@ try {
   ]);
   assert.equal(modelCalls.compact, 3);
   console.log(
-    'native conversation HTTP verified cursor replay, request-bound abort, cancel fencing, approval resume, pause continuation and idle, active and automatic compact',
+    `${base}: public conversation SSE verified cursor replay, request-bound abort, cancel fencing, approval resume, pause continuation and idle, active and automatic compact`,
   );
 } finally {
   for (const gate of gates.values()) gate.release.resolve();

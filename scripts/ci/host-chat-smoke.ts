@@ -16,6 +16,7 @@ import { jsonBody, listen, sendModelSse } from '../../apps/api/test/helpers/harn
 import { consumeThreadStream } from '../../apps/web/src/features/conversations/model/conversation-run.js';
 import { taskAdmission } from '../../apps/web/src/features/conversations/model/task.js';
 import type { ThreadEvent } from '@along/stream-protocol';
+import { hostSmokeCommand } from './host-smoke-fixtures.js';
 
 const database = await createIntegrationDatabase();
 let host: ReturnType<typeof Bun.spawn> | undefined;
@@ -120,10 +121,11 @@ try {
   });
   const base = 'http://127.0.0.1:3002';
   function startHost() {
-    return Bun.spawn(['/app/host/bin/along-host', '3002'], {
+    return Bun.spawn(hostSmokeCommand(), {
       env: {
         ...process.env,
         ROLE: 'all',
+        PORT: '3002',
         TZDB_VERSION: 'fixture-v1',
         HARNESS_COMPLETION_CAP: '1024',
         DATABASE_URL: database.connectionString,
@@ -351,11 +353,9 @@ try {
     assert.ok(performance.now() < until, JSON.stringify(rows));
     await Bun.sleep(500);
   }
-  console.log(
-    'native Worker fired the delegated task and cancelled the other task without delivery',
-  );
+  console.log('Worker fired the delegated task and cancelled the other task without delivery');
   console.log('native Harness completed a delegated reminder with a durable invocation');
-  console.log('native conversation SSE and idempotent replay passed');
+  console.log('Public conversation SSE and idempotent replay passed');
 } finally {
   if (host && host.exitCode === null) await stopHost(host);
   upstream?.closeAllConnections();

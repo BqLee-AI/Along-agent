@@ -1,22 +1,39 @@
 #!/usr/bin/env bash
 set -euo pipefail
-native_image="${1:?supply host-runtime image}"
-baseline_image="${2:?supply release image}"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$root"
+release_image="${1:?usage: host-smoke.sh <local-ts-release> [local-fixed-cangjie-release]}"
+baseline_image="${2:-}"
 token="along-host-$RANDOM-$$"
 net=$token
 pg=$token-pg
-native=$token-native
-baseline=$token-ts
+release=$token-ts
+baseline=$token-cangjie
+scripts=(
+  host-worker-smoke.ts
+  host-chat-smoke.ts
+  host-waiting-followup-smoke.ts
+  host-followup-smoke.ts
+  host-account-smoke.ts
+  host-product-smoke.ts
+)
+docker image inspect --format 'TS release: {{.Id}}' "$release_image"
+if [[ -n "$baseline_image" ]]; then
+  docker image inspect --format 'Fixed Cangjie release: {{.Id}}' "$baseline_image"
+fi
 cleanup() {
   local result=$?
   if ((result != 0)); then
-    docker logs "$native" >&2 || true
+    docker logs "$release" >&2 || true
     docker logs "$baseline" >&2 || true
   fi
-  docker rm -fv "$native" "$baseline" "$pg" >/dev/null 2>&1 || true
+  docker unpause "$pg" >/dev/null 2>&1 || true
+  docker rm -fv "$release" "$baseline" "$pg" >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 network_options=()
 if [[ -n "${ALONG_HOST_SMOKE_SUBNET:-}" ]]; then
   network_options+=(--subnet "$ALONG_HOST_SMOKE_SUBNET")
@@ -29,85 +46,73 @@ for ((i=0; ; i++)); do
   if ((i == 30)); then exit 1; fi
   sleep 1
 done
-for role in native baseline; do
-  if [[ "$role" == native ]]; then image=$native_image; else image=$baseline_image; fi
-  docker run -d --name "${!role}" --network "$net" -e ROLE=api -e TZDB_VERSION=fixture-v1 \
+start_release() {
+  local container=$1 image=$2 cangjie=$3
+  docker run --pull never -d --name "$container" --network "$net" \
+    -e ROLE=api -e TZDB_VERSION=fixture-v1 -e "ALONG_SMOKE_CANGJIE=$cangjie" \
     -e "DATABASE_URL=postgresql://along:along@$pg/along" \
     -e BETTER_AUTH_SECRET=isolated-test-only-host-probe "$image" >/dev/null
-done
-MSYS_NO_PATHCONV=1 docker exec "$native" bun scripts/ci/host-smoke.mjs \
-  http://127.0.0.1:3000 "http://$baseline:3000"
-docker exec "$native" bash -ec '
-  tls=$(mktemp -d)
-  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
-    -addext "subjectAltName=DNS:localhost" -keyout "$tls/key.pem" -out "$tls/cert.pem" >/dev/null 2>&1
-  ALONG_HOST_TLS_CERT="$tls/cert.pem" ALONG_HOST_TLS_KEY="$tls/key.pem" /app/host/bin/along-host 3001 &
-  pid=$!
-  trap "rm -rf \"$tls\"" EXIT
-  for ((i=0; i<25; i++)); do
-    if (echo >/dev/tcp/127.0.0.1/3001) 2>/dev/null; then break; fi
-    sleep .2
+}
+
+probe() {
+  docker exec "$1" bun scripts/ci/host-smoke.mjs http://127.0.0.1:3000 "${2:-http}"
+}
+
+suite() {
+  local container=$1
+  probe "$container"
+  docker exec "$container" bash -ec '
+    tls=$(mktemp -d)
+    trap "rm -rf \"$tls\"" EXIT
+    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+      -addext "subjectAltName=DNS:localhost" -keyout "$tls/key.pem" -out "$tls/cert.pem" >/dev/null 2>&1
+    export ALONG_HOST_TLS_CERT="$tls/cert.pem" ALONG_HOST_TLS_KEY="$tls/key.pem"
+    export NODE_EXTRA_CA_CERTS="$tls/cert.pem"
+    command=(bun --no-env-file apps/api/dist/main.js)
+    if [[ "$ALONG_SMOKE_CANGJIE" == 1 ]]; then command=(/app/host/bin/along-host); fi
+    PORT=3001 "${command[@]}" &
+    pid=$!
+    result=0
+    bun scripts/ci/host-smoke.mjs https://localhost:3001 || result=$?
+    kill -TERM "$pid"
+    wait "$pid"
+    test "$result" = 0
+    bun scripts/ci/host-run-smoke.ts
+  '
+  for script in "${scripts[@]}"; do
+    if [[ "$script" == host-followup-smoke.ts ]]; then
+      docker exec "$container" bun "scripts/ci/$script" --batch
+    fi
+    docker exec "$container" bun "scripts/ci/$script"
   done
-  result=0
-  NODE_EXTRA_CA_CERTS="$tls/cert.pem" bun scripts/ci/host-smoke.mjs \
-    https://localhost:3001 "$1" || result=$?
-  kill -TERM "$pid"
-  wait "$pid"
-  exit "$result"
-' _ "http://$baseline:3000"
-docker exec "$native" bun scripts/ci/host-worker-smoke.ts
-docker exec "$native" bun scripts/ci/host-chat-smoke.ts
-docker exec "$native" bun scripts/ci/host-run-smoke.ts
-docker exec "$native" bun scripts/ci/host-waiting-followup-smoke.ts
-docker exec "$native" bun scripts/ci/host-followup-smoke.ts --batch
-docker exec "$native" bun scripts/ci/host-followup-smoke.ts
-docker exec "$native" bun scripts/ci/host-account-smoke.ts
-docker exec "$native" bun scripts/ci/host-product-smoke.ts
+}
+
+start_release "$release" "$release_image" 0
+suite "$release"
+
+# Fail a real dependency without pausing or inspecting any process in the API container.
+probe "$release" ready
+docker pause "$pg" >/dev/null
+probe "$release" database-paused
+docker unpause "$pg" >/dev/null
+probe "$release" ready
+printf '%s\n' 'Readiness recovered after PostgreSQL resumed.'
+
+consumers=("$release")
+if [[ -n "$baseline_image" ]]; then
+  start_release "$baseline" "$baseline_image" 1
+  # Apply the same black-box assertions without rebuilding or changing the fixed runtime.
+  for script in "${scripts[@]}" host-smoke.mjs host-smoke-fixtures.ts host-run-smoke.ts; do
+    docker cp "scripts/ci/$script" "$baseline:/app/scripts/ci/$script"
+  done
+  suite "$baseline"
+  consumers+=("$baseline")
+fi
+
 docker stop -t 5 "$pg" >/dev/null
-MSYS_NO_PATHCONV=1 docker exec "$native" bun -e '
-  const response = await fetch("http://127.0.0.1:3000/readyz", { signal: AbortSignal.timeout(5000) });
-  if (response.status !== 503 || (await response.json()).reason !== "NOT_READY") process.exit(1);
-'
-docker exec "$native" bun -e '
-  const { readdirSync, readFileSync } = await import("node:fs");
-  const childCommand = "/app/apps/api/dist/bin/host-readiness.js";
-  const pid = readdirSync("/proc").find((entry) => {
-    if (!/^\d+$/.test(entry)) return false;
-    try {
-      return readFileSync(`/proc/${entry}/cmdline`, "utf8").split("\0").includes(childCommand);
-    } catch {
-      return false;
-    }
-  });
-  if (!pid) throw Error("capability process missing");
-  process.kill(Number(pid), "SIGSTOP");
-  try {
-    const stream = await fetch("http://127.0.0.1:3000/readyz/events", {
-      signal: AbortSignal.timeout(1800)
-    });
-    const reader = stream.body.getReader();
-    const { value } = await reader.read();
-    if (new TextDecoder().decode(value) !== ": readiness\n\n") throw Error("missing SSE heartbeat");
-    await reader.cancel();
-    const health = await fetch("http://127.0.0.1:3000/healthz", {
-      signal: AbortSignal.timeout(1800)
-    });
-    if (!health.ok) throw Error("host did not serve health after SSE disconnect");
-  } catch (error) {
-    process.kill(Number(pid), "SIGCONT");
-    throw error;
-  }
-  try {
-    const started = performance.now();
-    const response = await fetch("http://127.0.0.1:3000/readyz", { signal: AbortSignal.timeout(5000) });
-    const elapsed = performance.now() - started;
-    if (response.status !== 503 || elapsed < 2000 || (await response.json()).reason !== "NOT_READY") {
-      throw Error(`unexpected readiness timeout: ${response.status} in ${elapsed} ms`);
-    }
-  } finally {
-    process.kill(Number(pid), "SIGCONT");
-  }
-'
-docker stop -t 5 "$native" >/dev/null
-test "$(docker inspect "$native" --format '{{.State.ExitCode}}')" = 0
-printf '%s\n' 'Dependency failure, capability timeout and SIGTERM passed.'
+for container in "${consumers[@]}"; do
+  probe "$container" database-stopped
+  docker stop -t 7 "$container" >/dev/null
+  test "$(docker inspect "$container" --format '{{.State.ExitCode}}')" = 0
+  printf '%s: dependency failure and clean SIGTERM passed.\n' "$container"
+done

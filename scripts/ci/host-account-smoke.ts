@@ -9,6 +9,7 @@ import {
   loadIdentityKeyring,
   openIdentity,
 } from '../../apps/api/src/features/identity/security/email-security.js';
+import { hostSmokeCommand } from './host-smoke-fixtures.js';
 
 const origin = 'http://localhost:3000';
 const password = 'synthetic account smoke password';
@@ -17,7 +18,7 @@ const credential = 'synthetic-provider-credential-must-stay-private';
 const proxy = 'ab'.repeat(32);
 const requestId = 'host-account-smoke';
 const database = await createIntegrationDatabase();
-const port = process.argv[2] === 'legacy' ? '3098' : '3097';
+const port = '3097';
 const base = `http://127.0.0.1:${port}/api/v1`;
 const external = Object.values(networkInterfaces())
   .flat()
@@ -28,27 +29,24 @@ process.env.API_BASE = webBase;
 process.env.ALONG_LOCAL_MODEL_PROXY_TOKEN = proxy;
 // The Next route reads API_BASE at module initialization, after the test chooses its listener.
 const web = await import('../../apps/web/src/app/api/[...path]/route.js');
-const child = Bun.spawn(
-  process.argv[2] === 'legacy' ? ['bun', 'apps/api/dist/main.js'] : ['/app/host/bin/along-host'],
-  {
-    env: {
-      ...process.env,
-      PORT: port,
-      ROLE: 'api',
-      TZDB_VERSION: 'fixture-v1',
-      DATABASE_URL: database.connectionString,
-      APP_ORIGIN: origin,
-      BETTER_AUTH_SECRET: 'synthetic account smoke signing secret',
-      IDENTITY_MAIL_PROVIDER: 'resend',
-      IDENTITY_MAIL_FROM: 'smoke@example.test',
-      IDENTITY_MAIL_API_KEY: 'synthetic-mail-never-submitted',
-      MODEL_PROVIDER_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'),
-      ALONG_LOCAL_MODEL_PROXY_TOKEN: proxy,
-    },
-    stdout: 'pipe',
-    stderr: 'pipe',
+const child = Bun.spawn(hostSmokeCommand(), {
+  env: {
+    ...process.env,
+    PORT: port,
+    ROLE: 'api',
+    TZDB_VERSION: 'fixture-v1',
+    DATABASE_URL: database.connectionString,
+    APP_ORIGIN: origin,
+    BETTER_AUTH_SECRET: 'synthetic account smoke signing secret',
+    IDENTITY_MAIL_PROVIDER: 'resend',
+    IDENTITY_MAIL_FROM: 'smoke@example.test',
+    IDENTITY_MAIL_API_KEY: 'synthetic-mail-never-submitted',
+    MODEL_PROVIDER_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'),
+    ALONG_LOCAL_MODEL_PROXY_TOKEN: proxy,
   },
-);
+  stdout: 'pipe',
+  stderr: 'pipe',
+});
 const output = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
 
 type Session = { cookie: string; csrf: string };

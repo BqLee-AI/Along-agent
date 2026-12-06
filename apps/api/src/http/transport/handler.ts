@@ -11,14 +11,19 @@ import { closeUnreadRequest } from './unread-upload.js';
 
 export function createRequestHandler(deps: AppDeps) {
   const app = createApp(deps);
-  return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+  return async (req: IncomingMessage, res: ServerResponse, onRead?: () => void): Promise<void> => {
     const abort = new AbortController();
     const onClose = () => abort.abort();
     res.once('close', onClose);
     if (res.destroyed) abort.abort();
     try {
       req.headers['x-request-id'] = requestIdOf(req);
-      const request = toWebRequest(req, new URL(req.url ?? '/', 'http://localhost'), abort.signal);
+      const request = toWebRequest(
+        req,
+        new URL(req.url ?? '/', 'http://localhost'),
+        abort.signal,
+        onRead,
+      );
       attachConnection(request, {
         remoteAddress: req.socket.remoteAddress ?? null,
         localAddress: req.socket.localAddress ?? null,

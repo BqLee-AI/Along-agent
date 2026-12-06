@@ -72,7 +72,7 @@ ENV HARNESS_LIBRARY_PATH=/app/harness/lib
 ENV ROLE=all
 ENV PORT=3000
 EXPOSE 3000
-CMD ["bun", "apps/api/dist/main.js"]
+CMD ["sh", "/app/infra/docker/container-start.sh", "bun", "--no-env-file", "apps/api/dist/main.js"]
 
 FROM api-runtime AS host-runtime
 COPY --from=host-native /out/ /app/host/
@@ -80,6 +80,6 @@ COPY --from=host-native /out/ /app/host/
 RUN ln -s /usr/lib/x86_64-linux-gnu/libssl.so.3 /app/host/lib/libssl.so \
     && rm /app/apps/api/dist/main.js
 ENV LD_LIBRARY_PATH=/app/host/lib
-CMD ["sh", "/app/apps/host/container-start.sh"]
+CMD ["sh", "/app/infra/docker/container-start.sh", "/app/host/bin/along-host"]
 
-FROM host-runtime AS release
+FROM api-runtime AS release
