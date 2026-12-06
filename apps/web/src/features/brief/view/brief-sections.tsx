@@ -34,11 +34,11 @@ export function BriefSections({ workspace }: { workspace: TodayWorkspace }) {
         <div className="mb-3 flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-4">
             <SectionIcon icon={CalendarDays} className="size-9" />
-            <h2 className="text-sm font-semibold">
+            <h2 className="type-title-md">
               <time className="block tabular-nums" dateTime={brief.date}>
                 {brief.date}
               </time>
-              <span className="block text-xs font-normal text-secondary-foreground">
+              <span className="type-body-sm block text-secondary-foreground">
                 {brief.timezone_id}
               </span>
             </h2>
@@ -75,14 +75,11 @@ export function BriefSections({ workspace }: { workspace: TodayWorkspace }) {
         <section key={id} aria-labelledby={`brief-${id}`} className="min-w-0">
           <div className="mb-3 flex items-center justify-between gap-3">
             <div className="flex min-w-0 items-baseline gap-2">
-              <h2
-                id={`brief-${id}`}
-                className="shrink-0 text-sm leading-5 font-semibold whitespace-nowrap"
-              >
+              <h2 id={`brief-${id}`} className="type-title-md shrink-0 whitespace-nowrap">
                 {title}
               </h2>
               {id === 'approvals' && (
-                <span className="text-xs text-muted-foreground tabular-nums">
+                <span className="type-body-sm text-muted-foreground tabular-nums">
                   {brief.summary.pending_count}
                 </span>
               )}
@@ -106,19 +103,17 @@ export function BriefSections({ workspace }: { workspace: TodayWorkspace }) {
                       {item.href ? (
                         <Link
                           href={item.href}
-                          className="min-w-0 text-sm leading-5 font-medium hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring max-lg:inline-flex max-lg:min-h-11 max-lg:items-center"
+                          className="type-title-sm min-w-0 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring max-lg:inline-flex max-lg:min-h-11 max-lg:items-center"
                         >
                           {item.title}
                         </Link>
                       ) : (
-                        <p className="text-sm leading-5 font-medium">{item.title}</p>
+                        <p className="type-title-sm">{item.title}</p>
                       )}
                       {item.status && <Badge variant="glass">{item.status}</Badge>}
                     </div>
                     {item.time && (
-                      <p className="font-mono text-[13px] leading-5 text-muted-foreground tabular-nums">
-                        {item.time}
-                      </p>
+                      <p className="type-body-sm text-muted-foreground tabular-nums">{item.time}</p>
                     )}
                   </div>
                   {item.warning && <p className={`mt-1 ${helperClass}`}>{item.warning}</p>}

@@ -294,7 +294,11 @@ describe('Bot navigation and settings over the Web proxy', () => {
 
   it('refreshes same-Bot history and keeps the workspace and chat lists in sync across navigation', async () => {
     const profile = `/profile?bot_id=${a}&conversation_id=${cid}`;
-    const browser = new Window({ url: `${base}${profile}` });
+    // This DOM test exercises navigation and data, not Happy DOM's animation simulation.
+    const browser = new Window({
+      url: `${base}${profile}`,
+      settings: { device: { prefersReducedMotion: 'reduce' } },
+    });
     // Model a browser with the Navigation API so the shell does not install its
     // document-lifetime history shim in this disposable test window.
     Object.defineProperty(browser, 'navigation', { value: new browser.EventTarget() });
@@ -466,7 +470,12 @@ describe('Bot navigation and settings over the Web proxy', () => {
       const composer = container.querySelector<HTMLTextAreaElement>('#task-message')!;
       const draft = '不应因列表更新而丢失的草稿';
       await typeInto(composer, draft);
-      await click('编辑 Bot');
+      await click('新建 Bot');
+      expect(document.querySelector('[role="dialog"] input[id$="-name"]')).not.toBeNull();
+      await click('取消');
+      expect(listReads).toBe(1);
+      expect(navigations).toEqual([]);
+      await click(`编辑 ${bot.config.name}`);
       const name = document.querySelector<HTMLInputElement>(
         '[data-testid="bot-settings-panel"] input[id$="-name"]',
       )!;
@@ -481,6 +490,7 @@ describe('Bot navigation and settings over the Web proxy', () => {
         expect(link?.querySelector('img')).toBeNull();
       }
       expect(container.querySelector('#task-message')).toBe(composer);
+      expect(composer.getAttribute('aria-label')).toBe('发给 Alpha renamed 的消息');
       expect(composer.value).toBe(draft);
       expect(navigations).toEqual([]);
 

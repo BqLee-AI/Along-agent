@@ -5,22 +5,18 @@ import type { FormEvent, ReactNode } from 'react';
 import { CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT } from '@along/contracts';
 import {
   Bell,
-  Bot,
   Brain,
   ChevronRight,
   ClipboardList,
-  Cpu,
   FileText,
   FolderOpen,
   Globe,
   History,
-  Image,
   ListChecks,
   Plus,
   Save,
   Shield,
   SlidersHorizontal,
-  UserRound,
   type LucideIcon,
 } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
@@ -127,6 +123,9 @@ const toolGroups = [
 const knownToolIds = new Set(toolGroups.flatMap(({ options }) => options.map(({ id }) => id)));
 
 const sectionIconClass = 'size-4 shrink-0 text-brand-ink';
+const fieldTitle = 'type-label-md';
+const fieldDescription = 'type-body-sm text-muted-foreground [overflow-wrap:anywhere]';
+const groupTitle = 'type-title-md border-t border-separator pt-4';
 
 function PermissionSection({
   title,
@@ -213,7 +212,7 @@ function ScopeChoices({
               </span>
             </label>
             {description ? (
-              <p id={descriptionId} className="px-2 pb-2 text-xs leading-5 text-muted-foreground">
+              <p id={descriptionId} className={`${fieldDescription} px-2 pb-2`}>
                 {description}
               </p>
             ) : null}
@@ -226,10 +225,12 @@ function ScopeChoices({
 
 export function PersonalBotSettings({
   bot,
+  inDialog = Boolean(bot),
   onClose,
   onSaved,
 }: {
   bot: PersonalBot | null;
+  inDialog?: boolean;
   onClose: () => void;
   onSaved: (bot: PersonalBot) => void;
 }) {
@@ -353,7 +354,7 @@ export function PersonalBotSettings({
   const missingSkills = assignedSkills.filter((id) => !skillOptions.some((item) => item.id === id));
   const form = (
     <>
-      <div className="flex min-h-0 flex-1 flex-col gap-4">
+      <div className="flex min-h-0 flex-1 flex-col gap-3">
         {loading ? (
           <p role="status" className="text-sm text-muted-foreground">
             正在读取 Bot 设置…
@@ -368,18 +369,17 @@ export function PersonalBotSettings({
         ) : null}
         <form
           id={formId}
-          className="min-h-0 space-y-5 overflow-y-auto overscroll-contain px-1 py-2"
+          className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-1 py-2"
           onSubmit={(event) => void submit(event)}
         >
           <fieldset
             disabled={saving || Boolean(botId && !base)}
             hidden={Boolean(botId && !base)}
-            className="min-w-0 space-y-5"
+            className="min-w-0 space-y-4"
           >
+            <h3 className="type-title-md">基本资料</h3>
             <Field>
-              <p className="flex items-center gap-2 text-sm font-medium">
-                <Image className={sectionIconClass} aria-hidden="true" /> 头像
-              </p>
+              <p className={fieldTitle}>头像</p>
               <div className="flex min-w-0 items-center gap-2">
                 <BotAvatar id={botId ?? ''} avatar={draft.avatar} className="size-11" />
                 <AvatarPicker
@@ -393,14 +393,14 @@ export function PersonalBotSettings({
                 />
               </div>
               {avatarError ? (
-                <p role="alert" className="text-sm text-destructive">
+                <p role="alert" className="text-xs leading-5 text-destructive">
                   {avatarError}
                 </p>
               ) : null}
             </Field>
             <Field>
-              <Field.Label htmlFor={`${formId}-name`} className="flex items-center gap-2">
-                <Bot className={sectionIconClass} aria-hidden="true" /> 名称
+              <Field.Label htmlFor={`${formId}-name`} className={fieldTitle}>
+                名称
               </Field.Label>
               <Input
                 id={`${formId}-name`}
@@ -410,16 +410,29 @@ export function PersonalBotSettings({
                 onChange={(event) => setValue('name', event.target.value)}
               />
             </Field>
+            <Field>
+              <Field.Label htmlFor={`${formId}-introduction`} className={fieldTitle}>
+                简介
+              </Field.Label>
+              <Textarea
+                id={`${formId}-introduction`}
+                className="w-full"
+                maxLength={2000}
+                rows={2}
+                value={draft.introduction}
+                onChange={(event) => setValue('introduction', event.target.value)}
+              />
+            </Field>
+            <h3 className={groupTitle}>角色与模型</h3>
             {(
               [
-                ['introduction', '简介', 2000, 2, FileText],
-                ['role', '角色说明', 4000, 2, UserRound],
-                ['instructions', '行为指令', 16000, 3, ClipboardList],
+                ['role', '角色说明', 4000, 2],
+                ['instructions', '行为指令', 16000, 3],
               ] as const
-            ).map(([field, label, maxLength, rows, Icon]) => (
+            ).map(([field, label, maxLength, rows]) => (
               <Field key={field}>
-                <Field.Label htmlFor={`${formId}-${field}`} className="flex items-center gap-2">
-                  <Icon className={sectionIconClass} aria-hidden="true" /> {label}
+                <Field.Label htmlFor={`${formId}-${field}`} className={fieldTitle}>
+                  {label}
                 </Field.Label>
                 <Textarea
                   id={`${formId}-${field}`}
@@ -432,8 +445,8 @@ export function PersonalBotSettings({
               </Field>
             ))}
             <Field>
-              <Field.Label id={`${formId}-model-label`} className="flex items-center gap-2">
-                <Cpu className={sectionIconClass} aria-hidden="true" /> 模型
+              <Field.Label id={`${formId}-model-label`} className={fieldTitle}>
+                模型
               </Field.Label>
               <Select
                 value={modelValue}
@@ -463,7 +476,7 @@ export function PersonalBotSettings({
                 </Select.Content>
               </Select>
               {!modelValue && catalog.state === 'ready' ? (
-                <Field.Description>
+                <Field.Description className={fieldDescription}>
                   {catalog.snapshot.default_selection
                     ? `当前默认模型为 ${catalog.snapshot.default_selection.model_id}。`
                     : '账户还未设置默认模型。可以先创建 Bot，配置模型后再发送消息。'}
@@ -487,12 +500,13 @@ export function PersonalBotSettings({
                 </ErrorNotice>
               ) : null}
             </Field>
+            <h3 className={groupTitle}>权限与技能</h3>
             <PermissionSection
               title="高级权限"
               Icon={Shield}
               count={draft.tool_ids.length + draft.workspace_ids.length - legacyWebSearchCount}
             >
-              <p className="px-2 py-1 text-xs text-muted-foreground">
+              <p className={`${fieldDescription} px-2 py-1`}>
                 默认未授权工具和资料。启用后仍受账户权限限制。
               </p>
               {toolGroups.map(({ title, Icon, options }) => (
@@ -583,7 +597,7 @@ export function PersonalBotSettings({
               count={assignedSkills.length}
               countLabel="已分配"
             >
-              <p className="px-2 py-1 text-xs text-muted-foreground">
+              <p className={`${fieldDescription} px-2 py-1`}>
                 分配后，可在对话中为单条消息选用。技能是文本指令，不授予工具或资料权限。
               </p>
               <ScopeChoices
@@ -612,43 +626,52 @@ export function PersonalBotSettings({
               <ReadControls state={skills.state} read={skills.read} label="技能" compact />
             </PermissionSection>
           </fieldset>
+        </form>
+        <div className="shrink-0 space-y-3 border-t border-separator pt-3">
           {error ? (
             <ErrorNotice message={error}>
               {botId ? (
-                <Button type="button" variant="glass" color="default" onClick={reload}>
+                <Button type="button" variant="clear" color="default" onClick={reload}>
                   放弃未保存的修改并重新读取
                 </Button>
               ) : null}
             </ErrorNotice>
           ) : null}
-        </form>
-        <div className="flex shrink-0 justify-end gap-2">
-          <Button type="button" variant="glass" color="default" disabled={saving} onClick={onClose}>
-            取消
-          </Button>
-          <Button
-            type="submit"
-            form={formId}
-            color="primary"
-            disabled={saving || preparingAvatar || Boolean(botId && !base) || !draft.name.trim()}
-          >
-            {bot ? (
-              <Save className="size-4" aria-hidden="true" />
-            ) : (
-              <Plus className="size-4" aria-hidden="true" />
-            )}
-            {saving ? '正在保存…' : bot ? '保存设置' : '创建 Bot'}
-          </Button>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button
+              type="button"
+              variant="clear"
+              color="default"
+              disabled={saving}
+              onClick={onClose}
+            >
+              取消
+            </Button>
+            <Button
+              type="submit"
+              form={formId}
+              variant="solid"
+              className="along-primary-action"
+              disabled={saving || preparingAvatar || Boolean(botId && !base) || !draft.name.trim()}
+            >
+              {bot ? (
+                <Save className="size-4" aria-hidden="true" />
+              ) : (
+                <Plus className="size-4" aria-hidden="true" />
+              )}
+              {saving ? '正在保存…' : bot ? '保存设置' : '创建 Bot'}
+            </Button>
+          </div>
         </div>
       </div>
     </>
   );
 
-  if (!bot) {
+  if (!inDialog) {
     return (
       <section
         aria-labelledby={`${formId}-title`}
-        className="flex min-h-0 flex-1 flex-col gap-3 border-t border-separator p-3"
+        className="flex min-h-0 flex-1 flex-col gap-3 border-t border-separator bg-surface p-3"
       >
         <div className="shrink-0">
           <h2 id={`${formId}-title`} className="font-semibold">
@@ -674,8 +697,10 @@ export function PersonalBotSettings({
         className="flex max-h-[85dvh] max-w-xl flex-col overflow-hidden"
       >
         <Dialog.Header className="shrink-0">
-          <Dialog.Title>{bot.config.name} · Bot 设置</Dialog.Title>
-          <Dialog.Description>修改此 Bot 的角色、模型和可用范围。</Dialog.Description>
+          <Dialog.Title>{bot ? `${bot.config.name} · Bot 设置` : '创建 Bot'}</Dialog.Title>
+          <Dialog.Description>
+            {bot ? '修改此 Bot 的角色、模型和可用范围。' : '通用助理配置已填好，可直接创建。'}
+          </Dialog.Description>
         </Dialog.Header>
         {form}
       </Dialog.Content>

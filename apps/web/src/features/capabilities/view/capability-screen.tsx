@@ -18,13 +18,13 @@ export function CapabilityScreen({ capability }: { capability: Capability }) {
     <div className="w-full min-w-0" data-testid="capability-page">
       <PageHeading title={page.title} />
       <section
-        className="flex min-w-0 flex-wrap items-center gap-3 rounded-xl border border-separator bg-muted px-4 py-3"
+        className="along-settings-surface flex flex-wrap items-center gap-3 px-4 py-3"
         aria-label="开放状态"
       >
         <span className="grid size-9 shrink-0 place-items-center rounded-control bg-foreground/5">
           <Icon className="size-4" strokeWidth={1.5} aria-hidden="true" />
         </span>
-        <p className="min-w-0 flex-1 text-sm text-muted-foreground">{page.boundary}</p>
+        <p className="type-body-md min-w-0 flex-1 text-muted-foreground">{page.boundary}</p>
         {page.related.length ? (
           <nav aria-label="相关入口" className="flex flex-wrap gap-2">
             {page.related.map((link) => (

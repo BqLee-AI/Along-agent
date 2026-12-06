@@ -102,15 +102,15 @@ export default function ConversationPane({
         <div
           ref={scroll.viewport}
           onScroll={scroll.onScroll}
-          className="h-full overflow-y-auto overscroll-contain px-4 sm:px-6"
+          className="h-full overflow-y-auto overscroll-contain px-3 sm:px-6"
           data-testid="chat-scroll"
         >
           <div
             ref={scroll.content}
-            className="mx-auto flex min-h-full w-full max-w-[720px] flex-col gap-8 pt-6 pb-8"
+            className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-8 pt-6 pb-8 sm:pt-10 sm:pb-12"
           >
             <section
-              className="min-w-0 flex-1 space-y-8 text-sm leading-6"
+              className="min-w-0 flex-1 space-y-8 text-sm leading-6 sm:space-y-10"
               aria-label="会话消息"
               aria-busy={task.reading}
             >
@@ -120,14 +120,14 @@ export default function ConversationPane({
               !task.reading &&
               !task.readError ? (
                 <div
-                  className="relative flex min-h-[min(56dvh,520px)] flex-col items-center justify-center gap-6 py-10 text-center"
+                  className="flex min-h-[min(48dvh,440px)] flex-col items-center justify-center gap-4 py-8 text-center"
                   data-testid="chat-greeting"
                 >
-                  <h2 className="relative text-2xl leading-8 font-semibold tracking-tight">
+                  <h2 className="type-headline-md sm:type-headline-lg">
                     与 {bot.config.name} 开始对话
                   </h2>
                   {bot.config.introduction ? (
-                    <p className="whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
+                    <p className="max-w-md whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
                       {bot.config.introduction}
                     </p>
                   ) : null}
@@ -200,10 +200,10 @@ export default function ConversationPane({
         ) : null}
       </div>
       <div
-        className="shrink-0 px-3 pt-0 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4"
+        className="shrink-0 px-3 pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6"
         data-testid="composer-dock"
       >
-        <fieldset className="mx-auto w-full max-w-[720px]" disabled={creatingConversation}>
+        <fieldset className="mx-auto w-full max-w-2xl" disabled={creatingConversation}>
           {task.pendingNewsEditionId ? (
             <div className="mb-2 px-2 text-sm text-secondary-foreground">
               首条消息将附上

@@ -527,6 +527,29 @@ describe('durable goal result consumer', () => {
     expect(markup).toBe('');
   });
 
+  it('leaves no run-details block under ordinary chat replies during refresh', () => {
+    const selected = { conversationId: cid, runId: rid };
+    const chat = { ...run, goal_result: undefined };
+    for (const current of [null, { ...chat, status: 'running' as const }, chat]) {
+      const task = composerTask({ selected, run: current, reading: true, liveReply: true });
+      expect(renderToStaticMarkup(createElement(RunStatusPanel, { task }))).toBe('');
+    }
+
+    const task = composerTask({
+      selected,
+      run: { ...chat, status: 'running' },
+      readError: '事件连接中断',
+    });
+    expect(renderToStaticMarkup(createElement(RunStatusPanel, { task }))).toContain('读取最新状态');
+    const otherTab = composerTask({
+      selected,
+      run: { ...chat, status: 'running', execution_lifecycle: 'request-bound' },
+    });
+    expect(
+      renderToStaticMarkup(createElement(TaskComposer, { botName: 'Bot', task: otherTab })),
+    ).toContain('读取最新状态');
+  });
+
   it('renders user pause controls separately from approval resume without executing actions', () => {
     let actions = 0;
     const selected = { conversationId: cid, runId: rid };
@@ -645,7 +668,7 @@ describe('durable goal result consumer', () => {
     expect(unavailable).toContain('<strong>Accepted setting remains saved.</strong>');
   });
 
-  it('offers pause and stop independently while the selected run supports a user pause', () => {
+  it('uses one composer action: pause when supported, otherwise stop', () => {
     const task = composerTask({
       selected: { conversationId: cid, runId: rid },
       run: { ...run, status: 'running', can_pause: true, goal_result: undefined },
@@ -654,15 +677,40 @@ describe('durable goal result consumer', () => {
       '运行暂停控制',
     );
     const composer = renderToStaticMarkup(createElement(TaskComposer, { botName, task }));
-    expect(composer).toContain('aria-label="暂停此运行"');
-    const unavailable = composerTask({
-      selected: task.selected,
-      run: { ...run, status: 'running', can_pause: false, goal_result: undefined },
-    });
-    expect(
-      renderToStaticMarkup(createElement(TaskComposer, { botName, task: unavailable })),
-    ).not.toContain('aria-label="暂停此运行"');
-    expect(openingTag(composer, 'stop-reply')).not.toMatch(/\sdisabled(?:=|[\s>])/);
+    expect(openingTag(composer, 'pause-reply')).toContain('aria-label="暂停此运行"');
+    expect(composer).not.toContain('data-testid="stop-reply"');
+    expect(composer).not.toContain('停止此运行');
+    for (const recovery of [{ pauseBusy: true }, { error: '暂停未确认' }]) {
+      const markup = renderToStaticMarkup(
+        createElement(TaskComposer, { botName, task: { ...task, ...recovery } }),
+      );
+      expect(markup).toContain('停止此运行');
+      expect(markup).not.toContain('data-testid="stop-reply"');
+    }
+    const pending = renderToStaticMarkup(
+      createElement(TaskComposer, {
+        botName,
+        task: {
+          ...task,
+          run: {
+            ...run,
+            status: 'running',
+            can_pause: false,
+            pause: { pause_id: rid, status: 'pending', reason: 'user', purpose: 'none' },
+          },
+        },
+      }),
+    );
+    expect(openingTag(pending, 'pause-reply')).toMatch(/\sdisabled(?:=|[\s>])/);
+    expect(pending).not.toContain('data-testid="stop-reply"');
+    const unavailable = renderToStaticMarkup(
+      createElement(TaskComposer, {
+        botName,
+        task: { ...task, run: { ...run, status: 'running', can_pause: false } },
+      }),
+    );
+    expect(unavailable).not.toContain('data-testid="pause-reply"');
+    expect(openingTag(unavailable, 'stop-reply')).not.toMatch(/\sdisabled(?:=|[\s>])/);
     expect(composer).not.toContain('task-send-reason');
 
     const paused = { ...task, run: { ...run, status: 'paused' as const, goal_result: undefined } };

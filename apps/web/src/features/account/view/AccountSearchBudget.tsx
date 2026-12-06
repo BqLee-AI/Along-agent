@@ -225,10 +225,10 @@ export function AccountSearchBudget({ csrfToken }: { csrfToken: string }) {
     <div className="space-y-4">
       <section
         aria-labelledby="search-budget-personal"
-        className="space-y-3 rounded-xl border border-separator bg-foreground/5 p-4 text-sm"
+        className="along-settings-surface type-body-md space-y-3 p-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 id="search-budget-personal" className="font-semibold">
+          <h2 id="search-budget-personal" className="type-title-md">
             我的用量
           </h2>
           <Button
@@ -282,9 +282,9 @@ export function AccountSearchBudget({ csrfToken }: { csrfToken: string }) {
       {dailyUsage ? (
         <section
           aria-labelledby="search-usage-history"
-          className="space-y-3 rounded-xl border border-separator bg-foreground/5 p-4 text-sm"
+          className="along-settings-surface type-body-md space-y-3 p-4"
         >
-          <h2 id="search-usage-history" className="font-semibold">
+          <h2 id="search-usage-history" className="type-title-md">
             最近 7 天
           </h2>
           <table aria-labelledby="search-usage-history" className="w-full text-left tabular-nums">

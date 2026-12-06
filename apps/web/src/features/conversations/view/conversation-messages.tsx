@@ -20,7 +20,7 @@ import { CopyReplyButton } from './copy-reply-button';
 
 const messageLayoutClass = 'flex-row items-start gap-2 sm:gap-3';
 const avatarClass = 'size-7 sm:size-8';
-const bubbleClass = 'min-w-0 text-sm leading-6 [overflow-wrap:anywhere]';
+const bubbleClass = 'type-body-md min-w-0 [overflow-wrap:anywhere] sm:type-body-lg';
 const userBubbleClass = `${bubbleClass} self-start! rounded-xl! bg-(--along-user-bubble)!`;
 const assistantBubbleClass = `${bubbleClass} bg-transparent! px-0!`;
 

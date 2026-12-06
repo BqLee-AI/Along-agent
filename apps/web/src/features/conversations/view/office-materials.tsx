@@ -35,11 +35,11 @@ function download(filename: string, type: string, text: string) {
 
 export function OfficeMaterials() {
   return (
-    <Accordion>
+    <Accordion className="along-settings-surface">
       <Accordion.Item value="office-materials">
         <Accordion.Header>
-          <Accordion.Trigger className="px-4 py-3 [&>svg]:hidden">
-            <span className="flex items-center gap-3">
+          <Accordion.Trigger className="type-title-sm px-4 py-3">
+            <span className="flex min-w-0 items-center gap-3">
               <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-secondary-foreground">
                 <ClipboardList className="size-4" aria-hidden="true" />
               </span>

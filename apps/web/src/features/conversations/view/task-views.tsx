@@ -188,6 +188,23 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
     run.status !== 'paused' &&
     (run.can_resume || (run.execution_lifecycle !== 'server-owned' && task.retryResume)),
   );
+  const paused = run?.status === 'paused' || run?.pause?.status === 'pending';
+  const showDetails =
+    waiting ||
+    resumable ||
+    paused ||
+    effectsUnknown ||
+    run?.status === 'failed' ||
+    run?.status === 'cancelled' ||
+    Boolean(run?.workspace || run?.workspaces?.length || task.readError || task.error);
+  if (
+    !showDetails &&
+    !goalResult &&
+    !run?.document_effects?.length &&
+    !run?.created_reminders?.length
+  )
+    return null;
+
   return (
     <section
       aria-label="此次运行事实"
@@ -280,7 +297,7 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
           </ul>
         </>
       ) : null}
-      {run && (run.status === 'paused' || run.pause?.status === 'pending') ? (
+      {run && paused ? (
         <section className="space-y-3 border-y border-separator py-4" aria-label="运行暂停控制">
           <p role="status" aria-live="polite" className="font-medium">
             {run.status === 'paused' ? '运行已暂停' : '已请求暂停，正在等待安全点'}
@@ -392,11 +409,7 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
           ) : null}
         </section>
       ) : null}
-      {!waiting &&
-      !resumable &&
-      !effectsUnknown &&
-      !run?.workspace &&
-      (task.streaming || run?.status === 'done') ? null : (
+      {showDetails ? (
         <details id="run-facts" className="py-1" data-testid="run-facts">
           <summary className="along-control min-h-8 max-lg:min-h-11 cursor-pointer content-center text-[13px] text-muted-foreground hover:text-foreground">
             {task.streaming ? '正在回复' : run ? runStatusLabel[run.status] : '运行状态尚未确认'} ·
@@ -474,7 +487,7 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
             </div>
           </div>
         </details>
-      )}
+      ) : null}
     </section>
   );
 }
@@ -493,7 +506,24 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
   const allowed = command
     ? task.compactAvailable
     : task.eligibility.allowed && !(task.ambiguousProposal && !task.foldChoice);
-  const canStop = task.streaming || task.run?.status === 'running';
+  const run = task.run;
+  const showInterrupt = task.streaming || run?.status === 'running';
+  const pausePending = task.pauseBusy || run?.pause?.status === 'pending';
+  const usePause = run?.status === 'running' && (pausePending || (run.can_pause && !run.pause));
+  const interruptLabel = usePause
+    ? pausePending
+      ? '正在暂停'
+      : '暂停此运行'
+    : task.stopping
+      ? '正在停止'
+      : '停止回复';
+  const showReadRun =
+    run?.status === 'running' &&
+    run.execution_lifecycle === 'request-bound' &&
+    !task.streaming &&
+    !task.readError;
+  const showStopFallback =
+    usePause && run.pause?.status !== 'pending' && (task.pauseBusy || task.error);
   const blockedReason = command
     ? task.compactAvailable
       ? null
@@ -625,7 +655,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
       <PromptInput
         variant="glass"
         submitDisabled={!allowed}
-        className="chat-composer flex min-h-0 min-w-0 flex-col px-1.5 py-1.5"
+        className="chat-composer flex min-h-0 min-w-0 flex-col p-2 sm:p-3"
         onSubmit={(event) => {
           event.preventDefault();
           if (allowed) void task.send();
@@ -954,7 +984,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
             rows={1}
             autoSize={false}
             submitOnEnter={false}
-            className="max-h-40 min-h-8 min-w-0 flex-1 resize-none border-0 bg-transparent! px-1.5 py-1 text-base leading-6 shadow-none! outline-none ring-0! focus-visible:ring-0 lg:text-[15px]"
+            className="max-h-40 min-h-8 min-w-0 flex-1 resize-none border-0 bg-transparent! px-2 py-1 text-base leading-6 shadow-none! outline-none ring-0! placeholder:text-muted-foreground focus-visible:ring-0"
             placeholder={
               task.files.length
                 ? `告诉 ${botName} 怎样处理这些文件`
@@ -988,38 +1018,29 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
               }
             }}
           />
-          {task.run?.status === 'running' && task.run.can_pause && !task.run.pause ? (
+          {showInterrupt ? (
             <Button
               type="button"
               size="icon"
               variant="glass"
               color="default"
               className="shrink-0 rounded-full"
-              disabled={!task.selected || task.pauseBusy || task.stopping || task.reading}
-              aria-label="暂停此运行"
-              title="在安全点暂停，可继续"
-              onClick={() => void task.pause()}
+              disabled={
+                !task.selected || task.stopping || (usePause && (pausePending || task.reading))
+              }
+              aria-label={interruptLabel}
+              title={usePause ? (pausePending ? '正在暂停' : '在安全点暂停，可继续') : '停止'}
+              onClick={() => void (usePause ? task.pause() : task.stop())}
+              data-testid={usePause ? 'pause-reply' : 'stop-reply'}
             >
-              <Pause className="size-4" aria-hidden="true" />
+              {usePause ? (
+                <Pause className="size-4" aria-hidden="true" />
+              ) : (
+                <Square className="along-feedback size-3.5 fill-current" aria-hidden="true" />
+              )}
             </Button>
           ) : null}
-          {canStop ? (
-            <Button
-              type="button"
-              size="icon"
-              variant="glass"
-              color="default"
-              className="shrink-0 rounded-full"
-              disabled={task.stopping || !task.selected}
-              aria-label={task.stopping ? '正在停止' : '停止回复'}
-              title="停止"
-              onClick={() => void task.stop()}
-              data-testid="stop-reply"
-            >
-              <Square className="along-feedback size-3.5 fill-current" aria-hidden="true" />
-            </Button>
-          ) : null}
-          {!canStop || command ? (
+          {!showInterrupt || command ? (
             <Button
               type="submit"
               size="icon"
@@ -1034,12 +1055,40 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
           ) : null}
         </div>
       </PromptInput>
+      {showReadRun || showStopFallback ? (
+        <div className="flex flex-wrap gap-2">
+          {showReadRun ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="clear"
+              color="default"
+              disabled={task.reading}
+              onClick={() => void task.refresh(true)}
+            >
+              {task.reading ? '正在读取…' : '读取最新状态'}
+            </Button>
+          ) : null}
+          {showStopFallback ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="clear"
+              color="default"
+              disabled={!task.selected || task.stopping}
+              onClick={() => void task.stop()}
+            >
+              {task.stopping ? '正在停止' : '停止此运行'}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       {blockedReason ? (
         <p id="task-send-reason" className="px-1 text-xs leading-5 text-muted-foreground">
           {blockedReason}
         </p>
       ) : null}
-      <p id="task-ai-note" className="px-1 text-center text-xs leading-5 text-muted-foreground">
+      <p id="task-ai-note" className="type-body-sm px-1 text-center text-muted-foreground">
         内容由 AI 生成，仅供参考。
       </p>
     </section>

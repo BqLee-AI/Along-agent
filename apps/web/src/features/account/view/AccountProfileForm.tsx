@@ -85,13 +85,10 @@ export function AccountProfileForm({
   }
 
   return (
-    <section
-      id="profile-settings"
-      className="scroll-mt-4 space-y-4 rounded-xl border border-separator bg-foreground/5 p-4"
-    >
+    <section id="profile-settings" className="along-settings-surface scroll-mt-4 p-4">
       <form onSubmit={submit} aria-busy={pending} className="space-y-4">
         <div className="space-y-2">
-          <p className="text-sm font-medium">头像</p>
+          <p className="type-label-md">头像</p>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <UserAvatar avatar={draft.avatar} className="size-11" />
             <AvatarPicker
@@ -104,13 +101,15 @@ export function AccountProfileForm({
               }}
             />
           </div>
-          <p className="text-xs leading-5 text-muted-foreground">
+          <p className="type-body-sm text-muted-foreground">
             JPG、PNG 或 WebP，最多 8 MB。保存后显示在你的聊天消息旁。
           </p>
         </div>
         <div className="grid gap-4 @xl/workspace:grid-cols-2">
           <div className="min-w-0 space-y-2">
-            <Label htmlFor="account-display-name">显示名称</Label>
+            <Label className="type-label-md" htmlFor="account-display-name">
+              显示名称
+            </Label>
             <Input
               id="account-display-name"
               autoComplete="name"
@@ -125,7 +124,9 @@ export function AccountProfileForm({
             />
           </div>
           <div className="min-w-0 space-y-2">
-            <Label htmlFor="account-timezone">默认时区</Label>
+            <Label className="type-label-md" htmlFor="account-timezone">
+              默认时区
+            </Label>
             <Input
               id="account-timezone"
               aria-describedby="account-timezone-help"
@@ -140,13 +141,13 @@ export function AccountProfileForm({
                 setMessage(null);
               }}
             />
-            <p id="account-timezone-help" className="text-xs leading-5 text-muted-foreground">
+            <p id="account-timezone-help" className="type-body-sm text-muted-foreground">
               用于新提醒，例如 Asia/Shanghai 或北京时间。留空可清除。
             </p>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <Button type="submit" disabled={pending || preparing || !changed}>
+        <div className="flex flex-wrap items-center gap-3 border-t border-separator pt-3">
+          <Button type="submit" variant="solid" disabled={pending || preparing || !changed}>
             {pending ? '正在保存…' : '保存资料'}
           </Button>
           {message ? (

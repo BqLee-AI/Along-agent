@@ -8,6 +8,8 @@ const unit = [
   '--parallel=4',
   '--path-ignore-patterns',
   '**/test/{integration,contracts}/**',
+  '--path-ignore-patterns',
+  '**/browser-test/**',
 ];
 const workspace = (name, script) => ['run', '--bun', '--filter', `@along/${name}`, script];
 const lint = (path) => ['x', '--no-install', 'oxlint', path];

@@ -57,10 +57,10 @@ function AccountSectionLink({
     <WorkspaceLink
       href={`/account?section=${section}`}
       scroll={false}
-      className="along-control flex min-h-12 items-center justify-between gap-3 px-4 py-2 text-sm hover:bg-foreground/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+      className="along-control flex min-h-12 items-center justify-between gap-3 rounded-lg px-4 py-2 hover:bg-foreground/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
     >
-      <span className="font-medium">{children}</span>
-      <span className="flex min-w-0 items-center gap-2 text-right text-muted-foreground">
+      <span className="type-title-sm min-w-0 wrap-anywhere">{children}</span>
+      <span className="type-body-sm flex min-w-0 items-center gap-2 text-right text-muted-foreground">
         {summary ? <span className="wrap-anywhere">{summary}</span> : null}
         <ChevronRight className="size-4 shrink-0" aria-hidden="true" />
       </span>
@@ -324,7 +324,7 @@ export default function AccountScreen({
             csrfToken={csrfToken}
           />
         ) : null}
-        <dl className="divide-y divide-separator rounded-xl bg-foreground/5 px-4 text-sm">
+        <dl className="along-settings-surface type-body-md divide-y divide-separator px-4">
           {!signed ? (
             <AccountRow label="默认时区">{actor.confirmed_timezone ?? '未设置'}</AccountRow>
           ) : null}
@@ -377,7 +377,7 @@ export default function AccountScreen({
   return (
     <AccountFrame view="account" title={titles.account} description="">
       <section
-        className="flex min-w-0 flex-wrap items-center gap-3 rounded-xl border border-separator bg-foreground/5 p-4"
+        className="along-settings-surface flex flex-wrap items-center gap-3 p-4"
         aria-label="当前用户"
       >
         {actor.user.avatar ? (
@@ -391,12 +391,12 @@ export default function AccountScreen({
           </span>
         )}
         <div className="min-w-0 flex-1 space-y-1">
-          <p className="wrap-anywhere text-lg leading-6 font-semibold">{name}</p>
+          <p className="type-title-md wrap-anywhere">{name}</p>
           {canSignOut ? null : <Badge variant="glass">临时身份</Badge>}
         </div>
       </section>
       <nav aria-label="账户设置分区" className="space-y-4">
-        <div className="divide-y divide-separator rounded-xl border border-separator bg-foreground/5">
+        <div className="along-settings-surface divide-y divide-separator">
           <AccountSectionLink section="profile" summary={actor.confirmed_timezone ?? '时区未设置'}>
             个人资料
           </AccountSectionLink>
@@ -409,10 +409,10 @@ export default function AccountScreen({
         </div>
         {signed ? (
           <section className="space-y-2" aria-labelledby="account-security">
-            <h2 id="account-security" className="text-sm font-semibold text-muted-foreground">
+            <h2 id="account-security" className="type-title-md">
               账户安全
             </h2>
-            <div className="divide-y divide-separator rounded-xl border border-separator bg-foreground/5">
+            <div className="along-settings-surface divide-y divide-separator">
               <AccountSectionLink
                 section="contact"
                 summary={
@@ -432,10 +432,10 @@ export default function AccountScreen({
         ) : null}
         {signed && account.installation_admin ? (
           <section className="space-y-2" aria-labelledby="account-admin">
-            <h2 id="account-admin" className="text-sm font-semibold text-muted-foreground">
+            <h2 id="account-admin" className="type-title-md">
               管理
             </h2>
-            <div className="divide-y divide-separator rounded-xl border border-separator bg-foreground/5">
+            <div className="along-settings-surface">
               <AccountSectionLink section="admin" summary="邀请与账户">
                 管理员设置
               </AccountSectionLink>
@@ -444,10 +444,10 @@ export default function AccountScreen({
         ) : null}
         {signed && !account.installation_admin ? (
           <section className="space-y-2" aria-labelledby="account-deletion">
-            <h2 id="account-deletion" className="text-sm font-semibold text-muted-foreground">
+            <h2 id="account-deletion" className="type-title-md">
               删除账户
             </h2>
-            <div className="rounded-xl border border-separator bg-foreground/5">
+            <div className="along-settings-surface">
               <AccountSectionLink section="deletion">删除申请</AccountSectionLink>
             </div>
           </section>
@@ -482,7 +482,7 @@ function WorkspaceRegistration({
     <section
       id="workspace-registration"
       aria-label="登记的工作区"
-      className="space-y-3 rounded-xl border border-separator bg-foreground/5 p-4 text-sm"
+      className="along-settings-surface type-body-md space-y-3 p-4"
     >
       {workspaces === null ? (
         <p className="along-feedback text-muted-foreground">暂时无法读取登记。</p>
@@ -492,8 +492,8 @@ function WorkspaceRegistration({
         <ul className="divide-y divide-separator">
           {workspaces.map((workspace) => (
             <li key={workspace.workspace_id} className="space-y-1 py-2">
-              <p className="font-medium">{workspace.label}</p>
-              <dl className="space-y-1 text-xs text-muted-foreground">
+              <p className="type-title-sm">{workspace.label}</p>
+              <dl className="type-body-sm space-y-1 text-muted-foreground">
                 <div className="flex gap-2">
                   <dt className="shrink-0">可读</dt>
                   <dd>
@@ -513,8 +513,10 @@ function WorkspaceRegistration({
           ))}
         </ul>
       )}
-      <details className="along-disclosure">
-        <summary className="w-fit cursor-pointer font-medium text-brand-ink">登记目录</summary>
+      <details className="along-disclosure border-t border-separator pt-3">
+        <summary className="type-label-md min-h-9 w-fit cursor-pointer content-center text-brand-ink focus-visible:outline-2 focus-visible:outline-ring max-lg:min-h-11">
+          登记目录
+        </summary>
         <p className="mt-2 text-muted-foreground">
           在 Along 所在的主机运行以下命令，并按提示选择账户和目录。
         </p>

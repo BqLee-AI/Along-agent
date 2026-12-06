@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Image from 'next/image';
-import { LoaderCircle, ScanLine, Unlink2 } from 'lucide-react';
+import { LoaderCircle, Unlink2 } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { ConnectionAction, ConnectionCard, DisconnectConfirmation } from './connection-card';
 import WorkspaceLink from '@/shell/view/workspace-link';
@@ -64,7 +64,7 @@ export function FeishuBotConnection() {
       name="飞书"
       logo={<Image src="/feishu.png" alt="" width={44} height={44} unoptimized />}
       connected={bot?.state === 'connected'}
-      detail={bot?.state === 'connected' ? bot.name : undefined}
+      detail={bot?.state === 'connected' ? bot.name : bot?.state === 'idle' ? '未连接' : undefined}
       actions={
         bot?.state === 'connected' ? (
           <ConnectionAction
@@ -77,21 +77,17 @@ export function FeishuBotConnection() {
         ) : bot?.state === 'idle' || bot?.state === 'failed' ? (
           <Button
             type="button"
-            variant="glass"
-            color="primary"
-            size="sm"
-            className="rounded-full"
+            variant="solid"
             aria-label="连接飞书"
             disabled={busy}
             onClick={() => void act('scan')}
           >
             连接
-            <ScanLine className="size-3.5" aria-hidden="true" />
           </Button>
         ) : null
       }
     >
-      <div role="status" className="text-sm empty:hidden">
+      <div role="status" className="type-body-sm text-muted-foreground empty:hidden">
         {busy && <p className="sr-only">正在处理连接请求…</p>}
         {!bot && !error && (
           <p className="flex items-center gap-2">
@@ -106,6 +102,7 @@ export function FeishuBotConnection() {
           </p>
         )}
         {bot?.state === 'waiting' && <p>请在飞书扫码并选择机器人。</p>}
+        {bot?.state === 'connected' && <p className="sr-only">已连接飞书机器人「{bot.name}」。</p>}
         {bot?.state === 'failed' && <p className="along-feedback">扫码未完成，请重试。</p>}
         {bot?.state === 'other_session' && <p>另一个会话正在扫码。</p>}
         {error && <p className="along-feedback">{error}</p>}
