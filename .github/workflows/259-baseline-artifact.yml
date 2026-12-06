@@ -1,0 +1,61 @@
+name: Publish Along #259 baseline
+
+on:
+  push:
+    branches: [refactor/259-baseline-artifact]
+
+permissions: {}
+
+env:
+  IMAGE: ghcr.io/bqlee-ai/along-agent-runtime
+  SOURCE: a99b2759112a3b234a64da157a4a1318732f5f58
+
+jobs:
+  publish:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: a99b2759112a3b234a64da157a4a1318732f5f58
+          persist-credentials: false
+      - id: image
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          printenv GHCR_TOKEN | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          ref="$IMAGE:cangjie-a99b275"
+          docker build --platform linux/amd64 --target release -f infra/docker/Dockerfile \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$SOURCE" -t "$ref" .
+          docker push "$ref"
+          digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$ref")
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
+  verify:
+    needs: publish
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      packages: read
+    env:
+      BASELINE: ${{ needs.publish.outputs.digest }}
+    steps:
+      - env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          printenv GHCR_TOKEN | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker pull --platform linux/amd64 "$BASELINE"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$BASELINE")" = "$SOURCE"
+          docker run -d --name baseline -p 127.0.0.1:3300:3000 -e ROLE=api "$BASELINE"
+          trap 'docker rm -f baseline' EXIT
+          curl --fail --retry 15 --retry-delay 1 --retry-all-errors http://127.0.0.1:3300/healthz
+          docker exec baseline sh -c 'test "$(cat /proc/1/comm)" = along-host && test -x "$HARNESS_BINARY"'
+          docker stop -t 8 baseline
+          test "$(docker inspect --format '{{.State.ExitCode}}' baseline)" = 0
