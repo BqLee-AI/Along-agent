@@ -1,4 +1,4 @@
-name: Publish Along #259 baseline
+name: Publish Along #259 hybrid baseline
 
 on:
   push:
@@ -8,7 +8,7 @@ permissions: {}
 
 env:
   IMAGE: ghcr.io/bqlee-ai/along-agent-runtime
-  SOURCE: a99b2759112a3b234a64da157a4a1318732f5f58
+  SOURCE: 4d6b21912a1137a6472408ae8358bef1d219de42
 
 jobs:
   publish:
@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: a99b2759112a3b234a64da157a4a1318732f5f58
+          ref: 4d6b21912a1137a6472408ae8358bef1d219de42
           persist-credentials: false
       - id: image
         env:
@@ -30,7 +30,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE"
           printenv GHCR_TOKEN | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          ref="$IMAGE:cangjie-a99b275"
+          ref="$IMAGE:ts-host-4d6b219"
           docker build --platform linux/amd64 --target release -f infra/docker/Dockerfile \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$SOURCE" -t "$ref" .
@@ -56,6 +56,6 @@ jobs:
           docker run -d --name baseline -p 127.0.0.1:3300:3000 -e ROLE=api "$BASELINE"
           trap 'docker rm -f baseline' EXIT
           curl --fail --retry 15 --retry-delay 1 --retry-all-errors http://127.0.0.1:3300/healthz
-          docker exec baseline sh -c 'test "$(cat /proc/1/comm)" = along-host && test -x "$HARNESS_BINARY"'
+          docker exec baseline sh -c 'test "$(cat /proc/1/comm)" = bun && test -x "$HARNESS_BINARY"'
           docker stop -t 8 baseline
           test "$(docker inspect --format '{{.State.ExitCode}}' baseline)" = 0
