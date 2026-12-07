@@ -6,18 +6,18 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { classifyChanges, applyReuse } from '../ci/select-scope.mjs';
 
-const nativeTest = 'apps/api/test/integration/harness-native.test.ts';
+const runtimeTest = 'apps/api/test/integration/harness-native.test.ts';
 const databaseTest = 'apps/api/test/integration/tasks-read.test.ts';
 const otherDatabaseTest = 'apps/api/test/integration/tasks-cancel.test.ts';
 const apiSource = 'apps/api/src/http/router.ts';
 const webSource = 'apps/web/src/App.tsx';
-const allChecks = ['web', 'api', 'packages', 'tooling', 'harness'];
+const allChecks = ['web', 'api', 'packages', 'tooling'];
 const all = { checks: allChecks, database: { mode: 'full', tests: [] }, runtime: true };
 
 function select(paths: string[], status = 'M') {
   return classifyChanges(
     paths.map((path) => ({ status, path })),
-    new Set([nativeTest]),
+    new Set([runtimeTest]),
   );
 }
 
@@ -59,7 +59,7 @@ async function fixture(run: (repo: string, base: string) => void | Promise<void>
       'README.md': 'documentation baseline\n',
       '.github/workflows/ci.yml': 'workflow baseline\n',
       'scripts/ci/select-scope.mjs': 'planner baseline\n',
-      'ci/native-tests.txt': `${nativeTest}\n`,
+      'ci/runtime-tests.txt': `${runtimeTest}\n`,
       'bun.lock': 'lock baseline\n',
       'package.json': '{}\n',
       'tsconfig.base.json': '{}\n',
@@ -116,14 +116,14 @@ describe('affected CI selection', () => {
     }
   });
 
-  it('distinguishes native, database-only, and unit tests', () => {
-    expect(select([nativeTest])).toEqual(plan(['api'], 'none', true));
+  it('distinguishes runtime, database-only, and unit tests', () => {
+    expect(select([runtimeTest])).toEqual(plan(['api'], 'none', true));
     expect(select([otherDatabaseTest, databaseTest])).toEqual(
       plan(['api'], 'api-tests', false, [otherDatabaseTest, databaseTest].sort()),
     );
     expect(select([databaseTest], 'D')).toEqual(plan(['api'], 'api'));
     expect(select(['apps/api/test/unit.test.ts'])).toEqual(plan(['api']));
-    expect(select([nativeTest, databaseTest])).toEqual(
+    expect(select([runtimeTest, databaseTest])).toEqual(
       plan(['api'], 'api-tests', true, [databaseTest]),
     );
   });
@@ -166,12 +166,11 @@ describe('affected CI selection', () => {
     expect(select(['docs/guide.md', webSource])).toEqual(plan(['web']));
   });
 
-  it('maps infrastructure, harness, and script changes to their actual consumers', () => {
+  it('maps infrastructure and script changes to their actual consumers', () => {
     const cases = [
       ['infra/migrations/001.sql', plan([], 'full', true)],
       ['infra/docker/compose.yml', plan([], 'none', true)],
       ['.dockerignore', plan([], 'none', true)],
-      ['apps/harness/src/main.ts', plan(['harness'], 'none', true)],
       ['apps/embedding/src/main.ts', all],
       ['scripts/local/start.mjs', plan(['tooling'], 'full')],
       ['scripts/test/local.test.ts', plan(['tooling'], 'full')],
@@ -194,7 +193,7 @@ describe('affected CI selection', () => {
         plan(['web', 'api', 'tooling'], 'api', true),
       ],
       ['apps/api/src/http/errors.ts', plan(['web', 'api', 'tooling'], 'api', true)],
-      ['ci/native-tests.txt', plan(['api', 'tooling'], 'full', true)],
+      ['ci/runtime-tests.txt', plan(['api', 'tooling'], 'full', true)],
       ['ci/gates.json', plan(['tooling'], 'none', true)],
     ] as const;
     for (const [path, expected] of cases) expect(select([path])).toEqual(expected);
@@ -327,7 +326,6 @@ describe('prior successful gate reuse', () => {
       expect(Object.keys(result.reused).sort()).toEqual([
         'api',
         'database',
-        'harness',
         'packages',
         'runtime',
         'tooling',
@@ -463,12 +461,12 @@ describe('prior successful gate reuse', () => {
     });
   });
 
-  it('hashes the tested merge tree when base adds a native test absent from the PR manifest', async () => {
+  it('hashes the tested merge tree when base adds a runtime test absent from the PR manifest', async () => {
     await fixture(async (repo, originalBase) => {
       const prior = commit(repo, { [databaseTest]: 'previous test\n' });
-      const head = commit(repo, { [databaseTest]: 'changed native test\n' });
+      const head = commit(repo, { [databaseTest]: 'changed runtime test\n' });
       git(repo, 'checkout', '-qb', 'target', originalBase);
-      const base = commit(repo, { 'ci/native-tests.txt': `${nativeTest}\n${databaseTest}\n` });
+      const base = commit(repo, { 'ci/runtime-tests.txt': `${runtimeTest}\n${databaseTest}\n` });
       const requested = plan(['api'], 'none', true);
       expect(
         await applyReuse(requested, [successfulRun(prior, base)], context(repo, base, head, prior)),

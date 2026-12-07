@@ -1,3 +1,2 @@
 *.sh text eol=lf
-apps/harness/artifacts.lock text eol=lf
-ci/native-tests.txt text eol=lf
+ci/runtime-tests.txt text eol=lf

@@ -78,9 +78,9 @@ done
 sh scripts/db/d3-concurrent.test.sh
 wait "$build_pid"
 build_pid=''
-mapfile -t native_tests < ci/native-tests.txt
-native_names=()
-for test in "${native_tests[@]}"; do native_names+=("${test##*/}"); done
-ignore="$(IFS=,; echo "${native_names[*]}")"
+mapfile -t runtime_tests < ci/runtime-tests.txt
+runtime_names=()
+for test in "${runtime_tests[@]}"; do runtime_names+=("${test##*/}"); done
+ignore="$(IFS=,; echo "${runtime_names[*]}")"
 bun test --parallel=4 --timeout 30000 \
   --path-ignore-patterns "**/test/integration/{$ignore}" ./apps/api/test/integration

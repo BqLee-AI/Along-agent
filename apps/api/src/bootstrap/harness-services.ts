@@ -45,9 +45,6 @@ export function loadHarnessServices(
   );
   if (!Number.isSafeInteger(compactCompletionCap) || compactCompletionCap < 1) return null;
   return {
-    // Kept for callers that explicitly inject the native adapter.
-    binaryPath: environment.HARNESS_BINARY || '/app/harness/bin/along-harness',
-    libraryPath: environment.HARNESS_LIBRARY_PATH || '/app/harness/lib',
     maxIterations,
     maxTokens,
     autoCompactPlanningTokens,

@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { FollowupNoticesSchema } from '@along/contracts';
-import { createHostProductRoutes } from '../../src/bin/host-product-routes.js';
 import { insertAttempt, insertRun } from '../../src/features/conversations/public.js';
 import type { SeededSession } from '../../src/features/identity/public.js';
 import { createApp } from '../../src/http/app.js';
@@ -98,7 +97,7 @@ maybe('followup notice HTTP', () => {
     };
   }
 
-  it('lists only the signed-in owner’s accepted receipts, newest first, on both product HTTP adapters', async () => {
+  it('lists only the signed-in owner’s accepted receipts, newest first', async () => {
     const { pool } = database;
     const owner = await seedAdmittedSession(pool);
     const other = await seedAdmittedSession(pool);
@@ -112,7 +111,6 @@ maybe('followup notice HTTP', () => {
 
     const deps = { pool, tzdbVersion: 'fixture-v1' };
     const app = createApp(deps);
-    const product = createHostProductRoutes(deps);
     const request = (path: string, session?: SeededSession) =>
       new Request(`http://localhost${path}`, {
         headers: session ? { cookie: `better-auth.session_token=${session.token}` } : undefined,
@@ -125,18 +123,16 @@ maybe('followup notice HTTP', () => {
     });
     expect((await app.handle(request(conversationPath, other))).status).toBe(403);
 
-    for (const handle of [(req: Request) => app.handle(req), product]) {
-      expect((await handle(request(route)))?.status).toBe(401);
-      for (const [session, notices] of [
-        [owner, [newest, older]],
-        [other, [foreign]],
-      ] as const) {
-        const response = await handle(request(`${route}?owner_id=${owner.userId}`, session));
-        expect(response?.status).toBe(200);
-        expect(response?.headers.get('cache-control')).toBe('no-store');
-        const body = (await response!.json()) as { data: unknown };
-        expect(FollowupNoticesSchema.parse(body.data)).toEqual({ notices: [...notices] });
-      }
+    expect((await app.handle(request(route))).status).toBe(401);
+    for (const [session, notices] of [
+      [owner, [newest, older]],
+      [other, [foreign]],
+    ] as const) {
+      const response = await app.handle(request(`${route}?owner_id=${owner.userId}`, session));
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      const body = (await response.json()) as { data: unknown };
+      expect(FollowupNoticesSchema.parse(body.data)).toEqual({ notices: [...notices] });
     }
   });
 });

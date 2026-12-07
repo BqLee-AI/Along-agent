@@ -60,9 +60,6 @@ const lanes = {
     ['scripts/check-gate-manifest.mjs'],
     ['scripts/check-gates-executable.mjs'],
   ],
-  // Harness has no TS workspace/typecheck or non-contract unit tests today.
-  // Native contracts belong to runtime CI; embedding is an independent Python service.
-  harness: [lint('apps/harness'), boundaries(['apps/harness'], 'apps/harness/')],
 };
 
 const [lane, ...extra] = process.argv.slice(2);

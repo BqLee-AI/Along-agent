@@ -24,7 +24,7 @@ import {
   type IntegrationDatabase,
 } from './setup.js';
 
-const maybe = databaseUrl && process.env.HARNESS_BINARY ? describe : describe.skip;
+const maybe = databaseUrl ? describe : describe.skip;
 const observation = z.object({
   invocation_id: z.string().uuid(),
   result: z.object({
@@ -93,8 +93,6 @@ maybe('cross-session memory through native harness', () => {
         pool: database.pool,
         tzdbVersion: 'fixture-v1',
         harness: {
-          binaryPath: process.env.HARNESS_BINARY!,
-          libraryPath: process.env.HARNESS_LIBRARY_PATH,
           maxIterations: 8,
           maxTokens: 8000,
           contextPolicy: createContextPolicy({

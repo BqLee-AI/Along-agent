@@ -5,8 +5,6 @@ import {
 } from '@along/contracts';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { createHostAccount } from '../../src/bin/host-account.js';
-import { loadTimeContext } from '../../src/features/time/public.js';
 import { withTransaction } from '../../src/db/transaction.js';
 import type { SeededSession } from '../../src/features/identity/public.js';
 import { reserveBaiduSearch } from '../../src/features/search-budget/public.js';
@@ -63,25 +61,13 @@ suite('search budget HTTP', () => {
     );
   }
 
-  test('native host account capability exposes both exact paths and requires CSRF for edits', async () => {
-    const account = createHostAccount({
-      pool: database.pool,
-      timeContext: loadTimeContext('2024a'),
-    });
-    const headers = { cookie: `better-auth.session_token=${encodeURIComponent(admin.token)}` };
-    const read = await account(new Request(`http://localhost${personalPath}`, { headers }));
-    expect(read?.status).toBe(200);
+  test('exposes both exact search budget paths and requires CSRF for edits', async () => {
+    const read = await request(personalPath, {}, admin);
+    expect(read.status).toBe(200);
     expect(
-      SearchBudgetViewSchema.parse(EnvelopeSchema.parse(await read!.json()).data),
+      SearchBudgetViewSchema.parse(EnvelopeSchema.parse(await read.json()).data),
     ).toHaveProperty('admin');
-    const write = await account(
-      new Request(`http://localhost${adminPath}`, {
-        method: 'PUT',
-        headers: { ...headers, 'content-type': 'application/json' },
-        body: '{}',
-      }),
-    );
-    expect(write?.status).toBe(403);
+    expect((await put({}, admin, '')).status).toBe(403);
   });
 
   test('exposes only the authenticated owner’s usage and limits writes to a valid administrator session', async () => {

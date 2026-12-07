@@ -304,7 +304,7 @@ export async function continueRuntimeCompact(
   );
 }
 
-/** Run only after the native process has durably stopped at a runtime pause.
+/** Run only after execution has durably stopped at a runtime pause.
  * All external I/O is outside the authority transaction. */
 export async function executeRuntimeCompact(
   deps: ConversationDeps,

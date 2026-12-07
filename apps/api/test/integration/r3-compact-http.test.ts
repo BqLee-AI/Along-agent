@@ -22,8 +22,7 @@ import {
   type IntegrationDatabase,
 } from './setup.js';
 
-const binaryPath = process.env.HARNESS_BINARY;
-const suite = databaseUrl && binaryPath ? describe : describe.skip;
+const suite = databaseUrl ? describe : describe.skip;
 type Receipt = {
   status: string;
   run_id: string;
@@ -220,8 +219,6 @@ suite('native server-owned compact over HTTP', () => {
       timeContext: loadTimeContext('fixture-v1'),
       runDriver: driver,
       harness: {
-        binaryPath: binaryPath!,
-        libraryPath: process.env.HARNESS_LIBRARY_PATH,
         maxIterations: automatic?.maxIterations ?? 8,
         maxTokens: automatic?.maxTokens ?? (automatic ? 20000 : 8000),
         ...((automatic?.compactCap || mode === 'idle-limited') && {
@@ -243,7 +240,6 @@ suite('native server-owned compact over HTTP', () => {
         }),
         contextPolicy: productionPolicy
           ? loadHarnessServices({
-              HARNESS_BINARY: process.execPath,
               HARNESS_COMPLETION_CAP: '1024',
             })!.contextPolicy
           : createContextPolicy({

@@ -280,7 +280,6 @@ maybe('persistent tool invocation identity and local results', () => {
       pool,
       timeContext: loadTimeContext('fixture-v1'),
       harness: {
-        binaryPath: '/unused',
         maxIterations: 8,
         maxTokens: 8000,
         contextPolicy: createContextPolicy({ completionCap: 512, model: 'fixture-search' }),
@@ -435,7 +434,6 @@ maybe('persistent tool invocation identity and local results', () => {
       pool,
       timeContext: loadTimeContext('fixture-v1'),
       harness: {
-        binaryPath: '/unused',
         maxIterations: 8,
         maxTokens: 8000,
         contextPolicy: createContextPolicy({ completionCap: 512, model: 'fixture-search' }),

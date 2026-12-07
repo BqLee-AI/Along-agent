@@ -250,15 +250,13 @@ try {
     runDriver: createRunDriver(db.pool),
     modelTransport: createUserModelTransport,
   };
-  const {
-    rows: [clock],
-  } = await db.pool.query<{ remaining_ms: number }>(
-    `SELECT ceil(extract(epoch FROM ($1::timestamptz - clock_timestamp())) * 1000)::int
-       AS remaining_ms`,
-    [scheduled.due_at],
+  // The public view has second precision. Wait on the stored deadline using
+  // the same database clock that the Worker uses to decide eligibility.
+  await db.pool.query(
+    `SELECT pg_sleep(GREATEST(0, EXTRACT(epoch FROM due_at - clock_timestamp())))
+       FROM agent_followups WHERE id = $1`,
+    [scheduled.followup_id],
   );
-  assert.ok(clock);
-  await Bun.sleep(Math.max(0, clock.remaining_ms));
   await runFollowupTick(deps);
   const queued = await getPlan();
   assert.deepEqual(queued, { ...scheduled, status: 'queued' });

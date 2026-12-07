@@ -187,7 +187,6 @@ maybe('routing authority durable consumer behavior', () => {
       timeContext: loadTimeContext('fixture-v1'),
       routing: runtime,
       harness: {
-        binaryPath: '/unused-controlled-consumer',
         maxIterations: 8,
         maxTokens: 8000,
         contextPolicy: createContextPolicy({ completionCap: 512, model: 'routing-integration' }),

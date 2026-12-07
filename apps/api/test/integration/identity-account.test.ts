@@ -13,7 +13,6 @@ import {
   seedApproval,
   type IntegrationDatabase,
 } from './setup.js';
-import { createHostAccount } from '../../src/bin/host-account.js';
 import { type AccountService } from '../../src/features/identity/public.js';
 import { createConfiguredAccountService } from '../../src/bootstrap/identity.js';
 import { createAuth } from '../../src/features/identity/session/better-auth.js';
@@ -23,7 +22,6 @@ import {
   hashSessionToken,
   verifySignedCookieValue,
 } from '../../src/features/identity/session/crypto.js';
-import { loadTimeContext } from '../../src/features/time/public.js';
 import { handleRequest } from '../helpers/http-app.js';
 
 const maybe = databaseUrl ? describe : describe.skip;
@@ -554,7 +552,7 @@ maybe('R1 account application service and public HTTP', () => {
     });
   });
 
-  it('persists and clears an avatar across the Host and TypeScript account routes', async () => {
+  it('persists and clears an avatar through the account API', async () => {
     const result = await service.initialize(fields);
     await listen('fixture-v1');
     const cookie = sessionCookie(result.cookies);
@@ -563,28 +561,17 @@ maybe('R1 account application service and public HTTP', () => {
     expect(initial).toMatchObject({ data: { user: { avatar: null } } });
     const token = signedMeSchema.parse(initial).data.csrf_token;
     const headers = { cookie, 'x-csrf-token': token };
-    const host = createHostAccount({
-      pool,
-      accountService: service,
-      timeContext: loadTimeContext('fixture-v1'),
-    });
-    const hostProfile = async (body: unknown, auth: Record<string, string>) =>
-      (await host(
-        new Request('http://localhost/api/v1/auth/account/profile', {
-          method: 'POST',
-          headers: { origin, 'content-type': 'application/json', ...auth },
-          body: JSON.stringify(body),
-        }),
-      ))!;
     const avatar = 'data:image/jpeg;base64,/9j/2Q==';
 
-    expect((await hostProfile({ avatar }, { cookie })).status).toBe(403);
+    expect((await post('account/profile', { avatar }, { cookie })).status).toBe(403);
     expect(
-      (await hostProfile({ avatar }, { ...headers, origin: 'https://other.test' })).status,
+      (await post('account/profile', { avatar }, { ...headers, origin: 'https://other.test' }))
+        .status,
     ).toBe(403);
     expect(await readMe()).toMatchObject({ data: { user: { avatar: null } } });
 
-    const saved = await hostProfile(
+    const saved = await post(
+      'account/profile',
       { display_name: 'With avatar', timezone_id: 'Asia/Shanghai', avatar },
       headers,
     );
@@ -621,11 +608,9 @@ maybe('R1 account application service and public HTTP', () => {
     expect(await cleared.json()).toMatchObject({
       data: { display_name: 'Renamed', timezone_id: 'Asia/Shanghai', avatar: null },
     });
-    const hostMe = (await host(
-      new Request('http://localhost/api/v1/me', { headers: { cookie } }),
-    ))!;
-    expect(hostMe.status).toBe(200);
-    expect(await hostMe.json()).toMatchObject({
+    const me = await fetch(`${base}/api/v1/me`, { headers: { cookie } });
+    expect(me.status).toBe(200);
+    expect(await me.json()).toMatchObject({
       data: { user: { display_name: 'Renamed', avatar: null } },
     });
   });

@@ -1,5 +1,7 @@
 # 11. 仓颉宿主 Harness 与 TS 能力层
 
+本文记录仓颉部署时期的设计。仓颉宿主与 Harness 的回退制品按源码标签和镜像 digest 固定，构建说明保留在对应源码标签内。生产 Bun Harness 的合同见 [TypeScript Harness 迁移规范](../../openspec/changes/migrate-production-harness-to-typescript/specs/agent-runtime/spec.md)。
+
 ## 文档状态
 
 - **状态**：唯一 Harness、正式接入与 R1 有限文档任务合同
@@ -50,7 +52,7 @@ TS 事实与只追加事件 → SSE / GET 补读 → Web
 
 正式项目 `apps/harness` 使用官方 Linux x64 SDK1.0.5 LTS/stdx1.0.5.1。`artifacts.lock` 记录来源和固定 SHA256；SDK hash 与官网元数据匹配，stdx hash 是官方 release 下载后本地计算值，不冒称独立发行 checksum。
 
-- `bun run harness:prepare` 准备锁定工具链；`bun run build:harness` 构建正式源。完整用法、平台前置与运行库位置见 [README](../../apps/harness/README.md)。
+- 仓颉构建和锁定工具链的说明见 `baseline/ts-host-4d6b219` 标签中的 `apps/harness/README.md`。
 - 镜像采用独立 Debian 编译阶段，真实安装 binutils/GCC/C++/libc 开发闭包；不能把裸 Bun runtime 能执行旧 ELF 当作 fresh 编译成功。runtime 只复制生产产物、必要动态库和适用 SDK/stdx/第三方 notices。
 - 现行基线的 TS OpenAI-compatible chat-completions transport 使用部署指定的 `HARNESS_MODEL_BASE_URL/HARNESS_MODEL` 和可选 `HARNESS_MODEL_API_KEY`。拟议用户接入与按 Run 冻结选择见 [design/22](22-model-provider-settings.md)：旧部署只能由管理员明确指定目标用户导入，不自动共享或启用；SDK 单次传输另须通过安全与真实消费者门。实际供应商、计费与质量不在此决定。
 - `HARNESS_BINARY` 默认 `/app/harness/bin/along-harness`，`HARNESS_LIBRARY_PATH` 默认 `/app/harness/lib`。缺配置或不可执行时新 harness Run 返回503，无写入/SSE、无 fixture 回退。部署者设置变量，不写真实值到仓库 `.env`。

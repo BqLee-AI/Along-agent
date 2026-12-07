@@ -39,7 +39,6 @@ suite('model selection admission and historical projection', () => {
       pool: db.pool,
       timeContext: loadTimeContext('fixture-v1'),
       harness: {
-        binaryPath: '/unused',
         maxIterations: 8,
         maxTokens: 8000,
         contextPolicy: createContextPolicy({ completionCap: 512, model: 'deployment-model' }),

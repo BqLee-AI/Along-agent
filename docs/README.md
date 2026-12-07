@@ -7,7 +7,7 @@
 
 分类按用途区分：`plans/` 存实施与演进规划，`guides/` 存实际操作指南，`verification/` 存带日期的历史验收与实验记录，`demo/` 存可重复运行的 smoke、故障注入和黄金用例说明。`design/`、`api/`、`schema/`、`prd/`、`agent/`、`adr/` 与 `references/` 保持原有职责；规划、操作说明及历史证据不覆盖有效业务合同。
 
-原生 Harness 源码分层入口及构建哈希范围见 [Harness README](../apps/harness/README.md)；历史基线的文件路径与证据仍按其原版本理解。
+生产 Harness 在 Bun 进程内运行。迁移合同与固定回退制品见 [TypeScript Harness 迁移](../openspec/changes/migrate-production-harness-to-typescript/tasks.md)。
 用户安全点暂停、显式继续和 compact 接口见 [conversations API §9–§10](api/conversations/conversations_routes.md#9-用户安全点暂停和继续)。记忆页手动录入和本人记忆管理见 [API §12](api/README.md#12-本人短期记忆) 与 [design/23 §6](design/23-r3-short-term-memory-and-compact.md#6-记忆写入查找与生命周期)。
 个人技能的创建、导入、Bot 分配和对话版本见 [API §14](api/README.md#14-本人技能)。
 腾讯文档的空间授权、会议资料搜索与新建纪要见[使用指南](guides/local-lifecycle.md#腾讯文档会议纪要)及[办公接口](api/README.md#15-腾讯文档空间)。
@@ -55,7 +55,7 @@ Microsoft Learn 公开资料搜索由普通对话的现有模型按需使用，�
 | 22   | [用户模型接入与运行绑定](design/22-model-provider-settings.md)           | Proposed：本人模型配置、各接入默认、加密凭据、冻结决议、SDK 受控流式出站与受限 Fake-IP 例外；真实外部验收独立                   |
 | 23   | [R3 跨会话记忆与 compact](design/23-r3-short-term-memory-and-compact.md) | 通用暂停继续、摘要压缩、来源记忆、安全边界及最小 MVP 验收                                                                       |
 | 24   | [原生会话资料处理与交付](design/24-native-office-delivery.md)            | Proposed：浏览器处理与下载、可选纪要摘要、复用站内提醒                                                                          |
-| 25   | [每日新闻订阅与微信投递](design/25-daily-news-briefing.md)               | Proposed：手选地区、当地时间触发、微信主动投递及历史简报                                                                        |
+| 25   | [每日新闻订阅与微信投递](design/25-daily-news-briefing.md)               | 手选地区、当地时间触发、Bun Worker 投递及历史简报                                                                               |
 
 活动列表为空与历史创建事实、批量请求部分完成及标题序号的证据边界见[design/09 §5](design/09-agent-runtime-and-checkpoint.md#5-toolgateway-交互required)。
 
@@ -176,7 +176,7 @@ R2-B 的完整目标及多轮自主查询边界见[design/19 §4、§6](design/1
 - [本人目标内委托（#105）](design/20-goal-scoped-delegation.md) 定义目标合同，行为见 OpenSpec 主规范，[归档记录](../openspec/changes/archive/2026-11-12-refactor-assistant-capability-authorization/)与[证据矩阵](verification/assistant-delegation-104-evidence-matrix.md)分别保留范围和实际验收，要求见 [PRD](prd/04-acceptance-open-questions.md#本人目标内委托104105)。本人登记集合内的资料编辑、有限创建与 legacy 单工作区批准分别约束；授权修订、实际能力和生命周期独立，旧 Run 不随部署扩权。
 - [会话与 Web 任务体验主规格](../openspec/specs/conversations/spec.md)约束入口、真实状态、显式动作、流式对话和一致首屏；[体验设计与实施归档](../openspec/changes/archive/2026-10-30-close-r1-web-task-experience/)保留方案、任务及分版本证据。
 - [ADR 决策记录](adr/README.md)：0000 模板、0001–0005 种子 ADR、[0006 Bun + Ox 工具链](adr/0006-bun-ox-toolchain.md)（取代 0002）、[0007 CI 关键路径局部修订](adr/0007-ci-critical-path.md)及 [0008 静态检查调度](adr/0008-static-scheduling.md)；当前 CI 分类和调度以 design/13 §4 为准，历史决策保留其适用边界。
-- [ADR0009](adr/0009-cangjie-harness-ts-capabilities.md) 确定仓颉唯一 Harness/TS 长期能力，并局部修订0003的 outbox/确认事务绝对范围；历史 ADR/验收保留其适用边界。同步公共用例/DTO、只读投影、确认创建/取消单事务和可靠异步 outbox 分列，D1 不证明 SQL 所有权。正式实现与分级验收见 design/09/11，[native 构建/运行说明](../apps/harness/README.md) 不等于真实 provider/完整 R1 验收。
+- [ADR0009](adr/0009-cangjie-harness-ts-capabilities.md) 记录原仓颉 Harness 与 TS 能力层分工，并修订 0003 的 outbox 与确认事务边界。同步公共用例、只读投影、确认创建或取消的单事务和可靠异步 outbox 仍分开适用。D1 不证明 SQL 所有权。
 - [R1 文档任务合同（#62）](design/14-r1-document-task-loop.md) 定义 Web 选择工作区、真实 TS MCP 检索、文档批准、写入与回读；行为真源为 [workspaces](../openspec/specs/workspaces/spec.md)、[agent-runtime](../openspec/specs/agent-runtime/spec.md) 和 [tool-gateway](../openspec/specs/tool-gateway/spec.md)。[归档记录](../openspec/changes/archive/2026-10-26-define-r1-document-task-loop/tasks.md) 分列正式消费者、真实模型与受管资料副本验收，不把 #45–#47 的底座证据或混合模型的成功矩阵扩大为单模型可靠性证明。
 - [R1 本地生命周期合同（#67）](design/15-r1-local-lifecycle.md) 的行为真源为 [local-lifecycle](../openspec/specs/local-lifecycle/spec.md)；[归档记录](../openspec/changes/archive/2026-10-27-close-r1-local-lifecycle/tasks.md)与[验证记录](verification/local-lifecycle-verification-2026-10-27.md)分列生命周期、受控合同和真实模型证据。[本机使用指南](guides/local-lifecycle.md)覆盖四入口、私有配置、原部署接入及停写维护，不将隔离身份验收冒充正式登录能力。
 - [R1 账户合同（#68）](design/16-r1-account-access.md) 的行为真源为 [identity](../openspec/specs/identity/spec.md)；[归档清单](../openspec/changes/archive/2026-10-27-close-r1-account-access/tasks.md)与[验证记录](verification/account-access-verification-2026-10-27.md)分列库实验、行为覆盖、真实 Web/PG、本机登记和独立静态审阅。原身份保留、正式认证与本机收尾共同交付，不将账户验收扩大为 #66 全路径验收。

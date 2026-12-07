@@ -23,7 +23,6 @@ maybe('routing authority trusted answer boundary', () => {
       pool: database.pool,
       timeContext: loadTimeContext('fixture-v1'),
       harness: {
-        binaryPath: process.env.HARNESS_BINARY ?? '/app/harness/bin/along-harness',
         maxIterations: 8,
         maxTokens: 8000,
         contextPolicy: createContextPolicy({ completionCap: 512, model: 'routing-authority-test' }),

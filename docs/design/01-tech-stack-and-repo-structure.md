@@ -5,7 +5,7 @@
 - **状态**：草案 v0.1（design 为真源，prd 跟随）
 - **范围**：服务端/前端技术栈选型（已确认 vs 待定）、monorepo 布局、包依赖方向、复用优先级
 - **不包含**：模块拆分判据（见 02）、API 路由表（见 10）、表字段（见 schema 组）、Spike 细节（见 11）、CI 死规矩实现（见 13）
-- **阶段标签**：v0 TS 业务基线；R1 起仓颉唯一 Harness + 长期 TS 能力层（不是全后端迁移）
+- **运行时**：Bun 运行 TypeScript HTTP、SSE、Worker 和 Harness。
 
 > 授权作用域：§6逐项批准/资料先选描述现行/legacy；断流策略也适用于早期request-bound。新目标授权、实际能力和冻结生命周期分别生效，见 [design/20 §1、§3、§7–§9](20-goal-scoped-delegation.md)（Proposed）；仅server-owned承诺离开继续，页面分层、明确发送、真实状态和只读恢复不变，不因规范启用能力。
 
@@ -23,7 +23,7 @@
 | 层级           | 选型                                                    | 来源                                        | 说明                                                                                                                 |
 | -------------- | ------------------------------------------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | 服务端语言     | TypeScript（Bun 1.4.2 运行）                            | Required（#13）                             | TS 模块化单体，一个镜像 `api\|worker\|all` 三角色；time-core 为服务端纯函数子集                                      |
-| 宿主 Harness   | 仓颉（唯一模型/工具循环）                               | Required（#44；ADR 0009）                   | 当前上下文、计划、预算、等待/恢复/停止；TS 保留业务、工具与 Run 存储，见 09/11                                       |
+| Harness        | 进程内 TypeScript                                       | Required（#259）                            | 在唯一执行循环中组织模型上下文、工具提议、预算、等待、恢复和停止。                                                   |
 | 唯一事实源     | PostgreSQL 16+                                          | Required；AF 三硬约束之一（Observed, AF§5） | Redis 仅加速且延后（v0 不引入）；业务状态一律以 PG 约束为准                                                          |
 | Web 前端       | Next.js（App Router），RSC 开、Turbopack 开（默认配置） | Required（P0 冻结）                         | Web 先行，后用 Electron 套同一份 Next.js；v0 只做 Web 单端；偏离默认配置时另开 docs PR 说明                          |
 | Web 组件与样式 | LumenUI（shadcn/Base UI）、Tailwind CSS v4              | Required（R1 Web）                          | 直接消费 `@lorelum/lumen-ui` 固定版本包及官方 Linen 主题；PostCSS 接入，不维护本地基础组件副本或第二应用             |
@@ -54,7 +54,7 @@ Along-agent/
         bootstrap/          # api|worker|all 角色装配
         http/               # Elysia 装配、请求准入、响应与传输
         features/           # 按业务能力组织控制器、用例、契约及存储
-        agent/              # 跨能力操作、Run 执行、仓颉协议与工具调用
+        agent/              # 跨能力操作、Run 执行、Harness 与工具调用
         worker/             # 调度、投递及邮件循环
         bin/                # 本机维护入口
     web/                    # Next.js App Router（Web 先行；后被 Electron 套同一份）
@@ -85,7 +85,7 @@ Along-agent/
 
 [Required] API 按功能组织 MVC：Elysia 控制器直接声明路由与 Zod 输入输出契约，并调用具体用例；Service 接收明确参数，持有业务判断、事务与锁，不接收框架 Context；Model 是请求与响应契约，不是数据库实体。JSON、Cookie 和 SSE 编码留在 HTTP 边界。不为目录对称增加空壳层。
 
-`agent/run/` 编排消息接纳、暂停、继续、取消和批准恢复。`agent/compact/` 编排压缩及其后继执行。`agent/execution/driver/` 持有跨请求执行权，`attempt/` 管单次执行与帧分派，`result/` 负责目标证据、披露和终态组装。`agent/harness/` 负责仓颉进程与帧协议。`features/conversations/` 保存会话历史，按 Run 状态、消息、checkpoint 和幂等账本提供事务内操作。
+`agent/run/` 编排消息接纳、暂停、继续、取消和批准恢复。`agent/compact/` 编排压缩及其后继执行。`agent/execution/driver/` 持有跨请求执行权，`attempt/` 管单次执行的操作，`result/` 负责目标证据、披露和终态组装。`agent/harness/` 组织唯一模型与工具循环。`features/conversations/` 保存会话历史，按 Run 状态、消息、checkpoint 和幂等账本提供事务内操作。
 
 其他 API 功能按能力和生命周期组织：
 
@@ -101,7 +101,7 @@ Along-agent/
 
 Harness 会话初始化在原 Run 事务内读取续接快照和冻结路由资格；路由事实校验独立于帧分发。模型流、暂停许可与终态仍由同一会话协调，不复制其可变状态。
 
-[Required] 仓颉 Harness 的具体目录/传输适配随 R1 决定，不再限制为 `spikes/` 候选第二实现；TS 长期保留 ToolGateway、tools、memory/grep、MCP、PC/browser、办公连接器、身份/批准/时间/任务/worker/API/Web 与 Run/checkpoint 持久存储。尚未实现的能力不能据目录设计宣称已存在。
+Harness 通过单次执行会话调用模型、工具和持久化。工具资格、领域事实和事务仍由对应能力所有者裁决。
 
 ### Electron 套壳预留（Proposed，v0 不做）
 
@@ -113,7 +113,7 @@ Harness 会话初始化在原 Run 事务内读取续接快照和冻结路由资�
 ```text
 apps/api ──depends──▶ packages/{contracts, stream-protocol,
                         scheduler-core, notifier-core, time-core}
-仓颉 Harness ──服务契约──▶ TS ToolGateway / Run 存储接口（目标，未实现）
+TypeScript Harness ──执行会话──▶ ToolGateway / Run 存储接口
 packages/scheduler-core ──depends──▶ packages/{contracts, time-core}
 packages/notifier-core ──depends──▶ packages/contracts
 packages/time-core ──depends──▶ （零依赖：只用 IANA TZDB 只读数据 + 纯函数）
@@ -124,7 +124,7 @@ packages/contracts ──depends──▶ zod（仅此）
 
 1. `time-core` 禁止导入 `agent-runtime`、禁止读取系统时钟、禁止访问 `process.env`/网络（纯函数）。
 2. 展示层（`apps/web` + SSE 投影）禁止调用 `normalize` 之外的任何时间换算，禁止自行 `Date` 运算拼 `fire_at_utc`。
-3. 仓颉不得直连业务库或导入 TS 存储实现，不直接调 MCP/PC/browser（经 TS 网关，见 11）。
+3. Harness 通过执行会话和 ToolGateway 调用领域工具。数据库与 MCP 的实现保留在对应模块。
 4. 身份/资源关联 ID-first；公共用例可接收显式 DTO、返回只读投影，受控确认事务与可靠异步 outbox 分别定义（见 02 §1–§2）。D1 只证明静态导入边界，不解析 SQL 所有权。
 
 ## 4. 复用优先（Proposed → Required）
@@ -144,7 +144,7 @@ packages/contracts ──depends──▶ zod（仅此）
 - 模型 key、向量库地址（如有）一律环境变量/Secret，不进代码（Observed, B03§6）。
 - 工具链：`bun install --frozen-lockfile`；`bun run build:packages` 构建共享包，`bun run build` 先包后应用，`bun run build:api` 构建 API 及依赖。开发、类型检查与测试同样须满足包产物前置，不依赖旧 `dist/`。
 - 本地入口：`bun run dev`、`bun run typecheck`、`bun run lint`、`bun run verify`；格式修复与阻塞检查为 `bun run format` / `bun run format:check`。完整测试分组见 [贡献指南](../../CONTRIBUTING.md)。
-- Docker 从源码和 `bun.lock` 冻结安装并构建。生产镜像默认启动仓颉宿主，按 `ROLE=api|worker|all` 提供公开 HTTP/SSE、Run 编排和 Worker。TS 能力进程继续处理授权、领域事务和外部 I/O。D7 探针合同见 13 §4，语言分工见 ADR 0010。
+- Docker 从源码与 `bun.lock` 构建 `release`。Bun 按 `ROLE=api|worker|all` 启动 HTTP/SSE 和 Worker，API 进程执行 Harness。D7 探针合同见 13 §4。
 
 ## 6. R1 Web：个人助理与职责边界
 

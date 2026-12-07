@@ -99,7 +99,7 @@
     },
     "D8": {
       "status": "enforced",
-      "scope": "controlled-model current-tree production native/MCP; local/signed-HTTP Run, task/document approval, bounded six-large-document context, original-observation retrieval, actual replacement and independent readback; delegated workspace direct edit, independent readback, zero-write conflict, empty scope and unknown effects; bounded readonly routing, rejection/cancellation/replay/strict DTO and wire rejection",
+      "scope": "controlled-model current-tree production Bun/MCP; local/signed-HTTP Run, task/document approval, bounded six-large-document context, original-observation retrieval, actual replacement and independent readback; delegated workspace direct edit, independent readback, zero-write conflict, empty scope and unknown effects; bounded readonly routing, rejection, cancellation, replay and strict public DTOs",
       "owner": "#47, #62, #83, #88, #121",
       "remaining": {
         "status": "partial",
@@ -110,20 +110,16 @@
         "evidence": [
           "scripts/ci/runtime.sh",
           "scripts/ci/contracts.sh",
-          "ci/native-tests.txt",
+          "ci/runtime-tests.txt",
           "scripts/d8-contracts.mjs",
           "scripts/check-gates-executable.mjs",
           "scripts/test/gate-evidence.test.ts",
           "apps/api/test/contracts/harness.test.ts",
-          "apps/api/test/contracts/harness-core-native.test.ts",
-          "apps/api/test/contracts/harness-wire.test.ts",
           "apps/api/test/contracts/workspace.test.ts",
           "apps/api/test/contracts/harness-context-consumer.test.ts",
-          "apps/api/test/contracts/harness-context-native.test.ts",
           "apps/api/test/contracts/harness-routing-consumer.test.ts",
           "apps/api/test/contracts/context-observation.test.ts",
-          "apps/api/test/contracts/timezone-delegation.test.ts",
-          "apps/harness/test/contracts/trusted-goals.test.ts"
+          "apps/api/test/contracts/timezone-delegation.test.ts"
         ],
         "consumer_cases": [
           "D8.approval.local",
@@ -138,9 +134,6 @@
           "D8.dto.http",
           "D8.tool-denied.local",
           "D8.tool-denied.http",
-          "D8.unknown-core-native",
-          "D8.cancelled-core-native",
-          "D8.wire-rejection",
           "D8.workspace.local",
           "D8.workspace.http",
           "D8.workspace-conflict.local",

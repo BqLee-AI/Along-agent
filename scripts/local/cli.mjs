@@ -210,7 +210,7 @@ const explanations = {
     '持久卷身份发生变化；恢复原卷并核对数据和 root 身份，不能以复制新目录修复。',
   BUN_VERSION: '需要 Bun 1.4.2。',
   DOCKER_UNAVAILABLE: 'Docker 不可用；检查正在使用的 Docker Desktop Linux 引擎。',
-  DOCKER_PLATFORM: '需要 Linux x64 Docker 引擎，不回退到另一 native 路径。',
+  DOCKER_PLATFORM: '需要 Linux x64 Docker 引擎。',
   COMPOSE_VERSION: '需要 Docker Compose 2.24.4 或更高版本。',
   ACCOUNT_TERMINAL_REQUIRED: '账户维护需要交互终端；口令不通过 argv 或输出传输。',
   ACCOUNT_POSTGRES_REQUIRED: '请先使用同一配置运行 local:start；账户入口不另建或接管数据库。',

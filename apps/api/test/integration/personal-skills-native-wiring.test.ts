@@ -12,7 +12,7 @@ import { createLocalFixtureModelTransport } from '../helpers/local-fixture-model
 import { configureTestModel } from '../helpers/model-selection.js';
 import { createIntegrationDatabase, databaseUrl, seedAdmittedSession } from './setup.js';
 
-const maybe = databaseUrl && process.env.HARNESS_BINARY ? describe : describe.skip;
+const maybe = databaseUrl ? describe : describe.skip;
 const modelId = 'fixture-transport-only';
 const firstBody = 'first-skill-body-marker';
 const secondBody = 'second-skill-body-marker';
@@ -66,8 +66,6 @@ maybe('personal skills through native Harness and model transport', () => {
       pool: db.pool,
       tzdbVersion: 'fixture-v1',
       harness: {
-        binaryPath: process.env.HARNESS_BINARY!,
-        libraryPath: process.env.HARNESS_LIBRARY_PATH,
         maxIterations: 8,
         maxTokens: 8000,
         contextPolicy: createContextPolicy({ completionCap: 1024, model: modelId }),

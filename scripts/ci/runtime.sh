@@ -4,8 +4,8 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
 mode="${1:-all}"
-if (( $# > 2 )) || [[ "$mode" != all && ( "$mode" != contracts || $# -gt 1 ) ]]; then
-  echo 'Usage: bash scripts/ci/runtime.sh [all [local-fixed-cangjie-release]|contracts]' >&2
+if (( $# > 1 )) || [[ "$mode" != all && "$mode" != contracts ]]; then
+  echo 'Usage: bash scripts/ci/runtime.sh [all|contracts]' >&2
   exit 1
 fi
 if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
@@ -14,7 +14,6 @@ if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
 fi
 owned="$(mktemp -d "${TMPDIR:-/tmp}/along-runtime.XXXXXX")"
 release_image="along-release:$(basename "$owned")"
-comparator_image="along-native-comparator:$(basename "$owned")"
 pids=()
 cleanup() {
   local result=$?
@@ -23,11 +22,9 @@ cleanup() {
     if kill -0 "$pid" 2>/dev/null; then kill -TERM "$pid" 2>/dev/null || true; fi
   done
   for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
-  for image in "$release_image" "$comparator_image"; do
-    if docker image inspect "$image" >/dev/null 2>&1; then
-      docker image rm "$image" >/dev/null || result=1
-    fi
-  done
+  if docker image inspect "$release_image" >/dev/null 2>&1; then
+    docker image rm "$release_image" >/dev/null || result=1
+  fi
   rmdir "$owned" || result=1
   exit "$result"
 }
@@ -52,14 +49,11 @@ build_image() {
   fi
 }
 
-if [[ "$mode" == all ]]; then
-  build_image release "$release_image"
-fi
-build_image native-comparator "$comparator_image"
-bash scripts/ci/contracts.sh "$comparator_image" &
+build_image release "$release_image"
+bash scripts/ci/contracts.sh "$release_image" &
 pids+=("$!")
 if [[ "$mode" == all ]]; then
-  bash scripts/ci/host-smoke.sh "$release_image" "${@:2}" &
+  bash scripts/ci/host-smoke.sh "$release_image" &
   pids+=("$!")
   env -u DATABASE_URL -u TZDB_VERSION \
     COMPOSE_PROJECT_NAME="along-ci-smoke-$(basename "$owned" | tr '[:upper:].' '[:lower:]-')" \

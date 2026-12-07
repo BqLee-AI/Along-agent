@@ -228,9 +228,6 @@ try {
     body: { name: 'forbidden' },
     outsideLoopback: true,
     headers: {
-      'x-along-host-tls': '1',
-      'x-along-host-peer': '127.0.0.1',
-      'x-along-host-local': '127.0.0.1',
       'x-forwarded-proto': 'https',
       'x-along-local-model-proxy': '0'.repeat(64),
     },

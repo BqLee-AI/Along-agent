@@ -46,7 +46,7 @@ import type { IntegrationDatabase } from '../integration/setup.js';
 
 type HarnessModelMessage = z.infer<typeof HarnessModelMessageSchema>;
 
-// Inspect typed data delivered to the model, not native's explanatory prompt wording.
+// Inspect typed data delivered to the model, not the runtime's explanatory prompt wording.
 export function findModelObservation<T>(
   messages: readonly HarnessModelMessage[],
   schema: z.ZodType<T>,
@@ -66,7 +66,7 @@ export function findModelObservation<T>(
   return undefined;
 }
 
-// These small HTTP/SSE helpers are shared with the original native integration suite.
+// These small HTTP/SSE helpers are shared with the runtime integration suite.
 export function frames(text: string): ThreadEvent[] {
   return text
     .split('\n')
@@ -230,11 +230,7 @@ export class HarnessConsumer {
   }
 
   async initialize(): Promise<void> {
-    const binaryPath = process.env.HARNESS_BINARY;
-    const libraryPath = process.env.HARNESS_LIBRARY_PATH;
-    if (!binaryPath || !libraryPath || !process.env.BETTER_AUTH_SECRET) {
-      throw new Error('HARNESS_BINARY, HARNESS_LIBRARY_PATH and BETTER_AUTH_SECRET are required');
-    }
+    if (!process.env.BETTER_AUTH_SECRET) throw new Error('BETTER_AUTH_SECRET is required');
     this.modelServer = createServer((req, res) => {
       void (async () => {
         const body = ModelBody.parse(await jsonBody(req));
@@ -307,8 +303,6 @@ export class HarnessConsumer {
     });
     const modelBase = await listen(this.modelServer);
     this.deps.harness = {
-      binaryPath,
-      libraryPath,
       maxIterations: 8,
       maxTokens: 8000,
       contextPolicy: createContextPolicy({ completionCap: 1024, model: 'fixture-transport-only' }),
@@ -317,7 +311,7 @@ export class HarnessConsumer {
       baseUrl: `${modelBase}/v1`,
       model: 'fixture-transport-only',
     });
-    // Test-only controlled provider seam: exercises native authority, not SDK
+    // Test-only controlled provider seam: exercises runtime authority, not SDK
     // encoding, outbound-policy enforcement, or real provider acceptance.
     this.deps.modelTransport = async () => ({
       model: this.model,

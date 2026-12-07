@@ -254,15 +254,11 @@ import {
             );
           });
           const policy = createContextPolicy({ completionCap: 512, model: 'fixture-model' });
-          const binaryPath = process.env.HARNESS_BINARY;
-          if (!binaryPath) throw new Error('automatic compact requires the built HARNESS_BINARY');
           const timeContext = loadTimeContext('fixture-v1');
           const deps: ConversationDeps = {
             pool: db.pool,
             timeContext,
             harness: {
-              binaryPath,
-              libraryPath: process.env.HARNESS_LIBRARY_PATH,
               maxIterations: 8,
               maxTokens: 8000,
               contextPolicy: policy,

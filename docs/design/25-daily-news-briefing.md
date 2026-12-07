@@ -9,7 +9,7 @@
 
 新闻订阅保存用户授权、主题、地区和时间。Along 的微信连接保存本人接收资格。个人 Bot 用于用户从简报发起的后续讨论，会话归属遵从 [design/17 §2.1](17-r1-conversation-history.md#21-个人-bot-与对话归属)。Web 在「设置 → 聊天工具」管理连接，在「新闻订阅」管理订阅和历史。
 
-仓颉 Host 的 `apps/host/src/worker.cj` 启动后台阶段，TS `apps/api/src/bin/host-worker.ts` 提供对应的私有能力入口。新闻处理沿用这一分工，仓颉负责唤醒，TS 负责订阅状态、来源采集、摘要和微信外发，PG 保存事实。现有 [`GET /brief`](../api/brief/brief_routes.md) 继续提供提醒和审批的只读汇总。新闻简报拥有独立发布周期和投递结果，所以 `news-briefings` 持有自己的记录。
+Bun Worker 推进新闻简报的后台阶段。`news-briefings` 管理订阅状态、来源采集、摘要和微信投递，PostgreSQL 保存发布与投递事实。现有 [`GET /brief`](../api/brief/brief_routes.md) 继续提供提醒和审批的只读汇总。
 
 ## 2. 微信绑定和发送资格
 

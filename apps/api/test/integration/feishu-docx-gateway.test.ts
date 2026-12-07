@@ -78,7 +78,6 @@ run(
         pool: db.pool,
         timeContext: loadTimeContext('fixture-v1'),
         harness: {
-          binaryPath: '/unused',
           maxIterations: 10,
           maxTokens: 8000,
           contextPolicy: createContextPolicy({ completionCap: 512, model: 'fixture' }),

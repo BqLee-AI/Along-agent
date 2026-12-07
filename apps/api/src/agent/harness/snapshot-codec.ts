@@ -1,17 +1,8 @@
 import {
-  HarnessRequestSchema,
   HarnessSnapshotSchema,
   HarnessR3SnapshotSchema,
   HistoricalHarnessSnapshotSchema,
 } from '@along/contracts';
-import { stateConflict } from '../../platform/errors.js';
-
-/** Structural decoding only; execution and stored-fact qualification belong to runtime. */
-export function decodeHarnessRequest(input: unknown, protocol: string) {
-  const request = HarnessRequestSchema.parse(input);
-  if (request.protocol !== protocol) throw stateConflict('harness protocol version conflict');
-  return request;
-}
 
 export function decodeCurrentSnapshot(input: unknown) {
   const version =

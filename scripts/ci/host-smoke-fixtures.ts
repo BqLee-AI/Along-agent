@@ -11,9 +11,7 @@ import {
 import { listen, sendModelSse } from '../../apps/api/test/helpers/harness-consumer.js';
 
 export function hostSmokeCommand(): string[] {
-  return process.env.ALONG_SMOKE_CANGJIE === '1'
-    ? ['/app/host/bin/along-host']
-    : ['bun', '--no-env-file', 'apps/api/dist/main.js'];
+  return ['bun', '--no-env-file', 'apps/api/dist/main.js'];
 }
 
 export async function configureNativeSmokeModel(

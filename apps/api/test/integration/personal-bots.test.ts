@@ -4,7 +4,6 @@ import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ConversationListPageSchema } from '@along/contracts';
-import { createHostProductRoutes } from '../../src/bin/host-product-routes.js';
 import type { PersonalBotConfig } from '../../src/features/bots/public.js';
 import { PersonalBotSchema } from '../../src/features/bots/schemas.js';
 import type { SeededSession } from '../../src/features/identity/public.js';
@@ -29,15 +28,14 @@ const baseline = {
   workspace_ids: [],
 } satisfies PersonalBotConfig;
 
-type Handle = (request: Request) => Response | null | Promise<Response | null>;
+type Handle = (request: Request) => Response | Promise<Response>;
 
-maybe('owner-scoped personal Bots at both HTTP entries', () => {
+maybe('owner-scoped personal Bots over HTTP', () => {
   let db: IntegrationDatabase;
   let root: string;
   let owner: SeededSession;
   let other: SeededSession;
   let app: Handle;
-  let product: Handle;
   const workspace = 'owned-research';
   const foreignWorkspace = randomUUID();
 
@@ -73,7 +71,6 @@ maybe('owner-scoped personal Bots at both HTTP entries', () => {
     const deps = { pool: db.pool, tzdbVersion: 'fixture-v1' };
     const http = createApp(deps);
     app = (request) => http.handle(request);
-    product = createHostProductRoutes(deps);
   });
   afterAll(async () => {
     await configureWorkspaceRegistry([]);
@@ -102,7 +99,6 @@ maybe('owner-scoped personal Bots at both HTTP entries', () => {
         body: options.malformed ? '{' : JSON.stringify(body),
       }),
     );
-    if (!response) throw new Error(`route did not reach its HTTP entry: ${path}`);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(response.headers.get('x-request-id')).toBe('personal-bot-contract');
     return {
@@ -112,21 +108,19 @@ maybe('owner-scoped personal Bots at both HTTP entries', () => {
   }
 
   it('auth and CSRF precede malformed payloads, and foreign config is not returned or changed', async () => {
-    for (const handle of [app, product]) {
-      expect((await request(handle, null, base, undefined, { malformed: true })).status).toBe(401);
-      expect(
-        await request(handle, owner, base, undefined, { csrf: false, malformed: true }),
-      ).toMatchObject({
-        status: 403,
-        payload: { error: { code: 'FORBIDDEN', details: { reason: 'CSRF_MISMATCH' } } },
-      });
-    }
-    const own = await request(product, owner, base, baseline);
+    expect((await request(app, null, base, undefined, { malformed: true })).status).toBe(401);
+    expect(
+      await request(app, owner, base, undefined, { csrf: false, malformed: true }),
+    ).toMatchObject({
+      status: 403,
+      payload: { error: { code: 'FORBIDDEN', details: { reason: 'CSRF_MISMATCH' } } },
+    });
+    const own = await request(app, owner, base, baseline);
     const bot = PersonalBotSchema.parse(own.payload.data);
     const detail = `${base}/${bot.id}`;
     expect((await request(app, other, detail)).status).toBe(404);
     expect(
-      (await request(product, other, detail, { revision: bot.revision, ...baseline })).status,
+      (await request(app, other, detail, { revision: bot.revision, ...baseline })).status,
     ).toBe(404);
     expect((await request(app, other, base)).payload.data).toEqual({ items: [] });
     expect((await request(app, owner, detail)).payload.data).toEqual(bot);
@@ -174,14 +168,14 @@ maybe('owner-scoped personal Bots at both HTTP entries', () => {
     };
     const saved = { id: first.id, revision: first.revision + 1, config };
     expect(
-      (await request(product, owner, path, { revision: first.revision, ...config })).payload.data,
+      (await request(app, owner, path, { revision: first.revision, ...config })).payload.data,
     ).toEqual(saved);
     expect(
       (await request(app, owner, path, { revision: first.revision, ...baseline })).status,
     ).toBe(409);
     expect(
       (
-        await request(product, owner, path, {
+        await request(app, owner, path, {
           revision: saved.revision,
           ...config,
           workspace_ids: [foreignWorkspace],
@@ -190,7 +184,7 @@ maybe('owner-scoped personal Bots at both HTTP entries', () => {
     ).toBe(403);
     expect(
       (
-        await request(product, owner, path, {
+        await request(app, owner, path, {
           revision: saved.revision,
           ...config,
           model_selection: { provider_id: foreignProvider, model_id: 'fixture' },
@@ -207,7 +201,7 @@ maybe('owner-scoped personal Bots at both HTTP entries', () => {
       ).status,
     ).toBe(400);
     expect((await request(app, owner, path)).payload.data).toEqual(saved);
-    expect((await request(product, owner, `${base}/${second.id}`)).payload.data).toEqual(second);
+    expect((await request(app, owner, `${base}/${second.id}`)).payload.data).toEqual(second);
   });
 
   it('replays concurrent creation, scopes pages and direct links, and never starts execution', async () => {
@@ -218,29 +212,29 @@ maybe('owner-scoped personal Bots at both HTTP entries', () => {
     const ownPath = `${base}/${first.id}/conversations`;
     const otherPath = `${base}/${second.id}/conversations`;
     const key = randomUUID();
-    expect((await request(product, owner, ownPath, {})).status).toBe(400);
-    expect((await request(product, other, ownPath, {}, { key })).status).toBe(404);
+    expect((await request(app, owner, ownPath, {})).status).toBe(400);
+    expect((await request(app, other, ownPath, {}, { key })).status).toBe(404);
     const [a, b] = await Promise.all([
       request(app, owner, ownPath, {}, { key }),
-      request(product, owner, ownPath, {}, { key }),
+      request(app, owner, ownPath, {}, { key }),
     ]);
     expect(a.status).toBe(200);
     expect(b.status).toBe(a.status);
     expect(b.payload.data).toEqual(a.payload.data);
     const { conversation_id: cid } = a.payload.data as { conversation_id: string };
-    expect((await request(product, owner, otherPath, {}, { key })).status).toBe(409);
+    expect((await request(app, owner, otherPath, {}, { key })).status).toBe(409);
     expect(
       (await request(app, owner, ownPath, { bot_id: second.id }, { key: randomUUID() })).status,
     ).toBe(400);
     expect((await request(app, owner, ownPath, {}, { key: randomUUID() })).status).toBe(200);
     const page = ConversationListPageSchema.parse(
-      (await request(product, owner, `${ownPath}?limit=1`)).payload.data,
+      (await request(app, owner, `${ownPath}?limit=1`)).payload.data,
     );
     expect(page.items).toHaveLength(1);
     expect(page.next_cursor).not.toBeNull();
     expect((await request(app, owner, `${otherPath}?cursor=${page.next_cursor}`)).status).toBe(400);
     expect((await request(app, other, ownPath)).status).toBe(404);
-    expect((await request(product, owner, otherPath)).payload.data).toEqual({
+    expect((await request(app, owner, otherPath)).payload.data).toEqual({
       items: [],
       next_cursor: null,
     });
@@ -335,7 +329,7 @@ maybe('owner-scoped personal Bots at both HTTP entries', () => {
     const pendingCreate = await confirmation(pendingCreateId);
     expect(
       (
-        await request(product, owner, `${base}/${bot.id}`, {
+        await request(app, owner, `${base}/${bot.id}`, {
           ...botConfig,
           revision: bot.revision,
           tool_ids: [],

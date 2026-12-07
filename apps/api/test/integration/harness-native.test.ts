@@ -13,8 +13,6 @@ import {
   BrowserReadPublicPagePayloadSchema,
   BrowserResearchPublicWebPayloadSchema,
   BrowserSearchPublicWebPayloadSchema,
-  HARNESS_PROTOCOL_VERSION,
-  HarnessStartSchema,
   HarnessApprovalDecisionSchema,
   HarnessModelMessageSchema,
   RunViewSchema,
@@ -24,7 +22,6 @@ import { createRunDriver, type RunDriver } from '../../src/agent/execution/drive
 import type { ThreadEvent } from '@along/stream-protocol';
 import { handleRequest } from '../helpers/http-app.js';
 import { createLocalFixtureModelTransport } from '../helpers/local-fixture-model.js';
-import { runNativeHarness } from '../../src/agent/harness/harness-process.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { listProviders, measureSdkContext } from '../../src/features/model-providers/public.js';
 import { readSearchBudget } from '../../src/features/search-budget/public.js';
@@ -42,8 +39,7 @@ import {
   sendModelSse,
 } from '../helpers/harness-consumer.js';
 
-const binaryPath = process.env.HARNESS_BINARY ?? '';
-const maybe = binaryPath && databaseUrl ? describe : describe.skip;
+const maybe = databaseUrl ? describe : describe.skip;
 const ModelBody = z
   .object({
     stream: z.literal(true),
@@ -600,8 +596,6 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         tzdbVersion: 'fixture-v1',
         ...(browserRunDriver ? { runDriver: browserRunDriver } : {}),
         harness: {
-          binaryPath,
-          libraryPath: process.env.HARNESS_LIBRARY_PATH ?? '/app/harness/lib',
           maxIterations,
           maxTokens: 8000,
           contextPolicy: createContextPolicy({
@@ -2177,81 +2171,6 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
     ).toBe(0);
     expect(modelCalls.get(id)).toBe(1);
     hold.delete(id);
-  });
-
-  it('native termination aborts a provider read even when only the exit hook owns its signal', async () => {
-    const id = randomUUID();
-    const gate = {
-      started: Promise.withResolvers<void>(),
-      closed: Promise.withResolvers<boolean>(),
-    };
-    hold.set(id, gate);
-    const address = modelServer.address();
-    if (!address || typeof address === 'string') throw new Error('missing provider address');
-    const model = createLocalFixtureModelTransport({
-      baseUrl: `http://127.0.0.1:${address.port}/v1`,
-      model: 'exit-lifecycle-fixture',
-    });
-    const native = new AbortController();
-    const provider = new AbortController();
-    const contextPolicy = createContextPolicy({
-      completionCap: 1024,
-      model: 'exit-lifecycle-fixture',
-    });
-    const running = runNativeHarness({
-      services: {
-        binaryPath,
-        libraryPath: process.env.HARNESS_LIBRARY_PATH ?? '/app/harness/lib',
-      },
-      start: HarnessStartSchema.parse({
-        protocol: HARNESS_PROTOCOL_VERSION,
-        type: 'start',
-        trusted_context: null,
-        routing_policy: { revision: 'r2b/1', mode: 'off' },
-        eligible_phase: 'disabled',
-        context_policy: contextPolicy,
-        messages: [
-          {
-            message_id: randomUUID(),
-            role: 'user',
-            content: `nativeCase:${id}:hold 2027-11-02 09:20`,
-          },
-        ],
-        tools: [],
-        budget: { max_iterations: 8, max_tokens: 8000 },
-        snapshot: null,
-        observations: [],
-        approval: null,
-      }),
-      signal: native.signal,
-      onExit: () => provider.abort(),
-      handleRequest: async (request) => {
-        if (request.type === 'measure_context')
-          return measureSdkContext(request, [], contextPolicy);
-        if (request.type !== 'model')
-          throw new Error('unexpected native action while provider is held');
-        const stream = model(request, [], provider.signal);
-        try {
-          const first = await stream.next();
-          if (first.done) throw new Error('held provider completed');
-          return first.value;
-        } finally {
-          await stream.return();
-        }
-      },
-    });
-    try {
-      await gate.started.promise;
-      native.abort();
-      await running;
-      expect(await gate.closed.promise).toBe(true);
-      expect(modelCalls.get(id)).toBe(1);
-    } finally {
-      native.abort();
-      provider.abort();
-      await running;
-      hold.delete(id);
-    }
   });
 
   it('the native iteration ceiling stops repeated real read effects instead of a TS character estimate', async () => {

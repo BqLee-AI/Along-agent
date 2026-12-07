@@ -8,7 +8,7 @@ import {
 import { readRunInvocationStates } from '../tools/invocations/run-state.js';
 
 // Approval storage selection comes only from tools' immutable invocation
-// projection, never from a native kind claim or an untrusted approval UUID.
+// projection, never from a caller's kind claim or an untrusted approval UUID.
 export async function readRunApprovalDecision(
   client: PoolClient,
   binding: { ownerId: string; conversationId: string; runId: string },

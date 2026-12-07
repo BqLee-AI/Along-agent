@@ -20,8 +20,7 @@ import {
   type IntegrationDatabase,
 } from './setup.js';
 
-const binaryPath = process.env.HARNESS_BINARY;
-const maybe = databaseUrl && binaryPath ? describe : describe.skip;
+const maybe = databaseUrl ? describe : describe.skip;
 
 maybe('harness stream authority at a concurrent deactivation', () => {
   let database: IntegrationDatabase;
@@ -64,8 +63,6 @@ maybe('harness stream authority at a concurrent deactivation', () => {
       pool: database.pool,
       timeContext: loadTimeContext('fixture-v1'),
       harness: {
-        binaryPath: binaryPath!,
-        libraryPath: process.env.HARNESS_LIBRARY_PATH ?? '/app/harness/lib',
         maxIterations: 8,
         maxTokens: 8000,
         contextPolicy: createContextPolicy({

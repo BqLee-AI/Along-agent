@@ -23,7 +23,7 @@ export function withBotInstructions<
   return { ...request, messages: [{ ...first, content }, ...request.messages.slice(1)] };
 }
 
-/** Native retains frozen summaries and predecessor receipts in its prompt. */
+/** The runtime retains frozen summaries and predecessor receipts in its prompt. */
 export async function assertBotPromptScope(
   client: PoolClient,
   context: RunContext,
