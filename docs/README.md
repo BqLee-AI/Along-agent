@@ -42,7 +42,7 @@ Microsoft Learn 公开资料搜索由普通对话的现有模型按需使用，�
 | 08   | [调度与投递](design/08-scheduler-and-delivery.md)                        | 未排期过窗终结与遗留恢复、一次性调用许可、独立本地接收、未知不重发及取消栅栏                                                    |
 | 09   | [Harness 与 checkpoint](design/09-agent-runtime-and-checkpoint.md)       | 聊天与到期复查接单、站内通知、服务端执行与中断、逐项工具决策、原子终态、有限批准恢复与只读补读                                  |
 | 10   | [API 与流式通道](design/10-api-and-stream-design.md)                     | Elysia 控制器、请求准入、响应表示与 socket 边界、128KiB JSON 限制、SSE 背压与断连                                               |
-| 11   | [仓颉 Harness 历史基线](design/11-cangjie-runtime-spike.md)             | 原架构分工、锁定源码与回退基线、分级验收范围                                                                                   |
+| 11   | [仓颉 Harness 历史基线](design/11-cangjie-runtime-spike.md)              | 原架构分工、锁定源码与回退基线、分级验收范围                                                                                    |
 | 12   | [a13n 六思想落点](design/12-a13n-principles-landing.md)                  | harness/checkpoint/自托管/revision/AG-UI 投影/readyz                                                                            |
 | 13   | [P0 开工与 CI 死规矩](design/13-p0-bootstrap-and-ci-rules.md)            | D1–D10、按影响分流、未变输入的验证沿用与生产运行时证据                                                                          |
 | 14   | [R1 资料到简报任务闭环](design/14-r1-document-task-loop.md)              | 受管工作区与真实 MCP、legacy 精确批准、新委托精确编辑、一次许可及同 Run 新回读；设计不替代运行证据                              |
