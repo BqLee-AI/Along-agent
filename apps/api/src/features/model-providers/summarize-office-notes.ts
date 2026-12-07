@@ -1,10 +1,5 @@
-import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
-import {
-  HARNESS_PROTOCOL_VERSION,
-  HarnessModelStepSchema,
-  type HarnessModelStep,
-} from '@along/contracts';
+import { HarnessModelStepSchema, type HarnessModelStep } from '@along/contracts';
 import { withTransaction } from '../../db/transaction.js';
 import { forbidden, notReady, stateConflict } from '../../platform/errors.js';
 import { lockViewerAccess, type Actor } from '../identity/public.js';
@@ -101,8 +96,6 @@ export async function summarizeOfficeNotes(
         signal.throwIfAborted();
         stream = model(
           {
-            protocol: HARNESS_PROTOCOL_VERSION,
-            request_ref: randomUUID(),
             type: 'model',
             messages: [
               {

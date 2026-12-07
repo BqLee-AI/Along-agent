@@ -263,7 +263,10 @@ suite('native server-owned compact over HTTP', () => {
             measureEntered.resolve();
             await releaseMeasure.promise;
           }
-          if (automatic && args[0].request_ref !== 'compact-model')
+          if (
+            automatic &&
+            !args[0].messages[0]?.content?.startsWith('You are producing a compact,')
+          )
             return {
               wire_bytes: 1000,
               http_bytes: 1000,

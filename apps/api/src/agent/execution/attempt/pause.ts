@@ -36,7 +36,9 @@ export function createPauseHandlers(
   assertActionAuthority: (client: PoolClient) => Promise<void>,
   validateSnapshot: ReturnType<typeof createSnapshotValidator>,
 ) {
-  async function pauseProbe(request: Extract<HarnessRequest, { type: 'pause_probe' }>) {
+  async function pauseProbe(
+    request: Pick<Extract<HarnessRequest, { type: 'pause_probe' }>, 'auto_compact'>,
+  ) {
     return guarded(async (client) => {
       await assertActionAuthority(client);
       let pending =
@@ -111,7 +113,9 @@ export function createPauseHandlers(
     });
   }
 
-  async function pausePoint(request: Extract<HarnessRequest, { type: 'pause_point' }>) {
+  async function pausePoint(
+    request: Pick<Extract<HarnessRequest, { type: 'pause_point' }>, 'context'>,
+  ) {
     const paused = await guarded(async (client) => {
       const pending = (
         await client.query<{ id: string }>(

@@ -2,13 +2,13 @@ import {
   HARNESS_MAX_FRAME_BYTES,
   type ContextPolicy,
   type HarnessContextMeasurement,
-  type HarnessRequest,
   type HarnessTool,
 } from '@along/contracts';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { LanguageModelV2, LanguageModelV2CallOptions } from '@ai-sdk/provider';
+import type { ModelContextMeasurement, ModelStepTransport } from './model-contract.js';
 
-type Candidate = Extract<HarnessRequest, { type: 'model' | 'measure_context' }>;
+type Candidate = Parameters<ModelStepTransport>[0] | Parameters<ModelContextMeasurement>[0];
 type InputMeter = HarnessContextMeasurement['input_meter'];
 export type SdkInputMeter = (body: string, policy: ContextPolicy) => InputMeter;
 export type SdkFetch = (...args: Parameters<typeof fetch>) => Promise<Response>;
@@ -121,6 +121,8 @@ export async function measureSdkContext(
 ): Promise<HarnessContextMeasurement> {
   const body = await serializeSdkRequest(policy.model_binding.model, request, tools);
   const httpBytes = Buffer.byteLength(body, 'utf8');
+  // Native callers retain their decoded envelope for frame sizing. Direct
+  // callers supply just the in-process candidate; provider bytes are separate.
   const wireBytes = Buffer.byteLength(JSON.stringify({ ...request, type: 'model' }), 'utf8');
   let input: InputMeter = {
     quality: 'unavailable',

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { createServer, type Server, type RequestListener, type ServerResponse } from 'node:http';
-import { HARNESS_PROTOCOL_VERSION, httpStatusForError } from '@along/contracts';
+import { httpStatusForError } from '@along/contracts';
 import { createLocalFixtureModelTransport } from './helpers/local-fixture-model.js';
 import { loadHarnessServices } from '../src/bootstrap/harness-services.js';
 import { failEnvelope } from '../src/http/errors.js';
@@ -39,9 +39,7 @@ function request(baseUrl: string, signal = new AbortController().signal, network
     : createLocalFixtureModelTransport(config);
   return model(
     {
-      protocol: HARNESS_PROTOCOL_VERSION,
       type: 'model',
-      request_ref: 'm1',
       messages: [{ role: 'user', content: 'hello' }],
       remaining_tokens: 8000,
       max_output_tokens: 512,
@@ -95,9 +93,7 @@ describe('harness incremental model HTTP transport', () => {
     await Array.fromAsync(
       model(
         {
-          protocol: HARNESS_PROTOCOL_VERSION,
           type: 'model',
-          request_ref: 'm1',
           messages: [{ role: 'user', content: 'hello' }],
           remaining_tokens: 8000,
           max_output_tokens: 512,
@@ -370,9 +366,7 @@ describe('harness incremental model HTTP transport', () => {
       const steps = await Array.fromAsync(
         model(
           {
-            protocol: HARNESS_PROTOCOL_VERSION,
             type: 'model',
-            request_ref: 'compact-model',
             messages: [{ role: 'user', content: 'private input' }],
             remaining_tokens: 8000,
             max_output_tokens: 512,
@@ -561,9 +555,20 @@ describe('harness deployment-only cumulative budgets', () => {
   const environment = {
     HARNESS_MODEL_BASE_URL: 'http://127.0.0.1:9000/v1',
     HARNESS_MODEL: 'deployment-model',
-    HARNESS_BINARY: process.execPath,
     HARNESS_COMPLETION_CAP: '512',
   };
+
+  test('loads the deployment defaults without an executable native harness', () => {
+    const binaryPath = `${process.execPath}/along-harness`;
+    expect(loadHarnessServices({ ...environment, HARNESS_BINARY: binaryPath })).toMatchObject({
+      binaryPath,
+      maxIterations: 24,
+      maxTokens: 64000,
+      autoCompactPlanningTokens: 16384,
+      compactCompletionCap: 4096,
+    });
+  });
+
   test('invalid deployment budgets fail closed instead of enabling a fallback', () => {
     for (const value of ['0', '-1', '1.5', 'NaN', 'Infinity', '9007199254740992']) {
       expect(loadHarnessServices({ ...environment, HARNESS_MAX_ITERATIONS: value })).toBeNull();

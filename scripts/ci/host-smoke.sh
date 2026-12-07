@@ -2,7 +2,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
-release_image="${1:?usage: host-smoke.sh <local-ts-release> [local-fixed-cangjie-release]}"
+release_image="${1:?usage: host-smoke.sh <local-standalone-bun-release> [local-fixed-cangjie-release]}"
 baseline_image="${2:-}"
 token="along-host-$RANDOM-$$"
 net=$token
@@ -17,7 +17,7 @@ scripts=(
   host-account-smoke.ts
   host-product-smoke.ts
 )
-docker image inspect --format 'TS release: {{.Id}}' "$release_image"
+docker image inspect --format 'Standalone Bun release: {{.Id}}' "$release_image"
 if [[ -n "$baseline_image" ]]; then
   docker image inspect --format 'Fixed Cangjie release: {{.Id}}' "$baseline_image"
 fi

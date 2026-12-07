@@ -112,7 +112,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-runtime-${{ hashFiles('infra/docker/Dockerfile', 'apps/harness/artifacts.lock', 'bun.lock') }}-
             ${{ runner.os }}-runtime-
-      - name: Verify production runtime
+      - name: Verify Bun release smoke and runtime contracts
         if: fromJSON(needs.plan.outputs.plan).runtime
         env:
           CI_DOCKER_CACHE: ${{ runner.temp }}/along-build-cache

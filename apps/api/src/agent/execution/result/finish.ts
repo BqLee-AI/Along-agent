@@ -26,6 +26,10 @@ import { finishFollowupGoal } from './followup-goal.js';
 import { readRunApprovalDecision } from '../load-approval-decision.js';
 import { commitTerminal } from './commit.js';
 
+export type FinishGoalReply =
+  | { accepted: true }
+  | { accepted: false; code: 'INVALID_GOAL_RESULT'; message: string };
+
 /** Complete terminal use cases; all evidence and facts use the attempt's guarded client. */
 export function createFinishHandlers(
   environment: AttemptEnvironment,
@@ -37,7 +41,9 @@ export function createFinishHandlers(
     conversation_id: context.conversationId,
     run_id: context.runId,
   });
-  async function finishGoal(request: Extract<HarnessRequest, { type: 'finish_goal' }>) {
+  async function finishGoal(
+    request: Pick<Extract<HarnessRequest, { type: 'finish_goal' }>, 'goal_result' | 'usage'>,
+  ): Promise<FinishGoalReply> {
     if (context.executionProfile === 'compact-memory/1') {
       if (!attemptState.nextPermit)
         throw stateConflict('goal completion requires a safe-point permit');
@@ -69,7 +75,7 @@ export function createFinishHandlers(
         )
           return {
             accepted: false as const,
-            code: 'INVALID_GOAL_RESULT',
+            code: 'INVALID_GOAL_RESULT' as const,
             message: error.message,
             closeGoal: !missingEvidence,
           };
@@ -96,7 +102,9 @@ export function createFinishHandlers(
     await send(result.event, result.privateOutput);
     return { accepted: true };
   }
-  async function finish(request: Extract<HarnessRequest, { type: 'finish' }>) {
+  async function finish(
+    request: Pick<Extract<HarnessRequest, { type: 'finish' }>, 'outcome' | 'usage' | 'error'>,
+  ): Promise<{ accepted: true }> {
     if (
       !context.compactControl &&
       (context.executionProfile === 'pause/1' ||

@@ -1,4 +1,3 @@
-import { accessSync, constants } from 'node:fs';
 import { createContextPolicy } from '../features/conversations/public.js';
 import type { ConversationDeps } from '../agent/execution/contracts.js';
 import { ESTIMATED_METER_REVISION } from '../features/model-providers/public.js';
@@ -7,12 +6,6 @@ import { ESTIMATED_METER_REVISION } from '../features/model-providers/public.js'
 export function loadHarnessServices(
   environment: NodeJS.ProcessEnv = process.env,
 ): NonNullable<ConversationDeps['harness']> | null {
-  const binaryPath = environment.HARNESS_BINARY || '/app/harness/bin/along-harness';
-  try {
-    accessSync(binaryPath, constants.X_OK);
-  } catch {
-    return null;
-  }
   // Deployment service budgets are frozen at acceptance and cumulative across
   // approval attempts. The document loop needs more than eight model rounds.
   const maxIterations = Number(environment.HARNESS_MAX_ITERATIONS ?? 24);
@@ -52,7 +45,8 @@ export function loadHarnessServices(
   );
   if (!Number.isSafeInteger(compactCompletionCap) || compactCompletionCap < 1) return null;
   return {
-    binaryPath,
+    // Kept for callers that explicitly inject the native adapter.
+    binaryPath: environment.HARNESS_BINARY || '/app/harness/bin/along-harness',
     libraryPath: environment.HARNESS_LIBRARY_PATH || '/app/harness/lib',
     maxIterations,
     maxTokens,

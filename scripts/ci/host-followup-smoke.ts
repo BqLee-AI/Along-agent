@@ -22,7 +22,6 @@ import {
 // Aborting HTTP simulates an absent subscriber, not a browser test.
 const setsid = Bun.which('setsid');
 assert.ok(process.platform === 'linux' && setsid, 'requires the Linux release and setsid');
-assert.ok(process.env.HARNESS_BINARY, 'requires the production native Harness');
 const batchOnly = process.argv.includes('--batch');
 
 const database = await createIntegrationDatabase();
@@ -170,7 +169,7 @@ const upstream = createServer(async (req, res) => {
         params = args;
       } else {
         assert.equal(round, 2, `${scenario.path} made an extra due-time inference`);
-        assert.ok(read, 'the native tool result did not reach the model');
+        assert.ok(read, 'the tool result did not reach the model');
         scenario.read = read;
         if (scenario.expectedBytes === undefined) {
           assert.equal(read.result.status, 'ok');
@@ -424,8 +423,8 @@ smoke: try {
     database.pool,
     session.userId,
     upstream,
-    'Native follow-up probe',
-    'native-followup',
+    'Follow-up smoke probe',
+    'followup-smoke',
   );
   const { get, post } = createNativeSmokeClient(base, session, {
     timeoutMs: 12_000,
@@ -448,7 +447,7 @@ smoke: try {
   }
   launch('followup-api', 'api');
   await until(
-    'native API did not become ready',
+    'follow-up API did not become ready',
     () =>
       get('/readyz').then(
         (r) => r.ok,
@@ -626,9 +625,7 @@ smoke: try {
       }),
     );
     checkModel();
-    console.log(
-      'Native follow-up batch: four real Harness Runs completed in one shared due window.',
-    );
+    console.log('Follow-up batch: four real Harness Runs completed in one shared due window.');
     break smoke;
   }
 
@@ -817,7 +814,7 @@ smoke: try {
   assert.equal((await verifyRun(positive, replay, true)).notice_id, accepted.notice_id);
   checkModel();
   console.log(
-    'Native follow-up smoke: naturally due, closed HTTP subscriber, exact workspace reads, silent/missing/unreadable/revoked/cancelled/expired, two workers, and four SIGKILL windows without duplicate Run/read/in-app intake. In-app acceptance does not prove user read.',
+    'Follow-up smoke: naturally due, closed HTTP subscriber, exact workspace reads, silent/missing/unreadable/revoked/cancelled/expired, two workers, and four SIGKILL windows without duplicate Run/read/in-app intake. In-app acceptance does not prove user read.',
   );
 } finally {
   try {

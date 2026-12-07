@@ -47,9 +47,7 @@ test('R2-A sends the independent completion cap rather than the cumulative balan
   });
   const response = model(
     {
-      protocol: 'harness/v6',
       type: 'model',
-      request_ref: 'm1',
       messages: [{ role: 'user', content: 'hello' }],
       remaining_tokens: 64000,
       max_output_tokens: 37,

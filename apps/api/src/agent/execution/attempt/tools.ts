@@ -1,10 +1,10 @@
 import type { PoolClient } from 'pg';
-import { decodeChatMessage, type HarnessRequest } from '@along/contracts';
+import { decodeChatMessage, type HarnessRequest, type HarnessUsage } from '@along/contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { ApplicationError, forbidden, stateConflict } from '../../../platform/errors.js';
 import { invokeTool, reserveToolInvocation } from '../../tools/gateway.js';
 import { readRunInvocationStates } from '../../tools/invocations/run-state.js';
-import type { ToolPayload } from '../../tools/contracts.js';
+import type { ToolOutcome, ToolPayload } from '../../tools/contracts.js';
 import { appendEvent } from '../../../features/conversations/public.js';
 import { DelegatedWorkspaceReadInputSchema } from '../../tools/schemas.js';
 import { routingIdentity } from '../../routing/routing-checkpoints.js';
@@ -14,6 +14,9 @@ import {
   assertActionsUnblocked,
   type AttemptEnvironment,
 } from './state.js';
+
+export type ToolReserveReply = { invocation_id: string } | { pause_requested: true };
+export type ToolInvokeReply = ToolOutcome | { outcome: ToolOutcome; auxiliary_usage: HarnessUsage };
 
 /** Reservation and acceptance remain synchronous; there is no second execution queue. */
 export function createToolHandlers(
@@ -67,7 +70,9 @@ export function createToolHandlers(
     ]);
     for (const event of events) await send(event);
   }
-  async function reserve(request: Extract<HarnessRequest, { type: 'reserve' }>) {
+  async function reserve(
+    request: Pick<Extract<HarnessRequest, { type: 'reserve' }>, 'call_key' | 'tool_id' | 'args'>,
+  ): Promise<ToolReserveReply> {
     if (
       context.executionProfile === 'pause/1' ||
       context.executionProfile === 'pause-memory/1' ||
@@ -140,7 +145,12 @@ export function createToolHandlers(
     await guarded(async () => undefined);
     return { invocation_id: reserved.invocationId };
   }
-  async function invoke(request: Extract<HarnessRequest, { type: 'invoke' }>) {
+  async function invoke(
+    request: Pick<
+      Extract<HarnessRequest, { type: 'invoke' }>,
+      'invocation_id' | 'tool_id' | 'args'
+    >,
+  ): Promise<ToolInvokeReply> {
     if (attemptState.correctingGoal)
       throw stateConflict('goal correction cannot invoke business actions');
     if (!approvalAuthorizesActions(initial.approval))
