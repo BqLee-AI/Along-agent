@@ -16,7 +16,7 @@
 - [Required] 确认创建/取消为受控跨模块单事务；同步公共用例/DTO/只读投影合法，可靠异步命令走 outbox。D1 只证明存储实现导入边界，不证明 SQL 所有权（design/02 §2）。
 - [Required] /readyz 类型化错误不降级：规则缺失（tzdb/别名表）则服务不就绪；归一禁引 CangjieMagic 由构建依赖图在 CI 拦。
 - [Required] AG-UI 投影走 packages/stream-protocol 版本化 zod；事件名开工对照 thread-stream.schema.json。
-- [Required] 仓颉唯一 Harness，不直连业务库、不做时间归一、不直接调 MCP；TS 长期保留能力/业务/存储，不内藏第二套 Agent（design/09/11）。
+- [Required] TypeScript Harness 独占模型与工具循环，经可信会话执行外部动作。ToolGateway、时间归一和持久化分别由其所属服务端模块负责，见 design/09。
 
 ## 指标（一级与校准中）
 
@@ -35,8 +35,8 @@
 
 - [Required] P0 准出：鉴权二选一拍板；Deferred 清单阻塞项认领到阶段；time-core 四测例（顺的/不存在的/没选的/选了的）先行通过。
 - [Required] v0 准出按 04 的 A1–A4 与实际证据范围，不把尚未实现的 R1 当 v0 失败，不把历史记录改写为 Harness 已验收。
-- [Required] R1 目标按 design/11 的真实 Web→TS→仓颉→TS 工具/产物验证；事件补读、当前上下文/等待与后续无人值守崩溃恢复分开。旧 S1–S3 阈值不再决定是否采用仓颉，取消/冻结/回执/未知不重发不放宽。
-- [Deferred] 仓颉库与模型供应商、性能/内存预算随真实负载验证；Electron 与规模化仍另行立项。本次不实现 R1 或提升 D8 状态。
+- [Required] R1 使用真实 Web、生产 Harness、实际工具和产物验证。事件补读、有限等待恢复和无人值守崩溃恢复分别取证。取消、冻结和回执约束继续适用。
+- [Deferred] 模型供应商、性能和内存预算随真实负载验证。Electron 与规模化另行立项。
 
 ## 对外口径（不承诺）
 

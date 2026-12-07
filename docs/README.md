@@ -12,7 +12,8 @@
 个人技能的创建、导入、Bot 分配和对话版本见 [API §14](api/README.md#14-本人技能)。
 腾讯文档的空间授权、会议资料搜索与新建纪要见[使用指南](guides/local-lifecycle.md#腾讯文档会议纪要)及[办公接口](api/README.md#15-腾讯文档空间)。
 公开网页读取和通用搜索的部署、授权及隔离边界见 [浏览器 runner 指南](guides/browser-runner.md)；逐条搜索行为见 [OpenSpec](../openspec/changes/add-public-web-search/proposal.md)，一次授权后按需搜索见[变更提案](../openspec/changes/authorize-bot-web-search/proposal.md)。
-API 将业务能力放在 `features/`，将跨功能操作、Run 执行和仓颉会话放在 `agent/`，由 Elysia 组装唯一业务路由。职责与事务边界见 [design/01 §2](design/01-tech-stack-and-repo-structure.md#2-monorepo-布局observedv0-关键目录)。Web 的 JSON 调用由 Eden 推导类型，SSE 保留独立协议。
+API 将业务能力放在 `features/`，将跨功能操作、Run 执行和进程内 Harness 放在 `agent/`，由 Elysia 组装唯一业务路由。职责与事务边界见 [design/01 §2](design/01-tech-stack-and-repo-structure.md#2-monorepo-布局observedv0-关键目录)。Web 的 JSON 调用由 Eden 推导类型，SSE 保留独立协议。
+设计与 schema 中涉及仓颉进程、NDJSON 和原生比较镜像的描述用于理解旧版及历史数据。进程内执行边界见 [design/09](design/09-agent-runtime-and-checkpoint.md)，宿主与 Harness 的行为增量分别见 [宿主迁移](../openspec/changes/migrate-production-host-to-typescript/specs/agent-runtime/spec.md)和 [Harness 迁移](../openspec/changes/migrate-production-harness-to-typescript/specs/agent-runtime/spec.md)。
 Microsoft Learn 公开资料搜索由普通对话的现有模型按需使用，无需连接或专用模式；固定服务、模型 query、来源和执行边界见 [Microsoft Learn 合同](api/microsoft-learn.md)，带日期的实验与验收见[验证记录](verification/remote-mcp-verification-2026-11-23.md)。
 模型接入与单次 Run 的模型选择见 [design/22](design/22-model-provider-settings.md)，模块职责与事务内资格校验见 [design/02 §2](design/02-modular-monolith-and-split-triggers.md)。
 一次性资料复查的接单、授权和通知边界见 [Harness 设计](design/09-agent-runtime-and-checkpoint.md#聊天接单与一次性跟进required245)；关页后到期、撤权和故障恢复见[验收记录](verification/agent-event-inbox-2026-12-04.md)。
@@ -41,9 +42,9 @@ Microsoft Learn 公开资料搜索由普通对话的现有模型按需使用，�
 | 08   | [调度与投递](design/08-scheduler-and-delivery.md)                        | 未排期过窗终结与遗留恢复、一次性调用许可、独立本地接收、未知不重发及取消栅栏                                                    |
 | 09   | [Harness 与 checkpoint](design/09-agent-runtime-and-checkpoint.md)       | 聊天与到期复查接单、站内通知、服务端执行与中断、逐项工具决策、原子终态、有限批准恢复与只读补读                                  |
 | 10   | [API 与流式通道](design/10-api-and-stream-design.md)                     | Elysia 控制器、请求准入、响应表示与 socket 边界、128KiB JSON 限制、SSE 背压与断连                                               |
-| 11   | [仓颉 Harness 与 TS 能力层](design/11-cangjie-runtime-spike.md)          | 正式 native/固定工具链/纯模型 transport；接入、消费者门与完整 R1 分级验收                                                       |
+| 11   | [仓颉 Harness 历史基线](design/11-cangjie-runtime-spike.md)              | 原架构分工、锁定源码与回退基线、分级验收范围                                                                                    |
 | 12   | [a13n 六思想落点](design/12-a13n-principles-landing.md)                  | harness/checkpoint/自托管/revision/AG-UI 投影/readyz                                                                            |
-| 13   | [P0 开工与 CI 死规矩](design/13-p0-bootstrap-and-ci-rules.md)            | D1–D10、按影响分流、未变输入的验证沿用与正式 native 执行证据                                                                    |
+| 13   | [P0 开工与 CI 死规矩](design/13-p0-bootstrap-and-ci-rules.md)            | D1–D10、按影响分流、未变输入的验证沿用与生产运行时证据                                                                          |
 | 14   | [R1 资料到简报任务闭环](design/14-r1-document-task-loop.md)              | 受管工作区与真实 MCP、legacy 精确批准、新委托精确编辑、一次许可及同 Run 新回读；设计不替代运行证据                              |
 | 15   | [R1 本地生命周期与配置复用](design/15-r1-local-lifecycle.md)             | #67 初始化/启停/升级目标合同、原配置与目录身份保留、数据库分流及 #68 接口；不代表运行验收                                       |
 | 16   | [R1 账户与正式登录](design/16-r1-account-access.md)                      | #68 唯一管理员、原身份转正、库适配、固定会话、401 只读恢复及本机登记收尾合同；独立实验与验收                                    |
@@ -93,7 +94,7 @@ R2-B 的完整目标及多轮自主查询边界见[design/19 §4、§6](design/1
 | 3    | [工具网关与 v0 工具](agent/02-tool-gateway-and-v0-tools.md) | 完整提醒/独立事项、持久身份/重放、批准原子结果与当前权限           |
 | 4    | [简报与卡片生成](agent/03-brief-and-card-generation.md)     | 每日调度触发、输出 schema、校验降级、预算                          |
 | 5    | [提议到承诺流](agent/04-proposal-to-commitment-flow.md)     | 分诊、可信时区补充/精确 fold 重提议、澄清问法与 time-core 错误映射 |
-| 6    | [对话运行与预算](agent/05-chat-runtime-flow-and-budget.md)  | Run/attempt/调用边界、native 累计预算、同 Run 批准恢复与取消       |
+| 6    | [对话运行与预算](agent/05-chat-runtime-flow-and-budget.md)  | Run/attempt/调用边界、累计预算、同 Run 批准恢复与取消              |
 | 7    | [评测夹具](agent/06-eval-fixtures.md)                       | 50 条时间表达集、200 卡片集版本化、指标口径                        |
 
 ## 六、实施与演进规划（11 篇）
@@ -160,7 +161,7 @@ R2-B 的完整目标及多轮自主查询边界见[design/19 §4、§6](design/1
 
 仓颉后端的生产镜像验收覆盖 [HTTP/SSE 与私有能力通道](verification/cangjie-host-2026-11-26.md)、[聊天提醒与 Worker 恢复](verification/cangjie-chat-reminder-2026-11-26.md)、[Run 编排、审批恢复与压缩](verification/cangjie-run-2026-11-26.md)、[账户与模型设置](verification/cangjie-account-2026-11-26.md)和[产品接口](verification/cangjie-product-2026-11-26.md)。
 
-默认生产入口、本地安装、升级与回滚的结果见[仓颉切换验收](verification/cangjie-cutover-2026-11-26.md)。
+原仓颉生产入口、本地安装、升级与回滚的结果见[仓颉切换验收](verification/cangjie-cutover-2026-11-26.md)。Bun 迁移的受控验收与回退制品见 [TypeScript Harness 迁移记录](../openspec/changes/migrate-production-harness-to-typescript/tasks.md)。
 
 ## 十、References（3 篇）
 
@@ -197,7 +198,7 @@ R2-B 的完整目标及多轮自主查询边界见[design/19 §4、§6](design/1
 - 每篇头部固定四行：状态 / 范围 / 不包含 / 阶段标签；节内用 Observed / Required / Proposed / Deferred 标注断言级别。
 - 未确认事项只出现在 `prd/04-acceptance-open-questions.md` 的 Deferred 清单，不写入 design 真源层。
 - 不复制外部产物原文、token、DSN；引用蓝图一律用 B00–B06 / AF 代号。
-- 不猜目标市场、推送、LLM 供应商、计费等待决项；范围和依据见 design/01 与 PRD 04。仓颉唯一 Harness/TS 长期能力分工见 design/09；正式最小接入不替代真实 provider 与完整 R1 验收。
+- 不猜目标市场、推送、LLM 供应商、计费等待决项，范围和依据见 design/01 与 PRD 04。进程内 Harness 与可信执行会话分工见 design/09，真实 provider 与完整 R1 按各自验收范围取证。
 - 仓库密钥、私有策略、真实 `.env`、用户数据一律不得提交。
 
 ## 断言四分标签约定

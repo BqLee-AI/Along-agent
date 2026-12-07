@@ -83,7 +83,7 @@ Bot 配置字段为 `name`、`introduction`、`role`、`instructions`、`model_s
 - `files` 可选。普通 `delegation/1` Harness 消息可随指令提交 1–5 项 `{name,text}`。文件正文作为分析数据随消息保存并参与幂等校验，序列化后的完整消息上限为 20,000 字符。带文件的 Run 使用只读工具范围，不接纳目录绑定、运行澄清引用、飞书读取或 Microsoft Learn 搜索。
 - 公开搜索不需要消息字段。`delegation/1` 普通聊天在 Bot 授权和部署配置有效时，模型可提交 `{query}`：1–128 字符的公开搜索词，允许承接用户谈及的主题和必要时间。旧的逐条或本轮原文授权不能开放此能力。附件、显式工作区、技能、新闻简报、卡片和澄清续接不开放搜索；含完整 HTTPS 链接仍走独立的直读路径。
 - 搜索与其他业务工具互斥；重复发送只回放原 Run。可信搜索端点可以聚合多个来源，有可用来源则继续；无可用结果的上游验证、限流或故障返回 `WEB_SEARCH_UNAVAILABLE` 而不是成功空列表。部署缺配置时仍可聊天。详见[网页搜索指南](../../guides/browser-runner.md#按主题搜索网页)。
-- `execution`：可选 `business | harness`，省略为兼容的确定性业务。harness 明确进入正式仓颉，`mode=chat` 不作隐式分派；缺实际依赖在任何新写入/SSE 前503 `HARNESS_UNAVAILABLE`，不自动改走 TS/fixture。
+- `execution` 可选 `business | harness`，省略时使用确定性业务。`harness` 选择 Bun 进程内的 TypeScript Harness，`mode=chat` 保持独立。缺实际依赖在新写入和 SSE 前返回 `503 HARNESS_UNAVAILABLE`。
 - Web 默认 Agent 对话显式传 `execution:'harness',authorization_revision:'delegation/1'`；提醒快捷入口仍为 business，资料快捷入口传 harness 与显式 `workspace_id`，均保持 legacy。HTTP 省略 execution 的默认值不变。
 - `authorization_revision`：可选，唯一值 `delegation/1`；必须显式 `execution:'harness'` 且省略单数 `workspace_id`，否则400。省略按 legacy 合同执行，不能从部署、wire 或历史推断升级。实际工具以该 Run 冻结 allowlist 和资源为准。
 - 严格 elapsed 的有效时区按工具显式提示、同 Run 已接受设置、接纳时冻结时区的顺序选择。有效时区来自本人明确指定时，规则不可用或无法转换须返回时间错误，不能静默换成 UTC；只有默认偏好或无时区且无明确本地要求时可采用真实 UTC 展示。
@@ -137,7 +137,7 @@ data: {"protocol_version":"v1","seq":12,"type":"approval_required","payload":{"c
 - 已接收的单次微信委托随 Run 保存在服务端。任务完成后，worker 从保存的结果生成一条含助理名称、结论和关键来源的消息。部分完成时列出缺口。发送许可前解绑或换绑会跳过本次投递。接口明确接受时显示「微信已受理」，许可后无法确定结果时停止自动重发。
 - 服务端每个 API 进程使用独立、有界的持锁连接池，最多同时持有 4 个执行；容量不足时拒绝新接纳或恢复，不降级为 request-bound。每次执行最多持有动作资格 5 分钟，超时后中断，不自动重做；已派发的外部效果及迟到记账结束前仍占用执行槽，避免耗尽控制连接。停机先撤销资格并等待在途结果，进程保留 5 秒强制退出上限；超过上限未确认的效果保持 unknown，不推断成功或重发。数据库连接必须保持 PostgreSQL session 语义，不能使用 transaction-pooling 代理承载 advisory lock。
 - 孤儿候选扫描使用同一个持锁池的剩余连接，连接获取和查询均有超时；连接异常时丢弃该连接，下次扫描重新读取，仍须取得原 Run 的锁才可收尾。扫描不占用普通控制池，也不增加连接池容量。
-- 仓颉累计迭代/可得 usage，超限 `thread.failed`、`BUDGET_EXCEEDED`/429；缺 usage 保留未知，不再使用 TS 字符估算或保证不可证明的费用。前端保留已发生事实，不自动重开流。
+- Harness 累计迭代与可得 usage。超限返回 `thread.failed`、`BUDGET_EXCEEDED`/429，缺 usage 保留未知。前端保留已发生事实，等待用户操作。
 
 ### Run 查询
 

@@ -16,7 +16,7 @@
 - [x] 在同一隔离 PostgreSQL 分别验证两个方向的批准、暂停、compact、撤权和回执幂等；演练启动失败和提交后回退。
 - [x] 通过真实模型与获准资料副本验收，记录受控模型测试覆盖范围。
 - [ ] 用 Bun 生产核心接替开发、镜像、安装和 CI。保留 D7–D9，迁移持久格式、公开合同和模型消费者的相关原生测试。
-- [ ] 移除仓颉宿主与 Harness 剩余产物、私有进程协议与构建工具，更新发布和安装文档。
+- [x] 移除仓颉宿主与 Harness 剩余产物、私有进程协议与构建工具，更新发布和安装文档。
 
 ## 验证记录
 
@@ -28,3 +28,4 @@
 - 隔离安装演练在同一个 PostgreSQL 上升级为独立 Bun 镜像，再回退混合基线。两个版本均观察到 `/readyz` 200 和未登录 Web `/api/v1/me` 401。
 - [#263 验证记录](https://github.com/BqLee-AI/Along-agent/pull/263)记录真实 DeepSeek 研究的成功 Run、匹配用量和重开历史。获准资料副本实测一次 `not_found` 后调整选择，读取新资料并引用接受回执。登录态浏览器显示资料中的独有校验码，数据库保留两次操作的实际结果。
 - 独立镜像 `ghcr.io/bqlee-ai/along-agent-runtime@sha256:96fefbf146c0b405f1eb979a9fc73bd4cbbfee05312f1701cc873c78ff764ea5` 来自 `6603cc87ab7da14c6df70586fee4d677ba5e9437`。[独立 Runner](https://github.com/BqLee-AI/Along-agent/actions/runs/47755883499) 按 digest 拉取并验证源码标记、Bun 进程、启动探针及干净退出。
+- [#264](https://github.com/BqLee-AI/Along-agent/pull/264) 退役仓颉构建与进程适配器。[最终 CI](https://github.com/BqLee-AI/Along-agent/actions/runs/47760291862) 通过 `checks`、`database` 和 `integration`。生产镜像合同 324 项通过，D8 当轮报告及 Bun 宿主冒烟通过。实际生产安装和原身份仍待验收。

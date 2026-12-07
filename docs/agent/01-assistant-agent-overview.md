@@ -21,7 +21,7 @@ POST /conversations/messages (SSE)
   -> Scheduler / Notifier（Agent 不再参与）
 ```
 
-[Observed] business 是无模型的确定性业务；harness 明确进入正式仓颉核心，经 TS 纯模型 transport 和可信工具/批准边界。受控 transport 证明接入而非真实 provider/模型质量或完整 R1（design/09/11）；外部产品/AF 不作实现证据。
+[Observed] business 是无模型的确定性业务。harness 进入 Bun 进程内的 TypeScript 执行循环，由可信会话提供模型 transport、工具和批准操作。受控 transport、真实 provider 和完整 R1 分别验收，见 design/09。
 
 ## 职责（做）
 
@@ -64,11 +64,11 @@ POST /conversations/messages (SSE)
 
 - [Required] ID-first 用于资源/身份关联，公开用例允许显式 DTO 与只读投影；五缝不是所有跨模块调用唯一入口，可靠异步命令走 outbox（design/02/04）。
 - [Required] 最小工具集：每次 run 限定 allowlist 子集，默认最小集；敏感工具 `requires_approval=true` 直接产 approval 事件，不存在"先执行后补确认"。
-- [Required] 预算先行：仓颉强制累计迭代/可得 usage，TS 冻结配置与资格；缺 usage 保留未知，不字符估算、不保证不可证明的费用（05）。
+- [Required] 会话冻结预算配置与执行资格，Harness 强制累计迭代和可得 usage。缺失 usage 保留未知，见 05。
 - [Deferred] 多 Agent（规划者→执行者→检查者）、`@execution` 自定义 plan、沙箱、Skills 市场均 P1 后远期，本篇不展开。
 
 ## 与 design/04/09 的一致性
 
 - 本篇"不算时间/不直写库/不直调连接器"对应 design/04（AgentRuntime+ToolGateway 边界）与 design/09（time-core 确定性层）。
 - `normalize(wall_time, timezone_id, fold_choice, ruleset)` 为服务端纯函数唯一权威；LLM 输入输出均不含 `fire_at_utc`。
-- 仓颉唯一 Harness，TS 长期能力/业务/存储；有限批准等待同 Run 显式恢复不等于任意崩溃自动恢复，GET 补读不执行，unknown 不盲重放；完整 R1 另行取证（design/09/11）。
+- TypeScript Harness 独占模型与工具循环。批准等待只支持原 Run 显式恢复，GET 补读仅返回已存结果，未知效果保持未知。完整 R1 另行取证，见 design/09。
