@@ -67,7 +67,12 @@ export function classifyChanges(changes, runtimeTests = []) {
     if (documentation(path)) continue;
     if (path.startsWith('apps/web/')) {
       checks.add('web');
-      if (/^apps\/web\/src\/(?:shared\/http|app\/api)\//.test(path)) backend(true);
+      if (
+        /^apps\/web\/src\/(?:shared\/(?:http|session)|app\/api|features\/conversations\/model)\//.test(
+          path,
+        )
+      )
+        runtime = true;
       if (path === 'apps/web/package.json' || path.startsWith('apps/web/vendor/')) runtime = true;
     } else if (path.startsWith('apps/api/src/')) {
       // The Web lane compiles the API and consumes its emitted declarations.
@@ -85,10 +90,11 @@ export function classifyChanges(changes, runtimeTests = []) {
       }
     } else if (/^apps\/api\/test\/integration\/[a-z0-9-]+\.test\.ts(?![\s\S])/.test(path)) {
       checks.add('api');
-      if (runtimeSet.has(path)) runtime = true;
+      if (runtimeSet.has(path)) runtime ||= 'contracts';
       else {
         database(status === 'D' ? 'api' : 'api-tests');
         tests.add(path);
+        if (path.endsWith('/tool-invocations-nontransactional.test.ts')) runtime ||= 'contracts';
       }
     } else if (
       path.startsWith('apps/api/test/integration/') ||
@@ -97,7 +103,7 @@ export function classifyChanges(changes, runtimeTests = []) {
       backend(true);
     } else if (/^apps\/api\/test\/contracts(?:\/|\.test\.ts$)/.test(path)) {
       checks.add('api');
-      runtime = true;
+      runtime ||= 'contracts';
     } else if (path.startsWith('apps/api/test/')) checks.add('api');
     else if (path.startsWith('apps/api/')) {
       checks.add('web');
@@ -108,7 +114,16 @@ export function classifyChanges(changes, runtimeTests = []) {
       checks.add('packages');
       backend(true);
       checks.add('web');
-    } else if (/^scripts\/ci\/host-(?:account-|chat-|product-|run-|worker-)?smoke\./.test(path)) {
+    } else if (
+      path.startsWith('apps/browser-runner/') ||
+      path === '.github/workflows/browser-runner.yml'
+    ) {
+      // The dedicated browser workflow builds and exercises this standalone service.
+      continue;
+    } else if (
+      /^scripts\/ci\/host-[a-z-]*smoke(?:-fixtures)?\./.test(path) ||
+      path.startsWith('scripts/ci/host-smoke.')
+    ) {
       runtime = true;
     } else if (path.startsWith('infra/migrations/')) {
       database('full');
@@ -279,7 +294,7 @@ export async function applyReuse(plan, candidates, context) {
       );
       for (const gate of [...pending]) {
         const jobName =
-          gate === 'database' ? 'database' : gate === 'runtime' ? 'integration' : 'checks';
+          gate === 'database' ? 'database' : gate === 'runtime' ? 'runtime' : 'checks';
         const executed = jobs.jobs?.some(
           (job) =>
             job.name === jobName &&
@@ -288,6 +303,21 @@ export async function applyReuse(plan, candidates, context) {
               (step) => step.name === stepNames[gate] && step.conclusion === 'success',
             ),
         );
+        if (gate === 'runtime' && plan.runtime === true && oldPlan.runtime !== true) continue;
+        if (
+          gate === 'database' &&
+          plan.database.mode === 'full' &&
+          !jobs.jobs?.some(
+            (job) =>
+              job.name === 'history' &&
+              job.conclusion === 'success' &&
+              job.steps?.some(
+                (step) =>
+                  step.name === 'Verify historical upgrades' && step.conclusion === 'success',
+              ),
+          )
+        )
+          continue;
         if (!executed || (gate === 'database' && !covers(oldPlan.database, plan.database)))
           continue;
         if (!currentHashes.has(gate))
@@ -310,13 +340,29 @@ export async function applyReuse(plan, candidates, context) {
 async function selectPlan() {
   try {
     const eventName = process.env.GITHUB_EVENT_NAME;
-    if (!['pull_request', 'push'].includes(eventName)) return fullPlan();
+    if (!['pull_request', 'push'].includes(eventName)) return { ...fullPlan(), browser: true };
     const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
     const base = eventName === 'pull_request' ? event.pull_request?.base?.sha : event.before;
     const head = eventName === 'pull_request' ? event.pull_request?.head?.sha : 'HEAD';
-    if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(base ?? '') || !head) return fullPlan();
+    if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(base ?? '') || !head)
+      return { ...fullPlan(), browser: true };
     ensureCommit(base);
-    const plan = classifyChanges(changesBetween(base, 'HEAD'), readRuntimeTests('HEAD'));
+    const changes = changesBetween(base, 'HEAD');
+    const plan = {
+      ...classifyChanges(changes, readRuntimeTests('HEAD')),
+      browser:
+        !changes.length ||
+        changes.some(
+          ({ path }) =>
+            path.startsWith('apps/browser-runner/') ||
+            [
+              '.github/workflows/browser-runner.yml',
+              '.github/workflows/ci.yml',
+              'scripts/ci/select-scope.mjs',
+              'infra/compose/compose.yaml',
+            ].includes(path),
+        ),
+    };
     if (eventName !== 'pull_request' || !process.env.GH_TOKEN) return plan;
     const context = {
       base,
@@ -339,7 +385,7 @@ async function selectPlan() {
     }
   } catch (error) {
     console.log(`Running all checks: ${error.message}`);
-    return fullPlan();
+    return { ...fullPlan(), browser: true };
   }
 }
 

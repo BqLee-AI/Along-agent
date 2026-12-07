@@ -6,7 +6,7 @@ on:
   pull_request:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 permissions:
@@ -32,7 +32,7 @@ jobs:
 
   checks:
     needs: plan
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     env:
@@ -49,6 +49,13 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Check common gates
         run: bun scripts/ci/checks.mjs common
+      - name: Build shared check inputs once
+        if: fromJSON(needs.plan.outputs.plan).checks[0] != null
+        env:
+          BUILD_API: ${{ contains(fromJSON(needs.plan.outputs.plan).checks, 'web') || contains(fromJSON(needs.plan.outputs.plan).checks, 'api') }}
+        run: |
+          if [[ "$BUILD_API" == true ]]; then bun run build:api; else bun run build:packages; fi
+          echo 'CI_CHECK_INPUTS_BUILT=1' >> "$GITHUB_ENV"
       - name: Check Web
         if: contains(fromJSON(needs.plan.outputs.plan).checks, 'web')
         run: bun scripts/ci/checks.mjs web
@@ -64,7 +71,7 @@ jobs:
 
   database:
     needs: plan
-    if: always()
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || fromJSON(needs.plan.outputs.plan).database.mode != 'none') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
@@ -81,13 +88,34 @@ jobs:
       - name: Verify PostgreSQL
         if: fromJSON(needs.plan.outputs.plan).database.mode != 'none'
         env:
-          CI_SCOPE: ${{ fromJSON(needs.plan.outputs.plan).database.mode }}
+          CI_SCOPE: ${{ fromJSON(needs.plan.outputs.plan).database.mode == 'full' && 'api' || fromJSON(needs.plan.outputs.plan).database.mode }}
           CI_API_TESTS: ${{ join(fromJSON(needs.plan.outputs.plan).database.tests, ' ') }}
         run: bash scripts/ci/database.sh
 
-  integration:
+  history:
     needs: plan
-    if: always()
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || fromJSON(needs.plan.outputs.plan).database.mode == 'full') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - name: Require validation plan
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+        run: test "$PLAN_RESULT" = success
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: fromJSON(needs.plan.outputs.plan).database.mode == 'full'
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        if: fromJSON(needs.plan.outputs.plan).database.mode == 'full'
+      - name: Verify historical upgrades
+        env:
+          CI_SCOPE: history
+        run: bash scripts/ci/database.sh
+
+  runtime:
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || fromJSON(needs.plan.outputs.plan).runtime) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -113,4 +141,35 @@ jobs:
         if: fromJSON(needs.plan.outputs.plan).runtime
         env:
           CI_DOCKER_CACHE: ${{ runner.temp }}/along-build-cache
-        run: bash scripts/ci/runtime.sh
+          RUNTIME_SCOPE: ${{ fromJSON(needs.plan.outputs.plan).runtime == 'contracts' && 'contracts' || 'all' }}
+        run: bash scripts/ci/runtime.sh "$RUNTIME_SCOPE"
+
+  browser:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.plan).browser
+    uses: ./.github/workflows/browser-runner.yml
+
+  # Existing branch rules require this status. Include each independent heavy lane.
+  integration:
+    needs: [plan, runtime, database, history, browser]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Require each selected verification
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          PLAN: ${{ needs.plan.outputs.plan }}
+          DATABASE: ${{ needs.database.result }}
+          HISTORY: ${{ needs.history.result }}
+          RUNTIME: ${{ needs.runtime.result }}
+          BROWSER: ${{ needs.browser.result }}
+        run: |
+          test "$PLAN_RESULT" = success
+          jq -e --arg db "$DATABASE" --arg history "$HISTORY" --arg runtime "$RUNTIME" --arg browser "$BROWSER" '
+            def expected($needed): if $needed then "success" else "skipped" end;
+            $db == expected(.database.mode != "none") and
+            $history == expected(.database.mode == "full") and
+            (.browser | type) == "boolean" and
+            $browser == expected(.browser) and
+            $runtime == expected(.runtime != false)
+          ' <<< "$PLAN"

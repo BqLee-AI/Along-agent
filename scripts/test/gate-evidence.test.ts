@@ -27,7 +27,7 @@ function fixture({ fullManifest = false, consumerCases = cases as unknown } = {}
     scope: 'Current native local/HTTP consumers, bounded approval and unknown-core contracts.',
     remaining: { status: 'partial', scope: 'Other tool seams and product unknown recovery.' },
     enforced_by: {
-      job: 'integration',
+      job: 'runtime',
       evidence: ['consumer.test.ts'],
       consumer_cases: consumerCases,
     },
@@ -35,7 +35,7 @@ function fixture({ fullManifest = false, consumerCases = cases as unknown } = {}
   writeFileSync(join(target, 'ci/gates.json'), JSON.stringify(manifest));
   writeFileSync(
     join(target, '.github/workflows/ci.yml'),
-    'jobs:\n  checks:\n  database:\n  integration:\n',
+    'jobs:\n  checks:\n  database:\n  runtime:\n',
   );
   writeFileSync(join(target, 'consumer.test.ts'), '// Declaration fixture, not native evidence.\n');
   return { target, manifest };

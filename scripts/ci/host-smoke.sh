@@ -3,14 +3,14 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
 release_image="${1:?usage: host-smoke.sh <local-standalone-bun-release>}"
-test "$#" = 1
+mode="${2:-all}"
+[[ $# -le 2 && ( "$mode" == all || "$mode" == lifecycle || "$mode" == conversations ) ]]
 token="along-host-$RANDOM-$$"
 net=$token
 pg=$token-pg
 release=$token-ts
 scripts=(
   host-worker-smoke.ts
-  host-chat-smoke.ts
   host-waiting-followup-smoke.ts
   host-followup-smoke.ts
   host-account-smoke.ts
@@ -72,6 +72,7 @@ suite() {
     test "$result" = 0
     bun scripts/ci/host-run-smoke.ts
   '
+  if [[ "$mode" == all ]]; then docker exec "$container" bun scripts/ci/host-chat-smoke.ts; fi
   for script in "${scripts[@]}"; do
     if [[ "$script" == host-followup-smoke.ts ]]; then
       docker exec "$container" bun "scripts/ci/$script" --batch
@@ -81,6 +82,11 @@ suite() {
 }
 
 start_release "$release" "$release_image"
+if [[ "$mode" == conversations ]]; then
+  probe "$release" ready
+  docker exec "$release" bun scripts/ci/host-chat-smoke.ts
+  exit
+fi
 suite "$release"
 
 # Fail a real dependency without pausing or inspecting any process in the API container.
