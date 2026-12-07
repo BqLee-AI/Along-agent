@@ -163,6 +163,22 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       operation: 'model',
     });
     let effective = withBotInstructions(request, context.personalBot);
+    if (context.browserDownloadBlock) {
+      const reason = {
+        request:
+          'If the user actually requests a task CSV report, explain that a direct request must supply the full public HTTPS page URL, the exact visible download link label, and YYYY-MM-DD cutoff in this same message. Do not ask for a restatement when the user only quotes, discusses, or forbids a download; answer the actual request.',
+        permission:
+          'Explain that the current Bot does not have public task CSV download permission.',
+        disabled: 'Explain that public task CSV download is disabled on this deployment.',
+      }[context.browserDownloadBlock];
+      effective = {
+        ...effective,
+        messages: [
+          { role: 'system', content: `No public task CSV download was authorized. ${reason}` },
+          ...effective.messages,
+        ],
+      };
+    }
     if (context.followup) {
       const { workspaceId, path, condition } = context.followup;
       effective = {

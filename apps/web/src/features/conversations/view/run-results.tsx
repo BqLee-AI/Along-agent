@@ -64,7 +64,7 @@ const RunHistoryRow = memo(function RunHistoryRow({
           )}
         </p>
         {research ? <PublicWebResearch receipt={research} /> : null}
-        {(!isSelected || readOnly) && reply?.goal_result ? (
+        {(!isSelected || readOnly) && reply?.goal_result && !entry.history?.browser_report ? (
           <GoalResultPanel result={reply.goal_result} />
         ) : null}
         <Link

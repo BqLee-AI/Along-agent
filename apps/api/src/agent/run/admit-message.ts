@@ -4,6 +4,7 @@ import {
   readReminderTimeErrors,
 } from '../tools/reminders/reminder-source.js';
 import { browserLinks } from '../tools/browser-links.js';
+import { browserDownloadGrant, requestsBrowserDownload } from '../tools/browser-download-grant.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { assertWritableHistory } from '../../db/legacy-history.js';
@@ -562,8 +563,36 @@ export async function startConversationRun(
       if (useR3Context && allowedTools.has(R3_MEMORY_SOURCE_TOOL_ID))
         allowlist = [...allowlist, R3_MEMORY_SOURCE_TOOL_ID];
       const hasBrowserLink = useR3Context && delegation && !browserLinks(text).next().done;
+      const downloadRequested =
+        useR3Context &&
+        delegation &&
+        !suppliedFeishuUrl &&
+        !input.files &&
+        !input.workspace_id &&
+        !input.workspace_ids &&
+        !input.news_edition_id &&
+        !input.card_ref &&
+        !input.clarification_of_run_id &&
+        !targetContinuation &&
+        reminderDate.source.kind !== 'clarification' &&
+        !skill &&
+        wechatTask === null &&
+        requestsBrowserDownload(text);
+      const downloadArgs = downloadRequested ? browserDownloadGrant(text) : null;
+      const browserDownloadBlock: RunContext['browserDownloadBlock'] = !downloadRequested
+        ? undefined
+        : !downloadArgs
+          ? 'request'
+          : !process.env.BROWSER_RUNNER_SOCKET
+            ? 'disabled'
+            : !allowedTools.has('browser_download_public_csv')
+              ? 'permission'
+              : undefined;
+      const browserDownload = browserDownloadBlock ? null : downloadArgs;
+      if (downloadRequested) allowlist = browserDownload ? ['browser_download_public_csv'] : [];
       const browserRead =
         hasBrowserLink &&
+        !downloadRequested &&
         !feishuDocx &&
         !input.files &&
         !!process.env.BROWSER_RUNNER_SOCKET &&
@@ -575,6 +604,7 @@ export async function startConversationRun(
       const browserSearch =
         useR3Context &&
         delegation &&
+        !downloadRequested &&
         !hasBrowserLink &&
         !suppliedFeishuUrl &&
         !input.files &&
@@ -712,6 +742,10 @@ export async function startConversationRun(
         ...(delegation ? { workspaceGrants: workspaceSet.grants } : {}),
         ...(feishuDocx ? { feishuDocx } : {}),
         ...(browserSearch ? { publicWebSearchGrant: CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT } : {}),
+        ...(browserDownload
+          ? { browserDownload: { input_message_id: userMessageId, args: browserDownload } }
+          : {}),
+        ...(browserDownloadBlock ? { browserDownloadBlock } : {}),
         ...(delegation &&
         (!targetContinuation || targetContinuation.createdArtifactReadAllowed) &&
         workspaceSet.grants.some((grant) => (grant.output_directories?.length ?? 0) > 0)
@@ -758,7 +792,12 @@ export async function startConversationRun(
       if (wechatTask !== null)
         await freezeRunWechat(client, { ownerId, runId, botName: bot.config.name });
       const routingPolicy =
-        execution === 'harness' && !feishuDocx && !skill && !browserRead && !browserSearch
+        execution === 'harness' &&
+        !feishuDocx &&
+        !skill &&
+        !browserRead &&
+        !browserSearch &&
+        !downloadRequested
           ? routingRuntimeOf(deps).policy()
           : null;
       if (routingPolicy)
@@ -820,6 +859,7 @@ export async function startConversationRun(
         ...(workspaceGrant ? { workspaceGrant } : {}),
         ...(delegation ? { workspaceGrants: workspaceSet.grants } : {}),
         ...(feishuDocx ? { feishuDocx } : {}),
+        ...(browserDownloadBlock ? { browserDownloadBlock } : {}),
         ...(trustedExecutionContext
           ? { authorizationRevision: 'delegation/1' as const, trustedExecutionContext }
           : {}),

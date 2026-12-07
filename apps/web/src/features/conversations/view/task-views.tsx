@@ -173,6 +173,8 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
   if (!selected) return null;
   const transcript = task.transcript.get(selected.runId);
   const goalResult = run?.goal_result ?? transcript?.goal_result;
+  const reportSaved =
+    run?.browser_report ?? task.runs.find((item) => item.run_id === selected.runId)?.browser_report;
   const answerVisible =
     Boolean(goalResult && task.liveReply) ||
     Boolean(
@@ -199,7 +201,7 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
     Boolean(run?.workspace || run?.workspaces?.length || task.readError || task.error);
   if (
     !showDetails &&
-    !goalResult &&
+    (!goalResult || reportSaved) &&
     !run?.document_effects?.length &&
     !run?.created_reminders?.length
   )
@@ -269,10 +271,12 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
       ) : null}
       {goalResult ? (
         <>
-          {!answerVisible ||
-          goalResult.clarification ||
-          goalResult.outcomes.some((outcome) => outcome.receipt_refs.length > 0) ||
-          goalResult.status === 'unknown' ? (
+          {/* A saved report is delivered in the assistant reply, including when reopened. */}
+          {!reportSaved &&
+          (!answerVisible ||
+            goalResult.clarification ||
+            goalResult.outcomes.some((outcome) => outcome.receipt_refs.length > 0) ||
+            goalResult.status === 'unknown') ? (
             <div className="py-2 text-sm">
               <GoalResultPanel result={goalResult} showAnswer={!answerVisible} />
             </div>

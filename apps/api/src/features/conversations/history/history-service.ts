@@ -13,6 +13,7 @@ import {
   encodeCursor,
   forbidden,
   notFound,
+  unauthorized,
   validationError,
 } from '../../../platform/errors.js';
 import type { ConversationDeps } from '../contracts.js';
@@ -25,8 +26,8 @@ import {
   listRunResearchReceipts,
   type HistoryBoundary,
 } from './history-repository.js';
-import { isActiveOwner } from '../../identity/public.js';
-import { withClient } from '../../../db/transaction.js';
+import { isActiveOwner, lockViewerAccess } from '../../identity/public.js';
+import { withClient, withTransaction } from '../../../db/transaction.js';
 import { getRunSelections } from '../../model-providers/public.js';
 import { requirePersonalBot } from '../../bots/public.js';
 import { listRunWechatStatuses } from '../../run-result-wechat/public.js';
@@ -201,6 +202,7 @@ export async function getConversationRuns(
   ownerId: string,
   conversationId: string,
   query: HistoryQuery,
+  sessionId: string | null = null,
 ): Promise<ConversationRunPage> {
   const parsed = ConversationRunsQuerySchema.safeParse(query);
   if (!parsed.success) throw validationError('invalid runs query');
@@ -208,7 +210,10 @@ export async function getConversationRuns(
   await requireHistoryConversation(pool, ownerId, conversationId);
   const { limit, cursor: raw, run_id: runId } = parsed.data;
   const cursor = cursorOf(raw, 'runs', ownerId, conversationId);
-  const rows = await listRunHistory(pool, { ownerId, conversationId, cursor, limit, runId });
+  const rows = await withTransaction(pool, async (client) => {
+    if (!(await lockViewerAccess(client, ownerId, sessionId))) throw unauthorized();
+    return listRunHistory(client, { ownerId, conversationId, cursor, limit, runId });
+  });
   if (runId && rows.length === 0) throw notFound('Run not found');
   const page = rows.slice(0, limit);
   const runIds = page.map((row) => row.run_id);
@@ -234,6 +239,7 @@ export async function getConversationRuns(
     ended_at: row.ended_at,
     original: row.original,
     ...(wechat?.has(row.run_id) ? { wechat_delivery: wechat.get(row.run_id)! } : {}),
+    ...(row.browser_report ? { browser_report: row.browser_report } : {}),
     ...(research?.has(row.run_id) ? { public_web_research: research.get(row.run_id)! } : {}),
   }));
   const last = items.at(-1);

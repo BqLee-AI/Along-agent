@@ -21,16 +21,19 @@ jobs:
       - name: Verify sandbox, static rendering and outbound boundaries
         run: |
           docker compose exec -T browser-egress node --test test/egress.test.mjs
+          # The test launches its own Chromium. Keep it out of the live runner's
+          # shared memory and process budget so the socket smoke tests the service separately.
+          docker compose --profile browser run --rm --no-deps -T -e DEBUG=pw:browser browser-runner \
+            node --test test/render.test.mjs
+      - name: Read a public HTTPS page through both sockets
+        run: |
           docker compose exec -T browser-runner sh -ec '
             for attempt in $(seq 35); do
               if [ -S /run/along-browser/runner.sock ]; then break; fi
               sleep 1
             done
             test -S /run/along-browser/runner.sock
-            DEBUG=pw:browser node --test test/render.test.mjs
           '
-      - name: Read a public HTTPS page through both sockets
-        run: |
           docker compose exec -T browser-runner node --input-type=module - <<'JS'
           import assert from 'node:assert/strict';
           import { postRead } from './http.mjs';

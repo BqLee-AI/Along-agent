@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { ApiReadError, readEnvelope } from '@/shared/http/client';
 import { api, writeOptions } from '@/shared/http/eden';
 import { MeSchema } from '@/shared/session/identity';
-import { OFFICE_NOTES_BYTES } from '@/features/conversations/model/office-materials';
+import { OFFICE_NOTES_BYTES } from '@along/office-materials';
 
 const base = '/api/v1/office/tencent-docs';
 const space = z.object({ id: z.string().min(1), title: z.string().min(1) });

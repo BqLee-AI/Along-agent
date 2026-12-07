@@ -114,7 +114,7 @@ describe('affected CI selection', () => {
         plan(['web', 'api', 'packages'], 'full', true),
       );
     }
-    for (const name of ['time-core', 'scheduler-core', 'notifier-core']) {
+    for (const name of ['time-core', 'scheduler-core', 'notifier-core', 'office-materials']) {
       expect(select([`packages/${name}/src/index.ts`])).toEqual(
         plan(['web', 'api', 'packages'], 'full', true),
       );

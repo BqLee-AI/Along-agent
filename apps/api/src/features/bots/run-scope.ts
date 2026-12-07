@@ -14,10 +14,14 @@ export async function lockRunBotScope(
     bot_id: string;
     frozen_bot_id: string | null;
     frozen_web_search_grant: string | null;
+    frozen_browser_download: boolean;
     config: BotScope;
   }>(
     `SELECT c.bot_id, r.frozen_context->'personalBot'->>'id' AS frozen_bot_id,
-            r.frozen_context->>'publicWebSearchGrant' AS frozen_web_search_grant, b.config
+            r.frozen_context->>'publicWebSearchGrant' AS frozen_web_search_grant,
+            COALESCE(r.frozen_context->'browserDownload'->>'input_message_id'=r.input_message_id::text,
+                     false) AS frozen_browser_download,
+            b.config
        FROM agent_runs r
        JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
        JOIN personal_bots b ON b.id=c.bot_id AND b.owner_id=c.owner_id
@@ -29,17 +33,16 @@ export async function lockRunBotScope(
   if (!row) throw forbidden('Run Bot not found');
   if (row.frozen_bot_id && row.frozen_bot_id !== row.bot_id)
     throw forbidden('Run Bot binding changed');
-  // A historical Run may already have the search tool ID in its allowlist.
-  // That alone does not grant the new contextual disclosure.
-  if (
-    row.frozen_web_search_grant !== CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT &&
-    row.config.tool_ids.includes(CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT)
-  )
-    return {
-      ...row.config,
-      tool_ids: row.config.tool_ids.filter((id) => id !== CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT),
-    };
-  return row.config;
+  // A grant added later cannot expand an existing Run's frozen authority.
+  const toolIds = row.config.tool_ids.filter(
+    (id) =>
+      (id !== CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT ||
+        row.frozen_web_search_grant === CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT) &&
+      (id !== 'browser_download_public_csv' || row.frozen_browser_download),
+  );
+  return toolIds.length === row.config.tool_ids.length
+    ? row.config
+    : { ...row.config, tool_ids: toolIds };
 }
 
 /** Run-level checks still enforce the frozen allowlist and grants independently. */

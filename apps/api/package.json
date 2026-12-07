@@ -25,6 +25,7 @@
     "@ai-sdk/provider": "2.0.3",
     "@along/contracts": "workspace:*",
     "@along/notifier-core": "workspace:*",
+    "@along/office-materials": "workspace:*",
     "@along/scheduler-core": "workspace:*",
     "@along/stream-protocol": "workspace:*",
     "@along/time-core": "workspace:*",

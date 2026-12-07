@@ -39,6 +39,12 @@ export function supportsFrozenTools(run: RunRow): boolean {
         !!frozen.authorization_revision &&
         frozen.execution_profile === 'compact-memory/1' &&
         !frozen.feishuDocx) ||
+      (name === 'browser_download_public_csv' &&
+        !!frozen.browserDownload &&
+        frozen.browserDownload.input_message_id === run.input_message_id &&
+        frozen.authorization_revision === 'delegation/1' &&
+        frozen.execution_profile === 'compact-memory/1' &&
+        !frozen.feishuDocx) ||
       supported.includes(name) ||
       ((frozen.execution_profile === 'pause-memory/1' ||
         frozen.execution_profile === 'compact-memory/1') &&

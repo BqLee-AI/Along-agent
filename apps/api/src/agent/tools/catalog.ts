@@ -375,6 +375,13 @@ export const DELEGATION_TOOL_DEFINITIONS = [
     ]),
   },
   {
+    name: 'browser_download_public_csv',
+    description:
+      '点击本轮用户指定的公开 HTTPS 链接，下载任务 CSV 并保存报告。服务端使用本轮已经确认的页面地址、链接名称和截至日。',
+    risk: 'low' as const,
+    parameters: workspaceParameters({}, []),
+  },
+  {
     name: 'browser_search_public_web',
     description:
       '需要公开资料且主题可安全外发时，作为本轮第一个且唯一的业务工具搜索。' +

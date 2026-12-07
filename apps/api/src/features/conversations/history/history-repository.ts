@@ -131,11 +131,15 @@ export async function listMessageHistory(
   return result.rows;
 }
 
-export async function listRunHistory(db: Pool, args: HistoryPageArgs): Promise<RunHistoryRow[]> {
+export async function listRunHistory(
+  db: PoolClient,
+  args: HistoryPageArgs,
+): Promise<RunHistoryRow[]> {
   const result = await db.query<RunHistoryRow>(
     `${pageSql('runs')}
     SELECT p.id AS run_id,p.conversation_id,p.execution,p.status,
       ${utc('p.created_at')} AS created_at,${utc('p.ended_at')} AS ended_at,${boundaryColumns},
+      report.metadata AS browser_report,
       CASE
         WHEN original_message.id IS NOT NULL THEN jsonb_build_object(
           'state','available','source',CASE WHEN p.input_message_id IS NOT NULL THEN 'input_message' ELSE 'idempotency_reference' END,
@@ -145,6 +149,8 @@ export async function listRunHistory(db: Pool, args: HistoryPageArgs): Promise<R
         ELSE jsonb_build_object('state','invalid_reference')
       END AS original
     FROM page p CROSS JOIN boundary b
+    LEFT JOIN browser_reports report ON report.run_id=p.id AND report.owner_id=p.owner_id
+      AND report.conversation_id=p.conversation_id AND report.markdown IS NOT NULL
     LEFT JOIN LATERAL (
       SELECT count(*) AS reference_count,
         bool_and(i.owner_id=$1 AND i.conversation_id=p.conversation_id) AS valid_scope,

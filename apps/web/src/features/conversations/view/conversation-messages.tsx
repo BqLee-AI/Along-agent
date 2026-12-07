@@ -96,6 +96,20 @@ export function WechatReceipt({
   );
 }
 
+function BrowserReportLink({ runId }: { runId: string }) {
+  return (
+    <p>
+      <a
+        href={`/api/v1/conversations/runs/${encodeURIComponent(runId)}/browser-report`}
+        download="task-report.md"
+        className="along-control inline-flex min-h-8 items-center text-brand-ink underline max-lg:min-h-11"
+      >
+        下载任务报告
+      </a>
+    </p>
+  );
+}
+
 const goalLabels = {
   completed: '已完成',
   partial: '部分完成',
@@ -323,6 +337,7 @@ export const MessageRow = memo(function MessageRow({
   facts,
   receipt,
   research,
+  reportRunId,
 }: {
   message: MessageHistoryItem;
   botId: string;
@@ -332,6 +347,7 @@ export const MessageRow = memo(function MessageRow({
   facts?: ReplyFacts;
   receipt?: ReactNode;
   research?: PublicWebResearchReceipt;
+  reportRunId?: string;
 }) {
   return (
     <li className="min-w-0">
@@ -348,6 +364,7 @@ export const MessageRow = memo(function MessageRow({
           actions={<ReplyActions text={message.content} run={run} facts={facts} />}
         >
           <AssistantMarkdown text={message.content} />
+          {reportRunId ? <BrowserReportLink runId={reportRunId} /> : null}
           {research ? <PublicWebResearch receipt={research} /> : null}
         </AssistantReply>
       )}
@@ -368,6 +385,7 @@ export function StreamingMessage({
   facts,
   receipt,
   research,
+  reportRunId,
 }: {
   botId: string;
   botAvatar?: string;
@@ -382,6 +400,7 @@ export function StreamingMessage({
   facts?: ReplyFacts;
   receipt?: ReactNode;
   research?: PublicWebResearchReceipt;
+  reportRunId?: string;
 }) {
   return (
     <section id="run-reply" className="min-w-0 space-y-6" aria-label="当前回复">
@@ -400,6 +419,7 @@ export function StreamingMessage({
         }
       >
         {text ? <AssistantMarkdown text={text} streaming={streaming && !answerFinal} /> : null}
+        {reportRunId ? <BrowserReportLink runId={reportRunId} /> : null}
         {streaming ? (
           <p
             role="status"
@@ -409,7 +429,7 @@ export function StreamingMessage({
             <span className="along-pulse size-2 rounded-full bg-foreground" aria-hidden="true" />
             {text ? <span className="sr-only">正在回复…</span> : '正在思考…'}
           </p>
-        ) : !text ? (
+        ) : !text && !reportRunId ? (
           <p className="text-sm leading-[22px] text-secondary-foreground">
             尚未收到回复，请核对运行状态。
           </p>
@@ -494,9 +514,29 @@ export function ConversationReplies({
       );
     }
   }
+  // Only a saved report can add a download link. The reply-to-run association
+  // keeps each attachment with its own answer when the conversation is reopened.
+  const reportsByRun = new Map(
+    task.runs.flatMap((run) => (run.browser_report ? [[run.run_id, run.browser_report]] : [])),
+  );
+  if (currentRun?.browser_report) reportsByRun.set(currentRun.run_id, currentRun.browser_report);
+  const archivedReportMessages = new Map<string, string>();
+  for (const [messageId, runId] of replyRuns) {
+    if (reportsByRun.has(runId)) archivedReportMessages.set(runId, messageId);
+  }
+  const liveReportId =
+    task.liveReply &&
+    selected &&
+    reportsByRun.has(selected.runId) &&
+    !archivedReportMessages.has(selected.runId)
+      ? selected.runId
+      : undefined;
+  const liveReport = liveReportId ? reportsByRun.get(liveReportId) : undefined;
   const transcript = selected ? task.transcript.get(selected.runId) : null;
   const goalResult = currentRun?.goal_result ?? transcript?.goal_result;
   const replyText = goalResult ? goalResult.answer : transcript?.text;
+  const reportSummary = (report: NonNullable<RunView['browser_report']>) =>
+    `截至 ${report.cutoff}，共 ${report.total} 项任务，其中 ${report.overdue} 项逾期。`;
 
   return (
     <>
@@ -520,6 +560,11 @@ export function ConversationReplies({
                 facts={runId ? task.transcript.get(runId) : undefined}
                 receipt={receiptsByMessage.get(message.message_id)}
                 research={runId ? runsById.get(runId)?.public_web_research : undefined}
+                reportRunId={
+                  runId && archivedReportMessages.get(runId) === message.message_id
+                    ? runId
+                    : undefined
+                }
               />
             );
           })}
@@ -542,14 +587,23 @@ export function ConversationReplies({
           facts={transcript ?? undefined}
           original={task.liveOriginal}
           skill={task.liveSkill ?? undefined}
-          text={replyText ?? ''}
+          text={replyText || (liveReport ? reportSummary(liveReport) : '')}
           streaming={task.streaming}
           answerFinal={Boolean(goalResult)}
           receipt={liveReceipt}
           research={selected ? runsById.get(selected.runId)?.public_web_research : undefined}
+          reportRunId={liveReportId}
         />
       ) : null}
       {detachedReceipts}
+      {[...reportsByRun]
+        .filter(([runId]) => runId !== liveReportId && !archivedReportMessages.has(runId))
+        .map(([runId, report]) => (
+          <AssistantReply key={runId} botId={botId} avatar={botAvatar}>
+            <p>{reportSummary(report)}</p>
+            <BrowserReportLink runId={runId} />
+          </AssistantReply>
+        ))}
     </>
   );
 }

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { PassThrough, Readable } from 'node:stream';
 import test from 'node:test';
-import { MAX_PAGE_BYTES } from '../http.mjs';
-import { deploymentBlockList, fetchPublicPage } from '../public-page.mjs';
+import { MAX_DOWNLOAD_BYTES, MAX_PAGE_BYTES } from '../http.mjs';
+import { deploymentBlockList, fetchPublicDownload, fetchPublicPage } from '../public-page.mjs';
 
 const signal = AbortSignal.timeout(5_000);
 const source = 'https://source.example/';
@@ -146,6 +146,121 @@ test('bounds streaming body size and a stalled read, and rejects compressed payl
   });
   const deadline = new AbortController();
   const reading = fetchPublicPage(source, deadline.signal, {
+    resolve,
+    open: async () => {
+      setImmediate(() => deadline.abort());
+      return stalled;
+    },
+  });
+  await assert.rejects(reading, { name: 'AbortError' });
+  assert.ok(stalled.destroyed);
+});
+
+const file = `${source}download`;
+const csvType = { 'content-type': 'text/csv; charset=utf-8' };
+
+test('download pins same-origin redirects and preserves the final URL and CSV bytes', async () => {
+  const requests = [];
+  const payload = Buffer.from('\uFEFFcolumn\r\nvalue\r\n');
+  const result = await fetchPublicDownload(file, source, signal, {
+    resolve: async () => [requests.length ? '8.8.4.4' : '8.8.8.8'],
+    open: async (url, pin) => {
+      requests.push([url.href, pin.address]);
+      return requests.length === 1
+        ? fakeResponse(302, { location: '/tasks.csv?week=49' })
+        : fakeResponse(200, csvType, [payload]);
+    },
+  });
+  const final = `${source}tasks.csv?week=49`;
+  assert.deepEqual(requests, [
+    [file, '8.8.8.8'],
+    [final, '8.8.4.4'],
+  ]);
+  assert.deepEqual(result, {
+    headers: { 'content-type': 'text/csv', 'x-download-url': final },
+    payload,
+  });
+});
+
+test('download blocks cross-origin and non-public redirect destinations before TLS', async () => {
+  for (const location of ['https://outside.example/file.csv', 'https://127.0.0.1/file.csv']) {
+    const resolved = [];
+    const opened = [];
+    const deps = {
+      resolve: async (host) => {
+        resolved.push(host);
+        return ['8.8.8.8'];
+      },
+      open: async (url) => {
+        opened.push(url.href);
+        return fakeResponse(302, { location });
+      },
+    };
+    const crossOrigin = { status: 403, message: 'download_cross_origin' };
+    await assert.rejects(fetchPublicDownload(location, source, signal, deps), crossOrigin);
+    assert.deepEqual(resolved, []);
+    assert.deepEqual(opened, []);
+    await assert.rejects(fetchPublicDownload(file, source, signal, deps), crossOrigin);
+    assert.deepEqual(resolved, ['source.example']);
+    assert.deepEqual(opened, [file]);
+  }
+  let resolutions = 0;
+  const opened = [];
+  await assert.rejects(
+    fetchPublicDownload(file, source, signal, {
+      resolve: async () => (++resolutions === 1 ? ['8.8.8.8'] : ['8.8.4.4', '127.0.0.1']),
+      open: async (url) => {
+        opened.push(url.href);
+        return fakeResponse(302, { location: '/tasks.csv' });
+      },
+    }),
+    forbidden,
+  );
+  assert.equal(resolutions, 2);
+  assert.deepEqual(opened, [file]);
+});
+
+test('download retains the document origin after an allowed redirect', async () => {
+  const resolved = [];
+  const opened = [];
+  const intermediate = `${source}intermediate`;
+  await assert.rejects(
+    fetchPublicDownload(file, `${source}reports/week`, signal, {
+      resolve: async (host) => {
+        resolved.push(host);
+        return ['8.8.8.8'];
+      },
+      open: async (url) => {
+        opened.push(url.href);
+        return fakeResponse(302, {
+          location: url.href === file ? '/intermediate' : 'https://outside.example/tasks.csv',
+        });
+      },
+    }),
+    { status: 403, message: 'download_cross_origin' },
+  );
+  assert.deepEqual(resolved, ['source.example', 'source.example']);
+  assert.deepEqual(opened, [file, intermediate]);
+});
+
+test('download rejects unsupported and oversized content and destroys stalled bodies', async () => {
+  const resolve = async () => ['8.8.8.8'];
+  for (const [headers, chunks, error] of [
+    [{ 'content-type': 'text/html' }, [], 'unsupported_download'],
+    [{ ...csvType, 'content-encoding': 'gzip' }, [], 'unsupported_download'],
+    [{ ...csvType, 'content-length': MAX_DOWNLOAD_BYTES + 1 }, [], 'download_too_large'],
+    [csvType, [Buffer.alloc(MAX_DOWNLOAD_BYTES), Buffer.from('!')], 'download_too_large'],
+  ]) {
+    const response = fakeResponse(200, headers, chunks);
+    await assert.rejects(
+      fetchPublicDownload(file, source, signal, { resolve, open: async () => response }),
+      { message: error },
+    );
+    assert.ok(response.destroyed);
+  }
+  const deadline = new AbortController();
+  const stalled = Object.assign(new PassThrough(), { statusCode: 200, headers: csvType });
+  const reading = fetchPublicDownload(file, source, deadline.signal, {
     resolve,
     open: async () => {
       setImmediate(() => deadline.abort());

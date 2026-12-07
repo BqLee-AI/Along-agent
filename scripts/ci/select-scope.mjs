@@ -109,7 +109,9 @@ export function classifyChanges(changes, runtimeTests = []) {
       checks.add('web');
       backend(true);
     } else if (
-      /^packages\/(contracts|stream-protocol|time-core|scheduler-core|notifier-core)\//.test(path)
+      /^packages\/(contracts|stream-protocol|time-core|scheduler-core|notifier-core|office-materials)\//.test(
+        path,
+      )
     ) {
       checks.add('packages');
       backend(true);

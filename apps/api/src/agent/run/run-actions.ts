@@ -176,9 +176,10 @@ export async function getRunView(
   conversationId: string,
   runId: string,
   includeWechatDelivery = false,
+  sessionId: string | null = null,
 ): Promise<RunView> {
   return withLatest(deps, ownerId, conversationId, runId, async (client, locked) => {
-    const view = await viewOf(client, locked, !!deps.modelTransport);
+    const view = await viewOf(client, locked, !!deps.modelTransport, sessionId);
     if (includeWechatDelivery) {
       const delivery = await readRunWechatStatus(client, { ownerId, runId });
       if (delivery) view.wechat_delivery = delivery;
@@ -199,6 +200,7 @@ export async function cancelConversationRun(
     invocation: string | null;
     approval: string | null;
   },
+  sessionId: string | null = null,
 ): Promise<RunView> {
   const parsed = CancelRunBodySchema.safeParse(body);
   if (!parsed.success) throw validationError('invalid cancel body');
@@ -227,7 +229,8 @@ export async function cancelConversationRun(
       if (previous && (previous.run_id !== runId || previous.reason !== reason))
         throw stateConflict('cancel idempotency key conflict');
       // The archived replay must stop before cancellation touches pauses or Run state.
-      if (previous && locked.readOnly) return viewOf(client, locked, !!deps.modelTransport);
+      if (previous && locked.readOnly)
+        return viewOf(client, locked, !!deps.modelTransport, sessionId);
       assertWritableHistory(locked.readOnly);
       if (!previous)
         await client.query(
@@ -270,7 +273,7 @@ export async function cancelConversationRun(
         locked.run.waiting_approval_id = null;
         locked.attempt.status = 'failed';
       }
-      return viewOf(client, locked, !!deps.modelTransport);
+      return viewOf(client, locked, !!deps.modelTransport, sessionId);
     },
     false,
   );

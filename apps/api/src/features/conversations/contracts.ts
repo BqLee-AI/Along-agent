@@ -31,6 +31,7 @@ export interface RunContext {
   inputText: string;
   reminderInputText?: string;
   reminderNeedsRestatement?: boolean;
+  browserDownloadBlock?: 'request' | 'permission' | 'disabled';
   confirmedTimezone: string | null;
   anchorReceivedAtUtc: string;
   receivedAtUtc: string;

@@ -1,9 +1,5 @@
 import { expect, test } from 'bun:test';
-import {
-  analyzeOfficeCsv,
-  officeReport,
-  readOfficeFile,
-} from '../src/features/conversations/model/office-materials';
+import { analyzeOfficeCsv, officeReport, readOfficeFile } from '@along/office-materials';
 
 const cutoff = '2026-11-23';
 const header = 'task_id,title,owner,due_date,status\r\n';

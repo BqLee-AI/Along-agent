@@ -16,6 +16,7 @@ const FORWARD_REQUEST = [
 ];
 const FORWARD_RESPONSE = [
   'content-type',
+  'content-disposition',
   'cache-control',
   'x-request-id',
   'set-cookie',

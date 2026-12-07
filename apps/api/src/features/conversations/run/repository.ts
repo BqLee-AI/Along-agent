@@ -58,6 +58,11 @@ export interface FrozenContext {
   createdArtifactReadRevision?: 'owner-created/1';
   feishuDocx?: { connectionId: string; sessionId: string; url: string } | FeishuBotDocxGrant;
   publicWebSearchGrant?: typeof CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT;
+  browserDownload?: {
+    input_message_id: string;
+    args: { url: string; label: string; cutoff: string };
+  };
+  browserDownloadBlock?: RunContext['browserDownloadBlock'];
   createResolutionRevision?: 'create-resolution/1' | 'create-resolution/2';
   authorization_revision?: 'delegation/1';
   execution_lifecycle?: 'request-bound' | 'server-owned';

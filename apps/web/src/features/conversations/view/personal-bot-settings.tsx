@@ -102,6 +102,7 @@ const toolGroups = [
       feishu_docx_read: '读取飞书文档',
       learn_docs_search: '搜索公开文档',
       browser_read_public_page: '读取公开网页（需启用浏览器服务）',
+      browser_download_public_csv: '下载公开任务表并生成报告（需启用浏览器服务）',
       [CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT]: '允许按需搜索公开网页',
     },
   },

@@ -1,9 +1,14 @@
 import type { PoolClient } from 'pg';
 import { ZodError } from 'zod';
 import { workspaceGrantSchema, type RunView } from '@along/contracts';
-import { ApplicationError } from '../../platform/errors.js';
-import { hasPendingPrivateTerminal, type LockedRun } from '../../features/conversations/public.js';
+import { ApplicationError, unauthorized } from '../../platform/errors.js';
+import {
+  hasPendingPrivateTerminal,
+  readBrowserReportMetadata,
+  type LockedRun,
+} from '../../features/conversations/public.js';
 import { getDocumentApproval } from '../../features/approvals/public.js';
+import { lockViewerAccess } from '../../features/identity/public.js';
 import { validateWorkspaceGrant, WorkspaceDeniedError } from '../../features/workspaces/public.js';
 import {
   readRunCreatedReminders,
@@ -19,6 +24,7 @@ export async function viewOf(
   client: PoolClient,
   locked: LockedRun,
   modelTransportAvailable: boolean,
+  sessionId: string | null,
 ): Promise<RunView> {
   const { run, attempt } = locked;
   const pause = (
@@ -159,12 +165,23 @@ export async function viewOf(
           }),
         )
       : undefined;
+  let browserReport;
+  if (run.frozen_context?.browserDownload) {
+    if (!(await lockViewerAccess(client, run.owner_id, sessionId))) throw unauthorized();
+    browserReport = await readBrowserReportMetadata(
+      client,
+      run.owner_id,
+      run.conversation_id,
+      run.id,
+    );
+  }
   return {
     run_id: run.id,
     conversation_id: run.conversation_id,
     execution: run.execution,
     model_selection: modelSelection,
     status: run.status,
+    ...(browserReport ? { browser_report: browserReport } : {}),
     attempt_id: attempt.id,
     pause: pause
       ? { pause_id: pause.id, reason: pause.reason, purpose: pause.purpose, status: pause.state }

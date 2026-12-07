@@ -12,6 +12,7 @@
 个人技能的创建、导入、Bot 分配和对话版本见 [API §14](api/README.md#14-本人技能)。
 腾讯文档的空间授权、会议资料搜索与新建纪要见[使用指南](guides/local-lifecycle.md#腾讯文档会议纪要)及[办公接口](api/README.md#15-腾讯文档空间)。
 公开网页读取和通用搜索的部署、授权及隔离边界见 [浏览器 runner 指南](guides/browser-runner.md)；逐条搜索行为见 [OpenSpec](../openspec/changes/add-public-web-search/proposal.md)，一次授权后按需搜索见[变更提案](../openspec/changes/authorize-bot-web-search/proposal.md)。
+公开任务表下载和原会话报告交付见[使用指南](guides/browser-runner.md#下载公开任务表并生成报告)。
 API 将业务能力放在 `features/`，将跨功能操作、Run 执行和进程内 Harness 放在 `agent/`，由 Elysia 组装唯一业务路由。职责与事务边界见 [design/01 §2](design/01-tech-stack-and-repo-structure.md#2-monorepo-布局observedv0-关键目录)。Web 的 JSON 调用由 Eden 推导类型，SSE 保留独立协议。
 设计与 schema 中涉及仓颉进程、NDJSON 和原生比较镜像的描述用于理解旧版及历史数据。进程内执行边界见 [design/09](design/09-agent-runtime-and-checkpoint.md)，宿主与 Harness 的行为增量分别见 [宿主迁移](../openspec/changes/migrate-production-host-to-typescript/specs/agent-runtime/spec.md)和 [Harness 迁移](../openspec/changes/migrate-production-harness-to-typescript/specs/agent-runtime/spec.md)。
 Microsoft Learn 公开资料搜索由普通对话的现有模型按需使用，无需连接或专用模式；固定服务、模型 query、来源和执行边界见 [Microsoft Learn 合同](api/microsoft-learn.md)，带日期的实验与验收见[验证记录](verification/remote-mcp-verification-2026-11-23.md)。

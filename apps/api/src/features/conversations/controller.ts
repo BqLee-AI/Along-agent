@@ -4,7 +4,7 @@ import { idempotencyKeyOf, queryOf } from '../../http/access.js';
 import { okEnvelope } from '../../http/errors.js';
 import { errorResponses, responses } from '../../http/model.js';
 import { literalUuidAt } from '../../http/request/path.js';
-import { validationError } from '../../platform/errors.js';
+import { notFound, validationError } from '../../platform/errors.js';
 import type { ConversationDeps } from '../../agent/execution/contracts.js';
 import { getConversationFollowups, revokeConversationFollowup } from '../followups/public.js';
 import {
@@ -24,7 +24,9 @@ import {
   getConversationMessages,
   getConversationRuns,
   getConversationDetail,
+  requirePool,
 } from './public.js';
+import { readBrowserReportAttachment } from './browser-reports.js';
 import { streamRun, subscribeRun } from './run-event-response.js';
 import { ActionKeySchema, ConversationEventsQuerySchema } from './schemas.js';
 import * as model from './model.js';
@@ -136,10 +138,33 @@ export function createConversationController(deps: ConversationDeps, access: Htt
       '/api/v1/conversations/:id/runs',
       async ({ actor, request, path, requestId }) =>
         okEnvelope(
-          await getConversationRuns(deps, actor.ownerId, conversationId(path), queryOf(request)),
+          await getConversationRuns(
+            deps,
+            actor.ownerId,
+            conversationId(path),
+            queryOf(request),
+            actor.sessionId,
+          ),
           requestId,
         ),
       { response: responses(model.ConversationRunPageSchema) },
+    )
+    .get(
+      '/api/v1/conversations/runs/:runId/browser-report',
+      async ({ actor, path }) => {
+        const runId = literalUuidAt(path, 4, 'Browser report not found');
+        const markdown = await readBrowserReportAttachment(requirePool(deps), actor, runId);
+        if (markdown === undefined) throw notFound('Browser report not found');
+        return new Response(markdown, {
+          headers: {
+            'content-type': 'text/markdown; charset=utf-8',
+            'content-disposition': `attachment; filename="task-report-${runId}.md"`,
+            'cache-control': 'private, no-store',
+            'x-content-type-options': 'nosniff',
+          },
+        });
+      },
+      { response: errorResponses },
     )
     .get(
       '/api/v1/conversations/:id/runs/:run',
@@ -151,6 +176,7 @@ export function createConversationController(deps: ConversationDeps, access: Htt
             literalUuidAt(path, 3, 'Run not found'),
             literalUuidAt(path, 5, 'Run not found'),
             queryOf(request).format === 'wechat-v1',
+            actor.sessionId,
           ),
           requestId,
         ),
@@ -222,7 +248,16 @@ export function createConversationController(deps: ConversationDeps, access: Htt
       '/api/v1/conversations/:id/runs/:run/actions/cancel',
       async ({ actor, params, body, requestId }) =>
         okEnvelope(
-          await cancelConversationRun(deps, actor.ownerId, params.id, params.run, requestId, body),
+          await cancelConversationRun(
+            deps,
+            actor.ownerId,
+            params.id,
+            params.run,
+            requestId,
+            body,
+            undefined,
+            actor.sessionId,
+          ),
           requestId,
         ),
       {

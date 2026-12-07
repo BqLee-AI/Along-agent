@@ -1,9 +1,21 @@
-import { HttpError, MAX_PAGE_BYTES, RUNNER_MS, listen, postRead, readBytes } from './http.mjs';
+import {
+  DOWNLOAD_MS,
+  HttpError,
+  MAX_DOWNLOAD_BYTES,
+  MAX_PAGE_BYTES,
+  RUNNER_MS,
+  listen,
+  postDownload,
+  postRead,
+  readBytes,
+} from './http.mjs';
 import { publicUrl } from './public-page.mjs';
-import { launchChromium, renderPage } from './render.mjs';
+import { clickDownload, launchChromium, renderPage } from './render.mjs';
 
 const browser = await launchChromium();
 browser.once('disconnected', () => process.exit(1));
+
+const egressSocket = '/run/along-egress/egress.sock';
 
 const egressErrors = new Map([
   [400, 'invalid_url'],
@@ -14,44 +26,100 @@ const egressErrors = new Map([
   [504, 'timed_out'],
 ]);
 
+async function downloadError(response, signal) {
+  const status = response.statusCode;
+  if (status === 413) return new HttpError(status, 'download_too_large');
+  if (status === 415) return new HttpError(status, 'unsupported_download');
+  if (status === 403 || status === 502) {
+    const bytes = await readBytes(response, 1024, signal, new HttpError(502, 'upstream_failed'));
+    let code;
+    try {
+      code = JSON.parse(bytes.toString('utf8'))?.error;
+    } catch {
+      throw new HttpError(502, 'upstream_failed');
+    }
+    if (
+      (status === 403 && ['destination_not_public', 'download_cross_origin'].includes(code)) ||
+      (status === 502 && code === 'redirect_failed')
+    ) {
+      return new HttpError(status, code);
+    }
+    return new HttpError(502, 'upstream_failed');
+  }
+  const code = egressErrors.get(status);
+  return code ? new HttpError(status, code) : new HttpError(502, 'upstream_failed');
+}
+
+async function receive(response, signal, pageUrl) {
+  const download = pageUrl !== undefined;
+  try {
+    if (response.statusCode !== 200) {
+      if (download) throw await downloadError(response, signal);
+      const code = egressErrors.get(response.statusCode);
+      throw code ? new HttpError(response.statusCode, code) : new HttpError(502, 'upstream_failed');
+    }
+    const url = response.headers[download ? 'x-download-url' : 'x-page-url'];
+    const contentType = response.headers['content-type'];
+    if (typeof url !== 'string' || typeof contentType !== 'string')
+      throw new HttpError(502, 'upstream_failed');
+    const parsed = publicUrl(url);
+    if (parsed.href !== url || (download && parsed.origin !== new URL(pageUrl).origin))
+      throw new HttpError(502, 'upstream_failed');
+    if (download && contentType !== 'text/csv') throw new HttpError(415, 'unsupported_download');
+    const body = await readBytes(
+      response,
+      download ? MAX_DOWNLOAD_BYTES : MAX_PAGE_BYTES,
+      signal,
+      new HttpError(413, download ? 'download_too_large' : 'page_too_large'),
+    );
+    return { url, contentType, body };
+  } finally {
+    response.on('error', () => {});
+    response.destroy();
+  }
+}
+
+async function fetchPage(input, signal) {
+  const response = await postRead(egressSocket, publicUrl(input).href, signal);
+  return receive(response, signal);
+}
+
 await listen('/run/along-browser/runner.sock', {
   budget: RUNNER_MS,
   concurrency: 1,
   async handle(input, signal) {
-    const response = await postRead('/run/along-egress/egress.sock', publicUrl(input).href, signal);
-    let body;
-    let url;
-    let contentType;
-    try {
-      if (response.statusCode !== 200) {
-        const code = egressErrors.get(response.statusCode);
-        throw code
-          ? new HttpError(response.statusCode, code)
-          : new HttpError(502, 'upstream_failed');
-      }
-      url = response.headers['x-page-url'];
-      contentType = response.headers['content-type'];
-      if (
-        typeof url !== 'string' ||
-        typeof contentType !== 'string' ||
-        publicUrl(url).href !== url
-      ) {
-        throw new HttpError(502, 'upstream_failed');
-      }
-      body = await readBytes(
-        response,
-        MAX_PAGE_BYTES,
-        signal,
-        new HttpError(413, 'page_too_large'),
-      );
-    } finally {
-      response.on('error', () => {});
-      response.destroy();
-    }
-    const result = await renderPage(browser, { url, contentType, body }, signal);
+    const result = await renderPage(browser, await fetchPage(input, signal), signal);
     return {
       headers: { 'content-type': 'application/json' },
       payload: Buffer.from(JSON.stringify(result)),
     };
+  },
+  download: {
+    field: 'label',
+    budget: DOWNLOAD_MS,
+    async handle(input, label, signal) {
+      label = label.replace(/\s+/gu, ' ').trim();
+      if (!label || Buffer.byteLength(label) > 512) throw new HttpError(400, 'invalid_request');
+      const document = await fetchPage(input, signal);
+      const result = await clickDownload(
+        browser,
+        document,
+        label,
+        async (target, signal) => {
+          const response = await postDownload(egressSocket, target, document.url, signal);
+          const { url, body } = await receive(response, signal, document.url);
+          return { url, payload: body };
+        },
+        signal,
+      );
+      return {
+        headers: {
+          'content-type': 'text/csv',
+          'x-page-url': document.url,
+          'x-download-url': result.url,
+        },
+        payload: result.payload,
+      };
+    },
   },
 });

@@ -2,6 +2,7 @@ import type { CreatedApproval } from '../../features/approvals/public.js';
 import type { TimeContext, TimeFailure } from '../../features/time/public.js';
 import type { FeishuBotDocxGrant } from '../../features/office-connectors/public.js';
 import type {
+  BrowserDownloadPublicCsvPayload,
   BrowserReadPublicPagePayload,
   BrowserResearchPublicWebPayload,
   BrowserSearchPublicWebPayload,
@@ -78,6 +79,7 @@ export type ToolId =
   | 'feishu_docx_read'
   | 'learn_docs_search'
   | 'browser_read_public_page'
+  | 'browser_download_public_csv'
   | 'browser_search_public_web'
   | 'browser_research_public_web';
 
@@ -274,6 +276,7 @@ export type ToolPayload =
   | FeishuDocxPayload
   | LearnDocsSearchPayload
   | BrowserReadPublicPagePayload
+  | BrowserDownloadPublicCsvPayload
   | BrowserSearchPublicWebPayload
   | BrowserResearchPublicWebPayload
   | EvidencePayload

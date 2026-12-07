@@ -10,6 +10,8 @@ import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { z } from 'zod';
 import {
+  BrowserDownloadPublicCsvPayloadSchema,
+  ConversationRunHistoryItemSchema,
   BrowserReadPublicPagePayloadSchema,
   BrowserResearchPublicWebPayloadSchema,
   BrowserSearchPublicWebPayloadSchema,
@@ -100,6 +102,17 @@ const LearnObservation = z.object({
 });
 
 const browserUrl = 'https://example.com/article';
+const downloadTool = 'browser_download_public_csv';
+const downloadCutoff = '2026-12-01';
+const downloadLabel = '下载任务表';
+const browserDownloadObservation = z.object({
+  invocation_id: z.string().uuid(),
+  tool_id: z.literal(downloadTool),
+  result: z.discriminatedUnion('status', [
+    z.object({ status: z.literal('ok'), result: BrowserDownloadPublicCsvPayloadSchema }),
+    z.object({ status: z.enum(['failed', 'denied']), error: z.object({ code: z.string() }) }),
+  ]),
+});
 const browserObservation = z.object({
   tool_id: z.literal('browser_read_public_page'),
   result: z.discriminatedUnion('status', [
@@ -177,6 +190,10 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
       ended: boolean;
       closed: PromiseWithResolvers<boolean>;
     }
+  >();
+  const downloadCompletionGates = new Map<
+    string,
+    { observed: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> }
   >();
 
   beforeAll(async () => {
@@ -394,6 +411,54 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
                 type: 'function',
                 function: call,
               })),
+            },
+            usage: { total_tokens: 5 },
+          });
+          return;
+        }
+        if (kind.startsWith('download')) {
+          const observation = findModelObservation(body.messages, browserDownloadObservation);
+          const result = observation?.result;
+          const report = result?.status === 'ok' ? result.result : null;
+          const offered = body.tools?.some((tool) => tool.function.name === downloadTool);
+          const completion = downloadCompletionGates.get(id);
+          if (report && completion) {
+            completion.observed.resolve();
+            await completion.release.promise;
+          }
+          const call =
+            offered && requests.length === 1
+              ? {
+                  name: downloadTool,
+                  arguments: JSON.stringify(
+                    kind === 'downloadwrong'
+                      ? { label: '另一个链接' }
+                      : kind === 'downloadwrongurl'
+                        ? { url: browserUrl }
+                        : {},
+                  ),
+                }
+              : {
+                  name: 'finish_goal',
+                  arguments: JSON.stringify({
+                    status: report ? 'completed' : 'blocked',
+                    outcomes: [
+                      {
+                        description: '交付统计报告',
+                        status: report ? 'achieved' : 'blocked',
+                        receipt_refs: report && observation ? [observation.invocation_id] : [],
+                      },
+                    ],
+                    clarification: null,
+                    answer: report
+                      ? `截至 ${report.cutoff}，共 ${report.total} 条任务，${report.overdue} 条逾期。报告已保存。`
+                      : '未能交付报告。',
+                  }),
+                };
+          sendModelSse(res, {
+            message: {
+              content: null,
+              tool_calls: [{ id: `download-${requests.length}`, type: 'function', function: call }],
             },
             usage: { total_tokens: 5 },
           });
@@ -977,6 +1042,294 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         expect(dispatched).toEqual([{ url: browserUrl }]);
       }
     } finally {
+      await browserRunDriver.shutdown();
+      browserRunDriver = undefined;
+      if (original === undefined) delete process.env.BROWSER_RUNNER_SOCKET;
+      else process.env.BROWSER_RUNNER_SOCKET = original;
+      await runner.stop(true);
+      await rm(socketRoot, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('accepts a bounded CSV report once and serves it only to its owner', async () => {
+    const socketRoot = await mkdtemp(join(tmpdir(), 'along-download-'));
+    const path = join(socketRoot, 'runner.sock');
+    const original = process.env.BROWSER_RUNNER_SOCKET;
+    const source_url = 'https://example.com/weekly';
+    const csv =
+      'task_id,title,owner,due_date,status\n1,Private report item,Li,2026-11-28,todo\n2,Done,Li,2026-11-28,done\n';
+    let dispatched = 0;
+    let scenario = '';
+    let requestedUrl = '';
+    let entered = Promise.withResolvers<void>();
+    let release = Promise.withResolvers<void>();
+    const runner = Bun.serve({
+      unix: path,
+      async fetch(request) {
+        expect(new URL(request.url).pathname).toBe('/download');
+        expect(await request.json()).toEqual({ url: requestedUrl, label: downloadLabel });
+        dispatched++;
+        if (scenario === 'downloadambiguous')
+          return Response.json({ error: 'download_link_ambiguous' }, { status: 422 });
+        if (scenario === 'downloadtimeout')
+          return Response.json({ error: 'timed_out' }, { status: 504 });
+        if (['downloadrevoked', 'downloadcancelled', 'downloadlostlease'].includes(scenario)) {
+          entered.resolve();
+          await release.promise;
+        }
+        const payload =
+          scenario === 'downloadinvalid'
+            ? 'not tasks\n'
+            : scenario === 'downloadlarge'
+              ? 'x'.repeat(1024 * 1024 + 1)
+              : csv;
+        return new Response(payload, {
+          headers: {
+            'content-type': 'text/csv',
+            'x-page-url': source_url,
+            'x-download-url': `${source_url}/tasks.csv`,
+          },
+        });
+      },
+    });
+    process.env.BROWSER_RUNNER_SOCKET = path;
+    browserRunDriver = createRunDriver(database.pool);
+    try {
+      const foreign = await actor();
+      for (const test of [
+        { kind: 'downloadok', code: null, request: true },
+        { kind: 'downloadwrong', code: 'TOOL_INPUT_INVALID', request: false },
+        { kind: 'downloadwrongurl', code: 'TOOL_INPUT_INVALID', request: false },
+        { kind: 'downloadmissing', code: null, request: false },
+        { kind: 'downloadnegative', code: null, request: false },
+        { kind: 'downloadquoted', code: null, request: false },
+        { kind: 'downloadexample', code: null, request: false },
+        { kind: 'downloadquotedurl', code: null, request: false },
+        { kind: 'downloadconflict', code: null, request: false },
+        { kind: 'downloadreadgrant', code: null, request: false },
+        { kind: 'downloadambiguous', code: 'DOWNLOAD_LINK_AMBIGUOUS', request: true },
+        { kind: 'downloadinvalid', code: 'DOWNLOAD_INVALID_CSV', request: true },
+        { kind: 'downloadlarge', code: 'DOWNLOAD_TOO_LARGE', request: true },
+        { kind: 'downloadtimeout', code: 'DOWNLOAD_TIMEOUT', request: true },
+        { kind: 'downloadrevoked', code: 'TOOL_FORBIDDEN', request: true },
+        { kind: 'downloadcancelled', code: null, request: true },
+        { kind: 'downloadlostlease', code: null, request: true },
+        { kind: 'downloadacceptedfirst', code: null, request: true },
+      ]) {
+        scenario = test.kind;
+        entered = Promise.withResolvers<void>();
+        release = Promise.withResolvers<void>();
+        const { conversationId, headers, session } = await actor();
+        const grant = test.kind === 'downloadreadgrant' ? 'browser_read_public_page' : downloadTool;
+        await database.pool.query(
+          `UPDATE personal_bots SET config=jsonb_set(config, '{tool_ids}', config->'tool_ids' || to_jsonb($2::text))
+            WHERE id=(SELECT bot_id FROM conversations WHERE id=$1)`,
+          [conversationId, grant],
+        );
+        const id = randomUUID();
+        requestedUrl = `${browserUrl}/nativeCase:${id}:${test.kind}`;
+        const direct =
+          test.kind === 'downloadacceptedfirst'
+            ? `打开 ${requestedUrl}，点击『${downloadLabel}』，截至 ${downloadCutoff} 统计逾期`
+            : `请打开 <${requestedUrl}>，点击「${downloadLabel}」，按 ${downloadCutoff} 统计逾期，给我一份报告。`;
+        const prompt =
+          test.kind === 'downloadnegative'
+            ? `请打开 <${requestedUrl}>，不要点击「${downloadLabel}」，按 ${downloadCutoff} 统计逾期。`
+            : test.kind === 'downloadquoted'
+              ? `请翻译“${direct}”`
+              : test.kind === 'downloadexample'
+                ? `例如：${direct}`
+                : test.kind === 'downloadquotedurl'
+                  ? `请打开 “${requestedUrl}”，点击「${downloadLabel}」，按 ${downloadCutoff} 统计逾期。`
+                  : test.kind === 'downloadconflict'
+                    ? `${direct} 或改按 2026-12-02。`
+                    : test.kind === 'downloadmissing'
+                      ? `请打开 <${requestedUrl}>，点击「${downloadLabel}」，统计逾期。`
+                      : direct;
+        const acceptFirst =
+          test.kind === 'downloadacceptedfirst'
+            ? { observed: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }
+            : undefined;
+        if (acceptFirst) downloadCompletionGates.set(id, acceptFirst);
+        const message = {
+          ...input(conversationId, id, test.kind),
+          authorization_revision: 'delegation/1',
+          raw_text: prompt,
+        };
+        const before = dispatched;
+        const response = await post('/api/v1/conversations/messages', message, headers);
+        expect(response.status).toBe(200);
+        const completed = response.text();
+        if (test.kind === 'downloadlostlease') {
+          await entered.promise;
+          await database.pool.query(
+            `UPDATE run_attempts SET lease_token=$2
+              WHERE run_id=(SELECT id FROM agent_runs WHERE conversation_id=$1)`,
+            [conversationId, randomUUID()],
+          );
+          release.resolve();
+        }
+        if (test.kind === 'downloadrevoked') {
+          await entered.promise;
+          await database.pool.query(
+            `UPDATE personal_bots SET config=jsonb_set(config, '{tool_ids}', (config->'tool_ids') - $2::text)
+              WHERE id=(SELECT bot_id FROM conversations WHERE id=$1)`,
+            [conversationId, downloadTool],
+          );
+          release.resolve();
+        }
+        if (test.kind === 'downloadcancelled' || acceptFirst) {
+          await (acceptFirst?.observed.promise ?? entered.promise);
+          const { rows } = await database.pool.query<{ id: string }>(
+            'SELECT id FROM agent_runs WHERE conversation_id=$1',
+            [conversationId],
+          );
+          const cancelled = await post(
+            `/api/v1/conversations/${conversationId}/runs/${rows[0]!.id}/actions/cancel`,
+            { idempotency_key: randomUUID() },
+            headers,
+          );
+          const cancelledRun = Run.parse(await cancelled.json()).data;
+          expect(cancelledRun.status).toBe('cancelled');
+          if (acceptFirst) {
+            expect(cancelledRun.browser_report).toEqual({
+              source_url,
+              cutoff: downloadCutoff,
+              total: 2,
+              overdue: 1,
+            });
+          } else expect(cancelledRun.browser_report).toBeUndefined();
+          release.resolve();
+          acceptFirst?.release.resolve();
+          downloadCompletionGates.delete(id);
+        }
+        const runId = started(frames(await completed)).run_id;
+        const requests = modelRequests.get(id)!;
+        const toolNames = requests[0]?.tools?.map((tool) => tool.function.name) ?? [];
+        expect(toolNames.includes(downloadTool)).toBe(
+          test.request || test.kind === 'downloadwrong' || test.kind === 'downloadwrongurl',
+        );
+        expect(toolNames.filter((name) => name !== 'finish_goal' && name !== downloadTool)).toEqual(
+          [],
+        );
+        expect(dispatched - before).toBe(Number(test.request));
+        if (test.code && test.kind !== 'downloadrevoked') {
+          expect(
+            findModelObservation(requests[1]!.messages, browserDownloadObservation)?.result,
+          ).toMatchObject({ error: { code: test.code } });
+        }
+        const attachmentPath = `${base}/api/v1/conversations/runs/${runId}/browser-report`;
+        const currentPath = `${base}/api/v1/conversations/${conversationId}/runs/${runId}`;
+        const historyPath = `${base}/api/v1/conversations/${conversationId}/runs?run_id=${runId}`;
+        const attachment = await fetch(attachmentPath, { headers });
+        const detail = await view(conversationId, runId, headers);
+        const history = await fetch(historyPath, { headers });
+        const parsedHistory = z
+          .object({ data: z.object({ items: z.array(ConversationRunHistoryItemSchema) }) })
+          .parse(await history.json());
+        // A report and successful receipt are one committed fact, even when
+        // cancellation or Bot revocation denies the in-flight invocation.
+        const { rows: facts } = await database.pool.query<{
+          metadata: unknown;
+          receipt: unknown;
+          markdown: string | null;
+          invocation_id: string;
+        }>(
+          `SELECT report.metadata, report.markdown, i.accepted_result AS receipt, i.invocation_id
+             FROM tool_invocations i LEFT JOIN browser_reports report
+               ON report.run_id=i.run_id AND report.invocation_id=i.invocation_id
+             WHERE i.run_id=$1 AND i.tool_id=$2`,
+          [runId, downloadTool],
+        );
+        if (test.kind !== 'downloadok' && !acceptFirst) {
+          expect(attachment.status).toBe(404);
+          expect(detail.browser_report).toBeUndefined();
+          expect(parsedHistory.data.items[0]?.browser_report).toBeUndefined();
+          expect(facts.every((fact) => fact.markdown === null && fact.metadata === null)).toBe(
+            true,
+          );
+          expect(
+            facts.some(
+              (fact) =>
+                browserDownloadObservation.shape.result.safeParse(fact.receipt).data?.status ===
+                'ok',
+            ),
+          ).toBe(false);
+          if (test.request) {
+            const permit = await database.pool.query(
+              'SELECT invocation_id FROM browser_reports WHERE run_id=$1 AND markdown IS NULL',
+              [runId],
+            );
+            expect(permit.rowCount).toBe(1);
+          }
+          if (['downloadrevoked', 'downloadcancelled', 'downloadlostlease'].includes(test.kind)) {
+            await (await post('/api/v1/conversations/messages', message, headers)).text();
+            expect(dispatched - before).toBe(1);
+          }
+          continue;
+        }
+        const observation = findModelObservation(requests[1]!.messages, browserDownloadObservation);
+        if (!observation) throw new Error('expected accepted browser report observation');
+        const metadata = { source_url, cutoff: downloadCutoff, total: 2, overdue: 1 };
+        expect(observation.result).toEqual({
+          status: 'ok',
+          result: { kind: downloadTool, run_id: runId, ...metadata },
+        });
+        expect(JSON.stringify(requests[1]!.messages)).not.toContain('Private report item');
+        expect(detail.browser_report).toEqual(metadata);
+        expect(facts).toEqual([
+          {
+            metadata,
+            markdown: expect.any(String),
+            receipt: observation.result,
+            invocation_id: observation.invocation_id,
+          },
+        ]);
+        const { rows: bindings } = await database.pool.query(
+          `SELECT input_message_id, frozen_context->'browserDownload' AS grant
+             FROM agent_runs WHERE id=$1`,
+          [runId],
+        );
+        expect(bindings[0]?.grant).toEqual({
+          input_message_id: bindings[0]?.input_message_id,
+          args: { url: requestedUrl, label: downloadLabel, cutoff: downloadCutoff },
+        });
+        expect(parsedHistory.data.items[0]?.browser_report).toEqual(metadata);
+        expect(attachment.status).toBe(200);
+        expect(attachment.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
+        expect(attachment.headers.get('content-disposition')).toBe(
+          `attachment; filename="task-report-${runId}.md"`,
+        );
+        const markdown = await attachment.text();
+        expect(markdown).toContain(source_url);
+        expect(markdown).toContain(downloadCutoff);
+        expect(facts[0]?.markdown).toBe(markdown);
+        expect(markdown).toContain('共 2 条任务，其中 1 条逾期');
+        expect(markdown).toContain('Private report item');
+        expect((await fetch(attachmentPath, { headers: foreign.headers })).status).toBe(404);
+        for (const url of [currentPath, historyPath]) {
+          expect([403, 404]).toContain((await fetch(url, { headers: foreign.headers })).status);
+        }
+        await database.pool.query(
+          `UPDATE personal_bots SET config=jsonb_set(config, '{tool_ids}', (config->'tool_ids') - $2::text)
+            WHERE id=(SELECT bot_id FROM conversations WHERE id=$1)`,
+          [conversationId, downloadTool],
+        );
+        await (await post('/api/v1/conversations/messages', message, headers)).text();
+        expect(dispatched - before).toBe(1);
+        expect(await (await fetch(attachmentPath, { headers })).text()).toBe(markdown);
+        expect((await view(conversationId, runId, headers)).browser_report).toEqual(metadata);
+        await database.pool.query('UPDATE sessions SET revoked_at=now() WHERE id=$1', [
+          session.sessionId,
+        ]);
+        for (const url of [attachmentPath, currentPath, historyPath]) {
+          expect((await fetch(url, { headers })).status).toBe(401);
+        }
+      }
+    } finally {
+      release.resolve();
+      for (const gate of downloadCompletionGates.values()) gate.release.resolve();
+      downloadCompletionGates.clear();
       await browserRunDriver.shutdown();
       browserRunDriver = undefined;
       if (original === undefined) delete process.env.BROWSER_RUNNER_SOCKET;

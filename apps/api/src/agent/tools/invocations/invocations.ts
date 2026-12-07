@@ -791,9 +791,13 @@ async function gate(
     !(await isActiveOwner(
       client,
       ctx.ownerId,
-      ['create_reminder', 'cancel_reminder', 'register_followup', 'cancel_followup'].includes(
-        row.tool_id,
-      )
+      [
+        'create_reminder',
+        'cancel_reminder',
+        'register_followup',
+        'cancel_followup',
+        'browser_download_public_csv',
+      ].includes(row.tool_id)
         ? { lock: 'share' }
         : {},
     ))

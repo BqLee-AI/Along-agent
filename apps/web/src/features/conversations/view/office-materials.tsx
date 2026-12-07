@@ -16,7 +16,7 @@ import {
   OFFICE_NOTES_BYTES,
   readOfficeFile,
   type OfficeAnalysis,
-} from '../model/office-materials';
+} from '@along/office-materials';
 
 const summaryResult = z.object({ summary: z.string() });
 const controlClass =

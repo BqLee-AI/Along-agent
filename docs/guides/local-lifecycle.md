@@ -60,6 +60,10 @@ bun --no-env-file run local:upgrade
 
 缺原密钥、卷或登记来源时，恢复原材料再试。不要生成替代认证密钥、复制新 root、创建同名空卷、修改 owner 或补写账本。空库不能作为“原部署”被自动初始化；部分初始化库也不自动清空或重放。
 
+### 接入浏览器服务
+
+本机安装可以接入独立运行的浏览器 Compose 服务。按照[浏览器部署指南](browser-runner.md)配置公网出口和 Chromium 沙箱，将 runner 的请求 socket 卷设为原安装 Compose 项目的 `<project>_browser_runner_socket`，在私有 `local.json` 中设置 `"browserRunner": true`，然后用同一配置执行 `local:stop` 和 `local:start`。如果需要同步升级，直接执行 `local:upgrade`。浏览器服务的启停由其自己的 Compose 项目管理。
+
 ## 正式账户、原身份转正与重登
 
 所有命令使用同一私有配置；以下用 `C:\AlongPrivate\local.json` 举例，不要把真实文件内容或口令贴到终端输出、issue 或聊天。命令不接受密码或 owner ID 参数：
