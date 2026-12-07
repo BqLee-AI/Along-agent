@@ -113,7 +113,10 @@ export function assembleCompact({
   };
 }
 
-function matchesCoverage(value: unknown, expected: CompactInterpretationInput['coverage']): boolean {
+function matchesCoverage(
+  value: unknown,
+  expected: CompactInterpretationInput['coverage'],
+): boolean {
   if (!Array.isArray(value) || value.length !== expected.length) return false;
   for (let i = 0; i < expected.length; i++) {
     const item: unknown = value[i];

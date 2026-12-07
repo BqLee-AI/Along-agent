@@ -146,7 +146,10 @@ export function createToolHandlers(
     return { invocation_id: reserved.invocationId };
   }
   async function invoke(
-    request: Pick<Extract<HarnessRequest, { type: 'invoke' }>, 'invocation_id' | 'tool_id' | 'args'>,
+    request: Pick<
+      Extract<HarnessRequest, { type: 'invoke' }>,
+      'invocation_id' | 'tool_id' | 'args'
+    >,
   ): Promise<ToolInvokeReply> {
     if (attemptState.correctingGoal)
       throw stateConflict('goal correction cannot invoke business actions');
