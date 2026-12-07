@@ -7,7 +7,6 @@ import {
   type CompactAssemblyInput,
   type CompactInterpretationInput,
 } from '../../src/agent/compact/compact-transform.js';
-import { callNativeCompact } from '../../src/agent/harness/harness-process.js';
 
 const frame = HARNESS_MAX_FRAME_BYTES;
 const budget = {
@@ -238,67 +237,3 @@ test('retains the consumer error ordering when valid provider JSON cannot be res
   expect(interpretCompact(decode(raw))).toEqual({ status: 'candidate_encoding_failed' });
   expect(interpretCompact(decode(raw.replace('"summary"', '""')))).toEqual(invalidSummary);
 });
-
-const binaryPath = process.env.HARNESS_BINARY;
-test.skipIf(!binaryPath)(
-  'matches the real native compact commands on the contract fixtures',
-  async () => {
-    const services = { binaryPath: binaryPath!, libraryPath: process.env.HARNESS_LIBRARY_PATH };
-    const signal = new AbortController().signal;
-    for (const value of [input, ...assemblyFailures.map(([fixture]) => fixture)]) {
-      const { previous, messages, budget } = value;
-      const estimatedSourceRefBytes = ({ id }: { id: string }) =>
-        Buffer.byteLength(id, 'utf8') + 100;
-      const sourceBytes =
-        messages.reduce(
-          (bytes, message) =>
-            bytes + estimatedSourceRefBytes(message) + Buffer.byteLength(message.text, 'utf8'),
-          0,
-        ) +
-        (previous
-          ? previous.coverage.reduce(
-              (bytes, entry) => bytes + estimatedSourceRefBytes(entry),
-              Buffer.byteLength(previous.text, 'utf8'),
-            )
-          : 0);
-      expect<unknown>(assembleCompact(value)).toEqual(
-        await callNativeCompact(
-          services,
-          'assemble',
-          {
-            previous: sourceBytes > frame && previous ? { ...previous, text: '' } : previous,
-            messages:
-              sourceBytes > frame
-                ? messages.map((message) => ({ ...message, text: '' }))
-                : messages,
-            source_bytes: sourceBytes,
-            budget,
-          },
-          signal,
-        ),
-      );
-    }
-    for (const [raw] of interpretationCases) {
-      const value = decode(raw);
-      const candidates = (value.response as typeof summary).candidates;
-      const candidateBytes =
-        value.responseBytes <= frame && candidates !== undefined
-          ? Buffer.byteLength(JSON.stringify(candidates), 'utf8')
-          : 0;
-      expect<unknown>(interpretCompact(value)).toEqual(
-        await callNativeCompact(
-          services,
-          'interpret',
-          {
-            response: value.response,
-            response_bytes: value.responseBytes,
-            candidate_bytes: candidateBytes,
-            coverage,
-            sources: messages.map(({ id, role }) => [id, role]),
-          },
-          signal,
-        ),
-      );
-    }
-  },
-);

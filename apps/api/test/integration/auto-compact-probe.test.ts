@@ -80,7 +80,6 @@ const frame = <T extends HarnessRequest['type']>(
       pool: db.pool,
       timeContext: loadTimeContext('fixture-v1'),
       harness: {
-        binaryPath: '/unused',
         maxIterations: 8,
         maxTokens: 8000,
         contextPolicy,

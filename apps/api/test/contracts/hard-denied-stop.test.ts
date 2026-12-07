@@ -85,12 +85,7 @@ function goal(value: Scenario) {
 }
 
 beforeAll(async () => {
-  const binaryPath = process.env.HARNESS_BINARY;
-  const libraryPath = process.env.HARNESS_LIBRARY_PATH;
-  if (!binaryPath || !libraryPath || !process.env.BETTER_AUTH_SECRET)
-    throw new Error(
-      'Requires official HARNESS_BINARY/HARNESS_LIBRARY_PATH, DATABASE_URL and BETTER_AUTH_SECRET',
-    );
+  if (!process.env.BETTER_AUTH_SECRET) throw new Error('BETTER_AUTH_SECRET is required');
   database = await createIntegrationDatabase();
   modelServer = createServer((req, res) => {
     void (async () => {
@@ -135,8 +130,6 @@ beforeAll(async () => {
   });
   const modelBase = await listen(modelServer);
   const harness: HarnessServices = {
-    binaryPath,
-    libraryPath,
     maxIterations: 8,
     maxTokens: 8000,
     contextPolicy: createContextPolicy({ completionCap: 1024, model: 'hard-denial-controlled' }),

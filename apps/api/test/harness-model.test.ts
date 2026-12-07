@@ -553,15 +553,11 @@ describe('harness incremental model HTTP transport', () => {
 
 describe('harness deployment-only cumulative budgets', () => {
   const environment = {
-    HARNESS_MODEL_BASE_URL: 'http://127.0.0.1:9000/v1',
-    HARNESS_MODEL: 'deployment-model',
     HARNESS_COMPLETION_CAP: '512',
   };
 
-  test('loads the deployment defaults without an executable native harness', () => {
-    const binaryPath = `${process.execPath}/along-harness`;
-    expect(loadHarnessServices({ ...environment, HARNESS_BINARY: binaryPath })).toMatchObject({
-      binaryPath,
+  test('loads the runtime deployment budget defaults', () => {
+    expect(loadHarnessServices(environment)).toMatchObject({
       maxIterations: 24,
       maxTokens: 64000,
       autoCompactPlanningTokens: 16384,

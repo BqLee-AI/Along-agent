@@ -118,7 +118,6 @@ maybe('agent event inbox admission', () => {
       pool,
       timeContext,
       harness: {
-        binaryPath: '/unused',
         maxIterations: 8,
         maxTokens: 8000,
         contextPolicy: createContextPolicy({ completionCap: 512, model }),

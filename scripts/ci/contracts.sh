@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Internal consumer: runtime.sh owns the current-tree native comparator image.
+# Internal consumer: runtime.sh owns the current-tree release image.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
-image="${1:?runtime.sh must supply its current-tree native comparator image}"
+image="${1:?runtime.sh must supply its current-tree release image}"
 owned="$(mktemp -d "${TMPDIR:-/tmp}/along-contracts.XXXXXX")"
 token="$(basename "$owned")"
 network="$token-net"
@@ -47,9 +47,7 @@ if [[ "$ready" != true ]]; then
   exit 1
 fi
 
-echo '== D8 native comparator contracts and this-run report =='
-# Direct native transport and protocol tests use the comparator binary in this image.
-# Behavioral contracts that use the default API driver exercise the TypeScript loop.
+echo '== D8 production runtime contracts and this-run report =='
 # Only task-owned database/test auth enter the container; no personal model configuration.
 # A new container owns this report directory; omission cannot consume an earlier run's report.
 docker run --pull never --rm --name "$consumer" --network "$network" \
@@ -58,11 +56,11 @@ docker run --pull never --rm --name "$consumer" --network "$network" \
   "$image" bash -c '
     set -eu
     mkdir /tmp/d8-contracts
-    mapfile -t native_tests < ci/native-tests.txt
+    mapfile -t runtime_tests < ci/runtime-tests.txt
     bun test --parallel=4 --timeout 30000 --reporter=junit \
       --reporter-outfile /tmp/d8-contracts/report.xml \
-      ./apps/api/test/contracts.test.ts ./apps/api/test/contracts ./apps/harness/test/contracts \
+      ./apps/api/test/contracts.test.ts ./apps/api/test/contracts \
       ./apps/api/test/integration/tool-invocations-nontransactional.test.ts \
-      ./packages/contracts/test ./packages/stream-protocol/test "${native_tests[@]}"
+      ./packages/contracts/test ./packages/stream-protocol/test "${runtime_tests[@]}"
     bun scripts/check-gates-executable.mjs . /tmp/d8-contracts/report.xml
   '

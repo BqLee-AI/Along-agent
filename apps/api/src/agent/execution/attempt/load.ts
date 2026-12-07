@@ -19,7 +19,6 @@ import {
 import { stateConflict } from '../../../platform/errors.js';
 import { readRunInvocationStates } from '../../tools/invocations/run-state.js';
 import { assertContextSourcesAuthorized } from '../../tools/invocations/context-source.js';
-import type { NativeHandoff } from '../../harness/harness-process.js';
 import type { ConversationDeps, RunContext } from '../contracts.js';
 import { withRunTransaction } from '../driver/ownership.js';
 import { decodeRunSnapshot, lockRun } from '../../../features/conversations/public.js';
@@ -49,7 +48,7 @@ export async function guardHarnessStart(
   context: RunContext,
   snapshot: LoadedAttempt['snapshot'],
   signal: AbortSignal,
-  enqueue: Parameters<NativeHandoff>[0],
+  transfer: () => undefined,
 ): Promise<void> {
   await withRunTransaction(pool, context.ownership, async (client) => {
     await lockRun(client, context);
@@ -57,7 +56,7 @@ export async function guardHarnessStart(
     if (context.personalBot)
       await assertBotPromptScope(client, context, await lockRunBotScope(client, context));
     signal.throwIfAborted();
-    enqueue();
+    transfer();
   });
 }
 

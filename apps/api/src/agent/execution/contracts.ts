@@ -11,13 +11,12 @@ import type {
   ModelContextMeasurement,
   ModelStepTransport,
 } from '../../features/model-providers/public.js';
-import type { ContextPolicy } from '@along/contracts';
-import type { HarnessProcessServices, NativeHarnessOptions } from '../harness/harness-process.js';
+import type { ContextPolicy, HarnessR3ContextStart, HarnessStart } from '@along/contracts';
 import type { RoutingRuntime } from '../routing/index.js';
 import type { RunOwnership } from './driver/ownership.js';
 import type { FeishuBotDocxGrant } from '../../features/office-connectors/public.js';
 
-export interface HarnessServices extends HarnessProcessServices {
+export interface HarnessServices {
   maxIterations: number;
   maxTokens: number;
   autoCompactPlanningTokens?: number;
@@ -27,7 +26,7 @@ export interface HarnessServices extends HarnessProcessServices {
   model: ModelStepTransport;
 }
 
-/** Process execution augments frozen conversation facts, never the reverse. */
+/** Runtime execution augments frozen conversation facts, never the reverse. */
 export interface RunContext extends Omit<RunFacts, 'ownership'> {
   feishuDocx?: { connectionId: string; sessionId: string; url: string } | FeishuBotDocxGrant;
   ownership?: RunOwnership;
@@ -49,7 +48,11 @@ export interface ConversationDeps {
         autoCompactPlanningTokens?: number;
       })
     | null;
-  runHarness?: (options: NativeHarnessOptions) => Promise<void>;
+  /** In-process driver override for controlled executions. */
+  runHarness?: (options: {
+    start: HarnessStart | HarnessR3ContextStart;
+    signal: AbortSignal;
+  }) => Promise<void>;
   routing?: RoutingRuntime;
   modelTransport?: ModelTransportFactory;
   runDriver?: {

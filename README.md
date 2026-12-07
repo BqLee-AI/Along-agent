@@ -1,6 +1,6 @@
 # Along-agent
 
-Along-agent 是一个以仓颉为执行核心的自托管 Web 个人助理。你可以在对话里安排提醒、查询今天的安排，或让助理整理你明确开放的项目资料。回到原会话或活动页可以核对实际结果。
+Along-agent 是一个自托管 Web 个人助理。你可以在对话里安排提醒、查询今天的安排，或让助理整理你明确开放的项目资料。回到原会话或活动页可以核对实际结果。
 
 例如，在对话里发「10 分钟后提醒我检查构建结果」。指令明确且在授权范围内时，助理可以创建提醒；如果时间有歧义，它会先澄清。**已创建、已排期、已触发和已生成站内通知是不同的状态**，助理不会把一句回复当成投递回执。
 
@@ -58,13 +58,12 @@ bun --no-env-file run local:start
 
 ## 技术栈与项目结构
 
-普通对话由 **仓颉原生 Harness** 执行。它组织模型上下文，处理模型提出的工具调用，控制执行预算，并在安全点暂停和恢复。**TypeScript / Bun** 提供 HTTP、SSE、模型传输、授权、工具效果和后台调度。**PostgreSQL 16** 保存任务、回执和运行状态。Web 工作台使用 **Next.js / React**。
+**TypeScript / Bun** 运行 HTTP、SSE、后台 Worker 和对话 Harness。Harness 组织模型上下文，处理工具调用，控制执行预算，并在安全点暂停和恢复。**PostgreSQL 16** 保存任务、回执和运行状态。Web 工作台使用 **Next.js / React**。
 
 ```text
 apps/
   web/              Web 工作台、会话与提醒页面
   api/              HTTP API、业务模块、调度和后台投递
-  harness/          仓颉原生执行循环与恢复
   embedding/        可选的只读意图路由编码服务
 packages/
   contracts/        API 与执行协议的共享定义
@@ -80,14 +79,14 @@ docs/               设计、使用指南与验收记录
 
 ## 开发指南
 
-**日常使用走 `local:start`，改代码走 `dev`。** 开发启动不会初始化数据库，也不能用来证明正式仓颉、真实模型或资料链路可用。先确认 `psql` 可用，准备独立的 PostgreSQL 16 开发库，并在终端进程环境中设置 `DATABASE_URL` 和 `TZDB_VERSION`。确认 `DATABASE_URL` 指向空的开发库后，应用迁移并启动 Web 和 API：
+**日常使用走 `local:start`，改代码走 `dev`。** 开发启动不会初始化数据库。先确认 `psql` 可用，准备独立的 PostgreSQL 16 开发库，并在终端进程环境中设置 `DATABASE_URL` 和 `TZDB_VERSION`。确认 `DATABASE_URL` 指向空的开发库后，应用迁移并启动 Web 和 API：
 
 ```bash
 bash scripts/db/apply.sh
 bun run dev
 ```
 
-默认 Web 在 `http://localhost:3100`，API 在 `http://127.0.0.1:3000`。`/healthz` 用于确认进程可响应，`/readyz` 用于检查服务依赖是否就绪；两者都不证明模型可用。分进程调试见 [Web 说明](apps/web/README.md)，正式原生构建见 [Harness 说明](apps/harness/README.md)。
+默认 Web 在 `http://localhost:3100`，API 在 `http://127.0.0.1:3000`。`/healthz` 用于确认进程可响应，`/readyz` 用于检查服务依赖是否就绪。模型连通性在模型设置中单独验证。分进程调试见 [Web 说明](apps/web/README.md)。
 
 - **构建**：`bun run build`；只构建 API 与依赖用 `bun run build:api`。
 - **本地检查**：`bun run verify`；也可单独运行 `bun run typecheck`、`bun run lint`、`bun run format:check`。

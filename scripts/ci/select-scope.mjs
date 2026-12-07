@@ -5,14 +5,13 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const lanes = ['web', 'api', 'packages', 'tooling', 'harness'];
+const lanes = ['web', 'api', 'packages', 'tooling'];
 const workflow = '.github/workflows/ci.yml';
 const stepNames = {
   web: 'Check Web',
   api: 'Check API',
   packages: 'Check packages',
   tooling: 'Check tooling',
-  harness: 'Check harness',
   database: 'Verify PostgreSQL',
   runtime: 'Verify production runtime',
 };
@@ -47,10 +46,10 @@ function documentation(path) {
   );
 }
 
-export function classifyChanges(changes, nativeTests = []) {
+export function classifyChanges(changes, runtimeTests = []) {
   if (!changes.length) return fullPlan();
   const checks = new Set();
-  const native = new Set(nativeTests);
+  const runtimeSet = new Set(runtimeTests);
   const tests = new Set();
   let mode = 'none';
   let runtime = false;
@@ -86,7 +85,7 @@ export function classifyChanges(changes, nativeTests = []) {
       }
     } else if (/^apps\/api\/test\/integration\/[a-z0-9-]+\.test\.ts(?![\s\S])/.test(path)) {
       checks.add('api');
-      if (native.has(path)) runtime = true;
+      if (runtimeSet.has(path)) runtime = true;
       else {
         database(status === 'D' ? 'api' : 'api-tests');
         tests.add(path);
@@ -109,13 +108,7 @@ export function classifyChanges(changes, nativeTests = []) {
       checks.add('packages');
       backend(true);
       checks.add('web');
-    } else if (path.startsWith('apps/harness/')) {
-      checks.add('harness');
-      runtime = true;
-    } else if (
-      path.startsWith('apps/host/') ||
-      /^scripts\/ci\/host-(?:account-|chat-|product-|run-|worker-)?smoke\./.test(path)
-    ) {
+    } else if (/^scripts\/ci\/host-(?:account-|chat-|product-|run-|worker-)?smoke\./.test(path)) {
       runtime = true;
     } else if (path.startsWith('infra/migrations/')) {
       database('full');
@@ -149,7 +142,7 @@ export function classifyChanges(changes, nativeTests = []) {
       ].includes(path)
     ) {
       checks.add('tooling');
-    } else if (path === 'ci/native-tests.txt') {
+    } else if (path === 'ci/runtime-tests.txt') {
       checks.add('tooling');
       backend(true);
     } else if (path === 'ci/gates.json') {
@@ -168,8 +161,8 @@ export function classifyChanges(changes, nativeTests = []) {
   };
 }
 
-function readNative(ref, cwd) {
-  return git(['show', `${ref}:ci/native-tests.txt`], cwd)
+function readRuntimeTests(ref, cwd) {
+  return git(['show', `${ref}:ci/runtime-tests.txt`], cwd)
     .trim()
     .split(/\r?\n/);
 }
@@ -205,12 +198,12 @@ function requested(plan, gate) {
 }
 
 function fingerprint(ref, gate, base, cwd) {
-  const native = readNative(ref, cwd);
+  const runtime = readRuntimeTests(ref, cwd);
   const hash = createHash('sha256').update(`${gate}\0${base}\0`);
   for (const entry of git(['ls-tree', '-r', '-z', '--full-tree', ref], cwd).split('\0')) {
     if (!entry) continue;
     const path = entry.slice(entry.indexOf('\t') + 1);
-    if (requested(classifyChanges([{ status: 'M', path }], native), gate))
+    if (requested(classifyChanges([{ status: 'M', path }], runtime), gate))
       hash.update(`${entry}\0`);
   }
   return hash.digest('hex');
@@ -282,7 +275,7 @@ export async function applyReuse(plan, candidates, context) {
         continue;
       const oldPlan = classifyChanges(
         changesBetween(context.base, previous, context.cwd),
-        readNative(previous, context.cwd),
+        readRuntimeTests(previous, context.cwd),
       );
       for (const gate of [...pending]) {
         const jobName =
@@ -323,7 +316,7 @@ async function selectPlan() {
     const head = eventName === 'pull_request' ? event.pull_request?.head?.sha : 'HEAD';
     if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(base ?? '') || !head) return fullPlan();
     ensureCommit(base);
-    const plan = classifyChanges(changesBetween(base, 'HEAD'), readNative('HEAD'));
+    const plan = classifyChanges(changesBetween(base, 'HEAD'), readRuntimeTests('HEAD'));
     if (eventName !== 'pull_request' || !process.env.GH_TOKEN) return plan;
     const context = {
       base,

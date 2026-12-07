@@ -2,13 +2,12 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
-release_image="${1:?usage: host-smoke.sh <local-standalone-bun-release> [local-fixed-cangjie-release]}"
-baseline_image="${2:-}"
+release_image="${1:?usage: host-smoke.sh <local-standalone-bun-release>}"
+test "$#" = 1
 token="along-host-$RANDOM-$$"
 net=$token
 pg=$token-pg
 release=$token-ts
-baseline=$token-cangjie
 scripts=(
   host-worker-smoke.ts
   host-chat-smoke.ts
@@ -18,17 +17,13 @@ scripts=(
   host-product-smoke.ts
 )
 docker image inspect --format 'Standalone Bun release: {{.Id}}' "$release_image"
-if [[ -n "$baseline_image" ]]; then
-  docker image inspect --format 'Fixed Cangjie release: {{.Id}}' "$baseline_image"
-fi
 cleanup() {
   local result=$?
   if ((result != 0)); then
     docker logs "$release" >&2 || true
-    docker logs "$baseline" >&2 || true
   fi
   docker unpause "$pg" >/dev/null 2>&1 || true
-  docker rm -fv "$release" "$baseline" "$pg" >/dev/null 2>&1 || true
+  docker rm -fv "$release" "$pg" >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -47,9 +42,9 @@ for ((i=0; ; i++)); do
   sleep 1
 done
 start_release() {
-  local container=$1 image=$2 cangjie=$3
+  local container=$1 image=$2
   docker run --pull never -d --name "$container" --network "$net" \
-    -e ROLE=api -e TZDB_VERSION=fixture-v1 -e "ALONG_SMOKE_CANGJIE=$cangjie" \
+    -e ROLE=api -e TZDB_VERSION=fixture-v1 \
     -e "DATABASE_URL=postgresql://along:along@$pg/along" \
     -e BETTER_AUTH_SECRET=isolated-test-only-host-probe "$image" >/dev/null
 }
@@ -68,9 +63,7 @@ suite() {
       -addext "subjectAltName=DNS:localhost" -keyout "$tls/key.pem" -out "$tls/cert.pem" >/dev/null 2>&1
     export ALONG_HOST_TLS_CERT="$tls/cert.pem" ALONG_HOST_TLS_KEY="$tls/key.pem"
     export NODE_EXTRA_CA_CERTS="$tls/cert.pem"
-    command=(bun --no-env-file apps/api/dist/main.js)
-    if [[ "$ALONG_SMOKE_CANGJIE" == 1 ]]; then command=(/app/host/bin/along-host); fi
-    PORT=3001 "${command[@]}" &
+    PORT=3001 bun --no-env-file apps/api/dist/main.js &
     pid=$!
     result=0
     bun scripts/ci/host-smoke.mjs https://localhost:3001 || result=$?
@@ -87,7 +80,7 @@ suite() {
   done
 }
 
-start_release "$release" "$release_image" 0
+start_release "$release" "$release_image"
 suite "$release"
 
 # Fail a real dependency without pausing or inspecting any process in the API container.
@@ -98,21 +91,8 @@ docker unpause "$pg" >/dev/null
 probe "$release" ready
 printf '%s\n' 'Readiness recovered after PostgreSQL resumed.'
 
-consumers=("$release")
-if [[ -n "$baseline_image" ]]; then
-  start_release "$baseline" "$baseline_image" 1
-  # Apply the same black-box assertions without rebuilding or changing the fixed runtime.
-  for script in "${scripts[@]}" host-smoke.mjs host-smoke-fixtures.ts host-run-smoke.ts; do
-    docker cp "scripts/ci/$script" "$baseline:/app/scripts/ci/$script"
-  done
-  suite "$baseline"
-  consumers+=("$baseline")
-fi
-
 docker stop -t 5 "$pg" >/dev/null
-for container in "${consumers[@]}"; do
-  probe "$container" database-stopped
-  docker stop -t 7 "$container" >/dev/null
-  test "$(docker inspect "$container" --format '{{.State.ExitCode}}')" = 0
-  printf '%s: dependency failure and clean SIGTERM passed.\n' "$container"
-done
+probe "$release" database-stopped
+docker stop -t 7 "$release" >/dev/null
+test "$(docker inspect "$release" --format '{{.State.ExitCode}}')" = 0
+printf '%s: dependency failure and clean SIGTERM passed.\n' "$release"

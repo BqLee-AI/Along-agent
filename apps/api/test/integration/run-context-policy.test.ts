@@ -34,7 +34,6 @@ function dependencies(pool: Pool, contextPolicy = policy): ConversationDeps {
     pool,
     timeContext: loadTimeContext('fixture-v1'),
     harness: {
-      binaryPath: 'unused-by-admission',
       maxIterations: 8,
       maxTokens: 8000,
       contextPolicy,

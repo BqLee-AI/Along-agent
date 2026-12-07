@@ -69,10 +69,7 @@ function reply(name: string, args: unknown): HarnessModelReply {
   };
 }
 beforeAll(async () => {
-  const binaryPath = process.env.HARNESS_BINARY,
-    libraryPath = process.env.HARNESS_LIBRARY_PATH;
-  if (!binaryPath || !libraryPath || !process.env.BETTER_AUTH_SECRET)
-    throw new Error('Official native and signed HTTP fixtures are required');
+  if (!process.env.BETTER_AUTH_SECRET) throw new Error('BETTER_AUTH_SECRET is required');
   database = await createIntegrationDatabase();
   modelServer = createServer((req, res) => {
     void (async () => {
@@ -165,8 +162,6 @@ beforeAll(async () => {
   });
   const modelBase = await listen(modelServer);
   const harness: HarnessServices = {
-    binaryPath,
-    libraryPath,
     maxIterations: 8,
     maxTokens: 8000,
     contextPolicy: createContextPolicy({

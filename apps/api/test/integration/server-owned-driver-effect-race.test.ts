@@ -29,8 +29,7 @@ import {
   type IntegrationDatabase,
 } from './setup.js';
 
-const binaryPath = process.env.HARNESS_BINARY;
-const maybe = databaseUrl && binaryPath ? describe : describe.skip;
+const maybe = databaseUrl ? describe : describe.skip;
 
 async function until<T>(
   read: () => Promise<T>,
@@ -140,8 +139,6 @@ maybe('server-owned driver retains an in-flight workspace write', () => {
         timeContext: loadTimeContext('fixture-v1'),
         runDriver: driver,
         harness: {
-          binaryPath: binaryPath!,
-          libraryPath: process.env.HARNESS_LIBRARY_PATH,
           maxIterations: 8,
           maxTokens: 8000,
           contextPolicy: createContextPolicy({

@@ -9,7 +9,7 @@
 
 ## 环境与安装身份
 
-使用 Bun **1.4.2**、Docker Desktop 的 **Linux x64** 引擎及 Docker Compose **2.24.4+**。首次准备需要联网安装锁定依赖、下载镜像并构建正式仓颉与 Web。Windows 执行 Web；API、worker、native 和 MCP 在同一正式 Linux 镜像内运行，不使用开发 server 替代。
+使用 Bun **1.4.2**、Docker Desktop 的 **Linux x64** 引擎及 Docker Compose **2.24.4+**。首次准备需要联网安装锁定依赖、下载镜像并构建 API 与 Web。Windows 执行 Web。API、Worker、TypeScript Harness 和 MCP 在正式 Linux 镜像内运行。
 
 在仓库根目录运行命令。默认私有配置为 `%LOCALAPPDATA%/Along-agent/local.json`；它及所在专用目录仅当前 Windows 用户可访问。可以用 `--config <绝对路径>` 选择 checkout 外的另一个专用私有目录；此后所有入口必须选同一文件。不要把配置放在仓库、共享目录或 `.env` 中，不要将其内容贴进日志、issue 或聊天。
 

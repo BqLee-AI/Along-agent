@@ -26,8 +26,7 @@ import {
   type IntegrationDatabase,
 } from './setup.js';
 
-const binaryPath = process.env.HARNESS_BINARY;
-const maybe = databaseUrl && binaryPath ? describe : describe.skip;
+const maybe = databaseUrl ? describe : describe.skip;
 
 async function waitUntil<T>(
   read: () => Promise<T>,
@@ -167,8 +166,6 @@ maybe('server-owned approval resume across processes', () => {
       timeContext: loadTimeContext('fixture-v1'),
       runDriver: driver,
       harness: {
-        binaryPath: binaryPath!,
-        libraryPath: process.env.HARNESS_LIBRARY_PATH,
         maxIterations: 8,
         maxTokens: 8000,
         contextPolicy: createContextPolicy({
@@ -282,7 +279,7 @@ maybe('server-owned approval resume across processes', () => {
         const pool = new Pool({ connectionString: process.env.RACE_DATABASE });
         const driver = createRunDriver(pool);
         const deps = { pool, runDriver: driver, timeContext: loadTimeContext('fixture-v1'),
-          harness: { binaryPath: process.env.HARNESS_BINARY, libraryPath: process.env.HARNESS_LIBRARY_PATH,
+          harness: {
             maxIterations: 8, maxTokens: 8000,
             contextPolicy: createContextPolicy({ completionCap: 1024, model: 'fixture-transport-only' }),
             model: createLocalFixtureModelTransport({ baseUrl: process.env.RACE_MODEL + '/v1', model: 'fixture-transport-only' }) } };

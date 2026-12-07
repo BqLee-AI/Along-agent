@@ -66,7 +66,6 @@ maybe('chat follow-up tools', () => {
       pool,
       timeContext: loadTimeContext('fixture-v1'),
       harness: {
-        binaryPath: '/unused',
         maxIterations: 24,
         maxTokens: 8000,
         contextPolicy: createContextPolicy({ completionCap: 512, model: 'followup-test' }),

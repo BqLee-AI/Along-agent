@@ -29,8 +29,7 @@ import {
   type IntegrationDatabase,
 } from './setup.js';
 
-const binaryPath = process.env.HARNESS_BINARY;
-const maybe = databaseUrl && binaryPath ? describe : describe.skip;
+const maybe = databaseUrl ? describe : describe.skip;
 
 maybe('user pause and continue over HTTP', () => {
   let database: IntegrationDatabase;
@@ -96,8 +95,6 @@ maybe('user pause and continue over HTTP', () => {
       timeContext: loadTimeContext('fixture-v1'),
       runDriver: driver,
       harness: {
-        binaryPath: binaryPath!,
-        libraryPath: process.env.HARNESS_LIBRARY_PATH,
         maxIterations,
         maxTokens: 8000,
         contextPolicy: createContextPolicy({
@@ -396,8 +393,8 @@ maybe('user pause and continue over HTTP', () => {
   }, 45000);
 });
 
-// These cases drive the authority session directly, so they also run without a
-// native binary and exercise persisted legacy and uncertain-effect facts.
+// These cases drive the authority session directly to exercise persisted legacy
+// and uncertain-effect facts.
 (databaseUrl ? describe : describe.skip)('pause compatibility and uncertain effects', () => {
   let database: IntegrationDatabase;
   let api: Server;
@@ -407,7 +404,6 @@ maybe('user pause and continue over HTTP', () => {
       pool: database.pool,
       timeContext: loadTimeContext('fixture-v1'),
       harness: {
-        binaryPath: process.env.HARNESS_BINARY ?? '/app/harness/bin/along-harness',
         maxIterations: 8,
         maxTokens: 8000,
         contextPolicy: createContextPolicy({ completionCap: 512, model: 'pause-authority-model' }),

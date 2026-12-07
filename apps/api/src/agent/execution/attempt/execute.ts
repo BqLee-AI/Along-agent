@@ -43,7 +43,7 @@ export async function executeAttempt(
   let cancellationFailure: { error: unknown } | undefined;
   let cancellationProjected = false;
   let closeSession: (() => Promise<void>) | undefined;
-  const inFlight = new Set<Promise<unknown>>();
+  let running: Promise<void> | undefined;
   const disconnected = () => {
     cancellation ??= onDisconnect?.().catch((error: unknown) => {
       cancellationFailure = { error };
@@ -98,55 +98,26 @@ export async function executeAttempt(
         return;
       }
     }
-    if (!deps.runHarness) {
-      const run = (async () => {
-        const start = await captureRuntimeReply<typeof session.start>((accept) =>
-          session.guardStart(() => accept(session.start)),
-        );
-        await beforeOperation();
-        await executeRuntimeLoop(new RuntimeState(start), start, session.operations);
-      })();
-      if (context.ownership) {
-        inFlight.add(run);
-        let detach: () => void = () => undefined;
-        const stopped = new Promise<void>((resolve) => {
-          detach = () => resolve();
-          if (controller.signal.aborted) detach();
-          else controller.signal.addEventListener('abort', detach, { once: true });
-        });
-        try {
-          await Promise.race([run, stopped]);
-        } finally {
-          controller.signal.removeEventListener('abort', detach);
-        }
-      } else await run;
-    } else
-      await deps.runHarness({
-        services: deps.harness,
-        start: session.start,
-        signal: controller.signal,
-        guardStart: session.guardStart,
-        guardReply: session.guardReply,
-        detachOnAbort: !!context.ownership,
-        onExit: session.close,
-        handleRequest: (request) => {
-          const pending = (async () => {
-            await beforeOperation();
-            return session.handleRequest(request);
-          })();
-          if (context.ownership) {
-            inFlight.add(pending);
-            void pending.then(
-              () => inFlight.delete(pending),
-              () => inFlight.delete(pending),
-            );
-          }
-          return pending;
-        },
-      });
-    // An external revocation stops the native process without throwing. Still
-    // account for a disabled owner's running attempt while ownership is held;
-    // a committed cancellation already wins the terminal-state check.
+    const run = (async () => {
+      const start = await captureRuntimeReply<typeof session.start>(session.guardStart);
+      await beforeOperation();
+      if (deps.runHarness) await deps.runHarness({ start, signal: controller.signal });
+      else await executeRuntimeLoop(new RuntimeState(start), start, session.operations);
+    })();
+    if (context.ownership) {
+      running = run;
+      const { promise: stopped, resolve } = Promise.withResolvers<void>();
+      const detach = () => resolve();
+      if (controller.signal.aborted) detach();
+      else controller.signal.addEventListener('abort', detach, { once: true });
+      try {
+        await Promise.race([run, stopped]);
+      } finally {
+        controller.signal.removeEventListener('abort', detach);
+      }
+    } else await run;
+    // Account for external revocation while ownership is held, even if the
+    // runtime stopped without throwing. A committed cancellation still wins.
     if (interruption?.aborted) throw new Error('server-owned execution interrupted');
   } catch (error) {
     await cancellation;
@@ -188,7 +159,7 @@ export async function executeAttempt(
       }
     } finally {
       // Keep the execution slot and control pool alive through late accounting.
-      await Promise.allSettled(inFlight);
+      if (running) await Promise.allSettled([running]);
     }
   }
 }

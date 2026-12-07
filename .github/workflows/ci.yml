@@ -61,9 +61,6 @@ jobs:
       - name: Check tooling
         if: contains(fromJSON(needs.plan.outputs.plan).checks, 'tooling')
         run: bun scripts/ci/checks.mjs tooling
-      - name: Check harness
-        if: contains(fromJSON(needs.plan.outputs.plan).checks, 'harness')
-        run: bun scripts/ci/checks.mjs harness
 
   database:
     needs: plan
@@ -108,11 +105,11 @@ jobs:
         if: fromJSON(needs.plan.outputs.plan).runtime
         with:
           path: ${{ runner.temp }}/along-build-cache
-          key: ${{ runner.os }}-runtime-${{ hashFiles('infra/docker/Dockerfile', 'apps/harness/artifacts.lock', 'bun.lock') }}-${{ github.sha }}
+          key: ${{ runner.os }}-runtime-${{ hashFiles('infra/docker/Dockerfile', 'bun.lock') }}-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-runtime-${{ hashFiles('infra/docker/Dockerfile', 'apps/harness/artifacts.lock', 'bun.lock') }}-
+            ${{ runner.os }}-runtime-${{ hashFiles('infra/docker/Dockerfile', 'bun.lock') }}-
             ${{ runner.os }}-runtime-
-      - name: Verify Bun release smoke and runtime contracts
+      - name: Verify production runtime
         if: fromJSON(needs.plan.outputs.plan).runtime
         env:
           CI_DOCKER_CACHE: ${{ runner.temp }}/along-build-cache

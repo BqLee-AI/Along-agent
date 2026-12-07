@@ -38,7 +38,6 @@ test('production user transport binds SDK measurement and calls only approved ou
   };
   try {
     const services = loadHarnessServices({
-      HARNESS_BINARY: process.execPath,
       HARNESS_COMPLETION_CAP: '32',
     });
     expect(services?.contextPolicy).toMatchObject({
@@ -47,20 +46,17 @@ test('production user transport binds SDK measurement and calls only approved ou
       model_window_tokens: null,
     });
     const bounded = loadHarnessServices({
-      HARNESS_BINARY: process.execPath,
       HARNESS_COMPLETION_CAP: '32',
       HARNESS_MODEL_WINDOW_TOKENS: '10000',
     });
     expect(bounded?.contextPolicy.model_window_tokens).toBe(10000);
     const planned = loadHarnessServices({
-      HARNESS_BINARY: process.execPath,
       HARNESS_COMPLETION_CAP: '32',
       HARNESS_AUTO_COMPACT_PLANNING_TOKENS: '8192',
     });
     expect(planned?.autoCompactPlanningTokens).toBe(8192);
     expect(
       loadHarnessServices({
-        HARNESS_BINARY: process.execPath,
         HARNESS_COMPLETION_CAP: '32',
         HARNESS_AUTO_COMPACT_PLANNING_TOKENS: '0',
       }),

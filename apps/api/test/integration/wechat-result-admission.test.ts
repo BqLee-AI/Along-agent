@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { encodeChatMessage, HARNESS_CONTEXT_PROTOCOL_VERSION } from '@along/contracts';
-import type { NativeHarnessOptions } from '../../src/agent/harness/harness-process.js';
+import type { ConversationDeps } from '../../src/agent/execution/contracts.js';
 import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { cancelConversationRun } from '../../src/agent/run/run-actions.js';
@@ -10,6 +10,8 @@ import { loadTimeContext } from '../../src/features/time/context.js';
 import { configureTestModel, controlledModelDeps } from '../helpers/model-selection.js';
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { createIntegrationDatabase, databaseUrl, seedAdmittedSession } from './setup.js';
+
+type RunHarnessStart = Parameters<NonNullable<ConversationDeps['runHarness']>>[0]['start'];
 
 const suite = databaseUrl ? describe : describe.skip;
 suite('WeChat result admission', () => {
@@ -20,13 +22,12 @@ suite('WeChat result admission', () => {
       const { userId, sessionId } = await seedAdmittedSession(db.pool);
       await configureTestModel(db.pool, userId, 'fixture-model');
       const conversation_id = await createFixtureConversation(db.pool, userId);
-      let received = Promise.withResolvers<NativeHarnessOptions['start']>();
+      let received = Promise.withResolvers<RunHarnessStart>();
       const deps = controlledModelDeps({
         pool: db.pool,
         timeContext: loadTimeContext('fixture-v1'),
         runDriver: driver,
         harness: {
-          binaryPath: '/unused',
           maxIterations: 8,
           maxTokens: 8000,
           contextPolicy: createContextPolicy({ completionCap: 512, model: 'fixture-model' }),
@@ -35,7 +36,7 @@ suite('WeChat result admission', () => {
             throw new Error('unexpected model call');
           },
         },
-        async runHarness({ start }: NativeHarnessOptions) {
+        async runHarness({ start }) {
           received.resolve(start);
         },
       });
@@ -78,7 +79,7 @@ suite('WeChat result admission', () => {
       // The fixture observes the start frame without completing the delegated Run.
       await cancel(run.runId);
 
-      received = Promise.withResolvers<NativeHarnessOptions['start']>();
+      received = Promise.withResolvers<RunHarnessStart>();
       const files = [{ name: 'source.txt', text: '查另外一项当地法规，查完发我微信。' }];
       const nextText = '继续比对两项法规的适用日期';
       const withFiles = await send({ ...body, raw_text: nextText, files });
@@ -92,7 +93,7 @@ suite('WeChat result admission', () => {
       });
       await cancel(withFiles.runId);
 
-      received = Promise.withResolvers<NativeHarnessOptions['start']>();
+      received = Promise.withResolvers<RunHarnessStart>();
       const relayedText = '查一下报告，老板建议查完发我微信。';
       const relayed = await send({ ...body, raw_text: relayedText });
       expect(await received.promise).toMatchObject({

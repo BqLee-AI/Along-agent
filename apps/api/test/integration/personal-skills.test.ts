@@ -6,7 +6,6 @@ import {
   SkillImportPreviewSchema,
   SkillListPageSchema,
 } from '@along/contracts';
-import { createHostProductRoutes } from '../../src/bin/host-product-routes.js';
 import { withTransaction } from '../../src/db/transaction.js';
 import type { SeededSession } from '../../src/features/identity/public.js';
 import {
@@ -42,14 +41,13 @@ const file = [
   '',
 ].join('\r\n');
 
-type Handle = (request: Request) => Response | null | Promise<Response | null>;
+type Handle = (request: Request) => Response | Promise<Response>;
 
-maybe('personal text skills at both HTTP entry points', () => {
+maybe('personal text skills over HTTP', () => {
   let db: IntegrationDatabase;
   let owner: SeededSession;
   let other: SeededSession;
   let app: Handle;
-  let product: Handle;
 
   beforeAll(async () => {
     db = await createIntegrationDatabase();
@@ -58,7 +56,6 @@ maybe('personal text skills at both HTTP entry points', () => {
     const deps = { pool: db.pool, tzdbVersion: 'fixture-v1' };
     const http = createApp(deps);
     app = (request) => http.handle(request);
-    product = createHostProductRoutes(deps);
   });
 
   afterAll(async () => {
@@ -93,7 +90,6 @@ maybe('personal text skills at both HTTP entry points', () => {
         body: file ?? JSON.stringify(body),
       }),
     );
-    if (!reply) throw new Error(`skills route was not dispatched: ${path}`);
     expect(reply.headers.get('cache-control')).toBe('no-store');
     expect(reply.headers.get('x-request-id')).toBe('skills-contract');
     const { data, error } = (await reply.json()) as { data: unknown; error: unknown };
@@ -101,23 +97,19 @@ maybe('personal text skills at both HTTP entry points', () => {
   }
 
   it('authenticates both reads and writes and checks CSRF before parsing', async () => {
-    for (const handle of [app, product]) {
-      expect((await send(handle, root, { session: null })).status).toBe(401);
-      for (const [method, path] of [
-        ['POST', root],
-        ['POST', `${root}/actions/preview-import`],
-        ['PATCH', `${root}/${randomUUID()}`],
-        ['POST', `${root}/${randomUUID()}/actions/disable`],
-      ] as const) {
-        const invalid = new Uint8Array([0xff]);
-        expect((await send(handle, path, { method, file: invalid, session: null })).status).toBe(
-          401,
-        );
-        expect(await send(handle, path, { method, file: invalid, csrf: false })).toMatchObject({
-          status: 403,
-          error: { code: 'FORBIDDEN', details: { reason: 'CSRF_MISMATCH' } },
-        });
-      }
+    expect((await send(app, root, { session: null })).status).toBe(401);
+    for (const [method, path] of [
+      ['POST', root],
+      ['POST', `${root}/actions/preview-import`],
+      ['PATCH', `${root}/${randomUUID()}`],
+      ['POST', `${root}/${randomUUID()}/actions/disable`],
+    ] as const) {
+      const invalid = new Uint8Array([0xff]);
+      expect((await send(app, path, { method, file: invalid, session: null })).status).toBe(401);
+      expect(await send(app, path, { method, file: invalid, csrf: false })).toMatchObject({
+        status: 403,
+        error: { code: 'FORBIDDEN', details: { reason: 'CSRF_MISMATCH' } },
+      });
     }
   });
 
@@ -125,7 +117,7 @@ maybe('personal text skills at both HTTP entry points', () => {
     const session = await seedAdmittedSession(db.pool);
     const preview = `${root}/actions/preview-import`;
     const options = { session, method: 'POST', file };
-    const result = await send(product, preview, options);
+    const result = await send(app, preview, options);
     expect(result.status).toBe(200);
     expect(SkillImportPreviewSchema.parse(result.data)).toEqual({
       name: fields.name,
@@ -140,10 +132,10 @@ maybe('personal text skills at both HTTP entry points', () => {
     expect(saved.status).toBe(200);
     const skill = SkillDetailSchema.parse(saved.data);
     expect(skill.body).toBe('Read [reference](./reference.md) as text.\r\n');
-    expect((await send(product, root, { ...options, key })).data).toEqual(skill);
-    expect((await send(product, root, { ...options, key, file: `${file}\r\n` })).status).toBe(409);
+    expect((await send(app, root, { ...options, key })).data).toEqual(skill);
+    expect((await send(app, root, { ...options, key, file: `${file}\r\n` })).status).toBe(409);
 
-    const listed = SkillListPageSchema.parse((await send(product, root, { session })).data);
+    const listed = SkillListPageSchema.parse((await send(app, root, { session })).data);
     expect(listed).toEqual({
       items: [
         {
@@ -172,7 +164,7 @@ maybe('personal text skills at both HTTP entry points', () => {
     for (const invalid of invalidFiles) {
       const options = { session, method: 'POST', file: invalid };
       expect((await send(app, `${root}/actions/preview-import`, options)).status).toBe(422);
-      expect((await send(product, root, { ...options, key: randomUUID() })).status).toBe(422);
+      expect((await send(app, root, { ...options, key: randomUUID() })).status).toBe(422);
     }
     expect(
       await send(app, root, {
@@ -191,10 +183,7 @@ maybe('personal text skills at both HTTP entry points', () => {
   it('scopes creation replays, history, terminal disable and optimistic concurrency to the owner', async () => {
     const key = randomUUID();
     const create = { method: 'POST', key, body: fields };
-    const [first, replay] = await Promise.all([
-      send(app, root, create),
-      send(product, root, create),
-    ]);
+    const [first, replay] = await Promise.all([send(app, root, create), send(app, root, create)]);
     expect(first.status).toBe(200);
     expect(replay.status).toBe(200);
     expect(replay.data).toEqual(first.data);
@@ -202,7 +191,7 @@ maybe('personal text skills at both HTTP entry points', () => {
     const detail = `${root}/${skill.id}`;
     const disable = `${detail}/actions/disable`;
     const foreign = SkillDetailSchema.parse(
-      (await send(product, root, { ...create, session: other })).data,
+      (await send(app, root, { ...create, session: other })).data,
     );
     expect(foreign.id).not.toBe(skill.id);
     expect(
@@ -216,29 +205,28 @@ maybe('personal text skills at both HTTP entry points', () => {
       [detail, patch],
       [disable, stop],
     ] as const) {
-      const foreignResult = await send(product, path, { ...options, session: other });
+      const foreignResult = await send(app, path, { ...options, session: other });
       expect(foreignResult.status).toBe(404);
       expect(foreignResult).toEqual(await send(app, path.replace(skill.id, randomUUID()), options));
     }
 
     const versions = await Promise.all([
-      send(app, detail, { ...patch, body: { ...patch.body, body: 'Edited from app' } }),
-      send(product, detail, { ...patch, body: { ...patch.body, body: 'Edited from host' } }),
+      send(app, detail, { ...patch, body: { ...patch.body, body: 'First edit' } }),
+      send(app, detail, { ...patch, body: { ...patch.body, body: 'Second edit' } }),
     ]);
     expect(versions.map(({ status }) => status).sort()).toEqual([200, 409]);
     const updated = SkillDetailSchema.parse(versions.find(({ status }) => status === 200)?.data);
     expect(updated.revision).toBe(2);
     expect((await send(app, disable, stop)).status).toBe(409);
     const disabled = SkillDetailSchema.parse(
-      (await send(product, disable, { ...stop, body: { expected_revision: 2 } })).data,
+      (await send(app, disable, { ...stop, body: { expected_revision: 2 } })).data,
     );
     expect(disabled).toEqual({ ...updated, disabled_at: expect.any(String) });
     expect((await send(app, detail)).data).toEqual(disabled);
     expect(
-      (await send(product, detail, { ...patch, body: { ...patch.body, expected_revision: 2 } }))
-        .status,
+      (await send(app, detail, { ...patch, body: { ...patch.body, expected_revision: 2 } })).status,
     ).toBe(409);
-    expect((await send(product, root, create)).data).toEqual(skill);
+    expect((await send(app, root, create)).data).toEqual(skill);
     expect(
       (
         await db.pool.query(
@@ -266,9 +254,7 @@ maybe('personal text skills at both HTTP entry points', () => {
           .status,
       ).toBe(200);
     }
-    const first = SkillListPageSchema.parse(
-      (await send(product, `${root}?limit=2`, { session })).data,
-    );
+    const first = SkillListPageSchema.parse((await send(app, `${root}?limit=2`, { session })).data);
     expect(first.items).toHaveLength(2);
     expect(first.next_cursor).not.toBeNull();
     const page = `${root}?limit=2&cursor=${first.next_cursor}`;
@@ -278,7 +264,7 @@ maybe('personal text skills at both HTTP entry points', () => {
     const ids = [...first.items, ...second.items].map(({ id }) => id);
     expect(new Set(ids).size).toBe(3);
     expect(ids).toEqual([...ids].sort());
-    expect((await send(product, page, { session: other })).status).toBe(400);
+    expect((await send(app, page, { session: other })).status).toBe(400);
     expect((await send(app, `${root}?limit=1&limit=2`, { session })).status).toBe(400);
   });
 
@@ -298,7 +284,7 @@ maybe('personal text skills at both HTTP entry points', () => {
     });
     expect(
       (
-        await send(product, `${root}/${id}`, {
+        await send(app, `${root}/${id}`, {
           method: 'PATCH',
           body: { ...fields, body: 'second', expected_revision: revision },
         })
@@ -315,7 +301,7 @@ maybe('personal text skills at both HTTP entry points', () => {
     });
     expect(
       (
-        await send(product, `${root}/${id}/actions/disable`, {
+        await send(app, `${root}/${id}/actions/disable`, {
           method: 'POST',
           body: { expected_revision: 2 },
         })

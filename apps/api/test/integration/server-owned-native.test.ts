@@ -22,8 +22,7 @@ import {
   type IntegrationDatabase,
 } from './setup.js';
 
-const binaryPath = process.env.HARNESS_BINARY;
-const maybe = databaseUrl && binaryPath ? describe : describe.skip;
+const maybe = databaseUrl ? describe : describe.skip;
 
 maybe('server-owned native execution', () => {
   let database: IntegrationDatabase;
@@ -86,8 +85,6 @@ maybe('server-owned native execution', () => {
         timeContext: loadTimeContext('fixture-v1'),
         runDriver: driver,
         harness: {
-          binaryPath: binaryPath!,
-          libraryPath: process.env.HARNESS_LIBRARY_PATH!,
           maxIterations: 8,
           maxTokens: 8000,
           contextPolicy: createContextPolicy({
@@ -250,8 +247,6 @@ maybe('server-owned native execution', () => {
         timeContext: loadTimeContext('fixture-v1'),
         runDriver: driver,
         harness: {
-          binaryPath: binaryPath!,
-          libraryPath: process.env.HARNESS_LIBRARY_PATH!,
           maxIterations: 8,
           maxTokens: 8_000,
           contextPolicy: createContextPolicy({ completionCap: 1_024, model }),
@@ -331,8 +326,6 @@ maybe('server-owned native execution', () => {
           timeContext: loadTimeContext('fixture-v1'),
           runDriver: driver,
           harness: {
-            binaryPath: binaryPath!,
-            libraryPath: process.env.HARNESS_LIBRARY_PATH!,
             maxIterations: 8,
             maxTokens: 8000,
             contextPolicy: createContextPolicy({

@@ -48,19 +48,19 @@
 - WHEN 两脚本都通过
 - THEN gates.json 中 enforced 条数等于 check-gates-executable 实际校验条数
 
-### Requirement: D8 正式跨语言消费者与本次执行证据
+### Requirement: D8 正式消费者与本次执行证据
 
-完整范围的 CI 与根 `test:contracts` SHALL 运行同一正式合同入口，从当前树构建并启动锁定 native，在同一生产 runtime、真实隔离 PG16 与签名身份上验证生产者和消费者；保留既有 healthz 双跑与契约包。声明范围和执行证据 SHALL 一致，不以跳过、旧产物或旧报告替代。
+完整范围的 CI 与根 `test:contracts` SHALL 运行同一正式合同入口，从当前树构建 Bun 生产镜像，在真实隔离 PG16 与签名身份上验证生产者和消费者。保留 healthz 双跑与契约包。声明范围和执行证据 SHALL 一致，不以跳过、旧产物或旧报告替代。
 
 #### Scenario: 同一业务在两入口消费真实结果
 
-- WHEN 分别通过本地公共用例和真实签名 HTTP 执行相同的正式 native 场景
+- WHEN 分别通过本地公共用例和真实签名 HTTP 执行相同的生产 Harness 场景
 - THEN 原批准真实挂起、确认后同 Run 唯一后继 attempt 消费原批准与实际 task ID；拒绝、错误参数/状态、取消和重放遵守原合同，读取不执行，取消后无新效果（映射 D8；design/13 §4.2）
 
 #### Scenario: 严格边界与 unknown 子合同不冒充完整产品恢复
 
-- WHEN 公共 DTO 或真实 native wire 收到伪造/不兼容输入，或真实非事务调用核心在实际效果后丢失执行进程并返回 unknown
-- THEN 对应真实消费者拒绝非法输入；native 消费真实 unknown 后停止且不重发，原结果不被伪造成 accepted；该子合同不作为生产 unknown 快照或跨请求恢复证据（映射 D8；design/04 §3、design/13 §4.2）
+- WHEN 公共 DTO 收到伪造或不兼容输入，或真实非事务调用的效果发生后无法确认是否已接受
+- THEN 对应入口拒绝非法输入。Harness 遇到 unknown 效果后停止，保留原调用和实际效果，不再次预约或重发。独立非事务调用核心仍覆盖实际效果后的进程故障及重交。
 
 #### Scenario: 省略消费者不能借旧集合变绿
 
@@ -311,30 +311,30 @@ Docker/Compose SHALL 使用固定 Bun 的冻结安装、工作区构建与服务
 
 ### Requirement: CI 按变更范围验证
 
-CI SHALL 保留 checks、database 和 integration 三个 required checks，分别负责静态/Web、PostgreSQL/升级、正式 native/Compose。PR 按累计 diff、main push 按 before diff 选择受影响检查的并集；三者均须成功。跳过或沿用的检查不得记为本次执行。
+CI SHALL 保留 checks、database 和 integration 三个 required checks，分别负责静态/Web、PostgreSQL/升级、生产镜像合同与 Compose。PR 按累计 diff、main push 按 before diff 选择受影响检查的并集。三者均须成功。跳过或沿用的检查不得记为本次执行。
 
 #### Scenario: 文档与 Web 变更
 
 - WHEN PR 仅修改允许的文档路径
-- THEN 运行文案、OpenSpec 和格式检查，不构建应用或启动数据库、native 与 Compose
+- THEN 运行文案、OpenSpec 和格式检查，不构建应用或启动数据库与 Compose
 - WHEN PR 或 main push 仅修改 Web 源码、样式或测试及允许的文档
-- THEN 运行 Web 的 lint、类型检查、单元测试、依赖边界及构建，不运行后端构建、数据库或 native；Web 依赖清单及 vendor 变化另验证受影响的生产镜像
+- THEN 运行 Web 的 lint、类型检查、单元测试、依赖边界及构建，不运行后端验证。Web 依赖清单及 vendor 变化另验证受影响的生产镜像
 
 #### Scenario: 已知 API 业务源码或数据库测试变更
 
 - WHEN PR 只修改已列出的非 identity API 业务模块 TypeScript 源码，可混合允许的文档或 API 集成测试
-- THEN 保留数据库约束、完整 API 集成、native 合同及 Compose 检查，跳过不依赖这些源码的历史升级测试
+- THEN 保留数据库约束、完整 API 集成、生产运行时合同及 Compose 检查，跳过不依赖这些源码的历史升级测试
 - WHEN PR 只修改允许的独立 API 数据库集成测试，可混合允许的文档
-- THEN 使用真实 PostgreSQL 和原迁移运行每个修改的测试文件，不运行未选中的测试、历史升级、native 合同或 Compose
-- WHEN 修改 ci/native-tests.txt 中的正式 native 集成文件
-- THEN 在正式镜像内执行，不交给缺 native 的宿主数据库入口；共享数据库及 identity 变更保留历史升级检查
+- THEN 使用真实 PostgreSQL 和原迁移运行每个修改的测试文件，不运行未选中的测试、历史升级、生产运行时合同或 Compose
+- WHEN 修改 `ci/runtime-tests.txt` 列出的集成文件
+- THEN 在生产镜像内执行。共享数据库及 identity 变更保留历史升级检查
 - WHEN 同时修改多个已知范围
 - THEN 执行各范围所需检查的并集，不自动扩大为所有检查
 
 #### Scenario: 未知或完整范围
 
 - WHEN 涉及未知路径/状态、无效或不可用 base、空 diff，或非 push/PR 事件
-- THEN 运行完整静态检查、Web 构建、真实数据库与调度、正式 native 消费者及 Compose 全新卷检查
+- THEN 运行完整静态检查、Web 构建、真实数据库与调度、生产运行时合同及 Compose 全新卷检查
 - WHEN PR 或 main push 只删除或重命名允许的文档
 - THEN 同时检查新旧路径，运行文档检查，不因文件状态单独触发重集成
 

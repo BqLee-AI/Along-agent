@@ -172,7 +172,6 @@ maybe('harness durable authority against PostgreSQL', () => {
       pool: database.pool,
       timeContext,
       harness: {
-        binaryPath: process.env.HARNESS_BINARY ?? '/app/harness/bin/along-harness',
         maxIterations: 8,
         maxTokens: 8000,
         contextPolicy: createContextPolicy({ completionCap: 512, model: 'authority-test-model' }),

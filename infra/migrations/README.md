@@ -27,7 +27,7 @@
 - 停止旧运行写者后事务应用0015，失败保留原 schema/version；成功切同次构建 TS/native 产物再接流量。接纳新事实后前滚修复，不回退混合执行器、不删除调用/动作事实或恢复旧 pipe。
 - 历史业务与事件可读；仅最后有效批准等待点支持显式 resume。任意 checkpoint、无人值守崩溃恢复及通用外部 exactly-once 不在该迁移保证内。
 
-字段与路由见[运行 schema](../../docs/schema/conversation-and-runs-schema.md)、[Harness 设计](../../docs/design/09-agent-runtime-and-checkpoint.md)、[运行说明](../../apps/harness/README.md)。新鲜库、0014 升级、重复执行及 DDL 故障回滚由真实 PG 合同覆盖。
+字段与路由见[运行 schema](../../docs/schema/conversation-and-runs-schema.md)和 [Harness 设计](../../docs/design/09-agent-runtime-and-checkpoint.md)。新鲜库、0014 升级、重复执行及 DDL 故障回滚由真实 PG 合同覆盖。
 
 ## 0018：本人会话历史 keyset 与旧原话回退索引
 

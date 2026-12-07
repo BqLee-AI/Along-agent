@@ -4,7 +4,6 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import { handleRequest } from '../helpers/http-app.js';
-import { createHostProductRoutes } from '../../src/bin/host-product-routes.js';
 import { conversationMemorySources } from '../../src/features/conversations/public.js';
 import { createMemoryService, type MemoryService } from '../../src/features/memory/public.js';
 import { listen } from '../helpers/harness-consumer.js';
@@ -119,110 +118,93 @@ maybe('memory HTTP management', () => {
     expect(stopped.status).toBe(200);
   });
 
-  for (const transport of ['standalone', 'Host product'] as const) {
-    it(`validates and manages owner-only manual entries over ${transport}`, async () => {
-      const owner = await seedAdmittedSession(database.pool);
-      const other = await seedAdmittedSession(database.pool);
-      const root = '/api/v1/memories';
-      const product = createHostProductRoutes({
-        pool: database.pool,
-        tzdbVersion: 'fixture-v1',
-        memoryService,
-      });
-      const headers = (actor: typeof owner, csrf = actor.csrfToken) => ({
-        cookie: `better-auth.session_token=${actor.token}`,
-        'x-csrf-token': csrf,
-        'content-type': 'application/json',
-      });
-      async function request(path: string, init?: RequestInit) {
-        const url = `${base}${path}`;
-        if (transport === 'standalone') return fetch(url, init);
-        const response = await product(new Request(url, init));
-        if (!response) throw new Error(`Host did not route ${path}`);
-        return response;
-      }
-      const input = {
-        category: 'preference',
-        content: '  jasmine tea  ',
-        idempotencyKey: randomUUID(),
-      };
-      const post = (path: string, actor: typeof owner, data: unknown, csrf?: string) =>
-        request(path, {
-          method: 'POST',
-          headers: headers(actor, csrf),
-          body: JSON.stringify(data),
-        });
-
-      if (transport === 'Host product') {
-        expect(
-          await product(new Request(`${base}${root}-unrelated`, { method: 'POST' })),
-        ).toBeNull();
-      }
-      expect((await request(root, { method: 'POST', body: '{invalid' })).status).toBe(401);
-      expect((await post(root, owner, input, '')).status).toBe(403);
-      for (const invalid of [
-        { ...input, category: 'other' },
-        { ...input, content: ' \t\n' },
-        { ...input, idempotencyKey: '' },
-        { ...input, ownerId: other.userId },
-        { ...input, conversationId: randomUUID() },
-        { ...input, expiresAt: null },
-      ]) {
-        expect((await post(root, owner, invalid)).status).toBe(400);
-      }
-      const created = await post(root, owner, input);
-      expect(created.status).toBe(200);
-      const { data: saved } = (await created.json()) as { data: { id: string } };
-      expect(saved).toMatchObject({
-        ownerId: owner.userId,
-        sourceKind: 'manual',
-        conversationId: null,
-        messageIds: [],
-        summaryId: null,
-        expiresAt: null,
-        status: 'active',
-        category: 'preference',
-        content: input.content,
-        revision: 1,
-      });
-      expect(await (await post(root, owner, input)).json()).toMatchObject({ data: saved });
-      expect((await post(root, owner, { ...input, content: 'different' })).status).toBe(409);
-      const detail = `${root}/${saved.id}`;
-      const correction = `${detail}/actions/correct-manual`;
-      const stop = `${detail}/actions/stop-recall`;
-      expect(await (await request(root, { headers: headers(owner) })).json()).toMatchObject({
-        data: { items: [saved], nextCursor: null },
-      });
-      expect(await (await request(root, { headers: headers(other) })).json()).toMatchObject({
-        data: { items: [] },
-      });
-      expect((await request(detail, { headers: headers(other) })).status).toBe(404);
-      const edit = { category: 'goal', content: 'drink less caffeine', expectedRevision: 1 };
-      expect((await post(correction, owner, edit, '')).status).toBe(403);
-      expect((await post(correction, other, edit)).status).toBe(404);
-      expect((await post(correction, owner, { ...edit, messageIds: [] })).status).toBe(400);
-      const corrected = await post(correction, owner, edit);
-      expect(corrected.status).toBe(200);
-      const { data: updated } = (await corrected.json()) as { data: unknown };
-      expect(updated).toMatchObject({
-        id: saved.id,
-        revision: 2,
-        category: edit.category,
-        content: edit.content,
-        sourceKind: 'manual',
-        conversationId: null,
-        messageIds: [],
-      });
-      expect(await (await request(detail, { headers: headers(owner) })).json()).toMatchObject({
-        data: updated,
-      });
-      expect((await post(correction, owner, edit)).status).toBe(409);
-      expect((await post(stop, other, { expectedRevision: 2 })).status).toBe(404);
-      expect((await post(stop, owner, { expectedRevision: 1 })).status).toBe(409);
-      expect((await post(stop, owner, { expectedRevision: 2 })).status).toBe(200);
-      expect((await request(detail, { headers: headers(owner) })).status).toBe(404);
-      expect((await post(correction, owner, { ...edit, expectedRevision: 2 })).status).toBe(404);
-      expect((await post(root, owner, input)).status).toBe(409);
+  it('validates and manages owner-only manual entries over HTTP', async () => {
+    const owner = await seedAdmittedSession(database.pool);
+    const other = await seedAdmittedSession(database.pool);
+    const root = '/api/v1/memories';
+    const headers = (actor: typeof owner, csrf = actor.csrfToken) => ({
+      cookie: `better-auth.session_token=${actor.token}`,
+      'x-csrf-token': csrf,
+      'content-type': 'application/json',
     });
-  }
+    const request = (path: string, init?: RequestInit) => fetch(`${base}${path}`, init);
+    const input = {
+      category: 'preference',
+      content: '  jasmine tea  ',
+      idempotencyKey: randomUUID(),
+    };
+    const post = (path: string, actor: typeof owner, data: unknown, csrf?: string) =>
+      request(path, {
+        method: 'POST',
+        headers: headers(actor, csrf),
+        body: JSON.stringify(data),
+      });
+
+    expect((await request(`${root}-unrelated`, { method: 'POST' })).status).toBe(404);
+    expect((await request(root, { method: 'POST', body: '{invalid' })).status).toBe(401);
+    expect((await post(root, owner, input, '')).status).toBe(403);
+    for (const invalid of [
+      { ...input, category: 'other' },
+      { ...input, content: ' \t\n' },
+      { ...input, idempotencyKey: '' },
+      { ...input, ownerId: other.userId },
+      { ...input, conversationId: randomUUID() },
+      { ...input, expiresAt: null },
+    ]) {
+      expect((await post(root, owner, invalid)).status).toBe(400);
+    }
+    const created = await post(root, owner, input);
+    expect(created.status).toBe(200);
+    const { data: saved } = (await created.json()) as { data: { id: string } };
+    expect(saved).toMatchObject({
+      ownerId: owner.userId,
+      sourceKind: 'manual',
+      conversationId: null,
+      messageIds: [],
+      summaryId: null,
+      expiresAt: null,
+      status: 'active',
+      category: 'preference',
+      content: input.content,
+      revision: 1,
+    });
+    expect(await (await post(root, owner, input)).json()).toMatchObject({ data: saved });
+    expect((await post(root, owner, { ...input, content: 'different' })).status).toBe(409);
+    const detail = `${root}/${saved.id}`;
+    const correction = `${detail}/actions/correct-manual`;
+    const stop = `${detail}/actions/stop-recall`;
+    expect(await (await request(root, { headers: headers(owner) })).json()).toMatchObject({
+      data: { items: [saved], nextCursor: null },
+    });
+    expect(await (await request(root, { headers: headers(other) })).json()).toMatchObject({
+      data: { items: [] },
+    });
+    expect((await request(detail, { headers: headers(other) })).status).toBe(404);
+    const edit = { category: 'goal', content: 'drink less caffeine', expectedRevision: 1 };
+    expect((await post(correction, owner, edit, '')).status).toBe(403);
+    expect((await post(correction, other, edit)).status).toBe(404);
+    expect((await post(correction, owner, { ...edit, messageIds: [] })).status).toBe(400);
+    const corrected = await post(correction, owner, edit);
+    expect(corrected.status).toBe(200);
+    const { data: updated } = (await corrected.json()) as { data: unknown };
+    expect(updated).toMatchObject({
+      id: saved.id,
+      revision: 2,
+      category: edit.category,
+      content: edit.content,
+      sourceKind: 'manual',
+      conversationId: null,
+      messageIds: [],
+    });
+    expect(await (await request(detail, { headers: headers(owner) })).json()).toMatchObject({
+      data: updated,
+    });
+    expect((await post(correction, owner, edit)).status).toBe(409);
+    expect((await post(stop, other, { expectedRevision: 2 })).status).toBe(404);
+    expect((await post(stop, owner, { expectedRevision: 1 })).status).toBe(409);
+    expect((await post(stop, owner, { expectedRevision: 2 })).status).toBe(200);
+    expect((await request(detail, { headers: headers(owner) })).status).toBe(404);
+    expect((await post(correction, owner, { ...edit, expectedRevision: 2 })).status).toBe(404);
+    expect((await post(root, owner, input)).status).toBe(409);
+  });
 });

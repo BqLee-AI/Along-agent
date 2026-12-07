@@ -16,7 +16,7 @@ import {
   requirePool,
 } from '../../../features/conversations/public.js';
 import { createFinishHandlers, type FinishGoalReply } from '../result/finish.js';
-import { decodeHarnessRequest, decodeCurrentSnapshot } from '../../harness/frame-codec.js';
+import { decodeCurrentSnapshot } from '../../harness/snapshot-codec.js';
 import { createModelHandlers, type ModelStartReply } from './model.js';
 import { createToolHandlers, type ToolInvokeReply, type ToolReserveReply } from './tools.js';
 import type { AttemptState } from './state.js';
@@ -25,6 +25,7 @@ import {
   HARNESS_R3_PROTOCOL_VERSION,
   HARNESS_CONTEXT_PROTOCOL_VERSION,
   HARNESS_MAX_FRAME_BYTES,
+  HarnessRequestSchema,
   type HarnessContextMeasurement,
   type HarnessModelStep,
   type HarnessObservation,
@@ -63,7 +64,6 @@ import { createSnapshotValidator } from './snapshot.js';
 import { buildHarnessStart } from './context.js';
 import { requireCurrentFeishuBotAuthority } from '../../tools/invocations/accepted-result.js';
 import { authorizePrivateOutput, persistAttemptOutput } from '../result/private-output.js';
-import type { NativeHandoff, NativeReplyHandoff } from '../../harness/harness-process.js';
 
 export const sessionAborts = new Map<string, Set<AbortController>>();
 
@@ -112,9 +112,9 @@ export interface HarnessSessionOperations {
 
 export interface HarnessSession {
   start: HarnessStart | HarnessR3ContextStart;
-  guardStart: NativeHandoff;
-  guardReply: NativeReplyHandoff;
+  guardStart(accept: AcceptReply<HarnessStart | HarnessR3ContextStart>): Promise<void>;
   operations: HarnessSessionOperations;
+  /** Schema-checked in-process requests for fixtures; runtime uses typed operations. */
   handleRequest(request: HarnessRequest): Promise<unknown>;
   close(): Promise<void>;
 }
@@ -123,8 +123,6 @@ function eventPayload(context: RunContext) {
   return { conversation_id: context.conversationId, run_id: context.runId };
 }
 
-// The native adapter decodes frames; in-process callers share the operations
-// and authorization fences without constructing frames.
 export async function createHarnessSession(
   deps: ConversationDeps,
   supplied: RunContext,
@@ -277,12 +275,12 @@ export async function createHarnessSession(
   const modelHandlers = createModelHandlers(environment);
   const toolHandlers = createToolHandlers(environment, directInvocation, send);
   const finishHandlers = createFinishHandlers(environment, send, directInvocation);
-  const guardStart: NativeHandoff = (enqueue) =>
-    guardHarnessStart(pool, context, initial.snapshot, sessionSignal, enqueue);
+  const guardStart: HarnessSession['guardStart'] = (accept) =>
+    guardHarnessStart(pool, context, initial.snapshot, sessionSignal, () => accept(start));
   async function guardTransferredReply(
     request: ReplySource,
     result: unknown,
-    enqueue: () => undefined,
+    transfer: () => undefined,
   ): Promise<void> {
     const potentiallyPrivate =
       request.type === 'invoke' ||
@@ -290,7 +288,7 @@ export async function createHarnessSession(
       request.type === 'model' ||
       request.type === 'model_next';
     if (!context.feishuDocx || !potentiallyPrivate || !result) {
-      enqueue();
+      transfer();
       return;
     }
     await guarded(async (client) => {
@@ -300,10 +298,9 @@ export async function createHarnessSession(
         ]);
       else await authorizePrivateOutput(client, context);
       sessionSignal.throwIfAborted();
-      enqueue();
+      transfer();
     });
   }
-  const guardReply: NativeReplyHandoff = guardTransferredReply;
 
   async function beforeOperation(request: OperationControl): Promise<void> {
     if (
@@ -447,8 +444,7 @@ export async function createHarnessSession(
     }
   }
 
-  // Just like native enqueue, accept must only transfer the reply synchronously.
-  // The runner continues after the returned promise resolves, outside the locks.
+  // Accept only transfers the reply; the runner continues outside the locks.
   function transferDirect<T>(
     request: OperationControl & ReplySource,
     action: () => Promise<T>,
@@ -532,7 +528,6 @@ export async function createHarnessSession(
   return {
     start,
     guardStart,
-    guardReply,
     operations,
     close: async () => {
       attemptState.stopped = true;
@@ -544,7 +539,10 @@ export async function createHarnessSession(
     },
     handleRequest: async (suppliedRequest) => {
       try {
-        return await dispatchRequest(decodeHarnessRequest(suppliedRequest, start.protocol));
+        const request = HarnessRequestSchema.parse(suppliedRequest);
+        if (request.protocol !== start.protocol)
+          throw stateConflict('harness protocol version conflict');
+        return await dispatchRequest(request);
       } catch (error) {
         stopOnRoutingError(suppliedRequest.type);
         throw error;

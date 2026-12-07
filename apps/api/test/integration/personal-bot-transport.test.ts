@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { createHostProductRoutes } from '../../src/bin/host-product-routes.js';
 import {
   FormattedPersonalBotSchema,
   LegacyPersonalBotListSchema,
@@ -7,7 +6,7 @@ import {
   PersonalBotListSchema,
 } from '../../src/features/bots/schemas.js';
 import type { SeededSession } from '../../src/features/identity/public.js';
-import { createApp } from '../../src/http/app.js';
+import { createApp, type App } from '../../src/http/app.js';
 import {
   createIntegrationDatabase,
   databaseUrl,
@@ -33,30 +32,25 @@ const remaining = limit - Buffer.byteLength(JSON.stringify({ ...config, revision
 config.instructions = '指'.repeat(Math.floor(remaining / 3)) + 'x'.repeat(remaining % 3);
 
 const maybe = databaseUrl ? describe : describe.skip;
-type Handle = (request: Request) => Response | null | Promise<Response | null>;
 
 maybe('Bot HTTP transport boundaries', () => {
   let db: IntegrationDatabase;
   let owner: SeededSession;
   let other: SeededSession;
-  let app: Handle;
-  let product: Handle;
+  let app: App;
 
   beforeAll(async () => {
     db = await createIntegrationDatabase();
     owner = await seedAdmittedSession(db.pool);
     other = await seedAdmittedSession(db.pool);
-    const deps = { pool: db.pool, tzdbVersion: 'fixture-v1' };
-    const http = createApp(deps);
-    app = (request) => http.handle(request);
-    product = createHostProductRoutes(deps);
+    app = createApp({ pool: db.pool, tzdbVersion: 'fixture-v1' });
   });
   afterAll(async () => {
     await db?.close();
   });
 
-  async function request(handle: Handle, actor: SeededSession, url: string, body?: string) {
-    const response = await handle(
+  async function request(actor: SeededSession, url: string, body?: string) {
+    const response = await app.handle(
       new Request(`http://localhost${url}`, {
         method: body === undefined ? 'GET' : 'POST',
         headers: {
@@ -67,7 +61,6 @@ maybe('Bot HTTP transport boundaries', () => {
         body,
       }),
     );
-    if (!response) throw new Error(`route did not reach its HTTP entry: ${url}`);
     const raw = await response.text();
     return { status: response.status, bytes: Buffer.byteLength(raw), payload: JSON.parse(raw) };
   }
@@ -80,32 +73,28 @@ maybe('Bot HTTP transport boundaries', () => {
     expect(Buffer.byteLength(update)).toBe(limit);
     const expected: string[] = [];
     for (let i = 0; i < 9; i++) {
-      const reply = await request(product, owner, `${path}?${format}`, create);
+      const reply = await request(owner, `${path}?${format}`, create);
       expect(reply.status).toBe(200);
       expected.push(FormattedPersonalBotSchema.parse(reply.payload.data).id);
     }
-    const foreign = await request(product, other, `${path}?${format}`, create);
+    const foreign = await request(other, `${path}?${format}`, create);
     expect(foreign.status).toBe(200);
     const botPath = `${path}/${expected[0]}`;
     const avatarBotPath = `${botPath}?${format}`;
-    for (const handle of [app, product]) {
-      for (const [url, body] of [
-        [`${path}?${format}`, oversizedCreate],
-        [avatarBotPath, `${update} `],
-      ] as const) {
-        const denied = await request(handle, owner, url, body);
-        expect(denied).toMatchObject({
-          status: 413,
-          payload: { error: { code: 'PAYLOAD_TOO_LARGE' } },
-        });
-      }
-      expect(
-        FormattedPersonalBotSchema.parse(
-          (await request(handle, owner, avatarBotPath)).payload.data,
-        ),
-      ).toMatchObject({ id: expected[0], revision: 1, config });
+    for (const [url, body] of [
+      [`${path}?${format}`, oversizedCreate],
+      [avatarBotPath, `${update} `],
+    ] as const) {
+      const denied = await request(owner, url, body);
+      expect(denied).toMatchObject({
+        status: 413,
+        payload: { error: { code: 'PAYLOAD_TOO_LARGE' } },
+      });
     }
-    const saved = await request(product, owner, avatarBotPath, update);
+    expect(
+      FormattedPersonalBotSchema.parse((await request(owner, avatarBotPath)).payload.data),
+    ).toMatchObject({ id: expected[0], revision: 1, config });
+    const saved = await request(owner, avatarBotPath, update);
     expect(saved.status).toBe(200);
     expect(FormattedPersonalBotSchema.parse(saved.payload.data)).toMatchObject({
       id: expected[0],
@@ -120,67 +109,62 @@ maybe('Bot HTTP transport boundaries', () => {
     const legacyUpdate = JSON.stringify({ ...legacyEdit, revision: 2 });
     expect(Buffer.byteLength(legacyUpdate)).toBeLessThan(limit);
     expect(Buffer.byteLength(JSON.stringify({ ...legacyEdit, avatar }))).toBeGreaterThan(limit);
-    for (const handle of [app, product]) {
-      expect((await request(handle, owner, path, create)).status).toBe(400);
-      expect((await request(handle, owner, botPath, update)).status).toBe(400);
-      const detail = await request(handle, owner, botPath);
-      expect(detail.status).toBe(200);
-      expect(LegacyPersonalBotSchema.parse(detail.payload.data)).toEqual({
-        id: expected[0],
-        revision: 2,
-        config: legacyConfig,
-      });
-      const whole = await request(handle, owner, path);
-      expect(whole.status).toBe(200);
-      expect(
-        LegacyPersonalBotListSchema.parse(whole.payload.data).items.map((item) => item.id),
-      ).toEqual([...expected].sort());
-    }
-    const legacySaved = await request(app, owner, botPath, legacyUpdate);
+    expect((await request(owner, path, create)).status).toBe(400);
+    expect((await request(owner, botPath, update)).status).toBe(400);
+    const detail = await request(owner, botPath);
+    expect(detail.status).toBe(200);
+    expect(LegacyPersonalBotSchema.parse(detail.payload.data)).toEqual({
+      id: expected[0],
+      revision: 2,
+      config: legacyConfig,
+    });
+    const whole = await request(owner, path);
+    expect(whole.status).toBe(200);
+    expect(
+      LegacyPersonalBotListSchema.parse(whole.payload.data).items.map((item) => item.id),
+    ).toEqual([...expected].sort());
+    const legacySaved = await request(owner, botPath, legacyUpdate);
     expect(legacySaved.status).toBe(200);
     expect(LegacyPersonalBotSchema.parse(legacySaved.payload.data)).toEqual({
       id: expected[0],
       revision: 3,
       config: legacyEdit,
     });
-    expect((await request(product, owner, botPath, legacyUpdate)).status).toBe(409);
-    const stillVisible = await request(product, owner, avatarBotPath);
+    expect((await request(owner, botPath, legacyUpdate)).status).toBe(409);
+    const stillVisible = await request(owner, avatarBotPath);
     expect(FormattedPersonalBotSchema.parse(stillVisible.payload.data)).toMatchObject({
       id: expected[0],
       revision: 3,
       config: { ...legacyEdit, avatar },
     });
 
-    for (const handle of [app, product]) {
-      const first = await request(handle, owner, `${path}?${format}`);
-      expect(first.status).toBe(200);
-      expect(first.bytes).toBeLessThan(1024 * 1024);
-      const before = PersonalBotListSchema.parse(first.payload.data);
-      expect(before.items).toHaveLength(5);
-      expect(before.next_cursor).toBe(before.items[4]?.id);
-      const second = await request(handle, owner, `${path}?${format}&cursor=${before.next_cursor}`);
-      expect(second.status).toBe(200);
-      expect(second.bytes).toBeLessThan(1024 * 1024);
-      const after = PersonalBotListSchema.parse(second.payload.data);
-      expect(after.next_cursor).toBeUndefined();
-      const items = [...before.items, ...after.items];
-      expect(items.map((item) => item.id)).toEqual([...expected].sort());
-      expect(items.every((item) => item.config.avatar === avatar)).toBe(true);
-      for (const query of [
-        `${format}&cursor=invalid`,
-        `${format}&cursor=${before.next_cursor}&cursor=${before.next_cursor}`,
-        `cursor=${before.next_cursor}`,
-        `${format}&${format}`,
-        'format=unknown',
-        `${format}&unknown=value`,
-      ]) {
-        expect((await request(handle, owner, `${path}?${query}`)).status).toBe(400);
-      }
+    const first = await request(owner, `${path}?${format}`);
+    expect(first.status).toBe(200);
+    expect(first.bytes).toBeLessThan(1024 * 1024);
+    const before = PersonalBotListSchema.parse(first.payload.data);
+    expect(before.items).toHaveLength(5);
+    expect(before.next_cursor).toBe(before.items[4]?.id);
+    const second = await request(owner, `${path}?${format}&cursor=${before.next_cursor}`);
+    expect(second.status).toBe(200);
+    expect(second.bytes).toBeLessThan(1024 * 1024);
+    const after = PersonalBotListSchema.parse(second.payload.data);
+    expect(after.next_cursor).toBeUndefined();
+    const items = [...before.items, ...after.items];
+    expect(items.map((item) => item.id)).toEqual([...expected].sort());
+    expect(items.every((item) => item.config.avatar === avatar)).toBe(true);
+    for (const query of [
+      `${format}&cursor=invalid`,
+      `${format}&cursor=${before.next_cursor}&cursor=${before.next_cursor}`,
+      `cursor=${before.next_cursor}`,
+      `${format}&${format}`,
+      'format=unknown',
+      `${format}&unknown=value`,
+    ]) {
+      expect((await request(owner, `${path}?${query}`)).status).toBe(400);
     }
 
     // With the explicit avatar format, omission is an intentional removal.
     const removed = await request(
-      product,
       owner,
       avatarBotPath,
       JSON.stringify({ ...legacyEdit, revision: 3 }),

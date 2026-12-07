@@ -30,7 +30,6 @@ import {
       },
       timeContext: loadTimeContext('fixture-v1'),
       harness: {
-        binaryPath: '/unused',
         maxIterations: 8,
         maxTokens: 8000,
         contextPolicy: createContextPolicy({ completionCap: 512, model: 'idle-test' }),

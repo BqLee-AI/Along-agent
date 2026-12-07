@@ -45,7 +45,7 @@ Observed / Required / Proposed / Deferred 同 01。
 | D5  | `task_events` 只追加（DB 禁 UPDATE/DELETE）      | 迁移扫描门：无该表 UPDATE/DELETE 语句/触发器；运行时测试：UPDATE/DELETE 尝试被拒绝（权限/RLS 或触发器报错）                                                                                                                                                                                                                                             |
 | D6  | append-only：revision/事件/确认/审计错了另起一行 | 单测：对 `agent_revisions(name, revision)` 同 revision 二写必须失败（`UNIQUE(name, revision)`，23505）；对 `prompt_versions(name, version)` 同版本二写必须失败；`agent_revisions`/`prompt_versions` UPDATE/DELETE 与 `run_checkpoints` UPDATE/DELETE 尝试必须被 trigger 拒绝（P0001）；`tool_calls` 审计行随 #9 ToolGateway 落表，复用同一 trigger 形状 |
 | D7  | 空环境冒烟                                       | `docker compose up` 全新卷 → `/healthz` 200、`GET /me` 401、`GET /brief` 401（未登录）；缺 TZDB 时 `/readyz` 503 + `TZDB_UNAVAILABLE` 类型化体                                                                                                                                                                                                          |
-| D8  | 契约双跑                                         | 保留 healthz/契约包；正式 native、真实 PG 与同一业务场景在本地公共用例/签名 HTTP 两入口覆盖成功、拒绝、批准恢复、取消及重放；严格 wire 与 unknown 核心子合同分别取证；必要步骤被省略时同一根入口必须失败（§4.2）                                                                                                                                        |
+| D8  | 契约双跑                                         | 保留 healthz/契约包；生产 Bun 与真实 PG 在本地公共用例和签名 HTTP 两入口覆盖成功、拒绝、批准恢复、取消、重放和 unknown 效果。必要步骤被省略时根入口必须失败（§4.2）                                                                                                                                                                                     |
 | D9  | 取消后触发数=0                                   | 故障注入测试：cancel 提交后 firing 窗口内触发请求计数必须为 0（分不清先后按违规计）；破 0 写 `security_events`（一年留存，不跟 task 走）                                                                                                                                                                                                                |
 | D10 | 口径天花板                                       | 文案扫描门：对外字符串禁止“一定响/必达/已读”类承诺；只允许“已记录/待排期/未观察到”类表述                                                                                                                                                                                                                                                                |
 
@@ -53,13 +53,13 @@ Observed / Required / Proposed / Deferred 同 01。
 
 ## 4. CI 布局（Required）
 
-- CI 保留三个 required checks：`checks` 负责静态/Web，`database` 负责 PostgreSQL/历史升级，`integration` 负责正式 native/Compose；三者均须成功。
-- `plan` 按 PR 累计 diff 或 main push 的 `before` diff 计算各检查的并集。Web 源码/样式只运行 Web 检查；API、共享包、数据库、native 和运行镜像分别按消费者展开，不因混合改动自动全量。删除/重命名检查涉及的路径；未知输入、无效 base 和空 diff 回退完整验证。具体路径由 `scripts/ci/select-scope.mjs` 及其行为测试维护。
-- `checks` 经 `scripts/ci/checks.mjs` 独立执行 Web、API、共享包、工具脚本及 Harness 静态检查；`common` 中的冻结名扫描与文档检查每次执行，不受分域选择或历史结果沿用影响。本地整仓 `bun run verify` 保留。`database` 经 `scripts/ci/database.sh` 执行适用的真实 PG16 检查；`integration` 经 `scripts/ci/runtime.sh` 执行正式 native/Compose。Web 只构建自身的 contracts/stream-protocol 依赖，不构建后端。
+- CI 保留三个 required checks：`checks` 负责静态/Web，`database` 负责 PostgreSQL/历史升级，`integration` 负责生产 Bun 合同和 Compose。三者均须成功。
+- `plan` 按 PR 累计 diff 或 main push 的 `before` diff 计算各检查的并集。Web 源码和样式只运行 Web 检查。API、共享包、数据库和镜像的改动按消费者展开。删除和重命名检查涉及的路径。未知输入、无效 base 和空 diff 回退完整验证。具体路径由 `scripts/ci/select-scope.mjs` 及其行为测试维护。
+- `checks` 经 `scripts/ci/checks.mjs` 独立执行 Web、API、共享包和工具脚本的静态检查。`common` 中的冻结名扫描与文档检查每次执行。本地整仓 `bun run verify` 保留。`database` 经 `scripts/ci/database.sh` 执行适用的真实 PG16 检查。`integration` 经 `scripts/ci/runtime.sh` 运行生产镜像合同和冒烟。
   完整数据库范围在同一 `database` job 内先执行历史升级测试（2 个文件 worker），再执行 API 数据库验证（4 个文件 worker）；API 构建仍与历史升级重叠。API-only 使用 4 个 worker，不新增 job。
   同一 PR 可沿用祖先提交已实际成功执行的检查，但须目标分支 SHA、实际执行合并树的相关 Git 输入及 CI 定义均一致；数据库记录还须覆盖当前测试集合。无法确认执行树、查询超时、失败或跳过时执行未沿用的检查；摘要关联原运行，不把沿用记为本次执行。
 - 每个 job 独立满足自己的构建前置，不借用其他 job 的 `dist/`。`bun run build:packages` 保留 Bun 按依赖拓扑构建共享包，`bun run build` 先包后应用，`bun run build:api` 构建 API 及依赖；开发、类型检查和测试入口同样先满足包依赖。共享包构建成功后，`typecheck` 使用 Bun `--sequential` 串行执行各 workspace 的类型检查，保留全部源码、测试与 Next route typegen。同次 `verify` 仅在 `typecheck` 成功后允许单元步骤复用其共享 packages；失败即停、不消费失败构建。独立单元入口及跳过 typecheck 的 verify 仍真实构建，不通过旧 `dist/` 或跨次运行标记判定准备完成。
-- 测试使用 `bun:test`，保留既有断言、文件级状态隔离及 mock/spy/时钟恢复，不把文件级并行换成共享状态的用例内 concurrent。只读边界 fixture 最多同时启动两个真实 dependency-cruiser CLI。`bun run test:unit` 排除数据库集与正式 native 合同集；`bun run test:contracts` 运行 §4.2 的合同及 `ci/native-tests.txt` 中的 native 集成文件，CI 数据库入口排除同一清单。`bun run test:integration` 包含真实 PG 集成文件；`bun run test:scheduler` 跑 D9 指定集。DB 使用真实 PG16、原迁移和明确测试环境，不削弱约束换绿。
+- 测试使用 `bun:test` 并保持文件级隔离。只读边界 fixture 最多同时启动两个真实 dependency-cruiser CLI。`bun run test:unit` 排除数据库集与正式合同集。`bun run test:contracts` 运行 §4.2 的合同及 `ci/runtime-tests.txt` 中的运行时集成文件，CI 的数据库入口排除同一清单以避免重复。`bun run test:integration` 包含真实 PG 集成文件，`bun run test:scheduler` 跑 D9 指定集。
 - D1 继续由 Bun 下的 dependency-cruiser 执行原出边、契约依赖与环检测规则；D2 仍由 AST 插件及展示投影测试守护，不以独立文本扫描代替。非 D2 lint 规则须显式映射并记录差异，不整体关闭正确性规则或扩大 ignore。
 - Compose 使用 `infra/compose/ci.yaml` 复用本次镜像，不使用用户的 `local.yaml`；两轮全新卷分别验证缺 TZDB 时 `/readyz` 503 + `TZDB_UNAVAILABLE`、提供版本后 200，以及 `/healthz` 200、未认证业务401。镜像缓存仅复用构建层，检查沿用按上述证据规则判断。
 
@@ -105,29 +105,29 @@ Observed / Required / Proposed / Deferred 同 01。
 
 `bun run test:contracts` 是本地合同命令；CI 经 `scripts/ci/runtime.sh` 运行同一合同并额外执行 Compose。执行环境为 Linux x64（Windows 使用 WSL）与 Docker；合同消费者自建独立网络和全新 PG16，使用测试身份 secret，不继承个人数据库或模型配置。缺前置即失败，必需消费者不得跳过。
 
-入口从当前工作树构建 `infra/docker/Dockerfile` 的生产镜像，在同一固定 Bun/native runtime 中执行合同，避免编译镜像与宿主 ABI 不一致。锁定 SDK/stdx、正式仓颉源与动态库闭包沿用生产构建，不改用旧 `dist/`、预置 ELF 或脚本 Harness。可复用与当前输入完全一致的 Docker 层缓存；这不等于借用另一个 job 的产物。每次使用独立镜像标签、容器及报告目录；成功、失败均清理本次资源，不删除用户数据库或其他镜像标签。
+入口从当前工作树构建 `infra/docker/Dockerfile` 的 `release` 镜像，在生产 Bun 环境中执行合同。可复用与当前输入一致的 Docker 层。每次使用独立镜像标签、容器及报告目录，结束时清理本次资源。
 
-测试只控制 OpenAI-compatible 模型 HTTP 响应；native 仍完成工具提议解析、调用引用、实际结果纳入、循环、预算与停止。每个 PG 测试文件沿用 `createIntegrationDatabase()` 应用原迁移，使用随机 schema；签名 HTTP 走真实身份/CSRF、SSE 和读取接口。本地入口使用相同公共用例、正式 native 与工具实现，不手工推进 answer/finish 冒充 Agent。
+测试控制 OpenAI-compatible 模型 HTTP 响应，由生产 Harness 解析工具提议、纳入真实结果并执行循环、预算与停止规则。PG 测试通过 `createIntegrationDatabase()` 应用原迁移并使用随机 schema。签名 HTTP 使用真实身份、CSRF、SSE 和读取接口，本地入口使用相同公共用例和工具实现。
 
-| 合同                         | 必须观察的消费者结果                                                                                                                                                          |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 同一批准场景的本地/HTTP 双跑 | 初段真实挂起且不建 task；pending 继续被拒；按钮确认只建原 task；同 Run 唯一后继 attempt；native 下一模型请求观察原批准决议和真实 task ID，最终回答与 PG task 精确关联         |
-| 拒绝、工具参数拒绝与错误状态 | 原批准拒绝后 native 失败且不重提；非法工具参数的真实 denied 被 native 消费；错 checkpoint、终态后新继续和旧 attempt 不推进事实                                                |
-| 取消与重放                   | 已提交取消中断实际模型连接，唯一 cancelled 且无成功回答；迟到调用不产生效果；同入站键/继续键/取消键重放及 GET 补读不新建 Run、attempt、工具或 task                            |
-| 公共 DTO 与 native wire      | 额外权威字段、非法版本/关联引用/结果结构被各自真正消费者拒绝；公共 HTTP 拒绝在 SSE/写入前发生，不假装 HTTP 客户端可提交内部 pipe 帧                                           |
-| unknown 核心子合同           | 真实非事务调用核心的许可与实际 fsync 效果后强杀，重交得到真实 unknown；正式 native 消费后停下，不再次模型/预约/调用；原调用仍 unknown、无 accepted_result，实际文件字节不重复 |
+| 合同                         | 必须观察的消费者结果                                                                                                                        |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| 同一批准场景的本地/HTTP 双跑 | 初段真实挂起且不建 task，按钮确认只建原 task。同 Run 唯一后继 attempt 的下一模型请求观察原批准决议和真实 task ID。                          |
+| 拒绝、工具参数拒绝与错误状态 | 原批准拒绝后 Run 失败，非法工具参数得到真实拒绝。错 checkpoint、终态后新继续和旧 attempt 均不能推进执行。                                   |
+| 取消与重放                   | 已提交取消中断实际模型连接，唯一 cancelled，迟到调用不产生效果。入站、继续、取消和补读的重放不生成额外 Run、attempt、工具或 task。          |
+| 公共 DTO 与持久格式          | 公共入口拒绝额外权威字段。快照和结果延续版本、引用和结构校验。仓颉私有管道的帧级合同随进程退役。                                            |
+| unknown 效果                 | 工作区工具效果发生后无法确认接受时，真实 Run 停止，不发送下一模型请求或重复执行。非事务动作的实际许可、效果、故障和重交由独立核心测试覆盖。 |
 
-unknown 子合同使用测试专用协议对端连接真实调用核心和正式 native，不把内部探针注册成产品工具。对端如需确认 snapshot/finish，必须先真实保存本次协议观察，不回随机未落地引用或手写 accepted 业务结果；保存位置属于测试夹具，不作为生产可恢复快照。该项不证明生产 RunAuthority 接受 unknown 快照、unknown 跨请求恢复或产品 HTTP 外部工具。原业务工具的 local/read_only 合同、通用非事务调用核心合同与 §4.3 的文件产品合同分别声明。
+unknown 效果按领域事实判断。保留原调用的 unknown 状态和已发生的副作用，禁止把未知回执用于完成、暂停或自动重放。
 
-`ci/gates.json` 的 D8 沿用 `status/scope/owner/enforced_by`、必需消费者 case ID 列表及 remaining 的 partial 范围，不建立通用能力注册表。case ID 是执行证据接口，不锁定测试描述或生产函数名。根入口要求本次 Bun 实际报告中每个必需 ID 唯一通过且非 skipped；本地、HTTP 与独立子合同各有自己的 ID。缺报告、缺 case、重复或跳过、消费者非零退出均失败，旧 healthz/契约包绿色不能补足。报告放本次唯一目录，不读旧报告；代码变更时 `checks` 仅校验声明、证据文件及报告解析边界，不启动 PG/native。
+`ci/gates.json` 的 D8 列出必需消费者 case ID。根入口要求本次 Bun 报告中每个 ID 唯一通过。缺报告、缺 case、重复、跳过或消费者失败均阻塞。报告使用本次唯一目录。`checks` 负责声明、证据文件和报告解析边界。
 
-必要步骤负例在隔离临时源/构建上下文中运行，不给生产代码加 bypass 开关。省略当前 native 构建、移除消费者集合或其执行步骤，根入口必须失败；这类前置/发现失败不冒充业务 Red。分别省略真实结果纳入和执行资格裁决后，同一消费者必须因错误结果或具体越权效果变红，而非缺依赖、格式错误或超时。记录 baseline、单项变异和恢复后的实际结果；变异证据不冒充测试先行。
+必要步骤负例在隔离临时源或构建上下文中运行。省略当前镜像构建或消费者执行步骤时，根入口必须失败。分别省略真实结果纳入和执行资格裁决后，对应消费者须因错误结果或越权效果变红。记录基线、单项变异和恢复后的实际结果。
 
 有限 enforced 只覆盖 manifest 明列且本次正式消费者实测的行为。未列入的工具/连接器合同、真实 provider 任务质量、完整 R1 用户材料验收、任意崩溃恢复、unknown 的通用产品恢复及 external exactly-once 保持 partial/Deferred；不能由 scope 文案、文件存在或绿色 job 名升级。
 
 ### 4.3 R1 文件/MCP 扩展的证据准入（Required）
 
-[14 §11](14-r1-document-task-loop.md) 的文件、文档批准和实际 MCP 消费者沿用既有根入口和按范围执行的 CI 检查；精确 case ID 与本次报告共同限定 `ci/gates.json` 的执行范围。文件产品消费者覆盖原生循环中的实际 SDK 观察、精确批准、唯一替换、独立新读、写前冲突的新批准链，以及写后接受失败的 unknown；已写入但缺少新读取时必须拒绝完成。取消先提交的零新增动作另取真实等待及竞争证据。受控模型只证明这些反馈合同，真实 provider 的任务质量、实际产物和用户材料验收分别取证。
+[14 §11](14-r1-document-task-loop.md) 的文件、文档批准和实际 MCP 消费者沿用既有根入口。case ID 与本次报告限定 `ci/gates.json` 的执行范围。消费者覆盖真实 SDK 观察、精确批准、唯一替换、独立新读、写前冲突的新批准链，以及写后接受失败的 unknown。已写入但缺少新读取时必须拒绝完成。取消先提交的零新增动作使用真实等待和竞争取证。真实 provider 任务质量、实际产物和用户材料验收分别取证。
 
 ## 引用
 

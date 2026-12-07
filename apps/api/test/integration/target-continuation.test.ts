@@ -445,7 +445,6 @@ test('unverifiable source asks for the relationship without admitting an effect'
     pool: db.pool,
     timeContext,
     harness: {
-      binaryPath: '/unused',
       maxIterations: 8,
       maxTokens: 8000,
       contextPolicy: createContextPolicy({ completionCap: 512, model: 'test' }),
