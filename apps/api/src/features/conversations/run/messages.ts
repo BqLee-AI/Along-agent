@@ -8,6 +8,7 @@ export interface ConversationRow {
   owner_id: string;
   bot_id: string;
   status: string;
+  read_only: boolean;
   confirmed_timezone_id: string | null;
   anchor_received_at_utc: Date | null;
 }
@@ -17,8 +18,11 @@ export async function getConversation(
   conversationId: string,
 ): Promise<ConversationRow | null> {
   const { rows } = await client.query<ConversationRow>(
-    `SELECT id, owner_id, bot_id, status, confirmed_timezone_id, anchor_received_at_utc
-     FROM conversations WHERE id = $1`,
+    `SELECT c.id, c.owner_id, c.bot_id, c.status, c.confirmed_timezone_id,
+            c.anchor_received_at_utc, h.bot_id IS NOT NULL AS read_only
+     FROM conversations c
+     LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
+     WHERE c.id=$1`,
     [conversationId],
   );
   return rows[0] ?? null;

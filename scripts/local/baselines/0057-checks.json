@@ -1,0 +1,45 @@
+{
+  "version": "0057",
+  "tables": ["legacy_history_bots"],
+  "columns": [
+    {
+      "table": "legacy_history_bots",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "legacy_history_bots",
+      "name": "bot_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    }
+  ],
+  "constraints": [
+    {
+      "table": "legacy_history_bots",
+      "name": "legacy_history_bots_pkey",
+      "type": "p",
+      "columns": ["owner_id"]
+    },
+    {
+      "table": "legacy_history_bots",
+      "name": "legacy_history_bots_bot_id_key",
+      "type": "u",
+      "columns": ["bot_id"]
+    },
+    {
+      "table": "legacy_history_bots",
+      "name": "legacy_history_bots_owner_id_bot_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "bot_id"],
+      "target": "personal_bots",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    }
+  ]
+}

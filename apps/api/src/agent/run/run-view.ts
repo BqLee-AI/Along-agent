@@ -63,6 +63,7 @@ export async function viewOf(
       ? { state: 'not_applicable' as const }
       : { state: 'legacy_unavailable' as const });
   let canResume =
+    !locked.readOnly &&
     run.execution === 'harness' &&
     modelTransportAvailable &&
     modelSelection.state === 'available' &&
@@ -169,6 +170,7 @@ export async function viewOf(
       ? { pause_id: pause.id, reason: pause.reason, purpose: pause.purpose, status: pause.state }
       : null,
     can_pause:
+      !locked.readOnly &&
       run.execution === 'harness' &&
       (run.frozen_context?.execution_profile === 'pause/1' ||
         run.frozen_context?.execution_profile === 'pause-memory/1' ||

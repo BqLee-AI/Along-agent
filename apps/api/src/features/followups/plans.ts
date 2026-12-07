@@ -6,6 +6,7 @@ import {
   type TrustedExecutionContext,
   type WorkspaceGrant,
 } from '@along/contracts';
+import { assertWritableConversation } from '../../db/legacy-history.js';
 import {
   forbidden,
   isUuid,
@@ -274,6 +275,7 @@ export async function cancelFollowup(
   } = await client.query<FollowupView>(`${viewQuery} AND f.id=$3`, binding);
   if (!view) throw notFound('followup not found');
   if (view.status === 'cancelled' && view.runId === null) return view;
+  await assertWritableConversation(client, ownerId, conversationId);
   if (view.runId !== null || (view.status !== 'scheduled' && view.status !== 'queued'))
     throw stateConflict('followup can no longer be cancelled');
   await client.query(
@@ -288,8 +290,11 @@ export async function enqueueDueFollowups(pool: Pool): Promise<void> {
   // statement. A failed insert rolls back the plan transition as well.
   await pool.query(
     `WITH due AS (
-       SELECT id FROM agent_followups WHERE status='scheduled' AND due_at <= statement_timestamp()
-       ORDER BY due_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
+       SELECT f.id FROM agent_followups f
+       JOIN conversations c ON c.id=f.conversation_id AND c.owner_id=f.owner_id
+       LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
+       WHERE f.status='scheduled' AND f.due_at <= statement_timestamp() AND h.bot_id IS NULL
+       ORDER BY f.due_at,f.id LIMIT 100 FOR UPDATE OF f SKIP LOCKED
      ), advanced AS (
        UPDATE agent_followups f SET status=CASE
          WHEN f.expires_at <= clock_timestamp() THEN 'expired' ELSE 'queued' END
@@ -304,10 +309,13 @@ export async function enqueueDueFollowups(pool: Pool): Promise<void> {
 export async function listDueFollowupEvents(pool: Pool, limit: number): Promise<string[]> {
   const { rows } = await pool.query<{ id: string }>(
     `SELECT e.id FROM agent_event_inbox e
+       JOIN conversations c ON c.id=e.conversation_id AND c.owner_id=e.owner_id
+       LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
        LEFT JOIN agent_followups f ON f.id=CASE WHEN e.source_key ~
          '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
          THEN e.source_key::uuid END AND f.owner_id=e.owner_id AND f.conversation_id=e.conversation_id
       WHERE e.source='followup' AND e.run_id IS NULL AND e.rejected_at IS NULL
+        AND h.bot_id IS NULL
         AND f.status IS DISTINCT FROM 'cancelled'
         AND (f.expires_at <= statement_timestamp() OR NOT EXISTS (
           SELECT 1 FROM agent_runs r WHERE r.owner_id=e.owner_id AND r.conversation_id=e.conversation_id

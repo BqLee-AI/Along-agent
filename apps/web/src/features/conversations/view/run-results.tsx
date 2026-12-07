@@ -22,6 +22,7 @@ const RunHistoryRow = memo(function RunHistoryRow({
   task,
   observeEffect,
   showResearch,
+  readOnly,
 }: {
   entry: RunHistoryEntry;
   reply: RunTranscript | undefined;
@@ -32,6 +33,7 @@ const RunHistoryRow = memo(function RunHistoryRow({
   task?: ConversationTask;
   observeEffect: ConversationTask['observeEffect'];
   showResearch: boolean;
+  readOnly: boolean;
 }) {
   const waiting = task?.run?.waiting;
   const approvals = useMemo(
@@ -62,12 +64,14 @@ const RunHistoryRow = memo(function RunHistoryRow({
           )}
         </p>
         {research ? <PublicWebResearch receipt={research} /> : null}
-        {!isSelected && reply?.goal_result ? <GoalResultPanel result={reply.goal_result} /> : null}
+        {(!isSelected || readOnly) && reply?.goal_result ? (
+          <GoalResultPanel result={reply.goal_result} />
+        ) : null}
         <Link
           className="inline-flex min-h-8 max-lg:min-h-11 items-center text-sm text-brand-ink underline"
           href={conversationHref(conversationId, entry.runId)}
         >
-          读取此运行并操作原等待点
+          {readOnly ? '查看此运行' : '读取此运行并操作原等待点'}
         </Link>
         <details className="text-sm">
           <summary className="along-control min-h-8 max-lg:min-h-11 content-center hover:text-brand-ink">
@@ -103,7 +107,7 @@ const RunHistoryRow = memo(function RunHistoryRow({
                 conversationId={conversationId}
                 runId={entry.runId}
                 onUnknownEffect={observeEffect}
-                task={task}
+                task={readOnly ? undefined : task}
               />
             ))}
           </ul>
@@ -124,6 +128,7 @@ export function RunResults({
   researchInChat,
   needsAction,
   showReminderResult,
+  readOnly = false,
 }: {
   task: ConversationTask;
   conversationId: string | null;
@@ -131,6 +136,7 @@ export function RunResults({
   researchInChat?: ReadonlySet<string>;
   needsAction: boolean;
   showReminderResult: boolean;
+  readOnly?: boolean;
 }) {
   const selected = task.selected;
   if (!entries.length || !conversationId) return null;
@@ -151,10 +157,11 @@ export function RunResults({
             conversationId={conversationId}
             isSelected={isSelected}
             showResearch={!researchInChat?.has(entry.runId)}
-            needsAction={isSelected && needsAction}
+            needsAction={!readOnly && isSelected && needsAction}
             showReminderResult={isSelected && showReminderResult}
             task={isSelected ? task : undefined}
             observeEffect={task.observeEffect}
+            readOnly={readOnly}
           />
         );
       })}

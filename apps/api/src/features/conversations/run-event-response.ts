@@ -6,6 +6,7 @@ import type { ConversationDeps, StartResult } from '../../agent/execution/contra
 import { getRunView, executeRun } from '../../agent/run/public.js';
 import { listConversationEvents } from './run/checkpoints.js';
 import { writeAuthorizedEvent } from './run/stream-authorization.js';
+import { getConversation } from './run/messages.js';
 
 export type RunEventSink = {
   signal: AbortSignal;
@@ -106,6 +107,8 @@ export async function produceRunEvents(
 ): Promise<void> {
   if (!deps.pool) throw new Error('database unavailable');
   const pool = deps.pool;
+  const conversation = await getConversation(pool, conversationId);
+  const readOnly = conversation?.owner_id === actor.ownerId && conversation.read_only;
   let finalDrain = false;
   while (!sink.signal.aborted) {
     const events = await listConversationEvents(pool, {
@@ -114,7 +117,7 @@ export async function produceRunEvents(
       runId,
       limit: 200,
       afterSeq,
-      includePendingDisclosures: actor.sessionId !== null,
+      includePendingDisclosures: !readOnly && actor.sessionId !== null,
     });
     for (const event of events) {
       if (!(await sink.ready())) return;
@@ -129,7 +132,7 @@ export async function produceRunEvents(
       afterSeq = event.seq;
     }
     if (events.length === 200) continue;
-    if (finalDrain) return;
+    if (readOnly || finalDrain) return;
     const view = await getRunView(deps, actor.ownerId, conversationId, runId);
     if (view.status !== 'running') {
       finalDrain = true;

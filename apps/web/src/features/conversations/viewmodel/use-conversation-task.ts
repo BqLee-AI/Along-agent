@@ -193,6 +193,7 @@ export function useConversationTask({
   runId = null,
   initialIntent = 'chat',
   newsEditionId,
+  readOnly = false,
   toolIds,
   workspaceIds,
   skillIds,
@@ -202,6 +203,7 @@ export function useConversationTask({
   runId?: string | null;
   initialIntent?: TaskIntent | null;
   newsEditionId?: string;
+  readOnly?: boolean;
   toolIds: readonly string[];
   workspaceIds: readonly string[];
   skillIds?: readonly string[];
@@ -1421,7 +1423,7 @@ export function useConversationTask({
 
   useEffect(() => {
     mounted.current = true;
-    restorePendingSend(conversationId);
+    if (!readOnly) restorePendingSend(conversationId);
     void refresh();
     return () => {
       mounted.current = false;
@@ -1496,11 +1498,11 @@ export function useConversationTask({
     setAmbiguousProposal(null);
     setFoldChoice('');
     setLeaving(false);
-    restorePendingSend(conversationId);
+    if (!readOnly) restorePendingSend(conversationId);
     void refresh();
     // Refs distinguish an accepted new-send URL update from an explicit selection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversationId, runId, initialIntent]);
+  }, [conversationId, runId, initialIntent, readOnly]);
 
   useEffect(() => {
     compactController.current?.abort();
@@ -1508,6 +1510,7 @@ export function useConversationTask({
     compactLock.current = false;
     compactRequest.current = null;
     setCompactStatus(null);
+    if (readOnly) return;
     const stored = sessionStorage.getItem(`conversation-compact:${conversationId}`);
     if (!stored) return;
     try {
@@ -1535,7 +1538,7 @@ export function useConversationTask({
     return () => {
       compactController.current?.abort();
     };
-  }, [conversationId, runId]);
+  }, [conversationId, runId, readOnly]);
 
   useEffect(() => {
     const request = compactRequest.current;
@@ -1594,7 +1597,8 @@ export function useConversationTask({
   ]);
 
   useConversationFollow({
-    selected,
+    // Historical runs retain their recorded status but have no live execution to follow.
+    selected: readOnly ? null : selected,
     run,
     streaming,
     generation: followGeneration,
@@ -1666,6 +1670,7 @@ export function useConversationTask({
 
   useEffect(() => {
     if (
+      readOnly ||
       !selected ||
       run?.run_id !== selected.runId ||
       (run.pause?.status !== 'pending' &&
@@ -1726,6 +1731,7 @@ export function useConversationTask({
       controller.abort();
     };
   }, [
+    readOnly,
     selected?.conversationId,
     selected?.runId,
     run?.run_id,

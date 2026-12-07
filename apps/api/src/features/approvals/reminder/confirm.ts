@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
+import { assertWritableConversation } from '../../../db/legacy-history.js';
 import { withTransaction } from '../../../db/transaction.js';
 import {
   approvalExpired,
@@ -145,6 +146,7 @@ export async function confirmApproval(
     if (row.state === 'rejected') {
       throw stateConflict('approval already rejected') as ApplicationError;
     }
+    await assertWritableConversation(client, ownerId, row.conversation_id);
     if (await expirePendingApproval(client, row)) return null;
 
     // Frozen-snapshot comparison: recompute hash, then seen content.
@@ -229,6 +231,7 @@ export async function rejectApproval(
         task_id: row.kind === 'cancel_task' ? row.target_task_id : row.consumed_task_id,
       }) as ApplicationError;
     }
+    await assertWritableConversation(client, ownerId, row.conversation_id);
     if (await expirePendingApproval(client, row)) return null;
     await markRejected(client, row.id);
     return { approval_id: row.id, status: 'rejected' as const, duplicate: false };

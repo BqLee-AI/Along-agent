@@ -15,6 +15,7 @@ import {
 } from '../../features/conversations/public.js';
 import { commitTerminal } from '../execution/result/commit.js';
 import { executeRuntimeCompact } from './runtime-compact.js';
+import { assertWritableHistory } from '../../db/legacy-history.js';
 import { withTransaction } from '../../db/transaction.js';
 import { forbidden, notFound, stateConflict, ApplicationError } from '../../platform/errors.js';
 import { ensureRunContextPolicy } from '../../features/conversations/public.js';
@@ -61,12 +62,16 @@ export async function startIdleCompact(
     if (prior) return prior;
     await lockOwner(client, ownerId);
     const conversation = (
-      await client.query<{ id: string }>(
-        "SELECT id FROM conversations WHERE id=$1 AND owner_id=$2 AND status='open' FOR UPDATE",
+      await client.query<{ read_only: boolean; status: string }>(
+        `SELECT c.status, h.bot_id IS NOT NULL AS read_only FROM conversations c
+         LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
+         WHERE c.id=$1 AND c.owner_id=$2 FOR UPDATE OF c`,
         [conversationId, ownerId],
       )
     ).rows[0];
     if (!conversation) throw notFound('conversation unavailable');
+    assertWritableHistory(conversation.read_only);
+    if (conversation.status !== 'open') throw notFound('conversation unavailable');
     const active = await client.query(
       "SELECT 1 FROM agent_runs WHERE owner_id=$1 AND conversation_id=$2 AND status IN ('running','paused','suspended_approval') LIMIT 1",
       [ownerId, conversationId],

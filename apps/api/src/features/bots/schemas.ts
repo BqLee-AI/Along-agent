@@ -1,6 +1,7 @@
 import {
   AvatarDataUrlSchema,
   ModelSelectionSchema,
+  ReadOnlyHistorySchema,
   workspaceSummarySchema,
 } from '@along/contracts';
 import { z } from 'zod';
@@ -39,7 +40,12 @@ export const PersonalBotConfigSchema = z
   .strict();
 export const UpdatePersonalBotSchema = PersonalBotConfigSchema.extend({ revision });
 export const PersonalBotSchema = z
-  .object({ id: z.string().uuid(), revision, config: PersonalBotConfigSchema })
+  .object({
+    id: z.string().uuid(),
+    revision,
+    config: PersonalBotConfigSchema,
+    read_only: ReadOnlyHistorySchema,
+  })
   .strict();
 
 const avatarFormat = z.literal('avatars-v1');

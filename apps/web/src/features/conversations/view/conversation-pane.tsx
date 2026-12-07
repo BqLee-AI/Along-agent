@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import Link from '@/shell/view/workspace-link';
 import { ArrowDown, Bell } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
+import { ErrorNotice } from '@/shared/ui/page';
 import type { TaskIntent } from '../model/task';
 import type { PersonalBot } from '../model/personal-bot';
 import { conversationHref, runStatusLabel } from '../model/conversation-run';
@@ -38,12 +39,14 @@ export default function ConversationPane({
   creatingConversation,
   header,
 }: ConversationPaneProps) {
+  const readOnly = bot.read_only === true;
   const task = useConversationTask({
     botId: bot.id,
     conversationId,
     runId,
     initialIntent,
     newsEditionId,
+    readOnly,
     toolIds: bot.config.tool_ids,
     workspaceIds: bot.config.workspace_ids,
     skillIds: bot.config.skill_ids,
@@ -69,13 +72,15 @@ export default function ConversationPane({
       onDragEnter={(event) => {
         if (!event.dataTransfer.types.includes('Files')) return;
         event.preventDefault();
+        if (readOnly) return;
         fileDragDepth.current++;
         setFileDrag(true);
       }}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes('Files')) return;
         event.preventDefault();
-        event.dataTransfer.dropEffect = task.active || creatingConversation ? 'none' : 'copy';
+        event.dataTransfer.dropEffect =
+          readOnly || task.active || creatingConversation ? 'none' : 'copy';
       }}
       onDragLeave={() => {
         fileDragDepth.current = Math.max(0, fileDragDepth.current - 1);
@@ -84,6 +89,7 @@ export default function ConversationPane({
       onDrop={(event) => {
         if (!event.dataTransfer.types.includes('Files')) return;
         event.preventDefault();
+        if (readOnly) return;
         fileDragDepth.current = 0;
         setFileDrag(false);
         if (!task.active && !creatingConversation && event.dataTransfer.files.length) {
@@ -92,7 +98,7 @@ export default function ConversationPane({
         }
       }}
     >
-      {fileDrag && !task.active && !creatingConversation ? (
+      {!readOnly && fileDrag && !task.active && !creatingConversation ? (
         <div className="along-feedback pointer-events-none absolute inset-2 z-20 grid place-items-center rounded-xl border-2 border-dashed border-brand-ink bg-background/85 font-medium text-foreground">
           松开以添加文件
         </div>
@@ -114,6 +120,13 @@ export default function ConversationPane({
               aria-label="会话消息"
               aria-busy={task.reading}
             >
+              {readOnly && task.readError ? (
+                <ErrorNotice message={task.readError}>
+                  <Button variant="glass" color="default" onClick={() => void task.refresh(true)}>
+                    重新读取
+                  </Button>
+                </ErrorNotice>
+              ) : null}
               {!task.messages.length &&
               !task.liveReply &&
               !task.wechatReceipts.size &&
@@ -124,14 +137,14 @@ export default function ConversationPane({
                   data-testid="chat-greeting"
                 >
                   <h2 className="type-headline-md sm:type-headline-lg">
-                    与 {bot.config.name} 开始对话
+                    {readOnly ? '此会话没有已保存的消息' : `与 ${bot.config.name} 开始对话`}
                   </h2>
                   {bot.config.introduction ? (
                     <p className="max-w-md whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
                       {bot.config.introduction}
                     </p>
                   ) : null}
-                  {task.reminderAllowed ? (
+                  {!readOnly && task.reminderAllowed ? (
                     <button
                       type="button"
                       className="along-control inline-flex h-9 items-center gap-2 rounded-full border-0 bg-transparent px-4 text-sm text-foreground/80 hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50 max-lg:min-h-11"
@@ -156,7 +169,7 @@ export default function ConversationPane({
               />
               <span id="latest-reply" />
             </section>
-            {blockedRuns.length && selected ? (
+            {!readOnly && blockedRuns.length && selected ? (
               <div
                 className="space-y-2 border-t border-separator pt-4 text-sm leading-[22px]"
                 data-testid="other-blocking-runs"
@@ -173,9 +186,10 @@ export default function ConversationPane({
                 ))}
               </div>
             ) : null}
-            <RunStatusPanel task={task} />
+            {readOnly ? null : <RunStatusPanel task={task} />}
             <RunResults
               task={task}
+              readOnly={readOnly}
               conversationId={selected?.conversationId ?? conversationId}
               entries={entries}
               researchInChat={researchInChat}
@@ -199,27 +213,35 @@ export default function ConversationPane({
           </div>
         ) : null}
       </div>
-      <div
-        className="shrink-0 px-3 pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6"
-        data-testid="composer-dock"
-      >
-        <fieldset className="mx-auto w-full max-w-2xl" disabled={creatingConversation}>
-          {task.pendingNewsEditionId ? (
-            <div className="mb-2 px-2 text-sm text-secondary-foreground">
-              首条消息将附上
-              <Link
-                href={`/news/editions/${task.pendingNewsEditionId}`}
-                className="mx-1 text-brand-ink underline"
-              >
-                本期新闻简报
-              </Link>
-              。
-            </div>
-          ) : null}
-          <TaskComposer task={task} botName={bot.config.name} />
-        </fieldset>
-      </div>
-      <LeaveRunDialog task={task} />
+      {readOnly ? (
+        <p className="shrink-0 border-t border-separator px-4 py-3 text-center text-sm text-secondary-foreground">
+          此会话为只读历史。
+        </p>
+      ) : (
+        <>
+          <div
+            className="shrink-0 px-3 pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6"
+            data-testid="composer-dock"
+          >
+            <fieldset className="mx-auto w-full max-w-2xl" disabled={creatingConversation}>
+              {task.pendingNewsEditionId ? (
+                <div className="mb-2 px-2 text-sm text-secondary-foreground">
+                  首条消息将附上
+                  <Link
+                    href={`/news/editions/${task.pendingNewsEditionId}`}
+                    className="mx-1 text-brand-ink underline"
+                  >
+                    本期新闻简报
+                  </Link>
+                  。
+                </div>
+              ) : null}
+              <TaskComposer task={task} botName={bot.config.name} />
+            </fieldset>
+          </div>
+          <LeaveRunDialog task={task} />
+        </>
+      )}
     </section>
   );
 }

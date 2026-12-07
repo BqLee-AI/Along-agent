@@ -48,6 +48,25 @@ it('returns the complete Bot list through one readBots call', async () => {
   expect(paths).toEqual([path, `${path}&cursor=${id}`]);
 });
 
+it('preserves the read-only Bot when opening a legacy conversation link', async () => {
+  const conversationId = '33333333-3333-4333-8333-333333333333';
+  const historyBot = { ...bot, read_only: true as const };
+  const client = createBrowserApi(async (input) => {
+    const url = String(input);
+    switch (url) {
+      case `/api/v1/conversations/${conversationId}/bot`:
+        return ok({ bot_id: id });
+      case detail:
+        return ok({ ...historyBot, format });
+      default:
+        throw new Error(`Unexpected request: ${url}`);
+    }
+  });
+  await expect(
+    readSelectedBot(null, conversationId, new AbortController().signal, client),
+  ).resolves.toEqual(historyBot);
+});
+
 const legacyConfig = { ...config, avatar: undefined };
 
 it.each([false, true])('uses the full legacy list even during pagination (%s)', async (partial) => {

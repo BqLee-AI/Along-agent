@@ -350,7 +350,7 @@ async function inspectWaitingForUpgrade(
   artifact,
   database,
   phase,
-  allowBlocked = false,
+  { allowBlocked = false, beforeLegacyCutover = false } = {},
 ) {
   await database.assertLease();
   await database.assertNoOtherClients();
@@ -381,12 +381,18 @@ async function inspectWaitingForUpgrade(
   await writeJson(path.join(directory, `waiting-inspection-${phase}.json`), waiting);
   await database.assertNoOtherClients();
   await database.assertLease();
-  if (!allowBlocked && waiting.some((item) => item.status === 'blocked'))
-    throw failure('WAITING_INSPECTION_BLOCKED');
-  return waiting;
+  const blockedIds = new Set(
+    await database.blockingWaitingRuns(
+      waiting.filter((item) => item.status === 'blocked').map((item) => item.runId),
+      { beforeLegacyCutover },
+    ),
+  );
+  if (!allowBlocked && blockedIds.size) throw failure('WAITING_INSPECTION_BLOCKED');
+  return waiting.filter((item) => blockedIds.has(item.runId));
 }
 
-export async function upgradeInstallation(file, { stopWaiting } = {}) {
+export async function upgradeInstallation(file, { stopWaiting, preserveLegacyHistory } = {}) {
+  if (stopWaiting && preserveLegacyHistory) throw failure('ARGUMENT_INVALID');
   return withInstallation(file, async (config, directory) => {
     await verifyVolumes(config, directory);
     assertOwned(await projectContainers(config), config);
@@ -410,19 +416,26 @@ export async function upgradeInstallation(file, { stopWaiting } = {}) {
       });
       await stopWriters(config, directory);
       await database.assertNoOtherClients();
+      // Keep the source backup even if a legacy ownership or waiting check
+      // blocks the migration before the ordinary backup point.
+      const legacyBackup = preserveLegacyHistory
+        ? await backupInstallation(config, directory, postgres)
+        : undefined;
       const originalSchema = await database.classify();
       if (originalSchema.kind !== 'supported') throw failure('DATABASE_UNSUPPORTED');
-      const waiting = await inspectWaitingForUpgrade(
+      const blocked = await inspectWaitingForUpgrade(
         config,
         directory,
         artifact,
         database,
         'before-migration',
-        Boolean(stopWaiting),
+        {
+          allowBlocked: Boolean(stopWaiting),
+          beforeLegacyCutover: preserveLegacyHistory && originalSchema.version < '0042',
+        },
       );
       let selection;
       if (stopWaiting) {
-        const blocked = waiting.filter((item) => item.status === 'blocked');
         if (!blocked.length) throw failure('WAITING_INSPECTION_NO_BLOCKED');
         stopWaiting.write(
           '以下等待无法安全适配；只可明确选择一个 Run 停止，批准和已产生的提醒不会被撤销。',
@@ -470,7 +483,7 @@ export async function upgradeInstallation(file, { stopWaiting } = {}) {
         await database.assertLease();
         await database.assertNoOtherClients();
       }
-      const backup = await backupInstallation(config, directory, postgres);
+      const backup = legacyBackup ?? (await backupInstallation(config, directory, postgres));
       await writeJson(
         path.join(backup, 'event-cutover-before.json'),
         await database.inspectEventCutover(originalSchema.version),
@@ -480,7 +493,7 @@ export async function upgradeInstallation(file, { stopWaiting } = {}) {
         phase: 'migrating',
         target: artifact.digest,
       });
-      const state = await database.upgrade();
+      const state = await database.upgrade({ preserveLegacyHistory });
       assertInstallationSchema(state, database.targetVersion);
       if (selection) {
         await database.assertLease();

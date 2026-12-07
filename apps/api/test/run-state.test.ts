@@ -39,7 +39,7 @@ const run = {
   waiting_invocation_id: null,
   waiting_approval_id: null,
 } as unknown as LockedRun['run'];
-const locked = { run, attempt: { id: 'attempt', attempt_no: 1, status: 'done' } };
+const locked = { run, attempt: { id: 'attempt', attempt_no: 1, status: 'done' }, readOnly: false };
 
 describe('document RunView projection', () => {
   it('projects only safe document facts and reads by the same owner and Run', async () => {

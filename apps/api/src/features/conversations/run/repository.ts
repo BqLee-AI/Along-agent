@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
+import { assertWritableHistory } from '../../../db/legacy-history.js';
 import type {
   ExecutionKind,
   RunView,
@@ -69,6 +70,7 @@ export interface FrozenContext {
 export interface LockedRun {
   run: RunRow;
   attempt: { id: string; attempt_no: number; status: string };
+  readOnly: boolean;
 }
 
 // Never lock a Run before its attempt. Callers retry latest-attempt discovery
@@ -78,6 +80,7 @@ export async function lockRun(
   binding: Pick<RunContext, 'ownerId' | 'conversationId' | 'runId' | 'attemptId' | 'ownership'>,
   executable = true,
   authorize = true,
+  historyAccess?: 'read-or-replay',
 ): Promise<LockedRun> {
   const attempt = (
     await client.query<{ id: string; attempt_no: number; status: string }>(
@@ -86,15 +89,19 @@ export async function lockRun(
     )
   ).rows[0];
   if (!attempt) throw notFound('Run attempt not found');
-  const run = (
-    await client.query<RunRow>(
-      `SELECT r.* FROM agent_runs r WHERE r.id=$1 AND r.owner_id=$2 AND r.conversation_id=$3
-      AND EXISTS (SELECT 1 FROM conversations c WHERE c.id=r.conversation_id AND c.owner_id=$2)
+  const row = (
+    await client.query<RunRow & { read_only: boolean }>(
+      `SELECT r.*, h.bot_id IS NOT NULL AS read_only FROM agent_runs r
+      JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
+      LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
+      WHERE r.id=$1 AND r.owner_id=$2 AND r.conversation_id=$3
       FOR UPDATE OF r`,
       [binding.runId, binding.ownerId, binding.conversationId],
     )
   ).rows[0];
-  if (!run) throw notFound('Run not found');
+  if (!row) throw notFound('Run not found');
+  const { read_only: readOnly, ...run } = row;
+  if (historyAccess !== 'read-or-replay') assertWritableHistory(readOnly);
   const latest = (
     await client.query<{ attempt_no: number }>(
       'SELECT max(attempt_no)::int AS attempt_no FROM run_attempts WHERE run_id=$1',
@@ -113,7 +120,7 @@ export async function lockRun(
   if (authorize && !(await isActiveOwner(client, run.owner_id))) {
     throw forbidden('Run authorization revoked');
   }
-  return { run, attempt };
+  return { run, attempt, readOnly };
 }
 
 export async function latestAttemptId(

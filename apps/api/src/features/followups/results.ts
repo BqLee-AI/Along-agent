@@ -84,8 +84,11 @@ async function reconcileTerminalRuns(client: PoolClient): Promise<number> {
          JOIN agent_followups f ON f.owner_id=e.owner_id AND f.conversation_id=e.conversation_id
            AND e.source_key=f.id::text AND e.payload_hash=f.payload_hash
          JOIN agent_runs r ON r.id=e.run_id
+         JOIN conversations c ON c.id=e.conversation_id AND c.owner_id=e.owner_id
+         LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
          LEFT JOIN agent_followup_results x ON x.run_id=r.id
         WHERE e.source='followup' AND r.status IN ('done','failed','cancelled') AND x.run_id IS NULL
+          AND h.bot_id IS NULL
         ORDER BY r.ended_at NULLS FIRST,e.id LIMIT 16 FOR UPDATE OF e SKIP LOCKED
      )
      INSERT INTO agent_followup_results(followup_id,run_id,outcome,reason)
@@ -103,14 +106,20 @@ async function deliverPending(client: PoolClient): Promise<number> {
   const reconciled = await client.query(
     `UPDATE agent_followup_results x SET delivery_status='accepted'
       FROM agent_followup_notices n
-      WHERE n.followup_id=x.followup_id AND x.delivery_status IN ('pending','unknown')`,
+      JOIN agent_followups f ON f.id=n.followup_id
+      JOIN conversations c ON c.id=f.conversation_id AND c.owner_id=f.owner_id
+      LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
+      WHERE n.followup_id=x.followup_id AND x.delivery_status IN ('pending','unknown')
+        AND h.bot_id IS NULL`,
   );
   const { rows } = await client.query<Target & { followupId: string }>(
     `SELECT x.followup_id AS "followupId",x.run_id AS "runId",f.owner_id AS "ownerId",
             f.conversation_id AS "conversationId",f.workspace_id AS "workspaceId",
             f.document_path AS path,f.workspace_grant AS grant
        FROM agent_followup_results x JOIN agent_followups f ON f.id=x.followup_id
-      WHERE x.delivery_status='pending'
+       JOIN conversations c ON c.id=f.conversation_id AND c.owner_id=f.owner_id
+       LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
+      WHERE x.delivery_status='pending' AND h.bot_id IS NULL
       ORDER BY x.recorded_at,x.followup_id LIMIT 16 FOR UPDATE OF x SKIP LOCKED`,
   );
   for (const target of rows) {

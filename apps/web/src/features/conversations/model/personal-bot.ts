@@ -27,7 +27,12 @@ const BotConfigSchema = z
   })
   .strict();
 const BotSchema = z
-  .object({ id, revision: z.number().int().positive(), config: BotConfigSchema })
+  .object({
+    id,
+    revision: z.number().int().positive(),
+    config: BotConfigSchema,
+    read_only: z.literal(true).optional(),
+  })
   .strict();
 const botFormat = 'avatars-v1' as const;
 const botQuery = { format: botFormat };
@@ -52,8 +57,8 @@ export type PersonalBot = z.infer<typeof BotSchema>;
 
 function botFromReply(reply: z.infer<typeof BotReplySchema>): PersonalBot {
   if (!('format' in reply)) return reply;
-  const { id, revision, config } = reply;
-  return { id, revision, config };
+  const { id, revision, config, read_only } = reply;
+  return { id, revision, config, ...(read_only ? { read_only } : {}) };
 }
 
 export function botHref(

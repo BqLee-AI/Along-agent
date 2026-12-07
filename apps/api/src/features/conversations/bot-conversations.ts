@@ -1,7 +1,7 @@
 import type { Pool } from 'pg';
 import { withTransaction } from '../../db/transaction.js';
 import { forbidden, stateConflict } from '../../platform/errors.js';
-import { requirePersonalBot } from '../bots/public.js';
+import { assertWritableBot, requirePersonalBot } from '../bots/public.js';
 import { lockViewerAccess, type Actor } from '../identity/public.js';
 
 export async function createBotConversation(pool: Pool, actor: Actor, botId: string, key: string) {
@@ -26,6 +26,7 @@ export async function createBotConversation(pool: Pool, actor: Actor, botId: str
         throw stateConflict('idempotency key reused for a different Bot');
       return { conversation_id: replay.rows[0].conversation_id };
     }
+    await assertWritableBot(client, ownerId, botId);
 
     await client.query(
       'DELETE FROM bot_conversation_requests WHERE owner_id=$1 AND idempotency_key=$2',
