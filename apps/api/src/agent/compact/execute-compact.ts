@@ -20,11 +20,11 @@ import {
 } from '../../features/conversations/public.js';
 import {
   requestCompactModel,
-  type CompactModelInput,
   type CompactModelResult,
   type CompactModelTransport,
 } from './compact-model.js';
 import { withRunTransaction } from '../execution/driver/ownership.js';
+import type { CompactModelInput } from './compact-transform.js';
 
 export type CompactOutcome =
   | { status: 'failed'; code: string }

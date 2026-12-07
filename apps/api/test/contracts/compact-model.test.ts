@@ -6,9 +6,9 @@ import {
 } from '../../src/features/model-providers/public.js';
 import {
   requestCompactModel as requestModel,
-  type CompactModelInput,
   type CompactModelTransport,
 } from '../../src/agent/compact/compact-model.js';
+import type { CompactModelInput } from '../../src/agent/compact/compact-transform.js';
 
 const input: CompactModelInput = {
   messages: [

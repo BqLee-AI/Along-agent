@@ -1,6 +1,4 @@
-import { z } from 'zod';
 import {
-  ContextPolicySchema,
   HARNESS_MAX_FRAME_BYTES,
   HarnessContextMeasurementSchema,
   type ContextPolicy,
@@ -10,40 +8,15 @@ import type {
   ModelContextMeasurement,
 } from '../../features/model-providers/public.js';
 import { ApplicationError } from '../../platform/errors.js';
-import { assembleCompact, interpretCompact } from './compact-transform.js';
+import {
+  assembleCompact,
+  compactModelInputSchema,
+  interpretCompact,
+  type CompactCandidates,
+  type CompactCoverage,
+  type CompactModelInput,
+} from './compact-transform.js';
 
-const ref = z.string().min(1).max(128);
-const item = z.object({ sequence: z.number().int().nonnegative().safe(), id: ref }).strict();
-const source = item
-  .extend({ role: z.enum(['user', 'assistant']), text: z.string().max(HARNESS_MAX_FRAME_BYTES) })
-  .strict();
-const coverage = z.array(item).min(1).max(4096);
-const inputSchema = z
-  .object({
-    messages: z.array(source).min(1).max(4096),
-    previous: z
-      .object({ text: z.string().min(1).max(HARNESS_MAX_FRAME_BYTES), coverage })
-      .strict()
-      .nullable(),
-    policy: ContextPolicySchema,
-    selectedModelId: z.string().min(1),
-    budget: z
-      .object({
-        iterationsRemaining: z.number().int().nonnegative().safe(),
-        continuationIterations: z.number().int().nonnegative().safe(),
-        tokensRemaining: z.number().int().nonnegative().safe().nullable(),
-        continuationTokens: z.number().int().nonnegative().safe(),
-        maxOutputTokens: z.number().int().positive().safe(),
-      })
-      .strict(),
-  })
-  .strict();
-export type CompactCandidates =
-  | { ok: true; items: { content: string; messageIds: string[] }[] }
-  | { ok: false; code: 'COMPACT_INVALID_CANDIDATES' | 'COMPACT_CANDIDATES_TOO_LARGE' };
-
-export type CompactModelInput = z.input<typeof inputSchema>;
-export type CompactCoverage = z.output<typeof coverage>;
 export interface CompactModelTransport {
   model: ModelStepTransport;
   measure: ModelContextMeasurement;
@@ -79,7 +52,7 @@ export async function requestCompactModel(
   let qualifying = false;
   let usage: { total_tokens: number } | null = null;
   const fail = (code: string): CompactModelResult => ({ ok: false, code, started, usage });
-  const parsed = inputSchema.safeParse(input);
+  const parsed = compactModelInputSchema.safeParse(input);
   if (!parsed.success) return fail('COMPACT_INVALID_INPUT');
   const frozen = parsed.data;
   if (frozen.policy.model_binding.model !== frozen.selectedModelId)
