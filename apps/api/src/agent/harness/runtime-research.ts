@@ -47,10 +47,7 @@ export class RuntimeResearch {
         return null;
       // The gateway applies its public-query policy separately. Preserve the raw
       // argument for reservation/replay rather than normalizing it here.
-      const query = value.query.trim();
-      if (!query) return null;
-      let length = 0;
-      for (const _ of query) if (++length > 128) return null;
+      if (!/^.{1,128}$/su.test(value.query.trim())) return null;
       return purpose === undefined ? { query: value.query } : { query: value.query, purpose };
     }
 
