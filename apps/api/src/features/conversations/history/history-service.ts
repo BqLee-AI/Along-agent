@@ -26,7 +26,7 @@ import {
   listRunResearchReceipts,
   type HistoryBoundary,
 } from './history-repository.js';
-import { isActiveOwner, lockViewerAccess } from '../../identity/public.js';
+import { isActiveOwner, readViewerAccess } from '../../identity/public.js';
 import { withClient, withTransaction } from '../../../db/transaction.js';
 import { getRunSelections } from '../../model-providers/public.js';
 import { requirePersonalBot } from '../../bots/public.js';
@@ -211,7 +211,9 @@ export async function getConversationRuns(
   const { limit, cursor: raw, run_id: runId } = parsed.data;
   const cursor = cursorOf(raw, 'runs', ownerId, conversationId);
   const rows = await withTransaction(pool, async (client) => {
-    if (!(await lockViewerAccess(client, ownerId, sessionId))) throw unauthorized();
+    // Authorize and read report metadata in one snapshot, including on read-only connections.
+    await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    if (!(await readViewerAccess(client, ownerId, sessionId))) throw unauthorized();
     return listRunHistory(client, { ownerId, conversationId, cursor, limit, runId });
   });
   if (runId && rows.length === 0) throw notFound('Run not found');
