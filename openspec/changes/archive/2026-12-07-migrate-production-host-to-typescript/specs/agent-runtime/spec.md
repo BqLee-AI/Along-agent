@@ -10,7 +10,7 @@
 
 ### Requirement: TypeScript 生产宿主拥有入口与运行编排
 
-生产部署 SHALL 由 Bun 内的 TypeScript 宿主接收 HTTP/SSE、编排 Run 生命周期并驱动 Worker。宿主 SHALL 以 PostgreSQL 已提交事实决定公开事件和副作用。正式仓颉 Harness SHALL 继续负责模型循环与下一步选择。见 design/08 §2–9、design/09 §1–8、design/10 §1–6。
+生产部署 SHALL 由 Bun 内的 TypeScript 宿主接收 HTTP/SSE、编排 Run 生命周期并驱动 Worker。宿主 SHALL 以 PostgreSQL 已提交事实决定公开事件和副作用。模型循环和下一步选择由 TypeScript Harness 负责。见 design/08 §2–9、design/09 §1–8、design/10 §1–6。
 
 #### Scenario: 聊天提醒经真实入口完成
 
