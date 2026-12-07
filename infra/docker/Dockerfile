@@ -65,16 +65,18 @@ COPY apps/api/tsconfig.json apps/api/
 COPY apps/api/src apps/api/src
 RUN bun run build:api
 COPY . .
-COPY --from=harness-native /out/ /app/harness/
-ENV HARNESS_BINARY=/app/harness/bin/along-harness
-ENV HARNESS_LIBRARY_PATH=/app/harness/lib
-
 ENV ROLE=all
 ENV PORT=3000
 EXPOSE 3000
 CMD ["sh", "/app/infra/docker/container-start.sh", "bun", "--no-env-file", "apps/api/dist/main.js"]
 
-FROM api-runtime AS host-runtime
+# Native contract consumers opt into the comparator image.
+FROM api-runtime AS native-comparator
+COPY --from=harness-native /out/ /app/harness/
+ENV HARNESS_BINARY=/app/harness/bin/along-harness
+ENV HARNESS_LIBRARY_PATH=/app/harness/lib
+
+FROM native-comparator AS host-runtime
 COPY --from=host-native /out/ /app/host/
 # stdx loads the unversioned OpenSSL name dynamically.
 RUN ln -s /usr/lib/x86_64-linux-gnu/libssl.so.3 /app/host/lib/libssl.so \

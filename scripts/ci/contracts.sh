@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Internal consumer: runtime.sh owns the current-tree image.
+# Internal consumer: runtime.sh owns the current-tree native comparator image.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
-image="${1:?runtime.sh must supply its current-tree image}"
+image="${1:?runtime.sh must supply its current-tree native comparator image}"
 owned="$(mktemp -d "${TMPDIR:-/tmp}/along-contracts.XXXXXX")"
 token="$(basename "$owned")"
 network="$token-net"
@@ -47,7 +47,9 @@ if [[ "$ready" != true ]]; then
   exit 1
 fi
 
-echo '== D8 real native consumers and this-run report =='
+echo '== D8 native comparator contracts and this-run report =='
+# Direct native transport and protocol tests use the comparator binary in this image.
+# Behavioral contracts that use the default API driver exercise the TypeScript loop.
 # Only task-owned database/test auth enter the container; no personal model configuration.
 # A new container owns this report directory; omission cannot consume an earlier run's report.
 docker run --pull never --rm --name "$consumer" --network "$network" \

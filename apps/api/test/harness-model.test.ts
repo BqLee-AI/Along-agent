@@ -555,9 +555,20 @@ describe('harness deployment-only cumulative budgets', () => {
   const environment = {
     HARNESS_MODEL_BASE_URL: 'http://127.0.0.1:9000/v1',
     HARNESS_MODEL: 'deployment-model',
-    HARNESS_BINARY: process.execPath,
     HARNESS_COMPLETION_CAP: '512',
   };
+
+  test('loads the deployment defaults without an executable native harness', () => {
+    const binaryPath = `${process.execPath}/along-harness`;
+    expect(loadHarnessServices({ ...environment, HARNESS_BINARY: binaryPath })).toMatchObject({
+      binaryPath,
+      maxIterations: 24,
+      maxTokens: 64000,
+      autoCompactPlanningTokens: 16384,
+      compactCompletionCap: 4096,
+    });
+  });
+
   test('invalid deployment budgets fail closed instead of enabling a fallback', () => {
     for (const value of ['0', '-1', '1.5', 'NaN', 'Infinity', '9007199254740992']) {
       expect(loadHarnessServices({ ...environment, HARNESS_MAX_ITERATIONS: value })).toBeNull();
