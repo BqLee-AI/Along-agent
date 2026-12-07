@@ -2,12 +2,12 @@
 
 ## 文档状态
 
-- **状态**：Harness 与 TS 可信运行合同；design 为字段与责任真源，PRD 跟随
-- **范围**：确定性业务、正式仓颉核心、工具调用、task/document 批准等待恢复、R1 有限 workspace 与事件投影
+- **状态**：Bun 进程内 Harness 与可信执行会话的设计合同
+- **范围**：确定性业务、模型与工具循环、task/document 批准等待恢复、R1 有限 workspace 与事件投影
 - **不包含**：实际供应商选型、完整 R1 真实产物验收结论、任意崩溃无人值守恢复或通用 external exactly-once
-- **阶段标签**：业务与 Harness 明确分派；跨语言 CI 证明范围见 design/11 §4
+- **阶段标签**：受控合同、真实模型、实际生产安装分别取证。
 
-> profile作用域：本文v5/单grant/逐项批准仍描述现行/legacy；早期新授权可request-bound并保留请求绑定连接语义。可信start、目标结果与最终server-owned见 [design/20 §1、§4–§9](20-goal-scoped-delegation.md)（Proposed），授权修订不证明后台已交付，旧Run不随部署改义；唯一Harness、预算、稳定结果和unknown不重做保留。
+> 单 grant 与逐项批准适用于 legacy。可信上下文、目标结果和 server-owned 执行边界见 [design/20 §1、§4–§9](20-goal-scoped-delegation.md)。历史 Run 沿用冻结的权限与生命周期。
 
 > R3 演进（#144，Proposed）：[design/23](23-r3-short-term-memory-and-compact.md)拟新增与批准等待分离的安全点暂停/继续及 compact；现行批准恢复、旧 Run 与取消/未知效果语义不变，设计不代表通用暂停已实现，也不承诺任意崩溃恢复。
 
@@ -15,12 +15,12 @@
 
 Observed / Required / Proposed / Deferred 同 01；运行记录只写进对应验收记录或 PR，不混作长期能力保证。
 
-## 1. Harness 与 TS 的唯一责任
+## 1. Harness 与可信执行会话的职责
 
-- [Required] 仓颉唯一拥有模型/工具循环、本次上下文、工具观察、行动选择、迭代/usage 计数、等待/继续/停止。正式源为 `apps/harness`，不是固定动作回放器；TS 不保留第二套通用 Agent。
-- [Required] TS 长期保留身份/权限、ToolGateway、批准/time-core/tasks/scheduler/notifier/outbox/worker、API/Web 与 Run/checkpoint/结果/事件持久化。memory/grep、MCP、办公和 PC/browser 属于 TS 能力边界，不在仓颉内重建后端。
-- [Required] `execution=business` 是原有确定性业务；省略兼容该路径。`execution=harness` 明确进入仓颉且本阶段 `mode=chat`，不借 `chat/task` 隐式选择执行器，不因失败改走业务/fixture。
-- [Required] TS 从 session/Actor 接受 Run，冻结 revision、工具范围、输入与时间规则。每个进程绑定一个有效 attempt；每次动作重新核验 owner、当前权限、Run/attempt 与取消状态。用户停用或明确撤权拒绝新动作；普通 session 轮换不自行取消已接受 Run，操作入口仍需当前认证/CSRF。
+- TypeScript Harness 位于 `apps/api/src/agent/harness/`，在 Bun 进程内独占模型和工具循环、上下文、工具观察、行动选择、迭代与 usage 计数、等待及停止。
+- `agent/execution/attempt/` 持有可信会话。Harness 经会话操作调用模型、预约与调用工具、写快照、挂起与提交结果。业务模块负责身份权限、ToolGateway、批准、时间、任务、调度和通知。Run、checkpoint、结果和事件以 PostgreSQL 提交事实为准。
+- `execution=business` 是确定性业务，省略时保持兼容。`execution=harness` 明确进入 Harness，`mode=chat` 不触发隐式分派。依赖缺失时按合同失败。
+- Run 接纳时冻结 revision、工具范围、输入与时间规则。会话绑定有效 attempt，每次动作重新核验 owner、当前权限、Run/attempt 与取消状态。用户停用或明确撤权拒绝新动作，普通 session 轮换不自行取消已接受 Run。
 
 ### 聊天接单与一次性跟进（Required，#245）
 
@@ -42,20 +42,17 @@ Observed / Required / Proposed / Deferred 同 01；运行记录只写进对应�
 
 1. 用户原话按不可信输入解析，工具参数在 TS 通过每工具 strict zod schema 重验。
 2. 模型输出不确定时间、批准或业务事实；时间由 time-core，承诺只经冻结按钮确认。
-3. pipe 只传建议和引用，不接收 owner、allowlist、数据库身份或自选执行资格；内部 `ToolContext` 不作为远程 DTO。
+3. 执行资格由可信会话从 Run 及当前授权取得。模型只提供工具提议与参数。
 
 ## 2. 接口语义与正式传输
 
-HTTP 消息、Run 读/取消/恢复路由见 [conversations API](../api/conversations/conversations_routes.md)。TS adapter 与同容器固定 native 产物只通过 `harness/v5` UTF-8 NDJSON 双向交互（含只读路由帧，路由默认 off），执行/写出快照仅 `version: 2`；不执行或写出旧 wire。`shell=false`，子进程仅得到必要 locale/运行库配置，不继承 DB/auth/cookie/model key。
+HTTP 消息及 Run 读、取消、恢复接口见 [conversations API](../api/conversations/conversations_routes.md)。`executeAttempt` 将 `session.operations` 交给 `executeRuntimeLoop`，用进程内调用代替仓颉 NDJSON 管道。现有快照与调用引用保留版本兼容，详见 [Harness 迁移合同](../../openspec/changes/migrate-production-harness-to-typescript/specs/agent-runtime/spec.md)。
 
-- TS→native：`start/reply/cancel`；native→TS：`measure_context/model/model_next/context_source/reserve/invoke/snapshot/suspend/answer/finish`，以及 `route_probe/route_decide/render_route_result`（路由默认 off）。模型流按 delta 拉取和原样 ack，完整或失败收尾前不插入上下文装配。
-- 具体 strict schema 与公开 Run DTO 的唯一类型源为 [contracts/harness.ts](../../packages/contracts/src/harness.ts)。两端拒绝未知字段、版本、畸形 UTF-8/JSON、残缺 EOF 与超过 1MiB 的累计帧；发送前也检查字节大小，不静默截断上下文。
-- `request_ref/reply_to` 仅关联当前 pipe，不能替代持久身份；一个请求等待 ack 后再继续。snapshot/suspend/finish 的 ack 必须在 TS 对应事实提交后返回。
-- TS model transport 使用 Run 冻结的本人 OpenAI-compatible 接入和受控出站路径做 HTTP/协议转换；仓颉构造上下文并解析提议、选择工具与决定下一轮。无可用模型选择或依赖时拒绝新 harness Run，不启用部署固定模型或测试 transport 回退。
-- 模型 transport 请求 `stream:true`，逐次给出当前模型响应的可见增量或完整结果；native 每次将增量经 `answer` 取得 TS 持久回执后再以 `model_next` 拉取，保持单请求等待和背压。完整结果只用于工具/历史/用量，正文不重发；参数未完整时不执行工具。部分接受文本不是成功，畸形/中断流明确失败，取消关闭在途 reader，不保留非流式回退。原生系统上下文默认简体中文、明确语言要求优先。
-- 每步只执行一个工具提议。transport 发送 `parallel_tool_calls:false`。供应商返回多个提议时，Harness 校验提议并告知模型在原预算内逐项选择，整批不进入预约或执行。Harness 等待实际观察后才选择下一步。已经发生或效果未知的调用禁止重试。
-- native 持有标准函数消息历史：实际提议存为 `assistant.tool_calls`，实际结果存为 `role=tool` 并使用对应 `tool_call_id`；TS 仅按结构原样 transport，不用普通 assistant 文本模拟工具调用。恢复 bootstrap 中的已接受观察可以是明确数据摘要；snapshot 仍只存事实引用，不扩展为完整函数历史。
-- 部署默认预算为24迭代、64000 token，可由服务端 `HARNESS_MAX_ITERATIONS/HARNESS_MAX_TOKENS` 配置；须为正安全整数，不能由 Web/模型请求覆盖。Run 接纳时持久冻结，仓颉按跨 attempt 累计迭代/可得 usage 强制，不因批准恢复或部署后来改配置重置。缺失 usage 的累计值保持未知，不字符估算、不编造费用；超预算后不安排后续模型/工具，保留已发生事实并失败。默认值不是实际 R1 预算校准证据，无法证明的 token/费用上限不作保证。
+- 模型 transport 使用 Run 冻结的本人接入和受控出站路径。Harness 组装上下文、解析提议并选择下一步。实际模型依赖缺失时拒绝新 Harness Run。
+- 模型使用 `stream:true`。会话接受并保存当前增量后，Harness 才拉取下一步。完整结果用于工具决策、历史与用量，正文只投影一次。参数未完整时不执行工具，取消关闭在途 reader。
+- 每步最多执行一个工具提议。供应商返回多个提议时，整批不预约、不执行，由模型在原预算内重新选择。模型收到真实观察后才决定下一步。已接受或效果未知的调用不能重做。
+- 标准函数历史成对保留 `assistant.tool_calls` 与 `role=tool` 的 `tool_call_id`。快照保留完整事实引用，后续尝试按来源恢复有限上下文。
+- 部署默认预算为 24 迭代、64000 token，由 `HARNESS_MAX_ITERATIONS` 与 `HARNESS_MAX_TOKENS` 配置并在接纳时冻结。Harness 跨 attempt 强制累计上限。缺失的 usage 保持未知，超限后不安排后续模型或工具。
 
 ## 3. 事件词汇与内部快照
 
@@ -92,12 +89,12 @@ attempt: running → done | failed | fenced_out
 
 ## 6. 事件补读、有限等待恢复与效果恢复
 
-- GET `after_seq` 与同入站幂等键只补读已存外部帧，绝不分配 attempt、启动 native、归一或调用工具。running 同键仍409，suspended 可读已存前缀；同 owner/key 换 execution 冲突，不另开幂等空间。历史 business 的 hash 材料保持兼容，harness 使用独立版本域。
-- native 取得真实批准提议后先存有限快照，再 suspend；TS 核对同 Run 接受调用/批准，原子保存等待引用并 ack。该段流没有 completed；正常挂起结束流不触发取消。
-- 用户确认可早于 suspend。恢复按真实接受结果判别批准种类，不信 native 自报 kind：task 的 pending 拒绝继续，consumed 交付真实 task ID；rejected/expired/superseded 立即停止原动作，不跟 successor 或同义绕拒绝。document 的 pending 拒绝继续、rejected 停止，approved 仅作为授权观察继续原 bootstrap，后续 apply/新 read 由仓颉选择。两者均沿原预算/计数，已接受提案不重 invoke；document 不伪造 task ID 或 task 卡片。
+- GET `after_seq` 与同入站幂等键只补读已存外部帧。running 同键返回 409，suspended 可读已存前缀。同 owner/key 改变 execution 会冲突。
+- Harness 接受真实批准提议后，先写有限快照，再请求挂起。会话核对同 Run 的接受调用和批准，原子保存等待引用。正常挂起结束流时没有 completed，也不触发取消。
+- 用户确认可能早于挂起。恢复按真实接受结果判定批准种类。task 的 pending 拒绝继续，consumed 交付真实 task ID，rejected/expired/superseded 停止原动作。document 的 pending 拒绝继续，rejected 停止，approved 作为授权观察交给 Harness，后续由它选择 apply 与新读取。恢复沿用原预算与计数，保留原提议回执。
 - 只允许最后有效批准等待 checkpoint 的显式恢复。同键丢回答可定位原新 attempt，同点换键不多启动；不重放旧 started/delta，不重做原 invocation。
 - 浏览器运行中真实断连请求持久取消，Next 代理转发实际 abort；Web 的显式停止更可靠。刷新仅查询/补读。当前 Harness 提醒等待点可在对话内完整审阅后明确点击“确认创建并继续”或“确认取消并继续”，同一次点击依次执行原确认和原Run继续；只有核验consumed回执后才继续，绑定原批准与checkpoint，不扩展到business快捷入口、文档批准或后继提议。继续失败只恢复原继续请求，不重新提交确认。
-- [Deferred] 自动重启、任意 checkpoint、无人值守崩溃恢复仍需独立工具/授权/并发证据；lease 字段、checkpoint 与取消 fencing 都不保证通用 external exactly-once。design/08 的通知专属一次许可/回执证据不泛化到仓颉/文件/MCP。
+- [Deferred] 自动重启、任意 checkpoint 和无人值守崩溃恢复仍需独立工具、授权与并发证据。design/08 的通知专属许可和回执仅覆盖对应通知路径。
 
 ## 7. 不可变 revision（Required，对标 a13n）
 
@@ -109,38 +106,36 @@ attempt: running → done | failed | fenced_out
 
 - 在线消息与显式 resume 使用既有 SSE 版本/schema，事件落库再投影；持久 assistant 与终态原子一致。合法长回答按每帧最多4000个 UTF-16 code units 分块，不拆开代理对；拼接保持原文本，不扩大七词 schema。
 - `event_seq` 是不透明全局游标。内部快照造成间隙合法；同 conversation 对外追加序列化分配和提交，避免小游标晚提交被 GET 永久漏读。游标锁采用与外键 KEY SHARE 兼容的 NO KEY UPDATE，避免并发终态消息写者升级锁死锁。
-- WS/ws-ticket、Web Push/其他推送按原阶段与 Deferred 决策，不因 native 接入自动扩展。
+- WS/ws-ticket、Web Push 和其他推送按各自阶段推进。
 
 ## 9. R1 文档批准与正常未知终结（Observed / Required）
 
-[14 §7](14-r1-document-task-loop.md) 与 `harness/v5`/snapshot2 共同说明 task/document 批准判别、有限 workspace 上下文和同 Run 文档批准恢复；不增加事件词或任意恢复入口。五个 workspace 工具负责文件能力，`read_run_observation` 仅回取原接受事实；TS 提供授权/工具事实，仓颉决定顺序，不由 TS 固定脚本代跑。
+task/document 批准判别、有限 workspace 上下文和同 Run 文档批准恢复见 [14 §7](14-r1-document-task-loop.md)。五个 workspace 工具负责文件能力，`read_run_observation` 回取原接受事实。可信会话提供授权与工具事实，Harness 决定操作顺序。
 
 - document 提案绑定本 Run 接受的全文 read 和精确替换，按钮只授权原冻结内容。恢复 DTO 使用 `kind=document`、`approval_id`、`pending|approved|rejected`、可空 `apply_invocation_id`，不携带伪造 task_id；等待快照只存原 invocation/approval 身份。
 - 每个批准仅绑定一个 `non_transactional` apply invocation；批准与写入分离，接受 applied 后仍需新 `workspace_read` 证明实际内容。done 前 TS 核对真实文档效果链，不把批准或模型自述当完成。
 - 生产 unknown 正常 `finish(failed,TOOL_EFFECT_UNKNOWN)`，不加入 accepted tool_refs、不推进调用号、不造 snapshot/checkpoint 或 suspend，也不再调用模型/预约/重写。这里禁止的是 unknown 恢复快照，不是禁止持久 failed 终态；已接受 denied/failed 仍可保存其有限事实快照后失败。
 - 冻结批准/历史结果仍可审阅；新 attempt 恢复及每次新动作仍核验当前 workspace 登记、owner、权限与取消资格。冻结事实不是持续授权，不能因已批准而绕过当前登记。
 
-这些是当前可执行合同，不代表完整真实 R1 已验收；受控合同和真实模型隔离探针不能替代真实 Web→TS→仓颉→工具→文档产物/新回读证据。
+完整 R1 验收需要真实 Web、生产 Harness、实际工具调用、文档产物和写后新读取。受控合同与隔离模型探针各自记录覆盖范围。
 
 ## 10. R2-A 有界上下文合同（#83）
 
-[Required] [18](18-r2a-harness-context.md) §2–§9 统一定义累计预算/窗口/单次输出/字节容量、不可变 per-Run policy、确定性来源投影、原接受事实回取及有界 start/批准恢复。wire 为 harness/v5（R2-B 后继），snapshot 仍 version=2；本节容量/回取行为不变，保留 63＋1 完整冻结输入、model_next 拉取/ack 与流式错误的 usage。公开 HTTP/SSE/RunView 不因容量管理扩张。
-
-仓颉唯一选择上下文及动作，TS 计量完整包装/查询可信来源，不增加第二 loop。snapshot2 全 message_refs/tool_refs、usage、next_call_no 和 waiting identity 不裁剪；accepted_result/冻结输入不改写。没有回取资格不淘汰唯一正文，保护集不能容纳则失败，旧 Run 不自动扩大 allowlist。精确修改/新回读与 unknown 规则仍沿 §9、design/14；实施和真实模型验收以 change tasks 分账，不由本文证明。
+[Required] [18](18-r2a-harness-context.md) §2–§9 定义累计预算、窗口、单次输出、字节容量、不可变 Run 策略与来源投影。Harness 选择上下文及动作，可信会话计量完整请求并查询已接受来源。保留冻结输入、快照完整引用、用量、调用号和等待身份。保护集无法容纳时停止，旧 Run 不自动扩大工具范围。精确修改、新读取与未知效果按 §9 和 design/14 处理。
 
 ## 11. R2-B 只读意图路由（已实现，默认 off，#88）
 
-本节记录已实现的 R2-B 合同，不替换上文 Required 或 R2-A 合同。[wire schema](../../packages/contracts/src/harness.ts) 为 `harness/v5`；native 仅在 `eligible_phase=fresh_first_step` 的首 attempt、首模型前发一次 `route_probe`（规则未命中时再一次 embedding），`route_decide` 后 direct 只走原 reserve/invoke 与 `render_route_result`；off 时不发 probe。内部合同、不可变记录、工具/展示和失败边界分别以 [design/19](19-r2b-readonly-intent-routing.md) §7、§8、§9、§10 为真源，字段和约束不在本文另立一套；实现与启用/验收分账。
+Harness 只在 `eligible_phase=fresh_first_step` 且符合路由资格时探测一次。规则未命中时可执行一次 embedding。direct 使用原工具预约、调用和固定结果渲染。路由默认 off。内部合同、不可变记录、展示和失败边界以 [design/19](19-r2b-readonly-intent-routing.md) §7–§10 为准。
 
 - 仅 fresh Run 首 attempt 首模型前允许一次路由；`off` 默认且零分类，缺路由策略的旧 Run 按 off，不补录。GET、同入站键补读、批准 resume 零分类；这不改变 R2-A 对上下文策略的独立恢复合同。business/省略 execution 不变，不新增 auto 或公开 execution/SSE。
-- 仓颉唯一决定下一步、工具和停止；TS 只提供可信事实、字面匹配事实、参数来源、编码/打分及 authority、原 ToolGateway、持久化和固定展示，不复制一套 TS agent loop。shadow 只记潜在候选并最终 fallback，不调用候选旁路业务工具，回答仍走原模型路径。
-- `harness/v5` 已同批切换 contracts、TS、native 与消费者；start 增加冻结 routing policy 和阶段资格，内部新增 `route_probe`、`route_decide`、`render_route_result`，snapshot2 不加字段。新 Run 在原接纳事务首 attempt 记录 policy（含 off）；三种内部 checkpoint 由迁移 `0020_conversation_readonly_routing.sql` 建立，详见 design/19 §8，不写入 frozen_context、不进入外部七词。
+- Harness 决定下一步。可信会话提供事实、参数来源、编码和评分，并经原 ToolGateway 执行。shadow 只记录候选，回答仍走原模型路径。
+- 新 Run 在接纳事务中记录路由策略。内部 checkpoint 由 `0020_conversation_readonly_routing.sql` 建立，详见 design/19 §8。记录保持在内部存储。
 - enforce 仅接管已批准的 `task_list_bounded→list_tasks`、`prefs_timezone_read→get_user_prefs`、`brief_cards_read→read_brief_cards`。来源必须是本轮原话可定位范围或明确合同默认，owner 由 TS 注入；其他目标完整交原 LLM，不能丢掉筛选、否定或第二目标来凑白名单。
-- direct 接纳后仅一个绑定目标/参数的原 reserve/invoke；真实成功 accepted_result 与 snapshot 接受后，TS 纯 renderer 由事实生成固定展示，同事务保存 delta 和 render 回执，native 不提交任意正文。done 须唯一真实成功结果、render 回执和零模型；不伪造 provider 调用或 usage。展示遵守有界列表/单日卡片限制，不把空值、截页或读取快照说成已配置、查全或新核实。
-- authority 只接受与当前真实 pending provider delta 逐字相等的 `answer`；direct 决策后拒绝 `answer/model/model_next/measure_context/suspend`，任何零模型 `finish(done)` 都必须有受控 render 回执。正文来源因此只有真实 provider delta 或 TS renderer，native 不能自写答案。
+- direct 接纳后只允许一次绑定目标及参数的调用。真实成功结果与快照接受后，固定 renderer 从真实事实生成正文，同事务保存 delta 和渲染回执。done 须有唯一真实成功结果与渲染回执，模型请求数为零。
+- 模型路径的正文仅接受与当前 provider delta 一致的内容。direct 路径的正文仅来自固定 renderer。
 - direct 前低分/不适用/可选编码失败才可回原 LLM；事实、协议、权限或 DB 错误不能伪作拒识。direct 接纳后 reserve/invoke/render 失败不得再切模型或新 slot 重做。取消先提交仍拒绝迟到候选/输出；编码在锁外且可 abort，原 invocation、入站/取消幂等与只读重放保护不变。
 
 ## 引用
 
 - B02§2/B04/AF§4–§7、B06§8 仅作机制参考，不复制外部产物。
-- [11 工具链与分工](11-cangjie-runtime-spike.md)、[API](../api/conversations/conversations_routes.md)、[存储](../schema/conversation-and-runs-schema.md)、[ADR0009](../adr/0009-cangjie-harness-ts-capabilities.md)。
+- [API](../api/conversations/conversations_routes.md)、[存储](../schema/conversation-and-runs-schema.md)、[仓颉历史基线](11-cangjie-runtime-spike.md)。

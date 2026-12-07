@@ -11,7 +11,7 @@
 - 受信任 Fake-IP DNS 可由部署者按 HTTPS origin 显式放行 `198.18.0.0/15`；域名 TLS 校验和出站地址固定不变，其他私网和元数据地址不受影响。
 - 公网模型通信必须使用 HTTPS；仅部署者明确放行的本地 IP origin 可使用 HTTP，避免明文传输 Key 和对话。
 - 新 Run 固定版本与接纳时安全展示快照，详情和历史一致；同键按客户端选择意图重放原决议，失效选择不回退，旧绑定不可证明则显示不可用，business 显示不适用。
-- 原部署只由管理员显式指定目标用户导入；旧等待不可安全继续时明确处置，不改历史事实或重做工具。受控升级副本、正式 Web→API→SDK→仓颉→真实工具→PG 和获授权真实供应商分别验收；合同不证明实现或验收。详见 [design/22](../design/22-model-provider-settings.md)。
+- 原部署只由管理员显式指定目标用户导入。旧等待不可安全继续时明确处置，保留历史事实和原工具回执。受控升级副本、正式 Web 经生产 Harness 调用真实工具并写入 PostgreSQL、获授权真实供应商分别验收。详见 [design/22](../design/22-model-provider-settings.md)。
 
 ## 原生会话资料处理（#158，Proposed）
 
@@ -62,8 +62,8 @@
 
 ## R1 资料到简报任务（#62）
 
-- [Required] 用户在现有 Web 选择本人受管工作区，以真实仓颉、真实模型和有限 TS 文件/MCP 工具查证项目资料、提出精确文档修改，按钮批准后在同 Run 保存并通过新读取核对；不需要先建设记忆平台或完整办公生态。合同见 [design/14 §1–§11](../design/14-r1-document-task-loop.md) 及主行为 spec：[workspaces](../../openspec/specs/workspaces/spec.md)、[agent-runtime](../../openspec/specs/agent-runtime/spec.md)、[tool-gateway](../../openspec/specs/tool-gateway/spec.md)；[归档验收记录](../../openspec/changes/archive/2026-10-26-define-r1-document-task-loop/tasks.md)限定实际证明范围。
-- [Required · 验收边界] 资料位置、冲突日期和读失败的变体必须影响实际选择；至少一个真实 TS MCP 调用的结果被正式 native 消费，不能用固定工具回放或受控模型代替真模型任务证据。保留无关内容、范围外零披露/零修改、预算/取消停止、精确批准和新调用回读分别取证（D1/D6/D8/D9/D10）。
+- [Required] 用户在现有 Web 选择本人受管工作区，通过生产 TypeScript Harness、真实模型和有限文件/MCP 工具查证项目资料并提出精确修改。按钮批准后，在同 Run 保存并通过新读取核对。合同见 [design/14 §1–§11](../design/14-r1-document-task-loop.md)、[workspaces](../../openspec/specs/workspaces/spec.md)、[agent-runtime](../../openspec/specs/agent-runtime/spec.md) 和 [tool-gateway](../../openspec/specs/tool-gateway/spec.md)。已取证范围见[归档验收记录](../../openspec/changes/archive/2026-10-26-define-r1-document-task-loop/tasks.md)。
+- [Required · 验收边界] 资料位置、冲突日期和读失败的变体必须影响实际选择。生产 Harness 至少消费一次真实 MCP 调用结果。保留无关内容、范围外零披露与零修改、预算与取消停止、精确批准和新调用回读分别取证（D1/D6/D8/D9/D10）。
 - [Required · 效果口径] 文档批准仅授权，非事务写入不等于 PG 原子事务。同批准只绑定一个 apply；未知不重写、不凭当前相同内容制造回执。确定零写冲突可在新读取和新批准后完成后继，保留原冲突事实；未尝试或未知动作不能借替代绕过。
 - [Required · 收口] #45–#47 复用，不重做；R1 的合同审查、实现、正式消费者和真实模型/产物验收分别记录，完整矩阵通过后才归档并关闭 #62。A1–A4 原定义与 D1–D10 不变，LLM 供应商/市场/推送/计费仍按 Deferred 管理。
 
@@ -210,7 +210,7 @@
 
 - [Required] 取消后触发数破 0：重开 P1，Scheduler claim/lease/fencing 与 outbox 核对逻辑必须复审，人复核放行前不得发版。
 - [Required] missed 率或触发延迟持续超基线 2 倍：重开实验起步值（24h/15min/30s/3 退避），以 P1 实测 rescues 为准重新冻结；提醒日期不按锚龄设重问阈值。
-- [Required] 仓颉实现/选库验证失败需修正适配或选库，不降为 TS 隐藏 Agent 或迁移全后端；旧 S1–S3 第二实现转正门不再适用。实际恢复保证按工具/故障窗口举证（design/11）。
+- [Required] Harness 的实际恢复保证按工具、故障窗口和持久回执举证。迁移接续与回退验收见 [Harness 迁移记录](../../openspec/changes/migrate-production-harness-to-typescript/tasks.md)。
 - [Required] presentation_hash 比对失败率异常（展示与快照系统性对不上）：停在待核对，重开 stream-protocol 版本对照（thread-stream.schema.json）与卡片渲染链。
 - [Required] /readyz 类型化错误（tzdb/别名表缺失）出现：服务保持不就绪，重开 deploy 单镜像构建流程，不得手动放行。
 - [Proposed] 用户连续要求"范围提醒/尽快/有空时"类模糊时间：记入未支持请求列表（30 天归档、一年删除），只在用户主动查看或 v1 评审时翻出，不为此重开 v0。

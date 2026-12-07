@@ -7,7 +7,7 @@ TypeScript + Next.js（App Router）+ PostgreSQL 16 的云端个人助理；包�
 - 服务端：TS 模块化单体，一个镜像三种角色 `api|worker|all`；Postgres 唯一事实源，Redis 延后不引入。
 - 认证：Better Auth 自建 credential（#1 已定，单租户；v0 端点只暴露 `GET /me`）。
 - 布局：`apps/api`（服务端入口）、`apps/web`（Next.js）；`packages/time-core|scheduler-core|notifier-core|stream-protocol|contracts`；详见 `docs/design/01-tech-stack-and-repo-structure.md §2`。
-- 待定不猜：目标市场、LLM 供应商、推送通道、计费（见 `docs/prd/04-acceptance-open-questions.md`）。仓颉唯一 Harness 与 TS 长期能力/业务/存储分工见 design/09、11；R1 受管工作区与文档批准合同见 design/14，实现、受控合同和真实材料验收分别取证。
+- 待定不猜：目标市场、LLM 供应商、推送通道、计费（见 `docs/prd/04-acceptance-open-questions.md`）。生产 Harness 在 Bun 进程内运行，代码在 `apps/api/src/agent/harness/`，执行资格、工具调用和持久化由可信会话控制，见 design/09。R1 受管工作区与文档批准合同见 design/14，实现、受控合同和真实材料验收分别取证。
 
 ## 常用命令
 
@@ -24,8 +24,9 @@ TypeScript + Next.js（App Router）+ PostgreSQL 16 的云端个人助理；包�
 ## 代码约定
 
 - TypeScript 严格模式；`apps/api/src/features/<name>/` 划分业务所有权，`agent/` 持有跨功能操作与执行状态；功能通过公共用例和投影协作。
+- 新增或修改代码时，必须在相关代码旁注释仅凭实现难以理解的设计理由、关键不变量、执行顺序、兼容性约束和边界条件。说明原因或忽略约束的后果，行为变化时同步更新注释，避免逐行复述代码。
 - 跨模块资源关联 ID-first；允许同步公共用例、显式 DTO 与只读投影，不直读对方私有表。确认创建或取消保持受控单事务，其他可靠异步命令/事件走 outbox，不将公共读取/同步调用强制入队；D1 只证明存储实现导入边界，不证明 SQL 所有权（见 design/02、04、ADR 0009）。
-- 授权边界见 `docs/design/20-goal-scoped-delegation.md` 和 OpenSpec 主规范；变更记录在 `openspec/changes/archive/2026-11-12-refactor-assistant-capability-authorization/`。下列安全内核保留；“全部写入必须按钮/只提议”和 wall 缺字段必问仅约束 legacy profile。新 profile 的本人委托内设置、明确提醒、受管资料正常写入无需逐项审批，严格 elapsed 不问无关时区；实质缺口/新增影响才问，硬资格不能按钮突破。旧 pending 不自动消费；TS/native/Web 配套，不能模拟 confirm。
+- 授权边界见 `docs/design/20-goal-scoped-delegation.md` 和 OpenSpec 主规范。变更记录在 `openspec/changes/archive/2026-11-12-refactor-assistant-capability-authorization/`。下列安全内核保留。“全部写入必须按钮/只提议”和 wall 缺字段必问仅约束 legacy profile。新 profile 的本人委托内设置、明确提醒、受管资料正常写入无需逐项审批，严格 elapsed 不问无关时区。实质缺口或新增影响才问，硬资格不能按钮突破。旧 pending 不自动消费，Harness、服务端与 Web 均不能模拟 confirm。
 - 安全内核 5 条（硬规则）：
   1. confirm 创建分支单事务：验 owner/pending/有效期 → 比 `presentation_hash` → 建 task → 写 `task_events.created` → 写 outbox → consumed，全回滚，重复回同一 task。取消分支经相同冻结校验后，同事务调用 tasks 公共取消用例并 consumed，取消状态/事件/命令保持原子；重复回原目标，仍须遵守撤销回执门（design/06）。
   2. 时间唯一权威为 `time-core.normalize` 纯函数（零依赖，不读时钟/env/网络）；wall 入口缺关键年份/时区/时段才问，模糊词挡（“左右/尽快/有空时”）；拟议 elapsed 按可信 UTC 锚纯计算，不伪造规则版本；`/readyz` 类型化不降级（design/05、20）。

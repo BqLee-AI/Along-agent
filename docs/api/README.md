@@ -106,7 +106,7 @@
 | 404  | NOT_FOUND              | 资源不存在（含已清理墓碑只留号的情形按 404 + 提示）                      | GET 详情/事件            |
 | 409  | APPROVAL_SUPERSEDED    | 确认已被新版本替代                                                       | approvals confirm/reject |
 | 410  | APPROVAL_EXPIRED       | 确认已过期（24h 或目标已过）                                             | approvals confirm/reject |
-| 429  | BUDGET_EXCEEDED        | 仓颉累计迭代/可得 usage 超限；未知不估算费用                             | conversations SSE        |
+| 429  | BUDGET_EXCEEDED        | Harness 累计迭代或可得 usage 超限，缺失用量保持未知                      | conversations SSE        |
 | 429  | RATE_LIMITED           | 限流，后续版本细化配额 [Proposed]                                        | 全局                     |
 | 503  | TZDB_UNAVAILABLE       | 时区库不可用，时间归一拒绝服务                                           | conversations            |
 | 503  | NOT_READY              | /readyz 类型化错误，不降级（见 §6；旧名 SERVICE_NOT_READY 作废）         | 探针                     |
@@ -197,7 +197,7 @@
 
 - design 为真源、prd 跟随：路由增删、权限/CSRF/幂等语义、envelope 或错误码变化时，先改 design/03，再同步本文档与各分组文档。
 - 本目录只定 HTTP 契约，不写实现代码；字段级 zod schema 以 `packages/stream-protocol`（SSE 事件）与服务端 schema 为准，文档引用其版本号。
-- 不复制外部产物原文/token/DSN；不猜目标市场/推送通道/实际 LLM 供应商/计费。仓颉唯一 Harness 与 TS 长期能力/业务/存储已定；正式 pipe/用户 Run API 见 design/09/11，完整 R1 与通用恢复不据此自动通过。
+- 不复制外部产物原文、token 或 DSN。市场、推送通道、实际 LLM 供应商及计费遵循已确认范围。Harness 与可信执行会话的分工及 Run 接口见 design/09，完整 R1 与通用恢复分别验收。
 - 引用蓝图统一用 B00–B06 / AF 代号。
 
 ## 10. R1 会话历史读取（#69）

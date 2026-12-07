@@ -20,8 +20,8 @@
 
 - [Required] P0 前置决策：Better Auth 自建 vs OIDC 二选一拍板；目标市场与计费方向的最小假设；技术栈冻结（Web 框架、LLM 供应商起步选择）。P0 不定，schema/05 与 api 鉴权章节不得冻结。
 - [Required] v0 保留八步 Web 闭环、time-core、确认门和只追加事件。五缝是主要能力边界，不强制全模块接口空壳或远程化（design/02/04）。
-- [Proposed] 旧 P2 实时增强（WS 等）仍是独立后续能力，不作为仓颉候选第二实现竞赛阶段。
-- [Required] R1 起仓颉唯一 Harness，负责模型/工具循环、本次上下文、计划、预算、等待/恢复/停止；TS 长期保留 ToolGateway/tools/memory/grep/MCP/PC/browser/办公、身份/批准/时间/任务/worker、API/Web/Run 存储。R1 未实现；旧 P3 转正定位停止适用（design/09/11）。
+- [Proposed] WebSocket 等实时增强按独立产品能力推进。
+- [Required] Bun 进程内的 TypeScript Harness 独占模型与工具循环、上下文、计划、预算及等待恢复。可信会话和服务端模块负责工具权限、业务与 Run 持久化，见 design/09。
 - [Deferred] P4 Electron 套壳：套同一份 Next.js；v0 不做任何客户端常驻逻辑。
 - [Deferred] P5 规模化：K8s、计费、推送渠道扩展；以 P1 可测指标为准另行立项。
 
