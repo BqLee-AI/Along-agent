@@ -8,7 +8,7 @@ permissions: {}
 
 env:
   IMAGE: ghcr.io/bqlee-ai/along-agent-runtime
-  SOURCE: 166d89183cb653c39678b772bb0da91aeb119fec
+  SOURCE: 32f27d7c760bb405cbe03d4893b7bea8e97c456e
 
 jobs:
   publish:
@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 166d89183cb653c39678b772bb0da91aeb119fec
+          ref: 32f27d7c760bb405cbe03d4893b7bea8e97c456e
           persist-credentials: false
       - id: image
         env:
@@ -30,7 +30,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE"
           printenv GHCR_TOKEN | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          ref="$IMAGE:ts-harness-166d891"
+          ref="$IMAGE:ts-harness-32f27d7"
           docker build --platform linux/amd64 --target release -f infra/docker/Dockerfile \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$SOURCE" -t "$ref" .
