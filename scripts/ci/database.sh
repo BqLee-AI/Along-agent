@@ -4,7 +4,7 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
 scope="${CI_SCOPE:-full}"
-if [[ "$scope" != api && "$scope" != api-tests ]]; then scope=full; fi
+if [[ "$scope" != api && "$scope" != history && "$scope" != api-tests ]]; then scope=full; fi
 postgres="along-ci-postgres-$$"
 build_pid=''
 cleanup() {
@@ -39,6 +39,20 @@ fi
 port="$(docker inspect --format '{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}' "$postgres")"
 export DATABASE_URL="postgresql://along:along@127.0.0.1:$port/along"
 export BETTER_AUTH_SECRET=ci-only-secret-for-identity-tests
+run_history() {
+  bun --no-env-file test --parallel=2 \
+    scripts/test/local-routing-database.test.ts \
+    scripts/test/local-event-inbox-database.test.ts \
+    scripts/test/local-goal-database.test.ts \
+    scripts/test/local-direct-reminder-database.test.ts \
+    scripts/test/local-invited-database.test.ts \
+    scripts/test/local-116-convergence.test.ts \
+    scripts/test/local-personal-bot-database.test.ts
+}
+if [[ "$scope" == history ]]; then
+  run_history
+  exit
+fi
 sh scripts/db/apply.sh
 if [[ "$scope" == api-tests ]]; then
   read -r -a api_tests <<< "${CI_API_TESTS:-}"
@@ -62,13 +76,7 @@ build_pid=$!
 bun scripts/check-migrations.mjs
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/db/verify-constraints.sql
 if [[ "$scope" == full ]]; then
-  bun --no-env-file test --parallel=2 \
-    scripts/test/local-routing-database.test.ts \
-    scripts/test/local-goal-database.test.ts \
-    scripts/test/local-direct-reminder-database.test.ts \
-    scripts/test/local-invited-database.test.ts \
-    scripts/test/local-116-convergence.test.ts \
-    scripts/test/local-personal-bot-database.test.ts
+  run_history
 else
   echo 'Skipping historical upgrade tests for API module changes'
 fi

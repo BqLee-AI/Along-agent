@@ -21,7 +21,12 @@ function select(paths: string[], status = 'M') {
   );
 }
 
-function plan(checks: string[], mode = 'none', runtime = false, tests: string[] = []) {
+function plan(
+  checks: string[],
+  mode = 'none',
+  runtime: boolean | string = false,
+  tests: string[] = [],
+) {
   return { checks, database: { mode, tests }, runtime };
 }
 
@@ -117,14 +122,14 @@ describe('affected CI selection', () => {
   });
 
   it('distinguishes runtime, database-only, and unit tests', () => {
-    expect(select([runtimeTest])).toEqual(plan(['api'], 'none', true));
+    expect(select([runtimeTest])).toEqual(plan(['api'], 'none', 'contracts'));
     expect(select([otherDatabaseTest, databaseTest])).toEqual(
       plan(['api'], 'api-tests', false, [otherDatabaseTest, databaseTest].sort()),
     );
     expect(select([databaseTest], 'D')).toEqual(plan(['api'], 'api'));
     expect(select(['apps/api/test/unit.test.ts'])).toEqual(plan(['api']));
     expect(select([runtimeTest, databaseTest])).toEqual(
-      plan(['api'], 'api-tests', true, [databaseTest]),
+      plan(['api'], 'api-tests', 'contracts', [databaseTest]),
     );
   });
 
@@ -135,11 +140,25 @@ describe('affected CI selection', () => {
       'apps/api/src/features/identity/account/account-service.ts',
       'apps/api/src/features/conversations/run/context-policy.ts',
       'apps/api/src/features/conversations/run-event-response.ts',
-      'apps/web/src/shared/http/eden.ts',
-      'apps/web/src/app/api/[...path]/route.ts',
     ]) {
       expect(select([path])).toEqual(plan(['web', 'api'], 'full', true));
     }
+  });
+
+  it('routes browser, host and contracts changes to their consumers', () => {
+    expect(select(['apps/browser-runner/render.mjs'])).toEqual(plan([]));
+    for (const path of [
+      'apps/web/src/shared/http/eden.ts',
+      'apps/web/src/app/api/[...path]/route.ts',
+      'apps/web/src/shared/session/identity.ts',
+    ])
+      expect(select([path])).toEqual(plan(['web'], 'none', true));
+    for (const paths of [
+      [apiSource, runtimeTest],
+      [runtimeTest, apiSource],
+    ])
+      expect(select(paths).runtime).toBe(true);
+    expect(select(['apps/api/test/contracts.test.ts']).runtime).toBe('contracts');
   });
 
   it('does not schedule heavy work for documentation or documentation renames', () => {
@@ -285,7 +304,8 @@ function context(repo: string, base: string, head: string, prior: string) {
       (lane) => `Check ${lane === 'web' ? 'Web' : lane === 'api' ? 'API' : lane}`,
     ),
     database: ['Verify PostgreSQL'],
-    integration: ['Verify production runtime'],
+    history: ['Verify historical upgrades'],
+    runtime: ['Verify production runtime'],
   };
   return {
     cwd: repo,

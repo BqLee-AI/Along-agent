@@ -72,6 +72,12 @@ const env = { ...process.env, OPENSPEC_TELEMETRY: '0' };
 // Tooling's database helpers must skip even on a developer host with a database URL.
 if (lane === 'tooling') delete env.DATABASE_URL;
 for (const args of lanes[lane]) {
+  if (
+    env.CI_CHECK_INPUTS_BUILT === '1' &&
+    args[0] === 'run' &&
+    ['build:api', 'build:packages'].includes(args[1])
+  )
+    continue;
   console.log(`\n[checks:${lane}] bun ${args.join(' ')}`);
   const result = spawnSync(process.execPath, ['--no-env-file', ...args], {
     cwd: root,

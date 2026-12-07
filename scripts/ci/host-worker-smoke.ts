@@ -9,7 +9,7 @@ import { hostSmokeCommand } from './host-smoke-fixtures.js';
 const database = await createIntegrationDatabase();
 const workers: ReturnType<typeof Bun.spawn>[] = [];
 async function createReminder() {
-  const seed = await seedApproval(database.pool, { fireInHours: 0.013 });
+  const seed = await seedApproval(database.pool, { fireInHours: 15 / 3600 });
   const { detail } = await getApprovalDetail(database, seed.ownerId, seed.id);
   const created = await confirmApproval(database, seed.ownerId, seed.id, {
     presentation_hash: seed.presentationHash,

@@ -93,7 +93,7 @@
       "status": "enforced",
       "scope": "compose smoke on fresh volume",
       "enforced_by": {
-        "job": "integration",
+        "job": "runtime",
         "evidence": ["scripts/ci/compose-smoke.sh", "infra/compose/ci.yaml"]
       }
     },
@@ -106,7 +106,7 @@
         "scope": "other external tool/connector seams; real-provider task quality, arbitrary crash recovery and generic external exactly-once"
       },
       "enforced_by": {
-        "job": "integration",
+        "job": "runtime",
         "evidence": [
           "scripts/ci/runtime.sh",
           "scripts/ci/contracts.sh",
