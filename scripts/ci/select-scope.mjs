@@ -340,13 +340,29 @@ export async function applyReuse(plan, candidates, context) {
 async function selectPlan() {
   try {
     const eventName = process.env.GITHUB_EVENT_NAME;
-    if (!['pull_request', 'push'].includes(eventName)) return fullPlan();
+    if (!['pull_request', 'push'].includes(eventName)) return { ...fullPlan(), browser: true };
     const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
     const base = eventName === 'pull_request' ? event.pull_request?.base?.sha : event.before;
     const head = eventName === 'pull_request' ? event.pull_request?.head?.sha : 'HEAD';
-    if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(base ?? '') || !head) return fullPlan();
+    if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(base ?? '') || !head)
+      return { ...fullPlan(), browser: true };
     ensureCommit(base);
-    const plan = classifyChanges(changesBetween(base, 'HEAD'), readRuntimeTests('HEAD'));
+    const changes = changesBetween(base, 'HEAD');
+    const plan = {
+      ...classifyChanges(changes, readRuntimeTests('HEAD')),
+      browser:
+        !changes.length ||
+        changes.some(
+          ({ path }) =>
+            path.startsWith('apps/browser-runner/') ||
+            [
+              '.github/workflows/browser-runner.yml',
+              '.github/workflows/ci.yml',
+              'scripts/ci/select-scope.mjs',
+              'infra/compose/compose.yaml',
+            ].includes(path),
+        ),
+    };
     if (eventName !== 'pull_request' || !process.env.GH_TOKEN) return plan;
     const context = {
       base,
@@ -369,7 +385,7 @@ async function selectPlan() {
     }
   } catch (error) {
     console.log(`Running all checks: ${error.message}`);
-    return fullPlan();
+    return { ...fullPlan(), browser: true };
   }
 }
 

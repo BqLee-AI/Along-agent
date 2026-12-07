@@ -269,7 +269,29 @@ describe('CI event entry point', () => {
         });
         const output = readFileSync(outputPath, 'utf8').trim();
         expect(output.startsWith('plan=')).toBe(true);
-        expect(JSON.parse(output.slice('plan='.length))).toEqual(item.expected);
+        expect(JSON.parse(output.slice('plan='.length))).toEqual({
+          ...item.expected,
+          browser: item.expected === all,
+        });
+      }
+      commit(repo, { 'apps/browser-runner/render.mjs': 'browser change\n' });
+      for (const item of cases.slice(0, 2)) {
+        writeFileSync(eventPath, JSON.stringify(item.event));
+        writeFileSync(outputPath, '');
+        execFileSync(process.execPath, [script], {
+          cwd: repo,
+          env: {
+            ...process.env,
+            GH_TOKEN: '',
+            GITHUB_EVENT_NAME: item.name,
+            GITHUB_EVENT_PATH: eventPath,
+            GITHUB_OUTPUT: outputPath,
+            GITHUB_STEP_SUMMARY: '',
+          },
+        });
+        expect(
+          JSON.parse(readFileSync(outputPath, 'utf8').trim().slice('plan='.length)).browser,
+        ).toBe(true);
       }
     });
   });

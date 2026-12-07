@@ -144,9 +144,14 @@ jobs:
           RUNTIME_SCOPE: ${{ fromJSON(needs.plan.outputs.plan).runtime == 'contracts' && 'contracts' || 'all' }}
         run: bash scripts/ci/runtime.sh "$RUNTIME_SCOPE"
 
+  browser:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.plan).browser
+    uses: ./.github/workflows/browser-runner.yml
+
   # Existing branch rules require this status. Include each independent heavy lane.
   integration:
-    needs: [plan, runtime, database, history]
+    needs: [plan, runtime, database, history, browser]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     steps:
@@ -157,11 +162,14 @@ jobs:
           DATABASE: ${{ needs.database.result }}
           HISTORY: ${{ needs.history.result }}
           RUNTIME: ${{ needs.runtime.result }}
+          BROWSER: ${{ needs.browser.result }}
         run: |
           test "$PLAN_RESULT" = success
-          jq -e --arg db "$DATABASE" --arg history "$HISTORY" --arg runtime "$RUNTIME" '
+          jq -e --arg db "$DATABASE" --arg history "$HISTORY" --arg runtime "$RUNTIME" --arg browser "$BROWSER" '
             def expected($needed): if $needed then "success" else "skipped" end;
             $db == expected(.database.mode != "none") and
             $history == expected(.database.mode == "full") and
+            (.browser | type) == "boolean" and
+            $browser == expected(.browser) and
             $runtime == expected(.runtime != false)
           ' <<< "$PLAN"
