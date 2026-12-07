@@ -6,6 +6,7 @@ import {
   HarnessContextMeasurementSchema,
   HarnessR3SnapshotSchema,
 } from '@along/contracts';
+import { assertWritableHistory } from '../../db/legacy-history.js';
 import { withTransaction } from '../../db/transaction.js';
 import {
   ApplicationError,
@@ -106,6 +107,7 @@ export async function requestRuntimeCompactPause(
     };
     const replay = await readReplay();
     if (replay) return replay;
+    assertWritableHistory(locked.readOnly);
     if (
       !deps.runDriver ||
       locked.run.execution !== 'harness' ||
@@ -229,6 +231,7 @@ export async function continueRuntimeCompact(
     conversationId,
     runId,
     async (client, locked) => {
+      assertWritableHistory(locked.readOnly);
       if (
         locked.run.frozen_context?.execution_profile !== 'compact-memory/1' ||
         locked.run.status !== 'paused'

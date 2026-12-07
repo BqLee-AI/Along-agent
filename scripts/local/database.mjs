@@ -6,6 +6,8 @@ import pg from 'pg';
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const LEASE = [1095520078, 67];
 const BASELINE = '0016';
+const BOT_CUTOVER = '0042';
+const LEGACY_HISTORY_CONVERGENCE = '0057';
 
 export class DeploymentDatabaseError extends Error {
   constructor(code) {
@@ -441,6 +443,7 @@ export class DeploymentDatabase {
         this.#lease = false;
         fail('connection_lost');
       }
+      if (error.code === 'P0042') fail('legacy_history_owner_missing');
       fail('database_operation_failed');
     }
   }
@@ -529,6 +532,32 @@ export class DeploymentDatabase {
     });
     await this.assertNoOtherClients();
     return inventory;
+  }
+  async blockingWaitingRuns(runIds, { beforeLegacyCutover = false } = {}) {
+    if (!runIds.length) return [];
+    return this.#readOnly(async () => {
+      if (
+        !beforeLegacyCutover &&
+        !(await this.#query("SELECT to_regclass('public.legacy_history_bots') AS marker")).rows[0]
+          .marker
+      )
+        return runIds;
+      // A wait is exempted only by the exact owner/conversation/run
+      // association. All unrecognized references retain the original block.
+      const archived = await this.#query(
+        `SELECT r.id FROM agent_runs r
+         JOIN conversations c ON (c.id,c.owner_id) = (r.conversation_id,r.owner_id)
+         ${
+           beforeLegacyCutover
+             ? 'JOIN users u ON u.id=c.owner_id'
+             : "JOIN legacy_history_bots b ON (b.owner_id,b.bot_id) = (c.owner_id,c.bot_id) AND c.status='closed'"
+         }
+         WHERE r.id=ANY($1::uuid[]) AND r.status='suspended_approval'`,
+        [runIds],
+      );
+      const archivedIds = new Set(archived.rows.map((row) => row.id));
+      return runIds.filter((id) => !archivedIds.has(id));
+    });
   }
   async #loadMigrations() {
     try {
@@ -693,8 +722,13 @@ export class DeploymentDatabase {
         await this.#verifyBaseline(last, effective, Boolean(legacy));
         for (const migration of effective.filter((m) => m.version > last)) {
           if (legacy && migration.version === '0026') continue;
-          if (await this.#hasManifestObjects(migration.verify))
+          if (!(await this.#hasManifestObjects(migration.verify))) continue;
+          if (migration.version !== LEGACY_HISTORY_CONVERGENCE || last < BOT_CUTOVER)
             fail('baseline_unstamped_migration_objects');
+          // The alternate cutover commits the marker together with 0042. Do
+          // not allow other unstamped objects or a malformed early marker.
+          await this.#verifyAdditional(migration.verify);
+          await this.#verifyLegacyHistory();
         }
         const applied = effective.filter((m) => m.version > BASELINE && m.version <= last);
         for (const [index, migration] of applied.entries()) {
@@ -723,6 +757,7 @@ export class DeploymentDatabase {
             ),
           );
           await this.#verifyAdditional({ ...migration.verify, columns, constraints }, later);
+          if (migration.version === LEGACY_HISTORY_CONVERGENCE) await this.#verifyLegacyHistory();
         }
       } catch (error) {
         if (this.#lost) throw error;
@@ -963,6 +998,16 @@ export class DeploymentDatabase {
         fail('baseline_additional_indexes_mismatch');
     }
   }
+  async #verifyLegacyHistory() {
+    const result = await this.#query(`SELECT EXISTS (
+        SELECT FROM legacy_history_bots b
+        WHERE NOT EXISTS (SELECT FROM users u WHERE u.id=b.owner_id)
+          OR NOT EXISTS (SELECT FROM conversations c WHERE (c.owner_id,c.bot_id)=(b.owner_id,b.bot_id))
+          OR EXISTS (SELECT FROM conversations c WHERE (c.owner_id,c.bot_id)=(b.owner_id,b.bot_id)
+            AND c.status <> 'closed')
+      ) AS invalid`);
+    if (result.rows[0].invalid) fail('baseline_legacy_history_mismatch');
+  }
   async #verifyBaseline(version, migrations = this.#migrations, legacy = false) {
     const columns = (
       await this.#query(`SELECT c.relname AS table_name,a.attname AS name,t.typname AS type,a.attnotnull AS required,
@@ -1161,11 +1206,25 @@ export class DeploymentDatabase {
       fail('initialized_schema_not_verified');
     return result;
   }
-  async upgrade() {
+  async upgrade({ preserveLegacyHistory = false } = {}) {
     const state = await this.classify();
     if (state.kind !== 'supported') fail('unsupported_upgrade_source');
     for (const migration of this.#migrations.filter((m) => m.version > state.version)) {
-      await this.#apply(migration);
+      if (
+        preserveLegacyHistory &&
+        migration.version === BOT_CUTOVER &&
+        this.targetVersion >= LEGACY_HISTORY_CONVERGENCE &&
+        (await this.#query('SELECT EXISTS (SELECT FROM conversations) AS present')).rows[0].present
+      ) {
+        await this.assertNoOtherClients();
+        const sql = await readFile(
+          path.join(this.verificationDirectory, '..', 'preserve-legacy-history-0042.sql'),
+          'utf8',
+        );
+        await this.#apply({ ...migration, sql });
+      } else {
+        await this.#apply(migration);
+      }
       const result = await this.classify();
       if (result.kind !== 'supported' || result.version !== migration.version)
         fail('committed_migration_not_verified');
@@ -1185,7 +1244,7 @@ export class DeploymentDatabase {
         ).rows;
         if (rows.length !== 1) fail('migration_ledger_not_committed');
       }
-    } catch {
+    } catch (error) {
       if (!this.#lost) {
         try {
           await this.#query('ROLLBACK');
@@ -1194,6 +1253,8 @@ export class DeploymentDatabase {
         }
       }
       if (this.#lost) fail('migration_connection_lost_reconcile_before_retry');
+      if (error instanceof DeploymentDatabaseError && error.code === 'legacy_history_owner_missing')
+        throw error;
       fail('migration_failed_reconcile_before_retry');
     }
   }

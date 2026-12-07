@@ -320,7 +320,7 @@ maybe('Run ownership PostgreSQL session', () => {
       sockets.add(upstream);
       let blocked = false;
       inbound.on('data', (chunk) => {
-        if (!trapped && chunk.includes(Buffer.from('SELECT id,owner_id,conversation_id'))) {
+        if (!trapped && chunk.includes(Buffer.from('SELECT r.id,r.owner_id,r.conversation_id'))) {
           trapped = true;
           blocked = true;
         }
@@ -455,7 +455,7 @@ maybe('Run ownership PostgreSQL session', () => {
       sockets.add(upstream);
       let blocked = false;
       inbound.on('data', (chunk) => {
-        if (chunk.includes(Buffer.from('SELECT id,owner_id,conversation_id'))) {
+        if (chunk.includes(Buffer.from('SELECT r.id,r.owner_id,r.conversation_id'))) {
           blocked = true;
           trapped.resolve();
         }

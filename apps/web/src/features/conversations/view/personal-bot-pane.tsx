@@ -310,7 +310,7 @@ export default function PersonalBotPane({
           </section>
         </>
       )}
-      {bot && editor === bot.id ? (
+      {bot && !bot.read_only && editor === bot.id ? (
         <PersonalBotSettings
           key={`settings:${bot.id}`}
           bot={bot}
@@ -342,15 +342,17 @@ function BotHeader({
             <h1 className="min-w-0 truncate text-sm font-semibold" title={bot.config.name}>
               {bot.config.name}
             </h1>
-            <button
-              type="button"
-              className={`${actionClass} shrink-0`}
-              title="编辑 Bot"
-              onClick={onEditBot}
-            >
-              <Pencil className="size-3.5" aria-hidden="true" />
-              编辑 Bot
-            </button>
+            {!bot.read_only && onEditBot ? (
+              <button
+                type="button"
+                className={`${actionClass} shrink-0`}
+                title="编辑 Bot"
+                onClick={onEditBot}
+              >
+                <Pencil className="size-3.5" aria-hidden="true" />
+                编辑 Bot
+              </button>
+            ) : null}
           </>
         ) : null}
       </div>
@@ -398,7 +400,7 @@ function BotConversations({
   useEffect(() => () => request.current?.abort(), []);
 
   async function create() {
-    if (request.current) return;
+    if (bot.read_only || request.current) return;
     const controller = new AbortController();
     request.current = controller;
     setCreating(true);
@@ -429,14 +431,14 @@ function BotConversations({
           <div className={sidebar ? 'contents lg:hidden' : 'contents'}>
             <ConversationHistory history={history} />
           </div>
-          {conversationId && (
+          {conversationId && !bot.read_only && (
             <ConversationFollowups
               key={conversationId}
               conversationId={conversationId}
               triggerClass={actionClass}
             />
           )}
-          {conversationId ? (
+          {conversationId && !bot.read_only ? (
             <button
               type="button"
               className={actionClass}
@@ -487,17 +489,21 @@ function BotConversations({
                 {bot.config.introduction}
               </p>
             ) : null}
-            <div>
-              <Button
-                type="button"
-                color="primary"
-                disabled={creating}
-                onClick={() => void create()}
-              >
-                <Plus className="size-4" aria-hidden="true" />
-                {creating ? '正在创建对话…' : '新对话'}
-              </Button>
-            </div>
+            {bot.read_only ? (
+              <p className="text-sm text-secondary-foreground">请从会话历史中选择要查看的会话。</p>
+            ) : (
+              <div>
+                <Button
+                  type="button"
+                  color="primary"
+                  disabled={creating}
+                  onClick={() => void create()}
+                >
+                  <Plus className="size-4" aria-hidden="true" />
+                  {creating ? '正在创建对话…' : '新对话'}
+                </Button>
+              </div>
+            )}
           </div>
         </section>
       )}

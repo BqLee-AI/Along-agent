@@ -11,6 +11,7 @@ interface InboxEvent {
   payload_hash: string;
   run_id: string | null;
   rejected_at: Date | null;
+  read_only: boolean;
 }
 
 export async function readChatEventHash(client: Queryable, ownerId: string, runId: string) {
@@ -39,8 +40,12 @@ export async function insertChatEvent(
 
 export async function findDueEvent(client: Queryable, eventId: string, lock = false) {
   const { rows } = await client.query<InboxEvent>(
-    `SELECT id,owner_id,conversation_id,source_key,payload_hash,run_id,rejected_at
-      FROM agent_event_inbox WHERE id=$1 AND source='followup' ${lock ? 'FOR UPDATE' : ''}`,
+    `SELECT e.id,e.owner_id,e.conversation_id,e.source_key,e.payload_hash,e.run_id,e.rejected_at,
+            h.bot_id IS NOT NULL AS read_only
+      FROM agent_event_inbox e
+      JOIN conversations c ON c.id=e.conversation_id AND c.owner_id=e.owner_id
+      LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
+      WHERE e.id=$1 AND e.source='followup' ${lock ? 'FOR UPDATE OF e' : ''}`,
     [eventId],
   );
   return rows[0];

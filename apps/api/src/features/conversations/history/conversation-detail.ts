@@ -11,6 +11,7 @@ import { requireHistoryRun } from './history-repository.js';
 export interface ConversationDetail {
   conversation_id: string;
   status: string;
+  read_only?: true;
   confirmed_timezone_id: string | null;
   anchor_received_at_utc: string | null;
   events: ThreadEvent[];
@@ -46,6 +47,7 @@ export async function getConversationDetail(
   return {
     conversation_id: conversation.id,
     status: conversation.status,
+    ...(conversation.read_only ? { read_only: true } : {}),
     confirmed_timezone_id: conversation.confirmed_timezone_id,
     anchor_received_at_utc: conversation.anchor_received_at_utc?.toISOString() ?? null,
     events,

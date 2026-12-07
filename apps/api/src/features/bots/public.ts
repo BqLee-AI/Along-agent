@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
+import { assertWritableHistory } from '../../db/legacy-history.js';
 import { withClient, withTransaction } from '../../db/transaction.js';
 import { forbidden, notFound, stateConflict } from '../../platform/errors.js';
 import { isActiveOwner, lockViewerAccess, type Actor } from '../identity/public.js';
@@ -8,6 +9,12 @@ import { getWorkspaceGrant, WorkspaceDeniedError } from '../workspaces/public.js
 import type { PersonalBot, PersonalBotConfig } from './schemas.js';
 
 export type { PersonalBot, PersonalBotConfig } from './schemas.js';
+
+type BotRow = Omit<PersonalBot, 'read_only'> & { read_only: boolean };
+
+function botView({ read_only, ...bot }: BotRow): PersonalBot {
+  return read_only ? { ...bot, read_only: true } : bot;
+}
 
 /** Hold the complete revision against config changes through the caller's transaction. */
 export async function lockPersonalBot(
@@ -34,22 +41,29 @@ export async function listPersonalBots(
   return withClient(pool, async (client) => {
     if (!(await isActiveOwner(client, ownerId))) throw forbidden('owner authorization revoked');
     if (!page) {
-      const { rows } = await client.query<PersonalBot>(
-        `SELECT id, revision, config - 'avatar' AS config
-         FROM personal_bots WHERE owner_id=$1 ORDER BY id`,
+      const { rows } = await client.query<BotRow>(
+        `SELECT b.id, b.revision, b.config - 'avatar' AS config, h.bot_id IS NOT NULL AS read_only
+         FROM personal_bots b
+         LEFT JOIN legacy_history_bots h ON h.owner_id=b.owner_id AND h.bot_id=b.id
+         WHERE b.owner_id=$1 ORDER BY b.id`,
         [ownerId],
       );
-      return { items: rows };
+      return { items: rows.map(botView) };
     }
-    const { rows } = await client.query<PersonalBot>(
-      `SELECT id, revision, config FROM personal_bots
-       WHERE owner_id=$1 AND ($2::uuid IS NULL OR id>$2::uuid)
-       ORDER BY id LIMIT $3`,
+    const { rows } = await client.query<BotRow>(
+      `SELECT b.id, b.revision, b.config, h.bot_id IS NOT NULL AS read_only
+       FROM personal_bots b
+       LEFT JOIN legacy_history_bots h ON h.owner_id=b.owner_id AND h.bot_id=b.id
+       WHERE b.owner_id=$1 AND ($2::uuid IS NULL OR b.id>$2::uuid)
+       ORDER BY b.id LIMIT $3`,
       [ownerId, page.cursor ?? null, botPageSize + 1],
     );
     const hasMore = rows.length > botPageSize;
     if (hasMore) rows.pop();
-    return { items: rows, ...(hasMore ? { next_cursor: rows[rows.length - 1]!.id } : {}) };
+    return {
+      items: rows.map(botView),
+      ...(hasMore ? { next_cursor: rows[rows.length - 1]!.id } : {}),
+    };
   });
 }
 
@@ -60,12 +74,15 @@ export async function getPersonalBot(
 ): Promise<PersonalBot> {
   return withClient(pool, async (client) => {
     if (!(await isActiveOwner(client, ownerId))) throw forbidden('owner authorization revoked');
-    const { rows } = await client.query<PersonalBot>(
-      'SELECT id, revision, config FROM personal_bots WHERE owner_id=$1 AND id=$2',
+    const { rows } = await client.query<BotRow>(
+      `SELECT b.id, b.revision, b.config, h.bot_id IS NOT NULL AS read_only
+       FROM personal_bots b
+       LEFT JOIN legacy_history_bots h ON h.owner_id=b.owner_id AND h.bot_id=b.id
+       WHERE b.owner_id=$1 AND b.id=$2`,
       [ownerId, botId],
     );
     if (!rows[0]) throw notFound('Bot not found');
-    return rows[0];
+    return botView(rows[0]);
   });
 }
 
@@ -88,6 +105,18 @@ export async function requirePersonalBot(
     botId,
   ]);
   if (!result.rowCount) throw notFound('Bot not found');
+}
+
+export async function assertWritableBot(
+  db: Pick<PoolClient, 'query'>,
+  ownerId: string,
+  botId: string,
+): Promise<void> {
+  const result = await db.query(
+    'SELECT 1 FROM legacy_history_bots WHERE owner_id=$1 AND bot_id=$2',
+    [ownerId, botId],
+  );
+  assertWritableHistory(!!result.rowCount);
 }
 
 async function validateConfigGrants(
@@ -136,6 +165,7 @@ export async function updatePersonalBot(
       [actor.ownerId, botId],
     );
     if (!current.rows[0]) throw notFound('Bot not found');
+    await assertWritableBot(client, actor.ownerId, botId);
     if (current.rows[0].revision !== revision) throw stateConflict('Bot revision is stale');
     await validateConfigGrants(client, actor.ownerId, config);
     await validateAssignedSkills(

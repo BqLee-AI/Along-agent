@@ -12,7 +12,8 @@ const usage = `本机生命周期（Bun 1.4.2 / Windows + Docker Linux x64）
   bun --no-env-file run local:init --adopt [--config <私有 JSON>]
   bun --no-env-file run local:start [--config <私有 JSON>]
   bun --no-env-file run local:stop [--config <私有 JSON>]
-  bun --no-env-file run local:upgrade [--stop-waiting] [--config <私有 JSON>]
+  bun --no-env-file run local:upgrade [--preserve-legacy-history | --stop-waiting] [--config <私有 JSON>]
+  --preserve-legacy-history：将升级前的会话按原账户保留为只读历史
   --stop-waiting：在交互终端选择并确认停止一个无法适配的等待，再前向升级
   bun --no-env-file run local:account [--admit | --workspace | --reset-password] [--config <私有 JSON>]
   --admit：明确选择原普通用户并验证/设置本人凭证后准入，不绑定管理员
@@ -34,6 +35,7 @@ function options(args) {
     mode: null,
     operation: 'administrator',
     stopWaiting: false,
+    preserveLegacyHistory: false,
     file: null,
     help: false,
   };
@@ -47,6 +49,12 @@ function options(args) {
     else if (flag === '--stop-waiting' && action === 'upgrade' && !value.stopWaiting)
       value.stopWaiting = true;
     else if (
+      flag === '--preserve-legacy-history' &&
+      action === 'upgrade' &&
+      !value.preserveLegacyHistory
+    )
+      value.preserveLegacyHistory = true;
+    else if (
       ['--admit', '--workspace', '--reset-password'].includes(flag) &&
       value.operation === 'administrator' &&
       action === 'account'
@@ -54,6 +62,7 @@ function options(args) {
       value.operation = flag.slice(2);
     else throw failure('ARGUMENT_INVALID');
   }
+  if (value.stopWaiting && value.preserveLegacyHistory) throw failure('ARGUMENT_INVALID');
   return value;
 }
 
@@ -197,6 +206,8 @@ const explanations = {
   WAITING_STOP_RECEIPT_INVALID: '未能确认停止回执；保持停写并读取原 Run 状态，不重复提交。',
   DATABASE_UNSUPPORTED:
     '数据库不是完整受支持基线；先备份并人工核对，不猜版本、stamp、重放全量或清库。',
+  LEGACY_HISTORY_OWNER_MISSING:
+    '存在没有对应原账户的旧会话。保持停写，在隔离备份中核对会话归属后重试。',
   CONFIG_LOCATION_INVALID: '配置必须位于 checkout 外的专用私有目录，不能把秘密放入代码仓库。',
   CONFIG_RELOAD_REQUIRED:
     '已运行服务的固定地址与配置不同；先 local:stop，再按明确的新配置启动，不在线改绑或抢端口。',
@@ -285,7 +296,9 @@ try {
         }
         result = await actions[request.action](
           file,
-          request.action === 'upgrade' ? { stopWaiting: io } : initialInput,
+          request.action === 'upgrade'
+            ? { stopWaiting: io, preserveLegacyHistory: request.preserveLegacyHistory }
+            : initialInput,
         );
       } finally {
         io?.close();

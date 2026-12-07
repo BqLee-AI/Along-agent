@@ -2,6 +2,7 @@ import { workspaceGrantSchema, type RunView } from '@along/contracts';
 import { randomUUID } from 'node:crypto';
 import { ZodError } from 'zod';
 import type { PoolClient } from 'pg';
+import { assertWritableHistory } from '../../db/legacy-history.js';
 import {
   ApplicationError,
   forbidden,
@@ -225,6 +226,9 @@ export async function cancelConversationRun(
       ).rows[0];
       if (previous && (previous.run_id !== runId || previous.reason !== reason))
         throw stateConflict('cancel idempotency key conflict');
+      // The archived replay must stop before cancellation touches pauses or Run state.
+      if (previous && locked.readOnly) return viewOf(client, locked, !!deps.modelTransport);
+      assertWritableHistory(locked.readOnly);
       if (!previous)
         await client.query(
           'INSERT INTO harness_cancellations(owner_id,idempotency_key,run_id,reason) VALUES($1,$2,$3,$4)',

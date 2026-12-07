@@ -78,6 +78,7 @@ export async function withLatest<T>(
           { ownerId, conversationId, runId, attemptId },
           false,
           authorize,
+          'read-or-replay',
         );
         return action(client, locked);
       });

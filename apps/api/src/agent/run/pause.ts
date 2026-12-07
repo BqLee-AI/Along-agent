@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { HarnessPauseSnapshotSchema, HarnessR3SnapshotSchema } from '@along/contracts';
+import { assertWritableHistory } from '../../db/legacy-history.js';
 import { ApplicationError, stateConflict, validationError } from '../../platform/errors.js';
 import { validateWorkspaceGrant } from '../../features/workspaces/public.js';
 import type { ConversationDeps, StartResult } from '../execution/contracts.js';
@@ -58,6 +59,7 @@ export async function requestConversationPause(
         throw stateConflict('pause idempotency key conflict');
       return { status: prior.state as 'pending' | 'paused', pause_id: prior.id };
     }
+    assertWritableHistory(locked.readOnly);
     if (
       locked.run.execution !== 'harness' ||
       !['pause/1', 'pause-memory/1', 'compact-memory/1'].includes(

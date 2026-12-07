@@ -41,6 +41,7 @@ export async function admitDueFollowup(
   if (!observed) return { kind: 'missing' };
   if (observed.run_id) return { kind: 'handed_off', runId: observed.run_id };
   if (observed.rejected_at) return { kind: 'rejected' };
+  if (observed.read_only) return { kind: 'rejected' };
   const { harness, runDriver } = deps;
   if (!harness || !runDriver || !deps.modelTransport) return { kind: 'pending' };
 
@@ -81,6 +82,7 @@ export async function admitDueFollowup(
       if (!event) return { kind: 'missing' };
       if (event.run_id) return { kind: 'handed_off', runId: event.run_id };
       if (event.rejected_at) return { kind: 'rejected' };
+      if (event.read_only) return { kind: 'rejected' };
       const reject = async (reason: string): Promise<AdmissionDecision> => {
         await rejectEvent(client, eventId, reason);
         return { kind: 'rejected' };

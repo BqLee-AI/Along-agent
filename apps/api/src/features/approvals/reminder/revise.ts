@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import { assertWritableConversation } from '../../../db/legacy-history.js';
 import { withClient, withTransaction } from '../../../db/transaction.js';
 import {
   approvalExpired,
@@ -113,22 +114,26 @@ export async function reviseApproval(
   const hash = revisionRequestHash(targetId, input);
 
   // Read-only security boundary, including replay. Never expire another owner.
-  const existing = await withClient(pool, async (client) => {
+  const { existing, conversationId } = await withClient(pool, async (client) => {
     const lookup = await getApproval(client, ownerId, targetId);
     if (!lookup.found) throw notFound('approval not found');
     if (lookup.forbidden) throw forbidden('approval not found');
-    return readRequest(client, ownerId, input.idempotency_key);
+    return {
+      existing: await readRequest(client, ownerId, input.idempotency_key),
+      conversationId: lookup.row.conversation_id,
+    };
   });
   if (existing) {
     matchRequest(existing, targetId, hash);
     if (existing.successor_approval_id) return resultOf(existing, true);
-  } else {
-    // Current actual rules must be available before accepting a new reservation.
-    requireContext(deps.timeContext);
   }
 
   // This COMMIT is the acceptance point, independent of the replacement txn.
   await withTransaction(pool, async (client) => {
+    // Reject before reserving a key or checking current time rules. A complete
+    // reservation can still replay through the read path above.
+    await assertWritableConversation(client, ownerId, conversationId);
+    if (!existing) requireContext(deps.timeContext);
     await client.query(
       `INSERT INTO approval_revision_requests
          (owner_id, idempotency_key, target_approval_id, request_hash, anchor_received_at_utc)
@@ -152,6 +157,7 @@ export async function reviseApproval(
       const row = await getApprovalForUpdate(client, targetId);
       if (!row) throw notFound('approval not found');
       if (row.owner_id !== ownerId) throw forbidden('approval not found');
+      await assertWritableConversation(client, ownerId, row.conversation_id);
       if (row.kind !== 'create_task')
         throw stateConflict('only create_task approvals can be revised');
       if (row.state === 'superseded')

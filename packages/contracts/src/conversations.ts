@@ -21,6 +21,8 @@ const limit = z
   .pipe(z.number().int().min(1).max(50));
 const pageQuery = { cursor: cursor.optional(), limit };
 
+export const ReadOnlyHistorySchema = z.literal(true).optional();
+
 export const ConversationListQuerySchema = z.object(pageQuery).strict();
 export const ConversationMessagesQuerySchema = z.object(pageQuery).strict();
 export const ConversationRunsQuerySchema = z

@@ -222,12 +222,14 @@ export class RunDriver {
         owner_id: string;
         conversation_id: string;
       }>(
-        `SELECT id,owner_id,conversation_id FROM agent_runs r
-         WHERE r.frozen_context->>'execution_lifecycle'='server-owned'
+        `SELECT r.id,r.owner_id,r.conversation_id FROM agent_runs r
+         JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
+         LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
+         WHERE h.bot_id IS NULL AND r.frozen_context->>'execution_lifecycle'='server-owned'
            AND (r.status='running' OR (r.status='paused' AND EXISTS (
              SELECT 1 FROM harness_pauses p WHERE p.run_id=r.id AND p.state='paused' AND p.reason='runtime'
-           ))) AND ($1::uuid IS NULL OR id > $1::uuid)
-         ORDER BY id LIMIT 32`,
+           ))) AND ($1::uuid IS NULL OR r.id > $1::uuid)
+         ORDER BY r.id LIMIT 32`,
         [this.scanAfter],
       );
       this.scanAfter = candidates.rows.length === 32 ? candidates.rows[31]!.id : null;

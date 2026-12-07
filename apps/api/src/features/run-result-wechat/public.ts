@@ -66,7 +66,10 @@ async function deliver(
     } = await client.query<{ binding_id: string; bot_name: string; conversation_id: string }>(
       `SELECT d.binding_id,d.bot_name,r.conversation_id
        FROM bot_run_wechat_deliveries d JOIN agent_runs r ON (r.id,r.owner_id)=(d.run_id,d.owner_id)
+       JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
+       LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
        WHERE d.run_id=$1 AND d.owner_id=$2 AND d.status='pending' AND ${terminalRun}
+         AND h.bot_id IS NULL
        FOR UPDATE OF d SKIP LOCKED`,
       [runId, ownerId],
     );
@@ -122,13 +125,19 @@ export async function runBotResultWechatTick(
   send = sendWechat,
 ): Promise<void> {
   await pool.query(
-    `UPDATE bot_run_wechat_deliveries SET status='unknown'
-     WHERE status='sending' AND permitted_at < clock_timestamp()-interval '5 minutes'`,
+    `UPDATE bot_run_wechat_deliveries d SET status='unknown'
+     FROM agent_runs r
+     JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
+     LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
+     WHERE r.id=d.run_id AND r.owner_id=d.owner_id AND h.bot_id IS NULL
+       AND d.status='sending' AND d.permitted_at < clock_timestamp()-interval '5 minutes'`,
   );
   const { rows } = await pool.query<RunKey>(
     `SELECT d.owner_id AS "ownerId",d.run_id AS "runId"
      FROM bot_run_wechat_deliveries d JOIN agent_runs r ON (r.id,r.owner_id)=(d.run_id,d.owner_id)
-     WHERE d.status='pending' AND ${terminalRun}
+     JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
+     LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
+     WHERE d.status='pending' AND ${terminalRun} AND h.bot_id IS NULL
      ORDER BY d.requested_at,d.run_id LIMIT 4`,
   );
   // Bound concurrent sends so one tick fits the host's request window.

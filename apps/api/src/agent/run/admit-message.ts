@@ -6,6 +6,7 @@ import {
 import { browserLinks } from '../tools/browser-links.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
+import { assertWritableHistory } from '../../db/legacy-history.js';
 import {
   CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT,
   chatMessageLimit,
@@ -233,6 +234,10 @@ export async function startConversationRun(
       ]);
       const existing = await findIdempotency(client, ownerId, key);
       if (existing) return replayOf(client, existing);
+      const conversation = await getConversation(client, input.conversation_id);
+      if (!conversation) throw notFound('conversation not found');
+      if (conversation.owner_id !== ownerId) throw forbidden('conversation not found');
+      assertWritableHistory(conversation.read_only);
       if (serverOwnedEligible && !ownership)
         throw stateConflict('server-owned execution capacity unavailable');
       if (ownership) await ownership.assert(client, candidateRunId);
@@ -241,9 +246,6 @@ export async function startConversationRun(
       // Model selection and idle control admission share owner -> conversation
       // lock order; resolveSelection reuses this transaction-scoped lock.
       if (execution === 'harness') await lockOwner(client, ownerId);
-      const conversation = await getConversation(client, input.conversation_id);
-      if (!conversation) throw notFound('conversation not found');
-      if (conversation.owner_id !== ownerId) throw forbidden('conversation not found');
       const bot = await lockPersonalBot(client, ownerId, conversation.bot_id);
       if (!bot) throw notFound('Bot not found');
       if (input.skill && !bot.config.skill_ids?.includes(input.skill.id))

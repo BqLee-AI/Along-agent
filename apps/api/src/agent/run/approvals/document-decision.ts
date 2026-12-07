@@ -79,7 +79,7 @@ async function decideDocumentApproval(
     ownerId,
     approvalId,
     action,
-    canAuthorize,
+    { canAuthorize, readOnly: authority.readOnly },
     body,
   );
   if (action === 'reject' && !result.duplicate) {
