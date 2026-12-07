@@ -2,32 +2,32 @@
 
 ## Purpose
 
-规定仓颉唯一 Harness 与 TS 可信运行权威之间的身份、调用、生命周期、批准等待、有限恢复及事件投影合同。真实边界与副作用验收不替代真实模型供应商、完整 R1 或任意崩溃恢复证明。
+规定 Bun 宿主、TypeScript Harness 与服务端可信运行边界之间的身份、调用、生命周期、批准等待、有限恢复及事件投影合同。
 
 ## Requirements
 
 ### Requirement: 明确执行归属与可信运行资格
 
-系统 SHALL 明确区分既有确定性业务与仓颉执行，并将选择冻结到 Run。仓颉工具请求不能自报 owner、权限或执行资格；TS 从可信进程绑定与持久化恢复实际身份、工具范围、当前 attempt 和取消状态。接口及数据见 `docs/api/conversations/conversations_routes.md` §1–§3 与 `docs/schema/conversation-and-runs-schema.md`，长期职责见 `docs/design/09-agent-runtime-and-checkpoint.md` §1–§2。
+系统 SHALL 明确区分确定性业务与 Harness 执行，并将选择冻结到 Run。工具请求不能自报 owner、权限或执行资格。可信运行边界从会话绑定与持久化事实恢复实际身份、工具范围、当前 attempt 和取消状态。长期职责见 `docs/design/09-agent-runtime-and-checkpoint.md` §1–§2。
 
 #### Scenario: I1 伪造权限或借用调用
 
-- **WHEN** 仓颉帧携带 owner/allowlist 等额外授权字段，或借用其他 owner/Run 的调用引用
+- **WHEN** 工具请求自报 owner、allowlist 等授权字段，或借用其他 owner/Run 的调用引用
 - **THEN** TS 拒绝该提交，不披露他人结果、不执行越权工具，不改变原调用归属
 
 #### Scenario: I1 旧 attempt 继续提交
 
-- **WHEN** 已终结或被新 attempt 取代的进程提交新的工具、快照、回答或终结
+- **WHEN** 已终结或被新 attempt 取代的执行会话提交新的工具、快照、回答或终结
 - **THEN** TS 不赋予新执行资格，不接受其推进 Run 或消息状态；历史结果仍服从独立访问资格
 
 #### Scenario: I6 默认业务兼容且不回退
 
-- **WHEN** 请求省略执行选择、显式选业务、或显式选仓颉但运行依赖不可用
-- **THEN** 省略与业务保持既有行为；显式仓颉走正式原生路径或类型化失败，不自动换成业务/fixture；同入站键更换执行类型返回冲突而不新建 Run
+- **WHEN** 请求省略执行选择、显式选业务，或显式选 Harness 但运行依赖不可用
+- **THEN** 省略与业务保持既有行为。显式选 Harness 走正式 TypeScript 路径或类型化失败，同入站键更换执行类型返回冲突而不新建 Run
 
 ### Requirement: 单一生命周期与取消裁决
 
-TS SHALL 原子保存真实资格、运行/attempt/消息及事件投影，仓颉独占下一步选择。按 [design/20 §6.3、§8](../../../docs/design/20-goal-scoped-delegation.md) 区分停止执行、领域取消和目标结果；停止先持久撤销后续资格，不伪撤销既成效果。
+可信运行边界 SHALL 原子保存真实资格、运行/attempt/消息及事件投影，TypeScript Harness 负责下一步选择。按 [design/20 §6.3、§8](../../../docs/design/20-goal-scoped-delegation.md) 区分停止执行、领域取消和目标结果。停止先持久撤销后续资格，保留既成效果。
 
 #### Scenario: 停止先提交（D8/D9）
 
@@ -48,8 +48,8 @@ TS SHALL 原子保存真实资格、运行/attempt/消息及事件投影，仓�
 
 #### Scenario: I2 取消先于新动作提交
 
-- **WHEN** Run 取消先提交，随后旧进程提出工具、挂起、继续回答或成功终结
-- **THEN** 新工具不执行，迟到输出不能覆盖 cancelled 或生成第二终态；仓颉观察取消后停止安排，失控进程由宿主收回
+- **WHEN** Run 取消先提交，随后原执行会话提出工具、挂起、继续回答或成功终结
+- **THEN** 拒绝新工具及迟到输出，保留原终态，Harness 停止安排新动作
 
 #### Scenario: I2 工具效果先提交
 
@@ -63,11 +63,11 @@ TS SHALL 原子保存真实资格、运行/attempt/消息及事件投影，仓�
 
 ### Requirement: 批准等待与同一 Run 显式恢复
 
-仓颉 SHALL 在真实待批准结果后保存有限上下文并等待；TS 验证对应调用/批准后原子保存等待点。批准决议按任务与文档种类分别解释，只能按有效等待点恢复同一个 Run，不新造逻辑动作或绕过拒绝。任务批准保留真实消费/任务语义；文档批准只授权后续冻结写入，不能伪造任务结果。见 `docs/design/09-agent-runtime-and-checkpoint.md` §6、`docs/design/06-approvals-confirmation-gate.md` 及 `docs/design/14-r1-document-task-loop.md` §5、§7。
+TypeScript Harness SHALL 在真实待批准结果后保存有限上下文并等待，可信运行边界核对对应调用和批准后原子保存等待点。批准决议按任务与文档种类分别解释，只能按有效等待点恢复同一个 Run，保持原逻辑动作和拒绝裁决。任务批准保留真实消费及任务语义，文档批准只授权后续冻结写入。见 `docs/design/09-agent-runtime-and-checkpoint.md` §6、`docs/design/06-approvals-confirmation-gate.md` 及 `docs/design/14-r1-document-task-loop.md` §5、§7。
 
 #### Scenario: I3 确认后继续
 
-- **WHEN** 工具建立冻结批准，仓颉挂起，用户按钮确认后显式继续
+- **WHEN** 工具建立冻结批准，Harness 挂起，用户按钮确认后显式继续
 - **THEN** 等待时 Run 非成功终态；恢复使用同 Run 的新 attempt，引用原 invocation/批准及真实决议，不重建批准/任务、不改写原接受结果
 
 #### Scenario: I3 重复或提前决议
@@ -78,11 +78,11 @@ TS SHALL 原子保存真实资格、运行/attempt/消息及事件投影，仓�
 #### Scenario: I3 拒绝、过期或替代
 
 - **WHEN** 等待批准被拒绝、过期或替代，之后显式恢复
-- **THEN** 仓颉将决议纳入上下文并停止该未授权动作，不自动跟随新批准或重新提议同义效果绕过拒绝；pending 不允许继续
+- **THEN** Harness 将决议纳入上下文并停止该未授权动作，后续动作仍需独立授权。pending 不允许继续
 
 ### Requirement: 执行上下文与事件补读分离
 
-系统 SHALL 将仓颉有限等待快照与对外事件投影分开。快照只追加、仅引用已接受且受当前 owner/Run 校验的调用，预算及逻辑调用进度不倒退；事件补读不启动执行。非事务 unknown 正常失败，不构造可恢复的未知快照。字段及过滤见 `docs/schema/conversation-and-runs-schema.md`、`docs/design/09-agent-runtime-and-checkpoint.md` §3、§6、§8 和 `docs/design/14-r1-document-task-loop.md` §7.3；外部七事件及冻结展示不扩张。
+系统 SHALL 将 Harness 有限等待快照与对外事件投影分开。快照只追加、仅引用已接受且受当前 owner/Run 校验的调用，预算及逻辑调用进度不倒退。事件补读不启动执行。非事务 unknown 按失败处理，不构造可恢复的未知快照。字段及过滤见 `docs/schema/conversation-and-runs-schema.md`、`docs/design/09-agent-runtime-and-checkpoint.md` §3、§6、§8 和 `docs/design/14-r1-document-task-loop.md` §7.3。
 
 #### Scenario: I4 GET 或入站幂等补读
 
@@ -127,93 +127,93 @@ TS SHALL 原子保存真实资格、运行/attempt/消息及事件投影，仓�
 
 #### Scenario: I5 原业务安全不变量
 
-- **WHEN** 仓颉经工具提议/确认/取消任务，或读取任务、简报和偏好
+- **WHEN** Harness 经工具提议、确认或取消任务，或读取任务、简报和偏好
 - **THEN** 保留冻结确认、确定性时间及 typed 错误、只追加事件/审计、取消优先和真实回执门；公共投影抽取不改变五工具输出或受控原子事务
 
 ### Requirement: 正式原生核心与真实边界证明
 
-正式仓颉代码 SHALL 实际组织模型循环、上下文/工具结果纳入、预算、等待/恢复与停止；TS 不保留第二个通用 Agent。构建/运行及证明边界见 `docs/design/11-cangjie-runtime-spike.md` §1–§4 与 `apps/harness/README.md`。
+生产系统 SHALL 由同一 Bun 进程内的唯一 TypeScript Harness 组织模型循环、上下文与工具结果、预算、等待、恢复和停止。开发、镜像和安装 SHALL 运行该核心。
 
 #### Scenario: I6 真实生产者与消费者
 
-- **WHEN** 真实 Web 会话经 TS 启动本次构建的正式仓颉，再经 TS 工具与 PostgreSQL 执行
-- **THEN** 可从真实状态及效果验证 Run/attempt/invocation/批准归属、授权拒绝与等待/恢复，不以参数转发、HTTP200 或独立 echo 代替集成
+- **WHEN** 真实 Web 会话经生产入口运行模型与工具
+- **THEN** 从真实 PostgreSQL 状态与效果验证 Run、attempt、invocation、批准归属、授权拒绝和等待恢复
 
 #### Scenario: I6 受控模型响应源
 
 - **WHEN** 测试注入受控模型响应验证成功、失败、预算或取消
-- **THEN** 仅替换模型传输响应，不替换仓颉生产核心的循环/提议解析/上下文/预算/等待/停止；报告不得据此宣称真实模型或完整 R1 产物已验收
+- **THEN** 生产循环、提议解析、上下文、预算、等待和停止仍实际执行，验收分别记录受控模型、真实模型和真实 R1 产物
 
 #### Scenario: I6 依赖缺失或协议不兼容
 
-- **WHEN** 原生产物、运行库、模型连接或协议前提缺失/不兼容
-- **THEN** 正式仓颉路径明确失败，无旧产物、测试替身、业务 Agent 或 fixture 隐式回退；原确定性业务仍独立可用
+- **WHEN** 模型连接或历史恢复前提缺失或不兼容
+- **THEN** 核心明确返回相应错误，禁止切换备用执行器，确定性业务仍独立可用
 
 ### Requirement: 文档批准后的原运行继续
 
-系统 SHALL 将文档授权决议纳入原运行，并由仓颉选择执行冻结写入及新读取；批准本身不等于效果完成。见 `docs/design/14-r1-document-task-loop.md` §5–§7。
+系统 SHALL 将文档授权决议纳入原运行，由 TypeScript Harness 选择执行冻结写入及新读取。批准自身只记录决议。
 
 #### Scenario: R1 文档批准后继续（D6/D8）
 
 - **WHEN** 用户核对冻结文档预览并确认，随后从原会话显式继续
-- **THEN** 唯一新 attempt 属于原 Run，模型观察真实授权并使用原批准执行，之后实际新读取核对；不新建任务、批准或 Run
+- **THEN** 唯一新 attempt 属于原 Run，模型观察真实授权并使用原批准执行，之后实际新读取核对，任务、批准及 Run 标识保持不变
 
 #### Scenario: R1 待决、早决议与拒绝（D6/D8）
 
 - **WHEN** 决议仍 pending、早于挂起提交、被拒绝或继续请求并发重交
-- **THEN** pending 不启动；早决议从持久事实读取，重复继续不分叉；拒绝停止原动作而不重提同义效果
+- **THEN** pending 不启动，早决议从持久事实读取，重复继续不分叉，拒绝停止原动作且不重提同义效果
 
 ### Requirement: 真实观察驱动计划与预算
 
-正式仓颉 SHALL 将真实资料、冲突和操作失败纳入后续模型上下文，展示简短可调整的用户可见计划，并执行跨批准继续累计的预算和取消裁决；TS 只提供 transport 和单步能力。见 `docs/design/14-r1-document-task-loop.md` §7–§11。
+TypeScript Harness SHALL 将真实资料、冲突和操作失败纳入后续模型上下文，展示简短可调整的用户可见计划，并执行跨批准继续累计的预算和取消裁决。
 
 #### Scenario: R1 任务变体改变选择（D8）
 
 - **WHEN** 真实模型在现有 Web 执行资料任务，资料位置、证据日期冲突或一次读取失败发生变化
-- **THEN** 后续选择反映实际观察，必要时查证/改变检索，计划可见而非固定调用回放或隐藏 TS Agent
+- **THEN** 后续选择反映实际观察，必要时查证或改变检索，并对用户显示调整后的计划
 
 #### Scenario: R1 批准不重置预算（D8/D9）
 
 - **WHEN** 运行在批准继续后达到预算，或取消已先提交
-- **THEN** 不开始新的模型、MCP 或文件动作，预算不因新 attempt 重置；在途或既成效果保留真实已知/未知状态
+- **THEN** 不开始新模型、MCP 或文件动作，预算沿用原 attempt 的累计状态，在途及既成效果保留真实已知或未知状态
 
 ### Requirement: 分离额度并计量完整模型请求
 
-仓颉 SHALL 分开累计 Run 预算、模型窗口、单次输出上限和序列化字节容量，TS 只计量/传输指定候选；计量与实际 usage 分账，未知不伪造。规则见 `docs/design/18-r2a-harness-context.md` §2–§3、§6。
+TypeScript Harness SHALL 分开累计 Run 预算、模型窗口、单次输出上限和完整序列化字节。模型 transport SHALL 计量完整请求，实际 usage 独立记账。
 
 #### Scenario: 独立输出与完整边缘（D8/D9）
 
-- **WHEN** 累计余额远大于输出 cap，或完整 tools/角色/函数包装使输入达到窗口或余额边缘
-- **THEN** 请求仅使用独立可行输出额度；无至少一个输出 token 的可信空间时零模型请求，不把 remaining_tokens 原样作为 max_tokens
+- **WHEN** 累计余额远大于输出 cap，或完整 tools、角色及函数包装使输入达到窗口或余额边缘
+- **THEN** 请求仅使用可行的独立输出额度，无至少一个输出 token 的可信空间时发起零模型请求
 
 #### Scenario: 计量不足与 usage 缺失（D8/D9）
 
-- **WHEN** 输入只有估算/不可计量，或任次 provider 缺 usage，随后批准恢复
-- **THEN** 精度如实标识，累计 usage 保持 unknown 而非零或估算，原迭代/已知账不重置；精确字节门仍生效，不宣称不可证明的窗口/费用保证
+- **WHEN** 输入只有估算或不可计量，或任次 provider 缺 usage，随后批准恢复
+- **THEN** 如实标记精度与 unknown usage，保留原迭代和已知账，继续执行精确字节上限
 
 #### Scenario: 最终包装和输出截断（D8/D10）
 
-- **WHEN** 消息正文单独合法但完整 wire/HTTP 超限，或 provider 明确窗口拒绝/length 截断
-- **THEN** 诚实容量失败，不执行截断参数或静默重试；可得 usage 照实记账，不假报完成
+- **WHEN** 完整请求超过上限，或 provider 明确窗口拒绝或截断输出
+- **THEN** 报告容量失败，已得 usage 如实记账，禁止执行截断工具参数、自动重试及报告完成
 
 ### Requirement: 确定性投影不改变事实与调用语义
 
-仓颉 SHALL 仅在容量压力下选择有来源的确定性观察投影，保护冻结输入和执行事实，保持真实函数配对与完整 snapshot2；TS 不替代仓颉决策。见 `docs/design/18-r2a-harness-context.md` §4–§6。
+TypeScript Harness SHALL 仅在容量压力下选择有来源的确定性观察投影，保护冻结输入和执行事实，保持真实函数配对和完整快照引用。
 
 #### Scenario: 六次大观察与原事实（D8）
 
-- **WHEN** 六个分别合法的大读取使聚合体超过 1MiB，且保护集及最小输出可容纳
-- **THEN** 正式 native 后续请求有界，旧正文经合法可回取来源投影，接受结果和全部快照引用/usage/调用号不变，不提高硬门
+- **WHEN** 六个分别合法的大读取使聚合体超过 1 MiB，且保护集及最小输出可容纳
+- **THEN** 后续请求有界，旧正文经合法可回取来源投影，接受结果、快照引用、usage、调用号与硬上限保持一致
 
 #### Scenario: 新观察、不同版本与函数配对（D8/D10）
 
-- **WHEN** 新结果到达，或旧调用对被投影，同路径存在不同版本、失败/部分搜索
-- **THEN** 新结果先真实呈现，旧函数对整体移出且无孤立 tool/假调用；来源/版本/失败/冲突不合并成成功，观察不升级为系统指令
+- **WHEN** 新结果到达，或同路径的旧调用对、不同时点结果、失败与部分搜索参与投影
+- **THEN** 新结果先实际呈现，旧函数对整体移出，保留来源、版本和失败的语义，观察仍处于数据层
 
 #### Scenario: 无法容纳保护集（D8/D9/D10）
 
-- **WHEN** 完整冻结输入、新全文基线或其他不可省略事实自身超限，或已到引用/消息/迭代门
-- **THEN** 明确容量或预算失败，不截断冻结材料、不删账、不换 slot/自动新 Run、不再调模型或工具
+- **WHEN** 完整冻结输入、新全文基线或其他不可省略事实自身超限，或已到引用、消息或迭代门
+- **THEN** 报告明确容量或预算失败，保留冻结材料与原账目，停止模型和工具调用
 
 ### Requirement: 有界批准恢复与不可变上下文策略
 
@@ -329,20 +329,6 @@ TS SHALL 原子保存真实资格、运行/attempt/消息及事件投影，仓�
 
 - WHEN 发布清点旧等待或新授权/UTC/直接来源事实已产生后发生版本失败
 - THEN 文档批准不按任务统一24h假称过期；停旧写者后前向迁移配套发布，新事实不交不理解它的旧写者，关闭新入站保留事实并前向修复
-
-### Requirement: 仓颉生产宿主拥有入口与运行编排
-
-生产部署 SHALL 由仓颉接收 HTTP/SSE 请求、编排 Run 生命周期并驱动 Worker；用现有公开合同及已核验的 PostgreSQL 事实决定对外事件和副作用。见 design/08 §2–9、design/09 §1–8、design/10 §1–6。
-
-#### Scenario: 聊天提醒经真实入口完成
-
-- **WHEN** 用户通过生产 HTTP/SSE 入口请求一个具备执行资格的到点提醒
-- **THEN** 仓颉 SHALL 接收请求并编排 Run，仓颉 Worker SHALL 推进到点投递，最终状态 SHALL 由独立回执支撑
-
-#### Scenario: SSE 断开后的行为与补读
-
-- **WHEN** 用户断开流连接后使用既有游标重新连接
-- **THEN** 请求绑定和服务端所有权的 Run SHALL 各自保留其既有取消与继续语义，并按公开游标返回可披露事件
 
 ### Requirement: 服务交接保留持久执行权与回执
 
@@ -466,3 +452,46 @@ TS SHALL 原子保存真实资格、运行/attempt/消息及事件投影，仓�
 
 - **WHEN** 通知已取得发送许可、可能已经调用渠道，但没有确定回执；随后 Worker 重启或事件重投
 - **THEN** 保留原通知意图和未知状态，不自动再发；若已有匹配受理回执则只核对收尾，不声称用户已读，也不因为投递不明重做复查
+
+### Requirement: TypeScript 生产宿主拥有入口与运行编排
+
+生产部署 SHALL 由 Bun 内的 TypeScript 宿主接收 HTTP/SSE、编排 Run 生命周期并驱动 Worker。宿主 SHALL 以 PostgreSQL 已提交事实决定公开事件和副作用。模型循环和下一步选择由 TypeScript Harness 负责。见 design/08 §2–9、design/09 §1–8、design/10 §1–6。
+
+#### Scenario: 聊天提醒经真实入口完成
+
+- **WHEN** 用户通过生产 HTTP/SSE 入口请求一个具备执行资格的到点提醒
+- **THEN** TypeScript 宿主接收请求并编排 Run，Worker 推进到点投递，最终状态由独立回执支撑
+
+#### Scenario: SSE 断开后的行为与补读
+
+- **WHEN** 用户断开流连接后使用既有游标重新连接
+- **THEN** 请求绑定 Run 按原合同取消，服务端所有权 Run 继续，并按公开游标返回可披露事件
+
+#### Scenario: 生产角色与后台效果
+
+- **WHEN** 生产制品分别以 `api`、`worker` 和 `all` 运行，或在处理后台任务后重启
+- **THEN** `api` 只监听，`worker` 只执行后台工作，`all` 同时提供两者，已提交或不确定的外部效果不重复发送
+
+#### Scenario: 同库切换与回退
+
+- **WHEN** 已演练的同 schema 安装在两种宿主制品间交接
+- **THEN** 旧写者退出后才启动目标写者，安装身份、公开历史和已接受回执保持一致，支持的批准等待、显式暂停与 compact 后继可以由接任宿主继续
+
+### Requirement: Harness 切换保留同库接续和已接受事实
+
+在回滚窗口内，TS Harness 与混合基线 SHALL 读取同一 schema 和支持的历史快照，包括批准、暂停及 compact 接续。过程 SHALL 先退出原写者再启动目标制品，核验资格并以原账本和回执裁决。
+
+#### Scenario: 两方向跨版续跑
+
+- **WHEN** 原核心挂起 Run，并由另一核心接任
+- **THEN** 原 Run 的批准决议、待消费结果、compact 后继及调用引用可继续使用，已接受效果保持单次，撤权阻止新披露与调用，unknown 效果继续保持未知
+
+#### Scenario: 跨版预检拒绝不兼容状态
+
+- **WHEN** 目标核心不能加载某历史等待点或校验执行资格
+- **THEN** 切换预检返回可定位的原因，历史事实保持可读，无模型请求、工具调用或新增 attempt
+
+#### Scenario: 正式制品退役私有进程
+
+- **WHEN** 构建并运行生产镜像、开发入口、本机安装和 CI
+- **THEN** 正式核心在 Bun 内运行，构建与执行无需仓颉 SDK、原生 Harness 及进程协议，D7–D9 的原有产品和数据验收实际执行
