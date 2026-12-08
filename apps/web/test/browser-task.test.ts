@@ -127,7 +127,7 @@ it('admits an explicit HTTPS address without normalizing away any request path o
   }
 });
 
-it('approves only after the original Run is waiting with the exact frozen request, then resumes that checkpoint', async () => {
+it('records the exact decision without resuming until the owner continues the eligible Run', async () => {
   const commands: unknown[] = [];
   let state: BrowserTaskState = { ...model, pending };
   const task = controls({
@@ -172,6 +172,16 @@ it('approves only after the original Run is waiting with the exact frozen reques
       expect(container.textContent).toContain(pending.digest);
       expect(container.textContent).toContain(pending.url);
       await click('批准此次请求');
+      expect(commands).toEqual([
+        [target, { op: 'decide', requestId, digest: pending.digest, decision: 'approve' }],
+      ]);
+      await render(
+        createElement(BrowserTaskPanel, {
+          runId,
+          task: { ...task, run: { ...task.run!, can_resume: true } },
+        }),
+      );
+      await click('继续原浏览器任务');
       expect(commands).toEqual([
         [target, { op: 'decide', requestId, digest: pending.digest, decision: 'approve' }],
         [target, checkpointId, requestId],

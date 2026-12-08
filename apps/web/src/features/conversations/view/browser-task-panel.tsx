@@ -317,13 +317,11 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
       (!human && (!waiting || !approvalReady || run?.can_resume))
     )
       return;
-    const resume =
-      !human && waiting
-        ? () => void task.resumeBrowser(target, waiting.checkpoint_id, pending.requestId)
-        : undefined;
+    // Recording a decision does not authorize the UI to start the next attempt.
+    // Refresh eligibility; only the separate continue button resumes this Run.
     void command(
       { op: 'decide', requestId: pending.requestId, digest: pending.digest, decision },
-      resume,
+      !human && waiting ? () => void task.refresh(true) : undefined,
     );
   }
 
