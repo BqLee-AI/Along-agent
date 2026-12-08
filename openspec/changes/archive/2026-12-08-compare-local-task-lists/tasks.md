@@ -11,5 +11,5 @@
 
 - [x] 验证任务分类、空结果、严格校验及旧单表行为；记录 §6.1 测试证据。
 - [x] 在真实资料页比较并下载 Markdown，核对源文件未修改、无上传或执行请求、换文件或刷新不保留旧报告。沿用 A2 的真实入口与结果取证原则，本功能不生成提醒或批准事实。
-- [ ] 最终实现经独立 reviewer 审查，处理发现并记录同版本 CI。
-- [ ] 实现合并后，用独立收口 PR 执行 `openspec archive compare-local-task-lists`，以 `Closes #274` 收口。
+- [x] 最终实现经独立 reviewer 审查。审查无发现，实现在 `b16cd34072` 通过适用 CI，见 #276。
+- [x] 实现合并后，用独立收口 PR 执行 `openspec archive compare-local-task-lists`，以 `Closes #274` 收口。
