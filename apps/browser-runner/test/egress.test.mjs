@@ -25,6 +25,38 @@ test('approval distinguishes duplicate fields from embedded delimiters and rejec
   assert.deepEqual(JSON.parse(formPreview('?key=value', /^pin$/u).text), [['?key', 'value']]);
 });
 
+test('an approved write cannot dispatch an unpresented application header or media parameter', async () => {
+  for (const headers of [
+    { 'X-Operation': 'archive' },
+    { 'Content-Type': 'application/json; action=archive' },
+  ]) {
+    let opened = false;
+    await assert.rejects(
+      fetchInteractive(
+        {
+          url: source,
+          origin: new URL(source).origin,
+          scope: 'site',
+          method: 'POST',
+          type: 'Fetch',
+          authorized: true,
+          body: '',
+          headers,
+        },
+        signal,
+        {
+          resolve: async () => ['1.1.1.1'],
+          open: () => {
+            opened = true;
+          },
+        },
+      ),
+      { status: 403, message: 'request_blocked' },
+    );
+    assert.equal(opened, false);
+  }
+});
+
 test('rejects deployment-owned addresses before opening TLS on a redirect', async () => {
   const deploymentBlocked = deploymentBlockList('8.8.4.0/24,2606:4700::/32');
   const opened = [];

@@ -43,6 +43,40 @@ export function formPreview(text, sensitiveKey) {
   return { text: preview, sensitive: entries.some(([key]) => sensitiveKey.test(key)) };
 }
 
+// The approval describes an ordinary browser request, not custom API commands.
+// Reject unknown headers rather than stripping them and sending a different request.
+const browserEffectHeaders = new Set([
+  'accept',
+  'accept-encoding',
+  'accept-language',
+  'cache-control',
+  'content-type',
+  'cookie',
+  'origin',
+  'pragma',
+  'priority',
+  'referer',
+  'sec-ch-ua',
+  'sec-ch-ua-mobile',
+  'sec-ch-ua-platform',
+  'sec-fetch-dest',
+  'sec-fetch-mode',
+  'sec-fetch-site',
+  'sec-fetch-user',
+  'upgrade-insecure-requests',
+  'user-agent',
+]);
+
+export function hasPresentableEffectHeaders(headers) {
+  return (
+    Object.keys(headers).every((name) => browserEffectHeaders.has(name)) &&
+    (headers['content-type'] === undefined ||
+      /^(?:application\/(?:json|x-www-form-urlencoded)|text\/plain)(?:\s*;\s*charset=utf-8)?$/iu.test(
+        headers['content-type'],
+      ))
+  );
+}
+
 export function resourceAllowed(method, type) {
   return safeMethods.has(method) && passiveResources.has(type);
 }
@@ -87,6 +121,7 @@ export async function fetchInteractive(
   const headers = outboundHeaders(input.headers, scope);
   let bytes;
   if (!safe) {
+    if (!hasPresentableEffectHeaders(headers)) throw refused();
     if (typeof body !== 'string' || body.length > 4 * Math.ceil(MAX_EFFECT_BYTES / 3))
       throw refused();
     bytes = Buffer.from(body, 'base64');

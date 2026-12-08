@@ -17,6 +17,7 @@ import { HttpError, MAX_DOWNLOAD_BYTES } from './http.mjs';
 import {
   effectMethods,
   formPreview,
+  hasPresentableEffectHeaders,
   MAX_EFFECT_BYTES,
   outboundHeaders,
   resourceAllowed,
@@ -715,7 +716,7 @@ class BrowserSession {
     )
       return this.fail(target, requestId);
     const body = this.effectBody(request, headers);
-    if (!body) {
+    if (!body || !hasPresentableEffectHeaders(headers)) {
       this.operation.blockedEffect = true;
       this.bump();
       return this.fail(target, requestId);
