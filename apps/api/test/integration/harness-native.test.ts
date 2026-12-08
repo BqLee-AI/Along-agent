@@ -1125,6 +1125,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
       let held = false;
       let starts = 0;
       let releases = 0;
+      let dispatchLock: string | undefined;
       const runner = Bun.serve({
         unix: path,
         async fetch(incoming) {
@@ -1167,6 +1168,19 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
               expect(held).toBe(true);
               expect(input.requestId).toBe(request.requestId);
               expect(input.digest).toBe(request.digest);
+              // A cancelling transaction on a different connection must not be
+              // able to retire the Run while the runner can still send bytes.
+              // NOWAIT makes an early unlock observable without a sleep/race.
+              if (Number(input.dispatchDeadline) > Date.now()) {
+                dispatchLock = await database.pool
+                  .query('SELECT id FROM agent_runs WHERE id=$1 FOR UPDATE NOWAIT', [
+                    input.sessionId,
+                  ])
+                  .then(
+                    () => 'unlocked',
+                    (error: { code: string }) => error.code,
+                  );
+              }
               releases++;
               held = false;
               // The site has already seen the original write, but its receipt was lost.
@@ -1247,6 +1261,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         const terminal = frames(await attempts.find(({ ok }) => ok)!.text()).at(-1);
         expect(starts).toBe(1);
         expect(releases).toBe(1);
+        expect(dispatchLock).toBe('55P03');
         if (scenario === 'missing receipt') {
           expect(terminal).toMatchObject({ type: 'thread.failed' });
           expect(await view(conversationId, runId, headers)).toMatchObject({
