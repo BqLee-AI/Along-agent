@@ -435,23 +435,53 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
             </bdi>
             。仅为此次任务扩展范围，不会批准提交。
           </p>
-          <div className="flex flex-wrap gap-2">
-            {(['resource', 'site'] as const).map((scope) => (
-              <Button
-                key={scope}
-                type="button"
-                variant="glass"
-                color="default"
+          <form
+            key={snapshot.blockedOrigin}
+            className="space-y-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const field = event.currentTarget.elements.namedItem('resourceUrl');
+              if (!(field instanceof HTMLInputElement) || !snapshot.blockedOrigin) return;
+              const url = URL.parse(field.value);
+              if (!url || url.origin !== snapshot.blockedOrigin) {
+                field.setCustomValidity('资源地址必须属于上面显示的站点。');
+                field.reportValidity();
+                return;
+              }
+              void command({
+                op: 'grant',
+                scope: 'resource',
+                origin: snapshot.blockedOrigin,
+                resourceUrl: url.href,
+              });
+            }}
+          >
+            <label>
+              仅允许一个公开资源：输入你认可的完整 HTTPS 地址（含查询参数）
+              <input
+                name="resourceUrl"
+                type="url"
+                required
                 disabled={disabled}
-                onClick={() => {
-                  if (snapshot.blockedOrigin)
-                    void command({ op: 'grant', origin: snapshot.blockedOrigin, scope });
-                }}
-              >
-                {scope === 'resource' ? '仅允许读取公开资源' : '允许操作此站点'}
-              </Button>
-            ))}
-          </div>
+                onInput={(event) => event.currentTarget.setCustomValidity('')}
+              />
+            </label>
+            <Button type="submit" variant="glass" color="default" disabled={disabled}>
+              允许读取这个地址
+            </Button>
+          </form>
+          <Button
+            type="button"
+            variant="glass"
+            color="default"
+            disabled={disabled}
+            onClick={() => {
+              if (snapshot.blockedOrigin)
+                void command({ op: 'grant', origin: snapshot.blockedOrigin, scope: 'site' });
+            }}
+          >
+            允许操作此站点
+          </Button>
         </div>
       ) : null}
       {pending ? (

@@ -195,7 +195,12 @@ test(
     const redirect = await act('click', { ref: await ref('Redirect elsewhere') });
     assert.equal(redirect.blockedOrigin, outside);
     assert.ok(!requests.some(({ url }) => url.startsWith(outside)));
-    await call({ op: 'grant', origin: outside, scope: 'resource' });
+    await call({
+      op: 'grant',
+      origin: outside,
+      scope: 'resource',
+      resourceUrl: `${outside}/destination`,
+    });
     assert.equal((await act('navigate', { url: `${outside}/destination` })).blockedOrigin, outside);
     await call({ op: 'grant', origin: outside, scope: 'site' });
     await act('navigate', { url: `${outside}/destination` });
@@ -250,13 +255,14 @@ test(
             body: `<!doctype html><title>Asset policy</title><h1>Asset blocked</h1>
       <iframe src="${cdn}/iframe"></iframe>
       <script src="${cdn}/asset.js"></script>
+      <img src="${cdn}/asset.js?private=not-approved"><img src="${cdn}/other.png">
       <script>fetch('${cdn}/fetch').catch(() => {});</script>`,
           },
     );
     await call({ op: 'start', url: source });
     assert.match((await act('observe')).result.text, /Asset blocked/);
     assert.equal(requests.filter(({ url }) => url.startsWith(cdn)).length, 0);
-    await call({ op: 'grant', origin: cdn, scope: 'resource' });
+    await call({ op: 'grant', origin: cdn, scope: 'resource', resourceUrl: `${cdn}/asset.js` });
     await act('navigate', { url: `${source}/again` });
     assert.match((await act('observe')).result.text, /Asset loaded/);
     assert.deepEqual(

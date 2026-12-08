@@ -89,13 +89,22 @@ function parseOperation(input) {
   };
   const op = input?.op;
   if (!Object.hasOwn(fields, op)) throw invalid();
-  const optional = op === 'release' ? ['human'] : op === 'deny' ? ['human', 'digest'] : [];
+  const optional =
+    op === 'release'
+      ? ['human']
+      : op === 'deny'
+        ? ['human', 'digest']
+        : op === 'grant' && input.scope === 'resource'
+          ? ['resourceUrl']
+          : [];
   exactKeys(input, ['sessionId', 'op', ...fields[op]], optional);
   if (typeof input.sessionId !== 'string' || !uuid.test(input.sessionId)) throw invalid();
   if (op === 'start' && !isText(input.url, 2048)) throw invalid();
   if (
     op === 'grant' &&
-    (!isText(input.origin, 2048) || !['site', 'resource'].includes(input.scope))
+    (!isText(input.origin, 2048) ||
+      !['site', 'resource'].includes(input.scope) ||
+      (input.scope === 'resource' && !isText(input.resourceUrl, 2048)))
   )
     throw invalid();
   if (
@@ -305,6 +314,7 @@ class BrowserSession {
     this.browser = browser;
     this.id = id;
     this.sites = new Map([[origin, 'site']]);
+    this.resourceUrls = new Set();
     this.mode = 'model';
     this.ended = new AbortController();
     this.activity = new AbortController();
@@ -616,7 +626,17 @@ class BrowserSession {
           const origin = publicUrl(request.origin).origin;
           if (request.origin !== origin || (!this.sites.has(origin) && this.sites.size >= maxSites))
             throw invalid();
-          if (this.sites.get(origin) !== 'site') this.sites.set(origin, request.scope);
+          if (request.scope === 'resource') {
+            const url = publicUrl(request.resourceUrl);
+            if (
+              url.origin !== origin ||
+              (!this.resourceUrls.has(url.href) && this.resourceUrls.size >= 64)
+            )
+              throw invalid();
+            // An origin alone cannot authorize a page-controlled path/query to carry data there.
+            this.resourceUrls.add(url.href);
+            if (!this.sites.has(origin)) this.sites.set(origin, 'resource');
+          } else this.sites.set(origin, 'site');
           if (this.blockedOrigin === origin) this.blockedOrigin = undefined;
           return this.state();
         }
@@ -688,7 +708,12 @@ class BrowserSession {
     } catch {
       return this.fail(target, requestId);
     }
-    const scope = this.sites.get(url.origin);
+    const scope =
+      this.sites.get(url.origin) === 'site'
+        ? 'site'
+        : this.resourceUrls.has(url.href)
+          ? 'resource'
+          : undefined;
     const method = request.method;
     if (!scope || (scope === 'resource' && !resourceAllowed(method, type))) {
       if (!this.blockedOrigin || type === 'Document') this.blockedOrigin = url.origin;

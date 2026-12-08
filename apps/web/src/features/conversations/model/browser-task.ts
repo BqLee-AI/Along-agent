@@ -44,7 +44,8 @@ export type BrowserInput =
 export type BrowserCommand =
   | { op: 'takeover' }
   | { op: 'return'; generation: number }
-  | { op: 'grant'; origin: string; scope: 'site' | 'resource' }
+  | { op: 'grant'; origin: string; scope: 'site' }
+  | { op: 'grant'; origin: string; scope: 'resource'; resourceUrl: string }
   | { op: 'human'; generation: number; origin: string; input: BrowserInput }
   | { op: 'decide'; requestId: string; digest: string; decision: 'approve' | 'deny' };
 

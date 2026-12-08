@@ -21,7 +21,6 @@ const hopHeaders = new Set([
   'proxy-authorization',
   'proxy-connection',
 ]);
-const passiveHeaders = new Set(['accept', 'accept-language', 'user-agent', 'range']);
 const certificateHeaders = new Set(['alt-svc', 'report-to', 'nel', 'clear-site-data']);
 const refused = () => new HttpError(403, 'request_blocked');
 
@@ -83,11 +82,14 @@ export function resourceAllowed(method, type) {
 
 export function outboundHeaders(source, scope) {
   if (!source || typeof source !== 'object' || Array.isArray(source)) throw refused();
+  // Even an Accept or Range value may be chosen by the page. An exact public
+  // resource grant authorizes no page-supplied headers.
+  if (scope === 'resource') return { accept: '*/*', 'accept-encoding': 'identity' };
   const result = Object.create(null);
   let size = 0;
   for (const [key, value] of Object.entries(source)) {
     const name = key.toLowerCase();
-    if (hopHeaders.has(name) || (scope === 'resource' && !passiveHeaders.has(name))) continue;
+    if (hopHeaders.has(name)) continue;
     if (
       typeof value !== 'string' ||
       (size += Buffer.byteLength(name) + Buffer.byteLength(value)) > 8192

@@ -367,7 +367,8 @@ test('interactive CDN egress is anonymous and returns a single hop without stori
       scope: 'resource',
       type: 'Script',
       headers: {
-        Accept: '*/*',
+        Accept: 'text/plain; note=private',
+        Range: 'bytes=123-456',
         Cookie: 'secret=a',
         Authorization: 'Bearer xyz',
         Referer: 'https://private.example/',

@@ -35,7 +35,14 @@ const ControlSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('takeover') }).strict(),
   z.object({ op: z.literal('return'), generation }).strict(),
   z.object({ op: z.literal('human'), generation, origin, input: humanInput }).strict(),
-  z.object({ op: z.literal('grant'), origin, scope: z.enum(['site', 'resource']) }).strict(),
+  z
+    .object({
+      op: z.literal('grant'),
+      origin,
+      scope: z.enum(['site', 'resource']),
+      resourceUrl: BrowserUseUrlSchema.optional(),
+    })
+    .strict(),
   z
     .object({
       op: z.literal('decide'),
