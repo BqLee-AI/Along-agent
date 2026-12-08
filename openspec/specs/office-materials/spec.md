@@ -1,8 +1,11 @@
 # office-materials Specification
 
 ## Purpose
-TBD - created by archiving change compare-local-task-lists. Update Purpose after archive.
+
+定义资料页对本人选中的本地任务清单的比较和报告交付行为。用户可以核对两个版本的变更，并下载由同一比较结果生成的报告。
+
 ## Requirements
+
 ### Requirement: 本地任务清单比较
 
 系统 SHALL 在资料页提供两份任务 CSV 的本地比较，并从同一结果展示分类计数及生成 Markdown 下载。只读本人显式选择的旧版和新版；不上传、不改写、不持久化文件或报告，不调用模型，不创建 Run。既有单表统计不变。
@@ -26,4 +29,3 @@ TBD - created by archiving change compare-local-task-lists. Update Purpose after
 
 - **WHEN** 本人在计算中或完成后替换任一文件、清除材料或刷新页面
 - **THEN** 不再展示上一组文件的结果或下载入口，不恢复迟到结果，也不回收用户此前下载的副本
-
