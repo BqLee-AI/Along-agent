@@ -15,6 +15,7 @@ import {
 } from './browser-dom.mjs';
 import { HttpError, MAX_DOWNLOAD_BYTES } from './http.mjs';
 import {
+  commandText,
   commandUrl,
   effectMethods,
   formPreview,
@@ -724,7 +725,7 @@ class BrowserSession {
     const headers = outboundHeaders(request.headers, scope);
     const input = { url: url.href, origin: url.origin, scope, method, type, headers };
     const readMethod = safeMethods.has(method);
-    if (readMethod && !commandUrl(url)) {
+    if (readMethod && !this.operation?.commandControl && !commandUrl(url)) {
       return this.forward(target, requestId, input, this.signal(AbortSignal.timeout(8000))).catch(
         () => this.fail(target, requestId),
       );
@@ -1120,7 +1121,14 @@ class BrowserSession {
         for (const element of view.elements) {
           if (data.elements.length >= 65) break;
           const ref = `${version}:${data.elements.length + 1}`;
-          this.refs.set(ref, { tab, frame, id: element.id, version, contextId });
+          this.refs.set(ref, {
+            tab,
+            frame,
+            id: element.id,
+            version,
+            contextId,
+            commandControl: commandText(element.name),
+          });
           const { role, name, options } = element;
           data.elements.push({ ref, role, name, ...(options ? { options } : {}) });
         }
@@ -1265,6 +1273,15 @@ class BrowserSession {
             ref,
             action,
           ));
+        // An opaque URL doesn't erase the visible meaning of the activated control.
+        // Only retain the classification, not another copy of page text.
+        if (
+          ref?.commandControl &&
+          (action.type === 'click' ||
+            (action.type === 'press' && ['Enter', 'Space'].includes(action.key)))
+        ) {
+          this.operation.commandControl = true;
+        }
         if (action.type === 'click') {
           const offset = await this.frameOffset(ref, execution);
           const x = resolved.x + offset.x;

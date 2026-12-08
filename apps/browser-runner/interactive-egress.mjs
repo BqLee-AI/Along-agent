@@ -28,15 +28,17 @@ const refused = () => new HttpError(403, 'request_blocked');
 // even when Chromium issued a GET. Ordinary search text isn't a command.
 const effectWord =
   /(?:^|[^a-z])(?:delete|remove|destroy|submit|send|purchase|pay|checkout|transfer|revoke|unsubscribe|logout|confirm)(?:$|[^a-z])|删除|提交|付款|转账|撤销|退订/u;
+export function commandText(value) {
+  return effectWord.test(value.replace(/([a-z])([A-Z])/gu, '$1-$2').toLowerCase());
+}
+
 export function commandUrl(url) {
   try {
-    const command = (value) =>
-      effectWord.test(value.replace(/([a-z])([A-Z])/gu, '$1-$2').toLowerCase());
-    if (command(decodeURIComponent(url.pathname))) return true;
+    if (commandText(decodeURIComponent(url.pathname))) return true;
     for (const [key, value] of url.searchParams) {
       if (
-        command(key) ||
-        (/^(?:action|op|operation|cmd|command|do|intent)$/iu.test(key) && command(value))
+        commandText(key) ||
+        (/^(?:action|op|operation|cmd|command|do|intent)$/iu.test(key) && commandText(value))
       )
         return true;
     }
@@ -134,7 +136,7 @@ export async function fetchInteractive(
   const { url: raw, origin, method, type, scope, body, authorized } = input;
   const url = publicUrl(raw);
   const safe = safeMethods.has(method);
-  const effect = !safe || commandUrl(url);
+  const effect = !safe || authorized === true || commandUrl(url);
   if (
     url.origin !== origin ||
     (scope !== 'site' && scope !== 'resource') ||
