@@ -16,6 +16,7 @@ import {
 import { HttpError, MAX_DOWNLOAD_BYTES } from './http.mjs';
 import {
   effectMethods,
+  formPreview,
   MAX_EFFECT_BYTES,
   outboundHeaders,
   resourceAllowed,
@@ -794,14 +795,12 @@ class BrowserSession {
     } catch {
       return;
     }
-    let sensitive;
     if (contentType === 'application/x-www-form-urlencoded') {
-      const entries = [...new URLSearchParams(text)];
-      sensitive = entries.some(([key]) => secretKey.test(key));
-      text = entries.map(([key, value]) => `${key}: ${value}`).join('\n');
-    } else sensitive = secretKey.test(text);
+      const display = formPreview(text, secretKey);
+      return display && { bytes, display };
+    }
     if (text.length > MAX_EFFECT_BYTES) return;
-    return { bytes, display: { text, sensitive } };
+    return { bytes, display: { text, sensitive: secretKey.test(text) } };
   }
 
   async forward(target, requestId, input, signal) {

@@ -134,7 +134,10 @@ test(
     const { pending } = await clickSubmit();
     assert.equal(pending.method, 'POST');
     assert.equal(pending.url, `${source}/submit`);
-    assert.equal(pending.body, 'delivery: immediate\nnote: synthetic evidence');
+    assert.deepEqual(JSON.parse(pending.body), [
+      ['delivery', 'immediate'],
+      ['note', 'synthetic evidence'],
+    ]);
     assert.equal(requests.filter(({ method }) => method === 'POST').length, 0);
     await assert.rejects(
       call({ op: 'release', requestId: pending.requestId, digest: '0'.repeat(64) }),

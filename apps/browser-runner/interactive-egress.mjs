@@ -25,6 +25,24 @@ const passiveHeaders = new Set(['accept', 'accept-language', 'user-agent', 'rang
 const certificateHeaders = new Set(['alt-svc', 'report-to', 'nel', 'clear-site-data']);
 const refused = () => new HttpError(403, 'request_blocked');
 
+// Keep field order and duplicates. Delimiters, newlines and bidi controls inside a
+// value must not look like separate fields or visually reorder an approval.
+export function formPreview(text, sensitiveKey) {
+  try {
+    decodeURIComponent(text);
+  } catch {
+    return; // URLSearchParams would silently replace malformed UTF-8.
+  }
+  // This is a form body, not a URL query: a leading '?' belongs to the first key.
+  const entries = [...new URLSearchParams(text.startsWith('?') ? `&${text}` : text)];
+  const preview = JSON.stringify(entries).replace(
+    /[\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu,
+    (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+  if (preview.length > MAX_EFFECT_BYTES) return;
+  return { text: preview, sensitive: entries.some(([key]) => sensitiveKey.test(key)) };
+}
+
 export function resourceAllowed(method, type) {
   return safeMethods.has(method) && passiveResources.has(type);
 }

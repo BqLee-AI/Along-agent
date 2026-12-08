@@ -3,13 +3,27 @@ import { PassThrough, Readable } from 'node:stream';
 import test from 'node:test';
 import { MAX_DOWNLOAD_BYTES, MAX_PAGE_BYTES } from '../http.mjs';
 import { deploymentBlockList, fetchPublicDownload, fetchPublicPage } from '../public-page.mjs';
-import { fetchInteractive } from '../interactive-egress.mjs';
+import { fetchInteractive, formPreview } from '../interactive-egress.mjs';
 
 const signal = AbortSignal.timeout(5_000);
 const source = 'https://source.example/';
 const forbidden = (error) => error.status === 403 && error.message === 'destination_not_public';
 const fakeResponse = (statusCode, headers, chunks = []) =>
   Object.assign(Readable.from(chunks), { statusCode, headers });
+
+test('approval distinguishes duplicate fields from embedded delimiters and rejects ambiguous encoding', () => {
+  const preview = formPreview('note=A%0Aquantity%3A+2&note=B%E2%80%AE&pin=123', /^pin$/u);
+  assert.equal(preview.sensitive, true);
+  assert.equal(preview.text.includes('\n'), false);
+  assert.equal(preview.text.includes('\u202e'), false);
+  assert.deepEqual(JSON.parse(preview.text), [
+    ['note', 'A\nquantity: 2'],
+    ['note', 'B\u202e'],
+    ['pin', '123'],
+  ]);
+  assert.equal(formPreview('note=%ff', /^pin$/u), undefined);
+  assert.deepEqual(JSON.parse(formPreview('?key=value', /^pin$/u).text), [['?key', 'value']]);
+});
 
 test('rejects deployment-owned addresses before opening TLS on a redirect', async () => {
   const deploymentBlocked = deploymentBlockList('8.8.4.0/24,2606:4700::/32');
