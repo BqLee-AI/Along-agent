@@ -156,7 +156,7 @@ export function openPinnedHttps(
   url,
   { address, family },
   signal,
-  { method, headers, body },
+  { method, headers, body, effect = method !== 'GET' && method !== 'HEAD' },
   open = request,
 ) {
   return new Promise((resolve, reject) => {
@@ -180,7 +180,7 @@ export function openPinnedHttps(
       resolve,
     );
     req.once('error', reject);
-    if (method === 'GET' || method === 'HEAD') {
+    if (!effect) {
       req.end();
     } else {
       // agent:false guarantees a fresh handshake. Do not queue request bytes

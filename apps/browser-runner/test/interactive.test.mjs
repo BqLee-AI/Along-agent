@@ -62,6 +62,27 @@ function fixture(t, serve, instrument) {
 
 const code = (status, message) => (error) => error.status === status && error.message === message;
 
+test(
+  'a same-site GET command stays held until exact release and is not replayed',
+  { timeout: 20_000 },
+  async (t) => {
+    const { requests, call, act, ref } = fixture(t, () => ({
+      body: '<a href="/operation?action=deleteOrder&id=42">Remove order</a>',
+    }));
+    await call({ op: 'start', url: source });
+    const { pending } = await act('click', { ref: await ref('Remove order') });
+    assert.equal(pending.method, 'GET');
+    assert.equal(pending.url, `${source}/operation?action=deleteOrder&id=42`);
+    const count = () => requests.filter(({ url }) => url === pending.url).length;
+    assert.equal(count(), 0);
+    const release = { op: 'release', requestId: pending.requestId, digest: pending.digest };
+    await call(release);
+    assert.equal(count(), 1);
+    await assert.rejects(call(release));
+    assert.equal(count(), 1);
+  },
+);
+
 function page(url) {
   switch (url.pathname) {
     case '/':

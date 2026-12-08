@@ -15,6 +15,7 @@ import {
 } from './browser-dom.mjs';
 import { HttpError, MAX_DOWNLOAD_BYTES } from './http.mjs';
 import {
+  commandUrl,
   effectMethods,
   formPreview,
   hasPresentableEffectHeaders,
@@ -722,7 +723,8 @@ class BrowserSession {
     }
     const headers = outboundHeaders(request.headers, scope);
     const input = { url: url.href, origin: url.origin, scope, method, type, headers };
-    if (safeMethods.has(method)) {
+    const readMethod = safeMethods.has(method);
+    if (readMethod && !commandUrl(url)) {
       return this.forward(target, requestId, input, this.signal(AbortSignal.timeout(8000))).catch(
         () => this.fail(target, requestId),
       );
@@ -730,7 +732,7 @@ class BrowserSession {
     // Freeze only one original request generated on the currently driven page.
     // Later/background requests cannot consume the resulting one-use decision.
     if (
-      !effectMethods.has(method) ||
+      (!readMethod && !effectMethods.has(method)) ||
       scope !== 'site' ||
       !this.operation ||
       this.pending ||
@@ -753,7 +755,7 @@ class BrowserSession {
       this.bump();
       return this.fail(target, requestId);
     }
-    input.body = bytes.toString('base64');
+    if (!readMethod) input.body = bytes.toString('base64');
     const digest = createHash('sha256')
       .update(
         json({

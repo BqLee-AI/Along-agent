@@ -24,6 +24,28 @@ const hopHeaders = new Set([
 const certificateHeaders = new Set(['alt-svc', 'report-to', 'nel', 'clear-site-data']);
 const refused = () => new HttpError(403, 'request_blocked');
 
+// Some applications dispatch commands from a path or an action parameter
+// even when Chromium issued a GET. Ordinary search text isn't a command.
+const effectWord =
+  /(?:^|[^a-z])(?:delete|remove|destroy|submit|send|purchase|pay|checkout|transfer|revoke|unsubscribe|logout|confirm)(?:$|[^a-z])|删除|提交|付款|转账|撤销|退订/u;
+export function commandUrl(url) {
+  try {
+    const command = (value) =>
+      effectWord.test(value.replace(/([a-z])([A-Z])/gu, '$1-$2').toLowerCase());
+    if (command(decodeURIComponent(url.pathname))) return true;
+    for (const [key, value] of url.searchParams) {
+      if (
+        command(key) ||
+        (/^(?:action|op|operation|cmd|command|do|intent)$/iu.test(key) && command(value))
+      )
+        return true;
+    }
+    return false;
+  } catch {
+    return true; // Cannot classify malformed path encoding as a read.
+  }
+}
+
 // Keep field order and duplicates. Delimiters, newlines and bidi controls inside a
 // value must not look like separate fields or visually reorder an approval.
 export function formPreview(text, sensitiveKey) {
@@ -112,18 +134,20 @@ export async function fetchInteractive(
   const { url: raw, origin, method, type, scope, body, authorized } = input;
   const url = publicUrl(raw);
   const safe = safeMethods.has(method);
+  const effect = !safe || commandUrl(url);
   if (
     url.origin !== origin ||
     (scope !== 'site' && scope !== 'resource') ||
-    (scope === 'resource' && !resourceAllowed(method, type)) ||
-    (!safe && (!effectMethods.has(method) || authorized !== true)) ||
+    (scope === 'resource' && (effect || !resourceAllowed(method, type))) ||
+    (!safe && !effectMethods.has(method)) ||
+    (effect && authorized !== true) ||
     (safe && body !== undefined)
   )
     throw refused();
   const headers = outboundHeaders(input.headers, scope);
   let bytes;
+  if (effect && !hasPresentableEffectHeaders(headers)) throw refused();
   if (!safe) {
-    if (!hasPresentableEffectHeaders(headers)) throw refused();
     if (typeof body !== 'string' || body.length > 4 * Math.ceil(MAX_EFFECT_BYTES / 3))
       throw refused();
     bytes = Buffer.from(body, 'base64');
@@ -132,7 +156,7 @@ export async function fetchInteractive(
   }
   const pin = await resolvePublicAddress(url, signal, resolve, deploymentBlocked);
   signal.throwIfAborted();
-  const response = await open(url, pin, signal, { method, headers, body: bytes });
+  const response = await open(url, pin, signal, { method, headers, body: bytes, effect });
   try {
     const status = response.statusCode;
     const encoding = response.headers['content-encoding'];

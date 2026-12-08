@@ -27,7 +27,7 @@ const browserState = z.object({
     .object({
       requestId: z.string().uuid(),
       digest: z.string().regex(/^[0-9a-f]{64}$/u),
-      method: z.enum(['POST', 'PUT', 'PATCH', 'DELETE']),
+      method: z.enum(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']),
       url: BrowserUseUrlSchema,
       body: z.string().max(16 * 1024),
       status: z.enum(['pending', 'approved', 'rejected']).optional(),

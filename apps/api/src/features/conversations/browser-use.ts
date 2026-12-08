@@ -68,7 +68,7 @@ const pending = z
   .object({
     requestId: uuid,
     digest,
-    method: z.enum(['POST', 'PUT', 'PATCH', 'DELETE']),
+    method: z.enum(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']),
     url: BrowserUseUrlSchema,
     body: z.string().max(16 * 1024),
   })
