@@ -18,14 +18,14 @@ jobs:
           persist-credentials: false
       - name: Start the isolated runner
         run: docker compose --profile browser up -d --build browser-runner
-      - name: Verify sandbox, static rendering and outbound boundaries
+      - name: Verify sandbox, browser actions and outbound boundaries
         run: |
           docker compose exec -T browser-egress node --test test/egress.test.mjs
           # The test launches its own Chromium. Keep it out of the live runner's
           # shared memory and process budget so the socket smoke tests the service separately.
           docker compose --profile browser run --rm --no-deps -T -e DEBUG=pw:browser browser-runner \
-            node --test test/render.test.mjs
-      - name: Read a public HTTPS page through both sockets
+            node --test --test-concurrency=1 test/render.test.mjs test/interactive.test.mjs
+      - name: Read and navigate a public HTTPS page through both sockets
         run: |
           docker compose exec -T browser-runner sh -ec '
             for attempt in $(seq 35); do
@@ -36,7 +36,8 @@ jobs:
           '
           docker compose exec -T browser-runner node --input-type=module - <<'JS'
           import assert from 'node:assert/strict';
-          import { postRead } from './http.mjs';
+          import { randomUUID } from 'node:crypto';
+          import { postInteractive, postRead } from './http.mjs';
           const response = await postRead('/run/along-browser/runner.sock', 'https://example.com/', AbortSignal.timeout(18_000));
           assert.equal(response.statusCode, 200);
           const page = await new Response(response).json();
@@ -44,6 +45,23 @@ jobs:
           assert.equal(page.url, 'https://example.com/');
           assert.equal(page.title, 'Example Domain');
           assert.match(page.text, /\bdocumentation examples\b/i);
+          const sessionId = randomUUID();
+          const call = (input) => postInteractive('/run/along-browser/runner.sock',
+            { sessionId, ...input }, AbortSignal.timeout(18_000));
+          try {
+            const start = await call({ op: 'start', url: 'https://example.com/' });
+            assert.equal(start.statusCode, 200, await new Response(start).text());
+            const observe = await call({ op: 'act', action: { type: 'observe' } });
+            assert.equal(observe.statusCode, 200);
+            const { origin, result } = await new Response(observe).json();
+            assert.equal(origin, 'https://example.com');
+            assert.equal(result.title, 'Example Domain');
+            assert.match(result.text, /\bdocumentation examples\b/i);
+          } finally {
+            const close = await call({ op: 'close' });
+            assert.equal(close.statusCode, 200);
+            await new Response(close).text();
+          }
           JS
       - name: Browser service logs
         if: failure()

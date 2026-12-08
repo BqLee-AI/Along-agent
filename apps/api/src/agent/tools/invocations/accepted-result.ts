@@ -240,6 +240,16 @@ export async function readAcceptedInvocationResult(
       throw stateConflict('document receipt differs from frozen approval');
     return { status: 'ok', result: { kind: 'document_approval', approval } };
   }
+  if (row.approval_id && row.tool_id === 'browser_use') {
+    const receipt = parseResult(row.accepted_result);
+    if (
+      receipt.status !== 'ok' ||
+      receipt.result.kind !== 'browser_approval' ||
+      receipt.result.approval.approval_id !== row.approval_id
+    )
+      throw stateConflict('browser receipt reference conflict');
+    return receipt;
+  }
   if (row.approval_id && row.tool_id !== 'workspace_apply_replace') {
     const receipt = approvalReceiptSchema.parse(row.accepted_result);
     if (receipt.approvalId !== row.approval_id)

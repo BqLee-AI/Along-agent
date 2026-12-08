@@ -21,6 +21,7 @@ const FORWARD_RESPONSE = [
   'x-request-id',
   'set-cookie',
   'retry-after',
+  'x-content-type-options',
 ];
 
 interface RouteContext {
@@ -106,9 +107,15 @@ async function proxy(req: NextRequest, context: RouteContext): Promise<Response>
   }
   const feishuBot = path[1] === 'office' && path[2] === 'feishu' && path[3] === 'bot';
   const searchBudgetAdmin = path.length === 3 && path[1] === 'admin' && path[2] === 'search-budget';
+  const browserTask = path[1] === 'conversations' && path[2] === 'runs' && path[4] === 'browser';
   if (
     path[0] === 'v1' &&
-    (path[1] === 'auth' || path[1] === 'me' || feishuBot || searchBudgetAdmin || tencentDocs)
+    (path[1] === 'auth' ||
+      path[1] === 'me' ||
+      feishuBot ||
+      searchBudgetAdmin ||
+      tencentDocs ||
+      browserTask)
   ) {
     responseHeaders.set('cache-control', 'no-store');
   }

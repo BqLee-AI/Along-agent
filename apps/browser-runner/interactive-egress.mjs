@@ -1,0 +1,108 @@
+import { validateHeaderName, validateHeaderValue } from 'node:http';
+import { HttpError, MAX_PAGE_BYTES, readBytes } from './http.mjs';
+import { openPinnedHttps, publicUrl, resolvePublicAddress } from './public-page.mjs';
+
+export const MAX_EFFECT_BYTES = 4096;
+export const MAX_NETWORK_BYTES = 2 * MAX_PAGE_BYTES;
+export const safeMethods = new Set(['GET', 'HEAD']);
+export const effectMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const passiveResources = new Set(['Image', 'Font', 'Stylesheet', 'Script', 'Media']);
+const hopHeaders = new Set([
+  'connection',
+  'content-length',
+  'expect',
+  'host',
+  'keep-alive',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'proxy-connection',
+]);
+const passiveHeaders = new Set(['accept', 'accept-language', 'user-agent', 'range']);
+const certificateHeaders = new Set(['alt-svc', 'report-to', 'nel', 'clear-site-data']);
+const refused = () => new HttpError(403, 'request_blocked');
+
+export function resourceAllowed(method, type) {
+  return safeMethods.has(method) && passiveResources.has(type);
+}
+
+export function outboundHeaders(source, scope) {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) throw refused();
+  const result = Object.create(null);
+  let size = 0;
+  for (const [key, value] of Object.entries(source)) {
+    const name = key.toLowerCase();
+    if (hopHeaders.has(name) || (scope === 'resource' && !passiveHeaders.has(name))) continue;
+    if (
+      typeof value !== 'string' ||
+      (size += Buffer.byteLength(name) + Buffer.byteLength(value)) > 8192
+    )
+      throw refused();
+    validateHeaderName(name);
+    validateHeaderValue(name, value);
+    result[name] = value;
+  }
+  result['accept-encoding'] = 'identity';
+  return result;
+}
+
+export async function fetchInteractive(
+  input,
+  signal,
+  { resolve, open = openPinnedHttps, deploymentBlocked } = {},
+) {
+  if (!input || typeof input !== 'object' || typeof input.url !== 'string') throw refused();
+  const { url: raw, origin, method, type, scope, body, authorized } = input;
+  const url = publicUrl(raw);
+  const safe = safeMethods.has(method);
+  if (
+    url.origin !== origin ||
+    (scope !== 'site' && scope !== 'resource') ||
+    (scope === 'resource' && !resourceAllowed(method, type)) ||
+    (!safe && (!effectMethods.has(method) || authorized !== true)) ||
+    (safe && body !== undefined)
+  )
+    throw refused();
+  const headers = outboundHeaders(input.headers, scope);
+  let bytes;
+  if (!safe) {
+    if (typeof body !== 'string' || body.length > 4 * Math.ceil(MAX_EFFECT_BYTES / 3))
+      throw refused();
+    bytes = Buffer.from(body, 'base64');
+    if (bytes.length > MAX_EFFECT_BYTES || bytes.toString('base64') !== body) throw refused();
+    headers['content-length'] = String(bytes.length);
+  }
+  const pin = await resolvePublicAddress(url, signal, resolve, deploymentBlocked);
+  signal.throwIfAborted();
+  const response = await open(url, pin, signal, { method, headers, body: bytes });
+  try {
+    const status = response.statusCode;
+    const encoding = response.headers['content-encoding'];
+    if (status < 200 || status > 599 || (encoding && encoding.toLowerCase() !== 'identity'))
+      throw new HttpError(502, 'upstream_failed');
+    const tooLarge = new HttpError(413, 'page_too_large');
+    if (method !== 'HEAD' && Number(response.headers['content-length']) > MAX_PAGE_BYTES)
+      throw tooLarge;
+    const payload = await readBytes(response, MAX_PAGE_BYTES, signal, tooLarge);
+    const resultHeaders = [];
+    for (let i = 0; i < response.rawHeaders.length; i += 2) {
+      const name = response.rawHeaders[i].toLowerCase();
+      if (
+        hopHeaders.has(name) ||
+        certificateHeaders.has(name) ||
+        name === 'content-encoding' ||
+        (scope === 'resource' && (name === 'set-cookie' || name === 'www-authenticate'))
+      )
+        continue;
+      resultHeaders.push({ name, value: response.rawHeaders[i + 1] });
+    }
+    // Return one HTTP exchange. Chromium itself handles any redirect and pauses the next hop.
+    return { status, headers: resultHeaders, body: payload.toString('base64') };
+  } finally {
+    response.on('error', () => {});
+    response.destroy();
+  }
+}

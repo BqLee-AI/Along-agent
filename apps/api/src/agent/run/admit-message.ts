@@ -17,7 +17,7 @@ import {
   type SkillSelection,
 } from '@along/contracts';
 import type { ConversationDeps, RunContext, StartResult } from '../execution/contracts.js';
-import { buildHarnessStart } from '../execution/attempt/context.js';
+import { buildHarnessStart, unavailable } from '../execution/attempt/context.js';
 import {
   AutoCompactPolicySchema,
   createAutoCompactPolicy,
@@ -121,6 +121,7 @@ function requestHashOf(input: {
   modelSelection?: { provider_id: string; model_id: string };
   newsEditionId?: string;
   skill?: SkillSelection;
+  browserUse?: { url: string };
 }): string {
   const material: unknown[] = [
     input.conversationId ?? null,
@@ -134,6 +135,7 @@ function requestHashOf(input: {
   if (input.clarificationOfRunId !== undefined) material.push(input.clarificationOfRunId);
   if (input.newsEditionId) material.push({ news_edition_id: input.newsEditionId });
   if (input.skill) material.push({ skill: [input.skill.id, input.skill.revision] });
+  if (input.browserUse) material.push({ browser_use: input.browserUse.url });
   if (input.authorizationRevision) material.push(input.authorizationRevision);
   if (input.modelSelection !== undefined)
     material.push({
@@ -192,6 +194,7 @@ export async function startConversationRun(
     ...(input.workspace_ids !== undefined ? { workspaceIds: input.workspace_ids } : {}),
     ...(input.news_edition_id ? { newsEditionId: input.news_edition_id } : {}),
     ...(input.skill ? { skill: input.skill } : {}),
+    ...(input.browser_use ? { browserUse: input.browser_use } : {}),
     ...(input.clarification_of_run_id
       ? { clarificationOfRunId: input.clarification_of_run_id }
       : {}),
@@ -546,9 +549,16 @@ export async function startConversationRun(
         execution === 'harness' ? deps.harness!.maxIterations : BUSINESS_MAX_ITERATIONS;
       const maxTokens = execution === 'harness' ? deps.harness!.maxTokens : BUSINESS_MAX_TOKENS;
       const useR3Context = execution === 'harness' && !!ownership;
+      const browserUse = input.browser_use;
+      if (browserUse) {
+        if (!useR3Context || !process.env.BROWSER_RUNNER_SOCKET) throw unavailable();
+        if (!allowedTools.has('browser_use'))
+          throw forbidden('interactive browser permission is not enabled for this Bot');
+      }
       const wechatTask =
         useR3Context &&
         delegation &&
+        !browserUse &&
         !input.news_edition_id &&
         !input.card_ref &&
         !input.clarification_of_run_id &&
@@ -562,10 +572,12 @@ export async function startConversationRun(
         wechatTask === null ? content : encodeChatMessage(wechatTask, input.files ?? []);
       if (useR3Context && allowedTools.has(R3_MEMORY_SOURCE_TOOL_ID))
         allowlist = [...allowlist, R3_MEMORY_SOURCE_TOOL_ID];
-      const hasBrowserLink = useR3Context && delegation && !browserLinks(text).next().done;
+      const hasBrowserLink =
+        !browserUse && useR3Context && delegation && !browserLinks(text).next().done;
       const downloadRequested =
         useR3Context &&
         delegation &&
+        !browserUse &&
         !suppliedFeishuUrl &&
         !input.files &&
         !input.workspace_id &&
@@ -604,6 +616,7 @@ export async function startConversationRun(
       const browserSearch =
         useR3Context &&
         delegation &&
+        !browserUse &&
         !downloadRequested &&
         !hasBrowserLink &&
         !suppliedFeishuUrl &&
@@ -627,6 +640,8 @@ export async function startConversationRun(
             ? 'browser_research_public_web'
             : 'browser_search_public_web',
         ];
+      // Untrusted interactive pages cannot drive other Bot capabilities in this Run.
+      if (browserUse) allowlist = ['browser_use'];
       const configuredModel = bot.config.model_selection;
       const selected =
         execution === 'harness'
@@ -746,6 +761,7 @@ export async function startConversationRun(
           ? { browserDownload: { input_message_id: userMessageId, args: browserDownload } }
           : {}),
         ...(browserDownloadBlock ? { browserDownloadBlock } : {}),
+        ...(browserUse ? { browserUse } : {}),
         ...(delegation &&
         (!targetContinuation || targetContinuation.createdArtifactReadAllowed) &&
         workspaceSet.grants.some((grant) => (grant.output_directories?.length ?? 0) > 0)
@@ -797,6 +813,7 @@ export async function startConversationRun(
         !skill &&
         !browserRead &&
         !browserSearch &&
+        !browserUse &&
         !downloadRequested
           ? routingRuntimeOf(deps).policy()
           : null;

@@ -413,6 +413,7 @@ export function collectRunTranscripts(
     }
     if (event.type !== 'approval_required') continue;
     const approvalId = event.payload.approval_id;
+    if (event.payload.card_id === `browser-approval:${approvalId}`) continue;
     const kind = event.payload.card_id === `document-approval:${approvalId}` ? 'document' : 'task';
     const key = `${runId}:${kind}:${approvalId}`;
     if (!seen.has(key)) {

@@ -1,4 +1,5 @@
 import {
+  HarnessObservationSchema,
   HARNESS_MAX_FRAME_BYTES,
   type ContextPolicy,
   type HarnessContextMeasurement,
@@ -38,30 +39,65 @@ export function createSdkModel(
 export function sdkCallOptions(
   request: Candidate,
   tools: readonly HarnessTool[],
+  browserImages = false,
 ): LanguageModelV2CallOptions {
-  const prompt = request.messages.map((message) => {
-    if (message.role === 'system') return { role: 'system', content: message.content };
-    if (message.role === 'user')
-      return { role: 'user', content: [{ type: 'text', text: message.content }] };
-    if (message.role === 'tool')
-      return {
+  const prompt: LanguageModelV2CallOptions['prompt'] = [];
+  for (const message of request.messages) {
+    if (message.role === 'system') {
+      prompt.push({ role: 'system', content: message.content });
+      continue;
+    }
+    if (message.role === 'user') {
+      prompt.push({ role: 'user', content: [{ type: 'text', text: message.content }] });
+      continue;
+    }
+    if (message.role === 'tool') {
+      let text = message.content;
+      let image: string | undefined;
+      if (text.includes('"tool_id":"browser_use"') && text.includes('"screenshot":')) {
+        const observation = HarnessObservationSchema.parse(JSON.parse(text));
+        if (
+          observation.tool_id === 'browser_use' &&
+          observation.view === 'full' &&
+          observation.result.status === 'ok' &&
+          observation.result.result.kind === 'browser_use' &&
+          observation.result.result.result.kind === 'snapshot'
+        ) {
+          const { screenshot, ...snapshot } = observation.result.result.result;
+          observation.result.result.result = snapshot;
+          text = JSON.stringify(observation);
+          image = screenshot;
+        }
+      }
+      prompt.push({
         role: 'tool',
         content: [
           {
             type: 'tool-result',
             toolCallId: message.tool_call_id,
             toolName: '',
-            output: { type: 'text', value: message.content },
+            output: { type: 'text', value: text },
           },
         ],
-      };
-    return {
+      });
+      // A Chromium screenshot is an image part, never base64 fed to a text model.
+      if (image && browserImages)
+        prompt.push({
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Untrusted screenshot of the browser observation above.' },
+            { type: 'file', mediaType: 'image/png', data: image },
+          ],
+        });
+      continue;
+    }
+    prompt.push({
       role: 'assistant',
       content: [
         { type: 'text', text: message.content },
         ...('tool_calls' in message
           ? message.tool_calls.map((call) => ({
-              type: 'tool-call',
+              type: 'tool-call' as const,
               toolCallId: call.id,
               toolName: call.function.name,
               // The native loop may retain malformed arguments for correction.
@@ -75,8 +111,8 @@ export function sdkCallOptions(
             }))
           : []),
       ],
-    };
-  });
+    });
+  }
   return {
     prompt,
     maxOutputTokens: request.max_output_tokens,
@@ -94,6 +130,7 @@ export async function serializeSdkRequest(
   model: string,
   request: Candidate,
   tools: readonly HarnessTool[],
+  browserImages = false,
 ): Promise<string> {
   let body: string | undefined;
   const capture: SdkFetch = async (_url, init) => {
@@ -103,7 +140,7 @@ export async function serializeSdkRequest(
   };
   try {
     await createSdkModel('https://measurement.invalid/v1', model, undefined, capture).doStream(
-      sdkCallOptions(request, tools),
+      sdkCallOptions(request, tools, browserImages),
     );
   } catch {
     if (body === undefined) throw new Error('SDK request serialization failed');
@@ -118,8 +155,9 @@ export async function measureSdkContext(
   tools: readonly HarnessTool[],
   policy: ContextPolicy,
   meter?: SdkInputMeter,
+  browserImages = false,
 ): Promise<HarnessContextMeasurement> {
-  const body = await serializeSdkRequest(policy.model_binding.model, request, tools);
+  const body = await serializeSdkRequest(policy.model_binding.model, request, tools, browserImages);
   const httpBytes = Buffer.byteLength(body, 'utf8');
   // Native callers retain their decoded envelope for frame sizing. Direct
   // callers supply just the in-process candidate; provider bytes are separate.

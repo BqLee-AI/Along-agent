@@ -20,6 +20,7 @@ export interface SdkStepConfig {
   baseUrl: string;
   model: string;
   apiKey?: string;
+  browserImages?: boolean;
   diagnostic?: { runId: string; attemptId: string; operation: 'compact' | 'model' };
 }
 
@@ -94,12 +95,12 @@ export function createConfiguredSdkStep(
 
 /** Pull/ack transport: native alone chooses whether another model step is read. */
 function createModelTransport(config: SdkStepConfig, network: SdkStepNetwork): ModelStepTransport {
-  const { baseUrl, model, apiKey } = config;
+  const { baseUrl, model, apiKey, browserImages } = config;
   const diagnostic = config.diagnostic && { ...config.diagnostic };
   return async function* (request, tools, signal, authorizeDispatch) {
     if (request.remaining_tokens === 0)
       throw new ApplicationError(400008, 'BUDGET_EXCEEDED', 'harness token budget exhausted');
-    const body = await serializeSdkRequest(model, request, tools);
+    const body = await serializeSdkRequest(model, request, tools, browserImages);
     if (Buffer.byteLength(body, 'utf8') > HARNESS_MAX_FRAME_BYTES) throw contextLimit();
     const state: UsageState = { usage: null, sawContent: false, callOrder: [] };
     const transportAbort = new AbortController();
@@ -137,7 +138,7 @@ function createModelTransport(config: SdkStepConfig, network: SdkStepNetwork): M
     try {
       const sdk = createSdkModel(baseUrl, model, apiKey, fetcher);
       const result = await sdk.doStream({
-        ...sdkCallOptions(request, tools),
+        ...sdkCallOptions(request, tools, browserImages),
         abortSignal: transportSignal,
       });
       const content: string[] = [];

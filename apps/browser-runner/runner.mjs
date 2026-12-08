@@ -6,11 +6,14 @@ import {
   RUNNER_MS,
   listen,
   postDownload,
+  postInteractive,
   postRead,
   readBytes,
 } from './http.mjs';
 import { publicUrl } from './public-page.mjs';
 import { clickDownload, launchChromium, renderPage } from './render.mjs';
+import { InteractiveBrowser } from './interactive.mjs';
+import { MAX_NETWORK_BYTES } from './interactive-egress.mjs';
 
 const browser = await launchChromium();
 browser.once('disconnected', () => process.exit(1));
@@ -84,6 +87,32 @@ async function fetchPage(input, signal) {
   return receive(response, signal);
 }
 
+const interaction = new InteractiveBrowser(async (input, signal) => {
+  const response = await postInteractive(egressSocket, input, signal);
+  try {
+    if (response.statusCode !== 200) {
+      throw new HttpError(
+        response.statusCode,
+        egressErrors.get(response.statusCode) ?? 'upstream_failed',
+      );
+    }
+    const payload = await readBytes(
+      response,
+      MAX_NETWORK_BYTES,
+      signal,
+      new HttpError(413, 'page_too_large'),
+    );
+    return JSON.parse(payload);
+  } finally {
+    response.on('error', () => {});
+    response.destroy();
+  }
+});
+
+process.once('SIGTERM', () => {
+  void interaction.close().finally(() => process.exit(0));
+});
+
 await listen('/run/along-browser/runner.sock', {
   budget: RUNNER_MS,
   concurrency: 1,
@@ -121,5 +150,13 @@ await listen('/run/along-browser/runner.sock', {
         payload: result.payload,
       };
     },
+  },
+  interactive: {
+    budget: RUNNER_MS,
+    operationBudget: (body) =>
+      body?.op === 'act' && body?.action?.type === 'wait_for_user' ? 290_000 : undefined,
+    concurrency: 8,
+    limit: 16 * 1024,
+    handle: (input, signal) => interaction.handle(input, signal),
   },
 });

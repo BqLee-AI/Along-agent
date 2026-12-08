@@ -44,6 +44,8 @@ describe('explicit conversation task entry', () => {
       execution: 'harness',
       authorization_revision: 'delegation/1',
     });
+    expect(taskAdmission('browser')).toEqual(taskAdmission('chat'));
+    expect(taskIntentFromQuery({ intent: 'browser' })).toBe('chat');
     expect(taskIntentFromQuery({ intent: 'reminder' })).toBe('reminder');
     expect(taskIntentFromQuery({ intent: 'document' })).toBe('document');
     expect(taskIntentFromQuery({ intent: 'harness' })).toBe('chat');

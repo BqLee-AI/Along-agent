@@ -45,6 +45,10 @@ export function supportsFrozenTools(run: RunRow): boolean {
         frozen.authorization_revision === 'delegation/1' &&
         frozen.execution_profile === 'compact-memory/1' &&
         !frozen.feishuDocx) ||
+      (name === 'browser_use' &&
+        !!frozen.browserUse &&
+        frozen.authorization_revision === 'delegation/1' &&
+        frozen.execution_profile === 'compact-memory/1') ||
       supported.includes(name) ||
       ((frozen.execution_profile === 'pause-memory/1' ||
         frozen.execution_profile === 'compact-memory/1') &&

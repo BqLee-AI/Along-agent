@@ -9,11 +9,13 @@ import {
   stateConflict,
   validationError,
 } from '../../platform/errors.js';
+import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
 import { getDocumentApproval } from '../../features/approvals/public.js';
 import { readRunWechatStatus } from '../../features/run-result-wechat/public.js';
 import { validateWorkspaceGrant } from '../../features/workspaces/public.js';
 import type { ConversationDeps, StartResult } from '../execution/contracts.js';
 import {
+  callBrowserRunner,
   CancelRunBodySchema,
   ResumeRunBodySchema,
   insertAttempt,
@@ -108,6 +110,8 @@ export async function inspectReleaseWaiting(
     const results: Array<{ runId: string; status: 'compatible' | 'blocked'; reason?: string }> = [];
     for (const run of runs) {
       try {
+        if (run.frozen_context?.browserUse)
+          throw stateConflict('a browser waiting point cannot survive runner restart');
         if (!run.waiting_checkpoint_id || !run.waiting_invocation_id || !run.waiting_approval_id)
           throw stateConflict('incomplete waiting point');
         const attempt = await client.query(
@@ -281,6 +285,10 @@ export async function cancelConversationRun(
   if (result.status === 'cancelled') {
     activeExecutions.get(runId)?.abort();
     for (const controller of sessionAborts.get(runId) ?? []) controller.abort();
+    if (result.browser_use)
+      await callBrowserRunner(runId, { op: 'close' }, AbortSignal.timeout(2_000)).catch(
+        () => undefined,
+      );
   }
   return result;
 }
@@ -316,6 +324,29 @@ export async function resumeConversationRun(
       const { snapshot, decision } = await loadWaitingApproval(client, run, input.checkpoint_id);
       if (decision.status === 'pending')
         throw stateConflict('approval still pending', { status: 'pending' });
+      if (decision.kind === 'browser') {
+        if (
+          !botScopeAllows(
+            await lockRunBotScope(client, { ownerId, conversationId, runId }),
+            'browser_use',
+          )
+        )
+          throw forbidden('interactive browser permission was revoked');
+        if (decision.status === 'approved') {
+          const browser = await callBrowserRunner(
+            runId,
+            { op: 'state' },
+            AbortSignal.timeout(2_000),
+          );
+          if (
+            'error' in browser ||
+            browser.state !== 'model' ||
+            browser.pending?.requestId !== decision.approval_id ||
+            browser.pending.digest !== decision.presentation_hash
+          )
+            throw stateConflict('original held browser request is no longer available');
+        }
+      }
       if (
         run.frozen_context?.authorization_revision === 'delegation/1' &&
         decision.kind === 'document'

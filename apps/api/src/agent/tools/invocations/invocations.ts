@@ -688,6 +688,12 @@ async function accept(
       presentation_hash: approval.presentation_hash,
     };
   }
+  if (result.status === 'ok' && result.result.kind === 'browser_approval') {
+    if (row.tool_id !== 'browser_use') throw stateConflict('invalid browser approval tool');
+    // The held request was persisted atomically by the acceptance callback.
+    // Only its reference belongs in the model receipt, not the submitted payload.
+    approvalId = result.result.approval.approval_id;
+  }
   if (
     result.status === 'ok' &&
     (result.result.kind === 'context_slice' ||
@@ -797,6 +803,7 @@ async function gate(
         'register_followup',
         'cancel_followup',
         'browser_download_public_csv',
+        'browser_use',
       ].includes(row.tool_id)
         ? { lock: 'share' }
         : {},
@@ -1064,7 +1071,9 @@ export async function executeNonTransactionalInvocation(
   if (
     result.status === 'unknown' ||
     (result.status === 'ok' &&
-      (result.result.kind === 'approval' || result.result.kind === 'document_approval'))
+      (result.result.kind === 'approval' ||
+        result.result.kind === 'document_approval' ||
+        result.result.kind === 'browser_approval'))
   )
     throw stateConflict('invalid external effect evidence');
   if (

@@ -14,6 +14,7 @@ import {
 import {
   assertToolRunBinding,
   assertToolRunInterruptionBinding,
+  hasUnconfirmedBrowserRelease,
 } from '../../../features/conversations/public.js';
 import type {
   ToolContext,
@@ -168,7 +169,7 @@ export async function readRunInterruptionEvidence(client: PoolClient, binding: R
     memories.push(row.invocation_id);
   }
   return {
-    hasUnknown: rows[0]!.has_unknown,
+    hasUnknown: rows[0]!.has_unknown || (await hasUnconfirmedBrowserRelease(client, binding)),
     settings,
     creations,
     cancellations,

@@ -32,6 +32,7 @@ import { invokeFeishuDocxRead } from './feishu/docx-read.js';
 import { invokeLearnDocsSearch } from './remote-mcp/learn-search.js';
 import { invokeBrowserRead } from './browser-read.js';
 import { invokeBrowserDownload } from './browser-download.js';
+import { invokeBrowserUse } from './browser-use.js';
 import { invokeBrowserSearch } from './browser-search.js';
 import { invokeBrowserResearch } from './browser-research.js';
 
@@ -125,6 +126,7 @@ const definitions: Record<ToolId, ToolDefinition> = {
   learn_docs_search: { executionKind: 'read_only', invoke: invokeLearnDocsSearch },
   browser_read_public_page: { executionKind: 'read_only', invoke: invokeBrowserRead },
   browser_download_public_csv: { executionKind: 'read_only', invoke: invokeBrowserDownload },
+  browser_use: { executionKind: 'read_only', invoke: invokeBrowserUse },
   browser_search_public_web: { executionKind: 'read_only', invoke: invokeBrowserSearch },
   browser_research_public_web: { executionKind: 'read_only', invoke: invokeBrowserResearch },
   workspace_propose_replace: {

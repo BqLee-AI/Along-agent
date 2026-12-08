@@ -46,8 +46,9 @@ export function readBytes(stream, limit, signal, overflow) {
   });
 }
 
-export async function listen(socketPath, { budget, concurrency, handle, download }) {
+export async function listen(socketPath, { budget, concurrency, handle, download, interactive }) {
   let active = 0;
+  let activeInteractive = 0;
   const server = createServer(
     {
       headersTimeout: 2_000,
@@ -57,21 +58,30 @@ export async function listen(socketPath, { budget, concurrency, handle, download
     },
     async (incoming, outgoing) => {
       const downloadAction = incoming.url === '/download' ? download : undefined;
+      const interactiveAction = incoming.url === '/interactive' ? interactive : undefined;
       try {
-        if (incoming.method !== 'POST' || (incoming.url !== '/read' && !downloadAction))
+        if (
+          incoming.method !== 'POST' ||
+          (incoming.url !== '/read' && !downloadAction && !interactiveAction)
+        )
           throw new HttpError(404, 'not_found');
-        if (active >= concurrency) throw new HttpError(503, 'busy');
-        active++;
+        if (interactiveAction) {
+          if (activeInteractive >= interactiveAction.concurrency) throw new HttpError(503, 'busy');
+          activeInteractive++;
+        } else {
+          if (active >= concurrency) throw new HttpError(503, 'busy');
+          active++;
+        }
         const disconnected = new AbortController();
         outgoing.once('close', () => disconnected.abort());
         const signal = AbortSignal.any([
           disconnected.signal,
-          AbortSignal.timeout(downloadAction?.budget ?? budget),
+          AbortSignal.timeout(interactiveAction?.budget ?? downloadAction?.budget ?? budget),
         ]);
         try {
           const bytes = await readBytes(
             incoming,
-            downloadAction ? 2 * MAX_URL_BYTES + 128 : 4096,
+            interactiveAction?.limit ?? (downloadAction ? 2 * MAX_URL_BYTES + 128 : 4096),
             signal,
             new HttpError(413, 'request_too_large'),
           );
@@ -80,6 +90,16 @@ export async function listen(socketPath, { budget, concurrency, handle, download
             body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
           } catch {
             throw new HttpError(400, 'invalid_request');
+          }
+          if (interactiveAction) {
+            const operationBudget = interactiveAction.operationBudget?.(body);
+            const operationSignal = operationBudget
+              ? AbortSignal.any([disconnected.signal, AbortSignal.timeout(operationBudget)])
+              : signal;
+            const result = await interactiveAction.handle(body, operationSignal);
+            operationSignal.throwIfAborted();
+            json(outgoing, 200, result);
+            return;
           }
           const argument = downloadAction ? body?.[downloadAction.field] : undefined;
           if (
@@ -102,10 +122,11 @@ export async function listen(socketPath, { budget, concurrency, handle, download
           });
           outgoing.end(payload);
         } catch (error) {
-          signal.throwIfAborted();
+          if (!interactiveAction) signal.throwIfAborted();
           throw error;
         } finally {
-          active--;
+          if (interactiveAction) activeInteractive--;
+          else active--;
         }
       } catch (error) {
         if (outgoing.destroyed) return;
@@ -116,15 +137,16 @@ export async function listen(socketPath, { budget, concurrency, handle, download
             ? error.message
             : status === 504
               ? 'timed_out'
-              : downloadAction
-                ? 'download_failed'
-                : 'read_failed';
-        outgoing.writeHead(status, { 'content-type': 'application/json', connection: 'close' });
-        outgoing.end(JSON.stringify({ error: code }));
+              : interactiveAction
+                ? 'browser_failed'
+                : downloadAction
+                  ? 'download_failed'
+                  : 'read_failed';
+        json(outgoing, status, { error: code });
       }
     },
   );
-  server.maxConnections = 8;
+  server.maxConnections = 24;
   server.maxRequestsPerSocket = 1;
   server.on('clientError', (_error, socket) =>
     socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'),
@@ -139,12 +161,26 @@ export async function listen(socketPath, { budget, concurrency, handle, download
   await chmod(socketPath, 0o666); // Only containers with the named volume can see this socket.
 }
 
+function json(outgoing, status, body) {
+  const payload = Buffer.from(JSON.stringify(body));
+  outgoing.writeHead(status, {
+    'content-type': 'application/json',
+    'content-length': payload.length,
+    connection: 'close',
+  });
+  outgoing.end(payload);
+}
+
 export function postRead(socketPath, url, signal) {
   return post(socketPath, '/read', { url }, signal);
 }
 
 export function postDownload(socketPath, url, pageUrl, signal) {
   return post(socketPath, '/download', { url, pageUrl }, signal);
+}
+
+export function postInteractive(socketPath, body, signal) {
+  return post(socketPath, '/interactive', body, signal);
 }
 
 function post(socketPath, path, body, signal) {

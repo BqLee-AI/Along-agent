@@ -1,3 +1,4 @@
+export * from './browser-use.js';
 export { ERROR_CODES, httpStatusForError } from './errors.js';
 export type { ErrorEntry, ErrorName } from './errors.js';
 export { EnvelopeSchema, ErrorBodySchema } from './envelope.js';

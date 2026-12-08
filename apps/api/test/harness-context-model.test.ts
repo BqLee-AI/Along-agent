@@ -173,6 +173,70 @@ test('SDK preview serializes an accepted unanswered tool call without inventing 
   expect(body.messages.some((message: { role: string }) => message.role === 'tool')).toBe(false);
 });
 
+test('browser screenshots are images only for an image-enabled provider', async () => {
+  const png =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRhwAAAAASUVORK5CYII=';
+  const candidate: Extract<HarnessRequest, { type: 'measure_context' }> = {
+    protocol: 'harness/v8',
+    type: 'measure_context',
+    request_ref: 'browser-image',
+    remaining_tokens: null,
+    max_output_tokens: 37,
+    messages: [
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [
+          {
+            id: 'observe',
+            type: 'function',
+            function: { name: 'browser_use', arguments: '{"type":"observe","screenshot":true}' },
+          },
+        ],
+      },
+      {
+        role: 'tool',
+        tool_call_id: 'observe',
+        content: JSON.stringify({
+          view: 'full',
+          invocation_id: 'd4470ade-c10e-45f4-aaf5-2f6ec2b5f365',
+          tool_id: 'browser_use',
+          result: {
+            status: 'ok',
+            result: {
+              kind: 'browser_use',
+              result: {
+                kind: 'snapshot',
+                url: 'https://example.com/',
+                title: 'Page',
+                text: 'Visible',
+                elements: [],
+                screenshot: png,
+              },
+            },
+          },
+        }),
+      },
+    ],
+  };
+  const image = JSON.parse(await serializeSdkRequest('bounded', candidate, [], true));
+  expect(image.messages.at(-1)).toMatchObject({
+    role: 'user',
+    content: [
+      expect.anything(),
+      { type: 'image_url', image_url: { url: `data:image/png;base64,${png}` } },
+    ],
+  });
+  for (const body of [
+    image.messages.at(-2),
+    JSON.parse(await serializeSdkRequest('bounded', candidate, [])).messages.at(-1),
+  ]) {
+    expect(body).toMatchObject({ role: 'tool', tool_call_id: 'observe' });
+    expect(body.content).toContain('Visible');
+    expect(body.content).not.toContain(png);
+  }
+});
+
 test('SDK preflight meters the exact body later sent without contacting the provider', async () => {
   let requests = 0;
   let sent = '';

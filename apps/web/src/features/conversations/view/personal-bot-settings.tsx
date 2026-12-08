@@ -41,6 +41,8 @@ import {
   type PersonalBotConfig,
 } from '../model/personal-bot';
 import { readWorkspaceRegistration } from '../model/workspace-registration';
+import { browserToolId } from '../model/browser-task';
+import { useBrowserEnabled } from '../viewmodel/use-browser-enabled';
 
 function isLegacyWebSearch(id: string): boolean {
   return id === 'browser_search_public_web' || id === 'browser_search_public_web_on_demand';
@@ -104,6 +106,13 @@ const toolGroups = [
       browser_read_public_page: '读取公开网页（需启用浏览器服务）',
       browser_download_public_csv: '下载公开任务表并生成报告（需启用浏览器服务）',
       [CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT]: '允许按需搜索公开网页',
+    },
+  },
+  {
+    title: '浏览器任务',
+    Icon: Globe,
+    tools: {
+      [browserToolId]: '允许在我明确启动任务后操作独立浏览器（不使用我的日常浏览器）',
     },
   },
   {
@@ -248,6 +257,7 @@ export function PersonalBotSettings({
   const [avatarError, setAvatarError] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
   const catalog = useModelCatalog();
+  const browserEnabled = useBrowserEnabled();
   const workspaces = useHistoryPage('bot-workspace-choices', readWorkspaceChoices);
   const skills = useHistoryPage('bot-skill-choices', readSkills);
   useEffect(() => () => request.current?.abort(), []);
@@ -345,6 +355,11 @@ export function PersonalBotSettings({
   );
   const legacyWebSearchCount = draft.tool_ids.filter(isLegacyWebSearch).length;
   const contextualWebSearch = draft.tool_ids.includes(CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT);
+  const visibleToolGroups = toolGroups.filter(({ options }) =>
+    options.every(
+      ({ id }) => id !== browserToolId || browserEnabled || draft.tool_ids.includes(id),
+    ),
+  );
   const unknownTools = draft.tool_ids.filter(
     (id) => !isLegacyWebSearch(id) && !knownToolIds.has(id),
   );
@@ -510,7 +525,7 @@ export function PersonalBotSettings({
               <p className={`${fieldDescription} px-2 py-1`}>
                 默认未授权工具和资料。启用后仍受账户权限限制。
               </p>
-              {toolGroups.map(({ title, Icon, options }) => (
+              {visibleToolGroups.map(({ title, Icon, options }) => (
                 <PermissionSection
                   key={title}
                   title={title}

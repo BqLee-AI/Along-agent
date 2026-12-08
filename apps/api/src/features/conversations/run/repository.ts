@@ -63,6 +63,7 @@ export interface FrozenContext {
     args: { url: string; label: string; cutoff: string };
   };
   browserDownloadBlock?: RunContext['browserDownloadBlock'];
+  browserUse?: { url: string };
   createResolutionRevision?: 'create-resolution/1' | 'create-resolution/2';
   authorization_revision?: 'delegation/1';
   execution_lifecycle?: 'request-bound' | 'server-owned';

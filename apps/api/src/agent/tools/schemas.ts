@@ -4,6 +4,7 @@
 // fire_at_utc/fold/offset) are rejected at the gateway and audited as deny.
 import { z } from 'zod';
 import {
+  BrowserUseActionSchema,
   PublicWebSearchQuerySchema,
   ReadMemorySourceInputSchema,
   ResearchSourceIdSchema,
@@ -172,6 +173,7 @@ export const TOOL_INPUT_SCHEMAS = {
   learn_docs_search: z.object({}).strict(),
   browser_read_public_page: z.object({ url: z.string().startsWith('https://').max(2048) }).strict(),
   browser_download_public_csv: z.object({}).strict(),
+  browser_use: BrowserUseActionSchema,
   browser_search_public_web: z.object({ query: PublicWebSearchQuerySchema }).strict(),
   browser_research_public_web: z.union([
     z

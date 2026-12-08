@@ -38,14 +38,14 @@ export function createToolHandlers(
     run_id: context.runId,
   });
   async function approvalEvents(
-    payload: Extract<ToolPayload, { kind: 'approval' | 'document_approval' }>,
+    payload: Extract<ToolPayload, { kind: 'approval' | 'document_approval' | 'browser_approval' }>,
   ): Promise<void> {
-    if (payload.kind === 'document_approval') {
+    if (payload.kind === 'document_approval' || payload.kind === 'browser_approval') {
       const event = await guarded((client) =>
         appendEvent(client, context, 'approval_required', {
           ...eventPayload(context),
           approval_id: payload.approval.approval_id,
-          card_id: `document-approval:${payload.approval.approval_id}`,
+          card_id: `${payload.kind === 'browser_approval' ? 'browser' : 'document'}-approval:${payload.approval.approval_id}`,
           presentation_hash: payload.approval.presentation_hash,
         }),
       );
@@ -177,6 +177,7 @@ export function createToolHandlers(
       {
         ...context,
         signal: sessionSignal,
+        ...(initial.approval?.kind === 'browser' ? { browserApproval: initial.approval } : {}),
         ...(request.tool_id === 'learn_docs_search'
           ? { formLearnQuery: (signal: AbortSignal) => formLearnQuery(environment, signal) }
           : {}),
@@ -197,7 +198,9 @@ export function createToolHandlers(
     if (
       !attemptState.delivered.has(outcome.invocationId) &&
       outcome.status === 'ok' &&
-      (outcome.result.kind === 'approval' || outcome.result.kind === 'document_approval')
+      (outcome.result.kind === 'approval' ||
+        outcome.result.kind === 'document_approval' ||
+        outcome.result.kind === 'browser_approval')
     )
       await approvalEvents(outcome.result);
     attemptState.delivered.add(outcome.invocationId);

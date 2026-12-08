@@ -15,6 +15,7 @@ import { useConversationPresentation } from '../viewmodel/use-conversation-prese
 import { useConversationScroll } from '../viewmodel/use-conversation-scroll';
 import { useComposerFocus } from '../viewmodel/use-composer-display';
 import { ConversationReplies } from './conversation-messages';
+import { BrowserTaskPanel } from './browser-task-panel';
 import { RunResults } from './run-results';
 import { LeaveRunDialog, RunStatusPanel, TaskComposer } from './task-views';
 
@@ -54,6 +55,14 @@ export default function ConversationPane({
   const { entries, blockedRuns, needsAction, showReminderResult } =
     useConversationPresentation(task);
   const selected = task.selected;
+  const selectedRun =
+    task.run?.run_id === selected?.runId
+      ? task.run
+      : task.runs.find((item) => item.run_id === selected?.runId);
+  const activeBrowserRun =
+    selectedRun?.browser_use && !['done', 'failed', 'cancelled'].includes(selectedRun.status)
+      ? selectedRun.run_id
+      : null;
   const replyRuns = useMemo(
     () => archivedReplyRuns(task.messages, task.transcript),
     [task.messages, task.transcript],
@@ -185,6 +194,9 @@ export default function ConversationPane({
                   </Link>
                 ))}
               </div>
+            ) : null}
+            {!readOnly && activeBrowserRun ? (
+              <BrowserTaskPanel key={activeBrowserRun} runId={activeBrowserRun} task={task} />
             ) : null}
             {readOnly ? null : <RunStatusPanel task={task} />}
             <RunResults

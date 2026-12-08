@@ -2,7 +2,7 @@
 
 ### Requirement: 隔离的通用浏览器任务和模型操作
 
-网关 SHALL 仅向当前账户明确启动且具备独立授权的任务开放隔离浏览器；模型可按受管页面的实时观察逐步选择导航、标签管理和控件操作，不依赖预设流程。授权沿用 `docs/design/20-goal-scoped-delegation.md` 的本人目标内委托。
+网关 SHALL 仅向当前账户明确启动且具备独立授权的任务开放隔离浏览器；模型可按受管页面的实时观察逐步选择导航、标签管理和控件操作，不依赖预设流程。授权沿用 `docs/design/20-goal-scoped-delegation.md` 的本人目标内委托，浏览器范围见 `docs/design/26-general-browser-use.md`。
 
 #### Scenario: 动态页面上的多步操作
 

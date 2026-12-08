@@ -37,7 +37,7 @@ export async function readSnapshot(
         !row ||
         row.state !== 'completed' ||
         !(BUSINESS_TOOL_IDS as readonly string[]).includes(row.tool_id) ||
-        row.approval_ref?.kind === 'document'
+        (row.approval_ref && row.approval_ref.kind !== 'task')
       )
         throw stateConflict('historical snapshot contains non-task capability');
     }

@@ -11,7 +11,7 @@ const runInvocationStateSchema = z
     tool_id: z.string(),
     approval_ref: z
       .object({
-        kind: z.enum(['task', 'document']),
+        kind: z.enum(['task', 'document', 'browser']),
         approval_id: z.string().uuid(),
       })
       .strict()
@@ -64,7 +64,12 @@ export async function readRunInvocationStates(
     const approvalRef =
       row.approval_id && row.outcome_kind === 'approval_pending'
         ? {
-            kind: row.tool_id === 'workspace_propose_replace' ? 'document' : 'task',
+            kind:
+              row.tool_id === 'workspace_propose_replace'
+                ? 'document'
+                : row.tool_id === 'browser_use'
+                  ? 'browser'
+                  : 'task',
             approval_id: row.approval_id,
           }
         : null;

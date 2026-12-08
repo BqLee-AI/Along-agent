@@ -1,6 +1,7 @@
 // Conversation HTTP contracts (issue #9): docs/api/conversations.
 import { z } from 'zod';
 import {
+  BrowserUseUrlSchema,
   ChatFilesSchema,
   chatMessageLimit,
   encodeChatMessage,
@@ -23,6 +24,7 @@ export const SendMessageBodySchema = z
       .optional(),
     raw_text: z.string().min(1).max(chatMessageLimit),
     files: ChatFilesSchema.optional(),
+    browser_use: z.object({ url: BrowserUseUrlSchema }).strict().optional(),
     news_edition_id: z.string().uuid().optional(),
     skill: SkillSelectionSchema.transform(({ id, revision }) => ({
       id: id.toLowerCase(),
@@ -37,6 +39,23 @@ export const SendMessageBodySchema = z
     client_sent_at: z.string().max(100).optional(),
   })
   .strict()
+  .refine(
+    (input) =>
+      !input.browser_use ||
+      (input.execution === 'harness' &&
+        input.authorization_revision === 'delegation/1' &&
+        !input.skill &&
+        !input.files &&
+        !input.workspace_id &&
+        !input.workspace_ids &&
+        !input.card_ref &&
+        !input.news_edition_id &&
+        !input.clarification_of_run_id),
+    {
+      message: 'interactive browsing requires a standalone delegated chat request',
+      path: ['browser_use'],
+    },
+  )
   .refine((input) => !input.skill || input.execution === 'harness', {
     message: 'skill requires harness execution',
     path: ['skill'],

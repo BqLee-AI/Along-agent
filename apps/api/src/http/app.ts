@@ -95,7 +95,12 @@ export function createApp(deps: AppDeps) {
       })
       .onError({ as: 'global' }, createErrorHandler(!!deps.pool, access))
       .use(createHealthController(deps.readinessPool ?? deps.pool, timeContext))
-      .use(createMeController(access))
+      .use(
+        createMeController(
+          access,
+          !!(deps.harness && deps.runDriver && process.env.BROWSER_RUNNER_SOCKET),
+        ),
+      )
       .use(createSearchBudgetController(deps.pool, access))
       .use(
         createBriefController(

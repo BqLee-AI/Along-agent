@@ -13,6 +13,7 @@
 腾讯文档的空间授权、会议资料搜索与新建纪要见[使用指南](guides/local-lifecycle.md#腾讯文档会议纪要)及[办公接口](api/README.md#15-腾讯文档空间)。
 公开网页读取和通用搜索的部署、授权及隔离边界见 [浏览器 runner 指南](guides/browser-runner.md)；逐条搜索行为见 [OpenSpec](../openspec/changes/add-public-web-search/proposal.md)，一次授权后按需搜索见[变更提案](../openspec/changes/authorize-bot-web-search/proposal.md)。
 公开任务表下载和原会话报告交付见[使用指南](guides/browser-runner.md#下载公开任务表并生成报告)。
+聊天内连续操作网页、人工接手与精确批准见[通用浏览器操作](design/26-general-browser-use.md)及[使用指南](guides/browser-runner.md#通用浏览器操作)。
 API 将业务能力放在 `features/`，将跨功能操作、Run 执行和进程内 Harness 放在 `agent/`，由 Elysia 组装唯一业务路由。职责与事务边界见 [design/01 §2](design/01-tech-stack-and-repo-structure.md#2-monorepo-布局observedv0-关键目录)。Web 的 JSON 调用由 Eden 推导类型，SSE 保留独立协议。
 设计与 schema 中涉及仓颉进程、NDJSON 和原生比较镜像的描述用于理解旧版及历史数据。进程内执行边界见 [design/09](design/09-agent-runtime-and-checkpoint.md)，宿主与 Harness 的行为增量分别见 [宿主迁移](../openspec/changes/migrate-production-host-to-typescript/specs/agent-runtime/spec.md)和 [Harness 迁移](../openspec/changes/migrate-production-harness-to-typescript/specs/agent-runtime/spec.md)。
 Microsoft Learn 公开资料搜索由普通对话的现有模型按需使用，无需连接或专用模式；固定服务、模型 query、来源和执行边界见 [Microsoft Learn 合同](api/microsoft-learn.md)，带日期的实验与验收见[验证记录](verification/remote-mcp-verification-2026-11-23.md)。
@@ -29,7 +30,7 @@ Microsoft Learn 公开资料搜索由普通对话的现有模型按需使用，�
 | 4    | [风险约束与阶段门](prd/03-risk-constraints-and-stage-gates.md) | Top3 风险、指标、准入准出、不承诺口径                              |
 | 5    | [验收与待决事项](prd/04-acceptance-open-questions.md)          | v0/R1/R2-A 验收、R2-B 路由及 R3 Proposed 合同、Deferred 与重开门槛 |
 
-## 二、总体设计（真源，25 篇）
+## 二、总体设计（真源，26 篇）
 
 | 序号 | 文档                                                                     | 作用                                                                                                                            |
 | ---- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
@@ -58,6 +59,7 @@ Microsoft Learn 公开资料搜索由普通对话的现有模型按需使用，�
 | 23   | [R3 跨会话记忆与 compact](design/23-r3-short-term-memory-and-compact.md) | 通用暂停继续、摘要压缩、来源记忆、安全边界及最小 MVP 验收                                                                       |
 | 24   | [原生会话资料处理与交付](design/24-native-office-delivery.md)            | Proposed：浏览器处理与下载、可选纪要摘要、复用站内提醒                                                                          |
 | 25   | [每日新闻订阅与微信投递](design/25-daily-news-briefing.md)               | 手选地区、当地时间触发、Bun Worker 投递及历史简报                                                                               |
+| 26   | [通用浏览器操作](design/26-general-browser-use.md)                       | 聊天显式发起、独立站点范围、隔离浏览器、人工接手、精确批准及原回复交付                                                          |
 
 活动列表为空与历史创建事实、批量请求部分完成及标题序号的证据边界见[design/09 §5](design/09-agent-runtime-and-checkpoint.md#5-toolgateway-交互required)。
 

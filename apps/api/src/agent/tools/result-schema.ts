@@ -18,7 +18,11 @@ export function parseResult(value: unknown): ToolResult {
 export function resultKind(result: ToolResult): string {
   if (result.status !== 'ok') return result.status;
   const payload: ToolPayload = result.result;
-  if (payload.kind === 'approval' || payload.kind === 'document_approval')
+  if (
+    payload.kind === 'approval' ||
+    payload.kind === 'document_approval' ||
+    payload.kind === 'browser_approval'
+  )
     return 'approval_pending';
   if (payload.kind === 'clarify') return 'clarification';
   if (payload.kind === 'time_error') return 'time_error';

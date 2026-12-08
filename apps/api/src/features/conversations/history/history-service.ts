@@ -242,6 +242,7 @@ export async function getConversationRuns(
     original: row.original,
     ...(wechat?.has(row.run_id) ? { wechat_delivery: wechat.get(row.run_id)! } : {}),
     ...(row.browser_report ? { browser_report: row.browser_report } : {}),
+    ...(row.browser_use ? { browser_use: true as const } : {}),
     ...(research?.has(row.run_id) ? { public_web_research: research.get(row.run_id)! } : {}),
   }));
   const last = items.at(-1);

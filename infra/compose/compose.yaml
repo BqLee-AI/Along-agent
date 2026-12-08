@@ -81,7 +81,9 @@ services:
     shm_size: 128m
     mem_limit: 768m
     cpus: 2
-    pids_limit: 256
+    # Static reads and tab-aware tasks use separate sandboxed Chromium engines.
+    # Linux counts Chromium threads against this bound, not just processes.
+    pids_limit: 512
     volumes:
       - browser_runner_socket:/run/along-browser
       - browser_egress_socket:/run/along-egress:ro

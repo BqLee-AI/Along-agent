@@ -2,7 +2,7 @@
 
 ### Requirement: 原聊天可发起、接手和停止浏览器任务
 
-会话 SHALL 让本人明确开启通用浏览器操作，看到真实的运行、等待批准、接手与停止状态，并由同一浏览器上下文支持用户接手和交回；沿用 `docs/design/17-r1-conversation-history.md` 的原会话恢复约束。
+会话 SHALL 让本人明确开启通用浏览器操作，看到真实的运行、等待批准、接手与停止状态，并由同一浏览器上下文支持用户接手和交回；沿用 `docs/design/17-r1-conversation-history.md` 的原会话恢复约束及 `docs/design/26-general-browser-use.md` 的浏览器控制边界。
 
 #### Scenario: 本人接手后将同一浏览器交回模型
 

@@ -579,6 +579,7 @@ suite('provider settings', () => {
         api_key: 'first-key',
         model_id: 'vendor/model',
         context_window_tokens: 16384,
+        image_input: null,
       });
       expect((await getRunSelections(client, owner, [runId])).get(runId)).toEqual({
         state: 'available',

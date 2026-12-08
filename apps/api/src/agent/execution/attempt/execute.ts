@@ -3,6 +3,7 @@ import { THREAD_PROTOCOL_VERSION } from '@along/stream-protocol';
 import { withTransaction } from '../../../db/transaction.js';
 import {
   appendEvent,
+  callBrowserRunner,
   listRunEvents,
   lockRun,
   requirePool,
@@ -43,6 +44,7 @@ export async function executeAttempt(
   let cancellationFailure: { error: unknown } | undefined;
   let cancellationProjected = false;
   let closeSession: (() => Promise<void>) | undefined;
+  let closeBrowser = false;
   let running: Promise<void> | undefined;
   const disconnected = () => {
     cancellation ??= onDisconnect?.().catch((error: unknown) => {
@@ -62,6 +64,12 @@ export async function executeAttempt(
       return;
     }
     const sessionWrite: EventWriter = async (event, authority) => {
+      if (
+        event.type === 'thread.completed' ||
+        event.type === 'thread.failed' ||
+        event.type === 'thread.cancelled'
+      )
+        closeBrowser = true;
       const open = await write(event, authority);
       if (open && event.type === 'thread.cancelled') cancellationProjected = true;
       if (!open) {
@@ -120,6 +128,7 @@ export async function executeAttempt(
     // runtime stopped without throwing. A committed cancellation still wins.
     if (interruption?.aborted) throw new Error('server-owned execution interrupted');
   } catch (error) {
+    closeBrowser = true;
     await cancellation;
     try {
       const failed = await withRunTransaction(pool, context.ownership, async (client) => {
@@ -145,6 +154,12 @@ export async function executeAttempt(
     }
   } finally {
     try {
+      // Approval suspension is not terminal: the replacement attempt must see
+      // the same context and held request. Losing ownership is not suspension.
+      if (context.allowlist.includes('browser_use') && (closeBrowser || controller.signal.aborted))
+        await callBrowserRunner(context.runId, { op: 'close' }, AbortSignal.timeout(2_000)).catch(
+          () => undefined,
+        );
       await closeSession?.();
       signal?.removeEventListener('abort', disconnected);
       context.ownership?.signal.removeEventListener('abort', ownershipLost);

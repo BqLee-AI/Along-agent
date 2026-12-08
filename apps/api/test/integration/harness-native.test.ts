@@ -11,6 +11,7 @@ import type { Server } from 'node:http';
 import { z } from 'zod';
 import {
   BrowserDownloadPublicCsvPayloadSchema,
+  BrowserUsePayloadSchema,
   ConversationRunHistoryItemSchema,
   BrowserReadPublicPagePayloadSchema,
   BrowserResearchPublicWebPayloadSchema,
@@ -140,6 +141,11 @@ const researchObservation = z.object({
   tool_id: z.literal(researchTool),
   result: z.object({ status: z.literal('ok'), result: BrowserResearchPublicWebPayloadSchema }),
 });
+const interactiveObservation = z.object({
+  invocation_id: z.string().uuid(),
+  tool_id: z.literal('browser_use'),
+  result: z.object({ status: z.literal('ok'), result: BrowserUsePayloadSchema }),
+});
 function latestResearchObservation(messages: z.infer<typeof HarnessModelMessageSchema>[]) {
   return findModelObservation(messages.slice().reverse(), researchObservation);
 }
@@ -213,6 +219,52 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         const requests = modelRequests.get(id) ?? [];
         requests.push(body);
         modelRequests.set(id, requests);
+        if (kind === 'interactive') {
+          const observation = findModelObservation(
+            body.messages.slice().reverse(),
+            interactiveObservation,
+          );
+          const result = observation?.result.result;
+          const decision = findModelObservation(body.messages, HarnessApprovalDecisionSchema);
+          const action =
+            result?.result.kind === 'released'
+              ? null
+              : decision?.kind === 'browser'
+                ? { type: 'release' }
+                : result?.result.kind === 'snapshot'
+                  ? { type: 'click', ref: result.result.elements[0]?.ref }
+                  : { type: result?.result.kind === 'action' ? 'observe' : 'start' };
+          sendModelSse(res, {
+            message: {
+              content: null,
+              tool_calls: [
+                {
+                  id: `interactive-${requests.length}`,
+                  type: 'function',
+                  function: {
+                    name: action ? 'browser_use' : 'finish_goal',
+                    arguments: JSON.stringify(
+                      action ?? {
+                        status: 'completed',
+                        outcomes: [
+                          {
+                            description: '提交并接收回执文件',
+                            status: 'achieved',
+                            receipt_refs: [observation?.invocation_id],
+                          },
+                        ],
+                        clarification: null,
+                        answer: '已收到文件。',
+                      },
+                    ),
+                  },
+                },
+              ],
+            },
+            usage: { total_tokens: 5 },
+          });
+          return;
+        }
         if (['webresearch', 'webresearchsimple', 'webresearchunread'].includes(kind)) {
           const observed = latestResearchObservation(body.messages);
           const result = observed?.result.result;
@@ -1050,6 +1102,198 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
       await rm(socketRoot, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it.each(['accepted', 'missing receipt'] as const)(
+    'releases the original browser request once and projects its %s',
+    async (scenario) => {
+      // Real signed API, Run lease, Harness wire and PostgreSQL; the runner's
+      // Chromium and public HTTPS dispatch are exercised separately.
+      const root = await mkdtemp(join(tmpdir(), 'along-interactive-'));
+      const path = join(root, 'runner.sock');
+      const original = process.env.BROWSER_RUNNER_SOCKET;
+      const url = 'https://example.com/form';
+      const origin = new URL(url).origin;
+      const request = {
+        requestId: randomUUID(),
+        digest: 'b'.repeat(64),
+        method: 'POST',
+        url,
+        body: 'quantity=2',
+      };
+      const ref = randomUUID();
+      const bytes = Buffer.from('receipt for quantity=2\n');
+      let held = false;
+      let starts = 0;
+      let releases = 0;
+      const runner = Bun.serve({
+        unix: path,
+        async fetch(incoming) {
+          expect(new URL(incoming.url).pathname).toBe('/interactive');
+          const input = z
+            .object({ op: z.string(), sessionId: z.string().uuid() })
+            .passthrough()
+            .parse(await incoming.json());
+          const state = { state: 'model', origin };
+          switch (input.op) {
+            case 'start':
+              starts++;
+              expect(input.url).toBe(url);
+              return Response.json({ ...state, result: { kind: 'action' } });
+            case 'act':
+              if (held) return Response.json({ error: 'request_pending' }, { status: 409 });
+              if (
+                input.action &&
+                typeof input.action === 'object' &&
+                'type' in input.action &&
+                input.action.type === 'observe'
+              )
+                return Response.json({
+                  ...state,
+                  result: {
+                    kind: 'snapshot',
+                    url,
+                    title: 'Form',
+                    text: 'Quantity 2',
+                    elements: [{ ref, role: 'button', name: 'Submit' }],
+                  },
+                });
+              // Only the observed element reference can trigger the held request.
+              expect(input.action).toEqual({ type: 'click', ref });
+              held = true;
+              return Response.json({ ...state, pending: request });
+            case 'state':
+              return Response.json({ ...state, ...(held ? { pending: request } : {}) });
+            case 'release':
+              expect(held).toBe(true);
+              expect(input.requestId).toBe(request.requestId);
+              expect(input.digest).toBe(request.digest);
+              releases++;
+              held = false;
+              // The site has already seen the original write, but its receipt was lost.
+              if (scenario === 'missing receipt')
+                return Response.json({ error: 'upstream_failed' }, { status: 502 });
+              return Response.json({
+                ...state,
+                result: { kind: 'released', status: 200 },
+                artifact: { name: 'receipt.txt', bytesBase64: bytes.toString('base64') },
+              });
+            case 'close':
+              return Response.json({ state: 'model', origin: null });
+            default:
+              return Response.json({ error: 'unexpected_op' }, { status: 422 });
+          }
+        },
+      });
+      process.env.BROWSER_RUNNER_SOCKET = path;
+      browserRunDriver = createRunDriver(database.pool);
+      try {
+        const owner = await actor();
+        const foreign = await actor();
+        const { conversationId, headers } = owner;
+        const marker = randomUUID();
+        const body = {
+          ...input(conversationId, marker, 'interactive'),
+          authorization_revision: 'delegation/1',
+          browser_use: { url },
+        };
+        expect((await post('/api/v1/conversations/messages', body, headers)).status).toBe(403);
+        expect(starts).toBe(0);
+        await database.pool.query(
+          `UPDATE personal_bots SET config=jsonb_set(config,'{tool_ids}','["browser_use"]')
+          WHERE id=(SELECT bot_id FROM conversations WHERE id=$1)`,
+          [conversationId],
+        );
+        const initial = await post('/api/v1/conversations/messages', body, headers);
+        expect(initial.status).toBe(200);
+        const events = frames(await initial.text());
+        const { run_id: runId } = started(events);
+        expect(pending(events)).toBe(request.requestId);
+        const waiting = await view(conversationId, runId, headers);
+        expect(waiting).toMatchObject({
+          browser_use: true,
+          status: 'suspended_approval',
+          waiting: { approval_id: request.requestId, approval_kind: 'browser' },
+        });
+        expect(
+          modelRequests
+            .get(marker)?.[0]
+            ?.tools?.map(({ function: tool }) => tool.name)
+            .sort(),
+        ).toEqual(['browser_use', 'finish_goal']);
+        const browserPath = `/api/v1/conversations/runs/${runId}/browser`;
+        const resumePath = `/api/v1/conversations/${conversationId}/runs/${runId}/actions/resume`;
+        const resume = {
+          checkpoint_id: waiting.waiting!.checkpoint_id,
+          idempotency_key: randomUUID(),
+        };
+        expect((await post(resumePath, resume, headers)).status).toBe(409);
+        const decision = {
+          op: 'decide',
+          requestId: request.requestId,
+          digest: request.digest,
+          decision: 'approve',
+        };
+        const tampered = await post(browserPath, { ...decision, digest: 'c'.repeat(64) }, headers);
+        expect(tampered.ok).toBe(false);
+        expect((await post(browserPath, decision, foreign.headers)).ok).toBe(false);
+        expect(releases).toBe(0);
+        expect((await post(browserPath, decision, headers)).ok).toBe(true);
+        expect(releases).toBe(0);
+        const attempts = await Promise.all([
+          post(resumePath, resume, headers),
+          post(resumePath, { ...resume, idempotency_key: randomUUID() }, headers),
+        ]);
+        expect(attempts.map(({ status }) => status).sort()).toEqual([200, 409]);
+        const terminal = frames(await attempts.find(({ ok }) => ok)!.text()).at(-1);
+        expect(starts).toBe(1);
+        expect(releases).toBe(1);
+        if (scenario === 'missing receipt') {
+          expect(terminal).toMatchObject({ type: 'thread.failed' });
+          expect(await view(conversationId, runId, headers)).toMatchObject({
+            status: 'failed',
+            goal_result: { status: 'unknown' },
+          });
+          const state = await fetch(`${base}${browserPath}`, { headers });
+          expect(((await state.json()) as { data: { files: unknown[] } }).data.files).toEqual([]);
+          expect(
+            (await post(resumePath, { ...resume, idempotency_key: randomUUID() }, headers)).status,
+          ).toBe(409);
+          expect(releases).toBe(1);
+          return;
+        }
+        expect(terminal).toMatchObject({
+          type: 'thread.completed',
+          payload: { goal_result: { status: 'completed' } },
+        });
+        const finished = await fetch(`${base}${browserPath}`, { headers });
+        const { data } = z
+          .object({
+            data: z.object({
+              files: z
+                .array(z.object({ id: z.string().uuid(), name: z.literal('receipt.txt') }))
+                .length(1),
+            }),
+          })
+          .parse(await finished.json());
+        const artifactPath = `${base}${browserPath}/files/${data.files[0]!.id}`;
+        for (let retrieval = 0; retrieval < 2; retrieval++) {
+          const attachment = await fetch(artifactPath, { headers });
+          expect(attachment.headers.get('content-disposition')).toMatch(/^attachment;/u);
+          expect(Buffer.from(await attachment.arrayBuffer())).toEqual(bytes);
+        }
+        expect((await fetch(artifactPath, { headers: foreign.headers })).ok).toBe(false);
+        expect(releases).toBe(1);
+      } finally {
+        await browserRunDriver.shutdown();
+        browserRunDriver = undefined;
+        if (original === undefined) delete process.env.BROWSER_RUNNER_SOCKET;
+        else process.env.BROWSER_RUNNER_SOCKET = original;
+        await runner.stop(true);
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
 
   it('accepts a bounded CSV report once and serves it only to its owner', async () => {
     const socketRoot = await mkdtemp(join(tmpdir(), 'along-download-'));

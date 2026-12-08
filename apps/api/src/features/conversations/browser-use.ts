@@ -1,0 +1,484 @@
+import { randomUUID } from 'node:crypto';
+import {
+  BrowserUseUrlSchema,
+  type BrowserUseAction,
+  type HarnessApprovalDecision,
+} from '@along/contracts';
+import type { Pool, PoolClient } from 'pg';
+import { z } from 'zod';
+import { withTransaction } from '../../db/transaction.js';
+import {
+  forbidden,
+  notFound,
+  stateConflict,
+  unauthorized,
+  validationError,
+} from '../../platform/errors.js';
+import { botScopeAllows, lockRunBotScope } from '../bots/public.js';
+import { lockViewerAccess, type Actor } from '../identity/public.js';
+
+const toolId = 'browser_use';
+const maxFileBytes = 1024 * 1024;
+const digest = z.string().regex(/^[0-9a-f]{64}$/u);
+const uuid = z.string().uuid();
+const generation = z.number().int().positive();
+const origin = BrowserUseUrlSchema.refine((url) => URL.parse(url)?.origin === url);
+const humanInput = z.discriminatedUnion('type', [
+  z
+    .object({ type: z.literal('click'), x: z.number().min(0).max(1), y: z.number().min(0).max(1) })
+    .strict(),
+  z.object({ type: z.literal('text'), text: z.string().max(2000) }).strict(),
+  z.object({ type: z.literal('key'), key: z.string().max(30) }).strict(),
+  z.object({ type: z.literal('scroll'), delta: z.number().min(-1500).max(1500) }).strict(),
+]);
+const ControlSchema = z.discriminatedUnion('op', [
+  z.object({ op: z.literal('takeover') }).strict(),
+  z.object({ op: z.literal('return'), generation }).strict(),
+  z.object({ op: z.literal('human'), generation, origin, input: humanInput }).strict(),
+  z.object({ op: z.literal('grant'), origin, scope: z.enum(['site', 'resource']) }).strict(),
+  z
+    .object({
+      op: z.literal('decide'),
+      requestId: uuid,
+      digest,
+      decision: z.enum(['approve', 'deny']),
+    })
+    .strict(),
+]);
+type Control = z.infer<typeof ControlSchema>;
+export type BrowserRunnerCommand =
+  | Exclude<Control, { op: 'decide' }>
+  | { op: 'start'; url: string }
+  | { op: 'act'; action: BrowserUseAction }
+  | { op: 'close' | 'state' }
+  | { op: 'release'; requestId: string; digest: string; human?: true }
+  | ({ op: 'deny'; requestId: string } & (
+      | { human?: never; digest?: never }
+      | { human: true; digest: string }
+    ));
+
+const pending = z
+  .object({
+    requestId: uuid,
+    digest,
+    method: z.enum(['POST', 'PUT', 'PATCH', 'DELETE']),
+    url: BrowserUseUrlSchema,
+    body: z.string().max(16 * 1024),
+  })
+  .strict();
+const artifact = z
+  .object({
+    name: z.string().min(1).max(255),
+    bytesBase64: z.string().max(4 * Math.ceil(maxFileBytes / 3)),
+  })
+  .strict();
+const runnerReply = z
+  .object({
+    state: z.enum(['model', 'human']),
+    origin: origin.nullable(),
+    generation: generation.optional(),
+    pending: pending.optional(),
+    blockedOrigin: origin.optional(),
+    result: z.unknown().optional(),
+    image: z
+      .string()
+      .max(4 * Math.ceil((700 * 1024) / 3))
+      .optional(),
+    artifact: artifact.optional(),
+  })
+  .refine((reply) =>
+    reply.state === 'human'
+      ? reply.generation !== undefined && reply.result === undefined && reply.artifact === undefined
+      : reply.image === undefined,
+  );
+const runnerError = z.object({ error: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/u) });
+
+type Pending = z.infer<typeof pending>;
+type RunnerReply = z.infer<typeof runnerReply>;
+export type BrowserRunnerResult = RunnerReply | { error: string };
+type Artifact = z.infer<typeof artifact>;
+type Decision = Extract<HarnessApprovalDecision, { kind: 'browser' }>;
+type Binding = { ownerId: string; conversationId: string; runId: string };
+type Invocation = Binding & { invocationId: string };
+type ApprovalTarget = Pick<Pending, 'requestId' | 'digest'>;
+type File = { id: string; name: string };
+type BrowserView = {
+  state: RunnerReply['state'] | 'unavailable';
+  origin: string | null;
+  generation?: number;
+  image?: string;
+  blockedOrigin?: string;
+  pending?: Pending & { status?: Decision['status'] };
+  files: File[];
+};
+
+export async function callBrowserRunner(
+  runId: string,
+  command: BrowserRunnerCommand,
+  signal = AbortSignal.timeout(8_000),
+): Promise<BrowserRunnerResult> {
+  const socket = process.env.BROWSER_RUNNER_SOCKET;
+  const unavailable = { error: 'browser_runner_unavailable' };
+  if (!socket) return unavailable;
+  try {
+    const response = await fetch('http://browser-runner/interactive', {
+      unix: socket,
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...command, sessionId: runId }),
+      signal,
+      redirect: 'error',
+    });
+    const body: unknown = await response.json();
+    if (!response.ok) {
+      const error = runnerError.safeParse(body);
+      return error.success ? error.data : unavailable;
+    }
+    const reply = runnerReply.safeParse(body);
+    return reply.success ? reply.data : { error: 'browser_runner_invalid_response' };
+  } catch {
+    return unavailable;
+  }
+}
+
+export async function claimBrowserAction(client: PoolClient, binding: Invocation, start: boolean) {
+  const result = await client.query(
+    `INSERT INTO browser_use_actions (invocation_id, run_id, starts_session)
+     SELECT invocation_id, run_id, $5 FROM tool_invocations
+      WHERE invocation_id=$1 AND run_id=$2 AND owner_id=$3 AND conversation_id=$4
+        AND tool_id='browser_use' AND state='reserved'
+     ON CONFLICT DO NOTHING`,
+    [binding.invocationId, binding.runId, binding.ownerId, binding.conversationId, start],
+  );
+  return result.rowCount === 1;
+}
+
+/** Caller accepts the matching tool invocation in this transaction. Only the digest survives. */
+export async function saveBrowserApproval(client: PoolClient, binding: Invocation, held: Pending) {
+  const result = await client.query(
+    `INSERT INTO browser_use_approvals (approval_id, invocation_id, presentation_hash)
+     SELECT $5, invocation_id, $6 FROM tool_invocations
+      WHERE invocation_id=$1 AND run_id=$2 AND owner_id=$3 AND conversation_id=$4
+        AND tool_id='browser_use' AND state='reserved'`,
+    [
+      binding.invocationId,
+      binding.runId,
+      binding.ownerId,
+      binding.conversationId,
+      held.requestId,
+      held.digest,
+    ],
+  );
+  if (result.rowCount !== 1) throw stateConflict('browser approval invocation mismatch');
+}
+
+export async function readBrowserApprovalDecision(
+  client: PoolClient,
+  binding: Binding,
+  approvalId: string,
+): Promise<Decision> {
+  const { rows } = await client.query<Omit<Decision, 'kind'>>(
+    `SELECT a.approval_id, a.presentation_hash, a.status FROM browser_use_approvals a
+       JOIN tool_invocations i ON i.invocation_id=a.invocation_id AND i.approval_id=a.approval_id
+      WHERE a.approval_id=$1 AND i.run_id=$2 AND i.owner_id=$3 AND i.conversation_id=$4
+        AND i.tool_id='browser_use' AND i.state='completed' AND i.outcome_kind='approval_pending'`,
+    [approvalId, binding.runId, binding.ownerId, binding.conversationId],
+  );
+  if (!rows[0]) throw stateConflict('browser approval not found for this Run');
+  return { kind: 'browser', ...rows[0] };
+}
+
+/** Consume a permit once, against the original waiting checkpoint and its admitted successor. */
+export async function claimBrowserRelease(
+  client: PoolClient,
+  binding: Invocation & { attemptId: string },
+  approvalId: string,
+): Promise<ApprovalTarget | null> {
+  const { rows } = await client.query<ApprovalTarget>(
+    `UPDATE browser_use_approvals a SET release_invocation_id=$5
+       FROM tool_invocations original, tool_invocations successor, harness_resumes resume
+      WHERE a.approval_id=$1 AND a.status='approved' AND a.release_invocation_id IS NULL
+        AND original.invocation_id=a.invocation_id AND original.approval_id=a.approval_id
+        AND original.run_id=$2 AND original.owner_id=$3 AND original.conversation_id=$4
+        AND successor.invocation_id=$5 AND successor.run_id=$2 AND successor.owner_id=$3
+        AND successor.conversation_id=$4 AND successor.first_attempt_id=$6
+        AND successor.tool_id='browser_use' AND successor.state='reserved'
+        AND resume.checkpoint_id=a.checkpoint_id AND resume.attempt_id=$6
+        AND resume.run_id=$2 AND resume.owner_id=$3
+      RETURNING a.approval_id AS "requestId", a.presentation_hash AS digest`,
+    [
+      approvalId,
+      binding.runId,
+      binding.ownerId,
+      binding.conversationId,
+      binding.invocationId,
+      binding.attemptId,
+    ],
+  );
+  return rows[0] ?? null;
+}
+
+export async function hasUnconfirmedBrowserRelease(
+  client: PoolClient,
+  binding: Binding,
+): Promise<boolean> {
+  // A committed one-use permit survives a lost acknowledgement or receipt transaction.
+  // Only an accepted success can prove the original request and its receipt converged.
+  const { rows } = await client.query<{ unconfirmed: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM browser_use_approvals a
+       JOIN tool_invocations i ON i.invocation_id=a.release_invocation_id
+       WHERE i.run_id=$1 AND i.owner_id=$2 AND i.conversation_id=$3 AND i.tool_id='browser_use'
+         AND (i.state, i.outcome_kind) IS DISTINCT FROM ('completed'::text, 'success'::text)
+     ) AS unconfirmed`,
+    [binding.runId, binding.ownerId, binding.conversationId],
+  );
+  return rows[0]!.unconfirmed;
+}
+
+export async function insertBrowserArtifact(
+  client: PoolClient,
+  binding: Invocation,
+  file: Artifact,
+): Promise<File> {
+  const bytes = Buffer.from(file.bytesBase64, 'base64');
+  if (bytes.byteLength > maxFileBytes) throw stateConflict('invalid browser artifact bytes');
+  const id = randomUUID();
+  // eslint-disable-next-line no-control-regex -- Attachment names cannot contain header controls.
+  const name = file.name.replace(/[/\\\u0000-\u001f\u007f]/gu, '_');
+  const result = await client.query(
+    `INSERT INTO browser_use_artifacts (file_id, invocation_id, name, content)
+     SELECT $5, invocation_id, $6, $7 FROM tool_invocations
+      WHERE invocation_id=$1 AND run_id=$2 AND owner_id=$3 AND conversation_id=$4
+        AND tool_id='browser_use' AND state='reserved'`,
+    [binding.invocationId, binding.runId, binding.ownerId, binding.conversationId, id, name, bytes],
+  );
+  if (result.rowCount !== 1) throw stateConflict('browser artifact invocation mismatch');
+  return { id, name };
+}
+
+type BoundRun = Binding & {
+  live: boolean;
+  waiting_checkpoint_id: string | null;
+  waiting_invocation_id: string | null;
+  waiting_approval_id: string | null;
+};
+
+async function lockBrowserRun(
+  client: PoolClient,
+  actor: Actor,
+  runId: string,
+  write = false,
+): Promise<BoundRun> {
+  const { rows } = await client.query<Omit<BoundRun, keyof Binding> & { conversation_id: string }>(
+    `SELECT c.id AS conversation_id,
+            (r.status IN ('running','paused','suspended_approval') AND c.status='open'
+             AND legacy.bot_id IS NULL) AS live,
+            r.waiting_checkpoint_id, r.waiting_invocation_id, r.waiting_approval_id
+       FROM agent_runs r
+       JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
+       LEFT JOIN legacy_history_bots legacy ON legacy.bot_id=c.bot_id AND legacy.owner_id=c.owner_id
+      WHERE r.id=$1 AND r.owner_id=$2 AND r.execution='harness' AND r.input_message_id IS NOT NULL
+        AND r.frozen_context->>'authorization_revision'='delegation/1'
+        AND r.frozen_context->'personalBot'->>'id'=c.bot_id::text
+        AND jsonb_typeof(r.frozen_context->'browserUse')='object'
+        AND r.tools_allowlist='["browser_use"]'::jsonb
+      ${write ? 'FOR NO KEY UPDATE OF r FOR SHARE OF c' : 'FOR SHARE OF r, c'}`,
+    [runId, actor.ownerId],
+  );
+  if (!(await lockViewerAccess(client, actor.ownerId, actor.sessionId))) throw unauthorized();
+  const row = rows[0];
+  if (!row) throw notFound('Browser Run not found');
+  return { ...row, ownerId: actor.ownerId, conversationId: row.conversation_id, runId };
+}
+
+async function mayControl(client: PoolClient, run: BoundRun) {
+  return run.live && botScopeAllows(await lockRunBotScope(client, run), toolId);
+}
+
+const acceptedFile = `FROM browser_use_artifacts f
+  JOIN tool_invocations i ON i.invocation_id=f.invocation_id
+ WHERE i.run_id=$1 AND i.owner_id=$2 AND i.conversation_id=$3
+   AND i.tool_id='browser_use' AND i.state='completed' AND i.outcome_kind='success'`;
+
+async function listFiles(client: PoolClient, run: BoundRun): Promise<File[]> {
+  const { rows } = await client.query<File>(
+    `SELECT f.file_id AS id, f.name ${acceptedFile} ORDER BY i.accepted_at, f.file_id`,
+    [run.runId, run.ownerId, run.conversationId],
+  );
+  return rows;
+}
+
+export async function readBrowserArtifact(pool: Pool, actor: Actor, runId: string, fileId: string) {
+  return withTransaction(pool, async (client) => {
+    const run = await lockBrowserRun(client, actor, runId);
+    const { rows } = await client.query<{ name: string; content: Buffer<ArrayBuffer> }>(
+      `SELECT f.name, f.content ${acceptedFile} AND f.file_id=$4`,
+      [runId, actor.ownerId, run.conversationId, fileId],
+    );
+    if (!rows[0]) throw notFound('Browser file not found');
+    return rows[0];
+  });
+}
+
+function checkRunnerError(reply: { error: string }): never {
+  throw stateConflict('Browser session could not complete the control request', {
+    reason: reply.error,
+  });
+}
+
+async function projectBrowser(
+  client: PoolClient,
+  run: BoundRun,
+  reply?: RunnerReply | { error: string },
+): Promise<BrowserView> {
+  if (reply && 'error' in reply && ['browser_busy', 'busy'].includes(reply.error))
+    checkRunnerError(reply);
+  const files = await listFiles(client, run);
+  if (!reply || 'error' in reply) return { state: 'unavailable', origin: null, files };
+  const view: BrowserView = { state: reply.state, origin: reply.origin, files };
+  if (reply.blockedOrigin) view.blockedOrigin = reply.blockedOrigin;
+  if (reply.state === 'human') {
+    if (reply.generation !== undefined) view.generation = reply.generation;
+    if (reply.image) view.image = reply.image;
+    if (reply.pending) view.pending = reply.pending;
+  } else if (reply.pending && run.waiting_approval_id === reply.pending.requestId) {
+    const decision = await readBrowserApprovalDecision(client, run, reply.pending.requestId);
+    if (decision.presentation_hash === reply.pending.digest)
+      view.pending = { ...reply.pending, status: decision.status };
+  }
+  return view;
+}
+
+const inspectRunner = (runId: string) =>
+  callBrowserRunner(runId, { op: 'state' }, AbortSignal.timeout(3_000));
+
+export async function readBrowserView(pool: Pool, actor: Actor, runId: string) {
+  return withTransaction(pool, async (client) => {
+    const run = await lockBrowserRun(client, actor, runId);
+    return projectBrowser(
+      client,
+      run,
+      (await mayControl(client, run)) ? await inspectRunner(runId) : undefined,
+    );
+  });
+}
+
+async function recordDecision(
+  client: PoolClient,
+  run: BoundRun,
+  target: ApprovalTarget,
+  status: 'approved' | 'rejected',
+) {
+  if (run.waiting_approval_id !== target.requestId)
+    throw stateConflict('Browser request is not awaiting a decision');
+  const result = await client.query(
+    `UPDATE browser_use_approvals a SET status=$4, checkpoint_id=$5
+       FROM tool_invocations i
+      WHERE a.approval_id=$1 AND a.presentation_hash=$2 AND a.invocation_id=$3 AND a.status='pending'
+        AND i.invocation_id=a.invocation_id AND i.approval_id=a.approval_id
+        AND i.run_id=$6 AND i.owner_id=$7 AND i.conversation_id=$8
+        AND i.tool_id='browser_use' AND i.state='completed' AND i.outcome_kind='approval_pending'`,
+    [
+      target.requestId,
+      target.digest,
+      run.waiting_invocation_id,
+      status,
+      run.waiting_checkpoint_id,
+      run.runId,
+      run.ownerId,
+      run.conversationId,
+    ],
+  );
+  if (result.rowCount !== 1)
+    throw stateConflict('Browser request does not match a pending decision');
+}
+
+export async function controlBrowser(
+  pool: Pool,
+  actor: Actor,
+  runId: string,
+  body: unknown,
+): Promise<BrowserView> {
+  // Parse here so framework validation errors cannot echo private text.
+  const parsed = ControlSchema.safeParse(body);
+  if (!parsed.success) throw validationError('Invalid browser control request');
+  const control = parsed.data;
+  const dispatched = await withTransaction<
+    { view: BrowserView } | { response: Promise<BrowserRunnerResult> }
+  >(pool, async (client) => {
+    const run = await lockBrowserRun(client, actor, runId, true);
+    if (!run.live) throw stateConflict('Browser Run is no longer active');
+    if (!(await mayControl(client, run)))
+      throw forbidden('Interactive browser permission was revoked');
+    if (control.op === 'decide') {
+      const before = await inspectRunner(runId);
+      if ('error' in before && ['browser_busy', 'busy'].includes(before.error))
+        checkRunnerError(before);
+      if (!('error' in before) && before.state === 'human') {
+        if (
+          before.pending?.requestId !== control.requestId ||
+          before.pending.digest !== control.digest
+        )
+          throw stateConflict('Browser request does not match the private presentation');
+        const { requestId, digest } = control;
+        const command: BrowserRunnerCommand =
+          control.decision === 'approve'
+            ? { op: 'release', requestId, digest, human: true }
+            : { op: 'deny', requestId, digest, human: true };
+        return { response: callBrowserRunner(runId, command) };
+      }
+      if (
+        control.decision === 'approve' &&
+        ('error' in before ||
+          before.pending?.requestId !== control.requestId ||
+          before.pending.digest !== control.digest)
+      )
+        throw stateConflict('Original held browser request is unavailable or does not match');
+      await recordDecision(
+        client,
+        run,
+        control,
+        control.decision === 'approve' ? 'approved' : 'rejected',
+      );
+      return { view: await projectBrowser(client, run, 'error' in before ? undefined : before) };
+    }
+    if (control.op === 'takeover') {
+      // Keep the waiting point stable across a takeover, which drops the old
+      // held request. An already granted effect must be resumed or cancelled.
+      const before = await inspectRunner(runId);
+      if ('error' in before) checkRunnerError(before);
+      if (
+        before.state === 'model' &&
+        before.pending &&
+        run.waiting_approval_id !== before.pending.requestId
+      )
+        throw stateConflict('Browser waiting point has not been accepted yet');
+      const decision = run.waiting_approval_id
+        ? await readBrowserApprovalDecision(client, run, run.waiting_approval_id)
+        : undefined;
+      if (decision?.status === 'approved')
+        throw stateConflict('Resume or cancel the approved browser request before taking over');
+      const after = await callBrowserRunner(runId, control, AbortSignal.timeout(3_000));
+      if ('error' in after) checkRunnerError(after);
+      if (decision?.status === 'pending')
+        await recordDecision(
+          client,
+          run,
+          { requestId: decision.approval_id, digest: decision.presentation_hash },
+          'rejected',
+        );
+      return { view: await projectBrowser(client, run, after) };
+    }
+    // Begin the socket dispatch under the live Run/account/Bot guard, then
+    // release the locks so cancellation can interrupt an in-flight browser.
+    return { response: callBrowserRunner(runId, control) };
+  });
+  if ('view' in dispatched) return dispatched.view;
+  const reply = await dispatched.response;
+  if ('error' in reply) checkRunnerError(reply);
+  return withTransaction(pool, async (client) => {
+    const run = await lockBrowserRun(client, actor, runId);
+    return projectBrowser(client, run, (await mayControl(client, run)) ? reply : undefined);
+  });
+}

@@ -3,6 +3,7 @@ import { PassThrough, Readable } from 'node:stream';
 import test from 'node:test';
 import { MAX_DOWNLOAD_BYTES, MAX_PAGE_BYTES } from '../http.mjs';
 import { deploymentBlockList, fetchPublicDownload, fetchPublicPage } from '../public-page.mjs';
+import { fetchInteractive } from '../interactive-egress.mjs';
 
 const signal = AbortSignal.timeout(5_000);
 const source = 'https://source.example/';
@@ -269,4 +270,84 @@ test('download rejects unsupported and oversized content and destroys stalled bo
   });
   await assert.rejects(reading, { name: 'AbortError' });
   assert.ok(stalled.destroyed);
+});
+
+test('interactive egress rejects wrong origins, active resource operations, unapproved effects and mixed DNS', async () => {
+  const base = {
+    url: source,
+    origin: new URL(source).origin,
+    method: 'GET',
+    type: 'Document',
+    headers: {},
+  };
+  const deadline = AbortSignal.timeout(5_000);
+  const resolve = async () => ['8.8.8.8', '127.0.0.1'];
+  const open = () => assert.fail('reached outbound TLS');
+  for (const input of [
+    { ...base, origin: 'https://different.example', scope: 'site' },
+    { ...base, scope: 'resource' },
+    { ...base, scope: 'site', method: 'POST', body: 'YQ==' },
+    { ...base, scope: 'resource', type: 'Image', method: 'POST', body: 'YQ==', authorized: true },
+    { ...base, scope: 'site', method: 'CONNECT', body: '', authorized: true },
+    { ...base, scope: 'site', method: 'GET', body: '', authorized: true },
+    { ...base, scope: 'site', method: 'POST', body: '?', authorized: true },
+  ]) {
+    await assert.rejects(fetchInteractive(input, deadline, { resolve, open }), {
+      message: 'request_blocked',
+    });
+  }
+  await assert.rejects(
+    fetchInteractive({ ...base, scope: 'site' }, deadline, { resolve, open }),
+    forbidden,
+  );
+});
+
+test('interactive CDN egress is anonymous and returns a single hop without storing cookies', async () => {
+  const rawHeaders = [
+    'Location',
+    'https://outside.example/asset',
+    'Set-Cookie',
+    'secret=a',
+    'Alt-Svc',
+    'h3=":443"',
+  ];
+  const response = Object.assign(fakeResponse(302, { location: rawHeaders[1] }), { rawHeaders });
+  const deadline = AbortSignal.timeout(5_000);
+  const answer = await fetchInteractive(
+    {
+      url: source,
+      origin: new URL(source).origin,
+      method: 'GET',
+      scope: 'resource',
+      type: 'Script',
+      headers: {
+        Accept: '*/*',
+        Cookie: 'secret=a',
+        Authorization: 'Bearer xyz',
+        Referer: 'https://private.example/',
+        Origin: 'https://private.example',
+        'Sec-Fetch-Site': 'cross-site',
+        'Proxy-Authorization': 'secret',
+      },
+    },
+    deadline,
+    {
+      resolve: async (name) => {
+        assert.equal(name, 'source.example');
+        return ['8.8.8.8'];
+      },
+      open: async (url, pin, _signal, request) => {
+        assert.equal(url.href, source);
+        assert.deepEqual(pin, { address: '8.8.8.8', family: 4 });
+        assert.deepEqual({ ...request.headers }, { accept: '*/*', 'accept-encoding': 'identity' });
+        return response;
+      },
+    },
+  );
+  assert.deepEqual(answer, {
+    status: 302,
+    headers: [{ name: 'location', value: rawHeaders[1] }],
+    body: '',
+  });
+  assert.ok(response.destroyed);
 });
