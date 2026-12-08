@@ -36,8 +36,14 @@ export async function readOfficeFile(file: File, limit: number): Promise<string>
   }
 }
 
-export function analyzeOfficeCsv(csv: string, cutoff: string): OfficeAnalysis {
-  if (!isDate(cutoff)) throw new Error('请选择有效的截至日期。');
+type TaskRow = { title: string; owner: string; due: string; status: string };
+
+export interface OfficeComparison {
+  counts: { added: number; postponed: number; completed: number; missing: number };
+  markdown: string;
+}
+
+function parseOfficeTasks(csv: string): Map<string, TaskRow> {
   if (csv.includes('\0')) throw new Error('任务表含有无效的空字符。');
   let rows: string[][];
   try {
@@ -56,20 +62,32 @@ export function analyzeOfficeCsv(csv: string, cutoff: string): OfficeAnalysis {
   const [idIndex, titleIndex, ownerIndex, dueIndex, statusIndex] = COLUMNS.map((name) =>
     header.indexOf(name),
   );
-  const ids = new Set<string>();
+  const tasks = new Map<string, TaskRow>();
+  for (const [index, row] of records.entries()) {
+    const id = row[idIndex!]!.trim();
+    if (!id || tasks.has(id)) throw new Error(`第 ${index + 1} 条记录的 task_id 为空或重复。`);
+    tasks.set(id, {
+      title: row[titleIndex!]!,
+      owner: row[ownerIndex!]!.trim(),
+      due: row[dueIndex!]!.trim(),
+      status: row[statusIndex!]!,
+    });
+  }
+  return tasks;
+}
+
+export function analyzeOfficeCsv(csv: string, cutoff: string): OfficeAnalysis {
+  if (!isDate(cutoff)) throw new Error('请选择有效的截至日期。');
+  const tasks = parseOfficeTasks(csv);
   const groups = new Map<
     string,
     { total: number; overdue: number; missing: number; invalid: number; unknown: number }
   >();
   const issues: string[][] = [];
   let overdue = 0;
-  for (const [index, row] of records.entries()) {
-    const id = row[idIndex!]!.trim();
-    if (!id || ids.has(id)) throw new Error(`第 ${index + 1} 条记录的 task_id 为空或重复。`);
-    ids.add(id);
-    const owner = row[ownerIndex!]!.trim();
-    const due = row[dueIndex!]!.trim();
-    const status = row[statusIndex!]!;
+  let record = 0;
+  for (const [id, { owner, due, status, title }] of tasks) {
+    record++;
     let group = groups.get(owner);
     if (!group) {
       group = { total: 0, overdue: 0, missing: 0, invalid: 0, unknown: 0 };
@@ -94,9 +112,9 @@ export function analyzeOfficeCsv(csv: string, cutoff: string): OfficeAnalysis {
     }
     if (classifications.length) {
       issues.push([
-        String(index + 1),
+        String(record),
         id,
-        row[titleIndex!]!,
+        title,
         owner || '（未分配）',
         due,
         classifications.join('、'),
@@ -119,14 +137,14 @@ export function analyzeOfficeCsv(csv: string, cutoff: string): OfficeAnalysis {
       ];
     });
   return {
-    total: records.length,
+    total: tasks.size,
     overdue,
     csv: stringify(
       [headings, ...summary.map(([owner, ...counts]) => [safeCell(String(owner)), ...counts])],
       { record_delimiter: 'windows' },
     ),
     markdown: [
-      `截至 ${cutoff}，共 ${records.length} 条任务，其中 ${overdue} 条逾期未完成。`,
+      `截至 ${cutoff}，共 ${tasks.size} 条任务，其中 ${overdue} 条逾期未完成。`,
       '',
       '## 按负责人汇总',
       '',
@@ -138,6 +156,65 @@ export function analyzeOfficeCsv(csv: string, cutoff: string): OfficeAnalysis {
         ? markdownTable(['记录', '任务 ID', '标题', '负责人', '截止日期', '分类'], issues)
         : '无。',
     ].join('\n'),
+  };
+}
+
+function comparisonTasks(csv: string, version: string): Map<string, TaskRow> {
+  try {
+    const tasks = parseOfficeTasks(csv);
+    let record = 0;
+    // A malformed value must not be interpreted as a real transition between snapshots.
+    for (const { due, status } of tasks.values()) {
+      record++;
+      if (due && !isDate(due)) throw new Error(`第 ${record} 条记录的截止日期无效。`);
+      if (!STATUSES.includes(status)) throw new Error(`第 ${record} 条记录的状态无效。`);
+    }
+    return tasks;
+  } catch (error) {
+    throw new Error(`${version}：${error instanceof Error ? error.message : '无法解析任务表。'}`);
+  }
+}
+
+export function compareOfficeCsv(previous: string, current: string): OfficeComparison {
+  const before = comparisonTasks(previous, '旧版');
+  const after = comparisonTasks(current, '新版');
+  const added: string[][] = [];
+  const postponed: string[][] = [];
+  const completed: string[][] = [];
+  const missing: string[][] = [];
+  for (const id of [...after.keys()].sort()) {
+    const task = after.get(id)!;
+    const prior = before.get(id);
+    if (!prior) {
+      added.push([id, task.title, task.status]);
+      continue;
+    }
+    if (prior.due && task.due && task.due > prior.due)
+      postponed.push([id, task.title, prior.due, task.due]);
+    if (prior.status !== 'done' && task.status === 'done')
+      completed.push([id, task.title, prior.status, task.status]);
+  }
+  for (const id of [...before.keys()].sort()) {
+    if (!after.has(id)) missing.push([id, before.get(id)!.title]);
+  }
+  const columns = ['任务 ID', '标题'];
+  const section = (label: string, headings: string[], rows: string[][]) =>
+    `## ${label}（${rows.length}）\n\n${rows.length ? markdownTable(headings, rows) : '无变更。'}`;
+  return {
+    counts: {
+      added: added.length,
+      postponed: postponed.length,
+      completed: completed.length,
+      missing: missing.length,
+    },
+    markdown:
+      [
+        '# 任务清单变更报告',
+        section('新增', [...columns, '新版状态'], added),
+        section('延期', [...columns, '旧版截止日期', '新版截止日期'], postponed),
+        section('本次完成', [...columns, '旧版状态', '新版状态'], completed),
+        section('新版缺失', columns, missing),
+      ].join('\n\n') + '\n',
   };
 }
 
