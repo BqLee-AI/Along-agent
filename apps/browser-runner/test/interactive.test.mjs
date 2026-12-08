@@ -49,7 +49,15 @@ function fixture(t, serve, instrument) {
   );
   t.after(() => browser.close());
   const sessionId = randomUUID();
-  const call = (input, signal = timeout()) => browser.handle({ sessionId, ...input }, signal);
+  const call = (input, signal = timeout()) =>
+    browser.handle(
+      {
+        sessionId,
+        ...(input.op === 'release' ? { dispatchDeadline: Date.now() + 2_000 } : {}),
+        ...input,
+      },
+      signal,
+    );
   const act = (type, args) => call({ op: 'act', action: { type, ...args } });
   const ref = async (name) => {
     const snapshot = (await act('observe')).result;

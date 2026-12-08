@@ -5,6 +5,7 @@ import {
   callBrowserRunner,
   claimBrowserAction,
   claimBrowserRelease,
+  dispatchBrowserRelease,
   insertBrowserArtifact,
   lockToolRunBinding,
   saveBrowserApproval,
@@ -67,6 +68,7 @@ export async function invokeBrowserUse(pool: Pool, ctx: ToolContext, input: Invo
       // page without holding PG locks; cancellation can invalidate in-flight work.
       const dispatch = await withRunTransaction(pool, ctx.ownership, async (client) => {
         if (!(await authorized(client)) || signal.aborted) return null;
+        if (command?.op === 'release') return dispatchBrowserRelease(ctx.runId, command, signal);
         return { response: callBrowserRunner(ctx.runId, command!, signal) };
       });
       if (!dispatch) return denied;

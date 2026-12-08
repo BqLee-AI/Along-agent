@@ -82,7 +82,7 @@ function parseOperation(input) {
     act: ['action'],
     human: ['input', 'generation', 'origin'],
     grant: ['origin', 'scope'],
-    release: ['requestId', 'digest'],
+    release: ['requestId', 'digest', 'dispatchDeadline'],
     deny: ['requestId'],
     state: [],
     takeover: [],
@@ -102,6 +102,13 @@ function parseOperation(input) {
   exactKeys(input, ['sessionId', 'op', ...fields[op]], optional);
   if (typeof input.sessionId !== 'string' || !uuid.test(input.sessionId)) throw invalid();
   if (op === 'start' && !isText(input.url, 2048)) throw invalid();
+  if (
+    op === 'release' &&
+    (!Number.isSafeInteger(input.dispatchDeadline) ||
+      input.dispatchDeadline <= Date.now() ||
+      input.dispatchDeadline > Date.now() + 2_000)
+  )
+    throw invalid();
   if (
     op === 'grant' &&
     (!isText(input.origin, 2048) ||
@@ -884,7 +891,7 @@ class BrowserSession {
           const status = await this.forward(
             pending.target,
             pending.requestId,
-            { ...pending.input, authorized: true },
+            { ...pending.input, authorized: true, dispatchDeadline: request.dispatchDeadline },
             signal,
           );
           return { kind: 'released', status };

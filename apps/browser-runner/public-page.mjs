@@ -156,7 +156,7 @@ export function openPinnedHttps(
   url,
   { address, family },
   signal,
-  { method, headers, body, effect = method !== 'GET' && method !== 'HEAD' },
+  { method, headers, body, effect = method !== 'GET' && method !== 'HEAD', dispatchDeadline },
   open = request,
 ) {
   return new Promise((resolve, reject) => {
@@ -188,6 +188,8 @@ export function openPinnedHttps(
       req.once('socket', (socket) => {
         socket.once('secureConnect', () => {
           if (signal.aborted) req.destroy(signal.reason);
+          else if (!Number.isSafeInteger(dispatchDeadline) || Date.now() >= dispatchDeadline)
+            req.destroy(new HttpError(409, 'dispatch_window_expired'));
           else req.end(body);
         });
       });

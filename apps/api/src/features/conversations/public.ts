@@ -101,6 +101,7 @@ export { getConversationDetail } from './history/conversation-detail.js';
 export { readBrowserReportMetadata } from './browser-reports.js';
 export {
   callBrowserRunner,
+  dispatchBrowserRelease,
   claimBrowserAction,
   claimBrowserRelease,
   hasUnconfirmedBrowserRelease,

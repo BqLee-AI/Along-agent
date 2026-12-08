@@ -18,7 +18,7 @@ const fakeResponse = (statusCode, headers, chunks = []) =>
   Object.assign(Readable.from(chunks), { statusCode, headers });
 
 test('a write queues no bytes before TLS and an abort during the handshake prevents dispatch', async () => {
-  for (const abort of [false, true]) {
+  for (const outcome of ['sent', 'aborted', 'expired']) {
     const controller = new AbortController();
     const socket = new EventEmitter();
     const req = new EventEmitter();
@@ -28,7 +28,12 @@ test('a write queues no bytes before TLS and an abort during the handshake preve
       new URL(source),
       { address: '8.8.8.8', family: 4 },
       controller.signal,
-      { method: 'POST', headers: {}, body },
+      {
+        method: 'POST',
+        headers: {},
+        body,
+        dispatchDeadline: Date.now() + (outcome === 'expired' ? -1 : 2_000),
+      },
       (_options, resolve) => {
         req.end = (bytes) => {
           sent.push(bytes);
@@ -40,10 +45,13 @@ test('a write queues no bytes before TLS and an abort during the handshake preve
     );
     req.emit('socket', socket);
     assert.deepEqual(sent, []);
-    if (abort) controller.abort(new Error('authority lost'));
+    if (outcome === 'aborted') controller.abort(new Error('authority lost'));
     socket.emit('secureConnect');
-    if (abort) {
-      await assert.rejects(response, /authority lost/);
+    if (outcome !== 'sent') {
+      await assert.rejects(
+        response,
+        outcome === 'expired' ? /dispatch_window_expired/ : /authority lost/,
+      );
       assert.deepEqual(sent, []);
     } else {
       assert.equal((await response).statusCode, 200);
@@ -81,6 +89,7 @@ test('an approved write cannot dispatch an unpresented application header or med
           method: 'POST',
           type: 'Fetch',
           authorized: true,
+          dispatchDeadline: Date.now() + 2_000,
           body: '',
           headers,
         },

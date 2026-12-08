@@ -58,7 +58,7 @@ export type BrowserRunnerCommand =
   | { op: 'start'; url: string }
   | { op: 'act'; action: BrowserUseAction }
   | { op: 'close' | 'state' }
-  | { op: 'release'; requestId: string; digest: string; human?: true }
+  | { op: 'release'; requestId: string; digest: string; human?: true; dispatchDeadline?: number }
   | ({ op: 'deny'; requestId: string } & (
       | { human?: never; digest?: never }
       | { human: true; digest: string }
@@ -146,6 +146,21 @@ export async function callBrowserRunner(
   } catch {
     return unavailable;
   }
+}
+
+/** Called only inside the final authority transaction. Keep its row locks for
+ * the entire dispatch window, including ambiguous socket failures. The HTTP
+ * response may take longer; waiting for the page does not extend the window. */
+export async function dispatchBrowserRelease(
+  runId: string,
+  command: Extract<BrowserRunnerCommand, { op: 'release' }>,
+  signal?: AbortSignal,
+) {
+  const windowMs = 2_000;
+  const dispatchDeadline = Date.now() + windowMs;
+  const response = callBrowserRunner(runId, { ...command, dispatchDeadline }, signal);
+  await new Promise<void>((resolve) => setTimeout(resolve, windowMs));
+  return { response };
 }
 
 export async function claimBrowserAction(client: PoolClient, binding: Invocation, start: boolean) {
@@ -433,6 +448,7 @@ export async function controlBrowser(
           control.decision === 'approve'
             ? { op: 'release', requestId, digest, human: true }
             : { op: 'deny', requestId, digest, human: true };
+        if (command.op === 'release') return dispatchBrowserRelease(runId, command);
         return { response: callBrowserRunner(runId, command) };
       }
       if (

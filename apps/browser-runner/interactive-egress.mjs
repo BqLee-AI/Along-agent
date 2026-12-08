@@ -137,6 +137,14 @@ export async function fetchInteractive(
   const url = publicUrl(raw);
   const safe = safeMethods.has(method);
   const effect = !safe || authorized === true || commandUrl(url);
+  const dispatchDeadline = input.dispatchDeadline;
+  if (
+    effect &&
+    (!Number.isSafeInteger(dispatchDeadline) ||
+      dispatchDeadline <= Date.now() ||
+      dispatchDeadline > Date.now() + 2_000)
+  )
+    throw refused();
   if (
     url.origin !== origin ||
     (scope !== 'site' && scope !== 'resource') ||
@@ -158,7 +166,13 @@ export async function fetchInteractive(
   }
   const pin = await resolvePublicAddress(url, signal, resolve, deploymentBlocked);
   signal.throwIfAborted();
-  const response = await open(url, pin, signal, { method, headers, body: bytes, effect });
+  const response = await open(url, pin, signal, {
+    method,
+    headers,
+    body: bytes,
+    effect,
+    dispatchDeadline,
+  });
   try {
     const status = response.statusCode;
     const encoding = response.headers['content-encoding'];
