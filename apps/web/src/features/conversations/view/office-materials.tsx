@@ -11,11 +11,13 @@ import { api, writeOptions } from '@/shared/http/eden';
 import { MeSchema } from '@/shared/session/identity';
 import {
   analyzeOfficeCsv,
+  compareOfficeCsv,
   officeReport,
   OFFICE_CSV_BYTES,
   OFFICE_NOTES_BYTES,
   readOfficeFile,
   type OfficeAnalysis,
+  type OfficeComparison,
 } from '../model/office-materials';
 
 const summaryResult = z.object({ summary: z.string() });
@@ -51,7 +53,123 @@ export function OfficeMaterials() {
           <OfficeForm />
         </Accordion.Panel>
       </Accordion.Item>
+      <Accordion.Item value="task-list-comparison">
+        <Accordion.Header>
+          <Accordion.Trigger className="type-title-sm px-4 py-3">比较两份任务表</Accordion.Trigger>
+        </Accordion.Header>
+        <Accordion.Panel className="px-4 pb-4" keepMounted>
+          <TaskComparisonForm />
+        </Accordion.Panel>
+      </Accordion.Item>
     </Accordion>
+  );
+}
+
+async function readComparisonFile(file: FormDataEntryValue | null, label: string): Promise<string> {
+  try {
+    if (!(file instanceof File) || !file.name) throw new Error('请选择任务 CSV。');
+    return await readOfficeFile(file, OFFICE_CSV_BYTES);
+  } catch (failure) {
+    throw new Error(`${label}：${failure instanceof Error ? failure.message : '文件读取失败。'}`);
+  }
+}
+
+function TaskComparisonForm() {
+  const [result, setResult] = useState<OfficeComparison | null>(null);
+  const [error, setError] = useState('');
+  const [pending, setPending] = useState(false);
+  const current = useRef<AbortController | null>(null);
+  useEffect(() => () => current.current?.abort(), []);
+
+  function clear() {
+    // File reads cannot be cancelled; ignore their results once the inputs change.
+    current.current?.abort();
+    setResult(null);
+    setError('');
+    setPending(false);
+  }
+
+  async function compare(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    clear();
+    const request = new AbortController();
+    current.current = request;
+    setPending(true);
+    try {
+      const [before, after] = await Promise.all([
+        readComparisonFile(data.get('previous'), '旧版'),
+        readComparisonFile(data.get('current'), '新版'),
+      ]);
+      if (!request.signal.aborted) setResult(compareOfficeCsv(before, after));
+    } catch (failure) {
+      if (!request.signal.aborted)
+        setError(failure instanceof Error ? failure.message : '任务表比较失败。');
+    } finally {
+      if (!request.signal.aborted) setPending(false);
+    }
+  }
+
+  return (
+    <form
+      className="grid gap-3 rounded-lg border border-separator bg-background p-3 text-sm"
+      onSubmit={compare}
+      onChange={clear}
+      onReset={clear}
+    >
+      <p>选择两份 UTF-8 任务 CSV。文件只在当前页面读取，不上传或改写。</p>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <label className="grid min-w-0 gap-1">
+          旧版任务表（CSV）
+          <input
+            className={controlClass}
+            type="file"
+            name="previous"
+            accept=".csv,text/csv"
+            required
+          />
+        </label>
+        <label className="grid min-w-0 gap-1">
+          新版任务表（CSV）
+          <input
+            className={controlClass}
+            type="file"
+            name="current"
+            accept=".csv,text/csv"
+            required
+          />
+        </label>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" disabled={pending}>
+          {pending ? '正在比较…' : '比较任务表'}
+        </Button>
+        <Button type="reset" variant="flat">
+          清空比较材料
+        </Button>
+      </div>
+      {error && (
+        <p role="alert" className="text-destructive">
+          {error}
+        </p>
+      )}
+      {result && (
+        <div className="grid gap-2 border-t border-separator pt-2">
+          <p role="status">
+            {`新增 ${result.counts.added} 项，延期 ${result.counts.postponed} 项，本次完成 ${result.counts.completed} 项，新版缺失 ${result.counts.missing} 项。`}
+          </p>
+          <div>
+            <Button
+              type="button"
+              variant="flat"
+              onClick={() => download('task-list-changes.md', 'text/markdown', result.markdown)}
+            >
+              下载变更报告
+            </Button>
+          </div>
+        </div>
+      )}
+    </form>
   );
 }
 
