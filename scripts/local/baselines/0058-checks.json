@@ -1,0 +1,96 @@
+{
+  "version": "0058",
+  "tables": ["browser_reports"],
+  "columns": [
+    {
+      "table": "browser_reports",
+      "name": "run_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "browser_reports",
+      "name": "invocation_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "browser_reports",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "browser_reports",
+      "name": "conversation_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "browser_reports",
+      "name": "metadata",
+      "type": "jsonb",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "browser_reports",
+      "name": "markdown",
+      "type": "text",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "constraints": [
+    {
+      "table": "browser_reports",
+      "name": "browser_reports_pkey",
+      "type": "p",
+      "columns": ["run_id"]
+    },
+    {
+      "table": "browser_reports",
+      "name": "browser_reports_invocation_id_key",
+      "type": "u",
+      "columns": ["invocation_id"]
+    },
+    {
+      "table": "browser_reports",
+      "name": "browser_reports_run_id_fkey",
+      "type": "f",
+      "columns": ["run_id"],
+      "target": "agent_runs",
+      "target_columns": ["id"],
+      "delete_action": "r"
+    },
+    {
+      "table": "browser_reports",
+      "name": "browser_reports_invocation_id_fkey",
+      "type": "f",
+      "columns": ["invocation_id"],
+      "target": "tool_invocations",
+      "target_columns": ["invocation_id"],
+      "delete_action": "r"
+    },
+    {
+      "table": "browser_reports",
+      "name": "browser_reports_conversation_id_fkey",
+      "type": "f",
+      "columns": ["conversation_id"],
+      "target": "conversations",
+      "target_columns": ["id"],
+      "delete_action": "r"
+    },
+    {
+      "table": "browser_reports",
+      "name": "browser_reports_acceptance_check",
+      "type": "c",
+      "columns": ["metadata", "markdown"],
+      "expression": "((metadata IS NULL) = (markdown IS NULL))"
+    }
+  ]
+}

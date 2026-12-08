@@ -98,6 +98,7 @@ export {
 } from './history/history-service.js';
 export { listRunResearchReceipts } from './history/history-repository.js';
 export { getConversationDetail } from './history/conversation-detail.js';
+export { readBrowserReportMetadata } from './browser-reports.js';
 export { createBotConversation } from './bot-conversations.js';
 export {
   readRunSnapshotPayload,

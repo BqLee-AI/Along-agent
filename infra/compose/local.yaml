@@ -29,6 +29,7 @@ services:
       - type: volume
         source: workspace_data
         target: ${ALONG_WORKSPACE_MOUNT}
+      - browser_runner_socket:/run/along-browser:ro
 volumes:
   pgdata:
     external: true

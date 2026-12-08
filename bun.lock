@@ -22,6 +22,7 @@
         "@ai-sdk/provider": "2.0.3",
         "@along/contracts": "workspace:*",
         "@along/notifier-core": "workspace:*",
+        "@along/office-materials": "workspace:*",
         "@along/scheduler-core": "workspace:*",
         "@along/stream-protocol": "workspace:*",
         "@along/time-core": "workspace:*",
@@ -47,11 +48,10 @@
       "version": "0.0.0",
       "dependencies": {
         "@along/contracts": "workspace:*",
+        "@along/office-materials": "workspace:*",
         "@along/stream-protocol": "workspace:*",
         "@elysia/eden": "1.4.10",
         "@lorelum/lumen-ui": "file:vendor/lorelum-lumen-ui-0.0.1-alpha.0-b95a5409bfaba0e0f8db65c7a82257425f2ca99e.tgz",
-        "csv-parse": "7.0.3",
-        "csv-stringify": "6.9.0",
         "lucide-react": "^1.63.0",
         "motion": "^12.38.0",
         "next": "^16.4.5",
@@ -83,6 +83,18 @@
     "packages/notifier-core": {
       "name": "@along/notifier-core",
       "version": "0.0.0",
+      "devDependencies": {
+        "typescript": "5.9.3",
+      },
+    },
+    "packages/office-materials": {
+      "name": "@along/office-materials",
+      "version": "0.0.0",
+      "dependencies": {
+        "csv-parse": "7.0.3",
+        "csv-stringify": "6.9.0",
+        "zod": "3.25.76",
+      },
       "devDependencies": {
         "typescript": "5.9.3",
       },
@@ -134,6 +146,8 @@
     "@along/contracts": ["@along/contracts@workspace:packages/contracts"],
 
     "@along/notifier-core": ["@along/notifier-core@workspace:packages/notifier-core"],
+
+    "@along/office-materials": ["@along/office-materials@workspace:packages/office-materials"],
 
     "@along/scheduler-core": ["@along/scheduler-core@workspace:packages/scheduler-core"],
 

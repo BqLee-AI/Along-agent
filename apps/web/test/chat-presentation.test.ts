@@ -276,6 +276,66 @@ it('renders durable research in current and reopened chat without confusing a su
   expect(matched).not.toContain('data-testid="public-web-research"');
 });
 
+it('attaches a saved report to the live or reopened assistant reply', () => {
+  const conversationId = '22222222-2222-4222-8222-222222222222';
+  const runId = '33333333-3333-4333-8333-333333333333';
+  const created = '2026-12-01T01:00:00.000000Z';
+  const runs = ConversationRunPageSchema.parse({
+    next_cursor: null,
+    items: [
+      {
+        conversation_id: conversationId,
+        run_id: runId,
+        execution: 'harness',
+        model_selection: { state: 'legacy_unavailable' },
+        status: 'done',
+        created_at: created,
+        ended_at: created,
+        original: { state: 'legacy_unavailable' },
+        browser_report: {
+          source_url: 'https://example.org/report',
+          cutoff: '2026-12-01',
+          total: 7,
+          overdue: 2,
+        },
+      },
+    ],
+  }).items;
+  const answer = {
+    message_id: '44444444-4444-4444-8444-444444444444',
+    role: 'assistant' as const,
+    content: '截至 12 月 1 日，7 项任务中有 2 项逾期。',
+    created_at: created,
+    source_run_id: runId,
+  };
+  const tasks = [
+    composerTask({ runs }),
+    composerTask({ runs, messages: [answer] }),
+    composerTask({
+      runs,
+      selected: { conversationId, runId },
+      liveReply: true,
+      transcript: new Map([[runId, { text: answer.content, approvals: [] }]]),
+    }),
+  ];
+  for (const [index, task] of tasks.entries()) {
+    const markup = renderToStaticMarkup(
+      createElement(ConversationReplies, {
+        botId: 'bot-1',
+        replyRuns: archivedReplyRuns(task.messages, task.transcript),
+        task,
+      }),
+    );
+    const download = `href="/api/v1/conversations/runs/${runId}/browser-report"`;
+    expect(markup.split(download)).toHaveLength(2);
+    expect(markup).toMatch(/data-message-role="assistant"[\s\S]*下载任务报告/);
+    expect(markup).toContain(
+      `${index > 0 ? answer.content : '截至 2026-12-01，共 7 项任务，其中 2 项逾期。'}</p>`,
+    );
+    expect(markup).not.toContain('https://example.org/report');
+  }
+});
+
 it('keeps the answer visible when WeChat is unavailable or its receipt is uncertain', () => {
   for (const [delivery, explanation] of [
     ['unbound', '未绑定微信'],
@@ -596,7 +656,7 @@ describe('durable goal result consumer', () => {
     expect(pending).toContain('停止此运行');
   });
 
-  it('keeps each durable goal status independent of Run done and preserves answer, outcomes, clarification and receipts without executing actions', () => {
+  it('keeps durable goal outcomes, clarification and receipts available for other tasks', () => {
     let actions = 0;
     for (const status of ['completed', 'partial', 'blocked', 'cancelled', 'unknown'] as const) {
       const markup = renderToStaticMarkup(
@@ -629,6 +689,24 @@ describe('durable goal result consumer', () => {
       expect(markup).toContain('<strong>Accepted setting remains saved.</strong>');
     }
     expect(actions).toBe(0);
+  });
+
+  it('delivers a saved report without a separate goal panel', () => {
+    const task = composerTask({
+      selected: { conversationId: cid, runId: rid },
+      run: {
+        ...run,
+        goal_result: { ...result, status: 'completed', clarification: null },
+        browser_report: {
+          source_url: 'https://example.org/report',
+          cutoff: '2026-12-01',
+          total: 7,
+          overdue: 2,
+        },
+      },
+      liveReply: true,
+    });
+    expect(renderToStaticMarkup(createElement(RunStatusPanel, { task }))).toBe('');
   });
 
   it('does not repeat a final answer already shown in the chat', () => {

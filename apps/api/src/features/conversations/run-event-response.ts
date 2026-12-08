@@ -91,7 +91,7 @@ export async function subscribeRun(
   afterSeq: number | null,
 ): Promise<Response> {
   if (!deps.pool) throw new Error('database unavailable');
-  await getRunView(deps, actor.ownerId, conversationId, runId);
+  await getRunView(deps, actor.ownerId, conversationId, runId, false, actor.sessionId);
   return eventStreamResponse(requestId, conversationId, runId, (sink) =>
     produceRunEvents(deps, actor, conversationId, runId, afterSeq, sink),
   );
@@ -133,7 +133,14 @@ export async function produceRunEvents(
     }
     if (events.length === 200) continue;
     if (readOnly || finalDrain) return;
-    const view = await getRunView(deps, actor.ownerId, conversationId, runId);
+    const view = await getRunView(
+      deps,
+      actor.ownerId,
+      conversationId,
+      runId,
+      false,
+      actor.sessionId,
+    );
     if (view.status !== 'running') {
       finalDrain = true;
       continue;

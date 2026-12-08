@@ -58,6 +58,7 @@ function recoverableFailure(state: RuntimeState, tool: string, status: string): 
     (tool === 'learn_docs_search' ||
       (state.protocol === 'harness/v8' &&
         (tool === 'browser_read_public_page' ||
+          tool === 'browser_download_public_csv' ||
           tool === 'browser_search_public_web' ||
           tool === 'browser_research_public_web')))
   );

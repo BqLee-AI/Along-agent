@@ -2,7 +2,13 @@ import { Resolver } from 'node:dns/promises';
 import { request } from 'node:https';
 import { BlockList, isIP } from 'node:net';
 import { MIMEType } from 'node:util';
-import { HttpError, MAX_PAGE_BYTES, MAX_URL_BYTES, readBytes } from './http.mjs';
+import {
+  HttpError,
+  MAX_DOWNLOAD_BYTES,
+  MAX_PAGE_BYTES,
+  MAX_URL_BYTES,
+  readBytes,
+} from './http.mjs';
 
 const blocked = new BlockList();
 // IANA special-purpose, loopback, LAN, link-local, multicast and reserved ranges;
@@ -55,8 +61,11 @@ export function deploymentBlockList(value) {
 
 const forbidden = () => new HttpError(403, 'destination_not_public');
 const invalidUrl = () => new HttpError(400, 'invalid_url');
-const unsupported = () => new HttpError(415, 'unsupported_page');
+const unsupported = (download) =>
+  new HttpError(415, download ? 'unsupported_download' : 'unsupported_page');
 const redirects = new Set([301, 302, 303, 307, 308]);
+const pageTypes = ['text/html', 'text/plain', 'application/xhtml+xml'];
+const downloadTypes = ['text/csv', 'application/csv'];
 
 export function publicUrl(input, base) {
   // eslint-disable-next-line no-control-regex -- Delimiters and C0 controls must not be silently normalized as URL input.
@@ -136,13 +145,13 @@ export async function resolvePublicAddress(url, signal, resolve = resolveName, d
   return validated.find(({ family }) => family === 4) ?? validated[0];
 }
 
-function get(url, { address, family }, signal) {
+function get(url, { address, family }, signal, accept) {
   return new Promise((resolve, reject) => {
     const req = request(
       {
         hostname: hostnameOf(url),
         port: 443,
-        path: `${url.pathname}${url.search}`,
+        path: url.href.slice(url.origin.length), // Preserve an explicitly empty query.
         method: 'GET',
         agent: false,
         autoSelectFamily: false,
@@ -154,7 +163,7 @@ function get(url, { address, family }, signal) {
         // the connection itself cannot resolve the name again.
         lookup: (_host, _options, callback) => callback(null, address, family),
         headers: {
-          accept: 'text/html, text/plain, application/xhtml+xml',
+          accept,
           'accept-encoding': 'identity',
         },
       },
@@ -165,31 +174,44 @@ function get(url, { address, family }, signal) {
   });
 }
 
-function contentType(header) {
+function contentType(header, download) {
   let mime;
   try {
     mime = new MIMEType(header ?? '');
   } catch {
-    throw unsupported();
+    throw unsupported(download);
   }
-  if (!['text/html', 'text/plain', 'application/xhtml+xml'].includes(mime.essence))
-    throw unsupported();
+  if (!(download ? downloadTypes : pageTypes).includes(mime.essence)) throw unsupported(download);
+  if (download) return 'text/csv';
   const charset = mime.params.get('charset');
   return charset && /^[a-z0-9_:.-]{1,64}$/iu.test(charset)
     ? `${mime.essence}; charset=${charset}`
     : mime.essence;
 }
 
-export async function fetchPublicPage(
+export function fetchPublicPage(input, signal, dependencies) {
+  return fetchPublic(input, signal, dependencies);
+}
+
+export function fetchPublicDownload(input, pageUrl, signal, dependencies) {
+  return fetchPublic(input, signal, dependencies, publicUrl(pageUrl).origin);
+}
+
+async function fetchPublic(
   input,
   signal,
   { resolve, open = get, deploymentBlocked } = {},
+  downloadOrigin,
 ) {
+  const limit = downloadOrigin ? MAX_DOWNLOAD_BYTES : MAX_PAGE_BYTES;
+  const accept = (downloadOrigin ? downloadTypes : pageTypes).join(', ');
   let url = publicUrl(input);
   for (let hop = 0; ; hop++) {
     signal.throwIfAborted();
+    if (downloadOrigin && url.origin !== downloadOrigin)
+      throw new HttpError(403, 'download_cross_origin');
     const pin = await resolvePublicAddress(url, signal, resolve, deploymentBlocked);
-    const response = await open(url, pin, signal);
+    const response = await open(url, pin, signal, accept);
     try {
       if (redirects.has(response.statusCode)) {
         if (hop >= 4 || typeof response.headers.location !== 'string')
@@ -199,12 +221,18 @@ export async function fetchPublicPage(
       }
       if (response.statusCode !== 200) throw new HttpError(502, 'upstream_failed');
       const encoding = response.headers['content-encoding'];
-      if (encoding && encoding.toLowerCase() !== 'identity') throw unsupported();
-      const type = contentType(response.headers['content-type']);
-      const tooLarge = new HttpError(413, 'page_too_large');
-      if (Number(response.headers['content-length']) > MAX_PAGE_BYTES) throw tooLarge;
-      const payload = await readBytes(response, MAX_PAGE_BYTES, signal, tooLarge);
-      return { headers: { 'content-type': type, 'x-page-url': url.href }, payload };
+      if (encoding && encoding.toLowerCase() !== 'identity') throw unsupported(downloadOrigin);
+      const type = contentType(response.headers['content-type'], downloadOrigin);
+      const tooLarge = new HttpError(413, downloadOrigin ? 'download_too_large' : 'page_too_large');
+      if (Number(response.headers['content-length']) > limit) throw tooLarge;
+      const payload = await readBytes(response, limit, signal, tooLarge);
+      return {
+        headers: {
+          'content-type': type,
+          [downloadOrigin ? 'x-download-url' : 'x-page-url']: url.href,
+        },
+        payload,
+      };
     } finally {
       // Never follow Node's redirects or download bodies for rejected hops.
       response.on('error', () => {});

@@ -84,6 +84,8 @@ export function installationEnvironment(config, image = 'along-local:unprepared'
     HARNESS_ROUTING_INTENTS: config.routing?.intents.join(',') ?? '',
     HARNESS_CONTEXT_RESERVE_TOKENS: String(limits?.reserveTokens ?? 0),
     WORKSPACE_REGISTRY_FILE: config.registryFile ? '/run/along-registry.json' : '',
+    // The optional companion runs under its own Compose project and shares only this socket.
+    BROWSER_RUNNER_SOCKET: config.browserRunner ? '/run/along-browser/runner.sock' : '',
   });
 }
 

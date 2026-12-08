@@ -61,7 +61,7 @@ describe('document RunView projection', () => {
     const reminders = spyOn(query, 'readRunCreatedReminders').mockResolvedValue([]);
     const timeErrors = spyOn(query, 'readRunReminderTimeErrors').mockResolvedValue([]);
     try {
-      const view = await viewOf(client, locked, false);
+      const view = await viewOf(client, locked, false, null);
       expect(view.document_effects).toEqual([
         {
           status: 'verified',
@@ -115,7 +115,7 @@ describe('document RunView projection', () => {
     const reminders = spyOn(query, 'readRunCreatedReminders').mockResolvedValue([]);
     const timeErrors = spyOn(query, 'readRunReminderTimeErrors').mockResolvedValue([]);
     try {
-      expect((await viewOf(client, locked, false)).document_effects).toEqual([
+      expect((await viewOf(client, locked, false, null)).document_effects).toEqual([
         {
           status: 'failed',
           operation: 'create',
@@ -140,6 +140,7 @@ describe('document RunView projection', () => {
         client,
         { ...locked, run: { ...run, frozen_context: null } },
         false,
+        null,
       );
       expect(view.document_effects).toBeUndefined();
       expect(projection).not.toHaveBeenCalled();
@@ -159,6 +160,7 @@ describe('document RunView projection', () => {
         client,
         { ...locked, run: { ...run, frozen_context: frozen } },
         false,
+        null,
       );
       expect(view.document_effects).toBeUndefined();
       expect(view.workspaces).toBeUndefined();

@@ -112,6 +112,7 @@ const configSchema = z
     tzdbVersion: text,
     model: modelSchema.nullable(),
     harnessLimits: harnessLimitsSchema.optional(),
+    browserRunner: z.boolean().optional(),
     routing: z
       .object({
         mode: z.enum(['shadow', 'enforce']),
@@ -218,6 +219,7 @@ export function createConfig(input) {
     tzdbVersion: values.tzdbVersion,
     model: values.model ?? null,
     ...(values.harnessLimits !== undefined ? { harnessLimits: values.harnessLimits } : {}),
+    ...(values.browserRunner !== undefined ? { browserRunner: values.browserRunner } : {}),
     ...(values.routing !== undefined ? { routing: values.routing } : {}),
     registryFile: values.registryFile ?? null,
     ...(values.identityKeyringFile !== undefined

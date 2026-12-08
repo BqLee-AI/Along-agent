@@ -276,6 +276,22 @@ export const BrowserReadPublicPagePayloadSchema = PublicWebPageSchema.extend({
 });
 export type BrowserReadPublicPagePayload = z.infer<typeof BrowserReadPublicPagePayloadSchema>;
 
+export const BrowserReportSchema = z
+  .object({
+    source_url: PublicWebPageSchema.shape.url,
+    cutoff: z.string().date(),
+    total: z.number().int().min(0).max(5000),
+    overdue: z.number().int().min(0).max(5000),
+  })
+  .strict();
+export type BrowserReport = z.infer<typeof BrowserReportSchema>;
+
+export const BrowserDownloadPublicCsvPayloadSchema = BrowserReportSchema.extend({
+  kind: z.literal('browser_download_public_csv'),
+  run_id: uuid,
+});
+export type BrowserDownloadPublicCsvPayload = z.infer<typeof BrowserDownloadPublicCsvPayloadSchema>;
+
 export const CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT = 'browser_search_public_web_contextual';
 
 export const PublicWebSearchQuerySchema = z
@@ -546,6 +562,7 @@ export const HarnessToolPayloadSchema = z.union([
   feishuDocxReadSchema,
   LearnDocsSearchPayloadSchema,
   BrowserReadPublicPagePayloadSchema,
+  BrowserDownloadPublicCsvPayloadSchema,
   BrowserSearchPublicWebPayloadSchema,
   BrowserResearchPublicWebPayloadSchema,
   taskCreatedSchema,
@@ -1307,6 +1324,7 @@ export const RunViewSchema = z
     execution: ExecutionKindSchema,
     model_selection: RunModelSelectionSchema,
     status: RunStatusSchema,
+    browser_report: BrowserReportSchema.optional(),
     wechat_delivery: z
       .enum(['pending', 'unbound', 'sending', 'accepted', 'failed', 'unknown', 'skipped'])
       .optional(),

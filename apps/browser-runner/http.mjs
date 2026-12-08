@@ -3,8 +3,10 @@ import { createServer, request } from 'node:http';
 
 export const MAX_URL_BYTES = 2048;
 export const MAX_PAGE_BYTES = 1024 * 1024;
+export const MAX_DOWNLOAD_BYTES = 1024 * 1024;
 export const FETCH_MS = 8_000;
 export const RUNNER_MS = 15_000;
+export const DOWNLOAD_MS = 25_000;
 
 export class HttpError extends Error {
   constructor(status, code) {
@@ -44,7 +46,7 @@ export function readBytes(stream, limit, signal, overflow) {
   });
 }
 
-export async function listen(socketPath, { budget, concurrency, handle }) {
+export async function listen(socketPath, { budget, concurrency, handle, download }) {
   let active = 0;
   const server = createServer(
     {
@@ -54,18 +56,22 @@ export async function listen(socketPath, { budget, concurrency, handle }) {
       maxHeaderSize: 4096,
     },
     async (incoming, outgoing) => {
+      const downloadAction = incoming.url === '/download' ? download : undefined;
       try {
-        if (incoming.method !== 'POST' || incoming.url !== '/read')
+        if (incoming.method !== 'POST' || (incoming.url !== '/read' && !downloadAction))
           throw new HttpError(404, 'not_found');
         if (active >= concurrency) throw new HttpError(503, 'busy');
         active++;
         const disconnected = new AbortController();
         outgoing.once('close', () => disconnected.abort());
-        const signal = AbortSignal.any([disconnected.signal, AbortSignal.timeout(budget)]);
+        const signal = AbortSignal.any([
+          disconnected.signal,
+          AbortSignal.timeout(downloadAction?.budget ?? budget),
+        ]);
         try {
           const bytes = await readBytes(
             incoming,
-            4096,
+            downloadAction ? 2 * MAX_URL_BYTES + 128 : 4096,
             signal,
             new HttpError(413, 'request_too_large'),
           );
@@ -75,15 +81,19 @@ export async function listen(socketPath, { budget, concurrency, handle }) {
           } catch {
             throw new HttpError(400, 'invalid_request');
           }
+          const argument = downloadAction ? body?.[downloadAction.field] : undefined;
           if (
             !body ||
             typeof body !== 'object' ||
-            Object.keys(body).length !== 1 ||
-            typeof body.url !== 'string'
+            Object.keys(body).length !== (downloadAction ? 2 : 1) ||
+            typeof body.url !== 'string' ||
+            (downloadAction && typeof argument !== 'string')
           ) {
             throw new HttpError(400, 'invalid_request');
           }
-          const { headers, payload } = await handle(body.url, signal);
+          const { headers, payload } = downloadAction
+            ? await downloadAction.handle(body.url, argument, signal)
+            : await handle(body.url, signal);
           signal.throwIfAborted();
           outgoing.writeHead(200, {
             ...headers,
@@ -102,7 +112,13 @@ export async function listen(socketPath, { budget, concurrency, handle }) {
         const status =
           error instanceof HttpError ? error.status : error?.name === 'TimeoutError' ? 504 : 502;
         const code =
-          error instanceof HttpError ? error.message : status === 504 ? 'timed_out' : 'read_failed';
+          error instanceof HttpError
+            ? error.message
+            : status === 504
+              ? 'timed_out'
+              : downloadAction
+                ? 'download_failed'
+                : 'read_failed';
         outgoing.writeHead(status, { 'content-type': 'application/json', connection: 'close' });
         outgoing.end(JSON.stringify({ error: code }));
       }
@@ -124,12 +140,20 @@ export async function listen(socketPath, { budget, concurrency, handle }) {
 }
 
 export function postRead(socketPath, url, signal) {
-  const payload = JSON.stringify({ url });
+  return post(socketPath, '/read', { url }, signal);
+}
+
+export function postDownload(socketPath, url, pageUrl, signal) {
+  return post(socketPath, '/download', { url, pageUrl }, signal);
+}
+
+function post(socketPath, path, body, signal) {
+  const payload = JSON.stringify(body);
   return new Promise((resolve, reject) => {
     const req = request(
       {
         socketPath,
-        path: '/read',
+        path,
         method: 'POST',
         agent: false,
         signal,

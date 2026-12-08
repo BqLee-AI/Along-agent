@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import * as materials from '../src/features/conversations/model/office-materials';
+import * as materials from '@along/office-materials';
 
 const { analyzeOfficeCsv, officeReport, readOfficeFile } = materials;
 

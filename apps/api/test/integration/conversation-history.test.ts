@@ -31,7 +31,12 @@ interface Reply {
   body: { data: unknown; error: { code: string; request_id: string } | null; request_id: string };
 }
 
-async function get(pool: Pool | null, ownerId: string | null, path: string): Promise<Reply> {
+async function get(
+  pool: Pool | null,
+  ownerId: string | null,
+  path: string,
+  sessionId: string | null = null,
+): Promise<Reply> {
   const reply: Reply = {
     status: 0,
     headers: {},
@@ -55,7 +60,7 @@ async function get(pool: Pool | null, ownerId: string | null, path: string): Pro
     pool,
     timeContext,
     resolveActor: async () =>
-      ownerId ? { ownerId, sessionId: null, displayName: 'history', timezoneId: null } : null,
+      ownerId ? { ownerId, sessionId, displayName: 'history', timezoneId: null } : null,
   });
   expect(reply.headers['cache-control']).toBe('no-store');
   return reply;
@@ -826,6 +831,12 @@ maybe('owner-scoped read-only conversation history HTTP', () => {
       `${readOnlyUrl.searchParams.get('options') ?? ''} -cdefault_transaction_read_only=on`,
     );
     const readPool = new Pool({ connectionString: readOnlyUrl.toString() });
+    const sessionId = randomUUID();
+    await pool.query(
+      `INSERT INTO sessions (id,user_id,token_hash,expires_at)
+       VALUES ($1,$2,$3,now()+interval '1 hour')`,
+      [sessionId, owner, createHash('sha256').update(sessionId).digest('hex')],
+    );
     try {
       for (const path of [
         base,
@@ -834,7 +845,9 @@ maybe('owner-scoped read-only conversation history HTTP', () => {
         `${base}/${cid}/runs?format=research-v1`,
         `${base}/${cid}?run_id=${rid}`,
       ])
-        expect((await get(readPool, owner, path)).status).toBe(200);
+        expect((await get(readPool, owner, path, sessionId)).status).toBe(200);
+      await pool.query('UPDATE sessions SET revoked_at=now() WHERE id=$1', [sessionId]);
+      expect((await get(readPool, owner, `${base}/${cid}/runs`, sessionId)).status).toBe(401);
     } finally {
       await readPool.end();
     }
