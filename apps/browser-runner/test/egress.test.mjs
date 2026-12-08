@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { PassThrough, Readable } from 'node:stream';
 import test from 'node:test';
 import { MAX_DOWNLOAD_BYTES, MAX_PAGE_BYTES } from '../http.mjs';
-import { deploymentBlockList, fetchPublicDownload, fetchPublicPage } from '../public-page.mjs';
+import {
+  deploymentBlockList,
+  fetchPublicDownload,
+  fetchPublicPage,
+  openPinnedHttps,
+} from '../public-page.mjs';
 import { fetchInteractive, formPreview } from '../interactive-egress.mjs';
 
 const signal = AbortSignal.timeout(5_000);
@@ -10,6 +16,41 @@ const source = 'https://source.example/';
 const forbidden = (error) => error.status === 403 && error.message === 'destination_not_public';
 const fakeResponse = (statusCode, headers, chunks = []) =>
   Object.assign(Readable.from(chunks), { statusCode, headers });
+
+test('a write queues no bytes before TLS and an abort during the handshake prevents dispatch', async () => {
+  for (const abort of [false, true]) {
+    const controller = new AbortController();
+    const socket = new EventEmitter();
+    const req = new EventEmitter();
+    const sent = [];
+    const body = Buffer.from('original');
+    const response = openPinnedHttps(
+      new URL(source),
+      { address: '8.8.8.8', family: 4 },
+      controller.signal,
+      { method: 'POST', headers: {}, body },
+      (_options, resolve) => {
+        req.end = (bytes) => {
+          sent.push(bytes);
+          resolve({ statusCode: 200 });
+        };
+        req.destroy = (error) => req.emit('error', error);
+        return req;
+      },
+    );
+    req.emit('socket', socket);
+    assert.deepEqual(sent, []);
+    if (abort) controller.abort(new Error('authority lost'));
+    socket.emit('secureConnect');
+    if (abort) {
+      await assert.rejects(response, /authority lost/);
+      assert.deepEqual(sent, []);
+    } else {
+      assert.equal((await response).statusCode, 200);
+      assert.deepEqual(sent, [body]);
+    }
+  }
+});
 
 test('approval distinguishes duplicate fields from embedded delimiters and rejects ambiguous encoding', () => {
   const preview = formPreview('note=A%0Aquantity%3A+2&note=B%E2%80%AE&pin=123', /^pin$/u);

@@ -152,9 +152,15 @@ function get(url, pin, signal, accept) {
   });
 }
 
-export function openPinnedHttps(url, { address, family }, signal, { method, headers, body }) {
+export function openPinnedHttps(
+  url,
+  { address, family },
+  signal,
+  { method, headers, body },
+  open = request,
+) {
   return new Promise((resolve, reject) => {
-    const req = request(
+    const req = open(
       {
         hostname: hostnameOf(url),
         port: 443,
@@ -174,7 +180,18 @@ export function openPinnedHttps(url, { address, family }, signal, { method, head
       resolve,
     );
     req.once('error', reject);
-    req.end(body);
+    if (method === 'GET' || method === 'HEAD') {
+      req.end();
+    } else {
+      // agent:false guarantees a fresh handshake. Do not queue request bytes
+      // while connecting: a cancellation received during TLS must win.
+      req.once('socket', (socket) => {
+        socket.once('secureConnect', () => {
+          if (signal.aborted) req.destroy(signal.reason);
+          else req.end(body);
+        });
+      });
+    }
   });
 }
 
