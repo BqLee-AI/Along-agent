@@ -1115,6 +1115,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         { kind: 'downloadcancelled', code: null, request: true },
         { kind: 'downloadlostlease', code: null, request: true },
         { kind: 'downloadacceptedfirst', code: null, request: true },
+        { kind: 'downloadreceiptfailure', code: null, request: true },
       ]) {
         scenario = test.kind;
         entered = Promise.withResolvers<void>();
@@ -1126,6 +1127,28 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
             WHERE id=(SELECT bot_id FROM conversations WHERE id=$1)`,
           [conversationId, grant],
         );
+        if (test.kind === 'downloadreceiptfailure') {
+          // nextval survives rollback, proving the receipt write saw the pending report.
+          await database.pool.query(`
+            CREATE SEQUENCE browser_receipt_failure_hits;
+            CREATE FUNCTION fail_browser_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+              IF EXISTS (
+                SELECT 1 FROM browser_reports
+                WHERE run_id=NEW.run_id AND invocation_id=NEW.invocation_id
+                  AND markdown IS NOT NULL AND metadata IS NOT NULL
+              ) THEN
+                PERFORM nextval('browser_receipt_failure_hits');
+              END IF;
+              RAISE EXCEPTION 'injected browser receipt write failure';
+            END $$;
+            CREATE TRIGGER fail_browser_receipt BEFORE UPDATE OF accepted_result ON tool_invocations
+            FOR EACH ROW WHEN (
+              NEW.conversation_id='${conversationId}'::uuid AND NEW.tool_id='${downloadTool}'
+              AND NEW.accepted_result->>'status'='ok'
+            ) EXECUTE FUNCTION fail_browser_receipt();
+          `);
+        }
         const id = randomUUID();
         requestedUrl = `${browserUrl}/nativeCase:${id}:${test.kind}`;
         const direct =
@@ -1203,7 +1226,8 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
           acceptFirst?.release.resolve();
           downloadCompletionGates.delete(id);
         }
-        const runId = started(frames(await completed)).run_id;
+        const events = frames(await completed);
+        const runId = started(events).run_id;
         const requests = modelRequests.get(id)!;
         const toolNames = requests[0]?.tools?.map((tool) => tool.function.name) ?? [];
         expect(toolNames.includes(downloadTool)).toBe(
@@ -1245,6 +1269,25 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
           expect(attachment.status).toBe(404);
           expect(detail.browser_report).toBeUndefined();
           expect(parsedHistory.data.items[0]?.browser_report).toBeUndefined();
+          if (test.kind === 'downloadreceiptfailure') {
+            expect(events.at(-1)?.type).toBe('thread.failed');
+            expect(detail.status).toBe('failed');
+            expect(facts).toEqual([
+              { metadata: null, receipt: null, markdown: null, invocation_id: expect.any(String) },
+            ]);
+            expect(
+              (
+                await database.pool.query(
+                  'SELECT last_value, is_called FROM browser_receipt_failure_hits',
+                )
+              ).rows,
+            ).toEqual([{ last_value: '1', is_called: true }]);
+            const replay = frames(
+              await (await post('/api/v1/conversations/messages', message, headers)).text(),
+            );
+            expect(replay).toEqual(events);
+            expect(dispatched - before).toBe(1);
+          }
           expect(facts.every((fact) => fact.markdown === null && fact.metadata === null)).toBe(
             true,
           );
