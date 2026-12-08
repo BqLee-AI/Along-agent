@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test';
-import { analyzeOfficeCsv, officeReport, readOfficeFile } from '@along/office-materials';
+import * as materials from '@along/office-materials';
+
+const { analyzeOfficeCsv, officeReport, readOfficeFile } = materials;
 
 const cutoff = '2026-11-23';
 const header = 'task_id,title,owner,due_date,status\r\n';
@@ -45,4 +47,46 @@ test('rejects malformed data instead of emitting partial statistics', async () =
   await expect(
     readOfficeFile(new File([Uint8Array.of(0xc3, 0x28)], 'tasks.csv'), 1024),
   ).rejects.toThrow('UTF-8');
+});
+
+test('compares exact IDs and reports overlapping changes in stable order', () => {
+  const before = [
+    '0001,"<review>|x",A,2026-11-20,todo',
+    '0002,Removed,A,,todo',
+    '1,Distinct,A,,todo',
+    '0004,No old date,A,,todo',
+    '0005,Early,A,2026-11-24,in_progress',
+  ];
+  const after = [
+    '0006,New and done,A,,done',
+    '0005,Early,A,2026-11-23,in_progress',
+    '0004,No old date,A,2026-11-23,todo',
+    ' 0001 ,"<review>|x",A,2026-11-25,done',
+    '1,Distinct,A,,done',
+  ];
+  const csv = (rows: string[]) => header + rows.join('\r\n');
+  const result = materials.compareOfficeCsv(csv(before), csv(after));
+  expect(result.counts).toEqual({ added: 1, postponed: 1, completed: 2, missing: 1 });
+  expect(result.markdown).toContain('| 0001 | &#60;review&#62;&#124;x | 2026-11-20 | 2026-11-25 |');
+  expect(result.markdown).toContain('| 1 | Distinct | todo | done |');
+  expect(result.markdown).toContain('| 0006 | New and done |');
+  expect(result.markdown).toContain('| 0002 | Removed |');
+  expect(materials.compareOfficeCsv(csv([...before].reverse()), csv([...after].reverse()))).toEqual(
+    result,
+  );
+  const same = materials.compareOfficeCsv(csv(before), csv(before));
+  expect(same.counts).toEqual({ added: 0, postponed: 0, completed: 0, missing: 0 });
+  expect(same.markdown.match(/无变更。/gu)).toHaveLength(4);
+});
+
+test('rejects the specific invalid snapshot without changing single-table diagnostics', () => {
+  const valid = header + '01,Task,A,,todo';
+  const invalidDate = header + '01,Task,A,2026-02-29,todo';
+  const invalidStatus = header + '01,Task,A,,unknown';
+  expect(() => materials.compareOfficeCsv(invalidDate, valid)).toThrow(/旧版.*日期/u);
+  expect(() => materials.compareOfficeCsv(valid, invalidStatus)).toThrow(/新版.*状态/u);
+  expect(() => materials.compareOfficeCsv(valid, valid + '\r\n01,Again,A,,todo')).toThrow(
+    /新版.*重复/u,
+  );
+  expect(analyzeOfficeCsv(invalidDate, cutoff).markdown).toContain('非法日期');
 });
