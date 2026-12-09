@@ -75,6 +75,8 @@ export async function invokeBrowserUse(pool: Pool, ctx: ToolContext, input: Invo
       if (!dispatch) return denied;
       const observed = await dispatch.response;
       if ('error' in observed) {
+        if (command.op === 'act' && observed.error === 'private_view_active')
+          return { status: 'ok', result: { kind: toolId, result: { kind: 'private_document' } } };
         if (command.op === 'act' && observed.error === 'human_control_active') {
           // The owner took control between model steps. The rejected action
           // did not run. Wait outside PG locks and require a fresh observation;

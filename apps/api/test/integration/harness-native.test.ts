@@ -232,6 +232,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
           );
           const result = observation?.result.result;
           const decision = findModelObservation(body.messages, HarnessApprovalDecisionSchema);
+          const privateDocument = result?.result.kind === 'private_document';
           const action =
             result?.result.kind === 'released'
               ? null
@@ -239,7 +240,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
                 ? { type: 'release' }
                 : result?.result.kind === 'snapshot'
                   ? { type: 'click', ref: result.result.elements[0]?.ref }
-                  : { type: result ? 'observe' : 'start' };
+                  : { type: privateDocument ? 'wait_for_user' : result ? 'observe' : 'start' };
           sendModelSse(res, {
             message: {
               content: null,
@@ -1186,7 +1187,8 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         if (line.done) throw new Error('TLS fixture exited before replying');
         return JSON.parse(line.value);
       }
-      let handback: 'private' | 'waiting' | 'returned' = 'private';
+      let handback: 'private' | 'waiting' | 'same-document' | 'needs-navigation' | 'returned' =
+        'private';
       const runner = Bun.serve({
         unix: path,
         async fetch(incoming) {
@@ -1209,8 +1211,13 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
                   handback = 'waiting';
                   return Response.json({ error: 'human_control_active' }, { status: 409 });
                 }
+                if (handback === 'same-document') {
+                  expect(type).toBe('observe');
+                  handback = 'needs-navigation';
+                  return Response.json({ error: 'private_view_active' }, { status: 409 });
+                }
                 expect(type).toBe('wait_for_user');
-                handback = 'returned';
+                handback = handback === 'waiting' ? 'same-document' : 'returned';
                 return Response.json({ ...state, result: { kind: 'action' } });
               }
               if (held) return Response.json({ error: 'request_pending' }, { status: 409 });

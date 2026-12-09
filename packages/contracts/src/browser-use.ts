@@ -109,6 +109,7 @@ export const BrowserUsePayloadSchema = z
         .strict(),
       z.object({ kind: z.literal('action') }).strict(),
       z.object({ kind: z.literal('stale') }).strict(),
+      z.object({ kind: z.literal('private_document') }).strict(),
       z
         .object({ kind: z.literal('released'), status: z.number().int().min(100).max(599) })
         .strict(),
