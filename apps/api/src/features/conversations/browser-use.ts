@@ -57,7 +57,7 @@ export type BrowserRunnerCommand =
   | Exclude<Control, { op: 'decide' }>
   | { op: 'start'; url: string }
   | { op: 'act'; action: BrowserUseAction }
-  | { op: 'close' | 'state' }
+  | { op: 'close' | 'state' | 'retire' }
   | { op: 'release'; requestId: string; digest: string; human?: true; dispatchDeadline?: number }
   | ({ op: 'deny'; requestId: string } & (
       | { human?: never; digest?: never }
@@ -268,6 +268,9 @@ export async function hasUnconfirmedBrowserRelease(
        JOIN tool_invocations i ON i.invocation_id=a.release_invocation_id
        WHERE i.run_id=$1 AND i.owner_id=$2 AND i.conversation_id=$3 AND i.tool_id='browser_use'
          AND (i.state, i.outcome_kind) IS DISTINCT FROM ('completed'::text, 'success'::text)
+     ) OR EXISTS (
+       SELECT 1 FROM browser_private_releases p JOIN agent_runs r ON r.id=p.run_id
+       WHERE r.id=$1 AND r.owner_id=$2 AND r.conversation_id=$3
      ) AS unconfirmed`,
     [binding.runId, binding.ownerId, binding.conversationId],
   );
@@ -443,7 +446,9 @@ export async function controlBrowser(
   if (!parsed.success) throw validationError('Invalid browser control request');
   const control = parsed.data;
   const dispatched = await withTransaction<
-    { view: BrowserView } | { response: Promise<BrowserRunnerResult> }
+    | { view: BrowserView }
+    | { response: Promise<BrowserRunnerResult> }
+    | { privateRelease: Extract<BrowserRunnerCommand, { op: 'release' }> }
   >(pool, async (client) => {
     const run = await lockBrowserRun(client, actor, runId, true);
     if (!run.live) throw stateConflict('Browser Run is no longer active');
@@ -464,7 +469,14 @@ export async function controlBrowser(
           control.decision === 'approve'
             ? { op: 'release', requestId, digest, human: true }
             : { op: 'deny', requestId, digest, human: true };
-        if (command.op === 'release') return dispatchBrowserRelease(client, runId, command);
+        if (command.op === 'release') {
+          const claim = await client.query(
+            `INSERT INTO browser_private_releases(run_id,request_id) VALUES($1,$2) ON CONFLICT DO NOTHING`,
+            [runId, requestId],
+          );
+          if (!claim.rowCount) throw stateConflict('Private browser request was already claimed');
+          return { privateRelease: command };
+        }
         return { response: callBrowserRunner(runId, command) };
       }
       if (
@@ -514,7 +526,18 @@ export async function controlBrowser(
     return { response: callBrowserRunner(runId, control) };
   });
   if ('view' in dispatched) return dispatched.view;
-  const reply = await dispatched.response;
+  // A committed claim is never replayed, even when the runner reply is lost.
+  // Recheck live authority after that commit; a cancellation may have won.
+  const dispatch =
+    'privateRelease' in dispatched
+      ? await withTransaction(pool, async (client) => {
+          const run = await lockBrowserRun(client, actor, runId, true);
+          if (!run.live || !(await mayControl(client, run)))
+            throw stateConflict('Browser release no longer authorized');
+          return dispatchBrowserRelease(client, runId, dispatched.privateRelease);
+        })
+      : dispatched;
+  const reply = await dispatch.response;
   if ('error' in reply) checkRunnerError(reply);
   return withTransaction(pool, async (client) => {
     const run = await lockBrowserRun(client, actor, runId);

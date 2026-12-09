@@ -83,6 +83,7 @@ function parseOperation(input) {
     human: ['input', 'generation', 'origin'],
     grant: ['origin', 'scope'],
     release: ['requestId', 'digest', 'dispatchDeadline'],
+    retire: [],
     deny: ['requestId'],
     state: [],
     takeover: [],
@@ -252,6 +253,14 @@ export class InteractiveBrowser {
     const request = parseOperation(raw);
     const { sessionId, op } = request;
     let session = this.sessions.get(sessionId);
+    if (op === 'retire') {
+      this.rememberClosed(sessionId);
+      const receipt = await this.exchange({ control: 'retire', sessionId }, signal);
+      if (receipt?.retired !== sessionId) throw conflict('retirement_unconfirmed');
+      if (session) session.egressGeneration = undefined;
+      await session?.close();
+      return { state: 'model', origin: null, result: { retired: sessionId } };
+    }
     if (op === 'close') {
       this.rememberClosed(sessionId);
       await session?.close();
@@ -354,6 +363,12 @@ class BrowserSession {
 
   async start(url, inputSignal) {
     const signal = this.signal(inputSignal);
+    const { generation } = await this.browser.exchange(
+      { control: 'open', sessionId: this.id },
+      signal,
+    );
+    if (typeof generation !== 'string' || !uuid.test(generation)) throw lost();
+    this.egressGeneration = generation;
     this.pipe = await raceSignal(this.browser.connect(), signal);
     const result = await this.root('Target.createBrowserContext');
     if (signal.aborted) {
@@ -401,6 +416,12 @@ class BrowserSession {
     this.refs.clear();
     this.pending = undefined;
     this.downloads.clear();
+    // Normal completion also retires the egress generation. If the socket
+    // disappeared its lease expires independently; this is not a cancel ACK.
+    if (this.egressGeneration)
+      await this.browser
+        .exchange({ control: 'retire', sessionId: this.id }, AbortSignal.timeout(2000))
+        .catch(() => {});
     if (this.context)
       await this.root(
         'Target.disposeBrowserContext',
@@ -891,7 +912,13 @@ class BrowserSession {
           const status = await this.forward(
             pending.target,
             pending.requestId,
-            { ...pending.input, authorized: true, dispatchDeadline: request.dispatchDeadline },
+            {
+              ...pending.input,
+              authorized: true,
+              sessionId: this.id,
+              generation: this.egressGeneration,
+              dispatchDeadline: request.dispatchDeadline,
+            },
             signal,
           );
           return { kind: 'released', status };

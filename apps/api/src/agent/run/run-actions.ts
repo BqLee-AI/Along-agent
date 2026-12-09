@@ -259,6 +259,25 @@ export async function cancelConversationRun(
         locked.run.status === 'suspended_approval' ||
         locked.run.status === 'paused'
       ) {
+        // Cancellation is not committed until the process owning the final
+        // TLS send has retired this Run. A disconnected API alone cannot fence it.
+        if (locked.run.frozen_context?.browserUse) {
+          const receipt = await callBrowserRunner(
+            runId,
+            { op: 'retire' },
+            AbortSignal.timeout(2_000),
+          );
+          if (
+            'error' in receipt ||
+            !receipt.result ||
+            typeof receipt.result !== 'object' ||
+            !('retired' in receipt.result) ||
+            receipt.result.retired !== runId
+          )
+            throw stateConflict(
+              'Browser cancellation not confirmed; the Run is not marked cancelled',
+            );
+        }
         const terminal = await commitTerminal(
           client,
           { ownerId, conversationId, runId, attemptId: locked.attempt.id, requestId },
@@ -285,10 +304,6 @@ export async function cancelConversationRun(
   if (result.status === 'cancelled') {
     activeExecutions.get(runId)?.abort();
     for (const controller of sessionAborts.get(runId) ?? []) controller.abort();
-    if (result.browser_use)
-      await callBrowserRunner(runId, { op: 'close' }, AbortSignal.timeout(2_000)).catch(
-        () => undefined,
-      );
   }
   return result;
 }

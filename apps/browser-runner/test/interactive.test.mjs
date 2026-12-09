@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 import test from 'node:test';
 import { BrowserPipe } from '../browser-pipe.mjs';
 import { InteractiveBrowser } from '../interactive.mjs';
-import { fetchInteractive } from '../interactive-egress.mjs';
+import { fetchInteractive, interactiveAuthority } from '../interactive-egress.mjs';
 
 const source = 'https://site.example';
 const cdn = 'https://cdn.example';
@@ -25,7 +25,7 @@ function fixture(t, serve, instrument) {
     });
   const requests = [];
   const browser = new InteractiveBrowser(
-    (input, signal) =>
+    interactiveAuthority((input, signal) =>
       fetchInteractive(input, signal, {
         resolve: async () => ['1.1.1.1'],
         open: async (url, pin, _signal, request) => {
@@ -45,6 +45,7 @@ function fixture(t, serve, instrument) {
           });
         },
       }),
+    ),
     { launch },
   );
   t.after(() => browser.close());

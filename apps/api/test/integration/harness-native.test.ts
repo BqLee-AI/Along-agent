@@ -1,6 +1,9 @@
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { configureTestModel } from '../helpers/model-selection.js';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -1147,7 +1150,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
     }
   });
 
-  it.each(['accepted', 'missing receipt'] as const)(
+  it.each(['accepted', 'missing receipt', 'private cancellation'] as const)(
     'releases the original browser request once and projects its %s',
     async (scenario) => {
       // Real signed API, Run lease, Harness wire and PostgreSQL; the runner's
@@ -1170,6 +1173,19 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
       let starts = 0;
       let releases = 0;
       let dispatchLock: string | undefined;
+      let privateView = false;
+      let confirmRetirement = false;
+      const releaseReceived = Promise.withResolvers<void>();
+      const continueSend = Promise.withResolvers<void>();
+      const siteVerdict = Promise.withResolvers<{ outcome: string; sends: number }>();
+      let site: ChildProcessWithoutNullStreams | undefined;
+      let lines: AsyncIterator<string> | undefined;
+      async function siteReply(command?: string) {
+        if (command) site!.stdin.write(command + '\n');
+        const line = await lines!.next();
+        if (line.done) throw new Error('TLS fixture exited before replying');
+        return JSON.parse(line.value);
+      }
       const runner = Bun.serve({
         unix: path,
         async fetch(incoming) {
@@ -1207,11 +1223,22 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
               held = true;
               return Response.json({ ...state, pending: request });
             case 'state':
+              if (privateView)
+                return Response.json({ state: 'human', generation: 1, origin, pending: request });
               return Response.json({ ...state, ...(held ? { pending: request } : {}) });
             case 'release':
               expect(held).toBe(true);
               expect(input.requestId).toBe(request.requestId);
               expect(input.digest).toBe(request.digest);
+              if (privateView) {
+                expect(await siteReply('release')).toEqual({ paused: true });
+                releaseReceived.resolve();
+                await continueSend.promise;
+                const result = await siteReply('continue');
+                siteVerdict.resolve(result);
+                releases += result.sends;
+                return Response.json({ error: 'dispatch_unknown' }, { status: 502 });
+              }
               // A cancelling transaction on a different connection must not be
               // able to retire the Run while the runner can still send bytes.
               // NOWAIT makes an early unlock observable without a sleep/race.
@@ -1235,6 +1262,9 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
                 result: { kind: 'released', status: 200 },
                 artifact: { name: 'receipt.txt', bytesBase64: bytes.toString('base64') },
               });
+            case 'retire':
+              if (!confirmRetirement) return Response.json({ error: 'busy' }, { status: 503 });
+              return Response.json({ ...state, result: await siteReply('retire') });
             case 'close':
               return Response.json({ state: 'model', origin: null });
             default:
@@ -1291,6 +1321,46 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
           digest: request.digest,
           decision: 'approve',
         };
+        if (scenario === 'private cancellation') {
+          privateView = true;
+          const script = fileURLToPath(
+            new URL('../../../browser-runner/test/retirement-site.mjs', import.meta.url),
+          );
+          site = spawn('node', [script, root, runId], { stdio: 'pipe' });
+          lines = createInterface({ input: site.stdout })[Symbol.asyncIterator]();
+          expect(await siteReply()).toEqual({ ready: true });
+          const cancelPath = `/api/v1/conversations/${conversationId}/runs/${runId}/actions/cancel`;
+          const cancel = { idempotency_key: randomUUID() };
+          expect((await post(cancelPath, cancel, headers)).status).toBe(409);
+          expect((await view(conversationId, runId, headers)).status).toBe('suspended_approval');
+          const releasing = post(browserPath, decision, headers);
+          try {
+            await releaseReceived.promise;
+            // Only the live private-release transaction in this isolated schema
+            // holds the Run table's row-share lock. Kill exactly its backend.
+            const { rows } = await database.pool.query<{ pid: number }>(
+              `SELECT DISTINCT pid FROM pg_locks WHERE relation='agent_runs'::regclass
+                 AND mode='RowShareLock' AND granted AND pid<>pg_backend_pid()`,
+            );
+            expect(rows).toHaveLength(1);
+            await database.pool.query('SELECT pg_terminate_backend($1)', [rows[0]!.pid]);
+            confirmRetirement = true;
+            expect((await post(cancelPath, cancel, headers)).status).toBe(200);
+          } finally {
+            continueSend.resolve();
+          }
+          expect(await siteVerdict.promise).toEqual({ outcome: 'retired', sends: 0 });
+          expect((await releasing).ok).toBe(false);
+          expect(releases).toBe(0);
+          expect(await view(conversationId, runId, headers)).toMatchObject({
+            status: 'cancelled',
+            goal_result: {
+              status: 'cancelled',
+              outcomes: [{ status: 'unknown', receipt_refs: [] }],
+            },
+          });
+          return;
+        }
         const tampered = await post(browserPath, { ...decision, digest: 'c'.repeat(64) }, headers);
         expect(tampered.ok).toBe(false);
         expect((await post(browserPath, decision, foreign.headers)).ok).toBe(false);
@@ -1343,6 +1413,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         expect((await fetch(artifactPath, { headers: foreign.headers })).ok).toBe(false);
         expect(releases).toBe(1);
       } finally {
+        site?.stdin.end();
         await browserRunDriver.shutdown();
         browserRunDriver = undefined;
         if (original === undefined) delete process.env.BROWSER_RUNNER_SOCKET;

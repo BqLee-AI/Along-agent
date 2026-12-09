@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { validateHeaderName, validateHeaderValue } from 'node:http';
 import { HttpError, MAX_PAGE_BYTES, readBytes } from './http.mjs';
 import { openPinnedHttps, publicUrl, resolvePublicAddress } from './public-page.mjs';
@@ -23,6 +24,41 @@ const hopHeaders = new Set([
 ]);
 const certificateHeaders = new Set(['alt-svc', 'report-to', 'nel', 'clear-site-data']);
 const refused = () => new HttpError(403, 'request_blocked');
+
+// Retirement and the final TLS write run on the same egress event loop. A
+// delayed call with an old generation fails even after a process restart.
+export function interactiveAuthority(fetchRequest = fetchInteractive) {
+  const live = new Map();
+  function retire(id) {
+    const entry = live.get(id);
+    if (!entry) return;
+    live.delete(id);
+    clearTimeout(entry.timer);
+    entry.controller.abort();
+  }
+  return async (input, signal, dependencies) => {
+    const id = input?.sessionId;
+    if (input?.control || input?.authorized === true) {
+      if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/iu.test(id)) throw refused();
+      if (input.control === 'retire') {
+        retire(id);
+        return { retired: id };
+      }
+      if (input.control === 'open') {
+        if (live.has(id) || live.size >= 64) throw refused();
+        const generation = randomUUID();
+        const timer = setTimeout(() => retire(id), 10 * 60_000);
+        timer.unref();
+        live.set(id, { generation, timer, controller: new AbortController() });
+        return { generation };
+      }
+      const entry = live.get(id);
+      if (input.control || !entry || entry.generation !== input.generation) throw refused();
+      signal = AbortSignal.any([signal, entry.controller.signal]);
+    }
+    return fetchRequest(input, signal, dependencies);
+  };
+}
 
 // Some applications dispatch commands from a path or an action parameter
 // even when Chromium issued a GET. Ordinary search text isn't a command.
