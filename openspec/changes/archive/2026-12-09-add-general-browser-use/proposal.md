@@ -12,7 +12,7 @@ Issue: #280
 
 ## Impact
 
-执行与授权依据 `docs/design/09-agent-runtime-and-checkpoint.md` §5、`docs/design/20-goal-scoped-delegation.md` 的本人目标内委托及 `docs/design/06-approvals-confirmation-gate.md` 的冻结批准约束；[通用浏览器操作设计](../../../docs/design/26-general-browser-use.md) §2–§5 规定浏览器专属边界。增量见 `tool-gateway`、`conversations`。既有 DeepSeek 搜索、公开正文读取、CSV 报告路径不变。
+执行与授权依据 `docs/design/09-agent-runtime-and-checkpoint.md` §5、`docs/design/20-goal-scoped-delegation.md` 的本人目标内委托及 `docs/design/06-approvals-confirmation-gate.md` 的冻结批准约束；[通用浏览器操作设计](../../../../docs/design/26-general-browser-use.md) §2–§5 规定浏览器专属边界。增量见 `tool-gateway`、`conversations`。既有 DeepSeek 搜索、公开正文读取、CSV 报告路径不变。
 
 ## 非目标 / Deferred
 
