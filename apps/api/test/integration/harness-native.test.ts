@@ -207,6 +207,14 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
     string,
     { observed: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> }
   >();
+  const browserReleaseGates = new Map<
+    string,
+    {
+      reached: PromiseWithResolvers<void>;
+      release: PromiseWithResolvers<void>;
+      sent: boolean;
+    }
+  >();
 
   beforeAll(async () => {
     database = await createIntegrationDatabase();
@@ -232,15 +240,25 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
           );
           const result = observation?.result.result;
           const decision = findModelObservation(body.messages, HarnessApprovalDecisionSchema);
+          const gate = browserReleaseGates.get(id);
+          const blocked =
+            gate &&
+            decision?.kind === 'browser' &&
+            !body.tools?.some(({ function: tool }) => tool.name === 'browser_use');
           const privateDocument = result?.result.kind === 'private_document';
           const action =
-            result?.result.kind === 'released'
+            blocked || result?.result.kind === 'released'
               ? null
               : decision?.kind === 'browser'
                 ? { type: 'release' }
                 : result?.result.kind === 'snapshot'
                   ? { type: 'click', ref: result.result.elements[0]?.ref }
                   : { type: privateDocument ? 'wait_for_user' : result ? 'observe' : 'start' };
+          if (gate && action?.type === 'release') {
+            gate.reached.resolve();
+            await gate.release.promise;
+            if (res.destroyed) return;
+          }
           sendModelSse(res, {
             message: {
               content: null,
@@ -252,16 +270,16 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
                     name: action ? 'browser_use' : 'finish_goal',
                     arguments: JSON.stringify(
                       action ?? {
-                        status: 'completed',
+                        status: blocked ? 'blocked' : 'completed',
                         outcomes: [
                           {
                             description: '提交并接收回执文件',
-                            status: 'achieved',
-                            receipt_refs: [observation?.invocation_id],
+                            status: blocked ? 'blocked' : 'achieved',
+                            receipt_refs: blocked ? [] : [observation?.invocation_id],
                           },
                         ],
                         clarification: null,
-                        answer: '已收到文件。',
+                        answer: blocked ? '未提交，也未收到文件。' : '已收到文件。',
                       },
                     ),
                   },
@@ -270,6 +288,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
             },
             usage: { total_tokens: 5 },
           });
+          if (gate && action?.type === 'release') gate.sent = true;
           return;
         }
         if (['webresearch', 'webresearchsimple', 'webresearchunread'].includes(kind)) {
@@ -1151,8 +1170,14 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
     }
   });
 
-  it.each(['accepted', 'missing receipt', 'private cancellation'] as const)(
-    'releases the original browser request once and projects its %s',
+  it.each([
+    'accepted',
+    'missing receipt',
+    'private cancellation',
+    'Bot permission revoked before release',
+    'attempt authority lost before release',
+  ] as const)(
+    'handles the original held browser request: %s',
     async (scenario) => {
       // Real signed API, Run lease, Harness wire and PostgreSQL; the runner's
       // Chromium and public HTTPS dispatch are exercised separately.
@@ -1173,6 +1198,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
       let held = false;
       let starts = 0;
       let releases = 0;
+      let releaseCalls = 0;
       let dispatchLock: string | undefined;
       let privateView = false;
       let confirmRetirement = false;
@@ -1255,6 +1281,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
                 return Response.json({ state: 'human', generation: 1, origin, pending: request });
               return Response.json({ ...state, ...(held ? { pending: request } : {}) });
             case 'release':
+              releaseCalls++;
               expect(held).toBe(true);
               expect(input.requestId).toBe(request.requestId);
               expect(input.digest).toBe(request.digest);
@@ -1302,11 +1329,21 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
       });
       process.env.BROWSER_RUNNER_SOCKET = path;
       browserRunDriver = createRunDriver(database.pool);
+      const marker = randomUUID();
+      const gate =
+        scenario === 'Bot permission revoked before release' ||
+        scenario === 'attempt authority lost before release'
+          ? {
+              reached: Promise.withResolvers<void>(),
+              release: Promise.withResolvers<void>(),
+              sent: false,
+            }
+          : undefined;
+      if (gate) browserReleaseGates.set(marker, gate);
       try {
         const owner = await actor();
         const foreign = await actor();
         const { conversationId, headers } = owner;
-        const marker = randomUUID();
         const body = {
           ...input(conversationId, marker, 'interactive'),
           authorization_revision: 'delegation/1',
@@ -1407,6 +1444,101 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         expect(releases).toBe(0);
         expect((await post(browserPath, decision, headers)).ok).toBe(true);
         expect(releases).toBe(0);
+        if (gate) {
+          const resumed = await post(resumePath, resume, headers);
+          expect(resumed.status).toBe(200);
+          const resumedText = resumed.text();
+          await Promise.race([
+            gate.reached.promise,
+            resumedText.then(() => {
+              throw new Error('Run ended before the approved release reached the model gate');
+            }),
+          ]);
+          const releaseRequest = modelRequests.get(marker)!.at(-1)!;
+          expect(
+            findModelObservation(releaseRequest.messages, HarnessApprovalDecisionSchema),
+          ).toMatchObject({
+            kind: 'browser',
+            status: 'approved',
+            approval_id: request.requestId,
+            presentation_hash: request.digest,
+          });
+          expect(releaseRequest.tools?.map(({ function: tool }) => tool.name)).toContain(
+            'browser_use',
+          );
+          expect(held).toBe(true);
+          expect(releaseCalls).toBe(0);
+          // Revoke only after the provider has received the approved release
+          // turn, so neither case can pass by failing to start the successor.
+          const { rows: attempts } = await database.pool.query<{ id: string; lease_token: string }>(
+            `SELECT a.id, a.lease_token FROM run_attempts a
+             JOIN harness_resumes r ON r.attempt_id=a.id
+             WHERE r.run_id=$1 AND r.checkpoint_id=$2 AND a.status='running'`,
+            [runId, resume.checkpoint_id],
+          );
+          expect(attempts).toEqual([{ id: expect.any(String), lease_token: expect.any(String) }]);
+          const attempt = attempts[0]!;
+          if (scenario === 'Bot permission revoked before release') {
+            const revoked = await database.pool.query(
+              `UPDATE personal_bots SET config=jsonb_set(config, '{tool_ids}', (config->'tool_ids') - 'browser_use')
+               WHERE id=(SELECT bot_id FROM conversations WHERE id=$1) AND config->'tool_ids' ? 'browser_use'`,
+              [conversationId],
+            );
+            expect(revoked.rowCount).toBe(1);
+          } else {
+            const fenced = await database.pool.query(
+              `UPDATE run_attempts SET lease_token=$3 WHERE id=$1 AND lease_token=$2 AND status='running'`,
+              [attempt.id, attempt.lease_token, randomUUID()],
+            );
+            expect(fenced.rowCount).toBe(1);
+          }
+          gate.release.resolve();
+          const resumedEvents = frames(await resumedText);
+          const terminal = resumedEvents.at(-1);
+          const detail = await view(conversationId, runId, headers);
+          if (scenario === 'attempt authority lost before release') {
+            expect(terminal).toMatchObject({
+              type: 'thread.failed',
+              payload: { error: { code: 'HARNESS_UNAVAILABLE' } },
+            });
+            expect(detail.status).toBe('failed');
+            const { rows } = await database.pool.query(
+              'SELECT status FROM run_attempts WHERE id=$1',
+              [attempt.id],
+            );
+            expect(rows).toEqual([{ status: 'fenced_out' }]);
+          } else {
+            expect(gate.sent).toBe(true);
+            expect(detail.goal_result?.status).toBe('blocked');
+          }
+          expect(releaseCalls).toBe(0);
+
+          // The old key can only replay committed events, never rerun the model
+          // or consume the held request. A fresh key cannot reuse the checkpoint.
+          const modelCount = modelCalls.get(marker);
+          const replay = await post(resumePath, resume, headers);
+          expect(replay.status).toBe(200);
+          expect(frames(await replay.text())).toEqual(resumedEvents);
+          expect(
+            (await post(resumePath, { ...resume, idempotency_key: randomUUID() }, headers)).status,
+          ).toBe(409);
+          expect(modelCalls.get(marker)).toBe(modelCount);
+          expect(releaseCalls).toBe(0);
+          expect(releases).toBe(0);
+          const state = await fetch(`${base}${browserPath}`, { headers });
+          expect(state.status).toBe(200);
+          expect(await state.json()).toMatchObject({ data: { files: [] } });
+          const { rows: facts } = await database.pool.query(
+            `SELECT a.release_invocation_id, (
+               SELECT count(*)::int FROM browser_use_artifacts f
+               JOIN tool_invocations i ON i.invocation_id=f.invocation_id WHERE i.run_id=$1
+             ) AS files
+             FROM browser_use_approvals a WHERE a.approval_id=$2`,
+            [runId, request.requestId],
+          );
+          expect(facts).toEqual([{ release_invocation_id: null, files: 0 }]);
+          return;
+        }
         const attempts = await Promise.all([
           post(resumePath, resume, headers),
           post(resumePath, { ...resume, idempotency_key: randomUUID() }, headers),
@@ -1414,6 +1546,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         expect(attempts.map(({ status }) => status).sort()).toEqual([200, 409]);
         const terminal = frames(await attempts.find(({ ok }) => ok)!.text()).at(-1);
         expect(starts).toBe(1);
+        expect(releaseCalls).toBe(1);
         expect(releases).toBe(1);
         expect(dispatchLock).toBe('55P03');
         if (scenario === 'missing receipt') {
@@ -1454,6 +1587,8 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         expect((await fetch(artifactPath, { headers: foreign.headers })).ok).toBe(false);
         expect(releases).toBe(1);
       } finally {
+        gate?.release.resolve();
+        browserReleaseGates.delete(marker);
         site?.stdin.end();
         await browserRunDriver.shutdown();
         browserRunDriver = undefined;
