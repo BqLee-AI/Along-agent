@@ -152,15 +152,31 @@ export async function callBrowserRunner(
  * the entire dispatch window, including ambiguous socket failures. The HTTP
  * response may take longer; waiting for the page does not extend the window. */
 export async function dispatchBrowserRelease(
+  client: PoolClient,
   runId: string,
   command: Extract<BrowserRunnerCommand, { op: 'release' }>,
   signal?: AbortSignal,
 ) {
   const windowMs = 2_000;
   const dispatchDeadline = Date.now() + windowMs;
-  const response = callBrowserRunner(runId, { ...command, dispatchDeadline }, signal);
-  await new Promise<void>((resolve) => setTimeout(resolve, windowMs));
-  return { response };
+  // A lost PG connection releases its locks before this timer finishes. Stop
+  // the pending socket on notification; never retry an ambiguous dispatch.
+  const lost = new AbortController();
+  const onLoss = () => lost.abort();
+  client.on('error', onLoss);
+  client.on('end', onLoss);
+  try {
+    const response = callBrowserRunner(
+      runId,
+      { ...command, dispatchDeadline },
+      AbortSignal.any([lost.signal, signal ?? AbortSignal.timeout(8_000)]),
+    );
+    await new Promise<void>((resolve) => setTimeout(resolve, windowMs));
+    return { response };
+  } finally {
+    client.off('error', onLoss);
+    client.off('end', onLoss);
+  }
 }
 
 export async function claimBrowserAction(client: PoolClient, binding: Invocation, start: boolean) {
@@ -448,7 +464,7 @@ export async function controlBrowser(
           control.decision === 'approve'
             ? { op: 'release', requestId, digest, human: true }
             : { op: 'deny', requestId, digest, human: true };
-        if (command.op === 'release') return dispatchBrowserRelease(runId, command);
+        if (command.op === 'release') return dispatchBrowserRelease(client, runId, command);
         return { response: callBrowserRunner(runId, command) };
       }
       if (

@@ -25,7 +25,10 @@ import { createRunDriver, type RunDriver } from '../../src/agent/execution/drive
 import type { ThreadEvent } from '@along/stream-protocol';
 import { handleRequest } from '../helpers/http-app.js';
 import { createLocalFixtureModelTransport } from '../helpers/local-fixture-model.js';
-import { createContextPolicy } from '../../src/features/conversations/public.js';
+import {
+  createContextPolicy,
+  dispatchBrowserRelease,
+} from '../../src/features/conversations/public.js';
 import { listProviders, measureSdkContext } from '../../src/features/model-providers/public.js';
 import { readSearchBudget } from '../../src/features/search-budget/public.js';
 import { setTestSearchBudget } from '../helpers/search-budget.js';
@@ -1102,6 +1105,47 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
       await rm(socketRoot, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it('disconnects the private release socket when its own PostgreSQL session dies before send', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'along-private-release-'));
+    const path = join(root, 'runner.sock');
+    const original = process.env.BROWSER_RUNNER_SOCKET;
+    const client = await database.pool.connect();
+    const arrived = Promise.withResolvers<void>();
+    const disconnected = Promise.withResolvers<void>();
+    const server = createServer((_req, res) => {
+      res.on('close', () => disconnected.resolve());
+      arrived.resolve();
+    });
+    try {
+      server.listen(path);
+      await once(server, 'listening');
+      process.env.BROWSER_RUNNER_SOCKET = path;
+      await client.query('BEGIN');
+      const {
+        rows: [session],
+      } = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      const release = dispatchBrowserRelease(client, randomUUID(), {
+        op: 'release',
+        human: true,
+        requestId: randomUUID(),
+        digest: 'c'.repeat(64),
+      });
+      await arrived.promise;
+      // Only this disposable test connection; the real server must notify pg.
+      await database.pool.query('SELECT pg_terminate_backend($1)', [session!.pid]);
+      const result = await release;
+      await disconnected.promise;
+      expect(await result.response).toEqual({ error: 'browser_runner_unavailable' });
+    } finally {
+      client.release(true);
+      server.closeAllConnections();
+      server.close();
+      if (original === undefined) delete process.env.BROWSER_RUNNER_SOCKET;
+      else process.env.BROWSER_RUNNER_SOCKET = original;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 
   it.each(['accepted', 'missing receipt'] as const)(
     'releases the original browser request once and projects its %s',
