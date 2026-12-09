@@ -77,6 +77,9 @@ import {
 } from '@/features/approvals/model/inline-document';
 import { useConversationApprovalResults } from '@/features/approvals/viewmodel/use-conversation-approval-results';
 import { readChatFiles } from '../model/chat-files';
+import { browserStartUrl, browserToolId, postBrowserTask } from '../model/browser-task';
+import type { BrowserCommand, BrowserTaskState } from '../model/browser-task';
+import { useBrowserEnabled } from './use-browser-enabled';
 import { useConversationComposer } from './use-conversation-composer';
 import { useConversationNavigationGuard } from './use-conversation-navigation-guard';
 import { useWorkspaceRegistration } from './use-workspace-registration';
@@ -115,6 +118,9 @@ export interface ConversationTask {
   removeFile: (index: number) => void;
   intent: TaskIntent;
   setIntent: (value: TaskIntent) => void;
+  browserAllowed: boolean;
+  browserUrl: string;
+  setBrowserUrl: (value: string) => void;
   workspaces: WorkspaceSummary[];
   workspaceId: string;
   setWorkspaceId: (value: string) => void;
@@ -167,6 +173,12 @@ export interface ConversationTask {
   documentError: { approvalId: string; message: string } | null;
   confirmDocument: (detail: DocumentApprovalDetail) => Promise<void>;
   resume: () => Promise<void>;
+  resumeBrowser: (target: Identity, checkpointId: string, requestId: string) => Promise<void>;
+  controlBrowser: (
+    target: Identity,
+    action: BrowserCommand,
+    signal: AbortSignal,
+  ) => Promise<BrowserTaskState>;
   pause: () => Promise<void>;
   continuePaused: () => Promise<void>;
   pauseBusy: boolean;
@@ -231,6 +243,8 @@ export function useConversationTask({
   const reminderAllowed = toolIds.includes('propose_task');
   const documentAllowed =
     workspaceIds.length > 0 && toolIds.some((tool) => tool.startsWith('workspace_'));
+  const browserAllowed = useBrowserEnabled(!readOnly && toolIds.includes(browserToolId));
+  const [browserUrl, setBrowserUrl] = useState('');
   const [files, setFiles] = useState<ChatFile[]>([]);
   const [fileError, setFileError] = useState<ConversationTask['fileError']>(null);
   const [readingFiles, setReadingFiles] = useState(false);
@@ -256,6 +270,10 @@ export function useConversationTask({
 
   async function addFiles(incoming: readonly File[]) {
     if (!incoming.length || fileRead.current || busyRef.current || sendUncertain) return;
+    if (intent === 'browser') {
+      setFileError({ message: '浏览器任务不能添加本地文件。' });
+      return;
+    }
     if (pendingNewsEditionId) {
       setFileError({ message: '附上新闻简报的首条消息不能同时添加本地文件。' });
       return;
@@ -804,9 +822,21 @@ export function useConversationTask({
       : intent === 'document' && !documentAllowed
         ? '此 Bot 没有获准使用已登记资料。'
         : null;
+  const browserUrlForAdmission = intent === 'browser' ? browserStartUrl(browserUrl) : null;
+  const browserBlockedReason =
+    intent !== 'browser'
+      ? null
+      : !browserAllowed
+        ? '此部署或 Bot 未启用浏览器任务。'
+        : !browserUrlForAdmission
+          ? '请输入公开 HTTPS 地址（不含登录凭据，使用默认端口）。'
+          : files.length || skill || pendingNewsEditionId || clarificationReply || ambiguousProposal
+            ? '浏览器任务不能同时附带文件、技能、简报或补充原任务。'
+            : null;
   const blockedBeforeAdmission =
     fileBlockedReason ??
     scopeBlockedReason ??
+    browserBlockedReason ??
     (skill && intent === 'reminder' ? '请先移除技能，或切换到普通对话。' : null) ??
     (pendingNewsEditionId && (intent !== 'chat' || files.length)
       ? '附上新闻简报的首条消息需要使用普通对话，且不能添加本地文件。'
@@ -915,6 +945,10 @@ export function useConversationTask({
 
   async function send(retry = false) {
     const command = compactCommand(retry ? (pendingSend.current?.text ?? '') : input);
+    if (command && intent === 'browser' && !retry) {
+      setError('请切换到普通对话后再使用 /compact。');
+      return;
+    }
     if (command && files.length && !retry) {
       setFileError({ message: '请移除附件后再使用 /compact。' });
       return;
@@ -959,11 +993,13 @@ export function useConversationTask({
             conversation_id: cid,
             ...(pendingNewsEditionId ? { news_edition_id: pendingNewsEditionId } : {}),
             confirmed_timezone:
-              proposal?.timezone_id ?? (intent === 'chat' ? undefined : me.confirmed_timezone),
+              proposal?.timezone_id ??
+              (intent === 'reminder' || intent === 'document' ? me.confirmed_timezone : undefined),
             fold_choice: proposal ? foldChoice : undefined,
             clarification_of_run_id:
               proposal?.source_run_id ?? (clarificationReply ? clarificationSourceId : undefined),
             ...taskAdmission(intent),
+            ...(browserUrlForAdmission ? { browser_use: { url: browserUrlForAdmission } } : {}),
             ...(intent === 'document' ? { workspace_id: workspaceId } : {}),
             idempotency_key: crypto.randomUUID(),
           },
@@ -1006,6 +1042,10 @@ export function useConversationTask({
         undefined,
         () => {
           if (submittedNews) setNewsAdmitted(true);
+          if (pending.body.browser_use) {
+            setBrowserUrl('');
+            setIntent('chat');
+          }
           if (submittedSkill && submittedSkillName) {
             setLiveSkill({ ...submittedSkill, name: submittedSkillName });
             setSkill((current) =>
@@ -1040,7 +1080,7 @@ export function useConversationTask({
     target: Identity;
     checkpointId: string;
     approvalId: string;
-    kind?: 'document';
+    kind?: 'document' | 'browser';
   }) {
     const target = selectedRef.current;
     if (!target || busyRef.current || stopRef.current || unknownRef.current) return;
@@ -1072,17 +1112,23 @@ export function useConversationTask({
       setRun(current);
       if (
         expected &&
-        (!(expected.kind === 'document'
-          ? inlineDocumentWaiting(current, expected.approvalId)
-          : inlineReminderWaiting(current, expected.approvalId)) ||
+        (!(expected.kind === 'browser'
+          ? current.browser_use &&
+            current.status === 'suspended_approval' &&
+            current.waiting &&
+            'approval_kind' in current.waiting &&
+            current.waiting.approval_kind === 'browser' &&
+            current.waiting.approval_id === expected.approvalId
+          : expected.kind === 'document'
+            ? inlineDocumentWaiting(current, expected.approvalId)
+            : inlineReminderWaiting(current, expected.approvalId)) ||
           current.waiting?.checkpoint_id !== expected.checkpointId)
       ) {
-        if (expected.kind === 'document')
-          setError('授权已记录，但原等待点已变化；本次未继续，请读取最新状态。');
+        if (expected.kind) setError('授权已记录，但原等待点已变化；本次未继续，请读取最新状态。');
         await refresh(false);
         return;
       }
-      if (expected?.kind === 'document' && !current.can_resume) {
+      if (expected?.kind && !current.can_resume) {
         setError('授权已记录，但当前等待点不可继续；本次未继续。');
         return;
       }
@@ -1414,6 +1460,11 @@ export function useConversationTask({
       const restoredSkill = SkillSelectionSchema.safeParse(pending.body.skill).data;
       if (restoredSkill && pending.skillName)
         setSkill({ ...restoredSkill, name: pending.skillName });
+      const browser = z.object({ url: z.string() }).safeParse(pending.body.browser_use);
+      if (browser.success) {
+        setIntent('browser');
+        setBrowserUrl(browser.data.url);
+      }
     } catch (failure) {
       setError(
         `原发送结果未知，不能创建另一条消息。${failure instanceof Error ? failure.message : '原请求记录无法读取。'}`,
@@ -1478,6 +1529,7 @@ export function useConversationTask({
     setSkill(null);
     clearFiles();
     setIntent(initialIntent ?? 'chat');
+    setBrowserUrl('');
     setHistoryReady(false);
     if (!sameConversation) setNewsAdmitted(false);
     setReading(true);
@@ -1783,6 +1835,12 @@ export function useConversationTask({
     intent,
     setIntent: (next) => {
       if (next !== 'chat') clearFiles();
+      if (next === 'browser') {
+        setSkill(null);
+        setClarificationReplyTo(null);
+      } else {
+        setBrowserUrl('');
+      }
       setIntent(next);
       setAmbiguousProposal(null);
       setFoldChoice('');
@@ -1792,6 +1850,9 @@ export function useConversationTask({
       if (busyRef.current || sendUncertain) return;
       setSkill(value);
     },
+    browserAllowed,
+    browserUrl,
+    setBrowserUrl,
     availableSkills: currentSkillPage?.items ?? [],
     readingSkills: Boolean(availableSkillTarget && (!currentSkillPage || currentSkillPage.reading)),
     skillReadError: currentSkillPage?.error ?? null,
@@ -1844,6 +1905,23 @@ export function useConversationTask({
     documentError,
     confirmDocument,
     resume,
+    resumeBrowser: (target, checkpointId, approvalId) =>
+      resume({ kind: 'browser', target, checkpointId, approvalId }),
+    controlBrowser: async (target, action, signal) => {
+      const version = selectionVersion.current;
+      const me = await loadMe(signal);
+      signal.throwIfAborted();
+      if (
+        !mounted.current ||
+        readOnly ||
+        version !== selectionVersion.current ||
+        target.conversationId !== selectedRef.current?.conversationId ||
+        target.runId !== selectedRef.current?.runId ||
+        stopRef.current
+      )
+        throw new Error('浏览器任务已切换或正在停止，未发送操作。');
+      return postBrowserTask(target.runId, action, me.csrf_token, signal);
+    },
     pause,
     continuePaused,
     pauseBusy,

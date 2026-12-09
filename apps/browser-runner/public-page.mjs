@@ -145,14 +145,27 @@ export async function resolvePublicAddress(url, signal, resolve = resolveName, d
   return validated.find(({ family }) => family === 4) ?? validated[0];
 }
 
-function get(url, { address, family }, signal, accept) {
+function get(url, pin, signal, accept) {
+  return openPinnedHttps(url, pin, signal, {
+    method: 'GET',
+    headers: { accept, 'accept-encoding': 'identity' },
+  });
+}
+
+export function openPinnedHttps(
+  url,
+  { address, family },
+  signal,
+  { method, headers, body, effect = method !== 'GET' && method !== 'HEAD', dispatchDeadline },
+  open = request,
+) {
   return new Promise((resolve, reject) => {
-    const req = request(
+    const req = open(
       {
         hostname: hostnameOf(url),
         port: 443,
         path: url.href.slice(url.origin.length), // Preserve an explicitly empty query.
-        method: 'GET',
+        method,
         agent: false,
         autoSelectFamily: false,
         family,
@@ -162,15 +175,25 @@ function get(url, { address, family }, signal, accept) {
         // Keep the original hostname for Host, SNI and certificate verification;
         // the connection itself cannot resolve the name again.
         lookup: (_host, _options, callback) => callback(null, address, family),
-        headers: {
-          accept,
-          'accept-encoding': 'identity',
-        },
+        headers,
       },
       resolve,
     );
     req.once('error', reject);
-    req.end();
+    if (!effect) {
+      req.end();
+    } else {
+      // agent:false guarantees a fresh handshake. Do not queue request bytes
+      // while connecting: a cancellation received during TLS must win.
+      req.once('socket', (socket) => {
+        socket.once('secureConnect', () => {
+          if (signal.aborted) req.destroy(signal.reason);
+          else if (!Number.isSafeInteger(dispatchDeadline) || Date.now() >= dispatchDeadline)
+            req.destroy(new HttpError(409, 'dispatch_window_expired'));
+          else req.end(body);
+        });
+      });
+    }
   });
 }
 

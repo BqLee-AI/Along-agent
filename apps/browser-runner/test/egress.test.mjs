@@ -1,14 +1,111 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { PassThrough, Readable } from 'node:stream';
 import test from 'node:test';
 import { MAX_DOWNLOAD_BYTES, MAX_PAGE_BYTES } from '../http.mjs';
-import { deploymentBlockList, fetchPublicDownload, fetchPublicPage } from '../public-page.mjs';
+import {
+  deploymentBlockList,
+  fetchPublicDownload,
+  fetchPublicPage,
+  openPinnedHttps,
+} from '../public-page.mjs';
+import { fetchInteractive, formPreview } from '../interactive-egress.mjs';
 
 const signal = AbortSignal.timeout(5_000);
 const source = 'https://source.example/';
 const forbidden = (error) => error.status === 403 && error.message === 'destination_not_public';
 const fakeResponse = (statusCode, headers, chunks = []) =>
   Object.assign(Readable.from(chunks), { statusCode, headers });
+
+test('a write queues no bytes before TLS and an abort during the handshake prevents dispatch', async () => {
+  for (const outcome of ['sent', 'aborted', 'expired']) {
+    const controller = new AbortController();
+    const socket = new EventEmitter();
+    const req = new EventEmitter();
+    const sent = [];
+    const body = Buffer.from('original');
+    const response = openPinnedHttps(
+      new URL(source),
+      { address: '8.8.8.8', family: 4 },
+      controller.signal,
+      {
+        method: 'POST',
+        headers: {},
+        body,
+        dispatchDeadline: Date.now() + (outcome === 'expired' ? -1 : 2_000),
+      },
+      (_options, resolve) => {
+        req.end = (bytes) => {
+          sent.push(bytes);
+          resolve({ statusCode: 200 });
+        };
+        req.destroy = (error) => req.emit('error', error);
+        return req;
+      },
+    );
+    req.emit('socket', socket);
+    assert.deepEqual(sent, []);
+    if (outcome === 'aborted') controller.abort(new Error('authority lost'));
+    socket.emit('secureConnect');
+    if (outcome !== 'sent') {
+      await assert.rejects(
+        response,
+        outcome === 'expired' ? /dispatch_window_expired/ : /authority lost/,
+      );
+      assert.deepEqual(sent, []);
+    } else {
+      assert.equal((await response).statusCode, 200);
+      assert.deepEqual(sent, [body]);
+    }
+  }
+});
+
+test('approval distinguishes duplicate fields from embedded delimiters and rejects ambiguous encoding', () => {
+  const preview = formPreview('note=A%0Aquantity%3A+2&note=B%E2%80%AE&pin=123', /^pin$/u);
+  assert.equal(preview.sensitive, true);
+  assert.equal(preview.text.includes('\n'), false);
+  assert.equal(preview.text.includes('\u202e'), false);
+  assert.deepEqual(JSON.parse(preview.text), [
+    ['note', 'A\nquantity: 2'],
+    ['note', 'B\u202e'],
+    ['pin', '123'],
+  ]);
+  assert.equal(formPreview('note=%ff', /^pin$/u), undefined);
+  assert.deepEqual(JSON.parse(formPreview('?key=value', /^pin$/u).text), [['?key', 'value']]);
+});
+
+test('an approved write cannot dispatch an unpresented application header or media parameter', async () => {
+  for (const headers of [
+    { 'X-Operation': 'archive' },
+    { 'Content-Type': 'application/json; action=archive' },
+  ]) {
+    let opened = false;
+    await assert.rejects(
+      fetchInteractive(
+        {
+          url: source,
+          origin: new URL(source).origin,
+          scope: 'site',
+          method: 'POST',
+          type: 'Fetch',
+          authorized: true,
+          dispatchDeadline: Date.now() + 2_000,
+          body: '',
+          headers,
+        },
+        signal,
+        {
+          resolve: async () => ['1.1.1.1'],
+          open: () => {
+            opened = true;
+          },
+        },
+      ),
+      { status: 403, message: 'request_blocked' },
+    );
+    assert.equal(opened, false);
+  }
+});
 
 test('rejects deployment-owned addresses before opening TLS on a redirect', async () => {
   const deploymentBlocked = deploymentBlockList('8.8.4.0/24,2606:4700::/32');
@@ -269,4 +366,85 @@ test('download rejects unsupported and oversized content and destroys stalled bo
   });
   await assert.rejects(reading, { name: 'AbortError' });
   assert.ok(stalled.destroyed);
+});
+
+test('interactive egress rejects wrong origins, active resource operations, unapproved effects and mixed DNS', async () => {
+  const base = {
+    url: source,
+    origin: new URL(source).origin,
+    method: 'GET',
+    type: 'Document',
+    headers: {},
+  };
+  const deadline = AbortSignal.timeout(5_000);
+  const resolve = async () => ['8.8.8.8', '127.0.0.1'];
+  const open = () => assert.fail('reached outbound TLS');
+  for (const input of [
+    { ...base, origin: 'https://different.example', scope: 'site' },
+    { ...base, scope: 'resource' },
+    { ...base, scope: 'site', method: 'POST', body: 'YQ==' },
+    { ...base, scope: 'resource', type: 'Image', method: 'POST', body: 'YQ==', authorized: true },
+    { ...base, scope: 'site', method: 'CONNECT', body: '', authorized: true },
+    { ...base, scope: 'site', method: 'GET', body: '', authorized: true },
+    { ...base, scope: 'site', method: 'POST', body: '?', authorized: true },
+  ]) {
+    await assert.rejects(fetchInteractive(input, deadline, { resolve, open }), {
+      message: 'request_blocked',
+    });
+  }
+  await assert.rejects(
+    fetchInteractive({ ...base, scope: 'site' }, deadline, { resolve, open }),
+    forbidden,
+  );
+});
+
+test('interactive CDN egress is anonymous and returns a single hop without storing cookies', async () => {
+  const rawHeaders = [
+    'Location',
+    'https://outside.example/asset',
+    'Set-Cookie',
+    'secret=a',
+    'Alt-Svc',
+    'h3=":443"',
+  ];
+  const response = Object.assign(fakeResponse(302, { location: rawHeaders[1] }), { rawHeaders });
+  const deadline = AbortSignal.timeout(5_000);
+  const answer = await fetchInteractive(
+    {
+      url: source,
+      origin: new URL(source).origin,
+      method: 'GET',
+      scope: 'resource',
+      type: 'Script',
+      headers: {
+        Accept: 'text/plain; note=private',
+        Range: 'bytes=123-456',
+        Cookie: 'secret=a',
+        Authorization: 'Bearer xyz',
+        Referer: 'https://private.example/',
+        Origin: 'https://private.example',
+        'Sec-Fetch-Site': 'cross-site',
+        'Proxy-Authorization': 'secret',
+      },
+    },
+    deadline,
+    {
+      resolve: async (name) => {
+        assert.equal(name, 'source.example');
+        return ['8.8.8.8'];
+      },
+      open: async (url, pin, _signal, request) => {
+        assert.equal(url.href, source);
+        assert.deepEqual(pin, { address: '8.8.8.8', family: 4 });
+        assert.deepEqual({ ...request.headers }, { accept: '*/*', 'accept-encoding': 'identity' });
+        return response;
+      },
+    },
+  );
+  assert.deepEqual(answer, {
+    status: 302,
+    headers: [{ name: 'location', value: rawHeaders[1] }],
+    body: '',
+  });
+  assert.ok(response.destroyed);
 });

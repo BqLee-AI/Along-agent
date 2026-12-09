@@ -182,6 +182,7 @@ export async function viewOf(
     model_selection: modelSelection,
     status: run.status,
     ...(browserReport ? { browser_report: browserReport } : {}),
+    ...(run.frozen_context?.browserUse ? { browser_use: true as const } : {}),
     attempt_id: attempt.id,
     pause: pause
       ? { pause_id: pause.id, reason: pause.reason, purpose: pause.purpose, status: pause.state }
@@ -196,8 +197,8 @@ export async function viewOf(
       !pause,
     attempt_no: attempt.attempt_no,
     waiting:
-      waiting && decision?.kind === 'document'
-        ? { ...waiting, approval_kind: 'document' }
+      waiting && (decision?.kind === 'document' || decision?.kind === 'browser')
+        ? { ...waiting, approval_kind: decision.kind }
         : waiting,
     ...(documentEffects ? { document_effects: documentEffects } : {}),
     ...(workspace ? { workspace } : {}),

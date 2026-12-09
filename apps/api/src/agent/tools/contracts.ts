@@ -2,6 +2,9 @@ import type { CreatedApproval } from '../../features/approvals/public.js';
 import type { TimeContext, TimeFailure } from '../../features/time/public.js';
 import type { FeishuBotDocxGrant } from '../../features/office-connectors/public.js';
 import type {
+  BrowserApprovalPayload,
+  BrowserUsePayload,
+  HarnessApprovalDecision,
   BrowserDownloadPublicCsvPayload,
   BrowserReadPublicPagePayload,
   BrowserResearchPublicWebPayload,
@@ -80,6 +83,7 @@ export type ToolId =
   | 'learn_docs_search'
   | 'browser_read_public_page'
   | 'browser_download_public_csv'
+  | 'browser_use'
   | 'browser_search_public_web'
   | 'browser_research_public_web';
 
@@ -112,6 +116,7 @@ export interface ToolContext {
   feishuDocx?: { connectionId: string; sessionId: string; url: string } | FeishuBotDocxGrant;
   formLearnQuery?: (signal: AbortSignal) => Promise<string | null>;
   browserInputText?: string;
+  browserApproval?: Extract<HarnessApprovalDecision, { kind: 'browser' }>;
   documentEdit?: {
     base_read_invocation_id: string;
     relative_path: string;
@@ -258,6 +263,8 @@ export interface FeishuDocxPayload {
 export type ToolPayload =
   | ApprovalPayload
   | DocumentApprovalPayload
+  | BrowserApprovalPayload
+  | BrowserUsePayload
   | ClarifyPayload
   | TimeErrorPayload
   | ListTasksPayload

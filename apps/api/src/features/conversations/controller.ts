@@ -1,7 +1,7 @@
 import { Elysia } from 'elysia';
 import type { HttpAccess } from '../../http/access.js';
 import { idempotencyKeyOf, queryOf } from '../../http/access.js';
-import { okEnvelope } from '../../http/errors.js';
+import { jsonResponse, okEnvelope } from '../../http/errors.js';
 import { errorResponses, responses } from '../../http/model.js';
 import { literalUuidAt } from '../../http/request/path.js';
 import { notFound, validationError } from '../../platform/errors.js';
@@ -27,6 +27,7 @@ import {
   requirePool,
 } from './public.js';
 import { readBrowserReportAttachment } from './browser-reports.js';
+import { controlBrowser, readBrowserArtifact, readBrowserView } from './browser-use.js';
 import { streamRun, subscribeRun } from './run-event-response.js';
 import { ActionKeySchema, ConversationEventsQuerySchema } from './schemas.js';
 import * as model from './model.js';
@@ -159,6 +160,49 @@ export function createConversationController(deps: ConversationDeps, access: Htt
           headers: {
             'content-type': 'text/markdown; charset=utf-8',
             'content-disposition': `attachment; filename="task-report-${runId}.md"`,
+            'cache-control': 'private, no-store',
+            'x-content-type-options': 'nosniff',
+          },
+        });
+      },
+      { response: errorResponses },
+    )
+    .get(
+      '/api/v1/conversations/runs/:runId/browser',
+      async ({ actor, path, requestId }) => {
+        const runId = literalUuidAt(path, 4, 'Browser Run not found');
+        const view = await readBrowserView(requirePool(deps), actor, runId);
+        return jsonResponse(200, okEnvelope(view, requestId), requestId, {
+          'cache-control': 'private, no-store',
+        });
+      },
+      { response: errorResponses },
+    )
+    .post(
+      '/api/v1/conversations/runs/:runId/browser',
+      async ({ actor, path, body, requestId }) => {
+        const runId = literalUuidAt(path, 4, 'Browser Run not found');
+        const view = await controlBrowser(requirePool(deps), actor, runId, body);
+        return jsonResponse(200, okEnvelope(view, requestId), requestId, {
+          'cache-control': 'private, no-store',
+        });
+      },
+      { parse: access.parser(), response: errorResponses },
+    )
+    .get(
+      '/api/v1/conversations/runs/:runId/browser/files/:fileId',
+      async ({ actor, path }) => {
+        const runId = literalUuidAt(path, 4, 'Browser file not found');
+        const fileId = literalUuidAt(path, 7, 'Browser file not found');
+        const file = await readBrowserArtifact(requirePool(deps), actor, runId, fileId);
+        const name = encodeURIComponent(file.name).replace(
+          /['()*]/gu,
+          (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+        );
+        return new Response(file.content, {
+          headers: {
+            'content-type': 'application/octet-stream',
+            'content-disposition': `attachment; filename="download"; filename*=UTF-8''${name}`,
             'cache-control': 'private, no-store',
             'x-content-type-options': 'nosniff',
           },

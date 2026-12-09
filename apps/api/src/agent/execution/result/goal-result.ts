@@ -299,6 +299,15 @@ export async function validateGoalResult(
     throw stateConflict('goal references unsuccessful receipt');
   for (const snapshot of accepted) {
     if (
+      snapshot.result.status === 'ok' &&
+      snapshot.result.result.kind === 'browser_use' &&
+      (snapshot.result.result.result.kind === 'stale' || snapshot.result.result.blocked_origin) &&
+      goal.outcomes.some(
+        (item) => item.status === 'achieved' && item.receipt_refs.includes(snapshot.invocation_id),
+      )
+    )
+      throw stateConflict('goal claims a blocked browser action as a result');
+    if (
       snapshot.tool_id.startsWith('workspace_') &&
       snapshot.result.status === 'ok' &&
       snapshot.result.result.kind === 'operation_error' &&
@@ -345,6 +354,18 @@ export async function validateGoalResult(
   const documents = await readRunGoalDocumentEvidence(client, context);
   await applyCreateResolutions(client, context, goal, documents);
   validateGoalDocuments(goal, documents);
+  // A browser approval alone is not evidence of dispatch. A completed goal
+  // referencing the effect needs the accepted release bound to that request.
+  const releasedBrowserApprovals = new Set(
+    accepted.flatMap(({ result }) =>
+      result.status === 'ok' &&
+      result.result.kind === 'browser_use' &&
+      result.result.result.kind === 'released' &&
+      result.result.released_approval_id
+        ? [result.result.released_approval_id]
+        : [],
+    ),
+  );
   if (
     states.some((row) => row.state === 'unknown') &&
     goal.status !== 'unknown' &&
@@ -360,7 +381,9 @@ export async function validateGoalResult(
           !isRecoverableResearchFailure(row) &&
           !(
             row.outcome_kind === 'approval_pending' &&
-            documents.resolvedApprovalInvocationIds.includes(row.invocation_id)
+            (documents.resolvedApprovalInvocationIds.includes(row.invocation_id) ||
+              (row.approval_ref?.kind === 'browser' &&
+                releasedBrowserApprovals.has(row.approval_ref.approval_id)))
           )),
     )
   )

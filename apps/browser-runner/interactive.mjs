@@ -1,0 +1,1394 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { BrowserPipe } from './browser-pipe.mjs';
+import {
+  click,
+  clip,
+  finishScreenshot,
+  press,
+  resolveElement,
+  scroll,
+  snapshotFrame,
+  viewport,
+} from './browser-dom.mjs';
+import { HttpError, MAX_DOWNLOAD_BYTES } from './http.mjs';
+import {
+  commandText,
+  commandUrl,
+  effectMethods,
+  formPreview,
+  hasPresentableEffectHeaders,
+  MAX_EFFECT_BYTES,
+  outboundHeaders,
+  resourceAllowed,
+  safeMethods,
+} from './interactive-egress.mjs';
+import { publicUrl } from './public-page.mjs';
+
+const leaseMs = 10 * 60_000;
+const maxSessions = 2;
+const maxTabs = 4;
+const maxSites = 12;
+const maxFrames = 6;
+const maxRequests = 240;
+const maxActions = 180;
+const maxTransfer = 24 * 1024 * 1024;
+const maxModelImageBase64 = 160_000;
+const maxHumanImageBytes = 700 * 1024;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const invalid = () => new HttpError(400, 'invalid_request');
+const lost = () => new HttpError(410, 'browser_session_lost');
+const conflict = (code) => new HttpError(409, code);
+const denied = () => new HttpError(403, 'site_not_authorized');
+const isObject = (value) => value && typeof value === 'object' && !Array.isArray(value);
+const isText = (value, length) => typeof value === 'string' && value.length <= length;
+const json = (value) => JSON.stringify(value);
+const autoAttach = {
+  autoAttach: true,
+  waitForDebuggerOnStart: true,
+  flatten: true,
+  filter: [{ type: 'browser', exclude: true }, { type: 'tab', exclude: true }, {}],
+};
+const attachPages = { ...autoAttach, filter: [{ type: 'page' }] };
+const secretKey =
+  /(?:password|passcode|passwd|credential|csrf|xsrf|otp|token|secret|signature|api.?key|auth|session)/iu;
+const downloadGuid = /^[0-9a-f-]{36}$/u;
+
+function visibleUrl(value, effect = false) {
+  try {
+    const url = publicUrl(value);
+    if (!effect) url.search = '';
+    else if ([...url.searchParams.keys()].some((key) => secretKey.test(key))) return null;
+    return url.href;
+  } catch {
+    return value === 'about:blank' ? value : null;
+  }
+}
+
+function exactKeys(value, required, optional = []) {
+  if (
+    !isObject(value) ||
+    required.some((key) => !Object.hasOwn(value, key)) ||
+    Object.keys(value).some((key) => !required.includes(key) && !optional.includes(key))
+  )
+    throw invalid();
+}
+
+function parseOperation(input) {
+  const fields = {
+    start: ['url'],
+    act: ['action'],
+    human: ['input', 'generation', 'origin'],
+    grant: ['origin', 'scope'],
+    release: ['requestId', 'digest', 'dispatchDeadline'],
+    retire: [],
+    deny: ['requestId'],
+    state: [],
+    takeover: [],
+    return: ['generation'],
+    close: [],
+  };
+  const op = input?.op;
+  if (!Object.hasOwn(fields, op)) throw invalid();
+  const optional =
+    op === 'release'
+      ? ['human']
+      : op === 'deny'
+        ? ['human', 'digest']
+        : op === 'grant' && input.scope === 'resource'
+          ? ['resourceUrl']
+          : [];
+  exactKeys(input, ['sessionId', 'op', ...fields[op]], optional);
+  if (typeof input.sessionId !== 'string' || !uuid.test(input.sessionId)) throw invalid();
+  if (op === 'start' && !isText(input.url, 2048)) throw invalid();
+  if (
+    op === 'release' &&
+    (!Number.isSafeInteger(input.dispatchDeadline) ||
+      input.dispatchDeadline <= Date.now() ||
+      input.dispatchDeadline > Date.now() + 2_000)
+  )
+    throw invalid();
+  if (
+    op === 'grant' &&
+    (!isText(input.origin, 2048) ||
+      !['site', 'resource'].includes(input.scope) ||
+      (input.scope === 'resource' && !isText(input.resourceUrl, 2048)))
+  )
+    throw invalid();
+  if (
+    (op === 'human' || op === 'return') &&
+    (!Number.isSafeInteger(input.generation) || input.generation <= 0)
+  )
+    throw invalid();
+  if (op === 'release' || op === 'deny') {
+    if (typeof input.requestId !== 'string' || !uuid.test(input.requestId)) throw invalid();
+    if (input.human !== undefined && input.human !== true) throw invalid();
+    if (op === 'release' || input.human) {
+      if (typeof input.digest !== 'string' || !/^[0-9a-f]{64}$/u.test(input.digest))
+        throw invalid();
+    } else if (input.digest !== undefined) throw invalid();
+  }
+  if (op === 'act') parseAction(input.action);
+  if (op === 'human') {
+    if (!isText(input.origin, 2048) || publicUrl(input.origin).origin !== input.origin)
+      throw invalid();
+    parseHuman(input.input);
+  }
+  return input;
+}
+
+function parseAction(action) {
+  const fields = {
+    observe: [[], ['screenshot']],
+    navigate: [['url']],
+    back: [[]],
+    tabs: [[]],
+    new_tab: [[], ['url']],
+    switch_tab: [['tab']],
+    close_tab: [['tab']],
+    click: [['ref']],
+    fill: [['ref', 'value']],
+    select: [['ref', 'value']],
+    press: [['key'], ['ref']],
+    scroll: [['direction']],
+    wait_for_user: [[]],
+  };
+  const type = action?.type;
+  if (!Object.hasOwn(fields, type)) throw invalid();
+  const [required, optional] = fields[type];
+  exactKeys(action, ['type', ...required], optional);
+  for (const [key, length] of Object.entries({
+    url: 2048,
+    ref: 80,
+    tab: 36,
+    value: 2000,
+    key: 30,
+  })) {
+    if (Object.hasOwn(action, key) && !isText(action[key], length)) throw invalid();
+  }
+  if (Object.hasOwn(action, 'screenshot') && typeof action.screenshot !== 'boolean')
+    throw invalid();
+  if (type === 'scroll' && !['up', 'down'].includes(action.direction)) throw invalid();
+}
+
+function parseHuman(input) {
+  switch (input?.type) {
+    case 'click':
+      exactKeys(input, ['type', 'x', 'y']);
+      if (![input.x, input.y].every((value) => Number.isFinite(value) && value >= 0 && value <= 1))
+        throw invalid();
+      break;
+    case 'text':
+      exactKeys(input, ['type', 'text']);
+      if (!isText(input.text, 2000)) throw invalid();
+      break;
+    case 'key':
+      exactKeys(input, ['type', 'key']);
+      if (!isText(input.key, 30)) throw invalid();
+      break;
+    case 'scroll':
+      exactKeys(input, ['type', 'delta']);
+      if (!Number.isFinite(input.delta) || Math.abs(input.delta) > 1500) throw invalid();
+      break;
+    default:
+      throw invalid();
+  }
+}
+
+function raceSignal(promise, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const stop = () => reject(signal.reason);
+    signal.addEventListener('abort', stop, { once: true });
+    const finish = (done, value) => {
+      signal.removeEventListener('abort', stop);
+      done(value);
+    };
+    promise.then(
+      (value) => finish(resolve, value),
+      (error) => finish(reject, error),
+    );
+  });
+}
+
+export class InteractiveBrowser {
+  constructor(exchange, { launch = BrowserPipe.launch } = {}) {
+    this.exchange = exchange;
+    this.launch = launch;
+    this.sessions = new Map();
+    this.byContext = new Map();
+    this.targets = new Map();
+    this.recentlyClosed = new Map();
+  }
+
+  async connect() {
+    if (!this.connecting) {
+      this.connecting = (async () => {
+        const pipe = await this.launch();
+        pipe.on('event', (method, params, source) => this.event(pipe, method, params, source));
+        pipe.once('disconnect', () => {
+          for (const session of this.sessions.values()) {
+            if (session.pipe === pipe) void session.close();
+          }
+          this.connecting = undefined;
+        });
+        try {
+          await pipe.send('Target.setAutoAttach', attachPages);
+          return pipe;
+        } catch (error) {
+          await pipe.close();
+          throw error;
+        }
+      })().catch((error) => {
+        this.connecting = undefined;
+        throw error;
+      });
+    }
+    return this.connecting;
+  }
+
+  async handle(raw, signal) {
+    if (raw?.op === 'qualify' && Object.keys(raw).length === 1) {
+      // BrowserPipe verifies chrome://sandbox on launch; reuse its live pipe.
+      await raceSignal(this.connect(), signal);
+      const exit = await this.exchange({ control: 'qualify' }, signal);
+      return { qualified: exit?.qualified === true };
+    }
+    const request = parseOperation(raw);
+    const { sessionId, op } = request;
+    let session = this.sessions.get(sessionId);
+    if (op === 'retire') {
+      this.rememberClosed(sessionId);
+      const receipt = await this.exchange({ control: 'retire', sessionId }, signal);
+      if (receipt?.retired !== sessionId) throw conflict('retirement_unconfirmed');
+      if (session) session.egressGeneration = undefined;
+      await session?.close();
+      return { state: 'model', origin: null, result: { retired: sessionId } };
+    }
+    if (op === 'close') {
+      this.rememberClosed(sessionId);
+      await session?.close();
+      return { state: 'model', origin: null };
+    }
+    if (op === 'start') {
+      if (session || this.recentlyClosed.has(sessionId)) throw conflict('browser_already_started');
+      if (this.sessions.size >= maxSessions) throw new HttpError(503, 'busy');
+      const url = publicUrl(request.url);
+      session = new BrowserSession(this, sessionId, url.origin);
+      this.sessions.set(sessionId, session);
+      try {
+        return await session.start(url, signal);
+      } catch (error) {
+        await session.close();
+        throw error;
+      }
+    }
+    if (!session) throw lost();
+    if (op === 'act' && request.action.type === 'wait_for_user')
+      return session.waitForHuman(signal);
+    // Private viewport refresh/input may own the session lock. Never expose
+    // its response to a model action or confuse private control with a failure.
+    if (op === 'act' && session.mode === 'human') throw conflict('human_control_active');
+    return session.run(request, signal);
+  }
+
+  rememberClosed(id) {
+    // The controller also records Run admission across process restarts. Keep
+    // locally expired/closed contexts non-restartable throughout the Run lease.
+    const now = Date.now();
+    for (const [key, expires] of this.recentlyClosed) {
+      if (expires > now) break;
+      this.recentlyClosed.delete(key);
+    }
+    this.recentlyClosed.delete(id);
+    this.recentlyClosed.set(id, now + leaseMs);
+  }
+
+  event(pipe, method, params, source) {
+    const target = this.targets.get(source);
+    if (method === 'Target.attachedToTarget') {
+      const session = this.byContext.get(params.targetInfo.browserContextId) ?? target?.session;
+      if (session) session.attach(params, target);
+      else
+        void pipe
+          .send('Target.closeTarget', { targetId: params.targetInfo.targetId })
+          .catch(() => {});
+      return;
+    }
+    if (method === 'Target.detachedFromTarget') {
+      const detached = this.targets.get(params.sessionId);
+      if (detached) detached.session.detach(detached);
+      return;
+    }
+    if (method.startsWith('Browser.download')) {
+      for (const session of this.byContext.values()) session.download(method, params);
+      return;
+    }
+    if (target) target.session.event(method, params, target);
+  }
+
+  async close() {
+    await Promise.all([...this.sessions.values()].map((session) => session.close()));
+    const pipe = await this.connecting?.catch(() => {});
+    await pipe?.close();
+  }
+}
+
+class BrowserSession {
+  constructor(browser, id, origin) {
+    this.browser = browser;
+    this.id = id;
+    this.sites = new Map([[origin, 'site']]);
+    this.resourceUrls = new Set();
+    this.mode = 'model';
+    this.ended = new AbortController();
+    this.activity = new AbortController();
+    this.targets = new Map();
+    this.tabs = new Map();
+    this.frames = new Map();
+    this.refs = new Map();
+    this.downloads = new Map();
+    this.requests = 0;
+    this.sentBytes = 0;
+    this.actions = 0;
+    this.outbound = 0;
+    this.executing = 0;
+    this.epoch = 0;
+    this.humanReturned = 0;
+    this.modelSeenReturn = 0;
+    this.busy = true;
+    this.timer = setTimeout(() => void this.close(), leaseMs);
+    this.timer.unref();
+  }
+
+  root(method, params, signal) {
+    return this.pipe.send(method, params, undefined, signal);
+  }
+  signal(signal) {
+    return AbortSignal.any([this.ended.signal, signal]);
+  }
+
+  async start(url, inputSignal) {
+    const signal = this.signal(inputSignal);
+    const { generation } = await this.browser.exchange(
+      { control: 'open', sessionId: this.id },
+      signal,
+    );
+    if (typeof generation !== 'string' || !uuid.test(generation)) throw lost();
+    this.egressGeneration = generation;
+    this.pipe = await raceSignal(this.browser.connect(), signal);
+    const result = await this.root('Target.createBrowserContext');
+    if (signal.aborted) {
+      await this.root('Target.disposeBrowserContext', result).catch(() => {});
+      throw signal.reason;
+    }
+    this.context = result.browserContextId;
+    this.browser.byContext.set(this.context, this);
+    const directory = await mkdtemp(join(tmpdir(), 'along-browser-files-'));
+    if (signal.aborted) {
+      await rm(directory, { recursive: true, force: true });
+      throw signal.reason;
+    }
+    this.directory = directory;
+    await this.root(
+      'Browser.setDownloadBehavior',
+      {
+        behavior: 'allowAndName',
+        downloadPath: this.directory,
+        browserContextId: this.context,
+        eventsEnabled: true,
+      },
+      signal,
+    );
+    try {
+      const tab = await this.newTab(signal);
+      return await this.perform(tab, (execution) => this.navigate(tab, url, execution), signal);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async close() {
+    if (this.ended.signal.aborted) return;
+    this.ended.abort(lost());
+    clearTimeout(this.timer);
+    this.activity.abort();
+    this.browser.rememberClosed(this.id);
+    this.browser.sessions.delete(this.id);
+    this.browser.byContext.delete(this.context);
+    for (const target of this.targets.values()) this.browser.targets.delete(target.source);
+    this.targets.clear();
+    this.tabs.clear();
+    this.frames.clear();
+    this.refs.clear();
+    this.pending = undefined;
+    this.downloads.clear();
+    // Normal completion also retires the egress generation. If the socket
+    // disappeared its lease expires independently; this is not a cancel ACK.
+    if (this.egressGeneration)
+      await this.browser
+        .exchange({ control: 'retire', sessionId: this.id }, AbortSignal.timeout(2000))
+        .catch(() => {});
+    if (this.context)
+      await this.root(
+        'Target.disposeBrowserContext',
+        { browserContextId: this.context },
+        AbortSignal.timeout(2000),
+      ).catch(() => this.pipe.disconnect());
+    if (this.directory) await rm(this.directory, { recursive: true, force: true }).catch(() => {});
+  }
+
+  bump() {
+    this.lastActivity = Date.now();
+    this.activity.abort();
+    this.activity = new AbortController();
+  }
+
+  invalidate() {
+    this.refs.clear();
+  }
+
+  attach({ sessionId: source, targetInfo: info, waitingForDebugger }, parent) {
+    if (
+      this.ended.signal.aborted ||
+      !waitingForDebugger ||
+      (info.type !== 'page' && info.type !== 'iframe') ||
+      (info.type === 'page' && this.tabs.size >= maxTabs) ||
+      this.targets.size >= maxTabs + maxFrames
+    ) {
+      void this.root('Target.closeTarget', { targetId: info.targetId }).catch(() => {});
+      return;
+    }
+    const target = {
+      id: info.targetId,
+      source,
+      session: this,
+      parent,
+      url: 'about:blank',
+      title: '',
+      send: (method, params, signal) => this.pipe.send(method, params, source, signal),
+    };
+    target.tab = info.type === 'page' ? target : parent?.tab;
+    if (!target.tab) {
+      void this.root('Target.closeTarget', { targetId: info.targetId }).catch(() => {});
+      return;
+    }
+    this.targets.set(target.id, target);
+    this.browser.targets.set(source, target);
+    if (target.tab === target) this.tabs.set(target.id, target);
+    target.ready = (async () => {
+      const armed = Promise.all([
+        target.send('Target.setAutoAttach', autoAttach),
+        target.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] }),
+      ]);
+      const setup = Promise.all([
+        target.send('Page.enable'),
+        target.send('Network.enable', { maxPostDataSize: MAX_EFFECT_BYTES }),
+        target.send('Network.setBypassServiceWorker', { bypass: true }),
+        target.send('Network.setCacheDisabled', { cacheDisabled: true }),
+        ...(target.tab === target
+          ? [
+              target.send('Emulation.setDeviceMetricsOverride', {
+                ...viewport,
+                deviceScaleFactor: 1,
+                mobile: false,
+              }),
+              target.send('Page.setInterceptFileChooserDialog', { enabled: true }),
+            ]
+          : []),
+      ]);
+      // Chromium applies the browser-side network settings as these ordered
+      // commands arrive, but holds their renderer replies until the original
+      // navigation has loaded in a new noopener tab. Acknowledge Fetch and
+      // child auto-attach before resuming it, then join the deferred replies.
+      await Promise.all([setup, armed.then(() => target.send('Runtime.runIfWaitingForDebugger'))]);
+      return target;
+    })().catch((error) => {
+      void this.root('Target.closeTarget', { targetId: target.id }).catch(() => {});
+      this.detach(target);
+      throw error;
+    });
+    void target.ready.catch(() => {});
+    this.bump();
+  }
+
+  detach(target) {
+    this.browser.targets.delete(target.source);
+    this.targets.delete(target.id);
+    this.tabs.delete(target.id);
+    for (const [id, frame] of this.frames) if (frame.target === target) this.frames.delete(id);
+    if (this.pending?.target === target || this.pending?.target.tab === target)
+      this.pending = undefined;
+    if (this.active === target) this.active = this.tabs.values().next().value;
+    this.invalidate();
+    this.bump();
+  }
+
+  event(method, event, target) {
+    if (method === 'Fetch.requestPaused') {
+      void this.request(event, target).catch(() => this.fail(target, event.requestId));
+      return;
+    }
+    if (method === 'Page.frameNavigated') {
+      const { frame } = event;
+      this.frames.set(frame.id, {
+        target,
+        parentId: frame.parentId ?? this.frames.get(frame.id)?.parentId,
+        url: frame.url,
+      });
+      if (!frame.parentId) {
+        target.frame = frame.id;
+        target.url = frame.url;
+        if (target === target.tab && target.loaderId !== frame.loaderId) {
+          target.loaderId = frame.loaderId;
+          target.privateView = this.mode === 'human';
+          target.title = '';
+        }
+      }
+      if (this.pending?.target === target) void this.dropPending();
+      this.invalidate();
+      this.bump();
+    } else if (method === 'Page.frameAttached') {
+      if (!this.frames.has(event.frameId))
+        this.frames.set(event.frameId, { target, parentId: event.parentFrameId });
+    } else if (method === 'Page.frameDetached') {
+      const frame = this.frames.get(event.frameId);
+      if (frame?.target === target && event.reason !== 'swap') this.frames.delete(event.frameId);
+      this.invalidate();
+    } else if (method === 'Page.navigatedWithinDocument') {
+      if (target.frame === event.frameId) target.url = event.url;
+      this.invalidate();
+      this.bump();
+    } else if (method === 'Page.loadEventFired' || method === 'Page.domContentEventFired') {
+      this.bump();
+    } else if (method === 'Page.javascriptDialogOpening') {
+      void target.send('Page.handleJavaScriptDialog', { accept: false }).catch(() => {});
+    } else if (method === 'Inspector.targetCrashed') {
+      void this.close();
+    }
+  }
+
+  async newTab(signal) {
+    if (this.tabs.size >= maxTabs) throw conflict('tab_limit');
+    const { targetId } = await this.root(
+      'Target.createTarget',
+      { browserContextId: this.context, url: 'about:blank' },
+      signal,
+    );
+    while (!this.tabs.has(targetId)) await this.waitActivity(signal);
+    const tab = await raceSignal(this.tabs.get(targetId).ready, signal);
+    this.active = tab;
+    this.invalidate();
+    return tab;
+  }
+
+  origin(tab = this.active) {
+    try {
+      const origin = publicUrl(tab?.url ?? '').origin;
+      return this.sites.get(origin) === 'site' ? origin : null;
+    } catch {
+      return null;
+    }
+  }
+
+  privateDocument(tab) {
+    return tab.privateDocuments?.has(tab.loaderId) === true;
+  }
+
+  markPrivate(tab) {
+    if (!tab.loaderId) throw conflict('page_changed');
+    (tab.privateDocuments ??= new Set()).add(tab.loaderId);
+    tab.privateView = true;
+    tab.title = '';
+  }
+
+  state(extra) {
+    return {
+      state: this.mode,
+      origin: this.origin(),
+      ...(this.mode === 'human' ? { generation: this.epoch } : {}),
+      ...(this.pending ? { pending: this.pending.preview } : {}),
+      ...(this.blockedOrigin ? { blockedOrigin: this.blockedOrigin } : {}),
+      ...extra,
+    };
+  }
+
+  async run(request, inputSignal) {
+    if (this.busy) throw conflict('browser_busy');
+    if (this.ended.signal.aborted) throw lost();
+    this.busy = true;
+    const signal = this.signal(inputSignal);
+    try {
+      switch (request.op) {
+        case 'state':
+          return await this.withImage(signal);
+        case 'act': {
+          if (this.pending) throw conflict('request_pending');
+          if (this.executing) throw conflict('browser_busy');
+          this.countAction();
+          return await this.act(request.action, signal);
+        }
+        case 'takeover':
+        case 'return': {
+          const next = request.op === 'takeover' ? 'human' : 'model';
+          if (next === 'model') this.requireHumanGeneration(request.generation);
+          else if (this.mode === 'human') return await this.withImage(signal);
+          // Keep the prior generation active until prior input is quiescent
+          // and the pending request and element references are invalidated.
+          await this.dropPending();
+          if (this.executing || this.outbound) throw conflict('browser_busy');
+          this.invalidate();
+          if (next === 'human') {
+            if (!this.origin()) throw denied();
+            this.markPrivate(this.active);
+          } else if (this.active && this.origin()) {
+            const { executionContextId } = await this.world(this.active, this.active.frame, signal);
+            await this.active.send(
+              'Runtime.evaluate',
+              {
+                contextId: executionContextId,
+                expression: 'document.activeElement?.blur()',
+              },
+              signal,
+            );
+          }
+          this.epoch++;
+          this.mode = next;
+          if (next === 'model') this.humanReturned++;
+          this.bump();
+          return await this.withImage(signal);
+        }
+        case 'grant': {
+          const origin = publicUrl(request.origin).origin;
+          if (request.origin !== origin || (!this.sites.has(origin) && this.sites.size >= maxSites))
+            throw invalid();
+          if (request.scope === 'resource') {
+            const url = publicUrl(request.resourceUrl);
+            if (
+              url.origin !== origin ||
+              (!this.resourceUrls.has(url.href) && this.resourceUrls.size >= 64)
+            )
+              throw invalid();
+            // An origin alone cannot authorize a page-controlled path/query to carry data there.
+            this.resourceUrls.add(url.href);
+            if (!this.sites.has(origin)) this.sites.set(origin, 'resource');
+          } else this.sites.set(origin, 'site');
+          if (this.blockedOrigin === origin) this.blockedOrigin = undefined;
+          return this.state();
+        }
+        case 'human': {
+          this.requireHumanGeneration(request.generation);
+          if (this.origin() !== request.origin) throw conflict('stale_human_origin');
+          if (this.pending) throw conflict('request_pending');
+          if (this.executing) throw conflict('browser_busy');
+          this.countAction();
+          return await this.human(request.input, request.origin, signal);
+        }
+        case 'deny':
+          this.requirePending(request);
+          await this.dropPending();
+          return await this.withImage(signal);
+        case 'release':
+          return await this.release(request, signal);
+        default:
+          throw invalid();
+      }
+    } catch (error) {
+      if (signal.aborted && !this.ended.signal.aborted) await this.close();
+      throw error;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  requireHumanGeneration(generation) {
+    if (this.mode !== 'human') throw conflict('human_control_inactive');
+    if (generation !== this.epoch) throw conflict('stale_human_generation');
+  }
+
+  async waitForHuman(inputSignal) {
+    const signal = this.signal(inputSignal);
+    while (this.mode !== 'model' || this.modelSeenReturn === this.humanReturned)
+      await this.waitActivity(signal);
+    signal.throwIfAborted();
+    this.modelSeenReturn = this.humanReturned;
+    return this.state({ result: { kind: 'action' } });
+  }
+
+  countAction() {
+    if (++this.actions > maxActions) {
+      void this.close();
+      throw new HttpError(429, 'browser_budget_exhausted');
+    }
+  }
+
+  async fail(target, requestId) {
+    await target
+      .send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' })
+      .catch(() => {});
+  }
+
+  async dropPending() {
+    const pending = this.pending;
+    this.pending = undefined;
+    if (pending) await this.fail(pending.target, pending.requestId);
+  }
+
+  async request(event, target) {
+    const { requestId, resourceType: type, request } = event;
+    if (this.ended.signal.aborted || ++this.requests > maxRequests || this.sentBytes > maxTransfer)
+      return this.fail(target, requestId);
+    let url;
+    try {
+      url = publicUrl(request.url);
+    } catch {
+      return this.fail(target, requestId);
+    }
+    const scope =
+      this.sites.get(url.origin) === 'site'
+        ? 'site'
+        : this.resourceUrls.has(url.href)
+          ? 'resource'
+          : undefined;
+    const method = request.method;
+    if (!scope || (scope === 'resource' && !resourceAllowed(method, type))) {
+      if (!this.blockedOrigin || type === 'Document') this.blockedOrigin = url.origin;
+      this.bump();
+      return this.fail(target, requestId);
+    }
+    const headers = outboundHeaders(request.headers, scope);
+    const input = { url: url.href, origin: url.origin, scope, method, type, headers };
+    const readMethod = safeMethods.has(method);
+    if (readMethod && !this.operation?.commandControl && !commandUrl(url)) {
+      return this.forward(target, requestId, input, this.signal(AbortSignal.timeout(8000))).catch(
+        () => this.fail(target, requestId),
+      );
+    }
+    // Freeze only one original request generated on the currently driven page.
+    // Later/background requests cannot consume the resulting one-use decision.
+    if (
+      (!readMethod && !effectMethods.has(method)) ||
+      scope !== 'site' ||
+      !this.operation ||
+      this.pending ||
+      target.tab !== this.operation.tab ||
+      target.tab !== this.active ||
+      this.operation.releasing ||
+      (this.mode === 'human' && (target !== this.active || url.origin !== this.origin()))
+    )
+      return this.fail(target, requestId);
+    const body = this.effectBody(request, headers);
+    if (!body || !hasPresentableEffectHeaders(headers)) {
+      this.operation.blockedEffect = true;
+      this.bump();
+      return this.fail(target, requestId);
+    }
+    const { bytes, display } = body;
+    // Only the owner-only, ephemeral private view may see sensitive fields.
+    // Do not omit query parameters or hidden form fields from its approval.
+    const previewUrl = this.mode === 'human' ? url.href : visibleUrl(url.href, true);
+    if (!previewUrl || (this.mode === 'model' && display.sensitive)) {
+      this.operation.blockedEffect = true;
+      this.bump();
+      return this.fail(target, requestId);
+    }
+    if (!readMethod) input.body = bytes.toString('base64');
+    const digest = createHash('sha256')
+      .update(
+        json({
+          method,
+          url: input.url,
+          body: input.body,
+          headers: Object.entries(headers).sort(([a], [b]) => a.localeCompare(b)),
+        }),
+      )
+      .digest('hex');
+    this.pending = {
+      preview: {
+        requestId: randomUUID(),
+        digest,
+        method,
+        url: previewUrl,
+        body: display.text,
+      },
+      requestId,
+      target,
+      input,
+      epoch: this.epoch,
+      mode: this.mode,
+    };
+    this.bump();
+  }
+
+  effectBody(request, headers) {
+    let bytes = Buffer.alloc(0);
+    if (request.hasPostData || request.postData || request.postDataEntries?.length) {
+      const entries = request.postDataEntries;
+      if (
+        Array.isArray(entries) &&
+        entries.length &&
+        entries.every(
+          (entry) =>
+            typeof entry.bytes === 'string' &&
+            entry.bytes.length <= 4 * Math.ceil(MAX_EFFECT_BYTES / 3),
+        )
+      ) {
+        const parts = entries.map((entry) => Buffer.from(entry.bytes, 'base64'));
+        if (parts.reduce((sum, part) => sum + part.length, 0) > MAX_EFFECT_BYTES) return;
+        bytes = Buffer.concat(parts);
+      } else if (
+        typeof request.postData === 'string' &&
+        Buffer.byteLength(request.postData) <= MAX_EFFECT_BYTES
+      ) {
+        // CDP exposes form text directly for some frame/request combinations.
+        // Do not use this fallback for encodings that are not defined as UTF-8.
+        bytes = Buffer.from(request.postData, 'utf8');
+      } else return;
+    }
+    if (!bytes.length) return { bytes, display: { text: '', sensitive: false } };
+    const contentType = headers['content-type']?.toLowerCase().split(';', 1)[0];
+    if (
+      !['application/json', 'text/plain', 'application/x-www-form-urlencoded'].includes(
+        contentType,
+      ) ||
+      /charset\s*=\s*(?!utf-8\b)/iu.test(headers['content-type'])
+    )
+      return;
+    let text;
+    try {
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    } catch {
+      return;
+    }
+    if (contentType === 'application/x-www-form-urlencoded') {
+      const display = formPreview(text, secretKey);
+      return display && { bytes, display };
+    }
+    if (text.length > MAX_EFFECT_BYTES) return;
+    return { bytes, display: { text, sensitive: secretKey.test(text) } };
+  }
+
+  async forward(target, requestId, input, signal) {
+    if (this.outbound >= 12 || this.sentBytes > maxTransfer)
+      throw new HttpError(429, 'network_budget_exhausted');
+    this.outbound++;
+    this.bump();
+    try {
+      signal.throwIfAborted();
+      const result = await this.browser.exchange(input, signal);
+      this.sentBytes += result.body.length;
+      signal.throwIfAborted();
+      await target.send(
+        'Fetch.fulfillRequest',
+        {
+          requestId,
+          responseCode: result.status,
+          responseHeaders: result.headers,
+          body: result.body,
+        },
+        signal,
+      );
+      return result.status;
+    } finally {
+      this.outbound--;
+      this.bump();
+    }
+  }
+
+  requirePending(request) {
+    const pending = this.pending;
+    const human = this.mode === 'human';
+    if (
+      !pending ||
+      pending.preview.requestId !== request.requestId ||
+      pending.mode !== this.mode ||
+      pending.epoch !== this.epoch ||
+      (request.human === true) !== human ||
+      ((request.op === 'release' || human) && pending.preview.digest !== request.digest)
+    )
+      throw conflict('request_not_pending');
+    return pending;
+  }
+
+  async release(request, signal) {
+    const pending = this.requirePending(request);
+    this.pending = undefined; // consumed synchronously, before awaiting dispatch
+    const result = await this.perform(
+      pending.target.tab,
+      async () => {
+        try {
+          const status = await this.forward(
+            pending.target,
+            pending.requestId,
+            {
+              ...pending.input,
+              authorized: true,
+              sessionId: this.id,
+              generation: this.egressGeneration,
+              dispatchDeadline: request.dispatchDeadline,
+            },
+            signal,
+          );
+          return { kind: 'released', status };
+        } catch {
+          await this.fail(pending.target, pending.requestId);
+          throw new HttpError(502, 'dispatch_unknown');
+        }
+      },
+      signal,
+      true,
+    );
+    return request.human ? await this.withImage(signal) : result;
+  }
+
+  async waitActivity(signal, quietMs) {
+    const event = this.activity.signal;
+    if (event.aborted) return;
+    await new Promise((resolve, reject) => {
+      const onActivity = () => finish(resolve);
+      const onAbort = () => finish(reject, signal.reason);
+      const timer = quietMs === undefined ? undefined : setTimeout(onActivity, quietMs);
+      const finish = (done, value) => {
+        clearTimeout(timer);
+        event.removeEventListener('abort', onActivity);
+        signal.removeEventListener('abort', onAbort);
+        done(value);
+      };
+      if (signal.aborted) return onAbort();
+      event.addEventListener('abort', onActivity, { once: true });
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  async perform(tab, executable, signal, releasing = false) {
+    const operation = { tab, releasing, acceptsDownload: this.mode === 'model' };
+    this.operation = operation;
+    this.blockedOrigin = undefined;
+    this.bump();
+    let done = false;
+    let result;
+    let failed;
+    // Returning a frozen request closes the caller's HTTP socket, not the
+    // already-issued CDP command. Keep tracking it on the session signal until
+    // Chromium acknowledges it; callers cannot hand over a still-running input.
+    this.executing++;
+    const executing = Promise.resolve()
+      .then(() => executable(this.ended.signal))
+      .then(
+        (value) => {
+          result = value;
+        },
+        (error) => {
+          failed = error;
+        },
+      )
+      .finally(() => {
+        done = true;
+        this.executing--;
+        this.bump();
+      });
+    try {
+      // Wait on browser activity, not a guessed page-load delay. A quiet window
+      // coalesces immediately triggered subrequests and download event delivery.
+      for (;;) {
+        if (this.pending) return this.state({ result: { kind: 'action' } });
+        if (done && !this.outbound && !operation.download) {
+          if (Date.now() - this.lastActivity >= 130) break;
+          await this.waitActivity(signal, 130);
+        } else if (done && !this.outbound && operation.download?.done) break;
+        else await this.waitActivity(signal);
+      }
+      await executing;
+      if (failed) throw failed;
+      if (operation.blockedEffect) throw new HttpError(403, 'request_not_presentable');
+      const artifact = operation.download && (await this.artifact(operation.download));
+      return this.state({
+        result: result ?? { kind: 'action' },
+        ...(artifact ? { artifact } : {}),
+      });
+    } finally {
+      if (operation.download && this.downloads.has(operation.download.guid))
+        this.cancelDownload(operation.download);
+      if (this.operation === operation) this.operation = undefined;
+    }
+  }
+
+  download(method, event) {
+    const { guid } = event;
+    if (!downloadGuid.test(guid)) return;
+    if (method === 'Browser.downloadWillBegin') {
+      const frame = this.frames.get(event.frameId);
+      const tab = frame?.target.tab ?? this.tabs.get(event.frameId);
+      if (!tab) return;
+      const item = { guid, name: clip(event.suggestedFilename, 160) };
+      if (
+        !this.operation?.acceptsDownload ||
+        this.operation.tab !== tab ||
+        this.operation.download
+      ) {
+        this.cancelDownload(item);
+        return;
+      }
+      this.operation.download = item;
+      this.downloads.set(guid, item);
+      this.bump();
+    } else {
+      const download = this.downloads.get(guid);
+      if (!download) return;
+      if (event.receivedBytes > MAX_DOWNLOAD_BYTES || event.totalBytes > MAX_DOWNLOAD_BYTES) {
+        download.error = 'download_too_large';
+        download.done = true;
+        this.cancelDownload(download);
+      } else if (event.state !== 'inProgress') {
+        download.done = true;
+        if (event.state !== 'completed') download.error = 'download_failed';
+      }
+      this.bump();
+    }
+  }
+
+  cancelDownload(item) {
+    this.downloads.delete(item.guid);
+    void this.root('Browser.cancelDownload', {
+      guid: item.guid,
+      browserContextId: this.context,
+    }).catch(() => {});
+  }
+
+  async artifact(item) {
+    if (item.error)
+      throw new HttpError(item.error === 'download_too_large' ? 413 : 502, item.error);
+    const file = join(this.directory, item.guid);
+    try {
+      const info = await stat(file);
+      if (!info.isFile() || info.size > MAX_DOWNLOAD_BYTES)
+        throw new HttpError(413, 'download_too_large');
+      const bytes = await readFile(file);
+      if (bytes.length !== info.size) throw new HttpError(502, 'download_failed');
+      // eslint-disable-next-line no-control-regex -- Strip unsafe filename delimiters and control characters.
+      const name = item.name.replace(/[\\/\u0000-\u001f\u007f]/gu, '_').trim();
+      return {
+        name: !name || name === '.' || name === '..' ? 'download' : name,
+        bytesBase64: bytes.toString('base64'),
+      };
+    } finally {
+      this.downloads.delete(item.guid);
+      await rm(file, { force: true }).catch(() => {});
+    }
+  }
+
+  async navigate(tab, url, signal) {
+    if (this.sites.get(url.origin) !== 'site') {
+      this.blockedOrigin = url.origin;
+      return;
+    }
+    const result = await tab.send('Page.navigate', { url: url.href }, signal);
+    if (result.errorText && !result.isDownload && !this.blockedOrigin)
+      throw new HttpError(502, 'navigation_failed');
+  }
+
+  world(target, frameId, signal) {
+    return target.send('Page.createIsolatedWorld', { frameId, worldName: 'along-observe' }, signal);
+  }
+
+  async screenshot(tab, signal) {
+    const { data } = await tab.send(
+      'Page.captureScreenshot',
+      { format: 'png', captureBeyondViewport: false },
+      signal,
+    );
+    if (this.mode === 'model') return data.length <= maxModelImageBase64 ? data : undefined;
+    return Buffer.byteLength(data, 'base64') <= maxHumanImageBytes ? data : undefined;
+  }
+
+  async withImage(signal) {
+    const tab = this.active;
+    if (this.mode !== 'human' || !this.origin(tab) || this.pending) return this.state();
+    const url = tab.url;
+    const image = await this.screenshot(tab, signal);
+    return this.state(image && this.active === tab && tab.url === url ? { image } : undefined);
+  }
+
+  async frameList(target, signal) {
+    const { frameTree } = await target.send('Page.getFrameTree', {}, signal);
+    const frames = [];
+    const visit = (tree) => {
+      const frame = tree.frame;
+      const info = this.frames.get(frame.id);
+      const owner = info?.target ?? target;
+      frames.push({ ...frame, target: owner, parentId: frame.parentId ?? info?.parentId });
+      for (const child of tree.childFrames ?? []) if (frames.length < maxFrames) visit(child);
+    };
+    visit(frameTree);
+    for (const [id, frame] of this.frames) {
+      if (frames.length >= maxFrames) break;
+      if (frame.target.tab === target && !frames.some((item) => item.id === id))
+        frames.push({ id, ...frame });
+    }
+    for (const frame of frames) {
+      this.frames.set(frame.id, { target: frame.target, parentId: frame.parentId, url: frame.url });
+    }
+    target.frame ??= frameTree.frame.id;
+    return frames;
+  }
+
+  async snapshot(tab, wantImage, signal) {
+    if (!this.origin(tab)) throw denied();
+    this.invalidate();
+    const version = randomUUID();
+    const navigatedUrl = tab.url;
+    const loaderId = tab.loaderId;
+    const unchanged = () =>
+      this.active === tab &&
+      navigatedUrl === tab.url &&
+      loaderId === tab.loaderId &&
+      !this.privateDocument(tab);
+    const url = visibleUrl(navigatedUrl);
+    const frames = await this.frameList(tab, signal);
+    const data = { kind: 'snapshot', url, title: '', text: '', elements: [] };
+    let screenshotBlocked = tab.privateView || frames.length !== 1;
+    let screenshotWorld;
+    for (const frame of frames) {
+      try {
+        const origin = publicUrl(frame.url).origin;
+        if (this.sites.get(origin) !== 'site') continue;
+        const { executionContextId: contextId } = await this.world(frame.target, frame.id, signal);
+        const send = (method, params) => frame.target.send(method, params, signal);
+        const watchScreenshot = wantImage === true && !screenshotBlocked && frame.id === tab.frame;
+        const view = await snapshotFrame(send, contextId, version, watchScreenshot);
+        if (watchScreenshot && !view.screenshotBlocked) screenshotWorld = { send, contextId };
+        if (frame.id === tab.frame) data.title = view.title;
+        data.text = clip(`${data.text} ${view.text}`.trim(), 6000);
+        screenshotBlocked ||= view.screenshotBlocked;
+        for (const element of view.elements) {
+          if (data.elements.length >= 65) break;
+          const ref = `${version}:${data.elements.length + 1}`;
+          this.refs.set(ref, {
+            tab,
+            frame,
+            id: element.id,
+            version,
+            contextId,
+            commandControl: commandText(element.name),
+          });
+          const { role, name, options } = element;
+          data.elements.push({ ref, role, name, ...(options ? { options } : {}) });
+        }
+      } catch (error) {
+        if (signal.aborted || frame.id === tab.frame) throw error;
+      }
+    }
+    if (!unchanged()) throw conflict('page_changed');
+    tab.title = data.title;
+    if (screenshotWorld) {
+      const image = await this.screenshot(tab, signal);
+      if (!unchanged()) throw conflict('page_changed');
+      const intact = await finishScreenshot(
+        screenshotWorld.send,
+        screenshotWorld.contextId,
+        version,
+      ).catch((error) => {
+        if (signal.aborted) throw error;
+        return false;
+      });
+      if (image && intact && unchanged() && !tab.privateView) data.screenshot = image;
+    }
+    return data;
+  }
+
+  async frameOffset(ref, signal) {
+    let frame = ref.frame;
+    let x = 0;
+    let y = 0;
+    for (let i = 0; frame.parentId && i < maxFrames; i++) {
+      const parentId = frame.parentId;
+      const parent = this.frames.get(parentId);
+      if (!parent) throw conflict('stale_element');
+      const { backendNodeId } = await parent.target.send(
+        'DOM.getFrameOwner',
+        { frameId: frame.id },
+        signal,
+      );
+      await parent.target.send('DOM.scrollIntoViewIfNeeded', { backendNodeId }, signal);
+      const { model } = await parent.target.send('DOM.getBoxModel', { backendNodeId }, signal);
+      x += model.content[0];
+      y += model.content[1];
+      // In-process frame owner quads are already expressed in their target's
+      // viewport, so only add offsets across distinct renderer targets.
+      if (parent.target === ref.tab) return { x, y };
+      frame = { id: parent.target.frame ?? parentId, ...parent };
+    }
+    return { x, y };
+  }
+
+  async act(action, signal) {
+    let tab = this.active;
+    if (action.type === 'tabs') {
+      return this.state({
+        result: {
+          kind: 'tabs',
+          tabs: [...this.tabs.values()].map((item) => {
+            const privateDocument = this.privateDocument(item);
+            return {
+              tab: item.id,
+              url: (privateDocument ? this.origin(item) : visibleUrl(item.url)) ?? 'about:blank',
+              title: privateDocument ? '' : item.title,
+              active: item === tab,
+            };
+          }),
+        },
+      });
+    }
+    if (action.type === 'new_tab') {
+      const url = action.url === undefined ? undefined : publicUrl(action.url);
+      tab = await this.newTab(signal);
+      return this.perform(tab, (execution) => url && this.navigate(tab, url, execution), signal);
+    }
+    if (action.type === 'switch_tab' || action.type === 'close_tab') {
+      const selected = this.tabs.get(action.tab);
+      if (!selected) throw conflict('tab_not_found');
+      this.invalidate();
+      if (action.type === 'switch_tab') {
+        this.active = await raceSignal(selected.ready, signal);
+        await this.root('Target.activateTarget', { targetId: selected.id }, signal);
+      } else {
+        await this.root('Target.closeTarget', { targetId: selected.id }, signal);
+        this.detach(selected);
+      }
+      return this.state({ result: { kind: 'action' } });
+    }
+    if (!tab) throw conflict('tab_not_found');
+    await raceSignal(tab.ready, signal);
+    if (action.type === 'navigate') {
+      this.invalidate();
+      return this.perform(
+        tab,
+        (execution) => this.navigate(tab, publicUrl(action.url), execution),
+        signal,
+      );
+    }
+    // A document used for credential entry stays private across same-document
+    // routing and history restoration. Explicit new navigation remains allowed.
+    if (this.privateDocument(tab)) throw conflict('private_view_active');
+    if (action.type === 'back') {
+      this.invalidate();
+      return this.perform(
+        tab,
+        async (execution) => {
+          const { currentIndex, entries } = await tab.send(
+            'Page.getNavigationHistory',
+            {},
+            execution,
+          );
+          const previous = entries[currentIndex - 1];
+          if (!previous) throw conflict('no_history');
+          if (previous.url !== 'about:blank') {
+            const url = publicUrl(previous.url);
+            if (this.sites.get(url.origin) !== 'site') {
+              this.blockedOrigin = url.origin;
+              return;
+            }
+          }
+          await tab.send('Page.navigateToHistoryEntry', { entryId: previous.id }, execution);
+        },
+        signal,
+      );
+    }
+    if (!this.origin(tab)) throw denied();
+    if (action.type === 'observe') {
+      const snapshot = await this.snapshot(tab, action.screenshot, signal);
+      this.modelSeenReturn = this.humanReturned;
+      return this.state({ result: snapshot });
+    }
+    const ref = action.ref && this.refs.get(action.ref);
+    if (action.ref !== undefined && (!ref || ref.tab !== tab)) throw conflict('stale_element');
+    this.invalidate();
+    return this.perform(
+      tab,
+      async (execution) => {
+        const send = (method, params) => tab.send(method, params, execution);
+        if (action.type === 'scroll') return scroll(send, action.direction === 'down' ? 500 : -500);
+        const resolved =
+          ref &&
+          (await resolveElement(
+            (method, params) => ref.frame.target.send(method, params, execution),
+            ref,
+            action,
+          ));
+        // An opaque URL doesn't erase the visible meaning of the activated control.
+        // Only retain the classification, not another copy of page text.
+        if (
+          ref?.commandControl &&
+          (action.type === 'click' ||
+            (action.type === 'press' && ['Enter', 'Space'].includes(action.key)))
+        ) {
+          this.operation.commandControl = true;
+        }
+        if (action.type === 'click') {
+          const offset = await this.frameOffset(ref, execution);
+          const x = resolved.x + offset.x;
+          const y = resolved.y + offset.y;
+          if (x < 0 || y < 0 || x >= viewport.width || y >= viewport.height)
+            throw conflict('stale_element');
+          await click(send, x, y);
+        } else if (action.type === 'fill') {
+          if (action.value) await send('Input.insertText', { text: action.value });
+          else await press(send, 'Backspace');
+        } else if (action.type === 'press') await press(send, action.key);
+      },
+      signal,
+    );
+  }
+
+  async human(input, origin, signal) {
+    const tab = this.active;
+    const loaderId = tab.loaderId;
+    await this.perform(
+      tab,
+      async (execution) => {
+        const send = (method, params) => {
+          if (method.startsWith('Input.')) {
+            if (this.active !== tab || this.origin(tab) !== origin)
+              throw conflict('stale_human_origin');
+            if (tab.loaderId !== loaderId) throw conflict('page_changed');
+            this.markPrivate(tab);
+          }
+          return tab.send(method, params, execution);
+        };
+        if (input.type === 'click') {
+          const x = input.x * (viewport.width - 1);
+          const y = input.y * (viewport.height - 1);
+          const hit = await send('DOM.getNodeForLocation', { x: Math.floor(x), y: Math.floor(y) });
+          if (hit.frameId !== tab.frame) {
+            const hitFrame = this.frames.get(hit.frameId);
+            if (!hitFrame?.url || publicUrl(hitFrame.url).origin !== origin) throw denied();
+          }
+          return click(send, x, y);
+        }
+        if (input.type === 'text' || input.type === 'key') {
+          const { executionContextId: contextId } = await this.world(tab, tab.frame, execution);
+          const { result } = await send('Runtime.evaluate', {
+            contextId,
+            returnByValue: true,
+            expression: `(() => {
+            let node = document.activeElement;
+            for (let i = 0; i < 8 && node?.matches('iframe,frame'); i++) {
+              if (!node.contentDocument || node.contentDocument.location.origin !== location.origin) return false;
+              node = node.contentDocument.activeElement;
+            }
+            return !node?.matches('iframe,frame');
+          })()`,
+          });
+          if (result?.value !== true) throw denied();
+          if (input.type === 'text') return send('Input.insertText', { text: input.text });
+          return press(send, input.key, true);
+        }
+        return scroll(send, input.delta);
+      },
+      signal,
+    );
+    return this.withImage(signal);
+  }
+}

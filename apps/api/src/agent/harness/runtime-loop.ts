@@ -48,6 +48,8 @@ function approvalOf(
     return { kind: 'task' as const, id: payload.approval.approvalId };
   if (payload.kind === 'document_approval')
     return { kind: 'document' as const, id: payload.approval.approval_id };
+  if (payload.kind === 'browser_approval')
+    return { kind: 'browser' as const, id: payload.approval.approval_id };
   return null;
 }
 
@@ -136,7 +138,7 @@ export async function executeRuntimeLoop(
       approval.approval_id !== state.waiting.approval_id ||
       pending?.id !== approval.approval_id ||
       pending.kind !== approval.kind ||
-      (state.delegated && pending.kind !== 'document')
+      (state.delegated && pending.kind === 'task')
     )
       protocolError('approval decision does not match the frozen observation');
     if (approval.kind === 'task' ? approval.status !== 'consumed' : approval.status !== 'approved')
@@ -146,7 +148,9 @@ export async function executeRuntimeLoop(
       'user',
       (approval.kind === 'task'
         ? 'Actual task approval decision for the original frozen observation (do not invoke it again): '
-        : 'Actual document authorization decision for the original frozen proposal. This is authorization, not a completed write. Choose workspace_apply_replace with {approval_id} from this original approval, then obtain a new workspace_read of the target to verify the actual outcome: ') +
+        : approval.kind === 'browser'
+          ? 'The user approved the original held browser request. Call the release action of browser_use to dispatch that original request once; never repeat the click or submit. Inspect the receipt before claiming any outcome: '
+          : 'Actual document authorization decision for the original frozen proposal. This is authorization, not a completed write. Choose workspace_apply_replace with {approval_id} from this original approval, then obtain a new workspace_read of the target to verify the actual outcome: ') +
         JSON.stringify(approval),
     );
   } else if (approval) protocolError('approval has no corresponding waiting observation');
@@ -322,15 +326,6 @@ export async function executeRuntimeLoop(
     const deferFailure =
       name === 'feishu_docx_read' && outcome.status === 'failed' && state.protocol === 'harness/v8';
     if (
-      outcome.status !== 'ok' &&
-      (!state.delegated || outcome.status === 'failed') &&
-      !deferFailure &&
-      !recoverableFailure(state, name, outcome.status)
-    ) {
-      await checkpoint();
-      return finish(outcome.error.code);
-    }
-    if (
       state.delegated &&
       outcome.status === 'denied' &&
       ['TOOL_DENIED', 'TOOL_FORBIDDEN'].includes(outcome.error.code)
@@ -351,9 +346,12 @@ export async function executeRuntimeLoop(
     if (
       pending &&
       state.delegated &&
-      (pending.kind !== 'document' ||
-        name !== 'workspace_propose_replace' ||
-        !toolNames.has('workspace_apply_replace'))
+      !(
+        (pending.kind === 'document' &&
+          name === 'workspace_propose_replace' &&
+          toolNames.has('workspace_apply_replace')) ||
+        (pending.kind === 'browser' && name === 'browser_use' && state.protocol === 'harness/v8')
+      )
     )
       protocolError('delegated proposal cannot suspend this Run');
     if (!pending || state.protocol === 'harness/v8') {
@@ -363,6 +361,15 @@ export async function executeRuntimeLoop(
           ? modelObservationView(observation)
           : outcome;
       context.append(observation, [assistant, toolEntry(JSON.stringify(body))]);
+    }
+    if (
+      outcome.status !== 'ok' &&
+      (!state.delegated || outcome.status === 'failed') &&
+      !deferFailure &&
+      !recoverableFailure(state, name, outcome.status)
+    ) {
+      await checkpoint();
+      return finish(outcome.error.code);
     }
     if (pending) {
       state.waiting = { approval_id: pending.id, invocation_id: id };

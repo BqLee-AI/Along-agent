@@ -5,6 +5,7 @@ import {
   readApprovalDecision,
   readDocumentApprovalDecision,
 } from '../../features/approvals/public.js';
+import { readBrowserApprovalDecision } from '../../features/conversations/public.js';
 import { readRunInvocationStates } from '../tools/invocations/run-state.js';
 
 // Approval storage selection comes only from tools' immutable invocation
@@ -24,6 +25,10 @@ export async function readRunApprovalDecision(
     row.approval_ref.approval_id !== approvalId
   )
     throw stateConflict('invalid trusted approval invocation reference');
+  if (row.approval_ref.kind === 'browser') {
+    if (row.tool_id !== 'browser_use') throw stateConflict('browser approval tool mismatch');
+    return readBrowserApprovalDecision(client, binding, approvalId);
+  }
   if (row.approval_ref.kind === 'document') {
     if (row.tool_id !== 'workspace_propose_replace')
       throw stateConflict('document approval tool mismatch');

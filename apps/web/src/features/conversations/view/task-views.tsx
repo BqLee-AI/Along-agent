@@ -6,6 +6,7 @@ import {
   ArrowUp,
   Bell,
   Files,
+  Globe,
   MessageSquare,
   Pause,
   Plus,
@@ -357,7 +358,7 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
           </div>
         </section>
       ) : null}
-      {waiting || resumable ? (
+      {(waiting || resumable) && !run?.browser_use ? (
         <section className="space-y-4 border-y border-separator py-4" data-testid="run-waiting">
           <p className="font-medium">
             {run?.can_resume ? '已可继续原运行' : '此运行正在等待审阅或继续'}
@@ -508,12 +509,15 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
     !selectableSkills.some(({ id, revision }) => `${id}:${revision}` === skillValue);
   const command = compactCommand(task.input);
   const allowed = command
-    ? task.compactAvailable
+    ? task.compactAvailable && task.intent !== 'browser'
     : task.eligibility.allowed && !(task.ambiguousProposal && !task.foldChoice);
   const run = task.run;
-  const showInterrupt = task.streaming || run?.status === 'running';
+  const showInterrupt = !run?.browser_use && (task.streaming || run?.status === 'running');
   const pausePending = task.pauseBusy || run?.pause?.status === 'pending';
-  const usePause = run?.status === 'running' && (pausePending || (run.can_pause && !run.pause));
+  const usePause =
+    !run?.browser_use &&
+    run?.status === 'running' &&
+    (pausePending || (run.can_pause && !run.pause));
   const interruptLabel = usePause
     ? pausePending
       ? '正在暂停'
@@ -523,15 +527,18 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
       : '停止回复';
   const showReadRun =
     run?.status === 'running' &&
+    !run.browser_use &&
     run.execution_lifecycle === 'request-bound' &&
     !task.streaming &&
     !task.readError;
   const showStopFallback =
     usePause && run.pause?.status !== 'pending' && (task.pauseBusy || task.error);
   const blockedReason = command
-    ? task.compactAvailable
-      ? null
-      : '当前压缩请求尚不可提交。'
+    ? task.intent === 'browser'
+      ? '请切换到普通对话后再使用 /compact。'
+      : task.compactAvailable
+        ? null
+        : '当前压缩请求尚不可提交。'
     : (composerBlockedReason({
         effectsUnknown: task.effectsUnknown,
         reading: task.reading,
@@ -693,7 +700,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
           </ul>
         ) : null}
         <div className="max-h-[32dvh] min-h-0 space-y-3 overflow-y-auto overscroll-contain">
-          {task.hasAssignedSkills || task.skill ? (
+          {task.intent !== 'browser' && (task.hasAssignedSkills || task.skill) ? (
             <div className="space-y-1 px-1 pb-1">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <Label htmlFor="task-skill" className="shrink-0 text-sm">
@@ -771,10 +778,16 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
               >
                 {task.intent === 'reminder' ? (
                   <Bell className="size-4" aria-hidden="true" />
+                ) : task.intent === 'browser' ? (
+                  <Globe className="size-4" aria-hidden="true" />
                 ) : (
                   <Files className="size-4" aria-hidden="true" />
                 )}
-                {task.intent === 'reminder' ? '创建提醒' : '处理资料'}
+                {task.intent === 'reminder'
+                  ? '创建提醒'
+                  : task.intent === 'browser'
+                    ? '浏览器任务'
+                    : '处理资料'}
                 <Button
                   type="button"
                   variant="clear"
@@ -787,6 +800,27 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
                   <X aria-hidden="true" />
                 </Button>
               </span>
+            </div>
+          ) : null}
+          {task.intent === 'browser' ? (
+            <div className="space-y-1 px-1">
+              <Label htmlFor="browser-start-url">起始公开 HTTPS 地址</Label>
+              <input
+                id="browser-start-url"
+                type="url"
+                inputMode="url"
+                autoComplete="off"
+                spellCheck={false}
+                aria-describedby="browser-start-help"
+                className="along-control block min-h-9 w-full rounded-control border border-separator bg-background px-2 text-base focus-visible:outline-2 focus-visible:outline-ring max-lg:min-h-11"
+                placeholder="https://example.com/"
+                disabled={task.active}
+                value={task.browserUrl}
+                onChange={(event) => task.setBrowserUrl(event.currentTarget.value)}
+              />
+              <p id="browser-start-help" className="text-sm text-secondary-foreground">
+                只对本条消息开启独立浏览器。请在下方描述目标，不要在聊天中输入密码或验证码。
+              </p>
             </div>
           ) : null}
           {task.intent === 'document' ? (
@@ -880,7 +914,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
               请包含日期、年份、时间与时区。沿用已确认时区，不从浏览器猜测；批准前不会登记提醒。
             </p>
           ) : null}
-          {task.clarificationSourceId && !task.ambiguousProposal ? (
+          {task.intent !== 'browser' && task.clarificationSourceId && !task.ambiguousProposal ? (
             <Button
               type="button"
               variant="glass"
@@ -948,6 +982,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
             >
               <Dropdown.Item
                 className="min-h-8 max-lg:min-h-11 gap-3"
+                disabled={task.intent === 'browser'}
                 onClick={() => fileInput.current?.click()}
               >
                 <Files className="size-4" aria-hidden="true" />
@@ -957,19 +992,25 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
                 [
                   { value: 'reminder', label: '创建提醒', icon: Bell },
                   { value: 'document', label: '使用已登记目录', icon: Files },
+                  { value: 'browser', label: '开启浏览器任务', icon: Globe },
                   { value: 'chat', label: '普通对话', icon: MessageSquare },
                 ] as const
               )
                 .filter(
                   ({ value }) =>
                     value === 'chat' ||
-                    (value === 'reminder' ? task.reminderAllowed : task.documentAllowed),
+                    (value === 'reminder'
+                      ? task.reminderAllowed
+                      : value === 'browser'
+                        ? task.browserAllowed
+                        : task.documentAllowed),
                 )
                 .map(({ value, label, icon: Icon }) => (
                   <Dropdown.Item
                     key={value}
                     className="min-h-8 max-lg:min-h-11 gap-3"
                     onClick={() => task.setIntent(value)}
+                    disabled={value === 'browser' && Boolean(task.files.length || task.skill)}
                   >
                     <Icon className="size-4" aria-hidden="true" />
                     {label}
@@ -996,7 +1037,9 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
                   ? '你希望如何处理这些资料？'
                   : task.intent === 'reminder'
                     ? '你希望什么时候提醒什么？'
-                    : '有什么想聊的？'
+                    : task.intent === 'browser'
+                      ? '你希望浏览器完成什么任务？'
+                      : '有什么想聊的？'
             }
             value={task.input}
             disabled={task.sendUncertain || task.admitting}
@@ -1051,7 +1094,9 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
               color="primary"
               className="chat-composer-send shrink-0 rounded-full bg-none! shadow-none!"
               disabled={!allowed}
-              aria-label={command ? '执行压缩命令' : '发送消息'}
+              aria-label={
+                command ? '执行压缩命令' : task.intent === 'browser' ? '启动浏览器任务' : '发送消息'
+              }
               data-testid="send-message"
             >
               <ArrowUp className="along-feedback size-4" aria-hidden="true" />

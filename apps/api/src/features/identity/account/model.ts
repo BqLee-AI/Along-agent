@@ -25,4 +25,5 @@ export const MeSchema = z.object({
   }),
   csrf_token: z.string().nullable(),
   confirmed_timezone: z.string().nullable(),
+  interactive_browser_enabled: z.literal(true).optional(),
 });

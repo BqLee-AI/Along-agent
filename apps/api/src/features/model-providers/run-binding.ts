@@ -151,6 +151,7 @@ export async function resolveRunSelection(
   api_key: string | null;
   model_id: string;
   context_window_tokens: number | null;
+  image_input: boolean | null;
 } | null> {
   const result = await client.query<{
     provider_id: string;
@@ -159,9 +160,12 @@ export async function resolveRunSelection(
     revoked_at: Date | null;
     model_id: string;
     context_window_tokens: number | null;
+    image_input: boolean | null;
   }>(
-    `SELECT b.provider_id, b.model_id, b.context_window_tokens::float8 AS context_window_tokens, v.base_url, v.credential_ciphertext, v.revoked_at
+    `SELECT b.provider_id, b.model_id, b.context_window_tokens::float8 AS context_window_tokens,
+            v.base_url, v.credential_ciphertext, v.revoked_at, m.image_input
        FROM model_provider_run_bindings b JOIN model_provider_versions v ON v.id = b.version_id AND v.owner_id = b.owner_id AND v.provider_id = b.provider_id
+       LEFT JOIN model_provider_models m ON m.provider_id=b.provider_id AND m.model_id=b.model_id
       WHERE b.run_id = $1 AND b.owner_id = $2`,
     [runId, ownerId],
   );
@@ -172,6 +176,7 @@ export async function resolveRunSelection(
     base_url: row.base_url,
     model_id: row.model_id,
     context_window_tokens: row.context_window_tokens,
+    image_input: row.image_input,
     api_key: row.credential_ciphertext
       ? decryptCredential(credentialKey(), ownerId, row.provider_id, row.credential_ciphertext)
       : null,

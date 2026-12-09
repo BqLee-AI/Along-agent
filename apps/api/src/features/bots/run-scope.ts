@@ -15,12 +15,15 @@ export async function lockRunBotScope(
     frozen_bot_id: string | null;
     frozen_web_search_grant: string | null;
     frozen_browser_download: boolean;
+    frozen_browser_use: boolean;
     config: BotScope;
   }>(
     `SELECT c.bot_id, r.frozen_context->'personalBot'->>'id' AS frozen_bot_id,
             r.frozen_context->>'publicWebSearchGrant' AS frozen_web_search_grant,
             COALESCE(r.frozen_context->'browserDownload'->>'input_message_id'=r.input_message_id::text,
                      false) AS frozen_browser_download,
+            COALESCE(r.frozen_context ? 'browserUse' AND r.tools_allowlist ? 'browser_use',
+                     false) AS frozen_browser_use,
             b.config
        FROM agent_runs r
        JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
@@ -38,7 +41,8 @@ export async function lockRunBotScope(
     (id) =>
       (id !== CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT ||
         row.frozen_web_search_grant === CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT) &&
-      (id !== 'browser_download_public_csv' || row.frozen_browser_download),
+      (id !== 'browser_download_public_csv' || row.frozen_browser_download) &&
+      (id !== 'browser_use' || row.frozen_browser_use),
   );
   return toolIds.length === row.config.tool_ids.length
     ? row.config

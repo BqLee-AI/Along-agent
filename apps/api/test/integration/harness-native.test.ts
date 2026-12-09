@@ -1,6 +1,9 @@
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { configureTestModel } from '../helpers/model-selection.js';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -11,6 +14,7 @@ import type { Server } from 'node:http';
 import { z } from 'zod';
 import {
   BrowserDownloadPublicCsvPayloadSchema,
+  BrowserUsePayloadSchema,
   ConversationRunHistoryItemSchema,
   BrowserReadPublicPagePayloadSchema,
   BrowserResearchPublicWebPayloadSchema,
@@ -24,7 +28,10 @@ import { createRunDriver, type RunDriver } from '../../src/agent/execution/drive
 import type { ThreadEvent } from '@along/stream-protocol';
 import { handleRequest } from '../helpers/http-app.js';
 import { createLocalFixtureModelTransport } from '../helpers/local-fixture-model.js';
-import { createContextPolicy } from '../../src/features/conversations/public.js';
+import {
+  createContextPolicy,
+  dispatchBrowserRelease,
+} from '../../src/features/conversations/public.js';
 import { listProviders, measureSdkContext } from '../../src/features/model-providers/public.js';
 import { readSearchBudget } from '../../src/features/search-budget/public.js';
 import { setTestSearchBudget } from '../helpers/search-budget.js';
@@ -140,6 +147,11 @@ const researchObservation = z.object({
   tool_id: z.literal(researchTool),
   result: z.object({ status: z.literal('ok'), result: BrowserResearchPublicWebPayloadSchema }),
 });
+const interactiveObservation = z.object({
+  invocation_id: z.string().uuid(),
+  tool_id: z.literal('browser_use'),
+  result: z.object({ status: z.literal('ok'), result: BrowserUsePayloadSchema }),
+});
 function latestResearchObservation(messages: z.infer<typeof HarnessModelMessageSchema>[]) {
   return findModelObservation(messages.slice().reverse(), researchObservation);
 }
@@ -195,6 +207,14 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
     string,
     { observed: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> }
   >();
+  const browserReleaseGates = new Map<
+    string,
+    {
+      reached: PromiseWithResolvers<void>;
+      release: PromiseWithResolvers<void>;
+      sent: boolean;
+    }
+  >();
 
   beforeAll(async () => {
     database = await createIntegrationDatabase();
@@ -213,6 +233,64 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         const requests = modelRequests.get(id) ?? [];
         requests.push(body);
         modelRequests.set(id, requests);
+        if (kind === 'interactive') {
+          const observation = findModelObservation(
+            body.messages.slice().reverse(),
+            interactiveObservation,
+          );
+          const result = observation?.result.result;
+          const decision = findModelObservation(body.messages, HarnessApprovalDecisionSchema);
+          const gate = browserReleaseGates.get(id);
+          const blocked =
+            gate &&
+            decision?.kind === 'browser' &&
+            !body.tools?.some(({ function: tool }) => tool.name === 'browser_use');
+          const privateDocument = result?.result.kind === 'private_document';
+          const action =
+            blocked || result?.result.kind === 'released'
+              ? null
+              : decision?.kind === 'browser'
+                ? { type: 'release' }
+                : result?.result.kind === 'snapshot'
+                  ? { type: 'click', ref: result.result.elements[0]?.ref }
+                  : { type: privateDocument ? 'wait_for_user' : result ? 'observe' : 'start' };
+          if (gate && action?.type === 'release') {
+            gate.reached.resolve();
+            await gate.release.promise;
+            if (res.destroyed) return;
+          }
+          sendModelSse(res, {
+            message: {
+              content: null,
+              tool_calls: [
+                {
+                  id: `interactive-${requests.length}`,
+                  type: 'function',
+                  function: {
+                    name: action ? 'browser_use' : 'finish_goal',
+                    arguments: JSON.stringify(
+                      action ?? {
+                        status: blocked ? 'blocked' : 'completed',
+                        outcomes: [
+                          {
+                            description: '提交并接收回执文件',
+                            status: blocked ? 'blocked' : 'achieved',
+                            receipt_refs: blocked ? [] : [observation?.invocation_id],
+                          },
+                        ],
+                        clarification: null,
+                        answer: blocked ? '未提交，也未收到文件。' : '已收到文件。',
+                      },
+                    ),
+                  },
+                },
+              ],
+            },
+            usage: { total_tokens: 5 },
+          });
+          if (gate && action?.type === 'release') gate.sent = true;
+          return;
+        }
         if (['webresearch', 'webresearchsimple', 'webresearchunread'].includes(kind)) {
           const observed = latestResearchObservation(body.messages);
           const result = observed?.result.result;
@@ -1050,6 +1128,478 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
       await rm(socketRoot, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it('disconnects the private release socket when its own PostgreSQL session dies before send', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'along-private-release-'));
+    const path = join(root, 'runner.sock');
+    const original = process.env.BROWSER_RUNNER_SOCKET;
+    const client = await database.pool.connect();
+    const arrived = Promise.withResolvers<void>();
+    const disconnected = Promise.withResolvers<void>();
+    const server = createServer((_req, res) => {
+      res.on('close', () => disconnected.resolve());
+      arrived.resolve();
+    });
+    try {
+      server.listen(path);
+      await once(server, 'listening');
+      process.env.BROWSER_RUNNER_SOCKET = path;
+      await client.query('BEGIN');
+      const {
+        rows: [session],
+      } = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      const release = dispatchBrowserRelease(client, randomUUID(), {
+        op: 'release',
+        human: true,
+        requestId: randomUUID(),
+        digest: 'c'.repeat(64),
+      });
+      await arrived.promise;
+      // Only this disposable test connection; the real server must notify pg.
+      await database.pool.query('SELECT pg_terminate_backend($1)', [session!.pid]);
+      const result = await release;
+      await disconnected.promise;
+      expect(await result.response).toEqual({ error: 'browser_runner_unavailable' });
+    } finally {
+      client.release(true);
+      server.closeAllConnections();
+      server.close();
+      if (original === undefined) delete process.env.BROWSER_RUNNER_SOCKET;
+      else process.env.BROWSER_RUNNER_SOCKET = original;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    'accepted',
+    'missing receipt',
+    'private cancellation',
+    'Bot permission revoked before release',
+    'attempt authority lost before release',
+  ] as const)(
+    'handles the original held browser request: %s',
+    async (scenario) => {
+      // Real signed API, Run lease, Harness wire and PostgreSQL; the runner's
+      // Chromium and public HTTPS dispatch are exercised separately.
+      const root = await mkdtemp(join(tmpdir(), 'along-interactive-'));
+      const path = join(root, 'runner.sock');
+      const original = process.env.BROWSER_RUNNER_SOCKET;
+      const url = 'https://example.com/form';
+      const origin = new URL(url).origin;
+      const request = {
+        requestId: randomUUID(),
+        digest: 'b'.repeat(64),
+        method: 'POST',
+        url,
+        body: 'quantity=2',
+      };
+      const ref = randomUUID();
+      const bytes = Buffer.from('receipt for quantity=2\n');
+      let held = false;
+      let starts = 0;
+      let releases = 0;
+      let releaseCalls = 0;
+      let dispatchLock: string | undefined;
+      let privateView = false;
+      let confirmRetirement = false;
+      const releaseReceived = Promise.withResolvers<void>();
+      const continueSend = Promise.withResolvers<void>();
+      const siteVerdict = Promise.withResolvers<{ outcome: string; sends: number }>();
+      let site: ChildProcessWithoutNullStreams | undefined;
+      let lines: AsyncIterator<string> | undefined;
+      async function siteReply(command?: string) {
+        if (command) site!.stdin.write(command + '\n');
+        const line = await lines!.next();
+        if (line.done) throw new Error('TLS fixture exited before replying');
+        return JSON.parse(line.value);
+      }
+      let handback: 'private' | 'waiting' | 'same-document' | 'needs-navigation' | 'returned' =
+        'private';
+      let qualified = false;
+      const runner = Bun.serve({
+        unix: path,
+        async fetch(incoming) {
+          expect(new URL(incoming.url).pathname).toBe('/interactive');
+          const raw = await incoming.json();
+          if (
+            z
+              .object({ op: z.literal('qualify') })
+              .strict()
+              .safeParse(raw).success
+          )
+            return Response.json({ qualified });
+          const input = z
+            .object({ op: z.string(), sessionId: z.string().uuid() })
+            .passthrough()
+            .parse(raw);
+          const state = { state: 'model', origin };
+          switch (input.op) {
+            case 'start':
+              starts++;
+              expect(input.url).toBe(url);
+              return Response.json({ ...state, result: { kind: 'action' } });
+            case 'act':
+              if (scenario === 'accepted' && handback !== 'returned') {
+                const { type } = z.object({ type: z.string() }).parse(input.action);
+                if (handback === 'private') {
+                  expect(type).toBe('observe');
+                  handback = 'waiting';
+                  return Response.json({ error: 'human_control_active' }, { status: 409 });
+                }
+                if (handback === 'same-document') {
+                  expect(type).toBe('observe');
+                  handback = 'needs-navigation';
+                  return Response.json({ error: 'private_view_active' }, { status: 409 });
+                }
+                expect(type).toBe('wait_for_user');
+                handback = handback === 'waiting' ? 'same-document' : 'returned';
+                return Response.json({ ...state, result: { kind: 'action' } });
+              }
+              if (held) return Response.json({ error: 'request_pending' }, { status: 409 });
+              if (
+                input.action &&
+                typeof input.action === 'object' &&
+                'type' in input.action &&
+                input.action.type === 'observe'
+              )
+                return Response.json({
+                  ...state,
+                  result: {
+                    kind: 'snapshot',
+                    url,
+                    title: 'Form',
+                    text: 'Quantity 2',
+                    elements: [{ ref, role: 'button', name: 'Submit' }],
+                  },
+                });
+              // Only the observed element reference can trigger the held request.
+              expect(input.action).toEqual({ type: 'click', ref });
+              held = true;
+              return Response.json({ ...state, pending: request });
+            case 'state':
+              if (privateView)
+                return Response.json({ state: 'human', generation: 1, origin, pending: request });
+              return Response.json({ ...state, ...(held ? { pending: request } : {}) });
+            case 'release':
+              releaseCalls++;
+              expect(held).toBe(true);
+              expect(input.requestId).toBe(request.requestId);
+              expect(input.digest).toBe(request.digest);
+              if (privateView) {
+                expect(await siteReply('release')).toEqual({ paused: true });
+                releaseReceived.resolve();
+                await continueSend.promise;
+                const result = await siteReply('continue');
+                siteVerdict.resolve(result);
+                releases += result.sends;
+                return Response.json({ error: 'dispatch_unknown' }, { status: 502 });
+              }
+              // A cancelling transaction on a different connection must not be
+              // able to retire the Run while the runner can still send bytes.
+              // NOWAIT makes an early unlock observable without a sleep/race.
+              if (Number(input.dispatchDeadline) > Date.now()) {
+                dispatchLock = await database.pool
+                  .query('SELECT id FROM agent_runs WHERE id=$1 FOR UPDATE NOWAIT', [
+                    input.sessionId,
+                  ])
+                  .then(
+                    () => 'unlocked',
+                    (error: { code: string }) => error.code,
+                  );
+              }
+              releases++;
+              held = false;
+              // The site has already seen the original write, but its receipt was lost.
+              if (scenario === 'missing receipt')
+                return Response.json({ error: 'upstream_failed' }, { status: 502 });
+              return Response.json({
+                ...state,
+                result: { kind: 'released', status: 200 },
+                artifact: { name: 'receipt.txt', bytesBase64: bytes.toString('base64') },
+              });
+            case 'retire':
+              if (!confirmRetirement) return Response.json({ error: 'busy' }, { status: 503 });
+              return Response.json({ ...state, result: await siteReply('retire') });
+            case 'close':
+              return Response.json({ state: 'model', origin: null });
+            default:
+              return Response.json({ error: 'unexpected_op' }, { status: 422 });
+          }
+        },
+      });
+      process.env.BROWSER_RUNNER_SOCKET = path;
+      browserRunDriver = createRunDriver(database.pool);
+      const marker = randomUUID();
+      const gate =
+        scenario === 'Bot permission revoked before release' ||
+        scenario === 'attempt authority lost before release'
+          ? {
+              reached: Promise.withResolvers<void>(),
+              release: Promise.withResolvers<void>(),
+              sent: false,
+            }
+          : undefined;
+      if (gate) browserReleaseGates.set(marker, gate);
+      try {
+        const owner = await actor();
+        const foreign = await actor();
+        const { conversationId, headers } = owner;
+        const body = {
+          ...input(conversationId, marker, 'interactive'),
+          authorization_revision: 'delegation/1',
+          browser_use: { url },
+        };
+        expect((await post('/api/v1/conversations/messages', body, headers)).status).toBe(403);
+        expect(starts).toBe(0);
+        await database.pool.query(
+          `UPDATE personal_bots SET config=jsonb_set(config,'{tool_ids}','["browser_use"]')
+          WHERE id=(SELECT bot_id FROM conversations WHERE id=$1)`,
+          [conversationId],
+        );
+        const capability = async () => {
+          const me = await fetch(`${base}/api/v1/me`, { headers });
+          expect(me.status).toBe(200);
+          return z
+            .object({ data: z.object({ interactive_browser_enabled: z.literal(true).optional() }) })
+            .parse(await me.json()).data.interactive_browser_enabled;
+        };
+        expect(await capability()).toBeUndefined();
+        expect((await post('/api/v1/conversations/messages', body, headers)).status).toBe(503);
+        expect(starts).toBe(0);
+        qualified = true;
+        expect(await capability()).toBe(true);
+        const initial = await post('/api/v1/conversations/messages', body, headers);
+        expect(initial.status).toBe(200);
+        const events = frames(await initial.text());
+        const { run_id: runId } = started(events);
+        expect(pending(events)).toBe(request.requestId);
+        const waiting = await view(conversationId, runId, headers);
+        expect(waiting).toMatchObject({
+          browser_use: true,
+          status: 'suspended_approval',
+          waiting: { approval_id: request.requestId, approval_kind: 'browser' },
+        });
+        expect(
+          modelRequests
+            .get(marker)?.[0]
+            ?.tools?.map(({ function: tool }) => tool.name)
+            .sort(),
+        ).toEqual(['browser_use', 'finish_goal']);
+        const browserPath = `/api/v1/conversations/runs/${runId}/browser`;
+        const resumePath = `/api/v1/conversations/${conversationId}/runs/${runId}/actions/resume`;
+        const resume = {
+          checkpoint_id: waiting.waiting!.checkpoint_id,
+          idempotency_key: randomUUID(),
+        };
+        expect((await post(resumePath, resume, headers)).status).toBe(409);
+        const decision = {
+          op: 'decide',
+          requestId: request.requestId,
+          digest: request.digest,
+          decision: 'approve',
+        };
+        if (scenario === 'private cancellation') {
+          privateView = true;
+          const script = fileURLToPath(
+            new URL('../../../browser-runner/test/retirement-site.mjs', import.meta.url),
+          );
+          site = spawn('node', [script, root, runId], { stdio: 'pipe' });
+          lines = createInterface({ input: site.stdout })[Symbol.asyncIterator]();
+          expect(await siteReply()).toEqual({ ready: true });
+          const cancelPath = `/api/v1/conversations/${conversationId}/runs/${runId}/actions/cancel`;
+          const cancel = { idempotency_key: randomUUID() };
+          expect((await post(cancelPath, cancel, headers)).status).toBe(409);
+          expect((await view(conversationId, runId, headers)).status).toBe('suspended_approval');
+          const releasing = post(browserPath, decision, headers);
+          try {
+            await releaseReceived.promise;
+            // Only the live private-release transaction in this isolated schema
+            // holds the Run table's row-share lock. Kill exactly its backend.
+            const { rows } = await database.pool.query<{ pid: number }>(
+              `SELECT DISTINCT pid FROM pg_locks WHERE relation='agent_runs'::regclass
+                 AND mode='RowShareLock' AND granted AND pid<>pg_backend_pid()`,
+            );
+            expect(rows).toHaveLength(1);
+            await database.pool.query('SELECT pg_terminate_backend($1)', [rows[0]!.pid]);
+            confirmRetirement = true;
+            expect((await post(cancelPath, cancel, headers)).status).toBe(200);
+          } finally {
+            continueSend.resolve();
+          }
+          expect(await siteVerdict.promise).toEqual({ outcome: 'retired', sends: 0 });
+          expect((await releasing).ok).toBe(false);
+          expect(releases).toBe(0);
+          expect(await view(conversationId, runId, headers)).toMatchObject({
+            status: 'cancelled',
+            goal_result: {
+              status: 'cancelled',
+              outcomes: [{ status: 'unknown', receipt_refs: [] }],
+            },
+          });
+          return;
+        }
+        const tampered = await post(browserPath, { ...decision, digest: 'c'.repeat(64) }, headers);
+        expect(tampered.ok).toBe(false);
+        expect((await post(browserPath, decision, foreign.headers)).ok).toBe(false);
+        expect(releases).toBe(0);
+        expect((await post(browserPath, decision, headers)).ok).toBe(true);
+        expect(releases).toBe(0);
+        if (gate) {
+          const resumed = await post(resumePath, resume, headers);
+          expect(resumed.status).toBe(200);
+          const resumedText = resumed.text();
+          await Promise.race([
+            gate.reached.promise,
+            resumedText.then(() => {
+              throw new Error('Run ended before the approved release reached the model gate');
+            }),
+          ]);
+          const releaseRequest = modelRequests.get(marker)!.at(-1)!;
+          expect(
+            findModelObservation(releaseRequest.messages, HarnessApprovalDecisionSchema),
+          ).toMatchObject({
+            kind: 'browser',
+            status: 'approved',
+            approval_id: request.requestId,
+            presentation_hash: request.digest,
+          });
+          expect(releaseRequest.tools?.map(({ function: tool }) => tool.name)).toContain(
+            'browser_use',
+          );
+          expect(held).toBe(true);
+          expect(releaseCalls).toBe(0);
+          // Revoke only after the provider has received the approved release
+          // turn, so neither case can pass by failing to start the successor.
+          const { rows: attempts } = await database.pool.query<{ id: string; lease_token: string }>(
+            `SELECT a.id, a.lease_token FROM run_attempts a
+             JOIN harness_resumes r ON r.attempt_id=a.id
+             WHERE r.run_id=$1 AND r.checkpoint_id=$2 AND a.status='running'`,
+            [runId, resume.checkpoint_id],
+          );
+          expect(attempts).toEqual([{ id: expect.any(String), lease_token: expect.any(String) }]);
+          const attempt = attempts[0]!;
+          if (scenario === 'Bot permission revoked before release') {
+            const revoked = await database.pool.query(
+              `UPDATE personal_bots SET config=jsonb_set(config, '{tool_ids}', (config->'tool_ids') - 'browser_use')
+               WHERE id=(SELECT bot_id FROM conversations WHERE id=$1) AND config->'tool_ids' ? 'browser_use'`,
+              [conversationId],
+            );
+            expect(revoked.rowCount).toBe(1);
+          } else {
+            const fenced = await database.pool.query(
+              `UPDATE run_attempts SET lease_token=$3 WHERE id=$1 AND lease_token=$2 AND status='running'`,
+              [attempt.id, attempt.lease_token, randomUUID()],
+            );
+            expect(fenced.rowCount).toBe(1);
+          }
+          gate.release.resolve();
+          const resumedEvents = frames(await resumedText);
+          const terminal = resumedEvents.at(-1);
+          const detail = await view(conversationId, runId, headers);
+          if (scenario === 'attempt authority lost before release') {
+            expect(terminal).toMatchObject({
+              type: 'thread.failed',
+              payload: { error: { code: 'HARNESS_UNAVAILABLE' } },
+            });
+            expect(detail.status).toBe('failed');
+            const { rows } = await database.pool.query(
+              'SELECT status FROM run_attempts WHERE id=$1',
+              [attempt.id],
+            );
+            expect(rows).toEqual([{ status: 'fenced_out' }]);
+          } else {
+            expect(gate.sent).toBe(true);
+            expect(detail.goal_result?.status).toBe('blocked');
+          }
+          expect(releaseCalls).toBe(0);
+
+          // The old key can only replay committed events, never rerun the model
+          // or consume the held request. A fresh key cannot reuse the checkpoint.
+          const modelCount = modelCalls.get(marker);
+          const replay = await post(resumePath, resume, headers);
+          expect(replay.status).toBe(200);
+          expect(frames(await replay.text())).toEqual(resumedEvents);
+          expect(
+            (await post(resumePath, { ...resume, idempotency_key: randomUUID() }, headers)).status,
+          ).toBe(409);
+          expect(modelCalls.get(marker)).toBe(modelCount);
+          expect(releaseCalls).toBe(0);
+          expect(releases).toBe(0);
+          const state = await fetch(`${base}${browserPath}`, { headers });
+          expect(state.status).toBe(200);
+          expect(await state.json()).toMatchObject({ data: { files: [] } });
+          const { rows: facts } = await database.pool.query(
+            `SELECT a.release_invocation_id, (
+               SELECT count(*)::int FROM browser_use_artifacts f
+               JOIN tool_invocations i ON i.invocation_id=f.invocation_id WHERE i.run_id=$1
+             ) AS files
+             FROM browser_use_approvals a WHERE a.approval_id=$2`,
+            [runId, request.requestId],
+          );
+          expect(facts).toEqual([{ release_invocation_id: null, files: 0 }]);
+          return;
+        }
+        const attempts = await Promise.all([
+          post(resumePath, resume, headers),
+          post(resumePath, { ...resume, idempotency_key: randomUUID() }, headers),
+        ]);
+        expect(attempts.map(({ status }) => status).sort()).toEqual([200, 409]);
+        const terminal = frames(await attempts.find(({ ok }) => ok)!.text()).at(-1);
+        expect(starts).toBe(1);
+        expect(releaseCalls).toBe(1);
+        expect(releases).toBe(1);
+        expect(dispatchLock).toBe('55P03');
+        if (scenario === 'missing receipt') {
+          expect(terminal).toMatchObject({ type: 'thread.failed' });
+          expect(await view(conversationId, runId, headers)).toMatchObject({
+            status: 'failed',
+            goal_result: { status: 'unknown' },
+          });
+          const state = await fetch(`${base}${browserPath}`, { headers });
+          expect(((await state.json()) as { data: { files: unknown[] } }).data.files).toEqual([]);
+          expect(
+            (await post(resumePath, { ...resume, idempotency_key: randomUUID() }, headers)).status,
+          ).toBe(409);
+          expect(releases).toBe(1);
+          return;
+        }
+        expect(terminal).toMatchObject({
+          type: 'thread.completed',
+          payload: { goal_result: { status: 'completed' } },
+        });
+        expect<string>(handback).toBe('returned');
+        const finished = await fetch(`${base}${browserPath}`, { headers });
+        const { data } = z
+          .object({
+            data: z.object({
+              files: z
+                .array(z.object({ id: z.string().uuid(), name: z.literal('receipt.txt') }))
+                .length(1),
+            }),
+          })
+          .parse(await finished.json());
+        const artifactPath = `${base}${browserPath}/files/${data.files[0]!.id}`;
+        for (let retrieval = 0; retrieval < 2; retrieval++) {
+          const attachment = await fetch(artifactPath, { headers });
+          expect(attachment.headers.get('content-disposition')).toMatch(/^attachment;/u);
+          expect(Buffer.from(await attachment.arrayBuffer())).toEqual(bytes);
+        }
+        expect((await fetch(artifactPath, { headers: foreign.headers })).ok).toBe(false);
+        expect(releases).toBe(1);
+      } finally {
+        gate?.release.resolve();
+        browserReleaseGates.delete(marker);
+        site?.stdin.end();
+        await browserRunDriver.shutdown();
+        browserRunDriver = undefined;
+        if (original === undefined) delete process.env.BROWSER_RUNNER_SOCKET;
+        else process.env.BROWSER_RUNNER_SOCKET = original;
+        await runner.stop(true);
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
 
   it('accepts a bounded CSV report once and serves it only to its owner', async () => {
     const socketRoot = await mkdtemp(join(tmpdir(), 'along-download-'));

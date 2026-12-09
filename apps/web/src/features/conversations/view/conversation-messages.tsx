@@ -17,6 +17,7 @@ import { archivedReceiptMessages } from '../model/presentation';
 import type { ConversationTask } from '../viewmodel/use-conversation-task';
 import { AssistantMarkdown } from './assistant-markdown';
 import { CopyReplyButton } from './copy-reply-button';
+import { BrowserReplyFiles } from './browser-reply-files';
 
 const messageLayoutClass = 'flex-row items-start gap-2 sm:gap-3';
 const avatarClass = 'size-7 sm:size-8';
@@ -338,6 +339,7 @@ export const MessageRow = memo(function MessageRow({
   receipt,
   research,
   reportRunId,
+  browserFileRunId,
 }: {
   message: MessageHistoryItem;
   botId: string;
@@ -348,6 +350,7 @@ export const MessageRow = memo(function MessageRow({
   receipt?: ReactNode;
   research?: PublicWebResearchReceipt;
   reportRunId?: string;
+  browserFileRunId?: string;
 }) {
   return (
     <li className="min-w-0">
@@ -365,6 +368,9 @@ export const MessageRow = memo(function MessageRow({
         >
           <AssistantMarkdown text={message.content} />
           {reportRunId ? <BrowserReportLink runId={reportRunId} /> : null}
+          {browserFileRunId ? (
+            <BrowserReplyFiles key={browserFileRunId} runId={browserFileRunId} />
+          ) : null}
           {research ? <PublicWebResearch receipt={research} /> : null}
         </AssistantReply>
       )}
@@ -386,6 +392,7 @@ export function StreamingMessage({
   receipt,
   research,
   reportRunId,
+  browserFileRunId,
 }: {
   botId: string;
   botAvatar?: string;
@@ -401,6 +408,7 @@ export function StreamingMessage({
   receipt?: ReactNode;
   research?: PublicWebResearchReceipt;
   reportRunId?: string;
+  browserFileRunId?: string;
 }) {
   return (
     <section id="run-reply" className="min-w-0 space-y-6" aria-label="当前回复">
@@ -420,6 +428,9 @@ export function StreamingMessage({
       >
         {text ? <AssistantMarkdown text={text} streaming={streaming && !answerFinal} /> : null}
         {reportRunId ? <BrowserReportLink runId={reportRunId} /> : null}
+        {browserFileRunId ? (
+          <BrowserReplyFiles key={browserFileRunId} runId={browserFileRunId} />
+        ) : null}
         {streaming ? (
           <p
             role="status"
@@ -429,7 +440,7 @@ export function StreamingMessage({
             <span className="along-pulse size-2 rounded-full bg-foreground" aria-hidden="true" />
             {text ? <span className="sr-only">正在回复…</span> : '正在思考…'}
           </p>
-        ) : !text && !reportRunId ? (
+        ) : !text && !reportRunId && !browserFileRunId ? (
           <p className="text-sm leading-[22px] text-secondary-foreground">
             尚未收到回复，请核对运行状态。
           </p>
@@ -520,6 +531,24 @@ export function ConversationReplies({
     task.runs.flatMap((run) => (run.browser_report ? [[run.run_id, run.browser_report]] : [])),
   );
   if (currentRun?.browser_report) reportsByRun.set(currentRun.run_id, currentRun.browser_report);
+  const browserFileRuns = new Set(
+    task.runs
+      .filter((run) => run.browser_use && ['done', 'failed', 'cancelled'].includes(run.status))
+      .map((run) => run.run_id),
+  );
+  if (currentRun?.browser_use && ['done', 'failed', 'cancelled'].includes(currentRun.status))
+    browserFileRuns.add(currentRun.run_id);
+  const browserReplyMessages = new Map<string, string>();
+  for (const [messageId, runId] of replyRuns) {
+    if (browserFileRuns.has(runId)) browserReplyMessages.set(runId, messageId);
+  }
+  const liveBrowserFileId =
+    task.liveReply &&
+    selected &&
+    browserFileRuns.has(selected.runId) &&
+    !browserReplyMessages.has(selected.runId)
+      ? selected.runId
+      : undefined;
   const archivedReportMessages = new Map<string, string>();
   for (const [messageId, runId] of replyRuns) {
     if (reportsByRun.has(runId)) archivedReportMessages.set(runId, messageId);
@@ -560,6 +589,11 @@ export function ConversationReplies({
                 facts={runId ? task.transcript.get(runId) : undefined}
                 receipt={receiptsByMessage.get(message.message_id)}
                 research={runId ? runsById.get(runId)?.public_web_research : undefined}
+                browserFileRunId={
+                  runId && browserReplyMessages.get(runId) === message.message_id
+                    ? runId
+                    : undefined
+                }
                 reportRunId={
                   runId && archivedReportMessages.get(runId) === message.message_id
                     ? runId
@@ -593,9 +627,23 @@ export function ConversationReplies({
           receipt={liveReceipt}
           research={selected ? runsById.get(selected.runId)?.public_web_research : undefined}
           reportRunId={liveReportId}
+          browserFileRunId={liveBrowserFileId}
         />
       ) : null}
       {detachedReceipts}
+      {[...browserFileRuns]
+        .filter((id) => id !== liveBrowserFileId && !browserReplyMessages.has(id))
+        .map((id) => (
+          <BrowserReplyFiles
+            key={id}
+            runId={id}
+            wrap={(files) => (
+              <AssistantReply botId={botId} avatar={botAvatar}>
+                {files}
+              </AssistantReply>
+            )}
+          />
+        ))}
       {[...reportsByRun]
         .filter(([runId]) => runId !== liveReportId && !archivedReportMessages.has(runId))
         .map(([runId, report]) => (

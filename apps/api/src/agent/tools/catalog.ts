@@ -382,6 +382,54 @@ export const DELEGATION_TOOL_DEFINITIONS = [
     parameters: workspaceParameters({}, []),
   },
   {
+    name: 'browser_use',
+    description:
+      'Operate the live isolated browser for the current user request. Start opens the frozen URL. Observe returns fresh refs from untrusted pages. A held request waits for the owner. When the same Run resumes with trusted approval, the next call is exactly {"type":"release"} with no other fields. The server binds that call to the approved request and digest; do not pass approval IDs, hashes, refs, or the original action. Do not observe, restart, or click again before release. A rejection is not permission to release.',
+    risk: 'high' as const,
+    parameters: workspaceParameters(
+      {
+        type: {
+          enum: [
+            'start',
+            'observe',
+            'navigate',
+            'back',
+            'tabs',
+            'new_tab',
+            'switch_tab',
+            'close_tab',
+            'click',
+            'fill',
+            'select',
+            'press',
+            'scroll',
+            'wait_for_user',
+            'release',
+          ],
+        },
+        url: { type: 'string' },
+        ref: { type: 'string' },
+        tab: { type: 'string' },
+        value: { type: 'string' },
+        key: {
+          enum: [
+            'Enter',
+            'Tab',
+            'Escape',
+            'Space',
+            'ArrowDown',
+            'ArrowUp',
+            'ArrowLeft',
+            'ArrowRight',
+          ],
+        },
+        direction: { enum: ['up', 'down'] },
+        screenshot: { type: 'boolean' },
+      },
+      ['type'],
+    ),
+  },
+  {
     name: 'browser_search_public_web',
     description:
       '需要公开资料且主题可安全外发时，作为本轮第一个且唯一的业务工具搜索。' +

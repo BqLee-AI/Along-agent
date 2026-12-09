@@ -27,6 +27,11 @@ export type ModelContextMeasurement = (
 
 /** An adapter must enforce outbound policy and measure its actual serialized request. */
 export type ModelTransportFactory = (
-  config: { base_url: string; api_key: string | null; model_id: string },
+  config: {
+    base_url: string;
+    api_key: string | null;
+    model_id: string;
+    image_input?: boolean | null;
+  },
   diagnostic?: { runId: string; attemptId: string; operation: 'compact' | 'model' },
 ) => Promise<{ model: ModelStepTransport; measure: ModelContextMeasurement }>;

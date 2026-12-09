@@ -1,0 +1,236 @@
+{
+  "version": "0059",
+  "tables": ["browser_use_actions", "browser_use_approvals", "browser_use_artifacts"],
+  "columns": [
+    {
+      "table": "browser_use_actions",
+      "name": "invocation_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "browser_use_actions",
+      "name": "run_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "browser_use_actions",
+      "name": "starts_session",
+      "type": "bool",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "browser_use_approvals",
+      "name": "approval_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "browser_use_approvals",
+      "name": "invocation_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "browser_use_approvals",
+      "name": "presentation_hash",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "browser_use_approvals",
+      "name": "status",
+      "type": "text",
+      "required": true,
+      "default": "'pending'::text"
+    },
+    {
+      "table": "browser_use_approvals",
+      "name": "checkpoint_id",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "browser_use_approvals",
+      "name": "release_invocation_id",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "browser_use_artifacts",
+      "name": "file_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "browser_use_artifacts",
+      "name": "invocation_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "browser_use_artifacts",
+      "name": "name",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "browser_use_artifacts",
+      "name": "content",
+      "type": "bytea",
+      "required": true,
+      "default": ""
+    }
+  ],
+  "constraints": [
+    {
+      "table": "browser_use_actions",
+      "name": "browser_use_actions_pkey",
+      "type": "p",
+      "columns": ["invocation_id"]
+    },
+    {
+      "table": "browser_use_actions",
+      "name": "browser_use_actions_invocation_id_fkey",
+      "type": "f",
+      "columns": ["invocation_id"],
+      "target": "tool_invocations",
+      "target_columns": ["invocation_id"],
+      "delete_action": "r"
+    },
+    {
+      "table": "browser_use_actions",
+      "name": "browser_use_actions_run_id_fkey",
+      "type": "f",
+      "columns": ["run_id"],
+      "target": "agent_runs",
+      "target_columns": ["id"],
+      "delete_action": "r"
+    },
+    {
+      "table": "browser_use_approvals",
+      "name": "browser_use_approvals_pkey",
+      "type": "p",
+      "columns": ["approval_id"]
+    },
+    {
+      "table": "browser_use_approvals",
+      "name": "browser_use_approvals_invocation_id_key",
+      "type": "u",
+      "columns": ["invocation_id"]
+    },
+    {
+      "table": "browser_use_approvals",
+      "name": "browser_use_approvals_release_invocation_id_key",
+      "type": "u",
+      "columns": ["release_invocation_id"]
+    },
+    {
+      "table": "browser_use_approvals",
+      "name": "browser_use_approvals_invocation_id_fkey",
+      "type": "f",
+      "columns": ["invocation_id"],
+      "target": "tool_invocations",
+      "target_columns": ["invocation_id"],
+      "delete_action": "r"
+    },
+    {
+      "table": "browser_use_approvals",
+      "name": "browser_use_approvals_checkpoint_id_fkey",
+      "type": "f",
+      "columns": ["checkpoint_id"],
+      "target": "run_checkpoints",
+      "target_columns": ["id"],
+      "delete_action": "r"
+    },
+    {
+      "table": "browser_use_approvals",
+      "name": "browser_use_approvals_release_invocation_id_fkey",
+      "type": "f",
+      "columns": ["release_invocation_id"],
+      "target": "tool_invocations",
+      "target_columns": ["invocation_id"],
+      "delete_action": "r"
+    },
+    {
+      "table": "browser_use_approvals",
+      "name": "browser_use_approvals_hash_check",
+      "type": "c",
+      "columns": ["presentation_hash"],
+      "expression": "(presentation_hash ~ '^[0-9a-f]{64}$'::text)"
+    },
+    {
+      "table": "browser_use_approvals",
+      "name": "browser_use_approvals_decision_check",
+      "type": "c",
+      "columns": ["status", "checkpoint_id"],
+      "expression": "(((status = 'pending'::text) AND (checkpoint_id IS NULL)) OR ((status = ANY (ARRAY['approved'::text, 'rejected'::text])) AND (checkpoint_id IS NOT NULL)))"
+    },
+    {
+      "table": "browser_use_approvals",
+      "name": "browser_use_approvals_release_check",
+      "type": "c",
+      "columns": ["status", "release_invocation_id"],
+      "expression": "((status = 'approved'::text) OR (release_invocation_id IS NULL))"
+    },
+    {
+      "table": "browser_use_artifacts",
+      "name": "browser_use_artifacts_pkey",
+      "type": "p",
+      "columns": ["file_id"]
+    },
+    {
+      "table": "browser_use_artifacts",
+      "name": "browser_use_artifacts_invocation_id_key",
+      "type": "u",
+      "columns": ["invocation_id"]
+    },
+    {
+      "table": "browser_use_artifacts",
+      "name": "browser_use_artifacts_invocation_id_fkey",
+      "type": "f",
+      "columns": ["invocation_id"],
+      "target": "tool_invocations",
+      "target_columns": ["invocation_id"],
+      "delete_action": "r"
+    },
+    {
+      "table": "browser_use_artifacts",
+      "name": "browser_use_artifacts_name_check",
+      "type": "c",
+      "columns": ["name"],
+      "expression": "((length(name) >= 1) AND (length(name) <= 255))"
+    },
+    {
+      "table": "browser_use_artifacts",
+      "name": "browser_use_artifacts_size_check",
+      "type": "c",
+      "columns": ["content"],
+      "expression": "(octet_length(content) <= 1048576)"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "browser_use_actions",
+      "name": "browser_use_one_start",
+      "method": "btree",
+      "unique": true,
+      "keys": ["run_id"],
+      "predicate": "starts_session",
+      "options": [0],
+      "plain": true
+    }
+  ]
+}

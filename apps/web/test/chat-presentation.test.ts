@@ -28,6 +28,9 @@ function composerTask(overrides: Partial<ConversationTask> = {}): ConversationTa
     removeFile() {},
     intent: 'chat',
     setIntent() {},
+    browserAllowed: false,
+    browserUrl: '',
+    setBrowserUrl() {},
     workspaces: [],
     workspaceId: '',
     setWorkspaceId() {},
@@ -87,6 +90,10 @@ function composerTask(overrides: Partial<ConversationTask> = {}): ConversationTa
     documentError: null,
     async confirmDocument() {},
     async resume() {},
+    async resumeBrowser() {},
+    async controlBrowser() {
+      throw new Error('Unexpected browser command');
+    },
     async pause() {},
     async continuePaused() {},
     async stop() {},

@@ -1,4 +1,9 @@
 import { z } from 'zod';
+import {
+  BrowserApprovalDecisionSchema,
+  BrowserApprovalPayloadSchema,
+  BrowserUsePayloadSchema,
+} from './browser-use.js';
 import { workspaceSummarySchema, workspaceResultSchema } from './workspaces.js';
 import {
   DocumentApprovalDecisionSchema,
@@ -563,6 +568,8 @@ export const HarnessToolPayloadSchema = z.union([
   LearnDocsSearchPayloadSchema,
   BrowserReadPublicPagePayloadSchema,
   BrowserDownloadPublicCsvPayloadSchema,
+  BrowserUsePayloadSchema,
+  BrowserApprovalPayloadSchema,
   BrowserSearchPublicWebPayloadSchema,
   BrowserResearchPublicWebPayloadSchema,
   taskCreatedSchema,
@@ -1089,6 +1096,7 @@ export const HarnessDocumentApprovalDecisionSchema = DocumentApprovalDecisionSch
 export const HarnessApprovalDecisionSchema = z.union([
   HarnessTaskApprovalDecisionSchema,
   HarnessDocumentApprovalDecisionSchema,
+  BrowserApprovalDecisionSchema,
 ]);
 export const HarnessStartSchema = z
   .object({
@@ -1325,6 +1333,7 @@ export const RunViewSchema = z
     model_selection: RunModelSelectionSchema,
     status: RunStatusSchema,
     browser_report: BrowserReportSchema.optional(),
+    browser_use: z.literal(true).optional(),
     wechat_delivery: z
       .enum(['pending', 'unbound', 'sending', 'accepted', 'failed', 'unknown', 'skipped'])
       .optional(),
@@ -1338,7 +1347,7 @@ export const RunViewSchema = z
             checkpoint_id: uuid,
             invocation_id: uuid,
             approval_id: uuid,
-            approval_kind: z.literal('document'),
+            approval_kind: z.enum(['document', 'browser']),
           })
           .strict(),
       ])

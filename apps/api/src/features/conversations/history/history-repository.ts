@@ -140,6 +140,7 @@ export async function listRunHistory(
     SELECT p.id AS run_id,p.conversation_id,p.execution,p.status,
       ${utc('p.created_at')} AS created_at,${utc('p.ended_at')} AS ended_at,${boundaryColumns},
       report.metadata AS browser_report,
+      p.frozen_context ? 'browserUse' AS browser_use,
       CASE
         WHEN original_message.id IS NOT NULL THEN jsonb_build_object(
           'state','available','source',CASE WHEN p.input_message_id IS NOT NULL THEN 'input_message' ELSE 'idempotency_reference' END,

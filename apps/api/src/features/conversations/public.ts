@@ -99,6 +99,17 @@ export {
 export { listRunResearchReceipts } from './history/history-repository.js';
 export { getConversationDetail } from './history/conversation-detail.js';
 export { readBrowserReportMetadata } from './browser-reports.js';
+export {
+  callBrowserRunner,
+  dispatchBrowserRelease,
+  claimBrowserAction,
+  claimBrowserRelease,
+  hasUnconfirmedBrowserRelease,
+  insertBrowserArtifact,
+  readBrowserApprovalDecision,
+  saveBrowserApproval,
+} from './browser-use.js';
+export type { BrowserRunnerCommand, BrowserRunnerResult } from './browser-use.js';
 export { createBotConversation } from './bot-conversations.js';
 export {
   readRunSnapshotPayload,

@@ -262,7 +262,7 @@ databaseTests('invited account schema explicit local upgrade against isolated PG
         await client.query('DROP EVENT TRIGGER identity_upgrade_failure');
       });
       await deployment(url, async (database) => {
-        expect((await database.upgrade()).version).toBe('0058');
+        expect((await database.upgrade()).version).toBe('0060');
       });
     });
   }, 30000);

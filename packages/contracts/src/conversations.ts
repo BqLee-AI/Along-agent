@@ -96,6 +96,7 @@ export const ConversationRunHistoryItemSchema = z
     ended_at: utcMicrosecond.nullable(),
     wechat_delivery: RunViewSchema.shape.wechat_delivery,
     browser_report: RunViewSchema.shape.browser_report,
+    browser_use: RunViewSchema.shape.browser_use,
     public_web_research: PublicWebResearchReceiptSchema.optional(),
     original: z.discriminatedUnion('state', [
       z
