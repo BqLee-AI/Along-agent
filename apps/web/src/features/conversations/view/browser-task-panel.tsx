@@ -498,32 +498,35 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
                   ? '确认发送此私密请求'
                   : '确认浏览器将发送的实际请求'}
           </p>
-          <dl className="space-y-1">
-            <div>
-              <dt>请求方法</dt>
-              <dd className="font-mono">{pending.method}</dd>
-            </div>
-            <div>
-              <dt>目标地址</dt>
-              <dd>
-                <bdi className="font-mono" dir="ltr">
-                  {pending.url}
-                </bdi>
-              </dd>
-            </div>
-            <div>
-              <dt>请求内容</dt>
-              <dd className="whitespace-pre-wrap rounded-control bg-muted p-2 font-mono">
-                {human ? '私密输入已隐去。' : pending.body || '无请求正文'}
-              </dd>
-            </div>
-            <div>
-              <dt>冻结摘要</dt>
-              <dd className="font-mono" dir="ltr">
-                {pending.digest}
-              </dd>
-            </div>
-          </dl>
+          <details key={pending.digest} open={!human}>
+            <summary>{human ? '查看完整私密请求（可能包含密码）' : '查看请求详情'}</summary>
+            <dl className="space-y-1">
+              <div>
+                <dt>请求方法</dt>
+                <dd className="font-mono">{pending.method}</dd>
+              </div>
+              <div>
+                <dt>目标地址</dt>
+                <dd>
+                  <bdi className="font-mono" dir="ltr">
+                    {pending.url}
+                  </bdi>
+                </dd>
+              </div>
+              <div>
+                <dt>请求内容</dt>
+                <dd className="whitespace-pre-wrap rounded-control bg-muted p-2 font-mono">
+                  {pending.body || '无请求正文'}
+                </dd>
+              </div>
+              <div>
+                <dt>冻结摘要</dt>
+                <dd className="font-mono" dir="ltr">
+                  {pending.digest}
+                </dd>
+              </div>
+            </dl>
+          </details>
           {!decided ? (
             <div className="flex flex-wrap gap-2">
               <Button

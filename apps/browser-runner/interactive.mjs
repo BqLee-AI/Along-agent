@@ -250,6 +250,12 @@ export class InteractiveBrowser {
   }
 
   async handle(raw, signal) {
+    if (raw?.op === 'qualify' && Object.keys(raw).length === 1) {
+      // BrowserPipe verifies chrome://sandbox on launch; reuse its live pipe.
+      await raceSignal(this.connect(), signal);
+      const exit = await this.exchange({ control: 'qualify' }, signal);
+      return { qualified: exit?.qualified === true };
+    }
     const request = parseOperation(raw);
     const { sessionId, op } = request;
     let session = this.sessions.get(sessionId);
@@ -780,7 +786,9 @@ class BrowserSession {
       return this.fail(target, requestId);
     }
     const { bytes, display } = body;
-    const previewUrl = visibleUrl(url.href, this.mode === 'model');
+    // Only the owner-only, ephemeral private view may see sensitive fields.
+    // Do not omit query parameters or hidden form fields from its approval.
+    const previewUrl = this.mode === 'human' ? url.href : visibleUrl(url.href, true);
     if (!previewUrl || (this.mode === 'model' && display.sensitive)) {
       this.operation.blockedEffect = true;
       this.bump();
@@ -803,7 +811,7 @@ class BrowserSession {
         digest,
         method,
         url: previewUrl,
-        body: this.mode === 'model' ? display.text : '[Private browser input]',
+        body: display.text,
       },
       requestId,
       target,

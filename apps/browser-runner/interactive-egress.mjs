@@ -37,6 +37,7 @@ export function interactiveAuthority(fetchRequest = fetchInteractive) {
     entry.controller.abort();
   }
   return async (input, signal, dependencies) => {
+    if (input?.control === 'qualify' && Object.keys(input).length === 1) return { qualified: true };
     const id = input?.sessionId;
     if (input?.control || input?.authorized === true) {
       if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/iu.test(id)) throw refused();

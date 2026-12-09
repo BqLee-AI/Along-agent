@@ -16,6 +16,8 @@ import {
   validationError,
 } from '../../../platform/errors.js';
 
+import { interactiveBrowserQualified } from '../../../platform/browser-qualification.js';
+
 export function createMeController(access: HttpAccess, interactiveBrowserConfigured: boolean) {
   return new Elysia({ name: 'me', strictPath: true }).get(
     '/api/v1/me',
@@ -30,7 +32,9 @@ export function createMeController(access: HttpAccess, interactiveBrowserConfigu
           },
           csrf_token: csrfTokenFor(actor),
           confirmed_timezone: actor.timezoneId,
-          ...(interactiveBrowserConfigured ? { interactive_browser_enabled: true } : {}),
+          ...(interactiveBrowserConfigured && (await interactiveBrowserQualified())
+            ? { interactive_browser_enabled: true }
+            : {}),
         },
         access.requestId(request),
       );

@@ -1189,14 +1189,17 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
       }
       let handback: 'private' | 'waiting' | 'same-document' | 'needs-navigation' | 'returned' =
         'private';
+      let qualified = false;
       const runner = Bun.serve({
         unix: path,
         async fetch(incoming) {
           expect(new URL(incoming.url).pathname).toBe('/interactive');
+          const raw = await incoming.json();
+          if (raw.op === 'qualify') return Response.json({ qualified });
           const input = z
             .object({ op: z.string(), sessionId: z.string().uuid() })
             .passthrough()
-            .parse(await incoming.json());
+            .parse(raw);
           const state = { state: 'model', origin };
           switch (input.op) {
             case 'start':
@@ -1310,6 +1313,14 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
           WHERE id=(SELECT bot_id FROM conversations WHERE id=$1)`,
           [conversationId],
         );
+        const capability = async () =>
+          (await (await fetch(`${base}/api/v1/me`, { headers })).json()).data
+            .interactive_browser_enabled;
+        expect(await capability()).toBeUndefined();
+        expect((await post('/api/v1/conversations/messages', body, headers)).status).toBe(503);
+        expect(starts).toBe(0);
+        qualified = true;
+        expect(await capability()).toBe(true);
         const initial = await post('/api/v1/conversations/messages', body, headers);
         expect(initial.status).toBe(200);
         const events = frames(await initial.text());

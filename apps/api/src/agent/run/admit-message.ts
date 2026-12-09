@@ -3,6 +3,7 @@ import {
   listReminderClarifications,
   readReminderTimeErrors,
 } from '../tools/reminders/reminder-source.js';
+import { interactiveBrowserQualified } from '../../platform/browser-qualification.js';
 import { browserLinks } from '../tools/browser-links.js';
 import { browserDownloadGrant, requestsBrowserDownload } from '../tools/browser-download-grant.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -551,9 +552,10 @@ export async function startConversationRun(
       const useR3Context = execution === 'harness' && !!ownership;
       const browserUse = input.browser_use;
       if (browserUse) {
-        if (!useR3Context || !process.env.BROWSER_RUNNER_SOCKET) throw unavailable();
+        if (!useR3Context) throw unavailable();
         if (!allowedTools.has('browser_use'))
           throw forbidden('interactive browser permission is not enabled for this Bot');
+        if (!(await interactiveBrowserQualified())) throw unavailable();
       }
       const wechatTask =
         useR3Context &&

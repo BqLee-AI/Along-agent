@@ -192,7 +192,7 @@ it('records the exact decision without resuming until the owner continues the el
   );
 });
 
-it('keeps human form previews redacted and does not resume a Run for a private decision', async () => {
+it('shows the held form to the owner privately and does not resume the Run for a private decision', async () => {
   const commands: BrowserCommand[] = [];
   let state: BrowserTaskState = { ...model, state: 'human', generation: 7, pending };
   const task = controls({
@@ -211,11 +211,11 @@ it('keeps human form previews redacted and does not resume a Run for a private d
     async ({ container, render, click }) => {
       await render(createElement(BrowserTaskPanel, { runId, task }));
       expect(container.textContent).toContain(`可信站点：${origin}`);
-      expect(container.textContent).toContain('私密输入已隐去。');
-      expect(container.textContent).not.toContain(pending.body);
+      expect(container.textContent).toContain(pending.body);
       expect(container.querySelector('#browser-private-text')).toBeNull();
       await click('批准此次请求');
       await click('交回 Along');
+      expect(container.textContent).not.toContain(pending.body);
       expect(commands).toEqual([
         { op: 'decide', requestId, digest: pending.digest, decision: 'approve' },
         { op: 'return', generation: 7 },

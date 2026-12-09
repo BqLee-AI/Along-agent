@@ -323,6 +323,7 @@ test(
           : {
               body: `<!doctype html><title>Sign in</title><form action="/login-submit?state=private-state" method="post">
       <input aria-label="Password" name="password" type="password" style="position:absolute; left:20px; top:50px; width:200px; height:30px">
+      <input type="hidden" name="scope" value="member">
       <button style="position:absolute; left:20px; top:100px">Sign in</button></form>`,
             },
     );
@@ -348,9 +349,11 @@ test(
     const privateText = 'synthetic-opaque-password';
     await human({ type: 'text', text: privateText });
     const { pending } = await human(enter);
-    assert.equal(pending.url, `${source}/login-submit`);
-    assert.equal(pending.body, '[Private browser input]');
-    assert.ok(!JSON.stringify(pending).includes(privateText));
+    assert.equal(pending.url, `${source}/login-submit?state=private-state`);
+    assert.deepEqual(JSON.parse(pending.body), [
+      ['password', privateText],
+      ['scope', 'member'],
+    ]);
     assert.equal(requests.filter(({ method }) => method === 'POST').length, 0);
     await assert.rejects(
       call({ op: 'deny', requestId: pending.requestId }),
