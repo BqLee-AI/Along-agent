@@ -1195,7 +1195,8 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         async fetch(incoming) {
           expect(new URL(incoming.url).pathname).toBe('/interactive');
           const raw = await incoming.json();
-          if (raw.op === 'qualify') return Response.json({ qualified });
+          if (z.object({ op: z.literal('qualify') }).strict().safeParse(raw).success)
+            return Response.json({ qualified });
           const input = z
             .object({ op: z.string(), sessionId: z.string().uuid() })
             .passthrough()
@@ -1313,9 +1314,13 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
           WHERE id=(SELECT bot_id FROM conversations WHERE id=$1)`,
           [conversationId],
         );
-        const capability = async () =>
-          (await (await fetch(`${base}/api/v1/me`, { headers })).json()).data
-            .interactive_browser_enabled;
+        const capability = async () => {
+          const me = await fetch(`${base}/api/v1/me`, { headers });
+          expect(me.status).toBe(200);
+          return z
+            .object({ data: z.object({ interactive_browser_enabled: z.literal(true).optional() }) })
+            .parse(await me.json()).data.interactive_browser_enabled;
+        };
         expect(await capability()).toBeUndefined();
         expect((await post('/api/v1/conversations/messages', body, headers)).status).toBe(503);
         expect(starts).toBe(0);
@@ -1424,7 +1429,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
           type: 'thread.completed',
           payload: { goal_result: { status: 'completed' } },
         });
-        expect(handback).toBe('returned');
+        expect<string>(handback).toBe('returned');
         const finished = await fetch(`${base}${browserPath}`, { headers });
         const { data } = z
           .object({
