@@ -1195,7 +1195,12 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         async fetch(incoming) {
           expect(new URL(incoming.url).pathname).toBe('/interactive');
           const raw = await incoming.json();
-          if (z.object({ op: z.literal('qualify') }).strict().safeParse(raw).success)
+          if (
+            z
+              .object({ op: z.literal('qualify') })
+              .strict()
+              .safeParse(raw).success
+          )
             return Response.json({ qualified });
           const input = z
             .object({ op: z.string(), sessionId: z.string().uuid() })
