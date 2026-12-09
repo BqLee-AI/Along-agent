@@ -326,15 +326,6 @@ export async function executeRuntimeLoop(
     const deferFailure =
       name === 'feishu_docx_read' && outcome.status === 'failed' && state.protocol === 'harness/v8';
     if (
-      outcome.status !== 'ok' &&
-      (!state.delegated || outcome.status === 'failed') &&
-      !deferFailure &&
-      !recoverableFailure(state, name, outcome.status)
-    ) {
-      await checkpoint();
-      return finish(outcome.error.code);
-    }
-    if (
       state.delegated &&
       outcome.status === 'denied' &&
       ['TOOL_DENIED', 'TOOL_FORBIDDEN'].includes(outcome.error.code)
@@ -370,6 +361,15 @@ export async function executeRuntimeLoop(
           ? modelObservationView(observation)
           : outcome;
       context.append(observation, [assistant, toolEntry(JSON.stringify(body))]);
+    }
+    if (
+      outcome.status !== 'ok' &&
+      (!state.delegated || outcome.status === 'failed') &&
+      !deferFailure &&
+      !recoverableFailure(state, name, outcome.status)
+    ) {
+      await checkpoint();
+      return finish(outcome.error.code);
     }
     if (pending) {
       state.waiting = { approval_id: pending.id, invocation_id: id };

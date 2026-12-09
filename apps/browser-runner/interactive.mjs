@@ -282,6 +282,9 @@ export class InteractiveBrowser {
     if (!session) throw lost();
     if (op === 'act' && request.action.type === 'wait_for_user')
       return session.waitForHuman(signal);
+    // Private viewport refresh/input may own the session lock. Never expose
+    // its response to a model action or confuse private control with a failure.
+    if (op === 'act' && session.mode === 'human') throw conflict('human_control_active');
     return session.run(request, signal);
   }
 
@@ -616,7 +619,6 @@ class BrowserSession {
         case 'state':
           return await this.withImage(signal);
         case 'act': {
-          if (this.mode !== 'model') throw conflict('human_control_active');
           if (this.pending) throw conflict('request_pending');
           if (this.executing) throw conflict('browser_busy');
           this.countAction();

@@ -75,6 +75,34 @@ export async function invokeBrowserUse(pool: Pool, ctx: ToolContext, input: Invo
       if (!dispatch) return denied;
       const observed = await dispatch.response;
       if ('error' in observed) {
+        if (command.op === 'act' && observed.error === 'human_control_active') {
+          // The owner took control between model steps. The rejected action
+          // did not run. Wait outside PG locks and require a fresh observation;
+          // never replay the old click after the private document changes.
+          const waiting = await withRunTransaction(pool, ctx.ownership, async (client) => {
+            if (!(await authorized(client))) return null;
+            const waitSignal = AbortSignal.any([
+              AbortSignal.timeout(300_000),
+              ctx.ownership!.signal,
+              ...(ctx.signal ? [ctx.signal] : []),
+            ]);
+            return {
+              response: callBrowserRunner(
+                ctx.runId,
+                { op: 'act', action: { type: 'wait_for_user' } },
+                waitSignal,
+              ),
+            };
+          });
+          if (!waiting) return denied;
+          const returned = await waiting.response;
+          if (!('error' in returned) && returned.state === 'model')
+            return { status: 'ok', result: { kind: toolId, result: { kind: 'stale' } } };
+          return {
+            status: 'failed',
+            error: { code: 'BROWSER_ACTION_FAILED', message: 'private handback unavailable' },
+          };
+        }
         if (observed.error === 'stale_element' || observed.error === 'tab_not_found')
           return { status: 'ok', result: { kind: toolId, result: { kind: 'stale' } } };
         if (action.data.type === 'release')

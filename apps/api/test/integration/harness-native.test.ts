@@ -239,7 +239,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
                 ? { type: 'release' }
                 : result?.result.kind === 'snapshot'
                   ? { type: 'click', ref: result.result.elements[0]?.ref }
-                  : { type: result?.result.kind === 'action' ? 'observe' : 'start' };
+                  : { type: result ? 'observe' : 'start' };
           sendModelSse(res, {
             message: {
               content: null,
@@ -1186,6 +1186,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         if (line.done) throw new Error('TLS fixture exited before replying');
         return JSON.parse(line.value);
       }
+      let handback: 'private' | 'waiting' | 'returned' = 'private';
       const runner = Bun.serve({
         unix: path,
         async fetch(incoming) {
@@ -1201,6 +1202,17 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
               expect(input.url).toBe(url);
               return Response.json({ ...state, result: { kind: 'action' } });
             case 'act':
+              if (scenario === 'accepted' && handback !== 'returned') {
+                const { type } = z.object({ type: z.string() }).parse(input.action);
+                if (handback === 'private') {
+                  expect(type).toBe('observe');
+                  handback = 'waiting';
+                  return Response.json({ error: 'human_control_active' }, { status: 409 });
+                }
+                expect(type).toBe('wait_for_user');
+                handback = 'returned';
+                return Response.json({ ...state, result: { kind: 'action' } });
+              }
               if (held) return Response.json({ error: 'request_pending' }, { status: 409 });
               if (
                 input.action &&
@@ -1394,6 +1406,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
           type: 'thread.completed',
           payload: { goal_result: { status: 'completed' } },
         });
+        expect(handback).toBe('returned');
         const finished = await fetch(`${base}${browserPath}`, { headers });
         const { data } = z
           .object({
