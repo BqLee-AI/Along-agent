@@ -2,11 +2,36 @@
   "version": "0060",
   "tables": ["browser_private_releases"],
   "columns": [
-    { "table": "browser_private_releases", "name": "run_id", "type": "uuid", "required": true, "default": "" },
-    { "table": "browser_private_releases", "name": "request_id", "type": "uuid", "required": true, "default": "" }
+    {
+      "table": "browser_private_releases",
+      "name": "run_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "browser_private_releases",
+      "name": "request_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    }
   ],
   "constraints": [
-    { "table": "browser_private_releases", "name": "browser_private_releases_pkey", "type": "p", "columns": ["run_id", "request_id"] },
-    { "table": "browser_private_releases", "name": "browser_private_releases_run_id_fkey", "type": "f", "columns": ["run_id"], "target": "agent_runs", "target_columns": ["id"], "delete_action": "r" }
+    {
+      "table": "browser_private_releases",
+      "name": "browser_private_releases_pkey",
+      "type": "p",
+      "columns": ["run_id", "request_id"]
+    },
+    {
+      "table": "browser_private_releases",
+      "name": "browser_private_releases_run_id_fkey",
+      "type": "f",
+      "columns": ["run_id"],
+      "target": "agent_runs",
+      "target_columns": ["id"],
+      "delete_action": "r"
+    }
   ]
 }
