@@ -1,0 +1,157 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { withTransaction } from '../../src/db/transaction.js';
+import {
+  addModel,
+  createProvider,
+  measureSdkContext,
+  requestAccountInference,
+  resolveSelection,
+  updateProvider,
+  type ModelTransportFactory,
+} from '../../src/features/model-providers/public.js';
+import {
+  createIntegrationDatabase,
+  databaseUrl,
+  seedAdmittedSession,
+  type IntegrationDatabase,
+} from './setup.js';
+
+(databaseUrl ? describe : describe.skip)('account-scoped inference without chat runs', () => {
+  let db: IntegrationDatabase;
+  beforeAll(async () => {
+    db = await createIntegrationDatabase();
+  });
+  afterAll(async () => {
+    await db?.close();
+  });
+  async function setup() {
+    const { userId: ownerId } = await seedAdmittedSession(db.pool);
+    const { id } = await createProvider(db.pool, ownerId, 'account model');
+    await updateProvider(db.pool, ownerId, id, { base_url: 'https://provider.example.test/v1' });
+    await addModel(db.pool, ownerId, id, 'test-model');
+    const binding = await withTransaction(db.pool, (client) =>
+      resolveSelection(client, ownerId, { provider_id: id, model_id: 'test-model' }),
+    );
+    return {
+      ownerId,
+      binding,
+      purpose: 'memory' as const,
+      system: 'Extract a supported preference',
+      material: 'Short answers, please.',
+      authorize: async () => {},
+    };
+  }
+  function inference(
+    afterDispatch?: () => Promise<void>,
+    usage: { total_tokens: number } | null = { total_tokens: 17 },
+  ): ModelTransportFactory {
+    return async () => ({
+      measure: measureSdkContext,
+      model: async function* (_request, tools, _signal, authorize) {
+        expect(tools).toEqual([]);
+        await authorize!(() => {});
+        await afterDispatch?.();
+        yield {
+          type: 'complete',
+          reply: { message: { content: 'Preference: concise answers.', tool_calls: [] }, usage },
+        };
+      },
+    });
+  }
+  test('accounts for real usage independently of chat and keeps unknown usage reserved', async () => {
+    const input = await setup();
+    expect(await requestAccountInference(db.pool, input, inference())).toBe(
+      'Preference: concise answers.',
+    );
+    await requestAccountInference(db.pool, input, inference(undefined, null));
+    const { rows } = await db.pool.query(
+      'SELECT actual_tokens, charged_tokens FROM account_inference_calls WHERE owner_id=$1 ORDER BY started_at',
+      [input.ownerId],
+    );
+    expect(rows[0]).toEqual({ actual_tokens: 17, charged_tokens: 17 });
+    expect(rows[1].actual_tokens).toBeNull();
+    expect(rows[1].charged_tokens).toBeGreaterThan(17);
+    await db.pool.query(
+      'UPDATE account_inference_calls SET charged_tokens=120000 WHERE owner_id=$1',
+      [input.ownerId],
+    );
+    await expect(requestAccountInference(db.pool, input, inference())).rejects.toMatchObject({
+      errorCode: 'BUDGET_EXCEEDED',
+    });
+  });
+  test('simultaneous last-budget requests share one reservation', async () => {
+    const input = await setup();
+    await db.pool.query(
+      `INSERT INTO account_inference_calls (id,owner_id,provider_version_id,purpose,charged_tokens)
+       SELECT gen_random_uuid(),$1,$2,'memory',0 FROM generate_series(1,63)`,
+      [input.ownerId, input.binding.version_id],
+    );
+    const calls = await Promise.allSettled([
+      requestAccountInference(db.pool, input, inference()),
+      requestAccountInference(db.pool, input, inference()),
+    ]);
+    expect(calls.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(calls.find((result) => result.status === 'rejected')).toMatchObject({
+      reason: { errorCode: 'BUDGET_EXCEEDED' },
+    });
+  });
+  test('revocation between reservation and dispatch sends no bytes and releases the token charge', async () => {
+    const input = await setup();
+    let permitted = true;
+    let enqueued = false;
+    const invoke = requestAccountInference(
+      db.pool,
+      {
+        ...input,
+        authorize: async () => {
+          if (!permitted) throw Error('source withdrawn');
+        },
+      },
+      async () => {
+        permitted = false;
+        return {
+          measure: measureSdkContext,
+          model: async function* (_request, _tools, _signal, authorize) {
+            await authorize!(() => {
+              enqueued = true;
+            });
+            yield {
+              type: 'complete',
+              reply: { message: { content: 'unused', tool_calls: [] }, usage: null },
+            };
+          },
+        };
+      },
+    );
+    await expect(invoke).rejects.toThrow('source withdrawn');
+    expect(enqueued).toBe(false);
+    const { rows } = await db.pool.query(
+      'SELECT charged_tokens,actual_tokens FROM account_inference_calls WHERE owner_id=$1',
+      [input.ownerId],
+    );
+    expect(rows).toEqual([{ charged_tokens: 0, actual_tokens: null }]);
+  });
+  test('rejects cross-owner use and withholds a result after provider changes during dispatch', async () => {
+    const input = await setup();
+    const { userId: other } = await seedAdmittedSession(db.pool);
+    await expect(
+      requestAccountInference(db.pool, { ...input, ownerId: other }, inference()),
+    ).rejects.toMatchObject({ errorCode: 'FORBIDDEN' });
+    const change = async () => {
+      await updateProvider(db.pool, input.ownerId, input.binding.provider_id, {
+        base_url: 'https://replacement.example.test/v1',
+      });
+    };
+    await expect(requestAccountInference(db.pool, input, inference(change))).rejects.toMatchObject({
+      errorCode: 'STATE_CONFLICT',
+    });
+    await expect(requestAccountInference(db.pool, input, inference())).rejects.toMatchObject({
+      errorCode: 'STATE_CONFLICT',
+    });
+    const { rows } = await db.pool.query(
+      'SELECT actual_tokens FROM account_inference_calls WHERE owner_id=$1',
+      [input.ownerId],
+    );
+    expect(rows).toEqual([{ actual_tokens: 17 }]);
+  });
+});

@@ -24,6 +24,8 @@ import { createNewsController } from '../features/news-briefings/controller.js';
 import { createWechatController } from '../features/news-briefings/wechat-controller.js';
 import { adminSearchBudgetPath, createSearchBudgetController } from './search-budget-controller.js';
 import { createFeishuController } from '../features/office-connectors/controller.js';
+import { createOfficeLearningController } from '../features/office-connectors/learning/controller.js';
+import { createProactiveServiceController } from '../features/proactive-service/controller.js';
 import { createTencentDocsController } from '../features/office-connectors/tencent-docs/controller.js';
 import {
   createSkillController,
@@ -51,6 +53,8 @@ export function createApp(deps: AppDeps) {
     '/api/v1/channels/wechat',
     '/api/v1/news',
     '/api/v1/office/tencent-docs',
+    '/api/v1/office/learning',
+    '/api/v1/proactive-service',
     ...modelProviderWriteScopes,
     ...approvalWriteScopes,
     ...taskWriteScopes,
@@ -128,6 +132,8 @@ export function createApp(deps: AppDeps) {
       .use(createTaskController({ pool: deps.pool }, access))
       .use(createMemoryController(deps.memoryService, access))
       .use(createFeishuController(deps.pool, access))
+      .use(createOfficeLearningController(deps.officeLearning ?? null, access))
+      .use(createProactiveServiceController(deps.proactiveService ?? null, access))
       .use(createTencentDocsController(deps.pool, access))
       .use(createNewsController(deps.pool, access))
       .use(createWechatController(deps.pool, access))
@@ -140,6 +146,7 @@ export function createApp(deps: AppDeps) {
             routing: deps.routing,
             runDriver: deps.runDriver,
             modelTransport: deps.modelTransport,
+            proactiveService: deps.proactiveService,
           },
           access,
         ),

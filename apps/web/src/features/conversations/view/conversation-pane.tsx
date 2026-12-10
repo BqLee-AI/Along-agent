@@ -18,6 +18,7 @@ import { ConversationReplies } from './conversation-messages';
 import { BrowserTaskPanel } from './browser-task-panel';
 import { RunResults } from './run-results';
 import { LeaveRunDialog, RunStatusPanel, TaskComposer } from './task-views';
+import { ProactiveConversation } from '@/features/proactive-service/view/proactive-conversation';
 
 interface ConversationPaneProps {
   bot: PersonalBot;
@@ -30,7 +31,23 @@ interface ConversationPaneProps {
   header: (blockNewConversation: boolean) => ReactNode;
 }
 
-export default function ConversationPane({
+export default function ConversationPane(props: ConversationPaneProps) {
+  // The parent keys this pane by conversation. Only mount the chat composer
+  // after the server identifies this thread as an ordinary conversation.
+  const [isMatter, setMatter] = useState<boolean | null>(null);
+  return (
+    <>
+      {isMatter !== false && props.header(false)}
+      <ProactiveConversation
+        conversationId={props.conversationId}
+        onAvailabilityChange={setMatter}
+      />
+      {isMatter === false && <OrdinaryConversation {...props} />}
+    </>
+  );
+}
+
+function OrdinaryConversation({
   bot,
   userAvatar,
   conversationId,
@@ -136,8 +153,14 @@ export default function ConversationPane({
                   </Button>
                 </ErrorNotice>
               ) : null}
+              {task.openingPending ? (
+                <p role="status" className="text-muted-foreground">
+                  {bot.config.name} 正在准备第一句话…
+                </p>
+              ) : null}
               {!task.messages.length &&
               !task.liveReply &&
+              !task.openingPending &&
               !task.wechatReceipts.size &&
               !task.reading &&
               !task.readError ? (

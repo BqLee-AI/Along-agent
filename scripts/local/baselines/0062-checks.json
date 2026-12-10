@@ -1,0 +1,561 @@
+{
+  "version": "0062",
+  "tables": [
+    "account_memory_settings",
+    "account_memory_items",
+    "account_memory_revisions",
+    "account_memory_learning_jobs",
+    "account_memory_suppressed_sources",
+    "account_memory_manual_requests",
+    "account_memory_run_context",
+    "account_inference_calls"
+  ],
+  "columns": [
+    {
+      "table": "account_inference_calls",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_inference_calls",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_inference_calls",
+      "name": "provider_version_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_inference_calls",
+      "name": "purpose",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_inference_calls",
+      "name": "started_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "account_inference_calls",
+      "name": "charged_tokens",
+      "type": "int4",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_inference_calls",
+      "name": "actual_tokens",
+      "type": "int4",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_memory_items",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": "gen_random_uuid()"
+    },
+    {
+      "table": "account_memory_items",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_items",
+      "name": "topic_key",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_items",
+      "name": "current_revision",
+      "type": "int4",
+      "required": true,
+      "default": "1"
+    },
+    {
+      "table": "account_memory_items",
+      "name": "forgotten",
+      "type": "bool",
+      "required": true,
+      "default": "false"
+    },
+    {
+      "table": "account_memory_learning_jobs",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": "gen_random_uuid()"
+    },
+    {
+      "table": "account_memory_learning_jobs",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_learning_jobs",
+      "name": "epoch",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_learning_jobs",
+      "name": "source_key",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_learning_jobs",
+      "name": "source",
+      "type": "jsonb",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_learning_jobs",
+      "name": "state",
+      "type": "text",
+      "required": true,
+      "default": "'pending'::text"
+    },
+    {
+      "table": "account_memory_learning_jobs",
+      "name": "attempts",
+      "type": "int4",
+      "required": true,
+      "default": "0"
+    },
+    {
+      "table": "account_memory_learning_jobs",
+      "name": "paragraph_offset",
+      "type": "int4",
+      "required": true,
+      "default": "0"
+    },
+    {
+      "table": "account_memory_learning_jobs",
+      "name": "text_offset",
+      "type": "int4",
+      "required": true,
+      "default": "0"
+    },
+    {
+      "table": "account_memory_learning_jobs",
+      "name": "available_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "account_memory_learning_jobs",
+      "name": "lease",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_memory_learning_jobs",
+      "name": "created_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "account_memory_manual_requests",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_manual_requests",
+      "name": "request_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_manual_requests",
+      "name": "item_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_manual_requests",
+      "name": "payload_hash",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_revisions",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_revisions",
+      "name": "item_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_revisions",
+      "name": "revision",
+      "type": "int4",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_revisions",
+      "name": "category",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_revisions",
+      "name": "title",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_revisions",
+      "name": "summary",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_revisions",
+      "name": "scope",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_revisions",
+      "name": "evidence",
+      "type": "jsonb",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_revisions",
+      "name": "created_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "account_memory_run_context",
+      "name": "run_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_run_context",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_run_context",
+      "name": "refs",
+      "type": "jsonb",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_settings",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_settings",
+      "name": "revision",
+      "type": "int4",
+      "required": true,
+      "default": "1"
+    },
+    {
+      "table": "account_memory_settings",
+      "name": "chat_epoch",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_memory_settings",
+      "name": "office_epoch",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_memory_settings",
+      "name": "binding",
+      "type": "jsonb",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_memory_settings",
+      "name": "binding_epoch",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_memory_settings",
+      "name": "office_stamp",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_memory_settings",
+      "name": "office_due_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "account_memory_suppressed_sources",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_memory_suppressed_sources",
+      "name": "source_key",
+      "type": "text",
+      "required": true,
+      "default": ""
+    }
+  ],
+  "constraints": [
+    {
+      "table": "account_inference_calls",
+      "name": "account_inference_calls_actual_tokens_check",
+      "type": "c",
+      "columns": ["actual_tokens"],
+      "expression": "(actual_tokens >= 0)"
+    },
+    {
+      "table": "account_inference_calls",
+      "name": "account_inference_calls_charged_tokens_check",
+      "type": "c",
+      "columns": ["charged_tokens"],
+      "expression": "(charged_tokens >= 0)"
+    },
+    {
+      "table": "account_inference_calls",
+      "name": "account_inference_calls_pkey",
+      "type": "p",
+      "columns": ["id"]
+    },
+    {
+      "table": "account_inference_calls",
+      "name": "account_inference_calls_purpose_check",
+      "type": "c",
+      "columns": ["purpose"],
+      "expression": "(purpose = ANY (ARRAY['opening'::text, 'memory'::text, 'service'::text]))"
+    },
+    {
+      "table": "account_memory_items",
+      "name": "account_memory_items_owner_id_id_key",
+      "type": "u",
+      "columns": ["owner_id", "id"]
+    },
+    {
+      "table": "account_memory_items",
+      "name": "account_memory_items_owner_id_topic_key_key",
+      "type": "u",
+      "columns": ["owner_id", "topic_key"]
+    },
+    {
+      "table": "account_memory_items",
+      "name": "account_memory_items_pkey",
+      "type": "p",
+      "columns": ["id"]
+    },
+    {
+      "table": "account_memory_learning_jobs",
+      "name": "account_memory_learning_jobs_attempts_check",
+      "type": "c",
+      "columns": ["attempts"],
+      "expression": "(attempts >= 0)"
+    },
+    {
+      "table": "account_memory_learning_jobs",
+      "name": "account_memory_learning_jobs_owner_id_source_key_key",
+      "type": "u",
+      "columns": ["owner_id", "source_key"]
+    },
+    {
+      "table": "account_memory_learning_jobs",
+      "name": "account_memory_learning_jobs_paragraph_offset_check",
+      "type": "c",
+      "columns": ["paragraph_offset"],
+      "expression": "(paragraph_offset >= 0)"
+    },
+    {
+      "table": "account_memory_learning_jobs",
+      "name": "account_memory_learning_jobs_pkey",
+      "type": "p",
+      "columns": ["id"]
+    },
+    {
+      "table": "account_memory_learning_jobs",
+      "name": "account_memory_learning_jobs_state_check",
+      "type": "c",
+      "columns": ["state"],
+      "expression": "(state = ANY (ARRAY['pending'::text, 'done'::text]))"
+    },
+    {
+      "table": "account_memory_learning_jobs",
+      "name": "account_memory_learning_jobs_text_offset_check",
+      "type": "c",
+      "columns": ["text_offset"],
+      "expression": "(text_offset >= 0)"
+    },
+    {
+      "table": "account_memory_manual_requests",
+      "name": "account_memory_manual_requests_owner_id_item_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "item_id"],
+      "target": "account_memory_items",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "account_memory_manual_requests",
+      "name": "account_memory_manual_requests_pkey",
+      "type": "p",
+      "columns": ["owner_id", "request_id"]
+    },
+    {
+      "table": "account_memory_revisions",
+      "name": "account_memory_revisions_category_check",
+      "type": "c",
+      "columns": ["category"],
+      "expression": "(category = ANY (ARRAY['project'::text, 'person'::text, 'goal'::text, 'preference'::text, 'responsibility'::text]))"
+    },
+    {
+      "table": "account_memory_revisions",
+      "name": "account_memory_revisions_evidence_check",
+      "type": "c",
+      "columns": ["evidence"],
+      "expression": "(jsonb_typeof(evidence) = 'array'::text)"
+    },
+    {
+      "table": "account_memory_revisions",
+      "name": "account_memory_revisions_owner_id_item_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "item_id"],
+      "target": "account_memory_items",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "account_memory_revisions",
+      "name": "account_memory_revisions_pkey",
+      "type": "p",
+      "columns": ["owner_id", "item_id", "revision"]
+    },
+    {
+      "table": "account_memory_run_context",
+      "name": "account_memory_run_context_pkey",
+      "type": "p",
+      "columns": ["run_id"]
+    },
+    {
+      "table": "account_memory_settings",
+      "name": "account_memory_settings_check",
+      "type": "c",
+      "columns": ["chat_epoch", "office_epoch", "binding"],
+      "expression": "(((chat_epoch IS NULL) AND (office_epoch IS NULL)) OR (binding IS NOT NULL))"
+    },
+    {
+      "table": "account_memory_settings",
+      "name": "account_memory_settings_check1",
+      "type": "c",
+      "columns": ["binding", "binding_epoch"],
+      "expression": "((binding IS NULL) = (binding_epoch IS NULL))"
+    },
+    {
+      "table": "account_memory_settings",
+      "name": "account_memory_settings_pkey",
+      "type": "p",
+      "columns": ["owner_id"]
+    },
+    {
+      "table": "account_memory_suppressed_sources",
+      "name": "account_memory_suppressed_sources_pkey",
+      "type": "p",
+      "columns": ["owner_id", "source_key"]
+    }
+  ],
+  "indexes": [
+    {
+      "table": "account_inference_calls",
+      "name": "account_inference_calls_owner_time",
+      "method": "btree",
+      "unique": false,
+      "keys": ["owner_id", "started_at"],
+      "options": [0, 0],
+      "predicate": null
+    },
+    {
+      "table": "account_memory_learning_jobs",
+      "name": "account_memory_learning_due",
+      "method": "btree",
+      "unique": false,
+      "keys": ["available_at", "id"],
+      "options": [0, 0],
+      "predicate": "(state = 'pending'::text)"
+    },
+    {
+      "table": "account_memory_settings",
+      "name": "account_memory_office_due",
+      "method": "btree",
+      "unique": false,
+      "keys": ["office_due_at", "owner_id"],
+      "options": [0, 0],
+      "predicate": "(office_epoch IS NOT NULL)"
+    }
+  ]
+}

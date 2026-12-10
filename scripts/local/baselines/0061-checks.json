@@ -1,0 +1,538 @@
+{
+  "version": "0061",
+  "tables": [
+    "office_learning_grants",
+    "office_learning_oauth",
+    "office_learning_roots",
+    "office_learning_evidence"
+  ],
+  "columns": [
+    {
+      "table": "office_learning_evidence",
+      "name": "root_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_evidence",
+      "name": "remote_id",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_evidence",
+      "name": "source_id",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_evidence",
+      "name": "seen_scan",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_evidence",
+      "name": "grant_revision",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_evidence",
+      "name": "permission_version",
+      "type": "uuid",
+      "required": true,
+      "default": "gen_random_uuid()"
+    },
+    {
+      "table": "office_learning_evidence",
+      "name": "path",
+      "type": "_text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_evidence",
+      "name": "format",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_evidence",
+      "name": "status",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_evidence",
+      "name": "version",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "office_learning_evidence",
+      "name": "title",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_evidence",
+      "name": "url",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "office_learning_evidence",
+      "name": "modified_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "office_learning_evidence",
+      "name": "observed_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "clock_timestamp()"
+    },
+    {
+      "table": "office_learning_evidence",
+      "name": "paragraphs",
+      "type": "jsonb",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "office_learning_evidence",
+      "name": "event",
+      "type": "jsonb",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "office_learning_grants",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_grants",
+      "name": "purpose",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_grants",
+      "name": "revision",
+      "type": "uuid",
+      "required": true,
+      "default": "gen_random_uuid()"
+    },
+    {
+      "table": "office_learning_grants",
+      "name": "source_stamp",
+      "type": "uuid",
+      "required": true,
+      "default": "gen_random_uuid()"
+    },
+    {
+      "table": "office_learning_grants",
+      "name": "app_id",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "office_learning_grants",
+      "name": "open_id",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "office_learning_grants",
+      "name": "display_name",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "office_learning_grants",
+      "name": "scopes",
+      "type": "_text",
+      "required": true,
+      "default": "'{}'::text[]"
+    },
+    {
+      "table": "office_learning_grants",
+      "name": "access_ciphertext",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "office_learning_grants",
+      "name": "refresh_ciphertext",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "office_learning_grants",
+      "name": "access_expires_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "office_learning_grants",
+      "name": "refresh_expires_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "office_learning_grants",
+      "name": "status",
+      "type": "text",
+      "required": true,
+      "default": "'disconnected'::text"
+    },
+    {
+      "table": "office_learning_oauth",
+      "name": "consumed",
+      "type": "bool",
+      "required": true,
+      "default": "false"
+    },
+    {
+      "table": "office_learning_oauth",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_oauth",
+      "name": "purpose",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_oauth",
+      "name": "session_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_oauth",
+      "name": "grant_revision",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_oauth",
+      "name": "state_hash",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_oauth",
+      "name": "verifier",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_oauth",
+      "name": "expires_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_roots",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": "gen_random_uuid()"
+    },
+    {
+      "table": "office_learning_roots",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_roots",
+      "name": "purpose",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_roots",
+      "name": "kind",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_roots",
+      "name": "remote_id",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_roots",
+      "name": "title",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_roots",
+      "name": "status",
+      "type": "text",
+      "required": true,
+      "default": "'pending'::text"
+    },
+    {
+      "table": "office_learning_roots",
+      "name": "due_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "clock_timestamp()"
+    },
+    {
+      "table": "office_learning_roots",
+      "name": "checked_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "office_learning_roots",
+      "name": "lease_id",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "office_learning_roots",
+      "name": "lease_until",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "office_learning_roots",
+      "name": "scan_id",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "office_learning_roots",
+      "name": "scan_cursor",
+      "type": "jsonb",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "constraints": [
+    {
+      "table": "office_learning_evidence",
+      "name": "office_learning_evidence_check",
+      "type": "c",
+      "columns": ["status", "version", "paragraphs"],
+      "expression": "((status = 'read'::text) = ((version IS NOT NULL) AND (paragraphs IS NOT NULL)))"
+    },
+    {
+      "table": "office_learning_evidence",
+      "name": "office_learning_evidence_pkey",
+      "type": "p",
+      "columns": ["root_id", "remote_id"]
+    },
+    {
+      "table": "office_learning_evidence",
+      "name": "office_learning_evidence_root_id_fkey",
+      "type": "f",
+      "columns": ["root_id"],
+      "target": "office_learning_roots",
+      "target_columns": ["id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "office_learning_evidence",
+      "name": "office_learning_evidence_status_check",
+      "type": "c",
+      "columns": ["status"],
+      "expression": "(status = ANY (ARRAY['read'::text, 'unsupported'::text, 'permission_denied'::text, 'temporary_failure'::text, 'too_large'::text]))"
+    },
+    {
+      "table": "office_learning_grants",
+      "name": "office_learning_grants_check",
+      "type": "c",
+      "columns": [
+        "status",
+        "app_id",
+        "open_id",
+        "access_ciphertext",
+        "refresh_ciphertext",
+        "access_expires_at",
+        "refresh_expires_at"
+      ],
+      "expression": "((status <> 'connected'::text) OR ((app_id IS NOT NULL) AND (open_id IS NOT NULL) AND (access_ciphertext IS NOT NULL) AND (refresh_ciphertext IS NOT NULL) AND (access_expires_at IS NOT NULL) AND (refresh_expires_at IS NOT NULL)))"
+    },
+    {
+      "table": "office_learning_grants",
+      "name": "office_learning_grants_owner_id_fkey",
+      "type": "f",
+      "columns": ["owner_id"],
+      "target": "users",
+      "target_columns": ["id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "office_learning_grants",
+      "name": "office_learning_grants_pkey",
+      "type": "p",
+      "columns": ["owner_id", "purpose"]
+    },
+    {
+      "table": "office_learning_grants",
+      "name": "office_learning_grants_purpose_check",
+      "type": "c",
+      "columns": ["purpose"],
+      "expression": "(purpose = ANY (ARRAY['documents'::text, 'calendar'::text]))"
+    },
+    {
+      "table": "office_learning_grants",
+      "name": "office_learning_grants_status_check",
+      "type": "c",
+      "columns": ["status"],
+      "expression": "(status = ANY (ARRAY['disconnected'::text, 'connected'::text, 'reconnect'::text, 'permission_denied'::text]))"
+    },
+    {
+      "table": "office_learning_oauth",
+      "name": "office_learning_oauth_owner_id_purpose_fkey",
+      "type": "f",
+      "columns": ["owner_id", "purpose"],
+      "target": "office_learning_grants",
+      "target_columns": ["owner_id", "purpose"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "office_learning_oauth",
+      "name": "office_learning_oauth_pkey",
+      "type": "p",
+      "columns": ["owner_id", "purpose"]
+    },
+    {
+      "table": "office_learning_oauth",
+      "name": "office_learning_oauth_session_id_fkey",
+      "type": "f",
+      "columns": ["session_id"],
+      "target": "sessions",
+      "target_columns": ["id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "office_learning_oauth",
+      "name": "office_learning_oauth_state_hash_key",
+      "type": "u",
+      "columns": ["state_hash"]
+    },
+    {
+      "table": "office_learning_roots",
+      "name": "office_learning_roots_check",
+      "type": "c",
+      "columns": ["kind", "purpose"],
+      "expression": "((kind = 'calendar'::text) = (purpose = 'calendar'::text))"
+    },
+    {
+      "table": "office_learning_roots",
+      "name": "office_learning_roots_kind_check",
+      "type": "c",
+      "columns": ["kind"],
+      "expression": "(kind = ANY (ARRAY['wiki'::text, 'drive'::text, 'calendar'::text]))"
+    },
+    {
+      "table": "office_learning_roots",
+      "name": "office_learning_roots_owner_id_kind_remote_id_key",
+      "type": "u",
+      "columns": ["owner_id", "kind", "remote_id"]
+    },
+    {
+      "table": "office_learning_roots",
+      "name": "office_learning_roots_owner_id_purpose_fkey",
+      "type": "f",
+      "columns": ["owner_id", "purpose"],
+      "target": "office_learning_grants",
+      "target_columns": ["owner_id", "purpose"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "office_learning_roots",
+      "name": "office_learning_roots_pkey",
+      "type": "p",
+      "columns": ["id"]
+    },
+    {
+      "table": "office_learning_roots",
+      "name": "office_learning_roots_status_check",
+      "type": "c",
+      "columns": ["status"],
+      "expression": "(status = ANY (ARRAY['pending'::text, 'scanning'::text, 'ready'::text, 'partial'::text, 'permission_denied'::text, 'temporary_failure'::text]))"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "office_learning_evidence",
+      "name": "office_learning_evidence_source",
+      "method": "btree",
+      "unique": false,
+      "keys": ["source_id"],
+      "options": [0],
+      "predicate": null
+    },
+    {
+      "table": "office_learning_roots",
+      "name": "office_learning_due",
+      "method": "btree",
+      "unique": false,
+      "keys": ["due_at"],
+      "options": [0],
+      "predicate": null
+    }
+  ]
+}

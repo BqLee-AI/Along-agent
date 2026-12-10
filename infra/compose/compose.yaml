@@ -31,7 +31,8 @@ services:
       FEISHU_BOT_DOCX_CONFIG:
       FEISHU_BOT_DOCX_APP_SECRET:
       FEISHU_BOT_DOCX_OBSERVATION_KEY:
-      # Optional historical receipt verification; no user OAuth flows.
+      # The distinct learning credential enables user OAuth, never bot allowlist reads.
+      FEISHU_LEARNING_APP_SECRET:
       FEISHU_APP_ID:
       FEISHU_REDIRECT_URI:
       FEISHU_CREDENTIAL_KEY:

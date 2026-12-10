@@ -9,6 +9,13 @@
 > Proposed 用户模型配置与 Run 冻结引用见 [模型接入数据合同](model-provider-schema.md)；旧部署只能明确指定 owner 导入，不自动复制共享。此项不代表已应用迁移。
 > Proposed R3（#144）：通用暂停继续、摘要覆盖、记忆事实及可重建向量索引的目标合同见 [design/23](../design/23-r3-short-term-memory-and-compact.md)；新增状态及迁移尚未实施，不改写原 Run、快照或批准事实。
 > Microsoft Learn 公开搜索不新增表或连接状态；参数、结果及原调用账本边界见 [Microsoft Learn 合同](../api/microsoft-learn.md)。
+> 本人飞书连接独立保存授权代次、一次性回调、所选根和已观察证据，见 [0061](../../infra/migrations/0061_office_learning.sql)。本地证据须同时匹配账号、所选根、来源版本及权限代次；缓存不取代飞书实时读权。
+>
+> [0062 账号记忆](../../infra/migrations/0062_account_memory.sql) 按账号保存学习授权代次、来源引用、稳定主题及其修订。新 Run 保存所选修订与模型授权代次，供发送和首次披露时复核。遗忘保留防重放标识。后台模型调用单独登记用途和 token 用量，供同一账号下的并发请求共享日额度。
+
+> [0063 Bot 首聊](../../infra/migrations/0063_bot_openings.sql) 将创建请求、首会话和开场消息关联起来。本人可回看完整开场，后续模型历史只继承当时实际展示的公共问题。
+>
+> [0064 主动事项](../../infra/migrations/0064_proactive_service.sql) 按账号和事项保存专用会话、按版本可下载的私人草稿、反馈及交付记录。同一事项可多次修订，已提交的反馈按请求 ID 去重。渠道结果未知时保留该状态，供本人核对。
 
 ## 落地顺序
 

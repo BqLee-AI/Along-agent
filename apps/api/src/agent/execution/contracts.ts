@@ -15,6 +15,7 @@ import type { ContextPolicy, HarnessR3ContextStart, HarnessStart } from '@along/
 import type { RoutingRuntime } from '../routing/index.js';
 import type { RunOwnership } from './driver/ownership.js';
 import type { FeishuBotDocxGrant } from '../../features/office-connectors/public.js';
+import type { ProactiveService } from '../../features/proactive-service/public.js';
 
 export interface HarnessServices {
   maxIterations: number;
@@ -42,6 +43,7 @@ export type ContinueCompact = (
 export interface ConversationDeps {
   pool: Pool | null;
   timeContext: TimeContext;
+  proactiveService?: Pick<ProactiveService, 'isMatterConversation'> | undefined;
   harness?:
     | (Omit<HarnessServices, 'model' | 'measure'> & {
         autoCompactPolicy?: AutoCompactPolicy;

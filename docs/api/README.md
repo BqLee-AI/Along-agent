@@ -180,6 +180,21 @@
 
 配对不授予个人身份权限。只有匹配部署配置及已连接绑定的新 Run 能冻结明确指定的 Docx；飞书仍独立检查机器人当时的阅读权限。部署参数见[本地生命周期指南](../guides/local-lifecycle.md)。
 
+### 7.2 本人飞书资料
+
+`/office/learning` 与机器人配对独立。以下路径均相对于 `/api/v1`。除 OAuth 回调外，响应使用标准 envelope；请求必须有本人签名会话，写请求还须通过 Origin 和 CSRF 检查。
+
+| 方法 | 路径                                                        | 用途                                                                                              |
+| ---- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| GET  | `/office/learning`                                          | 分别返回资料和日历的连接状态，以及所选范围、最近检查时间和格式覆盖。部分不可读不等于目录为空。    |
+| POST | `/office/learning/authorize`                                | `{purpose:"documents"}` 或 `{purpose:"calendar"}`。返回飞书授权页地址；授权不选中任何文档根目录。 |
+| GET  | `/office/learning/callback`                                 | 核验一次性 state 和原本人会话，303 返回连接设置；不把授权码或 token 带入跳转地址。                |
+| GET  | `/office/learning/roots`                                    | `kind=wiki` 或 `kind=drive`；可传分页 `page`、云盘上级 `parent`。返回可选择的根和下一页。         |
+| POST | `/office/learning/add-root`、`/office/learning/remove-root` | 分别提交浏览返回的 `selection` 或已选根 `id`。选择凭证不可跨账号或跨授权代次复用。                |
+| POST | `/office/learning/disconnect`                               | 按 `purpose` 停止本地使用。上游撤销另报 `upstreamRevoked`，不拿本地断开冒充飞书已撤销。           |
+
+未配置、需重连、没有读权和暂时不可用分别处理；应用凭据、refresh token 和正文不会出现在连接状态中。
+
 ## 8. R1 工作区与文档批准 [Required]
 
 - 行为与范围见 [design/14](../design/14-r1-document-task-loop.md)，唯一 DTO/schema 为 `packages/contracts/src/workspaces.ts`、`document-approvals.ts` 和 `harness.ts`，不由 Web 复制类型。
@@ -221,6 +236,12 @@
 - `pause-memory/1` 模型召回使用字面匹配；`compact-memory/1` 可在编码器已配置时使用语义候选，并可回查获准召回项的原始来源。索引管理不提供 HTTP 入口。
 - 记忆保存及召回只对各新 profile 冻结的工具开放，旧 `pause/1` 不扩权。保存提示要求模型只处理本人明确要求，但来源校验不证明模型对原话意图或语义的理解正确。记忆是低信任历史，不是授权或当前事实；空结果与降级不证明不存在。召回结果受接受账本大小约束，超出时仅返回完整条目的前缀并标记 `incomplete`。
 
+### 12.1 账号共享记忆
+
+- `GET /memories/account/settings` 读取日常对话、办公资料的学习开关及模型版本。`POST` 同一路径按 `expectedRevision` 保存开关和模型选择。对话学习从授权后的新用户消息开始。
+- `GET /memories/account` 按 `cursor` 分页返回主题与可用状态。`GET /memories/account/items/{id}` 返回最近 20 次修订的判断、适用范围和当前可披露的出处。来源已撤回或暂时无法核验时，响应保留状态，隐藏相应内容。
+- `POST /memories/account` 以 `requestId` 幂等创建本人填写的共享认识。向 `/memories/account/items/{id}/correct` 或 `/forget` 提交 `expectedRevision` 可纠正或遗忘。新 Bot 和新对话均按具体用途、模型及来源资格读取。
+
 ## 13. 每日新闻简报和微信绑定
 
 - `/channels/wechat` 支持读取和解除本人绑定，`POST /channels/wechat/pair` 启动限时配对，`POST /channels/wechat/poll` 接收配对 ID 和可选验证码。扫码确认后返回 `activation_required`，收到本人微信发来的「绑定」后返回 `bound`。`POST /channels/wechat/test` 向当前绑定试发。配对材料和结果按本人会话读取。
@@ -256,3 +277,18 @@
 服务端用绑定的空间编号限定搜索范围，再按标题保留候选。一页没有匹配项时仍可按 `nextPage` 继续查找。读取正文前再次向腾讯核对文件编号和所属空间，因此直接提交其他空间的文件编号也无法读取。
 
 生成草稿使用[现有单次纪要摘要接口](../design/24-native-office-delivery.md#3-可选纪要摘要)。提交后，服务端用 `create_space_node` 的 `space_id` 在绑定空间根目录新建 Word 文档，再向该文档写入审阅过的 Markdown 正文。两步成功后才返回文档链接。如果已创建节点但正文写入失败，腾讯空间可能留下一份空白或部分写入的文档。用户按标题核对空间，确认文档未创建后可解除该原文的提交限制。下一次创建仍须用户显式提交。
+
+## 16. 后台主动服务
+
+本人登录后从 `/api/v1/proactive-service` 读取后台服务设置。文档、日历、共享记忆与私人草稿分别授权。启用时 `POST /settings` 提交 `{policy, destination}`，其中 `destination` 是本人看到的具体模型版本。若版本变化，刷新后重新选择。
+
+以下路径相对于 `/api/v1/proactive-service`。
+
+| 操作                                  | 用途                                                                                               |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `GET /brief`                          | 返回已到本人交付时段、当前仍可读取的事项及会话入口。                                               |
+| `GET /conversations/{id}`             | 普通会话返回 `data: null`。事项会话返回进度和反馈，可披露时还包括依据、私人草稿版本和渠道状态。    |
+| `POST /conversations/{id}/feedback`   | 用请求 ID 向原事项提交回复、稍后提醒、转入简报、转为待办、继续或停止。重复提交同一请求不重复处理。 |
+| `GET /matters/{id}/drafts/{revision}` | 当前授权仍有效时返回指定版本的私人 Markdown 附件。草稿保存在 Along，源文件保留原样。               |
+
+微信提醒仅提供站内入口。`accepted` 表示渠道已受理，`unknown` 表示结果未知。手机实收需要收件端回执或本人的实际观察。

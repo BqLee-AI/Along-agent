@@ -7,9 +7,13 @@ import { createRunDriver, type RunDriver } from '../agent/execution/driver/drive
 import { runFollowupTick } from '../worker/followups.js';
 import { loadHarnessServices } from './harness-services.js';
 import { createRoutingRuntime } from '../agent/routing/index.js';
+import { processBotOpenings } from '../features/bots/opening.js';
 import { conversationMemorySources } from '../features/conversations/public.js';
 import { createInvitedAccountService } from '../features/identity/public.js';
-import { createMemoryService } from '../features/memory/public.js';
+import { createMemoryService, runAccountMemoryLearning } from '../features/memory/public.js';
+import { createProactiveService } from '../features/proactive-service/public.js';
+import { createOfficeLearning } from '../features/office-connectors/public.js';
+import { startAccountWork } from '../worker/account-work.js';
 import { createUserModelTransport } from '../features/model-providers/public.js';
 import { loadTimeContext } from '../features/time/public.js';
 import { loadWorkspaceRegistry } from '../features/workspaces/public.js';
@@ -30,6 +34,8 @@ export async function startApplication(): Promise<Application> {
   let driver: RunDriver | undefined;
   let server: Server | undefined;
   let worker: WorkerLoopHandle | undefined;
+  let stopAccountWork: (() => Promise<void>) | undefined;
+  let stopBotOpenings: (() => Promise<void>) | undefined;
   let stopping: Promise<void> | undefined;
 
   function stop(): Promise<void> {
@@ -42,6 +48,8 @@ export async function startApplication(): Promise<Application> {
           await Promise.all([
             serverClosed,
             worker?.stop().catch(() => undefined),
+            stopAccountWork?.(),
+            stopBotOpenings?.(),
             driver?.shutdown().catch(() => undefined),
           ]);
         } finally {
@@ -56,6 +64,10 @@ export async function startApplication(): Promise<Application> {
   try {
     const registry = await loadWorkspaceRegistry();
     const timeContext = loadTimeContext(process.env.TZDB_VERSION);
+    const officeLearning = pool ? createOfficeLearning(pool) : undefined;
+    const proactiveService = pool
+      ? createProactiveService(pool, officeLearning, { time: timeContext })
+      : undefined;
     driver = pool ? createRunDriver(pool) : undefined;
     const runtime = {
       pool,
@@ -86,6 +98,8 @@ export async function startApplication(): Promise<Application> {
       const deps: AppDeps = {
         ...runtime,
         readinessPool,
+        officeLearning,
+        proactiveService,
         routing: createRoutingRuntime(),
         ...(pool
           ? {
@@ -108,12 +122,31 @@ export async function startApplication(): Promise<Application> {
             : undefined,
       });
     }
-    if (role === 'worker' || role === 'all')
+    if (role === 'worker' || role === 'all') {
       worker = startWorkerLoop({
         pool,
         timeContext,
         runFollowups: (reportError) => runFollowupTick(runtime, reportError),
       });
+      if (pool && officeLearning) {
+        stopAccountWork = startAccountWork([
+          { name: 'office-learning', run: () => officeLearning.runDue() },
+          {
+            name: 'memory-learning',
+            run: () => runAccountMemoryLearning(pool, { office: officeLearning }),
+          },
+          ...(proactiveService
+            ? [{ name: 'proactive-service', run: () => proactiveService.tick() }]
+            : []),
+        ]);
+        // The first conversation is already visible to its owner. A short queue
+        // interval avoids delaying its opening behind the office discovery clock.
+        stopBotOpenings = startAccountWork(
+          [{ name: 'bot-openings', run: () => processBotOpenings(pool, officeLearning) }],
+          1_000,
+        );
+      }
+    }
     return { role, stop };
   } catch (error) {
     await stop();

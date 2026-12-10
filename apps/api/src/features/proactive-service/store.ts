@@ -1,0 +1,277 @@
+import { createHash } from 'node:crypto';
+import { normalize, utcInCoverage } from '@along/time-core';
+import type { Pool, PoolClient } from 'pg';
+import { withTransaction } from '../../db/transaction.js';
+import { forbidden, notReady, stateConflict } from '../../platform/errors.js';
+import { lockPersonalBot } from '../bots/public.js';
+import { isActiveOwner, readUserPreferences, lockViewerAccess } from '../identity/public.js';
+import {
+  assertSharedMemory,
+  readAccountMemoryBinding,
+  verifySharedMemory,
+} from '../memory/public.js';
+import type { AccountInferenceBinding } from '../model-providers/public.js';
+import { createOfficeLearning, type OfficeLearning } from '../office-connectors/public.js';
+import { lockActiveWechatBinding, readActiveWechatBindingId } from '../news-briefings/public.js';
+import { utcSecondIso, type TimeContext } from '../time/public.js';
+import {
+  defaultPolicy,
+  type Policy,
+  type ServiceSettings,
+  type SettingsUpdate,
+  type Snapshot,
+} from './model.js';
+
+export type ServiceOffice = Pick<
+  OfficeLearning,
+  | 'readSourceStamp'
+  | 'verifyLocalSourceStamps'
+  | 'listEvidence'
+  | 'verifyEvidence'
+  | 'verifyLocalEvidence'
+>;
+export type ServiceActor = { ownerId: string; sessionId: string };
+export type ReadBinding = typeof readAccountMemoryBinding;
+export type SettingsView = {
+  policy: Policy;
+  destination: AccountInferenceBinding | null;
+  availableDestination: AccountInferenceBinding | null;
+  wechatAvailable: boolean;
+  status: 'off' | 'waiting' | 'ready' | 'reapprove' | 'retrying';
+};
+export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+export const sameBinding = (a: AccountInferenceBinding | null, b: AccountInferenceBinding | null) =>
+  Boolean(
+    a &&
+    b &&
+    a.provider_id === b.provider_id &&
+    a.model_id === b.model_id &&
+    a.version_id === b.version_id,
+  );
+export const currentSettingsSql = `SELECT *,clock_timestamp() AS clock FROM proactive_service_settings WHERE owner_id=$1`;
+
+export async function requireViewer(client: PoolClient, actor: ServiceActor) {
+  if (!(await lockViewerAccess(client, actor.ownerId, actor.sessionId))) throw forbidden();
+}
+
+export async function settingsView(
+  pool: Pool,
+  actor: ServiceActor,
+  readBinding: ReadBinding,
+  update?: SettingsUpdate,
+): Promise<SettingsView> {
+  return withTransaction(pool, async (client) => {
+    await requireViewer(client, actor);
+    const current = await readBinding(client, actor.ownerId);
+    const wechat = await readActiveWechatBindingId(client, actor.ownerId);
+    const {
+      rows: [previous],
+    } = await client.query<ServiceSettings>(
+      `${currentSettingsSql} ${update ? 'FOR UPDATE' : 'FOR SHARE'}`,
+      [actor.ownerId],
+    );
+    if (update) {
+      const { policy: next, destination } = update;
+      if (next.enabled && (!current || ![next.document, next.calendar, next.memory].some(Boolean)))
+        throw stateConflict('请先批准主动服务的数据来源并在账号记忆设置中确认模型目的地。');
+      if (next.enabled && !sameBinding(current, destination))
+        throw stateConflict('模型目的地已变更，请重新加载设置并确认当前模型。');
+      const wechatBinding = next.enabled && next.channel === 'wechat' ? wechat : null;
+      if (
+        next.enabled &&
+        next.channel === 'wechat' &&
+        (!wechatBinding || !(await lockActiveWechatBinding(client, actor.ownerId, wechatBinding)))
+      )
+        throw stateConflict('请先绑定本人的微信。');
+      // Channel or briefing changes invalidate a queued permit, but do not make an
+      // already-authorized draft inaccessible. Source, sink and model changes do.
+      const newConsent =
+        !previous ||
+        previous.enabled !== next.enabled ||
+        (next.enabled && !sameBinding(current, previous.binding)) ||
+        (['document', 'calendar', 'memory', 'draft'] as const).some(
+          (k) => next[k] !== previous.policy[k],
+        );
+      const binding = next.enabled ? current : null;
+      const {
+        rows: [saved],
+      } = await client.query<ServiceSettings>(
+        `INSERT INTO proactive_service_settings(owner_id,enabled,policy,binding,wechat_binding_id)
+         VALUES($1,$2,$3,$4,$5) ON CONFLICT(owner_id) DO UPDATE SET
+           enabled=excluded.enabled,policy=excluded.policy,binding=excluded.binding,wechat_binding_id=excluded.wechat_binding_id,
+           revision=proactive_service_settings.revision+1,changed_at=clock_timestamp(),probe_at=clock_timestamp(),
+           consent_id=CASE WHEN $6 THEN gen_random_uuid() ELSE proactive_service_settings.consent_id END,
+           source_stamp=CASE WHEN $6 THEN NULL ELSE proactive_service_settings.source_stamp END,
+           scan_stamp=CASE WHEN $6 THEN NULL ELSE proactive_service_settings.scan_stamp END,
+           scan_offset=CASE WHEN $6 THEN 0 ELSE proactive_service_settings.scan_offset END,
+           calendar_at=CASE WHEN $6 THEN NULL ELSE proactive_service_settings.calendar_at END,last_failure_at=NULL,
+           lease_token=NULL,lease_until=NULL
+         RETURNING *`,
+        [actor.ownerId, next.enabled, next, binding, wechatBinding, newConsent],
+      );
+      return {
+        policy: next,
+        destination: binding,
+        availableDestination: current,
+        wechatAvailable: wechat !== null,
+        status: !next.enabled ? 'off' : saved?.source_stamp ? 'ready' : 'waiting',
+      };
+    }
+    return {
+      policy: previous?.policy ?? defaultPolicy,
+      destination: previous?.binding ?? null,
+      availableDestination: current,
+      wechatAvailable: wechat !== null,
+      status: !previous?.enabled
+        ? 'off'
+        : !sameBinding(current, previous.binding)
+          ? 'reapprove'
+          : previous.last_failure_at
+            ? 'retrying'
+            : previous.source_stamp
+              ? 'ready'
+              : 'waiting',
+    };
+  });
+}
+
+export interface Authorization {
+  memoryOffice: OfficeLearning;
+  live(ownerId: string, snapshot: Snapshot): Promise<void>;
+  local(
+    client: PoolClient,
+    ownerId: string,
+    consentId: string,
+    snapshot: Snapshot,
+    expected?: { revision: number; token: string },
+  ): Promise<ServiceSettings>;
+  localSources(
+    client: PoolClient,
+    ownerId: string,
+    snapshot: Snapshot,
+    checkStamp?: boolean,
+  ): Promise<void>;
+}
+/** Both auth phases use the exact source/grant/model revisions; never perform remote I/O under locks. */
+export function authorization(
+  pool: Pool,
+  office: ServiceOffice,
+  readBinding: ReadBinding,
+): Authorization {
+  const memoryOffice = {
+    ...createOfficeLearning(pool),
+    verifyEvidence: office.verifyEvidence.bind(office),
+    verifyLocalEvidence: office.verifyLocalEvidence.bind(office),
+  };
+
+  return {
+    memoryOffice,
+    async live(ownerId: string, snapshot: Snapshot) {
+      for (const ref of snapshot.refs) {
+        const eligible = await office.verifyEvidence(ownerId, ref);
+        if (eligible === 'unavailable') throw notReady('资料暂时无法核验。');
+        if (eligible === 'ineligible') throw forbidden('当前资料权限或版本已变更。');
+      }
+      if (snapshot.memory)
+        await verifySharedMemory(
+          pool,
+          { ownerId, binding: snapshot.binding, ...snapshot.memory },
+          memoryOffice,
+        );
+    },
+    async local(
+      client: PoolClient,
+      ownerId: string,
+      consentId: string,
+      snapshot: Snapshot,
+      expected?: { revision: number; token: string },
+    ) {
+      if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
+      const binding = await readBinding(client, ownerId);
+      const {
+        rows: [row],
+      } = await client.query<ServiceSettings>(`${currentSettingsSql} FOR SHARE`, [ownerId]);
+      if (
+        !row?.enabled ||
+        row.consent_id !== consentId ||
+        !sameBinding(binding, snapshot.binding) ||
+        !sameBinding(row.binding, snapshot.binding) ||
+        (expected && (row.revision !== expected.revision || row.lease_token !== expected.token)) ||
+        snapshot.refs.some((ref) => !row.policy[ref.kind]) ||
+        (snapshot.memory && !row.policy.memory)
+      )
+        throw forbidden('主动服务授权已变更。');
+      return row;
+    },
+    async localSources(
+      client: PoolClient,
+      ownerId: string,
+      snapshot: Snapshot,
+      checkStamp = false,
+    ) {
+      for (const expected of snapshot.botRevisions) {
+        const bot = await lockPersonalBot(client, ownerId, expected.id);
+        if (!bot || bot.read_only || bot.revision !== expected.revision)
+          throw forbidden('参与判断的 Bot 设置已变更。');
+      }
+      if (
+        snapshot.refs.length &&
+        !(await office.verifyLocalEvidence(client, ownerId, snapshot.refs))
+      )
+        throw forbidden('来源权限已变更。');
+      if (snapshot.memory)
+        await assertSharedMemory(
+          client,
+          { ownerId, binding: snapshot.binding, ...snapshot.memory },
+          memoryOffice,
+        );
+      if (
+        checkStamp &&
+        !(await office.verifyLocalSourceStamps(client, ownerId, snapshot.officeStamps))
+      )
+        throw stateConflict('主动服务资料快照已变更。');
+    },
+  };
+}
+
+function localDayAt(now: Date, timezone: string, time: TimeContext | undefined) {
+  let ms = now.getTime();
+  if (timezone !== 'UTC') {
+    if (!time?.available || !utcInCoverage(time.ruleset, timezone, utcSecondIso(now))) return null;
+    const zone = time.ruleset.zones[timezone];
+    let offset = zone.base_offset_seconds;
+    for (const step of zone.transitions) {
+      if (Date.parse(step.at_utc) > ms) break;
+      offset = step.offset_seconds;
+    }
+    ms += offset * 1000;
+  }
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+export async function nextBrief(
+  client: PoolClient,
+  ownerId: string,
+  now: Date,
+  slot: 'morning' | 'evening',
+  time?: TimeContext,
+) {
+  const zone = (await readUserPreferences(client, ownerId)).timezone_id ?? 'UTC';
+  const day = localDayAt(now, zone, time);
+  if (!day) throw notReady('简报排期需要可用的本人时区规则。');
+  const hour = slot === 'morning' ? '08' : '18';
+  for (let dayOffset = 0; dayOffset < 2; dayOffset++) {
+    const date = new Date(Date.parse(`${day}T00:00:00Z`) + dayOffset * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    const wall = `${date}T${hour}:00:00`;
+    let fire: Date | null = null;
+    if (zone === 'UTC') fire = new Date(`${wall}Z`);
+    else if (time?.available) {
+      const parsed = normalize(wall, zone, 'first', time.ruleset);
+      if (parsed.kind === 'ok') fire = new Date(parsed.fire_at_utc);
+    }
+    if (fire && fire > now) return fire;
+  }
+  throw notReady('暂时无法确定简报时间。');
+}

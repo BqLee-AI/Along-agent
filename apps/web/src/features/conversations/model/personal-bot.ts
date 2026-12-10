@@ -41,6 +41,21 @@ const BotReplySchema = z.union([
   BotSchema.extend({ format: z.literal(botFormat) }),
   LegacyBotSchema,
 ]);
+const CreatedBotReplySchema = z.union([
+  BotSchema.extend({ format: z.literal(botFormat), opening_conversation_id: id }),
+  LegacyBotSchema.extend({ opening_conversation_id: id }),
+  BotReplySchema,
+]);
+const BotOpeningSchema = z
+  .object({
+    conversation_id: id.nullable(),
+    pending: z.boolean(),
+    memory_status: z.enum(['available', 'partial']).nullable(),
+    memory_refs: z
+      .array(z.object({ id, revision: z.number().int().positive() }).strict())
+      .nullable(),
+  })
+  .strict();
 const BotListSchema = z.union([
   z
     .object({ format: z.literal(botFormat), items: z.array(BotSchema), next_cursor: id.optional() })
@@ -54,6 +69,7 @@ const botSizeMessage = 'Bot 配置超过 128 KiB。请缩短设置中的文字�
 
 export type PersonalBotConfig = z.infer<typeof BotConfigSchema>;
 export type PersonalBot = z.infer<typeof BotSchema>;
+export type SavedPersonalBot = PersonalBot & { opening_conversation_id?: string };
 
 function botFromReply(reply: z.infer<typeof BotReplySchema>): PersonalBot {
   if (!('format' in reply)) return reply;
@@ -118,6 +134,16 @@ export async function readSelectedBot(
   return bot;
 }
 
+export async function readBotOpening(botId: string, signal: AbortSignal) {
+  try {
+    const result = await api.api.v1.bots({ botId }).opening.get({ fetch: { signal } });
+    return BotOpeningSchema.parse(await readEnvelope(result));
+  } catch (error) {
+    if (error instanceof ApiReadError && error.status === 404) return null;
+    throw error;
+  }
+}
+
 export function readBotConversations(
   botId: string,
   cursor: string | null,
@@ -144,7 +170,8 @@ export async function saveBot(
   config: PersonalBotConfig,
   signal: AbortSignal,
   client: ApiClient = api,
-): Promise<PersonalBot> {
+  creationKey?: string,
+): Promise<SavedPersonalBot> {
   signal.throwIfAborted();
   const avatar = config.avatar;
   if (avatar !== undefined && !AvatarDataUrlSchema.safeParse(avatar).success) {
@@ -166,7 +193,10 @@ export async function saveBot(
     if (!AvatarDataUrlSchema.safeParse(compressed).success) throw new Error(botSizeMessage);
     config = { ...config, avatar: compressed };
   }
-  const options = { ...(await botWriteOptions(client, signal)), query: botQuery };
+  const options = {
+    ...(await botWriteOptions(client, signal, previous ? undefined : creationKey)),
+    query: botQuery,
+  };
   let data: unknown;
   try {
     data = previous
@@ -182,17 +212,24 @@ export async function saveBot(
     }
     throw error;
   }
-  const reply = BotReplySchema.parse(data);
+  const reply = (previous ? BotReplySchema : CreatedBotReplySchema).parse(data);
   if (
     !('format' in reply) &&
     (config.avatar !== undefined || previous?.config.avatar !== undefined)
   )
     throw new Error('当前服务尚未确认 Bot 头像变更，请重新读取 Bot 设置。');
   const saved = botFromReply(reply);
-  if (saved.config.avatar !== config.avatar) throw new Error('保存回执与所提交的 Bot 头像不匹配。');
+  const opened =
+    !previous &&
+    'opening_conversation_id' in reply &&
+    typeof reply.opening_conversation_id === 'string'
+      ? reply.opening_conversation_id
+      : undefined;
+  if ((!opened || saved.revision === 1) && saved.config.avatar !== config.avatar)
+    throw new Error('保存回执与所提交的 Bot 头像不匹配。');
   if (previous && (saved.id !== previous.id || saved.revision <= previous.revision))
     throw new Error('保存回执与原 Bot 设置不匹配。');
-  return saved;
+  return opened ? { ...saved, opening_conversation_id: opened } : saved;
 }
 
 export async function createBotConversation(

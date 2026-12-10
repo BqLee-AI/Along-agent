@@ -13,6 +13,7 @@ import {
   type FeishuBotStatus,
 } from '../model/feishu-connection';
 import { PageHeading } from '@/shared/ui/page';
+import { OfficeLearningPanel } from '@/features/office-learning/view/office-learning-panel';
 
 export function FeishuBotConnection() {
   const [bot, setBot] = useState<FeishuBotStatus>();
@@ -61,7 +62,7 @@ export function FeishuBotConnection() {
 
   return (
     <ConnectionCard
-      name="飞书"
+      name="飞书机器人"
       logo={<Image src="/feishu.png" alt="" width={44} height={44} unoptimized />}
       connected={bot?.state === 'connected'}
       detail={bot?.state === 'connected' ? bot.name : bot?.state === 'idle' ? '未连接' : undefined}
@@ -164,7 +165,7 @@ export function FeishuBotConnection() {
 export function FeishuConnectionScreen() {
   return (
     <div className="w-full min-w-0">
-      <PageHeading title="飞书机器人" />
+      <PageHeading title="飞书连接" />
       <div className="space-y-4">
         <Button
           render={<WorkspaceLink href="/connectors" />}
@@ -175,6 +176,7 @@ export function FeishuConnectionScreen() {
         >
           返回连接应用
         </Button>
+        <OfficeLearningPanel />
         <FeishuBotConnection />
       </div>
     </div>

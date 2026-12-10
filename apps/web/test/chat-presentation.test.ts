@@ -48,6 +48,7 @@ function composerTask(overrides: Partial<ConversationTask> = {}): ConversationTa
     documentAllowed: true,
     events: [],
     messages: [],
+    openingPending: false,
     runs: [],
     wechatReceipts: new Map(),
     liveReply: false,

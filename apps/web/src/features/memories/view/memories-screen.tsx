@@ -20,6 +20,8 @@ import {
   stopMemory,
 } from '../model/memory';
 import type { ConversationMemory, ManualMemory, ManualMemoryInput, Memory } from '../model/memory';
+import { AccountMemoryPanel } from './account-memory-panel';
+import { ProactiveSettings } from '@/features/proactive-service/view/proactive-settings';
 
 const categoryLabels: Record<ManualMemoryInput['category'], string> = {
   project: '项目',
@@ -553,6 +555,9 @@ export default function MemoriesScreen() {
           </>
         }
       />
+      <AccountMemoryPanel />
+      <ProactiveSettings />
+      <h2 className="text-lg font-semibold">原有记忆</h2>
       {adding ? (
         <div
           id="manual-memory-editor"

@@ -1,0 +1,922 @@
+import { randomUUID, createHash } from 'node:crypto';
+import type { Pool, PoolClient } from 'pg';
+import { withTransaction } from '../../db/transaction.js';
+import { ApplicationError, notReady, stateConflict } from '../../platform/errors.js';
+import { listPersonalBots, type PersonalBot } from '../bots/public.js';
+import { insertMessage, insertProactiveConversation } from '../conversations/public.js';
+import { readSharedMemory, readSharedMemoryOverview } from '../memory/public.js';
+import { requestAccountInference } from '../model-providers/public.js';
+import type { OfficeEvidence } from '../office-connectors/public.js';
+import type { TimeContext } from '../time/public.js';
+import {
+  draftReview,
+  draftReviewPrompt,
+  judgement,
+  judgementPrompt,
+  type Citation,
+  type Intent,
+  type Judgement,
+  type Matter,
+  type MatterStatus,
+  type PendingReply,
+  type Result,
+  type ServiceSettings,
+  type Snapshot,
+  type SourceInput,
+  type Visibility,
+} from './model.js';
+import { digest, nextBrief, type Authorization, type ServiceOffice } from './store.js';
+
+export type WorkerDeps = {
+  pool: Pool;
+  office: ServiceOffice;
+  auth: Authorization;
+  infer: typeof requestAccountInference;
+  time?: TimeContext;
+};
+const hour = 3_600_000;
+const dateLeads = [48 * hour, 6 * hour, hour, 0];
+const minute = 60_000;
+const reviewHours = 6;
+const pollSeconds = 90;
+const verificationBudget = 30_000;
+const matterLimit = 48;
+const discoveryBatch = 16;
+const liveStatuses = `('watching','open','waiting','todo')`;
+
+async function claim(pool: Pool) {
+  const { rows } = await pool.query<ServiceSettings>(
+    `WITH ready AS (
+       SELECT owner_id FROM proactive_service_settings
+       WHERE enabled AND probe_at<=clock_timestamp() AND (lease_until IS NULL OR lease_until<clock_timestamp())
+       ORDER BY probe_at,owner_id LIMIT 2 FOR UPDATE SKIP LOCKED
+     ) UPDATE proactive_service_settings s SET lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '3 minutes'
+       FROM ready WHERE s.owner_id=ready.owner_id RETURNING s.*,clock_timestamp() AS clock`,
+  );
+  return rows;
+}
+
+async function complete(
+  client: Pick<PoolClient, 'query'>,
+  settings: ServiceSettings,
+  stamp: string | null,
+  calendar: Date | null,
+  partial?: { stamp: string; offset: number },
+) {
+  await client.query(
+    `UPDATE proactive_service_settings SET source_stamp=$3,calendar_at=$4,last_failure_at=NULL,lease_token=NULL,lease_until=NULL,
+       scan_stamp=$6,scan_offset=$7,
+       probe_at=LEAST(clock_timestamp()+make_interval(secs=>$5),coalesce($4,'infinity'::timestamptz),
+         coalesce((SELECT min(review_at) FROM proactive_matters WHERE owner_id=$1 AND status IN ${liveStatuses} AND review_at>clock_timestamp()),'infinity'::timestamptz))
+       WHERE owner_id=$1 AND lease_token=$2`,
+    [
+      settings.owner_id,
+      settings.lease_token,
+      stamp,
+      calendar,
+      partial ? 15 : pollSeconds,
+      partial?.stamp ?? null,
+      partial?.offset ?? 0,
+    ],
+  );
+}
+
+function futureCalendarAt(evidence: OfficeEvidence[], at: Date) {
+  const now = +at;
+  let next = Infinity;
+  for (const row of evidence) {
+    if (!row.event) continue;
+    const start = Date.parse(row.event.startsAt);
+    for (const lead of dateLeads) {
+      const at = start - lead;
+      if (at > now && at < next) next = at;
+    }
+  }
+  return Number.isFinite(next) ? new Date(next) : null;
+}
+
+function evidenceBatch(evidence: OfficeEvidence[], offset: number, related: ReadonlySet<string>) {
+  if (evidence.length <= discoveryBatch) return evidence;
+  const primary = evidence.slice(offset, offset + discoveryBatch);
+  const primaryIds = new Set(primary.map(({ sourceId }) => sourceId));
+  const terms = new Set(
+    primary.flatMap((row) => row.title.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []),
+  );
+  const neighbours = evidence.flatMap((row) => {
+    if (primaryIds.has(row.sourceId)) return [];
+    const title = row.title.toLowerCase();
+    let score = related.has(row.sourceId) ? 10 : row.kind === 'calendar' ? 1 : 0;
+    for (const term of terms) if (term.length >= 2 && title.includes(term)) score++;
+    return score > 0 ? [{ row, score }] : [];
+  });
+  neighbours.sort((a, b) => b.score - a.score);
+  return [...primary, ...neighbours.slice(0, 6).map(({ row }) => row)];
+}
+
+// Keep the model's selected source indexes bound to exact visible blocks. Distribute
+// a UTF-8 budget across sources rather than let one very long original crowd the rest out.
+function packSources(evidence: OfficeEvidence[]) {
+  const out: Array<{ ref: OfficeEvidence; text: SourceInput }> = [];
+  let remaining = verificationBudget;
+  for (const ref of evidence) {
+    const metadata = {
+      kind: ref.kind,
+      title: ref.title.slice(0, 180),
+      event: ref.event,
+      observedAt: ref.observedAt,
+      modifiedAt: ref.modifiedAt,
+    };
+    const base = Buffer.byteLength(JSON.stringify(metadata)) + 32;
+    const share = Math.min(4600, Math.max(350, Math.floor(verificationBudget / evidence.length)));
+    if (remaining < base + 80) break;
+    const paragraphs: SourceInput['paragraphs'] = [];
+    let left = Math.max(80, Math.min(share, remaining) - base);
+    for (const block of ref.paragraphs) {
+      const id = block.id;
+      if (id.length > 360) continue;
+      let text = block.text.slice(0, Math.min(2600, left));
+      if (!text.trim()) continue;
+      let size = Buffer.byteLength(JSON.stringify({ id, text })) + 1;
+      if (size > left) {
+        text = text.slice(0, Math.max(0, Math.floor((text.length * (left - 25)) / size))).trimEnd();
+        size = Buffer.byteLength(JSON.stringify({ id, text })) + 1;
+      }
+      if (!text || size > left) break;
+      paragraphs.push({ id, text });
+      left -= size;
+      remaining -= size;
+      if (left < 80) break;
+    }
+    remaining -= base;
+    out.push({ ref, text: { ...metadata, paragraphs } });
+  }
+  return out;
+}
+
+type Packed = ReturnType<typeof packSources>;
+function citationsFor(decision: Judgement['decisions'][number], packed: Packed): Citation[] {
+  return decision.citations.map(({ source, paragraph, quote }) => {
+    const selected = packed[source];
+    if (
+      !selected?.text.paragraphs.some(
+        (block) => block.id === paragraph && block.text.includes(quote),
+      )
+    )
+      throw stateConflict('主动事项的引文无法在当前来源定位。');
+    const { sourceId, version, observedAt, modifiedAt, title, url } = selected.ref;
+    return { sourceId, version, observedAt, modifiedAt, title, url, paragraph, quote };
+  });
+}
+
+type Prior = {
+  matter: Matter;
+  previous: {
+    title: string;
+    summary: string;
+    waitingFor: string | null;
+    draft: string | null;
+  } | null;
+};
+async function priorMaterial(
+  deps: WorkerDeps,
+  settings: ServiceSettings,
+  matters: Matter[],
+  evidence: OfficeEvidence[],
+  activeReply: string | undefined,
+): Promise<Prior[]> {
+  const versions = new Set(
+    evidence.map(({ sourceId, version, permissionVersion }) =>
+      JSON.stringify([sourceId, version, permissionVersion]),
+    ),
+  );
+  // New versions can resolve a matter without reusing the old (now unauthorized)
+  // summary. The user can still address that item's stable ID and current sources.
+  return Promise.all(
+    matters.map(async (matter) => {
+      if (matter.status === 'stopped' || matter.consent_id !== settings.consent_id)
+        return { matter, previous: null };
+      const { refs, memory } = matter.result.snapshot;
+      if (
+        refs.some(
+          ({ sourceId, version, permissionVersion }) =>
+            !versions.has(JSON.stringify([sourceId, version, permissionVersion])),
+        )
+      )
+        return { matter, previous: null };
+      if (memory) {
+        try {
+          await deps.auth.live(settings.owner_id, { ...matter.result.snapshot, refs: [] });
+        } catch (error) {
+          if (
+            !(error instanceof ApplicationError) ||
+            !['FORBIDDEN', 'NOT_FOUND', 'STATE_CONFLICT'].includes(error.errorCode)
+          )
+            throw error;
+          return { matter, previous: null };
+        }
+      }
+      const { title, summary, waitingFor } = matter.result;
+      const draft =
+        settings.policy.draft && matter.id === activeReply && matter.draft_revision !== null
+          ? ((
+              await deps.pool.query<{ content: Buffer }>(
+                'SELECT content FROM proactive_drafts WHERE owner_id=$1 AND matter_id=$2 AND revision=$3',
+                [matter.owner_id, matter.id, matter.draft_revision],
+              )
+            ).rows[0]?.content
+              .toString('utf8')
+              .slice(0, 5000) ?? null)
+          : null;
+      return { matter, previous: { title, summary, waitingFor, draft } };
+    }),
+  );
+}
+
+function deadlineAndReview(
+  decision: Judgement['decisions'][number],
+  now: Date,
+  status: MatterStatus,
+) {
+  const date = decision.deadline ? new Date(decision.deadline) : null;
+  if (!['watching', 'open', 'waiting', 'todo'].includes(status))
+    return { deadline: date, review: null };
+  const requested = decision.reviewAt ? Date.parse(decision.reviewAt) : Infinity;
+  const deadline = date
+    ? Math.min(...dateLeads.map((lead) => +date - lead).filter((at) => at > +now))
+    : Infinity;
+  const when = Math.min(requested, deadline, +now + reviewHours * hour);
+  // Bad or overly optimistic timestamps cannot make an unresolved issue spin every tick.
+  return { deadline: date, review: new Date(Math.max(+now + 10 * minute, when)) };
+}
+
+function choice(
+  ordinary: ServiceSettings['policy']['ordinary'],
+  interruptWhen: string | undefined,
+  decision: Judgement['decisions'][number],
+  previous: Matter | undefined,
+): { visibility: Visibility; slot: 'morning' | 'evening' | null } {
+  if (decision.delivery === 'silent' || decision.action === 'watch')
+    return { visibility: 'silent', slot: null };
+  const override = previous?.result.ordinaryChoice;
+  if (
+    decision.delivery === 'timely' &&
+    (interruptWhen ? decision.meetsInterruptionPolicy === true : decision.affectsDeadline)
+  )
+    return { visibility: 'timely', slot: null };
+  if (override) return { visibility: 'brief', slot: override };
+  if (ordinary === 'silent') return { visibility: 'silent', slot: null };
+  if (!interruptWhen && decision.delivery === 'timely' && ordinary === 'timely')
+    return { visibility: 'timely', slot: null };
+  return { visibility: 'brief', slot: ordinary === 'morning' ? 'morning' : 'evening' };
+}
+
+async function publishDecisions(
+  deps: WorkerDeps,
+  client: PoolClient,
+  settings: ServiceSettings,
+  input: {
+    assessment: Judgement;
+    snapshot: Snapshot;
+    packed: Packed;
+    bots: PersonalBot[];
+    matters: Matter[];
+    replies: PendingReply[];
+  },
+) {
+  const { assessment, snapshot, packed, bots, matters, replies } = input;
+  const owner = settings.owner_id;
+  const now = new Date();
+  // A model cannot change a setting based on a passage in a document. It may
+  // interpret an authenticated current reply, with a frozen feedback receipt.
+  const seen = new Set<string>();
+  const identities = new Set<string>();
+  const handled = new Set<string>();
+  let ordinary = settings.policy.ordinary;
+  let interruptWhen = settings.policy.interruptWhen;
+  const preference = assessment.interruptionPreference;
+  if (
+    preference &&
+    !replies.some(
+      (reply) => reply.id === preference.replyId && reply.text.includes(preference.condition),
+    )
+  )
+    throw stateConflict('提醒偏好必须来自本次本人的原话。');
+  if (
+    assessment.decisions.some((decision) =>
+      decision.handledReplies?.some((id) =>
+        replies.some((reply) => reply.id === id && reply.matter_id === decision.matterId),
+      ),
+    )
+  ) {
+    ordinary = assessment.ordinaryPreference ?? ordinary;
+    interruptWhen = preference?.condition ?? interruptWhen;
+  }
+  const policyChanged =
+    ordinary !== settings.policy.ordinary || interruptWhen !== settings.policy.interruptWhen;
+  for (const decision of assessment.decisions) {
+    const citedCalendar = decision.citations
+      .map(({ source }) => packed[source]?.ref)
+      .find((row) => row?.kind === 'calendar');
+    const anchor =
+      citedCalendar?.sourceId ??
+      (decision.anchor === null
+        ? (packed[decision.citations[0]?.source ?? -1]?.ref.sourceId ?? 'account-memory')
+        : packed[decision.anchor]?.ref.sourceId);
+    if (!anchor || !bots.some((bot) => bot.id === decision.botId))
+      throw stateConflict('主动事项选择了未知资料或 Bot。');
+    let previous = decision.matterId
+      ? matters.find((row) => row.id === decision.matterId)
+      : matters.find((row) => row.anchor_source_id === anchor && row.matter_key === decision.key);
+    if (!previous && decision.matterId) throw stateConflict('主动事项引用了未知事项。');
+    if (!previous) {
+      // Also locks old stopped rows beyond the prompt window against resurrection.
+      previous = (
+        await client.query<Matter>(
+          'SELECT * FROM proactive_matters WHERE owner_id=$1 AND anchor_source_id=$2 AND matter_key=$3 FOR UPDATE',
+          [owner, anchor, decision.key],
+        )
+      ).rows[0];
+    }
+    if (previous?.status === 'stopped') continue;
+    const identity = JSON.stringify([
+      previous?.anchor_source_id ?? anchor,
+      previous?.matter_key ?? decision.key,
+    ]);
+    if (identities.has(identity)) continue;
+    identities.add(identity);
+    if (previous) seen.add(previous.id);
+    const addressed = replies.filter(
+      (reply) => reply.matter_id === previous?.id && decision.handledReplies?.includes(reply.id),
+    );
+    if (decision.action === 'stop' && previous)
+      await client.query(
+        `UPDATE proactive_feedback SET cancelled_at=clock_timestamp() WHERE owner_id=$1 AND matter_id=$2 AND processed_at IS NULL AND cancelled_at IS NULL AND NOT(id=ANY($3::uuid[]))`,
+        [owner, previous.id, addressed.map(({ id }) => id)],
+      );
+    if (
+      previous?.snooze_until &&
+      previous.snooze_until > now &&
+      !addressed.length &&
+      !['resolve', 'stop'].includes(decision.action)
+    )
+      continue;
+    if (decision.action === 'stop' && !addressed.length) throw stateConflict('停止需要本人回复。');
+    if (!previous && ['keep', 'resolve', 'stop'].includes(decision.action)) continue;
+    if (decision.action === 'keep') {
+      if (previous && ['watching', 'open', 'waiting', 'todo'].includes(previous.status)) {
+        const { review } = deadlineAndReview(decision, now, previous.status);
+        await client.query(
+          'UPDATE proactive_matters SET review_at=$3 WHERE owner_id=$1 AND id=$2',
+          [owner, previous.id, review],
+        );
+      }
+      for (const reply of addressed) handled.add(reply.id);
+      continue;
+    }
+    const citations = citationsFor(decision, packed);
+    if (
+      decision.action !== 'stop' &&
+      !citations.length &&
+      !snapshot.memory?.refs.length &&
+      !addressed.length
+    )
+      throw stateConflict('缺少可核验的主动事项依据。');
+    if (
+      decision.action === 'prepare' &&
+      decision.deadline &&
+      Date.parse(decision.deadline) <= +now
+    ) {
+      if (previous)
+        await client.query(
+          'UPDATE proactive_matters SET review_at=$3 WHERE owner_id=$1 AND id=$2',
+          [owner, previous.id, new Date(+now + reviewHours * hour)],
+        );
+      continue;
+    }
+    let status: MatterStatus =
+      decision.action === 'stop'
+        ? 'stopped'
+        : decision.action === 'resolve'
+          ? 'resolved'
+          : decision.action === 'watch'
+            ? 'watching'
+            : previous?.status === 'todo'
+              ? 'todo'
+              : decision.waitingFor
+                ? 'waiting'
+                : 'open';
+    if (
+      previous?.status === 'resolved' &&
+      status !== 'resolved' &&
+      !decision.material &&
+      !addressed.length
+    )
+      status = 'resolved';
+    const { deadline, review } = deadlineAndReview(decision, now, status);
+    const draft =
+      settings.policy.draft && decision.action === 'prepare' && status !== 'resolved'
+        ? decision.draft
+        : null;
+    const fingerprint = digest(
+      JSON.stringify([
+        decision.title,
+        decision.summary,
+        decision.waitingFor,
+        deadline,
+        draft,
+        status,
+      ]),
+    );
+    // Source revisions, deadline and follow-up state determine whether an
+    // effect is new. Rephrasing the same finding cannot buy another notification.
+    const facts = [
+      ...new Set(citations.map(({ sourceId, version }) => JSON.stringify([sourceId, version]))),
+    ].sort();
+    const effectBasis = digest(
+      JSON.stringify([
+        facts,
+        deadline,
+        status,
+        snapshot.memory?.refs,
+        addressed.map(({ id }) => id),
+      ]),
+    );
+    const material =
+      !previous ||
+      Boolean(addressed.length) ||
+      (decision.material && previous.result.effectBasis !== effectBasis);
+    const selected =
+      status === 'stopped' || status === 'resolved'
+        ? { visibility: 'silent' as const, slot: null }
+        : choice(ordinary, interruptWhen, decision, previous);
+    const newTimely =
+      selected.visibility === 'timely' && previous?.result.timelyBasis !== effectBasis;
+    const notify =
+      decision.action === 'prepare' &&
+      (selected.visibility === 'timely'
+        ? newTimely && (material || !previous?.result.timelyBasis)
+        : selected.visibility === 'brief' && material);
+    const result: Result = {
+      title: decision.title,
+      summary: decision.summary,
+      whyNow: decision.whyNow,
+      citations,
+      waitingFor: decision.waitingFor,
+      snapshot,
+      fingerprint,
+      effectBasis,
+      timelyBasis:
+        notify && selected.visibility === 'timely'
+          ? effectBasis
+          : (previous?.result.timelyBasis ?? null),
+      ordinaryChoice: previous?.result.ordinaryChoice ?? null,
+    };
+    const briefAt = selected.slot
+      ? !material && previous?.brief_at
+        ? previous.brief_at
+        : await nextBrief(client, owner, now, selected.slot, deps.time)
+      : null;
+    // A thread keeps the original Bot; a later model can recommend another Bot only
+    // before any real thread has been created. This keeps replies on the same matter.
+    const botId = previous?.conversation_id ? previous.bot_id : decision.botId;
+    let conversationId = previous?.conversation_id ?? null;
+    if (!conversationId && (notify || (selected.visibility === 'brief' && status !== 'watching')))
+      conversationId = await insertProactiveConversation(client, { ownerId: owner, botId });
+    const id = previous?.id ?? randomUUID();
+    const revision = (previous?.revision ?? 0) + 1;
+    const nextDraftRevision = draft
+      ? revision
+      : !['stopped', 'watching'].includes(status) &&
+          previous?.consent_id === settings.consent_id &&
+          previous.result.fingerprint === fingerprint
+        ? previous.draft_revision
+        : null;
+    if (previous) {
+      await client.query(
+        `UPDATE proactive_matters SET bot_id=$3,conversation_id=$4,status=$5,consent_id=$6,visibility=$7,brief_at=$8,review_at=$9,deadline_at=$10,
+           revision=$11,draft_revision=$12,result=$13,changed_at=clock_timestamp() WHERE owner_id=$1 AND id=$2`,
+        [
+          owner,
+          id,
+          botId,
+          conversationId,
+          status,
+          settings.consent_id,
+          selected.visibility,
+          briefAt,
+          review,
+          deadline,
+          revision,
+          nextDraftRevision,
+          result,
+        ],
+      );
+    } else {
+      await client.query(
+        `INSERT INTO proactive_matters(owner_id,id,bot_id,conversation_id,status,consent_id,visibility,brief_at,review_at,deadline_at,revision,draft_revision,result,anchor_source_id,matter_key)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+        [
+          owner,
+          id,
+          botId,
+          conversationId,
+          status,
+          settings.consent_id,
+          selected.visibility,
+          briefAt,
+          review,
+          deadline,
+          revision,
+          nextDraftRevision,
+          result,
+          anchor,
+          decision.key,
+        ],
+      );
+    }
+    if (draft) {
+      const bytes = Buffer.from(
+        `# ${decision.title}\n\n${draft}\n\n## 核对依据\n\n${citations.map((ref) => `- ${ref.title} · 版本 ${ref.version} · 段落 ${ref.paragraph}：${ref.quote}`).join('\n')}\n`,
+        'utf8',
+      );
+      if (bytes.length > 65536) throw stateConflict('私人草稿超出文件大小限制。');
+      await client.query(
+        'INSERT INTO proactive_drafts(owner_id,matter_id,revision,content,digest) VALUES($1,$2,$3,$4,$5)',
+        [owner, id, revision, bytes, createHash('sha256').update(bytes).digest()],
+      );
+    }
+    for (const reply of addressed) handled.add(reply.id);
+    if (conversationId && (addressed.length || (notify && selected.visibility === 'timely'))) {
+      // Do not cache protected source facts in general-purpose chat history. The
+      // matter panel re-authorizes source details and drafts at the time of reading.
+      await insertMessage(client, {
+        ownerId: owner,
+        conversationId,
+        role: 'assistant',
+        requestId: null,
+        content: addressed.length
+          ? '我已处理你对此事项的回复。可以在事项面板查看进展。'
+          : '我发现了一件值得现在查看的事项。依据和当前产物在本会话的事项面板。',
+      });
+    }
+    if (
+      notify &&
+      selected.visibility === 'timely' &&
+      settings.policy.channel === 'wechat' &&
+      settings.wechat_binding_id
+    )
+      await client.query(
+        'INSERT INTO proactive_deliveries(owner_id,matter_id,revision,binding_id,settings_revision) VALUES($1,$2,$3,$4,$5)',
+        [
+          owner,
+          id,
+          revision,
+          settings.wechat_binding_id,
+          settings.revision + Number(policyChanged),
+        ],
+      );
+  }
+  if (handled.size)
+    await client.query(
+      'UPDATE proactive_feedback SET processed_at=clock_timestamp() WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND processed_at IS NULL AND cancelled_at IS NULL',
+      [owner, [...handled]],
+    );
+  if (policyChanged) {
+    await client.query(
+      `UPDATE proactive_service_settings SET policy=$2,revision=revision+1,changed_at=clock_timestamp() WHERE owner_id=$1`,
+      [owner, { ...settings.policy, ordinary, interruptWhen }],
+    );
+  }
+  return seen;
+}
+
+async function assess(deps: WorkerDeps, settings: ServiceSettings) {
+  const { pool, office, auth } = deps;
+  const owner = settings.owner_id;
+  const expected = { revision: settings.revision, token: settings.lease_token };
+  await withTransaction(pool, (client) =>
+    auth.local(
+      client,
+      owner,
+      settings.consent_id,
+      {
+        refs: [],
+        memory: null,
+        binding: settings.binding,
+        botRevisions: [],
+        officeStamps: {},
+      },
+      expected,
+    ),
+  );
+  const { items } = await listPersonalBots(pool, owner);
+  const bots = items.filter((item) => !item.read_only).slice(0, 20);
+  if (!bots.length) {
+    await complete(pool, settings, null, null);
+    return;
+  }
+  const scope = { ownerId: owner, botId: bots[0]!.id, binding: settings.binding };
+  const memoryOverview = settings.policy.memory
+    ? await readSharedMemoryOverview(pool, scope, auth.memoryOffice)
+    : null;
+  if (memoryOverview?.status === 'partial') throw notReady('共享记忆暂时无法完整核验。');
+  const [document, calendarStamp] = await Promise.all([
+    settings.policy.document ? office.readSourceStamp(owner, 'document') : undefined,
+    settings.policy.calendar ? office.readSourceStamp(owner, 'calendar') : undefined,
+  ]);
+  if (document === 'unconfigured' || calendarStamp === 'unconfigured')
+    throw notReady('主动服务的飞书来源未配置。');
+  const officeStamps = {
+    ...(document !== undefined ? { document } : {}),
+    ...(calendarStamp !== undefined ? { calendar: calendarStamp } : {}),
+  };
+  const stamp = digest(
+    JSON.stringify([
+      officeStamps,
+      bots.map(({ id, revision }) => [id, revision]),
+      memoryOverview?.topics.map(({ id, revision }) => `${id}:${revision}`).sort(),
+    ]),
+  );
+  const trigger: Intent[] = [];
+  if (!settings.source_stamp) trigger.push('initial');
+  else if (settings.source_stamp !== stamp) trigger.push('changed');
+  if (settings.calendar_at && settings.calendar_at <= settings.clock) trigger.push('approaching');
+  const { rows: matters } = await pool.query<Matter>(
+    `SELECT m.* FROM proactive_matters m WHERE m.owner_id=$1 ORDER BY
+       EXISTS(SELECT 1 FROM proactive_feedback f WHERE f.owner_id=m.owner_id AND f.matter_id=m.id AND f.command='reply' AND f.processed_at IS NULL AND f.cancelled_at IS NULL) DESC,
+       (m.review_at<=clock_timestamp()) DESC NULLS LAST,(m.status IN ${liveStatuses}) DESC,m.changed_at DESC,m.id LIMIT ${matterLimit}`,
+    [owner],
+  );
+  const { rows: replies } = await pool.query<PendingReply>(
+    `SELECT f.id,f.matter_id,f.text FROM proactive_feedback f JOIN proactive_matters m ON (m.owner_id,m.id)=(f.owner_id,f.matter_id)
+      WHERE f.owner_id=$1 AND f.processed_at IS NULL AND f.cancelled_at IS NULL AND f.command='reply' AND m.status<>'stopped' AND f.consent_id=m.consent_id AND m.consent_id=$2
+      ORDER BY f.created_at,f.id LIMIT 1`,
+    [owner, settings.consent_id],
+  );
+  if (
+    replies.length ||
+    matters.some(
+      (row) =>
+        row.review_at &&
+        row.review_at <= settings.clock &&
+        ['watching', 'open', 'waiting', 'todo'].includes(row.status),
+    )
+  )
+    trigger.push('unresolved');
+  if (!trigger.length) {
+    await complete(pool, settings, stamp, settings.calendar_at);
+    return;
+  }
+  const { rows: acceptedReplies } = await pool.query<PendingReply>(
+    `SELECT f.id,f.matter_id,left(f.text,300) AS text FROM proactive_feedback f
+     JOIN proactive_matters m ON (m.owner_id,m.id)=(f.owner_id,f.matter_id)
+     WHERE f.owner_id=$1 AND f.command='reply' AND f.processed_at IS NOT NULL AND f.consent_id=$2
+       AND m.status IN ${liveStatuses} AND m.consent_id=$2 AND m.id=ANY($3::uuid[])
+     ORDER BY f.created_at DESC,f.id DESC LIMIT 6`,
+    [owner, settings.consent_id, matters.map(({ id }) => id)],
+  );
+  const [documents, calendar] = await Promise.all([
+    settings.policy.document ? office.listEvidence(owner, 'document') : [],
+    settings.policy.calendar ? office.listEvidence(owner, 'calendar') : [],
+  ]);
+  const evidence = [...documents, ...calendar].sort((a, b) => a.sourceId.localeCompare(b.sourceId));
+  const related = new Set<string>();
+  for (const row of matters)
+    if (
+      (row.review_at && row.review_at <= settings.clock) ||
+      replies.some((reply) => reply.matter_id === row.id)
+    )
+      for (const ref of row.result.snapshot.refs) related.add(ref.sourceId);
+  for (const event of calendar) {
+    if (!event.event) continue;
+    const until = Date.parse(event.event.startsAt) - +settings.clock;
+    if (until > 0 && until <= 48 * hour) related.add(event.sourceId);
+  }
+  const offset = settings.scan_stamp === stamp ? settings.scan_offset : 0;
+  const selectedEvidence = evidenceBatch(evidence, offset, related);
+  // Commit the cursor with the batch. An incomplete model scan never consumes
+  // the source stamp, and any newer source generation restarts the walk.
+  const partial =
+    trigger.some((reason) => reason === 'initial' || reason === 'changed') &&
+    offset + discoveryBatch < evidence.length
+      ? { stamp, offset: offset + discoveryBatch }
+      : undefined;
+  const calendarAt = futureCalendarAt(calendar, settings.clock);
+  const query = [
+    ...replies.map((row) => row.text),
+    ...selectedEvidence.map((row) => row.title),
+    ...bots.map((row) => row.config.role),
+  ]
+    .join(' ')
+    .slice(0, 1200);
+  const memory = memoryOverview?.topics.length
+    ? await readSharedMemory(pool, { ...scope, query }, auth.memoryOffice)
+    : null;
+  if (memory?.status === 'partial') throw notReady('共享记忆暂时无法完整核验。');
+  const packed = packSources(selectedEvidence);
+  const contextMatters = matters
+    .filter(
+      (row) =>
+        row.id === replies[0]?.matter_id ||
+        (row.review_at && row.review_at <= settings.clock) ||
+        selectedEvidence.some((item) => item.sourceId === row.anchor_source_id),
+    )
+    .slice(0, 6);
+  const materialRows = await priorMaterial(
+    deps,
+    settings,
+    contextMatters,
+    evidence,
+    replies[0]?.matter_id,
+  );
+  const byId = new Map(materialRows.map((row) => [row.matter.id, row.previous]));
+  const prior = matters.map((matter) => {
+    const previous = byId.get(matter.id);
+    return {
+      id: matter.id,
+      key: matter.matter_key,
+      anchor: packed.findIndex((item) => item.ref.sourceId === matter.anchor_source_id),
+      botId: matter.bot_id,
+      status: matter.status,
+      deadline: matter.deadline_at,
+      ...(previous
+        ? {
+            title: previous.title.slice(0, 80),
+            summary: previous.summary.slice(0, 180),
+            waitingFor: previous.waitingFor?.slice(0, 160),
+          }
+        : {}),
+    };
+  });
+  const previousDraft = materialRows.find(
+    ({ matter, previous }) =>
+      previous?.draft && replies.some((reply) => reply.matter_id === matter.id),
+  );
+  const uniqueRefs = new Map<string, Snapshot['refs'][number]>();
+  function addRefs(refs: Snapshot['refs']) {
+    for (const ref of refs)
+      uniqueRefs.set(JSON.stringify([ref.sourceId, ref.version, ref.permissionVersion]), ref);
+  }
+  addRefs(
+    packed.map(({ ref: { sourceId, version, permissionVersion, kind } }) => ({
+      sourceId,
+      version,
+      permissionVersion,
+      kind,
+    })),
+  );
+  const memoryRefs = new Map<string, { id: string; revision: number }>();
+  for (const { id, revision } of [...(memoryOverview?.topics ?? []), ...(memory?.entries ?? [])])
+    memoryRefs.set(id, { id, revision });
+  for (const { matter, previous } of materialRows) {
+    if (!previous) continue;
+    addRefs(matter.result.snapshot.refs);
+    for (const ref of matter.result.snapshot.memory?.refs ?? []) {
+      const current = memoryRefs.get(ref.id);
+      if (current && current.revision !== ref.revision)
+        throw stateConflict('共享记忆在判断期间已变更。');
+      memoryRefs.set(ref.id, ref);
+    }
+  }
+  const snapshot: Snapshot = {
+    refs: [...uniqueRefs.values()],
+    officeStamps,
+    memory: memoryRefs.size ? { botId: scope.botId, refs: [...memoryRefs.values()] } : null,
+    binding: settings.binding,
+    botRevisions: bots.map(({ id, revision }) => ({ id, revision })),
+  };
+  async function authorize(client: PoolClient) {
+    await auth.local(client, owner, settings.consent_id, snapshot, expected);
+    // Feedback writes invalidate this lease before they commit; the same lock
+    // above guards the pending and accepted reply texts throughout publication.
+    await auth.localSources(client, owner, snapshot, true);
+  }
+  const activeMaterial = packed.length || snapshot.memory || replies.length;
+  let assessment: Judgement = { decisions: [] };
+  if (activeMaterial) {
+    await auth.live(owner, snapshot);
+    const material = JSON.stringify({
+      triggers: trigger,
+      now: settings.clock.toISOString(),
+      privateDraftAllowed: settings.policy.draft,
+      ordinary: settings.policy.ordinary,
+      interruptWhen: settings.policy.interruptWhen,
+      bots: bots.map(({ id, config: { name, role, introduction, instructions } }) => ({
+        id,
+        name: name.slice(0, 60),
+        role: role.slice(0, 140),
+        introduction: introduction.slice(0, 60),
+        instructions: instructions.slice(0, 90),
+      })),
+      sources: packed.map((row) => row.text),
+      memoryTopics: memoryOverview?.topics ?? [],
+      relevantMemory: memory?.entries ?? [],
+      prior,
+      replies,
+      acceptedReplies,
+      currentDraft: previousDraft
+        ? { matterId: previousDraft.matter.id, body: previousDraft.previous?.draft }
+        : null,
+    });
+    const raw = await deps.infer(pool, {
+      ownerId: owner,
+      binding: settings.binding,
+      purpose: 'service',
+      system: judgementPrompt,
+      material,
+      authorize,
+    });
+    try {
+      assessment = judgement.parse(JSON.parse(raw));
+    } catch {
+      throw stateConflict('模型未返回可复核的主动事项判定。');
+    }
+    const drafts = settings.policy.draft
+      ? assessment.decisions.flatMap((decision, index) => {
+          if (!decision.draft || decision.action !== 'prepare') return [];
+          return [
+            {
+              index,
+              title: decision.title,
+              draft: decision.draft,
+              waitingFor: decision.waitingFor,
+              citations: citationsFor(decision, packed),
+              replies: [...replies, ...acceptedReplies]
+                .filter((entry) => entry.matter_id === decision.matterId)
+                .map(({ text }) => text),
+            },
+          ];
+        })
+      : [];
+    if (drafts.length) {
+      await auth.live(owner, snapshot);
+      const rawReview = await deps.infer(pool, {
+        ownerId: owner,
+        binding: settings.binding,
+        purpose: 'service',
+        system: draftReviewPrompt,
+        material: JSON.stringify({ drafts, relevantMemory: memory?.entries ?? [] }),
+        authorize,
+      });
+      try {
+        const { verified } = draftReview.parse(JSON.parse(rawReview));
+        if (
+          verified.length !== drafts.length ||
+          drafts.some(({ index }) => !verified.includes(index))
+        )
+          throw stateConflict();
+      } catch {
+        throw stateConflict('私人草稿未通过核对，未发布。');
+      }
+    }
+  }
+  // Live office or shared-memory changes between inference and publication win.
+  await auth.live(owner, snapshot);
+  await withTransaction(pool, async (client) => {
+    await authorize(client);
+    const seen = await publishDecisions(deps, client, settings, {
+      assessment,
+      snapshot,
+      packed,
+      bots,
+      matters,
+      replies,
+    });
+    const unhandledDue = matters
+      .filter(
+        (row) =>
+          row.review_at &&
+          row.review_at <= settings.clock &&
+          !seen.has(row.id) &&
+          ['watching', 'open', 'waiting', 'todo'].includes(row.status),
+      )
+      .map(({ id }) => id);
+    if (unhandledDue.length)
+      await client.query(
+        `UPDATE proactive_matters SET review_at=clock_timestamp()+interval '6 hours' WHERE owner_id=$1 AND id=ANY($2::uuid[])`,
+        [owner, unhandledDue],
+      );
+    await complete(client, settings, partial ? settings.source_stamp : stamp, calendarAt, partial);
+  });
+}
+
+export async function runAssessmentTick(deps: WorkerDeps): Promise<void> {
+  const rows = await claim(deps.pool);
+  await Promise.all(
+    rows.map(async (row) => {
+      try {
+        await assess(deps, row);
+      } catch (error) {
+        // Failed live checks, quota exhaustion and invalid model answers do not consume
+        // the source stamp, process any feedback, or mark existing matters resolved.
+        const delay =
+          error instanceof ApplicationError && error.errorCode === 'BUDGET_EXCEEDED' ? 900 : 180;
+        await deps.pool.query(
+          `UPDATE proactive_service_settings SET lease_token=NULL,lease_until=NULL,last_failure_at=clock_timestamp(),
+          probe_at=clock_timestamp()+make_interval(secs=>$3) WHERE owner_id=$1 AND lease_token=$2`,
+          [row.owner_id, row.lease_token, delay],
+        );
+      }
+    }),
+  );
+}

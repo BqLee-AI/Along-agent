@@ -6,6 +6,7 @@ import type { PageQuery } from '@/shared/session/navigation';
 import { loadTodayWorkspace } from '../model/brief-server';
 import { BriefSections } from './brief-sections';
 import { BriefLoading } from './today-workspace-loading-screen';
+import { ProactiveBrief } from '@/features/proactive-service/view/proactive-brief';
 
 export function TodayWorkspaceScreen({ query }: { query: PageQuery }) {
   const workspace = loadTodayWorkspace(query);
@@ -28,6 +29,7 @@ export function TodayWorkspaceScreen({ query }: { query: PageQuery }) {
           <BriefSections workspace={workspace} />
         </Suspense>
       </section>
+      <ProactiveBrief />
     </div>
   );
 }
