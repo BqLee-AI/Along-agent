@@ -401,6 +401,8 @@ async function publishDecisions(
   let handled = false;
   const policyChanged =
     ordinary !== settings.policy.ordinary || interruptWhen !== settings.policy.interruptWhen;
+  if (!reply && decisions.length && decisions.every(({ decision }) => decision.action === 'stop'))
+    throw stateConflict('停止需要本人回复。');
   for (const { decision, citations, anchor, key, botId: selectedBotId, target } of decisions) {
     const audit = input.audit && {
       action: decision.action,
@@ -409,6 +411,12 @@ async function publishDecisions(
       citedSources: new Set(citations.map(({ sourceId }) => sourceId)).size,
     };
     if (audit) input.audit?.push(audit);
+    // Only owner feedback can stop a matter. Discard a discovery stop before
+    // deduplication so it cannot suppress a valid update for the same thread.
+    if (!reply && decision.action === 'stop') {
+      if (audit) audit.outcome = 'owner_reply_required';
+      continue;
+    }
     let previous = target;
     if (!previous) {
       // Also locks old stopped rows beyond the prompt window against resurrection.
@@ -428,8 +436,7 @@ async function publishDecisions(
     identities.add(identity);
     if (previous) seen.add(previous.id);
     const addressed = reply?.receipt;
-    if (decision.action === 'stop') {
-      if (!addressed) throw stateConflict('停止需要本人回复。');
+    if (addressed && decision.action === 'stop') {
       await client.query(
         `UPDATE proactive_feedback SET cancelled_at=clock_timestamp() WHERE owner_id=$1 AND matter_id=$2 AND processed_at IS NULL AND cancelled_at IS NULL AND id<>$3`,
         [owner, addressed.matter_id, addressed.id],

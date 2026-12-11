@@ -99,7 +99,7 @@ withDatabase('proactive service', () => {
           expect(
             material.drafts[0]?.citations.map((item: { quote: string }) => item.quote),
           ).toEqual(['需要两份副本。', '需要三份副本。']);
-          return '{"verified":[0]}';
+          return JSON.stringify({ verified: [material.drafts[0].index] });
         }
         calls++;
         expect(material.triggers).toContain('initial');
@@ -109,6 +109,23 @@ withDatabase('proactive service', () => {
         ]);
         return JSON.stringify({
           decisions: [
+            {
+              key: 'copies',
+              anchor: 0,
+              botId: bot,
+              action: 'stop',
+              title: '停止核对申请书',
+              whyNow: '',
+              summary: '',
+              delivery: 'silent',
+              affectsDeadline: false,
+              material: false,
+              deadline: null,
+              reviewAt: null,
+              waitingFor: null,
+              draft: null,
+              citations: [{ source: 0, paragraph: 0 }],
+            },
             {
               key: 'copies',
               anchor: 0,
