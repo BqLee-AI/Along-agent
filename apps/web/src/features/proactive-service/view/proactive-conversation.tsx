@@ -220,8 +220,7 @@ function MatterConversation({
                     <strong>{citation.title}</strong>
                   )}
                   <p className="text-xs text-muted-foreground">
-                    版本 {citation.version} · 段落 {citation.paragraph} ·{' '}
-                    {citation.modifiedAt ? '资料更新时间' : '观察时间'}{' '}
+                    版本 {citation.version} · {citation.modifiedAt ? '更新时间' : '查看时间'}{' '}
                     {citation.modifiedAt ?? citation.observedAt}
                   </p>
                   <blockquote className="my-1 border-s-2 border-border ps-3">
@@ -263,60 +262,62 @@ function MatterConversation({
               value={text}
               onChange={(event) => setText(event.currentTarget.value)}
             />
-            <p className="text-xs text-muted-foreground">
-              可以直接订正草稿、说明哪些部分仍需等待，或调整以后提醒的时机。
-            </p>
             <button type="submit" className={control} disabled={busy || !text.trim()}>
               提交回复
             </button>
           </form>
-          <div className="flex flex-wrap gap-2">
-            {actions.map(([command, label]) => (
-              <button
-                key={command}
-                type="button"
-                className={control}
-                disabled={busy}
-                onClick={() => {
-                  if (command === 'stop') {
-                    setConfirmStop(true);
-                    return;
-                  }
-                  void record(
-                    failed?.command === command ? failed : { id: crypto.randomUUID(), command },
-                  );
-                }}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          {confirmStop && (
-            <div className="space-y-2 rounded-control border border-border p-3">
-              <p className="text-sm">
-                停止后，不会继续检查这件事，也不会再投递；其他事项不受影响。
-              </p>
-              <div className="flex flex-wrap gap-2">
+          <details>
+            <summary className="min-h-11 cursor-pointer py-3 text-sm text-muted-foreground">
+              更多操作
+            </summary>
+            <div className="flex flex-wrap gap-2">
+              {actions.map(([command, label]) => (
                 <button
+                  key={command}
                   type="button"
                   className={control}
                   disabled={busy}
                   onClick={() => {
+                    if (command === 'stop') {
+                      setConfirmStop(true);
+                      return;
+                    }
                     void record(
-                      failed?.command === 'stop'
-                        ? failed
-                        : { id: crypto.randomUUID(), command: 'stop' },
+                      failed?.command === command ? failed : { id: crypto.randomUUID(), command },
                     );
                   }}
                 >
-                  确认停止
+                  {label}
                 </button>
-                <button type="button" className={control} onClick={() => setConfirmStop(false)}>
-                  返回
-                </button>
-              </div>
+              ))}
             </div>
-          )}
+            {confirmStop && (
+              <div className="space-y-2 rounded-control border border-border p-3">
+                <p className="text-sm">
+                  停止后，不会继续检查这件事，也不会再投递；其他事项不受影响。
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    className={control}
+                    disabled={busy}
+                    onClick={() => {
+                      void record(
+                        failed?.command === 'stop'
+                          ? failed
+                          : { id: crypto.randomUUID(), command: 'stop' },
+                      );
+                    }}
+                  >
+                    确认停止
+                  </button>
+                  <button type="button" className={control} onClick={() => setConfirmStop(false)}>
+                    返回
+                  </button>
+                </div>
+              </div>
+            )}
+          </details>
         </>
       )}
       {feedbackError && (

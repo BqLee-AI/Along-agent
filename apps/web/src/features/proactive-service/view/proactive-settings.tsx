@@ -8,32 +8,32 @@ import {
 } from '../model/proactive-service';
 
 const statuses = {
-  off: '未启用',
-  waiting: '等待首次核对',
-  ready: '已完成至少一轮核对',
-  reapprove: '模型已变更，需要重新确认',
-  retrying: '暂未完成最近的核对；保留既有进展',
+  off: '已关闭',
+  waiting: '已开启，正在查看资料',
+  ready: '已开启',
+  reapprove: '使用的模型已更换，请查看后重新保存',
+  retrying: '暂时无法检查变化，稍后会重试',
 } satisfies Record<ProactiveSettingsView['status'], string>;
 const scopes = [
   {
     key: 'document',
-    title: '本人已授权的飞书文档',
-    note: '比较所选知识空间或云盘目录内的现行材料。',
+    title: '飞书文档',
+    note: '只查看你选过的文件夹和知识空间。',
   },
   {
     key: 'calendar',
-    title: '本人独立授权的飞书日历',
-    note: '在真实日期临近时重新判断；不修改日程。',
+    title: '飞书日历',
+    note: '查看近期日程，提前提醒你做准备。',
   },
   {
     key: 'memory',
-    title: '账号共享记忆',
-    note: '使用所选模型可见的职责和偏好，包括由已授权资料支持的共享认识。',
+    title: '我的记忆',
+    note: '参考你已分享的分工和偏好。',
   },
   {
     key: 'draft',
-    title: '允许生成 Along 私人草稿',
-    note: '只为本人保存可下载的 Markdown 文件，不编辑原件、不替本人对外发送。',
+    title: '为我准备私人草稿',
+    note: '草稿只有你能查看，原文件保持原样。',
   },
 ] as const;
 
@@ -97,10 +97,10 @@ export function ProactiveSettings() {
     >
       <header>
         <h2 id="proactive-settings-title" className="text-lg font-semibold">
-          主动服务
+          主动提醒
         </h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          关闭页面后，沿用本人授权核对资料变化、临近日期和未结事项。
+          日程或资料有变化时，Along 会帮你留意需要跟进的事。
         </p>
       </header>
       {loading && (
@@ -130,7 +130,7 @@ export function ProactiveSettings() {
         <form onSubmit={submit} className="space-y-4">
           <p role="status" className="text-sm text-muted-foreground">
             {saved ? '已保存。' : ''}
-            {statuses[summary.status]}
+            {policy.enabled === summary.policy.enabled ? statuses[summary.status] : '等待保存'}
           </p>
           <fieldset disabled={saving} className="space-y-4">
             <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm font-medium">
@@ -139,100 +139,130 @@ export function ProactiveSettings() {
                 checked={policy.enabled}
                 onChange={(event) => set('enabled', event.currentTarget.checked)}
               />{' '}
-              启用后台主动服务
+              开启主动提醒
             </label>
-            <div className="space-y-1 rounded-control border border-border px-3 py-2">
-              <h3 className="text-sm font-medium">授权范围</h3>
-              {scopes.map(({ key, title, note }) => (
-                <label
-                  key={key}
-                  className="flex min-h-11 cursor-pointer items-center gap-3 py-1.5 text-sm"
-                >
-                  <input
-                    type="checkbox"
-                    checked={policy[key]}
-                    onChange={(event) => set(key, event.currentTarget.checked)}
-                  />
-                  <span className="min-w-0">
-                    <span className="block">{title}</span>
-                    <span className="block text-xs text-muted-foreground">{note}</span>
-                  </span>
-                </label>
-              ))}
-            </div>
-            <p className="text-sm text-muted-foreground">
-              {summary.availableDestination ? (
-                <>
-                  保存并启用即授权以上资料和此类事项的本人回复发送给模型{' '}
-                  <strong className="font-medium text-foreground">
-                    {summary.availableDestination.model_id}
-                  </strong>
-                  。供应商 {summary.availableDestination.provider_id}，版本{' '}
-                  {summary.availableDestination.version_id}。
-                </>
-              ) : (
-                '请先在账号共享记忆设置中批准准确的模型目的地。未批准时不会调用模型。'
-              )}
-            </p>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="space-y-1 text-sm">
-                普通事项
-                <select
-                  className="block min-h-11 w-full rounded-control border border-border bg-background px-3"
-                  value={policy.ordinary}
-                  onChange={(event) =>
-                    set('ordinary', event.currentTarget.value as ProactivePolicy['ordinary'])
-                  }
-                >
-                  <option value="timely">仅有实际帮助时及时提示</option>
-                  <option value="morning">放入早报（本人时区 08:00）</option>
-                  <option value="evening">放入晚报（本人时区 18:00）</option>
-                  <option value="silent">不提醒普通事项</option>
-                </select>
-              </label>
-              <label className="space-y-1 text-sm">
-                及时提醒
-                <select
-                  className="block min-h-11 w-full rounded-control border border-border bg-background px-3"
-                  value={policy.channel}
-                  onChange={(event) =>
-                    set('channel', event.currentTarget.value as ProactivePolicy['channel'])
-                  }
-                >
-                  <option value="along">Along 会话</option>
-                  <option
-                    value="wechat"
-                    disabled={!summary.wechatAvailable && policy.channel !== 'wechat'}
-                  >
-                    Along 会话及本人微信
-                  </option>
-                </select>
-              </label>
-            </div>
-            <label className="block space-y-1 text-sm">
-              仅在这些情况下及时提醒（可选）
-              <input
-                className="block min-h-11 w-full rounded-control border border-border bg-background px-3"
-                maxLength={240}
-                value={policy.interruptWhen ?? ''}
-                onChange={(event) => set('interruptWhen', event.currentTarget.value)}
-              />
-            </label>
-            <p className="text-xs text-muted-foreground">
-              微信只发送会话入口。未设条件时，确有日期风险的事项仍可及时提示。
-            </p>
-            <button
-              type="submit"
-              disabled={
-                saving ||
-                (policy.enabled &&
-                  (!summary.availableDestination ||
-                    (policy.channel === 'wechat' && !summary.wechatAvailable)))
-              }
-              className="along-control min-h-11 rounded-control border border-border px-4 text-sm font-medium disabled:opacity-50"
-            >
-              {saving ? '正在保存…' : '保存授权与偏好'}
-            </button>
+            {policy.enabled && (
+              <>
+                <div className="space-y-1 rounded-control border border-border px-3 py-2">
+                  <h3 className="text-sm font-medium">允许 Along 使用</h3>
+                  {scopes.map(({ key, title, note }) => (
+                    <label
+                      key={key}
+                      className="flex min-h-11 cursor-pointer items-center gap-3 py-1.5 text-sm"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={policy[key]}
+                        onChange={(event) => set(key, event.currentTarget.checked)}
+                      />
+                      <span className="min-w-0">
+                        <span className="block">{title}</span>
+                        <span className="block text-xs text-muted-foreground">{note}</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                <div className="text-sm text-muted-foreground">
+                  {summary.availableDestination ? (
+                    <>
+                      开启后，选中的资料和你对提醒的回复会发送给{' '}
+                      <strong className="font-medium text-foreground">
+                        {summary.availableDestination.model_id}
+                      </strong>{' '}
+                      处理。
+                      <span className="block text-xs">你可以随时关闭提醒。</span>
+                    </>
+                  ) : (
+                    '请先在记忆设置中选择并授权一个模型。'
+                  )}
+                  {summary.availableDestination && (
+                    <details>
+                      <summary className="cursor-pointer py-2 text-sm">模型授权详情</summary>
+                      <p className="text-xs">
+                        供应商 {summary.availableDestination.provider_id} · 版本{' '}
+                        {summary.availableDestination.version_id}
+                      </p>
+                    </details>
+                  )}
+                </div>
+                <details className="rounded-control border border-border px-3">
+                  <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">
+                    提醒时间与渠道
+                  </summary>
+                  <div className="space-y-3 pb-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <label className="space-y-1 text-sm">
+                        普通事项
+                        <select
+                          className="block min-h-11 w-full rounded-control border border-border bg-background px-3"
+                          value={policy.ordinary}
+                          onChange={(event) =>
+                            set(
+                              'ordinary',
+                              event.currentTarget.value as ProactivePolicy['ordinary'],
+                            )
+                          }
+                        >
+                          <option value="timely">仅有实际帮助时及时提示</option>
+                          <option value="morning">放入早报（本人时区 08:00）</option>
+                          <option value="evening">放入晚报（本人时区 18:00）</option>
+                          <option value="silent">不提醒普通事项</option>
+                        </select>
+                      </label>
+                      <label className="space-y-1 text-sm">
+                        及时提醒
+                        <select
+                          className="block min-h-11 w-full rounded-control border border-border bg-background px-3"
+                          value={policy.channel}
+                          onChange={(event) =>
+                            set('channel', event.currentTarget.value as ProactivePolicy['channel'])
+                          }
+                        >
+                          <option value="along">Along 会话</option>
+                          <option
+                            value="wechat"
+                            disabled={!summary.wechatAvailable && policy.channel !== 'wechat'}
+                          >
+                            Along 会话及本人微信
+                          </option>
+                        </select>
+                      </label>
+                    </div>
+                    <label className="block space-y-1 text-sm">
+                      仅在这些情况下及时提醒（可选）
+                      <input
+                        className="block min-h-11 w-full rounded-control border border-border bg-background px-3"
+                        maxLength={240}
+                        value={policy.interruptWhen ?? ''}
+                        onChange={(event) => set('interruptWhen', event.currentTarget.value)}
+                      />
+                    </label>
+                    <p className="text-xs text-muted-foreground">
+                      微信只发送会话入口。未设条件时，确有日期风险的事项仍可及时提示。
+                    </p>
+                  </div>
+                </details>
+              </>
+            )}
+            {policy.enabled && policy.channel === 'wechat' && !summary.wechatAvailable && (
+              <p role="alert" className="text-sm text-destructive">
+                微信未连接，请在「提醒时间与渠道」选择 Along 会话。
+              </p>
+            )}
+            {(policy.enabled || summary.policy.enabled) && (
+              <button
+                type="submit"
+                disabled={
+                  saving ||
+                  (policy.enabled &&
+                    (!summary.availableDestination ||
+                      (policy.channel === 'wechat' && !summary.wechatAvailable)))
+                }
+                className="along-control min-h-11 rounded-control border border-border px-4 text-sm font-medium disabled:opacity-50"
+              >
+                {saving ? '正在保存…' : policy.enabled ? '保存提醒设置' : '关闭提醒'}
+              </button>
+            )}
           </fieldset>
         </form>
       )}
