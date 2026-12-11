@@ -5,7 +5,9 @@ import {
   type ProactiveServiceOptions,
 } from '../../src/features/proactive-service/public.js';
 import type { OfficeEvidence } from '../../src/features/office-connectors/public.js';
-import { ApplicationError } from '../../src/platform/errors.js';
+import { authorization } from '../../src/features/proactive-service/store.js';
+import { runAssessmentTick } from '../../src/features/proactive-service/worker.js';
+import { ApplicationError, notReady } from '../../src/platform/errors.js';
 import {
   createIntegrationDatabase,
   databaseUrl,
@@ -246,28 +248,25 @@ withDatabase('proactive service', () => {
           : sources.documents.find(({ sourceId }) => sourceId === ref.sourceId);
       return item?.version === ref.version && item.permissionVersion === ref.permissionVersion;
     };
+    const office: Parameters<typeof createProactiveService>[1] = {
+      readSourceStamp: async (_owner, kind) =>
+        kind === 'calendar' ? calendarStamp() : documentStamp(),
+      verifyLocalSourceStamps: async (_client, _owner, expected) =>
+        expected.document === documentStamp() && expected.calendar === calendarStamp(),
+      listEvidence: async (_owner, kind) =>
+        kind === 'calendar' ? (sources.calendarVisible ? [event] : []) : sources.documents,
+      verifyEvidence: async (_owner, ref) => (evidenceMatches(ref) ? 'eligible' : 'ineligible'),
+      verifyLocalEvidence: async (_client, _owner, refs) => refs.every(evidenceMatches),
+    };
     async function start(infer: NonNullable<ProactiveServiceOptions['infer']>) {
-      const service = createProactiveService(
-        db.pool,
-        {
-          readSourceStamp: async (_owner, kind) =>
-            kind === 'calendar' ? calendarStamp() : documentStamp(),
-          verifyLocalSourceStamps: async (_client, _owner, expected) =>
-            expected.document === documentStamp() && expected.calendar === calendarStamp(),
-          listEvidence: async (_owner, kind) =>
-            kind === 'calendar' ? (sources.calendarVisible ? [event] : []) : sources.documents,
-          verifyEvidence: async (_owner, ref) => (evidenceMatches(ref) ? 'eligible' : 'ineligible'),
-          verifyLocalEvidence: async (_client, _owner, refs) => refs.every(evidenceMatches),
+      const service = createProactiveService(db.pool, office, {
+        readBinding: async () => provider,
+        infer,
+        send: async (_auth, _owner, _binding, _recipient, text) => {
+          deliveries.push(text);
+          return { status: 'unknown' };
         },
-        {
-          readBinding: async () => provider,
-          infer,
-          send: async (_auth, _owner, _binding, _recipient, text) => {
-            deliveries.push(text);
-            return { status: 'unknown' };
-          },
-        },
-      );
+      });
       await service.saveSettings(actor, {
         destination: provider,
         policy: {
@@ -331,6 +330,8 @@ withDatabase('proactive service', () => {
       readMatters,
       readCheckpoint,
       sources,
+      office,
+      provider,
     };
   }
 
@@ -781,5 +782,96 @@ withDatabase('proactive service', () => {
     expect(await service.readConversation(actor, distinct.conversation_id!)).toMatchObject({
       summary: '核对每个封箱的标签。',
     });
+  });
+  it('publishes fresh evidence on the same matter when its old frozen memory cannot be verified', async () => {
+    const { actor, bot, doc, deadline, office, provider, readMatters, sources, start, wake } =
+      await seedShipment();
+    const oldTitle = '仅用于旧事项的标题';
+    const oldDraft = '仅用于旧事项且不该进入新推理的草稿';
+    const decision = {
+      key: 'shipment',
+      anchor: 0,
+      botId: bot,
+      action: 'prepare',
+      title: oldTitle,
+      whyNow: '确认交接',
+      summary: '旧的计划',
+      delivery: 'brief',
+      affectsDeadline: false,
+      material: true,
+      deadline,
+      reviewAt: null,
+      waitingFor: '等待承运方回单',
+      draft: oldDraft,
+      citations: [{ source: 1, paragraph: 0 }],
+    };
+    const service = await start(async (_pool, input) =>
+      JSON.parse(input.material).drafts
+        ? '{"verified":[0]}'
+        : JSON.stringify({ decisions: [decision] }),
+    );
+    await service.tick();
+    const [original] = await readMatters();
+    const frozen = { botId: bot, refs: [{ id: randomUUID(), revision: 1 }] };
+    await db.pool.query(
+      `UPDATE proactive_matters SET result=jsonb_set(result,'{snapshot,memory}',$3::jsonb) WHERE owner_id=$1 AND id=$2`,
+      [actor.ownerId, original!.id, JSON.stringify(frozen)],
+    );
+    sources.documents = [
+      doc,
+      {
+        ...doc,
+        sourceId: 'written-receipt',
+        title: '承运方回单',
+        paragraphs: [{ id: 'approved', text: '承运方已完成交接，实物已接收。' }],
+      },
+    ];
+    await wake();
+    const auth = authorization(db.pool, office, async () => provider);
+    const verify = auth.live;
+    await runAssessmentTick({
+      pool: db.pool,
+      office,
+      auth: {
+        ...auth,
+        live: async (owner, snapshot) => {
+          if (snapshot.memory?.refs.some(({ id }) => id === frozen.refs[0]!.id))
+            throw notReady('Frozen memory temporarily unavailable');
+          await verify(owner, snapshot);
+        },
+      },
+      infer: async (_pool, input) => {
+        expect(input.material).not.toContain(oldTitle);
+        expect(input.material).not.toContain(oldDraft);
+        expect(input.material).not.toContain('旧的计划');
+        const material = JSON.parse(input.material);
+        const old = material.prior[0];
+        return JSON.stringify({
+          decisions: [
+            {
+              ...decision,
+              priorIndex: old.priorIndex,
+              action: 'resolve',
+              title: '交接已完成',
+              summary: '承运方已完成交接，实物已接收。',
+              waitingFor: null,
+              draft: null,
+              citations: [{ source: 2, paragraph: 0 }],
+            },
+          ],
+        });
+      },
+    });
+    expect(await readMatters()).toEqual([{ ...original!, draft_revision: null }]);
+    expect(await service.readConversation(actor, original!.conversation_id!)).toMatchObject({
+      id: original!.id,
+      status: 'resolved',
+      availability: 'available',
+      waitingFor: null,
+      citations: [{ paragraph: 'approved', quote: '承运方已完成交接，实物已接收。' }],
+    });
+    await expect(
+      service.download(actor, original!.id, original!.draft_revision!),
+    ).rejects.toThrow();
   });
 });

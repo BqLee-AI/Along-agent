@@ -308,7 +308,7 @@ async function priorMaterial(
         } catch (error) {
           if (
             !(error instanceof ApplicationError) ||
-            !['FORBIDDEN', 'NOT_FOUND', 'STATE_CONFLICT'].includes(error.errorCode)
+            !['FORBIDDEN', 'NOT_FOUND', 'NOT_READY', 'STATE_CONFLICT'].includes(error.errorCode)
           )
             throw error;
           return { matter, previous: null };
@@ -372,6 +372,13 @@ function choice(
   return { visibility: 'brief', slot: ordinary === 'morning' ? 'morning' : 'evening' };
 }
 
+type DecisionAudit = {
+  action: string;
+  delivery: Visibility;
+  outcome: string;
+  citedSources: number;
+};
+
 async function publishDecisions(
   deps: WorkerDeps,
   client: PoolClient,
@@ -382,6 +389,7 @@ async function publishDecisions(
     interruptWhen: string | undefined;
     snapshot: Snapshot;
     reply?: ReplyWork;
+    audit?: DecisionAudit[];
   },
 ) {
   const { decisions, ordinary, interruptWhen, snapshot, reply } = input;
@@ -393,6 +401,13 @@ async function publishDecisions(
   const policyChanged =
     ordinary !== settings.policy.ordinary || interruptWhen !== settings.policy.interruptWhen;
   for (const { decision, citations, anchor, key, botId: selectedBotId, target } of decisions) {
+    const audit = input.audit && {
+      action: decision.action,
+      delivery: decision.delivery,
+      outcome: 'skipped',
+      citedSources: new Set(citations.map(({ sourceId }) => sourceId)).size,
+    };
+    if (audit) input.audit?.push(audit);
     let previous = target;
     if (!previous) {
       // Also locks old stopped rows beyond the prompt window against resurrection.
@@ -428,6 +443,7 @@ async function publishDecisions(
       continue;
     if (!previous && ['keep', 'resolve'].includes(decision.action)) continue;
     if (decision.action === 'keep') {
+      if (audit) audit.outcome = 'kept';
       if (previous && ['watching', 'open', 'waiting', 'todo'].includes(previous.status)) {
         const { review } = deadlineAndReview(decision, now, previous.status);
         await client.query(
@@ -451,6 +467,7 @@ async function publishDecisions(
       decision.deadline &&
       Date.parse(decision.deadline) <= +now
     ) {
+      if (audit) audit.outcome = 'past_deadline';
       if (previous)
         await client.query(
           'UPDATE proactive_matters SET review_at=$3 WHERE owner_id=$1 AND id=$2',
@@ -541,6 +558,7 @@ async function publishDecisions(
         ? previous.brief_at
         : await nextBrief(client, owner, now, selected.slot, deps.time)
       : null;
+    if (audit) audit.outcome = briefAt ? 'brief_scheduled' : selected.visibility;
     // A thread keeps the original Bot; a later model can recommend another Bot only
     // before any real thread has been created. This keeps replies on the same matter.
     const botId = previous?.conversation_id ? previous.bot_id : selectedBotId;
@@ -872,6 +890,7 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
     reply?.target.id,
     trigger.includes('changed'),
   );
+  const sourcesChanged = trigger.includes('changed');
   const byId = new Map(materialRows.map((row) => [row.matter.id, row.previous]));
   const prior = (reply ? [reply.target] : matters).map((matter, priorIndex) => {
     const previous = byId.get(matter.id);
@@ -881,6 +900,21 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
       sources: packed.flatMap(({ ref }, index) =>
         matter.result.citations.some(({ sourceId }) => sourceId === ref.sourceId) ? [index] : [],
       ),
+      ...(sourcesChanged && !reply
+        ? {
+            newSources: packed.flatMap(({ ref }, index) =>
+              matter.result.snapshot.refs.some(
+                (old) =>
+                  old.sourceId === ref.sourceId &&
+                  old.version === ref.version &&
+                  old.permissionVersion === ref.permissionVersion,
+              )
+                ? []
+                : [index],
+            ),
+            hasConversation: matter.conversation_id !== null,
+          }
+        : {}),
       status: matter.status,
       deadline: matter.deadline_at,
       ...(previous
@@ -1123,6 +1157,7 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
   }
   // Live office or shared-memory changes between inference and publication win.
   await auth.live(owner, snapshot);
+  const audit: DecisionAudit[] | undefined = sourcesChanged && !reply ? [] : undefined;
   await withTransaction(pool, async (client) => {
     await authorize(client);
     let seen: Set<string> | undefined;
@@ -1134,6 +1169,7 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
         interruptWhen,
         snapshot,
         reply,
+        audit,
       });
     // This pass only judged the reply. Leave the scan and calendar checkpoints
     // for discovery even if the evidence changed while the reply was pending.
@@ -1166,6 +1202,15 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
       );
     await complete(client, settings, partial ? settings.source_stamp : stamp, calendarAt, partial);
   });
+  if (audit)
+    console.info('proactive changed scan committed', {
+      sources: packed.length,
+      paragraphs: packed.reduce((count, source) => count + source.text.paragraphs.length, 0),
+      prior: prior.length,
+      currentPrior: materialRows.filter(({ previous }) => previous).length,
+      acceptedReplies: acceptedReplies.length,
+      results: audit,
+    });
 }
 
 export async function runAssessmentTick(deps: WorkerDeps): Promise<void> {
