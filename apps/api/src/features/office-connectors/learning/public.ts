@@ -13,7 +13,15 @@ import {
   type Purpose,
   type Transport,
 } from './feishu.js';
-import { grants, requireConfig, type GrantState, type OAuthResult, type Viewer } from './grants.js';
+import {
+  grants,
+  requireConfig,
+  type DeviceCheck,
+  type DeviceStart,
+  type GrantState,
+  type OAuthResult,
+  type Viewer,
+} from './grants.js';
 import {
   calendarWindow,
   eventVersion,
@@ -70,6 +78,8 @@ export interface OfficeLearning {
     code: string | null,
     rejected: boolean,
   ): Promise<OAuthResult>;
+  startDevice(viewer: Viewer, purpose: Purpose): Promise<DeviceStart>;
+  checkDevice(viewer: Viewer, attemptId: string): Promise<DeviceCheck>;
   disconnect(viewer: Viewer, purpose: Purpose): Promise<{ upstreamRevoked: boolean | null }>;
   browse(viewer: Viewer, kind: Folder, parent?: string, page?: string): Promise<RootPage>;
   addRoot(viewer: Viewer, selection: string): Promise<void>;
@@ -340,6 +350,13 @@ export function createOfficeLearning(
     },
     async finish(viewer, state, code, rejected) {
       return bindings ? bindings.finish(viewer, state, code, rejected) : 'temporary_failure';
+    },
+    async startDevice(viewer, purpose) {
+      if (!bindings) throw notReady('Feishu learning is not configured');
+      return bindings.startDevice(viewer, purpose);
+    },
+    async checkDevice(viewer, attemptId) {
+      return bindings ? bindings.checkDevice(viewer, attemptId) : { status: 'temporary_failure' };
     },
     async disconnect(viewer, purpose) {
       if (bindings) return bindings.disconnect(viewer, purpose);

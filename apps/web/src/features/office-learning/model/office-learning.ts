@@ -48,6 +48,35 @@ const authorization = z.object({
     );
   }),
 });
+const deviceAttempt = z.object({
+  attemptId: z.string().uuid(),
+  verificationUrl: z.string().refine((value) => {
+    const url = URL.parse(value);
+    return (
+      url?.origin === 'https://accounts.feishu.cn' &&
+      url.pathname === '/oauth/v1/device/verify' &&
+      !url.username &&
+      !url.password
+    );
+  }),
+  userCode: z.string().min(1),
+  expiresAt: z.string().datetime({ offset: true }),
+  remainingMs: z.number().int().nonnegative(),
+  intervalSeconds: z.number().int().positive(),
+});
+const deviceCheck = z.object({
+  status: z.enum([
+    'pending',
+    'connected',
+    'denied',
+    'expired',
+    'wrong_identity',
+    'permission_denied',
+    'temporary_failure',
+  ]),
+  retryAfterSeconds: z.number().int().positive().optional(),
+});
+export type DeviceAttempt = z.infer<typeof deviceAttempt>;
 export type OfficeStatus = z.infer<typeof status>;
 export type RootPage = z.infer<typeof roots>;
 export type Purpose = keyof OfficeStatus['connections'];
@@ -77,12 +106,14 @@ async function read<T>(response: Response, schema: z.ZodType<T>): Promise<T> {
   return schema.parse(z.object({ data: z.unknown() }).parse(await response.json()).data);
 }
 
-async function post<T>(action: string, input: object, schema: z.ZodType<T>) {
-  const actor = await read(await fetch('/api/v1/me', { cache: 'no-store' }), MeSchema);
+async function post<T>(action: string, input: object, schema: z.ZodType<T>, signal?: AbortSignal) {
+  const actor = await read(await fetch('/api/v1/me', { signal, cache: 'no-store' }), MeSchema);
+  signal?.throwIfAborted();
   if (!actor.csrf_token) throw new Error('请先登录 Along。');
   return read(
     await fetch(`${base}/${action}`, {
       method: 'POST',
+      signal,
       cache: 'no-store',
       headers: { 'content-type': 'application/json', 'x-csrf-token': actor.csrf_token },
       body: JSON.stringify(input),
@@ -102,6 +133,10 @@ export const officeLearningApi = {
     return read(await fetch(`${base}/roots?${params}`, { cache: 'no-store' }), roots);
   },
   authorize: (purpose: Purpose) => post('authorize', { purpose }, authorization),
+  startDevice: (purpose: Purpose, signal: AbortSignal) =>
+    post('device/start', { purpose }, deviceAttempt, signal),
+  checkDevice: (attemptId: string, signal: AbortSignal) =>
+    post('device/check', { attemptId }, deviceCheck, signal),
   disconnect: (purpose: Purpose) =>
     post('disconnect', { purpose }, z.object({ upstreamRevoked: z.boolean().nullable() })),
   add: (selection: string) => post('add-root', { selection }, z.object({ added: z.literal(true) })),

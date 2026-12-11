@@ -24,6 +24,27 @@ export type OAuthResult =
   | 'wrong_identity'
   | 'permission_denied'
   | 'temporary_failure';
+export type DeviceStart = {
+  attemptId: string;
+  verificationUrl: string;
+  userCode: string;
+  expiresAt: string;
+  remainingMs: number;
+  intervalSeconds: number;
+};
+export type DeviceCheck = { status: OAuthResult | 'pending'; retryAfterSeconds?: number };
+type DeviceAttempt = {
+  purpose: Purpose;
+  grant_revision: string;
+  device_ciphertext: string;
+  interval_seconds: number;
+  ttl: number;
+  wait: number;
+};
+type Admission = {
+  identity: { open_id: string; name: string };
+  calendar: Candidate | null;
+};
 type Grant = {
   revision: string;
   app_id: string | null;
@@ -49,11 +70,27 @@ export interface LearningGrants {
     code: string | null,
     rejected: boolean,
   ): Promise<OAuthResult>;
+  startDevice(viewer: Viewer, purpose: Purpose): Promise<DeviceStart>;
+  checkDevice(viewer: Viewer, attemptId: string): Promise<DeviceCheck>;
   disconnect(viewer: Viewer, purpose: Purpose): Promise<{ upstreamRevoked: boolean | null }>;
 }
 const grantKey = (app: FeishuConfig, purpose: Purpose, name: string) =>
   `office-learning/${app.appId}/${purpose}/${name}/1`;
 const disconnected = () => new FeishuError('reconnect');
+const deviceKey = (app: FeishuConfig, purpose: Purpose, attemptId: string) =>
+  grantKey(app, purpose, `device/${attemptId}`);
+// An exchange, identity lookup and optional calendar lookup each time out after
+// 10s. Reserve the attempt before releasing its lock and doing network I/O.
+const pollLeaseSeconds = 35;
+const maxBackoffSeconds = 60;
+const authorizationFailure = (error: unknown): OAuthResult =>
+  error instanceof FeishuError
+    ? error.reason === 'permission_denied' || error.reason === 'missing_scope'
+      ? 'permission_denied'
+      : error.reason === 'reconnect'
+        ? 'expired'
+        : 'temporary_failure'
+    : 'temporary_failure';
 
 async function readGrant(client: PoolClient, owner: string, purpose: Purpose) {
   const { rows } = await client.query<Grant>(
@@ -240,24 +277,134 @@ export function grants(
     }
   }
 
+  async function lockOrCreateGrant(client: PoolClient, viewer: Viewer, purpose: Purpose) {
+    if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId))) throw forbidden();
+    await client.query(
+      `INSERT INTO office_learning_grants(owner_id,purpose) VALUES ($1,$2) ON CONFLICT DO NOTHING`,
+      [viewer.ownerId, purpose],
+    );
+    return (await readGrant(client, viewer.ownerId, purpose))!;
+  }
+
+  async function lockIdentity(client: PoolClient, owner: string) {
+    // Serialize cross-purpose admission so concurrent connections cannot attach
+    // different Feishu users to the same Along account.
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))', [
+      'office-learning/identity',
+      owner,
+    ]);
+  }
+
+  async function loadAdmission(purpose: Purpose, grant: TokenGrant): Promise<Admission> {
+    const identity = await feishu.identity(grant.access_token);
+    const calendar = purpose === 'calendar' ? await primary(grant.access_token) : null;
+    return { identity, calendar };
+  }
+
+  async function admit(
+    client: PoolClient,
+    owner: string,
+    purpose: Purpose,
+    row: Grant,
+    grant: TokenGrant,
+    { identity, calendar }: Admission,
+  ): Promise<OAuthResult> {
+    const mismatch = await client.query(
+      `SELECT 1 FROM office_learning_grants WHERE owner_id=$1
+       AND app_id=$2 AND open_id IS NOT NULL AND open_id<>$3 LIMIT 1`,
+      [owner, config.appId, identity.open_id],
+    );
+    if (mismatch.rowCount) return 'wrong_identity';
+    if (row.app_id !== null && row.app_id !== config.appId)
+      await client.query('DELETE FROM office_learning_roots WHERE owner_id=$1 AND purpose=$2', [
+        owner,
+        purpose,
+      ]);
+    if (calendar) {
+      await client.query(
+        `DELETE FROM office_learning_roots WHERE owner_id=$1 AND kind='calendar' AND remote_id<>$2`,
+        [owner, calendar.id],
+      );
+      await client.query(
+        `INSERT INTO office_learning_roots(owner_id,purpose,kind,remote_id,title) VALUES ($1,'calendar','calendar',$2,$3)
+        ON CONFLICT (owner_id,kind,remote_id) DO UPDATE SET title=excluded.title`,
+        [owner, calendar.id, calendar.title],
+      );
+    }
+    await saveGrant(client, config, owner, purpose, grant, identity);
+    await client.query(
+      `UPDATE office_learning_roots SET status='pending', due_at=clock_timestamp(),
+      lease_id=NULL, lease_until=NULL, scan_id=NULL, scan_cursor=NULL WHERE owner_id=$1 AND purpose=$2`,
+      [owner, purpose],
+    );
+    await client.query(
+      `DELETE FROM office_learning_evidence USING office_learning_roots r
+      WHERE root_id=r.id AND r.owner_id=$1 AND r.purpose=$2`,
+      [owner, purpose],
+    );
+    return 'connected';
+  }
+
+  async function claimDevice(viewer: Viewer, attemptId: string) {
+    const key = [viewer.ownerId, viewer.sessionId, attemptId];
+    return withTransaction(pool, async (client) => {
+      if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId))) return null;
+      const current = await client.query<{ purpose: Purpose }>(
+        `SELECT purpose FROM office_learning_device_attempts
+         WHERE owner_id=$1 AND session_id=$2 AND attempt_id=$3`,
+        key,
+      );
+      const purpose = current.rows[0]?.purpose;
+      if (!purpose) return null;
+      const grant = await readGrant(client, viewer.ownerId, purpose);
+      const {
+        rows: [attempt],
+      } = await client.query<DeviceAttempt>(
+        `SELECT purpose, grant_revision, device_ciphertext, interval_seconds,
+         ceil(extract(epoch FROM expires_at-clock_timestamp()))::int AS ttl,
+         ceil(extract(epoch FROM next_poll_at-clock_timestamp()))::int AS wait
+         FROM office_learning_device_attempts WHERE owner_id=$1 AND session_id=$2 AND attempt_id=$3`,
+        key,
+      );
+      if (!attempt) return null;
+      if (attempt.ttl <= 0 || attempt.grant_revision !== grant?.revision) {
+        await client.query(
+          `DELETE FROM office_learning_device_attempts WHERE owner_id=$1 AND session_id=$2 AND attempt_id=$3`,
+          key,
+        );
+        return null;
+      }
+      if (attempt.wait > 0) return { wait: Math.min(attempt.wait, attempt.ttl) };
+      const {
+        rows: [lease],
+      } = await client.query<{ until: string }>(
+        `UPDATE office_learning_device_attempts
+         SET next_poll_at=clock_timestamp()+greatest(interval_seconds,$4::int)*interval '1 second'
+         WHERE owner_id=$1 AND session_id=$2 AND attempt_id=$3 AND expires_at>clock_timestamp()
+         RETURNING next_poll_at::text AS until`,
+        [...key, pollLeaseSeconds],
+      );
+      return lease ? { attempt, lease: lease.until } : null;
+    });
+  }
+
   return {
     use,
     async begin(viewer: Viewer, purpose: Purpose) {
       const state = randomBytes(32).toString('base64url');
       const verifier = randomBytes(32).toString('base64url');
       await withTransaction(pool, async (client) => {
-        if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId))) throw forbidden();
+        const row = await lockOrCreateGrant(client, viewer, purpose);
         await client.query(
-          `INSERT INTO office_learning_grants(owner_id,purpose) VALUES ($1,$2) ON CONFLICT DO NOTHING`,
+          `DELETE FROM office_learning_device_attempts WHERE owner_id=$1 AND purpose=$2`,
           [viewer.ownerId, purpose],
         );
-        const row = await readGrant(client, viewer.ownerId, purpose);
         await client.query(
           `INSERT INTO office_learning_oauth(owner_id,purpose,session_id,grant_revision,state_hash,verifier,expires_at)
           VALUES ($1,$2,$3,$4,$5,$6,clock_timestamp()+interval '10 minutes')
           ON CONFLICT (owner_id,purpose) DO UPDATE SET session_id=excluded.session_id, grant_revision=excluded.grant_revision,
             state_hash=excluded.state_hash, verifier=excluded.verifier, expires_at=excluded.expires_at, consumed=false`,
-          [viewer.ownerId, purpose, viewer.sessionId, row!.revision, digest(state), verifier],
+          [viewer.ownerId, purpose, viewer.sessionId, row.revision, digest(state), verifier],
         );
       });
       return { authorizationUrl: authorizationUrl(config, purpose, state, verifier) };
@@ -287,67 +434,147 @@ export function grants(
       try {
         const { purpose } = attempt;
         const grant = await feishu.exchange(purpose, code, attempt.verifier);
-        const identity = await feishu.identity(grant.access_token);
-        const calendar = purpose === 'calendar' ? await primary(grant.access_token) : null;
+        const admission = await loadAdmission(purpose, grant);
         return await withTransaction(pool, async (client) => {
           if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId))) return 'expired';
-          // Serialize cross-purpose identity admission to prevent two concurrent
-          // callbacks from attaching different Feishu users to one Along account.
-          await client.query('SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))', [
-            'office-learning/identity',
-            viewer.ownerId,
-          ]);
+          await lockIdentity(client, viewer.ownerId);
           const row = await readGrant(client, viewer.ownerId, purpose);
           const current = await client.query(
             `DELETE FROM office_learning_oauth WHERE owner_id=$1 AND purpose=$2
-             AND session_id=$3 AND state_hash=$4 AND consumed`,
+             AND session_id=$3 AND state_hash=$4 AND consumed AND expires_at>clock_timestamp()`,
             [viewer.ownerId, purpose, viewer.sessionId, hash],
           );
           if (current.rowCount !== 1 || row?.revision !== attempt.grant_revision) return 'expired';
-          const mismatch = await client.query(
-            `SELECT 1 FROM office_learning_grants WHERE owner_id=$1
-             AND app_id=$2 AND open_id IS NOT NULL AND open_id<>$3 LIMIT 1`,
-            [viewer.ownerId, config.appId, identity.open_id],
-          );
-          if (mismatch.rowCount) return 'wrong_identity';
-          if (row.app_id !== null && row.app_id !== config.appId)
-            await client.query(
-              'DELETE FROM office_learning_roots WHERE owner_id=$1 AND purpose=$2',
-              [viewer.ownerId, purpose],
-            );
-          if (calendar) {
-            await client.query(
-              `DELETE FROM office_learning_roots WHERE owner_id=$1 AND kind='calendar' AND remote_id<>$2`,
-              [viewer.ownerId, calendar.id],
-            );
-            await client.query(
-              `INSERT INTO office_learning_roots(owner_id,purpose,kind,remote_id,title) VALUES ($1,'calendar','calendar',$2,$3)
-              ON CONFLICT (owner_id,kind,remote_id) DO UPDATE SET title=excluded.title`,
-              [viewer.ownerId, calendar.id, calendar.title],
-            );
-          }
-          await saveGrant(client, config, viewer.ownerId, purpose, grant, identity);
-          await client.query(
-            `UPDATE office_learning_roots SET status='pending', due_at=clock_timestamp(),
-            lease_id=NULL, lease_until=NULL, scan_id=NULL, scan_cursor=NULL WHERE owner_id=$1 AND purpose=$2`,
-            [viewer.ownerId, purpose],
-          );
-          await client.query(
-            `DELETE FROM office_learning_evidence USING office_learning_roots r
-            WHERE root_id=r.id AND r.owner_id=$1 AND r.purpose=$2`,
-            [viewer.ownerId, purpose],
-          );
-          return 'connected';
+          return admit(client, viewer.ownerId, purpose, row, grant, admission);
         });
       } catch (error) {
-        return error instanceof FeishuError
-          ? error.reason === 'permission_denied' || error.reason === 'missing_scope'
-            ? 'permission_denied'
-            : error.reason === 'reconnect'
-              ? 'expired'
-              : 'temporary_failure'
-          : 'temporary_failure';
+        return authorizationFailure(error);
       }
+    },
+
+    async startDevice(viewer, purpose) {
+      const attemptId = randomUUID();
+      return withTransaction(pool, async (client) => {
+        const grant = await lockOrCreateGrant(client, viewer, purpose);
+        const { deviceCode, userCode, verificationUrl, expiresIn, intervalSeconds } =
+          await feishu.startDevice(purpose);
+        const ciphertext = encryptCredential(
+          config.key,
+          viewer.ownerId,
+          deviceKey(config, purpose, attemptId),
+          deviceCode,
+        );
+        await client.query('DELETE FROM office_learning_oauth WHERE owner_id=$1 AND purpose=$2', [
+          viewer.ownerId,
+          purpose,
+        ]);
+        const {
+          rows: [attempt],
+        } = await client.query<{ expires_at: Date; remaining_ms: number }>(
+          `INSERT INTO office_learning_device_attempts(
+             owner_id,purpose,attempt_id,session_id,grant_revision,device_ciphertext,
+             expires_at,next_poll_at,interval_seconds)
+           VALUES ($1,$2,$3,$4,$5,$6,transaction_timestamp()+$7::int*interval '1 second',
+             clock_timestamp()+$8::int*interval '1 second',$8)
+           ON CONFLICT (owner_id,purpose) DO UPDATE SET attempt_id=excluded.attempt_id,
+             session_id=excluded.session_id,grant_revision=excluded.grant_revision,
+             device_ciphertext=excluded.device_ciphertext,expires_at=excluded.expires_at,
+             next_poll_at=excluded.next_poll_at,interval_seconds=excluded.interval_seconds
+           RETURNING expires_at,GREATEST(0,floor(extract(epoch FROM expires_at-clock_timestamp())*1000))::int AS remaining_ms`,
+          [
+            viewer.ownerId,
+            purpose,
+            attemptId,
+            viewer.sessionId,
+            grant.revision,
+            ciphertext,
+            expiresIn,
+            intervalSeconds,
+          ],
+        );
+        return {
+          attemptId,
+          verificationUrl,
+          userCode,
+          expiresAt: attempt!.expires_at.toISOString(),
+          remainingMs: attempt!.remaining_ms,
+          intervalSeconds,
+        };
+      });
+    },
+
+    async checkDevice(viewer, attemptId): Promise<DeviceCheck> {
+      const claim = await claimDevice(viewer, attemptId);
+      if (!claim) return { status: 'expired' };
+      if ('wait' in claim) return { status: 'pending', retryAfterSeconds: claim.wait };
+      const { attempt, lease } = claim;
+      const { purpose } = attempt;
+      let status: DeviceCheck['status'];
+      let retry: number | undefined;
+      let admission: { grant: TokenGrant; verified: Admission } | undefined;
+      try {
+        const code = decryptCredential(
+          config.key,
+          viewer.ownerId,
+          deviceKey(config, purpose, attemptId),
+          attempt.device_ciphertext,
+        );
+        const result = await feishu.pollDevice(purpose, code);
+        if (result.status === 'granted') {
+          admission = { grant: result.grant, verified: await loadAdmission(purpose, result.grant) };
+          status = 'connected';
+        } else {
+          status = result.status === 'slow_down' ? 'pending' : result.status;
+          const interval = attempt.interval_seconds;
+          if (result.status === 'pending') retry = interval;
+          if (result.status === 'slow_down') retry = interval + 5;
+          if (result.status === 'temporary_failure')
+            retry = Math.max(interval, Math.min(maxBackoffSeconds, interval * 2));
+        }
+      } catch (error) {
+        // If Feishu already issued a token, the device code cannot be reused,
+        // including when live identity or calendar lookup failed.
+        status = authorizationFailure(error);
+      }
+      return withTransaction(pool, async (client) => {
+        if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId)))
+          return { status: 'expired' };
+        if (admission) await lockIdentity(client, viewer.ownerId);
+        const grant = await readGrant(client, viewer.ownerId, purpose);
+        if (grant?.revision !== attempt.grant_revision) return { status: 'expired' };
+        const key = [viewer.ownerId, viewer.sessionId, attemptId, lease];
+        if (retry !== undefined) {
+          const { rowCount } = await client.query(
+            `UPDATE office_learning_device_attempts SET interval_seconds=$5,
+             next_poll_at=clock_timestamp()+$5::int*interval '1 second'
+             WHERE owner_id=$1 AND session_id=$2 AND attempt_id=$3
+               AND next_poll_at=$4::timestamptz AND expires_at>clock_timestamp()`,
+            [...key, retry],
+          );
+          return rowCount === 1 ? { status, retryAfterSeconds: retry } : { status: 'expired' };
+        }
+        const {
+          rows: [removed],
+        } = await client.query<{ live: boolean }>(
+          `DELETE FROM office_learning_device_attempts
+           WHERE owner_id=$1 AND session_id=$2 AND attempt_id=$3 AND next_poll_at=$4::timestamptz
+           RETURNING expires_at>clock_timestamp() AS live`,
+          key,
+        );
+        if (!removed?.live) return { status: 'expired' };
+        return {
+          status: admission
+            ? await admit(
+                client,
+                viewer.ownerId,
+                purpose,
+                grant,
+                admission.grant,
+                admission.verified,
+              )
+            : status,
+        };
+      });
     },
 
     async disconnect(viewer: Viewer, purpose: Purpose) {
@@ -359,6 +586,10 @@ export function grants(
           viewer.ownerId,
           purpose,
         ]);
+        await client.query(
+          `DELETE FROM office_learning_device_attempts WHERE owner_id=$1 AND purpose=$2`,
+          [viewer.ownerId, purpose],
+        );
         await client.query('DELETE FROM office_learning_roots WHERE owner_id=$1 AND purpose=$2', [
           viewer.ownerId,
           purpose,

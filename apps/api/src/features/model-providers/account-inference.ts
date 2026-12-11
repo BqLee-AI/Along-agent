@@ -24,6 +24,7 @@ export interface AccountInferenceInput {
   purpose: 'memory' | 'service' | 'opening';
   system: string;
   material: string;
+  shortOutput?: boolean;
   authorize: (client: PoolClient) => Promise<void>;
   signal?: AbortSignal;
 }
@@ -33,6 +34,8 @@ export interface AccountInferenceInput {
 const DAILY_TOKENS = 120_000;
 const DAILY_CALLS = 64;
 const OUTPUT_LIMIT = 2048;
+// A service assessment may return a cited draft as well as the decisions about it.
+const SERVICE_OUTPUT_LIMIT = 4096;
 
 export async function requestAccountInference(
   pool: Pool,
@@ -40,9 +43,10 @@ export async function requestAccountInference(
   factory: ModelTransportFactory = createUserModelTransport,
 ): Promise<string> {
   const { ownerId, binding, system, material } = input;
+  const timeoutMs = input.purpose === 'service' ? 65_000 : 45_000;
   const signal = input.signal
-    ? AbortSignal.any([input.signal, AbortSignal.timeout(45_000)])
-    : AbortSignal.timeout(45_000);
+    ? AbortSignal.any([input.signal, AbortSignal.timeout(timeoutMs)])
+    : AbortSignal.timeout(timeoutMs);
   const bytes = Buffer.byteLength(system) + Buffer.byteLength(material);
   if (!material.trim() || bytes > 80 * 1024)
     throw validationError('background input size exceeds limit');
@@ -58,7 +62,15 @@ export async function requestAccountInference(
   }
   const { cap, config } = await withTransaction(pool, async (client) => {
     const selected = await authorize(client);
-    const cap = Math.min(OUTPUT_LIMIT, selected.max_output_tokens ?? OUTPUT_LIMIT);
+    const availableOutput =
+      selected.context_window_tokens === null
+        ? SERVICE_OUTPUT_LIMIT
+        : selected.context_window_tokens - Math.ceil(bytes / 3) - 128;
+    const outputLimit =
+      input.purpose === 'service' && !input.shortOutput
+        ? Math.max(OUTPUT_LIMIT, Math.min(SERVICE_OUTPUT_LIMIT, availableOutput))
+        : OUTPUT_LIMIT;
+    const cap = Math.min(outputLimit, selected.max_output_tokens ?? outputLimit);
     // Conservative UTF-8 charge rather than a claimed provider tokenizer. Actual reported
     // usage replaces it after completion; the per-call quota also bounds tiny requests.
     const reserve = bytes + cap + 128;

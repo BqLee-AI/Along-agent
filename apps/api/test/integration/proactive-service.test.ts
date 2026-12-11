@@ -1,7 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { createProactiveService } from '../../src/features/proactive-service/public.js';
+import {
+  createProactiveService,
+  type ProactiveServiceOptions,
+} from '../../src/features/proactive-service/public.js';
 import type { OfficeEvidence } from '../../src/features/office-connectors/public.js';
+import { ApplicationError } from '../../src/platform/errors.js';
 import {
   createIntegrationDatabase,
   databaseUrl,
@@ -92,7 +96,7 @@ withDatabase('proactive service', () => {
           reviews++;
           expect(
             material.drafts[0]?.citations.map((item: { quote: string }) => item.quote),
-          ).toEqual(['两份副本', '三份副本']);
+          ).toEqual(['需要两份副本。', '需要三份副本。']);
           return '{"verified":[0]}';
         }
         calls++;
@@ -119,8 +123,8 @@ withDatabase('proactive service', () => {
               waitingFor: null,
               draft: '申请书须附三份副本。',
               citations: [
-                { source: 0, paragraph: 'a', quote: '两份副本' },
-                { source: 1, paragraph: 'b', quote: '三份副本' },
+                { source: 0, paragraph: 0 },
+                { source: 1, paragraph: 0 },
               ],
             },
           ],
@@ -177,7 +181,7 @@ withDatabase('proactive service', () => {
     await expect(service.download(actor, matter.id, 1)).rejects.toThrow();
   });
 
-  it('rechecks the same matter on the clock, follows a partial correction, and does not replay an unknown send', async () => {
+  async function seedShipment(deadlineIn = 3_600_000) {
     const owner = await seedAdmittedSession(db.pool, { timezoneId: 'UTC' });
     const actor = { ownerId: owner.userId, sessionId: owner.sessionId };
     const bot = randomUUID();
@@ -198,14 +202,15 @@ withDatabase('proactive service', () => {
     ]);
     await db.pool.query(
       'INSERT INTO news_wechat_bindings(id,owner_id,platform_user_id,credential_ciphertext) VALUES($1,$2,$3,$4)',
-      [wechat, owner.userId, 'fixture-recipient', 'fixture'],
+      [wechat, owner.userId, `fixture-${wechat}`, 'fixture'],
     );
     const provider = {
       provider_id: randomUUID(),
       model_id: 'costed-model',
       version_id: randomUUID(),
     };
-    const deadline = new Date(Date.now() + 3_600_000).toISOString();
+    const startsAt = Date.now() + deadlineIn;
+    const deadline = new Date(startsAt).toISOString();
     const doc: OfficeEvidence = {
       kind: 'document',
       sourceId: 'packing',
@@ -222,132 +227,327 @@ withDatabase('proactive service', () => {
       kind: 'calendar',
       sourceId: 'dispatch',
       title: '发货时间',
-      event: { startsAt: deadline, endsAt: new Date(Date.now() + 7_200_000).toISOString() },
+      event: { startsAt: deadline, endsAt: new Date(startsAt + 3_600_000).toISOString() },
       paragraphs: [{ id: 'date', text: '发货安排已经锁定。' }],
     };
-    let current = doc;
+    const sources = { documents: [doc], calendarVisible: true };
+    const documentStamp = () =>
+      sources.documents.map((d) => `${d.sourceId}:${d.version}`).join('|');
+    const calendarStamp = () => (sources.calendarVisible ? event.version : 'empty');
+    const deliveries: string[] = [];
+    const evidenceMatches = (
+      ref: Pick<OfficeEvidence, 'sourceId' | 'version' | 'permissionVersion'>,
+    ) => {
+      const item =
+        ref.sourceId === event.sourceId
+          ? sources.calendarVisible
+            ? event
+            : undefined
+          : sources.documents.find(({ sourceId }) => sourceId === ref.sourceId);
+      return item?.version === ref.version && item.permissionVersion === ref.permissionVersion;
+    };
+    async function start(infer: NonNullable<ProactiveServiceOptions['infer']>) {
+      const service = createProactiveService(
+        db.pool,
+        {
+          readSourceStamp: async (_owner, kind) =>
+            kind === 'calendar' ? calendarStamp() : documentStamp(),
+          verifyLocalSourceStamps: async (_client, _owner, expected) =>
+            expected.document === documentStamp() && expected.calendar === calendarStamp(),
+          listEvidence: async (_owner, kind) =>
+            kind === 'calendar' ? (sources.calendarVisible ? [event] : []) : sources.documents,
+          verifyEvidence: async (_owner, ref) => (evidenceMatches(ref) ? 'eligible' : 'ineligible'),
+          verifyLocalEvidence: async (_client, _owner, refs) => refs.every(evidenceMatches),
+        },
+        {
+          readBinding: async () => provider,
+          infer,
+          send: async (_auth, _owner, _binding, _recipient, text) => {
+            deliveries.push(text);
+            return { status: 'unknown' };
+          },
+        },
+      );
+      await service.saveSettings(actor, {
+        destination: provider,
+        policy: {
+          enabled: true,
+          document: true,
+          calendar: true,
+          memory: false,
+          draft: true,
+          channel: 'wechat',
+          ordinary: 'timely',
+        },
+      });
+      return service;
+    }
+    async function wake() {
+      await db.pool.query(
+        'UPDATE proactive_service_settings SET probe_at=now() WHERE owner_id=$1',
+        [owner.userId],
+      );
+    }
+    async function makeCalendarDue() {
+      const { rows } = await db.pool.query<{ calendar_at: Date }>(
+        `UPDATE proactive_service_settings SET calendar_at=now()-interval '1 second',probe_at=now()
+         WHERE owner_id=$1 RETURNING calendar_at`,
+        [owner.userId],
+      );
+      return rows[0]!.calendar_at;
+    }
+    async function readCheckpoint() {
+      const { rows } = await db.pool.query<{
+        calendar_at: Date | null;
+        probe_at: Date;
+        source_stamp: string | null;
+        backed_off: boolean | null;
+      }>(
+        `SELECT calendar_at,probe_at,source_stamp,probe_at>last_failure_at AS backed_off
+         FROM proactive_service_settings WHERE owner_id=$1`,
+        [owner.userId],
+      );
+      return rows[0]!;
+    }
+    async function readMatters() {
+      const { rows } = await db.pool.query<{
+        id: string;
+        conversation_id: string | null;
+        draft_revision: number | null;
+      }>('SELECT id,conversation_id,draft_revision FROM proactive_matters WHERE owner_id=$1', [
+        owner.userId,
+      ]);
+      return rows;
+    }
+    return {
+      actor,
+      bot,
+      doc,
+      deadline,
+      deliveries,
+      start,
+      wake,
+      makeCalendarDue,
+      readMatters,
+      readCheckpoint,
+      sources,
+    };
+  }
+
+  it.each(['document change', 'calendar revocation'] as const)(
+    'keeps failed calendar checkpoints and dispatches the recovered matter once after %s',
+    async (race) => {
+      const {
+        actor,
+        bot,
+        doc,
+        deadline,
+        deliveries,
+        makeCalendarDue,
+        readCheckpoint,
+        readMatters,
+        sources,
+        start,
+        wake,
+      } = await seedShipment(62 * 60_000);
+      const nextNode = new Date(Date.parse(deadline) - 3_600_000);
+      let attempt: 'budget' | 'truncated' | 'stale' | 'healthy' = 'budget';
+      const nodesBeforeInference: (Date | null)[] = [];
+      const triggers: string[][] = [];
+      const service = await start(async (_pool, input) => {
+        const material = JSON.parse(input.material) as { triggers: string[] };
+        triggers.push(material.triggers);
+        if (attempt === 'budget') {
+          nodesBeforeInference.push((await readCheckpoint()).calendar_at);
+          throw new ApplicationError(429, 'BUDGET_EXCEEDED', 'test model budget exhausted');
+        }
+        if (attempt === 'truncated') return '{"decisions":[';
+        if (attempt === 'stale') {
+          if (race === 'document change') {
+            // The cited versions still match, but the document collection changed.
+            sources.documents = [doc, { ...doc, sourceId: 'warehouse-confirmation' }];
+          } else {
+            sources.calendarVisible = false;
+          }
+        }
+        return JSON.stringify({
+          decisions: [
+            {
+              key: 'shipment',
+              anchor: 0,
+              botId: bot,
+              action: 'prepare',
+              title: '发货材料核对',
+              whyNow: '发货日期已定',
+              summary: '请核对封箱材料',
+              delivery: 'timely',
+              affectsDeadline: true,
+              material: true,
+              deadline,
+              reviewAt: null,
+              waitingFor: null,
+              draft: null,
+              citations: [
+                { source: 0, paragraph: 0 },
+                { source: 1, paragraph: 0 },
+              ],
+            },
+          ],
+        });
+      });
+
+      await service.tick();
+      expect(nodesBeforeInference).toEqual([nextNode]);
+      const firstFailure = await readCheckpoint();
+      expect(firstFailure).toMatchObject({ calendar_at: nextNode, source_stamp: null });
+      expect(+firstFailure.probe_at).toBeLessThanOrEqual(+nextNode);
+
+      attempt = 'truncated';
+      const dueNode = await makeCalendarDue();
+      await service.tick();
+      const dueFailure = await readCheckpoint();
+      expect(dueFailure).toMatchObject({
+        calendar_at: dueNode,
+        source_stamp: null,
+        backed_off: true,
+      });
+      await service.tick();
+      expect(triggers).toEqual([['initial'], ['initial', 'approaching']]);
+      expect(await readMatters()).toEqual([]);
+      expect(deliveries).toEqual([]);
+
+      attempt = 'stale';
+      await wake();
+      await service.tick();
+      expect(triggers).toHaveLength(3);
+      expect(await readMatters()).toEqual([]);
+      expect(deliveries).toEqual([]);
+
+      sources.calendarVisible = true;
+      attempt = 'healthy';
+      await wake();
+      await Promise.all([service.tick(), service.tick()]);
+      const recovered = await readMatters();
+      expect(recovered).toHaveLength(1);
+      const { id, conversation_id: conversationId } = recovered[0]!;
+      expect(conversationId).not.toBeNull();
+      expect(deliveries).toHaveLength(1);
+      expect(deliveries[0]).toContain(conversationId!);
+      expect(await service.readConversation(actor, conversationId!)).toMatchObject({
+        id,
+        delivery: 'unknown',
+      });
+
+      // Rechecking the same calendar anchor/key must not create a new thread or send again.
+      await makeCalendarDue();
+      await service.tick();
+      expect(triggers).toEqual([
+        ['initial'],
+        ['initial', 'approaching'],
+        ['initial', 'approaching'],
+        ['initial', 'approaching'],
+        ['approaching'],
+      ]);
+      expect(await readMatters()).toEqual(recovered);
+      expect(deliveries).toHaveLength(1);
+    },
+  );
+
+  it('rechecks the same matter on the clock, follows a partial correction, and does not replay an unknown send', async () => {
+    const {
+      actor,
+      bot,
+      doc,
+      deadline,
+      deliveries,
+      makeCalendarDue,
+      readCheckpoint,
+      readMatters,
+      sources,
+      start,
+      wake,
+    } = await seedShipment();
     let rejectDraft = true;
     const triggers: string[][] = [];
-    const deliveries: string[] = [];
-    const evidenceCurrent = (ref: { sourceId: string; version: string }) =>
-      [current, event].some(
-        (item) => item.sourceId === ref.sourceId && item.version === ref.version,
-      );
-    const service = createProactiveService(
-      db.pool,
-      {
-        readSourceStamp: async (_owner, kind) =>
-          kind === 'calendar' ? event.version : current.version,
-        verifyLocalSourceStamps: async (_client, _owner, expected) =>
-          expected.document === current.version && expected.calendar === event.version,
-        listEvidence: async (_owner, kind) => (kind === 'calendar' ? [event] : [current]),
-        verifyEvidence: async (_owner, ref) => (evidenceCurrent(ref) ? 'eligible' : 'ineligible'),
-        verifyLocalEvidence: async (_client, _owner, refs) => refs.every(evidenceCurrent),
-      },
-      {
-        readBinding: async () => provider,
-        send: async (_auth, _owner, _binding, _recipient, text) => {
-          deliveries.push(text);
-          return { status: 'unknown' };
-        },
-        infer: async (_pool, input) => {
-          const material = JSON.parse(input.material);
-          if (material.drafts) return rejectDraft ? '{"verified":[]}' : '{"verified":[0]}';
-          triggers.push(material.triggers);
-          const watch = material.triggers.includes('initial');
-          const reply = material.replies[0];
-          const confirmed = material.triggers.includes('changed');
-          if (reply) expect(material.currentDraft?.body).toContain('地点：待确认');
-          if (confirmed) {
-            expect(material.acceptedReplies[0]?.text).toContain('第一处按新版');
-            expect(material.interruptWhen).toBe('只有影响发货日期才及时提醒');
-          }
-          return JSON.stringify({
-            ...(reply
-              ? {
-                  ordinaryPreference: 'evening',
-                  interruptionPreference: {
-                    replyId: reply.id,
-                    condition: '只有影响发货日期才及时提醒',
-                  },
-                }
-              : {}),
-            decisions: [
+    const service = await start(async (_pool, input) => {
+      const material = JSON.parse(input.material);
+      if (material.drafts) return rejectDraft ? '{"verified":[]}' : '{"verified":[0]}';
+      triggers.push(material.triggers);
+      const watch = material.triggers.includes('initial');
+      const reply = material.replies[0];
+      const confirmed = material.triggers.includes('changed');
+      if (reply) expect(material.prior[0]?.draft).toContain('地点：待确认');
+      const newDocument = sources.documents.length === 2;
+      if (newDocument) {
+        expect(reply).toBeUndefined();
+        expect(material.prior[0]?.draft).toContain('已采用新版。地点：待商务确认。');
+      } else if (confirmed) {
+        // Replacing a cited version invalidates the old draft, even for the same matter.
+        expect(material.prior[0]?.draft).toBeUndefined();
+      }
+      if (confirmed) {
+        expect(material.acceptedReplies[0]?.text).toContain('第一处按新版');
+        expect(material.interruptWhen).toBe('只有影响发货日期才及时提醒');
+      }
+      return JSON.stringify({
+        ...(reply
+          ? {
+              ordinaryPreference: 'evening',
+              interruptionPreference: {
+                replyId: reply.id,
+                condition: '只有影响发货日期才及时提醒',
+              },
+            }
+          : {}),
+        decisions: [
+          {
+            matterId: material.prior[0]?.id,
+            key: 'shipment',
+            anchor: 0,
+            botId: bot,
+            action: watch ? 'watch' : 'prepare',
+            title: '发货材料核对',
+            whyNow: '发货日期已定',
+            summary: confirmed ? '地点已由商务确认' : '收件地点仍待商务确认',
+            delivery: watch ? 'silent' : confirmed || reply ? 'brief' : 'timely',
+            affectsDeadline: !watch && !reply && !confirmed,
+            material: true,
+            deadline,
+            reviewAt: null,
+            waitingFor: confirmed ? null : '等待商务在打包记录确认地点',
+            draft: watch
+              ? null
+              : confirmed
+                ? '按新版封箱，送至滨江仓。'
+                : reply
+                  ? '已采用新版。地点：待商务确认。'
+                  : '封箱：按新方式。地点：待确认。',
+            citations: [
+              { source: 0, paragraph: 0 },
               {
-                matterId: material.prior[0]?.id,
-                key: 'shipment',
-                anchor: 0,
-                botId: bot,
-                action: watch ? 'watch' : 'prepare',
-                title: '发货材料核对',
-                whyNow: '发货日期已定',
-                summary: confirmed ? '地点已由商务确认' : '收件地点仍待商务确认',
-                delivery: watch ? 'silent' : confirmed || reply ? 'brief' : 'timely',
-                affectsDeadline: !watch && !reply && !confirmed,
-                material: true,
-                deadline,
-                reviewAt: null,
-                waitingFor: confirmed ? null : '等待商务在打包记录确认地点',
-                draft: watch
-                  ? null
-                  : confirmed
-                    ? '按新版封箱，送至滨江仓。'
-                    : reply
-                      ? '已采用新版。地点：待商务确认。'
-                      : '封箱：按新方式。地点：待确认。',
-                citations: [
-                  { source: 0, paragraph: 'date', quote: '发货安排已经锁定' },
-                  {
-                    source: 1,
-                    paragraph: 'pack',
-                    quote: confirmed ? '商务确认送至滨江仓' : '商务尚未确认收件地点',
-                  },
-                ],
-                ...(reply ? { handledReplies: [reply.id] } : {}),
+                source: newDocument ? 2 : 1,
+                paragraph: 0,
               },
             ],
-          });
-        },
-      },
-    );
-    await service.saveSettings(actor, {
-      destination: provider,
-      policy: {
-        enabled: true,
-        document: true,
-        calendar: true,
-        memory: false,
-        draft: true,
-        channel: 'wechat',
-        ordinary: 'timely',
-      },
+            ...(reply ? { handledReplies: [reply.id] } : {}),
+          },
+        ],
+      });
     });
     await service.tick();
-    const tickDue = 'UPDATE proactive_service_settings SET probe_at=now() WHERE owner_id=$1';
-    const calendarDue =
-      "UPDATE proactive_service_settings SET calendar_at=now()-interval '1 second',probe_at=now() WHERE owner_id=$1";
-    const matters =
-      'SELECT id,conversation_id,draft_revision FROM proactive_matters WHERE owner_id=$1';
-    const due = await db.pool.query(
-      'SELECT calendar_at FROM proactive_service_settings WHERE owner_id=$1',
-      [owner.userId],
-    );
-    expect(due.rows[0]?.calendar_at).toBeInstanceOf(Date);
-    await db.pool.query(calendarDue, [owner.userId]);
+    expect((await readCheckpoint()).calendar_at).toBeInstanceOf(Date);
+    await makeCalendarDue();
     await service.tick();
-    expect((await db.pool.query(matters, [owner.userId])).rows[0]?.conversation_id).toBeNull();
+    expect((await readMatters())[0]?.conversation_id).toBeNull();
     expect(deliveries).toEqual([]);
     rejectDraft = false;
-    await db.pool.query(calendarDue, [owner.userId]);
+    await makeCalendarDue();
     await service.tick();
-    const {
-      rows: [item],
-    } = await db.pool.query<{ id: string; conversation_id: string; draft_revision: number }>(
-      matters,
-      [owner.userId],
-    );
+    const [item] = await readMatters();
     expect(triggers).toEqual([['initial'], ['approaching'], ['approaching']]);
-    const { id, conversation_id: conversationId, draft_revision: revision } = item!;
+    const { id, conversation_id, draft_revision } = item!;
+    const conversationId = conversation_id!;
+    const revision = draft_revision!;
     expect(deliveries).toHaveLength(1);
     expect(deliveries[0]).toContain(conversationId);
     expect(deliveries[0]).not.toContain('收件');
@@ -376,19 +576,38 @@ withDatabase('proactive service', () => {
       interruptWhen: '只有影响发货日期才及时提醒',
     });
     expect(triggers.at(-1)).toEqual(['unresolved']);
-    current = {
-      ...doc,
-      version: 'v2',
-      paragraphs: [{ id: 'pack', text: '按新方式封箱，商务确认送至滨江仓。' }],
-    };
-    await db.pool.query(tickDue, [owner.userId]);
+    sources.documents = [
+      doc,
+      {
+        ...doc,
+        sourceId: 'written-confirmation',
+        title: '商务确认',
+        paragraphs: [{ id: 'confirmation', text: '商务确认送至滨江仓。' }],
+      },
+    ];
+    await wake();
+    await service.tick();
+    expect(await readMatters()).toEqual([
+      { id, conversation_id: conversationId, draft_revision: revision + 2 },
+    ]);
+    const revisedDraft = await service.download(actor, id, revision + 2);
+    expect(revisedDraft).toContain('按新版封箱，送至滨江仓。');
+    expect(revisedDraft).toContain('商务确认 · 版本 v1 · 段落 confirmation');
+    sources.documents = [
+      {
+        ...doc,
+        version: 'v2',
+        paragraphs: [{ id: 'pack', text: '按新方式封箱，商务确认送至滨江仓。' }],
+      },
+    ];
+    await wake();
     await service.tick();
     expect(triggers.at(-1)).toEqual(['changed']);
-    expect(await service.download(actor, id, revision + 2)).toContain('按新版封箱，送至滨江仓。');
+    expect(await service.download(actor, id, revision + 3)).toContain('按新版封箱，送至滨江仓。');
     expect(await service.listBrief(actor)).toEqual([]);
     await db.pool.query(
       "UPDATE proactive_matters SET brief_at=now()-interval '1 second' WHERE owner_id=$1",
-      [owner.userId],
+      [actor.ownerId],
     );
     expect(await service.listBrief(actor)).toMatchObject([{ id, conversationId }]);
     expect(deliveries).toHaveLength(1);

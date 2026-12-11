@@ -8,10 +8,12 @@ import { readSharedMemory, readSharedMemoryOverview } from '../memory/public.js'
 import { requestAccountInference } from '../model-providers/public.js';
 import type { OfficeEvidence } from '../office-connectors/public.js';
 import type { TimeContext } from '../time/public.js';
+import { calendarNotices, noticePrompt } from './calendar-notices.js';
 import {
-  draftReview,
+  calendarJudgementPrompt,
   draftReviewPrompt,
-  judgement,
+  parseDraftReview,
+  parseJudgement,
   judgementPrompt,
   type Citation,
   type Intent,
@@ -155,16 +157,22 @@ function packSources(evidence: OfficeEvidence[]) {
 
 type Packed = ReturnType<typeof packSources>;
 function citationsFor(decision: Judgement['decisions'][number], packed: Packed): Citation[] {
-  return decision.citations.map(({ source, paragraph, quote }) => {
+  return decision.citations.map(({ source, paragraph }) => {
     const selected = packed[source];
-    if (
-      !selected?.text.paragraphs.some(
-        (block) => block.id === paragraph && block.text.includes(quote),
-      )
-    )
-      throw stateConflict('主动事项的引文无法在当前来源定位。');
+    const block = selected?.text.paragraphs[paragraph];
+    if (!selected || !block) throw stateConflict('主动事项的引文无法在当前来源定位。');
     const { sourceId, version, observedAt, modifiedAt, title, url } = selected.ref;
-    return { sourceId, version, observedAt, modifiedAt, title, url, paragraph, quote };
+    // Persist only the authorized excerpt actually shown to the model.
+    return {
+      sourceId,
+      version,
+      observedAt,
+      modifiedAt,
+      title,
+      url,
+      paragraph: block.id,
+      quote: block.text,
+    };
   });
 }
 
@@ -183,6 +191,7 @@ async function priorMaterial(
   matters: Matter[],
   evidence: OfficeEvidence[],
   activeReply: string | undefined,
+  sourcesChanged: boolean,
 ): Promise<Prior[]> {
   const versions = new Set(
     evidence.map(({ sourceId, version, permissionVersion }) =>
@@ -216,8 +225,11 @@ async function priorMaterial(
         }
       }
       const { title, summary, waitingFor } = matter.result;
+      // A new source can answer a pending question after the owner's last reply was processed.
       const draft =
-        settings.policy.draft && matter.id === activeReply && matter.draft_revision !== null
+        settings.policy.draft &&
+        matter.draft_revision !== null &&
+        (matter.id === activeReply || (sourcesChanged && matter.status === 'waiting'))
           ? ((
               await deps.pool.query<{ content: Buffer }>(
                 'SELECT content FROM proactive_drafts WHERE owner_id=$1 AND matter_id=$2 AND revision=$3',
@@ -702,6 +714,19 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
       ? { stamp, offset: offset + discoveryBatch }
       : undefined;
   const calendarAt = futureCalendarAt(calendar, settings.clock);
+  // Arm the clock before inference. A due checkpoint is acknowledged only when
+  // publication commits, so a failed assessment can still see `approaching`.
+  if (
+    !trigger.includes('approaching') &&
+    calendarAt?.getTime() !== settings.calendar_at?.getTime()
+  ) {
+    const armed = await pool.query(
+      `UPDATE proactive_service_settings SET calendar_at=$3
+       WHERE owner_id=$1 AND lease_token=$2`,
+      [owner, settings.lease_token, calendarAt],
+    );
+    if (!armed.rowCount) return;
+  }
   const query = [
     ...replies.map((row) => row.text),
     ...selectedEvidence.map((row) => row.title),
@@ -719,6 +744,7 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
       (row) =>
         row.id === replies[0]?.matter_id ||
         (row.review_at && row.review_at <= settings.clock) ||
+        (trigger.includes('changed') && row.status === 'waiting') ||
         selectedEvidence.some((item) => item.sourceId === row.anchor_source_id),
     )
     .slice(0, 6);
@@ -728,6 +754,7 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
     contextMatters,
     evidence,
     replies[0]?.matter_id,
+    trigger.includes('changed'),
   );
   const byId = new Map(materialRows.map((row) => [row.matter.id, row.previous]));
   const prior = matters.map((matter) => {
@@ -744,14 +771,11 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
             title: previous.title.slice(0, 80),
             summary: previous.summary.slice(0, 180),
             waitingFor: previous.waitingFor?.slice(0, 160),
+            draft: previous.draft,
           }
         : {}),
     };
   });
-  const previousDraft = materialRows.find(
-    ({ matter, previous }) =>
-      previous?.draft && replies.some((reply) => reply.matter_id === matter.id),
-  );
   const uniqueRefs = new Map<string, Snapshot['refs'][number]>();
   function addRefs(refs: Snapshot['refs']) {
     for (const ref of refs)
@@ -795,41 +819,85 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
   let assessment: Judgement = { decisions: [] };
   if (activeMaterial) {
     await auth.live(owner, snapshot);
-    const material = JSON.stringify({
-      triggers: trigger,
-      now: settings.clock.toISOString(),
-      privateDraftAllowed: settings.policy.draft,
-      ordinary: settings.policy.ordinary,
-      interruptWhen: settings.policy.interruptWhen,
-      bots: bots.map(({ id, config: { name, role, introduction, instructions } }) => ({
-        id,
-        name: name.slice(0, 60),
-        role: role.slice(0, 140),
-        introduction: introduction.slice(0, 60),
-        instructions: instructions.slice(0, 90),
-      })),
-      sources: packed.map((row) => row.text),
-      memoryTopics: memoryOverview?.topics ?? [],
-      relevantMemory: memory?.entries ?? [],
-      prior,
-      replies,
-      acceptedReplies,
-      currentDraft: previousDraft
-        ? { matterId: previousDraft.matter.id, body: previousDraft.previous?.draft }
-        : null,
-    });
-    const raw = await deps.infer(pool, {
-      ownerId: owner,
-      binding: settings.binding,
-      purpose: 'service',
-      system: judgementPrompt,
-      material,
-      authorize,
-    });
-    try {
-      assessment = judgement.parse(JSON.parse(raw));
-    } catch {
-      throw stateConflict('模型未返回可复核的主动事项判定。');
+    const calendarOnly =
+      settings.policy.calendar &&
+      !settings.policy.document &&
+      !settings.policy.memory &&
+      !settings.policy.draft;
+    const firstNotice =
+      calendarOnly &&
+      trigger.includes('approaching') &&
+      !replies.length &&
+      !acceptedReplies.length &&
+      !matters.some((m) => packed.some((p) => p.ref.sourceId === m.anchor_source_id));
+    if (firstNotice) {
+      const raw = await deps.infer(pool, {
+        ownerId: owner,
+        binding: settings.binding,
+        purpose: 'service',
+        system: noticePrompt,
+        shortOutput: true,
+        material: JSON.stringify({
+          now: settings.clock,
+          ordinary: settings.policy.ordinary,
+          interruptWhen: settings.policy.interruptWhen,
+          bots: bots.map(({ config }) => [
+            config.name,
+            config.role.slice(0, 140),
+            config.instructions.slice(0, 90),
+          ]),
+          events: packed.map(({ text }) => ({
+            title: text.title,
+            start: text.event?.startsAt,
+            minutesToStart: text.event
+              ? (Date.parse(text.event.startsAt) - settings.clock.getTime()) / minute
+              : null,
+            paragraphs: text.paragraphs.map((p) => p.text),
+          })),
+        }),
+        authorize,
+      });
+      assessment = calendarNotices(raw, packed, bots);
+    } else {
+      const material = JSON.stringify({
+        triggers: trigger,
+        now: settings.clock.toISOString(),
+        privateDraftAllowed: settings.policy.draft,
+        ordinary: settings.policy.ordinary,
+        interruptWhen: settings.policy.interruptWhen,
+        bots: bots.map(({ id, config: { name, role, introduction, instructions } }) => ({
+          id,
+          name: name.slice(0, 60),
+          role: role.slice(0, 140),
+          introduction: introduction.slice(0, 60),
+          instructions: instructions.slice(0, 90),
+        })),
+        sources: packed.map(({ text }, source) => ({
+          ...text,
+          source,
+          paragraphs: text.paragraphs.map((block, paragraph) => ({ paragraph, text: block.text })),
+        })),
+        memoryTopics: memoryOverview?.topics ?? [],
+        relevantMemory: memory?.entries ?? [],
+        prior,
+        replies,
+        acceptedReplies,
+      });
+      const raw = await deps.infer(pool, {
+        ownerId: owner,
+        binding: settings.binding,
+        purpose: 'service',
+        system: calendarOnly ? calendarJudgementPrompt : judgementPrompt,
+        shortOutput: calendarOnly,
+        material,
+        authorize,
+      });
+      const parsed = parseJudgement(raw);
+      if (!parsed.ok) {
+        console.warn('proactive judgement rejected', parsed.diagnostic);
+        throw stateConflict('模型未返回可复核的主动事项判定。');
+      }
+      assessment = parsed.value;
     }
     const drafts = settings.policy.draft
       ? assessment.decisions.flatMap((decision, index) => {
@@ -858,14 +926,12 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
         material: JSON.stringify({ drafts, relevantMemory: memory?.entries ?? [] }),
         authorize,
       });
-      try {
-        const { verified } = draftReview.parse(JSON.parse(rawReview));
-        if (
-          verified.length !== drafts.length ||
-          drafts.some(({ index }) => !verified.includes(index))
-        )
-          throw stateConflict();
-      } catch {
+      const review = parseDraftReview(
+        rawReview,
+        drafts.map(({ index }) => index),
+      );
+      if (!review.ok) {
+        console.warn('proactive draft review rejected', review.diagnostic);
         throw stateConflict('私人草稿未通过核对，未发布。');
       }
     }
@@ -907,14 +973,22 @@ export async function runAssessmentTick(deps: WorkerDeps): Promise<void> {
       try {
         await assess(deps, row);
       } catch (error) {
+        // Use the local call site to distinguish failures without logging private model output.
+        const site = error instanceof Error && error.stack?.match(/worker\.ts:(\d+):\d+/);
+        console.warn('proactive assessment failed', {
+          code: error instanceof ApplicationError ? error.errorCode : 'UNKNOWN',
+          workerLine: site ? Number(site[1]) : null,
+        });
         // Failed live checks, quota exhaustion and invalid model answers do not consume
         // the source stamp, process any feedback, or mark existing matters resolved.
         const delay =
           error instanceof ApplicationError && error.errorCode === 'BUDGET_EXCEEDED' ? 900 : 180;
         await deps.pool.query(
           `UPDATE proactive_service_settings SET lease_token=NULL,lease_until=NULL,last_failure_at=clock_timestamp(),
-          probe_at=clock_timestamp()+make_interval(secs=>$3) WHERE owner_id=$1 AND lease_token=$2`,
-          [row.owner_id, row.lease_token, delay],
+          probe_at=LEAST(clock_timestamp()+make_interval(secs=>$3),
+                         CASE WHEN calendar_at>$4 THEN calendar_at END)
+          WHERE owner_id=$1 AND lease_token=$2`,
+          [row.owner_id, row.lease_token, delay, row.clock],
         );
       }
     }),

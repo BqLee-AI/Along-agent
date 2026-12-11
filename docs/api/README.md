@@ -189,6 +189,8 @@
 | GET  | `/office/learning`                                          | 分别返回资料和日历的连接状态，以及所选范围、最近检查时间和格式覆盖。部分不可读不等于目录为空。    |
 | POST | `/office/learning/authorize`                                | `{purpose:"documents"}` 或 `{purpose:"calendar"}`。返回飞书授权页地址；授权不选中任何文档根目录。 |
 | GET  | `/office/learning/callback`                                 | 核验一次性 state 和原本人会话，303 返回连接设置；不把授权码或 token 带入跳转地址。                |
+| POST | `/office/learning/device/start`                             | 提交 `purpose`，取得本次申请 ID、飞书本人确认链接、核对码、有效期和检查间隔。                     |
+| POST | `/office/learning/device/check`                             | 由发起申请的本人会话提交 `attemptId`，取得当前状态。连接成功后可在连接页选择学习范围。            |
 | GET  | `/office/learning/roots`                                    | `kind=wiki` 或 `kind=drive`；可传分页 `page`、云盘上级 `parent`。返回可选择的根和下一页。         |
 | POST | `/office/learning/add-root`、`/office/learning/remove-root` | 分别提交浏览返回的 `selection` 或已选根 `id`。选择凭证不可跨账号或跨授权代次复用。                |
 | POST | `/office/learning/disconnect`                               | 按 `purpose` 停止本地使用。上游撤销另报 `upstreamRevoked`，不拿本地断开冒充飞书已撤销。           |

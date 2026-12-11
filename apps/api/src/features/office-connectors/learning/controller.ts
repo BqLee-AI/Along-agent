@@ -134,6 +134,14 @@ export function createOfficeLearningController(
     });
   });
   post('authorize', action, (learning, viewer, { purpose }) => learning.begin(viewer, purpose));
+  post('device/start', action, (learning, viewer, { purpose }) =>
+    learning.startDevice(viewer, purpose),
+  );
+  post(
+    'device/check',
+    z.object({ attemptId: z.string().uuid() }).strict(),
+    (learning, viewer, { attemptId }) => learning.checkDevice(viewer, attemptId),
+  );
   post('disconnect', action, (learning, viewer, { purpose }) =>
     learning.disconnect(viewer, purpose),
   );

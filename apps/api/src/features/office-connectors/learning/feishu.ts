@@ -86,6 +86,38 @@ const tokenSchema = z.object({
   refresh_token_expires_in: z.number().int().positive(),
   scope: z.string(),
 });
+const deviceSchema = z.object({
+  device_code: z.string().min(1).max(4096),
+  user_code: z.string().regex(/^[A-Za-z0-9-]{1,32}$/u),
+  verification_uri_complete: z.string().max(2048),
+  expires_in: z.number().int().positive().max(86_400),
+  interval: z.number().int().positive().max(86_400).default(5),
+});
+const deviceErrorSchema = envelope.extend({ error: z.string().optional() });
+
+type DeviceAuthorization = {
+  deviceCode: string;
+  userCode: string;
+  verificationUrl: string;
+  expiresIn: number;
+  intervalSeconds: number;
+};
+type DevicePoll =
+  | { status: 'granted'; grant: TokenGrant }
+  | {
+      status:
+        | 'pending'
+        | 'slow_down'
+        | 'denied'
+        | 'expired'
+        | 'permission_denied'
+        | 'temporary_failure';
+    };
+type DeviceResponse = z.infer<typeof deviceErrorSchema> & {
+  ok: boolean;
+  status: number;
+  body: unknown;
+};
 const reconnect = new Set([
   20003, 20004, 20005, 20008, 20024, 20026, 20037, 20064, 20065, 20066, 20073, 99991663, 99991668,
   99991677,
@@ -128,19 +160,24 @@ export interface FeishuClient {
     data?: unknown,
   ): Promise<T>;
   exchange(purpose: Purpose, code: string, verifier: string): Promise<TokenGrant>;
+  startDevice(purpose: Purpose): Promise<DeviceAuthorization>;
+  pollDevice(purpose: Purpose, deviceCode: string): Promise<DevicePoll>;
   refresh(purpose: Purpose, token: string): Promise<TokenGrant>;
   identity(token: string): Promise<{ open_id: string; name: string }>;
   revoke(token: string): Promise<void>;
 }
 
 export function feishuClient(config: FeishuConfig, request: Transport = fetch): FeishuClient {
+  const sendRequest = (url: URL, init: RequestInit) =>
+    request(url.href, {
+      ...init,
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000),
+    });
+
   async function send(url: URL, init: RequestInit, empty = false) {
     try {
-      const response = await request(url.href, {
-        ...init,
-        redirect: 'error',
-        signal: AbortSignal.timeout(10_000),
-      });
+      const response = await sendRequest(url, init);
       if (empty && response.ok) return null;
       // Some gateways return HTML for HTTP failures, but Feishu normally returns a
       // typed code even on HTTP 200. Prefer meaningful Feishu codes over HTTP status.
@@ -198,15 +235,123 @@ export function feishuClient(config: FeishuConfig, request: Transport = fetch): 
     // Feishu accumulates consent for the app. Downscope each credential so the
     // calendar and document token remain separate even after both consents.
     const body = await form('/oauth/v3/token', { ...fields, scope: scopes[purpose].join(' ') });
+    return validateToken(purpose, body);
+  }
+  function validateToken(purpose: Purpose, body: unknown, exact = false) {
     const parsed = tokenSchema.safeParse(body);
     if (!parsed.success) throw new FeishuError('permission_denied');
     const grant = parsed.data;
-    if (!scopes[purpose].every((scope) => grant.scope.split(/\s+/).includes(scope)))
+    const issued = grant.scope.trim().split(/\s+/u);
+    const requested = scopes[purpose];
+    if (
+      !requested.every((scope) => issued.includes(scope)) ||
+      (exact && !issued.every((scope) => requested.includes(scope)))
+    )
       throw new FeishuError('permission_denied');
     return grant;
   }
+  async function deviceRequest(
+    path: string,
+    fields: Record<string, string>,
+    headers?: Record<string, string>,
+  ): Promise<DeviceResponse> {
+    try {
+      const response = await sendRequest(new URL(path, accounts), {
+        method: 'POST',
+        headers,
+        body: new URLSearchParams({ client_id: config.appId, ...fields }),
+      });
+      const body = await bodyJson(response);
+      const frame = deviceErrorSchema.parse(body);
+      return { ok: response.ok, status: response.status, body, ...frame };
+    } catch {
+      throw new FeishuError('temporary_failure');
+    }
+  }
+
+  async function startDevice(purpose: Purpose) {
+    const response = await deviceRequest(
+      '/oauth/v1/device_authorization',
+      { scope: scopes[purpose].join(' ') },
+      {
+        authorization: `Basic ${Buffer.from(`${config.appId}:${config.secret}`).toString('base64')}`,
+      },
+    );
+    if (
+      response.error === 'invalid_scope' ||
+      response.status === 403 ||
+      denied.has(response.code ?? -1)
+    )
+      throw new FeishuError('permission_denied');
+    const parsed = deviceSchema.safeParse(response.body);
+    if (!response.ok || response.error || (response.code ?? 0) !== 0 || !parsed.success)
+      throw new FeishuError('temporary_failure');
+    const { device_code, user_code, verification_uri_complete, expires_in, interval } = parsed.data;
+    const url = URL.parse(verification_uri_complete);
+    if (
+      !url ||
+      url.origin !== accounts ||
+      url.username ||
+      url.password ||
+      url.hash ||
+      url.pathname !== '/oauth/v1/device/verify' ||
+      url.searchParams.getAll('flow_id').length > 1 ||
+      url.searchParams.getAll('user_code').length !== 1 ||
+      url.searchParams.get('user_code') !== user_code ||
+      [...url.searchParams].some(
+        ([key, value]) => !['flow_id', 'user_code'].includes(key) || value.includes(device_code),
+      )
+    )
+      throw new FeishuError('temporary_failure');
+    return {
+      deviceCode: device_code,
+      userCode: user_code,
+      verificationUrl: url.href,
+      expiresIn: expires_in,
+      intervalSeconds: interval,
+    };
+  }
+
+  async function pollDevice(purpose: Purpose, deviceCode: string): Promise<DevicePoll> {
+    let response: DeviceResponse;
+    try {
+      response = await deviceRequest('/oauth/v3/token', {
+        grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+        client_secret: config.secret,
+        device_code: deviceCode,
+        scope: scopes[purpose].join(' '),
+      });
+    } catch {
+      return { status: 'temporary_failure' };
+    }
+    switch (response.error) {
+      case 'authorization_pending':
+        return { status: 'pending' };
+      case 'slow_down':
+        return { status: 'slow_down' };
+      case 'access_denied':
+        return { status: 'denied' };
+      case 'expired_token':
+      case 'invalid_grant':
+        return { status: 'expired' };
+      case 'invalid_scope':
+        return { status: 'permission_denied' };
+    }
+    const code = response.code ?? 0;
+    if (response.status === 403 || denied.has(code)) return { status: 'permission_denied' };
+    if (reconnect.has(code)) return { status: 'expired' };
+    if (!response.ok || code !== 0 || response.error) return { status: 'temporary_failure' };
+    try {
+      return { status: 'granted', grant: validateToken(purpose, response.body, true) };
+    } catch {
+      return { status: 'permission_denied' };
+    }
+  }
+
   return {
     api,
+    startDevice,
+    pollDevice,
     exchange: (purpose: Purpose, code: string, verifier: string) =>
       tokens(purpose, {
         grant_type: 'authorization_code',

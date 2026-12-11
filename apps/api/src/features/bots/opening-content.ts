@@ -48,8 +48,19 @@ function normalized(text: string) {
   return text.normalize('NFKC').toLowerCase();
 }
 
+const chineseWords = new Intl.Segmenter('zh', { granularity: 'word' });
+
 function words(text: string) {
-  return normalized(text).match(/[\p{Script=Han}]{2,}|[a-z][a-z-]{2,}/gu) ?? [];
+  const runs = normalized(text).match(/[\p{Script=Han}]{2,}|[a-z][a-z-]{2,}/gu) ?? [];
+  // A Chinese role can be a full sentence without spaces. Match its topic words
+  // while excluding generic role language before selecting a private observation.
+  return runs.flatMap((run) =>
+    /^[a-z]/.test(run)
+      ? [run]
+      : Array.from(chineseWords.segment(run), ({ segment }) => segment).filter(
+          (word) => word.length > 1,
+        ),
+  );
 }
 
 function contains(text: string, word: string) {
@@ -66,6 +77,15 @@ const stopWords: Record<string, true> = {
   and: true,
   for: true,
   with: true,
+  帮助: true,
+  协助: true,
+  整理: true,
+  内部: true,
+  助手: true,
+  助理: true,
+  负责: true,
+  工作: true,
+  用户: true,
 };
 
 export interface OpeningTopic {

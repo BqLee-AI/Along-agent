@@ -224,6 +224,31 @@ const memoryFields = {
     expect((await archive(owner, first.opening_conversation_id))[0]).toEqual(opening);
   });
 
+  test('selects the Chinese role topic without personalizing from generic role words', async () => {
+    const owner = await seedAdmittedSession(db.pool);
+    const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+    const role = { ...config, name: '周报助理', role: '帮助整理内部周报。' };
+    const unrelated = {
+      ...memoryFields,
+      title: '内部资料',
+      summary: '帮助整理内部资料时先核对目录。',
+    };
+    await memory.account.create(owner.userId, randomUUID(), unrelated);
+    const first = await create(owner, role);
+    await ensureBotOpening(db.pool, owner.userId, first.opening_conversation_id);
+    expect((await archive(owner, first.opening_conversation_id))[0]!.content).not.toContain(
+      unrelated.summary,
+    );
+
+    const report = { ...memoryFields, title: '周报写作顺序', summary: '写周报时先说明下周事项。' };
+    await memory.account.create(owner.userId, randomUUID(), report);
+    const next = await create(owner, role);
+    await ensureBotOpening(db.pool, owner.userId, next.opening_conversation_id);
+    expect((await archive(owner, next.opening_conversation_id))[0]!.content).toContain(
+      report.summary,
+    );
+  });
+
   test('honors the selected model and only sends shared facts to the exact approved destination', async () => {
     const { userId, ...session } = await seedAdmittedSession(db.pool);
     const owner = { userId, ...session };

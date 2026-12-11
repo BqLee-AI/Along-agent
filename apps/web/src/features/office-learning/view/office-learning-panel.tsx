@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { DisconnectConfirmation } from '@/features/capabilities/view/connection-card';
 import {
   officeLearningApi,
+  type DeviceAttempt,
   type OfficeStatus,
   type Purpose,
   type RootKind,
@@ -71,6 +72,8 @@ export function OfficeLearningPanel() {
   const [busy, setBusy] = useState(false);
   const [picker, setPicker] = useState<Picker>();
   const [confirm, setConfirm] = useState<Confirmation>();
+  const [device, setDevice] = useState<{ purpose: Purpose; attempt?: DeviceAttempt }>();
+  const deviceController = useRef<AbortController | null>(null);
   const [refresh, setRefresh] = useState(0);
 
   useEffect(() => {
@@ -108,6 +111,80 @@ export function OfficeLearningPanel() {
     };
   }, [refresh]);
 
+  useEffect(() => () => deviceController.current?.abort(), []);
+
+  function stopDeviceAuthorization() {
+    deviceController.current?.abort();
+    deviceController.current = null;
+    setDevice(undefined);
+  }
+
+  async function startDeviceAuthorization(purpose: Purpose) {
+    stopDeviceAuthorization();
+    const controller = new AbortController();
+    deviceController.current = controller;
+    const { signal } = controller;
+    setDevice({ purpose });
+    setError('');
+    setNotice('');
+
+    function finish(result: keyof typeof oauthNotices) {
+      if (signal.aborted) return;
+      stopDeviceAuthorization();
+      setNotice(
+        result === 'connected' && purpose === 'calendar'
+          ? '飞书主日历的本人授权已完成。'
+          : oauthNotices[result]!,
+      );
+      if (result === 'connected') setRefresh((current) => current + 1);
+    }
+
+    try {
+      const attempt = await officeLearningApi.startDevice(purpose, signal);
+      if (signal.aborted) return;
+      // Use the server's remaining lifetime even when the device clock is skewed.
+      if (!attempt.remainingMs) return finish('expired');
+      setDevice({ purpose, attempt });
+
+      let pollTimer: ReturnType<typeof setTimeout>;
+      const expiryTimer = setTimeout(() => finish('expired'), attempt.remainingMs);
+      signal.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(pollTimer);
+          clearTimeout(expiryTimer);
+        },
+        { once: true },
+      );
+
+      function schedule(seconds: number) {
+        pollTimer = setTimeout(() => void check(), seconds * 1000);
+      }
+
+      async function check() {
+        if (signal.aborted) return;
+        try {
+          const { status, retryAfterSeconds } = await officeLearningApi.checkDevice(
+            attempt.attemptId,
+            signal,
+          );
+          if (signal.aborted) return;
+          if (status === 'pending' || (status === 'temporary_failure' && retryAfterSeconds)) {
+            schedule(retryAfterSeconds ?? attempt.intervalSeconds);
+          } else {
+            finish(status);
+          }
+        } catch {
+          finish('temporary_failure');
+        }
+      }
+
+      schedule(attempt.intervalSeconds);
+    } catch {
+      finish('temporary_failure');
+    }
+  }
+
   async function act(operation: () => Promise<void>) {
     if (busy) return;
     setBusy(true);
@@ -144,6 +221,7 @@ export function OfficeLearningPanel() {
   function confirmChange(change: Confirmation) {
     return act(async () => {
       if (change.type === 'disconnect') {
+        if (device?.purpose === change.purpose) stopDeviceAuthorization();
         const result = await officeLearningApi.disconnect(change.purpose);
         setPicker(undefined);
         setNotice(
@@ -236,17 +314,33 @@ export function OfficeLearningPanel() {
                         type="button"
                         size="sm"
                         variant="glass"
+                        disabled={busy || (device?.purpose === purpose && !device.attempt)}
+                        onClick={() => void startDeviceAuthorization(purpose)}
+                      >
+                        {device?.purpose === purpose
+                          ? device.attempt
+                            ? '重新获取验证码'
+                            : '正在获取验证码…'
+                          : `使用验证码${connection.state === 'disconnected' ? '' : '重新'}授权${purposeLabel[purpose]}`}
+                      </Button>
+                    )}
+                    {status.configured && connection.state !== 'connected' && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="clear"
                         disabled={busy}
                         onClick={() =>
                           void act(async () => {
+                            stopDeviceAuthorization();
                             const { authorizationUrl } = await officeLearningApi.authorize(purpose);
                             window.location.assign(authorizationUrl);
                           })
                         }
                       >
                         {connection.state === 'disconnected'
-                          ? `授权${purposeLabel[purpose]}`
-                          : `重新授权${purposeLabel[purpose]}`}
+                          ? `网页授权${purposeLabel[purpose]}`
+                          : `网页重新授权${purposeLabel[purpose]}`}
                       </Button>
                     )}
                     {connection.state !== 'disconnected' && (
@@ -261,6 +355,28 @@ export function OfficeLearningPanel() {
                       </Button>
                     )}
                   </div>
+                  {device?.purpose === purpose && device.attempt && (
+                    <div className="w-full space-y-2 rounded-lg border border-border p-3">
+                      <p className="type-body-sm">
+                        验证码：<code className="font-medium">{device.attempt.userCode}</code>
+                      </p>
+                      <p className="type-body-sm text-muted-foreground">
+                        有效期至{' '}
+                        <time dateTime={device.attempt.expiresAt}>{device.attempt.expiresAt}</time>
+                      </p>
+                      <a
+                        className="inline-block type-body-sm underline"
+                        href={device.attempt.verificationUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        打开飞书验证页（新标签页）
+                      </a>
+                      <p role="status" className="type-body-sm text-muted-foreground">
+                        请在飞书输入上方验证码并确认授权；此处将自动更新。
+                      </p>
+                    </div>
+                  )}
                 </div>
               );
             })}
