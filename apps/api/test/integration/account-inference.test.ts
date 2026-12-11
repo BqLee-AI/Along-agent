@@ -66,30 +66,36 @@ import {
     const origin = 'https://provider.example.test';
     const baseUrl = `${origin}/v1`;
     const content = '{"decisions":[]}';
-    const expectWireEffort = (expected?: 'none'): ModelTransportFactory => async (config) => ({
-      measure: measureSdkContext,
-      model: createConfiguredSdkStep(
-        { baseUrl: config.base_url, model: config.model_id },
-        async (_url, init, authorize) => {
-          await authorize!(() => {});
-          const body = JSON.parse(String(init?.body));
-          if (expected) expect(body.reasoning_effort).toBe(expected);
-          else expect(body).not.toHaveProperty('reasoning_effort');
-          const data = JSON.stringify({
-            choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }],
-          });
-          return new Response(`data: ${data}\n\ndata: [DONE]\n\n`, {
-            headers: { 'content-type': 'text/event-stream' },
-          });
-        },
-      ),
-    });
+    const expectWireEffort =
+      (expected?: 'none'): ModelTransportFactory =>
+      async (config) => ({
+        measure: measureSdkContext,
+        model: createConfiguredSdkStep(
+          { baseUrl: config.base_url, model: config.model_id },
+          async (_url, init, authorize) => {
+            await authorize!(() => {});
+            const body = JSON.parse(String(init?.body));
+            if (expected) expect(body.reasoning_effort).toBe(expected);
+            else expect(body).not.toHaveProperty('reasoning_effort');
+            const data = JSON.stringify({
+              choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }],
+            });
+            return new Response(`data: ${data}\n\ndata: [DONE]\n\n`, {
+              headers: { 'content-type': 'text/event-stream' },
+            });
+          },
+        ),
+      });
     try {
       process.env[key] = `https://unrelated.example.test, ${origin}`;
       const selected = await setup(modelId, baseUrl);
       for (const purpose of ['service', 'memory'] as const) {
         expect(
-          await requestAccountInference(db.pool, { ...selected, purpose }, expectWireEffort('none')),
+          await requestAccountInference(
+            db.pool,
+            { ...selected, purpose },
+            expectWireEffort('none'),
+          ),
         ).toBe(content);
       }
       expect(
@@ -103,9 +109,9 @@ import {
       expect(
         await requestAccountInference(db.pool, sameModelOtherProvider, expectWireEffort()),
       ).toBe(content);
-      expect(
-        await requestAccountInference(db.pool, await setup(), expectWireEffort()),
-      ).toBe(content);
+      expect(await requestAccountInference(db.pool, await setup(), expectWireEffort())).toBe(
+        content,
+      );
       delete process.env[key];
       expect(await requestAccountInference(db.pool, selected, expectWireEffort())).toBe(content);
     } finally {
