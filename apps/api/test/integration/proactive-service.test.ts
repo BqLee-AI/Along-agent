@@ -469,14 +469,30 @@ withDatabase('proactive service', () => {
     } = await seedShipment();
     let rejectDraft = true;
     const triggers: string[][] = [];
+    let invalidPreference = true;
     const service = await start(async (_pool, input) => {
       const material = JSON.parse(input.material);
-      if (material.drafts) return rejectDraft ? '{"verified":[]}' : '{"verified":[0]}';
+      if (material.drafts) {
+        const draft = material.drafts[0];
+        if (draft.draft.includes('已采用新版'))
+          expect(draft.replies).toEqual([
+            '第一处按新版，第二处等商务确认。以后普通改动放晚报，只有影响发货日期才及时提醒。',
+          ]);
+        return rejectDraft ? '{"verified":[]}' : '{"verified":[0]}';
+      }
+      if (material.reply && !material.triggers)
+        return JSON.stringify({
+          mode: 'draft',
+          ordinaryPreference: 'evening',
+          interruptionPreference: invalidPreference
+            ? '只要正文有日期就及时提醒'
+            : '只有影响发货日期才及时提醒',
+        });
       triggers.push(material.triggers);
       const watch = material.triggers.includes('initial');
-      const reply = material.replies[0];
+      const reply = material.reply;
       const confirmed = material.triggers.includes('changed');
-      if (reply) expect(material.prior[0]?.draft).toContain('地点：待确认');
+      if (reply) expect(material.target.draft).toContain('地点：待确认');
       const newDocument = sources.documents.length === 2;
       if (newDocument) {
         expect(reply).toBeUndefined();
@@ -490,21 +506,12 @@ withDatabase('proactive service', () => {
         expect(material.interruptWhen).toBe('只有影响发货日期才及时提醒');
       }
       return JSON.stringify({
-        ...(reply
-          ? {
-              ordinaryPreference: 'evening',
-              interruptionPreference: {
-                replyId: reply.id,
-                condition: '只有影响发货日期才及时提醒',
-              },
-            }
-          : {}),
         decisions: [
           {
-            matterId: material.prior[0]?.id,
-            key: 'shipment',
-            anchor: 0,
-            botId: bot,
+            priorIndex: reply ? undefined : material.prior[0]?.priorIndex,
+            key: reply ? 'shipment-rewritten' : 'shipment',
+            anchor: reply ? null : 0,
+            botId: reply ? undefined : bot,
             action: watch ? 'watch' : 'prepare',
             title: '发货材料核对',
             whyNow: '发货日期已定',
@@ -529,7 +536,6 @@ withDatabase('proactive service', () => {
                 paragraph: 0,
               },
             ],
-            ...(reply ? { handledReplies: [reply.id] } : {}),
           },
         ],
       });
@@ -561,6 +567,15 @@ withDatabase('proactive service', () => {
     };
     await service.feedback(actor, conversationId, reply);
     await service.feedback(actor, conversationId, reply);
+    await service.tick();
+    expect(await service.readConversation(actor, conversationId)).toMatchObject({
+      id,
+      draftRevision: revision,
+      replies: [{ id: reply.id, state: 'pending' }],
+    });
+    expect((await service.readSettings(actor)).policy.ordinary).toBe('timely');
+    invalidPreference = false;
+    await wake();
     await service.tick();
     expect(await service.readConversation(actor, conversationId)).toMatchObject({
       id,
@@ -624,5 +639,147 @@ withDatabase('proactive service', () => {
       replies: [{ state: 'processed' }, { state: 'cancelled' }],
     });
     expect(await service.listBrief(actor)).toEqual([]);
+  });
+
+  it('applies a waiting and reminder patch on the original matter after a failed reply lets discovery proceed', async () => {
+    const { actor, bot, doc, deadline, readMatters, readCheckpoint, sources, start, wake } =
+      await seedShipment();
+    let valid = false;
+    const service = await start(async (_pool, input) => {
+      const material = JSON.parse(input.material);
+      if (material.reply) {
+        if (material.triggers) throw new Error('A waiting update must not request a full decision');
+        return valid
+          ? JSON.stringify({
+              mode: 'patch',
+              waitingFor: '等待司机确认接驳时间',
+              ordinaryPreference: 'evening',
+              interruptionPreference: '只有影响出行日期的变化才及时找我',
+            })
+          : '{"mode":"unhandled"}';
+      }
+      if (material.drafts) return '{"verified":[0]}';
+      if (material.triggers.includes('changed')) return '{"decisions":[]}';
+      return JSON.stringify({
+        decisions: [
+          {
+            key: 'travel',
+            anchor: 1,
+            botId: bot,
+            action: 'prepare',
+            title: '核对接驳',
+            whyNow: '时间临近',
+            summary: '核对接驳时间',
+            delivery: 'timely',
+            affectsDeadline: true,
+            material: true,
+            deadline,
+            reviewAt: null,
+            waitingFor: null,
+            draft: '保留现有方案。',
+            citations: [{ source: 1, paragraph: 0 }],
+          },
+        ],
+      });
+    });
+    await service.tick();
+    const [original] = await readMatters();
+    const conversationId = original!.conversation_id!;
+    const detail = await service.readConversation(actor, conversationId);
+    const reply = {
+      id: randomUUID(),
+      command: 'reply' as const,
+      text: '接驳时间还等司机确认。以后普通改动放晚报，只有影响出行日期的变化才及时找我。',
+    };
+    await service.feedback(actor, conversationId, reply);
+    await service.tick();
+    expect(await service.readConversation(actor, conversationId)).toMatchObject({
+      replies: [{ id: reply.id, state: 'pending' }],
+    });
+    const previousStamp = (await readCheckpoint()).source_stamp;
+    sources.documents = [doc, { ...doc, sourceId: 'unrelated', title: '其他事项' }];
+    await wake();
+    await service.tick();
+    expect((await readCheckpoint()).source_stamp).not.toBe(previousStamp);
+    valid = true;
+    await wake();
+    await service.tick();
+    expect(await readMatters()).toEqual([original]);
+    expect(await service.readConversation(actor, conversationId)).toMatchObject({
+      ...detail,
+      status: 'waiting',
+      waitingFor: '等待司机确认接驳时间',
+      replies: [{ id: reply.id, state: 'processed' }],
+    });
+    expect(await service.download(actor, original!.id, original!.draft_revision!)).toContain(
+      '保留现有方案。',
+    );
+    expect((await service.readSettings(actor)).policy).toMatchObject({
+      ordinary: 'evening',
+      interruptWhen: '只有影响出行日期的变化才及时找我',
+    });
+  });
+
+  it('reuses evidence-backed matter identity across anchor and key changes while keeping distinct work', async () => {
+    const { actor, bot, doc, deadline, readMatters, sources, start, wake } = await seedShipment();
+    sources.calendarVisible = false;
+    const confirmation = {
+      ...doc,
+      sourceId: `${doc.sourceId}-confirmation`,
+      title: '仓库确认',
+      paragraphs: [{ id: 'receipt', text: '库区确认下午收货，封箱标签还需核对。' }],
+    };
+    sources.documents = [doc, confirmation];
+    let pass = 0;
+    const service = await start(async (_pool, input) => {
+      const { prior } = JSON.parse(input.material);
+      const first = {
+        key: pass < 2 ? 'check-receiving' : 'receiving-time',
+        anchor: pass === 0 ? 0 : 1,
+        botId: bot,
+        action: 'prepare',
+        title: '发货前核对',
+        whyNow: '收货时间和标签都关系到交付',
+        summary: pass < 3 ? '核对仓库的下午收货时间。' : '和仓库核准实际签收时间。',
+        delivery: 'brief',
+        affectsDeadline: false,
+        material: true,
+        deadline,
+        reviewAt: null,
+        waitingFor: null,
+        draft: null,
+        citations: [
+          { source: 0, paragraph: 0 },
+          { source: 1, paragraph: 0 },
+        ],
+        ...(pass === 3 ? { priorIndex: prior[0].priorIndex } : {}),
+      };
+      const second = {
+        ...first,
+        priorIndex: undefined,
+        key: 'check-labels',
+        summary: '核对每个封箱的标签。',
+      };
+      return JSON.stringify({ decisions: pass === 3 ? [first, second] : [first] });
+    });
+    await service.tick();
+    const [original] = await readMatters();
+    const conversationId = original!.conversation_id!;
+    for (pass = 1; pass < 4; pass++) {
+      sources.documents = [doc, { ...confirmation, version: `v${pass + 1}` }];
+      await wake();
+      await service.tick();
+      const rows = await readMatters();
+      expect(rows.find(({ id }) => id === original!.id)).toEqual(original);
+      expect(rows).toHaveLength(pass === 3 ? 2 : 1);
+    }
+    expect(await service.readConversation(actor, conversationId)).toMatchObject({
+      id: original!.id,
+      summary: '和仓库核准实际签收时间。',
+    });
+    const distinct = (await readMatters()).find(({ id }) => id !== original!.id)!;
+    expect(await service.readConversation(actor, distinct.conversation_id!)).toMatchObject({
+      summary: '核对每个封箱的标签。',
+    });
   });
 });

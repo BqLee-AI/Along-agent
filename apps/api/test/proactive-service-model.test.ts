@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { parseDraftReview, parseJudgement } from '../src/features/proactive-service/model.js';
+import {
+  parseDraftReview,
+  parseJudgement,
+  parseReplyPatch,
+} from '../src/features/proactive-service/model.js';
 
 const decision = {
-  key: 'release-review',
-  anchor: 0,
-  botId: '00000000-0000-4000-8000-000000000000',
   action: 'prepare' as const,
   title: 'Release review',
   whyNow: 'The review starts soon',
@@ -21,9 +22,15 @@ const decision = {
 
 describe('proactive judgement output', () => {
   test('a calendar decision is returned without requiring or inventing a draft', () => {
-    expect(parseJudgement(JSON.stringify({ decisions: [decision] }))).toEqual({
+    const calendarDecision = {
+      ...decision,
+      key: 'release-review',
+      anchor: 0,
+      botId: '00000000-0000-4000-8000-000000000000',
+    };
+    expect(parseJudgement(JSON.stringify({ decisions: [calendarDecision] }))).toEqual({
       ok: true,
-      value: { decisions: [decision] },
+      value: { decisions: [calendarDecision] },
     });
   });
 
@@ -49,6 +56,30 @@ describe('proactive judgement output', () => {
       'decisions[].citations[].source',
       'decisions[].delivery',
     ]);
+  });
+});
+
+describe('owner reply patch', () => {
+  test('parses waiting and preferences without requiring a decision or sources', () => {
+    const patch = {
+      mode: 'patch',
+      waitingFor: 'Waiting for the owner to confirm',
+      ordinaryPreference: 'evening',
+      interruptionPreference: 'Only interrupt for changed dates',
+    } as const;
+    expect(parseReplyPatch(JSON.stringify(patch))).toEqual({ ok: true, value: patch });
+  });
+
+  test('does not accept mixed closure and waiting, or decision fields on a patch', () => {
+    for (const patch of [
+      { mode: 'patch', waitingFor: 'Wait', close: 'stopped' },
+      { mode: 'patch', waitingFor: 'Wait', citations: [] },
+    ]) {
+      expect(parseReplyPatch(JSON.stringify(patch))).toMatchObject({
+        ok: false,
+        diagnostic: { kind: 'invalid_schema' },
+      });
+    }
   });
 });
 

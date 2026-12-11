@@ -14,11 +14,15 @@ import {
   draftReviewPrompt,
   parseDraftReview,
   parseJudgement,
+  parseReplyPatch,
   judgementPrompt,
+  replyDraftPrompt,
+  replyPatchPrompt,
   type Citation,
   type Intent,
   type Judgement,
   type Matter,
+  type ReplyPatch,
   type MatterStatus,
   type PendingReply,
   type Result,
@@ -64,12 +68,14 @@ async function complete(
   stamp: string | null,
   calendar: Date | null,
   partial?: { stamp: string; offset: number },
+  replying = false,
 ) {
   await client.query(
     `UPDATE proactive_service_settings SET source_stamp=$3,calendar_at=$4,last_failure_at=NULL,lease_token=NULL,lease_until=NULL,
        scan_stamp=$6,scan_offset=$7,
-       probe_at=LEAST(clock_timestamp()+make_interval(secs=>$5),coalesce($4,'infinity'::timestamptz),
-         coalesce((SELECT min(review_at) FROM proactive_matters WHERE owner_id=$1 AND status IN ${liveStatuses} AND review_at>clock_timestamp()),'infinity'::timestamptz))
+       probe_at=CASE WHEN $8 THEN clock_timestamp()+interval '15 seconds' ELSE
+         LEAST(clock_timestamp()+make_interval(secs=>$5),coalesce($4,'infinity'::timestamptz),
+           coalesce((SELECT min(review_at) FROM proactive_matters WHERE owner_id=$1 AND status IN ${liveStatuses} AND review_at>clock_timestamp()),'infinity'::timestamptz)) END
        WHERE owner_id=$1 AND lease_token=$2`,
     [
       settings.owner_id,
@@ -79,6 +85,7 @@ async function complete(
       partial ? 15 : pollSeconds,
       partial?.stamp ?? null,
       partial?.offset ?? 0,
+      replying,
     ],
   );
 }
@@ -173,6 +180,89 @@ function citationsFor(decision: Judgement['decisions'][number], packed: Packed):
       paragraph: block.id,
       quote: block.text,
     };
+  });
+}
+
+type ReplyWork = { receipt: PendingReply; target: Matter };
+type BoundDecision = {
+  decision: Judgement['decisions'][number];
+  anchor: string;
+  key: string;
+  botId: string;
+  citations: Citation[];
+  target: Matter | undefined;
+};
+
+function bindDecisions(
+  assessment: Judgement,
+  settings: ServiceSettings,
+  packed: Packed,
+  bots: PersonalBot[],
+  matters: Matter[],
+  reply: ReplyWork | undefined,
+): BoundDecision[] {
+  return assessment.decisions.map((decision) => {
+    const citations = citationsFor(decision, packed);
+    if (reply) {
+      return {
+        decision,
+        citations,
+        anchor: reply.target.anchor_source_id,
+        key: reply.target.matter_key,
+        botId: reply.target.bot_id,
+        target: reply.target,
+      };
+    }
+    const { anchor: anchorIndex, key, botId } = decision;
+    if (anchorIndex === undefined || !key || !botId || !bots.some((bot) => bot.id === botId))
+      throw stateConflict('主动事项选择了未知资料或 Bot。');
+    const citedCalendar = decision.citations
+      .map(({ source }) => packed[source]?.ref)
+      .find((row) => row?.kind === 'calendar');
+    const anchor =
+      citedCalendar?.sourceId ??
+      (anchorIndex === null
+        ? (citations[0]?.sourceId ?? 'account-memory')
+        : packed[anchorIndex]?.ref.sourceId);
+    if (!anchor) throw stateConflict('主动事项选择了未知资料。');
+    const bound = { decision, anchor, key, botId, citations };
+    if (decision.priorIndex !== undefined) {
+      const target = matters[decision.priorIndex];
+      if (!target) throw stateConflict('主动事项引用了未知事项。');
+      return { ...bound, target };
+    }
+    const exact = matters.find((row) => row.anchor_source_id === anchor && row.matter_key === key);
+    if (exact) return { ...bound, target: exact };
+
+    // A batch snapshot can include unrelated documents. Use the paragraphs the
+    // decisions actually cited, and require corroboration before reusing an item.
+    const points = new Set(
+      citations.map(({ sourceId, paragraph }) => JSON.stringify([sourceId, paragraph])),
+    );
+    const grounded = points.size
+      ? matters.filter((row) => {
+          if (row.consent_id !== settings.consent_id) return false;
+          const sameKey = row.matter_key === key;
+          const sameTitle = row.result.title === decision.title;
+          if (!sameKey && (!sameTitle || row.result.summary !== decision.summary)) return false;
+          const oldPoints = row.result.citations.map(({ sourceId, paragraph }) =>
+            JSON.stringify([sourceId, paragraph]),
+          );
+          if (sameKey && sameTitle) return oldPoints.some((point) => points.has(point));
+          if (
+            new Set(oldPoints).size !== points.size ||
+            !oldPoints.every((point) => points.has(point))
+          )
+            return false;
+          return (
+            sameKey ||
+            (row.deadline_at?.getTime() ?? null) ===
+              (decision.deadline ? Date.parse(decision.deadline) : null)
+          );
+        })
+      : [];
+    if (grounded.length > 1) throw stateConflict('主动事项需要明确选择原事项。');
+    return { ...bound, target: grounded[0] };
   });
 }
 
@@ -287,93 +377,56 @@ async function publishDecisions(
   client: PoolClient,
   settings: ServiceSettings,
   input: {
-    assessment: Judgement;
+    decisions: BoundDecision[];
+    ordinary: ServiceSettings['policy']['ordinary'];
+    interruptWhen: string | undefined;
     snapshot: Snapshot;
-    packed: Packed;
-    bots: PersonalBot[];
-    matters: Matter[];
-    replies: PendingReply[];
+    reply?: ReplyWork;
   },
 ) {
-  const { assessment, snapshot, packed, bots, matters, replies } = input;
+  const { decisions, ordinary, interruptWhen, snapshot, reply } = input;
   const owner = settings.owner_id;
   const now = new Date();
-  // A model cannot change a setting based on a passage in a document. It may
-  // interpret an authenticated current reply, with a frozen feedback receipt.
   const seen = new Set<string>();
   const identities = new Set<string>();
-  const handled = new Set<string>();
-  let ordinary = settings.policy.ordinary;
-  let interruptWhen = settings.policy.interruptWhen;
-  const preference = assessment.interruptionPreference;
-  if (
-    preference &&
-    !replies.some(
-      (reply) => reply.id === preference.replyId && reply.text.includes(preference.condition),
-    )
-  )
-    throw stateConflict('提醒偏好必须来自本次本人的原话。');
-  if (
-    assessment.decisions.some((decision) =>
-      decision.handledReplies?.some((id) =>
-        replies.some((reply) => reply.id === id && reply.matter_id === decision.matterId),
-      ),
-    )
-  ) {
-    ordinary = assessment.ordinaryPreference ?? ordinary;
-    interruptWhen = preference?.condition ?? interruptWhen;
-  }
+  let handled = false;
   const policyChanged =
     ordinary !== settings.policy.ordinary || interruptWhen !== settings.policy.interruptWhen;
-  for (const decision of assessment.decisions) {
-    const citedCalendar = decision.citations
-      .map(({ source }) => packed[source]?.ref)
-      .find((row) => row?.kind === 'calendar');
-    const anchor =
-      citedCalendar?.sourceId ??
-      (decision.anchor === null
-        ? (packed[decision.citations[0]?.source ?? -1]?.ref.sourceId ?? 'account-memory')
-        : packed[decision.anchor]?.ref.sourceId);
-    if (!anchor || !bots.some((bot) => bot.id === decision.botId))
-      throw stateConflict('主动事项选择了未知资料或 Bot。');
-    let previous = decision.matterId
-      ? matters.find((row) => row.id === decision.matterId)
-      : matters.find((row) => row.anchor_source_id === anchor && row.matter_key === decision.key);
-    if (!previous && decision.matterId) throw stateConflict('主动事项引用了未知事项。');
+  for (const { decision, citations, anchor, key, botId: selectedBotId, target } of decisions) {
+    let previous = target;
     if (!previous) {
       // Also locks old stopped rows beyond the prompt window against resurrection.
       previous = (
         await client.query<Matter>(
           'SELECT * FROM proactive_matters WHERE owner_id=$1 AND anchor_source_id=$2 AND matter_key=$3 FOR UPDATE',
-          [owner, anchor, decision.key],
+          [owner, anchor, key],
         )
       ).rows[0];
     }
     if (previous?.status === 'stopped') continue;
     const identity = JSON.stringify([
       previous?.anchor_source_id ?? anchor,
-      previous?.matter_key ?? decision.key,
+      previous?.matter_key ?? key,
     ]);
     if (identities.has(identity)) continue;
     identities.add(identity);
     if (previous) seen.add(previous.id);
-    const addressed = replies.filter(
-      (reply) => reply.matter_id === previous?.id && decision.handledReplies?.includes(reply.id),
-    );
-    if (decision.action === 'stop' && previous)
+    const addressed = reply?.receipt;
+    if (decision.action === 'stop') {
+      if (!addressed) throw stateConflict('停止需要本人回复。');
       await client.query(
-        `UPDATE proactive_feedback SET cancelled_at=clock_timestamp() WHERE owner_id=$1 AND matter_id=$2 AND processed_at IS NULL AND cancelled_at IS NULL AND NOT(id=ANY($3::uuid[]))`,
-        [owner, previous.id, addressed.map(({ id }) => id)],
+        `UPDATE proactive_feedback SET cancelled_at=clock_timestamp() WHERE owner_id=$1 AND matter_id=$2 AND processed_at IS NULL AND cancelled_at IS NULL AND id<>$3`,
+        [owner, addressed.matter_id, addressed.id],
       );
+    }
     if (
       previous?.snooze_until &&
       previous.snooze_until > now &&
-      !addressed.length &&
+      !addressed &&
       !['resolve', 'stop'].includes(decision.action)
     )
       continue;
-    if (decision.action === 'stop' && !addressed.length) throw stateConflict('停止需要本人回复。');
-    if (!previous && ['keep', 'resolve', 'stop'].includes(decision.action)) continue;
+    if (!previous && ['keep', 'resolve'].includes(decision.action)) continue;
     if (decision.action === 'keep') {
       if (previous && ['watching', 'open', 'waiting', 'todo'].includes(previous.status)) {
         const { review } = deadlineAndReview(decision, now, previous.status);
@@ -382,19 +435,19 @@ async function publishDecisions(
           [owner, previous.id, review],
         );
       }
-      for (const reply of addressed) handled.add(reply.id);
+      handled = Boolean(addressed);
       continue;
     }
-    const citations = citationsFor(decision, packed);
     if (
       decision.action !== 'stop' &&
       !citations.length &&
       !snapshot.memory?.refs.length &&
-      !addressed.length
+      !addressed
     )
       throw stateConflict('缺少可核验的主动事项依据。');
     if (
       decision.action === 'prepare' &&
+      !addressed &&
       decision.deadline &&
       Date.parse(decision.deadline) <= +now
     ) {
@@ -421,7 +474,7 @@ async function publishDecisions(
       previous?.status === 'resolved' &&
       status !== 'resolved' &&
       !decision.material &&
-      !addressed.length
+      !addressed
     )
       status = 'resolved';
     const { deadline, review } = deadlineAndReview(decision, now, status);
@@ -450,12 +503,12 @@ async function publishDecisions(
         deadline,
         status,
         snapshot.memory?.refs,
-        addressed.map(({ id }) => id),
+        addressed ? [addressed.id] : [],
       ]),
     );
     const material =
       !previous ||
-      Boolean(addressed.length) ||
+      Boolean(addressed) ||
       (decision.material && previous.result.effectBasis !== effectBasis);
     const selected =
       status === 'stopped' || status === 'resolved'
@@ -490,7 +543,7 @@ async function publishDecisions(
       : null;
     // A thread keeps the original Bot; a later model can recommend another Bot only
     // before any real thread has been created. This keeps replies on the same matter.
-    const botId = previous?.conversation_id ? previous.bot_id : decision.botId;
+    const botId = previous?.conversation_id ? previous.bot_id : selectedBotId;
     let conversationId = previous?.conversation_id ?? null;
     if (!conversationId && (notify || (selected.visibility === 'brief' && status !== 'watching')))
       conversationId = await insertProactiveConversation(client, { ownerId: owner, botId });
@@ -542,7 +595,7 @@ async function publishDecisions(
           nextDraftRevision,
           result,
           anchor,
-          decision.key,
+          key,
         ],
       );
     }
@@ -557,8 +610,8 @@ async function publishDecisions(
         [owner, id, revision, bytes, createHash('sha256').update(bytes).digest()],
       );
     }
-    for (const reply of addressed) handled.add(reply.id);
-    if (conversationId && (addressed.length || (notify && selected.visibility === 'timely'))) {
+    handled = Boolean(addressed);
+    if (conversationId && (addressed || (notify && selected.visibility === 'timely'))) {
       // Do not cache protected source facts in general-purpose chat history. The
       // matter panel re-authorizes source details and drafts at the time of reading.
       await insertMessage(client, {
@@ -566,7 +619,7 @@ async function publishDecisions(
         conversationId,
         role: 'assistant',
         requestId: null,
-        content: addressed.length
+        content: addressed
           ? '我已处理你对此事项的回复。可以在事项面板查看进展。'
           : '我发现了一件值得现在查看的事项。依据和当前产物在本会话的事项面板。',
       });
@@ -588,18 +641,62 @@ async function publishDecisions(
         ],
       );
   }
-  if (handled.size)
+  if (reply && handled)
     await client.query(
-      'UPDATE proactive_feedback SET processed_at=clock_timestamp() WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND processed_at IS NULL AND cancelled_at IS NULL',
-      [owner, [...handled]],
+      'UPDATE proactive_feedback SET processed_at=clock_timestamp() WHERE owner_id=$1 AND matter_id=$2 AND id=$3 AND processed_at IS NULL AND cancelled_at IS NULL',
+      [owner, reply.target.id, reply.receipt.id],
     );
-  if (policyChanged) {
+  if (handled && policyChanged) {
     await client.query(
       `UPDATE proactive_service_settings SET policy=$2,revision=revision+1,changed_at=clock_timestamp() WHERE owner_id=$1`,
       [owner, { ...settings.policy, ordinary, interruptWhen }],
     );
   }
   return seen;
+}
+
+async function publishReplyPatch(
+  client: PoolClient,
+  settings: ServiceSettings,
+  reply: ReplyWork,
+  patch: Extract<ReplyPatch, { mode: 'patch' }>,
+) {
+  const owner = settings.owner_id;
+  const { target, receipt } = reply;
+  if (patch.waitingFor !== undefined || patch.close) {
+    const status =
+      patch.close ?? (target.status === 'todo' ? 'todo' : patch.waitingFor ? 'waiting' : 'open');
+    await client.query(
+      `UPDATE proactive_matters SET status=$3,
+       result=jsonb_set(result,'{waitingFor}',$4::jsonb),
+       visibility=CASE WHEN $5 THEN 'silent' ELSE visibility END,
+       review_at=CASE WHEN $5 THEN NULL ELSE COALESCE(review_at,clock_timestamp()+interval '6 hours') END,
+       brief_at=CASE WHEN $5 THEN NULL ELSE brief_at END,
+       revision=revision+1,changed_at=clock_timestamp() WHERE owner_id=$1 AND id=$2`,
+      [owner, target.id, status, JSON.stringify(patch.waitingFor ?? null), Boolean(patch.close)],
+    );
+  }
+  if (patch.close === 'stopped')
+    await client.query(
+      `UPDATE proactive_feedback SET cancelled_at=clock_timestamp() WHERE owner_id=$1 AND matter_id=$2 AND processed_at IS NULL AND cancelled_at IS NULL AND id<>$3`,
+      [owner, target.id, receipt.id],
+    );
+  await client.query(
+    `UPDATE proactive_feedback SET processed_at=clock_timestamp() WHERE owner_id=$1 AND matter_id=$2 AND id=$3 AND processed_at IS NULL AND cancelled_at IS NULL`,
+    [owner, target.id, receipt.id],
+  );
+  if (patch.ordinaryPreference || patch.interruptionPreference)
+    await client.query(
+      `UPDATE proactive_service_settings SET policy=$2,revision=revision+1,changed_at=clock_timestamp() WHERE owner_id=$1`,
+      [
+        owner,
+        {
+          ...settings.policy,
+          ordinary: patch.ordinaryPreference ?? settings.policy.ordinary,
+          interruptWhen: patch.interruptionPreference ?? settings.policy.interruptWhen,
+        },
+      ],
+    );
 }
 
 async function assess(deps: WorkerDeps, settings: ServiceSettings) {
@@ -653,20 +750,30 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
   if (!settings.source_stamp) trigger.push('initial');
   else if (settings.source_stamp !== stamp) trigger.push('changed');
   if (settings.calendar_at && settings.calendar_at <= settings.clock) trigger.push('approaching');
-  const { rows: matters } = await pool.query<Matter>(
-    `SELECT m.* FROM proactive_matters m WHERE m.owner_id=$1 ORDER BY
-       EXISTS(SELECT 1 FROM proactive_feedback f WHERE f.owner_id=m.owner_id AND f.matter_id=m.id AND f.command='reply' AND f.processed_at IS NULL AND f.cancelled_at IS NULL) DESC,
-       (m.review_at<=clock_timestamp()) DESC NULLS LAST,(m.status IN ${liveStatuses}) DESC,m.changed_at DESC,m.id LIMIT ${matterLimit}`,
-    [owner],
-  );
-  const { rows: replies } = await pool.query<PendingReply>(
-    `SELECT f.id,f.matter_id,f.text FROM proactive_feedback f JOIN proactive_matters m ON (m.owner_id,m.id)=(f.owner_id,f.matter_id)
+  // Let discovery and in-progress source scans advance even if a reply fails.
+  const discover =
+    trigger.length > 0 && (settings.last_failure_at || settings.scan_stamp === stamp);
+  const {
+    rows: [receipt],
+  } = discover
+    ? { rows: [] as PendingReply[] }
+    : await pool.query<PendingReply>(
+        `SELECT f.id,f.matter_id,f.text FROM proactive_feedback f JOIN proactive_matters m ON (m.owner_id,m.id)=(f.owner_id,f.matter_id)
       WHERE f.owner_id=$1 AND f.processed_at IS NULL AND f.cancelled_at IS NULL AND f.command='reply' AND m.status<>'stopped' AND f.consent_id=m.consent_id AND m.consent_id=$2
       ORDER BY f.created_at,f.id LIMIT 1`,
-    [owner, settings.consent_id],
+        [owner, settings.consent_id],
+      );
+  const { rows: matters } = await pool.query<Matter>(
+    `SELECT m.* FROM proactive_matters m WHERE m.owner_id=$1 ORDER BY
+       (m.id=$2) DESC,(m.review_at<=clock_timestamp()) DESC NULLS LAST,
+       (m.status IN ${liveStatuses}) DESC,m.changed_at DESC,m.id LIMIT ${matterLimit}`,
+    [owner, receipt?.matter_id ?? null],
   );
+  const target = receipt && matters[0]?.id === receipt.matter_id ? matters[0] : undefined;
+  if (receipt && !target) throw stateConflict('本人回复对应的事项已变更。');
+  const reply = receipt && target ? { receipt, target } : undefined;
   if (
-    replies.length ||
+    reply ||
     matters.some(
       (row) =>
         row.review_at &&
@@ -685,7 +792,7 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
      WHERE f.owner_id=$1 AND f.command='reply' AND f.processed_at IS NOT NULL AND f.consent_id=$2
        AND m.status IN ${liveStatuses} AND m.consent_id=$2 AND m.id=ANY($3::uuid[])
      ORDER BY f.created_at DESC,f.id DESC LIMIT 6`,
-    [owner, settings.consent_id, matters.map(({ id }) => id)],
+    [owner, settings.consent_id, reply ? [reply.target.id] : matters.map(({ id }) => id)],
   );
   const [documents, calendar] = await Promise.all([
     settings.policy.document ? office.listEvidence(owner, 'document') : [],
@@ -694,11 +801,10 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
   const evidence = [...documents, ...calendar].sort((a, b) => a.sourceId.localeCompare(b.sourceId));
   const related = new Set<string>();
   for (const row of matters)
-    if (
-      (row.review_at && row.review_at <= settings.clock) ||
-      replies.some((reply) => reply.matter_id === row.id)
-    )
-      for (const ref of row.result.snapshot.refs) related.add(ref.sourceId);
+    if ((row.review_at && row.review_at <= settings.clock) || reply?.target.id === row.id) {
+      related.add(row.anchor_source_id);
+      for (const ref of row.result.citations) related.add(ref.sourceId);
+    }
   for (const event of calendar) {
     if (!event.event) continue;
     const until = Date.parse(event.event.startsAt) - +settings.clock;
@@ -717,6 +823,7 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
   // Arm the clock before inference. A due checkpoint is acknowledged only when
   // publication commits, so a failed assessment can still see `approaching`.
   if (
+    !reply &&
     !trigger.includes('approaching') &&
     calendarAt?.getTime() !== settings.calendar_at?.getTime()
   ) {
@@ -728,7 +835,7 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
     if (!armed.rowCount) return;
   }
   const query = [
-    ...replies.map((row) => row.text),
+    reply?.receipt.text ?? '',
     ...selectedEvidence.map((row) => row.title),
     ...bots.map((row) => row.config.role),
   ]
@@ -739,31 +846,41 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
     : null;
   if (memory?.status === 'partial') throw notReady('共享记忆暂时无法完整核验。');
   const packed = packSources(selectedEvidence);
-  const contextMatters = matters
-    .filter(
+  const packedIds = new Set(packed.map(({ ref }) => ref.sourceId));
+  const relatedMatters = new Set(
+    matters.filter(
       (row) =>
-        row.id === replies[0]?.matter_id ||
-        (row.review_at && row.review_at <= settings.clock) ||
-        (trigger.includes('changed') && row.status === 'waiting') ||
-        selectedEvidence.some((item) => item.sourceId === row.anchor_source_id),
-    )
-    .slice(0, 6);
+        packedIds.has(row.anchor_source_id) ||
+        row.result.citations.some(({ sourceId }) => packedIds.has(sourceId)),
+    ),
+  );
+  const contextMatters = reply
+    ? [reply.target]
+    : matters
+        .filter(
+          (row) =>
+            (row.review_at && row.review_at <= settings.clock) ||
+            (trigger.includes('changed') && row.status === 'waiting') ||
+            relatedMatters.has(row),
+        )
+        .slice(0, 12);
   const materialRows = await priorMaterial(
     deps,
     settings,
     contextMatters,
     evidence,
-    replies[0]?.matter_id,
+    reply?.target.id,
     trigger.includes('changed'),
   );
   const byId = new Map(materialRows.map((row) => [row.matter.id, row.previous]));
-  const prior = matters.map((matter) => {
+  const prior = (reply ? [reply.target] : matters).map((matter, priorIndex) => {
     const previous = byId.get(matter.id);
     return {
-      id: matter.id,
-      key: matter.matter_key,
-      anchor: packed.findIndex((item) => item.ref.sourceId === matter.anchor_source_id),
-      botId: matter.bot_id,
+      ...(reply ? {} : { priorIndex, key: matter.matter_key }),
+      anchor: packed.findIndex(({ ref }) => ref.sourceId === matter.anchor_source_id),
+      sources: packed.flatMap(({ ref }, index) =>
+        matter.result.citations.some(({ sourceId }) => sourceId === ref.sourceId) ? [index] : [],
+      ),
       status: matter.status,
       deadline: matter.deadline_at,
       ...(previous
@@ -815,8 +932,12 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
     // above guards the pending and accepted reply texts throughout publication.
     await auth.localSources(client, owner, snapshot, true);
   }
-  const activeMaterial = packed.length || snapshot.memory || replies.length;
+  const activeMaterial = packed.length || snapshot.memory || reply;
   let assessment: Judgement = { decisions: [] };
+  let decisions: BoundDecision[] = [];
+  let patch: Extract<ReplyPatch, { mode: 'patch' }> | undefined;
+  let ordinary = settings.policy.ordinary;
+  let interruptWhen = settings.policy.interruptWhen;
   if (activeMaterial) {
     await auth.live(owner, snapshot);
     const calendarOnly =
@@ -827,9 +948,9 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
     const firstNotice =
       calendarOnly &&
       trigger.includes('approaching') &&
-      !replies.length &&
+      !reply &&
       !acceptedReplies.length &&
-      !matters.some((m) => packed.some((p) => p.ref.sourceId === m.anchor_source_id));
+      !relatedMatters.size;
     if (firstNotice) {
       const raw = await deps.infer(pool, {
         ownerId: owner,
@@ -859,48 +980,109 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
       });
       assessment = calendarNotices(raw, packed, bots);
     } else {
-      const material = JSON.stringify({
-        triggers: trigger,
-        now: settings.clock.toISOString(),
-        privateDraftAllowed: settings.policy.draft,
-        ordinary: settings.policy.ordinary,
-        interruptWhen: settings.policy.interruptWhen,
-        bots: bots.map(({ id, config: { name, role, introduction, instructions } }) => ({
-          id,
-          name: name.slice(0, 60),
-          role: role.slice(0, 140),
-          introduction: introduction.slice(0, 60),
-          instructions: instructions.slice(0, 90),
-        })),
-        sources: packed.map(({ text }, source) => ({
-          ...text,
-          source,
-          paragraphs: text.paragraphs.map((block, paragraph) => ({ paragraph, text: block.text })),
-        })),
-        memoryTopics: memoryOverview?.topics ?? [],
-        relevantMemory: memory?.entries ?? [],
-        prior,
-        replies,
-        acceptedReplies,
-      });
-      const raw = await deps.infer(pool, {
-        ownerId: owner,
-        binding: settings.binding,
-        purpose: 'service',
-        system: calendarOnly ? calendarJudgementPrompt : judgementPrompt,
-        shortOutput: calendarOnly,
-        material,
-        authorize,
-      });
-      const parsed = parseJudgement(raw);
-      if (!parsed.ok) {
-        console.warn('proactive judgement rejected', parsed.diagnostic);
-        throw stateConflict('模型未返回可复核的主动事项判定。');
+      if (reply) {
+        const rawPatch = await deps.infer(pool, {
+          ownerId: owner,
+          binding: settings.binding,
+          purpose: 'service',
+          system: replyPatchPrompt,
+          shortOutput: true,
+          material: JSON.stringify({
+            target: { status: reply.target.status, waitingFor: prior[0]?.waitingFor },
+            privateDraftAllowed: settings.policy.draft,
+            reply: reply.receipt.text,
+          }),
+          authorize,
+        });
+        const parsed = parseReplyPatch(rawPatch);
+        if (!parsed.ok) {
+          console.warn('proactive reply patch rejected', parsed.diagnostic);
+          throw stateConflict('模型未返回可复核的本人回复更新。');
+        }
+        const update = parsed.value;
+        if (update.mode === 'unhandled') throw stateConflict('模型未能处理本人对此事项的回复。');
+        if (
+          update.interruptionPreference &&
+          !reply.receipt.text.includes(update.interruptionPreference)
+        )
+          throw stateConflict('提醒偏好必须来自本次本人的原话。');
+        ordinary = update.ordinaryPreference ?? ordinary;
+        interruptWhen = update.interruptionPreference ?? interruptWhen;
+        if (update.mode === 'patch') patch = update;
+        else if (!settings.policy.draft) throw stateConflict('本人未开启私人草稿。');
       }
-      assessment = parsed.value;
+      if (!patch) {
+        const material = JSON.stringify({
+          triggers: trigger,
+          now: settings.clock.toISOString(),
+          privateDraftAllowed: settings.policy.draft,
+          ordinary: settings.policy.ordinary,
+          interruptWhen: settings.policy.interruptWhen,
+          bots: bots.map(({ id, config: { name, role, introduction, instructions } }) => ({
+            id,
+            name: name.slice(0, 60),
+            role: role.slice(0, 140),
+            introduction: introduction.slice(0, 60),
+            instructions: instructions.slice(0, 90),
+          })),
+          sources: packed.map(({ text }, source) => ({
+            ...text,
+            source,
+            paragraphs: text.paragraphs.map((block, paragraph) => ({
+              paragraph,
+              text: block.text,
+            })),
+          })),
+          memoryTopics: memoryOverview?.topics ?? [],
+          relevantMemory: memory?.entries ?? [],
+          ...(reply
+            ? {
+                target: prior[0],
+                reply: reply.receipt.text,
+                acceptedReplies: acceptedReplies.map(({ text }) => text),
+              }
+            : {
+                prior,
+                acceptedReplies: acceptedReplies.map(({ matter_id, text }) => ({
+                  priorIndex: matters.findIndex(({ id }) => id === matter_id),
+                  text,
+                })),
+              }),
+        });
+        const raw = await deps.infer(pool, {
+          ownerId: owner,
+          binding: settings.binding,
+          purpose: 'service',
+          system: reply
+            ? replyDraftPrompt
+            : calendarOnly
+              ? calendarJudgementPrompt
+              : judgementPrompt,
+          shortOutput: calendarOnly && !reply,
+          material,
+          authorize,
+        });
+        const parsed = parseJudgement(raw);
+        if (!parsed.ok) {
+          console.warn('proactive judgement rejected', parsed.diagnostic);
+          throw stateConflict('模型未返回可复核的主动事项判定。');
+        }
+        assessment = parsed.value;
+      }
     }
+    if (
+      reply &&
+      !patch &&
+      (assessment.decisions.length !== 1 ||
+        assessment.decisions[0]?.action !== 'prepare' ||
+        !assessment.decisions[0].draft)
+    )
+      throw stateConflict('模型未能准备本人回复要求的私人草稿。');
+    if (assessment.ordinaryPreference || assessment.interruptionPreference)
+      throw stateConflict('提醒偏好只能来自本人回复更新。');
+    decisions = bindDecisions(assessment, settings, packed, bots, matters, reply);
     const drafts = settings.policy.draft
-      ? assessment.decisions.flatMap((decision, index) => {
+      ? decisions.flatMap(({ decision, citations, target }, index) => {
           if (!decision.draft || decision.action !== 'prepare') return [];
           return [
             {
@@ -908,10 +1090,13 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
               title: decision.title,
               draft: decision.draft,
               waitingFor: decision.waitingFor,
-              citations: citationsFor(decision, packed),
-              replies: [...replies, ...acceptedReplies]
-                .filter((entry) => entry.matter_id === decision.matterId)
-                .map(({ text }) => text),
+              citations,
+              replies: [
+                ...(reply ? [reply.receipt.text] : []),
+                ...acceptedReplies
+                  .filter((entry) => entry.matter_id === target?.id)
+                  .map(({ text }) => text),
+              ],
             },
           ];
         })
@@ -940,20 +1125,37 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
   await auth.live(owner, snapshot);
   await withTransaction(pool, async (client) => {
     await authorize(client);
-    const seen = await publishDecisions(deps, client, settings, {
-      assessment,
-      snapshot,
-      packed,
-      bots,
-      matters,
-      replies,
-    });
+    let seen: Set<string> | undefined;
+    if (reply && patch) await publishReplyPatch(client, settings, reply, patch);
+    else
+      seen = await publishDecisions(deps, client, settings, {
+        decisions,
+        ordinary,
+        interruptWhen,
+        snapshot,
+        reply,
+      });
+    // This pass only judged the reply. Leave the scan and calendar checkpoints
+    // for discovery even if the evidence changed while the reply was pending.
+    if (reply) {
+      await complete(
+        client,
+        settings,
+        settings.source_stamp,
+        settings.calendar_at,
+        settings.scan_stamp
+          ? { stamp: settings.scan_stamp, offset: settings.scan_offset }
+          : undefined,
+        true,
+      );
+      return;
+    }
     const unhandledDue = matters
       .filter(
         (row) =>
           row.review_at &&
           row.review_at <= settings.clock &&
-          !seen.has(row.id) &&
+          !seen?.has(row.id) &&
           ['watching', 'open', 'waiting', 'todo'].includes(row.status),
       )
       .map(({ id }) => id);
