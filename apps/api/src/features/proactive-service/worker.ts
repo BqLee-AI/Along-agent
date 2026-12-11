@@ -768,10 +768,13 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
     return;
   }
   const scope = { ownerId: owner, botId: bots[0]!.id, binding: settings.binding };
-  const memoryOverview = settings.policy.memory
+  const overview = settings.policy.memory
     ? await readSharedMemoryOverview(pool, scope, auth.memoryOffice)
     : null;
-  if (memoryOverview?.status === 'partial') throw notReady('共享记忆暂时无法完整核验。');
+  // An independent office source can support discovery during a memory outage.
+  // Keep the partial overview out of the prompt and its authorization snapshot.
+  const memoryUnavailable = overview?.status === 'partial';
+  const memoryOverview = memoryUnavailable ? null : overview;
   const [document, calendarStamp] = await Promise.all([
     settings.policy.document ? office.readSourceStamp(owner, 'document') : undefined,
     settings.policy.calendar ? office.readSourceStamp(owner, 'calendar') : undefined,
@@ -786,7 +789,9 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
     JSON.stringify([
       officeStamps,
       bots.map(({ id, revision }) => [id, revision]),
-      memoryOverview?.topics.map(({ id, revision }) => `${id}:${revision}`).sort(),
+      memoryUnavailable
+        ? 'partial'
+        : memoryOverview?.topics.map(({ id, revision }) => `${id}:${revision}`).sort(),
     ]),
   );
   const trigger: Intent[] = [];
@@ -855,6 +860,8 @@ async function assess(deps: WorkerDeps, settings: ServiceSettings) {
   }
   const offset = settings.scan_stamp === stamp ? settings.scan_offset : 0;
   const selectedEvidence = evidenceBatch(evidence, offset, related);
+  if (memoryUnavailable && (reply || !selectedEvidence.length))
+    throw notReady('共享记忆暂时无法完整核验。');
   // Commit the cursor with the batch. An incomplete model scan never consumes
   // the source stamp, and any newer source generation restarts the walk.
   const partial =

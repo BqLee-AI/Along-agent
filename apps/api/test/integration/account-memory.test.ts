@@ -4,6 +4,7 @@ import { withTransaction } from '../../src/db/transaction.js';
 import { createApp } from '../../src/http/app.js';
 import { httpTestDeps } from '../helpers/http-app.js';
 import { conversationMemorySources } from '../../src/features/conversations/public.js';
+import { createProactiveService } from '../../src/features/proactive-service/public.js';
 import {
   assertAccountMemoryForRun,
   createMemoryService,
@@ -54,7 +55,7 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
   });
 
   async function fixture() {
-    const { userId: ownerId } = await seedAdmittedSession(db.pool);
+    const { userId: ownerId, sessionId } = await seedAdmittedSession(db.pool);
     const botId = await seedFixtureBot(db.pool, ownerId);
     const conversationId = await createFixtureConversation(db.pool, ownerId);
     const { id: provider_id } = await createProvider(db.pool, ownerId, 'Approved destination');
@@ -64,7 +65,7 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
     await addModel(db.pool, ownerId, provider_id, 'test');
     const model = { provider_id, model_id: 'test' };
     const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
-    return { ownerId, botId, conversationId, model, memory };
+    return { ownerId, sessionId, botId, conversationId, model, memory };
   }
 
   function transport(
@@ -292,7 +293,7 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
   });
 
   test('distinguishes unavailable office verification from revocation and never recalls a withdrawn version', async () => {
-    const { memory, ownerId, botId, model } = await fixture();
+    const { memory, ownerId, sessionId, botId, model } = await fixture();
     const consent = await memory.account.saveSettings(ownerId, {
       expectedRevision: 0,
       chat: false,
@@ -367,6 +368,74 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
       status: 'partial',
       entries: [],
     });
+    const independent = {
+      ...evidence,
+      sourceId: 'office:separate',
+      title: '独立材料',
+      paragraphs: [{ id: 'copy', text: '需要两份纸质文件。' }],
+    };
+    const svc = createProactiveService(
+      db.pool,
+      {
+        ...office,
+        listEvidence: async () => [independent],
+        verifyEvidence: async (_owner, ref) =>
+          ref.sourceId === independent.sourceId ? 'eligible' : state,
+        verifyLocalSourceStamps: async () => true,
+      },
+      {
+        readBinding: async () => consent.binding,
+        infer: async (_pool, input) => {
+          expect(input.material).not.toContain(preference.summary);
+          expect(input.material).not.toContain(preference.title);
+          const material = JSON.parse(input.material);
+          if (material.drafts) return JSON.stringify({ verified: [material.drafts[0].index] });
+          return JSON.stringify({
+            decisions: [
+              {
+                key: 'independent',
+                anchor: 0,
+                botId,
+                action: 'prepare',
+                title: '准备文件',
+                whyNow: '办理前备齐',
+                summary: '打印两份',
+                delivery: 'brief',
+                affectsDeadline: false,
+                material: true,
+                deadline: null,
+                reviewAt: null,
+                waitingFor: null,
+                draft: '打印两份纸质文件。',
+                citations: [{ source: 0, paragraph: 0 }],
+              },
+            ],
+          });
+        },
+      },
+    );
+    const actor = { ownerId, sessionId };
+    await svc.saveSettings(actor, {
+      destination: consent.binding,
+      policy: {
+        enabled: true,
+        document: true,
+        memory: true,
+        calendar: false,
+        draft: true,
+        ordinary: 'evening',
+        channel: 'along',
+      },
+    });
+    await svc.tick();
+    const { rows } = await db.pool.query(
+      'SELECT id, draft_revision FROM proactive_matters WHERE owner_id=$1',
+      [ownerId],
+    );
+    expect(rows).toHaveLength(1);
+    const draft = await svc.download(actor, rows[0].id, rows[0].draft_revision);
+    expect(draft).toContain('需要两份纸质文件。');
+    expect(draft).not.toContain(preference.summary);
     await expect(verifySharedMemory(db.pool, selection, office)).rejects.toMatchObject({
       errorCode: 'NOT_READY',
     });
