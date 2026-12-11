@@ -531,8 +531,30 @@ async function publishDecisions(
       status === 'stopped' || status === 'resolved'
         ? { visibility: 'silent' as const, slot: null }
         : choice(ordinary, interruptWhen, decision, previous);
+    let briefAt = selected.slot
+      ? !material && previous?.brief_at
+        ? previous.brief_at
+        : await nextBrief(client, owner, now, selected.slot, deps.time)
+      : null;
+    // A routine recheck can cite different evidence for the same outstanding deadline.
+    // Keep the existing timely reminder if a brief would arrive too late, without resending it.
+    const retainTimely =
+      selected.visibility === 'brief' &&
+      previous?.visibility === 'timely' &&
+      previous.consent_id === settings.consent_id &&
+      !addressed &&
+      !previous.result.ordinaryChoice &&
+      deadline &&
+      previous.deadline_at?.getTime() === deadline.getTime() &&
+      (previous.result.effectBasis === effectBasis || (briefAt && briefAt >= deadline));
+    if (retainTimely) {
+      selected.visibility = 'timely';
+      briefAt = null;
+    }
     const newTimely =
-      selected.visibility === 'timely' && previous?.result.timelyBasis !== effectBasis;
+      selected.visibility === 'timely' &&
+      !retainTimely &&
+      previous?.result.timelyBasis !== effectBasis;
     const notify =
       decision.action === 'prepare' &&
       (selected.visibility === 'timely'
@@ -553,11 +575,6 @@ async function publishDecisions(
           : (previous?.result.timelyBasis ?? null),
       ordinaryChoice: previous?.result.ordinaryChoice ?? null,
     };
-    const briefAt = selected.slot
-      ? !material && previous?.brief_at
-        ? previous.brief_at
-        : await nextBrief(client, owner, now, selected.slot, deps.time)
-      : null;
     if (audit) audit.outcome = briefAt ? 'brief_scheduled' : selected.visibility;
     // A thread keeps the original Bot; a later model can recommend another Bot only
     // before any real thread has been created. This keeps replies on the same matter.

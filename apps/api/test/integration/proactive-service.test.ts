@@ -381,7 +381,7 @@ withDatabase('proactive service', () => {
               title: '发货材料核对',
               whyNow: '发货日期已定',
               summary: '请核对封箱材料',
-              delivery: 'timely',
+              delivery: material.triggers.includes('initial') ? 'timely' : 'brief',
               affectsDeadline: true,
               material: true,
               deadline,
@@ -450,6 +450,11 @@ withDatabase('proactive service', () => {
         ['approaching'],
       ]);
       expect(await readMatters()).toEqual(recovered);
+      const placement = await db.pool.query(
+        'SELECT visibility,brief_at FROM proactive_matters WHERE owner_id=$1 AND id=$2',
+        [actor.ownerId, id],
+      );
+      expect(placement.rows).toEqual([{ visibility: 'timely', brief_at: null }]);
       expect(deliveries).toHaveLength(1);
     },
   );
