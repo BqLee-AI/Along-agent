@@ -12,6 +12,7 @@ import {
   createBotConversation,
   getConversationList,
 } from '../conversations/public.js';
+import { readBotOpening } from './opening.js';
 import {
   createPersonalBot,
   getPersonalBot,
@@ -36,6 +37,14 @@ export const botWriteScopes = ['/api/v1/bots'] as const;
 const ConversationCreatedSchema = z.object({ conversation_id: z.string().uuid() }).strict();
 const BotConversationBodySchema = z.object({}).strict();
 const botResponse = responses(z.union([FormattedPersonalBotSchema, LegacyPersonalBotSchema]));
+const botCreatedResponse = responses(
+  z.union([
+    FormattedPersonalBotSchema.extend({ opening_conversation_id: z.string().uuid() }),
+    LegacyPersonalBotSchema.extend({ opening_conversation_id: z.string().uuid() }),
+    FormattedPersonalBotSchema,
+    LegacyPersonalBotSchema,
+  ]),
+);
 
 function botFormatOf(request: Request) {
   const query = PersonalBotFormatQuerySchema.safeParse(queryOf(request));
@@ -87,13 +96,17 @@ export function createBotController(pool: Pool | null, access: HttpAccess) {
         const format = botFormatOf(request);
         if (!format && body.avatar !== undefined)
           throw validationError('Bot avatar requires format=avatars-v1');
-        const bot = await createPersonalBot(db(), actor, body);
-        return okEnvelope(personalBotReply(bot, format), requestId);
+        const key = idempotencyKeyOf(request);
+        if (key !== null && !ActionKeySchema.safeParse(key).success)
+          throw validationError('invalid Bot creation idempotency key');
+        const { opening_conversation_id, ...bot } = await createPersonalBot(db(), actor, body, key);
+        const reply = personalBotReply(bot, format);
+        return okEnvelope(key === null ? reply : { ...reply, opening_conversation_id }, requestId);
       },
       {
         parse: access.parser(),
         body: PersonalBotConfigSchema,
-        response: botResponse,
+        response: botCreatedResponse,
       },
     )
     .get(
@@ -105,6 +118,29 @@ export function createBotController(pool: Pool | null, access: HttpAccess) {
         return okEnvelope(personalBotReply(bot, format), requestId);
       },
       { response: botResponse },
+    )
+    .get(
+      '/api/v1/bots/:botId/opening',
+      async ({ actor, path, requestId }) =>
+        okEnvelope(await readBotOpening(db(), actor.ownerId, botIdOf(path)), requestId),
+      {
+        response: responses(
+          z
+            .object({
+              conversation_id: z.string().uuid().nullable(),
+              pending: z.boolean(),
+              memory_status: z.enum(['available', 'partial']).nullable(),
+              memory_refs: z
+                .array(
+                  z
+                    .object({ id: z.string().uuid(), revision: z.number().int().positive() })
+                    .strict(),
+                )
+                .nullable(),
+            })
+            .strict(),
+        ),
+      },
     )
     .get(
       '/api/v1/bots/:botId/skills',

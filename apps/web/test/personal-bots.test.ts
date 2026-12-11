@@ -351,6 +351,12 @@ describe('Bot navigation and settings over the Web proxy', () => {
       let created = false;
       const historyCursors: (string | null)[] = [];
       const navigations: string[] = [];
+      const newBotId = key;
+      const firstThread = '66666666-6666-4666-8666-666666666666';
+      let newBot: PersonalBot | null = null;
+      let openingPending = true;
+      const creationKeys: (string | null)[] = [];
+      const openingText = '想先从哪一种食材聊起？';
       globalThis.fetch = (async (input, init) => {
         const url = new URL(String(input), base);
         const { pathname } = url;
@@ -362,8 +368,17 @@ describe('Bot navigation and settings over the Web proxy', () => {
         if (pathname === '/api/v1/skills' || pathname === `/api/v1/bots/${a}/skills`)
           return ok(empty);
         if (pathname === '/api/v1/bots') {
+          if (init?.method === 'POST') {
+            creationKeys.push(new Headers(init.headers).get('idempotency-key'));
+            if (creationKeys.length === 1) return rejected(503, 'NOT_READY');
+            newBot = { id: newBotId, revision: 1, config: JSON.parse(String(init.body)) };
+            return ok({ ...newBot, format: 'avatars-v1', opening_conversation_id: firstThread });
+          }
           listReads++;
-          return ok({ format: 'avatars-v1', items: [switchedAccount ? botB : bot] });
+          return ok({
+            format: 'avatars-v1',
+            items: newBot ? [botB, newBot] : [switchedAccount ? botB : bot],
+          });
         }
         if (pathname === `/api/v1/bots/${a}`) {
           if (init?.method === 'POST') {
@@ -390,6 +405,47 @@ describe('Bot navigation and settings over the Web proxy', () => {
                 },
           );
         }
+        if (pathname === `/api/v1/bots/${newBotId}`) return ok({ ...newBot, format: 'avatars-v1' });
+        if (pathname.endsWith('/opening')) {
+          const current = pathname === `/api/v1/bots/${newBotId}/opening`;
+          return ok({
+            conversation_id: current ? firstThread : null,
+            pending: current && openingPending,
+            memory_status: current && !openingPending ? 'available' : null,
+            memory_refs: current && !openingPending ? [] : null,
+          });
+        }
+        if (
+          [firstThread, cid, secondCid].some(
+            (id) => pathname === `/api/v1/proactive-service/conversations/${id}`,
+          )
+        )
+          return ok(null);
+        if (pathname === `/api/v1/bots/${newBotId}/conversations`)
+          return ok({
+            items: [listing(firstThread)],
+            next_cursor: null,
+          });
+        if (pathname === `/api/v1/conversations/${firstThread}/bot`)
+          return ok({ bot_id: newBotId });
+        if (pathname === `/api/v1/conversations/${firstThread}/runs`) return ok(empty);
+        if (pathname === `/api/v1/conversations/${firstThread}/messages`) {
+          return ok(
+            openingPending
+              ? empty
+              : {
+                  items: [
+                    {
+                      message_id: firstThread,
+                      role: 'assistant',
+                      content: openingText,
+                      created_at: '2026-11-26T12:00:00.000000Z',
+                    },
+                  ],
+                  next_cursor: null,
+                },
+          );
+        }
         for (const id of [cid, secondCid]) {
           if (pathname === `/api/v1/conversations/${id}/bot`) return ok({ bot_id: a });
           if (
@@ -408,7 +464,10 @@ describe('Bot navigation and settings over the Web proxy', () => {
         back() {},
         forward() {},
         refresh() {},
-        replace() {},
+        replace(href: string) {
+          navigations.push(href);
+          render(href);
+        },
         prefetch() {},
         bfcacheId: 'workspace-test',
       };
@@ -515,6 +574,35 @@ describe('Bot navigation and settings over the Web proxy', () => {
       expect(listReads).toBe(3);
       expect(sidebarBot()?.textContent).toBe('Beta');
       expect(workspaceBot()?.textContent).toContain('Beta');
+
+      await click('新建 Bot');
+      const newName = document.querySelector<HTMLInputElement>(
+        '[role="dialog"] input[id$="-name"]',
+      )!;
+      await typeInto(newName, '周末厨房');
+      const createSubmit = () =>
+        newName.form!.dispatchEvent(
+          new window.Event('submit', { bubbles: true, cancelable: true }),
+        );
+      await act(async () => {
+        createSubmit();
+      });
+      expect(navigations).toEqual([botHref(a, secondCid)]);
+      await act(async () => {
+        createSubmit();
+      });
+      expect(creationKeys).toEqual([expect.any(String), creationKeys[0]]);
+      expect(navigations.at(-1)).toBe(botHref(newBotId, firstThread));
+      expect(container.textContent).toContain('正在准备第一句话');
+      expect(container.textContent).not.toContain(openingText);
+      openingPending = false;
+      await act(async () => {
+        window.dispatchEvent(new window.Event('focus'));
+      });
+      expect(container.textContent).toContain(openingText);
+      await act(async () => render(botHref(newBotId)));
+      expect(navigations.at(-1)).toBe(botHref(newBotId, firstThread));
+      expect(container.textContent).toContain(openingText);
     } finally {
       await act(async () => root.unmount());
       globalThis.fetch = oldFetch;

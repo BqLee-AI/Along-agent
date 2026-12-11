@@ -1,5 +1,7 @@
-import type { PoolClient } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import type { ThreadEvent } from '@along/stream-protocol';
+import { assertAccountMemoryForRun, verifyAccountMemoryForRun } from '../../memory/public.js';
+import { ApplicationError } from '../../../platform/errors.js';
 import {
   feishuBotDocxGrantSchema,
   loadFeishuBotDocxConfiguration,
@@ -32,21 +34,55 @@ export async function hasPendingPrivateTerminal(client: PoolClient, runId: strin
   ).rowCount;
 }
 
-/** Check first delivery under the same binding lock used by disconnect. */
-export async function privateDisclosureAccess(
+/** Live source checks run outside the local handoff transaction. */
+export async function verifyAccountMemoryDisclosure(pool: Pool, ownerId: string, runId: string) {
+  try {
+    return await verifyAccountMemoryForRun(pool, { ownerId, runId });
+  } catch (error) {
+    if (error instanceof ApplicationError) return false;
+    throw error;
+  }
+}
+
+export async function lockPendingPrivateDisclosure(
   client: PoolClient,
   ownerId: string,
-  sessionId: string,
   event: ThreadEvent,
-): Promise<'public' | 'allowed' | 'withhold'> {
-  const pending = await client.query<{ grant: unknown }>(
+) {
+  const { rows } = await client.query<{ grant: unknown }>(
     `SELECT r.frozen_context->'feishuDocx' AS grant
      FROM feishu_pending_disclosures p JOIN agent_runs r ON r.id=p.run_id
      WHERE p.run_id=$1 AND p.event_seq=$2 AND r.owner_id=$3 FOR UPDATE OF p`,
     [event.payload.run_id, event.seq, ownerId],
   );
-  if (!pending.rows[0]) return 'public';
-  const grant = feishuBotDocxGrantSchema.safeParse(pending.rows[0].grant);
+  return rows[0];
+}
+
+/** The pending row orders first delivery across inline and subscription sinks. */
+export async function privateDisclosureAccess(
+  client: PoolClient,
+  ownerId: string,
+  sessionId: string | null | undefined,
+  event: ThreadEvent,
+  memoryVerified: boolean,
+): Promise<'public' | 'allowed' | 'withhold'> {
+  const pending = await lockPendingPrivateDisclosure(client, ownerId, event);
+  if (!pending) return 'public';
+  if (!sessionId) return 'withhold';
+  // The shared pending ledger tracks first delivery, not source authority. A memory
+  // projection and the legacy Docx grant have mutually exclusive admission paths.
+  if (pending.grant == null) {
+    if (!memoryVerified) return 'withhold';
+    try {
+      return (await assertAccountMemoryForRun(client, { ownerId, runId: event.payload.run_id }))
+        ? 'allowed'
+        : 'withhold';
+    } catch (error) {
+      if (error instanceof ApplicationError) return 'withhold';
+      throw error;
+    }
+  }
+  const grant = feishuBotDocxGrantSchema.safeParse(pending.grant);
   const config = loadFeishuBotDocxConfiguration();
   return grant.success &&
     config &&

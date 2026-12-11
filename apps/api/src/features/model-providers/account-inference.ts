@@ -1,0 +1,200 @@
+import { randomUUID } from 'node:crypto';
+import type { Pool, PoolClient } from 'pg';
+import { withTransaction } from '../../db/transaction.js';
+import { isActiveOwner } from '../identity/public.js';
+import {
+  ApplicationError,
+  forbidden,
+  stateConflict,
+  validationError,
+} from '../../platform/errors.js';
+import { credentialKey, decryptCredential } from './configuration/crypto.js';
+import type { ModelTransportFactory } from './inference/model-contract.js';
+import { createUserModelTransport } from './inference/model-transport.js';
+import { resolveSelection, type ResolvedSelection } from './run-binding.js';
+
+/** A destination approved for this use, not a reference to the account's mutable default. */
+export type AccountInferenceBinding = Pick<
+  ResolvedSelection,
+  'provider_id' | 'model_id' | 'version_id'
+>;
+export interface AccountInferenceInput {
+  ownerId: string;
+  binding: AccountInferenceBinding;
+  purpose: 'memory' | 'service' | 'opening';
+  system: string;
+  material: string;
+  shortOutput?: boolean;
+  authorize: (client: PoolClient) => Promise<void>;
+  signal?: AbortSignal;
+}
+
+// Shared by all background features, independent of any chat Run. Unknown usage retains
+// the full reservation so a crash or a stream that loses its last frame cannot buy free retries.
+const DAILY_TOKENS = 120_000;
+const DAILY_CALLS = 64;
+const OUTPUT_LIMIT = 2048;
+// A service assessment may return a cited draft as well as the decisions about it.
+const SERVICE_OUTPUT_LIMIT = 4096;
+
+function backgroundReasoningEffort(
+  input: AccountInferenceInput,
+  baseUrl: string,
+): 'none' | undefined {
+  const origins = process.env.MODEL_PROVIDER_BACKGROUND_NO_REASONING_ORIGINS;
+  if (
+    !origins ||
+    input.binding.model_id !== 'deepseek-v4.1-flash' ||
+    (input.purpose !== 'service' && input.purpose !== 'memory')
+  )
+    return undefined;
+  const endpoint = new URL(baseUrl);
+  if (
+    endpoint.protocol === 'https:' &&
+    origins.split(',').some((origin) => origin.trim() === endpoint.origin)
+  )
+    return 'none';
+}
+
+export async function requestAccountInference(
+  pool: Pool,
+  input: AccountInferenceInput,
+  factory: ModelTransportFactory = createUserModelTransport,
+): Promise<string> {
+  const { ownerId, binding, system, material } = input;
+  const timeoutMs = input.purpose === 'service' ? 65_000 : 45_000;
+  const signal = input.signal
+    ? AbortSignal.any([input.signal, AbortSignal.timeout(timeoutMs)])
+    : AbortSignal.timeout(timeoutMs);
+  const bytes = Buffer.byteLength(system) + Buffer.byteLength(material);
+  if (!material.trim() || bytes > 80 * 1024)
+    throw validationError('background input size exceeds limit');
+  const id = randomUUID();
+  async function authorize(client: PoolClient) {
+    signal.throwIfAborted();
+    if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
+    const selected = await resolveSelection(client, ownerId, binding);
+    if (selected.version_id !== binding.version_id)
+      throw stateConflict('model destination changed');
+    await input.authorize(client);
+    return selected;
+  }
+  const { cap, config } = await withTransaction(pool, async (client) => {
+    const selected = await authorize(client);
+    const availableOutput =
+      selected.context_window_tokens === null
+        ? SERVICE_OUTPUT_LIMIT
+        : selected.context_window_tokens - Math.ceil(bytes / 3) - 128;
+    const outputLimit =
+      input.purpose === 'service' && !input.shortOutput
+        ? Math.max(OUTPUT_LIMIT, Math.min(SERVICE_OUTPUT_LIMIT, availableOutput))
+        : OUTPUT_LIMIT;
+    const cap = Math.min(outputLimit, selected.max_output_tokens ?? outputLimit);
+    // Conservative UTF-8 charge rather than a claimed provider tokenizer. Actual reported
+    // usage replaces it after completion; the per-call quota also bounds tiny requests.
+    const reserve = bytes + cap + 128;
+    if (
+      selected.context_window_tokens !== null &&
+      Math.ceil(bytes / 3) + cap + 128 > selected.context_window_tokens
+    )
+      throw stateConflict('background model context limit');
+    const { rows } = await client.query<{ base_url: string; credential_ciphertext: string | null }>(
+      `SELECT base_url,credential_ciphertext FROM model_provider_versions
+       WHERE owner_id=$1 AND id=$2 AND provider_id=$3 AND revoked_at IS NULL FOR SHARE`,
+      [ownerId, binding.version_id, binding.provider_id],
+    );
+    const version = rows[0];
+    if (!version) throw stateConflict('model destination unavailable');
+    const usage = await client.query<{ tokens: number; calls: number }>(
+      `SELECT coalesce(sum(charged_tokens),0)::float8 AS tokens,count(*)::int AS calls
+       FROM account_inference_calls WHERE owner_id=$1 AND started_at>=date_trunc('day',now(),'UTC')`,
+      [ownerId],
+    );
+    if (usage.rows[0]!.tokens + reserve > DAILY_TOKENS || usage.rows[0]!.calls >= DAILY_CALLS)
+      throw new ApplicationError(
+        429,
+        'BUDGET_EXCEEDED',
+        'account background inference budget exhausted',
+      );
+    await client.query(
+      `INSERT INTO account_inference_calls(id,owner_id,provider_version_id,purpose,charged_tokens)
+       VALUES ($1,$2,$3,$4,$5)`,
+      [id, ownerId, binding.version_id, input.purpose, reserve],
+    );
+    return {
+      cap,
+      config: {
+        base_url: version.base_url,
+        model_id: binding.model_id,
+        api_key: version.credential_ciphertext
+          ? decryptCredential(
+              credentialKey(),
+              ownerId,
+              binding.provider_id,
+              version.credential_ciphertext,
+            )
+          : null,
+      },
+    };
+  });
+  let dispatched = false;
+  let actual: number | null = null;
+  try {
+    const { model } = await factory(config);
+    const reasoningEffort = backgroundReasoningEffort(input, config.base_url);
+    const stream = model(
+      {
+        type: 'model',
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: material },
+        ],
+        remaining_tokens: null,
+        max_output_tokens: cap,
+        ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+      },
+      [],
+      signal,
+      async (enqueue) => {
+        // The reservation is already durable. Recheck the live grant while enqueueing,
+        // not just before DNS or while processing the eventual result.
+        await withTransaction(pool, async (client) => {
+          await authorize(client);
+          signal.throwIfAborted();
+          if (dispatched) throw stateConflict('duplicate background dispatch');
+          dispatched = true;
+          enqueue();
+        });
+      },
+    );
+    let result: string | null = null;
+    for await (const step of stream) {
+      signal.throwIfAborted();
+      if (step.type === 'failed') {
+        actual = step.usage?.total_tokens ?? null;
+        throw stateConflict('background model request failed');
+      }
+      if (step.type !== 'complete') continue;
+      actual = step.reply.usage?.total_tokens ?? null;
+      const { content, tool_calls } = step.reply.message;
+      if (
+        result !== null ||
+        !content?.trim() ||
+        tool_calls.length ||
+        Buffer.byteLength(content) > 64 * 1024
+      )
+        throw stateConflict('invalid background model response');
+      result = content;
+    }
+    if (!dispatched || result === null) throw stateConflict('incomplete background model response');
+    await withTransaction(pool, authorize);
+    return result;
+  } finally {
+    // Never persist prompts, generated text or credentials in the usage ledger.
+    if (!dispatched || actual !== null)
+      await pool.query(
+        `UPDATE account_inference_calls SET charged_tokens=$2,actual_tokens=$3 WHERE id=$1`,
+        [id, dispatched ? actual : 0, dispatched ? actual : null],
+      );
+  }
+}

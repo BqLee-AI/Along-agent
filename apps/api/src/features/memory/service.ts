@@ -4,6 +4,7 @@ import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../../db/transaction.js';
 import {
   ApplicationError,
+  forbidden,
   isUuid,
   notFound,
   notReady,
@@ -27,6 +28,51 @@ import {
 } from './recall/semantic.js';
 import { validateMemoryRevisions, validateReadSource } from './recall/authorization.js';
 import type { MemoryCategory, MemoryRecord, MemorySources } from './types.js';
+import {
+  changeSharedMemory,
+  createSharedMemory,
+  readSettings,
+  saveSettings,
+  settingsView,
+} from './account-store.js';
+import { listAccountMemory, readAccountMemoryDetail } from './account-recall.js';
+import { isActiveOwner } from '../identity/public.js';
+
+import type {
+  AccountMemoryDetail,
+  AccountMemoryPage,
+  AccountMemorySaveSettings,
+  AccountMemorySettings,
+} from './account-model.js';
+import type { AccountMemoryRef, MemoryFields } from './account-store.js';
+
+interface AccountMemoryManagement {
+  settings(ownerId: string): Promise<AccountMemorySettings>;
+  saveSettings(ownerId: string, input: AccountMemorySaveSettings): Promise<AccountMemorySettings>;
+  list(ownerId: string, cursor: string | null): Promise<AccountMemoryPage>;
+  detail(ownerId: string, id: string): Promise<AccountMemoryDetail>;
+  create(ownerId: string, key: string, fields: MemoryFields): Promise<AccountMemoryRef>;
+  change(
+    ownerId: string,
+    ref: AccountMemoryRef,
+    fields: MemoryFields | null,
+  ): Promise<AccountMemoryRef>;
+}
+
+function createAccountMemoryManagement(pool: Pool): AccountMemoryManagement {
+  return {
+    settings: (ownerId: string) =>
+      withTransaction(pool, async (client) => {
+        if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
+        return settingsView(await readSettings(client, ownerId));
+      }),
+    saveSettings: (ownerId, input) => saveSettings(pool, ownerId, input),
+    list: (ownerId: string, cursor: string | null) => listAccountMemory(pool, ownerId, cursor),
+    detail: (ownerId: string, id: string) => readAccountMemoryDetail(pool, ownerId, id),
+    create: (ownerId, key, fields) => createSharedMemory(pool, ownerId, key, fields),
+    change: (ownerId, ref, fields) => changeSharedMemory(pool, ownerId, ref, fields),
+  };
+}
 export type { MemorySemanticConfig } from './recall/semantic.js';
 
 export interface RememberInput {
@@ -62,6 +108,7 @@ export interface MemoryRecallResult {
   candidateOnly: true;
 }
 export interface MemoryService {
+  account: AccountMemoryManagement;
   remember(ownerId: string, input: RememberInput): Promise<MemoryRecord>;
   rememberCompact(ownerId: string, input: CompactInput): Promise<MemoryRecord>;
   createManual(ownerId: string, input: ManualCreateInput): Promise<MemoryRecord>;
@@ -559,6 +606,7 @@ export function createMemoryService({
     });
   }
   return {
+    account: createAccountMemoryManagement(pool),
     remember: (ownerId: string, input: RememberInput) =>
       withTransaction(pool, (client) => rememberInTransaction(client, ownerId, input)),
     rememberCompact: (ownerId: string, input: CompactInput) =>

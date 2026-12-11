@@ -3,7 +3,11 @@ import type { ThreadEvent } from '@along/stream-protocol';
 import { withTransaction } from '../../../db/transaction.js';
 import { forbidden } from '../../../platform/errors.js';
 import { isActiveOwner, lockViewerAccess } from '../../identity/public.js';
-import { privateDisclosureAccess, releasePrivateDisclosure } from './private-disclosure.js';
+import {
+  privateDisclosureAccess,
+  releasePrivateDisclosure,
+  verifyAccountMemoryDisclosure,
+} from './private-disclosure.js';
 
 // The sender holds the same user lock that serializes account deactivation
 // until the writer has handed off the event. Already handed-off bytes cannot
@@ -15,6 +19,23 @@ export async function writeAuthorizedEvent(
   event: ThreadEvent,
   sessionId?: string | null,
 ): Promise<boolean> {
+  // A reconnect can deliver an answer long after generation. Check its actual
+  // source outside the handoff transaction. A concurrent handoff may remove
+  // the ledger row, so the transaction also decides whether this was public.
+  let memoryVerified = false;
+  if (
+    sessionId &&
+    (
+      await pool.query(
+        `SELECT 1 FROM feishu_pending_disclosures p
+         JOIN account_memory_run_context m ON m.run_id=p.run_id
+         WHERE p.run_id=$1 AND p.event_seq=$2 AND m.owner_id=$3`,
+        [event.payload.run_id, event.seq, ownerId],
+      )
+    ).rowCount
+  ) {
+    memoryVerified = await verifyAccountMemoryDisclosure(pool, ownerId, event.payload.run_id);
+  }
   return withTransaction(pool, async (client) => {
     if (sessionId === undefined) {
       if (!(await isActiveOwner(client, ownerId, { lock: 'share' })))
@@ -22,15 +43,10 @@ export async function writeAuthorizedEvent(
     } else if (!(await lockViewerAccess(client, ownerId, sessionId))) {
       throw forbidden('session authorization revoked');
     }
-    if (sessionId) {
-      const access = await privateDisclosureAccess(client, ownerId, sessionId, event);
-      if (access === 'withhold') return true;
-      if (access === 'allowed') {
-        const open = await write(event);
-        if (open) await releasePrivateDisclosure(client, event);
-        return open;
-      }
-    }
-    return write(event);
+    const access = await privateDisclosureAccess(client, ownerId, sessionId, event, memoryVerified);
+    if (access === 'withhold') return true;
+    const open = await write(event);
+    if (open && access === 'allowed') await releasePrivateDisclosure(client, event);
+    return open;
   });
 }

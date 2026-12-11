@@ -161,6 +161,7 @@ describe('Tencent Docs connectors screen', () => {
     const feishu = renderToStaticMarkup(
       await ConnectorsPage({ searchParams: Promise.resolve({ app: 'feishu' }) }),
     );
+    expect(feishu).toContain('连接我的飞书');
     expect(feishu).toContain('飞书机器人');
     expect(feishu).toContain('正在检查连接');
     expect(feishu).toContain('href="/connectors"');

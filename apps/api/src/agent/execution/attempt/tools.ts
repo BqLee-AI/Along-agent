@@ -9,6 +9,8 @@ import { appendEvent } from '../../../features/conversations/public.js';
 import { DelegatedWorkspaceReadInputSchema } from '../../tools/schemas.js';
 import { routingIdentity } from '../../routing/routing-checkpoints.js';
 import { formLearnQuery } from './learn-query.js';
+import { assertAccountMemoryForRun } from '../../../features/memory/public.js';
+import { permitsMemoryContextTool } from './memory-tool-scope.js';
 import {
   approvalAuthorizesActions,
   assertActionsUnblocked,
@@ -37,6 +39,18 @@ export function createToolHandlers(
     conversation_id: context.conversationId,
     run_id: context.runId,
   });
+  async function checkMemoryScope(client: PoolClient, tool: string) {
+    // A direct route has no model call and uses only the frozen original arguments.
+    if (attemptState.routingDecision?.payload.decision === 'direct') return;
+    if (
+      context.personalBot &&
+      context.authorizationRevision &&
+      (await assertAccountMemoryForRun(client, context)) &&
+      !permitsMemoryContextTool(tool)
+    ) {
+      throw forbidden('shared memory does not authorize transferring facts through another tool');
+    }
+  }
   async function approvalEvents(
     payload: Extract<ToolPayload, { kind: 'approval' | 'document_approval' | 'browser_approval' }>,
   ): Promise<void> {
@@ -108,6 +122,7 @@ export function createToolHandlers(
       throw forbidden('routing direct must reserve original unique tool and arguments');
     await guarded(async (client) => {
       await assertActionAuthority(client);
+      await checkMemoryScope(client, request.tool_id);
       const states = await readRunInvocationStates(client, context);
       if (attemptState.routingDecision?.payload.decision === 'direct') {
         if (
@@ -166,6 +181,7 @@ export function createToolHandlers(
       throw stateConflict('resume consumes stored observations without reinvoking them');
     await guarded(async (client) => {
       await assertActionAuthority(client);
+      await checkMemoryScope(client, request.tool_id);
       if (attemptState.routingDecision?.payload.decision === 'direct')
         await directInvocation(client, request.invocation_id);
       const states = await readRunInvocationStates(client, context);

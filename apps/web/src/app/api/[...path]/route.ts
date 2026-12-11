@@ -100,6 +100,15 @@ async function proxy(req: NextRequest, context: RouteContext): Promise<Response>
     const value = upstream.headers.get(name);
     if (value) responseHeaders.set(name, value);
   }
+  if (path.join('/') === 'v1/office/learning/callback') {
+    // The OAuth code is in the incoming URL; never send it as a Referer on the return trip.
+    responseHeaders.set('referrer-policy', 'no-referrer');
+    responseHeaders.set('cache-control', 'no-store');
+    const location = upstream.headers.get('location');
+    if (upstream.status === 303 && location?.startsWith('/connectors?')) {
+      responseHeaders.set('location', location);
+    }
+  }
   const cookies = upstream.headers.getSetCookie();
   if (cookies.length > 0) {
     responseHeaders.delete('set-cookie');

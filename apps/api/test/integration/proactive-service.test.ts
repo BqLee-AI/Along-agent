@@ -1,0 +1,899 @@
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import {
+  createProactiveService,
+  type ProactiveServiceOptions,
+} from '../../src/features/proactive-service/public.js';
+import type { OfficeEvidence } from '../../src/features/office-connectors/public.js';
+import { authorization } from '../../src/features/proactive-service/store.js';
+import { runAssessmentTick } from '../../src/features/proactive-service/worker.js';
+import { ApplicationError, notReady } from '../../src/platform/errors.js';
+import {
+  createIntegrationDatabase,
+  databaseUrl,
+  seedAdmittedSession,
+  type IntegrationDatabase,
+} from './setup.js';
+
+const withDatabase = databaseUrl ? describe : describe.skip;
+withDatabase('proactive service', () => {
+  let db: IntegrationDatabase;
+  beforeAll(async () => {
+    db = await createIntegrationDatabase();
+  });
+  afterAll(async () => {
+    await db?.close();
+  });
+
+  it('finds existing material once across workers, serves the real draft, and closes access after revocation', async () => {
+    const owner = await seedAdmittedSession(db.pool);
+    const stranger = await seedAdmittedSession(db.pool);
+    const bot = randomUUID();
+    const second = randomUUID();
+    const config = {
+      name: '协作助理',
+      introduction: '',
+      role: '校对申请书',
+      instructions: '',
+      model_selection: null,
+      tool_ids: [],
+      workspace_ids: [],
+    };
+    await db.pool.query(
+      'INSERT INTO personal_bots(id,owner_id,config) VALUES($1,$2,$3),($4,$2,$3)',
+      [bot, owner.userId, config, second],
+    );
+    const a: OfficeEvidence = {
+      kind: 'document',
+      sourceId: 'form',
+      version: 'v1',
+      permissionVersion: 'p1',
+      title: '申请书',
+      url: null,
+      observedAt: '2026-01-01T00:00:00Z',
+      modifiedAt: null,
+      paragraphs: [{ id: 'a', text: '需要两份副本。' }],
+    };
+    const b: OfficeEvidence = {
+      ...a,
+      sourceId: 'requirements',
+      title: '提交要求',
+      paragraphs: [{ id: 'b', text: '需要三份副本。' }],
+    };
+    const modelBinding = { provider_id: randomUUID(), model_id: 'model', version_id: randomUUID() };
+    let evidence = [a, b];
+    let stamp = 'first';
+    let unavailable = false;
+    let calls = 0;
+    let reviews = 0;
+    const office = {
+      readSourceStamp: async () => stamp,
+      verifyLocalSourceStamps: async (
+        _client: unknown,
+        _owner: string,
+        expected: { document?: string },
+      ) => expected.document === stamp,
+      listEvidence: async () => {
+        if (unavailable) throw new Error('Office temporarily unavailable');
+        return evidence;
+      },
+      verifyEvidence: async (_owner: string, ref: { sourceId: string }) =>
+        unavailable
+          ? ('unavailable' as const)
+          : evidence.some((e) => ref.sourceId === e.sourceId)
+            ? ('eligible' as const)
+            : ('ineligible' as const),
+      verifyLocalEvidence: async (
+        _client: unknown,
+        _owner: string,
+        refs: readonly { sourceId: string }[],
+      ) => refs.every((ref) => evidence.some((e) => ref.sourceId === e.sourceId)),
+    };
+    const readBinding = async () => modelBinding;
+    const service = createProactiveService(db.pool, office, {
+      readBinding,
+      infer: async (_pool, input) => {
+        const material = JSON.parse(input.material);
+        if (material.drafts) {
+          reviews++;
+          expect(
+            material.drafts[0]?.citations.map((item: { quote: string }) => item.quote),
+          ).toEqual(['需要两份副本。', '需要三份副本。']);
+          return JSON.stringify({ verified: [material.drafts[0].index] });
+        }
+        calls++;
+        expect(material.triggers).toContain('initial');
+        expect(material.sources.map((row: { title: string }) => row.title)).toEqual([
+          '申请书',
+          '提交要求',
+        ]);
+        return JSON.stringify({
+          decisions: [
+            {
+              key: 'copies',
+              anchor: 0,
+              botId: bot,
+              action: 'stop',
+              title: '停止核对申请书',
+              whyNow: '',
+              summary: '',
+              delivery: 'silent',
+              affectsDeadline: false,
+              material: false,
+              deadline: null,
+              reviewAt: null,
+              waitingFor: null,
+              draft: null,
+              citations: [{ source: 0, paragraph: 0 }],
+            },
+            {
+              key: 'copies',
+              anchor: 0,
+              botId: bot,
+              action: 'prepare',
+              title: '修订申请书副本数量',
+              whyNow: '现行要求不同',
+              summary: '将申请书改为三份副本',
+              delivery: 'timely',
+              affectsDeadline: true,
+              material: true,
+              deadline: new Date(Date.now() + 3_600_000).toISOString(),
+              reviewAt: null,
+              waitingFor: null,
+              draft: '申请书须附三份副本。',
+              citations: [
+                { source: 0, paragraph: 0 },
+                { source: 1, paragraph: 0 },
+              ],
+            },
+          ],
+        });
+      },
+    });
+    const actor = { ownerId: owner.userId, sessionId: owner.sessionId };
+    const policy = {
+      enabled: true,
+      document: true,
+      calendar: false,
+      memory: false,
+      draft: true,
+      channel: 'along' as const,
+      ordinary: 'timely' as const,
+    };
+    await expect(
+      service.saveSettings(actor, {
+        policy,
+        destination: { ...modelBinding, version_id: randomUUID() },
+      }),
+    ).rejects.toThrow('模型目的地已变更');
+    expect((await service.readSettings(actor)).policy.enabled).toBe(false);
+    await service.saveSettings(actor, { policy, destination: modelBinding });
+    await Promise.all([service.tick(), service.tick()]);
+    expect(calls).toBe(1);
+    expect(reviews).toBe(1);
+    const { rows } = await db.pool.query<{ id: string; conversation_id: string }>(
+      'SELECT id,conversation_id FROM proactive_matters WHERE owner_id=$1',
+      [owner.userId],
+    );
+    expect(rows).toHaveLength(1);
+    const matter = rows[0]!;
+    const detail = await service.readConversation(actor, matter.conversation_id);
+    expect(detail).toMatchObject({ id: matter.id, title: '修订申请书副本数量', draftRevision: 1 });
+    expect(await service.download(actor, matter.id, 1)).toContain('申请书须附三份副本。');
+    await expect(
+      service.download({ ownerId: stranger.userId, sessionId: stranger.sessionId }, matter.id, 1),
+    ).rejects.toThrow();
+    stamp = 'second';
+    unavailable = true;
+    await db.pool.query('UPDATE proactive_service_settings SET probe_at=now() WHERE owner_id=$1', [
+      owner.userId,
+    ]);
+    await service.tick();
+    const progress = await db.pool.query(
+      'SELECT source_stamp FROM proactive_service_settings WHERE owner_id=$1',
+      [owner.userId],
+    );
+    expect(progress.rows[0]?.source_stamp).not.toBeNull();
+    expect(calls).toBe(1);
+    unavailable = false;
+    evidence = [a];
+    await expect(service.download(actor, matter.id, 1)).rejects.toThrow();
+  });
+
+  async function seedShipment(deadlineIn = 3_600_000) {
+    const owner = await seedAdmittedSession(db.pool, { timezoneId: 'UTC' });
+    const actor = { ownerId: owner.userId, sessionId: owner.sessionId };
+    const bot = randomUUID();
+    const wechat = randomUUID();
+    const config = {
+      name: '校对助理',
+      introduction: '',
+      role: '核对发货和收件安排',
+      instructions: '',
+      model_selection: null,
+      tool_ids: [],
+      workspace_ids: [],
+    };
+    await db.pool.query('INSERT INTO personal_bots(id,owner_id,config) VALUES($1,$2,$3)', [
+      bot,
+      owner.userId,
+      config,
+    ]);
+    await db.pool.query(
+      'INSERT INTO news_wechat_bindings(id,owner_id,platform_user_id,credential_ciphertext) VALUES($1,$2,$3,$4)',
+      [wechat, owner.userId, `fixture-${wechat}`, 'fixture'],
+    );
+    const provider = {
+      provider_id: randomUUID(),
+      model_id: 'costed-model',
+      version_id: randomUUID(),
+    };
+    const startsAt = Date.now() + deadlineIn;
+    const deadline = new Date(startsAt).toISOString();
+    const doc: OfficeEvidence = {
+      kind: 'document',
+      sourceId: 'packing',
+      version: 'v1',
+      permissionVersion: 'p1',
+      title: '打包记录',
+      url: null,
+      observedAt: '2026-01-01T00:00:00Z',
+      modifiedAt: null,
+      paragraphs: [{ id: 'pack', text: '按新方式封箱；商务尚未确认收件地点。' }],
+    };
+    const event: OfficeEvidence = {
+      ...doc,
+      kind: 'calendar',
+      sourceId: 'dispatch',
+      title: '发货时间',
+      event: { startsAt: deadline, endsAt: new Date(startsAt + 3_600_000).toISOString() },
+      paragraphs: [{ id: 'date', text: '发货安排已经锁定。' }],
+    };
+    const sources = { documents: [doc], calendarVisible: true };
+    const documentStamp = () =>
+      sources.documents.map((d) => `${d.sourceId}:${d.version}`).join('|');
+    const calendarStamp = () => (sources.calendarVisible ? event.version : 'empty');
+    const deliveries: string[] = [];
+    const evidenceMatches = (
+      ref: Pick<OfficeEvidence, 'sourceId' | 'version' | 'permissionVersion'>,
+    ) => {
+      const item =
+        ref.sourceId === event.sourceId
+          ? sources.calendarVisible
+            ? event
+            : undefined
+          : sources.documents.find(({ sourceId }) => sourceId === ref.sourceId);
+      return item?.version === ref.version && item.permissionVersion === ref.permissionVersion;
+    };
+    const office: Parameters<typeof createProactiveService>[1] = {
+      readSourceStamp: async (_owner, kind) =>
+        kind === 'calendar' ? calendarStamp() : documentStamp(),
+      verifyLocalSourceStamps: async (_client, _owner, expected) =>
+        expected.document === documentStamp() && expected.calendar === calendarStamp(),
+      listEvidence: async (_owner, kind) =>
+        kind === 'calendar' ? (sources.calendarVisible ? [event] : []) : sources.documents,
+      verifyEvidence: async (_owner, ref) => (evidenceMatches(ref) ? 'eligible' : 'ineligible'),
+      verifyLocalEvidence: async (_client, _owner, refs) => refs.every(evidenceMatches),
+    };
+    async function start(infer: NonNullable<ProactiveServiceOptions['infer']>) {
+      const service = createProactiveService(db.pool, office, {
+        readBinding: async () => provider,
+        infer,
+        send: async (_auth, _owner, _binding, _recipient, text) => {
+          deliveries.push(text);
+          return { status: 'unknown' };
+        },
+      });
+      await service.saveSettings(actor, {
+        destination: provider,
+        policy: {
+          enabled: true,
+          document: true,
+          calendar: true,
+          memory: false,
+          draft: true,
+          channel: 'wechat',
+          ordinary: 'timely',
+        },
+      });
+      return service;
+    }
+    async function wake() {
+      await db.pool.query(
+        'UPDATE proactive_service_settings SET probe_at=now() WHERE owner_id=$1',
+        [owner.userId],
+      );
+    }
+    async function makeCalendarDue() {
+      const { rows } = await db.pool.query<{ calendar_at: Date }>(
+        `UPDATE proactive_service_settings SET calendar_at=now()-interval '1 second',probe_at=now()
+         WHERE owner_id=$1 RETURNING calendar_at`,
+        [owner.userId],
+      );
+      return rows[0]!.calendar_at;
+    }
+    async function readCheckpoint() {
+      const { rows } = await db.pool.query<{
+        calendar_at: Date | null;
+        probe_at: Date;
+        source_stamp: string | null;
+        backed_off: boolean | null;
+      }>(
+        `SELECT calendar_at,probe_at,source_stamp,probe_at>last_failure_at AS backed_off
+         FROM proactive_service_settings WHERE owner_id=$1`,
+        [owner.userId],
+      );
+      return rows[0]!;
+    }
+    async function readMatters() {
+      const { rows } = await db.pool.query<{
+        id: string;
+        conversation_id: string | null;
+        draft_revision: number | null;
+      }>('SELECT id,conversation_id,draft_revision FROM proactive_matters WHERE owner_id=$1', [
+        owner.userId,
+      ]);
+      return rows;
+    }
+    return {
+      actor,
+      bot,
+      doc,
+      deadline,
+      deliveries,
+      start,
+      wake,
+      makeCalendarDue,
+      readMatters,
+      readCheckpoint,
+      sources,
+      office,
+      provider,
+    };
+  }
+
+  it.each(['document change', 'calendar revocation'] as const)(
+    'keeps failed calendar checkpoints and dispatches the recovered matter once after %s',
+    async (race) => {
+      const {
+        actor,
+        bot,
+        doc,
+        deadline,
+        deliveries,
+        makeCalendarDue,
+        readCheckpoint,
+        readMatters,
+        sources,
+        start,
+        wake,
+      } = await seedShipment(62 * 60_000);
+      const nextNode = new Date(Date.parse(deadline) - 3_600_000);
+      let attempt: 'budget' | 'truncated' | 'stale' | 'healthy' = 'budget';
+      const nodesBeforeInference: (Date | null)[] = [];
+      const triggers: string[][] = [];
+      const service = await start(async (_pool, input) => {
+        const material = JSON.parse(input.material) as { triggers: string[] };
+        triggers.push(material.triggers);
+        if (attempt === 'budget') {
+          nodesBeforeInference.push((await readCheckpoint()).calendar_at);
+          throw new ApplicationError(429, 'BUDGET_EXCEEDED', 'test model budget exhausted');
+        }
+        if (attempt === 'truncated') return '{"decisions":[';
+        if (attempt === 'stale') {
+          if (race === 'document change') {
+            // The cited versions still match, but the document collection changed.
+            sources.documents = [doc, { ...doc, sourceId: 'warehouse-confirmation' }];
+          } else {
+            sources.calendarVisible = false;
+          }
+        }
+        return JSON.stringify({
+          decisions: [
+            {
+              key: 'shipment',
+              anchor: 0,
+              botId: bot,
+              action: 'prepare',
+              title: '发货材料核对',
+              whyNow: '发货日期已定',
+              summary: '请核对封箱材料',
+              delivery: material.triggers.includes('initial') ? 'timely' : 'brief',
+              affectsDeadline: true,
+              material: true,
+              deadline,
+              reviewAt: null,
+              waitingFor: null,
+              draft: null,
+              citations: [
+                { source: 0, paragraph: 0 },
+                { source: 1, paragraph: 0 },
+              ],
+            },
+          ],
+        });
+      });
+
+      await service.tick();
+      expect(nodesBeforeInference).toEqual([nextNode]);
+      const firstFailure = await readCheckpoint();
+      expect(firstFailure).toMatchObject({ calendar_at: nextNode, source_stamp: null });
+      expect(+firstFailure.probe_at).toBeLessThanOrEqual(+nextNode);
+
+      attempt = 'truncated';
+      const dueNode = await makeCalendarDue();
+      await service.tick();
+      const dueFailure = await readCheckpoint();
+      expect(dueFailure).toMatchObject({
+        calendar_at: dueNode,
+        source_stamp: null,
+        backed_off: true,
+      });
+      await service.tick();
+      expect(triggers).toEqual([['initial'], ['initial', 'approaching']]);
+      expect(await readMatters()).toEqual([]);
+      expect(deliveries).toEqual([]);
+
+      attempt = 'stale';
+      await wake();
+      await service.tick();
+      expect(triggers).toHaveLength(3);
+      expect(await readMatters()).toEqual([]);
+      expect(deliveries).toEqual([]);
+
+      sources.calendarVisible = true;
+      attempt = 'healthy';
+      await wake();
+      await Promise.all([service.tick(), service.tick()]);
+      const recovered = await readMatters();
+      expect(recovered).toHaveLength(1);
+      const { id, conversation_id: conversationId } = recovered[0]!;
+      expect(conversationId).not.toBeNull();
+      expect(deliveries).toHaveLength(1);
+      expect(deliveries[0]).toContain(conversationId!);
+      expect(await service.readConversation(actor, conversationId!)).toMatchObject({
+        id,
+        delivery: 'unknown',
+      });
+
+      // Rechecking the same calendar anchor/key must not create a new thread or send again.
+      await makeCalendarDue();
+      await service.tick();
+      expect(triggers).toEqual([
+        ['initial'],
+        ['initial', 'approaching'],
+        ['initial', 'approaching'],
+        ['initial', 'approaching'],
+        ['approaching'],
+      ]);
+      expect(await readMatters()).toEqual(recovered);
+      const placement = await db.pool.query(
+        'SELECT visibility,brief_at FROM proactive_matters WHERE owner_id=$1 AND id=$2',
+        [actor.ownerId, id],
+      );
+      expect(placement.rows).toEqual([{ visibility: 'timely', brief_at: null }]);
+      expect(deliveries).toHaveLength(1);
+    },
+  );
+
+  it('rechecks the same matter on the clock, follows a partial correction, and does not replay an unknown send', async () => {
+    const {
+      actor,
+      bot,
+      doc,
+      deadline,
+      deliveries,
+      makeCalendarDue,
+      readCheckpoint,
+      readMatters,
+      sources,
+      start,
+      wake,
+    } = await seedShipment();
+    let rejectDraft = true;
+    const triggers: string[][] = [];
+    let invalidPreference = true;
+    const service = await start(async (_pool, input) => {
+      const material = JSON.parse(input.material);
+      if (material.drafts) {
+        const draft = material.drafts[0];
+        if (draft.draft.includes('已采用新版'))
+          expect(draft.replies).toEqual([
+            '第一处按新版，第二处等商务确认。以后普通改动放晚报，只有影响发货日期才及时提醒。',
+          ]);
+        return rejectDraft ? '{"verified":[]}' : '{"verified":[0]}';
+      }
+      if (material.reply && !material.triggers)
+        return JSON.stringify({
+          mode: 'draft',
+          ordinaryPreference: 'evening',
+          interruptionPreference: invalidPreference
+            ? '只要正文有日期就及时提醒'
+            : '只有影响发货日期才及时提醒',
+        });
+      triggers.push(material.triggers);
+      const watch = material.triggers.includes('initial');
+      const reply = material.reply;
+      const confirmed = material.triggers.includes('changed');
+      if (reply) expect(material.target.draft).toContain('地点：待确认');
+      const newDocument = sources.documents.length === 2;
+      if (newDocument) {
+        expect(reply).toBeUndefined();
+        expect(material.prior[0]?.draft).toContain('已采用新版。地点：待商务确认。');
+      } else if (confirmed) {
+        // Replacing a cited version invalidates the old draft, even for the same matter.
+        expect(material.prior[0]?.draft).toBeUndefined();
+      }
+      if (confirmed) {
+        expect(material.acceptedReplies[0]?.text).toContain('第一处按新版');
+        expect(material.interruptWhen).toBe('只有影响发货日期才及时提醒');
+      }
+      return JSON.stringify({
+        decisions: [
+          {
+            priorIndex: reply ? undefined : material.prior[0]?.priorIndex,
+            key: reply ? 'shipment-rewritten' : 'shipment',
+            anchor: reply ? null : 0,
+            botId: reply ? undefined : bot,
+            action: watch ? 'watch' : 'prepare',
+            title: '发货材料核对',
+            whyNow: '发货日期已定',
+            summary: confirmed ? '地点已由商务确认' : '收件地点仍待商务确认',
+            delivery: watch ? 'silent' : confirmed || reply ? 'brief' : 'timely',
+            affectsDeadline: !watch && !reply && !confirmed,
+            material: true,
+            deadline,
+            reviewAt: null,
+            waitingFor: confirmed ? null : '等待商务在打包记录确认地点',
+            draft: watch
+              ? null
+              : confirmed
+                ? '按新版封箱，送至滨江仓。'
+                : reply
+                  ? '已采用新版。地点：待商务确认。'
+                  : '封箱：按新方式。地点：待确认。',
+            citations: [
+              { source: 0, paragraph: 0 },
+              {
+                source: newDocument ? 2 : 1,
+                paragraph: 0,
+              },
+            ],
+          },
+        ],
+      });
+    });
+    await service.tick();
+    expect((await readCheckpoint()).calendar_at).toBeInstanceOf(Date);
+    await makeCalendarDue();
+    await service.tick();
+    expect((await readMatters())[0]?.conversation_id).toBeNull();
+    expect(deliveries).toEqual([]);
+    rejectDraft = false;
+    await makeCalendarDue();
+    await service.tick();
+    const [item] = await readMatters();
+    expect(triggers).toEqual([['initial'], ['approaching'], ['approaching']]);
+    const { id, conversation_id, draft_revision } = item!;
+    const conversationId = conversation_id!;
+    const revision = draft_revision!;
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0]).toContain(conversationId);
+    expect(deliveries[0]).not.toContain('收件');
+    expect(await service.readConversation(actor, conversationId)).toMatchObject({
+      delivery: 'unknown',
+    });
+    const reply = {
+      id: randomUUID(),
+      command: 'reply' as const,
+      text: '第一处按新版，第二处等商务确认。以后普通改动放晚报，只有影响发货日期才及时提醒。',
+    };
+    await service.feedback(actor, conversationId, reply);
+    await service.feedback(actor, conversationId, reply);
+    await service.tick();
+    expect(await service.readConversation(actor, conversationId)).toMatchObject({
+      id,
+      draftRevision: revision,
+      replies: [{ id: reply.id, state: 'pending' }],
+    });
+    expect((await service.readSettings(actor)).policy.ordinary).toBe('timely');
+    invalidPreference = false;
+    await wake();
+    await service.tick();
+    expect(await service.readConversation(actor, conversationId)).toMatchObject({
+      id,
+      status: 'waiting',
+      draftRevision: revision + 1,
+      replies: [{ id: reply.id, state: 'processed' }],
+    });
+    expect(await service.download(actor, id, revision + 1)).toContain(
+      '已采用新版。地点：待商务确认。',
+    );
+    expect((await service.readSettings(actor)).policy).toMatchObject({
+      ordinary: 'evening',
+      interruptWhen: '只有影响发货日期才及时提醒',
+    });
+    expect(triggers.at(-1)).toEqual(['unresolved']);
+    sources.documents = [
+      doc,
+      {
+        ...doc,
+        sourceId: 'written-confirmation',
+        title: '商务确认',
+        paragraphs: [{ id: 'confirmation', text: '商务确认送至滨江仓。' }],
+      },
+    ];
+    await wake();
+    await service.tick();
+    expect(await readMatters()).toEqual([
+      { id, conversation_id: conversationId, draft_revision: revision + 2 },
+    ]);
+    const revisedDraft = await service.download(actor, id, revision + 2);
+    expect(revisedDraft).toContain('按新版封箱，送至滨江仓。');
+    expect(revisedDraft).toContain('商务确认 · 版本 v1 · 段落 confirmation');
+    sources.documents = [
+      {
+        ...doc,
+        version: 'v2',
+        paragraphs: [{ id: 'pack', text: '按新方式封箱，商务确认送至滨江仓。' }],
+      },
+    ];
+    await wake();
+    await service.tick();
+    expect(triggers.at(-1)).toEqual(['changed']);
+    expect(await service.download(actor, id, revision + 3)).toContain('按新版封箱，送至滨江仓。');
+    expect(await service.listBrief(actor)).toEqual([]);
+    await db.pool.query(
+      "UPDATE proactive_matters SET brief_at=now()-interval '1 second' WHERE owner_id=$1",
+      [actor.ownerId],
+    );
+    expect(await service.listBrief(actor)).toMatchObject([{ id, conversationId }]);
+    expect(deliveries).toHaveLength(1);
+    await service.feedback(actor, conversationId, {
+      ...reply,
+      id: randomUUID(),
+      text: '先别发，我还有修改。',
+    });
+    await service.feedback(actor, conversationId, { id: randomUUID(), command: 'stop' });
+    await service.tick();
+    expect(await service.readConversation(actor, conversationId)).toMatchObject({
+      status: 'stopped',
+      availability: 'unavailable',
+      replies: [{ state: 'processed' }, { state: 'cancelled' }],
+    });
+    expect(await service.listBrief(actor)).toEqual([]);
+  });
+
+  it('applies a waiting and reminder patch on the original matter after a failed reply lets discovery proceed', async () => {
+    const { actor, bot, doc, deadline, readMatters, readCheckpoint, sources, start, wake } =
+      await seedShipment();
+    let valid = false;
+    const service = await start(async (_pool, input) => {
+      const material = JSON.parse(input.material);
+      if (material.reply) {
+        if (material.triggers) throw new Error('A waiting update must not request a full decision');
+        return valid
+          ? JSON.stringify({
+              mode: 'patch',
+              waitingFor: '等待司机确认接驳时间',
+              ordinaryPreference: 'evening',
+              interruptionPreference: '只有影响出行日期的变化才及时找我',
+            })
+          : '{"mode":"unhandled"}';
+      }
+      if (material.drafts) return '{"verified":[0]}';
+      if (material.triggers.includes('changed')) return '{"decisions":[]}';
+      return JSON.stringify({
+        decisions: [
+          {
+            key: 'travel',
+            anchor: 1,
+            botId: bot,
+            action: 'prepare',
+            title: '核对接驳',
+            whyNow: '时间临近',
+            summary: '核对接驳时间',
+            delivery: 'timely',
+            affectsDeadline: true,
+            material: true,
+            deadline,
+            reviewAt: null,
+            waitingFor: null,
+            draft: '保留现有方案。',
+            citations: [{ source: 1, paragraph: 0 }],
+          },
+        ],
+      });
+    });
+    await service.tick();
+    const [original] = await readMatters();
+    const conversationId = original!.conversation_id!;
+    const detail = await service.readConversation(actor, conversationId);
+    const reply = {
+      id: randomUUID(),
+      command: 'reply' as const,
+      text: '接驳时间还等司机确认。以后普通改动放晚报，只有影响出行日期的变化才及时找我。',
+    };
+    await service.feedback(actor, conversationId, reply);
+    await service.tick();
+    expect(await service.readConversation(actor, conversationId)).toMatchObject({
+      replies: [{ id: reply.id, state: 'pending' }],
+    });
+    const previousStamp = (await readCheckpoint()).source_stamp;
+    sources.documents = [doc, { ...doc, sourceId: 'unrelated', title: '其他事项' }];
+    await wake();
+    await service.tick();
+    expect((await readCheckpoint()).source_stamp).not.toBe(previousStamp);
+    valid = true;
+    await wake();
+    await service.tick();
+    expect(await readMatters()).toEqual([original]);
+    expect(await service.readConversation(actor, conversationId)).toMatchObject({
+      ...detail,
+      status: 'waiting',
+      waitingFor: '等待司机确认接驳时间',
+      replies: [{ id: reply.id, state: 'processed' }],
+    });
+    expect(await service.download(actor, original!.id, original!.draft_revision!)).toContain(
+      '保留现有方案。',
+    );
+    expect((await service.readSettings(actor)).policy).toMatchObject({
+      ordinary: 'evening',
+      interruptWhen: '只有影响出行日期的变化才及时找我',
+    });
+  });
+
+  it('reuses evidence-backed matter identity across anchor and key changes while keeping distinct work', async () => {
+    const { actor, bot, doc, deadline, readMatters, sources, start, wake } = await seedShipment();
+    sources.calendarVisible = false;
+    const confirmation = {
+      ...doc,
+      sourceId: `${doc.sourceId}-confirmation`,
+      title: '仓库确认',
+      paragraphs: [{ id: 'receipt', text: '库区确认下午收货，封箱标签还需核对。' }],
+    };
+    sources.documents = [doc, confirmation];
+    let pass = 0;
+    const service = await start(async (_pool, input) => {
+      const { prior } = JSON.parse(input.material);
+      const first = {
+        key: pass < 2 ? 'check-receiving' : 'receiving-time',
+        anchor: pass === 0 ? 0 : 1,
+        botId: bot,
+        action: 'prepare',
+        title: pass === 0 ? '初次核对收货安排' : '发货前核对',
+        whyNow: '收货时间和标签都关系到交付',
+        summary: pass < 3 ? '核对仓库的下午收货时间。' : '和仓库核准实际签收时间。',
+        delivery: 'brief',
+        affectsDeadline: false,
+        material: true,
+        deadline: pass === 0 ? new Date(Date.parse(deadline) + 3_600_000).toISOString() : deadline,
+        reviewAt: null,
+        waitingFor: null,
+        draft: null,
+        citations: [
+          { source: 0, paragraph: 0 },
+          ...(pass === 0 ? [] : [{ source: 1, paragraph: 0 }]),
+        ],
+        ...(pass === 3 ? { priorIndex: prior[0].priorIndex } : {}),
+      };
+      const second = {
+        ...first,
+        priorIndex: undefined,
+        key: 'check-labels',
+        summary: '核对每个封箱的标签。',
+      };
+      return JSON.stringify({ decisions: pass === 3 ? [first, second] : [first] });
+    });
+    await service.tick();
+    const [original] = await readMatters();
+    const conversationId = original!.conversation_id!;
+    for (pass = 1; pass < 4; pass++) {
+      sources.documents = [doc, { ...confirmation, version: `v${pass + 1}` }];
+      await wake();
+      await service.tick();
+      const rows = await readMatters();
+      expect(rows.find(({ id }) => id === original!.id)).toEqual(original);
+      expect(rows).toHaveLength(pass === 3 ? 2 : 1);
+    }
+    expect(await service.readConversation(actor, conversationId)).toMatchObject({
+      id: original!.id,
+      summary: '和仓库核准实际签收时间。',
+    });
+    const distinct = (await readMatters()).find(({ id }) => id !== original!.id)!;
+    expect(await service.readConversation(actor, distinct.conversation_id!)).toMatchObject({
+      summary: '核对每个封箱的标签。',
+    });
+  });
+  it('publishes fresh evidence on the same matter when its old frozen memory cannot be verified', async () => {
+    const { actor, bot, doc, deadline, office, provider, readMatters, sources, start, wake } =
+      await seedShipment();
+    const oldTitle = '仅用于旧事项的标题';
+    const oldDraft = '仅用于旧事项且不该进入新推理的草稿';
+    const decision = {
+      key: 'shipment',
+      anchor: 0,
+      botId: bot,
+      action: 'prepare',
+      title: oldTitle,
+      whyNow: '确认交接',
+      summary: '旧的计划',
+      delivery: 'brief',
+      affectsDeadline: false,
+      material: true,
+      deadline,
+      reviewAt: null,
+      waitingFor: '等待承运方回单',
+      draft: oldDraft,
+      citations: [{ source: 1, paragraph: 0 }],
+    };
+    const service = await start(async (_pool, input) =>
+      JSON.parse(input.material).drafts
+        ? '{"verified":[0]}'
+        : JSON.stringify({ decisions: [decision] }),
+    );
+    await service.tick();
+    const [original] = await readMatters();
+    const frozen = { botId: bot, refs: [{ id: randomUUID(), revision: 1 }] };
+    await db.pool.query(
+      `UPDATE proactive_matters SET result=jsonb_set(result,'{snapshot,memory}',$3::jsonb) WHERE owner_id=$1 AND id=$2`,
+      [actor.ownerId, original!.id, JSON.stringify(frozen)],
+    );
+    sources.documents = [
+      doc,
+      {
+        ...doc,
+        sourceId: 'written-receipt',
+        title: '承运方回单',
+        paragraphs: [{ id: 'approved', text: '承运方已完成交接，实物已接收。' }],
+      },
+    ];
+    await wake();
+    const auth = authorization(db.pool, office, async () => provider);
+    const verify = auth.live;
+    await runAssessmentTick({
+      pool: db.pool,
+      office,
+      auth: {
+        ...auth,
+        live: async (owner, snapshot) => {
+          if (snapshot.memory?.refs.some(({ id }) => id === frozen.refs[0]!.id))
+            throw notReady('Frozen memory temporarily unavailable');
+          await verify(owner, snapshot);
+        },
+      },
+      infer: async (_pool, input) => {
+        expect(input.material).not.toContain(oldTitle);
+        expect(input.material).not.toContain(oldDraft);
+        expect(input.material).not.toContain('旧的计划');
+        const material = JSON.parse(input.material);
+        const old = material.prior[0];
+        return JSON.stringify({
+          decisions: [
+            {
+              ...decision,
+              priorIndex: old.priorIndex,
+              action: 'resolve',
+              title: '交接已完成',
+              summary: '承运方已完成交接，实物已接收。',
+              waitingFor: null,
+              draft: null,
+              citations: [{ source: 2, paragraph: 0 }],
+            },
+          ],
+        });
+      },
+    });
+    expect(await readMatters()).toEqual([{ ...original!, draft_revision: null }]);
+    expect(await service.readConversation(actor, original!.conversation_id!)).toMatchObject({
+      id: original!.id,
+      status: 'resolved',
+      availability: 'available',
+      waitingFor: null,
+      citations: [{ paragraph: 'approved', quote: '承运方已完成交接，实物已接收。' }],
+    });
+    await expect(
+      service.download(actor, original!.id, original!.draft_revision!),
+    ).rejects.toThrow();
+  });
+});

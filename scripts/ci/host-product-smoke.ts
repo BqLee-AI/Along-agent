@@ -227,10 +227,13 @@ try {
   assert.deepEqual(await request(`/conversations/${conversationId}/bot`), {
     bot_id: personalBot.id,
   });
+  const opening = await request(`${botPath}/opening`);
+  assert.ok(opening.conversation_id);
+  assert.notEqual(opening.conversation_id, conversationId);
   const page = await request(`${botPath}/conversations`);
   assert.deepEqual(
-    page.items.map(({ conversation_id }: { conversation_id: string }) => conversation_id),
-    [conversationId],
+    page.items.map(({ conversation_id }: { conversation_id: string }) => conversation_id).sort(),
+    [conversationId, opening.conversation_id].sort(),
   );
   const messageId = randomUUID();
   const { conversation_id: documentConversationId } = await request(

@@ -1,6 +1,10 @@
 import type { PoolClient } from 'pg';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { stagePrivateDisclosure } from '../../../features/conversations/public.js';
+import {
+  assertAccountMemoryForRun,
+  hasAccountMemoryForRun,
+} from '../../../features/memory/public.js';
 import { requireCurrentFeishuBotAuthority } from '../../tools/invocations/accepted-result.js';
 import type { RunContext } from '../contracts.js';
 
@@ -14,14 +18,16 @@ export async function hasPrivateOutput(
         AND state='completed' AND outcome_kind='success' LIMIT 1`,
     [context.ownerId, context.conversationId, context.runId],
   );
-  return !!receipt.rowCount;
+  return !!receipt.rowCount || (await hasAccountMemoryForRun(client, context));
 }
 
-/** Model output can quote any accepted Docx receipt, even with no explicit citation. */
+/** A generated answer can quote its private sources even if it contains no citation. */
 export async function authorizePrivateOutput(client: PoolClient, context: RunContext) {
-  if (!context.feishuDocx || !(await hasPrivateOutput(client, context))) return false;
-  await requireCurrentFeishuBotAuthority(client, context);
-  return true;
+  if (context.feishuDocx && (await hasPrivateOutput(client, context))) {
+    await requireCurrentFeishuBotAuthority(client, context);
+    return true;
+  }
+  return !!context.authorizationRevision && (await assertAccountMemoryForRun(client, context));
 }
 
 /** Persist under the caller's attempt fence; delivery rechecks authority separately. */

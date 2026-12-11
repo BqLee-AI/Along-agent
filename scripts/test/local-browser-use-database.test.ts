@@ -34,8 +34,8 @@ databaseTests('browser use storage against isolated PostgreSQL 16', () => {
             await expect(db.initialize()).rejects.toMatchObject({
               code: 'explicit_upgrade_required',
             });
-            expect((await db.upgrade()).version).toBe('0060');
-            expect((await db.initialize()).version).toBe('0060');
+            expect((await db.upgrade()).version).toBe('0065');
+            expect((await db.initialize()).version).toBe('0065');
           });
           await sql(url.toString(), async (client) => {
             const { rows } = await client.query(`SELECT
@@ -50,7 +50,7 @@ databaseTests('browser use storage against isolated PostgreSQL 16', () => {
           await deployment(url.toString(), async (db) => {
             expect(await db.classify()).toMatchObject({
               kind: 'unknown',
-              version: '0060',
+              version: '0065',
               reason: 'baseline_additional_indexes_mismatch',
             });
           });

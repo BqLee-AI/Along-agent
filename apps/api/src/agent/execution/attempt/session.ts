@@ -12,8 +12,10 @@ import {
   lockRun,
   type LockedRun,
   appendEvent,
+  lockPendingPrivateDisclosure,
   releasePrivateDisclosure,
   requirePool,
+  verifyAccountMemoryDisclosure,
 } from '../../../features/conversations/public.js';
 import { createFinishHandlers, type FinishGoalReply } from '../result/finish.js';
 import { decodeCurrentSnapshot } from '../../harness/snapshot-codec.js';
@@ -21,6 +23,7 @@ import { createModelHandlers, type ModelStartReply } from './model.js';
 import { createToolHandlers, type ToolInvokeReply, type ToolReserveReply } from './tools.js';
 import type { AttemptState } from './state.js';
 import type { PoolClient } from 'pg';
+import { isActiveOwner } from '../../../features/identity/public.js';
 import {
   HARNESS_R3_PROTOCOL_VERSION,
   HARNESS_CONTEXT_PROTOCOL_VERSION,
@@ -62,7 +65,6 @@ import { guardHarnessStart, loadHarnessSession } from './load.js';
 import { validateRoutingFacts } from './routing.js';
 import { createSnapshotValidator } from './snapshot.js';
 import { buildHarnessStart } from './context.js';
-import { requireCurrentFeishuBotAuthority } from '../../tools/invocations/accepted-result.js';
 import { authorizePrivateOutput, persistAttemptOutput } from '../result/private-output.js';
 
 export const sessionAborts = new Map<string, Set<AbortController>>();
@@ -236,15 +238,30 @@ export async function createHarnessSession(
     if (privateOutput && privateDelivery === 'subscription') return;
     if (privateOutput && write.ready && !(await write.ready()))
       throw stateConflict('client disconnected');
+    const memoryVerified =
+      privateOutput &&
+      !context.feishuDocx &&
+      (await verifyAccountMemoryDisclosure(pool, context.ownerId, context.runId));
     const open = privateOutput
       ? await withRunTransaction(pool, context.ownership, async (client) => {
           // Terminal facts have already committed; a delta still needs a running attempt.
           await lockRun(client, context, event.type === 'message.delta');
-          await requireCurrentFeishuBotAuthority(client, context);
+          let pending = true;
+          if (!context.feishuDocx) {
+            if (!(await isActiveOwner(client, context.ownerId, { lock: 'share' })))
+              throw forbidden('owner authorization revoked');
+            pending = !!(await lockPendingPrivateDisclosure(client, context.ownerId, event));
+          }
+          if (
+            pending &&
+            ((!context.feishuDocx && !memoryVerified) ||
+              !(await authorizePrivateOutput(client, context)))
+          )
+            throw forbidden('private output authority unavailable');
           if (sessionSignal.aborted) throw stateConflict('harness attempt stopped');
-          // Hand off to the sink while revocation is still blocked on the grant/session locks.
+          // Hand off to the sink before releasing the local authorization locks.
           const open = await write(event, 'held');
-          if (open) await releasePrivateDisclosure(client, event);
+          if (open && pending) await releasePrivateDisclosure(client, event);
           return open;
         })
       : await write(event);

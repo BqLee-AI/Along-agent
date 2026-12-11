@@ -39,6 +39,7 @@ import {
   saveBot,
   type PersonalBot,
   type PersonalBotConfig,
+  type SavedPersonalBot,
 } from '../model/personal-bot';
 import { readWorkspaceRegistration } from '../model/workspace-registration';
 import { browserToolId } from '../model/browser-task';
@@ -242,7 +243,7 @@ export function PersonalBotSettings({
   bot: PersonalBot | null;
   inDialog?: boolean;
   onClose: () => void;
-  onSaved: (bot: PersonalBot) => void;
+  onSaved: (bot: SavedPersonalBot) => void;
 }) {
   const formId = useId();
   const botId = bot?.id ?? null;
@@ -256,6 +257,7 @@ export function PersonalBotSettings({
   const [preparingAvatar, setPreparingAvatar] = useState(false);
   const [avatarError, setAvatarError] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
+  const createAttempt = useRef<{ draft: PersonalBotConfig; key: string } | null>(null);
   const catalog = useModelCatalog();
   const browserEnabled = useBrowserEnabled();
   const workspaces = useHistoryPage('bot-workspace-choices', readWorkspaceChoices);
@@ -318,7 +320,15 @@ export function PersonalBotSettings({
     setError(null);
     setSaving(true);
     try {
-      const saved = await saveBot(base, { ...draft, name: draft.name.trim() }, controller.signal);
+      if (!base && createAttempt.current?.draft !== draft)
+        createAttempt.current = { draft, key: crypto.randomUUID() };
+      const saved = await saveBot(
+        base,
+        { ...draft, name: draft.name.trim() },
+        controller.signal,
+        undefined,
+        createAttempt.current?.key,
+      );
       if (!controller.signal.aborted) onSaved(saved);
     } catch (failure) {
       if (!controller.signal.aborted)

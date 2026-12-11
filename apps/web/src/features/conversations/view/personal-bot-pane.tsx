@@ -13,8 +13,10 @@ import { ErrorNotice } from '@/shared/ui/page';
 import {
   botHref,
   createBotConversation,
+  readBotOpening,
   readSelectedBot,
   type PersonalBot,
+  type SavedPersonalBot,
 } from '../model/personal-bot';
 import type { TaskIntent } from '../model/task';
 import { usePersonalBotList } from '../viewmodel/personal-bot-list-context';
@@ -102,11 +104,39 @@ export default function PersonalBotPane({
     return () => request.abort();
   }, [botId, conversationId, resolvedBot, retry, selectionKey]);
 
-  function saved(result: PersonalBot) {
+  useEffect(() => {
+    if (
+      !resolvedBot ||
+      resolvedBot.read_only ||
+      wrongParent ||
+      conversationId ||
+      (initialIntent && initialIntent !== 'chat') ||
+      newsEditionId
+    )
+      return;
+    const request = new AbortController();
+    void readBotOpening(resolvedBot.id, request.signal).then(
+      (opening) => {
+        if (!request.signal.aborted && opening?.conversation_id)
+          router.replace(botHref(resolvedBot.id, opening.conversation_id), { scroll: false });
+      },
+      () => {
+        /* The verified Bot's regular conversation list remains available. */
+      },
+    );
+    return () => request.abort();
+  }, [conversationId, initialIntent, newsEditionId, resolvedBot, router, wrongParent]);
+
+  function saved(result: SavedPersonalBot) {
     setEditor(null);
     void bots.read(true);
-    if (bot?.id === result.id) setSelection({ key: selectionKey, bot: result, error: null });
-    else router.push(botHref(result.id, null, initialIntent), { scroll: false });
+    if (result.opening_conversation_id) {
+      router.push(botHref(result.id, result.opening_conversation_id), { scroll: false });
+    } else if (bot?.id === result.id) {
+      setSelection({ key: selectionKey, bot: result, error: null });
+    } else {
+      router.push(botHref(result.id, null, initialIntent), { scroll: false });
+    }
   }
 
   const sidebarExpanded = sidebar && !sidebarCollapsed;

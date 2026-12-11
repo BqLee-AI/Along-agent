@@ -1,0 +1,503 @@
+import { expect, test } from 'bun:test';
+import { Elysia } from 'elysia';
+import { withTransaction } from '../../src/db/transaction.js';
+import { createAccess } from '../../src/http/access.js';
+import { createErrorHandler } from '../../src/http/errors.js';
+import { createOfficeLearning } from '../../src/features/office-connectors/public.js';
+import { createOfficeLearningController } from '../../src/features/office-connectors/learning/controller.js';
+import { digest } from '../../src/features/office-connectors/learning/feishu.js';
+import { createIntegrationDatabase, databaseUrl, seedAdmittedSession } from './setup.js';
+
+const run = databaseUrl ? test : test.skip;
+const origin = 'http://localhost:3000';
+const base = '/api/v1/office/learning';
+const config = {
+  origin,
+  appId: 'cli_test_office',
+  secret: 'synthetic-app-secret',
+  key: Buffer.alloc(32, 5),
+};
+const ok = (data: unknown) => Response.json({ code: 0, data });
+const docUrl = 'https://test.feishu.cn/docx/doc_1';
+
+run(
+  'signed OAuth and paginated Wiki discovery survive restart; evidence changes and revocation fail closed',
+  async () => {
+    const { pool, close, connect } = await createIntegrationDatabase();
+    const workerPool = connect();
+    try {
+      const owner = await seedAdmittedSession(pool);
+      const other = await seedAdmittedSession(pool);
+      const viewer = { ownerId: owner.userId, sessionId: owner.sessionId };
+      let version = 1;
+      let membership = true;
+      let denied = false;
+      let temporary = false;
+      let loseRevisionOnSecondBlock = false;
+      let changeDuringBlock: (() => Promise<void>) | null = null;
+      let calledBlocks = 0;
+      let expectedChallenge: string | null = null;
+      let exchanges = 0;
+      let refreshes = 0;
+      let refreshRevoked = false;
+      let refreshValue = 'synthetic-refresh-0';
+      const revoked: string[] = [];
+      const wikiNode = (
+        token: string,
+        object: string,
+        obj_type: string,
+        has_child = false,
+        node_type = 'origin',
+      ) => ({
+        node_token: token,
+        obj_token: object,
+        obj_type,
+        title: token,
+        has_child,
+        node_type,
+        obj_edit_time: '1790000000',
+      });
+      async function upstream(target: string, init?: RequestInit): Promise<Response> {
+        const url = new URL(target);
+        const headers = new Headers(init?.headers);
+        if (url.pathname === '/oauth/v3/token') {
+          expect(url.hostname).toBe('accounts.feishu.cn');
+          const form = init?.body as URLSearchParams;
+          expect(form.get('scope')?.split(' ')).not.toContain('calendar:calendar:readonly');
+          if (form.get('grant_type') === 'authorization_code') {
+            expect(form.get('redirect_uri')).toBe(`${origin}${base}/callback`);
+            expect(digest(form.get('code_verifier')!)).toBe(expectedChallenge!);
+            exchanges++;
+          } else {
+            expect(form.get('refresh_token')).toBe(refreshValue);
+            if (refreshRevoked)
+              return Response.json({ code: 20064, error: 'invalid_grant' }, { status: 400 });
+            refreshValue = `synthetic-refresh-${++refreshes}`;
+          }
+          return Response.json({
+            code: 0,
+            access_token: `synthetic-access-${refreshes}`,
+            expires_in: 7_200,
+            refresh_token: refreshValue,
+            refresh_token_expires_in: 604_800,
+            scope: form.get('scope'),
+          });
+        }
+        if (url.pathname === '/oauth/v1/revoke') {
+          revoked.push((init!.body as URLSearchParams).get('token')!);
+          return new Response(null, { status: 200 });
+        }
+        expect(url.hostname).toBe('open.feishu.cn');
+        expect(headers.get('authorization')).toBe(`Bearer synthetic-access-${refreshes}`);
+        if (url.pathname === '/open-apis/authen/v1/user_info')
+          return ok({ open_id: 'ou_fixture', name: '本人' });
+        if (url.pathname === '/open-apis/wiki/v2/spaces')
+          return url.searchParams.has('page_token')
+            ? ok({ has_more: false, page_token: '', items: [{ space_id: 'chosen', name: 'Team' }] })
+            : ok({
+                has_more: true,
+                page_token: 'spaces-2',
+                items: [{ space_id: 'outside', name: 'Outside' }],
+              });
+        if (url.pathname === '/open-apis/wiki/v2/spaces/chosen/nodes') {
+          if (temporary) return Response.json({ code: 99991400 }, { status: 429 });
+          if (url.searchParams.has('parent_node_token'))
+            return ok({
+              has_more: false,
+              items: membership ? [wikiNode('Node', 'doc_1', 'docx')] : [],
+            });
+          if (url.searchParams.has('page_token'))
+            return ok({
+              has_more: false,
+              page_token: '',
+              items: [
+                wikiNode('Sheet', 'sheet1', 'sheet'),
+                wikiNode('OutsideShortcut', 'outside', 'docx', true, 'shortcut'),
+                wikiNode('Parent', 'parent', 'file', true),
+              ],
+            });
+          return ok({ has_more: true, page_token: 'nodes-2', items: [] });
+        }
+        if (url.pathname === '/open-apis/docx/v1/documents/doc_1')
+          return denied
+            ? Response.json({ code: 1770032 })
+            : ok({
+                document: { document_id: 'doc_1', revision_id: version, title: 'Scoped plan' },
+              });
+        if (url.pathname === '/open-apis/docx/v1/documents/doc_1/blocks') {
+          const second = url.searchParams.has('page_token');
+          const text = second ? `Owner ${version}` : `Project version ${version}`;
+          calledBlocks++;
+          if (second && loseRevisionOnSecondBlock) version++;
+          if (!second) await changeDuringBlock?.();
+          return ok({
+            has_more: !second,
+            ...(second ? {} : { page_token: 'doc-2' }),
+            items: [
+              {
+                block_id: second ? 'b2' : 'b1',
+                text: { elements: [{ text_run: { content: text } }] },
+              },
+            ],
+          });
+        }
+        if (url.pathname === '/open-apis/drive/v1/metas/batch_query')
+          return ok({ metas: [{ doc_token: 'Node', url: docUrl }] });
+        throw new Error(`unexpected fixture endpoint: ${url.pathname}`);
+      }
+      const service = createOfficeLearning(pool, config, upstream);
+      const access = createAccess({ pool });
+      const app = new Elysia()
+        .onError(createErrorHandler(true, access))
+        .use(createOfficeLearningController(service, access, origin));
+      const worker = createOfficeLearning(workerPool, config, upstream);
+      function request(path: string, actor = owner, body?: unknown, csrf = true) {
+        return new Request(`${origin}${base}${path}`, {
+          method: body ? 'POST' : 'GET',
+          headers: {
+            cookie: `better-auth.session_token=${encodeURIComponent(actor.token)}`,
+            ...(body
+              ? {
+                  origin,
+                  'content-type': 'application/json',
+                  ...(csrf ? { 'x-csrf-token': actor.csrfToken } : {}),
+                }
+              : {}),
+          },
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        });
+      }
+      async function authorize() {
+        const response = await app.handle(request('/authorize', owner, { purpose: 'documents' }));
+        expect(response.status).toBe(200);
+        const { data } = (await response.json()) as { data: { authorizationUrl: string } };
+        const url = new URL(data.authorizationUrl);
+        expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+        expectedChallenge = url.searchParams.get('code_challenge');
+        return `/callback?state=${encodeURIComponent(url.searchParams.get('state')!)}&code=example`;
+      }
+      expect(
+        (await app.handle(request('/authorize', owner, { purpose: 'documents' }, false))).status,
+      ).toBe(403);
+      const callback = await authorize();
+      expect((await app.handle(request(callback, other))).headers.get('location')).toEndWith(
+        'office_oauth=expired',
+      );
+      expect(exchanges).toBe(0);
+      const accepted = await app.handle(request(callback));
+      expect(accepted.status).toBe(303);
+      expect(accepted.headers.get('location')).toBe(
+        '/connectors?app=feishu&office_oauth=connected',
+      );
+      expect((await app.handle(request(callback))).headers.get('location')).toEndWith(
+        'office_oauth=expired',
+      );
+      expect(exchanges).toBe(1);
+      expect(await worker.runDue()).toBe(0);
+
+      const spacesResponse = await app.handle(request('/roots?kind=wiki'));
+      const { data: spaces } = (await spacesResponse.json()) as { data: { next: string } };
+      const { data: chosen } = (await (
+        await app.handle(request(`/roots?kind=wiki&page=${spaces.next}`))
+      ).json()) as { data: { items: { selection: string }[] } };
+      const selection = chosen.items[0]!.selection;
+      expect((await app.handle(request('/add-root', other, { selection }))).status).toBe(400);
+      expect((await app.handle(request('/add-root', owner, { selection }))).status).toBe(200);
+      const selectedStamp = await worker.readSourceStamp(owner.userId);
+      expect(await worker.runDue(1)).toBe(1);
+      expect(await worker.listEvidence(owner.userId)).toEqual([]);
+      await worker.runDue(10);
+      const [first] = await service.listEvidence(owner.userId, 'document');
+      expect(first?.paragraphs).toEqual([
+        { id: 'b1', text: 'Project version 1' },
+        { id: 'b2', text: 'Owner 1' },
+      ]);
+      expect(first?.url).toBe(docUrl);
+      expect(await worker.readEvidence(owner.userId, first!)).toEqual(first);
+      expect(await service.listEvidence(other.userId)).toEqual([]);
+      expect(await service.verifyEvidence(other.userId, first!)).toBe('ineligible');
+      expect(await worker.readEvidence(other.userId, first!)).toBeNull();
+      expect(
+        await withTransaction(pool, (client) =>
+          service.verifyLocalEvidence(client, owner.userId, [first!]),
+        ),
+      ).toBe(true);
+      const initialStamp = await worker.readSourceStamp(owner.userId);
+      expect(initialStamp).not.toBe(selectedStamp);
+      expect((await service.status(viewer)).roots[0]?.coverage).toContainEqual({
+        format: 'sheet',
+        state: 'unsupported',
+        count: 1,
+      });
+
+      const due = () =>
+        pool.query(`UPDATE office_learning_roots SET due_at=clock_timestamp() WHERE owner_id=$1`, [
+          owner.userId,
+        ]);
+      await due();
+      await worker.runDue(10);
+      expect(await worker.readSourceStamp(owner.userId)).toBe(initialStamp);
+      expect(calledBlocks).toBe(2);
+      temporary = true;
+      expect(await service.verifyEvidence(owner.userId, first!)).toBe('unavailable');
+      await expect(worker.readEvidence(owner.userId, first!)).rejects.toThrow('temporary_failure');
+      await expect(service.listEvidence(owner.userId)).rejects.toThrow('temporary_failure');
+      await due();
+      await worker.runDue(1);
+      expect((await service.status(viewer)).roots[0]?.status).toBe('temporary_failure');
+      expect(await worker.readSourceStamp(owner.userId)).toBe(initialStamp);
+      temporary = false;
+
+      version = 2;
+      expect(await service.verifyEvidence(owner.userId, first!)).toBe('ineligible');
+      expect(await worker.readEvidence(owner.userId, first!)).toBeNull();
+      loseRevisionOnSecondBlock = true;
+      await due();
+      await worker.runDue(10);
+      expect(await service.listEvidence(owner.userId)).toEqual([]);
+      loseRevisionOnSecondBlock = false;
+      await due();
+      await worker.runDue(10);
+      const [third] = await service.listEvidence(owner.userId);
+      expect(third?.version).toBe('3');
+      expect(third?.permissionVersion).toBe(first!.permissionVersion);
+      expect(await worker.readSourceStamp(owner.userId)).not.toBe(initialStamp);
+      membership = false;
+      expect(await service.verifyEvidence(owner.userId, third!)).toBe('ineligible');
+      await due();
+      await worker.runDue(10);
+      membership = true;
+      await due();
+      await worker.runDue(10);
+      const [restored] = await service.listEvidence(owner.userId);
+      expect(restored?.permissionVersion).not.toBe(third!.permissionVersion);
+
+      await pool.query(
+        `UPDATE office_learning_grants SET access_expires_at=clock_timestamp() WHERE owner_id=$1`,
+        [owner.userId],
+      );
+      expect(
+        await Promise.all([
+          service.verifyEvidence(owner.userId, restored!),
+          worker.verifyEvidence(owner.userId, restored!),
+        ]),
+      ).toEqual(['eligible', 'eligible']);
+      expect(refreshes).toBe(1);
+      denied = true;
+      expect(await service.verifyEvidence(owner.userId, restored!)).toBe('ineligible');
+      denied = false;
+      await pool.query(
+        `UPDATE office_learning_grants SET access_expires_at=clock_timestamp() WHERE owner_id=$1`,
+        [owner.userId],
+      );
+      refreshRevoked = true;
+      expect(await service.verifyEvidence(owner.userId, restored!)).toBe('ineligible');
+      expect((await service.status(viewer)).connections.documents.state).toBe('reconnect');
+
+      const reconnect = await authorize();
+      expect((await app.handle(request(reconnect))).headers.get('location')).toEndWith(
+        'office_oauth=connected',
+      );
+      const root = (await service.status(viewer)).roots[0]!;
+      changeDuringBlock = () => service.removeRoot(viewer, root.id);
+      const beforeBlocks = calledBlocks;
+      await worker.runDue(10);
+      expect(calledBlocks - beforeBlocks).toBe(1);
+      expect(await service.listEvidence(owner.userId)).toEqual([]);
+      expect(await service.disconnect(viewer, 'documents')).toEqual({ upstreamRevoked: true });
+      expect(revoked.toSorted()).toEqual(
+        [`synthetic-access-${refreshes}`, refreshValue].toSorted(),
+      );
+      expect((await service.status(viewer)).connections.documents.state).toBe('disconnected');
+    } finally {
+      await workerPool.end();
+      await close();
+    }
+  },
+);
+
+run(
+  'Drive pagination and independently authorized primary-calendar evidence remain isolated',
+  async () => {
+    const db = await createIntegrationDatabase();
+    try {
+      const owner = await seedAdmittedSession(db.pool);
+      const viewer = { ownerId: owner.userId, sessionId: owner.sessionId };
+      let cancelEvent = false;
+      let wrongIdentity = false;
+      let narrowCalendar = false;
+      const firstStart = Math.floor(Date.now() / 1_000) + 3600;
+      const secondStart = firstStart + 3600;
+      async function upstream(target: string, init?: RequestInit) {
+        const url = new URL(target);
+        const token = new Headers(init?.headers).get('authorization');
+        if (url.pathname === '/oauth/v3/token') {
+          const form = init?.body as URLSearchParams;
+          const scopes = form.get('scope')!;
+          const purpose = form.get('code')!;
+          if (purpose === 'calendar')
+            expect(scopes.split(' ').toSorted()).toEqual([
+              'calendar:calendar:readonly',
+              'offline_access',
+            ]);
+          else expect(scopes).not.toContain('calendar:');
+          return Response.json({
+            code: 0,
+            access_token: `access-${purpose}`,
+            refresh_token: `refresh-${purpose}`,
+            expires_in: 7_200,
+            refresh_token_expires_in: 604_800,
+            scope: scopes,
+          });
+        }
+        if (url.pathname === '/oauth/v1/revoke') return new Response(null, { status: 200 });
+        if (url.pathname === '/open-apis/authen/v1/user_info')
+          return ok({ open_id: wrongIdentity ? 'ou_other' : 'ou_same', name: '本账号' });
+        if (url.pathname === '/open-apis/calendar/v4/calendars/primary') {
+          expect(token).toBe('Bearer access-calendar');
+          expect(init?.method).toBe('POST');
+          return ok({
+            calendars: [
+              {
+                calendar: {
+                  calendar_id: 'primary@feishu.cn',
+                  type: 'primary',
+                  summary: '我的日历',
+                },
+              },
+            ],
+          });
+        }
+        if (url.pathname.includes('/events/instance_view')) {
+          if (narrowCalendar) return Response.json({ code: 99991679 }, { status: 403 });
+          expect(url.pathname).toBe(
+            '/open-apis/calendar/v4/calendars/primary%40feishu.cn/events/instance_view',
+          );
+          expect(token).toBe('Bearer access-calendar');
+          const startTime = Number(url.searchParams.get('start_time'));
+          const endTime = Number(url.searchParams.get('end_time'));
+          return ok({
+            items: [firstStart, secondStart]
+              .filter((start) => start >= startTime && start < endTime)
+              .map((start) => ({
+                event_id: 'same-repeating-event',
+                summary: '评审安排',
+                description: '周计划',
+                status: cancelEvent && start === firstStart ? 'cancelled' : 'confirmed',
+                start_time: { timestamp: String(start) },
+                end_time: { timestamp: String(start + 1200) },
+              })),
+          });
+        }
+        expect(token).toBe('Bearer access-documents');
+        if (url.pathname === '/open-apis/drive/v1/files') {
+          const folder = url.searchParams.get('folder_token');
+          if (folder === '')
+            return ok({
+              has_more: false,
+              files: [{ token: 'Parent', type: 'folder', name: '外层目录' }],
+            });
+          if (folder === 'Parent') {
+            return url.searchParams.has('page_token')
+              ? ok({
+                  has_more: false,
+                  files: [{ token: 'Root', type: 'folder', name: '明确选择' }],
+                })
+              : ok({
+                  has_more: true,
+                  next_page_token: 'p2',
+                  files: [{ token: 'Outside', type: 'docx', name: '范围外文档' }],
+                });
+          }
+          if (folder === 'Root')
+            return ok({
+              has_more: false,
+              files: [
+                {
+                  token: 'DriveDoc',
+                  type: 'docx',
+                  name: '计划',
+                  url: 'https://tenant.feishu.cn/docx/DriveDoc',
+                },
+                { token: 'NotDoc', type: 'bitable', name: '表' },
+              ],
+            });
+        }
+        if (url.pathname === '/open-apis/docx/v1/documents/DriveDoc')
+          return ok({ document: { document_id: 'DriveDoc', revision_id: 5, title: '计划' } });
+        if (url.pathname === '/open-apis/docx/v1/documents/DriveDoc/blocks')
+          return ok({
+            has_more: false,
+            items: [
+              { block_id: 'b1', text: { elements: [{ text_run: { content: '搬迁计划' } }] } },
+            ],
+          });
+        throw new Error(`unexpected fixture endpoint: ${url.pathname}`);
+      }
+      const service = createOfficeLearning(db.pool, config, upstream);
+      const authorize = async (purpose: 'documents' | 'calendar') =>
+        new URL((await service.begin(viewer, purpose)).authorizationUrl).searchParams.get('state')!;
+      expect(await service.finish(viewer, await authorize('documents'), 'documents', false)).toBe(
+        'connected',
+      );
+      const rootPicker = await service.browse(viewer, 'drive');
+      const parent = rootPicker.items[0]!.id;
+      const firstPage = await service.browse(viewer, 'drive', parent);
+      expect(firstPage.items).toEqual([]);
+      const { items } = await service.browse(viewer, 'drive', parent, firstPage.next!);
+      await service.addRoot(viewer, items[0]!.selection);
+      expect(await service.listEvidence(owner.userId, 'calendar')).toEqual([]);
+      wrongIdentity = true;
+      expect(await service.finish(viewer, await authorize('calendar'), 'calendar', false)).toBe(
+        'wrong_identity',
+      );
+      wrongIdentity = false;
+      expect(await service.finish(viewer, await authorize('calendar'), 'calendar', false)).toBe(
+        'connected',
+      );
+      await service.runDue(10);
+      const [doc] = await service.listEvidence(owner.userId, 'document');
+      expect(doc?.paragraphs[0]?.text).toBe('搬迁计划');
+      expect(
+        (await service.status(viewer)).roots.find((root) => root.kind === 'drive')?.coverage,
+      ).toContainEqual({ format: 'bitable', state: 'unsupported', count: 1 });
+      const calendar = await service.listEvidence(owner.userId, 'calendar');
+      expect(new Set(calendar.map((evidence) => evidence.sourceId)).size).toBe(2);
+      const startingFirst = calendar.find(
+        (evidence) => Date.parse(evidence.event!.startsAt) === firstStart * 1_000,
+      )!;
+      cancelEvent = true;
+      expect(await service.verifyEvidence(owner.userId, startingFirst)).toBe('ineligible');
+      const docStamp = await service.readSourceStamp(owner.userId, 'document');
+      const calendarStamp = await service.readSourceStamp(owner.userId, 'calendar');
+      const matchesStamps = (expected: { document?: string; calendar?: string }) =>
+        withTransaction(db.pool, (client) =>
+          service.verifyLocalSourceStamps(client, owner.userId, expected),
+        );
+      expect(await matchesStamps({ document: docStamp, calendar: calendarStamp })).toBe(true);
+      narrowCalendar = true;
+      expect(await service.verifyEvidence(owner.userId, calendar[0]!)).toBe('ineligible');
+      expect((await service.status(viewer)).connections.calendar.state).toBe('permission_denied');
+      expect(await service.readSourceStamp(owner.userId, 'calendar')).not.toBe(calendarStamp);
+      expect(await matchesStamps({ document: docStamp, calendar: calendarStamp })).toBe(false);
+      expect(await matchesStamps({ document: docStamp })).toBe(true);
+      expect(await service.readSourceStamp(owner.userId, 'document')).toBe(docStamp);
+      expect(
+        await withTransaction(db.pool, (client) =>
+          service.verifyLocalEvidence(client, owner.userId, calendar),
+        ),
+      ).toBe(false);
+      narrowCalendar = false;
+      expect(await service.finish(viewer, await authorize('calendar'), 'calendar', false)).toBe(
+        'connected',
+      );
+      const reconnectedStamp = await service.readSourceStamp(owner.userId, 'calendar');
+      expect(await service.disconnect(viewer, 'calendar')).toEqual({ upstreamRevoked: true });
+      expect(await service.readSourceStamp(owner.userId, 'calendar')).not.toBe(reconnectedStamp);
+      expect(await service.readSourceStamp(owner.userId, 'document')).toBe(docStamp);
+      expect(await service.verifyEvidence(owner.userId, doc!)).toBe('eligible');
+    } finally {
+      await db.close();
+    }
+  },
+);

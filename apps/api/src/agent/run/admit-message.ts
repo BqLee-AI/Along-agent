@@ -37,6 +37,7 @@ import {
   CANCEL_INTENT,
   requirePool,
 } from '../../features/conversations/public.js';
+import { enqueueLearningMessage, freezeAccountMemoryForRun } from '../../features/memory/public.js';
 import { executeRuntimeCompact } from '../compact/runtime-compact.js';
 import {
   BUSINESS_TOOL_IDS,
@@ -82,6 +83,7 @@ import {
   suppliedFeishuDocxUrl,
 } from '../../features/office-connectors/public.js';
 import { botScopeAllows, lockPersonalBot } from '../../features/bots/public.js';
+import { ensureBotOpening } from '../../features/bots/opening.js';
 import { readEdition } from '../../features/news-briefings/public.js';
 import { lockAdmittedSkill } from '../../features/skills/public.js';
 import { freezeRunWechat } from '../../features/run-result-wechat/public.js';
@@ -208,6 +210,11 @@ export async function startConversationRun(
           .update(JSON.stringify([requestHash, input.card_ref]))
           .digest('hex');
   const pool = requirePool(deps);
+  if (await deps.proactiveService?.isMatterConversation(ownerId, input.conversation_id))
+    throw stateConflict('请在此事项会话中提交反馈。');
+  // Opening reads may need live source checks. Finish those before holding admission locks
+  // so the first user reply sees the assistant message in its frozen conversation history.
+  await ensureBotOpening(pool, ownerId, input.conversation_id);
   const candidateRunId = randomUUID();
   const serverOwnedEligible =
     execution === 'harness' && input.authorization_revision === 'delegation/1' && !!deps.runDriver;
@@ -493,6 +500,25 @@ export async function startConversationRun(
         allowlist = [...allowlist, 'learn_docs_search'];
       const suppliedFeishuUrl =
         delegation && execution === 'harness' && !input.files ? suppliedFeishuDocxUrl(text) : null;
+      // Only an actual new user utterance can become learning evidence. Structured
+      // inputs may contain private attachments or material supplied by the application.
+      if (
+        delegation &&
+        execution === 'harness' &&
+        !suppliedFeishuUrl &&
+        !input.files &&
+        !input.news_edition_id &&
+        !input.browser_use &&
+        !input.card_ref &&
+        !input.skill &&
+        !input.clarification_of_run_id
+      ) {
+        await enqueueLearningMessage(client, {
+          ownerId,
+          conversationId: conversation.id,
+          messageId: userMessageId,
+        });
+      }
       const feishuUrl =
         allowedTools.has('feishu_docx_read') && sessionId ? suppliedFeishuUrl : null;
       const feishuConfig = feishuUrl ? loadFeishuBotDocxConfiguration() : null;
@@ -807,6 +833,32 @@ export async function startConversationRun(
           ...(wechatTask === null ? {} : { executionInputText }),
         },
       );
+      // Freeze only IDs for this newly admitted conversation turn. Restarts resolve
+      // those exact revisions; no delegated scope is inferred from an old chat Run.
+      if (
+        execution === 'harness' &&
+        delegation &&
+        selected &&
+        !feishuDocx &&
+        !suppliedFeishuUrl &&
+        wechatTask === null &&
+        !input.files &&
+        !input.card_ref &&
+        !input.news_edition_id &&
+        !input.clarification_of_run_id &&
+        !skill &&
+        !browserUse &&
+        !browserRead &&
+        !downloadRequested
+      ) {
+        await freezeAccountMemoryForRun(client, {
+          ownerId,
+          runId,
+          botId: bot.id,
+          query: text,
+          binding: selected,
+        });
+      }
       if (wechatTask !== null)
         await freezeRunWechat(client, { ownerId, runId, botName: bot.config.name });
       const routingPolicy =

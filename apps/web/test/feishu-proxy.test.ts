@@ -69,3 +69,47 @@ test('forwards actual bot session, origin and CSRF but never caches scan data', 
     globalThis.fetch = original;
   }
 });
+
+test('OAuth completion returns to the connector screen without requesting it on the API server', async () => {
+  const original = globalThis.fetch;
+  const callback = ['v1', 'office', 'learning', 'callback'];
+  const location = '/connectors?app=feishu&office_oauth=connected';
+  globalThis.fetch = (async (url, init) => {
+    expect(new URL(String(url)).searchParams.get('state')).toBe('sample');
+    expect(init?.redirect).toBe('manual');
+    return new Response(null, { status: 303, headers: { location } });
+  }) as typeof fetch;
+  try {
+    const result = await GET(
+      new Request(`http://web.test/api/${callback.join('/')}?state=sample`) as NextRequest,
+      { params: Promise.resolve({ path: callback }) },
+    );
+    expect(result.status).toBe(303);
+    expect(result.headers.get('location')).toBe(location);
+    expect(result.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(result.headers.get('cache-control')).toBe('no-store');
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('the learning callback cannot forward upstream redirects outside the connector screen', async () => {
+  const original = globalThis.fetch;
+  const path = ['v1', 'office', 'learning', 'callback'];
+  try {
+    for (const location of ['https://outside.example/', '//outside.example/', '/other']) {
+      globalThis.fetch = Object.assign(
+        async () => new Response(null, { status: 303, headers: { location } }),
+        { preconnect: original.preconnect },
+      );
+      const result = await GET(
+        new Request('http://web.test/api/' + path.join('/')) as NextRequest,
+        { params: Promise.resolve({ path }) },
+      );
+      expect(result.headers.get('location')).toBeNull();
+      expect(result.headers.get('referrer-policy')).toBe('no-referrer');
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
+});

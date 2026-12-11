@@ -1,0 +1,202 @@
+{
+  "version": "0063",
+  "tables": ["bot_openings"],
+  "columns": [
+    {
+      "table": "messages",
+      "name": "opening_display_content",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "bot_openings",
+      "name": "bot_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "bot_openings",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "bot_openings",
+      "name": "conversation_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "bot_openings",
+      "name": "creation_key",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "bot_openings",
+      "name": "creation_hash",
+      "type": "bytea",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "bot_openings",
+      "name": "claim_id",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "bot_openings",
+      "name": "available_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "clock_timestamp()"
+    },
+    {
+      "table": "bot_openings",
+      "name": "message_id",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "bot_openings",
+      "name": "memory_status",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "bot_openings",
+      "name": "memory_refs",
+      "type": "jsonb",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "constraints": [
+    {
+      "table": "bot_openings",
+      "name": "bot_openings_check",
+      "type": "c",
+      "columns": ["creation_key", "creation_hash"],
+      "expression": "((creation_key IS NULL) = (creation_hash IS NULL))"
+    },
+    {
+      "table": "bot_openings",
+      "name": "bot_openings_check1",
+      "type": "c",
+      "columns": ["message_id", "memory_status"],
+      "expression": "((message_id IS NULL) = (memory_status IS NULL))"
+    },
+    {
+      "table": "bot_openings",
+      "name": "bot_openings_check2",
+      "type": "c",
+      "columns": ["message_id", "memory_refs"],
+      "expression": "((message_id IS NULL) = (memory_refs IS NULL))"
+    },
+    {
+      "table": "bot_openings",
+      "name": "bot_openings_check3",
+      "type": "c",
+      "columns": ["message_id", "claim_id"],
+      "expression": "((message_id IS NULL) OR (claim_id IS NULL))"
+    },
+    {
+      "table": "bot_openings",
+      "name": "bot_openings_conversation_id_key",
+      "type": "u",
+      "columns": ["conversation_id"]
+    },
+    {
+      "table": "bot_openings",
+      "name": "bot_openings_conversation_id_owner_id_fkey",
+      "type": "f",
+      "columns": ["conversation_id", "owner_id"],
+      "target": "conversations",
+      "target_columns": ["id", "owner_id"],
+      "delete_action": "r",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "bot_openings",
+      "name": "bot_openings_memory_refs_check",
+      "type": "c",
+      "columns": ["memory_refs"],
+      "expression": "(jsonb_typeof(memory_refs) = 'array'::text)"
+    },
+    {
+      "table": "bot_openings",
+      "name": "bot_openings_memory_status_check",
+      "type": "c",
+      "columns": ["memory_status"],
+      "expression": "(memory_status = ANY (ARRAY['available'::text, 'partial'::text]))"
+    },
+    {
+      "table": "bot_openings",
+      "name": "bot_openings_message_id_fkey",
+      "type": "f",
+      "columns": ["message_id"],
+      "target": "messages",
+      "target_columns": ["id"],
+      "delete_action": "r",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "bot_openings",
+      "name": "bot_openings_message_id_key",
+      "type": "u",
+      "columns": ["message_id"]
+    },
+    {
+      "table": "bot_openings",
+      "name": "bot_openings_owner_id_bot_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "bot_id"],
+      "target": "personal_bots",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "r",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "bot_openings",
+      "name": "bot_openings_owner_id_creation_key_key",
+      "type": "u",
+      "columns": ["owner_id", "creation_key"]
+    },
+    {
+      "table": "bot_openings",
+      "name": "bot_openings_pkey",
+      "type": "p",
+      "columns": ["bot_id"]
+    }
+  ],
+  "additional_checks": [
+    {
+      "table": "messages",
+      "name": "assistant_opening_display_only",
+      "expression": "((opening_display_content IS NULL) OR ((role = 'assistant'::text) AND (source_run_id IS NULL)))"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "bot_openings",
+      "name": "bot_openings_pending_idx",
+      "method": "btree",
+      "unique": false,
+      "keys": ["available_at", "conversation_id"],
+      "options": [0, 0],
+      "predicate": "(message_id IS NULL)"
+    }
+  ]
+}
