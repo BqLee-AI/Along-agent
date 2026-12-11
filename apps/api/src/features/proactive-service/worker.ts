@@ -248,16 +248,17 @@ function bindDecisions(
           const oldPoints = row.result.citations.map(({ sourceId, paragraph }) =>
             JSON.stringify([sourceId, paragraph]),
           );
-          if (sameKey && sameTitle) return oldPoints.some((point) => points.has(point));
+          // A revised obligation can retain its key and one cited paragraph while
+          // the new notice replaces its title, anchor, deadline and other citations.
+          if (sameKey) return oldPoints.some((point) => points.has(point));
           if (
             new Set(oldPoints).size !== points.size ||
             !oldPoints.every((point) => points.has(point))
           )
             return false;
           return (
-            sameKey ||
             (row.deadline_at?.getTime() ?? null) ===
-              (decision.deadline ? Date.parse(decision.deadline) : null)
+            (decision.deadline ? Date.parse(decision.deadline) : null)
           );
         })
       : [];
