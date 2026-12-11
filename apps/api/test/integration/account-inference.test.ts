@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { withTransaction } from '../../src/db/transaction.js';
 import {
   addModel,
+  createConfiguredSdkStep,
   createProvider,
   measureSdkContext,
   requestAccountInference,
@@ -24,13 +25,13 @@ import {
   afterAll(async () => {
     await db?.close();
   });
-  async function setup() {
+  async function setup(modelId = 'test-model', baseUrl = 'https://provider.example.test/v1') {
     const { userId: ownerId } = await seedAdmittedSession(db.pool);
     const { id } = await createProvider(db.pool, ownerId, 'account model');
-    await updateProvider(db.pool, ownerId, id, { base_url: 'https://provider.example.test/v1' });
-    await addModel(db.pool, ownerId, id, 'test-model');
+    await updateProvider(db.pool, ownerId, id, { base_url: baseUrl });
+    await addModel(db.pool, ownerId, id, modelId);
     const binding = await withTransaction(db.pool, (client) =>
-      resolveSelection(client, ownerId, { provider_id: id, model_id: 'test-model' }),
+      resolveSelection(client, ownerId, { provider_id: id, model_id: modelId }),
     );
     return {
       ownerId,
@@ -58,6 +59,60 @@ import {
       },
     });
   }
+  test('disables reasoning on the wire only for opted-in background model calls', async () => {
+    const key = 'MODEL_PROVIDER_BACKGROUND_NO_REASONING_ORIGINS';
+    const previous = process.env[key];
+    const modelId = 'deepseek-v4.1-flash';
+    const origin = 'https://provider.example.test';
+    const baseUrl = `${origin}/v1`;
+    const content = '{"decisions":[]}';
+    const expectWireEffort = (expected?: 'none'): ModelTransportFactory => async (config) => ({
+      measure: measureSdkContext,
+      model: createConfiguredSdkStep(
+        { baseUrl: config.base_url, model: config.model_id },
+        async (_url, init, authorize) => {
+          await authorize!(() => {});
+          const body = JSON.parse(String(init?.body));
+          if (expected) expect(body.reasoning_effort).toBe(expected);
+          else expect(body).not.toHaveProperty('reasoning_effort');
+          const data = JSON.stringify({
+            choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }],
+          });
+          return new Response(`data: ${data}\n\ndata: [DONE]\n\n`, {
+            headers: { 'content-type': 'text/event-stream' },
+          });
+        },
+      ),
+    });
+    try {
+      process.env[key] = `https://unrelated.example.test, ${origin}`;
+      const selected = await setup(modelId, baseUrl);
+      for (const purpose of ['service', 'memory'] as const) {
+        expect(
+          await requestAccountInference(db.pool, { ...selected, purpose }, expectWireEffort('none')),
+        ).toBe(content);
+      }
+      expect(
+        await requestAccountInference(
+          db.pool,
+          { ...selected, purpose: 'opening' },
+          expectWireEffort(),
+        ),
+      ).toBe(content);
+      const sameModelOtherProvider = await setup(modelId, `${origin}.different.test/v1`);
+      expect(
+        await requestAccountInference(db.pool, sameModelOtherProvider, expectWireEffort()),
+      ).toBe(content);
+      expect(
+        await requestAccountInference(db.pool, await setup(), expectWireEffort()),
+      ).toBe(content);
+      delete process.env[key];
+      expect(await requestAccountInference(db.pool, selected, expectWireEffort())).toBe(content);
+    } finally {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    }
+  });
   test('accounts for real usage independently of chat and keeps unknown usage reserved', async () => {
     const input = await setup();
     expect(await requestAccountInference(db.pool, input, inference())).toBe(

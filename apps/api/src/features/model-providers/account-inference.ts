@@ -37,6 +37,25 @@ const OUTPUT_LIMIT = 2048;
 // A service assessment may return a cited draft as well as the decisions about it.
 const SERVICE_OUTPUT_LIMIT = 4096;
 
+function backgroundReasoningEffort(
+  input: AccountInferenceInput,
+  baseUrl: string,
+): 'none' | undefined {
+  const origins = process.env.MODEL_PROVIDER_BACKGROUND_NO_REASONING_ORIGINS;
+  if (
+    !origins ||
+    input.binding.model_id !== 'deepseek-v4.1-flash' ||
+    (input.purpose !== 'service' && input.purpose !== 'memory')
+  )
+    return undefined;
+  const endpoint = new URL(baseUrl);
+  if (
+    endpoint.protocol === 'https:' &&
+    origins.split(',').some((origin) => origin.trim() === endpoint.origin)
+  )
+    return 'none';
+}
+
 export async function requestAccountInference(
   pool: Pool,
   input: AccountInferenceInput,
@@ -122,6 +141,7 @@ export async function requestAccountInference(
   let actual: number | null = null;
   try {
     const { model } = await factory(config);
+    const reasoningEffort = backgroundReasoningEffort(input, config.base_url);
     const stream = model(
       {
         type: 'model',
@@ -131,6 +151,7 @@ export async function requestAccountInference(
         ],
         remaining_tokens: null,
         max_output_tokens: cap,
+        ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
       },
       [],
       signal,
