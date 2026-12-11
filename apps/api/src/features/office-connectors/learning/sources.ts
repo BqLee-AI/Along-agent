@@ -38,8 +38,8 @@ const driveFile = z.object({
 });
 const pageable = z.object({
   has_more: z.boolean(),
-  page_token: opaque.optional(),
-  next_page_token: opaque.optional(),
+  page_token: z.string().optional(),
+  next_page_token: z.string().optional(),
 });
 
 export type Candidate = { id: string; title: string };
@@ -57,7 +57,7 @@ export interface Entry {
 }
 
 function continuation(page: z.infer<typeof pageable>, previous: string | undefined) {
-  const next = page.page_token ?? page.next_page_token;
+  const next = page.page_token || page.next_page_token;
   if (!page.has_more) return null;
   if (!next || next === previous) throw new FeishuError('temporary_failure');
   return next;

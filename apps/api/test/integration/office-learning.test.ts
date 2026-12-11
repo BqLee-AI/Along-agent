@@ -93,7 +93,7 @@ run(
           return ok({ open_id: 'ou_fixture', name: '本人' });
         if (url.pathname === '/open-apis/wiki/v2/spaces')
           return url.searchParams.has('page_token')
-            ? ok({ has_more: false, items: [{ space_id: 'chosen', name: 'Team' }] })
+            ? ok({ has_more: false, page_token: '', items: [{ space_id: 'chosen', name: 'Team' }] })
             : ok({
                 has_more: true,
                 page_token: 'spaces-2',
@@ -109,6 +109,7 @@ run(
           if (url.searchParams.has('page_token'))
             return ok({
               has_more: false,
+              page_token: '',
               items: [
                 wikiNode('Sheet', 'sheet1', 'sheet'),
                 wikiNode('OutsideShortcut', 'outside', 'docx', true, 'shortcut'),
