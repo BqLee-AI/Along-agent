@@ -20,7 +20,7 @@ export async function RemindersScreen({ query }: { query: PageQuery }) {
             <ClipboardCheck className="size-4" aria-hidden="true" />
             待确认
           </Link>
-          <Link href="/activity" className={iconLinkClass}>
+          <Link href="/activity?view=reminders" prefetch={false} className={iconLinkClass}>
             <History className="size-4" aria-hidden="true" />
             活动记录
           </Link>

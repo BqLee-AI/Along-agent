@@ -1,5 +1,5 @@
 import { Suspense } from 'react';
-import { Newspaper } from 'lucide-react';
+import { History, Newspaper } from 'lucide-react';
 import Link from '@/shell/view/workspace-link';
 import { PageHeading } from '@/shared/ui/page';
 import type { PageQuery } from '@/shared/session/navigation';
@@ -25,6 +25,14 @@ export function TodayWorkspaceScreen({ query }: { query: PageQuery }) {
           </Link>
         }
       />
+      <Link
+        href="/activity"
+        prefetch={false}
+        className="along-workspace-card along-control flex min-h-11 items-center gap-3 px-4 py-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      >
+        <History className="size-5 shrink-0 text-brand" aria-hidden="true" />
+        <span className="type-title-sm">行迹与边界</span>
+      </Link>
       <section aria-label="日期简报" className="min-w-0">
         <Suspense fallback={<BriefLoading />}>
           <BriefSections workspace={workspace} />

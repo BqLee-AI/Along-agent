@@ -1,3 +1,4 @@
+export { readOfficeBoundary } from './boundary.js';
 export {
   loadFeishuConfiguration,
   readActiveFeishuConnection,

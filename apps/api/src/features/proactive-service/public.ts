@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { withTransaction } from '../../db/transaction.js';
 import { ApplicationError, forbidden, notFound, stateConflict } from '../../platform/errors.js';
 import { readAccountMemoryBinding } from '../memory/public.js';
-import { requestAccountInference } from '../model-providers/public.js';
+import { lockOwner, requestAccountInference } from '../model-providers/public.js';
 import { createOfficeLearning } from '../office-connectors/public.js';
 import { sendWechat } from '../news-briefings/public.js';
 import { loadTimeContext, type TimeContext } from '../time/public.js';
@@ -29,6 +29,12 @@ import {
   type SettingsView,
 } from './store.js';
 import { runAssessmentTick } from './tick.js';
+
+export {
+  readProactiveActivity,
+  readProactiveBoundary,
+  type ProactiveBoundary,
+} from './activity.js';
 
 type ReplyView = {
   id: string;
@@ -299,6 +305,7 @@ export function createProactiveService(
     async feedback(actor, conversationId, input) {
       await withTransaction(pool, async (client) => {
         await requireViewer(client, actor);
+        await lockOwner(client, actor.ownerId);
         const {
           rows: [settings],
         } = await client.query<ServiceSettings>(`${currentSettingsSql} FOR UPDATE`, [
@@ -368,7 +375,8 @@ export function createProactiveService(
         }
         if (input.command !== 'continue')
           await client.query(
-            `UPDATE proactive_deliveries SET status='skipped' WHERE owner_id=$1 AND matter_id=$2 AND status='pending'`,
+            `UPDATE proactive_deliveries SET status='skipped',recorded_at=clock_timestamp()
+             WHERE owner_id=$1 AND matter_id=$2 AND status='pending'`,
             [actor.ownerId, matter.id],
           );
         // A new reply can change the draft or cancel a notification while an older

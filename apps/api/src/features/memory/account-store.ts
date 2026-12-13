@@ -82,11 +82,21 @@ export async function readAccountInferenceGrant(client: PoolClient, ownerId: str
   if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) return null;
   await lockOwner(client, ownerId);
   const settings = await readSettings(client, ownerId);
-  if (!settings?.binding || !settings.binding_epoch) return null;
-  const { binding } = settings;
+  if (!settings?.binding_epoch) return null;
+  const selected = await validMemorySelection(client, ownerId, settings.binding);
+  return selected && { ...selected, epoch: settings.binding_epoch };
+}
+
+async function validMemorySelection(
+  client: PoolClient,
+  ownerId: string,
+  binding: AccountInferenceBinding | null | undefined,
+) {
+  if (!binding) return null;
   try {
-    return sameBinding(await resolveSelection(client, ownerId, binding), binding)
-      ? { binding, epoch: settings.binding_epoch }
+    const selected = await resolveSelection(client, ownerId, binding);
+    return sameBinding(selected, binding)
+      ? { binding, providerName: selected.provider_name }
       : null;
   } catch (error) {
     if (
@@ -100,6 +110,28 @@ export async function readAccountInferenceGrant(client: PoolClient, ownerId: str
 
 export async function readAccountMemoryBinding(client: PoolClient, ownerId: string) {
   return (await readAccountInferenceGrant(client, ownerId))?.binding ?? null;
+}
+
+export async function readMemoryBoundary(
+  pool: Pool,
+  ownerId: string,
+): Promise<{
+  binding: AccountInferenceBinding | null;
+  learningEnabled: boolean;
+  chat: boolean;
+  office: boolean;
+}> {
+  return withTransaction(pool, async (client) => {
+    if (!(await isActiveOwner(client, ownerId, { lock: 'share' })))
+      return { binding: null, learningEnabled: false, chat: false, office: false };
+    await lockOwner(client, ownerId);
+    const settings = await readSettings(client, ownerId);
+    const chat = !!settings?.chat_epoch;
+    const office = !!settings?.office_epoch;
+    const selected = await validMemorySelection(client, ownerId, settings?.binding);
+    const binding = selected?.binding ?? null;
+    return { binding, learningEnabled: chat || office, chat, office };
+  });
 }
 
 export function settingsView(settings: Settings | null) {

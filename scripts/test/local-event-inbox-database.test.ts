@@ -19,7 +19,7 @@ async function originalFacts(client: pg.Client) {
     'conversations', (SELECT jsonb_agg(to_jsonb(x) ORDER BY id) FROM conversations x),
     'messages', (SELECT jsonb_agg(jsonb_build_object('opening_display_content', null) || to_jsonb(x) ORDER BY id) FROM messages x),
     'runs', (SELECT jsonb_agg(to_jsonb(x) ORDER BY id) FROM agent_runs x),
-    'approvals', (SELECT jsonb_agg(to_jsonb(x) ORDER BY id) FROM approvals x),
+    'approvals', (SELECT jsonb_agg(jsonb_build_object('decided_at', null) || to_jsonb(x) ORDER BY id) FROM approvals x),
     'tasks', (SELECT jsonb_agg(to_jsonb(x) ORDER BY id) FROM tasks x),
     'outbox', (SELECT jsonb_agg(to_jsonb(x) ORDER BY id) FROM outbox x),
     'tool_invocations', (SELECT jsonb_agg(to_jsonb(x) ORDER BY invocation_id) FROM tool_invocations x),

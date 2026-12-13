@@ -8,6 +8,7 @@ import type { MemoryService } from '../features/memory/public.js';
 import type { OfficeLearning } from '../features/office-connectors/public.js';
 import type { ProactiveService } from '../features/proactive-service/public.js';
 import type { StandingTasksService } from '../features/standing-tasks/public.js';
+import type { ActivityProjection } from '../features/oversight/public.js';
 import type { AccountService, InvitedAccountService } from '../features/identity/public.js';
 
 export interface AppDeps {
@@ -26,4 +27,5 @@ export interface AppDeps {
   officeLearning?: OfficeLearning | undefined;
   proactiveService?: ProactiveService | undefined;
   standingTasks?: StandingTasksService | undefined;
+  activityProjections?: readonly ActivityProjection[];
 }

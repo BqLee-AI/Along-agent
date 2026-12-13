@@ -2,6 +2,8 @@ import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { withTransaction } from '../../../db/transaction.js';
 import { activeOwnerIds, lockViewerAccess, readViewerAccess } from '../../identity/public.js';
+import { ApplicationError } from '../../../platform/errors.js';
+import { BackgroundPausedError } from '../../oversight/public.js';
 import { documentAtPath } from './document-path.js';
 import { digest, FeishuError, loadConfig, type FeishuConfig, type Purpose } from './feishu.js';
 import { LocalAccessChanged, type LearningGrants } from './grant-store.js';
@@ -26,14 +28,29 @@ export interface LearningEvidenceAccess {
     expected: Partial<Record<OfficeKind, string>>,
   ): Promise<boolean>;
   /** Rejects an unverifiable snapshot so consumers can retry the same source stamp. */
-  listEvidence(ownerId: string, kind?: OfficeKind): Promise<OfficeEvidence[]>;
+  listEvidence(
+    ownerId: string,
+    kind?: OfficeKind,
+    beforeRequest?: () => Promise<void>,
+  ): Promise<OfficeEvidence[]>;
   /** Reads one exact reference, or rejects if live eligibility cannot be determined. */
-  readEvidence(ownerId: string, ref: EvidenceRef): Promise<OfficeEvidence | null>;
+  readEvidence(
+    ownerId: string,
+    ref: EvidenceRef,
+    beforeRequest?: () => Promise<void>,
+  ): Promise<OfficeEvidence | null>;
   verifyEvidence(
     ownerId: string,
     ref: EvidenceRef,
     signal?: AbortSignal,
-    authorize?: () => Promise<void>,
+    beforeRequest?: () => Promise<void>,
+    purpose?: 'standing',
+  ): Promise<EvidenceEligibility>;
+  /** Verifies live permissions without rotating or mutating the grant. */
+  verifyEvidenceReadOnly?(
+    ownerId: string,
+    ref: EvidenceRef,
+    signal?: AbortSignal,
   ): Promise<EvidenceEligibility>;
   eligibleLocalEvidence?<T extends EvidenceRef>(
     client: PoolClient,
@@ -47,8 +64,10 @@ export interface LearningEvidenceAccess {
   ): Promise<boolean>;
 }
 
+// Preserve PostgreSQL precision for admission against the exact resume cutoff.
 const projection = `e.remote_id,e.source_id,e.version,e.permission_version,e.grant_revision,e.title,e.url,e.modified_at,
-  e.observed_at,e.paragraphs,e.event,e.path,r.id AS root_id,r.remote_id AS root_remote_id,r.kind`;
+  to_char(e.observed_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS observed_at,
+  e.paragraphs,e.event,e.path,r.id AS root_id,r.remote_id AS root_remote_id,r.kind`;
 const eligible = `FROM office_learning_evidence e JOIN office_learning_roots r ON r.id=e.root_id
   JOIN office_learning_grants g USING (owner_id,purpose)
   WHERE r.owner_id=$1 AND g.status='connected' AND g.revision=e.grant_revision
@@ -62,7 +81,7 @@ function toEvidence(row: StoredEvidence): OfficeEvidence {
     permissionVersion: row.permission_version,
     title: row.title,
     url: row.url,
-    observedAt: row.observed_at.toISOString(),
+    observedAt: row.observed_at,
     modifiedAt: row.modified_at?.toISOString() ?? null,
     paragraphs: row.paragraphs,
     ...(row.event ? { event: row.event } : {}),
@@ -179,8 +198,17 @@ export function evidence(
   async function verify(
     ownerId: string,
     row: StoredEvidence,
-    signal?: AbortSignal,
-    authorize?: () => Promise<void>,
+    {
+      signal,
+      beforeRequest,
+      readOnly,
+      purpose,
+    }: {
+      signal?: AbortSignal;
+      beforeRequest?: () => Promise<void>;
+      readOnly?: boolean;
+      purpose?: 'standing';
+    } = {},
   ): Promise<EvidenceEligibility> {
     signal?.throwIfAborted();
     if (!bindings || !remote) return 'unavailable';
@@ -191,22 +219,23 @@ export function evidence(
       version: row.version,
       permissionVersion: row.permission_version,
     };
-    // Preserve caller authorization errors rather than mistaking a stop for a provider outage.
+    // Worker guards can block for domain reasons that are distinct from a provider outage.
     let authorizationFailed = false;
-    const check = async () => {
+    async function permit() {
       try {
-        await authorize?.();
+        await beforeRequest?.();
       } catch (error) {
         authorizationFailed = true;
         throw error;
       }
-    };
-    const scoped = remote.withGuard(async () => {
+    }
+    const check = async () => {
       signal?.throwIfAborted();
-      await check();
       await requireRoot(pool, ownerId, row.root_id, row.grant_revision);
+      await permit();
       signal?.throwIfAborted();
-    }, signal);
+    };
+    const scoped = remote.withGuard(check, signal);
     try {
       await check();
       const allowed = await bindings.use(
@@ -241,23 +270,44 @@ export function evidence(
             row.path,
           );
           if (!object || `feishu-docx:${object}` !== row.source_id) {
-            if (authorize) throw new FeishuError('permission_denied');
+            if (purpose === 'standing') throw new FeishuError('permission_denied');
             return false;
           }
           const revision = await scoped.revision(token, object);
           return revision.version === row.version && revision.title === row.title;
         },
+        beforeRequest ? check : undefined,
+        readOnly,
       );
+      await permit();
       if (!allowed || !(await stillCurrent(ownerId, ref, row.root_id))) return 'ineligible';
       // Account deactivation can commit during the remote checks as well.
       return await withTransaction(pool, async (client) =>
         (await readViewerAccess(client, ownerId, null)) ? 'eligible' : 'ineligible',
       );
-    } catch (error) {
-      if (authorizationFailed) throw error;
-      if (signal?.aborted && !authorize) signal.throwIfAborted();
+    } catch (failure) {
+      let error = failure;
+      // A guard change during an in-flight request takes precedence over its outcome.
+      if (error instanceof FeishuError && beforeRequest) {
+        try {
+          await permit();
+        } catch (rechecked) {
+          error = rechecked;
+        }
+      }
+      signal?.throwIfAborted();
       if (
-        authorize &&
+        error instanceof BackgroundPausedError ||
+        (authorizationFailed &&
+          (purpose === 'standing' ||
+            (error instanceof ApplicationError && error.errorCode === 'FORBIDDEN')))
+      )
+        throw error;
+      if (authorizationFailed) return 'unavailable';
+      if (readOnly && error instanceof FeishuError && error.reason === 'reconnect')
+        return 'unavailable';
+      if (
+        purpose === 'standing' &&
         row.kind !== 'calendar' &&
         error instanceof FeishuError &&
         (error.reason === 'permission_denied' || error.reason === 'not_found')
@@ -275,7 +325,7 @@ export function evidence(
           (['permission_denied', 'not_found', 'reconnect', 'missing_scope'].includes(
             error.reason,
           ) ||
-            (!authorize && error.reason === 'too_large')))
+            (purpose !== 'standing' && error.reason === 'too_large')))
       )
         return 'ineligible';
       return 'unavailable';
@@ -283,10 +333,10 @@ export function evidence(
   }
 
   return {
-    async readEvidence(ownerId, ref) {
+    async readEvidence(ownerId, ref, beforeRequest) {
       const row = await findEvidence(ownerId, ref);
       if (!row) return null;
-      const result = await verify(ownerId, row);
+      const result = await verify(ownerId, row, { beforeRequest });
       if (result === 'unavailable') throw new FeishuError('temporary_failure');
       return result === 'eligible' ? toEvidence(row) : null;
     },
@@ -308,7 +358,7 @@ export function evidence(
         (calendar === undefined || calendar === stampDigest(rows, 'calendar'))
       );
     },
-    async listEvidence(ownerId, kind) {
+    async listEvidence(ownerId, kind, beforeRequest) {
       if (!bindings) return [];
       const { rows } = await pool.query<StoredEvidence>(
         `SELECT ${projection} ${eligible}
@@ -319,17 +369,22 @@ export function evidence(
       const results = new Map<string, OfficeEvidence>();
       for (const row of rows) {
         if (results.has(row.source_id)) continue;
-        const eligibility = await verify(ownerId, row);
+        const eligibility = await verify(ownerId, row, { beforeRequest });
         if (eligibility === 'unavailable') throw new FeishuError('temporary_failure');
         if (eligibility !== 'eligible') continue;
         results.set(row.source_id, toEvidence(row));
       }
       return [...results.values()];
     },
-    async verifyEvidence(ownerId, ref, signal, authorize) {
+    async verifyEvidence(ownerId, ref, signal, beforeRequest, purpose) {
       signal?.throwIfAborted();
       const row = await findEvidence(ownerId, ref);
-      return row ? verify(ownerId, row, signal, authorize) : 'ineligible';
+      return row ? verify(ownerId, row, { signal, beforeRequest, purpose }) : 'ineligible';
+    },
+    async verifyEvidenceReadOnly(ownerId, ref, signal) {
+      signal?.throwIfAborted();
+      const row = await findEvidence(ownerId, ref);
+      return row ? verify(ownerId, row, { signal, readOnly: true }) : 'ineligible';
     },
     async verifyLocalEvidence(client, ownerId, refs) {
       return (

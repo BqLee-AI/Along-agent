@@ -1,6 +1,12 @@
 import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../../../db/transaction.js';
 import { activeOwnerIds, lockViewerAccess } from '../../identity/public.js';
+import { lockOwner } from '../../model-providers/public.js';
+import {
+  backgroundPauseGate,
+  BackgroundPausedError,
+  isBackgroundOpportunitySkipped,
+} from '../../oversight/public.js';
 import { digest, FeishuError, type Purpose } from './feishu.js';
 import { LocalAccessChanged, type LearningGrants } from './grant-store.js';
 import { retireCalendarPermission } from './retire-permission.js';
@@ -36,6 +42,8 @@ export type Root = {
   lease_id: string;
   scan_id: string;
   scan_cursor: Cursor | null;
+  started_at: string;
+  previous_status: string;
 };
 type RecordStatus =
   | 'read'
@@ -51,26 +59,45 @@ type Observation = {
   paragraphs?: Paragraph[];
 };
 
-async function claim(pool: Pool, appId: string) {
-  const {
-    rows: [root],
-  } = await pool.query<Root>(
-    `WITH candidate AS (
-    SELECT r.id,g.revision FROM office_learning_roots r JOIN office_learning_grants g USING (owner_id,purpose)
-    WHERE g.status='connected' AND g.app_id=$1 AND r.due_at<=clock_timestamp()
-      AND g.refresh_expires_at>clock_timestamp() AND r.owner_id IN (${activeOwnerIds})
-      AND (r.lease_until IS NULL OR r.lease_until<=clock_timestamp())
-    ORDER BY r.due_at,r.id FOR UPDATE OF r SKIP LOCKED LIMIT 1
-  ) UPDATE office_learning_roots r SET lease_id=gen_random_uuid(),lease_until=clock_timestamp()+interval '3 minutes',
-    scan_id=coalesce(r.scan_id,gen_random_uuid()),status='scanning' FROM candidate WHERE r.id=candidate.id
-    RETURNING r.id,r.owner_id,r.purpose,r.kind,r.remote_id,r.lease_id,r.scan_id,r.scan_cursor,candidate.revision`,
-    [appId],
-  );
-  return root;
+async function claim(pool: Pool, appId: string, excluded: Set<string>) {
+  const eligible = `g.status='connected' AND g.app_id=$1 AND r.due_at<=clock_timestamp()
+    AND g.refresh_expires_at>clock_timestamp()
+    AND (r.lease_until IS NULL OR r.lease_until<=clock_timestamp())`;
+  for (;;) {
+    const {
+      rows: [next],
+    } = await pool.query<{ owner_id: string }>(
+      `SELECT r.owner_id FROM office_learning_roots r JOIN office_learning_grants g USING (owner_id,purpose)
+       WHERE ${eligible} AND r.owner_id IN (${activeOwnerIds}) AND NOT (r.owner_id=ANY($2::uuid[]))
+       ORDER BY r.due_at,r.id LIMIT 1`,
+      [appId, [...excluded]],
+    );
+    if (!next) return;
+    const ownerId = next.owner_id;
+    const root = await withTransaction(pool, async (client) => {
+      if (!(await lockViewerAccess(client, ownerId, null))) return;
+      await lockOwner(client, ownerId);
+      if (await backgroundPauseGate.isBackgroundPaused(client, ownerId)) return;
+      const { rows } = await client.query<Root>(
+        `WITH candidate AS (
+           SELECT r.id,g.revision,r.status FROM office_learning_roots r JOIN office_learning_grants g USING (owner_id,purpose)
+           WHERE ${eligible} AND r.owner_id=$2
+           ORDER BY r.due_at,r.id FOR UPDATE OF r SKIP LOCKED LIMIT 1
+         ) UPDATE office_learning_roots r SET lease_id=gen_random_uuid(),lease_until=clock_timestamp()+interval '3 minutes',
+           scan_id=coalesce(r.scan_id,gen_random_uuid()),status='scanning' FROM candidate WHERE r.id=candidate.id
+         RETURNING r.id,r.owner_id,r.purpose,r.kind,r.remote_id,r.lease_id,r.scan_id,r.scan_cursor,
+           candidate.revision,candidate.status AS previous_status,clock_timestamp()::text AS started_at`,
+        [appId, ownerId],
+      );
+      return rows[0];
+    });
+    if (root) return root;
+    excluded.add(ownerId);
+  }
 }
 
 export async function requireRoot(
-  pool: Pool,
+  pool: Pool | PoolClient,
   ownerId: string,
   rootId: string,
   revision: string,
@@ -89,6 +116,7 @@ export async function requireRoot(
 
 async function lockClaim(client: PoolClient, root: Root) {
   if (!(await lockViewerAccess(client, root.owner_id, null))) return false;
+  await lockOwner(client, root.owner_id);
   // Settings writes take the grant lock before touching roots. Keep the same
   // ordering here, accepting snapshots only for the claimed revision and lease.
   const check = await client.query(
@@ -109,6 +137,19 @@ const sourceId = (kind: RootKind, root: string, object: string) =>
     ? `feishu-calendar:${digest(JSON.stringify([root, object]))}`
     : `feishu-docx:${object}`;
 
+async function stopInterruptedScan(client: PoolClient, root: Root) {
+  // Keep completed observations, but a later poll must begin a new walk.
+  await client.query(
+    `UPDATE office_learning_roots SET lease_id=NULL,lease_until=NULL,scan_id=NULL,scan_cursor=NULL,status=$3
+     WHERE id=$1 AND lease_id=$2`,
+    [
+      root.id,
+      root.lease_id,
+      root.previous_status === 'scanning' ? 'pending' : root.previous_status,
+    ],
+  );
+}
+
 async function accept(
   pool: Pool,
   root: Root,
@@ -117,8 +158,12 @@ async function accept(
   completeStatus: 'ready' | 'partial' | 'permission_denied',
   incomplete = false,
 ) {
-  await withTransaction(pool, async (client) => {
-    if (!(await lockClaim(client, root))) return;
+  return withTransaction(pool, async (client) => {
+    if (!(await lockClaim(client, root))) return false;
+    if (await isBackgroundOpportunitySkipped(client, root.owner_id, root.started_at)) {
+      await stopInterruptedScan(client, root);
+      return true;
+    }
     const previous = observations.length
       ? await client.query<{
           remote_id: string;
@@ -225,6 +270,7 @@ async function accept(
       WHERE owner_id=$1 AND purpose=$2`,
         [root.owner_id, root.purpose],
       );
+    return false;
   });
 }
 
@@ -237,7 +283,7 @@ export interface StoredEvidence {
   title: string;
   url: string | null;
   modified_at: Date | null;
-  observed_at: Date;
+  observed_at: string;
   paragraphs: Paragraph[];
   event: OfficeEvent | null;
   path: string[];
@@ -266,18 +312,25 @@ export async function syncDue(
   limit: number,
 ) {
   let processed = 0;
+  const excluded = new Set<string>();
   for (; processed < limit; processed++) {
-    const root = await claim(pool, appId);
+    const root = await claim(pool, appId, excluded);
     if (!root) break;
+    const guard = () =>
+      withTransaction(pool, async (client) => {
+        if (!(await lockViewerAccess(client, root.owner_id, null))) throw new LocalAccessChanged();
+        await lockOwner(client, root.owner_id);
+        if (await isBackgroundOpportunitySkipped(client, root.owner_id, root.started_at))
+          throw new BackgroundPausedError();
+        await requireRoot(client, root.owner_id, root.id, root.revision, root.lease_id);
+      });
     try {
       const step = await bindings.use(
         root.owner_id,
         root.purpose,
         root.revision,
         async ({ token }) => {
-          const remote = discovery.withGuard(() =>
-            requireRoot(pool, root.owner_id, root.id, root.revision, root.lease_id),
-          );
+          const remote = discovery.withGuard(guard);
           if (root.kind === 'calendar') {
             if ((await remote.primary(token)).id !== root.remote_id)
               throw new FeishuError('permission_denied');
@@ -434,22 +487,43 @@ export async function syncDue(
             incomplete,
           };
         },
+        guard,
       );
-      await accept(pool, root, step.cursor, step.observations, step.status, step.incomplete);
+      const interrupted = await accept(
+        pool,
+        root,
+        step.cursor,
+        step.observations,
+        step.status,
+        step.incomplete,
+      );
+      if (interrupted) excluded.add(root.owner_id);
     } catch (error) {
       if (error instanceof LocalAccessChanged) continue;
+      if (error instanceof BackgroundPausedError) {
+        excluded.add(root.owner_id);
+        await withTransaction(pool, async (client) => {
+          if (await lockClaim(client, root)) await stopInterruptedScan(client, root);
+        });
+        continue;
+      }
       if (
         error instanceof FeishuError &&
         (error.reason === 'permission_denied' || error.reason === 'not_found')
       ) {
-        await accept(pool, root, null, [], 'permission_denied');
+        if (await accept(pool, root, null, [], 'permission_denied')) excluded.add(root.owner_id);
       } else if (error instanceof FeishuError && error.reason === 'too_large') {
-        await accept(pool, root, null, [], 'partial', true);
+        if (await accept(pool, root, null, [], 'partial', true)) excluded.add(root.owner_id);
       } else {
         // A provider cursor can expire; retry from the root without treating
         // the missing pages as evidence of revoked access.
         await withTransaction(pool, async (client) => {
           if (!(await lockClaim(client, root))) return;
+          if (await isBackgroundOpportunitySkipped(client, root.owner_id, root.started_at)) {
+            await stopInterruptedScan(client, root);
+            excluded.add(root.owner_id);
+            return;
+          }
           await client.query(
             `UPDATE office_learning_roots SET lease_id=NULL,lease_until=NULL,scan_id=NULL,scan_cursor=NULL,
             status='temporary_failure',due_at=clock_timestamp()+interval '90 seconds' WHERE id=$1`,

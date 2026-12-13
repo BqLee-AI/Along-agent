@@ -114,9 +114,15 @@ test('saving current model authorization unlocks the existing proactive draft wi
   }
   try {
     await act(async () =>
-      root.render(createElement(ModelCatalogProvider, null, createElement(MemoriesScreen))),
+      root.render(
+        createElement(
+          ModelCatalogProvider,
+          null,
+          createElement(MemoriesScreen, { initialSection: 'proactive' }),
+        ),
+      ),
     );
-    await act(async () => button('主动服务').click());
+    expect(button('主动服务').getAttribute('aria-pressed')).toBe('true');
     const proactive = container.querySelector('#memory-section-proactive')!;
     const enable = proactive.querySelector<HTMLInputElement>('label input[type="checkbox"]')!;
     await act(async () => enable.click());

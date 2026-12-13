@@ -469,8 +469,13 @@ function MemoryCard({
   );
 }
 
-export default function MemoriesScreen() {
-  const [section, setSection] = useState<keyof typeof memorySections>('account');
+export default function MemoriesScreen({
+  initialSection = 'account',
+}: {
+  initialSection?: keyof typeof memorySections;
+}) {
+  const [selectedSection, setSection] = useState<keyof typeof memorySections>();
+  const section = selectedSection ?? initialSection;
   const [authorizationRevision, setAuthorizationRevision] = useState(0);
   const [adding, setAdding] = useState(false);
   const [saving, setSaving] = useState(false);

@@ -182,11 +182,14 @@ export async function markConsumed(
   taskId: string | null,
 ): Promise<void> {
   await client.query(
-    "UPDATE approvals SET state = 'consumed', consumed_task_id = $2 WHERE id = $1",
+    "UPDATE approvals SET state = 'consumed', consumed_task_id = $2, decided_at = clock_timestamp() WHERE id = $1",
     [approvalId, taskId],
   );
 }
 
 export async function markRejected(client: PoolClient, approvalId: string): Promise<void> {
-  await client.query("UPDATE approvals SET state = 'rejected' WHERE id = $1", [approvalId]);
+  await client.query(
+    "UPDATE approvals SET state = 'rejected', decided_at = clock_timestamp() WHERE id = $1",
+    [approvalId],
+  );
 }

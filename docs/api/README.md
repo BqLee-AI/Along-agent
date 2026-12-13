@@ -294,3 +294,22 @@
 | `GET /matters/{id}/drafts/{revision}` | 当前授权仍有效时返回指定版本的私人 Markdown 附件。草稿保存在 Along，源文件保留原样。               |
 
 微信提醒仅提供站内入口。`accepted` 表示渠道已受理，`unknown` 表示结果未知。手机实收需要收件端回执或本人的实际观察。
+
+## 17. 行迹与边界
+
+`GET /api/v1/oversight` 需要本人有效签名会话，返回账号暂停状态、最近 100 条按记录时间倒排的行迹、当前授权边界及当日后台模型用量。静默巡检仅展示最近 7 天，同一授权下每小时取最近一次。部分来源失败由各区的 `unavailable` 字段标识。行迹在读取时核对当前资格，只有仍获准的内容与详情入口可见。原提醒活动链接 `/activity?task_id=…` 继续打开该提醒的事件与冻结展示。
+
+`POST /api/v1/oversight/background-pause` 需要本人有效签名会话、CSRF 和应用 Origin。请求体只有 `action`：
+
+| `action`         | 效果                                       |
+| ---------------- | ------------------------------------------ |
+| `two-hours`      | 从服务端当前时间起暂停两小时。             |
+| `until-tomorrow` | 暂停至账户时区的下一天 08:00，须设置时区。 |
+| `indefinite`     | 持续暂停，直到手动恢复。                   |
+| `resume`         | 解除本账号后台暂停。                       |
+
+未设置时区时，`until-tomorrow` 返回 `422 / UNKNOWN_TIMEZONE`，`error.details.reason` 为 `ACCOUNT_TIMEZONE_REQUIRED`，暂停状态保持原值。
+
+写入成功后返回 `{paused, until, updatedAt}`，时间使用 ISO UTC，缺少截止时间或从未更改时相应值为 `null`。两条接口均返回 `Cache-Control: no-store`。暂停后的新扫描、学习、评估和主动服务投递受账号闸门约束。恢复后只处理新的通知机会。已发出的外部调用保留已知结果或未知状态。一次性提醒及显式取消沿用各自合同。
+
+后台用量按 UTC 日统计。`calls` 是已确认发出的调用次数，`callsComplete: false` 表明可能仍有无法确认是否发出的记录。`callLimit` 和 `tokenLimit` 是后台模型的账号日额度，共用额度在准入时也计入已预留额度及首聊用量。`estimatedTokens` 为可核验用量的合计，`measurement` 指明完整、部分或未知。读取或刷新页面不发起后台模型调用。

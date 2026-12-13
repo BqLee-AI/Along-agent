@@ -31,6 +31,10 @@ import {
   standingTaskWriteScope,
 } from '../features/standing-tasks/controller.js';
 import { createStandingTasksService } from '../features/standing-tasks/public.js';
+import {
+  createOversightController,
+  oversightWriteScopes,
+} from '../features/oversight/controller.js';
 import { createTencentDocsController } from '../features/office-connectors/tencent-docs/controller.js';
 import {
   createSkillController,
@@ -65,6 +69,7 @@ export function createApp(deps: AppDeps) {
     ...approvalWriteScopes,
     ...taskWriteScopes,
     ...memoryWriteScopes,
+    ...oversightWriteScopes,
     ...conversationWriteScopes,
     ...botWriteScopes,
     ...skillWriteScopes,
@@ -149,6 +154,17 @@ export function createApp(deps: AppDeps) {
                   ...(deps.officeLearning ? { office: deps.officeLearning } : {}),
                 })
               : undefined),
+          access,
+        ),
+      )
+      .use(
+        createOversightController(
+          {
+            pool: deps.pool,
+            time: timeContext,
+            office: deps.officeLearning,
+            projections: deps.activityProjections,
+          },
           access,
         ),
       )

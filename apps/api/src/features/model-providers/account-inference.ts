@@ -3,6 +3,11 @@ import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../../db/transaction.js';
 import { isActiveOwner } from '../identity/public.js';
 import {
+  BackgroundPausedError,
+  isBackgroundOpportunitySkipped,
+  requireBackgroundRunning,
+} from '../oversight/public.js';
+import {
   ApplicationError,
   forbidden,
   stateConflict,
@@ -11,7 +16,8 @@ import {
 import { credentialKey, decryptCredential } from './configuration/crypto.js';
 import type { ModelTransportFactory } from './inference/model-contract.js';
 import { createUserModelTransport } from './inference/model-transport.js';
-import { resolveSelection, type ResolvedSelection } from './run-binding.js';
+import { lockOwner, resolveSelection, type ResolvedSelection } from './run-binding.js';
+import { dispatchAccountModel } from './account-dispatch.js';
 
 /** A destination approved for this use, not a reference to the account's mutable default. */
 export type AccountInferenceBinding = Pick<
@@ -35,8 +41,8 @@ type DeferredAccountInferenceInput = Omit<AccountInferenceInput, 'material'> & {
 
 // Shared by all background features, independent of any chat Run. Unknown usage retains
 // the full reservation so a crash or a stream that loses its last frame cannot buy free retries.
-const DAILY_TOKENS = 120_000;
-const DAILY_CALLS = 64;
+export const DAILY_TOKENS = 120_000;
+export const DAILY_CALLS = 64;
 const OUTPUT_LIMIT = 2048;
 // A service assessment may return a cited draft as well as the decisions about it.
 const SERVICE_OUTPUT_LIMIT = 4096;
@@ -97,16 +103,26 @@ async function runAccountInference(
   )
     throw validationError('background input size exceeds limit');
   const id = randomUUID();
-  async function authorize(client: PoolClient) {
+  async function authorize(client: PoolClient, since?: Date) {
     signal.throwIfAborted();
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
+    // A foreground request to open a Bot is not a scheduled background opportunity.
+    if (input.purpose !== 'opening') {
+      await lockOwner(client, ownerId);
+      if (since) {
+        if (await isBackgroundOpportunitySkipped(client, ownerId, since))
+          throw new BackgroundPausedError();
+      } else {
+        await requireBackgroundRunning(client, ownerId);
+      }
+    }
     const selected = await resolveSelection(client, ownerId, binding);
     if (selected.version_id !== binding.version_id)
       throw stateConflict('model destination changed');
     await input.authorize(client);
     return selected;
   }
-  const { cap, config } = await withTransaction(pool, async (client) => {
+  const { cap, config, startedAt } = await withTransaction(pool, async (client) => {
     const selected = await authorize(client);
     const availableOutput =
       selected.context_window_tokens === null
@@ -143,13 +159,16 @@ async function runAccountInference(
         'BUDGET_EXCEEDED',
         'account background inference budget exhausted',
       );
-    await client.query(
-      `INSERT INTO account_inference_calls(id,owner_id,provider_version_id,purpose,charged_tokens)
-       VALUES ($1,$2,$3,$4,$5)`,
+    const {
+      rows: [reservation],
+    } = await client.query<{ started_at: Date }>(
+      `INSERT INTO account_inference_calls(id,owner_id,provider_version_id,purpose,charged_tokens,started_at)
+       VALUES ($1,$2,$3,$4,$5,clock_timestamp()) RETURNING started_at`,
       [id, ownerId, binding.version_id, input.purpose, reserve],
     );
     return {
       cap,
+      startedAt: reservation!.started_at,
       config: {
         base_url: version.base_url,
         model_id: binding.model_id,
@@ -165,6 +184,7 @@ async function runAccountInference(
     };
   });
   let dispatched = false;
+  let pauseDenied: BackgroundPausedError | undefined;
   let actual: number | null = null;
   try {
     // A standing check must not touch private sources before it has won the
@@ -191,13 +211,34 @@ async function runAccountInference(
       async (enqueue) => {
         // The reservation is already durable. Recheck the live grant while enqueueing,
         // not just before DNS or while processing the eventual result.
-        await withTransaction(pool, async (client) => {
-          await authorize(client);
-          signal.throwIfAborted();
-          if (dispatched) throw stateConflict('duplicate background dispatch');
-          dispatched = true;
-          enqueue();
-        });
+        try {
+          await dispatchAccountModel(
+            pool,
+            ownerId,
+            async (client) => {
+              await authorize(client, startedAt);
+              signal.throwIfAborted();
+              if (dispatched) throw stateConflict('duplicate background dispatch');
+              // A crash between the committed permit and recording the enqueue
+              // leaves dispatch unknown, not a counted call or a known zero.
+              await client.query(
+                `UPDATE account_inference_calls SET dispatched=NULL,dispatched_at=clock_timestamp() WHERE id=$1`,
+                [id],
+              );
+            },
+            () => {
+              signal.throwIfAborted();
+              enqueue();
+              dispatched = true;
+            },
+          );
+        } catch (error) {
+          // The SDK serializes typed errors into steps. Keep this decision
+          // distinct from provider failure for account worker state machines.
+          if (error instanceof BackgroundPausedError) pauseDenied = error;
+          throw error;
+        }
+        await pool.query('UPDATE account_inference_calls SET dispatched=true WHERE id=$1', [id]);
       },
     );
     let result: string | null = null;
@@ -205,7 +246,7 @@ async function runAccountInference(
       signal.throwIfAborted();
       if (step.type === 'failed') {
         actual = step.usage?.total_tokens ?? null;
-        throw stateConflict('background model request failed');
+        throw pauseDenied ?? stateConflict('background model request failed');
       }
       if (step.type !== 'complete') continue;
       actual = step.reply.usage?.total_tokens ?? null;
@@ -220,14 +261,14 @@ async function runAccountInference(
       result = content;
     }
     if (!dispatched || result === null) throw stateConflict('incomplete background model response');
-    await withTransaction(pool, authorize);
+    await withTransaction(pool, (client) => authorize(client, startedAt));
     return result;
   } finally {
     // Never persist prompts, generated text or credentials in the usage ledger.
     if (!dispatched || actual !== null)
       await pool.query(
-        `UPDATE account_inference_calls SET charged_tokens=$2,actual_tokens=$3 WHERE id=$1`,
-        [id, dispatched ? actual : 0, dispatched ? actual : null],
+        `UPDATE account_inference_calls SET charged_tokens=$2,actual_tokens=$3,dispatched=$4 WHERE id=$1`,
+        [id, dispatched ? actual : 0, dispatched ? actual : null, dispatched],
       );
   }
 }

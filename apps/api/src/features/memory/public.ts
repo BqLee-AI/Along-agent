@@ -16,6 +16,7 @@ export {
   enqueueLearningMessage,
   readAccountInferenceGrant,
   readAccountMemoryBinding,
+  readMemoryBoundary,
   type AccountMemoryRef,
 } from './account-store.js';
 export { runAccountMemoryLearning } from './account-learning.js';

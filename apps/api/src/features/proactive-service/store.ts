@@ -10,7 +10,7 @@ import {
   readAccountMemoryBinding,
   verifySharedMemory,
 } from '../memory/public.js';
-import type { AccountInferenceBinding } from '../model-providers/public.js';
+import { lockOwner, type AccountInferenceBinding } from '../model-providers/public.js';
 import type { OfficeLearning } from '../office-connectors/public.js';
 import { lockActiveWechatBinding, readActiveWechatBindingId } from '../news-briefings/public.js';
 import { utcSecondIso, type TimeContext } from '../time/public.js';
@@ -28,6 +28,7 @@ export type ServiceOffice = Pick<
   | 'verifyLocalSourceStamps'
   | 'listEvidence'
   | 'verifyEvidence'
+  | 'verifyEvidenceReadOnly'
   | 'verifyLocalEvidence'
   | 'eligibleLocalEvidence'
 >;
@@ -63,6 +64,7 @@ export async function settingsView(
 ): Promise<SettingsView> {
   return withTransaction(pool, async (client) => {
     await requireViewer(client, actor);
+    await lockOwner(client, actor.ownerId);
     const current = await readBinding(client, actor.ownerId);
     const wechat = await readActiveWechatBindingId(client, actor.ownerId);
     const {
@@ -105,6 +107,7 @@ export async function settingsView(
            source_stamp=CASE WHEN $6 THEN NULL ELSE proactive_service_settings.source_stamp END,
            scan_stamp=CASE WHEN $6 THEN NULL ELSE proactive_service_settings.scan_stamp END,
            scan_offset=CASE WHEN $6 THEN 0 ELSE proactive_service_settings.scan_offset END,
+           scan_opportunity_at=CASE WHEN $6 THEN NULL ELSE proactive_service_settings.scan_opportunity_at END,
            calendar_at=CASE WHEN $6 THEN NULL ELSE proactive_service_settings.calendar_at END,last_failure_at=NULL,
            lease_token=NULL,lease_until=NULL
          RETURNING *`,
@@ -138,13 +141,14 @@ export async function settingsView(
 
 export interface Authorization {
   memoryOffice: ServiceOffice;
-  live(ownerId: string, snapshot: Snapshot): Promise<void>;
+  live(ownerId: string, snapshot: Snapshot, guard?: () => Promise<void>): Promise<void>;
   local(
     client: PoolClient,
     ownerId: string,
     consentId: string,
     snapshot: Snapshot,
     expected?: { revision: number; token: string },
+    gate?: () => Promise<void>,
   ): Promise<ServiceSettings>;
   localSources(
     client: PoolClient,
@@ -161,9 +165,10 @@ export function authorization(
 ): Authorization {
   return {
     memoryOffice: office,
-    async live(ownerId: string, snapshot: Snapshot) {
+    async live(ownerId: string, snapshot: Snapshot, guard?: () => Promise<void>) {
       for (const ref of snapshot.refs) {
-        const eligible = await office.verifyEvidence(ownerId, ref);
+        await guard?.();
+        const eligible = await office.verifyEvidence(ownerId, ref, undefined, guard);
         if (eligible === 'unavailable') throw notReady('资料暂时无法核验。');
         if (eligible === 'ineligible') throw forbidden('当前资料权限或版本已变更。');
       }
@@ -171,7 +176,15 @@ export function authorization(
         await verifySharedMemory(
           pool,
           { ownerId, binding: snapshot.binding, ...snapshot.memory },
-          office,
+          guard
+            ? {
+                ...office,
+                async verifyEvidence(owner, ref, signal) {
+                  await guard();
+                  return office.verifyEvidence(owner, ref, signal, guard);
+                },
+              }
+            : office,
         );
     },
     async local(
@@ -180,8 +193,11 @@ export function authorization(
       consentId: string,
       snapshot: Snapshot,
       expected?: { revision: number; token: string },
+      gate?: () => Promise<void>,
     ) {
       if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
+      await lockOwner(client, ownerId);
+      await gate?.();
       const binding = await readBinding(client, ownerId);
       const {
         rows: [row],

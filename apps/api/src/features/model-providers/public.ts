@@ -39,3 +39,4 @@ export {
   type AccountInferenceBinding,
 } from './account-inference.js';
 export { readModelGrantRevision } from './grant-revision.js';
+export { readBackgroundUsage, readBackgroundModelDestination } from './account-oversight.js';

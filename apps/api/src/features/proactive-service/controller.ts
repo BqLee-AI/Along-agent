@@ -3,10 +3,9 @@ import { z } from 'zod';
 import type { HttpAccess } from '../../http/access.js';
 import { okEnvelope } from '../../http/errors.js';
 import { forbidden, notReady, validationError } from '../../platform/errors.js';
-import { feedbackSchema, settingsUpdateSchema } from './model.js';
+import { feedbackSchema, proactiveServicePath, settingsUpdateSchema } from './model.js';
 import type { ProactiveService } from './public.js';
 
-export const proactiveServicePath = '/api/v1/proactive-service';
 const id = z.string().uuid();
 const draftRevision = z.coerce.number().int().positive().max(2_147_483_647);
 

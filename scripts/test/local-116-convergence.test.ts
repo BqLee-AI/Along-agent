@@ -160,7 +160,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
       'sessions',(SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM sessions s),
       'admin',(SELECT jsonb_agg(to_jsonb(i) ORDER BY user_id) FROM installation_admin i),
       'tasks',(SELECT jsonb_agg(${taskProjection} ORDER BY id) FROM tasks t),
-      'approvals',(SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM approvals a)) AS value`,
+      'approvals',(SELECT jsonb_agg(jsonb_build_object('decided_at', null) || to_jsonb(a) ORDER BY id) FROM approvals a)) AS value`,
         [history === 'main' ? '0024' : '0025'],
       )
     ).rows[0].value;
@@ -941,6 +941,60 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
             kind: 'unknown',
             version: '0068',
             reason: 'baseline_additional_constraints_mismatch',
+          });
+        });
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 90_000);
+
+  it('preserves legacy metering and detects drift in the oversight upgrade', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'convergence-0067-'));
+    const owner = randomUUID();
+    const version = randomUUID();
+    try {
+      await copyMigrationsThrough(directory, '0067');
+      await isolated(async (url) => {
+        await deployment(
+          url,
+          async (db) => expect((await db.initialize()).version).toBe('0067'),
+          directory,
+        );
+        await sql(url, (client) =>
+          client.query(
+            `INSERT INTO account_inference_calls(id,owner_id,provider_version_id,purpose,charged_tokens)
+           VALUES(gen_random_uuid(),$1,$2,'memory',240)`,
+            [owner, version],
+          ),
+        );
+        await deployment(url, async (db) => {
+          await expect(db.initialize()).rejects.toMatchObject({
+            code: 'explicit_upgrade_required',
+          });
+          expect((await db.upgrade()).version).toBe('0068');
+        });
+        await sql(url, async (client) => {
+          const legacy = await client.query(
+            'SELECT charged_tokens,actual_tokens,dispatched,dispatched_at FROM account_inference_calls WHERE owner_id=$1',
+            [owner],
+          );
+          expect(legacy.rows).toEqual([
+            { charged_tokens: 240, actual_tokens: null, dispatched: null, dispatched_at: null },
+          ]);
+          const newCall = await client.query(
+            `INSERT INTO account_inference_calls(id,owner_id,provider_version_id,purpose,charged_tokens)
+             VALUES(gen_random_uuid(),$1,$2,'memory',100) RETURNING dispatched,dispatched_at`,
+            [owner, version],
+          );
+          expect(newCall.rows).toEqual([{ dispatched: false, dispatched_at: null }]);
+          await client.query('DROP INDEX proactive_assessments_activity_idx');
+        });
+        await deployment(url, async (db) => {
+          expect(await db.classify()).toMatchObject({
+            kind: 'unknown',
+            version: '0068',
+            reason: 'baseline_additional_indexes_mismatch',
           });
         });
       });
