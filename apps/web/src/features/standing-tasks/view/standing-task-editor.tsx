@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { ApiReadError } from '@/shared/http/client';
+import { ErrorNotice } from '@/shared/ui/page';
 import {
   foldChoices,
   saveStandingTask,
@@ -19,7 +20,14 @@ import {
   useStandingWrite,
   type StandingDraft,
 } from '../viewmodel/use-standing-task';
-import { cadenceLabel, deliveryLabels, muted, sourceLabels } from './standing-task-presentation';
+import {
+  cadenceLabel,
+  controlFocus,
+  deliveryLabels,
+  editorPanel,
+  muted,
+  sourceLabels,
+} from './standing-task-presentation';
 import { StandingDraftForm } from './standing-draft-form';
 
 export function StandingTaskEditor({
@@ -27,6 +35,7 @@ export function StandingTaskEditor({
   task,
   prefill,
   scheduleDetails,
+  embedded,
   onCancel,
   onSaved,
 }: {
@@ -34,6 +43,7 @@ export function StandingTaskEditor({
   task?: StandingTask;
   prefill?: StandingPrefill;
   scheduleDetails?: unknown;
+  embedded?: boolean;
   onCancel: () => void;
   onSaved: (task: StandingTask) => void;
 }) {
@@ -67,23 +77,19 @@ export function StandingTaskEditor({
     );
     if (result.ok) onSaved(result.value);
   }
+  const candidates = write.error instanceof ApiReadError ? foldChoices(write.error.details) : [];
   function reviseSchedule() {
-    if (write.error instanceof ApiReadError) {
-      const supplied = foldChoices(write.error.details);
-      if (supplied.length) setChoices(supplied);
-    }
+    if (candidates.length) setChoices(candidates);
+    // Going back clears the notice, but only changing the draft invalidates a lost-response retry.
+    write.clearError();
     setReview(null);
   }
-  const candidates = write.error instanceof ApiReadError ? foldChoices(write.error.details) : [];
   const editSchedule =
     candidates.length > 0 ||
     (write.error instanceof ApiReadError &&
       (write.error.code === 'NONEXISTENT_LOCAL_TIME' || write.error.code === 'UNKNOWN_TIMEZONE'));
   return (
-    <section
-      className="along-workspace-card min-w-0 space-y-4 p-4 [overflow-wrap:anywhere]"
-      aria-labelledby={`${id}-heading`}
-    >
+    <section className={editorPanel(embedded)} aria-labelledby={`${id}-heading`}>
       <h3 id={`${id}-heading`} ref={heading} tabIndex={-1} className="type-title-md">
         {review ? '审阅常事委托' : task ? '编辑常事' : '新建常事草稿'}
       </h3>
@@ -93,7 +99,7 @@ export function StandingTaskEditor({
             明确确认后才会保存委托。Bot
             只可使用下列来源进行只读核对和生成私人草稿，不修改原稿、不代发第三方消息，也不继续旧批准。
           </p>
-          <dl className="grid gap-3 text-sm sm:grid-cols-2">
+          <dl className="type-body-sm grid gap-3 @lg:grid-cols-2">
             <ReviewField label="常事名称" value={review.title} />
             <ReviewField label="负责 Bot" value={botName ?? review.botId} />
             <ReviewField label="适用范围" value={review.scope} />
@@ -106,10 +112,20 @@ export function StandingTaskEditor({
                 .join('；')}
             />
             <ReviewField label="允许使用的工具" value="选定来源的只读查询，不启用 Bot 的其他工具" />
-            <ReviewField
-              label="模型目的地"
-              value={`${review.destination.model_id} · 提供方 ${review.destination.provider_id} · 版本 ${review.destination.version_id}`}
-            />
+            <div className="min-w-0">
+              <dt className={muted}>模型目的地</dt>
+              <dd>
+                {review.destination.model_id}
+                {options.destination?.providerName
+                  ? ` · ${options.destination.providerName}`
+                  : null}
+                <details className={`mt-1 ${muted}`}>
+                  <summary className={`w-fit cursor-pointer ${controlFocus}`}>查看技术标识</summary>
+                  <p>提供方 ID：{review.destination.provider_id}</p>
+                  <p>版本 ID：{review.destination.version_id}</p>
+                </details>
+              </dd>
+            </div>
             <ReviewField
               label="固定节律与时区"
               value={`${cadenceLabel(review.cadence)} · ${review.timezone}${review.fold === 'none' ? '' : ` · 重复时选择${review.fold === 'first' ? '第一次' : '第二次'}`}`}
@@ -123,13 +139,16 @@ export function StandingTaskEditor({
             下一触发点由服务端裁决；未通过校验不会启用或更改常事。
             {task?.status === 'paused' ? '这条常事将保持暂停，需另行恢复。' : ''}
           </p>
-          {write.error ? <p role="alert">{standingError(write.error)}</p> : null}
-          {candidates.length ? (
-            <ul className="list-disc pl-5 text-sm">
-              {candidates.map((candidate) => (
-                <li key={candidate.fold_choice}>{candidate.display}</li>
-              ))}
-            </ul>
+          {write.error ? (
+            <ErrorNotice message={standingError(write.error)}>
+              {candidates.length ? (
+                <ul className="type-body-sm list-disc pl-5">
+                  {candidates.map((candidate) => (
+                    <li key={candidate.fold_choice}>{candidate.display}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </ErrorNotice>
           ) : null}
           <div className="flex flex-wrap gap-2">
             {editSchedule ? null : (

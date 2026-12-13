@@ -46,6 +46,7 @@ export type Run = {
   generation: number;
   trigger_kind: 'scheduled' | 'trial';
   slot_at: Date | null;
+  slot_display: string | null;
   slot_end: Date;
   created_at: Date;
 };
@@ -153,7 +154,7 @@ export async function setStatus(
   state: Status,
   slot: FrozenSlot | null,
 ) {
-  if (state === task.status) return viewTask(task);
+  if (state === task.status && !task.schedule_error) return viewTask(task);
   const { rows } = await client.query<Task>(
     `UPDATE standing_tasks SET status=$3,next_fire_at=$4,next_slot=$5,schedule_error=NULL,generation=generation+1
      WHERE owner_id=$1 AND id=$2 RETURNING *`,
@@ -207,8 +208,8 @@ export async function insertRun(
   now: Date,
 ) {
   const { rows } = await client.query<Run>(
-    `INSERT INTO standing_task_runs(owner_id,standing_task_id,revision,generation,trigger_kind,slot_at,slot_end,created_at)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (standing_task_id,slot_at) DO NOTHING RETURNING *`,
+    `INSERT INTO standing_task_runs(owner_id,standing_task_id,revision,generation,trigger_kind,slot_at,slot_display,slot_end,created_at)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (standing_task_id,slot_at) DO NOTHING RETURNING *`,
     [
       task.owner_id,
       task.id,
@@ -216,6 +217,7 @@ export async function insertRun(
       task.generation,
       slot ? 'scheduled' : 'trial',
       slot,
+      slot ? task.next_slot!.display : null,
       expires,
       now,
     ],
@@ -242,11 +244,13 @@ export async function finishRun(
   );
 }
 
-export async function dueTasks(db: Pool, now: Date) {
+export async function dueTasks(db: Pool, now: Date, rulesAvailable: boolean) {
   return (
     await db.query<Address>(
-      'SELECT owner_id,id FROM standing_tasks WHERE next_fire_at<=$1 ORDER BY next_fire_at,id LIMIT 32',
-      [now],
+      `SELECT owner_id,id FROM standing_tasks WHERE next_fire_at<=$1
+       OR ($2 AND status='active' AND schedule_error->>'code'='TZDB_UNAVAILABLE')
+       ORDER BY next_fire_at NULLS LAST,id LIMIT 32`,
+      [now, rulesAvailable],
     )
   ).rows;
 }
@@ -254,11 +258,14 @@ export async function dueTasks(db: Pool, now: Date) {
 export async function pendingRuns(db: Pool, now: Date) {
   return (
     await db.query<Run>(
+      // Interleave owners before taking the bounded batch so a paused owner's
+      // pending history cannot fill the entire queue ahead of a healthy owner.
       `SELECT r.* FROM standing_task_runs r
        LEFT JOIN standing_task_handoffs h ON (h.owner_id,h.run_id)=(r.owner_id,r.id)
        LEFT JOIN standing_task_results z ON (z.owner_id,z.run_id)=(r.owner_id,r.id)
-     WHERE z.run_id IS NULL AND (h.run_id IS NULL OR h.lease_until<=$1)
-     ORDER BY r.created_at,r.id LIMIT 32`,
+       WHERE z.run_id IS NULL AND (h.run_id IS NULL OR h.lease_until<=$1)
+       ORDER BY row_number() OVER (PARTITION BY r.owner_id ORDER BY r.created_at,r.id),
+                r.created_at,r.id LIMIT 32`,
       [now],
     )
   ).rows;

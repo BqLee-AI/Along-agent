@@ -35,6 +35,7 @@ type Candidate = Run & {
   authority: AuthoritySnapshot;
   proof: AuthorityProof;
   channel: 'conversation' | 'brief' | 'wechat';
+  due_at: Date;
 };
 
 export function taskLink(taskId: string, runId: string) {
@@ -73,8 +74,8 @@ export async function saveDraft(
     ],
   );
   await client.query(
-    'INSERT INTO standing_task_deliveries(owner_id,run_id,channel,due_at) VALUES($1,$2,$3,$4)',
-    [task.owner_id, run.id, task.definition.delivery, due],
+    'INSERT INTO standing_task_deliveries(owner_id,run_id,channel,due_at,recorded_at) VALUES($1,$2,$3,$4,$5)',
+    [task.owner_id, run.id, task.definition.delivery, due, now],
   );
 }
 
@@ -82,7 +83,7 @@ async function disclosurePermit(deps: DeliveryDeps, client: PoolClient, item: Ca
   const owner = item.owner_id;
   const active = await workerOwner(client, owner);
   const task = await taskById(client, owner, item.standing_task_id, true);
-  await requireBackground(client, task, active, deps.gate, item);
+  await requireBackground(client, task, active, deps.gate, item, item.due_at);
   await deps.authority.verifyLocal(client, owner, item.authority, item.proof);
   return task;
 }
@@ -125,18 +126,26 @@ async function deliver(deps: DeliveryDeps, item: Candidate) {
   let blocked: string | null = null;
   try {
     await withTransaction(pool, (client) => disclosurePermit(deps, client, item));
-    await authority.verifyLive(owner, item.authority, item.proof, async () => {
-      await withTransaction(pool, (client) => disclosurePermit(deps, client, item));
-    });
+    await authority.verifyLive(
+      owner,
+      item.authority,
+      item.proof,
+      async () => {
+        await withTransaction(pool, (client) => disclosurePermit(deps, client, item));
+      },
+      'disclosure',
+    );
   } catch (error) {
     if (error instanceof StandingBlock) blocked = error.reason;
     else if (isAuthorityDenied(error)) blocked = 'authority_changed';
     else {
       reportFailure('delivery_verify', error);
-      // No send permit was issued. Delaying a transient upstream read never authorizes a resend.
+      // Retrying eligibility must leave the original pause opportunity intact.
+      const now = await clock(pool);
       await pool.query(
-        `UPDATE standing_task_deliveries SET due_at=$3 WHERE owner_id=$1 AND run_id=$2 AND status='pending'`,
-        [...keys, new Date((await clock(pool)).getTime() + 90_000)],
+        `UPDATE standing_task_deliveries SET retry_at=$3
+         WHERE owner_id=$1 AND run_id=$2 AND status='pending' AND coalesce(retry_at,due_at)<=$4`,
+        [...keys, new Date(now.getTime() + 90_000), now],
       );
       return;
     }
@@ -160,7 +169,8 @@ async function deliver(deps: DeliveryDeps, item: Candidate) {
     }
     const now = await clock(client);
     const claim = await client.query(
-      `SELECT 1 FROM standing_task_deliveries WHERE owner_id=$1 AND run_id=$2 AND status='pending' AND due_at<=$3
+      `SELECT 1 FROM standing_task_deliveries WHERE owner_id=$1 AND run_id=$2
+       AND status='pending' AND coalesce(retry_at,due_at)<=$3
        FOR UPDATE SKIP LOCKED`,
       [...keys, now],
     );
@@ -168,15 +178,15 @@ async function deliver(deps: DeliveryDeps, item: Candidate) {
     if (!claim.rowCount) return null;
     if (blocked) {
       await client.query(
-        `UPDATE standing_task_deliveries SET status='skipped',reason=$3 WHERE owner_id=$1 AND run_id=$2`,
-        [...keys, blocked],
+        `UPDATE standing_task_deliveries SET status='skipped',reason=$3,recorded_at=$4 WHERE owner_id=$1 AND run_id=$2`,
+        [...keys, blocked, now],
       );
       return null;
     }
     if (binding && item.authority.wechatBindingId) {
       const link = new URL(taskLink(item.standing_task_id, item.id), deps.origin).href;
       await client.query(
-        `UPDATE standing_task_deliveries SET status='sending',permitted_at=$3 WHERE owner_id=$1 AND run_id=$2`,
+        `UPDATE standing_task_deliveries SET status='sending',permitted_at=$3,recorded_at=$3 WHERE owner_id=$1 AND run_id=$2`,
         [...keys, now],
       );
       return { binding, link, bindingId: item.authority.wechatBindingId };
@@ -185,8 +195,8 @@ async function deliver(deps: DeliveryDeps, item: Candidate) {
     const conversation =
       item.channel === 'conversation' ? await recordStandingConversation(client, task, item) : null;
     await client.query(
-      `UPDATE standing_task_deliveries SET status='recorded',conversation_id=$3 WHERE owner_id=$1 AND run_id=$2`,
-      [...keys, conversation],
+      `UPDATE standing_task_deliveries SET status='recorded',conversation_id=$3,recorded_at=$4 WHERE owner_id=$1 AND run_id=$2`,
+      [...keys, conversation, now],
     );
     return null;
   });
@@ -205,8 +215,9 @@ async function deliver(deps: DeliveryDeps, item: Candidate) {
     status = 'unknown';
   }
   await pool.query(
-    `UPDATE standing_task_deliveries SET status=$3 WHERE owner_id=$1 AND run_id=$2 AND status='sending'`,
-    [...keys, status],
+    `UPDATE standing_task_deliveries SET status=$3,recorded_at=$4
+     WHERE owner_id=$1 AND run_id=$2 AND status='sending'`,
+    [...keys, status, await clock(pool)],
   );
 }
 
@@ -214,14 +225,16 @@ export async function runStandingDeliveryTick(deps: DeliveryDeps) {
   const { pool, clock } = deps;
   const now = await clock(pool);
   await pool.query(
-    `UPDATE standing_task_deliveries SET status='unknown' WHERE status='sending' AND permitted_at<$1`,
-    [new Date(now.getTime() - 300_000)],
+    `UPDATE standing_task_deliveries SET status='unknown',recorded_at=$2
+     WHERE status='sending' AND permitted_at<$1`,
+    [new Date(now.getTime() - 300_000), now],
   );
   const { rows } = await pool.query<Candidate>(
-    `SELECT r.*,d.authority,d.proof,q.channel FROM standing_task_deliveries q
+    `SELECT r.*,d.authority,d.proof,q.channel,q.due_at FROM standing_task_deliveries q
      JOIN standing_task_drafts d USING(owner_id,run_id)
      JOIN standing_task_runs r ON (r.owner_id,r.id)=(d.owner_id,d.run_id)
-     WHERE q.status='pending' AND q.due_at<=$1 ORDER BY q.due_at,q.run_id LIMIT 16`,
+     WHERE q.status='pending' AND coalesce(q.retry_at,q.due_at)<=$1
+     ORDER BY coalesce(q.retry_at,q.due_at),q.run_id LIMIT 16`,
     [now],
   );
   const settled = await Promise.allSettled(rows.map((item) => deliver(deps, item)));
@@ -241,7 +254,7 @@ export async function canReadDraft(deps: DraftDeps, actor: Actor, draft: DraftKe
     });
   try {
     await verify();
-    await authority.verifyLive(actor.ownerId, draft.authority, draft.proof, verify);
+    await authority.verifyLive(actor.ownerId, draft.authority, draft.proof, verify, 'disclosure');
     await verify();
     return true;
   } catch (error) {

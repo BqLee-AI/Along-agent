@@ -1,10 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { withTransaction } from '../../src/db/transaction.js';
+import { forbidden } from '../../src/platform/errors.js';
 import {
   addModel,
   createConfiguredSdkStep,
   createProvider,
   measureSdkContext,
+  readModelGrantRevision,
+  removeModel,
   requestAccountInference,
   resolveSelection,
   updateProvider,
@@ -192,6 +195,40 @@ import {
     );
     expect(rows).toEqual([{ charged_tokens: 0, actual_tokens: null }]);
   });
+  test('reports feature authorization withdrawal rather than model failure at dispatch', async () => {
+    const input = await setup();
+    const { ownerId, binding } = input;
+    let enqueued = false;
+    await expect(
+      requestAccountInference(
+        db.pool,
+        {
+          ...input,
+          async authorize(client) {
+            if (!(await readModelGrantRevision(client, ownerId, binding)))
+              throw forbidden('feature destination withdrawn');
+          },
+        },
+        async () => {
+          await removeModel(db.pool, ownerId, binding.provider_id, binding.model_id);
+          return {
+            measure: measureSdkContext,
+            model: createConfiguredSdkStep(
+              { baseUrl: 'https://provider.example.test/v1', model: binding.model_id },
+              async (_url, _init, authorize) => {
+                await authorize!(() => {
+                  enqueued = true;
+                });
+                throw new Error('unexpected model request');
+              },
+            ),
+          };
+        },
+      ),
+    ).rejects.toMatchObject({ errorCode: 'FORBIDDEN', message: 'feature destination withdrawn' });
+    expect(enqueued).toBe(false);
+  });
+
   test('blocks pre-dispatch work after a pause and preserves usage for an already dispatched call', async () => {
     const input = await setup();
     const pause = () =>

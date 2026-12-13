@@ -61,7 +61,7 @@ export function useStandingWrite() {
       setBusy(false);
     }
   }
-  return { busy, error, reset, submit };
+  return { busy, error, clearError: () => setError(null), reset, submit };
 }
 
 export type StandingDraft = Omit<StandingDefinition, 'destination'>;
@@ -135,11 +135,13 @@ export function createDefinition(
   if (!options.destination) return '没有可用的模型目的地，请先设定当前模型。';
   if (draft.delivery === 'wechat' && !options.wechatAvailable)
     return '仅可投递到本人当前符合资格的微信绑定。';
+  // The provider name belongs to the options display, not the confirmed authorization.
+  const { provider_id, model_id, version_id } = options.destination;
   return {
     ...draft,
     title: title.trim(),
     scope: scope.trim(),
     output: output.trim(),
-    destination: options.destination,
+    destination: { provider_id, model_id, version_id },
   };
 }

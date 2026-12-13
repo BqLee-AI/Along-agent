@@ -1,11 +1,22 @@
 import type { PoolClient } from 'pg';
 import { ApplicationError } from '../../platform/errors.js';
+import { backgroundPauseGate, isBackgroundOpportunitySkipped } from '../oversight/public.js';
 import type { StandingAuthority } from './authority.js';
 import type { Task, Run } from './store.js';
 
 export interface BackgroundPauseGate {
   isBackgroundPaused(client: Pick<PoolClient, 'query'>, ownerId: string): Promise<boolean>;
+  isOpportunitySkipped?(
+    client: Pick<PoolClient, 'query'>,
+    ownerId: string,
+    at: Date,
+  ): Promise<boolean>;
 }
+
+export const standingPauseGate: BackgroundPauseGate = {
+  isBackgroundPaused: backgroundPauseGate.isBackgroundPaused,
+  isOpportunitySkipped: isBackgroundOpportunitySkipped,
+};
 
 export class StandingBlock extends Error {
   constructor(readonly reason: string) {
@@ -19,13 +30,17 @@ export async function requireBackground(
   activeOwner: boolean,
   gate: BackgroundPauseGate,
   run?: Run,
+  opportunityAt = run?.slot_at ?? run?.created_at,
 ) {
   if (!activeOwner) throw new StandingBlock('owner_unavailable');
   if (task.status !== 'active')
     throw new StandingBlock(task.status === 'stopped' ? 'stopped' : 'task_paused');
   if (run && task.generation !== run.generation) throw new StandingBlock('delegation_changed');
-  if (await gate.isBackgroundPaused(client, task.owner_id))
-    throw new StandingBlock('background_paused');
+  const paused =
+    opportunityAt && gate.isOpportunitySkipped
+      ? await gate.isOpportunitySkipped(client, task.owner_id, opportunityAt)
+      : await gate.isBackgroundPaused(client, task.owner_id);
+  if (paused) throw new StandingBlock('background_paused');
 }
 
 export async function requireAuthority(

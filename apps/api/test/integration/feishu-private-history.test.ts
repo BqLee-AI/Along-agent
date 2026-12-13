@@ -86,12 +86,16 @@ run('Feishu-derived answers stay in UI history only', async () => {
     }
     const ordinary = 'no private receipt';
     const privateAnswer = 'synthetic Feishu-derived response';
-    await finish('denied', ordinary);
+    const replyRunId = await finish('denied', ordinary);
     const sourceRunId = await finish('success', privateAnswer);
 
     const visible = await listMessageHistory(db.pool, { ...scope, cursor: null, limit: 20 });
-    const ordinaryId = visible.find((message) => message.content === ordinary)?.message_id;
-    const privateId = visible.find((message) => message.content === privateAnswer)?.message_id;
+    const ordinaryReply = visible.find((message) => message.content === ordinary);
+    const privateReply = visible.find((message) => message.content === privateAnswer);
+    expect(ordinaryReply).toMatchObject({ reply_run_id: replyRunId, source_run_id: null });
+    expect(privateReply).toMatchObject({ reply_run_id: null, source_run_id: sourceRunId });
+    const ordinaryId = ordinaryReply?.message_id;
+    const privateId = privateReply?.message_id;
     if (!ordinaryId || !privateId) throw new Error('expected both published answers in UI history');
     const input = await insertMessage(db.pool, {
       ...scope,

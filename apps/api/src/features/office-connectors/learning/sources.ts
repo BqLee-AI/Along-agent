@@ -146,8 +146,7 @@ export function calendarWindow(now: number) {
 }
 
 function eventEntry(row: z.infer<typeof eventSchema>): Entry | null {
-  const title = row.summary?.trim();
-  if (!title || row.status === 'cancelled' || row.self_rsvp_status === 'decline') return null;
+  const title = row.summary?.trim() || '（无标题日程）';
   const startsAt = dateTime(row.start_time?.timestamp);
   const endsAt = dateTime(row.end_time?.timestamp);
   const allDay =
@@ -202,6 +201,12 @@ export interface LearningSources {
     pageSize?: string,
   ): Promise<{ items: Entry[]; next: string | null }>;
   primary(token: string): Promise<Candidate>;
+  assertCalendarEventsAccess(
+    token: string,
+    calendarId: string,
+    start: number,
+    end: number,
+  ): Promise<void>;
   calendar(
     token: string,
     calendarId: string,
@@ -231,6 +236,19 @@ export function sources(
     if (check) await check();
     return client.api(token, path, schema, params, data, signal);
   }
+  const calendarInstances = <T>(
+    token: string,
+    calendarId: string,
+    start: number,
+    end: number,
+    schema: z.ZodType<T>,
+  ) =>
+    api(
+      token,
+      `calendar/v4/calendars/${encodeURIComponent(calendarId)}/events/instance_view`,
+      schema,
+      { start_time: String(Math.floor(start / 1_000)), end_time: String(Math.ceil(end / 1_000)) },
+    );
   const drivePage = (token: string, folder: string, page?: string, size = '50') =>
     api(
       token,
@@ -327,7 +345,10 @@ export function sources(
         ({ calendar }) => !calendar.is_deleted && calendar.type === 'primary',
       )?.calendar;
       if (!result) throw new FeishuError('permission_denied');
-      return { id: result.calendar_id, title: result.summary || '飞书主日历' };
+      return { id: result.calendar_id, title: result.summary?.trim() || '飞书主日历' };
+    },
+    async assertCalendarEventsAccess(token, calendarId, start, end) {
+      await calendarInstances(token, calendarId, start, end, z.object({}));
     },
     async calendar(
       token: string,
@@ -336,14 +357,14 @@ export function sources(
       end: number,
       requireComplete = false,
     ) {
-      const data = await api(
+      const data = await calendarInstances(
         token,
-        `calendar/v4/calendars/${encodeURIComponent(calendarId)}/events/instance_view`,
+        calendarId,
+        start,
+        end,
         z.object({ items: z.array(eventSchema).optional(), has_more: z.boolean().optional() }),
-        { start_time: String(Math.floor(start / 1_000)), end_time: String(Math.ceil(end / 1_000)) },
       );
-      if (requireComplete && (!data.items || data.has_more))
-        throw new FeishuError('temporary_failure');
+      if (requireComplete && data.has_more) throw new FeishuError('temporary_failure');
       return (data.items ?? []).flatMap((event) => {
         if (event.status === 'cancelled' || event.self_rsvp_status === 'decline') return [];
         const entry = eventEntry(event);

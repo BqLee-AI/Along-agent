@@ -2,7 +2,7 @@ import { Elysia } from 'elysia';
 import { z } from 'zod';
 import type { HttpAccess } from '../../http/access.js';
 import { okEnvelope } from '../../http/errors.js';
-import { forbidden, notFound, validationError } from '../../platform/errors.js';
+import { forbidden, notFound, notReady, validationError } from '../../platform/errors.js';
 import type { StandingAction, StandingTasksService } from './public.js';
 import { cadenceSchema } from './schedule.js';
 
@@ -30,12 +30,7 @@ const definition = receipt.extend({
     version_id: uuid,
   }),
   cadence: cadenceSchema,
-  timezone: z
-    .string()
-    .trim()
-    .max(96)
-    .nullish()
-    .transform((value) => value ?? ''),
+  timezone: z.string({ required_error: '请选择时区。' }).trim().min(1, '请选择时区。').max(96),
   fold: z.enum(['none', 'first', 'second']),
   delivery: z.enum(['conversation', 'brief', 'wechat']),
   deliverOnlyOnChange: z.boolean().default(true),
@@ -64,7 +59,7 @@ export function createStandingTasksController(
   async function signed(request: Request) {
     const actor = await access.requireActor(request);
     if (!actor.sessionId) throw forbidden('请先登录 Along。');
-    if (!service) throw notFound('常事服务暂不可用。');
+    if (!service) throw notReady('常事服务暂不可用。');
     return { service, actor: { ownerId: actor.ownerId, sessionId: actor.sessionId } };
   }
   const parse = access.parser();
@@ -94,10 +89,11 @@ export function createStandingTasksController(
       const { service, actor } = await signed(request);
       return okEnvelope(await service.get(actor, routeId(params.id)), access.requestId(request));
     })
-    .get(`${base}/:id/runs`, async ({ request, params }) => {
+    .get(`${base}/:id/runs`, async ({ request, params, query }) => {
       const { service, actor } = await signed(request);
+      const focusRunId = query.runId === undefined ? undefined : routeId(query.runId);
       return okEnvelope(
-        { items: await service.runs(actor, routeId(params.id)) },
+        { items: await service.runs(actor, routeId(params.id), focusRunId) },
         access.requestId(request),
       );
     })

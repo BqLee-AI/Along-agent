@@ -9,6 +9,7 @@ import {
   type AccountInferenceBinding,
 } from '../model-providers/public.js';
 import { readActiveWechatBindingId } from '../news-briefings/public.js';
+import { readStandingTaskBoundary } from '../standing-tasks/public.js';
 import { readWorkspaceBoundary } from '../workspaces/public.js';
 import { readAvailable } from './timeline.js';
 
@@ -46,13 +47,14 @@ export async function readBoundaries(
   pool: Pool,
   ownerId: string,
 ): Promise<Oversight['boundaries']> {
-  const [office, memory, proactive, workspace, wechat, usage] = await Promise.all([
+  const [office, memory, proactive, workspace, wechat, usage, standing] = await Promise.all([
     readAvailable('办公连接与范围', () => readOfficeBoundary(pool, ownerId)),
     readAvailable('记忆学习', () => readMemoryBoundary(pool, ownerId)),
     readAvailable('主动服务', () => readProactiveBoundary(pool, ownerId)),
     readAvailable('工作区登记', () => readWorkspaceBoundary(ownerId)),
     readAvailable('微信连接', () => readActiveWechatBindingId(pool, ownerId)),
     readAvailable('后台用量', () => readBackgroundUsage(pool, ownerId)),
+    readAvailable('常事委托', () => readStandingTaskBoundary(pool, ownerId)),
   ]);
   const items: BoundaryItem[] = [];
   const unavailable: string[] = [];
@@ -112,6 +114,17 @@ export async function readBoundaries(
             : '已启用 · 站内',
     });
   else unavailable.push('主动服务');
+  if (standing)
+    items.push({
+      id: 'standing-tasks',
+      label: '常事委托',
+      href: '/tasks?tab=standing',
+      state:
+        standing.active + standing.paused + standing.stopped === 0
+          ? '未委托'
+          : `${standing.active} 项已启用 · ${standing.paused} 项已暂停 · ${standing.stopped} 项已停用`,
+    });
+  else unavailable.push('常事委托');
   if (workspace)
     items.push({
       id: 'workspace',

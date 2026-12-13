@@ -6,6 +6,7 @@ export const categories = {
   approval: '审批',
   proactive: '主动服务',
   quiet: '静默巡检',
+  standing: '常事',
   delivery: '投递',
 } satisfies Record<'all' | ActivityEntry['category'], string>;
 
@@ -26,9 +27,23 @@ const statuses: Record<ActivityStatus, string> = {
   revoked: '授权拦截',
   unverifiable: '暂不可核验',
   skipped: '已跳过',
+  queued: '已排队',
+  running: '运行中',
+  silent: '无实质变化 · 静默',
+  blocked: '已拦截',
+  budget: '后台额度不足',
+  interrupted: '执行中断',
+  missed: '错过槽位',
+  sending: '正在投递',
 };
 
 export function activityBadge(entry: ActivityEntry) {
+  if (entry.standingDelivery) {
+    if (entry.status === 'pending') return '待投递';
+    if (entry.status === 'skipped') return '未投递';
+    if (entry.status === 'accepted') return '微信已受理（未确认手机实收）';
+    if (entry.status === 'unknown') return '投递结果未知（不会自动重发）';
+  }
   if (entry.category === 'delivery') {
     if (entry.status === 'recorded') return '站内已记录';
     if (entry.status === 'pending') return '尚无通道结果';

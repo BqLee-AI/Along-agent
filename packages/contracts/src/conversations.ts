@@ -56,6 +56,7 @@ export const MessageHistoryItemSchema = z
     content: z.string(),
     created_at: utcMicrosecond,
     source_run_id: uuid.optional(),
+    reply_run_id: uuid.optional(),
     skill: SkillSelectionSchema.extend({ name: SkillMetadataSchema.shape.name }).optional(),
   })
   .strict();

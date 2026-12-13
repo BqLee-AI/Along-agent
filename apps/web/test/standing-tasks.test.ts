@@ -2,7 +2,13 @@ import { expect, test } from 'bun:test';
 import { Window } from 'happy-dom';
 import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { StandingTask } from '../src/features/standing-tasks/model/standing-task';
+import {
+  getStandingRuns,
+  type StandingRun,
+  type StandingTask,
+} from '../src/features/standing-tasks/model/standing-task';
+import { formatLocalTime } from '../src/shared/format/local-time';
+import { StandingRunRow } from '../src/features/standing-tasks/view/standing-run-row';
 import { ReplyStandingTaskAction } from '../src/features/standing-tasks/view/standing-task-editor-loader';
 import { StandingSchedule } from '../src/features/standing-tasks/view/standing-task-presentation';
 
@@ -41,7 +47,7 @@ const task: StandingTask = {
 const optionPayload = {
   timezone: 'America/New_York',
   timezones: ['America/New_York'],
-  destination,
+  destination: { ...destination, providerName: '示例提供方' },
   wechatAvailable: false,
   bots: [{ id: 'bot-1', name: '核对 Bot' }],
   sources: [{ ...doc, label: '项目清单' }],
@@ -72,6 +78,81 @@ test('shows the server-frozen schedule verbatim instead of recalculating a local
     expect(page.document.querySelector('time')?.getAttribute('datetime')).toBe(schedule.fireAt);
   } finally {
     void page.happyDOM.close();
+  }
+});
+
+test('renders frozen slot text, local run time and public explanations from the runs API', async () => {
+  const run: StandingRun = {
+    id: 'run-1',
+    trigger: 'scheduled',
+    slotAt: schedule.fireAt,
+    slotDisplay: schedule.display,
+    startedAt: '2026-11-01T06:31:00Z',
+    recordedAt: '2026-11-01T06:38:00Z',
+    status: 'draft',
+    reason: null,
+    draftAvailable: true,
+    delivery: {
+      channel: 'wechat',
+      status: 'skipped',
+      reason: 'wechat_binding_changed',
+      dueAt: '2026-11-01T06:38:00Z',
+      permittedAt: null,
+      recordedAt: '2026-11-01T06:40:00Z',
+    },
+  };
+  const fetchOriginal = globalThis.fetch;
+  const page = new Window();
+  try {
+    globalThis.fetch = (async () =>
+      ok({
+        items: [
+          run,
+          { ...run, id: 'run-2', status: 'blocked', reason: 'authority_changed', delivery: null },
+          { ...run, id: 'run-3', delivery: { ...run.delivery, status: 'accepted', reason: null } },
+          {
+            ...run,
+            id: 'run-4',
+            delivery: { ...run.delivery, status: 'unknown', reason: 'future_private_code' },
+          },
+        ],
+      })) as unknown as typeof fetch;
+    const rows = await getStandingRuns(task.id);
+    page.document.body.innerHTML = renderToStaticMarkup(
+      createElement(
+        'ul',
+        null,
+        rows.map((item) =>
+          createElement(StandingRunRow, {
+            key: item.id,
+            taskId: task.id,
+            run: item,
+            selected: item.id === run.id,
+          }),
+        ),
+      ),
+    );
+    const selected = page.document.querySelector('li[aria-current=true]');
+    const [slot, started, recorded, due, deliveryRecorded] =
+      selected?.querySelectorAll('time') ?? [];
+    expect(slot?.textContent).toBe(schedule.display);
+    expect(slot?.dateTime).toBe(schedule.fireAt);
+    expect(started?.textContent).toBe(formatLocalTime(run.startedAt)!);
+    expect(started?.dateTime).toBe(run.startedAt);
+    expect(recorded?.dateTime).toBe(run.recordedAt);
+    expect(due?.dateTime).toBe(run.delivery!.dueAt);
+    expect(deliveryRecorded?.dateTime).toBe(run.delivery!.recordedAt);
+    expect(selected?.textContent).toContain('微信绑定已变更');
+    expect(page.document.body.textContent).toContain('来源或模型的授权已变更');
+    expect(page.document.body.textContent).toContain('微信已受理（未确认手机实收）');
+    expect(page.document.body.textContent).toContain('投递结果未知（不会自动重发）');
+    expect(page.document.body.textContent).not.toContain(run.startedAt);
+    expect(page.document.body.textContent).not.toMatch(
+      /wechat_binding_changed|authority_changed|future_private_code/,
+    );
+  } finally {
+    globalThis.fetch = fetchOriginal;
+    await page.happyDOM.close();
   }
 });
 
@@ -177,28 +258,34 @@ test('reply prefill is editable, review is read-only, and retry keeps only the u
     expect(prefillRequests).toEqual([reference, reference]);
     expect((field('适用范围') as unknown as HTMLTextAreaElement).value).toBe('项目清单');
     expect((field('期望产出') as unknown as HTMLTextAreaElement).value).toBe('核对日期变化');
-    expect((field('确认时区') as unknown as HTMLSelectElement).value).toBe('America/New_York');
-    expect(submissions).toHaveLength(0);
+    expect(field('确认时区')?.textContent).toContain('America/New_York');
     await fill('常事名称', '项目巡检');
     await fill('期望产出', '仅列出日期变化');
     await fill('当地时刻（24 小时）', '01:30');
     await click('审阅委托');
     expect(container.textContent).toContain('仅列出日期变化');
     expect(container.querySelector('textarea')).toBeNull();
+    expect(container.textContent).toContain('review-model · 示例提供方');
+    const ids = container.querySelector('details');
+    expect(ids?.open).toBe(false);
+    expect(ids?.textContent).toContain(destination.provider_id);
+    expect(ids?.textContent).toContain(destination.version_id);
     expect(submissions).toHaveLength(0);
     await click('确认启用常事');
     expect(container.querySelector('[role=alert]')?.textContent).toContain('请重试');
     await click('确认启用常事');
     expect(submissions).toHaveLength(2);
     expect(submissions[0]).toEqual(submissions[1]);
-    expect(submissions[1]?.output).toBe('仅列出日期变化');
+    expect(submissions[1]).toMatchObject({ output: '仅列出日期变化' });
+    expect(submissions[1]?.destination).toEqual(destination);
     expect(container.textContent).toContain(foldCandidates[0]?.display as string);
     expect(container.textContent).toContain(foldCandidates[1]?.display as string);
     await click('返回调整节律');
-    const radio = container.querySelectorAll('input[type=radio]')[1];
-    if (!(radio instanceof page.HTMLInputElement)) throw new Error('missing fold choice');
+    const radio = container.querySelectorAll('[role=radio]')[1];
+    if (!(radio instanceof page.HTMLElement)) throw new Error('missing fold choice');
     await act(async () => radio.click());
     await click('审阅委托');
+    expect(container.querySelector('[role=alert]')).toBeNull();
     await click('确认启用常事');
     expect(submissions[2]?.requestId).not.toBe(submissions[1]?.requestId);
     expect(submissions[2]?.fold).toBe('second');

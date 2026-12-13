@@ -126,6 +126,7 @@ export async function verifyStandingMemory(
       support,
       AbortSignal.timeout(25_000),
       authorize,
+      'standing',
     );
     if (status === 'ineligible') throw forbidden('账号记忆依据已失效。');
     if (status === 'unavailable') throw notReady('暂时无法核对账号记忆依据。');

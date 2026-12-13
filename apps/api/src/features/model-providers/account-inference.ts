@@ -106,9 +106,9 @@ async function runAccountInference(
   async function authorize(client: PoolClient, since?: Date) {
     signal.throwIfAborted();
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
+    await lockOwner(client, ownerId);
     // A foreground request to open a Bot is not a scheduled background opportunity.
     if (input.purpose !== 'opening') {
-      await lockOwner(client, ownerId);
       if (since) {
         if (await isBackgroundOpportunitySkipped(client, ownerId, since))
           throw new BackgroundPausedError();
@@ -116,10 +116,12 @@ async function runAccountInference(
         await requireBackgroundRunning(client, ownerId);
       }
     }
+    // Let the feature classify withdrawal of its concrete grant before model
+    // selection can report an unrelated configuration conflict for that grant.
+    await input.authorize(client);
     const selected = await resolveSelection(client, ownerId, binding);
     if (selected.version_id !== binding.version_id)
       throw stateConflict('model destination changed');
-    await input.authorize(client);
     return selected;
   }
   const { cap, config, startedAt } = await withTransaction(pool, async (client) => {
@@ -184,7 +186,7 @@ async function runAccountInference(
     };
   });
   let dispatched = false;
-  let pauseDenied: BackgroundPausedError | undefined;
+  let admissionDenied: { error: unknown } | undefined;
   let actual: number | null = null;
   try {
     // A standing check must not touch private sources before it has won the
@@ -211,33 +213,33 @@ async function runAccountInference(
       async (enqueue) => {
         // The reservation is already durable. Recheck the live grant while enqueueing,
         // not just before DNS or while processing the eventual result.
-        try {
-          await dispatchAccountModel(
-            pool,
-            ownerId,
-            async (client) => {
+        await dispatchAccountModel(
+          pool,
+          ownerId,
+          async (client) => {
+            try {
               await authorize(client, startedAt);
-              signal.throwIfAborted();
-              if (dispatched) throw stateConflict('duplicate background dispatch');
-              // A crash between the committed permit and recording the enqueue
-              // leaves dispatch unknown, not a counted call or a known zero.
-              await client.query(
-                `UPDATE account_inference_calls SET dispatched=NULL,dispatched_at=clock_timestamp() WHERE id=$1`,
-                [id],
-              );
-            },
-            () => {
-              signal.throwIfAborted();
-              enqueue();
-              dispatched = true;
-            },
-          );
-        } catch (error) {
-          // The SDK serializes typed errors into steps. Keep this decision
-          // distinct from provider failure for account worker state machines.
-          if (error instanceof BackgroundPausedError) pauseDenied = error;
-          throw error;
-        }
+            } catch (error) {
+              // The SDK serializes errors into failure steps; preserve the
+              // local gate's decision without conflating it with provider failure.
+              admissionDenied = { error };
+              throw error;
+            }
+            signal.throwIfAborted();
+            if (dispatched) throw stateConflict('duplicate background dispatch');
+            // A crash between the committed permit and recording the enqueue
+            // leaves dispatch unknown, not a counted call or a known zero.
+            await client.query(
+              `UPDATE account_inference_calls SET dispatched=NULL,dispatched_at=clock_timestamp() WHERE id=$1`,
+              [id],
+            );
+          },
+          () => {
+            signal.throwIfAborted();
+            enqueue();
+            dispatched = true;
+          },
+        );
         await pool.query('UPDATE account_inference_calls SET dispatched=true WHERE id=$1', [id]);
       },
     );
@@ -246,7 +248,8 @@ async function runAccountInference(
       signal.throwIfAborted();
       if (step.type === 'failed') {
         actual = step.usage?.total_tokens ?? null;
-        throw pauseDenied ?? stateConflict('background model request failed');
+        if (admissionDenied) throw admissionDenied.error;
+        throw stateConflict('background model request failed');
       }
       if (step.type !== 'complete') continue;
       actual = step.reply.usage?.total_tokens ?? null;

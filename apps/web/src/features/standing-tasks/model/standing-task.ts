@@ -43,7 +43,7 @@ const options = z.object({
   timezones: z.array(z.string()),
   bots: z.array(z.object({ id: z.string(), name: z.string() })),
   sources: z.array(sourceOption),
-  destination: destination.nullable(),
+  destination: destination.extend({ providerName: z.string().nullish() }).nullable(),
   wechatAvailable: z.boolean(),
 });
 const prefill = definition
@@ -53,7 +53,9 @@ const run = z.object({
   id: z.string(),
   trigger: z.enum(['scheduled', 'trial']),
   slotAt: z.string().nullable(),
+  slotDisplay: z.string().nullable(),
   startedAt: z.string(),
+  recordedAt: z.string(),
   status: z.enum([
     'queued',
     'running',
@@ -79,6 +81,10 @@ const run = z.object({
         'skipped',
         'recorded',
       ]),
+      reason: z.string().nullable(),
+      dueAt: z.string(),
+      permittedAt: z.string().nullable(),
+      recordedAt: z.string(),
       conversationId: z.string().nullish(),
     })
     .nullable(),
@@ -119,8 +125,14 @@ async function get<T>(url: string, schema: z.ZodType<T>, signal?: AbortSignal) {
 export const listStandingTasks = async (signal?: AbortSignal) =>
   (await get(base, z.object({ items: z.array(task) }), signal)).items;
 export const getStandingOptions = (signal?: AbortSignal) => get(`${base}/options`, options, signal);
-export const getStandingRuns = async (id: string, signal?: AbortSignal) =>
-  (await get(`${path(id)}/runs`, z.object({ items: z.array(run) }), signal)).items;
+export const getStandingRuns = async (id: string, signal?: AbortSignal, focusRunId?: string) =>
+  (
+    await get(
+      `${path(id)}/runs${focusRunId ? `?${new URLSearchParams({ runId: focusRunId })}` : ''}`,
+      z.object({ items: z.array(run) }),
+      signal,
+    )
+  ).items;
 export const getStandingBrief = async (signal?: AbortSignal) =>
   (await get(`${base}/brief`, z.object({ items: z.array(brief) }), signal)).items;
 export const draftHref = (id: string, runId: string) =>

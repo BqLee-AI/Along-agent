@@ -1,9 +1,15 @@
+import { Select } from '@lorelum/lumen-ui/components/select';
 import type { StandingDefinition, StandingTask } from '../model/standing-task';
 import { foldChoices } from '../model/standing-task';
 
-export const selectClass =
-  'along-control min-h-11 w-full min-w-0 rounded-control border border-border bg-background px-3 text-foreground focus-visible:outline-2 focus-visible:outline-ring';
-export const muted = 'text-sm text-muted-foreground';
+export const controlFocus = 'focus-visible:outline-2 focus-visible:outline-ring';
+export const choiceLabel =
+  'type-body-sm flex min-h-8 cursor-pointer items-center gap-2 max-lg:min-h-11';
+export const muted = 'type-body-sm text-muted-foreground';
+export const editorPanel = (embedded?: boolean) =>
+  `@container min-w-0 space-y-4 [overflow-wrap:anywhere] ${
+    embedded ? 'border-t border-separator pt-4' : 'along-workspace-card p-4'
+  }`;
 export const deliveryLabels = {
   conversation: '站内私人会话',
   brief: '汇入晚报',
@@ -44,6 +50,48 @@ export function StandingSchedule({ task }: { task: StandingTask }) {
   );
 }
 
+type StandingSelectOption = { value: string; label: string; disabled?: boolean };
+
+export function StandingSelect({
+  id,
+  value,
+  items,
+  required,
+  onChange,
+}: {
+  id: string;
+  value: string;
+  items: StandingSelectOption[];
+  required?: boolean;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <Select
+      items={items}
+      value={value}
+      required={required}
+      onValueChange={(next) => {
+        if (next !== null) onChange(next);
+      }}
+    >
+      <Select.Trigger
+        id={id}
+        variant="glass"
+        className={`w-full min-w-0 max-lg:min-h-11 ${controlFocus}`}
+      >
+        <Select.Value />
+      </Select.Trigger>
+      <Select.Content className="!bg-popover">
+        {items.map((item) => (
+          <Select.Item key={item.value} value={item.value} disabled={item.disabled}>
+            {item.label}
+          </Select.Item>
+        ))}
+      </Select.Content>
+    </Select>
+  );
+}
+
 export function Field({
   label,
   id,
@@ -55,7 +103,7 @@ export function Field({
 }) {
   return (
     <div className="grid min-w-0 content-start gap-1.5">
-      <label className="text-sm font-medium" htmlFor={id}>
+      <label className="type-label-md" htmlFor={id}>
         {label}
       </label>
       {children}

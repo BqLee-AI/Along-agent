@@ -26,6 +26,7 @@ type SourceOption = StandingOfficeChoice & { label: string; url?: string };
 type ReadMaterial = { source: string; text: string };
 type StandingOfficeRead = { material: ReadMaterial; proof: StandingOfficeProof };
 type Guard = () => Promise<void>;
+type VerifyPurpose = 'execution' | 'disclosure';
 
 export interface StandingOfficeAccess {
   listStandingSources(client: PoolClient, ownerId: string): Promise<SourceOption[]>;
@@ -49,6 +50,7 @@ export interface StandingOfficeAccess {
     source: StandingOfficeSource,
     proof: StandingOfficeProof,
     authorize?: Guard,
+    purpose?: VerifyPurpose,
   ): Promise<void>;
 }
 
@@ -124,13 +126,13 @@ export function standingReads(
       await requireScope(pool, ownerId, source);
     };
     try {
-      await guard();
       const scoped = remote.withGuard(guard, AbortSignal.timeout(25_000));
       const result = await bindings.use(
         ownerId,
         source.kind === 'document' ? 'documents' : 'calendar',
         source.grantRevision,
         ({ token }) => perform(scoped, token),
+        guard,
       );
       await guard();
       return result;
@@ -166,6 +168,12 @@ export function standingReads(
     return object;
   }
 
+  async function primaryCalendar(office: LearningSources, token: string, source: Calendar) {
+    const primary = await office.primary(token);
+    if (primary.id !== source.remoteId) throw new FeishuError('permission_denied');
+    return primary;
+  }
+
   async function calendar(
     office: LearningSources,
     token: string,
@@ -173,8 +181,7 @@ export function standingReads(
     start: number,
     end: number,
   ) {
-    const primary = await office.primary(token);
-    if (primary.id !== source.remoteId) throw new FeishuError('permission_denied');
+    const primary = await primaryCalendar(office, token, source);
     const entries = await office.calendar(token, primary.id, start, end, true);
     if (
       entries.length > 100 ||
@@ -258,17 +265,27 @@ export function standingReads(
         };
       });
     },
-    async verifyStandingSource(ownerId, source, proof, authorize) {
+    async verifyStandingSource(ownerId, source, proof, authorize, purpose = 'execution') {
       if (source.id !== proof.id || source.kind !== proof.kind) throw forbidden();
       await use(ownerId, source, authorize, async (office, token) => {
+        // A committed draft uses the versions proven at execution. Disclosure
+        // needs live access to the same sources, not an unchanged live version.
         if (source.kind === 'document' && proof.kind === 'document') {
           const object = await document(office, token, source);
           const current = await office.revision(token, object);
-          if (current.version !== proof.version || digest(current.title) !== proof.titleDigest)
+          if (
+            purpose === 'execution' &&
+            (current.version !== proof.version || digest(current.title) !== proof.titleDigest)
+          )
             throw forbidden('飞书文档已不再对应本次核对的版本。');
         } else if (source.kind === 'calendar' && proof.kind === 'calendar') {
-          const { revision } = await calendar(office, token, source, proof.start, proof.end);
-          if (revision !== proof.revision) throw forbidden('日历已不再对应本次核对的版本。');
+          if (purpose === 'disclosure') {
+            const primary = await primaryCalendar(office, token, source);
+            await office.assertCalendarEventsAccess(token, primary.id, proof.start, proof.end);
+          } else {
+            const { revision } = await calendar(office, token, source, proof.start, proof.end);
+            if (revision !== proof.revision) throw forbidden('日历已不再对应本次核对的版本。');
+          }
         }
       });
     },

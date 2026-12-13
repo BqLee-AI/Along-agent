@@ -37,7 +37,7 @@ export type AuthorityProof = { office: StandingOfficeProof[] };
 type SourceOption = SourceChoice & { label: string; url?: string };
 export type StandingAuthorityOptions = {
   sources: SourceOption[];
-  destination: Destination | null;
+  destination: (Destination & { providerName: string }) | null;
   wechatAvailable: boolean;
 };
 type Guard = () => Promise<void>;
@@ -126,6 +126,7 @@ export interface StandingAuthority {
     snapshot: AuthoritySnapshot,
     proof: AuthorityProof,
     authorize?: Guard,
+    purpose?: 'execution' | 'disclosure',
   ): Promise<void>;
   verifyLocal(
     client: PoolClient,
@@ -182,7 +183,7 @@ export function createStandingAuthority(pool: Pool, office: StandingOffice): Sta
       if (grant) sources.push({ kind: 'memory', id: memoryId, label: '账号记忆' });
       return {
         sources,
-        destination: grant?.binding ?? null,
+        destination: grant ? { ...grant.binding, providerName: grant.providerName } : null,
         wechatAvailable: Boolean(await readActiveWechatBindingId(client, ownerId)),
       };
     },
@@ -237,9 +238,7 @@ export function createStandingAuthority(pool: Pool, office: StandingOffice): Sta
     },
     async assertWechat(client: PoolClient, ownerId: string, snapshot: AuthoritySnapshot) {
       if (snapshot.wechatBindingId === null) return null;
-      const binding = await lockActiveWechatBinding(client, ownerId, snapshot.wechatBindingId);
-      if (!binding) access('本人微信绑定已变更。');
-      return binding;
+      return lockActiveWechatBinding(client, ownerId, snapshot.wechatBindingId);
     },
     async read(ownerId: string, snapshot: AuthoritySnapshot, authorize: Guard) {
       return checked(async () => {
@@ -279,13 +278,14 @@ export function createStandingAuthority(pool: Pool, office: StandingOffice): Sta
       snapshot: AuthoritySnapshot,
       proof: AuthorityProof,
       authorize?: Guard,
+      purpose: 'execution' | 'disclosure' = 'execution',
     ) {
       await checked(async () => {
         assertProof(snapshot, proof);
         const check = guard(ownerId, snapshot, authorize);
         await check();
         for (const [index, source] of snapshot.office.entries()) {
-          await office.verifyStandingSource(ownerId, source, proof.office[index]!, check);
+          await office.verifyStandingSource(ownerId, source, proof.office[index]!, check, purpose);
         }
         await verifyStandingMemory(ownerId, snapshot.memory, office, check);
         await check();

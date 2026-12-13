@@ -6,6 +6,7 @@ import {
   requestDeferredAccountInference,
   type ModelTransportFactory,
 } from '../model-providers/public.js';
+import { BackgroundPausedError } from '../oversight/public.js';
 import type { TimeContext } from '../time/public.js';
 import type { AuthorityProof, StandingAuthority } from './authority.js';
 import { assess, assessmentPrompt, type Material } from './basis.js';
@@ -44,10 +45,12 @@ export type WorkerDeps = {
   modelTransport?: ModelTransportFactory;
 };
 
-// One poll can be late, but an outage must not turn the old appointment into a new run.
-const slotWindowMs = 30_000;
+// Keep the missed-slot cutoff short. An admitted, durable run can wait behind
+// healthy inference calls without inheriting that cutoff.
+const admissionWindowMs = 30_000;
+const queuedExecutionMs = 5 * 60_000;
 const runtimeLeaseMs = 3 * 60_000;
-const maxMaterialBytes = 48 * 1024;
+const maxMaterialBytes = 56 * 1024;
 const timeErrors = {
   UNKNOWN_TIMEZONE: true,
   TZDB_UNAVAILABLE: true,
@@ -62,8 +65,13 @@ async function admitSlot(deps: WorkerDeps, address: Address) {
     const task = await taskById(client, address.owner_id, address.id, true);
     const now = await clock(client);
     const slot = task.next_fire_at;
-    if (!slot || !task.next_slot || slot > now) return;
-    const end = new Date(slot.getTime() + slotWindowMs);
+    const recovering =
+      active &&
+      time.available &&
+      task.status === 'active' &&
+      !slot &&
+      task.schedule_error?.code === 'TZDB_UNAVAILABLE';
+    if (!recovering && (!slot || !task.next_slot || slot > now)) return;
     let next: FrozenSlot | null = null;
     let failure: ScheduleFailure | null = null;
     try {
@@ -81,14 +89,22 @@ async function admitSlot(deps: WorkerDeps, address: Address) {
     }
     // Both the slot's durable identity and its successor move in the same transaction.
     await advanceSlot(client, task, next, failure);
-    const run = await insertRun(client, task, slot, end, now);
+    // Recover the next future appointment without replaying any past slots.
+    if (!slot || !task.next_slot) return;
+    const run = await insertRun(
+      client,
+      task,
+      slot,
+      new Date(now.getTime() + queuedExecutionMs),
+      now,
+    );
     if (!run) return;
-    if (end <= now) {
-      await finishRun(client, run, 'missed', 'slot_expired', now);
-      return;
-    }
     try {
-      await requireBackground(client, task, active, gate);
+      await requireBackground(client, task, active, gate, run);
+      if (slot.getTime() + admissionWindowMs <= now.getTime()) {
+        await finishRun(client, run, 'missed', 'slot_expired', now);
+        return;
+      }
       const frozen = task.next_slot;
       const check =
         time.available &&
@@ -129,18 +145,28 @@ async function handoff(deps: WorkerDeps, run: Run): Promise<Work | null> {
         await finishRun(client, run, 'interrupted', 'lease_expired', now);
       return null;
     }
-    if (run.slot_end <= now) {
-      await finishRun(client, run, 'missed', run.slot_at ? 'slot_expired' : 'trial_expired', now);
-      return null;
-    }
     try {
       await requireBackground(client, task, active, deps.gate, run);
+      if (run.slot_end <= now) {
+        await finishRun(client, run, 'missed', run.slot_at ? 'slot_expired' : 'trial_expired', now);
+        return null;
+      }
       await requireAuthority(client, task, deps.authority);
     } catch (error) {
       if (!(error instanceof StandingBlock)) throw error;
       await finishRun(client, run, 'blocked', error.reason, now);
       return null;
     }
+    // The owner fence serializes handoffs across workers. Let live work settle its
+    // shared budget reservation before admitting another run for the same owner.
+    const busy = await client.query(
+      `SELECT FROM standing_task_handoffs h WHERE h.owner_id=$1 AND h.lease_until>$2
+       AND NOT EXISTS (
+         SELECT FROM standing_task_results z WHERE (z.owner_id,z.run_id)=(h.owner_id,h.run_id)
+       ) LIMIT 1`,
+      [owner, now],
+    );
+    if (busy.rowCount) return null;
     await client.query(
       'INSERT INTO standing_task_handoffs(owner_id,run_id,started_at,lease_until) VALUES($1,$2,$3,$4)',
       [owner, id, now, new Date(now.getTime() + runtimeLeaseMs)],
@@ -230,9 +256,11 @@ async function execute(deps: WorkerDeps, work: Work) {
     const block =
       error instanceof StandingBlock
         ? error.reason
-        : isAuthorityDenied(error)
-          ? 'authority_changed'
-          : null;
+        : error instanceof BackgroundPausedError
+          ? 'background_paused'
+          : isAuthorityDenied(error)
+            ? 'authority_changed'
+            : null;
     const budget = error instanceof ApplicationError && error.errorCode === 'BUDGET_EXCEEDED';
     const status: FinalStatus =
       block === 'lease_expired' ? 'interrupted' : block ? 'blocked' : budget ? 'budget' : 'failed';
@@ -251,25 +279,45 @@ async function execute(deps: WorkerDeps, work: Work) {
 }
 
 export async function admitStandingSlots(deps: WorkerDeps) {
-  for (const address of await dueTasks(deps.pool, await deps.clock(deps.pool))) {
-    await admitSlot(deps, address);
+  for (const address of await dueTasks(
+    deps.pool,
+    await deps.clock(deps.pool),
+    deps.time.available,
+  )) {
+    try {
+      await admitSlot(deps, address);
+    } catch (error) {
+      reportFailure('admit_slot', error);
+    }
   }
 }
 
 export async function runStandingTasksTick(deps: WorkerDeps) {
   const { pool, clock } = deps;
   const runs = await pendingRuns(pool, await clock(pool));
-  for (let index = 0; index < runs.length; index += 4) {
-    // Await every claimed item so a single failure cannot leave untracked workers on shutdown.
-    const settled = await Promise.allSettled(
-      runs.slice(index, index + 4).map(async (run) => {
-        const work = await handoff(deps, run);
-        if (work) await execute(deps, work);
-      }),
-    );
-    const failures = settled.flatMap((result) =>
-      result.status === 'rejected' ? [result.reason] : [],
-    );
-    if (failures.length) throw new AggregateError(failures, 'standing task processing failed');
+  const byOwner = new Map<string, Run[]>();
+  for (const run of runs) {
+    const queue = byOwner.get(run.owner_id);
+    if (queue) queue.push(run);
+    else byOwner.set(run.owner_id, [run]);
   }
+  const queues = byOwner.values();
+  const failures: unknown[] = [];
+  // Each worker takes another owner as soon as it finishes its own queue.
+  // Await them all so shutdown accounts for every durable handoff.
+  await Promise.all(
+    Array.from({ length: Math.min(4, byOwner.size) }, async () => {
+      for (const queue of queues) {
+        for (const run of queue) {
+          try {
+            const work = await handoff(deps, run);
+            if (work) await execute(deps, work);
+          } catch (error) {
+            failures.push(error);
+          }
+        }
+      }
+    }),
+  );
+  if (failures.length) throw new AggregateError(failures, 'standing task processing failed');
 }

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { WorkspaceNavigationContext } from '@/shell/viewmodel/workspace-navigation-context';
+import { EmptyState, ErrorNotice } from '@/shared/ui/page';
 import Link from '@/shell/view/workspace-link';
 import { listStandingTasks, standingError, standingHref } from '../model/standing-task';
 import { useStandingResource } from '../viewmodel/use-standing-task';
@@ -70,7 +71,11 @@ export function StandingTasksScreen({
           )}
         </div>
       </div>
-      {notice ? <p role="status">{notice}</p> : null}
+      {notice ? (
+        <p role="status" className={muted}>
+          {notice}
+        </p>
+      ) : null}
       {creating ? (
         <StandingEditorLoader
           onCancel={() => {
@@ -85,21 +90,22 @@ export function StandingTasksScreen({
           }}
         />
       ) : null}
-      {tasks.error ? <p role="alert">{standingError(tasks.error)}</p> : null}
+      {tasks.error ? <ErrorNotice message={standingError(tasks.error)} /> : null}
       {tasks.loading ? (
         <p role="status" className={muted}>
           正在读取常事…
         </p>
       ) : null}
       {tasks.value?.length === 0 ? (
-        <p className={`along-workspace-card p-4 ${muted}`}>
-          暂无常事。可以创建一条常事，或从 Bot 回复预填草稿。
-        </p>
+        <EmptyState title="暂无常事" description="可以创建一条常事，或从 Bot 回复预填草稿。" />
       ) : null}
       {tasks.value?.length ? (
         <ul className="along-workspace-card divide-y divide-separator">
           {tasks.value.map((item) => (
-            <li key={item.id} className="min-w-0 space-y-1 px-4 py-3">
+            <li
+              key={item.id}
+              className={`min-w-0 space-y-1 rounded-control px-4 py-3${item.id === taskId ? ' bg-(--along-selection)' : ''}`}
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <Link
                   href={standingHref(item.id, undefined, reminderStatus)}
@@ -130,7 +136,7 @@ export function StandingTasksScreen({
         />
       ) : null}
       {taskId && tasks.value && !tasks.loading && !tasks.error && !selected ? (
-        <p role="alert">找不到这条常事。</p>
+        <ErrorNotice message="找不到这条常事。" />
       ) : null}
     </section>
   );

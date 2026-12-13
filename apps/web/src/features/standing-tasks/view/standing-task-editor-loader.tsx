@@ -3,6 +3,7 @@
 import { useCallback, useRef, useState } from 'react';
 import Link from '@/shell/view/workspace-link';
 import { Button } from '@lorelum/lumen-ui/components/button';
+import { ErrorNotice } from '@/shared/ui/page';
 import {
   getStandingOptions,
   getStandingPrefill,
@@ -13,17 +14,20 @@ import {
 } from '../model/standing-task';
 import { useStandingResource } from '../viewmodel/use-standing-task';
 import { StandingTaskEditor } from './standing-task-editor';
+import { editorPanel, linkClass, muted } from './standing-task-presentation';
 
 export function StandingEditorLoader({
   task,
   reference,
   scheduleDetails,
+  embedded,
   onCancel,
   onSaved,
 }: {
   task?: StandingTask;
   reference?: ReplyReference;
   scheduleDetails?: unknown;
+  embedded?: boolean;
   onCancel: () => void;
   onSaved: (task: StandingTask) => void;
 }) {
@@ -44,11 +48,13 @@ export function StandingEditorLoader({
   const resource = useStandingResource(load);
   if (!resource.value)
     return (
-      <div className="along-workspace-card space-y-3 p-4">
+      <div className={editorPanel(embedded)}>
         {resource.error ? (
-          <p role="alert">{standingError(resource.error)}</p>
+          <ErrorNotice message={standingError(resource.error)} />
         ) : (
-          <p role="status">正在读取常事草稿与可用选项…</p>
+          <p role="status" className={muted}>
+            正在读取常事草稿与可用选项…
+          </p>
         )}
         <div className="flex flex-wrap gap-2">
           {resource.error ? (
@@ -73,6 +79,7 @@ export function StandingEditorLoader({
       {...resource.value}
       task={task}
       scheduleDetails={scheduleDetails}
+      embedded={embedded}
       onCancel={onCancel}
       onSaved={onSaved}
     />
@@ -84,11 +91,11 @@ export function ReplyStandingTaskAction({ conversationId, messageId }: ReplyRefe
   const [saved, setSaved] = useState<StandingTask | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   return (
-    <div className="min-w-0 space-y-2">
+    <>
       {saved ? (
-        <p role="status" className="text-sm">
+        <p role="status" className={muted}>
           常事已启用。{' '}
-          <Link className="underline" href={standingHref(saved.id)}>
+          <Link className={linkClass} href={standingHref(saved.id)}>
             查看常事
           </Link>
         </p>
@@ -98,6 +105,8 @@ export function ReplyStandingTaskAction({ conversationId, messageId }: ReplyRefe
           type="button"
           variant="clear"
           color="default"
+          size="sm"
+          className={`max-lg:min-h-11 ${muted}`}
           aria-expanded={open}
           disabled={open}
           onClick={() => setOpen(true)}
@@ -106,18 +115,20 @@ export function ReplyStandingTaskAction({ conversationId, messageId }: ReplyRefe
         </Button>
       )}
       {open ? (
-        <StandingEditorLoader
-          reference={{ conversationId, messageId }}
-          onCancel={() => {
-            setOpen(false);
-            requestAnimationFrame(() => button.current?.focus());
-          }}
-          onSaved={(task) => {
-            setOpen(false);
-            setSaved(task);
-          }}
-        />
+        <div className="min-w-0 basis-full">
+          <StandingEditorLoader
+            reference={{ conversationId, messageId }}
+            onCancel={() => {
+              setOpen(false);
+              requestAnimationFrame(() => button.current?.focus());
+            }}
+            onSaved={(task) => {
+              setOpen(false);
+              setSaved(task);
+            }}
+          />
+        </div>
       ) : null}
-    </div>
+    </>
   );
 }

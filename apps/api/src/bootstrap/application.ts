@@ -135,7 +135,8 @@ export async function startApplication(): Promise<Application> {
         runFollowups: (reportError) => runFollowupTick(runtime, reportError),
       });
       if (pool && officeLearning) {
-        stopAccountWork = startAccountWork([
+        let standingExecution: Promise<void> | undefined;
+        const stopPhases = startAccountWork([
           { name: 'office-learning', run: () => officeLearning.runDue() },
           {
             name: 'memory-learning',
@@ -146,12 +147,32 @@ export async function startApplication(): Promise<Application> {
             : []),
           ...(standingTasks
             ? [
-                { name: 'standing-task-schedule', run: () => standingTasks.tickSchedule() },
-                { name: 'standing-tasks', run: () => standingTasks.tick() },
+                {
+                  name: 'standing-tasks',
+                  async run() {
+                    await standingTasks.tickSchedule();
+                    // Keep admitting on each poll while an earlier batch is in
+                    // model I/O. Start execution only after this poll's admission.
+                    standingExecution ??= standingTasks
+                      .tick()
+                      .catch((error: unknown) =>
+                        console.error('[worker] standing execution failed', {
+                          kind: error instanceof Error ? error.name : 'UNKNOWN',
+                        }),
+                      )
+                      .finally(() => {
+                        standingExecution = undefined;
+                      });
+                  },
+                },
                 { name: 'standing-task-delivery', run: () => standingTasks.tickDelivery() },
               ]
             : []),
         ]);
+        stopAccountWork = async () => {
+          await stopPhases();
+          await standingExecution;
+        };
         // The first conversation is already visible to its owner. A short queue
         // interval avoids delaying its opening behind the office discovery clock.
         stopBotOpenings = startAccountWork(

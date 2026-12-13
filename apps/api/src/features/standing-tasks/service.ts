@@ -1,5 +1,5 @@
 import { withTransaction } from '../../db/transaction.js';
-import { notFound, stateConflict } from '../../platform/errors.js';
+import { notFound, stateConflict, validationError } from '../../platform/errors.js';
 import { listPersonalBots } from '../bots/public.js';
 import { readStandingPrefillSource } from '../conversations/public.js';
 import { readUserPreferences } from '../identity/public.js';
@@ -18,6 +18,7 @@ import {
   requireAuthority,
   requireBackground,
   StandingBlock,
+  standingPauseGate,
   type BackgroundPauseGate,
 } from './guard.js';
 import { listEveningDrafts, listOwnerRuns, type StandingRunProjection } from './projection.js';
@@ -50,7 +51,6 @@ export type StandingTasksDeps = {
   origin?: string;
 };
 export type StandingAction = 'pause' | 'resume' | 'stop' | 'trial';
-const openPauseGate: BackgroundPauseGate = { isBackgroundPaused: async () => false };
 
 type StandingOptions = {
   timezone: string | null;
@@ -79,7 +79,7 @@ export interface StandingTasksService {
     action: StandingAction,
     requestId: string,
   ): Promise<TaskView | { runId: string }>;
-  runs(actor: Actor, id: string): Promise<StandingRunProjection[]>;
+  runs(actor: Actor, id: string, focusRunId?: string): Promise<StandingRunProjection[]>;
   brief(
     actor: Actor,
   ): Promise<{ taskId: string; runId: string; title: string; availableAt: string }[]>;
@@ -94,7 +94,7 @@ export function createStandingTasksService(
   deps: StandingTasksDeps = {},
 ): StandingTasksService {
   const time = deps.time ?? loadTimeContext(process.env.TZDB_VERSION);
-  const gate = deps.pauseGate ?? openPauseGate;
+  const gate = deps.pauseGate ?? standingPauseGate;
   const clock = deps.clock ?? databaseClock;
   const authority = createStandingAuthority(pool, deps.office ?? createOfficeLearning(pool));
   const workerDeps = {
@@ -163,6 +163,7 @@ export function createStandingTasksService(
           const task = edit ? await taskById(client, actor.ownerId, edit.id, true) : undefined;
           if (task && (task.status === 'stopped' || task.revision !== edit?.revision))
             throw stateConflict('常事已停用或已修改，请刷新后再确认。');
+          if (!definition.timezone.trim()) throw validationError('请选择时区。');
           const slot = calculateSlot(
             time,
             await clock(client),
@@ -195,7 +196,7 @@ export function createStandingTasksService(
             if (task.status === 'stopped') throw stateConflict('这条常事已停用。');
             if (action === 'pause') return setStatus(client, task, 'paused', null);
             if (action === 'resume') {
-              if (task.status === 'active') return viewTask(task);
+              if (task.status === 'active' && !task.schedule_error) return viewTask(task);
               const slot = calculateSlot(
                 time,
                 await clock(client),
@@ -220,7 +221,7 @@ export function createStandingTasksService(
           },
         );
       }),
-    runs: (actor, id) => listOwnerRuns(pool, authority, actor, id),
+    runs: (actor, id, focusRunId) => listOwnerRuns(pool, authority, actor, id, focusRunId),
     brief: (actor) => listEveningDrafts(pool, authority, actor),
     draft: (actor, id, runId) => downloadDraft(workerDeps, actor, id, runId),
     tickSchedule: () => admitStandingSlots(workerDeps),

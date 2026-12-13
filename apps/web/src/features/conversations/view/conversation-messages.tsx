@@ -193,18 +193,20 @@ function ReplyActions({
   run,
   facts,
   feedback = false,
+  children,
 }: {
   text: string;
   run?: ReplyRun | null;
   facts?: ReplyFacts;
   feedback?: boolean;
+  children?: ReactNode;
 }) {
   const goal = facts?.goal_result;
   const usage = facts?.usage;
   const tokens = usage?.tokens;
   const completed = goal?.outcomes.filter((outcome) => outcome.status === 'achieved').length;
   return (
-    <div className={`flex items-center gap-1${feedback ? ' along-feedback' : ''}`}>
+    <div className={`flex flex-wrap items-center gap-1${feedback ? ' along-feedback' : ''}`}>
       <CopyReplyButton text={text} />
       {run ? (
         <Tooltip>
@@ -267,6 +269,7 @@ function ReplyActions({
           </Tooltip.Content>
         </Tooltip>
       ) : null}
+      {children}
     </div>
   );
 }
@@ -368,15 +371,16 @@ export const MessageRow = memo(function MessageRow({
           avatar={botAvatar}
           receipt={receipt}
           actions={
-            <>
-              <ReplyActions text={message.content} run={run} facts={facts} />
-              {standingConversationId && message.content.trim() ? (
+            <ReplyActions text={message.content} run={run} facts={facts}>
+              {standingConversationId &&
+              (message.reply_run_id || message.source_run_id) &&
+              message.content.trim() ? (
                 <ReplyStandingTaskAction
                   conversationId={standingConversationId}
                   messageId={message.message_id}
                 />
               ) : null}
-            </>
+            </ReplyActions>
           }
         >
           <AssistantMarkdown text={message.content} />
