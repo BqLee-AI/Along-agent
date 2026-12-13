@@ -1,0 +1,145 @@
+import { useEffect, useReducer, useRef, useState } from 'react';
+import type {
+  StandingDefinition,
+  StandingOptions,
+  StandingPrefill,
+  StandingTask,
+} from '../model/standing-task';
+
+type Resource<T> = { value: T | null; loading: boolean; error: unknown };
+
+/** Keep the last successful read usable while refreshing; a failed read isn't an empty list. */
+export function useStandingResource<T>(load: (signal: AbortSignal) => Promise<T>) {
+  const [revision, reload] = useReducer((value: number) => value + 1, 0);
+  const [resource, setResource] = useState<Resource<T>>({
+    value: null,
+    loading: true,
+    error: null,
+  });
+  useEffect(() => {
+    const request = new AbortController();
+    setResource((state) => ({ ...state, loading: true, error: null }));
+    load(request.signal).then(
+      (value) => {
+        if (!request.signal.aborted) setResource({ value, loading: false, error: null });
+      },
+      (error: unknown) => {
+        if (!request.signal.aborted) setResource((state) => ({ ...state, loading: false, error }));
+      },
+    );
+    return () => request.abort();
+  }, [load, revision]);
+  return { ...resource, reload };
+}
+
+/** The request id belongs to the unchanged user intent, not to a transport attempt. */
+export function useStandingWrite() {
+  const ids = useRef(new Map<string, string>());
+  const inFlight = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  function reset() {
+    ids.current.clear();
+    setError(null);
+  }
+  async function submit<T>(intent: string, send: (requestId: string) => Promise<T>) {
+    if (inFlight.current) return { ok: false } as const;
+    const requestId = ids.current.get(intent) ?? crypto.randomUUID();
+    ids.current.set(intent, requestId);
+    inFlight.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      const value = await send(requestId);
+      ids.current.delete(intent);
+      return { ok: true, value } as const;
+    } catch (error) {
+      setError(error);
+      return { ok: false } as const;
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+  return { busy, error, reset, submit };
+}
+
+export type StandingDraft = Omit<StandingDefinition, 'destination'>;
+
+export function initialDraft(
+  options: StandingOptions,
+  task?: StandingTask,
+  prefill?: StandingPrefill,
+): StandingDraft {
+  if (task) {
+    const {
+      title,
+      botId,
+      scope,
+      output,
+      sources,
+      cadence,
+      timezone,
+      fold,
+      delivery,
+      deliverOnlyOnChange,
+    } = task;
+    return {
+      title,
+      botId,
+      scope,
+      output,
+      sources,
+      cadence,
+      timezone,
+      fold,
+      delivery,
+      deliverOnlyOnChange,
+    };
+  }
+  return {
+    title: '',
+    botId: prefill?.botId ?? '',
+    scope: prefill?.scope ?? '',
+    output: prefill?.output ?? '',
+    sources: prefill?.sources ?? [],
+    cadence: { frequency: 'daily', time: '' },
+    timezone: options.timezone ?? '',
+    fold: 'none',
+    delivery: 'conversation',
+    deliverOnlyOnChange: true,
+  };
+}
+
+export function sourceKey(source: StandingDefinition['sources'][number]) {
+  return `${source.kind}:${source.id}`;
+}
+
+export function createDefinition(
+  draft: StandingDraft,
+  options: StandingOptions,
+): StandingDefinition | string {
+  const { title, scope, output } = draft;
+  if (!title.trim() || !scope.trim() || !output.trim())
+    return '请填写常事名称、适用范围和期望产出。';
+  if (!options.bots.some((bot) => bot.id === draft.botId)) return '请选择当前可用的负责 Bot。';
+  if (draft.sources.length < 1 || draft.sources.length > 12) return '请选择 1–12 项可用来源。';
+  const allowed = new Set(options.sources.map(sourceKey));
+  if (draft.sources.some((source) => !allowed.has(sourceKey(source))))
+    return '请移除不再可用的来源，并重新确认范围。';
+  if (!options.timezones.length) return '时区规则库暂不可用，现在无法排期。';
+  if (!draft.timezone || !options.timezones.includes(draft.timezone))
+    return '请选择规则库支持的时区；不会使用设备时区代替。';
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(draft.cadence.time))
+    return '请指定明确的 24 小时时刻（HH:mm）。';
+  if (!options.destination) return '没有可用的模型目的地，请先设定当前模型。';
+  if (draft.delivery === 'wechat' && !options.wechatAvailable)
+    return '仅可投递到本人当前符合资格的微信绑定。';
+  return {
+    ...draft,
+    title: title.trim(),
+    scope: scope.trim(),
+    output: output.trim(),
+    destination: options.destination,
+  };
+}

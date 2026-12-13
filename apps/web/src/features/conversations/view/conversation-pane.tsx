@@ -203,6 +203,9 @@ function OrdinaryConversation({
               <ConversationReplies
                 task={task}
                 replyRuns={replyRuns}
+                standingConversationId={
+                  readOnly ? undefined : (selected?.conversationId ?? conversationId)
+                }
                 botId={bot.id}
                 botAvatar={bot.config.avatar}
                 userAvatar={userAvatar}

@@ -33,4 +33,9 @@ export { measureSdkContext, serializeSdkRequest } from './inference/sdk-context.
 export { testProviderConnection, testProvider } from './outbound/probe.js';
 export { OutboundError } from './outbound/outbound.js';
 export { credentialKey, decryptCredential, encryptCredential } from './configuration/crypto.js';
-export { requestAccountInference, type AccountInferenceBinding } from './account-inference.js';
+export {
+  requestAccountInference,
+  requestDeferredAccountInference,
+  type AccountInferenceBinding,
+} from './account-inference.js';
+export { readModelGrantRevision } from './grant-revision.js';

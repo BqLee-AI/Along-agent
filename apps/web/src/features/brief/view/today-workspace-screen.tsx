@@ -7,6 +7,7 @@ import { loadTodayWorkspace } from '../model/brief-server';
 import { BriefSections } from './brief-sections';
 import { BriefLoading } from './today-workspace-loading-screen';
 import { ProactiveBrief } from '@/features/proactive-service/view/proactive-brief';
+import { StandingEveningBrief } from '@/features/standing-tasks/view/standing-evening-brief';
 
 export function TodayWorkspaceScreen({ query }: { query: PageQuery }) {
   const workspace = loadTodayWorkspace(query);
@@ -29,6 +30,7 @@ export function TodayWorkspaceScreen({ query }: { query: PageQuery }) {
           <BriefSections workspace={workspace} />
         </Suspense>
       </section>
+      <StandingEveningBrief />
       <ProactiveBrief />
     </div>
   );

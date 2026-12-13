@@ -2,8 +2,10 @@ import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { withTransaction } from '../../../db/transaction.js';
 import { activeOwnerIds, lockViewerAccess, readViewerAccess } from '../../identity/public.js';
+import { documentAtPath } from './document-path.js';
 import { digest, FeishuError, loadConfig, type FeishuConfig, type Purpose } from './feishu.js';
 import { LocalAccessChanged, type LearningGrants } from './grant-store.js';
+import { retireDocumentPermission } from './retire-permission.js';
 import {
   calendarWindow,
   eventVersion,
@@ -31,6 +33,7 @@ export interface LearningEvidenceAccess {
     ownerId: string,
     ref: EvidenceRef,
     signal?: AbortSignal,
+    authorize?: () => Promise<void>,
   ): Promise<EvidenceEligibility>;
   eligibleLocalEvidence?<T extends EvidenceRef>(
     client: PoolClient,
@@ -88,7 +91,7 @@ export function eligibleLocalOfficeEvidence<T extends EvidenceRef>(
   return verifyLocalWithApp(client, ownerId, refs, loadConfig()?.appId);
 }
 
-async function lockLocalGrants(client: PoolClient, ownerId: string): Promise<boolean> {
+export async function lockLocalGrants(client: PoolClient, ownerId: string): Promise<boolean> {
   if (!(await lockViewerAccess(client, ownerId, null))) return false;
   // A share lock on existing rows alone cannot serialize a first connection.
   // OAuth publication takes the exclusive form before taking grant row locks.
@@ -177,6 +180,7 @@ export function evidence(
     ownerId: string,
     row: StoredEvidence,
     signal?: AbortSignal,
+    authorize?: () => Promise<void>,
   ): Promise<EvidenceEligibility> {
     signal?.throwIfAborted();
     if (!bindings || !remote) return 'unavailable';
@@ -187,12 +191,24 @@ export function evidence(
       version: row.version,
       permissionVersion: row.permission_version,
     };
+    // Preserve caller authorization errors rather than mistaking a stop for a provider outage.
+    let authorizationFailed = false;
+    const check = async () => {
+      try {
+        await authorize?.();
+      } catch (error) {
+        authorizationFailed = true;
+        throw error;
+      }
+    };
     const scoped = remote.withGuard(async () => {
       signal?.throwIfAborted();
+      await check();
       await requireRoot(pool, ownerId, row.root_id, row.grant_revision);
       signal?.throwIfAborted();
     }, signal);
     try {
+      await check();
       const allowed = await bindings.use(
         ownerId,
         row.kind === 'calendar' ? 'calendar' : 'documents',
@@ -217,36 +233,17 @@ export function evidence(
                 eventVersion(item) === row.version,
             );
           }
-          let parent: string | undefined;
-          let object: string | undefined;
-          // The exact permission path from the scan is verified live. Direct read
-          // alone would still succeed for a document moved outside the selected root.
-          let pageBudget = 80;
-          for (const component of row.path) {
-            const seen = new Set<string>();
-            let page: string | undefined;
-            let match;
-            for (;;) {
-              if (pageBudget-- === 0) throw new FeishuError('too_large');
-              const result = await scoped.page(
-                token,
-                row.kind,
-                row.root_remote_id,
-                parent,
-                page,
-                '50',
-              );
-              match = result.items.find((entry) => entry.id === component);
-              if (match || !result.next) break;
-              if (seen.has(result.next)) throw new FeishuError('temporary_failure');
-              seen.add(result.next);
-              page = result.next;
-            }
-            if (!match || (component !== row.remote_id && !match.descend)) return false;
-            parent = component;
-            if (component === row.remote_id && match.format === 'docx') object = match.object;
+          if (row.path.at(-1) !== row.remote_id) return false;
+          const object = await documentAtPath(
+            scoped,
+            token,
+            { kind: row.kind, remoteId: row.root_remote_id },
+            row.path,
+          );
+          if (!object || `feishu-docx:${object}` !== row.source_id) {
+            if (authorize) throw new FeishuError('permission_denied');
+            return false;
           }
-          if (!object || `feishu-docx:${object}` !== row.source_id) return false;
           const revision = await scoped.revision(token, object);
           return revision.version === row.version && revision.title === row.title;
         },
@@ -257,13 +254,28 @@ export function evidence(
         (await readViewerAccess(client, ownerId, null)) ? 'eligible' : 'ineligible',
       );
     } catch (error) {
-      signal?.throwIfAborted();
+      if (authorizationFailed) throw error;
+      if (signal?.aborted && !authorize) signal.throwIfAborted();
+      if (
+        authorize &&
+        row.kind !== 'calendar' &&
+        error instanceof FeishuError &&
+        (error.reason === 'permission_denied' || error.reason === 'not_found')
+      )
+        await retireDocumentPermission(
+          pool,
+          ownerId,
+          row.grant_revision,
+          row.root_id,
+          row.permission_version,
+        );
       if (
         error instanceof LocalAccessChanged ||
         (error instanceof FeishuError &&
-          ['permission_denied', 'not_found', 'reconnect', 'missing_scope', 'too_large'].includes(
+          (['permission_denied', 'not_found', 'reconnect', 'missing_scope'].includes(
             error.reason,
-          ))
+          ) ||
+            (!authorize && error.reason === 'too_large')))
       )
         return 'ineligible';
       return 'unavailable';
@@ -314,10 +326,10 @@ export function evidence(
       }
       return [...results.values()];
     },
-    async verifyEvidence(ownerId, ref, signal) {
+    async verifyEvidence(ownerId, ref, signal, authorize) {
       signal?.throwIfAborted();
       const row = await findEvidence(ownerId, ref);
-      return row ? verify(ownerId, row, signal) : 'ineligible';
+      return row ? verify(ownerId, row, signal, authorize) : 'ineligible';
     },
     async verifyLocalEvidence(client, ownerId, refs) {
       return (

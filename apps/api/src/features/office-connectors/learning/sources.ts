@@ -202,7 +202,13 @@ export interface LearningSources {
     pageSize?: string,
   ): Promise<{ items: Entry[]; next: string | null }>;
   primary(token: string): Promise<Candidate>;
-  calendar(token: string, calendarId: string, start: number, end: number): Promise<Entry[]>;
+  calendar(
+    token: string,
+    calendarId: string,
+    start: number,
+    end: number,
+    requireComplete?: boolean,
+  ): Promise<Entry[]>;
   revision(token: string, document: string): Promise<{ version: string; title: string }>;
   blocks(token: string, document: string): Promise<Paragraph[]>;
   documentLink(token: string, entry: Entry, kind: 'wiki' | 'drive'): Promise<string | null>;
@@ -323,14 +329,27 @@ export function sources(
       if (!result) throw new FeishuError('permission_denied');
       return { id: result.calendar_id, title: result.summary || '飞书主日历' };
     },
-    async calendar(token: string, calendarId: string, start: number, end: number) {
+    async calendar(
+      token: string,
+      calendarId: string,
+      start: number,
+      end: number,
+      requireComplete = false,
+    ) {
       const data = await api(
         token,
         `calendar/v4/calendars/${encodeURIComponent(calendarId)}/events/instance_view`,
-        z.object({ items: z.array(eventSchema).optional() }),
+        z.object({ items: z.array(eventSchema).optional(), has_more: z.boolean().optional() }),
         { start_time: String(Math.floor(start / 1_000)), end_time: String(Math.ceil(end / 1_000)) },
       );
-      return (data.items ?? []).flatMap((event) => eventEntry(event) ?? []);
+      if (requireComplete && (!data.items || data.has_more))
+        throw new FeishuError('temporary_failure');
+      return (data.items ?? []).flatMap((event) => {
+        if (event.status === 'cancelled' || event.self_rsvp_status === 'decline') return [];
+        const entry = eventEntry(event);
+        if (!entry && requireComplete) throw new FeishuError('temporary_failure');
+        return entry ?? [];
+      });
     },
     async revision(token: string, document: string) {
       const result = await api(

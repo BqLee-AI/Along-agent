@@ -1,0 +1,773 @@
+{
+  "version": "0068",
+  "tables": [
+    "standing_task_deliveries",
+    "standing_task_drafts",
+    "standing_task_handoffs",
+    "standing_task_receipts",
+    "standing_task_results",
+    "standing_task_runs",
+    "standing_tasks"
+  ],
+  "columns": [
+    {
+      "name": "grant_revision",
+      "type": "uuid",
+      "table": "model_provider_models",
+      "default": "gen_random_uuid()",
+      "required": true
+    },
+    {
+      "name": "owner_id",
+      "type": "uuid",
+      "table": "standing_task_deliveries",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "run_id",
+      "type": "uuid",
+      "table": "standing_task_deliveries",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "channel",
+      "type": "text",
+      "table": "standing_task_deliveries",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "status",
+      "type": "text",
+      "table": "standing_task_deliveries",
+      "default": "'pending'::text",
+      "required": true
+    },
+    {
+      "name": "due_at",
+      "type": "timestamptz",
+      "table": "standing_task_deliveries",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "permitted_at",
+      "type": "timestamptz",
+      "table": "standing_task_deliveries",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "reason",
+      "type": "text",
+      "table": "standing_task_deliveries",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "conversation_id",
+      "type": "uuid",
+      "table": "standing_task_deliveries",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "owner_id",
+      "type": "uuid",
+      "table": "standing_task_drafts",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "run_id",
+      "type": "uuid",
+      "table": "standing_task_drafts",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "content",
+      "type": "bytea",
+      "table": "standing_task_drafts",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "digest",
+      "type": "bytea",
+      "table": "standing_task_drafts",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "authority",
+      "type": "jsonb",
+      "table": "standing_task_drafts",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "proof",
+      "type": "jsonb",
+      "table": "standing_task_drafts",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "owner_id",
+      "type": "uuid",
+      "table": "standing_task_handoffs",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "run_id",
+      "type": "uuid",
+      "table": "standing_task_handoffs",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "started_at",
+      "type": "timestamptz",
+      "table": "standing_task_handoffs",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "lease_until",
+      "type": "timestamptz",
+      "table": "standing_task_handoffs",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "owner_id",
+      "type": "uuid",
+      "table": "standing_task_receipts",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "request_id",
+      "type": "uuid",
+      "table": "standing_task_receipts",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "request_hash",
+      "type": "bytea",
+      "table": "standing_task_receipts",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "response",
+      "type": "jsonb",
+      "table": "standing_task_receipts",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "owner_id",
+      "type": "uuid",
+      "table": "standing_task_results",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "run_id",
+      "type": "uuid",
+      "table": "standing_task_results",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "status",
+      "type": "text",
+      "table": "standing_task_results",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "reason",
+      "type": "text",
+      "table": "standing_task_results",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "basis",
+      "type": "bytea",
+      "table": "standing_task_results",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "recorded_at",
+      "type": "timestamptz",
+      "table": "standing_task_results",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "owner_id",
+      "type": "uuid",
+      "table": "standing_task_runs",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "id",
+      "type": "uuid",
+      "table": "standing_task_runs",
+      "default": "gen_random_uuid()",
+      "required": true
+    },
+    {
+      "name": "standing_task_id",
+      "type": "uuid",
+      "table": "standing_task_runs",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "revision",
+      "type": "int4",
+      "table": "standing_task_runs",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "generation",
+      "type": "int4",
+      "table": "standing_task_runs",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "trigger_kind",
+      "type": "text",
+      "table": "standing_task_runs",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "slot_at",
+      "type": "timestamptz",
+      "table": "standing_task_runs",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "slot_end",
+      "type": "timestamptz",
+      "table": "standing_task_runs",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "created_at",
+      "type": "timestamptz",
+      "table": "standing_task_runs",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "owner_id",
+      "type": "uuid",
+      "table": "standing_tasks",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "id",
+      "type": "uuid",
+      "table": "standing_tasks",
+      "default": "gen_random_uuid()",
+      "required": true
+    },
+    {
+      "name": "revision",
+      "type": "int4",
+      "table": "standing_tasks",
+      "default": "1",
+      "required": true
+    },
+    {
+      "name": "generation",
+      "type": "int4",
+      "table": "standing_tasks",
+      "default": "1",
+      "required": true
+    },
+    {
+      "name": "status",
+      "type": "text",
+      "table": "standing_tasks",
+      "default": "'active'::text",
+      "required": true
+    },
+    {
+      "name": "definition",
+      "type": "jsonb",
+      "table": "standing_tasks",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "authority",
+      "type": "jsonb",
+      "table": "standing_tasks",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "deliver_only_on_change",
+      "type": "bool",
+      "table": "standing_tasks",
+      "default": "true",
+      "required": true
+    },
+    {
+      "name": "next_fire_at",
+      "type": "timestamptz",
+      "table": "standing_tasks",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "next_slot",
+      "type": "jsonb",
+      "table": "standing_tasks",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "schedule_error",
+      "type": "jsonb",
+      "table": "standing_tasks",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "conversation_id",
+      "type": "uuid",
+      "table": "standing_tasks",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "created_at",
+      "type": "timestamptz",
+      "table": "standing_tasks",
+      "default": "clock_timestamp()",
+      "required": true
+    }
+  ],
+  "constraints": [
+    {
+      "table": "standing_task_deliveries",
+      "name": "standing_task_deliveries_channel_check",
+      "type": "c",
+      "columns": ["channel"],
+      "expression": "(channel = ANY (ARRAY['conversation'::text, 'brief'::text, 'wechat'::text]))"
+    },
+    {
+      "table": "standing_task_deliveries",
+      "name": "standing_task_deliveries_check",
+      "type": "c",
+      "columns": ["status", "permitted_at", "channel"],
+      "expression": "(((status = ANY (ARRAY['sending'::text, 'accepted'::text, 'unknown'::text])) = (permitted_at IS NOT NULL)) OR ((channel = 'wechat'::text) AND (status = 'failed'::text)))"
+    },
+    {
+      "table": "standing_task_deliveries",
+      "name": "standing_task_deliveries_check1",
+      "type": "c",
+      "columns": ["channel", "status"],
+      "expression": "((channel = 'wechat'::text) OR (status <> ALL (ARRAY['sending'::text, 'accepted'::text, 'unknown'::text])))"
+    },
+    {
+      "table": "standing_task_deliveries",
+      "name": "standing_task_deliveries_check2",
+      "type": "c",
+      "columns": ["conversation_id", "channel", "status"],
+      "expression": "((conversation_id IS NOT NULL) = ((channel = 'conversation'::text) AND (status = 'recorded'::text)))"
+    },
+    {
+      "table": "standing_task_deliveries",
+      "name": "standing_task_deliveries_owner_id_run_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "run_id"],
+      "target": "standing_task_drafts",
+      "target_columns": ["owner_id", "run_id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "standing_task_deliveries",
+      "name": "standing_task_deliveries_pkey",
+      "type": "p",
+      "columns": ["owner_id", "run_id"]
+    },
+    {
+      "table": "standing_task_deliveries",
+      "name": "standing_task_deliveries_status_check",
+      "type": "c",
+      "columns": ["status"],
+      "expression": "(status = ANY (ARRAY['pending'::text, 'sending'::text, 'accepted'::text, 'failed'::text, 'unknown'::text, 'skipped'::text, 'recorded'::text]))"
+    },
+    {
+      "table": "standing_task_drafts",
+      "name": "standing_task_drafts_authority_check",
+      "type": "c",
+      "columns": ["authority"],
+      "expression": "(jsonb_typeof(authority) = 'object'::text)"
+    },
+    {
+      "table": "standing_task_drafts",
+      "name": "standing_task_drafts_content_check",
+      "type": "c",
+      "columns": ["content"],
+      "expression": "((octet_length(content) >= 1) AND (octet_length(content) <= 65536))"
+    },
+    {
+      "table": "standing_task_drafts",
+      "name": "standing_task_drafts_digest_check",
+      "type": "c",
+      "columns": ["digest"],
+      "expression": "(octet_length(digest) = 32)"
+    },
+    {
+      "table": "standing_task_drafts",
+      "name": "standing_task_drafts_owner_id_run_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "run_id"],
+      "target": "standing_task_results",
+      "target_columns": ["owner_id", "run_id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "standing_task_drafts",
+      "name": "standing_task_drafts_pkey",
+      "type": "p",
+      "columns": ["owner_id", "run_id"]
+    },
+    {
+      "table": "standing_task_drafts",
+      "name": "standing_task_drafts_proof_check",
+      "type": "c",
+      "columns": ["proof"],
+      "expression": "(jsonb_typeof(proof) = 'object'::text)"
+    },
+    {
+      "table": "standing_task_handoffs",
+      "name": "standing_task_handoffs_check",
+      "type": "c",
+      "columns": ["lease_until", "started_at"],
+      "expression": "(lease_until > started_at)"
+    },
+    {
+      "table": "standing_task_handoffs",
+      "name": "standing_task_handoffs_owner_id_run_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "run_id"],
+      "target": "standing_task_runs",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "standing_task_handoffs",
+      "name": "standing_task_handoffs_pkey",
+      "type": "p",
+      "columns": ["owner_id", "run_id"]
+    },
+    {
+      "table": "standing_task_receipts",
+      "name": "standing_task_receipts_owner_id_fkey",
+      "type": "f",
+      "columns": ["owner_id"],
+      "target": "users",
+      "target_columns": ["id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "standing_task_receipts",
+      "name": "standing_task_receipts_pkey",
+      "type": "p",
+      "columns": ["owner_id", "request_id"]
+    },
+    {
+      "table": "standing_task_receipts",
+      "name": "standing_task_receipts_request_hash_check",
+      "type": "c",
+      "columns": ["request_hash"],
+      "expression": "(octet_length(request_hash) = 32)"
+    },
+    {
+      "table": "standing_task_receipts",
+      "name": "standing_task_receipts_response_check",
+      "type": "c",
+      "columns": ["response"],
+      "expression": "(jsonb_typeof(response) = 'object'::text)"
+    },
+    {
+      "table": "standing_task_results",
+      "name": "standing_task_results_basis_check",
+      "type": "c",
+      "columns": ["basis"],
+      "expression": "(octet_length(basis) = 32)"
+    },
+    {
+      "table": "standing_task_results",
+      "name": "standing_task_results_check",
+      "type": "c",
+      "columns": ["status", "basis"],
+      "expression": "((status = ANY (ARRAY['silent'::text, 'draft'::text])) = (basis IS NOT NULL))"
+    },
+    {
+      "table": "standing_task_results",
+      "name": "standing_task_results_check1",
+      "type": "c",
+      "columns": ["basis", "reason"],
+      "expression": "((basis IS NOT NULL) = (reason IS NULL))"
+    },
+    {
+      "table": "standing_task_results",
+      "name": "standing_task_results_owner_id_run_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "run_id"],
+      "target": "standing_task_runs",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "standing_task_results",
+      "name": "standing_task_results_pkey",
+      "type": "p",
+      "columns": ["owner_id", "run_id"]
+    },
+    {
+      "table": "standing_task_results",
+      "name": "standing_task_results_status_check",
+      "type": "c",
+      "columns": ["status"],
+      "expression": "(status = ANY (ARRAY['silent'::text, 'draft'::text, 'blocked'::text, 'budget'::text, 'failed'::text, 'interrupted'::text, 'missed'::text]))"
+    },
+    {
+      "table": "standing_task_runs",
+      "name": "standing_task_runs_check",
+      "type": "c",
+      "columns": ["generation", "revision"],
+      "expression": "(generation >= revision)"
+    },
+    {
+      "table": "standing_task_runs",
+      "name": "standing_task_runs_check1",
+      "type": "c",
+      "columns": ["trigger_kind", "slot_at"],
+      "expression": "((trigger_kind = 'scheduled'::text) = (slot_at IS NOT NULL))"
+    },
+    {
+      "table": "standing_task_runs",
+      "name": "standing_task_runs_check2",
+      "type": "c",
+      "columns": ["slot_at", "slot_end"],
+      "expression": "((slot_at IS NULL) OR (slot_end > slot_at))"
+    },
+    {
+      "table": "standing_task_runs",
+      "name": "standing_task_runs_owner_id_standing_task_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "standing_task_id"],
+      "target": "standing_tasks",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "standing_task_runs",
+      "name": "standing_task_runs_pkey",
+      "type": "p",
+      "columns": ["owner_id", "id"]
+    },
+    {
+      "table": "standing_task_runs",
+      "name": "standing_task_runs_revision_check",
+      "type": "c",
+      "columns": ["revision"],
+      "expression": "(revision > 0)"
+    },
+    {
+      "table": "standing_task_runs",
+      "name": "standing_task_runs_standing_task_id_slot_at_key",
+      "type": "u",
+      "columns": ["standing_task_id", "slot_at"]
+    },
+    {
+      "table": "standing_task_runs",
+      "name": "standing_task_runs_trigger_kind_check",
+      "type": "c",
+      "columns": ["trigger_kind"],
+      "expression": "(trigger_kind = ANY (ARRAY['scheduled'::text, 'trial'::text]))"
+    },
+    {
+      "table": "standing_tasks",
+      "name": "standing_tasks_authority_check",
+      "type": "c",
+      "columns": ["authority"],
+      "expression": "(jsonb_typeof(authority) = 'object'::text)"
+    },
+    {
+      "table": "standing_tasks",
+      "name": "standing_tasks_check",
+      "type": "c",
+      "columns": ["generation", "revision"],
+      "expression": "(generation >= revision)"
+    },
+    {
+      "table": "standing_tasks",
+      "name": "standing_tasks_check1",
+      "type": "c",
+      "columns": ["next_fire_at", "next_slot"],
+      "expression": "((next_fire_at IS NULL) = (next_slot IS NULL))"
+    },
+    {
+      "table": "standing_tasks",
+      "name": "standing_tasks_check2",
+      "type": "c",
+      "columns": ["next_fire_at", "schedule_error", "status"],
+      "expression": "(num_nonnulls(next_fire_at, schedule_error) =\nCASE\n    WHEN (status = 'active'::text) THEN 1\n    ELSE 0\nEND)"
+    },
+    {
+      "table": "standing_tasks",
+      "name": "standing_tasks_definition_check",
+      "type": "c",
+      "columns": ["definition"],
+      "expression": "(jsonb_typeof(definition) = 'object'::text)"
+    },
+    {
+      "table": "standing_tasks",
+      "name": "standing_tasks_id_key",
+      "type": "u",
+      "columns": ["id"]
+    },
+    {
+      "table": "standing_tasks",
+      "name": "standing_tasks_owner_id_fkey",
+      "type": "f",
+      "columns": ["owner_id"],
+      "target": "users",
+      "target_columns": ["id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "standing_tasks",
+      "name": "standing_tasks_pkey",
+      "type": "p",
+      "columns": ["owner_id", "id"]
+    },
+    {
+      "table": "standing_tasks",
+      "name": "standing_tasks_revision_check",
+      "type": "c",
+      "columns": ["revision"],
+      "expression": "(revision > 0)"
+    },
+    {
+      "table": "standing_tasks",
+      "name": "standing_tasks_status_check",
+      "type": "c",
+      "columns": ["status"],
+      "expression": "(status = ANY (ARRAY['active'::text, 'paused'::text, 'stopped'::text]))"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "standing_task_deliveries",
+      "name": "standing_task_deliveries_due_idx",
+      "unique": false,
+      "plain": true,
+      "method": "btree",
+      "options": [0, 0],
+      "predicate": "(status = 'pending'::text)",
+      "keys": ["due_at", "run_id"]
+    },
+    {
+      "table": "standing_task_runs",
+      "name": "standing_task_runs_history_idx",
+      "unique": false,
+      "plain": true,
+      "method": "btree",
+      "options": [0, 0, 3, 3],
+      "predicate": null,
+      "keys": ["owner_id", "standing_task_id", "created_at", "id"]
+    },
+    {
+      "table": "standing_tasks",
+      "name": "standing_tasks_due_idx",
+      "unique": false,
+      "plain": true,
+      "method": "btree",
+      "options": [0, 0],
+      "predicate": "(next_fire_at IS NOT NULL)",
+      "keys": ["next_fire_at", "id"]
+    }
+  ],
+  "functions": [
+    {
+      "name": "standing_task_history_append_only",
+      "arguments": "",
+      "volatility": "v",
+      "strict": false,
+      "result": "trigger"
+    }
+  ],
+  "triggers": [
+    {
+      "table": "standing_task_drafts",
+      "name": "standing_task_drafts_append_only",
+      "type": 27,
+      "function": "standing_task_history_append_only"
+    },
+    {
+      "table": "standing_task_handoffs",
+      "name": "standing_task_handoffs_append_only",
+      "type": 27,
+      "function": "standing_task_history_append_only"
+    },
+    {
+      "table": "standing_task_receipts",
+      "name": "standing_task_receipts_append_only",
+      "type": 27,
+      "function": "standing_task_history_append_only"
+    },
+    {
+      "table": "standing_task_results",
+      "name": "standing_task_results_append_only",
+      "type": 27,
+      "function": "standing_task_history_append_only"
+    },
+    {
+      "table": "standing_task_runs",
+      "name": "standing_task_runs_append_only",
+      "type": 27,
+      "function": "standing_task_history_append_only"
+    }
+  ]
+}

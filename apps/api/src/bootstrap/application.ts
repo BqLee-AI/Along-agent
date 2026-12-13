@@ -12,6 +12,7 @@ import { conversationMemorySources } from '../features/conversations/public.js';
 import { createInvitedAccountService } from '../features/identity/public.js';
 import { createMemoryService, runAccountMemoryLearning } from '../features/memory/public.js';
 import { createProactiveService } from '../features/proactive-service/public.js';
+import { createStandingTasksService } from '../features/standing-tasks/public.js';
 import { createOfficeLearning } from '../features/office-connectors/public.js';
 import { startAccountWork } from '../worker/account-work.js';
 import { createUserModelTransport } from '../features/model-providers/public.js';
@@ -68,6 +69,10 @@ export async function startApplication(): Promise<Application> {
     const proactiveService = pool
       ? createProactiveService(pool, officeLearning, { time: timeContext })
       : undefined;
+    const standingTasks =
+      pool && officeLearning
+        ? createStandingTasksService(pool, { time: timeContext, office: officeLearning })
+        : undefined;
     driver = pool ? createRunDriver(pool) : undefined;
     const runtime = {
       pool,
@@ -100,6 +105,7 @@ export async function startApplication(): Promise<Application> {
         readinessPool,
         officeLearning,
         proactiveService,
+        standingTasks,
         routing: createRoutingRuntime(),
         ...(pool
           ? {
@@ -137,6 +143,13 @@ export async function startApplication(): Promise<Application> {
           },
           ...(proactiveService
             ? [{ name: 'proactive-service', run: () => proactiveService.tick() }]
+            : []),
+          ...(standingTasks
+            ? [
+                { name: 'standing-task-schedule', run: () => standingTasks.tickSchedule() },
+                { name: 'standing-tasks', run: () => standingTasks.tick() },
+                { name: 'standing-task-delivery', run: () => standingTasks.tickDelivery() },
+              ]
             : []),
         ]);
         // The first conversation is already visible to its owner. A short queue

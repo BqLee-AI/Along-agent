@@ -28,6 +28,10 @@ export interface AccountInferenceInput {
   authorize: (client: PoolClient) => Promise<void>;
   signal?: AbortSignal;
 }
+type DeferredAccountInferenceInput = Omit<AccountInferenceInput, 'material'> & {
+  maxMaterialBytes: number;
+  prepare: () => Promise<string>;
+};
 
 // Shared by all background features, independent of any chat Run. Unknown usage retains
 // the full reservation so a crash or a stream that loses its last frame cannot buy free retries.
@@ -38,7 +42,7 @@ const OUTPUT_LIMIT = 2048;
 const SERVICE_OUTPUT_LIMIT = 4096;
 
 function backgroundReasoningEffort(
-  input: AccountInferenceInput,
+  input: Pick<AccountInferenceInput, 'binding' | 'purpose'>,
   baseUrl: string,
 ): 'none' | undefined {
   const origins = process.env.MODEL_PROVIDER_BACKGROUND_NO_REASONING_ORIGINS;
@@ -56,18 +60,41 @@ function backgroundReasoningEffort(
     return 'none';
 }
 
-export async function requestAccountInference(
+export function requestAccountInference(
   pool: Pool,
   input: AccountInferenceInput,
+  factory?: ModelTransportFactory,
+): Promise<string> {
+  return runAccountInference(pool, input, factory);
+}
+
+export function requestDeferredAccountInference(
+  pool: Pool,
+  input: DeferredAccountInferenceInput,
+  factory?: ModelTransportFactory,
+): Promise<string> {
+  return runAccountInference(pool, input, factory);
+}
+
+async function runAccountInference(
+  pool: Pool,
+  input: AccountInferenceInput | DeferredAccountInferenceInput,
   factory: ModelTransportFactory = createUserModelTransport,
 ): Promise<string> {
-  const { ownerId, binding, system, material } = input;
+  const { ownerId, binding, system } = input;
   const timeoutMs = input.purpose === 'service' ? 65_000 : 45_000;
   const signal = input.signal
     ? AbortSignal.any([input.signal, AbortSignal.timeout(timeoutMs)])
     : AbortSignal.timeout(timeoutMs);
-  const bytes = Buffer.byteLength(system) + Buffer.byteLength(material);
-  if (!material.trim() || bytes > 80 * 1024)
+  const materialLimit =
+    'prepare' in input ? input.maxMaterialBytes : Buffer.byteLength(input.material);
+  const bytes = Buffer.byteLength(system) + materialLimit;
+  if (
+    !Number.isSafeInteger(materialLimit) ||
+    materialLimit < 1 ||
+    bytes > 80 * 1024 ||
+    ('material' in input && !input.material.trim())
+  )
     throw validationError('background input size exceeds limit');
   const id = randomUUID();
   async function authorize(client: PoolClient) {
@@ -140,6 +167,12 @@ export async function requestAccountInference(
   let dispatched = false;
   let actual: number | null = null;
   try {
+    // A standing check must not touch private sources before it has won the
+    // shared account budget. Its bounded material reservation precedes all I/O.
+    const material = 'prepare' in input ? await input.prepare() : input.material;
+    signal.throwIfAborted();
+    if (!material.trim() || Buffer.byteLength(material) > materialLimit)
+      throw validationError('background input size exceeds limit');
     const { model } = await factory(config);
     const reasoningEffort = backgroundReasoningEffort(input, config.base_url);
     const stream = model(

@@ -14,6 +14,7 @@ export { validateRecallReceipt, saveRecallReceipt } from './recall/recall-receip
 export { loadMemorySemanticConfig } from './recall/semantic.js';
 export {
   enqueueLearningMessage,
+  readAccountInferenceGrant,
   readAccountMemoryBinding,
   type AccountMemoryRef,
 } from './account-store.js';
@@ -33,3 +34,10 @@ export {
   type SharedMemoryScope,
   type SharedMemoryStatus,
 } from './account-recall.js';
+export {
+  assertStandingMemory,
+  freezeStandingMemory,
+  readStandingMemory,
+  verifyStandingMemory,
+  type StandingMemoryRef,
+} from './standing-read.js';

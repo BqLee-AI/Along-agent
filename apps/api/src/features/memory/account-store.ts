@@ -78,13 +78,16 @@ export async function readSettings(client: PoolClient, ownerId: string): Promise
   return rows[0] ?? null;
 }
 
-export async function readAccountMemoryBinding(client: PoolClient, ownerId: string) {
+export async function readAccountInferenceGrant(client: PoolClient, ownerId: string) {
   if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) return null;
   await lockOwner(client, ownerId);
-  const binding = (await readSettings(client, ownerId))?.binding;
-  if (!binding) return null;
+  const settings = await readSettings(client, ownerId);
+  if (!settings?.binding || !settings.binding_epoch) return null;
+  const { binding } = settings;
   try {
-    return sameBinding(await resolveSelection(client, ownerId, binding), binding) ? binding : null;
+    return sameBinding(await resolveSelection(client, ownerId, binding), binding)
+      ? { binding, epoch: settings.binding_epoch }
+      : null;
   } catch (error) {
     if (
       error instanceof ApplicationError &&
@@ -93,6 +96,10 @@ export async function readAccountMemoryBinding(client: PoolClient, ownerId: stri
       return null;
     throw error;
   }
+}
+
+export async function readAccountMemoryBinding(client: PoolClient, ownerId: string) {
+  return (await readAccountInferenceGrant(client, ownerId))?.binding ?? null;
 }
 
 export function settingsView(settings: Settings | null) {

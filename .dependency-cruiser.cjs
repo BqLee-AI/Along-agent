@@ -41,6 +41,7 @@ const featureAdapters = exactPaths([
   'apps/api/src/features/office-connectors/tencent-docs/controller.ts',
   'apps/api/src/features/proactive-service/controller.ts',
   'apps/api/src/features/skills/controller.ts',
+  'apps/api/src/features/standing-tasks/controller.ts',
   'apps/api/src/features/tasks/controller.ts',
   'apps/api/src/features/workspaces/http/controller.ts',
 ]);
