@@ -13,6 +13,11 @@ import {
   rejectDocumentApproval,
 } from '../../src/agent/run/approvals/document-decision.js';
 import {
+  getApprovalDetail,
+  readApprovalActivity,
+  rejectApproval,
+} from '../../src/features/approvals/public.js';
+import {
   bindDocumentApprovalApply,
   createDocumentApproval,
   DocumentProposalOperationError,
@@ -42,7 +47,12 @@ import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
 import type { HarnessServices } from '../../src/agent/execution/contracts.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
-import { createIntegrationDatabase, databaseUrl, type IntegrationDatabase } from './setup.js';
+import {
+  createIntegrationDatabase,
+  databaseUrl,
+  seedApproval,
+  type IntegrationDatabase,
+} from './setup.js';
 import { configureTestModel, controlledModelDeps } from '../helpers/model-selection.js';
 
 const maybe = databaseUrl ? describe : describe.skip;
@@ -164,7 +174,7 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
         throw new Error('proposal was not accepted');
       return outcome.result.approval;
     }
-    return { ctx, root, input, propose };
+    return { actor, ctx, root, input, propose };
   }
   function confirmBody(receipt: DocumentApprovalReceipt, idempotency_key = randomUUID()) {
     return {
@@ -231,6 +241,95 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
       }),
       { status: 409 },
     );
+  });
+  it('projects actual decision times and keeps withdrawn workspace materials out of activity', async () => {
+    const { actor, propose } = await fresh();
+    const { userId: ownerId, sessionId } = actor;
+    const pendingReminder = await seedApproval(pool, { ownerId });
+    const rejectedReminder = await seedApproval(pool, { ownerId });
+    await pool.query(`UPDATE approvals SET created_at=$2 WHERE id=ANY($1::uuid[])`, [
+      [pendingReminder.id, rejectedReminder.id],
+      '2025-01-01T00:00:00Z',
+    ]);
+    const document = await propose();
+    await confirmDocumentApproval({ pool }, ownerId, document.approval_id, confirmBody(document));
+    await rejectApproval({ pool }, ownerId, rejectedReminder.id, { idempotency_key: randomUUID() });
+    const other = await seedSession(pool, {});
+    const privateReminder = await seedApproval(pool, { ownerId: other.userId });
+    const query = { ownerId, sessionId, limit: 30 };
+    const approvalFacts = async () => ({
+      reminders: (
+        await pool.query('SELECT * FROM approvals WHERE owner_id=$1 ORDER BY id', [ownerId])
+      ).rows,
+      documents: (
+        await pool.query('SELECT * FROM document_approvals WHERE owner_id=$1 ORDER BY id', [
+          ownerId,
+        ])
+      ).rows,
+      decisions: (
+        await pool.query(
+          'SELECT * FROM document_approval_decisions WHERE owner_id=$1 ORDER BY target_approval_id',
+          [ownerId],
+        )
+      ).rows,
+    });
+    const before = await approvalFacts();
+    const activity = await readApprovalActivity(pool, query);
+    const documentStep = activity.find(
+      (row) => row.id === `approval:document:${document.approval_id}`,
+    );
+    expect(documentStep).toMatchObject({
+      category: 'approval',
+      status: 'approved',
+      recordedAt: before.decisions[0]!.created_at.toISOString(),
+      href: expect.stringContaining(document.approval_id),
+    });
+    const rejectedFact = before.reminders.find((row) => row.id === rejectedReminder.id)!;
+    expect(activity).toContainEqual(
+      expect.objectContaining({
+        id: `approval:reminder:${rejectedReminder.id}`,
+        status: 'rejected',
+        recordedAt: rejectedFact.decided_at.toISOString(),
+        href: `/approvals/${rejectedReminder.id}`,
+      }),
+    );
+    expect(activity).toContainEqual(
+      expect.objectContaining({
+        id: `approval:reminder:${pendingReminder.id}`,
+        status: 'pending',
+        recordedAt: '2025-01-01T00:00:00.000Z',
+      }),
+    );
+    expect(activity.map((row) => row.recordedAt)).toEqual(
+      activity
+        .map((row) => row.recordedAt)
+        .toSorted()
+        .reverse(),
+    );
+    expect(await readApprovalActivity(pool, { ...query, limit: 1 })).toEqual(activity.slice(0, 1));
+    expect(JSON.stringify(activity)).not.toContain(privateReminder.id);
+    expect(
+      (await getApprovalDetail({ pool }, ownerId, pendingReminder.id)).detail.echo_text,
+    ).toContain('明天 9:20 喝水');
+    await expectApplicationRejection(
+      readApprovalActivity(pool, { ...query, sessionId: other.sessionId }),
+      { status: 401 },
+    );
+    await configureWorkspaceRegistry([]);
+    const withdrawn = await readApprovalActivity(pool, query);
+    const withdrawnDocument = withdrawn.find((row) => row.id === documentStep?.id);
+    expect(withdrawnDocument).toMatchObject({
+      status: 'approved',
+      recordedAt: documentStep?.recordedAt,
+    });
+    expect(withdrawnDocument?.href).toBeUndefined();
+    expect(withdrawnDocument?.detail).toBeUndefined();
+    for (const sensitive of ['memo.txt', 'document-test', document.preview.body]) {
+      expect(JSON.stringify(withdrawn)).not.toContain(sensitive);
+    }
+    expect(await approvalFacts()).toEqual(before);
+    await pool.query('UPDATE sessions SET revoked_at=now() WHERE id=$1', [sessionId]);
+    await expectApplicationRejection(readApprovalActivity(pool, query), { status: 401 });
   });
   it('freezes and confirms a full-content proposal against the accepted read without changing the file', async () => {
     const f = await fresh('\uFEFFold\r\n内容\n');

@@ -48,7 +48,7 @@ export function BriefSections({ workspace }: { workspace: TodayWorkspace }) {
               <RefreshCw className="size-4" aria-hidden="true" />
               刷新
             </Link>
-            <Link href="/activity" className={linkClass}>
+            <Link href="/activity" prefetch={false} className={linkClass}>
               <History className="size-4" aria-hidden="true" />
               活动记录
             </Link>
@@ -127,7 +127,7 @@ export function BriefSections({ workspace }: { workspace: TodayWorkspace }) {
           )}
         </section>
       ))}
-      <Link href="/activity" className={linkClass}>
+      <Link href="/activity" prefetch={false} className={linkClass}>
         已记录触发 <span className="font-semibold tabular-nums">{brief.summary.fired_count}</span>
       </Link>
     </div>

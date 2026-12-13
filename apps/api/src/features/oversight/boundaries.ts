@@ -1,0 +1,162 @@
+import type { Pool } from 'pg';
+import type { BoundaryItem, Oversight } from '@along/contracts';
+import { readMemoryBoundary } from '../memory/public.js';
+import { readOfficeBoundary } from '../office-connectors/public.js';
+import { readProactiveBoundary } from '../proactive-service/public.js';
+import {
+  readBackgroundModelDestination,
+  readBackgroundUsage,
+  type AccountInferenceBinding,
+} from '../model-providers/public.js';
+import { readActiveWechatBindingId } from '../news-briefings/public.js';
+import { readWorkspaceBoundary } from '../workspaces/public.js';
+import { readAvailable } from './timeline.js';
+
+const memoryEntry = '/memories';
+const proactiveEntry = '/memories?section=proactive';
+const officeStates: Readonly<Record<string, string>> = {
+  connected: '已连接',
+  disconnected: '未连接',
+  reconnect: '需要重新授权',
+  permission_denied: '授权不可用',
+  enabled: '已授权所选范围',
+  disabled: '未授权学习',
+};
+
+async function modelItem(
+  pool: Pool,
+  ownerId: string,
+  feature: BoundaryItem,
+  binding: AccountInferenceBinding | null,
+): Promise<BoundaryItem> {
+  if (!binding) return { ...feature, state: '未授权后台模型' };
+  const destination = await readBackgroundModelDestination(pool, ownerId, binding);
+  return {
+    ...feature,
+    state: destination
+      ? `${destination.provider} · ${destination.model} · ${destination.origin}`
+      : '原出站授权已不可用',
+  };
+}
+
+export async function readBoundaries(
+  pool: Pool,
+  ownerId: string,
+): Promise<Oversight['boundaries']> {
+  const [office, memory, proactive, workspace, wechat, usage] = await Promise.all([
+    readAvailable('办公连接与范围', () => readOfficeBoundary(pool, ownerId)),
+    readAvailable('记忆学习', () => readMemoryBoundary(pool, ownerId)),
+    readAvailable('主动服务', () => readProactiveBoundary(pool, ownerId)),
+    readAvailable('工作区登记', () => readWorkspaceBoundary(ownerId)),
+    readAvailable('微信连接', () => readActiveWechatBindingId(pool, ownerId)),
+    readAvailable('后台用量', () => readBackgroundUsage(pool, ownerId)),
+  ]);
+  const items: BoundaryItem[] = [];
+  const unavailable: string[] = [];
+  if (office) {
+    office.connections.forEach(({ label, state, href }, index) =>
+      items.push({
+        id: `office-connection-${index}`,
+        label,
+        state: officeStates[state] ?? '暂不可核验',
+        href,
+      }),
+    );
+    office.learning.forEach(({ label, state, href }, index) =>
+      items.push({
+        id: `office-learning-${index}`,
+        label: `${label}学习`,
+        state: officeStates[state] ?? '暂不可核验',
+        href,
+      }),
+    );
+  } else unavailable.push('办公连接与范围');
+  if (wechat !== undefined)
+    items.push({
+      id: 'wechat',
+      label: '微信连接',
+      state: wechat ? '已连接' : '未连接',
+      href: '/channels',
+    });
+  else unavailable.push('微信连接');
+  if (memory)
+    items.push(
+      {
+        id: 'memory-chat',
+        label: '对话记忆学习',
+        state: memory.chat ? '已授权' : '未授权',
+        href: memoryEntry,
+      },
+      {
+        id: 'memory-office',
+        label: '办公资料记忆学习',
+        state: memory.office ? '已授权所选范围' : '未授权',
+        href: memoryEntry,
+      },
+    );
+  else unavailable.push('记忆学习');
+  if (proactive)
+    items.push({
+      id: 'proactive',
+      label: '主动服务',
+      href: proactiveEntry,
+      state: !proactive.enabled
+        ? '未启用'
+        : proactive.channel === 'wechat'
+          ? '已启用 · 微信与站内'
+          : proactive.channel === 'wechat-unavailable'
+            ? '已启用 · 微信连接不可用'
+            : '已启用 · 站内',
+    });
+  else unavailable.push('主动服务');
+  if (workspace)
+    items.push({
+      id: 'workspace',
+      label: '工作区登记',
+      href: '/account?section=workspace',
+      state:
+        workspace.available > 0
+          ? `${workspace.available} 个可用${workspace.unverifiable ? ' · 部分暂不可核验' : ''}`
+          : workspace.unverifiable
+            ? '暂不可核验'
+            : '未登记',
+    });
+  else unavailable.push('工作区登记');
+
+  const [memoryModel, proactiveModel] = await Promise.all([
+    memory &&
+      readAvailable('记忆学习模型出站', () =>
+        modelItem(
+          pool,
+          ownerId,
+          {
+            id: 'memory-model',
+            label: '记忆学习模型出站',
+            state: '',
+            href: memoryEntry,
+          },
+          memory.learningEnabled ? memory.binding : null,
+        ),
+      ),
+    proactive &&
+      readAvailable('主动服务模型出站', () =>
+        modelItem(
+          pool,
+          ownerId,
+          {
+            id: 'proactive-model',
+            label: '主动服务模型出站',
+            state: '',
+            href: proactiveEntry,
+          },
+          proactive.enabled ? proactive.binding : null,
+        ),
+      ),
+  ]);
+  if (memoryModel) items.push(memoryModel);
+  else unavailable.push('记忆学习模型出站');
+  if (proactiveModel) items.push(proactiveModel);
+  else unavailable.push('主动服务模型出站');
+  if (!usage) unavailable.push('后台用量');
+  return { items, unavailable, usage: usage ?? null };
+}

@@ -3,14 +3,22 @@ import { withTransaction } from '../../db/transaction.js';
 import { ApplicationError, notReady, stateConflict } from '../../platform/errors.js';
 import { listPersonalBots } from '../bots/public.js';
 import { readSharedMemory, readSharedMemoryOverview } from '../memory/public.js';
-import { requestAccountInference } from '../model-providers/public.js';
+import type { requestAccountInference } from '../model-providers/public.js';
+import { BackgroundPausedError, isBackgroundOpportunitySkipped } from '../oversight/public.js';
 import type { OfficeEvidence } from '../office-connectors/public.js';
 import type { TimeContext } from '../time/public.js';
 import type { Intent, Matter, PendingReply, ServiceSettings, Snapshot } from './model.js';
 import { digest, type Authorization, type ServiceOffice } from './store.js';
 import { discoveryBatch, evidenceBatch, futureCalendarAt, hour, packSources } from './evidence.js';
-import { inferDecisions, RejectedFeedback } from './inference.js';
+import { inferDecisions } from './inference.js';
 import { publishDecisions, publishReplyPatch, type DecisionAudit } from './publish.js';
+import {
+  assessmentPauseCheck,
+  closeInterruptedAssessment,
+  recordAssessment,
+  type AssessmentClaim,
+  type AssessmentStage,
+} from './assessment-admission.js';
 
 export type WorkerDeps = {
   pool: Pool;
@@ -25,13 +33,15 @@ const matterLimit = 48;
 const liveStatuses = `('watching','open','waiting','todo')`;
 
 async function claim(pool: Pool) {
-  const { rows } = await pool.query<ServiceSettings>(
+  const { rows } = await pool.query<AssessmentClaim>(
     `WITH ready AS (
        SELECT owner_id FROM proactive_service_settings
        WHERE enabled AND probe_at<=clock_timestamp() AND (lease_until IS NULL OR lease_until<clock_timestamp())
        ORDER BY probe_at,owner_id LIMIT 2 FOR UPDATE SKIP LOCKED
      ) UPDATE proactive_service_settings s SET lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '5 minutes'
-       FROM ready WHERE s.owner_id=ready.owner_id RETURNING s.*,clock_timestamp() AS clock`,
+       FROM ready WHERE s.owner_id=ready.owner_id RETURNING s.*,clock_timestamp() AS clock,
+         clock_timestamp()::text AS claimed_at,
+         coalesce(s.scan_opportunity_at,s.probe_at)::text AS opportunity_at`,
   );
   return rows;
 }
@@ -45,9 +55,10 @@ async function complete(
   replying = false,
   deferredBrief = false,
 ) {
-  await client.query(
+  return client.query(
     `UPDATE proactive_service_settings SET source_stamp=$3,calendar_at=$4,last_failure_at=NULL,lease_token=NULL,lease_until=NULL,
        scan_stamp=$6,scan_offset=$7,
+       scan_opportunity_at=CASE WHEN $8 OR $6::text IS NOT NULL THEN coalesce(scan_opportunity_at,probe_at) END,
        probe_at=CASE WHEN $8 THEN clock_timestamp()+interval '15 seconds' ELSE
          LEAST(clock_timestamp()+make_interval(secs=>$5),coalesce($4,'infinity'::timestamptz),
            coalesce((SELECT min(review_at) FROM proactive_matters WHERE owner_id=$1 AND status IN ${liveStatuses} AND review_at>clock_timestamp()),'infinity'::timestamptz)) END
@@ -81,6 +92,7 @@ async function priorMaterial(
   evidence: OfficeEvidence[],
   activeReply: string | undefined,
   sourcesChanged: boolean,
+  guard: () => Promise<void>,
 ): Promise<Prior[]> {
   const versions = new Set(
     evidence.map(({ sourceId, version, permissionVersion }) =>
@@ -103,8 +115,9 @@ async function priorMaterial(
         return { matter, previous: null };
       if (memory) {
         try {
-          await deps.auth.live(settings.owner_id, { ...matter.result.snapshot, refs: [] });
+          await deps.auth.live(settings.owner_id, { ...matter.result.snapshot, refs: [] }, guard);
         } catch (error) {
+          if (error instanceof BackgroundPausedError) throw error;
           if (
             !(error instanceof ApplicationError) ||
             !['FORBIDDEN', 'NOT_FOUND', 'NOT_READY', 'STATE_CONFLICT'].includes(error.errorCode)
@@ -133,46 +146,55 @@ async function priorMaterial(
   );
 }
 
-type AssessmentStage = 'scope' | 'collect' | 'infer' | 'publish';
-
 async function assess(
   deps: WorkerDeps,
-  settings: ServiceSettings,
+  settings: AssessmentClaim,
   progress: { stage: AssessmentStage },
 ) {
   const { pool, office, auth } = deps;
   const owner = settings.owner_id;
   const expected = { revision: settings.revision, token: settings.lease_token };
+  const emptySnapshot: Snapshot = {
+    refs: [],
+    memory: null,
+    binding: settings.binding,
+    botRevisions: [],
+    officeStamps: {},
+  };
+  const guard = () =>
+    withTransaction(pool, (client) => assessmentPauseCheck(client, settings, true));
   await withTransaction(pool, (client) =>
-    auth.local(
-      client,
-      owner,
-      settings.consent_id,
-      {
-        refs: [],
-        memory: null,
-        binding: settings.binding,
-        botRevisions: [],
-        officeStamps: {},
-      },
-      expected,
+    auth.local(client, owner, settings.consent_id, emptySnapshot, expected, () =>
+      assessmentPauseCheck(client, settings),
     ),
   );
   progress.stage = 'collect';
   const { items } = await listPersonalBots(pool, owner);
   const bots = items.filter((item) => !item.read_only).slice(0, 20);
   if (!bots.length) {
-    await complete(pool, settings, null, null);
+    await withTransaction(pool, async (client) => {
+      await assessmentPauseCheck(client, settings, true);
+      await complete(client, settings, null, null);
+    });
     return;
   }
   const scope = { ownerId: owner, botId: bots[0]!.id, binding: settings.binding };
+  const memoryOffice: ServiceOffice = {
+    ...auth.memoryOffice,
+    async verifyEvidence(ownerId, ref, signal) {
+      await guard();
+      return auth.memoryOffice.verifyEvidence(ownerId, ref, signal, guard);
+    },
+  };
+  if (settings.policy.memory) await guard();
   const overview = settings.policy.memory
-    ? await readSharedMemoryOverview(pool, scope, auth.memoryOffice)
+    ? await readSharedMemoryOverview(pool, scope, memoryOffice)
     : null;
   // An independent office source can support discovery during a memory outage.
   // Keep the partial overview out of the prompt and its authorization snapshot.
   const memoryUnavailable = overview?.status === 'partial';
   const memoryOverview = memoryUnavailable ? null : overview;
+  await guard();
   const [document, calendarStamp] = await Promise.all([
     settings.policy.document ? office.readSourceStamp(owner, 'document') : undefined,
     settings.policy.calendar ? office.readSourceStamp(owner, 'calendar') : undefined,
@@ -229,7 +251,26 @@ async function assess(
   )
     trigger.push('unresolved');
   if (!trigger.length) {
-    await complete(pool, settings, stamp, settings.calendar_at);
+    if (memoryUnavailable) throw notReady('共享记忆暂时无法完整核验。');
+    const snapshot: Snapshot = {
+      ...emptySnapshot,
+      officeStamps,
+      botRevisions: bots.map(({ id, revision }) => ({ id, revision })),
+      memory: overview?.topics.length
+        ? {
+            botId: scope.botId,
+            refs: overview.topics.map(({ id, revision }) => ({ id, revision })),
+          }
+        : null,
+    };
+    await withTransaction(pool, async (client) => {
+      await auth.local(client, owner, settings.consent_id, snapshot, expected, () =>
+        assessmentPauseCheck(client, settings),
+      );
+      await auth.localSources(client, owner, snapshot, true);
+      await complete(client, settings, stamp, settings.calendar_at);
+      await recordAssessment(client, settings, 'quiet');
+    });
     return;
   }
   const { rows: acceptedReplies } = await pool.query<PendingReply>(
@@ -240,9 +281,10 @@ async function assess(
      ORDER BY f.created_at DESC,f.id DESC LIMIT 6`,
     [owner, settings.consent_id, reply ? [reply.target.id] : matters.map(({ id }) => id)],
   );
+  await guard();
   const [documents, calendar] = await Promise.all([
-    settings.policy.document ? office.listEvidence(owner, 'document') : [],
-    settings.policy.calendar ? office.listEvidence(owner, 'calendar') : [],
+    settings.policy.document ? office.listEvidence(owner, 'document', guard) : [],
+    settings.policy.calendar ? office.listEvidence(owner, 'calendar', guard) : [],
   ]);
   const evidence = [...documents, ...calendar].sort((a, b) => a.sourceId.localeCompare(b.sourceId));
   const related = new Set<string>();
@@ -277,11 +319,14 @@ async function assess(
     !trigger.includes('approaching') &&
     calendarAt?.getTime() !== settings.calendar_at?.getTime()
   ) {
-    const armed = await pool.query(
-      `UPDATE proactive_service_settings SET calendar_at=$3
-       WHERE owner_id=$1 AND lease_token=$2`,
-      [owner, settings.lease_token, calendarAt],
-    );
+    const armed = await withTransaction(pool, async (client) => {
+      await assessmentPauseCheck(client, settings, true);
+      return client.query(
+        `UPDATE proactive_service_settings SET calendar_at=$3
+         WHERE owner_id=$1 AND lease_token=$2`,
+        [owner, settings.lease_token, calendarAt],
+      );
+    });
     if (!armed.rowCount) return;
   }
   const query = [
@@ -291,8 +336,9 @@ async function assess(
   ]
     .join(' ')
     .slice(0, 1200);
+  if (memoryOverview?.topics.length) await guard();
   const memory = memoryOverview?.topics.length
-    ? await readSharedMemory(pool, { ...scope, query }, auth.memoryOffice)
+    ? await readSharedMemory(pool, { ...scope, query }, memoryOffice)
     : null;
   if (memory?.status === 'partial') throw notReady('共享记忆暂时无法完整核验。');
   const packed = packSources(selectedEvidence);
@@ -321,6 +367,7 @@ async function assess(
     evidence,
     reply?.target.id,
     trigger.includes('changed'),
+    guard,
   );
   const sourcesChanged = trigger.includes('changed');
   const byId = new Map(materialRows.map((row) => [row.matter.id, row.previous]));
@@ -393,7 +440,9 @@ async function assess(
     botRevisions: bots.map(({ id, revision }) => ({ id, revision })),
   };
   async function authorize(client: PoolClient) {
-    await auth.local(client, owner, settings.consent_id, snapshot, expected);
+    await auth.local(client, owner, settings.consent_id, snapshot, expected, () =>
+      assessmentPauseCheck(client, settings),
+    );
     // Feedback writes invalidate this lease before they commit; the same lock
     // above guards the pending and accepted reply texts throughout publication.
     await auth.localSources(client, owner, snapshot, true);
@@ -402,8 +451,11 @@ async function assess(
   const { decisions, patch, ordinary, interruptWhen } = await inferDecisions({
     pool,
     settings,
-    infer: deps.infer,
-    verify: () => auth.live(owner, snapshot),
+    async infer(pool, input, factory) {
+      await guard();
+      return deps.infer(pool, input, factory);
+    },
+    verify: () => auth.live(owner, snapshot, guard),
     authorize,
     packed,
     reply,
@@ -419,8 +471,27 @@ async function assess(
   });
   // Live office or shared-memory changes between inference and publication win.
   progress.stage = 'publish';
-  await auth.live(owner, snapshot);
+  await guard();
+  await auth.live(owner, snapshot, guard);
   const audit: DecisionAudit[] | undefined = sourcesChanged && !reply ? [] : undefined;
+  // Keep the original SQL timestamp for the pause cutoff. Rounding every
+  // opportunity to a JS millisecond can drop work first eligible after resume.
+  let opportunityAt: string | Date = settings.opportunity_at;
+  let opportunityTime = Date.parse(settings.opportunity_at);
+  if (
+    settings.calendar_at &&
+    trigger.includes('approaching') &&
+    +settings.calendar_at < opportunityTime
+  ) {
+    opportunityAt = settings.calendar_at;
+    opportunityTime = +settings.calendar_at;
+  }
+  for (const row of matters) {
+    if (row.review_at && row.review_at <= settings.clock && +row.review_at < opportunityTime) {
+      opportunityAt = row.review_at;
+      opportunityTime = +row.review_at;
+    }
+  }
   await withTransaction(pool, async (client) => {
     await authorize(client);
     let published: Awaited<ReturnType<typeof publishDecisions>> | undefined;
@@ -433,6 +504,8 @@ async function assess(
         snapshot,
         reply,
         audit,
+        suppressNotification:
+          !reply && (await isBackgroundOpportunitySkipped(client, owner, opportunityAt)),
       });
     // This pass only judged the reply. Leave the scan and calendar checkpoints
     // for discovery even if the evidence changed while the reply was pending.
@@ -464,6 +537,14 @@ async function assess(
         [owner, unhandledDue],
       );
     const deferredBrief = published?.deferredBrief ?? false;
+    if (deferredBrief || memoryUnavailable)
+      await recordAssessment(client, settings, 'unverifiable');
+    else if (
+      !partial &&
+      !published?.recorded &&
+      (selectedEvidence.length || memoryOverview?.topics.length)
+    )
+      await recordAssessment(client, settings, 'quiet');
     await complete(
       client,
       settings,
@@ -493,37 +574,7 @@ export async function runAssessmentTick(deps: WorkerDeps): Promise<void> {
       try {
         await assess(deps, row, progress);
       } catch (error) {
-        const rejected = error instanceof RejectedFeedback ? error.receipt : null;
-        console.warn('proactive assessment failed', {
-          stage: progress.stage,
-          code: rejected
-            ? 'REPLY_REJECTED'
-            : error instanceof ApplicationError
-              ? error.errorCode
-              : 'UNKNOWN',
-        });
-        // Failed live checks, quota exhaustion and invalid model answers do not consume
-        // the source stamp, process any feedback, or mark existing matters resolved.
-        const delay =
-          error instanceof ApplicationError && error.errorCode === 'BUDGET_EXCEEDED' ? 900 : 180;
-        await withTransaction(deps.pool, async (client) => {
-          const claimed = await client.query(
-            `UPDATE proactive_service_settings SET lease_token=NULL,lease_until=NULL,last_failure_at=clock_timestamp(),
-            probe_at=LEAST(clock_timestamp()+make_interval(secs=>$3),
-                           CASE WHEN calendar_at>$4 THEN calendar_at END)
-            WHERE owner_id=$1 AND lease_token=$2`,
-            [row.owner_id, row.lease_token, delay, row.clock],
-          );
-          // Only the current claim may count a rejected answer. Quota failures
-          // and unavailable services did not return a rejected answer.
-          if (claimed.rowCount && rejected)
-            await client.query(
-              `UPDATE proactive_feedback SET rejected_attempts=rejected_attempts+1,
-                cancelled_at=CASE WHEN rejected_attempts+1>=3 THEN clock_timestamp() END
-               WHERE owner_id=$1 AND matter_id=$2 AND id=$3 AND processed_at IS NULL AND cancelled_at IS NULL`,
-              [row.owner_id, rejected.matter_id, rejected.id],
-            );
-        });
+        await closeInterruptedAssessment(deps.pool, row, progress.stage, error);
       }
     }),
   );

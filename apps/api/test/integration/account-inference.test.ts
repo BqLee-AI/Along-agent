@@ -192,6 +192,64 @@ import {
     );
     expect(rows).toEqual([{ charged_tokens: 0, actual_tokens: null }]);
   });
+  test('blocks pre-dispatch work after a pause and preserves usage for an already dispatched call', async () => {
+    const input = await setup();
+    const pause = () =>
+      db.pool.query(
+        `INSERT INTO account_background_pauses(owner_id,paused_since,updated_at)
+       VALUES($1,clock_timestamp(),clock_timestamp())
+       ON CONFLICT(owner_id) DO UPDATE SET paused_since=clock_timestamp(),resumed_at=NULL,updated_at=clock_timestamp()`,
+        [input.ownerId],
+      );
+    const resume = () =>
+      db.pool.query(
+        'UPDATE account_background_pauses SET resumed_at=clock_timestamp() WHERE owner_id=$1',
+        [input.ownerId],
+      );
+
+    let enqueued = false;
+    await expect(
+      requestAccountInference(db.pool, input, async () => {
+        await pause();
+        await resume();
+        return {
+          measure: measureSdkContext,
+          model: async function* (_request, _tools, _signal, authorize) {
+            await authorize!(() => {
+              enqueued = true;
+            });
+            yield {
+              type: 'complete',
+              reply: { message: { content: 'avoidable call', tool_calls: [] }, usage: null },
+            };
+          },
+        };
+      }),
+    ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+    expect(enqueued).toBe(false);
+    await expect(
+      requestAccountInference(
+        db.pool,
+        input,
+        inference(async () => {
+          await pause();
+        }),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+    const { rows } = await db.pool.query(
+      `SELECT dispatched, charged_tokens, actual_tokens FROM account_inference_calls
+       WHERE owner_id=$1 ORDER BY started_at`,
+      [input.ownerId],
+    );
+    expect(rows).toEqual([
+      { dispatched: false, charged_tokens: 0, actual_tokens: null },
+      { dispatched: true, charged_tokens: 17, actual_tokens: 17 },
+    ]);
+    expect(
+      await requestAccountInference(db.pool, { ...input, purpose: 'opening' }, inference()),
+    ).toBe('Preference: concise answers.');
+  });
+
   test('rejects cross-owner use and withholds a result after provider changes during dispatch', async () => {
     const input = await setup();
     const { userId: other } = await seedAdmittedSession(db.pool);

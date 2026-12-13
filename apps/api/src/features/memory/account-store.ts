@@ -81,7 +81,14 @@ export async function readSettings(client: PoolClient, ownerId: string): Promise
 export async function readAccountMemoryBinding(client: PoolClient, ownerId: string) {
   if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) return null;
   await lockOwner(client, ownerId);
-  const binding = (await readSettings(client, ownerId))?.binding;
+  return validMemoryBinding(client, ownerId, (await readSettings(client, ownerId))?.binding);
+}
+
+async function validMemoryBinding(
+  client: PoolClient,
+  ownerId: string,
+  binding: AccountInferenceBinding | null | undefined,
+) {
   if (!binding) return null;
   try {
     return sameBinding(await resolveSelection(client, ownerId, binding), binding) ? binding : null;
@@ -93,6 +100,27 @@ export async function readAccountMemoryBinding(client: PoolClient, ownerId: stri
       return null;
     throw error;
   }
+}
+
+export async function readMemoryBoundary(
+  pool: Pool,
+  ownerId: string,
+): Promise<{
+  binding: AccountInferenceBinding | null;
+  learningEnabled: boolean;
+  chat: boolean;
+  office: boolean;
+}> {
+  return withTransaction(pool, async (client) => {
+    if (!(await isActiveOwner(client, ownerId, { lock: 'share' })))
+      return { binding: null, learningEnabled: false, chat: false, office: false };
+    await lockOwner(client, ownerId);
+    const settings = await readSettings(client, ownerId);
+    const chat = !!settings?.chat_epoch;
+    const office = !!settings?.office_epoch;
+    const binding = await validMemoryBinding(client, ownerId, settings?.binding);
+    return { binding, learningEnabled: chat || office, chat, office };
+  });
 }
 
 export function settingsView(settings: Settings | null) {

@@ -149,6 +149,22 @@ export async function checkedTarget(
     throw new WorkspaceDeniedError();
   return { absolute, stat, parent_identity };
 }
+/** Check whether an old document link still points to a readable registered file. */
+export async function canOpenWorkspaceFile(
+  ownerId: string,
+  grant: WorkspaceGrant,
+  relative: string,
+): Promise<boolean> {
+  try {
+    await checkedTarget(ownerId, grant, relative);
+    return true;
+  } catch (error) {
+    if (error instanceof WorkspaceDeniedError || (error instanceof Error && 'code' in error))
+      return false;
+    throw error;
+  }
+}
+
 export async function readWorkspaceBytes(
   ownerId: string,
   grant: WorkspaceGrant,

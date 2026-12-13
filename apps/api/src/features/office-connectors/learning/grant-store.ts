@@ -30,6 +30,8 @@ export interface LearningGrants {
     purpose: Purpose,
     revision: string | undefined,
     operation: (binding: AccessToken) => Promise<T>,
+    beforeRequest?: () => Promise<void>,
+    readOnly?: boolean,
   ): Promise<T>;
   disconnect(viewer: Viewer, purpose: Purpose): Promise<{ upstreamRevoked: boolean | null }>;
 }
@@ -152,7 +154,13 @@ async function invalidateCurrent(
 }
 
 export function grantStore(pool: Pool, config: FeishuConfig, feishu: FeishuClient): LearningGrants {
-  async function usable(db: Pool | PoolClient, owner: string, purpose: Purpose, revision?: string) {
+  async function usable(
+    db: Pool | PoolClient,
+    owner: string,
+    purpose: Purpose,
+    revision?: string,
+    readOnly = false,
+  ) {
     const {
       rows: [row],
     } = await db.query<Grant>(
@@ -168,7 +176,7 @@ export function grantStore(pool: Pool, config: FeishuConfig, feishu: FeishuClien
       throw new FeishuError('reconnect');
     const binding = { revision: row.revision, ciphertext: row.access_ciphertext };
     if (!row.refresh_valid) {
-      await invalidateCurrent(db, owner, purpose, binding, 'reconnect');
+      if (!readOnly) await invalidateCurrent(db, owner, purpose, binding, 'reconnect');
       throw new FeishuError('reconnect');
     }
     return { row, binding, refresh: row.refresh_ciphertext };
@@ -193,6 +201,7 @@ export function grantStore(pool: Pool, config: FeishuConfig, feishu: FeishuClien
     purpose: Purpose,
     revision?: string,
     rejected?: string,
+    beforeRequest?: () => Promise<void>,
   ): Promise<AccessToken> {
     const initial = await usable(pool, owner, purpose, revision);
     if (initial.row.access_valid && rejected !== initial.binding.ciphertext)
@@ -215,6 +224,7 @@ export function grantStore(pool: Pool, config: FeishuConfig, feishu: FeishuClien
         if (row.access_valid && rejected !== binding.ciphertext)
           return decode(owner, purpose, binding);
         let next: TokenGrant;
+        await beforeRequest?.();
         try {
           next = await feishu.refresh(
             purpose,
@@ -254,8 +264,16 @@ export function grantStore(pool: Pool, config: FeishuConfig, feishu: FeishuClien
     purpose: Purpose,
     revision: string | undefined,
     operation: (binding: AccessToken) => Promise<T>,
+    beforeRequest?: () => Promise<void>,
+    readOnly = false,
   ) {
-    const binding = await token(owner, purpose, revision);
+    if (readOnly) {
+      const { row, binding } = await usable(pool, owner, purpose, revision, true);
+      if (!row.access_valid) throw new FeishuError('temporary_failure');
+      return operation(decode(owner, purpose, binding));
+    }
+    await beforeRequest?.();
+    const binding = await token(owner, purpose, revision, undefined, beforeRequest);
     try {
       return await operation(binding);
     } catch (error) {
@@ -263,7 +281,14 @@ export function grantStore(pool: Pool, config: FeishuConfig, feishu: FeishuClien
       if (error.reason === 'missing_scope')
         await invalidateCurrent(pool, owner, purpose, binding, 'permission_denied');
       if (error.reason !== 'reconnect') throw error;
-      const rotated = await token(owner, purpose, binding.revision, binding.ciphertext);
+      await beforeRequest?.();
+      const rotated = await token(
+        owner,
+        purpose,
+        binding.revision,
+        binding.ciphertext,
+        beforeRequest,
+      );
       try {
         return await operation(rotated);
       } catch (retry) {

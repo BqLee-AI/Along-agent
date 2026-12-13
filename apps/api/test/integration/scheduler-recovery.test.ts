@@ -8,7 +8,8 @@ import { sendKeyFor } from '@along/scheduler-core';
 import { confirmApproval } from '../../src/features/approvals/reminder/confirm.js';
 import { getApprovalDetail } from '../../src/features/approvals/reminder/service.js';
 import { requestCancel } from '../../src/features/tasks/cancellation/cancel.js';
-import { getTaskDetail } from '../../src/features/tasks/read/queries.js';
+import { expectApplicationRejection } from '../helpers/application-error.js';
+import { getTaskDetail, getTaskEvents, readTaskActivity } from '../../src/features/tasks/public.js';
 import { runSchedulePhase } from '../../src/features/tasks/scheduler/schedule.js';
 import { runClaimPhase } from '../../src/features/tasks/scheduler/claim.js';
 import { runSendPhase } from '../../src/features/tasks/scheduler/send.js';
@@ -24,6 +25,7 @@ import {
 import {
   createIntegrationDatabase,
   databaseUrl,
+  seedAdmittedSession,
   seedApproval,
   type IntegrationDatabase,
 } from './setup.js';
@@ -57,8 +59,8 @@ maybe('scheduler one-shot recovery with independent PostgreSQL intake', () => {
     }
   });
 
-  async function arm(): Promise<ArmedTask> {
-    const seed = await seedApproval(pool);
+  async function arm(ownerId?: string): Promise<ArmedTask> {
+    const seed = await seedApproval(pool, { ownerId });
     const { detail } = await getApprovalDetail({ pool }, seed.ownerId, seed.id);
     const confirmed = await confirmApproval({ pool }, seed.ownerId, seed.id, {
       presentation_hash: seed.presentationHash,
@@ -153,6 +155,143 @@ maybe('scheduler one-shot recovery with independent PostgreSQL intake', () => {
       [task.taskId, task.idempotencyKey, fireAtUtc],
     );
   }
+
+  it('projects scheduled, unknown, and independently received activity without changing any facts', async () => {
+    const viewer = await seedAdmittedSession(pool);
+    const other = await seedAdmittedSession(pool);
+    const unconfirmed = await arm(viewer.userId);
+    let calls = 0;
+    await runSendPhase(pool, async () => {
+      calls += 1;
+      throw new Error('answer lost');
+    });
+    const confirmed = await arm(viewer.userId);
+    await runSendPhase(pool, localProvider);
+    const pending = await arm(viewer.userId);
+    const privateTask = await arm(other.userId);
+    const { rows: legacy } = await pool.query<{
+      id: string;
+      status: string;
+      notification_time: Date;
+    }>(
+      `INSERT INTO notifications (id,owner_id,task_id,title,body,idempotency_key,status,created_at,sent_at)
+       VALUES ($1,$2,$3,'legacy title','legacy body',$1::uuid::text,'sent',now()-interval '1 day',now()),
+              ($4,$2,$3,'legacy title','legacy body',$4::uuid::text,'failed',now(),NULL)
+       RETURNING id,status,coalesce(sent_at,created_at) AS notification_time`,
+      [randomUUID(), viewer.userId, pending.taskId, randomUUID()],
+    );
+    const query = { ownerId: viewer.userId, sessionId: viewer.sessionId, limit: 30 };
+    const confirmedEvents = await getTaskEvents({ pool }, viewer.userId, confirmed.taskId, {});
+    const fired = confirmedEvents.items.find((event) => event.type === 'fired')!;
+    const confirmedLink = `/activity?task_id=${confirmed.taskId}#task-events`;
+    const unconfirmedLink = `/activity?task_id=${unconfirmed.taskId}#task-events`;
+    const ledgerFacts = async () => ({
+      events: (
+        await pool.query('SELECT * FROM task_events WHERE owner_id=$1 ORDER BY id', [viewer.userId])
+      ).rows,
+      outbox: (
+        await pool.query('SELECT * FROM outbox WHERE owner_id=$1 ORDER BY id', [viewer.userId])
+      ).rows,
+      notices: (
+        await pool.query('SELECT * FROM notifications WHERE owner_id=$1 ORDER BY id', [
+          viewer.userId,
+        ])
+      ).rows,
+    });
+    const facts = await ledgerFacts();
+    const unknownSend = facts.outbox.find(
+      (row) => row.task_id === unconfirmed.taskId && row.status === 'acked_unknown',
+    )!;
+    const activity = await readTaskActivity(pool, query);
+    expect(
+      activity.filter((row) => row.href === unconfirmedLink && row.category === 'delivery'),
+    ).toEqual([
+      expect.objectContaining({
+        status: 'unknown',
+        recordedAt: unknownSend.updated_at.toISOString(),
+      }),
+    ]);
+    const intake = facts.notices.find((row) => row.task_id === confirmed.taskId)!;
+    expect(activity.filter((row) => row.status === 'received')).toEqual([
+      expect.objectContaining({
+        id: `reminder-notice:${intake.id}`,
+        category: 'delivery',
+        recordedAt: intake.sent_at.toISOString(),
+        href: confirmedLink,
+      }),
+    ]);
+    expect(activity).toContainEqual(
+      expect.objectContaining({
+        id: `reminder:${fired.event_id}`,
+        category: 'delivery',
+        status: 'recorded',
+        recordedAt: fired.recorded_at_utc,
+        href: confirmedLink,
+      }),
+    );
+    const pendingLink = `/activity?task_id=${pending.taskId}#task-events`;
+    const pendingSend = facts.outbox.find(
+      (row) =>
+        row.task_id === pending.taskId &&
+        row.status === 'dispatched' &&
+        row.command.kind === 'send',
+    )!;
+    expect(activity).toContainEqual(
+      expect.objectContaining({
+        category: 'delivery',
+        status: 'pending',
+        recordedAt: pendingSend.created_at.toISOString(),
+        href: pendingLink,
+      }),
+    );
+    for (const notice of legacy) {
+      expect(activity).toContainEqual(
+        expect.objectContaining({
+          id: `reminder-notice:${notice.id}`,
+          category: 'delivery',
+          status: notice.status === 'sent' ? 'recorded' : 'failed',
+          recordedAt: notice.notification_time.toISOString(),
+          href: pendingLink,
+        }),
+      );
+    }
+    for (const event of confirmedEvents.items.filter((event) => event.type !== 'fired')) {
+      expect(activity).toContainEqual(
+        expect.objectContaining({
+          id: `reminder:${event.event_id}`,
+          category: 'reminder',
+          status: 'recorded',
+          recordedAt: event.recorded_at_utc,
+          href: confirmedLink,
+        }),
+      );
+    }
+    expect(activity.map((row) => row.recordedAt)).toEqual(
+      activity
+        .map((row) => row.recordedAt)
+        .toSorted()
+        .reverse(),
+    );
+    expect(await readTaskActivity(pool, { ...query, limit: 1 })).toEqual(activity.slice(0, 1));
+    expect(JSON.stringify(activity)).not.toContain(privateTask.taskId);
+    expect(JSON.stringify(activity)).not.toContain('明天 9:20 喝水');
+    expect(JSON.stringify(activity)).not.toContain('legacy body');
+    expect(await getTaskDetail({ pool }, viewer.userId, confirmed.taskId)).toMatchObject({
+      fire_at_local: '2026-10-17 09:20',
+      timezone_id: 'Asia/Shanghai',
+    });
+    await expectApplicationRejection(
+      readTaskActivity(pool, { ...query, sessionId: other.sessionId }),
+      { status: 401 },
+    );
+    expect(await readTaskActivity(pool, query)).toEqual(activity);
+    expect(await ledgerFacts()).toEqual(facts);
+    expect(calls).toBe(1);
+    await pool.query('UPDATE sessions SET revoked_at=now() WHERE id=$1', [viewer.sessionId]);
+    await expectApplicationRejection(readTaskActivity(pool, query), { status: 401 });
+    // Drain this case's queued sends before the adjacent worker call-count tests.
+    await runSendPhase(pool, localProvider);
+  });
 
   it('does not reenter after a permitted call throws, or invent receipt/fired', async () => {
     const task = await arm();

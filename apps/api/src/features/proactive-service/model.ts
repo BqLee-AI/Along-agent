@@ -3,6 +3,8 @@ import type { AccountMemoryRef } from '../memory/public.js';
 import type { AccountInferenceBinding } from '../model-providers/public.js';
 import type { EvidenceRef, OfficeKind, OfficeEvidence } from '../office-connectors/public.js';
 
+export const proactiveServicePath = '/api/v1/proactive-service';
+
 export const policySchema = z
   .object({
     enabled: z.boolean(),
@@ -82,6 +84,7 @@ export type Result = {
   fingerprint: string;
   effectBasis: string;
   timelyBasis: string | null;
+  missedBasis?: string;
   ordinaryChoice: 'evening' | 'morning' | null;
 };
 export type ServiceSettings = {

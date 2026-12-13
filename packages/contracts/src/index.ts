@@ -165,6 +165,7 @@ export * from './routing.js';
 export * from './goals.js';
 export * from './model-providers.js';
 export * from './skills.js';
+export * from './oversight.js';
 export {
   SEARCH_BUDGET_MAX_SETTING,
   SearchBudgetSettingsSchema,

@@ -76,6 +76,7 @@ export async function publishDecisions(
     snapshot: Snapshot;
     reply?: ReplyWork;
     audit?: DecisionAudit[];
+    suppressNotification: boolean;
   },
 ) {
   const { decisions, ordinary, interruptWhen, snapshot, reply } = input;
@@ -85,6 +86,7 @@ export async function publishDecisions(
   let deferredBrief = false;
   const identities = new Set<string>();
   let handled = false;
+  let recorded = false;
   const policyChanged =
     ordinary !== settings.policy.ordinary || interruptWhen !== settings.policy.interruptWhen;
   if (!reply && decisions.length && decisions.every(({ decision }) => decision.action === 'stop'))
@@ -227,7 +229,18 @@ export async function publishDecisions(
       status === 'stopped' || status === 'resolved'
         ? { visibility: 'silent' as const, slot: null }
         : choice(ordinary, interruptWhen, decision, previous);
-    let briefAt: Date | null = null;
+    // A catch-up can still save private findings. Remember which effect was
+    // missed so another pass over the same evidence cannot notify for it.
+    const missed =
+      selected.visibility !== 'silent' &&
+      (input.suppressNotification || previous?.result.missedBasis === effectBasis);
+    if (missed) {
+      selected.visibility =
+        previous?.result.effectBasis === effectBasis ? previous.visibility : 'silent';
+      selected.slot = null;
+    }
+    let briefAt: Date | null =
+      missed && selected.visibility === 'brief' ? (previous?.brief_at ?? null) : null;
     if (selected.slot) {
       // Refreshing an already published item must not hide it until tomorrow.
       const previousBrief = previous?.visibility === 'brief' ? previous.brief_at : null;
@@ -271,6 +284,7 @@ export async function publishDecisions(
       !retainTimely &&
       previous?.result.timelyBasis !== effectBasis;
     const notify =
+      !missed &&
       decision.action === 'prepare' &&
       (selected.visibility === 'timely'
         ? newTimely && (material || !previous?.result.timelyBasis)
@@ -288,6 +302,9 @@ export async function publishDecisions(
         notify && selected.visibility === 'timely'
           ? effectBasis
           : (previous?.result.timelyBasis ?? null),
+      ...(missed || previous?.result.missedBasis === effectBasis
+        ? { missedBasis: effectBasis }
+        : {}),
       ordinaryChoice: previous?.result.ordinaryChoice ?? null,
     };
     if (audit) audit.outcome = briefAt ? 'brief_scheduled' : selected.visibility;
@@ -360,6 +377,7 @@ export async function publishDecisions(
         [owner, id, revision, bytes, createHash('sha256').update(bytes).digest()],
       );
     }
+    recorded = true;
     handled = Boolean(addressed);
     if (conversationId && (addressed || (notify && selected.visibility === 'timely'))) {
       // Do not cache protected source facts in general-purpose chat history. The
@@ -402,7 +420,7 @@ export async function publishDecisions(
       [owner, { ...settings.policy, ordinary, interruptWhen }],
     );
   }
-  return { seen, deferredBrief };
+  return { seen, deferredBrief, recorded };
 }
 
 export async function publishReplyPatch(

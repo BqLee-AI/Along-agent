@@ -4,7 +4,10 @@ import type { collectNews } from './content.js';
 
 export { sendWechat, type WechatSendResult } from './wechat-provider.js';
 
-export async function readActiveWechatBindingId(client: PoolClient, ownerId: string) {
+export async function readActiveWechatBindingId(
+  client: Pick<PoolClient, 'query'>,
+  ownerId: string,
+) {
   const { rows } = await client.query<{ id: string }>(
     'SELECT id FROM news_wechat_bindings WHERE owner_id=$1 AND revoked_at IS NULL',
     [ownerId],

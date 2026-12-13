@@ -53,7 +53,11 @@ export async function eligibleLocalEvidence(
 }
 
 /** Cache only for one operation, keyed by the exact office grant and document version. */
-export function evidenceVerifier(ownerId: string, office: Pick<OfficeLearning, 'verifyEvidence'>) {
+export function evidenceVerifier(
+  ownerId: string,
+  office: Pick<OfficeLearning, 'verifyEvidence'>,
+  beforeRequest?: () => Promise<void>,
+) {
   const cache = new Map<string, Promise<EvidenceEligibility>>();
   return async (evidence: readonly MemoryEvidence[]): Promise<EvidenceVerification> => {
     const sources: MemoryEvidence[] = [];
@@ -66,7 +70,7 @@ export function evidenceVerifier(ownerId: string, office: Pick<OfficeLearning, '
       const key = JSON.stringify([source.sourceId, source.version, source.permissionVersion]);
       let check = cache.get(key);
       if (!check) {
-        check = office.verifyEvidence(ownerId, source);
+        check = office.verifyEvidence(ownerId, source, undefined, beforeRequest);
         cache.set(key, check);
       }
       const eligibility = await check;
