@@ -226,7 +226,7 @@ databaseTests('0042 personal Bot cutover against isolated PG16', () => {
           'runs', (SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM agent_runs r),
           'attempts', (SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM run_attempts a),
           'checkpoints', (SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM run_checkpoints p),
-          'approvals', (SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM approvals a),
+          'approvals', (SELECT jsonb_agg(jsonb_build_object('decided_at', null) || to_jsonb(a) ORDER BY id) FROM approvals a),
           'tasks', (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM tasks t),
           'events', (SELECT jsonb_agg(to_jsonb(e) ORDER BY id) FROM task_events e),
           'outbox', (SELECT jsonb_agg(to_jsonb(o) ORDER BY id) FROM outbox o)
