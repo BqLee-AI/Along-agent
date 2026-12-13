@@ -5,8 +5,10 @@ import {
   type ProactiveServiceOptions,
 } from '../../src/features/proactive-service/public.js';
 import type { OfficeEvidence } from '../../src/features/office-connectors/public.js';
+import { runDeliveryTick } from '../../src/features/proactive-service/delivery.js';
 import { authorization } from '../../src/features/proactive-service/store.js';
-import { runAssessmentTick } from '../../src/features/proactive-service/worker.js';
+import { runAssessmentTick } from '../../src/features/proactive-service/tick.js';
+import { loadTimeContext } from '../../src/features/time/context.js';
 import { ApplicationError, notReady } from '../../src/platform/errors.js';
 import {
   createIntegrationDatabase,
@@ -275,10 +277,14 @@ withDatabase('proactive service', () => {
       verifyEvidence: async (_owner, ref) => (evidenceMatches(ref) ? 'eligible' : 'ineligible'),
       verifyLocalEvidence: async (_client, _owner, refs) => refs.every(evidenceMatches),
     };
-    async function start(infer: NonNullable<ProactiveServiceOptions['infer']>) {
+    async function start(
+      infer: NonNullable<ProactiveServiceOptions['infer']>,
+      time?: ProactiveServiceOptions['time'],
+    ) {
       const service = createProactiveService(db.pool, office, {
         readBinding: async () => provider,
         infer,
+        time,
         send: async (_auth, _owner, _binding, _recipient, text) => {
           deliveries.push(text);
           return { status: 'unknown' };
@@ -351,6 +357,177 @@ withDatabase('proactive service', () => {
       provider,
     };
   }
+
+  it.each([null, 'Asia/Shanghai'] as const)(
+    'publishes timely work and retries the same batch if brief scheduling is unavailable (%s)',
+    async (timezone) => {
+      const { actor, bot, deadline, deliveries, start, wake, readCheckpoint } =
+        await seedShipment();
+      await db.pool.query('UPDATE users SET timezone_id=$2 WHERE id=$1', [actor.ownerId, timezone]);
+      const service = await start(async () => {
+        const decision = {
+          anchor: 0,
+          botId: bot,
+          action: 'prepare',
+          whyNow: '发货日期已定',
+          summary: '请核对封箱材料',
+          material: true,
+          reviewAt: null,
+          waitingFor: null,
+          draft: null,
+          citations: [{ source: 0, paragraph: 0 }],
+        };
+        return JSON.stringify({
+          decisions: [
+            {
+              ...decision,
+              key: 'ordinary-shipment',
+              title: '准备发货记录',
+              delivery: 'brief',
+              affectsDeadline: false,
+              deadline: null,
+            },
+            {
+              ...decision,
+              key: 'urgent-shipment',
+              title: '发货材料核对',
+              delivery: 'timely',
+              affectsDeadline: true,
+              deadline,
+            },
+          ],
+        });
+      }, loadTimeContext(undefined));
+      const readPlacement = async () =>
+        (
+          await db.pool.query(
+            'SELECT matter_key, visibility FROM proactive_matters WHERE owner_id=$1 ORDER BY matter_key',
+            [actor.ownerId],
+          )
+        ).rows;
+
+      await service.tick();
+      expect(await readPlacement()).toEqual([
+        { matter_key: 'urgent-shipment', visibility: 'timely' },
+      ]);
+      expect((await readCheckpoint()).source_stamp).toBeNull();
+      expect(deliveries).toHaveLength(1);
+
+      await db.pool.query("UPDATE users SET timezone_id='UTC' WHERE id=$1", [actor.ownerId]);
+      await wake();
+      await service.tick();
+      expect(await readPlacement()).toEqual([
+        { matter_key: 'ordinary-shipment', visibility: 'brief' },
+        { matter_key: 'urgent-shipment', visibility: 'timely' },
+      ]);
+      expect((await readCheckpoint()).source_stamp).not.toBeNull();
+      expect(deliveries).toHaveLength(1);
+    },
+  );
+
+  it('makes a brief available in Along if the next slot misses the deadline', async () => {
+    const { actor, bot, start, readMatters, deliveries } = await seedShipment();
+    const {
+      rows: [clock],
+    } = await db.pool.query<{ now: Date }>('SELECT clock_timestamp() AS now');
+    const now = clock!.now;
+    // Keep the next evening slot beyond the deadline even if CI runs just before 18:00 UTC.
+    if (now.getUTCHours() === 17)
+      await db.pool.query("UPDATE users SET timezone_id='Asia/Shanghai' WHERE id=$1", [
+        actor.ownerId,
+      ]);
+    const deadline = new Date(+now + 60_000);
+    const service = await start(
+      async () =>
+        JSON.stringify({
+          decisions: [
+            {
+              key: 'before-deadline',
+              anchor: 0,
+              botId: bot,
+              action: 'prepare',
+              title: '核对发货材料',
+              whyNow: '收件人要求装箱前核对数量',
+              summary: '核对封签数量',
+              delivery: 'brief',
+              affectsDeadline: false,
+              material: true,
+              deadline: deadline.toISOString(),
+              reviewAt: null,
+              waitingFor: null,
+              draft: null,
+              citations: [{ source: 0, paragraph: 0 }],
+            },
+          ],
+        }),
+      loadTimeContext('fixture-v1'),
+    );
+    await service.tick();
+    const [matter] = await readMatters();
+    expect(await service.listBrief(actor)).toMatchObject([{ id: matter!.id }]);
+    expect(deliveries).toEqual([]);
+  });
+
+  it('leaves a contested WeChat delivery pending and sends it after the claim rolls back', async () => {
+    const { actor, bot, deadline, office, provider, start } = await seedShipment();
+    const infer = async () =>
+      JSON.stringify({
+        decisions: [
+          {
+            key: 'shipment',
+            anchor: 0,
+            botId: bot,
+            action: 'prepare',
+            title: '发货材料核对',
+            whyNow: '发货日期已定',
+            summary: '请核对封箱材料',
+            delivery: 'timely',
+            affectsDeadline: true,
+            material: true,
+            deadline,
+            reviewAt: null,
+            waitingFor: null,
+            draft: null,
+            citations: [{ source: 0, paragraph: 0 }],
+          },
+        ],
+      });
+    await start(infer);
+    const auth = authorization(db.pool, office!, async () => provider);
+    await runAssessmentTick({ pool: db.pool, office: office!, auth, infer });
+    const sends: string[] = [];
+    const send: NonNullable<ProactiveServiceOptions['send']> = async (
+      _auth,
+      _owner,
+      _binding,
+      _recipient,
+      text,
+    ) => {
+      sends.push(text);
+      return { status: 'accepted' };
+    };
+    const client = await db.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const pending = await client.query(
+        "SELECT status FROM proactive_deliveries WHERE owner_id=$1 AND status='pending' FOR UPDATE",
+        [actor.ownerId],
+      );
+      expect(pending.rowCount).toBe(1);
+      await runDeliveryTick(db.pool, auth, send);
+      expect(sends).toEqual([]);
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+    await runDeliveryTick(db.pool, auth, send);
+    expect(sends).toHaveLength(1);
+    const delivery = await db.pool.query(
+      'SELECT status FROM proactive_deliveries WHERE owner_id=$1',
+      [actor.ownerId],
+    );
+    expect(delivery.rows).toEqual([{ status: 'accepted' }]);
+  });
 
   it.each(['document change', 'calendar revocation'] as const)(
     'keeps failed calendar checkpoints and dispatches the recovered matter once after %s',
@@ -643,11 +820,40 @@ withDatabase('proactive service', () => {
     expect(triggers.at(-1)).toEqual(['changed']);
     expect(await service.download(actor, id, revision + 3)).toContain('按新版封箱，送至滨江仓。');
     expect(await service.listBrief(actor)).toEqual([]);
-    await db.pool.query(
-      "UPDATE proactive_matters SET brief_at=now()-interval '1 second' WHERE owner_id=$1",
+    const publication = await db.pool.query<{ brief_at: Date }>(
+      "UPDATE proactive_matters SET brief_at=now()-interval '1 second' WHERE owner_id=$1 RETURNING brief_at",
       [actor.ownerId],
     );
-    expect(await service.listBrief(actor)).toMatchObject([{ id, conversationId }]);
+    const availableAt = publication.rows[0]!.brief_at.toISOString();
+    // A full first page shares a timestamp and fails live source verification.
+    // The valid, older matter must still appear in the owner's brief.
+    await db.pool.query(
+      `WITH fixtures AS (
+         INSERT INTO conversations(id,owner_id,bot_id)
+         SELECT gen_random_uuid(),$1,$3 FROM generate_series(1,12) RETURNING id
+       )
+       INSERT INTO proactive_matters
+         (owner_id,anchor_source_id,matter_key,bot_id,conversation_id,status,consent_id,visibility,brief_at,result)
+       SELECT m.owner_id,m.anchor_source_id,f.id::text,m.bot_id,f.id,'open',m.consent_id,'brief',
+         m.brief_at+interval '1 microsecond',
+         jsonb_set(m.result,'{snapshot,refs,0,sourceId}','"revoked-source"')
+       FROM proactive_matters m CROSS JOIN fixtures f WHERE m.owner_id=$1 AND m.id=$2`,
+      [actor.ownerId, id, bot],
+    );
+    expect(await service.listBrief(actor)).toEqual([
+      expect.objectContaining({ id, conversationId, availableAt }),
+    ]);
+    await db.pool.query('DELETE FROM proactive_matters WHERE owner_id=$1 AND id<>$2', [
+      actor.ownerId,
+      id,
+    ]);
+    sources.documents = [{ ...sources.documents[0]!, version: 'v3' }];
+    await wake();
+    await service.tick();
+    expect(await service.download(actor, id, revision + 4)).toContain('按新版封箱');
+    expect(await service.listBrief(actor)).toMatchObject([{ id, conversationId, availableAt }]);
+    await service.feedback(actor, conversationId, { id: randomUUID(), command: 'later' });
+    expect(await service.listBrief(actor)).toEqual([]);
     expect(deliveries).toHaveLength(1);
     await service.feedback(actor, conversationId, {
       ...reply,
@@ -740,6 +946,67 @@ withDatabase('proactive service', () => {
     expect((await service.readSettings(actor)).policy).toMatchObject({
       ordinary: 'evening',
       interruptWhen: '只有影响出行日期的变化才及时找我',
+    });
+  });
+
+  it('stops retrying the same rejected reply and can process a new reply', async () => {
+    const { actor, bot, start, wake, readMatters } = await seedShipment();
+    let rejected = 0;
+    const service = await start(async (_pool, input) => {
+      const material = JSON.parse(input.material);
+      if (material.reply) {
+        if (material.reply === '按原计划执行。')
+          return '{"mode":"patch","waitingFor":"等待原计划回执"}';
+        rejected++;
+        return '{"mode":"unhandled"}';
+      }
+      return JSON.stringify({
+        decisions: [
+          {
+            key: 'reply-cap',
+            anchor: 0,
+            botId: bot,
+            action: 'prepare',
+            title: '核对发货',
+            whyNow: '发货日期已定',
+            summary: '等待材料',
+            delivery: 'brief',
+            affectsDeadline: false,
+            material: true,
+            deadline: null,
+            reviewAt: null,
+            waitingFor: null,
+            draft: null,
+            citations: [{ source: 0, paragraph: 0 }],
+          },
+        ],
+      });
+    });
+    await service.tick();
+    const conversation = (await readMatters())[0]!.conversation_id!;
+    const id = randomUUID();
+    await service.feedback(actor, conversation, { id, command: 'reply', text: '未知计划。' });
+    for (let i = 0; i < 4; i++) {
+      await wake();
+      await service.tick();
+    }
+    expect(rejected).toBe(3);
+    expect(await service.readConversation(actor, conversation)).toMatchObject({
+      replies: [{ id, state: 'cancelled' }],
+    });
+    const next = randomUUID();
+    await service.feedback(actor, conversation, {
+      id: next,
+      command: 'reply',
+      text: '按原计划执行。',
+    });
+    await service.tick();
+    expect(await service.readConversation(actor, conversation)).toMatchObject({
+      waitingFor: '等待原计划回执',
+      replies: [
+        { id, state: 'cancelled' },
+        { id: next, state: 'processed' },
+      ],
     });
   });
 

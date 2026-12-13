@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { createProactiveService } from '../../src/features/proactive-service/public.js';
+import { createApp } from '../../src/http/app.js';
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { handleRequest } from '../helpers/http-app.js';
 import { createIntegrationDatabase, databaseUrl, seedAdmittedSession } from './setup.js';
@@ -118,6 +119,36 @@ run(
         const feedback = `${detail}/feedback`;
         const download = `/matters/${matter}/drafts/1`;
         const before = (await pool.query(snapshot)).rows;
+
+        // Routing metadata is owner-scoped and does not depend on the matter read
+        // service being mounted. The old Bot relation response remains unchanged.
+        const metadata = `/api/v1/conversations/${conversation}/bot`;
+        const metadataApp = createApp({ pool, tzdbVersion: deps.tzdbVersion });
+        const lookup = (url: string, session: typeof owner) =>
+          metadataApp.handle(
+            new Request(new URL(url, api).href, {
+              headers: { cookie: `better-auth.session_token=${session.token}` },
+            }),
+          );
+        const legacyRelation = await lookup(metadata, owner);
+        expect(legacyRelation.status).toBe(200);
+        const { data: legacyBot } = (await legacyRelation.json()) as { data: { bot_id: string } };
+        expect(legacyBot).toEqual({ bot_id: expect.any(String) });
+        const relation = await lookup(`${metadata}?include_kind=1`, owner);
+        expect(relation.status).toBe(200);
+        expect(await relation.json()).toMatchObject({
+          data: { ...legacyBot, kind: 'proactive' },
+        });
+        const ordinary = await createFixtureConversation(pool, owner.userId);
+        const ordinaryRelation = await lookup(
+          `/api/v1/conversations/${ordinary}/bot?include_kind=1`,
+          owner,
+        );
+        expect(ordinaryRelation.status).toBe(200);
+        expect(await ordinaryRelation.json()).toMatchObject({ data: { kind: 'ordinary' } });
+        const foreignRelation = await lookup(`${metadata}?include_kind=1`, other);
+        expect(foreignRelation.status).toBe(403);
+        expect(await foreignRelation.json()).toMatchObject({ data: null });
 
         const ownerDetail = await request(detail, owner);
         expect(ownerDetail.status).toBe(200);

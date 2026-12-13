@@ -73,6 +73,7 @@ export { writeAuthorizedEvent } from './run/stream-authorization.js';
 export {
   hasPendingPrivateTerminal,
   lockPendingPrivateDisclosure,
+  PrivateDisclosureUnavailable,
   releasePrivateDisclosure,
   stagePrivateDisclosure,
   verifyAccountMemoryDisclosure,
@@ -86,11 +87,7 @@ export {
 export { lockIdleCompactRequest, saveIdleCompactRequest } from './compact/idle-compact.js';
 export type { IdleCompactReceipt } from './compact/idle-compact.js';
 export { AutoCompactPolicySchema, createAutoCompactPolicy } from './compact/auto-compact-policy.js';
-export {
-  createFirstBotConversation,
-  insertBotOpeningMessage,
-  insertProactiveConversation,
-} from './first-conversation.js';
+export { createFirstBotConversation, insertProactiveConversation } from './first-conversation.js';
 export type { AutoCompactPolicy } from './compact/auto-compact-policy.js';
 export { acceptReminderDate, readReminderDateInput } from './run/reminder-date-continuation.js';
 export type { RunContext } from './contracts.js';

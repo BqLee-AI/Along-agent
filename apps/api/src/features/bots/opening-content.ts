@@ -118,7 +118,7 @@ export function openingTopic(config: PersonalBotConfig): OpeningTopic {
       synonyms.some((word) => contains(value, word)) || terms.some((word) => contains(value, word))
     );
   };
-  const focus = shortText(settings[0] ?? '', 80);
+  const focus = shortText(config.role.trim() || config.introduction.trim(), 80);
   const question =
     topic?.[language] ??
     (language === 'zh'

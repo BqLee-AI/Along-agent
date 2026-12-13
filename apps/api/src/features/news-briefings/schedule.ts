@@ -1,21 +1,17 @@
-import { normalize, utcInCoverage } from '@along/time-core';
+import { normalize, utcToLocal } from '@along/time-core';
 import { utcSecondIso, type TimeContext } from '../time/public.js';
 
 export function dailySlot(clock: Date, timezone: string, context: TimeContext) {
-  if (!context.available || !utcInCoverage(context.ruleset, timezone, utcSecondIso(clock)))
-    return null;
-  const zone = context.ruleset.zones[timezone];
-  let offset = zone.base_offset_seconds;
-  for (const transition of zone.transitions) {
-    if (Date.parse(transition.at_utc) > clock.getTime()) break;
-    offset = transition.offset_seconds;
-  }
-  const date = new Date(clock.getTime() + offset * 1000).toISOString().slice(0, 10);
+  if (!context.available) return null;
+  const local = utcToLocal(utcSecondIso(clock), timezone, context.ruleset);
+  if (local.kind !== 'ok') return null;
+  const date = local.wall_time.slice(0, 10);
   const wall = `${date}T08:00:00`;
   const slot = normalize(wall, timezone, 'first', context.ruleset);
   if (slot.kind === 'ok') return { date, cutoff: new Date(slot.fire_at_utc) };
   if (slot.kind !== 'error' || slot.error !== 'NONEXISTENT_LOCAL_TIME') return null;
-  offset = zone.base_offset_seconds;
+  const zone = context.ruleset.zones[timezone];
+  let offset = zone.base_offset_seconds;
   const target = Date.parse(`${wall}Z`);
   for (const transition of zone.transitions) {
     const utc = Date.parse(transition.at_utc);

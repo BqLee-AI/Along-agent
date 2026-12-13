@@ -7,7 +7,10 @@ interface AccountWork {
 export function startAccountWork(
   phases: readonly AccountWork[],
   intervalMs = 15_000,
-  report = (name: string) => console.error(`[worker] account work failed: ${name}`),
+  report = (name: string, error: unknown) =>
+    console.error(`[worker] account work failed: ${name}`, {
+      kind: error instanceof Error ? error.name : 'UNKNOWN',
+    }),
 ) {
   const active = new Map<AccountWork, Promise<void>>();
   let stopped = false;
@@ -21,7 +24,7 @@ export function startAccountWork(
         .then(phase.run)
         .then(
           () => undefined,
-          () => report(phase.name),
+          (error: unknown) => report(phase.name, error),
         )
         .finally(() => {
           active.delete(phase);

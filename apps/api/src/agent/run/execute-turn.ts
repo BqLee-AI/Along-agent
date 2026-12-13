@@ -339,12 +339,13 @@ export async function executeRun(
   context: RunContext,
   write: EventWriter,
   signal?: AbortSignal,
+  viewerSessionId?: string | null,
 ): Promise<void> {
   const pool = requirePool(deps);
   const authorizedWrite: EventWriter = async (event, authority) => {
     if (authority === 'held') return write(event);
     if (write.ready && !(await write.ready())) return false;
-    return writeAuthorizedEvent(pool, context.ownerId, write, event);
+    return writeAuthorizedEvent(pool, context.ownerId, write, event, viewerSessionId);
   };
   if (write.ready) authorizedWrite.ready = write.ready;
   const execution = await withTransaction(
@@ -354,6 +355,7 @@ export async function executeRun(
   if (execution === 'harness') {
     await executeAttempt(deps, context, authorizedWrite, {
       signal,
+      viewerSessionId,
       onDisconnect: () =>
         cancelConversationRun(
           deps,

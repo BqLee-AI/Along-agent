@@ -35,7 +35,7 @@ import {
   saveSettings,
   settingsView,
 } from './account-store.js';
-import { listAccountMemory, readAccountMemoryDetail } from './account-recall.js';
+import { listAccountMemory, readAccountMemoryDetail } from './account-inspection.js';
 import { isActiveOwner } from '../identity/public.js';
 
 import type {

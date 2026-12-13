@@ -1,4 +1,39 @@
-import type { PoolClient } from 'pg';
+import type { Pool, PoolClient } from 'pg';
+import { activeOwnerIds } from '../identity/public.js';
+
+export type OpeningAddress = { ownerId: string; conversationId: string };
+export type OpeningClaim = OpeningAddress & { botId: string; claimId: string };
+
+export async function claimBotOpenings(
+  pool: Pool,
+  claimId: string,
+  limit: number,
+  address?: OpeningAddress,
+) {
+  const { rows } = await pool.query<OpeningClaim>(
+    `WITH next_job AS (
+       SELECT o.conversation_id FROM bot_openings o
+       WHERE o.owner_id IN (${activeOwnerIds})
+         AND o.message_id IS NULL AND o.available_at <= clock_timestamp()
+         AND ($2::uuid IS NULL OR (o.conversation_id=$2 AND o.owner_id=$3))
+       ORDER BY o.available_at,o.conversation_id LIMIT $4 FOR UPDATE OF o SKIP LOCKED
+     ) UPDATE bot_openings o SET claim_id=$1,available_at=clock_timestamp()+interval '30 seconds'
+       FROM next_job WHERE next_job.conversation_id=o.conversation_id
+       RETURNING o.conversation_id AS "conversationId",o.owner_id AS "ownerId",
+                 o.bot_id AS "botId",o.claim_id AS "claimId"`,
+    [claimId, address?.conversationId ?? null, address?.ownerId ?? null, limit],
+  );
+  return rows;
+}
+
+export async function releaseBotOpening(pool: Pool, claim: OpeningClaim, retryDelay: number) {
+  await pool.query(
+    `UPDATE bot_openings SET claim_id=NULL,
+       available_at=clock_timestamp()+($3::integer * interval '1 second')
+     WHERE conversation_id=$1 AND claim_id=$2`,
+    [claim.conversationId, claim.claimId, retryDelay],
+  );
+}
 
 /** Creates the first thread and its durable opening in the Bot creation transaction. */
 export async function createFirstBotConversation(
@@ -31,14 +66,32 @@ export async function insertProactiveConversation(
   return rows[0]!.id;
 }
 
-export async function insertBotOpeningMessage(
+export async function publishBotOpening(
   client: PoolClient,
-  args: { ownerId: string; conversationId: string; content: string; displayContent: string | null },
-): Promise<string> {
+  { ownerId, botId, conversationId, claimId }: OpeningClaim,
+  opening: {
+    content: string;
+    displayContent: string | null;
+    status: 'available' | 'partial';
+    refs: readonly { id: string; revision: number }[];
+  },
+) {
+  // Same lock used by first message admission. The fencing token rejects a stale worker.
+  const { rowCount } = await client.query(
+    `SELECT 1 FROM conversations c JOIN bot_openings o ON o.conversation_id=c.id
+     WHERE c.id=$1 AND c.owner_id=$2 AND c.bot_id=$3 AND o.claim_id=$4 AND o.message_id IS NULL
+     FOR UPDATE OF c,o`,
+    [conversationId, ownerId, botId, claimId],
+  );
+  if (!rowCount) return;
   const { rows } = await client.query<{ id: string }>(
     `INSERT INTO messages (id, owner_id, conversation_id, role, content, opening_display_content)
      VALUES (gen_random_uuid(), $1, $2, 'assistant', $3, $4) RETURNING id`,
-    [args.ownerId, args.conversationId, args.content, args.displayContent],
+    [ownerId, conversationId, opening.content, opening.displayContent],
   );
-  return rows[0]!.id;
+  await client.query(
+    `UPDATE bot_openings SET message_id=$2,claim_id=NULL,memory_status=$3,memory_refs=$4
+     WHERE conversation_id=$1`,
+    [conversationId, rows[0]!.id, opening.status, JSON.stringify(opening.refs)],
+  );
 }

@@ -42,11 +42,12 @@ const nextAnswer = '可以先问听众最关心什么。';
 
   describe.each(['inline', 'subscriber'] as const)('%s', (delivery) => {
     test.each([
-      ['revocation wins before handoff', true],
-      ['handed-off answer remains owner-visible only', false],
+      ['source revocation wins before handoff', 'source'],
+      ['session revocation wins before handoff', 'session'],
+      ['handed-off answer remains owner-visible only', 'after'],
     ] as const)(
       '%s',
-      async (_scenario, revokeFirst) => {
+      async (_scenario, revocation) => {
         const driver = delivery === 'subscriber' ? createRunDriver(db.pool) : undefined;
         let cancelReader: (() => Promise<void>) | undefined;
         try {
@@ -163,12 +164,17 @@ const nextAnswer = '可以先问听众最关心什么。';
               office: false,
               model: null,
             });
-          if (revokeFirst) await revoke();
+          if (revocation === 'source') await revoke();
+          if (revocation === 'session') {
+            await db.pool.query('UPDATE sessions SET revoked_at=clock_timestamp() WHERE id=$1', [
+              sessionId,
+            ]);
+          }
           let tail = '';
           for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
             tail += decoder.decode(chunk.value);
           }
-          if (revokeFirst) expect(tail).not.toContain(privateAnswer);
+          if (revocation !== 'after') expect(tail).not.toContain(privateAnswer);
           else {
             expect(tail).toContain(privateAnswer);
             await revoke();
@@ -179,6 +185,24 @@ const nextAnswer = '可以先问听众最关心什么。';
             cursor: null,
             limit: 20,
           });
+          if (revocation === 'session') {
+            expect(JSON.stringify(history)).not.toContain(privateAnswer);
+            const { rows } = await db.pool.query<{ id: string }>(
+              `INSERT INTO sessions (user_id,token_hash,expires_at)
+               VALUES ($1,$2,now()+interval '1 day') RETURNING id`,
+              [ownerId, randomUUID()],
+            );
+            const recovered = await subscribeRun(
+              deps,
+              { ...actor, sessionId: rows[0]!.id },
+              conversationId,
+              run.runId,
+              randomUUID(),
+              null,
+            );
+            expect(await recovered.text()).toContain(privateAnswer);
+            return;
+          }
           const replay = await streamRun(deps, await ask(question, key), actor, randomUUID());
           const subscription = await subscribeRun(
             deps,
@@ -195,7 +219,7 @@ const nextAnswer = '可以先问听众最关心什么。';
             JSON.stringify(await view()),
           ];
           for (const display of displays) {
-            if (revokeFirst) expect(display).not.toContain(privateAnswer);
+            if (revocation === 'source') expect(display).not.toContain(privateAnswer);
             else expect(display).toContain(privateAnswer);
           }
           const next = await streamRun(

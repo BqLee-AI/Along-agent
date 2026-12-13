@@ -2,7 +2,11 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { ConversationMessagePageSchema, EnvelopeSchema } from '@along/contracts';
 import type { SeededSession } from '../../src/features/identity/public.js';
-import { ensureBotOpening, processBotOpenings } from '../../src/features/bots/opening.js';
+import {
+  ensureBotOpening,
+  processBotOpenings,
+  readBotOpening,
+} from '../../src/features/bots/opening.js';
 import {
   conversationMemorySources,
   listHarnessMessageRefs,
@@ -267,7 +271,8 @@ const memoryFields = {
       office: false,
       model: approved,
     });
-    const remote = await create(owner, { ...config, model_selection: approved });
+    const instructions = '额外说明不可原样显示';
+    const remote = await create(owner, { ...config, instructions, model_selection: approved });
     const local = await create(owner, { ...config, model_selection: unapproved });
     const prompts: string[] = [];
     const factory: ModelTransportFactory = async () => ({
@@ -284,8 +289,29 @@ const memoryFields = {
         };
       },
     });
+    const server = createApp(
+      httpTestDeps({
+        pool: db.pool,
+        tzdbVersion: 'fixture-v1',
+        modelTransport: factory,
+      }),
+    );
+    const sent = await request(
+      owner,
+      '/conversations/messages',
+      {
+        conversation_id: remote.opening_conversation_id,
+        raw_text: '明天 9:20 提醒我喝水',
+        confirmed_timezone: 'Asia/Shanghai',
+      },
+      undefined,
+      server,
+    );
+    expect(sent.status).toBe(200);
+    await sent.text();
     await processBotOpenings(db.pool, undefined, factory);
     expect(prompts).toHaveLength(1);
+    expect(prompts[0]).not.toContain(instructions);
     expect(prompts[0]).toContain(memoryFields.summary);
     expect(prompts[0]).not.toContain('私有暗号');
     expect((await archive(owner, remote.opening_conversation_id))[0]!.content).toContain(
@@ -325,6 +351,104 @@ const memoryFields = {
     expect(after[0]!.content).not.toContain('秘密案例');
   });
 
+  test('cancels a claimed opening without publishing or leaking instructions', async () => {
+    const owner = await seedAdmittedSession(db.pool);
+    const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+    const model = await modelFor(owner.userId, 'Cancelled opening');
+    const enabled = await memory.account.saveSettings(owner.userId, {
+      expectedRevision: 0,
+      chat: false,
+      office: false,
+      model,
+    });
+    const instructions = 'raw instruction must remain private';
+    const created = await create(owner, {
+      ...config,
+      name: '助手',
+      role: '',
+      instructions,
+      model_selection: model,
+    });
+    const caller = new AbortController();
+    const dispatched = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<void>();
+    const factory: ModelTransportFactory = async () => ({
+      measure: measureSdkContext,
+      model: async function* (_input, _tools, signal, authorize) {
+        const cancelled = Promise.withResolvers<void>();
+        signal.addEventListener('abort', () => cancelled.resolve(), { once: true });
+        await authorize!(() => dispatched.resolve());
+        await cancelled.promise;
+        stopped.resolve();
+        return yield* [];
+      },
+    });
+    const opening = ensureBotOpening(db.pool, owner.userId, created.opening_conversation_id, {
+      signal: caller.signal,
+      factory,
+    });
+    void opening.catch(dispatched.reject);
+    await dispatched.promise;
+    const cancelled = new Error('client went away');
+    caller.abort(cancelled);
+    await expect(opening).rejects.toBe(cancelled);
+    await stopped.promise;
+    expect(await archive(owner, created.opening_conversation_id)).toEqual([]);
+    await memory.account.saveSettings(owner.userId, {
+      expectedRevision: enabled.revision,
+      chat: false,
+      office: false,
+      model: null,
+    });
+    await ensureBotOpening(db.pool, owner.userId, created.opening_conversation_id);
+    expect((await archive(owner, created.opening_conversation_id))[0]!.content).not.toContain(
+      instructions,
+    );
+  });
+
+  test('preserves FORBIDDEN when the owner is disabled during generation', async () => {
+    const owner = await seedAdmittedSession(db.pool);
+    const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+    const model = await modelFor(owner.userId, 'Revoked opening');
+    await memory.account.saveSettings(owner.userId, {
+      expectedRevision: 0,
+      chat: false,
+      office: false,
+      model,
+    });
+    const created = await create(owner, { ...config, model_selection: model });
+    const factory: ModelTransportFactory = async () => ({
+      measure: measureSdkContext,
+      model: async function* (_input, _tools, _signal, authorize) {
+        await authorize!(() => {});
+        await db.pool.query("UPDATE users SET status='disabled' WHERE id=$1", [owner.userId]);
+        yield {
+          type: 'complete',
+          reply: {
+            message: { content: 'What shall we cover first?', tool_calls: [] },
+            usage: { total_tokens: 12 },
+          },
+        };
+      },
+    });
+    await expect(
+      ensureBotOpening(db.pool, owner.userId, created.opening_conversation_id, { factory }),
+    ).rejects.toMatchObject({ errorCode: 'FORBIDDEN' });
+    await expect(
+      ensureBotOpening(db.pool, owner.userId, created.opening_conversation_id),
+    ).rejects.toMatchObject({ errorCode: 'FORBIDDEN' });
+    await expect(readBotOpening(db.pool, owner.userId, created.id)).rejects.toMatchObject({
+      errorCode: 'FORBIDDEN',
+    });
+    expect(
+      (
+        await db.pool.query('SELECT 1 FROM messages WHERE conversation_id=$1', [
+          created.opening_conversation_id,
+        ])
+      ).rowCount,
+    ).toBe(0);
+  });
+
   test('does not report an unreadable office-backed overview as empty or use its unverified fact', async () => {
     const owner = await seedAdmittedSession(db.pool);
     const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
@@ -346,9 +470,34 @@ const memoryFields = {
     const created = await create(owner, config);
     const office = {
       ...createOfficeLearning(db.pool, null),
-      verifyEvidence: async () => 'unavailable' as const,
+      verifyEvidence: async (_owner: string, _ref: unknown, signal?: AbortSignal) => {
+        expect(signal).toBeInstanceOf(AbortSignal);
+        return 'unavailable' as const;
+      },
+      eligibleLocalEvidence: async <T>(_client: unknown, _owner: string, refs: readonly T[]) => [
+        ...refs,
+      ],
     };
-    await processBotOpenings(db.pool, office);
+    const server = createApp(
+      httpTestDeps({
+        pool: db.pool,
+        tzdbVersion: 'fixture-v1',
+        officeLearning: office,
+      }),
+    );
+    const sent = await request(
+      owner,
+      '/conversations/messages',
+      {
+        conversation_id: created.opening_conversation_id,
+        raw_text: '明天 9:20 提醒我喝水',
+        confirmed_timezone: 'Asia/Shanghai',
+      },
+      undefined,
+      server,
+    );
+    expect(sent.status).toBe(200);
+    await sent.text();
     expect((await archive(owner, created.opening_conversation_id))[0]!.content).not.toContain(
       memoryFields.summary,
     );

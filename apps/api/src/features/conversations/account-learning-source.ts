@@ -21,3 +21,20 @@ export async function readAccountLearningSource(
   if (!rows[0]) throw notFound('memory source unavailable');
   return rows[0];
 }
+
+/** Rechecks a batch of exact chat references without reading the message bodies. */
+export async function eligibleAccountLearningSources<
+  T extends { conversationId: string; messageId: string },
+>(client: PoolClient, ownerId: string, refs: readonly T[]) {
+  const { rows } = await client.query<{ ordinal: number }>(
+    `SELECT indexes.ordinal::integer FROM
+       unnest($2::uuid[], $3::uuid[]) WITH ORDINALITY indexes(conversation_id,message_id,ordinal)
+     JOIN conversations c ON c.owner_id=$1 AND c.id=indexes.conversation_id
+     JOIN messages m ON m.owner_id=c.owner_id AND m.conversation_id=c.id AND m.id=indexes.message_id
+     WHERE m.role='user' AND m.source_run_id IS NULL
+       AND NOT EXISTS (SELECT FROM legacy_history_bots h WHERE (h.owner_id,h.bot_id)=(c.owner_id,c.bot_id))
+     ORDER BY c.id,m.id FOR SHARE OF c,m`,
+    [ownerId, refs.map((ref) => ref.conversationId), refs.map((ref) => ref.messageId)],
+  );
+  return rows.map(({ ordinal }) => refs[ordinal - 1]!);
+}

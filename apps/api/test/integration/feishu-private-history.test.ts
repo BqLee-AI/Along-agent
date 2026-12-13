@@ -74,7 +74,7 @@ run('Feishu-derived answers stay in UI history only', async () => {
         const event = await appendEvent(client, binding, 'message.delta', { ...eventScope, delta });
         if (cancelled) {
           await client.query(
-            'INSERT INTO feishu_pending_disclosures(run_id,event_seq,is_terminal) VALUES($1,$2,false)',
+            "INSERT INTO feishu_pending_disclosures(run_id,event_seq,is_terminal,source_kind) VALUES($1,$2,false,'feishu_docx')",
             [binding.runId, event.seq],
           );
           await commitTerminal(client, binding, 'cancelled', eventScope);

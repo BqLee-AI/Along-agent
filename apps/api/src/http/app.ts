@@ -146,6 +146,7 @@ export function createApp(deps: AppDeps) {
             routing: deps.routing,
             runDriver: deps.runDriver,
             modelTransport: deps.modelTransport,
+            officeLearning: deps.officeLearning,
             proactiveService: deps.proactiveService,
           },
           access,

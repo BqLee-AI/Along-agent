@@ -6,6 +6,7 @@ import {
   callBrowserRunner,
   listRunEvents,
   lockRun,
+  PrivateDisclosureUnavailable,
   requirePool,
 } from '../../../features/conversations/public.js';
 import { ApplicationError } from '../../../platform/errors.js';
@@ -26,10 +27,12 @@ export async function executeAttempt(
     signal,
     interruption,
     onDisconnect,
+    viewerSessionId,
   }: {
     signal?: AbortSignal;
     interruption?: AbortSignal;
     onDisconnect?: () => Promise<unknown>;
+    viewerSessionId?: string | null;
   } = {},
 ): Promise<void> {
   const pool = requirePool(deps);
@@ -87,6 +90,7 @@ export async function executeAttempt(
       controller.signal,
       context.ownership ? 'subscription' : 'inline',
       beforeOperation,
+      viewerSessionId,
     );
     closeSession = session.close;
     if (session.start.snapshot === null) {
@@ -145,10 +149,13 @@ export async function executeAttempt(
           },
         });
       });
-      // Durable accounting does not authorize disclosure to the old connection.
-      // Reuse the ordinary owner/Run read gate after the terminal commit.
-      await withTransaction(pool, (client) => lockRun(client, context, false));
-      await write(failed);
+      // Don't advance this stream past a private event whose verification can be retried.
+      if (!(error instanceof PrivateDisclosureUnavailable)) {
+        // Durable accounting does not authorize disclosure to the old connection.
+        // Reuse the ordinary owner/Run read gate after the terminal commit.
+        await withTransaction(pool, (client) => lockRun(client, context, false));
+        await write(failed);
+      }
     } catch {
       // Stale/terminal authority wins; revoked readers receive no failure content.
     }

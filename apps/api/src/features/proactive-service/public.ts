@@ -28,7 +28,7 @@ import {
   type ServiceOffice,
   type SettingsView,
 } from './store.js';
-import { runAssessmentTick } from './worker.js';
+import { runAssessmentTick } from './tick.js';
 
 type ReplyView = {
   id: string;
@@ -88,6 +88,20 @@ const unavailable = (error: unknown) =>
   ['FORBIDDEN', 'NOT_FOUND', 'STATE_CONFLICT', 'NOT_READY', 'TZDB_UNAVAILABLE'].includes(
     error.errorCode,
   );
+
+// Routing needs only the persisted owner/conversation relationship, even when
+// the separate matter view cannot verify live sources or render content.
+export async function isMatterConversation(
+  pool: Pool,
+  ownerId: string,
+  conversationId: string,
+): Promise<boolean> {
+  const { rowCount } = await pool.query(
+    'SELECT 1 FROM proactive_matters WHERE owner_id=$1 AND conversation_id=$2',
+    [ownerId, conversationId],
+  );
+  return rowCount === 1;
+}
 
 export function createProactiveService(
   pool: Pool,
@@ -170,13 +184,8 @@ export function createProactiveService(
     },
     readSettings: (actor) => settingsView(pool, actor, readBinding),
     saveSettings: (actor, update) => settingsView(pool, actor, readBinding, update),
-    async isMatterConversation(ownerId, conversationId) {
-      const { rowCount } = await pool.query(
-        'SELECT 1 FROM proactive_matters WHERE owner_id=$1 AND conversation_id=$2',
-        [ownerId, conversationId],
-      );
-      return rowCount === 1;
-    },
+    isMatterConversation: (ownerId, conversationId) =>
+      isMatterConversation(pool, ownerId, conversationId),
     async readConversation(actor, conversationId) {
       const base = await readBase(actor, conversationId);
       if (!base) return null;
@@ -210,37 +219,56 @@ export function createProactiveService(
       }
     },
     async listBrief(actor) {
-      const candidates = await withTransaction(pool, async (client) => {
-        await requireViewer(client, actor);
-        return (
-          await client.query<Matter>(
-            `SELECT * FROM proactive_matters WHERE owner_id=$1 AND conversation_id IS NOT NULL
-          AND status IN ('open','waiting','todo') AND (status='todo' OR (visibility='brief' AND brief_at<=clock_timestamp()))
-          AND (status='todo' OR deadline_at IS NULL OR deadline_at>clock_timestamp()) ORDER BY brief_at DESC NULLS LAST,id LIMIT 12`,
-            [actor.ownerId],
-          )
-        ).rows;
-      });
-      const briefs = await Promise.all(
-        candidates.map(async (matter): Promise<BriefMatter | null> => {
-          try {
-            return await authorizeRead(actor, matter, async () => ({
-              id: matter.id,
-              botId: matter.bot_id,
-              conversationId: matter.conversation_id!,
-              title: matter.result.title,
-              summary: matter.result.summary,
-              waitingFor: matter.result.waitingFor,
-              status: matter.status,
-              availableAt: (matter.brief_at ?? matter.changed_at).toISOString(),
-            }));
-          } catch (error) {
-            if (!unavailable(error)) throw error;
-            return null;
-          }
-        }),
-      );
-      return briefs.filter((row) => row !== null);
+      const limit = 12;
+      const briefs: BriefMatter[] = [];
+      let cursor: { at: string; id: string } | null = null;
+      // Authorization can remove entries from any page. Limit the visible list,
+      // and keep the database's full timestamp precision in the scan cursor.
+      while (briefs.length < limit) {
+        const pageSize = limit - briefs.length;
+        const candidates = await withTransaction(pool, async (client) => {
+          await requireViewer(client, actor);
+          return (
+            await client.query<Matter & { available_cursor: string }>(
+              `SELECT m.*,coalesce(m.brief_at,m.changed_at)::text AS available_cursor
+              FROM proactive_matters m JOIN proactive_service_settings s USING (owner_id)
+              WHERE m.owner_id=$1 AND s.enabled AND m.consent_id=s.consent_id AND m.conversation_id IS NOT NULL
+              AND (m.snooze_until IS NULL OR m.snooze_until<=clock_timestamp())
+              AND m.status IN ('open','waiting','todo')
+              AND (m.status='todo' OR (m.visibility='brief' AND m.brief_at<=clock_timestamp()))
+              AND (m.status='todo' OR m.deadline_at IS NULL OR m.deadline_at>clock_timestamp())
+              AND ($2::timestamptz IS NULL OR coalesce(m.brief_at,m.changed_at)<$2
+                OR (coalesce(m.brief_at,m.changed_at)=$2 AND m.id>$3::uuid))
+              ORDER BY coalesce(m.brief_at,m.changed_at) DESC,m.id LIMIT $4`,
+              [actor.ownerId, cursor?.at ?? null, cursor?.id ?? null, pageSize],
+            )
+          ).rows;
+        });
+        const visible = await Promise.all(
+          candidates.map(async (matter): Promise<BriefMatter | null> => {
+            try {
+              return await authorizeRead(actor, matter, async () => ({
+                id: matter.id,
+                botId: matter.bot_id,
+                conversationId: matter.conversation_id!,
+                title: matter.result.title,
+                summary: matter.result.summary,
+                waitingFor: matter.result.waitingFor,
+                status: matter.status,
+                availableAt: (matter.brief_at ?? matter.changed_at).toISOString(),
+              }));
+            } catch (error) {
+              if (!unavailable(error)) throw error;
+              return null;
+            }
+          }),
+        );
+        for (const matter of visible) if (matter) briefs.push(matter);
+        const last = candidates.at(-1);
+        if (!last || candidates.length < pageSize) break;
+        cursor = { at: last.available_cursor, id: last.id };
+      }
+      return briefs;
     },
     async download(actor, matterId, revision) {
       // Only the current revision is downloadable: do not silently serve a stale

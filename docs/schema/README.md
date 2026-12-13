@@ -16,6 +16,12 @@
 > [0063 Bot 首聊](../../infra/migrations/0063_bot_openings.sql) 将创建请求、首会话和开场消息关联起来。本人可回看完整开场，后续模型历史只继承当时实际展示的公共问题。
 >
 > [0064 主动事项](../../infra/migrations/0064_proactive_service.sql) 按账号和事项保存专用会话、按版本可下载的私人草稿、反馈及交付记录。同一事项可多次修订，已提交的反馈按请求 ID 去重。渠道结果未知时保留该状态，供本人核对。
+>
+> [0065 飞书设备授权](../../infra/migrations/0065_office_learning_device_attempts.sql) 保存与会话和授权代次绑定的设备授权尝试。关闭会话或切换授权代次后，旧尝试不能完成连接。
+>
+> [0066 主动事项反馈](../../infra/migrations/0066_proactive_feedback_attempts.sql) 记录同一回复未通过模型校验的次数。连续三次未通过后取消该条处理请求，本人可以提交新回复。披露账本同时记录事件使用的私密来源，首次发送时按该来源核验授权。
+>
+> [0067 飞书授权代次](../../infra/migrations/0067_office_learning_authorization_revision.sql) 为每种飞书授权用途保存当前连接尝试的代次。断开连接或开始新尝试后，旧请求的迟到响应无法恢复旧授权。
 
 ## 落地顺序
 

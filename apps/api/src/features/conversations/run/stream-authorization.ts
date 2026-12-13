@@ -28,8 +28,8 @@ export async function writeAuthorizedEvent(
     (
       await pool.query(
         `SELECT 1 FROM feishu_pending_disclosures p
-         JOIN account_memory_run_context m ON m.run_id=p.run_id
-         WHERE p.run_id=$1 AND p.event_seq=$2 AND m.owner_id=$3`,
+         JOIN agent_runs r ON r.id=p.run_id
+         WHERE p.run_id=$1 AND p.event_seq=$2 AND r.owner_id=$3 AND p.source_kind='account_memory'`,
         [event.payload.run_id, event.seq, ownerId],
       )
     ).rowCount

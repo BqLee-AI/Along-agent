@@ -17,9 +17,13 @@ import {
   type OfficeLearning,
 } from '../office-connectors/public.js';
 import {
+  eligibleLocalEvidence,
+  evidenceVerifier,
+  type EvidenceVerification,
+} from './account-evidence.js';
+import {
   accountMemoryFields,
   appendRevision,
-  currentRevision,
   enqueueSource,
   readChatSource,
   readSettings,
@@ -29,6 +33,7 @@ import {
   type LearningSource,
   type MemoryEvidence,
   type MemoryRow,
+  type Settings,
 } from './account-store.js';
 
 const proposal = accountMemoryFields.extend({
@@ -59,6 +64,29 @@ type Job = {
   text_offset: number;
 };
 type Offset = { paragraph: number; text: number };
+type Judgment = Omit<z.infer<typeof proposal>, 'key'>;
+type JudgmentTopic = { topic_key: string } & (
+  | { forgotten: true }
+  | (MemoryRow & { forgotten: false })
+);
+const materialLimit = 8_000;
+
+function topicsOf(ownerId: string, candidates: z.infer<typeof proposal>[]) {
+  const topics = new Map<string, Judgment>();
+  for (const { key, ...judgment } of candidates) {
+    const label = key
+      .normalize('NFKC')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim();
+    if (!label) continue;
+    const topic = createHash('sha256')
+      .update(JSON.stringify([ownerId, judgment.category, label]))
+      .digest('hex');
+    if (!topics.has(topic)) topics.set(topic, judgment);
+  }
+  return topics;
+}
 
 async function discoverOffice(pool: Pool, office: OfficeLearning, limit: number) {
   // Reserve each poll briefly. A failed remote request leaves the old stamp in
@@ -176,36 +204,48 @@ async function authorize(
       throw error;
     }
   }
-  return { binding: settings.binding, bindingEpoch: settings.binding_epoch, content };
+  return { binding: settings.binding, bindingEpoch: settings.binding_epoch, content, settings };
+}
+
+async function readJudgmentTopics(client: PoolClient, ownerId: string, topics: readonly string[]) {
+  const { rows } = await client.query<JudgmentTopic>(
+    `SELECT ${revisionProjection},m.topic_key,m.forgotten
+     FROM account_memory_items m LEFT JOIN account_memory_revisions r
+       ON (r.owner_id,r.item_id,r.revision)=(m.owner_id,m.id,m.current_revision)
+     WHERE m.owner_id=$1 AND m.topic_key=ANY($2::text[]) ORDER BY m.id FOR UPDATE OF m`,
+    [ownerId, topics],
+  );
+  return new Map(rows.map((row) => [row.topic_key, row]));
 }
 
 async function applyJudgment(
   client: PoolClient,
   job: Job,
-  candidates: z.infer<typeof proposal>[],
+  topics: Map<string, Judgment>,
   document: OfficeEvidence | null,
+  previousTopics: Map<string, JudgmentTopic>,
+  verified: Map<string, EvidenceVerification>,
+  settings: Settings,
+  office: OfficeLearning,
 ) {
   const ownerId = job.owner_id;
+  const currentTopics = await readJudgmentTopics(client, ownerId, [...topics.keys()]);
+  const eligible = await eligibleLocalEvidence(
+    client,
+    ownerId,
+    [...verified.values()].flatMap(({ sources, unavailable }) => [...sources, ...unavailable]),
+    settings,
+    office,
+  );
   const keyOfSource = sourceKey(job.source);
   const observedAt = document?.observedAt ?? job.created_at.toISOString();
-  const effectiveAt = document?.modifiedAt ?? observedAt;
-  for (const { key, citations, ...fields } of candidates) {
-    const label = key
-      .normalize('NFKC')
-      .toLowerCase()
-      .replace(/[^\p{L}\p{N}]+/gu, ' ')
-      .trim();
-    if (!label) continue;
-    const topic = createHash('sha256')
-      .update(JSON.stringify([ownerId, fields.category, label]))
-      .digest('hex');
-    const {
-      rows: [item],
-    } = await client.query<{ id: string; forgotten: boolean }>(
-      `SELECT id,forgotten FROM account_memory_items WHERE owner_id=$1 AND topic_key=$2 FOR UPDATE`,
-      [ownerId, topic],
-    );
-    if (item?.forgotten) continue;
+  const effectiveAt = Date.parse(document?.modifiedAt ?? observedAt);
+  for (const [topic, { citations, ...fields }] of topics) {
+    const previous = currentTopics.get(topic);
+    if (previous?.forgotten || (previous && !previous.evidence.length)) continue;
+    const snapshot = previousTopics.get(topic);
+    if (snapshot?.forgotten || previous?.revision !== snapshot?.revision)
+      throw new SourceUnavailable();
     const evidence: MemoryEvidence = {
       ...job.source,
       epoch: job.epoch,
@@ -219,7 +259,7 @@ async function applyJudgment(
           }
         : {}),
     };
-    if (!item) {
+    if (!previous) {
       const {
         rows: [created],
       } = await client.query<{ id: string }>(
@@ -229,15 +269,10 @@ async function applyJudgment(
       await appendRevision(client, ownerId, created!.id, 1, fields, [evidence]);
       continue;
     }
-    const {
-      rows: [previous],
-    } = await client.query<MemoryRow>(
-      `SELECT ${revisionProjection} ${currentRevision} WHERE m.owner_id=$1 AND m.id=$2`,
-      [ownerId, item.id],
-    );
-    if (!previous || !previous.evidence.length) continue; // Explicit corrections outrank derivations.
+    const check = verified.get(topic)!;
+    const effective = check.sources.filter((source) => eligible.has(source));
     const equivalent = previous.summary === fields.summary && previous.scope === fields.scope;
-    const sameSource = previous.evidence.find((source) =>
+    const sameSource = effective.find((source) =>
       source.kind === 'chat'
         ? evidence.kind === 'chat' && source.messageId === evidence.messageId
         : evidence.kind === 'office' && source.sourceId === evidence.sourceId,
@@ -251,18 +286,18 @@ async function applyJudgment(
         sameSource.permissionVersion === evidence.permissionVersion)
     )
       continue;
-    // A late retry cannot overwrite a more recently observed conflicting fact.
-    if (
-      !equivalent &&
-      previous.evidence.some(
-        (source) => Date.parse(source.modifiedAt ?? source.observedAt) > Date.parse(effectiveAt),
-      )
-    )
-      continue;
+    // A late retry cannot overwrite a newer conflicting fact that still has effective support.
+    if (!equivalent) {
+      const newer = (source: MemoryEvidence) =>
+        Date.parse(source.modifiedAt ?? source.observedAt) > effectiveAt;
+      if (effective.some(newer)) continue;
+      if (check.unavailable.some((source) => eligible.has(source) && newer(source)))
+        throw new SourceUnavailable();
+    }
     const supports = equivalent
-      ? previous.evidence.filter((source) => source !== sameSource).slice(-7)
+      ? effective.filter((source) => source !== sameSource).slice(-7)
       : [];
-    await appendRevision(client, ownerId, item.id, previous.revision + 1, fields, [
+    await appendRevision(client, ownerId, previous.id, previous.revision + 1, fields, [
       ...supports,
       evidence,
     ]);
@@ -285,20 +320,28 @@ async function process(
   if (job.source.kind === 'office' && !document) throw new SourceWithdrawn();
   const input = document?.paragraphs ?? [{ id: 'message', text: checked.content ?? '' }];
   const paragraphs = new Map<string, string>();
-  // Commit progress beside each revision; a restart continues at the next
-  // bounded slice, including text later in a long document or message.
+  const title = document?.title;
+  const titleEnd = title && /[\uDC00-\uDFFF]/.test(title[256] ?? '') ? 255 : 256;
+  const metadata = {
+    source: job.source.kind,
+    accountName: checked.accountName,
+    title: title?.slice(0, titleEnd),
+  };
+  // Count the exact serialized UTF-8 bytes, including metadata, keys, separators, and escaping.
+  let remaining =
+    materialLimit - Buffer.byteLength(JSON.stringify({ ...metadata, paragraphs: {} }));
   let paragraph = job.paragraph_offset;
   let offset = job.text_offset;
-  let remaining = 8_000;
   while (remaining > 0 && paragraph < input.length) {
     const { id, text } = input[paragraph]!;
-    let end = Math.min(offset + remaining, text.length);
-    if (end < text.length && /[\uDC00-\uDFFF]/.test(text[end]!)) end--;
+    const overhead = Buffer.byteLength(JSON.stringify(id)) + (paragraphs.size ? 2 : 1);
+    const budget = remaining - overhead;
+    const { end, bytes } = jsonPrefix(text, offset, budget);
     if (end === offset && offset < text.length) break;
     const chunk = text.slice(offset, end);
     if (chunk.trim()) {
       paragraphs.set(id, chunk);
-      remaining -= chunk.length;
+      remaining -= overhead + bytes;
     }
     if (end < text.length) {
       offset = end;
@@ -317,12 +360,7 @@ async function process(
       binding: checked.binding,
       purpose: 'memory',
       system: judgment,
-      material: JSON.stringify({
-        source: job.source.kind,
-        accountName: checked.accountName,
-        title: document?.title,
-        paragraphs: Object.fromEntries(paragraphs),
-      }),
+      material: JSON.stringify({ ...metadata, paragraphs: Object.fromEntries(paragraphs) }),
       authorize: async (client) => {
         await authorize(client, job, office, checked);
       },
@@ -333,16 +371,78 @@ async function process(
   const grounded = parsed.memories.filter((item) =>
     item.citations.every(({ paragraphId, quote }) => paragraphs.get(paragraphId)?.includes(quote)),
   );
+  const topics = topicsOf(ownerId, grounded);
+  const previous = topics.size
+    ? await withTransaction(pool, async (client) => {
+        const { settings } = await authorize(client, job, office, checked);
+        const rows = await readJudgmentTopics(client, ownerId, [...topics.keys()]);
+        const eligible = await eligibleLocalEvidence(
+          client,
+          ownerId,
+          [...rows.values()].flatMap((row) => (row.forgotten ? [] : row.evidence)),
+          settings,
+          office,
+        );
+        return { rows, eligible };
+      })
+    : null;
+  const verified = new Map<string, EvidenceVerification>();
+  if (previous) {
+    const verify = evidenceVerifier(ownerId, office);
+    for (const [topic, row] of previous.rows) {
+      if (!row.forgotten)
+        verified.set(
+          topic,
+          await verify(row.evidence.filter((source) => previous.eligible.has(source))),
+        );
+    }
+  }
   if (job.source.kind === 'office') {
     const status = await office.verifyEvidence(ownerId, job.source);
     if (status === 'unavailable') throw new SourceUnavailable();
     if (status !== 'eligible') throw new SourceWithdrawn();
   }
   await withTransaction(pool, async (client) => {
-    await authorize(client, job, office, checked);
-    await applyJudgment(client, job, grounded, document);
+    const { settings } = await authorize(client, job, office, checked);
+    if (previous)
+      await applyJudgment(client, job, topics, document, previous.rows, verified, settings, office);
     await finishJob(client, job, next);
   });
+}
+
+/** Measure one JSON string prefix in UTF-8 without cutting a surrogate pair. */
+function jsonPrefix(text: string, start: number, budget: number) {
+  let end = start;
+  let bytes = 2; // Quotation marks.
+  while (end < text.length) {
+    const unit = text.charCodeAt(end);
+    let width = 1;
+    let size: number;
+    if (unit >= 0xd800 && unit <= 0xdfff) {
+      const next = text.charCodeAt(end + 1);
+      if (unit < 0xdc00 && next >= 0xdc00 && next <= 0xdfff) {
+        width = 2;
+        size = 4;
+      } else size = 6;
+    } else if (
+      unit === 0x22 ||
+      unit === 0x5c ||
+      unit === 8 ||
+      unit === 9 ||
+      unit === 10 ||
+      unit === 12 ||
+      unit === 13
+    )
+      size = 2;
+    else if (unit < 0x20) size = 6;
+    else if (unit < 0x80) size = 1;
+    else if (unit < 0x800) size = 2;
+    else size = 3;
+    if (bytes + size > budget) break;
+    bytes += size;
+    end += width;
+  }
+  return { end, bytes };
 }
 
 async function finishJob(db: Pick<PoolClient, 'query'>, job: Job, next: Offset | null = null) {

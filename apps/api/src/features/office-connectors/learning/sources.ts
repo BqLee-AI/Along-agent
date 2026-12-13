@@ -36,6 +36,9 @@ const driveFile = z.object({
   url: z.string().optional(),
   modified_time: z.string().optional(),
 });
+const maxCursorBytes = 4096;
+const maxDocumentPages = 120;
+const maxParagraphBytes = 240_000;
 const pageable = z.object({
   has_more: z.boolean(),
   page_token: z.string().optional(),
@@ -60,7 +63,12 @@ function continuation(page: z.infer<typeof pageable>, previous: string | undefin
   const next = page.page_token || page.next_page_token;
   if (!page.has_more) return null;
   if (!next || next === previous) throw new FeishuError('temporary_failure');
+  if (Buffer.byteLength(JSON.stringify(next)) > maxCursorBytes) throw new FeishuError('too_large');
   return next;
+}
+
+export function paragraphsFit(paragraphs: readonly Paragraph[]) {
+  return Buffer.byteLength(JSON.stringify(paragraphs)) <= maxParagraphBytes;
 }
 
 function dateTime(value?: string): string | null {
@@ -85,7 +93,10 @@ const metadata = z.object({
   document: z.object({ document_id: id, revision_id: z.number().int(), title: z.string() }),
 });
 const blocks = pageable.extend({
-  items: z.array(z.object({ block_id: id }).passthrough()).optional(),
+  items: z
+    .array(z.object({ block_id: id }).passthrough())
+    .max(100)
+    .optional(),
 });
 const richText = z.object({
   elements: z.array(z.object({ text_run: z.object({ content: z.string() }).optional() })),
@@ -170,12 +181,12 @@ function eventEntry(row: z.infer<typeof eventSchema>): Entry | null {
     descend: false,
     record: true,
     event,
-    paragraphs,
+    paragraphs: paragraphsFit(paragraphs) ? paragraphs : undefined,
   };
 }
 
 export interface LearningSources {
-  withGuard(check: () => Promise<void>): LearningSources;
+  withGuard(check: () => Promise<void>, signal?: AbortSignal): LearningSources;
   wikiPicker(token: string, page?: string): Promise<{ items: Candidate[]; next: string | null }>;
   drivePicker(
     token: string,
@@ -197,7 +208,11 @@ export interface LearningSources {
   documentLink(token: string, entry: Entry, kind: 'wiki' | 'drive'): Promise<string | null>;
 }
 
-export function sources(client: FeishuClient, check?: () => Promise<void>): LearningSources {
+export function sources(
+  client: FeishuClient,
+  check?: () => Promise<void>,
+  signal?: AbortSignal,
+): LearningSources {
   async function api<T>(
     token: string,
     path: string,
@@ -208,16 +223,23 @@ export function sources(client: FeishuClient, check?: () => Promise<void>): Lear
     // Revocation between pages must stop further reads, even while an upstream
     // request that began before the revocation is still completing.
     if (check) await check();
-    return client.api(token, path, schema, params, data);
+    return client.api(token, path, schema, params, data, signal);
   }
   const drivePage = (token: string, folder: string, page?: string, size = '50') =>
-    api(token, 'drive/v1/files', pageable.extend({ files: z.array(driveFile).optional() }), {
-      folder_token: folder,
-      page_size: size,
-      ...(page ? { page_token: page } : {}),
-    });
+    api(
+      token,
+      'drive/v1/files',
+      pageable.extend({
+        files: z.array(driveFile).max(Number(size)).optional(),
+      }),
+      {
+        folder_token: folder,
+        page_size: size,
+        ...(page ? { page_token: page } : {}),
+      },
+    );
   return {
-    withGuard: (guard) => sources(client, guard),
+    withGuard: (guard, signal) => sources(client, guard, signal),
     async wikiPicker(token: string, page?: string) {
       const data = await api(
         token,
@@ -266,7 +288,7 @@ export function sources(client: FeishuClient, check?: () => Promise<void>): Lear
       const data = await api(
         token,
         `wiki/v2/spaces/${encodeURIComponent(root)}/nodes`,
-        pageable.extend({ items: z.array(wikiNode).optional() }),
+        pageable.extend({ items: z.array(wikiNode).max(Number(pageSize)).optional() }),
         {
           page_size: pageSize,
           ...(parent ? { parent_node_token: parent } : {}),
@@ -323,8 +345,8 @@ export function sources(client: FeishuClient, check?: () => Promise<void>): Lear
       const paragraphs: Paragraph[] = [];
       const seen = new Set<string>();
       let page: string | undefined;
-      let size = 0;
-      for (;;) {
+      let size = 2; // The array brackets are part of the serialized UTF-8 budget.
+      for (let index = 0; index < maxDocumentPages; index++) {
         // The historical revision parameter requires editing permissions. Use
         // read-only latest pages, bracketed by equal provider revisions by caller.
         const data = await api(
@@ -359,9 +381,10 @@ export function sources(client: FeishuClient, check?: () => Promise<void>): Lear
               .join('')
               .trim();
             if (text) {
-              size += Buffer.byteLength(text);
-              if (size > 240_000) throw new FeishuError('too_large');
-              paragraphs.push({ id: block.block_id, text });
+              const paragraph = { id: block.block_id, text };
+              size += Buffer.byteLength(JSON.stringify(paragraph)) + (paragraphs.length ? 1 : 0);
+              if (size > maxParagraphBytes) throw new FeishuError('too_large');
+              paragraphs.push(paragraph);
             }
             break;
           }
@@ -369,10 +392,10 @@ export function sources(client: FeishuClient, check?: () => Promise<void>): Lear
         const next = continuation(data, page);
         if (!next) return paragraphs;
         if (seen.has(next)) throw new FeishuError('temporary_failure');
-        if (seen.size >= 120) throw new FeishuError('too_large');
         seen.add(next);
         page = next;
       }
+      throw new FeishuError('too_large');
     },
     async documentLink(token: string, entry: Entry, kind: 'wiki' | 'drive') {
       if (entry.url) return entry.url;

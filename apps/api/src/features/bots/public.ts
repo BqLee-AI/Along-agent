@@ -23,11 +23,13 @@ export async function lockPersonalBot(
   ownerId: string,
   botId: string,
 ): Promise<PersonalBot | null> {
-  const { rows } = await client.query<PersonalBot>(
-    'SELECT id, revision, config FROM personal_bots WHERE owner_id=$1 AND id=$2 FOR SHARE',
+  const { rows } = await client.query<BotRow>(
+    `SELECT b.id,b.revision,b.config,h.bot_id IS NOT NULL AS read_only
+     FROM personal_bots b LEFT JOIN legacy_history_bots h ON (h.owner_id,h.bot_id)=(b.owner_id,b.id)
+     WHERE b.owner_id=$1 AND b.id=$2 FOR SHARE OF b`,
     [ownerId, botId],
   );
-  return rows[0] ?? null;
+  return rows[0] ? botView(rows[0]) : null;
 }
 
 // A legacy request can store 128 KiB of config while retaining a hidden 64 KiB

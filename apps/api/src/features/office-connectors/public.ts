@@ -19,7 +19,11 @@ export {
   sealFeishuBotObservation,
   openFeishuBotObservation,
 } from './feishu/observations/credentials.js';
-export { createOfficeLearning, verifyLocalOfficeEvidence } from './learning/public.js';
+export {
+  createOfficeLearning,
+  eligibleLocalOfficeEvidence,
+  verifyLocalOfficeEvidence,
+} from './learning/public.js';
 export type {
   EvidenceEligibility,
   EvidenceRef,

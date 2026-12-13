@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { Elysia } from 'elysia';
 import { createOfficeLearning } from '../../src/features/office-connectors/public.js';
 import { createOfficeLearningController } from '../../src/features/office-connectors/learning/controller.js';
-import type { DeviceStart } from '../../src/features/office-connectors/learning/grants.js';
+import type { DeviceStart } from '../../src/features/office-connectors/learning/device-auth.js';
 import { createAccess } from '../../src/http/access.js';
 import { createErrorHandler } from '../../src/http/errors.js';
 import { createIntegrationDatabase, databaseUrl, seedAdmittedSession } from './setup.js';
@@ -33,6 +33,7 @@ function deviceProvider() {
     polls: 0,
     refreshes: 0,
     identityGate: null as (() => Promise<void>) | null,
+    startGate: null as (() => Promise<void>) | null,
   };
   async function upstream(target: string, init?: RequestInit) {
     const url = new URL(target);
@@ -52,6 +53,7 @@ function deviceProvider() {
           `Basic ${btoa(`${config.appId}:${config.secret}`)}`,
         );
         expect(form.has('client_secret')).toBe(false);
+        await state.startGate?.();
         return Response.json({
           device_code: deviceCode,
           user_code: 'TEST-CODE',
@@ -271,6 +273,33 @@ run(
         await forcePoll(id);
         return check(id);
       }
+
+      const enteredStart = Promise.withResolvers<void>();
+      const releaseStart = Promise.withResolvers<void>();
+      state.startGate = async () => {
+        enteredStart.resolve();
+        await releaseStart.promise;
+      };
+      const lateStart = service.startDevice(viewer, 'documents');
+      await Promise.race([enteredStart.promise, lateStart]);
+      let supersedingState: string;
+      try {
+        // Provider HTTP must not own a grant row lock. NOWAIT makes a
+        // regression fail immediately instead of blocking this test barrier.
+        await db.pool.query(
+          `SELECT 1 FROM office_learning_grants WHERE owner_id=$1 AND purpose='documents'
+           FOR UPDATE NOWAIT`,
+          [owner.userId],
+        );
+        supersedingState = new URL(
+          (await service.begin(viewer, 'documents')).authorizationUrl,
+        ).searchParams.get('state')!;
+      } finally {
+        state.startGate = null;
+        releaseStart.resolve();
+      }
+      await expect(lateStart).rejects.toThrow('Office learning access changed');
+      expect(await service.finish(viewer, supersedingState, null, true)).toBe('denied');
 
       const webState = new URL(
         (await service.begin(viewer, 'documents')).authorizationUrl,

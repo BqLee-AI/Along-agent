@@ -39,6 +39,11 @@ export async function persistAttemptOutput(
 ) {
   const privateOutput = mayDisclosePrivateOutput && (await authorizePrivateOutput(client, context));
   const event = await writeEvent();
-  if (privateOutput) await stagePrivateDisclosure(client, event);
+  if (privateOutput)
+    await stagePrivateDisclosure(
+      client,
+      event,
+      context.feishuDocx ? 'feishu_docx' : 'account_memory',
+    );
   return { event, privateOutput };
 }

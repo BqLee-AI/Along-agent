@@ -5,6 +5,8 @@ import { createApp } from '../../src/http/app.js';
 import { httpTestDeps } from '../helpers/http-app.js';
 import { conversationMemorySources } from '../../src/features/conversations/public.js';
 import { createProactiveService } from '../../src/features/proactive-service/public.js';
+import { authorization } from '../../src/features/proactive-service/store.js';
+import { loadTimeContext } from '../../src/features/time/context.js';
 import {
   assertAccountMemoryForRun,
   createMemoryService,
@@ -20,6 +22,7 @@ import {
 import {
   addModel,
   createProvider,
+  lockOwner,
   measureSdkContext,
   updateProvider,
   type ModelTransportFactory,
@@ -191,8 +194,127 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
     await runAccountMemoryLearning(db.pool, { factory });
     expect(dispatches).toBe(1);
     expect((await readSharedMemory(db.pool, query)).entries).toEqual([]);
+    const freshMessageId = await accept();
+    await runAccountMemoryLearning(db.pool, { factory });
+    expect(dispatches).toBe(2);
+    expect((await readSharedMemory(db.pool, query)).entries).toEqual([]);
+    const { rows } = await db.pool.query<{ state: string }>(
+      "SELECT state FROM account_memory_learning_jobs WHERE owner_id=$1 AND source->>'messageId'=$2",
+      [ownerId, freshMessageId],
+    );
+    expect(rows).toEqual([{ state: 'done' }]);
     await expect(memory.account.detail(ownerId, learned.id)).rejects.toMatchObject({
       errorCode: 'NOT_FOUND',
+    });
+  });
+
+  test('a newer withdrawn revision does not block learning from an effective source', async () => {
+    const { memory, ownerId, botId, conversationId, model } = await fixture();
+    const enabled = await memory.account.saveSettings(ownerId, {
+      expectedRevision: 0,
+      chat: true,
+      office: false,
+      model,
+    });
+    async function addMessage(observedAt: string) {
+      const messageId = randomUUID();
+      await withTransaction(db.pool, async (client) => {
+        await client.query(
+          "INSERT INTO messages(id,owner_id,conversation_id,role,content) VALUES($1,$2,$3,'user',$4)",
+          [messageId, ownerId, conversationId, sourceChat],
+        );
+        await enqueueLearningMessage(client, { ownerId, conversationId, messageId });
+        await client.query(
+          "UPDATE account_memory_learning_jobs SET created_at=$3 WHERE owner_id=$1 AND source->>'messageId'=$2",
+          [ownerId, messageId, observedAt],
+        );
+      });
+    }
+    await addMessage('2026-12-10T00:00:00Z');
+    const factory = transport(preference, 'message', '先讲这版改了什么', () => {});
+    await runAccountMemoryLearning(db.pool, { factory });
+    const query = { ownerId, botId, binding: null, query: '客户演示' };
+    const learned = (await readSharedMemory(db.pool, query)).entries[0]!;
+    const disabled = await memory.account.saveSettings(ownerId, {
+      expectedRevision: enabled.revision,
+      chat: false,
+      office: false,
+      model,
+    });
+    await memory.account.saveSettings(ownerId, {
+      expectedRevision: disabled.revision,
+      chat: true,
+      office: false,
+      model,
+    });
+    await addMessage('2026-12-09T00:00:00Z');
+    const revision = { ...preference, summary: '先讲版本改动，再讲演示安排。' };
+    await runAccountMemoryLearning(db.pool, {
+      factory: transport(revision, 'message', '先讲这版改了什么', () => {}),
+    });
+    expect((await readSharedMemory(db.pool, query)).entries).toMatchObject([
+      { id: learned.id, revision: 2, ...revision },
+    ]);
+    expect((await memory.account.detail(ownerId, learned.id)).revisions).toMatchObject([
+      { status: 'available', fields: revision },
+      { status: 'withdrawn', fields: null, evidence: [] },
+    ]);
+  });
+
+  test('expired epochs and unreachable office facts do not crowd locally usable memory out of recall', async () => {
+    const { memory, ownerId, botId, model } = await fixture();
+    const enabled = await memory.account.saveSettings(ownerId, {
+      expectedRevision: 0,
+      chat: false,
+      office: true,
+      model,
+    });
+    const local = await memory.account.create(ownerId, randomUUID(), {
+      ...preference,
+      title: '客户演示',
+      summary: '最终步骤。',
+    });
+    await db.pool.query(
+      `WITH inserted AS (
+         INSERT INTO account_memory_items(owner_id,topic_key)
+         SELECT $1,'fixture:' || n FROM generate_series(1,60) n RETURNING id,topic_key
+       )
+       INSERT INTO account_memory_revisions(owner_id,item_id,revision,category,title,summary,scope,evidence,created_at)
+       SELECT $1,i.id,1,'preference','客户演示','客户演示资料','客户演示',
+         jsonb_build_array(jsonb_build_object(
+           'kind','office','sourceId',i.topic_key,'version','1','permissionVersion',gen_random_uuid(),
+           'epoch',CASE WHEN split_part(i.topic_key,':',2)::int <= 30 THEN gen_random_uuid() ELSE s.office_epoch END,
+           'sourceKey',i.topic_key,'observedAt',now())),
+         CASE WHEN split_part(i.topic_key,':',2)::int <= 30 THEN now()+interval '1 day' ELSE now() END
+       FROM inserted i JOIN account_memory_settings s ON s.owner_id=$1`,
+      [ownerId],
+    );
+    const officeCalls: string[] = [];
+    const office: OfficeLearning = {
+      ...createOfficeLearning(db.pool, null),
+      eligibleLocalEvidence: async (_client, _owner, refs) => [...refs],
+      async verifyEvidence(_owner, ref) {
+        officeCalls.push(ref.sourceId);
+        return 'unavailable';
+      },
+    };
+    const scope = { ownerId, botId, binding: null };
+    for (const result of [
+      await readSharedMemory(db.pool, { ...scope, query: '客户演示' }, office),
+      await readSharedMemoryOverview(db.pool, scope, office),
+    ]) {
+      expect(result.status).toBe('partial');
+      expect('entries' in result ? result.entries : result.topics).toMatchObject([
+        { id: local.id },
+      ]);
+    }
+    expect(officeCalls.length).toBeGreaterThan(0);
+    expect(officeCalls.every((id) => Number(id.split(':')[1]) > 30)).toBe(true);
+    await memory.account.saveSettings(ownerId, {
+      expectedRevision: enabled.revision,
+      chat: false,
+      office: false,
+      model,
     });
   });
 
@@ -310,7 +432,7 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
       observedAt: '2026-12-05T00:00:00Z',
       modifiedAt: '2026-12-05T00:00:00Z',
       paragraphs: [
-        { id: 'intro', text: '背景。'.repeat(2700) },
+        { id: 'intro', text: '背景🙂"\\\n'.repeat(1250) },
         { id: 'para', text: sourceChat },
       ],
     };
@@ -325,18 +447,20 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
       readEvidence: async () => (state === 'eligible' ? evidence : null),
       verifyEvidence: async () => state,
       verifyLocalEvidence: async () => state !== 'ineligible',
+      eligibleLocalEvidence: async (_client, _owner, refs) =>
+        state === 'ineligible' ? [] : [...refs],
     };
     let dispatches = 0;
+    const serialized: string[] = [];
     const extraction = transport(preference, 'para', '先讲这版改了什么', () => {
       dispatches++;
     });
     const factory: ModelTransportFactory = async (config) => ({
       ...(await extraction(config)),
       model: async function* (request, tools, signal, authorize) {
-        if (
-          typeof request.messages[1]?.content === 'string' &&
-          request.messages[1].content.includes(sourceChat)
-        ) {
+        const material = request.messages[1]!.content as string;
+        serialized.push(material);
+        if (material.includes(sourceChat)) {
           yield* (await extraction(config)).model(request, tools, signal, authorize);
           return;
         }
@@ -359,10 +483,59 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
       [ownerId],
     );
     await runAccountMemoryLearning(db.pool, { office, factory });
+    expect(serialized.length).toBeGreaterThan(1);
+    expect(serialized.every((material) => Buffer.byteLength(material) <= 8_000)).toBe(true);
+    expect(serialized.map((material) => JSON.parse(material).paragraphs.intro ?? '').join('')).toBe(
+      evidence.paragraphs[0]!.text,
+    );
     const { entries } = await readSharedMemory(db.pool, query, office);
     expect(entries).toMatchObject([preference]);
     const { id, revision } = entries[0]!;
     const selection = { ...query, refs: [{ id, revision }] };
+    const binding = consent.binding!;
+    const auth = authorization(db.pool, office, async () => binding);
+    // Reproduce the lock order of a concurrent Bot edit while a matter read
+    // validates the exact memory revision on a separate connection.
+    const editor = await db.pool.connect();
+    try {
+      await editor.query('BEGIN');
+      await editor.query("SET LOCAL lock_timeout = '2s'");
+      await lockOwner(editor, ownerId);
+      const awaitingModelLock = Promise.withResolvers<void>();
+      const reading = withTransaction(db.pool, async (client) => {
+        const observedClient = new Proxy(client, {
+          get(target, property) {
+            if (property !== 'query') return Reflect.get(target, property);
+            return (sql: string, values?: unknown[]) => {
+              if (sql.includes('pg_advisory_xact_lock(hashtextextended'))
+                awaitingModelLock.resolve();
+              return target.query(sql, values);
+            };
+          },
+        });
+        await auth.localSources(observedClient, ownerId, {
+          binding,
+          refs: [],
+          officeStamps: {},
+          memory: { botId, refs: selection.refs },
+          botRevisions: [{ id: botId, revision: 1 }],
+        });
+      });
+      void reading.catch(awaitingModelLock.reject);
+      try {
+        await awaitingModelLock.promise;
+        await editor.query('SELECT 1 FROM personal_bots WHERE owner_id=$1 AND id=$2 FOR UPDATE', [
+          ownerId,
+          botId,
+        ]);
+      } finally {
+        // End the editor transaction before awaiting the memory reader.
+        await editor.query('ROLLBACK');
+        await reading;
+      }
+    } finally {
+      editor.release();
+    }
     state = 'unavailable';
     expect(await readSharedMemory(db.pool, query, office)).toEqual({
       status: 'partial',
@@ -385,6 +558,7 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
       },
       {
         readBinding: async () => consent.binding,
+        time: loadTimeContext('fixture-v1'),
         infer: async (_pool, input) => {
           expect(input.material).not.toContain(preference.summary);
           expect(input.material).not.toContain(preference.title);

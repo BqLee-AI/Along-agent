@@ -21,7 +21,13 @@ import type {
   StartResult,
 } from '../../src/agent/execution/contracts.js';
 import type { HarnessServices } from '../../src/agent/execution/contracts.js';
-import { createContextPolicy } from '../../src/features/conversations/public.js';
+import {
+  conversationMemorySources,
+  createContextPolicy,
+} from '../../src/features/conversations/public.js';
+import { subscribeRun } from '../../src/features/conversations/run-event-response.js';
+import { createMemoryService, hasAccountMemoryForRun } from '../../src/features/memory/public.js';
+import { listProviders, type ModelSelection } from '../../src/features/model-providers/public.js';
 import { cancelConversationRun, getRunView } from '../../src/agent/run/run-actions.js';
 import { requestConversationPause, continueConversationPause } from '../../src/agent/run/pause.js';
 import {
@@ -121,6 +127,7 @@ maybe('routing authority durable consumer behavior', () => {
       mode?: 'off' | 'enforce' | 'shadow';
       text?: string;
       rule?: boolean;
+      privateMemory?: boolean;
       facts?: (facts: RoutingFacts) => RoutingFacts;
       embedding?: RoutingRuntime['embedding'];
       render?: RoutingRuntime['render'];
@@ -203,14 +210,48 @@ maybe('routing authority durable consumer behavior', () => {
     });
     const actor = await seedSession(database.pool, { timezoneId: 'Asia/Tokyo' });
     await configureTestModel(database.pool, actor.userId, 'routing-integration');
+    let modelSelection: ModelSelection | undefined;
+    if (options.privateMemory) {
+      const { default_selection } = await listProviders(database.pool, actor.userId);
+      if (!default_selection) throw new Error('missing fixture model');
+      modelSelection = default_selection;
+      const { account } = createMemoryService({
+        pool: database.pool,
+        sources: conversationMemorySources,
+      });
+      await account.saveSettings(actor.userId, {
+        expectedRevision: 0,
+        chat: false,
+        office: false,
+        model: modelSelection,
+      });
+      await account.create(actor.userId, randomUUID(), {
+        category: 'preference',
+        title: 'Presentation',
+        scope: 'Presentation',
+        summary: 'Open the presentation with its primary takeaway.',
+      });
+    }
     const key = randomUUID();
     const body = {
-      conversation_id: await createFixtureConversation(database.pool, actor.userId),
+      conversation_id: await createFixtureConversation(database.pool, actor.userId, {
+        modelSelection,
+      }),
       execution: 'harness',
-      raw_text: options.text ?? '/timezone',
+      raw_text:
+        options.text ??
+        (options.privateMemory ? 'How should I start the presentation?' : '/timezone'),
       idempotency_key: key,
+      ...(options.privateMemory ? { authorization_revision: 'delegation/1' } : {}),
     };
-    const started = await startConversationRun(deps, actor.userId, randomUUID(), body, null);
+    const started = await startConversationRun(
+      deps,
+      actor.userId,
+      randomUUID(),
+      body,
+      null,
+      options.privateMemory ? actor.sessionId : null,
+    );
     if (!started.context?.userMessageId) throw new Error('fresh user context missing');
     const context = { ...started.context, userMessageId: started.context.userMessageId };
     const events: ThreadEvent[] = [];
@@ -223,6 +264,7 @@ maybe('routing authority durable consumer behavior', () => {
         return true;
       },
       controller.signal,
+      options.privateMemory ? 'subscription' : 'inline',
     );
     if (session.start.protocol !== HARNESS_R3_PROTOCOL_VERSION)
       throw new Error('v7 harness protocol expected');
@@ -616,6 +658,56 @@ maybe('routing authority durable consumer behavior', () => {
         modelCalls: 0,
         renderCalls: 1,
       });
+    } finally {
+      await f.session.close();
+    }
+  });
+
+  it('makes trusted direct output visible even when the run froze unused private memory', async () => {
+    const f = await fixture({ privateMemory: true });
+    try {
+      expect(
+        await withTransaction(database.pool, (client) =>
+          hasAccountMemoryForRun(client, {
+            ownerId: f.actor.userId,
+            runId: f.context.runId,
+          }),
+        ),
+      ).toBe(true);
+      const a = await accepted(f);
+      await render(f, a);
+      await f.frame(request('finish', { outcome: 'done', usage: { iterations: 0, tokens: 0 } }));
+      expect(
+        await listConversationEvents(database.pool, {
+          ownerId: f.actor.userId,
+          conversationId: f.context.conversationId,
+          afterSeq: null,
+          limit: 20,
+        }),
+      ).toMatchObject([
+        { type: 'message.delta', payload: { delta: expect.stringContaining('Asia/Tokyo') } },
+        {
+          type: 'thread.completed',
+          payload: { goal_result: { answer: expect.stringContaining('Asia/Tokyo') } },
+        },
+      ]);
+      const response = await subscribeRun(
+        f.deps,
+        {
+          ownerId: f.actor.userId,
+          sessionId: f.actor.sessionId,
+          displayName: 'Fixture',
+          timezoneId: 'Asia/Tokyo',
+        },
+        f.context.conversationId,
+        f.context.runId,
+        randomUUID(),
+        null,
+      );
+      const events = await response.text();
+      expect(events).toContain('message.delta');
+      expect(events).toContain('Asia/Tokyo');
+      expect(events).toContain('thread.completed');
     } finally {
       await f.session.close();
     }

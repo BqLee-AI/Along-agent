@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { Judgement, SourceInput } from './model.js';
 
@@ -26,7 +27,7 @@ const notices = z
 
 export function calendarNotices(
   raw: string,
-  sources: readonly { text: SourceInput }[],
+  sources: readonly { ref: { sourceId: string }; text: SourceInput }[],
   bots: readonly { id: string }[],
 ): Judgement {
   let json: unknown;
@@ -39,12 +40,15 @@ export function calendarNotices(
   if (!parsed.success) throw new Error('calendar_notice_invalid_schema');
   return {
     decisions: parsed.data.notices.map((n) => {
-      const source = sources[n.event]?.text;
+      const selected = sources[n.event];
+      const source = selected?.text;
       const bot = bots[n.bot];
-      if (!bot || !source?.event || !source.paragraphs[n.paragraph])
+      if (!bot || !selected || !source?.event || !source.paragraphs[n.paragraph])
         throw new Error('calendar_notice_invalid_reference');
+      // Indexes change across scans. The source ID survives event edits.
+      const key = createHash('sha256').update(selected.ref.sourceId).digest('hex').slice(0, 24);
       return {
-        key: 'event-preparation',
+        key: `event-preparation-${key}`,
         anchor: n.event,
         botId: bot.id,
         action: 'prepare',

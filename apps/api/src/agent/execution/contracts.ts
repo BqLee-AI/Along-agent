@@ -14,7 +14,10 @@ import type {
 import type { ContextPolicy, HarnessR3ContextStart, HarnessStart } from '@along/contracts';
 import type { RoutingRuntime } from '../routing/index.js';
 import type { RunOwnership } from './driver/ownership.js';
-import type { FeishuBotDocxGrant } from '../../features/office-connectors/public.js';
+import type {
+  FeishuBotDocxGrant,
+  OfficeLearning,
+} from '../../features/office-connectors/public.js';
 import type { ProactiveService } from '../../features/proactive-service/public.js';
 
 export interface HarnessServices {
@@ -57,6 +60,7 @@ export interface ConversationDeps {
   }) => Promise<void>;
   routing?: RoutingRuntime;
   modelTransport?: ModelTransportFactory;
+  officeLearning?: OfficeLearning | undefined;
   runDriver?: {
     acquire(runId: string, waitForLock?: boolean): Promise<RunOwnership>;
     release(owner: RunOwnership): Promise<void>;

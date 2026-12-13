@@ -142,7 +142,12 @@ export async function startApplication(): Promise<Application> {
         // The first conversation is already visible to its owner. A short queue
         // interval avoids delaying its opening behind the office discovery clock.
         stopBotOpenings = startAccountWork(
-          [{ name: 'bot-openings', run: () => processBotOpenings(pool, officeLearning) }],
+          [
+            {
+              name: 'bot-openings',
+              run: () => processBotOpenings(pool, officeLearning, runtime.modelTransport),
+            },
+          ],
           1_000,
         );
       }

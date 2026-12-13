@@ -16,11 +16,14 @@ const denied = (error: unknown) =>
 
 async function deliver(pool: Pool, auth: Authorization, item: Pending, send: typeof sendWechat) {
   const { id, owner_id: owner, binding_id: bindingId, delivery_revision: revision } = item;
-  let permit: {
-    credential_ciphertext: string;
-    platform_user_id: string;
-    conversationId: string;
-  } | null;
+  let permit:
+    | {
+        credential_ciphertext: string;
+        platform_user_id: string;
+        link: string;
+      }
+    | 'busy'
+    | null;
   try {
     if (item.revision !== revision || ['resolved', 'stopped', 'watching'].includes(item.status))
       throw new ApplicationError(403, 'FORBIDDEN', 'matter no longer eligible');
@@ -43,23 +46,39 @@ async function deliver(pool: Pool, auth: Authorization, item: Pending, send: typ
       const {
         rows: [row],
       } = await client.query<{ conversation_id: string }>(
-        `SELECT m.conversation_id FROM proactive_matters m JOIN proactive_deliveries d ON (d.owner_id,d.matter_id)=(m.owner_id,m.id)
-         WHERE m.owner_id=$1 AND m.id=$2 AND m.revision=$3 AND d.revision=$3 AND d.status='pending'
+        `SELECT m.conversation_id FROM proactive_matters m
+         WHERE m.owner_id=$1 AND m.id=$2 AND m.revision=$3
            AND m.status IN ('open','waiting','todo') AND m.visibility='timely' AND m.conversation_id IS NOT NULL
            AND (m.deadline_at IS NULL OR m.deadline_at>clock_timestamp())
            AND NOT EXISTS(SELECT 1 FROM proactive_feedback f WHERE f.owner_id=m.owner_id AND f.matter_id=m.id AND f.processed_at IS NULL AND f.cancelled_at IS NULL)
-         FOR UPDATE OF m,d SKIP LOCKED`,
+         FOR SHARE OF m`,
         [owner, id, revision],
       );
+      // Take the matter lock first, matching feedback and publication. A busy
+      // delivery row stays pending if the other transaction rolls back.
+      const pending = await client.query(
+        `SELECT 1 FROM proactive_deliveries
+         WHERE owner_id=$1 AND matter_id=$2 AND revision=$3 AND status='pending'
+         FOR UPDATE SKIP LOCKED`,
+        [owner, id, revision],
+      );
+      if (!pending.rowCount) return 'busy';
       if (!row) return null;
       const binding = await lockActiveWechatBinding(client, owner, bindingId);
       if (!binding) return null;
+      const origin = process.env.APP_ORIGIN ?? 'http://localhost:3000';
+      const path = `/conversations?${new URLSearchParams({
+        bot_id: item.bot_id,
+        conversation_id: row.conversation_id,
+      })}`;
+      // Invalid local configuration must not consume a send permit.
+      const link = new URL(path, origin).href;
       await client.query(
         `UPDATE proactive_deliveries SET status='sending',permitted_at=clock_timestamp()
          WHERE owner_id=$1 AND matter_id=$2 AND revision=$3`,
         [owner, id, revision],
       );
-      return { ...binding, conversationId: row.conversation_id };
+      return { ...binding, link };
     });
   } catch (error) {
     // An unavailable lookup is not a revoked permission, and did not send anything.
@@ -73,6 +92,7 @@ async function deliver(pool: Pool, auth: Authorization, item: Pending, send: typ
     }
     permit = null;
   }
+  if (permit === 'busy') return;
   if (!permit) {
     await pool.query(
       `UPDATE proactive_deliveries SET status='skipped' WHERE owner_id=$1 AND matter_id=$2 AND revision=$3 AND status='pending'`,
@@ -80,19 +100,19 @@ async function deliver(pool: Pool, auth: Authorization, item: Pending, send: typ
     );
     return;
   }
-  const origin = process.env.APP_ORIGIN ?? 'http://localhost:3000';
-  const path = `/conversations?${new URLSearchParams({ bot_id: item.bot_id, conversation_id: permit.conversationId })}`;
   let status: DeliveryStatus;
   try {
-    const link = new URL(path, origin).href;
     ({ status } = await send(
       permit.credential_ciphertext,
       owner,
       bindingId,
       permit.platform_user_id,
-      `Along 有一件待查看的主动事项。请进入原会话核对：${link}`,
+      `Along 有一件待查看的主动事项。请进入原会话核对：${permit.link}`,
     ));
-  } catch {
+  } catch (error) {
+    console.warn('proactive WeChat receipt unavailable', {
+      code: error instanceof ApplicationError ? error.errorCode : 'UNKNOWN',
+    });
     status = 'unknown';
   }
   await pool.query(

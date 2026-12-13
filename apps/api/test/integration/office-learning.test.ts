@@ -35,6 +35,7 @@ run(
       let temporary = false;
       let loseRevisionOnSecondBlock = false;
       let changeDuringBlock: (() => Promise<void>) | null = null;
+      let refreshGate: (() => Promise<void>) | null = null;
       let calledBlocks = 0;
       let expectedChallenge: string | null = null;
       let exchanges = 0;
@@ -73,6 +74,7 @@ run(
             if (refreshRevoked)
               return Response.json({ code: 20064, error: 'invalid_grant' }, { status: 400 });
             refreshValue = `synthetic-refresh-${++refreshes}`;
+            await refreshGate?.();
           }
           return Response.json({
             code: 0,
@@ -304,10 +306,32 @@ run(
       await worker.runDue(10);
       expect(calledBlocks - beforeBlocks).toBe(1);
       expect(await service.listEvidence(owner.userId)).toEqual([]);
-      expect(await service.disconnect(viewer, 'documents')).toEqual({ upstreamRevoked: true });
-      expect(revoked.toSorted()).toEqual(
-        [`synthetic-access-${refreshes}`, refreshValue].toSorted(),
+      const previouslyStored = [`synthetic-access-${refreshes}`, refreshValue].toSorted();
+      await pool.query(
+        `UPDATE office_learning_grants SET access_expires_at=clock_timestamp() WHERE owner_id=$1`,
+        [owner.userId],
       );
+      refreshRevoked = false;
+      const enteredRefresh = Promise.withResolvers<void>();
+      const releaseRefresh = Promise.withResolvers<void>();
+      refreshGate = async () => {
+        enteredRefresh.resolve();
+        await releaseRefresh.promise;
+      };
+      const lateRead = worker.browse(viewer, 'wiki');
+      await Promise.race([enteredRefresh.promise, lateRead]);
+      try {
+        await pool.query(
+          `SELECT 1 FROM office_learning_grants WHERE owner_id=$1 AND purpose='documents'
+           FOR UPDATE NOWAIT`,
+          [owner.userId],
+        );
+        expect(await service.disconnect(viewer, 'documents')).toEqual({ upstreamRevoked: true });
+      } finally {
+        releaseRefresh.resolve();
+      }
+      await expect(lateRead).rejects.toThrow('Office learning access changed');
+      expect(revoked.toSorted()).toEqual(previouslyStored);
       expect((await service.status(viewer)).connections.documents.state).toBe('disconnected');
     } finally {
       await workerPool.end();
@@ -324,6 +348,12 @@ run(
       const owner = await seedAdmittedSession(db.pool);
       const viewer = { ownerId: owner.userId, sessionId: owner.sessionId };
       let cancelEvent = false;
+      let missingRoot = false;
+      let driveVersion = 5;
+      let driveBlocks = 0;
+      let continuation = false;
+      let oversizedText = false;
+      let duringBlocks: (() => Promise<void>) | undefined;
       let wrongIdentity = false;
       let narrowCalendar = false;
       const firstStart = Math.floor(Date.now() / 1_000) + 3600;
@@ -409,29 +439,55 @@ run(
                   files: [{ token: 'Outside', type: 'docx', name: '范围外文档' }],
                 });
           }
-          if (folder === 'Root')
+          if (folder === 'Depth16')
             return ok({
               has_more: false,
-              files: [
-                {
-                  token: 'DriveDoc',
-                  type: 'docx',
-                  name: '计划',
-                  url: 'https://tenant.feishu.cn/docx/DriveDoc',
-                },
-                { token: 'NotDoc', type: 'bitable', name: '表' },
-              ],
+              files: [{ token: 'TooDeep', type: 'folder', name: 'Too deep' }],
             });
+          if (folder === 'Root')
+            return missingRoot
+              ? new Response(null, { status: 404 })
+              : ok({
+                  has_more: continuation,
+                  ...(continuation ? { next_page_token: 'other-page' } : {}),
+                  files: [
+                    {
+                      token: 'DriveDoc',
+                      type: 'docx',
+                      name: '计划',
+                      url: 'https://tenant.feishu.cn/docx/DriveDoc',
+                    },
+                    { token: 'NotDoc', type: 'bitable', name: '表' },
+                  ],
+                });
         }
         if (url.pathname === '/open-apis/docx/v1/documents/DriveDoc')
-          return ok({ document: { document_id: 'DriveDoc', revision_id: 5, title: '计划' } });
-        if (url.pathname === '/open-apis/docx/v1/documents/DriveDoc/blocks')
           return ok({
-            has_more: false,
+            document: { document_id: 'DriveDoc', revision_id: driveVersion, title: '计划' },
+          });
+        if (url.pathname === '/open-apis/docx/v1/documents/DriveDoc/blocks') {
+          driveBlocks++;
+          await duringBlocks?.();
+          return ok({
+            has_more: !!duringBlocks,
+            page_token: duringBlocks ? 'late-page' : undefined,
             items: [
-              { block_id: 'b1', text: { elements: [{ text_run: { content: '搬迁计划' } }] } },
+              {
+                block_id: 'b1',
+                text: {
+                  elements: [
+                    {
+                      text_run: {
+                        // Raw UTF-8 is 180_000 bytes; JSON escaping makes this too large.
+                        content: oversizedText ? '汉"\\'.repeat(36_000) : '搬迁计划',
+                      },
+                    },
+                  ],
+                },
+              },
             ],
           });
+        }
         throw new Error(`unexpected fixture endpoint: ${url.pathname}`);
       }
       const service = createOfficeLearning(db.pool, config, upstream);
@@ -496,6 +552,78 @@ run(
       expect(await service.readSourceStamp(owner.userId, 'calendar')).not.toBe(reconnectedStamp);
       expect(await service.readSourceStamp(owner.userId, 'document')).toBe(docStamp);
       expect(await service.verifyEvidence(owner.userId, doc!)).toBe('eligible');
+      const root = (await service.status(viewer)).roots[0]!;
+      const due = () =>
+        db.pool.query(`UPDATE office_learning_roots SET due_at=clock_timestamp() WHERE id=$1`, [
+          root.id,
+        ]);
+      const grantExpiry = (offset: number) =>
+        db.pool.query(
+          `UPDATE office_learning_grants SET refresh_expires_at=clock_timestamp()+$2*interval '1 second'
+         WHERE owner_id=$1 AND purpose='documents'`,
+          [owner.userId, offset],
+        );
+      await due();
+      await grantExpiry(-1);
+      expect(await service.runDue()).toBe(0);
+      expect((await service.status(viewer)).roots[0]?.status).toBe('ready');
+      await grantExpiry(3600);
+
+      driveVersion++;
+      const beforeLeaseLoss = driveBlocks;
+      duringBlocks = async () => {
+        await db.pool.query(
+          `UPDATE office_learning_roots SET lease_until=clock_timestamp() WHERE id=$1`,
+          [root.id],
+        );
+      };
+      expect(await service.runDue(1)).toBe(1);
+      expect(driveBlocks - beforeLeaseLoss).toBe(1);
+      expect(await service.readSourceStamp(owner.userId, 'document')).toBe(docStamp);
+
+      duringBlocks = undefined;
+      oversizedText = true;
+      expect(await service.runDue(1)).toBe(1);
+      expect((await service.status(viewer)).roots[0]).toMatchObject({
+        status: 'partial',
+        coverage: expect.arrayContaining([{ format: 'docx', state: 'too_large', count: 1 }]),
+      });
+      expect(await service.listEvidence(owner.userId, 'document')).toEqual([]);
+      const beforeRescan = driveBlocks;
+      await due();
+      await service.runDue(1);
+      expect(driveBlocks).toBe(beforeRescan);
+      driveVersion++;
+      oversizedText = false;
+      continuation = true;
+      // Start just before the persisted scan budget to exercise completion
+      // without walking 120 unrelated pages in this fixture.
+      await db.pool.query(
+        `UPDATE office_learning_roots SET due_at=clock_timestamp(),scan_cursor=$2 WHERE id=$1`,
+        [root.id, JSON.stringify({ queue: [[]], pages: [], visitedPages: 119, partial: false })],
+      );
+      expect(await service.runDue(4)).toBe(1);
+      expect((await service.status(viewer)).roots[0]?.status).toBe('partial');
+      expect((await service.listEvidence(owner.userId, 'document'))[0]?.version).toBe(
+        String(driveVersion),
+      );
+
+      const deepestFolder = Array.from({ length: 16 }, (_, i) => `Depth${i + 1}`);
+      await db.pool.query(
+        `UPDATE office_learning_roots SET due_at=clock_timestamp(),scan_cursor=$2 WHERE id=$1`,
+        [root.id, JSON.stringify({ queue: [deepestFolder], pages: [], partial: false })],
+      );
+      expect(await service.runDue(4)).toBe(1);
+      expect((await service.status(viewer)).roots[0]?.status).toBe('partial');
+      expect((await service.listEvidence(owner.userId, 'document'))[0]?.version).toBe(
+        String(driveVersion),
+      );
+
+      missingRoot = true;
+      await due();
+      expect(await service.runDue()).toBe(1);
+      expect((await service.status(viewer)).roots[0]?.status).toBe('permission_denied');
+      expect(await service.listEvidence(owner.userId, 'document')).toEqual([]);
     } finally {
       await db.close();
     }

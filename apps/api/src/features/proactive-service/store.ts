@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { normalize, utcInCoverage } from '@along/time-core';
+import { normalize, utcToLocal } from '@along/time-core';
 import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../../db/transaction.js';
 import { forbidden, notReady, stateConflict } from '../../platform/errors.js';
@@ -11,7 +11,7 @@ import {
   verifySharedMemory,
 } from '../memory/public.js';
 import type { AccountInferenceBinding } from '../model-providers/public.js';
-import { createOfficeLearning, type OfficeLearning } from '../office-connectors/public.js';
+import type { OfficeLearning } from '../office-connectors/public.js';
 import { lockActiveWechatBinding, readActiveWechatBindingId } from '../news-briefings/public.js';
 import { utcSecondIso, type TimeContext } from '../time/public.js';
 import {
@@ -29,6 +29,7 @@ export type ServiceOffice = Pick<
   | 'listEvidence'
   | 'verifyEvidence'
   | 'verifyLocalEvidence'
+  | 'eligibleLocalEvidence'
 >;
 export type ServiceActor = { ownerId: string; sessionId: string };
 export type ReadBinding = typeof readAccountMemoryBinding;
@@ -136,7 +137,7 @@ export async function settingsView(
 }
 
 export interface Authorization {
-  memoryOffice: OfficeLearning;
+  memoryOffice: ServiceOffice;
   live(ownerId: string, snapshot: Snapshot): Promise<void>;
   local(
     client: PoolClient,
@@ -158,14 +159,8 @@ export function authorization(
   office: ServiceOffice,
   readBinding: ReadBinding,
 ): Authorization {
-  const memoryOffice = {
-    ...createOfficeLearning(pool),
-    verifyEvidence: office.verifyEvidence.bind(office),
-    verifyLocalEvidence: office.verifyLocalEvidence.bind(office),
-  };
-
   return {
-    memoryOffice,
+    memoryOffice: office,
     async live(ownerId: string, snapshot: Snapshot) {
       for (const ref of snapshot.refs) {
         const eligible = await office.verifyEvidence(ownerId, ref);
@@ -176,7 +171,7 @@ export function authorization(
         await verifySharedMemory(
           pool,
           { ownerId, binding: snapshot.binding, ...snapshot.memory },
-          memoryOffice,
+          office,
         );
     },
     async local(
@@ -209,6 +204,13 @@ export function authorization(
       snapshot: Snapshot,
       checkStamp = false,
     ) {
+      // Bot edits acquire the account's model lock before locking any Bot row.
+      if (snapshot.memory)
+        await assertSharedMemory(
+          client,
+          { ownerId, binding: snapshot.binding, ...snapshot.memory },
+          office,
+        );
       for (const expected of snapshot.botRevisions) {
         const bot = await lockPersonalBot(client, ownerId, expected.id);
         if (!bot || bot.read_only || bot.revision !== expected.revision)
@@ -219,12 +221,6 @@ export function authorization(
         !(await office.verifyLocalEvidence(client, ownerId, snapshot.refs))
       )
         throw forbidden('来源权限已变更。');
-      if (snapshot.memory)
-        await assertSharedMemory(
-          client,
-          { ownerId, binding: snapshot.binding, ...snapshot.memory },
-          memoryOffice,
-        );
       if (
         checkStamp &&
         !(await office.verifyLocalSourceStamps(client, ownerId, snapshot.officeStamps))
@@ -235,18 +231,11 @@ export function authorization(
 }
 
 function localDayAt(now: Date, timezone: string, time: TimeContext | undefined) {
-  let ms = now.getTime();
-  if (timezone !== 'UTC') {
-    if (!time?.available || !utcInCoverage(time.ruleset, timezone, utcSecondIso(now))) return null;
-    const zone = time.ruleset.zones[timezone];
-    let offset = zone.base_offset_seconds;
-    for (const step of zone.transitions) {
-      if (Date.parse(step.at_utc) > ms) break;
-      offset = step.offset_seconds;
-    }
-    ms += offset * 1000;
-  }
-  return new Date(ms).toISOString().slice(0, 10);
+  const utc = utcSecondIso(now);
+  if (timezone === 'UTC') return utc.slice(0, 10);
+  if (!time?.available) return null;
+  const local = utcToLocal(utc, timezone, time.ruleset);
+  return local.kind === 'ok' ? local.wall_time.slice(0, 10) : null;
 }
 
 export async function nextBrief(
@@ -256,7 +245,8 @@ export async function nextBrief(
   slot: 'morning' | 'evening',
   time?: TimeContext,
 ) {
-  const zone = (await readUserPreferences(client, ownerId)).timezone_id ?? 'UTC';
+  const zone = (await readUserPreferences(client, ownerId)).timezone_id;
+  if (!zone) throw notReady('请先设置本人时区，再安排简报。');
   const day = localDayAt(now, zone, time);
   if (!day) throw notReady('简报排期需要可用的本人时区规则。');
   const hour = slot === 'morning' ? '08' : '18';

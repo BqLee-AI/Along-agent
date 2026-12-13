@@ -20,11 +20,13 @@ export {
 export { runAccountMemoryLearning } from './account-learning.js';
 export {
   assertAccountMemoryForRun,
-  assertSharedMemory,
   freezeAccountMemoryForRun,
   hasAccountMemoryForRun,
   readAccountMemoryForRun,
   verifyAccountMemoryForRun,
+} from './account-run-memory.js';
+export {
+  assertSharedMemory,
   readSharedMemory,
   readSharedMemoryOverview,
   verifySharedMemory,

@@ -20,7 +20,11 @@ const notice = {
 };
 const bots = [{ id: 'first' }, { id: 'second' }];
 const parse = (notices: unknown[]) =>
-  calendarNotices(JSON.stringify({ notices }), [{ text: event }], bots).decisions;
+  calendarNotices(
+    JSON.stringify({ notices }),
+    [{ ref: { sourceId: 'calendar-a' }, text: event }],
+    bots,
+  ).decisions;
 
 test('calendar-only notice uses the selected owner bot, event time and cited paragraph', () => {
   expect(parse([notice])).toMatchObject([
@@ -35,6 +39,20 @@ test('calendar-only notice uses the selected owner bot, event time and cited par
     },
   ]);
   expect(parse([])).toEqual([]);
+});
+
+test('calendar notices keep an event identity when its position changes', () => {
+  const sources = ['calendar-b', 'calendar-a'].map((sourceId) => ({
+    ref: { sourceId },
+    text: event,
+  }));
+  const [b, a] = calendarNotices(
+    JSON.stringify({ notices: [notice, { ...notice, event: 1 }] }),
+    sources,
+    bots,
+  ).decisions;
+  expect(a!.key).toBe(parse([notice])[0]!.key);
+  expect(b!.key).not.toBe(a!.key);
 });
 
 test('an invalid calendar notice cannot redirect delivery or substitute an unrelated reference', () => {

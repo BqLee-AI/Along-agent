@@ -1,4 +1,5 @@
 export { createAccountService } from './account/account-service.js';
+export { activeOwnerIds } from './account/active-owners.js';
 export type {
   AccountService,
   AccountServiceOptions,

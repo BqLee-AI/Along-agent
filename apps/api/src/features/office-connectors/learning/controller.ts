@@ -10,7 +10,8 @@ import {
   validationError,
 } from '../../../platform/errors.js';
 import { FeishuError, officeLearningPath as base, purposes } from './feishu.js';
-import type { OAuthResult, Viewer } from './grants.js';
+import { LocalAccessChanged, type Viewer } from './grant-store.js';
+import type { OAuthResult } from './oauth.js';
 import type { OfficeLearning } from './public.js';
 
 const rootKind = z.enum(['wiki', 'drive']);
@@ -23,6 +24,8 @@ async function withFeishu<T>(operation: () => Promise<T>) {
   try {
     return await operation();
   } catch (error) {
+    if (error instanceof LocalAccessChanged)
+      throw stateConflict('飞书连接已更改，请重试。', { reason: 'OFFICE_RECONNECT' });
     if (!(error instanceof FeishuError)) throw error;
     switch (error.reason) {
       case 'reconnect':

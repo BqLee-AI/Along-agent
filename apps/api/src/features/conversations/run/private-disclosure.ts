@@ -9,12 +9,18 @@ import {
   readFeishuBotObservationKey,
 } from '../../office-connectors/public.js';
 
+type DisclosureSource = 'account_memory' | 'feishu_docx';
+
 /** Pending events remain internal until an authorized sink accepts them. */
-export async function stagePrivateDisclosure(client: PoolClient, event: ThreadEvent) {
+export async function stagePrivateDisclosure(
+  client: PoolClient,
+  event: ThreadEvent,
+  source: DisclosureSource,
+) {
   await client.query(
-    `INSERT INTO feishu_pending_disclosures (run_id,event_seq,is_terminal)
-     VALUES ($1,$2,$3)`,
-    [event.payload.run_id, event.seq, event.type !== 'message.delta'],
+    `INSERT INTO feishu_pending_disclosures (run_id,event_seq,is_terminal,source_kind)
+     VALUES ($1,$2,$3,$4)`,
+    [event.payload.run_id, event.seq, event.type !== 'message.delta', source],
   );
 }
 
@@ -34,13 +40,21 @@ export async function hasPendingPrivateTerminal(client: PoolClient, runId: strin
   ).rowCount;
 }
 
+export class PrivateDisclosureUnavailable extends ApplicationError {
+  constructor(error: ApplicationError) {
+    super(error.code, error.errorCode, error.message, error.details);
+  }
+}
+
 /** Live source checks run outside the local handoff transaction. */
 export async function verifyAccountMemoryDisclosure(pool: Pool, ownerId: string, runId: string) {
   try {
     return await verifyAccountMemoryForRun(pool, { ownerId, runId });
   } catch (error) {
-    if (error instanceof ApplicationError) return false;
-    throw error;
+    if (!(error instanceof ApplicationError)) throw error;
+    // Leave the stream cursor before this event when the source cannot be checked yet.
+    if (error.errorCode === 'NOT_READY') throw new PrivateDisclosureUnavailable(error);
+    return false;
   }
 }
 
@@ -49,8 +63,8 @@ export async function lockPendingPrivateDisclosure(
   ownerId: string,
   event: ThreadEvent,
 ) {
-  const { rows } = await client.query<{ grant: unknown }>(
-    `SELECT r.frozen_context->'feishuDocx' AS grant
+  const { rows } = await client.query<{ grant: unknown; source_kind: DisclosureSource }>(
+    `SELECT r.frozen_context->'feishuDocx' AS grant,p.source_kind
      FROM feishu_pending_disclosures p JOIN agent_runs r ON r.id=p.run_id
      WHERE p.run_id=$1 AND p.event_seq=$2 AND r.owner_id=$3 FOR UPDATE OF p`,
     [event.payload.run_id, event.seq, ownerId],
@@ -71,7 +85,7 @@ export async function privateDisclosureAccess(
   if (!sessionId) return 'withhold';
   // The shared pending ledger tracks first delivery, not source authority. A memory
   // projection and the legacy Docx grant have mutually exclusive admission paths.
-  if (pending.grant == null) {
+  if (pending.source_kind === 'account_memory') {
     if (!memoryVerified) return 'withhold';
     try {
       return (await assertAccountMemoryForRun(client, { ownerId, runId: event.payload.run_id }))
@@ -82,6 +96,7 @@ export async function privateDisclosureAccess(
       throw error;
     }
   }
+  if (pending.source_kind !== 'feishu_docx') return 'withhold';
   const grant = feishuBotDocxGrantSchema.safeParse(pending.grant);
   const config = loadFeishuBotDocxConfiguration();
   return grant.success &&
