@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from 'pg';
 import { assertWritableHistory } from '../../db/legacy-history.js';
 import { withClient, withTransaction } from '../../db/transaction.js';
 import { forbidden, notFound, stateConflict } from '../../platform/errors.js';
+import { createFirstBotConversation } from '../conversations/first-conversation.js';
 import { isActiveOwner, lockViewerAccess, type Actor } from '../identity/public.js';
 import { lockOwner, resolveSelection } from '../model-providers/public.js';
 import { listAssignedSkills, validateAssignedSkills } from '../skills/public.js';
@@ -22,11 +23,13 @@ export async function lockPersonalBot(
   ownerId: string,
   botId: string,
 ): Promise<PersonalBot | null> {
-  const { rows } = await client.query<PersonalBot>(
-    'SELECT id, revision, config FROM personal_bots WHERE owner_id=$1 AND id=$2 FOR SHARE',
+  const { rows } = await client.query<BotRow>(
+    `SELECT b.id,b.revision,b.config,h.bot_id IS NOT NULL AS read_only
+     FROM personal_bots b LEFT JOIN legacy_history_bots h ON (h.owner_id,h.bot_id)=(b.owner_id,b.id)
+     WHERE b.owner_id=$1 AND b.id=$2 FOR SHARE OF b`,
     [ownerId, botId],
   );
-  return rows[0] ?? null;
+  return rows[0] ? botView(rows[0]) : null;
 }
 
 // A legacy request can store 128 KiB of config while retaining a hidden 64 KiB
@@ -133,17 +136,56 @@ async function validateConfigGrants(
   if (config.model_selection) await resolveSelection(client, ownerId, config.model_selection);
 }
 
-export async function createPersonalBot(pool: Pool, actor: Actor, config: PersonalBotConfig) {
+export async function createPersonalBot(
+  pool: Pool,
+  actor: Actor,
+  config: PersonalBotConfig,
+  key: string | null = null,
+) {
+  const { ownerId } = actor;
   return withTransaction(pool, async (client) => {
-    if (!(await lockViewerAccess(client, actor.ownerId, actor.sessionId)))
+    if (!(await lockViewerAccess(client, ownerId, actor.sessionId)))
       throw forbidden('owner authorization revoked');
-    await validateConfigGrants(client, actor.ownerId, config);
-    await validateAssignedSkills(client, actor.ownerId, config.skill_ids ?? []);
+    let hash: Buffer | null = null;
+    if (key !== null) {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        `bot-creation:${ownerId}:${key.toLowerCase()}`,
+      ]);
+      const {
+        rows: [replay],
+      } = await client.query<
+        PersonalBot & { opening_conversation_id: string | null; hash: Buffer; same: boolean }
+      >(
+        `SELECT b.id,b.revision,b.config,o.conversation_id AS opening_conversation_id,
+                fingerprint.hash, o.creation_hash=fingerprint.hash AS same
+         FROM (SELECT sha256(convert_to($3::jsonb::text, 'UTF8')) AS hash) fingerprint
+         LEFT JOIN bot_openings o ON o.owner_id=$1 AND o.creation_key=$2
+         LEFT JOIN personal_bots b ON b.owner_id=o.owner_id AND b.id=o.bot_id`,
+        [ownerId, key, config],
+      );
+      if (replay!.opening_conversation_id !== null) {
+        if (!replay!.same)
+          throw stateConflict('idempotency key reused for a different Bot creation');
+        const { id, revision, config: saved, opening_conversation_id } = replay!;
+        return { id, revision, config: saved, opening_conversation_id };
+      }
+      hash = replay!.hash;
+    }
+    await validateConfigGrants(client, ownerId, config);
+    await validateAssignedSkills(client, ownerId, config.skill_ids ?? []);
     const { rows } = await client.query<PersonalBot>(
       'INSERT INTO personal_bots (owner_id, config) VALUES ($1,$2) RETURNING id, revision, config',
-      [actor.ownerId, config],
+      [ownerId, config],
     );
-    return rows[0]!;
+    const bot = rows[0]!;
+    const opening_conversation_id = await createFirstBotConversation(
+      client,
+      ownerId,
+      bot.id,
+      key,
+      hash,
+    );
+    return { ...bot, opening_conversation_id };
   });
 }
 

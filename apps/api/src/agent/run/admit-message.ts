@@ -20,6 +20,10 @@ import {
 import type { ConversationDeps, RunContext, StartResult } from '../execution/contracts.js';
 import { buildHarnessStart, unavailable } from '../execution/attempt/context.js';
 import {
+  isAccountMemoryAdvice,
+  permitsMemoryContextTool,
+} from '../execution/attempt/memory-tool-scope.js';
+import {
   AutoCompactPolicySchema,
   createAutoCompactPolicy,
   SendMessageBodySchema,
@@ -37,6 +41,7 @@ import {
   CANCEL_INTENT,
   requirePool,
 } from '../../features/conversations/public.js';
+import { enqueueLearningMessage, freezeAccountMemoryForRun } from '../../features/memory/public.js';
 import { executeRuntimeCompact } from '../compact/runtime-compact.js';
 import {
   BUSINESS_TOOL_IDS,
@@ -82,6 +87,7 @@ import {
   suppliedFeishuDocxUrl,
 } from '../../features/office-connectors/public.js';
 import { botScopeAllows, lockPersonalBot } from '../../features/bots/public.js';
+import { ensureBotOpening } from '../../features/bots/opening.js';
 import { readEdition } from '../../features/news-briefings/public.js';
 import { lockAdmittedSkill } from '../../features/skills/public.js';
 import { freezeRunWechat } from '../../features/run-result-wechat/public.js';
@@ -171,6 +177,7 @@ export async function startConversationRun(
   body: unknown,
   idempotencyKeyHeader: string | null,
   sessionId: string | null = null,
+  signal?: AbortSignal,
 ): Promise<StartResult> {
   const parsed = SendMessageBodySchema.safeParse(body);
   if (!parsed.success) throw validationError('invalid message body');
@@ -208,6 +215,15 @@ export async function startConversationRun(
           .update(JSON.stringify([requestHash, input.card_ref]))
           .digest('hex');
   const pool = requirePool(deps);
+  // Opening reads may need live source checks. Finish those before holding admission locks
+  // so the first user reply sees the assistant message in its frozen conversation history.
+  await ensureBotOpening(pool, ownerId, input.conversation_id, {
+    office: deps.officeLearning,
+    factory: deps.modelTransport,
+    signal,
+  });
+  if (await deps.proactiveService?.isMatterConversation(ownerId, input.conversation_id))
+    throw stateConflict('请在此事项会话中提交反馈。');
   const candidateRunId = randomUUID();
   const serverOwnedEligible =
     execution === 'harness' && input.authorization_revision === 'delegation/1' && !!deps.runDriver;
@@ -493,6 +509,25 @@ export async function startConversationRun(
         allowlist = [...allowlist, 'learn_docs_search'];
       const suppliedFeishuUrl =
         delegation && execution === 'harness' && !input.files ? suppliedFeishuDocxUrl(text) : null;
+      // Only an actual new user utterance can become learning evidence. Structured
+      // inputs may contain private attachments or material supplied by the application.
+      if (
+        delegation &&
+        execution === 'harness' &&
+        !suppliedFeishuUrl &&
+        !input.files &&
+        !input.news_edition_id &&
+        !input.browser_use &&
+        !input.card_ref &&
+        !input.skill &&
+        !input.clarification_of_run_id
+      ) {
+        await enqueueLearningMessage(client, {
+          ownerId,
+          conversationId: conversation.id,
+          messageId: userMessageId,
+        });
+      }
       const feishuUrl =
         allowedTools.has('feishu_docx_read') && sessionId ? suppliedFeishuUrl : null;
       const feishuConfig = feishuUrl ? loadFeishuBotDocxConfiguration() : null;
@@ -807,6 +842,38 @@ export async function startConversationRun(
           ...(wechatTask === null ? {} : { executionInputText }),
         },
       );
+      // Route from the accepted request, before consulting memory. A Bot-role
+      // match must never suppress actionable grants. A read-only Bot already has
+      // a compatible tool set. On a tool-capable Bot, require an advice-only
+      // request. Search eligibility is a grant, not evidence of search intent.
+      if (
+        execution === 'harness' &&
+        delegation &&
+        selected &&
+        !suppliedFeishuUrl &&
+        wechatTask === null &&
+        !input.files &&
+        !input.card_ref &&
+        !input.news_edition_id &&
+        !input.clarification_of_run_id &&
+        !targetContinuation &&
+        reminderDate.source.kind === 'new' &&
+        !input.workspace_id &&
+        !input.workspace_ids &&
+        !skill &&
+        !browserUse &&
+        !hasBrowserLink &&
+        !downloadRequested &&
+        findReminderDirective(text) < 0 &&
+        !CANCEL_INTENT.test(text) &&
+        (allowlist.every(permitsMemoryContextTool) || isAccountMemoryAdvice(text))
+      ) {
+        await freezeAccountMemoryForRun(
+          client,
+          { ownerId, runId, botId: bot.id, query: text, binding: selected },
+          deps.officeLearning,
+        );
+      }
       if (wechatTask !== null)
         await freezeRunWechat(client, { ownerId, runId, botName: bot.config.name });
       const routingPolicy =

@@ -270,7 +270,8 @@ export function createFinishHandlers(
             },
             { prepareGoal },
           ),
-        request.outcome === 'done',
+        request.outcome === 'done' &&
+          (attemptState.routingDecision?.payload.decision !== 'direct' || !!context.feishuDocx),
       );
     });
     attemptState.stopped = true;

@@ -1,0 +1,17 @@
+{
+  "version": "0067",
+  "tables": [],
+  "columns": [
+    {
+      "table": "office_learning_grants",
+      "name": "authorization_revision",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "constraints": [],
+  "indexes": [],
+  "functions": [],
+  "triggers": []
+}

@@ -12,8 +12,11 @@ import {
   lockRun,
   type LockedRun,
   appendEvent,
+  lockPendingPrivateDisclosure,
   releasePrivateDisclosure,
   requirePool,
+  stagePrivateDisclosure,
+  verifyAccountMemoryDisclosure,
 } from '../../../features/conversations/public.js';
 import { createFinishHandlers, type FinishGoalReply } from '../result/finish.js';
 import { decodeCurrentSnapshot } from '../../harness/snapshot-codec.js';
@@ -21,6 +24,7 @@ import { createModelHandlers, type ModelStartReply } from './model.js';
 import { createToolHandlers, type ToolInvokeReply, type ToolReserveReply } from './tools.js';
 import type { AttemptState } from './state.js';
 import type { PoolClient } from 'pg';
+import { lockViewerAccess } from '../../../features/identity/public.js';
 import {
   HARNESS_R3_PROTOCOL_VERSION,
   HARNESS_CONTEXT_PROTOCOL_VERSION,
@@ -62,7 +66,6 @@ import { guardHarnessStart, loadHarnessSession } from './load.js';
 import { validateRoutingFacts } from './routing.js';
 import { createSnapshotValidator } from './snapshot.js';
 import { buildHarnessStart } from './context.js';
-import { requireCurrentFeishuBotAuthority } from '../../tools/invocations/accepted-result.js';
 import { authorizePrivateOutput, persistAttemptOutput } from '../result/private-output.js';
 
 export const sessionAborts = new Map<string, Set<AbortController>>();
@@ -130,6 +133,7 @@ export async function createHarnessSession(
   signal: AbortSignal,
   privateDelivery: 'inline' | 'subscription' = 'inline',
   beforeDirectOperation?: () => Promise<void>,
+  viewerSessionId?: string | null,
 ): Promise<HarnessSession> {
   const pool = requirePool(deps);
   const initial = await loadHarnessSession(pool, deps, supplied);
@@ -236,15 +240,29 @@ export async function createHarnessSession(
     if (privateOutput && privateDelivery === 'subscription') return;
     if (privateOutput && write.ready && !(await write.ready()))
       throw stateConflict('client disconnected');
+    const memoryVerified =
+      privateOutput &&
+      !context.feishuDocx &&
+      (await verifyAccountMemoryDisclosure(pool, context.ownerId, context.runId));
     const open = privateOutput
       ? await withRunTransaction(pool, context.ownership, async (client) => {
           // Terminal facts have already committed; a delta still needs a running attempt.
           await lockRun(client, context, event.type === 'message.delta');
-          await requireCurrentFeishuBotAuthority(client, context);
+          if (!(await lockViewerAccess(client, context.ownerId, viewerSessionId ?? null)))
+            throw forbidden('viewer authorization revoked');
+          const pending =
+            !!context.feishuDocx ||
+            !!(await lockPendingPrivateDisclosure(client, context.ownerId, event));
+          if (
+            pending &&
+            ((!context.feishuDocx && !memoryVerified) ||
+              !(await authorizePrivateOutput(client, context)))
+          )
+            throw forbidden('private output authority unavailable');
           if (sessionSignal.aborted) throw stateConflict('harness attempt stopped');
-          // Hand off to the sink while revocation is still blocked on the grant/session locks.
+          // Hand off to the sink before releasing the local authorization locks.
           const open = await write(event, 'held');
-          if (open) await releasePrivateDisclosure(client, event);
+          if (open && pending) await releasePrivateDisclosure(client, event);
           return open;
         })
       : await write(event);
@@ -758,19 +776,29 @@ export async function createHarnessSession(
           chunk += scalar;
         }
         if (chunk) chunks.push(chunk);
-        const events = await guarded(async (client) => {
+        const { events, privateOutput } = await guarded(async (client) => {
           await directInvocation(client, request.invocation_ref);
           await assertContextSourcesAuthorized(client, context, [request.invocation_ref]);
           if (await readRoutingRecord(client, context, 'harness_routing_render'))
             throw stateConflict('routing render already accepted');
+          // Trusted direct rendering reads the invocation result rather than
+          // the model's frozen memory. A Feishu result still needs its grant.
+          const privateOutput =
+            !!context.feishuDocx && (await authorizePrivateOutput(client, context));
           const events: ThreadEvent[] = [];
-          for (const delta of chunks)
-            events.push(
-              await appendEvent(client, context, 'message.delta', {
-                ...eventPayload(context),
-                delta,
-              }),
-            );
+          for (const delta of chunks) {
+            const event = await appendEvent(client, context, 'message.delta', {
+              ...eventPayload(context),
+              delta,
+            });
+            if (privateOutput)
+              await stagePrivateDisclosure(
+                client,
+                event,
+                context.feishuDocx ? 'feishu_docx' : 'account_memory',
+              );
+            events.push(event);
+          }
           await insertRoutingRender(client, context, {
             decision_ref: request.decision_ref,
             invocation_ref: request.invocation_ref,
@@ -778,11 +806,11 @@ export async function createHarnessSession(
             body_sha256: routingHash(text),
             chunk_count: chunks.length,
           });
-          return events;
+          return { events, privateOutput };
         });
         for (const event of events) {
           await guarded(async () => undefined);
-          await send(event);
+          await send(event, privateOutput);
         }
         return { rendered: true };
       }

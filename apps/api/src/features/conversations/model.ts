@@ -17,7 +17,10 @@ export {
   ContinueRunBodySchema,
   CompactRunBodySchema,
 } from './schemas.js';
-export const ConversationBotSchema = z.object({ bot_id: z.string().uuid() }).strict();
+export const ConversationBotQuerySchema = z.object({ include_kind: z.literal('1').optional() });
+export const ConversationBotSchema = z
+  .object({ bot_id: z.string().uuid(), kind: z.enum(['ordinary', 'proactive']).optional() })
+  .strict();
 export const CancelFollowupBodySchema = z.object({}).strict();
 export const ConversationDetailSchema = z.object({
   conversation_id: z.string(),

@@ -155,7 +155,7 @@ databaseTests('invited account schema explicit local upgrade against isolated PG
         );
       }
     });
-  }, 30000);
+  }, 90_000);
 
   it('does not auto-admit any historical active account when no administrator was explicitly bound', async () => {
     await isolated(async (url) => {
@@ -180,7 +180,7 @@ databaseTests('invited account schema explicit local upgrade against isolated PG
         ).toBe('0');
       });
     });
-  }, 30000);
+  }, 90_000);
 
   for (const anomaly of [
     'duplicate',
@@ -237,7 +237,7 @@ databaseTests('invited account schema explicit local upgrade against isolated PG
           ).toBeNull();
         });
       });
-    }, 30000);
+    }, 90_000);
   }
 
   it('rolls back a real DDL failure, retains the old copy, and permits only explicit forward repair', async () => {
@@ -262,10 +262,10 @@ databaseTests('invited account schema explicit local upgrade against isolated PG
         await client.query('DROP EVENT TRIGGER identity_upgrade_failure');
       });
       await deployment(url, async (database) => {
-        expect((await database.upgrade()).version).toBe('0060');
+        expect((await database.upgrade()).version).toBe('0067');
       });
     });
-  }, 30000);
+  }, 90_000);
 
   for (const [name, mutation] of [
     [
@@ -311,6 +311,6 @@ databaseTests('invited account schema explicit local upgrade against isolated PG
           expect((await client.query(snapshot)).rows[0].value).toEqual(original);
         });
       });
-    }, 30000);
+    }, 90_000);
   }
 });

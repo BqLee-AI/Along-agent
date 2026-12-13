@@ -14,6 +14,9 @@ const featureEntrypoints = exactPaths([
   ...modules.map((owner) => `apps/api/src/features/${owner}/public.ts`),
   // The larger public barrels depend on the consumers of these leaf ports.
   'apps/api/src/features/conversations/run/ownership.ts',
+  'apps/api/src/features/conversations/first-conversation.ts',
+  'apps/api/src/features/conversations/account-learning-source.ts',
+  'apps/api/src/features/bots/opening.ts',
   'apps/api/src/features/tasks/notification-source.ts',
 ]);
 
@@ -34,7 +37,9 @@ const featureAdapters = exactPaths([
   'apps/api/src/features/news-briefings/wechat-controller.ts',
   'apps/api/src/features/model-providers/http/controller.ts',
   'apps/api/src/features/office-connectors/controller.ts',
+  'apps/api/src/features/office-connectors/learning/controller.ts',
   'apps/api/src/features/office-connectors/tencent-docs/controller.ts',
+  'apps/api/src/features/proactive-service/controller.ts',
   'apps/api/src/features/skills/controller.ts',
   'apps/api/src/features/tasks/controller.ts',
   'apps/api/src/features/workspaces/http/controller.ts',

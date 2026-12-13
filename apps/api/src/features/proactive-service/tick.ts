@@ -1,0 +1,530 @@
+import type { Pool, PoolClient } from 'pg';
+import { withTransaction } from '../../db/transaction.js';
+import { ApplicationError, notReady, stateConflict } from '../../platform/errors.js';
+import { listPersonalBots } from '../bots/public.js';
+import { readSharedMemory, readSharedMemoryOverview } from '../memory/public.js';
+import { requestAccountInference } from '../model-providers/public.js';
+import type { OfficeEvidence } from '../office-connectors/public.js';
+import type { TimeContext } from '../time/public.js';
+import type { Intent, Matter, PendingReply, ServiceSettings, Snapshot } from './model.js';
+import { digest, type Authorization, type ServiceOffice } from './store.js';
+import { discoveryBatch, evidenceBatch, futureCalendarAt, hour, packSources } from './evidence.js';
+import { inferDecisions, RejectedFeedback } from './inference.js';
+import { publishDecisions, publishReplyPatch, type DecisionAudit } from './publish.js';
+
+export type WorkerDeps = {
+  pool: Pool;
+  office: ServiceOffice;
+  auth: Authorization;
+  infer: typeof requestAccountInference;
+  time?: TimeContext;
+};
+
+const pollSeconds = 90;
+const matterLimit = 48;
+const liveStatuses = `('watching','open','waiting','todo')`;
+
+async function claim(pool: Pool) {
+  const { rows } = await pool.query<ServiceSettings>(
+    `WITH ready AS (
+       SELECT owner_id FROM proactive_service_settings
+       WHERE enabled AND probe_at<=clock_timestamp() AND (lease_until IS NULL OR lease_until<clock_timestamp())
+       ORDER BY probe_at,owner_id LIMIT 2 FOR UPDATE SKIP LOCKED
+     ) UPDATE proactive_service_settings s SET lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '5 minutes'
+       FROM ready WHERE s.owner_id=ready.owner_id RETURNING s.*,clock_timestamp() AS clock`,
+  );
+  return rows;
+}
+
+async function complete(
+  client: Pick<PoolClient, 'query'>,
+  settings: ServiceSettings,
+  stamp: string | null,
+  calendar: Date | null,
+  partial?: { stamp: string; offset: number },
+  replying = false,
+  deferredBrief = false,
+) {
+  await client.query(
+    `UPDATE proactive_service_settings SET source_stamp=$3,calendar_at=$4,last_failure_at=NULL,lease_token=NULL,lease_until=NULL,
+       scan_stamp=$6,scan_offset=$7,
+       probe_at=CASE WHEN $8 THEN clock_timestamp()+interval '15 seconds' ELSE
+         LEAST(clock_timestamp()+make_interval(secs=>$5),coalesce($4,'infinity'::timestamptz),
+           coalesce((SELECT min(review_at) FROM proactive_matters WHERE owner_id=$1 AND status IN ${liveStatuses} AND review_at>clock_timestamp()),'infinity'::timestamptz)) END
+       WHERE owner_id=$1 AND lease_token=$2`,
+    [
+      settings.owner_id,
+      settings.lease_token,
+      stamp,
+      calendar,
+      deferredBrief ? 180 : partial ? 15 : pollSeconds,
+      partial?.stamp ?? null,
+      partial?.offset ?? 0,
+      replying,
+    ],
+  );
+}
+
+type Prior = {
+  matter: Matter;
+  previous: {
+    title: string;
+    summary: string;
+    waitingFor: string | null;
+    draft: string | null;
+  } | null;
+};
+async function priorMaterial(
+  deps: WorkerDeps,
+  settings: ServiceSettings,
+  matters: Matter[],
+  evidence: OfficeEvidence[],
+  activeReply: string | undefined,
+  sourcesChanged: boolean,
+): Promise<Prior[]> {
+  const versions = new Set(
+    evidence.map(({ sourceId, version, permissionVersion }) =>
+      JSON.stringify([sourceId, version, permissionVersion]),
+    ),
+  );
+  // New versions can resolve a matter without reusing the old (now unauthorized)
+  // summary. The user can still address that item's stable ID and current sources.
+  return Promise.all(
+    matters.map(async (matter) => {
+      if (matter.status === 'stopped' || matter.consent_id !== settings.consent_id)
+        return { matter, previous: null };
+      const { refs, memory } = matter.result.snapshot;
+      if (
+        refs.some(
+          ({ sourceId, version, permissionVersion }) =>
+            !versions.has(JSON.stringify([sourceId, version, permissionVersion])),
+        )
+      )
+        return { matter, previous: null };
+      if (memory) {
+        try {
+          await deps.auth.live(settings.owner_id, { ...matter.result.snapshot, refs: [] });
+        } catch (error) {
+          if (
+            !(error instanceof ApplicationError) ||
+            !['FORBIDDEN', 'NOT_FOUND', 'NOT_READY', 'STATE_CONFLICT'].includes(error.errorCode)
+          )
+            throw error;
+          return { matter, previous: null };
+        }
+      }
+      const { title, summary, waitingFor } = matter.result;
+      // A new source can answer a pending question after the owner's last reply was processed.
+      const draft =
+        settings.policy.draft &&
+        matter.draft_revision !== null &&
+        (matter.id === activeReply || (sourcesChanged && matter.status === 'waiting'))
+          ? ((
+              await deps.pool.query<{ content: Buffer }>(
+                'SELECT content FROM proactive_drafts WHERE owner_id=$1 AND matter_id=$2 AND revision=$3',
+                [matter.owner_id, matter.id, matter.draft_revision],
+              )
+            ).rows[0]?.content
+              .toString('utf8')
+              .slice(0, 5000) ?? null)
+          : null;
+      return { matter, previous: { title, summary, waitingFor, draft } };
+    }),
+  );
+}
+
+type AssessmentStage = 'scope' | 'collect' | 'infer' | 'publish';
+
+async function assess(
+  deps: WorkerDeps,
+  settings: ServiceSettings,
+  progress: { stage: AssessmentStage },
+) {
+  const { pool, office, auth } = deps;
+  const owner = settings.owner_id;
+  const expected = { revision: settings.revision, token: settings.lease_token };
+  await withTransaction(pool, (client) =>
+    auth.local(
+      client,
+      owner,
+      settings.consent_id,
+      {
+        refs: [],
+        memory: null,
+        binding: settings.binding,
+        botRevisions: [],
+        officeStamps: {},
+      },
+      expected,
+    ),
+  );
+  progress.stage = 'collect';
+  const { items } = await listPersonalBots(pool, owner);
+  const bots = items.filter((item) => !item.read_only).slice(0, 20);
+  if (!bots.length) {
+    await complete(pool, settings, null, null);
+    return;
+  }
+  const scope = { ownerId: owner, botId: bots[0]!.id, binding: settings.binding };
+  const overview = settings.policy.memory
+    ? await readSharedMemoryOverview(pool, scope, auth.memoryOffice)
+    : null;
+  // An independent office source can support discovery during a memory outage.
+  // Keep the partial overview out of the prompt and its authorization snapshot.
+  const memoryUnavailable = overview?.status === 'partial';
+  const memoryOverview = memoryUnavailable ? null : overview;
+  const [document, calendarStamp] = await Promise.all([
+    settings.policy.document ? office.readSourceStamp(owner, 'document') : undefined,
+    settings.policy.calendar ? office.readSourceStamp(owner, 'calendar') : undefined,
+  ]);
+  if (document === 'unconfigured' || calendarStamp === 'unconfigured')
+    throw notReady('主动服务的飞书来源未配置。');
+  const officeStamps = {
+    ...(document !== undefined ? { document } : {}),
+    ...(calendarStamp !== undefined ? { calendar: calendarStamp } : {}),
+  };
+  const stamp = digest(
+    JSON.stringify([
+      officeStamps,
+      bots.map(({ id, revision }) => [id, revision]),
+      memoryUnavailable
+        ? 'partial'
+        : memoryOverview?.topics.map(({ id, revision }) => `${id}:${revision}`).sort(),
+    ]),
+  );
+  const trigger: Intent[] = [];
+  if (!settings.source_stamp) trigger.push('initial');
+  else if (settings.source_stamp !== stamp) trigger.push('changed');
+  if (settings.calendar_at && settings.calendar_at <= settings.clock) trigger.push('approaching');
+  // Let discovery and in-progress source scans advance even if a reply fails.
+  const discover =
+    trigger.length > 0 && (settings.last_failure_at || settings.scan_stamp === stamp);
+  const {
+    rows: [receipt],
+  } = discover
+    ? { rows: [] as PendingReply[] }
+    : await pool.query<PendingReply>(
+        `SELECT f.id,f.matter_id,f.text FROM proactive_feedback f JOIN proactive_matters m ON (m.owner_id,m.id)=(f.owner_id,f.matter_id)
+      WHERE f.owner_id=$1 AND f.processed_at IS NULL AND f.cancelled_at IS NULL AND f.command='reply' AND m.status<>'stopped' AND f.consent_id=m.consent_id AND m.consent_id=$2
+      ORDER BY f.created_at,f.id LIMIT 1`,
+        [owner, settings.consent_id],
+      );
+  const { rows: matters } = await pool.query<Matter>(
+    `SELECT m.* FROM proactive_matters m WHERE m.owner_id=$1 ORDER BY
+       (m.id=$2) DESC,(m.review_at<=clock_timestamp()) DESC NULLS LAST,
+       (m.status IN ${liveStatuses}) DESC,m.changed_at DESC,m.id LIMIT ${matterLimit}`,
+    [owner, receipt?.matter_id ?? null],
+  );
+  const target = receipt && matters[0]?.id === receipt.matter_id ? matters[0] : undefined;
+  if (receipt && !target) throw stateConflict('本人回复对应的事项已变更。');
+  const reply = receipt && target ? { receipt, target } : undefined;
+  if (
+    reply ||
+    matters.some(
+      (row) =>
+        row.review_at &&
+        row.review_at <= settings.clock &&
+        ['watching', 'open', 'waiting', 'todo'].includes(row.status),
+    )
+  )
+    trigger.push('unresolved');
+  if (!trigger.length) {
+    await complete(pool, settings, stamp, settings.calendar_at);
+    return;
+  }
+  const { rows: acceptedReplies } = await pool.query<PendingReply>(
+    `SELECT f.id,f.matter_id,left(f.text,300) AS text FROM proactive_feedback f
+     JOIN proactive_matters m ON (m.owner_id,m.id)=(f.owner_id,f.matter_id)
+     WHERE f.owner_id=$1 AND f.command='reply' AND f.processed_at IS NOT NULL AND f.consent_id=$2
+       AND m.status IN ${liveStatuses} AND m.consent_id=$2 AND m.id=ANY($3::uuid[])
+     ORDER BY f.created_at DESC,f.id DESC LIMIT 6`,
+    [owner, settings.consent_id, reply ? [reply.target.id] : matters.map(({ id }) => id)],
+  );
+  const [documents, calendar] = await Promise.all([
+    settings.policy.document ? office.listEvidence(owner, 'document') : [],
+    settings.policy.calendar ? office.listEvidence(owner, 'calendar') : [],
+  ]);
+  const evidence = [...documents, ...calendar].sort((a, b) => a.sourceId.localeCompare(b.sourceId));
+  const related = new Set<string>();
+  function includeMatter(row: Matter) {
+    related.add(row.anchor_source_id);
+    for (const ref of row.result.citations) related.add(ref.sourceId);
+  }
+  if (reply) includeMatter(reply.target);
+  for (const event of calendar) {
+    if (!event.event) continue;
+    const until = Date.parse(event.event.startsAt) - +settings.clock;
+    if (until > 0 && until <= 48 * hour) related.add(event.sourceId);
+  }
+  for (const row of matters)
+    if (row.review_at && row.review_at <= settings.clock) includeMatter(row);
+  const offset = settings.scan_stamp === stamp ? settings.scan_offset : 0;
+  const selectedEvidence = evidenceBatch(evidence, offset, related);
+  if (memoryUnavailable && (reply || !selectedEvidence.length))
+    throw notReady('共享记忆暂时无法完整核验。');
+  // Commit the cursor with the batch. An incomplete model scan never consumes
+  // the source stamp, and any newer source generation restarts the walk.
+  const partial =
+    trigger.some((reason) => reason === 'initial' || reason === 'changed') &&
+    offset + discoveryBatch < evidence.length
+      ? { stamp, offset: offset + discoveryBatch }
+      : undefined;
+  const calendarAt = futureCalendarAt(calendar, settings.clock);
+  // Arm the clock before inference. A due checkpoint is acknowledged only when
+  // publication commits, so a failed assessment can still see `approaching`.
+  if (
+    !reply &&
+    !trigger.includes('approaching') &&
+    calendarAt?.getTime() !== settings.calendar_at?.getTime()
+  ) {
+    const armed = await pool.query(
+      `UPDATE proactive_service_settings SET calendar_at=$3
+       WHERE owner_id=$1 AND lease_token=$2`,
+      [owner, settings.lease_token, calendarAt],
+    );
+    if (!armed.rowCount) return;
+  }
+  const query = [
+    reply?.receipt.text ?? '',
+    ...selectedEvidence.map((row) => row.title),
+    ...bots.map((row) => row.config.role),
+  ]
+    .join(' ')
+    .slice(0, 1200);
+  const memory = memoryOverview?.topics.length
+    ? await readSharedMemory(pool, { ...scope, query }, auth.memoryOffice)
+    : null;
+  if (memory?.status === 'partial') throw notReady('共享记忆暂时无法完整核验。');
+  const packed = packSources(selectedEvidence);
+  const packedIds = new Set(packed.map(({ ref }) => ref.sourceId));
+  const relatedMatters = new Set(
+    matters.filter(
+      (row) =>
+        packedIds.has(row.anchor_source_id) ||
+        row.result.citations.some(({ sourceId }) => packedIds.has(sourceId)),
+    ),
+  );
+  const contextMatters = reply
+    ? [reply.target]
+    : matters
+        .filter(
+          (row) =>
+            (row.review_at && row.review_at <= settings.clock) ||
+            (trigger.includes('changed') && row.status === 'waiting') ||
+            relatedMatters.has(row),
+        )
+        .slice(0, 12);
+  const materialRows = await priorMaterial(
+    deps,
+    settings,
+    contextMatters,
+    evidence,
+    reply?.target.id,
+    trigger.includes('changed'),
+  );
+  const sourcesChanged = trigger.includes('changed');
+  const byId = new Map(materialRows.map((row) => [row.matter.id, row.previous]));
+  const prior = (reply ? [reply.target] : matters).map((matter, priorIndex) => {
+    const previous = byId.get(matter.id);
+    return {
+      ...(reply ? {} : { priorIndex, key: matter.matter_key }),
+      anchor: packed.findIndex(({ ref }) => ref.sourceId === matter.anchor_source_id),
+      sources: packed.flatMap(({ ref }, index) =>
+        matter.result.citations.some(({ sourceId }) => sourceId === ref.sourceId) ? [index] : [],
+      ),
+      ...(sourcesChanged && !reply
+        ? {
+            newSources: packed.flatMap(({ ref }, index) =>
+              matter.result.snapshot.refs.some(
+                (old) =>
+                  old.sourceId === ref.sourceId &&
+                  old.version === ref.version &&
+                  old.permissionVersion === ref.permissionVersion,
+              )
+                ? []
+                : [index],
+            ),
+            hasConversation: matter.conversation_id !== null,
+          }
+        : {}),
+      status: matter.status,
+      deadline: matter.deadline_at,
+      ...(previous
+        ? {
+            title: previous.title.slice(0, 80),
+            summary: previous.summary.slice(0, 180),
+            waitingFor: previous.waitingFor?.slice(0, 160),
+            draft: previous.draft,
+          }
+        : {}),
+    };
+  });
+  const uniqueRefs = new Map<string, Snapshot['refs'][number]>();
+  function addRefs(refs: Snapshot['refs']) {
+    for (const ref of refs)
+      uniqueRefs.set(JSON.stringify([ref.sourceId, ref.version, ref.permissionVersion]), ref);
+  }
+  addRefs(
+    packed.map(({ ref: { sourceId, version, permissionVersion, kind } }) => ({
+      sourceId,
+      version,
+      permissionVersion,
+      kind,
+    })),
+  );
+  const memoryRefs = new Map<string, { id: string; revision: number }>();
+  for (const { id, revision } of [...(memoryOverview?.topics ?? []), ...(memory?.entries ?? [])])
+    memoryRefs.set(id, { id, revision });
+  for (const { matter, previous } of materialRows) {
+    if (!previous) continue;
+    addRefs(matter.result.snapshot.refs);
+    for (const ref of matter.result.snapshot.memory?.refs ?? []) {
+      const current = memoryRefs.get(ref.id);
+      if (current && current.revision !== ref.revision)
+        throw stateConflict('共享记忆在判断期间已变更。');
+      memoryRefs.set(ref.id, ref);
+    }
+  }
+  const snapshot: Snapshot = {
+    refs: [...uniqueRefs.values()],
+    officeStamps,
+    memory: memoryRefs.size ? { botId: scope.botId, refs: [...memoryRefs.values()] } : null,
+    binding: settings.binding,
+    botRevisions: bots.map(({ id, revision }) => ({ id, revision })),
+  };
+  async function authorize(client: PoolClient) {
+    await auth.local(client, owner, settings.consent_id, snapshot, expected);
+    // Feedback writes invalidate this lease before they commit; the same lock
+    // above guards the pending and accepted reply texts throughout publication.
+    await auth.localSources(client, owner, snapshot, true);
+  }
+  progress.stage = 'infer';
+  const { decisions, patch, ordinary, interruptWhen } = await inferDecisions({
+    pool,
+    settings,
+    infer: deps.infer,
+    verify: () => auth.live(owner, snapshot),
+    authorize,
+    packed,
+    reply,
+    snapshot,
+    trigger,
+    acceptedReplies,
+    hasRelatedMatters: Boolean(relatedMatters.size),
+    bots,
+    prior,
+    matters,
+    memoryOverview,
+    memory,
+  });
+  // Live office or shared-memory changes between inference and publication win.
+  progress.stage = 'publish';
+  await auth.live(owner, snapshot);
+  const audit: DecisionAudit[] | undefined = sourcesChanged && !reply ? [] : undefined;
+  await withTransaction(pool, async (client) => {
+    await authorize(client);
+    let published: Awaited<ReturnType<typeof publishDecisions>> | undefined;
+    if (reply && patch) await publishReplyPatch(client, settings, reply, patch);
+    else
+      published = await publishDecisions(deps.time, client, settings, {
+        decisions,
+        ordinary,
+        interruptWhen,
+        snapshot,
+        reply,
+        audit,
+      });
+    // This pass only judged the reply. Leave the scan and calendar checkpoints
+    // for discovery even if the evidence changed while the reply was pending.
+    if (reply) {
+      await complete(
+        client,
+        settings,
+        settings.source_stamp,
+        settings.calendar_at,
+        settings.scan_stamp
+          ? { stamp: settings.scan_stamp, offset: settings.scan_offset }
+          : undefined,
+        true,
+      );
+      return;
+    }
+    const unhandledDue = matters
+      .filter(
+        (row) =>
+          row.review_at &&
+          row.review_at <= settings.clock &&
+          !published?.seen.has(row.id) &&
+          ['watching', 'open', 'waiting', 'todo'].includes(row.status),
+      )
+      .map(({ id }) => id);
+    if (unhandledDue.length)
+      await client.query(
+        `UPDATE proactive_matters SET review_at=clock_timestamp()+interval '6 hours' WHERE owner_id=$1 AND id=ANY($2::uuid[])`,
+        [owner, unhandledDue],
+      );
+    const deferredBrief = published?.deferredBrief ?? false;
+    await complete(
+      client,
+      settings,
+      partial || deferredBrief ? settings.source_stamp : stamp,
+      calendarAt,
+      deferredBrief ? { stamp, offset } : partial,
+      false,
+      deferredBrief,
+    );
+  });
+  if (audit)
+    console.info('proactive changed scan committed', {
+      sources: packed.length,
+      paragraphs: packed.reduce((count, source) => count + source.text.paragraphs.length, 0),
+      prior: prior.length,
+      currentPrior: materialRows.filter(({ previous }) => previous).length,
+      acceptedReplies: acceptedReplies.length,
+      results: audit,
+    });
+}
+
+export async function runAssessmentTick(deps: WorkerDeps): Promise<void> {
+  const rows = await claim(deps.pool);
+  await Promise.all(
+    rows.map(async (row) => {
+      const progress: { stage: AssessmentStage } = { stage: 'scope' };
+      try {
+        await assess(deps, row, progress);
+      } catch (error) {
+        const rejected = error instanceof RejectedFeedback ? error.receipt : null;
+        console.warn('proactive assessment failed', {
+          stage: progress.stage,
+          code: rejected
+            ? 'REPLY_REJECTED'
+            : error instanceof ApplicationError
+              ? error.errorCode
+              : 'UNKNOWN',
+        });
+        // Failed live checks, quota exhaustion and invalid model answers do not consume
+        // the source stamp, process any feedback, or mark existing matters resolved.
+        const delay =
+          error instanceof ApplicationError && error.errorCode === 'BUDGET_EXCEEDED' ? 900 : 180;
+        await withTransaction(deps.pool, async (client) => {
+          const claimed = await client.query(
+            `UPDATE proactive_service_settings SET lease_token=NULL,lease_until=NULL,last_failure_at=clock_timestamp(),
+            probe_at=LEAST(clock_timestamp()+make_interval(secs=>$3),
+                           CASE WHEN calendar_at>$4 THEN calendar_at END)
+            WHERE owner_id=$1 AND lease_token=$2`,
+            [row.owner_id, row.lease_token, delay, row.clock],
+          );
+          // Only the current claim may count a rejected answer. Quota failures
+          // and unavailable services did not return a rejected answer.
+          if (claimed.rowCount && rejected)
+            await client.query(
+              `UPDATE proactive_feedback SET rejected_attempts=rejected_attempts+1,
+                cancelled_at=CASE WHEN rejected_attempts+1>=3 THEN clock_timestamp() END
+               WHERE owner_id=$1 AND matter_id=$2 AND id=$3 AND processed_at IS NULL AND cancelled_at IS NULL`,
+              [row.owner_id, rejected.matter_id, rejected.id],
+            );
+        });
+      }
+    }),
+  );
+}

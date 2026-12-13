@@ -71,6 +71,7 @@ import {
   confirmInlineReminder,
   inlineReminderWaiting,
 } from '@/features/approvals/model/inline-reminder';
+import { readBotOpening } from '../model/personal-bot';
 import {
   confirmInlineDocument,
   inlineDocumentWaiting,
@@ -134,6 +135,7 @@ export interface ConversationTask {
   workspaceState: 'loading' | 'ready' | 'error';
   workspaceError: string | null;
   readWorkspaces: () => Promise<void>;
+  openingPending: boolean;
   reminderAllowed: boolean;
   documentAllowed: boolean;
   events: ThreadEvent[];
@@ -670,6 +672,57 @@ export function useConversationTask({
       if (valid()) setReading(false);
     }
   }
+
+  const [pendingOpening, setPendingOpening] = useState<string | null>(null);
+  const emptyHistory = historyReady && !messages.length && !runs.length;
+  useEffect(() => {
+    if (readOnly || !emptyHistory || !botId) return;
+    const request = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let checking = false;
+    async function followOpening() {
+      const opening = await readBotOpening(botId, request.signal);
+      if (request.signal.aborted || opening?.conversation_id !== conversationId) return;
+      setPendingOpening(opening.pending ? conversationId : null);
+      if (opening.pending) {
+        timer = setTimeout(check, 750);
+        return;
+      }
+      // Only the committed archive is rendered; this callback cannot replace a
+      // newer archive already read by follow/refresh for an accepted user turn.
+      const page = await readHistoryCollectionPage(
+        api.api.v1.conversations({ id: conversationId }).messages.get({
+          query: { limit: '50' },
+          fetch: { signal: request.signal },
+        }),
+        ConversationMessagePageSchema,
+      );
+      if (!request.signal.aborted)
+        setMessages((current) => (current.length ? current : page.items));
+    }
+    function check() {
+      if (checking) return;
+      checking = true;
+      void followOpening()
+        .catch(() => {
+          if (!request.signal.aborted) setPendingOpening(null);
+        })
+        .finally(() => {
+          checking = false;
+        });
+    }
+    function refreshOpeningOnFocus() {
+      clearTimeout(timer);
+      check();
+    }
+    window.addEventListener('focus', refreshOpeningOnFocus);
+    check();
+    return () => {
+      request.abort();
+      clearTimeout(timer);
+      window.removeEventListener('focus', refreshOpeningOnFocus);
+    };
+  }, [botId, conversationId, emptyHistory, readOnly]);
 
   async function stream(
     url: string,
@@ -1867,6 +1920,7 @@ export function useConversationTask({
     reminderAllowed,
     documentAllowed,
     events,
+    openingPending: emptyHistory && pendingOpening === conversationId,
     messages,
     runs,
     wechatReceipts,

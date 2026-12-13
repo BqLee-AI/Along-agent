@@ -124,7 +124,8 @@ export async function listMessageHistory(
 ): Promise<MessageHistoryRow[]> {
   const result = await db.query<MessageHistoryRow>(
     `${pageSql('messages')}
-    SELECT p.id AS message_id,p.role,p.content,p.source_run_id,p.skill,${utc('p.created_at')} AS created_at,${boundaryColumns}
+    SELECT p.id AS message_id,p.role,COALESCE(p.opening_display_content,p.content) AS content,
+      p.source_run_id,p.skill,${utc('p.created_at')} AS created_at,${boundaryColumns}
     FROM page p CROSS JOIN boundary b ORDER BY p.created_at ASC,p.id ASC`,
     values(args),
   );

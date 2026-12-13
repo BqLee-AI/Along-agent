@@ -100,23 +100,24 @@ R2-B 的完整目标及多轮自主查询边界见[design/19 §4、§6](design/1
 | 6    | [对话运行与预算](agent/05-chat-runtime-flow-and-budget.md)  | Run/attempt/调用边界、累计预算、同 Run 批准恢复与取消              |
 | 7    | [评测夹具](agent/06-eval-fixtures.md)                       | 50 条时间表达集、200 卡片集版本化、指标口径                        |
 
-## 六、实施与演进规划（11 篇）
+## 六、实施与演进规划（12 篇）
 
 规划保留各自基线、状态与取舍；历史计划或 Proposed 建议不代表能力已经上线。
 
-| 序号 | 文档                                                                           | 作用                                                                                                     |
-| ---- | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
-| 1    | [R2-A 上下文工程合同入口](plans/r2a-context-engineering-plan.md)               | 已收敛草案的正式设计、行为合同与分级验收导航，不维护第二套合同                                           |
-| 2    | [v0 七步 smoke 收口计划](plans/v0-smoke-closeout-plan.md)                      | 真实链路缺口、最小实施顺序、七步证据与完整 v0 验收边界                                                   |
-| 3    | [v0 完整收口计划](plans/v0-closeout-plan.md)                                   | A2 原子替代、A3 崩溃恢复与不确定窗口、A4 时间合同、镜像部署及完整验收门槛                                |
-| 4    | [#91 对话内提醒确认收口计划](plans/inline-reminder-closeout-plan.md)           | 已有证据的版本边界、真实文档/后继补验、隔离范围与独立归档 PR 要求                                        |
-| 5    | [助理能力与授权模型重构方案](plans/agent-capability-refactor-plan.md)          | Proposed：委托内自主执行、可信上下文、真实工具/产物、必要澄清、停止与兼容迁移；不启用新权限              |
-| 6    | [账户产品化与首个办公只读连接](plans/account-and-office-connectors-plan.md)    | Proposed：邀请入驻、真实邮件恢复、双用户隔离与无损迁移；飞书用户授权和单 Docx 只读，不接管 #104 执行重构 |
-| 7    | [R3 跨窗口短期记忆规划](plans/r3-short-term-memory-plan.md)                    | Proposed 演进背景；MVP 合并与安全门槛以 design/23、OpenSpec 和 PRD 为准                                  |
-| 8    | [持续对话与工作区](plans/desktop-experience-plan.md)                           | 全应用双栏工作台、聊天与工作区切换、功能分层与验收范围                                                   |
-| 9    | [Hono API 与后端职责重构计划](plans/hono-backend-migration-plan.md)            | Hono 路线的历史设计依据；目标框架与实施路线由 Elysia 全 API 模块化方案取代                               |
-| 10   | [Elysia API 与全后端模块化重构方案](plans/elysia-api-modular-refactor-plan.md) | Proposed：替换 Hono，重划全 API 功能、执行与事务边界，接入 Eden，并保全 HTTP/SSE、角色与历史合同         |
-| 11   | [API 内部结构重构计划](plans/api-internal-refactoring-plan.md)                 | 拟议。全 API 目标目录、业务链路实施顺序、文件归属、行为验收与仓颉迁移。                                  |
+| 序号 | 文档                                                                               | 作用                                                                                                     |
+| ---- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| 1    | [R2-A 上下文工程合同入口](plans/r2a-context-engineering-plan.md)                   | 已收敛草案的正式设计、行为合同与分级验收导航，不维护第二套合同                                           |
+| 2    | [v0 七步 smoke 收口计划](plans/v0-smoke-closeout-plan.md)                          | 真实链路缺口、最小实施顺序、七步证据与完整 v0 验收边界                                                   |
+| 3    | [v0 完整收口计划](plans/v0-closeout-plan.md)                                       | A2 原子替代、A3 崩溃恢复与不确定窗口、A4 时间合同、镜像部署及完整验收门槛                                |
+| 4    | [#91 对话内提醒确认收口计划](plans/inline-reminder-closeout-plan.md)               | 已有证据的版本边界、真实文档/后继补验、隔离范围与独立归档 PR 要求                                        |
+| 5    | [助理能力与授权模型重构方案](plans/agent-capability-refactor-plan.md)              | Proposed：委托内自主执行、可信上下文、真实工具/产物、必要澄清、停止与兼容迁移；不启用新权限              |
+| 6    | [账户产品化与首个办公只读连接](plans/account-and-office-connectors-plan.md)        | Proposed：邀请入驻、真实邮件恢复、双用户隔离与无损迁移；飞书用户授权和单 Docx 只读，不接管 #104 执行重构 |
+| 7    | [R3 跨窗口短期记忆规划](plans/r3-short-term-memory-plan.md)                        | Proposed 演进背景；MVP 合并与安全门槛以 design/23、OpenSpec 和 PRD 为准                                  |
+| 8    | [持续对话与工作区](plans/desktop-experience-plan.md)                               | 全应用双栏工作台、聊天与工作区切换、功能分层与验收范围                                                   |
+| 9    | [Hono API 与后端职责重构计划](plans/hono-backend-migration-plan.md)                | Hono 路线的历史设计依据；目标框架与实施路线由 Elysia 全 API 模块化方案取代                               |
+| 10   | [Elysia API 与全后端模块化重构方案](plans/elysia-api-modular-refactor-plan.md)     | Proposed：替换 Hono，重划全 API 功能、执行与事务边界，接入 Eden，并保全 HTTP/SSE、角色与历史合同         |
+| 11   | [API 内部结构重构计划](plans/api-internal-refactoring-plan.md)                     | 拟议。全 API 目标目录、业务链路实施顺序、文件归属、行为验收与仓颉迁移。                                  |
+| 12   | [主动助理：从新 Bot 的第一句话到关页后交付结果](plans/proactive-assistant-plan.md) | 新 Bot 主动开场、账号记忆、后台发现与执行、适时触达和反馈的完整体验及联合验收。                          |
 
 ## 七、操作指南（1 篇）
 

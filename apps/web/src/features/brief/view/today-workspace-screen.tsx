@@ -6,11 +6,12 @@ import type { PageQuery } from '@/shared/session/navigation';
 import { loadTodayWorkspace } from '../model/brief-server';
 import { BriefSections } from './brief-sections';
 import { BriefLoading } from './today-workspace-loading-screen';
+import { ProactiveBrief } from '@/features/proactive-service/view/proactive-brief';
 
 export function TodayWorkspaceScreen({ query }: { query: PageQuery }) {
   const workspace = loadTodayWorkspace(query);
   return (
-    <div className="w-full min-w-0 [overflow-wrap:anywhere]">
+    <div className="w-full min-w-0 space-y-5 [overflow-wrap:anywhere]">
       <PageHeading
         title="概览"
         actions={
@@ -28,6 +29,7 @@ export function TodayWorkspaceScreen({ query }: { query: PageQuery }) {
           <BriefSections workspace={workspace} />
         </Suspense>
       </section>
+      <ProactiveBrief />
     </div>
   );
 }

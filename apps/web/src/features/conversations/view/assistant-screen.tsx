@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { ChevronRight, Pencil, Plus } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import Link from '@/shell/view/workspace-link';
@@ -11,6 +12,7 @@ import { usePersonalBotList } from '../viewmodel/personal-bot-list-context';
 import { PersonalBotSettings } from './personal-bot-settings';
 
 export function AssistantScreen() {
+  const router = useRouter();
   const { state, read } = usePersonalBotList();
   const [editor, setEditor] = useState<PersonalBot | 'create' | null>(null);
   return (
@@ -86,9 +88,11 @@ export function AssistantScreen() {
           bot={editor === 'create' ? null : editor}
           inDialog
           onClose={() => setEditor(null)}
-          onSaved={() => {
+          onSaved={(bot) => {
             setEditor(null);
             void read(true);
+            if (bot.opening_conversation_id)
+              router.push(botHref(bot.id, bot.opening_conversation_id));
           }}
         />
       ) : null}

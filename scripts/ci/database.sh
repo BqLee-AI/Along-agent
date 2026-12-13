@@ -39,6 +39,8 @@ fi
 port="$(docker inspect --format '{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}' "$postgres")"
 export DATABASE_URL="postgresql://along:along@127.0.0.1:$port/along"
 export BETTER_AUTH_SECRET=ci-only-secret-for-identity-tests
+# Match the fixture rules used by the API when tests start it without injecting time.
+export TZDB_VERSION=fixture-v1
 run_history() {
   bun --no-env-file test --parallel=2 \
     scripts/test/local-routing-database.test.ts \
@@ -46,6 +48,7 @@ run_history() {
     scripts/test/local-goal-database.test.ts \
     scripts/test/local-direct-reminder-database.test.ts \
     scripts/test/local-invited-database.test.ts \
+    scripts/test/local-office-learning-device-database.test.ts \
     scripts/test/local-116-convergence.test.ts \
     scripts/test/local-personal-bot-database.test.ts
 }

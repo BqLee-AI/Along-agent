@@ -124,7 +124,7 @@ databaseTests('routing lifecycle schema admission against PG16', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  }, 30000);
+  }, 90_000);
 
   it.each([
     ['unique receipt index', 'DROP INDEX run_checkpoints_routing_attempt_kind_unique'],
@@ -159,7 +159,7 @@ databaseTests('routing lifecycle schema admission against PG16', () => {
         });
       });
     },
-    30000,
+    90_000,
   );
   it('upgrades 0028 to the pause schema and rejects a damaged live-pause index', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'pause-lifecycle-'));

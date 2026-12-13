@@ -7,7 +7,7 @@ import { ArrowDown, Bell } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { ErrorNotice } from '@/shared/ui/page';
 import type { TaskIntent } from '../model/task';
-import type { PersonalBot } from '../model/personal-bot';
+import type { ConversationKind, PersonalBot } from '../model/personal-bot';
 import { conversationHref, runStatusLabel } from '../model/conversation-run';
 import { archivedReplyRuns } from '../model/presentation';
 import { useConversationTask } from '../viewmodel/use-conversation-task';
@@ -18,11 +18,13 @@ import { ConversationReplies } from './conversation-messages';
 import { BrowserTaskPanel } from './browser-task-panel';
 import { RunResults } from './run-results';
 import { LeaveRunDialog, RunStatusPanel, TaskComposer } from './task-views';
+import { ProactiveConversation } from '@/features/proactive-service/view/proactive-conversation';
 
 interface ConversationPaneProps {
   bot: PersonalBot;
   userAvatar?: string | null;
   conversationId: string;
+  conversationKind: ConversationKind;
   runId: string | null;
   initialIntent: TaskIntent | null;
   newsEditionId?: string;
@@ -30,7 +32,30 @@ interface ConversationPaneProps {
   header: (blockNewConversation: boolean) => ReactNode;
 }
 
-export default function ConversationPane({
+export default function ConversationPane(props: ConversationPaneProps) {
+  if (props.conversationKind === 'ordinary') return <OrdinaryConversation {...props} />;
+
+  return (
+    <section
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"
+      aria-label={`与 ${props.bot.config.name} 的对话`}
+    >
+      {props.header(false)}
+      <div
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-6"
+        role="region"
+        aria-label="主动事项内容"
+        tabIndex={0}
+      >
+        <div className="mx-auto w-full max-w-2xl pt-6 pb-8 sm:pt-10 sm:pb-12">
+          <ProactiveConversation conversationId={props.conversationId} bot={props.bot} />
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function OrdinaryConversation({
   bot,
   userAvatar,
   conversationId,
@@ -136,8 +161,14 @@ export default function ConversationPane({
                   </Button>
                 </ErrorNotice>
               ) : null}
+              {task.openingPending ? (
+                <p role="status" className="text-muted-foreground">
+                  {bot.config.name} 正在准备第一句话…
+                </p>
+              ) : null}
               {!task.messages.length &&
               !task.liveReply &&
+              !task.openingPending &&
               !task.wechatReceipts.size &&
               !task.reading &&
               !task.readError ? (

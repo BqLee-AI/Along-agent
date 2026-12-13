@@ -1,0 +1,675 @@
+{
+  "version": "0064",
+  "tables": [
+    "proactive_service_settings",
+    "proactive_matters",
+    "proactive_drafts",
+    "proactive_feedback",
+    "proactive_deliveries"
+  ],
+  "columns": [
+    {
+      "table": "proactive_deliveries",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_deliveries",
+      "name": "matter_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_deliveries",
+      "name": "revision",
+      "type": "int4",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_deliveries",
+      "name": "binding_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_deliveries",
+      "name": "status",
+      "type": "text",
+      "required": true,
+      "default": "'pending'::text"
+    },
+    {
+      "table": "proactive_deliveries",
+      "name": "settings_revision",
+      "type": "int4",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_deliveries",
+      "name": "retry_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "proactive_deliveries",
+      "name": "permitted_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "proactive_drafts",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_drafts",
+      "name": "matter_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_drafts",
+      "name": "revision",
+      "type": "int4",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_drafts",
+      "name": "content",
+      "type": "bytea",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_drafts",
+      "name": "digest",
+      "type": "bytea",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_feedback",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_feedback",
+      "name": "matter_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_feedback",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_feedback",
+      "name": "command",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_feedback",
+      "name": "text",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "proactive_feedback",
+      "name": "created_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "clock_timestamp()"
+    },
+    {
+      "table": "proactive_feedback",
+      "name": "consent_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_feedback",
+      "name": "processed_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "proactive_feedback",
+      "name": "cancelled_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "proactive_matters",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_matters",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": "gen_random_uuid()"
+    },
+    {
+      "table": "proactive_matters",
+      "name": "anchor_source_id",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_matters",
+      "name": "matter_key",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_matters",
+      "name": "bot_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_matters",
+      "name": "conversation_id",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "proactive_matters",
+      "name": "status",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_matters",
+      "name": "consent_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_matters",
+      "name": "visibility",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_matters",
+      "name": "brief_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "proactive_matters",
+      "name": "snooze_until",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "proactive_matters",
+      "name": "review_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "proactive_matters",
+      "name": "deadline_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "proactive_matters",
+      "name": "revision",
+      "type": "int4",
+      "required": true,
+      "default": "1"
+    },
+    {
+      "table": "proactive_matters",
+      "name": "draft_revision",
+      "type": "int4",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "proactive_matters",
+      "name": "result",
+      "type": "jsonb",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_matters",
+      "name": "changed_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "revision",
+      "type": "int4",
+      "required": true,
+      "default": "1"
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "consent_id",
+      "type": "uuid",
+      "required": true,
+      "default": "gen_random_uuid()"
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "binding",
+      "type": "jsonb",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "policy",
+      "type": "jsonb",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "enabled",
+      "type": "bool",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "wechat_binding_id",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "source_stamp",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "scan_stamp",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "scan_offset",
+      "type": "int4",
+      "required": true,
+      "default": "0"
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "calendar_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "last_failure_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "probe_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "lease_token",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "lease_until",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "changed_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    }
+  ],
+  "constraints": [
+    {
+      "table": "proactive_deliveries",
+      "name": "proactive_deliveries_owner_id_matter_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "matter_id"],
+      "target": "proactive_matters",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "proactive_deliveries",
+      "name": "proactive_deliveries_pkey",
+      "type": "p",
+      "columns": ["owner_id", "matter_id", "revision"]
+    },
+    {
+      "table": "proactive_deliveries",
+      "name": "proactive_deliveries_revision_check",
+      "type": "c",
+      "columns": ["revision"],
+      "expression": "(revision > 0)"
+    },
+    {
+      "table": "proactive_deliveries",
+      "name": "proactive_deliveries_settings_revision_check",
+      "type": "c",
+      "columns": ["settings_revision"],
+      "expression": "(settings_revision > 0)"
+    },
+    {
+      "table": "proactive_deliveries",
+      "name": "proactive_deliveries_status_check",
+      "type": "c",
+      "columns": ["status"],
+      "expression": "(status = ANY (ARRAY['pending'::text, 'sending'::text, 'accepted'::text, 'failed'::text, 'unknown'::text, 'skipped'::text]))"
+    },
+    {
+      "table": "proactive_drafts",
+      "name": "proactive_drafts_content_check",
+      "type": "c",
+      "columns": ["content"],
+      "expression": "((octet_length(content) >= 1) AND (octet_length(content) <= 65536))"
+    },
+    {
+      "table": "proactive_drafts",
+      "name": "proactive_drafts_digest_check",
+      "type": "c",
+      "columns": ["digest"],
+      "expression": "(octet_length(digest) = 32)"
+    },
+    {
+      "table": "proactive_drafts",
+      "name": "proactive_drafts_owner_id_matter_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "matter_id"],
+      "target": "proactive_matters",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "proactive_drafts",
+      "name": "proactive_drafts_pkey",
+      "type": "p",
+      "columns": ["owner_id", "matter_id", "revision"]
+    },
+    {
+      "table": "proactive_drafts",
+      "name": "proactive_drafts_revision_check",
+      "type": "c",
+      "columns": ["revision"],
+      "expression": "(revision > 0)"
+    },
+    {
+      "table": "proactive_feedback",
+      "name": "proactive_feedback_check",
+      "type": "c",
+      "columns": ["command", "text"],
+      "expression": "((command = 'reply'::text) = (text IS NOT NULL))"
+    },
+    {
+      "table": "proactive_feedback",
+      "name": "proactive_feedback_check1",
+      "type": "c",
+      "columns": ["processed_at", "cancelled_at"],
+      "expression": "((processed_at IS NULL) OR (cancelled_at IS NULL))"
+    },
+    {
+      "table": "proactive_feedback",
+      "name": "proactive_feedback_command_check",
+      "type": "c",
+      "columns": ["command"],
+      "expression": "(command = ANY (ARRAY['reply'::text, 'stop'::text, 'brief'::text, 'later'::text, 'todo'::text, 'continue'::text]))"
+    },
+    {
+      "table": "proactive_feedback",
+      "name": "proactive_feedback_owner_id_matter_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "matter_id"],
+      "target": "proactive_matters",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "proactive_feedback",
+      "name": "proactive_feedback_pkey",
+      "type": "p",
+      "columns": ["owner_id", "matter_id", "id"]
+    },
+    {
+      "table": "proactive_matters",
+      "name": "proactive_matters_conversation_id_owner_id_fkey",
+      "type": "f",
+      "columns": ["conversation_id", "owner_id"],
+      "target": "conversations",
+      "target_columns": ["id", "owner_id"],
+      "delete_action": "r",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "proactive_matters",
+      "name": "proactive_matters_draft_revision_check",
+      "type": "c",
+      "columns": ["draft_revision"],
+      "expression": "(draft_revision > 0)"
+    },
+    {
+      "table": "proactive_matters",
+      "name": "proactive_matters_owner_id_anchor_source_id_matter_key_key",
+      "type": "u",
+      "columns": ["owner_id", "anchor_source_id", "matter_key"]
+    },
+    {
+      "table": "proactive_matters",
+      "name": "proactive_matters_owner_id_bot_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "bot_id"],
+      "target": "personal_bots",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "r",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "proactive_matters",
+      "name": "proactive_matters_owner_id_conversation_id_key",
+      "type": "u",
+      "columns": ["owner_id", "conversation_id"]
+    },
+    {
+      "table": "proactive_matters",
+      "name": "proactive_matters_owner_id_fkey",
+      "type": "f",
+      "columns": ["owner_id"],
+      "target": "proactive_service_settings",
+      "target_columns": ["owner_id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "proactive_matters",
+      "name": "proactive_matters_pkey",
+      "type": "p",
+      "columns": ["owner_id", "id"]
+    },
+    {
+      "table": "proactive_matters",
+      "name": "proactive_matters_revision_check",
+      "type": "c",
+      "columns": ["revision"],
+      "expression": "(revision > 0)"
+    },
+    {
+      "table": "proactive_matters",
+      "name": "proactive_matters_status_check",
+      "type": "c",
+      "columns": ["status"],
+      "expression": "(status = ANY (ARRAY['watching'::text, 'open'::text, 'waiting'::text, 'todo'::text, 'resolved'::text, 'stopped'::text]))"
+    },
+    {
+      "table": "proactive_matters",
+      "name": "proactive_matters_visibility_check",
+      "type": "c",
+      "columns": ["visibility"],
+      "expression": "(visibility = ANY (ARRAY['silent'::text, 'brief'::text, 'timely'::text]))"
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "proactive_service_settings_check",
+      "type": "c",
+      "columns": ["lease_token", "lease_until"],
+      "expression": "((lease_token IS NULL) = (lease_until IS NULL))"
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "proactive_service_settings_check1",
+      "type": "c",
+      "columns": ["enabled", "binding"],
+      "expression": "((NOT enabled) OR (binding IS NOT NULL))"
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "proactive_service_settings_owner_id_fkey",
+      "type": "f",
+      "columns": ["owner_id"],
+      "target": "users",
+      "target_columns": ["id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "proactive_service_settings_pkey",
+      "type": "p",
+      "columns": ["owner_id"]
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "proactive_service_settings_revision_check",
+      "type": "c",
+      "columns": ["revision"],
+      "expression": "(revision > 0)"
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "proactive_service_settings_scan_offset_check",
+      "type": "c",
+      "columns": ["scan_offset"],
+      "expression": "(scan_offset >= 0)"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "proactive_deliveries",
+      "name": "proactive_deliveries_due_idx",
+      "method": "btree",
+      "unique": false,
+      "keys": ["retry_at", "owner_id", "matter_id", "revision"],
+      "options": [0, 0, 0, 0],
+      "predicate": "(status = 'pending'::text)"
+    },
+    {
+      "table": "proactive_feedback",
+      "name": "proactive_feedback_pending_idx",
+      "method": "btree",
+      "unique": false,
+      "keys": ["owner_id", "created_at"],
+      "options": [0, 0],
+      "predicate": "((processed_at IS NULL) AND (cancelled_at IS NULL))"
+    },
+    {
+      "table": "proactive_matters",
+      "name": "proactive_matters_review_idx",
+      "method": "btree",
+      "unique": false,
+      "keys": ["owner_id", "review_at"],
+      "options": [0, 0],
+      "predicate": "(review_at IS NOT NULL)"
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "proactive_service_due_idx",
+      "method": "btree",
+      "unique": false,
+      "keys": ["probe_at", "owner_id"],
+      "options": [0, 0],
+      "predicate": "enabled"
+    }
+  ]
+}

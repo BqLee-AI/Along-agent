@@ -13,7 +13,7 @@ type ModelInput = Pick<
 >;
 
 export type ModelStepTransport = (
-  request: ModelInput & { type: 'model' },
+  request: ModelInput & { type: 'model'; reasoning_effort?: 'none' },
   tools: readonly HarnessTool[],
   signal: AbortSignal,
   authorizeDispatch?: AuthorizeDispatch,

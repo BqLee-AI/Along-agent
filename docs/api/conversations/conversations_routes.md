@@ -26,6 +26,8 @@ Bot 是对话归属的入口。下列路由与既有对话接口同属 `/api/v1`
 | POST | `/bots/{id}/conversations` | `{}` 和 `Idempotency-Key` 创建空对话，返回 `conversation_id` |
 | GET  | `/conversations/{id}/bot`  | 由本人对话深链解析持久 `bot_id`                              |
 
+`GET /conversations/{id}/bot` 默认仅返回 `{bot_id}`。传 `?include_kind=1` 时还返回 `kind`，值为 `ordinary`（普通对话）或 `proactive`（主动事项）。仅返回本人对话的类型，不包含事项内容。
+
 `GET /bots` 默认返回完整的 `{items}`，按 Bot ID 升序，配置不含 `avatar`。这是旧 Web 的严格响应格式；兼容模式不截断列表，仍受 Host 原有的整份响应上限约束。
 
 头像客户端须在 `GET /bots`、`POST /bots`、`GET /bots/{id}` 和 `POST /bots/{id}` 上显式传 `?format=avatars-v1`。协商后的列表返回 `{format:"avatars-v1",items,next_cursor?}`，每页最多 5 项，含完整配置与修订。按 Bot ID 升序读取，续页提交 `?format=avatars-v1&cursor=<next_cursor>`，末页省略 `next_cursor`。无效、重复或未知参数，以及未协商格式时使用 `cursor`，均返回 `400`。Web 连续读到末页；若旧 API 忽略查询并返回 `{items}`，则以该全量结果为准，不追加到之前的分页。

@@ -234,10 +234,14 @@ maybe('owner-scoped personal Bots over HTTP', () => {
     expect(page.next_cursor).not.toBeNull();
     expect((await request(app, owner, `${otherPath}?cursor=${page.next_cursor}`)).status).toBe(400);
     expect((await request(app, other, ownPath)).status).toBe(404);
-    expect((await request(app, owner, otherPath)).payload.data).toEqual({
-      items: [],
-      next_cursor: null,
-    });
+    const opening = (await request(app, owner, `${base}/${second.id}/opening`)).payload.data as {
+      conversation_id: string;
+    };
+    const secondPage = ConversationListPageSchema.parse(
+      (await request(app, owner, otherPath)).payload.data,
+    );
+    expect(secondPage.items.map((item) => item.conversation_id)).toEqual([opening.conversation_id]);
+    expect(secondPage.next_cursor).toBeNull();
     const tail = ConversationListPageSchema.parse(
       (await request(app, owner, `${ownPath}?cursor=${page.next_cursor}`)).payload.data,
     );

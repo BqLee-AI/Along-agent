@@ -13,8 +13,11 @@ import { ErrorNotice } from '@/shared/ui/page';
 import {
   botHref,
   createBotConversation,
-  readSelectedBot,
+  readBotOpening,
+  readBotSelection,
+  type ConversationKind,
   type PersonalBot,
+  type SavedPersonalBot,
 } from '../model/personal-bot';
 import type { TaskIntent } from '../model/task';
 import { usePersonalBotList } from '../viewmodel/personal-bot-list-context';
@@ -31,7 +34,9 @@ import { PersonalBotSettings } from './personal-bot-settings';
 const actionClass =
   'along-control inline-flex min-h-8 min-w-8 items-center justify-center gap-1.5 rounded-control px-2 text-[13px] text-secondary-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 max-lg:min-h-11 max-lg:min-w-11';
 
-type Selection = { key: string; bot: PersonalBot | null; error: string | null };
+type Selection =
+  | { key: string; bot: PersonalBot; conversationKind: ConversationKind | null; error: null }
+  | { key: string; bot: null; conversationKind: null; error: string | null };
 
 export default function PersonalBotPane({
   botId,
@@ -84,17 +89,22 @@ export default function PersonalBotPane({
   useEffect(() => {
     if ((!botId && !conversationId) || resolvedBot) return;
     const request = new AbortController();
-    void readSelectedBot(botId, conversationId, request.signal).then(
+    void readBotSelection(botId, conversationId, request.signal).then(
       (result) => {
         if (request.signal.aborted) return;
-        setLastVerifiedBotId(result?.id ?? null);
-        setSelection({ key: selectionKey, bot: result, error: null });
+        setLastVerifiedBotId(result?.bot.id ?? null);
+        setSelection({
+          key: selectionKey,
+          ...(result ?? { bot: null, conversationKind: null }),
+          error: null,
+        });
       },
       (failure: unknown) => {
         if (!request.signal.aborted)
           setSelection({
             key: selectionKey,
             bot: null,
+            conversationKind: null,
             error: failure instanceof Error ? failure.message : 'Bot 读取失败。',
           });
       },
@@ -102,11 +112,44 @@ export default function PersonalBotPane({
     return () => request.abort();
   }, [botId, conversationId, resolvedBot, retry, selectionKey]);
 
-  function saved(result: PersonalBot) {
+  useEffect(() => {
+    if (
+      !resolvedBot ||
+      resolvedBot.read_only ||
+      wrongParent ||
+      conversationId ||
+      (initialIntent && initialIntent !== 'chat') ||
+      newsEditionId
+    )
+      return;
+    const request = new AbortController();
+    void readBotOpening(resolvedBot.id, request.signal).then(
+      (opening) => {
+        if (!request.signal.aborted && opening?.conversation_id)
+          router.replace(botHref(resolvedBot.id, opening.conversation_id), { scroll: false });
+      },
+      () => {
+        /* The verified Bot's regular conversation list remains available. */
+      },
+    );
+    return () => request.abort();
+  }, [conversationId, initialIntent, newsEditionId, resolvedBot, router, wrongParent]);
+
+  function saved(result: SavedPersonalBot) {
     setEditor(null);
     void bots.read(true);
-    if (bot?.id === result.id) setSelection({ key: selectionKey, bot: result, error: null });
-    else router.push(botHref(result.id, null, initialIntent), { scroll: false });
+    if (result.opening_conversation_id) {
+      router.push(botHref(result.id, result.opening_conversation_id), { scroll: false });
+    } else if (bot?.id === result.id) {
+      setSelection({
+        key: selectionKey,
+        bot: result,
+        conversationKind: current?.conversationKind ?? null,
+        error: null,
+      });
+    } else {
+      router.push(botHref(result.id, null, initialIntent), { scroll: false });
+    }
   }
 
   const sidebarExpanded = sidebar && !sidebarCollapsed;
@@ -246,6 +289,7 @@ export default function PersonalBotPane({
           bot={bot}
           userAvatar={userAvatar}
           conversationId={conversationId}
+          conversationKind={current?.conversationKind ?? null}
           runId={runId}
           initialIntent={newIntent?.id === conversationId ? newIntent.intent : initialIntent}
           newsEditionId={newsEditionId}
@@ -371,6 +415,7 @@ function BotConversations({
   bot,
   userAvatar,
   conversationId,
+  conversationKind,
   runId,
   initialIntent,
   newsEditionId,
@@ -383,6 +428,7 @@ function BotConversations({
   bot: PersonalBot;
   userAvatar?: string | null;
   conversationId: string | null;
+  conversationKind: ConversationKind | null;
   runId: string | null;
   initialIntent: TaskIntent | null;
   newsEditionId?: string;
@@ -466,12 +512,13 @@ function BotConversations({
 
   return (
     <>
-      {conversationId ? (
+      {conversationId && conversationKind ? (
         <ConversationPane
           key={conversationId}
           bot={bot}
           userAvatar={userAvatar}
           conversationId={conversationId}
+          conversationKind={conversationKind}
           runId={runId}
           initialIntent={initialIntent}
           newsEditionId={newsEditionId}

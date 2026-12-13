@@ -7,6 +7,7 @@ import { literalUuidAt } from '../../http/request/path.js';
 import { notFound, validationError } from '../../platform/errors.js';
 import type { ConversationDeps } from '../../agent/execution/contracts.js';
 import { getConversationFollowups, revokeConversationFollowup } from '../followups/public.js';
+import { isMatterConversation } from '../proactive-service/public.js';
 import {
   startConversationRun,
   startIdleCompact,
@@ -69,6 +70,7 @@ export function createConversationController(deps: ConversationDeps, access: Htt
           body,
           idempotencyKeyOf(request),
           actor.sessionId,
+          request.signal,
         );
         return streamRun(deps, started, actor, requestId);
       },
@@ -117,9 +119,15 @@ export function createConversationController(deps: ConversationDeps, access: Htt
     )
     .get(
       '/api/v1/conversations/:id/bot',
-      async ({ actor, path, requestId }) =>
-        okEnvelope(await getConversationBot(deps, actor.ownerId, conversationId(path)), requestId),
-      { response: responses(model.ConversationBotSchema) },
+      async ({ actor, path, query, requestId }) => {
+        const id = conversationId(path);
+        const relation = await getConversationBot(deps, actor.ownerId, id);
+        // Keep the old shape for strict clients, and classify only after the owner check.
+        if (query.include_kind !== '1') return okEnvelope(relation, requestId);
+        const proactive = await isMatterConversation(requirePool(deps), actor.ownerId, id);
+        return okEnvelope({ ...relation, kind: proactive ? 'proactive' : 'ordinary' }, requestId);
+      },
+      { query: model.ConversationBotQuerySchema, response: responses(model.ConversationBotSchema) },
     )
     .get(
       '/api/v1/conversations/:id/messages',

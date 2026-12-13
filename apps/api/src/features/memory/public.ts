@@ -12,3 +12,24 @@ export type { MemoryCategory, MemorySources, MemoryRecord, SourcePurpose } from 
 export { validateMemoryRevisions } from './recall/authorization.js';
 export { validateRecallReceipt, saveRecallReceipt } from './recall/recall-receipt.js';
 export { loadMemorySemanticConfig } from './recall/semantic.js';
+export {
+  enqueueLearningMessage,
+  readAccountMemoryBinding,
+  type AccountMemoryRef,
+} from './account-store.js';
+export { runAccountMemoryLearning } from './account-learning.js';
+export {
+  assertAccountMemoryForRun,
+  freezeAccountMemoryForRun,
+  hasAccountMemoryForRun,
+  readAccountMemoryForRun,
+  verifyAccountMemoryForRun,
+} from './account-run-memory.js';
+export {
+  assertSharedMemory,
+  readSharedMemory,
+  readSharedMemoryOverview,
+  verifySharedMemory,
+  type SharedMemoryScope,
+  type SharedMemoryStatus,
+} from './account-recall.js';

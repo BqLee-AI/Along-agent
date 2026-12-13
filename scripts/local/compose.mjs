@@ -90,20 +90,26 @@ export function installationEnvironment(config, image = 'along-local:unprepared'
 }
 
 function feishuApiEnvironment() {
-  const { FEISHU_APP_ID, FEISHU_REDIRECT_URI, FEISHU_CREDENTIAL_KEY } = process.env;
+  const { FEISHU_APP_ID, FEISHU_REDIRECT_URI, FEISHU_CREDENTIAL_KEY, FEISHU_LEARNING_APP_SECRET } =
+    process.env;
   const legacy =
     FEISHU_APP_ID && FEISHU_REDIRECT_URI && FEISHU_CREDENTIAL_KEY
       ? { FEISHU_APP_ID, FEISHU_REDIRECT_URI, FEISHU_CREDENTIAL_KEY }
       : {};
+  // A legacy receipt key alone never turns on discovery as the signed-in user.
+  const userConnection =
+    FEISHU_APP_ID && FEISHU_CREDENTIAL_KEY && FEISHU_LEARNING_APP_SECRET
+      ? { ...legacy, FEISHU_APP_ID, FEISHU_CREDENTIAL_KEY, FEISHU_LEARNING_APP_SECRET }
+      : legacy;
   const encoded = process.env.FEISHU_BOT_DOCX_CONFIG;
-  if (!encoded) return legacy;
+  if (!encoded) return userConnection;
 
   // Never let policy references disclose arbitrary host values to the container.
   let policy;
   try {
     policy = JSON.parse(encoded);
   } catch {
-    return legacy;
+    return userConnection;
   }
   const { secretEnv, observationKeyEnv } = policy ?? {};
   if (
@@ -114,13 +120,13 @@ function feishuApiEnvironment() {
     observationKeyEnv.length > 128 ||
     !/^FEISHU_BOT_DOCX_OBSERVATION_KEY(?:_[A-Z0-9][A-Z0-9_]*)?$/u.test(observationKeyEnv)
   ) {
-    return legacy;
+    return userConnection;
   }
   const secret = process.env[secretEnv];
   const key = process.env[observationKeyEnv];
-  if (!secret || !key) return legacy;
+  if (!secret || !key) return userConnection;
   return {
-    ...legacy,
+    ...userConnection,
     FEISHU_BOT_DOCX_CONFIG: encoded,
     [secretEnv]: secret,
     [observationKeyEnv]: key,

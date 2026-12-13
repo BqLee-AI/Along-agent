@@ -193,6 +193,6 @@ export async function streamRun(
     const write = Object.assign(async (event: ThreadEvent) => sink.write(event), {
       ready: sink.ready,
     });
-    await executeRun(deps, started.context, write, sink.signal);
+    await executeRun(deps, started.context, write, sink.signal, actor.sessionId);
   });
 }

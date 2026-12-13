@@ -41,19 +41,37 @@ const BotReplySchema = z.union([
   BotSchema.extend({ format: z.literal(botFormat) }),
   LegacyBotSchema,
 ]);
+const CreatedBotReplySchema = z.union([
+  BotSchema.extend({ format: z.literal(botFormat), opening_conversation_id: id }),
+  LegacyBotSchema.extend({ opening_conversation_id: id }),
+  BotReplySchema,
+]);
+const BotOpeningSchema = z
+  .object({
+    conversation_id: id.nullable(),
+    pending: z.boolean(),
+    memory_status: z.enum(['available', 'partial']).nullable(),
+    memory_refs: z
+      .array(z.object({ id, revision: z.number().int().positive() }).strict())
+      .nullable(),
+  })
+  .strict();
 const BotListSchema = z.union([
   z
     .object({ format: z.literal(botFormat), items: z.array(BotSchema), next_cursor: id.optional() })
     .strict(),
   z.object({ items: z.array(LegacyBotSchema) }).strict(),
 ]);
-const BotRelationSchema = z.object({ bot_id: id }).strict();
+const ConversationKindSchema = z.enum(['ordinary', 'proactive']);
+const BotRelationSchema = z.object({ bot_id: id, kind: ConversationKindSchema }).strict();
 const ConversationCreatedSchema = z.object({ conversation_id: id }).strict();
 const botRequestLimit = 128 * 1024;
 const botSizeMessage = 'Bot 配置超过 128 KiB。请缩短设置中的文字，或移除头像后再保存。';
 
 export type PersonalBotConfig = z.infer<typeof BotConfigSchema>;
 export type PersonalBot = z.infer<typeof BotSchema>;
+export type SavedPersonalBot = PersonalBot & { opening_conversation_id?: string };
+export type ConversationKind = z.infer<typeof ConversationKindSchema>;
 
 function botFromReply(reply: z.infer<typeof BotReplySchema>): PersonalBot {
   if (!('format' in reply)) return reply;
@@ -95,27 +113,43 @@ export async function readBots(
   return { items, nextCursor: null };
 }
 
-export async function readSelectedBot(
+export async function readBotSelection(
   botId: string | null,
   conversationId: string | null,
   signal: AbortSignal,
   client: ApiClient = api,
-): Promise<PersonalBot | null> {
+): Promise<{ bot: PersonalBot; conversationKind: ConversationKind | null } | null> {
   if (conversationId) {
     signal.throwIfAborted();
     const result = await client.api.v1
       .conversations({ id: conversationId })
-      .bot.get({ fetch: { signal } });
-    const actualBotId = BotRelationSchema.parse(await readEnvelope(result)).bot_id;
-    if (botId && botId !== actualBotId) throw new Error('此会话不属于所选的 Bot。');
-    botId = actualBotId;
+      .bot.get({ query: { include_kind: '1' }, fetch: { signal } });
+    const relation = BotRelationSchema.parse(await readEnvelope(result));
+    if (botId && botId !== relation.bot_id) throw new Error('此会话不属于所选的 Bot。');
+    return {
+      bot: await readBot(relation.bot_id, signal, client),
+      conversationKind: relation.kind,
+    };
   }
-  if (!botId) return null;
+  return botId ? { bot: await readBot(botId, signal, client), conversationKind: null } : null;
+}
+
+export async function readBot(botId: string, signal: AbortSignal, client: ApiClient = api) {
   signal.throwIfAborted();
   const result = await client.api.v1.bots({ botId }).get({ query: botQuery, fetch: { signal } });
   const bot = botFromReply(BotReplySchema.parse(await readEnvelope(result)));
   if (bot.id !== botId) throw new Error('返回的 Bot 与读取地址不匹配。');
   return bot;
+}
+
+export async function readBotOpening(botId: string, signal: AbortSignal) {
+  try {
+    const result = await api.api.v1.bots({ botId }).opening.get({ fetch: { signal } });
+    return BotOpeningSchema.parse(await readEnvelope(result));
+  } catch (error) {
+    if (error instanceof ApiReadError && error.status === 404) return null;
+    throw error;
+  }
 }
 
 export function readBotConversations(
@@ -144,7 +178,8 @@ export async function saveBot(
   config: PersonalBotConfig,
   signal: AbortSignal,
   client: ApiClient = api,
-): Promise<PersonalBot> {
+  creationKey?: string,
+): Promise<SavedPersonalBot> {
   signal.throwIfAborted();
   const avatar = config.avatar;
   if (avatar !== undefined && !AvatarDataUrlSchema.safeParse(avatar).success) {
@@ -166,7 +201,10 @@ export async function saveBot(
     if (!AvatarDataUrlSchema.safeParse(compressed).success) throw new Error(botSizeMessage);
     config = { ...config, avatar: compressed };
   }
-  const options = { ...(await botWriteOptions(client, signal)), query: botQuery };
+  const options = {
+    ...(await botWriteOptions(client, signal, previous ? undefined : creationKey)),
+    query: botQuery,
+  };
   let data: unknown;
   try {
     data = previous
@@ -182,17 +220,24 @@ export async function saveBot(
     }
     throw error;
   }
-  const reply = BotReplySchema.parse(data);
+  const reply = (previous ? BotReplySchema : CreatedBotReplySchema).parse(data);
   if (
     !('format' in reply) &&
     (config.avatar !== undefined || previous?.config.avatar !== undefined)
   )
     throw new Error('当前服务尚未确认 Bot 头像变更，请重新读取 Bot 设置。');
   const saved = botFromReply(reply);
-  if (saved.config.avatar !== config.avatar) throw new Error('保存回执与所提交的 Bot 头像不匹配。');
+  const opened =
+    !previous &&
+    'opening_conversation_id' in reply &&
+    typeof reply.opening_conversation_id === 'string'
+      ? reply.opening_conversation_id
+      : undefined;
+  if ((!opened || saved.revision === 1) && saved.config.avatar !== config.avatar)
+    throw new Error('保存回执与所提交的 Bot 头像不匹配。');
   if (previous && (saved.id !== previous.id || saved.revision <= previous.revision))
     throw new Error('保存回执与原 Bot 设置不匹配。');
-  return saved;
+  return opened ? { ...saved, opening_conversation_id: opened } : saved;
 }
 
 export async function createBotConversation(

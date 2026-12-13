@@ -5,6 +5,8 @@ import type { RoutingRuntime } from '../agent/routing/index.js';
 import type { RunDriver } from '../agent/execution/driver/driver.js';
 import type { ConversationDeps } from '../agent/execution/contracts.js';
 import type { MemoryService } from '../features/memory/public.js';
+import type { OfficeLearning } from '../features/office-connectors/public.js';
+import type { ProactiveService } from '../features/proactive-service/public.js';
 import type { AccountService, InvitedAccountService } from '../features/identity/public.js';
 
 export interface AppDeps {
@@ -20,4 +22,6 @@ export interface AppDeps {
   accountService?: AccountService;
   invitedAccountService?: InvitedAccountService;
   memoryService?: MemoryService;
+  officeLearning?: OfficeLearning | undefined;
+  proactiveService?: ProactiveService | undefined;
 }

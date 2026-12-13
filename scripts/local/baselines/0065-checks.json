@@ -1,0 +1,144 @@
+{
+  "version": "0065",
+  "tables": ["office_learning_device_attempts"],
+  "columns": [
+    {
+      "table": "office_learning_device_attempts",
+      "name": "attempt_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_device_attempts",
+      "name": "device_ciphertext",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_device_attempts",
+      "name": "expires_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_device_attempts",
+      "name": "grant_revision",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_device_attempts",
+      "name": "interval_seconds",
+      "type": "int4",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_device_attempts",
+      "name": "next_poll_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_device_attempts",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_device_attempts",
+      "name": "purpose",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "office_learning_device_attempts",
+      "name": "session_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    }
+  ],
+  "constraints": [
+    {
+      "name": "office_learning_device_attempts_attempt_id_key",
+      "type": "u",
+      "table": "office_learning_device_attempts",
+      "columns": ["attempt_id"]
+    },
+    {
+      "name": "office_learning_device_attempts_interval_seconds_check",
+      "type": "c",
+      "table": "office_learning_device_attempts",
+      "columns": ["interval_seconds"],
+      "expression": "(interval_seconds > 0)"
+    },
+    {
+      "name": "office_learning_device_attempts_owner_id_purpose_fkey",
+      "type": "f",
+      "table": "office_learning_device_attempts",
+      "target": "office_learning_grants",
+      "columns": ["owner_id", "purpose"],
+      "match_type": "s",
+      "delete_action": "c",
+      "update_action": "a",
+      "target_columns": ["owner_id", "purpose"]
+    },
+    {
+      "name": "office_learning_device_attempts_pkey",
+      "type": "p",
+      "table": "office_learning_device_attempts",
+      "columns": ["owner_id", "purpose"]
+    },
+    {
+      "name": "office_learning_device_attempts_session_id_fkey",
+      "type": "f",
+      "table": "office_learning_device_attempts",
+      "target": "sessions",
+      "columns": ["session_id"],
+      "match_type": "s",
+      "delete_action": "c",
+      "update_action": "a",
+      "target_columns": ["id"]
+    }
+  ],
+  "indexes": [
+    {
+      "table": "office_learning_device_attempts",
+      "name": "office_learning_device_attempts_attempt_id_key",
+      "method": "btree",
+      "unique": true,
+      "keys": ["attempt_id"],
+      "options": [0],
+      "predicate": null,
+      "plain": true
+    },
+    {
+      "table": "office_learning_device_attempts",
+      "name": "office_learning_device_attempts_pkey",
+      "method": "btree",
+      "unique": true,
+      "keys": ["owner_id", "purpose"],
+      "options": [0, 0],
+      "predicate": null,
+      "plain": true
+    },
+    {
+      "table": "office_learning_device_attempts",
+      "name": "office_learning_device_attempts_session_id_idx",
+      "method": "btree",
+      "unique": false,
+      "keys": ["session_id"],
+      "options": [0],
+      "predicate": null,
+      "plain": true
+    }
+  ]
+}

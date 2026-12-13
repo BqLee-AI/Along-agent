@@ -816,18 +816,20 @@ export class DeploymentDatabase {
   }
   async #verifyAdditional(manifest, later = []) {
     if (typeof manifest === 'string') return this.#query(manifest);
-    const tables = [...new Set(manifest.columns.map((c) => c.table))];
-    const columns = (
-      await this.#query(
-        `SELECT c.relname AS table_name,a.attname AS name,t.typname AS type,
+    const tables = [...new Set([...manifest.tables, ...manifest.columns.map((c) => c.table)])];
+    const columns = tables.length
+      ? (
+          await this.#query(
+            `SELECT c.relname AS table_name,a.attname AS name,t.typname AS type,
       a.attnotnull AS required,pg_get_expr(d.adbin,d.adrelid) AS default_value,c.relkind,c.relrowsecurity
       FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
       JOIN pg_attribute a ON a.attrelid=c.oid JOIN pg_type t ON t.oid=a.atttypid AND t.typnamespace='pg_catalog'::regnamespace
       LEFT JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum
       WHERE n.nspname='public' AND c.relname=ANY($1::text[]) AND a.attnum>0 AND NOT a.attisdropped`,
-        [tables],
-      )
-    ).rows;
+            [tables],
+          )
+        ).rows
+      : [];
     for (const expected of manifest.columns) {
       const actual = columns.find(
         (c) => c.table_name === expected.table && c.name === expected.name,
@@ -852,9 +854,13 @@ export class DeploymentDatabase {
       )
         fail('baseline_additional_columns_mismatch');
     }
-    const constraints = (
-      await this.#query(
-        `SELECT c.relname AS table_name,k.conname AS name,k.contype AS type,
+    const constraintTables = [
+      ...new Set([...manifest.tables, ...manifest.constraints.map((c) => c.table)]),
+    ];
+    const constraints = constraintTables.length
+      ? (
+          await this.#query(
+            `SELECT c.relname AS table_name,k.conname AS name,k.contype AS type,
       k.convalidated AS valid,k.condeferrable AS deferred,k.confdeltype AS delete_action,ref.relname AS target,
       k.confupdtype AS update_action,k.confmatchtype AS match_type,
       (ref.oid IS NULL OR ref.relnamespace='public'::regnamespace) AS target_public,
@@ -866,9 +872,10 @@ export class DeploymentDatabase {
       pg_get_expr(k.conbin,k.conrelid) AS expression
       FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace
       LEFT JOIN pg_class ref ON ref.oid=k.confrelid WHERE n.nspname='public' AND c.relname=ANY($1::text[])`,
-        [[...new Set([...manifest.tables, ...manifest.constraints.map((c) => c.table)])]],
-      )
-    ).rows;
+            [constraintTables],
+          )
+        ).rows
+      : [];
     if (
       constraints.filter((c) => manifest.tables.includes(c.table_name)).length !==
       manifest.constraints.filter((c) => manifest.tables.includes(c.table)).length +
@@ -901,7 +908,9 @@ export class DeploymentDatabase {
     }
     // Incremental immutable-policy guards use the same source-body comparison
     // as the fixed baseline triggers. Classification remains entirely read-only.
-    const source = this.#migrations.map((migration) => migration.sql).join('\n');
+    const source = manifest.functions?.length
+      ? this.#migrations.map((migration) => migration.sql).join('\n')
+      : '';
     for (const expected of manifest.functions ?? []) {
       const actual = (
         await this.#query(
