@@ -7,6 +7,7 @@ import type { ConversationDeps } from '../agent/execution/contracts.js';
 import type { MemoryService } from '../features/memory/public.js';
 import type { OfficeLearning } from '../features/office-connectors/public.js';
 import type { ProactiveService } from '../features/proactive-service/public.js';
+import type { StandingTasksService } from '../features/standing-tasks/public.js';
 import type { ActivityProjection } from '../features/oversight/public.js';
 import type { AccountService, InvitedAccountService } from '../features/identity/public.js';
 
@@ -25,5 +26,6 @@ export interface AppDeps {
   memoryService?: MemoryService;
   officeLearning?: OfficeLearning | undefined;
   proactiveService?: ProactiveService | undefined;
+  standingTasks?: StandingTasksService | undefined;
   activityProjections?: readonly ActivityProjection[];
 }

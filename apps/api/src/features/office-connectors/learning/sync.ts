@@ -9,6 +9,7 @@ import {
 } from '../../oversight/public.js';
 import { digest, FeishuError, type Purpose } from './feishu.js';
 import { LocalAccessChanged, type LearningGrants } from './grant-store.js';
+import { retireCalendarPermission } from './retire-permission.js';
 import {
   calendarWindow,
   eventVersion,
@@ -261,7 +262,9 @@ async function accept(
         [root.id, completeStatus, incomplete],
       );
     }
-    if (changed)
+    if (root.kind === 'calendar' && completeStatus === 'permission_denied')
+      await retireCalendarPermission(client, root.owner_id, root.revision);
+    else if (changed)
       await client.query(
         `UPDATE office_learning_grants SET source_stamp=gen_random_uuid()
       WHERE owner_id=$1 AND purpose=$2`,

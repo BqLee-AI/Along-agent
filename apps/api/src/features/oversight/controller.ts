@@ -4,6 +4,7 @@ import {
   BackgroundPauseCommandSchema,
   BackgroundPauseStateSchema,
   OversightSchema,
+  type ActivityEntry,
 } from '@along/contracts';
 import { withClient } from '../../db/transaction.js';
 import type { HttpAccess } from '../../http/access.js';
@@ -15,8 +16,9 @@ import { readApprovalActivity } from '../approvals/public.js';
 import { readViewerAccess } from '../identity/public.js';
 import type { OfficeLearning } from '../office-connectors/public.js';
 import { readProactiveActivity } from '../proactive-service/public.js';
+import { listStandingTaskRunProjection } from '../standing-tasks/public.js';
 import type { TimeContext } from '../time/public.js';
-import type { ActivityProjection } from './activity-projection.js';
+import type { ActivityProjection, ActivityQuery } from './activity-projection.js';
 import { readBoundaries } from './boundaries.js';
 import { updateBackgroundPause } from './pause.js';
 import { backgroundPauseGate } from './pause-gate.js';
@@ -24,6 +26,50 @@ import { activityLimit, readTimeline } from './timeline.js';
 
 const path = '/api/v1/oversight';
 export const oversightWriteScopes = [`${path}/background-pause`] as const;
+
+async function readStandingActivity(
+  pool: Pool,
+  { ownerId, limit }: ActivityQuery,
+): Promise<ActivityEntry[]> {
+  const runs = await listStandingTaskRunProjection(pool, ownerId, { limit });
+  const entries: ActivityEntry[] = [];
+  for (const {
+    taskId,
+    id,
+    status,
+    recordedAt,
+    trigger,
+    slotAt,
+    slotDisplay,
+    startedAt,
+    reason,
+    delivery,
+  } of runs) {
+    const href = `/tasks?${new URLSearchParams({ tab: 'standing', taskId, runId: id })}`;
+    entries.push({
+      id: `standing-run:${id}`,
+      category: 'standing',
+      status,
+      recordedAt,
+      label: trigger === 'trial' ? '常事 · 立即试跑' : '常事 · 到点运行',
+      href,
+      standingRun: { trigger, slotAt, slotDisplay, startedAt, reason },
+    });
+    if (delivery) {
+      const { status, recordedAt, channel, dueAt, permittedAt, reason } = delivery;
+      entries.push({
+        id: `standing-delivery:${id}`,
+        category: 'delivery',
+        status,
+        recordedAt,
+        label: '常事投递',
+        href,
+        standingDelivery: { channel, dueAt, permittedAt, reason },
+      });
+    }
+  }
+  return entries;
+}
 
 export function createOversightController(
   deps: {
@@ -41,6 +87,7 @@ export function createOversightController(
     { label: '提醒事件', read: readTaskActivity },
     { label: '审批', read: readApprovalActivity },
     { label: '主动服务', read: (pool, query) => readProactiveActivity(pool, query, deps.office) },
+    { label: '常事', read: readStandingActivity },
     ...(deps.projections ?? []),
   ];
   async function signed(request: Request) {

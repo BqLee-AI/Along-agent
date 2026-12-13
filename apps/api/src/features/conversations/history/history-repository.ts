@@ -32,8 +32,9 @@ export interface ConversationHistoryRow extends HistoryBoundary {
   title_content: string | null;
 }
 export interface MessageHistoryRow
-  extends Omit<MessageHistoryItem, 'source_run_id' | 'skill'>, HistoryBoundary {
+  extends Omit<MessageHistoryItem, 'source_run_id' | 'reply_run_id' | 'skill'>, HistoryBoundary {
   source_run_id: string | null;
+  reply_run_id: string | null;
   skill: MessageHistoryItem['skill'] | null;
 }
 export interface RunHistoryRow
@@ -125,7 +126,8 @@ export async function listMessageHistory(
   const result = await db.query<MessageHistoryRow>(
     `${pageSql('messages')}
     SELECT p.id AS message_id,p.role,COALESCE(p.opening_display_content,p.content) AS content,
-      p.source_run_id,p.skill,${utc('p.created_at')} AS created_at,${boundaryColumns}
+      p.source_run_id,p.reply_run_id,p.skill,
+      ${utc('p.created_at')} AS created_at,${boundaryColumns}
     FROM page p CROSS JOIN boundary b ORDER BY p.created_at ASC,p.id ASC`,
     values(args),
   );

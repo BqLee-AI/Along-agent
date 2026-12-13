@@ -70,6 +70,7 @@ export function archivedReplyRuns(
     if (message.role !== 'assistant') continue;
     const runId =
       message.source_run_id ??
+      message.reply_run_id ??
       (counts.get(message.content) === 1 ? byAnswer.get(message.content) : undefined);
     if (runId) result.set(message.message_id, runId);
   }

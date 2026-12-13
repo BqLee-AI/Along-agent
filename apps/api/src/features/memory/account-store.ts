@@ -78,20 +78,26 @@ export async function readSettings(client: PoolClient, ownerId: string): Promise
   return rows[0] ?? null;
 }
 
-export async function readAccountMemoryBinding(client: PoolClient, ownerId: string) {
+export async function readAccountInferenceGrant(client: PoolClient, ownerId: string) {
   if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) return null;
   await lockOwner(client, ownerId);
-  return validMemoryBinding(client, ownerId, (await readSettings(client, ownerId))?.binding);
+  const settings = await readSettings(client, ownerId);
+  if (!settings?.binding_epoch) return null;
+  const selected = await validMemorySelection(client, ownerId, settings.binding);
+  return selected && { ...selected, epoch: settings.binding_epoch };
 }
 
-async function validMemoryBinding(
+async function validMemorySelection(
   client: PoolClient,
   ownerId: string,
   binding: AccountInferenceBinding | null | undefined,
 ) {
   if (!binding) return null;
   try {
-    return sameBinding(await resolveSelection(client, ownerId, binding), binding) ? binding : null;
+    const selected = await resolveSelection(client, ownerId, binding);
+    return sameBinding(selected, binding)
+      ? { binding, providerName: selected.provider_name }
+      : null;
   } catch (error) {
     if (
       error instanceof ApplicationError &&
@@ -100,6 +106,10 @@ async function validMemoryBinding(
       return null;
     throw error;
   }
+}
+
+export async function readAccountMemoryBinding(client: PoolClient, ownerId: string) {
+  return (await readAccountInferenceGrant(client, ownerId))?.binding ?? null;
 }
 
 export async function readMemoryBoundary(
@@ -118,7 +128,8 @@ export async function readMemoryBoundary(
     const settings = await readSettings(client, ownerId);
     const chat = !!settings?.chat_epoch;
     const office = !!settings?.office_epoch;
-    const binding = await validMemoryBinding(client, ownerId, settings?.binding);
+    const selected = await validMemorySelection(client, ownerId, settings?.binding);
+    const binding = selected?.binding ?? null;
     return { binding, learningEnabled: chat || office, chat, office };
   });
 }

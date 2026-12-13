@@ -16,6 +16,26 @@ import { RunResults } from '../src/features/conversations/view/run-results';
 
 const botName = 'Research Bot';
 
+it('offers standing-task prefill only on assistant replies associated with a run', () => {
+  const message = {
+    role: 'assistant' as const,
+    message_id: 'msg-1',
+    content: '可以核对项目清单。',
+    created_at: '2026-11-01T06:31:00Z',
+  };
+  const render = (run?: { source_run_id: string } | { reply_run_id: string }) =>
+    renderToStaticMarkup(
+      createElement(MessageRow, {
+        botId: 'bot-1',
+        standingConversationId: 'conversation-1',
+        message: { ...message, ...run },
+      }),
+    );
+  expect(render()).not.toContain('按这个节奏定期办');
+  expect(render({ reply_run_id: 'run-1' })).toContain('按这个节奏定期办');
+  expect(render({ source_run_id: 'run-2' })).toContain('按这个节奏定期办');
+});
+
 function composerTask(overrides: Partial<ConversationTask> = {}): ConversationTask {
   return {
     input: 'A real message',

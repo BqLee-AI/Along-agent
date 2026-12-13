@@ -27,6 +27,11 @@ import { createFeishuController } from '../features/office-connectors/controller
 import { createOfficeLearningController } from '../features/office-connectors/learning/controller.js';
 import { createProactiveServiceController } from '../features/proactive-service/controller.js';
 import {
+  createStandingTasksController,
+  standingTaskWriteScope,
+} from '../features/standing-tasks/controller.js';
+import { createStandingTasksService } from '../features/standing-tasks/public.js';
+import {
   createOversightController,
   oversightWriteScopes,
 } from '../features/oversight/controller.js';
@@ -59,6 +64,7 @@ export function createApp(deps: AppDeps) {
     '/api/v1/office/tencent-docs',
     '/api/v1/office/learning',
     '/api/v1/proactive-service',
+    standingTaskWriteScope,
     ...modelProviderWriteScopes,
     ...approvalWriteScopes,
     ...taskWriteScopes,
@@ -139,6 +145,18 @@ export function createApp(deps: AppDeps) {
       .use(createFeishuController(deps.pool, access))
       .use(createOfficeLearningController(deps.officeLearning ?? null, access))
       .use(createProactiveServiceController(deps.proactiveService ?? null, access))
+      .use(
+        createStandingTasksController(
+          deps.standingTasks ??
+            (deps.pool
+              ? createStandingTasksService(deps.pool, {
+                  time: timeContext,
+                  ...(deps.officeLearning ? { office: deps.officeLearning } : {}),
+                })
+              : undefined),
+          access,
+        ),
+      )
       .use(
         createOversightController(
           {

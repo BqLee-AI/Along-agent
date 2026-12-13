@@ -32,4 +32,6 @@ export type {
   OfficeKind,
   OfficeLearning,
   OfficeLearningConfig,
+  StandingOfficeProof,
+  StandingOfficeSource,
 } from './learning/public.js';

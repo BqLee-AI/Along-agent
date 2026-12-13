@@ -1,4 +1,5 @@
 // Supported conversation facts and caller-owned transaction operations.
+export { readStandingPrefillSource } from './history/standing-prefill.js';
 export {
   conversationMemorySources,
   readMemorySource,

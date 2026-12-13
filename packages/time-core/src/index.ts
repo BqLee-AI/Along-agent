@@ -22,3 +22,5 @@ export { freezeValue, sameValue } from './immutable.js';
 export { reminderDateExpression, reminderTimezoneReply } from './reminder-source.js';
 export { addElapsed, utcToLocal } from './elapsed.js';
 export type { UtcToLocalResult } from './elapsed.js';
+export { nextWallOccurrence, WALL_CLOCK_PATTERN } from './wall-occurrence.js';
+export type { WallCadence, WallOccurrenceResult } from './wall-occurrence.js';

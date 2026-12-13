@@ -105,6 +105,10 @@ export async function commitTerminalFacts(
       content: text,
       requestId: null,
       sourceRunId: options?.excludeAssistantFromHistory ? context.runId : null,
+      // Ordinary replies keep their Run identity without excluding them from future model context.
+      ...(status === 'done' && !options?.excludeAssistantFromHistory
+        ? { replyRunId: context.runId }
+        : {}),
     });
   }
   const type =

@@ -122,6 +122,7 @@ async function proxy(req: NextRequest, context: RouteContext): Promise<Response>
     (path[1] === 'auth' ||
       path[1] === 'me' ||
       path[1] === 'oversight' ||
+      path[1] === 'standing-tasks' ||
       feishuBot ||
       searchBudgetAdmin ||
       tencentDocs ||

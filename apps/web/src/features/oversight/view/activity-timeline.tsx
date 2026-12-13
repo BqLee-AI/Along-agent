@@ -5,6 +5,7 @@ import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import Link from '@/shell/view/workspace-link';
 import { safeReturnTo } from '@/shared/session/navigation';
+import { standingReasonLabel } from '@/features/standing-tasks/viewmodel/run-reason';
 import { ErrorNotice } from '@/shared/ui/page';
 import { activityBadge, categories, timelineItems, utcTime } from '../viewmodel/presentation';
 import type { ActivityFilter } from '../viewmodel/presentation';
@@ -16,6 +17,51 @@ const recordLinkClass =
 // Only a canonical draft attachment may bypass the workspace navigation allowlist.
 const draftPath =
   /^\/api\/v1\/proactive-service\/matters\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/drafts\/([1-9][0-9]{0,9})$/;
+
+const standingChannels = { conversation: '会话草稿', brief: '晚报', wechat: '微信' };
+
+function StandingFacts({ entry }: { entry: ActivityEntry }) {
+  const { standingRun, standingDelivery } = entry;
+  const factsClass = 'type-body-sm text-muted-foreground';
+  if (standingRun)
+    return (
+      <div className={factsClass}>
+        {standingRun.slotAt && standingRun.slotDisplay && (
+          <p>
+            触发槽位：<time dateTime={standingRun.slotAt}>{standingRun.slotDisplay}</time>
+          </p>
+        )}
+        {standingRun.startedAt !== entry.recordedAt && (
+          <p>
+            运行记录起点：
+            <time dateTime={standingRun.startedAt}>{utcTime(standingRun.startedAt)}</time>
+          </p>
+        )}
+        {standingRun.reason && <p>{standingReasonLabel(standingRun.reason, 'run')}</p>}
+      </div>
+    );
+  if (standingDelivery)
+    return (
+      <div className={factsClass}>
+        <p>
+          {standingChannels[standingDelivery.channel]} · 计划投递：
+          <time dateTime={standingDelivery.dueAt}>{utcTime(standingDelivery.dueAt)}</time>
+        </p>
+        {standingDelivery.permittedAt && (
+          <p>
+            获准发送：
+            <time dateTime={standingDelivery.permittedAt}>
+              {utcTime(standingDelivery.permittedAt)}
+            </time>
+          </p>
+        )}
+        {standingDelivery.reason && (
+          <p>{standingReasonLabel(standingDelivery.reason, 'delivery')}</p>
+        )}
+      </div>
+    );
+  return null;
+}
 
 function TimelineRecord({ entry }: { entry: ActivityEntry }) {
   const masked = entry.status === 'revoked' || entry.status === 'unverifiable';
@@ -47,6 +93,7 @@ function TimelineRecord({ entry }: { entry: ActivityEntry }) {
           entry.label
         )}
       </p>
+      {!masked && <StandingFacts entry={entry} />}
       {!masked && entry.detail && (
         <p className="type-body-sm whitespace-pre-wrap text-muted-foreground">{entry.detail}</p>
       )}

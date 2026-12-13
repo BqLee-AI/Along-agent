@@ -189,8 +189,8 @@ databaseTests('0042 personal Bot cutover against isolated PG16', () => {
       }
 
       await deployment(url, async (database) => {
-        expect((await database.upgrade()).version).toBe('0068');
-        expect((await database.initialize()).version).toBe('0068');
+        expect((await database.upgrade()).version).toBe('0069');
+        expect((await database.initialize()).version).toBe('0069');
       });
       const drift = new pg.Client({ connectionString: url });
       await drift.connect();
@@ -349,13 +349,17 @@ databaseTests('0042 personal Bot cutover against isolated PG16', () => {
       });
       expect(committedMarkers.map(({ owner_id }) => owner_id)).toEqual([owner, otherOwner].sort());
       await deployment(url, async (db) => {
-        expect((await db.upgrade(preserve)).version).toBe('0068');
+        expect((await db.upgrade(preserve)).version).toBe('0069');
         expect(await db.blockingWaitingRuns([wait, unknownRun])).toEqual([unknownRun]);
       });
       await sql(url, async (client) => {
         const after = await facts(client);
         expect(after).toEqual({
           ...before,
+          messages: before.messages.map((row: Record<string, unknown>) => ({
+            ...row,
+            reply_run_id: null,
+          })),
           conversations: before.conversations.map((row: Record<string, unknown>) => ({
             ...row,
             status: 'closed',
@@ -394,7 +398,7 @@ databaseTests('0042 personal Bot cutover against isolated PG16', () => {
       await deployment(url, async (db) => {
         expect(await db.classify()).toMatchObject({
           kind: 'unknown',
-          version: '0068',
+          version: '0069',
           reason: 'baseline_legacy_history_mismatch',
         });
       });
@@ -414,7 +418,7 @@ databaseTests('0042 personal Bot cutover against isolated PG16', () => {
           const result = upgrade
             ? await db.upgrade({ preserveLegacyHistory: true })
             : await db.initialize();
-          expect(result).toMatchObject({ kind: 'supported', version: '0068' });
+          expect(result).toMatchObject({ kind: 'supported', version: '0069' });
         });
         await sql(url, async (client) => {
           expect((await client.query('SELECT * FROM legacy_history_bots')).rows).toEqual([]);

@@ -17,6 +17,7 @@ import { archivedReceiptMessages } from '../model/presentation';
 import type { ConversationTask } from '../viewmodel/use-conversation-task';
 import { AssistantMarkdown } from './assistant-markdown';
 import { CopyReplyButton } from './copy-reply-button';
+import { ReplyStandingTaskAction } from '@/features/standing-tasks/view/standing-task-editor-loader';
 import { BrowserReplyFiles } from './browser-reply-files';
 
 const messageLayoutClass = 'flex-row items-start gap-2 sm:gap-3';
@@ -192,18 +193,20 @@ function ReplyActions({
   run,
   facts,
   feedback = false,
+  children,
 }: {
   text: string;
   run?: ReplyRun | null;
   facts?: ReplyFacts;
   feedback?: boolean;
+  children?: ReactNode;
 }) {
   const goal = facts?.goal_result;
   const usage = facts?.usage;
   const tokens = usage?.tokens;
   const completed = goal?.outcomes.filter((outcome) => outcome.status === 'achieved').length;
   return (
-    <div className={`flex items-center gap-1${feedback ? ' along-feedback' : ''}`}>
+    <div className={`flex flex-wrap items-center gap-1${feedback ? ' along-feedback' : ''}`}>
       <CopyReplyButton text={text} />
       {run ? (
         <Tooltip>
@@ -266,6 +269,7 @@ function ReplyActions({
           </Tooltip.Content>
         </Tooltip>
       ) : null}
+      {children}
     </div>
   );
 }
@@ -331,6 +335,7 @@ function AssistantReply({
 
 export const MessageRow = memo(function MessageRow({
   message,
+  standingConversationId,
   botId,
   botAvatar,
   userAvatar,
@@ -342,6 +347,7 @@ export const MessageRow = memo(function MessageRow({
   browserFileRunId,
 }: {
   message: MessageHistoryItem;
+  standingConversationId?: string;
   botId: string;
   botAvatar?: string;
   userAvatar?: string | null;
@@ -364,7 +370,18 @@ export const MessageRow = memo(function MessageRow({
           botId={botId}
           avatar={botAvatar}
           receipt={receipt}
-          actions={<ReplyActions text={message.content} run={run} facts={facts} />}
+          actions={
+            <ReplyActions text={message.content} run={run} facts={facts}>
+              {standingConversationId &&
+              (message.reply_run_id || message.source_run_id) &&
+              message.content.trim() ? (
+                <ReplyStandingTaskAction
+                  conversationId={standingConversationId}
+                  messageId={message.message_id}
+                />
+              ) : null}
+            </ReplyActions>
+          }
         >
           <AssistantMarkdown text={message.content} />
           {reportRunId ? <BrowserReportLink runId={reportRunId} /> : null}
@@ -454,6 +471,7 @@ export function StreamingMessage({
 export function ConversationReplies({
   task,
   replyRuns,
+  standingConversationId,
   botId,
   botAvatar,
   userAvatar,
@@ -473,6 +491,7 @@ export function ConversationReplies({
     | 'wechatReceipts'
   >;
   replyRuns: ReadonlyMap<string, string>;
+  standingConversationId?: string;
   botId: string;
   botAvatar?: string;
   userAvatar?: string | null;
@@ -582,6 +601,7 @@ export function ConversationReplies({
               <MessageRow
                 key={message.message_id}
                 message={message}
+                standingConversationId={standingConversationId}
                 botId={botId}
                 botAvatar={message.role === 'assistant' ? botAvatar : undefined}
                 userAvatar={message.role === 'user' ? userAvatar : undefined}

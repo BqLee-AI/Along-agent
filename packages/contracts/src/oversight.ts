@@ -15,7 +15,7 @@ export type BackgroundPauseAction = z.infer<typeof BackgroundPauseCommandSchema>
 export const ActivityEntrySchema = z.object({
   id: z.string(),
   recordedAt: z.string().datetime(),
-  category: z.enum(['reminder', 'approval', 'proactive', 'quiet', 'delivery']),
+  category: z.enum(['reminder', 'approval', 'proactive', 'quiet', 'standing', 'delivery']),
   status: z.enum([
     'recorded',
     'checked',
@@ -30,8 +30,33 @@ export const ActivityEntrySchema = z.object({
     'revoked',
     'unverifiable',
     'skipped',
+    'queued',
+    'running',
+    'silent',
+    'blocked',
+    'budget',
+    'interrupted',
+    'missed',
+    'sending',
   ]),
   label: z.string(),
+  standingRun: z
+    .object({
+      trigger: z.enum(['scheduled', 'trial']),
+      slotAt: z.string().datetime().nullable(),
+      slotDisplay: z.string().nullable(),
+      startedAt: z.string().datetime(),
+      reason: z.string().nullable(),
+    })
+    .optional(),
+  standingDelivery: z
+    .object({
+      channel: z.enum(['conversation', 'brief', 'wechat']),
+      dueAt: z.string().datetime(),
+      permittedAt: z.string().datetime().nullable(),
+      reason: z.string().nullable(),
+    })
+    .optional(),
   detail: z.string().optional(),
   href: z
     .string()

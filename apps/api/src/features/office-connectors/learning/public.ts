@@ -13,6 +13,7 @@ import { oauth, type OAuthResult } from './oauth.js';
 import { roots, type LearningRootAccess } from './roots.js';
 import { sources } from './sources.js';
 import { syncDue } from './sync.js';
+import { standingReads, type StandingOfficeAccess } from './standing-read.js';
 import { evidence, type LearningEvidenceAccess } from './verify.js';
 
 export { eligibleLocalOfficeEvidence, verifyLocalOfficeEvidence } from './verify.js';
@@ -20,7 +21,9 @@ export type { EvidenceEligibility, EvidenceRef, OfficeEvidence, OfficeKind } fro
 export type { OfficeLearningStatus, RootPage } from './roots.js';
 export type OfficeLearningConfig = FeishuConfig;
 
-export interface OfficeLearning extends LearningRootAccess, LearningEvidenceAccess {
+export type { StandingOfficeProof, StandingOfficeSource } from './standing-read.js';
+export interface OfficeLearning
+  extends LearningRootAccess, LearningEvidenceAccess, StandingOfficeAccess {
   begin(viewer: Viewer, purpose: Purpose): Promise<{ authorizationUrl: string }>;
   finish(
     viewer: Viewer,
@@ -49,6 +52,7 @@ export function createOfficeLearning(
   return {
     ...roots(pool, config, bindings, remote),
     ...evidence(pool, config, bindings, remote),
+    ...standingReads(pool, config, bindings, remote),
     async begin(viewer, purpose) {
       if (!browser) throw notReady('Feishu learning is not configured');
       return browser.begin(viewer, purpose);
