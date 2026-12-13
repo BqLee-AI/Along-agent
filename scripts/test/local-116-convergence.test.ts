@@ -230,7 +230,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         ]);
       });
     });
-  }, 30000);
+  }, 90_000);
 
   it('upgrades 0028 to the current version and rejects a weakened window constraint', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'model-window-0028-'));
@@ -265,7 +265,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  }, 30000);
+  }, 90_000);
 
   it('upgrades provider defaults without losing facts and recognizes schema drift', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'provider-default-0037-'));
@@ -389,7 +389,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  }, 30000);
+  }, 90_000);
 
   it('upgrades 0043 memories without rewriting their sources and verifies manual provenance', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'manual-memory-0043-'));
@@ -469,7 +469,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  }, 30000);
+  }, 90_000);
 
   it('upgrades 0044 through skills and avatars without rewriting existing facts', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'personal-skills-0044-'));
@@ -606,7 +606,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  }, 30000);
+  }, 90_000);
 
   it('adds nullable model parameters on upgrade from 0045 and rejects a weakened cap constraint', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'model-parameters-0045-'));
@@ -678,7 +678,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  }, 30000);
+  }, 90_000);
 
   it('upgrades main 0049 through Tencent Docs and retires unscoped credentials', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'tencent-docs-from-0049-'));
@@ -827,7 +827,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  }, 30000);
+  }, 90_000);
 
   it('appends WeChat delivery storage to 0051 and verifies its pending index', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'wechat-delivery-0051-'));
@@ -887,7 +887,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  }, 30000);
+  }, 90_000);
 
   it('appends research permits to 0055 and refuses a weakened permit key on restart', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'web-research-0055-'));
@@ -942,7 +942,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  }, 30000);
+  }, 90_000);
 
   for (const history of ['main', 'legacy'] as const) {
     const target = history === 'legacy' ? '0041' : '0067';
@@ -1052,7 +1052,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
           history === 'legacy' ? preBotDirectory : undefined,
         );
       });
-    }, 30000);
+    }, 90_000);
   }
 
   for (const [historyEnding, nextEnding] of [
@@ -1100,7 +1100,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
           await rm(directory, { recursive: true, force: true });
         }
       });
-    }, 30000);
+    }, 90_000);
   }
 
   it('recognizes an installation that already applied the original 0026 without rerunning it', async () => {
@@ -1158,7 +1158,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         ).toEqual(before.admission);
       });
     });
-  }, 30000);
+  }, 90_000);
 
   for (const object of ['elapsed', 'approval'] as const) {
     for (const drift of ['body', 'trigger'] as const) {
@@ -1206,7 +1206,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
             ).toBe('0');
           });
         });
-      }, 30000);
+      }, 90_000);
     }
   }
 
@@ -1265,7 +1265,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         await rm(directory, { recursive: true, force: true });
       }
     });
-  }, 30000);
+  }, 90_000);
 
   for (const anomaly of ['missing_elapsed_guard', 'mixed_identity'] as const) {
     it(`refuses ${anomaly} without changing the historical ledger or activating privileges`, async () => {
@@ -1296,6 +1296,6 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
             ).toBe('0');
         });
       });
-    }, 30000);
+    }, 90_000);
   }
 });

@@ -1,16 +1,18 @@
 import { EnvelopeSchema } from '@along/contracts';
-import type { JsonResult } from './eden';
+import { MeSchema } from '../session/identity';
 import { requireClientSession } from '../session/navigation';
+import type { JsonResult } from './eden';
+
 export class ApiReadError extends Error {
   constructor(
     readonly status: number,
     readonly code: string | null,
     readonly requestId: string | null,
-    message: string,
+    readonly publicMessage: string,
     readonly details?: unknown,
   ) {
     super(
-      `HTTP ${status}${code ? ` · ${code}` : ''}: ${message}${requestId ? `（request_id: ${requestId}）` : ''}`,
+      `HTTP ${status}${code ? ` · ${code}` : ''}: ${publicMessage}${requestId ? `（request_id: ${requestId}）` : ''}`,
     );
     this.name = 'ApiReadError';
   }
@@ -45,7 +47,8 @@ export async function readEnvelope<T>(result: JsonResult<T> | Response): Promise
       response.status,
       detail?.code ?? null,
       payload.request_id,
-      detail?.message ?? `请求失败（${response.status}）`,
+      detail?.message ??
+        (payload.code !== 0 && payload.msg ? payload.msg : `请求失败（${response.status}）`),
       detail?.details,
     );
   }
@@ -53,4 +56,42 @@ export async function readEnvelope<T>(result: JsonResult<T> | Response): Promise
   if (!result.data)
     throw new ApiReadError(response.status, null, payload.request_id, '响应不符合公开读取合同。');
   return result.data.data;
+}
+
+/** Feature inputs share an envelope; each gateway still validates its own data. */
+export async function parseApiData<T>(
+  result: Promise<unknown>,
+  schema: { parse(input: unknown): T },
+): Promise<T> {
+  try {
+    return schema.parse(await result);
+  } catch (problem) {
+    if (problem instanceof ApiReadError) {
+      // Keep diagnostics in the cause, not in the user's error message.
+      throw new Error(problem.publicMessage, { cause: problem });
+    }
+    throw problem;
+  }
+}
+
+export async function postWithCsrf(
+  path: string,
+  body: object,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const me = MeSchema.parse(
+    await readEnvelope(await fetch('/api/v1/me', { signal, cache: 'no-store' })),
+  );
+  signal?.throwIfAborted();
+  if (!me.csrf_token) throw new Error('请先登录 Along。');
+
+  return readEnvelope(
+    await fetch(path, {
+      method: 'POST',
+      signal,
+      cache: 'no-store',
+      headers: { 'content-type': 'application/json', 'x-csrf-token': me.csrf_token },
+      body: JSON.stringify(body),
+    }),
+  );
 }

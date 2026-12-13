@@ -35,7 +35,7 @@ import { ErrorNotice } from '@/shared/ui/page';
 import { ReadControls } from '@/shared/ui/read-controls';
 import { BotAvatar } from '@/shared/ui/workspace-icons';
 import {
-  readSelectedBot,
+  readBot,
   saveBot,
   type PersonalBot,
   type PersonalBotConfig,
@@ -270,7 +270,7 @@ export function PersonalBotSettings({
   useEffect(() => {
     if (!botId) return;
     const controller = new AbortController();
-    void readSelectedBot(botId, null, controller.signal).then(
+    void readBot(botId, controller.signal).then(
       (value) => {
         if (!controller.signal.aborted && value) {
           setBase(value);

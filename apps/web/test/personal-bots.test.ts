@@ -13,7 +13,7 @@ import {
   createBotConversation,
   readBotConversations,
   readBots,
-  readSelectedBot,
+  readBotSelection,
   saveBot,
   type PersonalBot,
 } from '../src/features/conversations/model/personal-bot';
@@ -78,18 +78,22 @@ describe('Bot navigation and settings over the Web proxy', () => {
       expect(init?.method).toBe('GET');
       const url = String(input);
       requests.push(url);
-      if (url === `/api/v1/conversations/${cid}/bot`) return ok({ bot_id: a });
+      if (url === `/api/v1/conversations/${cid}/bot?include_kind=1`)
+        return ok({ bot_id: a, kind: 'proactive' });
       if (url === `/api/v1/bots/${a}?format=avatars-v1`) return ok(botA);
       throw new Error(`unexpected request: ${url}`);
     });
-    await expect(readSelectedBot(null, cid, signal(), client)).resolves.toEqual(botA);
-    await expect(readSelectedBot(b, cid, signal(), client)).rejects.toThrow(
+    await expect(readBotSelection(null, cid, signal(), client)).resolves.toEqual({
+      bot: botA,
+      conversationKind: 'proactive',
+    });
+    await expect(readBotSelection(b, cid, signal(), client)).rejects.toThrow(
       '此会话不属于所选的 Bot',
     );
     expect(requests).toEqual([
-      `/api/v1/conversations/${cid}/bot`,
+      `/api/v1/conversations/${cid}/bot?include_kind=1`,
       `/api/v1/bots/${a}?format=avatars-v1`,
-      `/api/v1/conversations/${cid}/bot`,
+      `/api/v1/conversations/${cid}/bot?include_kind=1`,
     ]);
     expect(botHref(a, cid)).toBe(`/conversations?bot_id=${a}&conversation_id=${cid}`);
   });
@@ -357,6 +361,11 @@ describe('Bot navigation and settings over the Web proxy', () => {
       let openingPending = true;
       const creationKeys: (string | null)[] = [];
       const openingText = '想先从哪一种食材聊起？';
+      const matterCid = '77777777-7777-4777-8777-777777777777';
+      const matterReads: string[] = [];
+      let matterUnavailable = true;
+      const relation = (botId: string, url: URL, kind: 'ordinary' | 'proactive' = 'ordinary') =>
+        ok({ bot_id: botId, ...(url.searchParams.get('include_kind') === '1' ? { kind } : {}) });
       globalThis.fetch = (async (input, init) => {
         const url = new URL(String(input), base);
         const { pathname } = url;
@@ -416,18 +425,37 @@ describe('Bot navigation and settings over the Web proxy', () => {
           });
         }
         if (
-          [firstThread, cid, secondCid].some(
+          [firstThread, cid, secondCid, matterCid].some(
             (id) => pathname === `/api/v1/proactive-service/conversations/${id}`,
           )
-        )
-          return ok(null);
+        ) {
+          matterReads.push(pathname);
+          if (matterUnavailable || !pathname.endsWith(`/${matterCid}`))
+            return rejected(503, 'NOT_READY');
+          return ok({
+            id: key,
+            conversationId: matterCid,
+            status: 'open',
+            availability: 'available',
+            title: '核对新版安排',
+            summary: '请查看调整后的事项。',
+            whyNow: '安排已更新',
+            waitingFor: null,
+            draftRevision: null,
+            deadline: null,
+            delivery: null,
+            citations: [],
+            replies: [],
+          });
+        }
         if (pathname === `/api/v1/bots/${newBotId}/conversations`)
           return ok({
             items: [listing(firstThread)],
             next_cursor: null,
           });
-        if (pathname === `/api/v1/conversations/${firstThread}/bot`)
-          return ok({ bot_id: newBotId });
+        if (pathname === `/api/v1/conversations/${firstThread}/bot`) return relation(newBotId, url);
+        if (pathname === `/api/v1/conversations/${matterCid}/bot`)
+          return relation(a, url, 'proactive');
         if (pathname === `/api/v1/conversations/${firstThread}/runs`) return ok(empty);
         if (pathname === `/api/v1/conversations/${firstThread}/messages`) {
           return ok(
@@ -447,7 +475,7 @@ describe('Bot navigation and settings over the Web proxy', () => {
           );
         }
         for (const id of [cid, secondCid]) {
-          if (pathname === `/api/v1/conversations/${id}/bot`) return ok({ bot_id: a });
+          if (pathname === `/api/v1/conversations/${id}/bot`) return relation(a, url);
           if (
             pathname === `/api/v1/conversations/${id}/messages` ||
             pathname === `/api/v1/conversations/${id}/runs`
@@ -527,6 +555,8 @@ describe('Bot navigation and settings over the Web proxy', () => {
       expect(workspaceBot()?.querySelector('img')?.getAttribute('src')).toBe(smallJpegAvatar);
 
       const composer = container.querySelector<HTMLTextAreaElement>('#task-message')!;
+      expect(composer).not.toBeNull();
+      expect(matterReads).toEqual([]);
       const draft = '不应因列表更新而丢失的草稿';
       await typeInto(composer, draft);
       await click('新建 Bot');
@@ -603,6 +633,22 @@ describe('Bot navigation and settings over the Web proxy', () => {
       await act(async () => render(botHref(newBotId)));
       expect(navigations.at(-1)).toBe(botHref(newBotId, firstThread));
       expect(container.textContent).toContain(openingText);
+
+      // A true matter must not fall through to the general-purpose composer.
+      await act(async () => render(botHref(a, matterCid)));
+      expect(container.querySelector('#task-message')).toBeNull();
+      expect(container.textContent).toContain('重试读取事项');
+      expect(matterReads).toEqual([`/api/v1/proactive-service/conversations/${matterCid}`]);
+      matterUnavailable = false;
+      await click('重试读取事项');
+      const matterViewport = container.querySelector('[aria-label="主动事项内容"]');
+      expect(matterViewport?.querySelector('h2')?.textContent).toBe('核对新版安排');
+      expect(matterViewport?.querySelector('textarea')?.labels?.[0]?.textContent).toBe(
+        '回复这件事',
+      );
+      expect(matterViewport?.querySelector('[aria-label="新对话"]')).toBeNull();
+      expect(container.querySelector('button[aria-label="新对话"]')).not.toBeNull();
+      expect(container.querySelector('#task-message')).toBeNull();
     } finally {
       await act(async () => root.unmount());
       globalThis.fetch = oldFetch;

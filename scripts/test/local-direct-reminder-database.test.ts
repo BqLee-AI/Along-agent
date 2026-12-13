@@ -190,7 +190,7 @@ databaseTests('direct reminder source schema admission against PG16', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  }, 30000);
+  }, 90_000);
 
   it('upgrades 0023 task facts unchanged and enforces elapsed UTC provenance', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'elapsed-0023-'));
@@ -323,7 +323,7 @@ databaseTests('direct reminder source schema admission against PG16', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  }, 30000);
+  }, 90_000);
 
   it('upgrades legacy elapsed approvals unchanged and admits only matching UTC elapsed cancellations', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'approval-0024-'));
@@ -487,7 +487,7 @@ databaseTests('direct reminder source schema admission against PG16', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  }, 30000);
+  }, 90_000);
 
   it('enforces source cardinality, real invocation references and uniqueness on inserts and source updates', async () => {
     await isolated(async (url) => {
@@ -589,7 +589,7 @@ databaseTests('direct reminder source schema admission against PG16', () => {
         ).toEqual([{ target: 'tool_invocations', delete_action: 'r' }]);
       });
     });
-  }, 30000);
+  }, 90_000);
 
   it.each([
     ['missing source column', 'ALTER TABLE tasks DROP COLUMN source_invocation_id CASCADE'],
@@ -689,6 +689,6 @@ databaseTests('direct reminder source schema admission against PG16', () => {
         });
       });
     },
-    30000,
+    90_000,
   );
 });

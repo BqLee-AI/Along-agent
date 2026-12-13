@@ -7,7 +7,7 @@ import { ArrowDown, Bell } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { ErrorNotice } from '@/shared/ui/page';
 import type { TaskIntent } from '../model/task';
-import type { PersonalBot } from '../model/personal-bot';
+import type { ConversationKind, PersonalBot } from '../model/personal-bot';
 import { conversationHref, runStatusLabel } from '../model/conversation-run';
 import { archivedReplyRuns } from '../model/presentation';
 import { useConversationTask } from '../viewmodel/use-conversation-task';
@@ -24,6 +24,7 @@ interface ConversationPaneProps {
   bot: PersonalBot;
   userAvatar?: string | null;
   conversationId: string;
+  conversationKind: ConversationKind;
   runId: string | null;
   initialIntent: TaskIntent | null;
   newsEditionId?: string;
@@ -32,18 +33,25 @@ interface ConversationPaneProps {
 }
 
 export default function ConversationPane(props: ConversationPaneProps) {
-  // The parent keys this pane by conversation. Only mount the chat composer
-  // after the server identifies this thread as an ordinary conversation.
-  const [isMatter, setMatter] = useState<boolean | null>(null);
+  if (props.conversationKind === 'ordinary') return <OrdinaryConversation {...props} />;
+
   return (
-    <>
-      {isMatter !== false && props.header(false)}
-      <ProactiveConversation
-        conversationId={props.conversationId}
-        onAvailabilityChange={setMatter}
-      />
-      {isMatter === false && <OrdinaryConversation {...props} />}
-    </>
+    <section
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"
+      aria-label={`与 ${props.bot.config.name} 的对话`}
+    >
+      {props.header(false)}
+      <div
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-6"
+        role="region"
+        aria-label="主动事项内容"
+        tabIndex={0}
+      >
+        <div className="mx-auto w-full max-w-2xl pt-6 pb-8 sm:pt-10 sm:pb-12">
+          <ProactiveConversation conversationId={props.conversationId} bot={props.bot} />
+        </div>
+      </div>
+    </section>
   );
 }
 

@@ -9,7 +9,8 @@ import { OfficeLearningPanel } from '../src/features/office-learning/view/office
 const endpoint = '/api/v1/office/learning';
 const owner = '11111111-1111-4111-8111-111111111111';
 const rootId = '22222222-2222-4222-8222-222222222222';
-const ok = (data: unknown) => Response.json({ data });
+const ok = (data: unknown) =>
+  Response.json({ code: 0, data, msg: 'ok', error: null, request_id: 'office-learning-test' });
 
 async function withPanel(
   respond: (url: URL, init?: RequestInit) => Response | Promise<Response>,
@@ -30,6 +31,8 @@ async function withPanel(
     Element: page.Element,
     HTMLElement: page.HTMLElement,
     HTMLButtonElement: page.HTMLButtonElement,
+    requestAnimationFrame: page.requestAnimationFrame.bind(page),
+    cancelAnimationFrame: page.cancelAnimationFrame.bind(page),
     IS_REACT_ACT_ENVIRONMENT: true,
     fetch: globalThis.fetch,
   };
@@ -147,6 +150,9 @@ test('selection UI shows coverage and explicit removal, and does not hide an unc
       await click('选择知识空间');
       await click('加载更多');
       await click('添加 交付范围');
+      expect(
+        container.querySelector('button[aria-label="添加 交付范围"]')?.hasAttribute('disabled'),
+      ).toBe(false);
       expect(container.textContent).toContain('部分资料未能读取');
       expect(container.textContent).toContain('多维表格：不支持读取 1');
       expect(container.textContent).toContain('新版飞书文档：权限不足或已不存在 1');
@@ -155,6 +161,10 @@ test('selection UI shows coverage and explicit removal, and does not hide an unc
       await click('确认移出');
       expect(container.textContent).not.toContain('部分资料未能读取');
       await click('断开办公资料');
+      const documents = container.querySelector('section[aria-label="办公资料"]');
+      const calendar = container.querySelector('section[aria-label="飞书主日历"]');
+      expect(documents?.textContent).toContain('确认断开');
+      expect(calendar?.textContent).not.toContain('确认断开');
       await click('确认断开');
       expect(container.textContent).toContain('未能确认飞书端撤销');
       expect(container.textContent).toContain('网页授权办公资料');
@@ -171,14 +181,103 @@ const reconnectGrant: Grant = { state: 'reconnect', name: '本人' };
 const connectedGrant: Grant = { state: 'connected', name: '本人' };
 const advance = (ms: number) => act(async () => mock.timers.tick(ms));
 
-function officeStatus(documents = disconnectedGrant, calendar = reconnectGrant) {
+function officeStatus(
+  documents = disconnectedGrant,
+  calendar = reconnectGrant,
+  roots: OfficeStatus['roots'] = [],
+) {
   return ok({
     configured: true,
     connections: { documents, calendar },
-    roots: [],
+    roots,
     formats: { supported: [], unsupported: [] },
   });
 }
+
+test('background status failure keeps the grant and picker, and polling stops after scan recovery', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const root: OfficeStatus['roots'][number] = {
+    id: rootId,
+    kind: 'drive',
+    title: '测试范围',
+    status: 'scanning',
+    checkedAt: null,
+    coverage: [],
+  };
+  let reads = 0;
+  try {
+    await withPanel(
+      (url) => {
+        if (url.pathname === `${endpoint}/roots`)
+          return ok({
+            items: [{ id: 'candidate', title: '可选范围', selection: 'signed' }],
+            next: null,
+          });
+        expect(url.pathname).toBe(endpoint);
+        reads++;
+        if (reads === 2) return new Response(null, { status: 503 });
+        return officeStatus(connectedGrant, disconnectedGrant, [
+          { ...root, status: reads === 1 ? 'scanning' : 'ready' },
+        ]);
+      },
+      async ({ container, click }) => {
+        await click('选择云盘文件夹');
+        await advance(12_000);
+        expect(container.querySelector('[role="alert"]')).not.toBeNull();
+        expect(container.textContent).toContain('正在发现和读取资料');
+        expect(container.querySelector('button[aria-label="添加 可选范围"]')).not.toBeNull();
+        await advance(12_000);
+        expect(container.querySelector('[role="alert"]')).toBeNull();
+        expect(container.textContent).toContain('最近一次检查已完成');
+        expect(container.querySelector('button[aria-label="添加 可选范围"]')).not.toBeNull();
+        await advance(24_000);
+        expect(reads).toBe(3);
+      },
+    );
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('folder breadcrumb shows the destination during navigation, and successive adds keep the picker open', async () => {
+  const firstFolder = Promise.withResolvers<Response>();
+  const selections: string[] = [];
+  const entry = (id: string, title: string) => ({ id, title, selection: `signed-${id}` });
+  await withPanel(
+    (url, init) => {
+      if (url.pathname === endpoint) return officeStatus(connectedGrant);
+      if (url.pathname === `${endpoint}/roots`) {
+        if (url.searchParams.get('parent') === 'parent') return firstFolder.promise;
+        expect(url.searchParams.has('parent')).toBe(false);
+        return ok({ items: [entry('parent', '项目文件夹')], next: null });
+      }
+      expect(url.pathname).toBe(`${endpoint}/add-root`);
+      selections.push(JSON.parse(String(init?.body)).selection);
+      return ok({ added: true });
+    },
+    async ({ container, click }) => {
+      await click('选择云盘文件夹');
+      await click('浏览 项目文件夹');
+      expect(container.querySelector('nav')?.textContent).toContain('项目文件夹');
+      expect(container.textContent).toContain('正在加载「项目文件夹」');
+      expect(container.querySelector('button[aria-label="添加 项目文件夹"]')).toBeNull();
+      await act(async () =>
+        firstFolder.resolve(
+          ok({
+            items: [entry('one', '交付资料'), entry('two', '支持资料')],
+            next: null,
+          }),
+        ),
+      );
+      await click('添加 交付资料');
+      await click('添加 支持资料');
+      expect(selections).toEqual(['signed-one', 'signed-two']);
+      await click('云盘文件夹');
+      expect(container.querySelector('button[aria-label="添加 项目文件夹"]')).not.toBeNull();
+      expect(container.querySelector('button[aria-label="添加 支持资料"]')).toBeNull();
+    },
+  );
+});
 
 test('device authorization displays the Feishu instructions, honors polling delays and refreshes the grant', async () => {
   mock.timers.enable({ apis: ['setTimeout'] });
@@ -220,7 +319,14 @@ test('device authorization displays the Feishu instructions, honors polling dela
         expect(link?.getAttribute('target')).toBe('_blank');
         expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
         expect(container.querySelector('code')?.textContent).toBe('TEST-123');
-        expect(container.querySelector('time')?.dateTime).toBe(expiresAt);
+        expect(container.querySelector('time')?.textContent).toBe('1 分钟');
+        const copied: string[] = [];
+        mock.method(page.navigator.clipboard, 'writeText', async (value: string) => {
+          copied.push(value);
+        });
+        await click('复制验证码');
+        expect(copied).toEqual(['TEST-123']);
+        expect(container.textContent).toContain('已复制验证码');
         expect(container.textContent).toContain('网页授权办公资料');
         expect(page.location.pathname).toBe('/connectors');
         expect(opened.mock.callCount()).toBe(0);
@@ -304,14 +410,22 @@ test('device authorization stops obsolete checks after replacement, expiry and p
         await click('使用验证码重新授权飞书主日历');
         await advance(1000);
         expect(checks).toHaveLength(3);
+        await click('取消验证码授权');
+        expect(checks[2]!.signal.aborted).toBe(true);
+        expect(container.querySelector('code')).toBeNull();
+        expect(container.textContent).toContain('已取消等待验证码授权');
+        await click('使用验证码重新授权飞书主日历');
+        await advance(1000);
+        expect(checks).toHaveLength(4);
       },
     );
-    expect(checks[2]!.signal.aborted).toBe(true);
-    await act(async () =>
-      checks[2]!.reply.resolve(ok({ status: 'pending', retryAfterSeconds: 1 })),
-    );
+    expect(checks[3]!.signal.aborted).toBe(true);
+    await act(async () => {
+      checks[2]!.reply.resolve(ok({ status: 'connected' }));
+      checks[3]!.reply.resolve(ok({ status: 'pending', retryAfterSeconds: 1 }));
+    });
     await advance(1000);
-    expect(checks).toHaveLength(3);
+    expect(checks).toHaveLength(4);
   } finally {
     mock.timers.reset();
   }

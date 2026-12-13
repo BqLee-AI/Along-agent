@@ -1,6 +1,10 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
+import { Button } from '@lorelum/lumen-ui/components/button';
+import { Checkbox } from '@lorelum/lumen-ui/components/checkbox';
+import { Input } from '@lorelum/lumen-ui/components/input';
+import { Select } from '@lorelum/lumen-ui/components/select';
 import {
   proactiveApi,
   type ProactivePolicy,
@@ -14,6 +18,13 @@ const statuses = {
   reapprove: '使用的模型已更换，请查看后重新保存',
   retrying: '暂时无法检查变化，稍后会重试',
 } satisfies Record<ProactiveSettingsView['status'], string>;
+const ordinaryOptions = [
+  { value: 'timely', label: '仅有实际帮助时及时提示' },
+  { value: 'morning', label: '放入早报（本人时区 08:00）' },
+  { value: 'evening', label: '放入晚报（本人时区 18:00）' },
+  { value: 'silent', label: '不提醒普通事项' },
+] as const;
+
 const scopes = [
   {
     key: 'document',
@@ -37,7 +48,11 @@ const scopes = [
   },
 ] as const;
 
-export function ProactiveSettings() {
+export function ProactiveSettings({
+  authorizationRevision = 0,
+}: {
+  authorizationRevision?: number;
+}) {
   const [summary, setSummary] = useState<ProactiveSettingsView | null>(null);
   const [policy, setPolicy] = useState<ProactivePolicy | null>(null);
   const [loading, setLoading] = useState(true);
@@ -53,7 +68,9 @@ export function ProactiveSettings() {
       .then((value) => {
         if (abort.signal.aborted) return;
         setSummary(value);
-        setPolicy(value.policy);
+        // Memory authorization can change while the owner is editing reminder preferences.
+        setPolicy((current) => current ?? value.policy);
+        setError('');
       })
       .catch((problem: Error) => {
         if (!abort.signal.aborted) setError(problem.message);
@@ -62,7 +79,14 @@ export function ProactiveSettings() {
         if (!abort.signal.aborted) setLoading(false);
       });
     return () => abort.abort();
-  }, [attempt]);
+  }, [attempt, authorizationRevision]);
+
+  const dirty =
+    summary !== null &&
+    policy !== null &&
+    (Object.keys(summary.policy) as Array<keyof ProactivePolicy>)
+      .concat('interruptWhen')
+      .some((key) => (summary.policy[key] ?? '') !== (policy[key] ?? ''));
 
   function set<K extends keyof ProactivePolicy>(key: K, value: ProactivePolicy[K]) {
     setSaved(false);
@@ -71,7 +95,7 @@ export function ProactiveSettings() {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!policy || !summary || saving) return;
+    if (!policy || !summary || saving || (!dirty && summary.status !== 'reapprove')) return;
     setSaving(true);
     setError('');
     setSaved(false);
@@ -130,15 +154,14 @@ export function ProactiveSettings() {
         <form onSubmit={submit} className="space-y-4">
           <p role="status" className="text-sm text-muted-foreground">
             {saved ? '已保存。' : ''}
-            {policy.enabled === summary.policy.enabled ? statuses[summary.status] : '等待保存'}
+            {dirty ? '等待保存' : statuses[summary.status]}
           </p>
           <fieldset disabled={saving} className="space-y-4">
             <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm font-medium">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={policy.enabled}
-                onChange={(event) => set('enabled', event.currentTarget.checked)}
-              />{' '}
+                onCheckedChange={(checked) => set('enabled', checked === true)}
+              />
               开启主动提醒
             </label>
             {policy.enabled && (
@@ -150,10 +173,9 @@ export function ProactiveSettings() {
                       key={key}
                       className="flex min-h-11 cursor-pointer items-center gap-3 py-1.5 text-sm"
                     >
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         checked={policy[key]}
-                        onChange={(event) => set(key, event.currentTarget.checked)}
+                        onCheckedChange={(checked) => set(key, checked === true)}
                       />
                       <span className="min-w-0">
                         <span className="block">{title}</span>
@@ -191,47 +213,54 @@ export function ProactiveSettings() {
                   </summary>
                   <div className="space-y-3 pb-3">
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <label className="space-y-1 text-sm">
-                        普通事项
-                        <select
-                          className="block min-h-11 w-full rounded-control border border-border bg-background px-3"
+                      <div className="space-y-1 text-sm">
+                        <label htmlFor="proactive-ordinary">普通事项</label>
+                        <Select
+                          items={[...ordinaryOptions]}
                           value={policy.ordinary}
-                          onChange={(event) =>
-                            set(
-                              'ordinary',
-                              event.currentTarget.value as ProactivePolicy['ordinary'],
-                            )
-                          }
+                          onValueChange={(value) => value && set('ordinary', value)}
                         >
-                          <option value="timely">仅有实际帮助时及时提示</option>
-                          <option value="morning">放入早报（本人时区 08:00）</option>
-                          <option value="evening">放入晚报（本人时区 18:00）</option>
-                          <option value="silent">不提醒普通事项</option>
-                        </select>
-                      </label>
-                      <label className="space-y-1 text-sm">
-                        及时提醒
-                        <select
-                          className="block min-h-11 w-full rounded-control border border-border bg-background px-3"
+                          <Select.Trigger id="proactive-ordinary" className="min-h-11 w-full">
+                            <Select.Value />
+                          </Select.Trigger>
+                          <Select.Content>
+                            {ordinaryOptions.map(({ value, label }) => (
+                              <Select.Item key={value} value={value}>
+                                {label}
+                              </Select.Item>
+                            ))}
+                          </Select.Content>
+                        </Select>
+                      </div>
+                      <div className="space-y-1 text-sm">
+                        <label htmlFor="proactive-channel">及时提醒</label>
+                        <Select
+                          items={[
+                            { value: 'along', label: 'Along 会话' },
+                            { value: 'wechat', label: 'Along 会话及本人微信' },
+                          ]}
                           value={policy.channel}
-                          onChange={(event) =>
-                            set('channel', event.currentTarget.value as ProactivePolicy['channel'])
-                          }
+                          onValueChange={(value) => value && set('channel', value)}
                         >
-                          <option value="along">Along 会话</option>
-                          <option
-                            value="wechat"
-                            disabled={!summary.wechatAvailable && policy.channel !== 'wechat'}
-                          >
-                            Along 会话及本人微信
-                          </option>
-                        </select>
-                      </label>
+                          <Select.Trigger id="proactive-channel" className="min-h-11 w-full">
+                            <Select.Value />
+                          </Select.Trigger>
+                          <Select.Content>
+                            <Select.Item value="along">Along 会话</Select.Item>
+                            <Select.Item
+                              value="wechat"
+                              disabled={!summary.wechatAvailable && policy.channel !== 'wechat'}
+                            >
+                              Along 会话及本人微信
+                            </Select.Item>
+                          </Select.Content>
+                        </Select>
+                      </div>
                     </div>
                     <label className="block space-y-1 text-sm">
                       仅在这些情况下及时提醒（可选）
-                      <input
-                        className="block min-h-11 w-full rounded-control border border-border bg-background px-3"
+                      <Input
+                        className="block min-h-11 w-full"
                         maxLength={240}
                         value={policy.interruptWhen ?? ''}
                         onChange={(event) => set('interruptWhen', event.currentTarget.value)}
@@ -250,18 +279,18 @@ export function ProactiveSettings() {
               </p>
             )}
             {(policy.enabled || summary.policy.enabled) && (
-              <button
+              <Button
                 type="submit"
                 disabled={
                   saving ||
+                  (!dirty && summary.status !== 'reapprove') ||
                   (policy.enabled &&
                     (!summary.availableDestination ||
                       (policy.channel === 'wechat' && !summary.wechatAvailable)))
                 }
-                className="along-control min-h-11 rounded-control border border-border px-4 text-sm font-medium disabled:opacity-50"
               >
                 {saving ? '正在保存…' : policy.enabled ? '保存提醒设置' : '关闭提醒'}
-              </button>
+              </Button>
             )}
           </fieldset>
         </form>

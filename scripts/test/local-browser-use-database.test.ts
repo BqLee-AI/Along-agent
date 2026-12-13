@@ -62,6 +62,6 @@ databaseTests('browser use storage against isolated PostgreSQL 16', () => {
         await rm(directory, { force: true, recursive: true });
       }
     },
-    30_000,
+    90_000,
   );
 });

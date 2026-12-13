@@ -62,7 +62,8 @@ const BotListSchema = z.union([
     .strict(),
   z.object({ items: z.array(LegacyBotSchema) }).strict(),
 ]);
-const BotRelationSchema = z.object({ bot_id: id }).strict();
+const ConversationKindSchema = z.enum(['ordinary', 'proactive']);
+const BotRelationSchema = z.object({ bot_id: id, kind: ConversationKindSchema }).strict();
 const ConversationCreatedSchema = z.object({ conversation_id: id }).strict();
 const botRequestLimit = 128 * 1024;
 const botSizeMessage = 'Bot 配置超过 128 KiB。请缩短设置中的文字，或移除头像后再保存。';
@@ -70,6 +71,7 @@ const botSizeMessage = 'Bot 配置超过 128 KiB。请缩短设置中的文字�
 export type PersonalBotConfig = z.infer<typeof BotConfigSchema>;
 export type PersonalBot = z.infer<typeof BotSchema>;
 export type SavedPersonalBot = PersonalBot & { opening_conversation_id?: string };
+export type ConversationKind = z.infer<typeof ConversationKindSchema>;
 
 function botFromReply(reply: z.infer<typeof BotReplySchema>): PersonalBot {
   if (!('format' in reply)) return reply;
@@ -111,22 +113,28 @@ export async function readBots(
   return { items, nextCursor: null };
 }
 
-export async function readSelectedBot(
+export async function readBotSelection(
   botId: string | null,
   conversationId: string | null,
   signal: AbortSignal,
   client: ApiClient = api,
-): Promise<PersonalBot | null> {
+): Promise<{ bot: PersonalBot; conversationKind: ConversationKind | null } | null> {
   if (conversationId) {
     signal.throwIfAborted();
     const result = await client.api.v1
       .conversations({ id: conversationId })
-      .bot.get({ fetch: { signal } });
-    const actualBotId = BotRelationSchema.parse(await readEnvelope(result)).bot_id;
-    if (botId && botId !== actualBotId) throw new Error('此会话不属于所选的 Bot。');
-    botId = actualBotId;
+      .bot.get({ query: { include_kind: '1' }, fetch: { signal } });
+    const relation = BotRelationSchema.parse(await readEnvelope(result));
+    if (botId && botId !== relation.bot_id) throw new Error('此会话不属于所选的 Bot。');
+    return {
+      bot: await readBot(relation.bot_id, signal, client),
+      conversationKind: relation.kind,
+    };
   }
-  if (!botId) return null;
+  return botId ? { bot: await readBot(botId, signal, client), conversationKind: null } : null;
+}
+
+export async function readBot(botId: string, signal: AbortSignal, client: ApiClient = api) {
   signal.throwIfAborted();
   const result = await client.api.v1.bots({ botId }).get({ query: botQuery, fetch: { signal } });
   const bot = botFromReply(BotReplySchema.parse(await readEnvelope(result)));

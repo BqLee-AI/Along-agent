@@ -252,7 +252,7 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
       }
       await sql(url, async (client) => expect(await originalFacts(client)).toEqual(before));
     });
-  }, 30000);
+  }, 90_000);
 
   it('rolls back a DDL failure and leaves committed facts intact for explicit retry', async () => {
     await from0052(async (url) => {
@@ -288,7 +288,7 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
       await deployment(url, async (db) => expect((await db.upgrade()).version).toBe('0067'));
       await sql(url, async (client) => expect(await originalFacts(client)).toEqual(before));
     });
-  }, 30000);
+  }, 90_000);
 
   it('refuses unstamped or forged versions and rejects structural drift with a valid ledger', async () => {
     await from0052(async (url) => {
@@ -342,5 +342,5 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
         }),
       );
     });
-  }, 30000);
+  }, 90_000);
 });

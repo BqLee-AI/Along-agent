@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MeSchema } from '@/shared/session/identity';
+import { parseApiData, postWithCsrf, readEnvelope } from '@/shared/http/client';
 
 const base = '/api/v1/proactive-service';
 const policy = z.object({
@@ -91,51 +91,26 @@ export type ProactiveFeedback =
   | { id: string; command: 'reply'; text: string }
   | { id: string; command: 'stop' | 'brief' | 'later' | 'todo' | 'continue' };
 
-const errorEnvelope = z.object({
-  msg: z.string().optional(),
-  error: z.object({ message: z.string().optional() }).nullish(),
-});
-async function read<T>(response: Response, schema: z.ZodType<T>): Promise<T> {
-  if (response.status === 401) throw new Error('请先登录 Along。');
-  if (!response.ok) {
-    if (response.status === 409 || response.status === 400) {
-      const parsed = errorEnvelope.safeParse(await response.json().catch(() => null));
-      if (parsed.success && parsed.data.error?.message) throw new Error(parsed.data.error.message);
-      if (parsed.success && parsed.data.msg) throw new Error(parsed.data.msg);
-    }
-    throw new Error('暂时无法完成主动服务操作。');
-  }
-  return schema.parse(z.object({ data: z.unknown() }).parse(await response.json()).data);
-}
-
-async function post<T>(path: string, body: object, schema: z.ZodType<T>) {
-  const me = await read(await fetch('/api/v1/me', { cache: 'no-store' }), MeSchema);
-  if (!me.csrf_token) throw new Error('请先登录 Along。');
-  return read(
-    await fetch(`${base}${path}`, {
-      method: 'POST',
-      cache: 'no-store',
-      headers: { 'content-type': 'application/json', 'x-csrf-token': me.csrf_token },
-      body: JSON.stringify(body),
-    }),
+async function get<T>(path: string, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
+  return parseApiData(
+    readEnvelope(await fetch(`${base}${path}`, { signal, cache: 'no-store' })),
     schema,
   );
 }
 
+function post<T>(path: string, body: object, schema: z.ZodType<T>) {
+  return parseApiData(postWithCsrf(`${base}${path}`, body), schema);
+}
+
 export const proactiveApi = {
-  settings: async (signal?: AbortSignal) =>
-    read(await fetch(base, { signal, cache: 'no-store' }), settings),
+  settings: (signal?: AbortSignal) => get('', settings, signal),
   save: (
     policy: ProactivePolicy,
     selectedDestination: ProactiveSettingsView['availableDestination'],
   ) => post('/settings', { policy, destination: selectedDestination }, settings),
-  matter: async (id: string, signal?: AbortSignal) =>
-    read(
-      await fetch(`${base}/conversations/${encodeURIComponent(id)}`, { signal, cache: 'no-store' }),
-      matter.nullable(),
-    ),
-  brief: async (signal?: AbortSignal) =>
-    read(await fetch(`${base}/brief`, { signal, cache: 'no-store' }), brief),
+  matter: (id: string, signal?: AbortSignal) =>
+    get(`/conversations/${encodeURIComponent(id)}`, matter.nullable(), signal),
+  brief: (signal?: AbortSignal) => get('/brief', brief, signal),
   feedback: (id: string, value: ProactiveFeedback) =>
     post(
       `/conversations/${encodeURIComponent(id)}/feedback`,

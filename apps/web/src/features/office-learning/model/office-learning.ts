@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { MeSchema } from '@/shared/session/identity';
+import { parseApiData, postWithCsrf, readEnvelope } from '@/shared/http/client';
+import { safeHttpsUrl } from '@/shared/http/safe-url';
 
 const base = '/api/v1/office/learning';
 const state = z.object({
@@ -37,28 +38,18 @@ const roots = z.object({
   items: z.array(z.object({ id: z.string(), title: z.string(), selection: z.string() })),
   next: z.string().nullable(),
 });
+function feishuAuthorizationPath(path: string) {
+  return z.string().refine((value) => {
+    const url = safeHttpsUrl(value);
+    return url?.origin === 'https://accounts.feishu.cn' && url.pathname === path;
+  });
+}
 const authorization = z.object({
-  authorizationUrl: z.string().refine((value) => {
-    const url = URL.parse(value);
-    return (
-      url?.origin === 'https://accounts.feishu.cn' &&
-      url.pathname === '/open-apis/authen/v1/authorize' &&
-      !url.username &&
-      !url.password
-    );
-  }),
+  authorizationUrl: feishuAuthorizationPath('/open-apis/authen/v1/authorize'),
 });
 const deviceAttempt = z.object({
   attemptId: z.string().uuid(),
-  verificationUrl: z.string().refine((value) => {
-    const url = URL.parse(value);
-    return (
-      url?.origin === 'https://accounts.feishu.cn' &&
-      url.pathname === '/oauth/v1/device/verify' &&
-      !url.username &&
-      !url.password
-    );
-  }),
+  verificationUrl: feishuAuthorizationPath('/oauth/v1/device/verify'),
   userCode: z.string().min(1),
   expiresAt: z.string().datetime({ offset: true }),
   remainingMs: z.number().int().nonnegative(),
@@ -82,55 +73,21 @@ export type RootPage = z.infer<typeof roots>;
 export type Purpose = keyof OfficeStatus['connections'];
 export type RootKind = 'wiki' | 'drive';
 
-const publicError = z.object({
-  msg: z.string().optional(),
-  error: z
-    .object({
-      message: z.string().optional(),
-      details: z.object({ reason: z.string().optional() }).optional(),
-    })
-    .nullish(),
-});
-
-async function read<T>(response: Response, schema: z.ZodType<T>): Promise<T> {
-  if (!response.ok) {
-    if (response.status === 401) throw new Error('请先登录 Along。');
-    const safe = publicError.safeParse(await response.json().catch(() => null));
-    const reason = safe.success ? safe.data.error?.details?.reason : null;
-    if (reason === 'OFFICE_RECONNECT') throw new Error('飞书授权已失效，请重新连接。');
-    if (reason === 'OFFICE_PERMISSION_DENIED')
-      throw new Error('飞书不允许读取此范围，请检查权限或重新授权。');
-    if (response.status === 400 && safe.success && safe.data.msg) throw new Error(safe.data.msg);
-    throw new Error('暂时无法完成飞书连接操作，请稍后重试。');
-  }
-  return schema.parse(z.object({ data: z.unknown() }).parse(await response.json()).data);
+async function get<T>(path: string, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
+  return parseApiData(readEnvelope(await fetch(path, { signal, cache: 'no-store' })), schema);
 }
 
-async function post<T>(action: string, input: object, schema: z.ZodType<T>, signal?: AbortSignal) {
-  const actor = await read(await fetch('/api/v1/me', { signal, cache: 'no-store' }), MeSchema);
-  signal?.throwIfAborted();
-  if (!actor.csrf_token) throw new Error('请先登录 Along。');
-  return read(
-    await fetch(`${base}/${action}`, {
-      method: 'POST',
-      signal,
-      cache: 'no-store',
-      headers: { 'content-type': 'application/json', 'x-csrf-token': actor.csrf_token },
-      body: JSON.stringify(input),
-    }),
-    schema,
-  );
+function post<T>(action: string, input: object, schema: z.ZodType<T>, signal?: AbortSignal) {
+  return parseApiData(postWithCsrf(`${base}/${action}`, input, signal), schema);
 }
 
 export const officeLearningApi = {
-  async status(signal?: AbortSignal) {
-    return read(await fetch(base, { signal, cache: 'no-store' }), status);
-  },
-  async browse(kind: RootKind, parent?: string, page?: string) {
+  status: (signal?: AbortSignal) => get(base, status, signal),
+  browse(kind: RootKind, parent?: string, page?: string) {
     const params = new URLSearchParams({ kind });
     if (parent) params.set('parent', parent);
     if (page) params.set('page', page);
-    return read(await fetch(`${base}/roots?${params}`, { cache: 'no-store' }), roots);
+    return get(`${base}/roots?${params}`, roots);
   },
   authorize: (purpose: Purpose) => post('authorize', { purpose }, authorization),
   startDevice: (purpose: Purpose, signal: AbortSignal) =>

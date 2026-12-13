@@ -1,6 +1,14 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { ChevronDown } from 'lucide-react';
+import { Badge } from '@lorelum/lumen-ui/components/badge';
+import { Button } from '@lorelum/lumen-ui/components/button';
+import { Textarea } from '@lorelum/lumen-ui/components/textarea';
+import type { PersonalBot } from '@/features/conversations/model/personal-bot';
+import { BotAvatar } from '@/shared/ui/workspace-icons';
+import { formatLocalTime } from '@/shared/format/local-time';
+import { safeHttpsUrl } from '@/shared/http/safe-url';
 import {
   matterStatusLabel,
   proactiveApi,
@@ -23,40 +31,22 @@ const deliveryLabel = {
   unknown: '微信送达结果未知；不会自动重发',
   skipped: '未向微信发送',
 } as const;
-const control =
-  'along-control min-h-11 rounded-control border border-border px-3 py-2 text-sm disabled:opacity-50';
-
 type State =
   | { type: 'loading' }
-  | { type: 'ordinary' }
   | { type: 'issue'; matter: ProactiveMatter }
   | { type: 'error'; message: string };
 
 export function ProactiveConversation({
   conversationId,
-  onAvailabilityChange,
+  bot,
 }: {
   conversationId: string;
-  onAvailabilityChange?: (isMatter: boolean) => void;
-}) {
-  return (
-    <MatterConversation
-      key={conversationId}
-      conversationId={conversationId}
-      onAvailabilityChange={onAvailabilityChange}
-    />
-  );
-}
-
-function MatterConversation({
-  conversationId,
-  onAvailabilityChange,
-}: {
-  conversationId: string;
-  onAvailabilityChange?: ((isMatter: boolean) => void) | undefined;
+  bot?: PersonalBot;
 }) {
   const [state, setState] = useState<State>({ type: 'loading' });
   const [retry, setRetry] = useState(0);
+  const reading = useRef(false);
+  const [retrying, setRetrying] = useState(false);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [feedbackError, setFeedbackError] = useState('');
@@ -68,11 +58,16 @@ function MatterConversation({
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function read() {
+      reading.current = true;
       try {
         const matter = await proactiveApi.matter(conversationId, abort.signal);
         if (abort.signal.aborted) return;
-        setState(matter ? { type: 'issue', matter } : { type: 'ordinary' });
-        if (matter && matter.status !== 'stopped') {
+        if (!matter) {
+          setState({ type: 'error', message: '暂时无法读取主动事项。' });
+          return;
+        }
+        setState({ type: 'issue', matter });
+        if (matter.status !== 'stopped') {
           const pending = matter.replies.some((reply) => reply.state === 'pending');
           timer = setTimeout(
             () => {
@@ -87,6 +82,11 @@ function MatterConversation({
             type: 'error',
             message: problem instanceof Error ? problem.message : '暂时无法读取主动事项。',
           });
+      } finally {
+        if (!abort.signal.aborted) {
+          reading.current = false;
+          setRetrying(false);
+        }
       }
     }
     void read();
@@ -95,11 +95,6 @@ function MatterConversation({
       clearTimeout(timer);
     };
   }, [conversationId, retry]);
-
-  const availability = state.type === 'issue' ? true : state.type === 'ordinary' ? false : null;
-  useEffect(() => {
-    if (availability !== null) onAvailabilityChange?.(availability);
-  }, [availability, onAvailabilityChange]);
 
   async function record(input: ProactiveFeedback) {
     if (busy) return;
@@ -135,14 +130,28 @@ function MatterConversation({
     );
   }
 
-  if (state.type === 'ordinary' || state.type === 'loading') return null;
+  if (state.type === 'loading')
+    return (
+      <p role="status" className="text-sm text-muted-foreground">
+        正在读取主动事项…
+      </p>
+    );
   if (state.type === 'error')
     return (
       <div role="alert" className="along-workspace-card space-y-2 p-4 text-sm">
         <p>{state.message}</p>
-        <button className={control} type="button" onClick={() => setRetry((value) => value + 1)}>
+        <Button
+          type="button"
+          disabled={retrying}
+          onClick={() => {
+            if (reading.current) return;
+            reading.current = true;
+            setRetrying(true);
+            setRetry((value) => value + 1);
+          }}
+        >
           重试读取事项
-        </button>
+        </Button>
       </div>
     );
   const { matter } = state;
@@ -152,11 +161,12 @@ function MatterConversation({
       className="along-workspace-card min-w-0 space-y-4 p-4 [overflow-wrap:anywhere]"
     >
       <header>
-        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          {bot && <BotAvatar id={bot.id} avatar={bot.config.avatar} className="size-9" />}
           <h2 className="text-lg font-semibold">
             {matter.availability === 'available' ? matter.title : '主动事项'}
           </h2>
-          <span className="text-sm text-muted-foreground">{matterStatusLabel[matter.status]}</span>
+          <Badge>{matterStatusLabel[matter.status]}</Badge>
         </div>
         {matter.availability === 'available' ? (
           <>
@@ -175,7 +185,10 @@ function MatterConversation({
             )}
             {matter.deadline && (
               <p className="mt-2 text-sm text-muted-foreground">
-                有用截止时间：<time dateTime={matter.deadline}>{matter.deadline}</time>
+                有用截止时间：
+                <time dateTime={matter.deadline}>
+                  {formatLocalTime(matter.deadline) ?? matter.deadline}
+                </time>
               </p>
             )}
             {matter.delivery && (
@@ -194,7 +207,7 @@ function MatterConversation({
       </header>
       {matter.availability === 'available' && matter.draftRevision !== null && (
         <a
-          className={`${control} inline-flex items-center gap-2 underline underline-offset-2`}
+          className="along-control inline-flex min-h-11 items-center gap-2 rounded-control border border-border px-3 py-2 text-sm underline underline-offset-2"
           href={proactiveApi.draftHref(matter.id, matter.draftRevision)}
           download
         >
@@ -202,18 +215,24 @@ function MatterConversation({
         </a>
       )}
       {matter.availability === 'available' && matter.citations.length > 0 && (
-        <details className="rounded-control border border-border px-3">
-          <summary className="flex min-h-11 cursor-pointer items-center gap-2 text-sm font-medium before:content-['▸'] open:before:content-['▾']">
+        <details className="group rounded-control border border-border px-3">
+          <summary className="flex min-h-11 cursor-pointer items-center gap-2 text-sm font-medium">
+            <ChevronDown aria-hidden="true" className="size-4 -rotate-90 group-open:rotate-0" />
             核对依据（{matter.citations.length}）
           </summary>
           <ul className="space-y-3 border-t border-border py-3 text-sm">
             {matter.citations.map((citation, index) => {
-              const url = citation.url ? URL.parse(citation.url) : null;
-              const safe = url?.protocol === 'https:' && !url.username && !url.password;
+              const url = safeHttpsUrl(citation.url);
+              const date = citation.modifiedAt ?? citation.observedAt;
               return (
                 <li key={`${citation.sourceId}:${citation.paragraph}:${index}`}>
-                  {safe ? (
-                    <a className="underline" href={url.href} rel="noreferrer">
+                  {url ? (
+                    <a
+                      className="underline"
+                      href={url.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
                       {citation.title}
                     </a>
                   ) : (
@@ -221,7 +240,7 @@ function MatterConversation({
                   )}
                   <p className="text-xs text-muted-foreground">
                     版本 {citation.version} · {citation.modifiedAt ? '更新时间' : '查看时间'}{' '}
-                    {citation.modifiedAt ?? citation.observedAt}
+                    <time dateTime={date}>{formatLocalTime(date) ?? date}</time>
                   </p>
                   <blockquote className="my-1 border-s-2 border-border ps-3">
                     {citation.quote}
@@ -241,7 +260,7 @@ function MatterConversation({
                 {entry.state === 'pending'
                   ? '等待核对'
                   : entry.state === 'cancelled'
-                    ? '未执行，已停止跟进'
+                    ? '此条回复未处理'
                     : '已处理'}
               </p>
             </li>
@@ -250,11 +269,59 @@ function MatterConversation({
       )}
       {matter.status !== 'stopped' && (
         <>
-          <form onSubmit={reply} className="space-y-2">
+          <div className="flex flex-wrap gap-2">
+            {actions.map(([command, label]) => (
+              <Button
+                key={command}
+                type="button"
+                variant="flat"
+                disabled={busy}
+                onClick={() => {
+                  if (command === 'stop') {
+                    setConfirmStop(true);
+                    return;
+                  }
+                  void record(
+                    failed?.command === command ? failed : { id: crypto.randomUUID(), command },
+                  );
+                }}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+          {confirmStop && (
+            <div className="space-y-2 rounded-control border border-border p-3">
+              <p className="text-sm">
+                停止后，不会继续检查这件事，也不会再投递；其他事项不受影响。
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  color="danger"
+                  variant="flat"
+                  disabled={busy}
+                  onClick={() => {
+                    void record(
+                      failed?.command === 'stop'
+                        ? failed
+                        : { id: crypto.randomUUID(), command: 'stop' },
+                    );
+                  }}
+                >
+                  确认停止
+                </Button>
+                <Button type="button" variant="flat" onClick={() => setConfirmStop(false)}>
+                  返回
+                </Button>
+              </div>
+            </div>
+          )}
+          <form onSubmit={reply} className="space-y-2 border-t border-border pt-4">
             <label htmlFor={`proactive-reply-${matter.id}`} className="block text-sm font-medium">
               回复这件事
             </label>
-            <textarea
+            <Textarea
               id={`proactive-reply-${matter.id}`}
               className="block min-h-20 w-full rounded-control border border-border bg-background p-3"
               rows={3}
@@ -262,62 +329,10 @@ function MatterConversation({
               value={text}
               onChange={(event) => setText(event.currentTarget.value)}
             />
-            <button type="submit" className={control} disabled={busy || !text.trim()}>
+            <Button type="submit" disabled={busy || !text.trim()}>
               提交回复
-            </button>
+            </Button>
           </form>
-          <details>
-            <summary className="min-h-11 cursor-pointer py-3 text-sm text-muted-foreground">
-              更多操作
-            </summary>
-            <div className="flex flex-wrap gap-2">
-              {actions.map(([command, label]) => (
-                <button
-                  key={command}
-                  type="button"
-                  className={control}
-                  disabled={busy}
-                  onClick={() => {
-                    if (command === 'stop') {
-                      setConfirmStop(true);
-                      return;
-                    }
-                    void record(
-                      failed?.command === command ? failed : { id: crypto.randomUUID(), command },
-                    );
-                  }}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            {confirmStop && (
-              <div className="space-y-2 rounded-control border border-border p-3">
-                <p className="text-sm">
-                  停止后，不会继续检查这件事，也不会再投递；其他事项不受影响。
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    className={control}
-                    disabled={busy}
-                    onClick={() => {
-                      void record(
-                        failed?.command === 'stop'
-                          ? failed
-                          : { id: crypto.randomUUID(), command: 'stop' },
-                      );
-                    }}
-                  >
-                    确认停止
-                  </button>
-                  <button type="button" className={control} onClick={() => setConfirmStop(false)}>
-                    返回
-                  </button>
-                </div>
-              </div>
-            )}
-          </details>
         </>
       )}
       {feedbackError && (

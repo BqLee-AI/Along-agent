@@ -1,9 +1,12 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, NotebookPen, Pencil, Plus, RefreshCw, X } from 'lucide-react';
 import type { MessageHistoryItem } from '@along/contracts';
 import { Button } from '@lorelum/lumen-ui/components/button';
+import { Label } from '@lorelum/lumen-ui/components/label';
+import { Select } from '@lorelum/lumen-ui/components/select';
+import { Textarea } from '@lorelum/lumen-ui/components/textarea';
 import Link from '@/shell/view/workspace-link';
 import { ApiReadError } from '@/shared/http/client';
 import { useHistoryPage } from '@/shared/http/use-page';
@@ -29,6 +32,17 @@ const categoryLabels: Record<ManualMemoryInput['category'], string> = {
   goal: '目标',
 };
 
+const manualCategories = Object.entries(categoryLabels).map(([value, label]) => ({
+  value: value as ManualMemoryInput['category'],
+  label,
+}));
+
+const memorySections = {
+  account: '共享记忆',
+  proactive: '主动服务',
+  existing: '原有记忆',
+} as const;
+
 function ManualMemoryForm({
   initial,
   busy,
@@ -40,6 +54,7 @@ function ManualMemoryForm({
   saveDisabled?: boolean;
   onSave: (input: ManualMemoryInput) => Promise<void>;
 }) {
+  const id = useId();
   const [category, setCategory] = useState<ManualMemoryInput['category'] | ''>(
     initial?.category ?? '',
   );
@@ -59,32 +74,31 @@ function ManualMemoryForm({
         if (canSave) void onSave({ category, content });
       }}
     >
-      <fieldset className="space-y-1.5" disabled={busy}>
-        <legend className="font-medium">分类</legend>
-        <div className="grid grid-cols-3 gap-1 rounded-xl bg-foreground/5 p-1">
-          {(Object.keys(categoryLabels) as ManualMemoryInput['category'][]).map((value) => (
-            <label
-              key={value}
-              className="along-control flex min-h-11 cursor-pointer items-center justify-center rounded-lg px-1 text-center text-secondary-foreground has-checked:bg-surface has-checked:font-semibold has-checked:text-brand-ink has-focus-visible:outline-2 has-focus-visible:outline-ring"
-            >
-              <input
-                type="radio"
-                name="memory-category"
-                value={value}
-                className="sr-only"
-                checked={category === value}
-                onChange={() => setCategory(value)}
-                required
-              />
-              {categoryLabels[value]}
-            </label>
-          ))}
-        </div>
-      </fieldset>
-      <label className="block space-y-1">
-        <span className="block font-medium">记忆内容</span>
-        <textarea
-          className="block w-full resize-y rounded-xl border border-border bg-background/75 px-3 py-2 focus-visible:outline-2 focus-visible:outline-ring"
+      <div className="grid gap-2">
+        <Label htmlFor={`${id}-category`}>分类</Label>
+        <Select
+          items={manualCategories}
+          value={category || null}
+          disabled={busy}
+          onValueChange={(value) => setCategory(value ?? '')}
+        >
+          <Select.Trigger id={`${id}-category`} className="w-full">
+            <Select.Value placeholder="请选择分类" />
+          </Select.Trigger>
+          <Select.Content className="!bg-popover">
+            {manualCategories.map(({ value, label }) => (
+              <Select.Item key={value} value={value}>
+                {label}
+              </Select.Item>
+            ))}
+          </Select.Content>
+        </Select>
+      </div>
+      <div className="grid gap-2">
+        <Label htmlFor={`${id}-content`}>记忆内容</Label>
+        <Textarea
+          id={`${id}-content`}
+          className="w-full resize-y"
           value={content}
           onChange={(event) => setContent(event.currentTarget.value)}
           rows={4}
@@ -92,7 +106,7 @@ function ManualMemoryForm({
           required
           disabled={busy}
         />
-      </label>
+      </div>
       <Button type="submit" disabled={!canSave}>
         {busy ? '正在保存…' : initial ? '保存更正' : '保存记忆'}
       </Button>
@@ -456,6 +470,8 @@ function MemoryCard({
 }
 
 export default function MemoriesScreen() {
+  const [section, setSection] = useState<keyof typeof memorySections>('account');
+  const [authorizationRevision, setAuthorizationRevision] = useState(0);
   const [adding, setAdding] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -524,10 +540,45 @@ export default function MemoriesScreen() {
 
   return (
     <section className="min-w-0 space-y-6 text-sm leading-6">
-      <PageHeading
-        title="记忆"
-        actions={
-          <>
+      <PageHeading title="记忆" />
+      <div
+        role="group"
+        aria-label="记忆分类"
+        className="flex flex-wrap gap-1 border-b border-separator pb-2"
+      >
+        {(Object.keys(memorySections) as (keyof typeof memorySections)[]).map((value) => (
+          <Button
+            key={value}
+            type="button"
+            variant={section === value ? 'glass' : 'clear'}
+            color="default"
+            aria-pressed={section === value}
+            aria-controls={`memory-section-${value}`}
+            onClick={() => setSection(value)}
+          >
+            {memorySections[value]}
+          </Button>
+        ))}
+      </div>
+      <div id="memory-section-account" hidden={section !== 'account'}>
+        <AccountMemoryPanel
+          onAuthorizationSaved={() => setAuthorizationRevision((value) => value + 1)}
+        />
+      </div>
+      <div id="memory-section-proactive" hidden={section !== 'proactive'}>
+        <ProactiveSettings authorizationRevision={authorizationRevision} />
+      </div>
+      <section
+        id="memory-section-existing"
+        hidden={section !== 'existing'}
+        aria-labelledby="existing-memory-heading"
+        className="space-y-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="existing-memory-heading" className="type-title-sm">
+            原有记忆
+          </h2>
+          <div className="flex flex-wrap gap-2">
             <Button
               variant="glass"
               color="default"
@@ -552,43 +603,41 @@ export default function MemoriesScreen() {
               {adding ? <X aria-hidden="true" /> : <Plus aria-hidden="true" />}
               {adding ? '取消添加' : '添加记忆'}
             </Button>
-          </>
-        }
-      />
-      <AccountMemoryPanel />
-      <ProactiveSettings />
-      <h2 className="text-lg font-semibold">原有记忆</h2>
-      {adding ? (
-        <div
-          id="manual-memory-editor"
-          className="along-reveal along-workspace-card space-y-3 p-4 sm:p-5"
-          aria-busy={saving}
-        >
-          <ManualMemoryForm busy={saving} onSave={addMemory} />
-          {error ? <ErrorNotice message={error} /> : null}
+          </div>
         </div>
-      ) : null}
-      {saved ? (
-        <p role="status" className="along-feedback text-brand-ink">
-          记忆已保存。
-        </p>
-      ) : null}
-      {state.loaded && !state.error && items.length === 0 && !adding ? (
-        <WorkspaceEmpty icon={NotebookPen} title="暂无正在使用的记忆" />
-      ) : null}
-      <ul className="space-y-3" aria-label="正在使用的记忆">
-        {items.map((item) => (
-          <MemoryCard
-            key={item.id}
-            item={item}
-            changed={(stoppedId) => {
-              if (stoppedId) setCreated((current) => current.filter(({ id }) => id !== stoppedId));
-              return read(true);
-            }}
-          />
-        ))}
-      </ul>
-      <ReadControls state={state} read={read} label="记忆" compact showRefresh={false} />
+        {adding ? (
+          <div
+            id="manual-memory-editor"
+            className="along-reveal along-workspace-card space-y-3 p-4 sm:p-5"
+            aria-busy={saving}
+          >
+            <ManualMemoryForm busy={saving} onSave={addMemory} />
+            {error ? <ErrorNotice message={error} /> : null}
+          </div>
+        ) : null}
+        {saved ? (
+          <p role="status" className="along-feedback text-brand-ink">
+            记忆已保存。
+          </p>
+        ) : null}
+        {state.loaded && !state.error && items.length === 0 && !adding ? (
+          <WorkspaceEmpty icon={NotebookPen} title="暂无正在使用的记忆" />
+        ) : null}
+        <ul className="space-y-3" aria-label="正在使用的记忆">
+          {items.map((item) => (
+            <MemoryCard
+              key={item.id}
+              item={item}
+              changed={(stoppedId) => {
+                if (stoppedId)
+                  setCreated((current) => current.filter(({ id }) => id !== stoppedId));
+                return read(true);
+              }}
+            />
+          ))}
+        </ul>
+        <ReadControls state={state} read={read} label="记忆" compact showRefresh={false} />
+      </section>
     </section>
   );
 }

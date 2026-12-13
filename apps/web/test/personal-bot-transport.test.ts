@@ -1,7 +1,8 @@
 import { expect, it } from 'bun:test';
 import {
+  readBot,
+  readBotSelection,
   readBots,
-  readSelectedBot,
   saveBot,
   type PersonalBot,
 } from '../src/features/conversations/model/personal-bot';
@@ -54,8 +55,8 @@ it('preserves the read-only Bot when opening a legacy conversation link', async 
   const client = createBrowserApi(async (input) => {
     const url = String(input);
     switch (url) {
-      case `/api/v1/conversations/${conversationId}/bot`:
-        return ok({ bot_id: id });
+      case `/api/v1/conversations/${conversationId}/bot?include_kind=1`:
+        return ok({ bot_id: id, kind: 'ordinary' });
       case detail:
         return ok({ ...historyBot, format });
       default:
@@ -63,8 +64,8 @@ it('preserves the read-only Bot when opening a legacy conversation link', async 
     }
   });
   await expect(
-    readSelectedBot(null, conversationId, new AbortController().signal, client),
-  ).resolves.toEqual(historyBot);
+    readBotSelection(null, conversationId, new AbortController().signal, client),
+  ).resolves.toEqual({ bot: historyBot, conversationKind: 'ordinary' });
 });
 
 const legacyConfig = { ...config, avatar: undefined };
@@ -97,7 +98,7 @@ it('accepts legacy Bot reads and text saves but never confirms an unacknowledged
     if (init?.method === 'GET') return ok(legacy);
     return ok({ ...legacy, revision: 2 });
   });
-  await expect(readSelectedBot(id, null, signal, client)).resolves.toEqual(legacy);
+  await expect(readBot(id, signal, client)).resolves.toEqual(legacy);
   await expect(saveBot(legacy, legacyConfig, signal, client)).resolves.toEqual({
     ...legacy,
     revision: 2,
