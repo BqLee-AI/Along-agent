@@ -69,9 +69,11 @@ export async function readTaskActivity(pool: Pool, query: ActivityQuery): Promis
           notices.map((notice) => notice.idempotencyKey),
         ],
       );
-      const byKey = new Map(targets.map((target) => [target.send_key, target]));
+      const byKey = new Map(
+        targets.map((target) => [`${target.task_id}:${target.send_key}`, target]),
+      );
       for (const notice of notices) {
-        const target = byKey.get(notice.idempotencyKey);
+        const target = byKey.get(`${notice.taskId}:${notice.idempotencyKey}`);
         if (!target) continue;
         const fireAt = target.fire_at.toISOString();
         const matchesSend =

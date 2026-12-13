@@ -7,11 +7,14 @@ import { Pool } from 'pg';
 import { sendKeyFor } from '@along/scheduler-core';
 import { confirmApproval } from '../../src/features/approvals/reminder/confirm.js';
 import { getApprovalDetail } from '../../src/features/approvals/reminder/service.js';
+import { updateBackgroundPause } from '../../src/features/oversight/pause.js';
 import { requestCancel } from '../../src/features/tasks/cancellation/cancel.js';
+import { loadTimeContext } from '../../src/features/time/public.js';
 import { expectApplicationRejection } from '../helpers/application-error.js';
 import { getTaskDetail, getTaskEvents, readTaskActivity } from '../../src/features/tasks/public.js';
 import { runSchedulePhase } from '../../src/features/tasks/scheduler/schedule.js';
 import { runClaimPhase } from '../../src/features/tasks/scheduler/claim.js';
+import { runCancelPhase } from '../../src/features/tasks/scheduler/cancel-phase.js';
 import { runSendPhase } from '../../src/features/tasks/scheduler/send.js';
 import { runAckPhase } from '../../src/features/tasks/scheduler/ack.js';
 import { runMissedPhase } from '../../src/features/tasks/scheduler/missed.js';
@@ -514,27 +517,63 @@ maybe('scheduler one-shot recovery with independent PostgreSQL intake', () => {
     expect(await counts(task)).toEqual({ notices: 1, fired: 1, missed: 0 });
   });
 
-  it('makes zero provider calls after cancellation commits, with a real positive control', async () => {
-    const cancelled = await arm();
-    const positive = await arm();
+  it('does not trigger a reminder cancelled during pause after the account resumes', async () => {
+    const session = await seedAdmittedSession(pool);
+    const actor = { ownerId: session.userId, sessionId: session.sessionId };
+    const time = loadTimeContext('fixture-v1');
+    const cancelled = await arm(actor.ownerId);
+    const cancelCommands = async () =>
+      (
+        await pool.query<{ status: string; provider_receipt_id: string | null }>(
+          `SELECT status, provider_receipt_id FROM outbox
+           WHERE task_id = $1 AND command->>'kind' = 'cancel'`,
+          [cancelled.taskId],
+        )
+      ).rows;
     const calls = new Map<string, number>();
     const observing: InAppProvider = async (notice) => {
       calls.set(notice.taskId, (calls.get(notice.taskId) ?? 0) + 1);
       return localProvider(notice);
     };
-    const result = await requestCancel({ pool }, cancelled.ownerId, cancelled.taskId, {
+
+    expect((await updateBackgroundPause(pool, actor, 'indefinite', time)).paused).toBe(true);
+    const result = await requestCancel({ pool }, actor.ownerId, cancelled.taskId, {
       reason: 'cancel before permitted invocation',
       idempotency_key: randomUUID(),
     });
     expect(result.state).toBe('cancel_pending');
+    const pending = [{ status: 'pending', provider_receipt_id: null }];
+    expect(await cancelCommands()).toEqual(pending);
+    expect((await updateBackgroundPause(pool, actor, 'resume', time)).paused).toBe(false);
+
+    // Drive schedule and claim for the same owner via the positive control, then
+    // run delivery before revocation to test the immediate cancellation fence.
+    const positive = await arm(actor.ownerId);
     await runSendPhase(pool, observing);
     await runSendPhase(pool, observing);
     await runAckPhase(pool);
+    await runMissedPhase(pool);
     expect(calls.get(cancelled.taskId) ?? 0).toBe(0);
     expect(calls.get(positive.taskId)).toBe(1);
     expect(await counts(cancelled)).toEqual({ notices: 0, fired: 0, missed: 0 });
     expect(await received(cancelled)).toBeNull();
     expect(await counts(positive)).toEqual({ notices: 1, fired: 1, missed: 0 });
+    expect((await getTaskDetail({ pool }, actor.ownerId, cancelled.taskId)).state).toBe(
+      'cancel_pending',
+    );
+    expect(await cancelCommands()).toEqual(pending);
+
+    await runCancelPhase(pool);
+    const completed = await cancelCommands();
+    expect(completed).toEqual([{ status: 'dispatched', provider_receipt_id: expect.any(String) }]);
+    expect((await getTaskDetail({ pool }, actor.ownerId, cancelled.taskId)).state).toBe(
+      'cancelled',
+    );
+    const { rows: events } = await pool.query(
+      `SELECT evidence_ref FROM task_events WHERE task_id = $1 AND type = 'cancelled'`,
+      [cancelled.taskId],
+    );
+    expect(events).toEqual([{ evidence_ref: completed[0]!.provider_receipt_id }]);
   });
 
   it('drains a real active tick before stop closes its independent receive pool', async () => {

@@ -9,11 +9,18 @@ import type { OfficeEvidence } from '../office-connectors/public.js';
 import type { TimeContext } from '../time/public.js';
 import type { Intent, Matter, PendingReply, ServiceSettings, Snapshot } from './model.js';
 import { digest, type Authorization, type ServiceOffice } from './store.js';
-import { discoveryBatch, evidenceBatch, futureCalendarAt, hour, packSources } from './evidence.js';
+import {
+  calendarCheckpoints,
+  discoveryBatch,
+  evidenceBatch,
+  hour,
+  packSources,
+} from './evidence.js';
 import { inferDecisions } from './inference.js';
 import { publishDecisions, publishReplyPatch, type DecisionAudit } from './publish.js';
 import {
   assessmentPauseCheck,
+  claimAssessment,
   closeInterruptedAssessment,
   recordAssessment,
   type AssessmentClaim,
@@ -31,20 +38,6 @@ export type WorkerDeps = {
 const pollSeconds = 90;
 const matterLimit = 48;
 const liveStatuses = `('watching','open','waiting','todo')`;
-
-async function claim(pool: Pool) {
-  const { rows } = await pool.query<AssessmentClaim>(
-    `WITH ready AS (
-       SELECT owner_id FROM proactive_service_settings
-       WHERE enabled AND probe_at<=clock_timestamp() AND (lease_until IS NULL OR lease_until<clock_timestamp())
-       ORDER BY probe_at,owner_id LIMIT 2 FOR UPDATE SKIP LOCKED
-     ) UPDATE proactive_service_settings s SET lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '5 minutes'
-       FROM ready WHERE s.owner_id=ready.owner_id RETURNING s.*,clock_timestamp() AS clock,
-         clock_timestamp()::text AS claimed_at,
-         coalesce(s.scan_opportunity_at,s.probe_at)::text AS opportunity_at`,
-  );
-  return rows;
-}
 
 async function complete(
   client: Pick<PoolClient, 'query'>,
@@ -231,8 +224,8 @@ async function assess(
       ORDER BY f.created_at,f.id LIMIT 1`,
         [owner, settings.consent_id],
       );
-  const { rows: matters } = await pool.query<Matter>(
-    `SELECT m.* FROM proactive_matters m WHERE m.owner_id=$1 ORDER BY
+  const { rows: matters } = await pool.query<Matter & { review_opportunity_at: string | null }>(
+    `SELECT m.*,m.review_at::text AS review_opportunity_at FROM proactive_matters m WHERE m.owner_id=$1 ORDER BY
        (m.id=$2) DESC,(m.review_at<=clock_timestamp()) DESC NULLS LAST,
        (m.status IN ${liveStatuses}) DESC,m.changed_at DESC,m.id LIMIT ${matterLimit}`,
     [owner, receipt?.matter_id ?? null],
@@ -311,7 +304,11 @@ async function assess(
     offset + discoveryBatch < evidence.length
       ? { stamp, offset: offset + discoveryBatch }
       : undefined;
-  const calendarAt = futureCalendarAt(calendar, settings.clock);
+  const { next: calendarAt, due: calendarDue } = calendarCheckpoints(
+    calendar,
+    settings.clock,
+    settings.calendar_at,
+  );
   // Arm the clock before inference. A due checkpoint is acknowledged only when
   // publication commits, so a failed assessment can still see `approaching`.
   if (
@@ -474,24 +471,11 @@ async function assess(
   await guard();
   await auth.live(owner, snapshot, guard);
   const audit: DecisionAudit[] | undefined = sourcesChanged && !reply ? [] : undefined;
-  // Keep the original SQL timestamp for the pause cutoff. Rounding every
-  // opportunity to a JS millisecond can drop work first eligible after resume.
-  let opportunityAt: string | Date = settings.opportunity_at;
-  let opportunityTime = Date.parse(settings.opportunity_at);
-  if (
-    settings.calendar_at &&
-    trigger.includes('approaching') &&
-    +settings.calendar_at < opportunityTime
-  ) {
-    opportunityAt = settings.calendar_at;
-    opportunityTime = +settings.calendar_at;
-  }
-  for (const row of matters) {
-    if (row.review_at && row.review_at <= settings.clock && +row.review_at < opportunityTime) {
-      opportunityAt = row.review_at;
-      opportunityTime = +row.review_at;
-    }
-  }
+  const discovery = sourcesChanged || trigger.includes('initial');
+  const memoryRevisionTimes = [
+    ...(memoryOverview?.revisionTimes ?? []),
+    ...(memory?.revisionTimes ?? []),
+  ];
   await withTransaction(pool, async (client) => {
     await authorize(client);
     let published: Awaited<ReturnType<typeof publishDecisions>> | undefined;
@@ -504,8 +488,45 @@ async function assess(
         snapshot,
         reply,
         audit,
-        suppressNotification:
-          !reply && (await isBackgroundOpportunitySkipped(client, owner, opportunityAt)),
+        notificationMissed: reply
+          ? undefined
+          : ({ anchor, citations }, previous) => {
+              const opportunities: (Date | string)[] = [];
+              const currentMatter = previous?.consent_id === settings.consent_id ? previous : null;
+              const calendarAnchor = currentMatter?.anchor_source_id ?? anchor;
+              const anchorDue = calendarDue.get(calendarAnchor);
+              if (anchorDue) opportunities.push(anchorDue);
+              for (const { sourceId } of citations) {
+                if (sourceId === calendarAnchor) continue;
+                const due = calendarDue.get(sourceId);
+                if (due) opportunities.push(due);
+              }
+              if (
+                currentMatter?.review_at &&
+                currentMatter.review_at <= settings.clock &&
+                ['watching', 'open', 'waiting', 'todo'].includes(currentMatter.status)
+              ) {
+                const exact = matters.find(
+                  ({ id }) => id === currentMatter.id,
+                )?.review_opportunity_at;
+                opportunities.push(exact ?? currentMatter.review_at);
+              }
+              // A different decision in the same batch may be catching up on an
+              // old clock trigger. Only this decision's grounded evidence can
+              // establish a fresh discovery opportunity.
+              if (discovery || !opportunities.length) {
+                if (citations.length) {
+                  for (const { observedAt } of citations) opportunities.push(observedAt);
+                } else {
+                  for (const revisedAt of memoryRevisionTimes) opportunities.push(revisedAt);
+                }
+              }
+              return isBackgroundOpportunitySkipped(
+                client,
+                owner,
+                opportunities.length ? opportunities : settings.opportunity_at,
+              );
+            },
       });
     // This pass only judged the reply. Leave the scan and calendar checkpoints
     // for discovery even if the evidence changed while the reply was pending.
@@ -567,7 +588,13 @@ async function assess(
 }
 
 export async function runAssessmentTick(deps: WorkerDeps): Promise<void> {
-  const rows = await claim(deps.pool);
+  const excluded = new Set<string>();
+  const rows: AssessmentClaim[] = [];
+  while (rows.length < 2) {
+    const row = await claimAssessment(deps.pool, excluded);
+    if (!row) break;
+    rows.push(row);
+  }
   await Promise.all(
     rows.map(async (row) => {
       const progress: { stage: AssessmentStage } = { stage: 'scope' };

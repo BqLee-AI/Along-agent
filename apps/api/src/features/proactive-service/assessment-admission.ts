@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../../db/transaction.js';
 import { ApplicationError, forbidden } from '../../platform/errors.js';
-import { isActiveOwner } from '../identity/public.js';
+import { activeOwnerIds, isActiveOwner } from '../identity/public.js';
 import { lockOwner } from '../model-providers/public.js';
 import {
   BackgroundPausedError,
@@ -14,6 +14,38 @@ import type { ServiceSettings } from './model.js';
 export type AssessmentClaim = ServiceSettings & { claimed_at: string; opportunity_at: string };
 export type AssessmentStage = 'scope' | 'collect' | 'infer' | 'publish';
 type AssessmentOutcome = 'quiet' | 'revoked' | 'unverifiable' | 'failed' | 'skipped';
+
+export async function claimAssessment(pool: Pool, excluded: Set<string>) {
+  const ready = `enabled AND probe_at<=clock_timestamp() AND (lease_until IS NULL OR lease_until<clock_timestamp())`;
+  for (;;) {
+    const {
+      rows: [candidate],
+    } = await pool.query<{ owner_id: string }>(
+      `SELECT owner_id FROM proactive_service_settings WHERE ${ready}
+       AND owner_id IN (${activeOwnerIds}) AND NOT (owner_id=ANY($1::uuid[]))
+       ORDER BY probe_at,owner_id LIMIT 1`,
+      [[...excluded]],
+    );
+    if (!candidate) return;
+    const { owner_id: owner } = candidate;
+    excluded.add(owner);
+    const claimed = await withTransaction(pool, async (client) => {
+      if (!(await isActiveOwner(client, owner, { lock: 'share' }))) return;
+      await lockOwner(client, owner);
+      if (await backgroundPauseGate.isBackgroundPaused(client, owner)) return;
+      const { rows } = await client.query<AssessmentClaim>(
+        `UPDATE proactive_service_settings SET lease_token=gen_random_uuid(),
+           lease_until=clock_timestamp()+interval '5 minutes'
+         WHERE owner_id=$1 AND ${ready}
+         RETURNING *,clock_timestamp() AS clock,clock_timestamp()::text AS claimed_at,
+           coalesce(scan_opportunity_at,probe_at)::text AS opportunity_at`,
+        [owner],
+      );
+      return rows[0];
+    });
+    if (claimed) return claimed;
+  }
+}
 
 export async function assessmentPauseCheck(
   client: PoolClient,
@@ -65,6 +97,15 @@ export async function closeInterruptedAssessment(
       error instanceof BackgroundPausedError ||
       (await isBackgroundOpportunitySkipped(client, owner, settings.claimed_at));
     if (interrupted) {
+      // Before scope admission there is no new scan to checkpoint or record.
+      if (stage === 'scope') {
+        await client.query(
+          `UPDATE proactive_service_settings SET lease_token=NULL,lease_until=NULL
+           WHERE owner_id=$1 AND lease_token=$2`,
+          [owner, settings.lease_token],
+        );
+        return;
+      }
       const pause = await backgroundPauseGate.readBackgroundPause(client, owner);
       const claimed = await client.query(
         `UPDATE proactive_service_settings SET lease_token=NULL,lease_until=NULL,
@@ -74,10 +115,7 @@ export async function closeInterruptedAssessment(
          WHERE owner_id=$1 AND lease_token=$2`,
         [owner, settings.lease_token, pause.paused, pause.until],
       );
-      // Polling a paused owner is not a new scan. Record only a scan interrupted
-      // after admission, so an indefinite pause does not create activity noise.
-      if (active && claimed.rowCount && stage !== 'scope')
-        await recordAssessment(client, settings, 'skipped');
+      if (active && claimed.rowCount) await recordAssessment(client, settings, 'skipped');
       return;
     }
     console.warn('proactive assessment failed', {

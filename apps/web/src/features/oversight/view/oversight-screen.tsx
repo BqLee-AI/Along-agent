@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react';
 import type { BackgroundPauseAction, BackgroundPauseState, Oversight } from '@along/contracts';
+import { RefreshCw } from 'lucide-react';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import Link from '@/shell/view/workspace-link';
@@ -21,6 +22,32 @@ const actionNames: Record<BackgroundPauseAction, string> = {
 };
 const pauseActions = ['two-hours', 'until-tomorrow', 'indefinite'] as const;
 const resumeActions = ['resume'] as const;
+const actionClass = 'min-h-11 aria-disabled:cursor-not-allowed aria-disabled:opacity-50';
+
+function ReadButton({
+  request,
+  refresh,
+  label,
+}: Pick<OversightViewModel, 'request' | 'refresh'> & { label: string }) {
+  const reading = request === 'read';
+  return (
+    <Button
+      type="button"
+      variant="glass"
+      color="default"
+      className={actionClass}
+      aria-disabled={request !== null}
+      aria-busy={reading}
+      onClick={() => void refresh()}
+    >
+      <RefreshCw
+        aria-hidden="true"
+        className={reading ? 'size-4 motion-safe:animate-spin' : 'size-4'}
+      />
+      {label}
+    </Button>
+  );
+}
 
 function BackgroundPause({
   pause,
@@ -29,7 +56,8 @@ function BackgroundPause({
   pause: BackgroundPauseState;
   model: OversightViewModel;
 }) {
-  const { request, failure, changePause } = model;
+  const { request, failure, changePause, refresh } = model;
+  const unknown = failure?.kind === 'unknown';
   return (
     <section
       aria-labelledby="background-pause-title"
@@ -40,12 +68,12 @@ function BackgroundPause({
           暂停后台
         </h2>
         <Badge variant="glass" role="status">
-          {failure ? '最新状态未确认' : pause.paused ? '后台已暂停' : '后台未暂停'}
+          {unknown ? '最新状态未确认' : pause.paused ? '后台已暂停' : '后台未暂停'}
         </Badge>
       </header>
       {pause.paused && (
         <p className="type-body-sm" aria-live="polite">
-          {failure ? '上次确认的暂停：' : ''}
+          {unknown ? '上次确认的暂停：' : ''}
           {pause.until ? (
             <>
               <span>截止时间：</span>
@@ -61,7 +89,7 @@ function BackgroundPause({
       </p>
       {!pause.paused && (
         <p className="type-body-sm text-muted-foreground">
-          “暂停到明天”持续至账户时区的次日 08:00。
+          「暂停到明天」持续至账户时区的次日 08:00。
         </p>
       )}
       {request === 'write' && (
@@ -69,19 +97,25 @@ function BackgroundPause({
           正在等待服务端确认…
         </p>
       )}
-      {failure ? (
+      {failure && (
         <ErrorNotice message={failure.message}>
-          <Button
-            type="button"
-            variant="glass"
-            color="default"
-            disabled={request !== null}
-            onClick={() => void changePause(failure.action)}
-          >
-            重试：{actionNames[failure.action]}
-          </Button>
+          {failure.kind === 'unknown' ? (
+            <ReadButton request={request} refresh={refresh} label="重新读取状态" />
+          ) : failure.accountTimezoneRequired ? (
+            <Button
+              variant="glass"
+              color="default"
+              className="min-h-11"
+              role="link"
+              nativeButton={false}
+              render={<Link href="/account" prefetch={false} />}
+            >
+              前往账户设置
+            </Button>
+          ) : null}
         </ErrorNotice>
-      ) : (
+      )}
+      {!unknown && (
         <div className="flex flex-wrap gap-2">
           {(pause.paused ? resumeActions : pauseActions).map((action) => (
             <Button
@@ -89,7 +123,7 @@ function BackgroundPause({
               type="button"
               variant={action === 'two-hours' ? 'solid' : 'glass'}
               color="default"
-              className="max-lg:min-h-11"
+              className={actionClass}
               aria-disabled={request !== null}
               onClick={() => void changePause(action)}
             >
@@ -104,7 +138,7 @@ function BackgroundPause({
 
 export function OversightScreen({ initial }: { initial: ApiResult<Oversight> }) {
   const model = useOversight(initial);
-  const { result, request, failure, refresh } = model;
+  const { result, request, refresh } = model;
 
   useEffect(() => {
     // Fragments are invisible to the server. Preserve the old hash-only links
@@ -124,19 +158,16 @@ export function OversightScreen({ initial }: { initial: ApiResult<Oversight> }) 
     <div className="min-w-0 space-y-6 [overflow-wrap:anywhere]">
       <PageHeading title="行迹与边界" description="查看助理在后台做过什么，以及你仍授权了什么。" />
       <nav aria-label="活动管理" className="flex flex-wrap items-center gap-2">
-        <Button
-          type="button"
-          variant="glass"
-          color="default"
-          aria-disabled={request !== null}
-          aria-busy={request === 'read'}
-          onClick={() => void refresh()}
-        >
-          {!result.ok || failure ? '重新读取' : '刷新行迹与边界'}
-        </Button>
+        <ReadButton
+          request={request}
+          refresh={refresh}
+          label={result.ok ? '刷新行迹与边界' : '重新读取'}
+        />
         <Button
           variant="clear"
           color="default"
+          className="min-h-11"
+          role="link"
           nativeButton={false}
           render={<Link href="/activity?view=reminders#task-index" prefetch={false} />}
         >
@@ -150,7 +181,27 @@ export function OversightScreen({ initial }: { initial: ApiResult<Oversight> }) 
           <OversightBoundaries boundaries={result.data.boundaries} />
         </>
       ) : (
-        <ErrorNotice message={result.message} />
+        <ErrorNotice message={result.message}>
+          {(result.code || result.requestId) && (
+            <details className="along-disclosure text-muted-foreground">
+              <summary className="min-h-11 cursor-pointer py-2">诊断信息</summary>
+              <dl className="space-y-1">
+                {result.code && (
+                  <div>
+                    <dt className="inline">错误代码：</dt>
+                    <dd className="inline font-mono">{result.code}</dd>
+                  </div>
+                )}
+                {result.requestId && (
+                  <div>
+                    <dt className="inline">请求 ID：</dt>
+                    <dd className="inline font-mono">{result.requestId}</dd>
+                  </div>
+                )}
+              </dl>
+            </details>
+          )}
+        </ErrorNotice>
       )}
     </div>
   );

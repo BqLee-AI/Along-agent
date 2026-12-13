@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { withTransaction } from '../../../db/transaction.js';
+import { ApplicationError } from '../../../platform/errors.js';
 import { activeOwnerIds, lockViewerAccess, readViewerAccess } from '../../identity/public.js';
 import { BackgroundPausedError } from '../../oversight/public.js';
 import { digest, FeishuError, loadConfig, type FeishuConfig, type Purpose } from './feishu.js';
@@ -60,8 +61,10 @@ export interface LearningEvidenceAccess {
   ): Promise<boolean>;
 }
 
+// Preserve PostgreSQL precision for admission against the exact resume cutoff.
 const projection = `e.remote_id,e.source_id,e.version,e.permission_version,e.grant_revision,e.title,e.url,e.modified_at,
-  e.observed_at,e.paragraphs,e.event,e.path,r.id AS root_id,r.remote_id AS root_remote_id,r.kind`;
+  to_char(e.observed_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS observed_at,
+  e.paragraphs,e.event,e.path,r.id AS root_id,r.remote_id AS root_remote_id,r.kind`;
 const eligible = `FROM office_learning_evidence e JOIN office_learning_roots r ON r.id=e.root_id
   JOIN office_learning_grants g USING (owner_id,purpose)
   WHERE r.owner_id=$1 AND g.status='connected' AND g.revision=e.grant_revision
@@ -75,7 +78,7 @@ function toEvidence(row: StoredEvidence): OfficeEvidence {
     permissionVersion: row.permission_version,
     title: row.title,
     url: row.url,
-    observedAt: row.observed_at.toISOString(),
+    observedAt: row.observed_at,
     modifiedAt: row.modified_at?.toISOString() ?? null,
     paragraphs: row.paragraphs,
     ...(row.event ? { event: row.event } : {}),
@@ -285,11 +288,23 @@ export function evidence(
       return await withTransaction(pool, async (client) =>
         (await readViewerAccess(client, ownerId, null)) ? 'eligible' : 'ineligible',
       );
-    } catch (error) {
+    } catch (failure) {
+      let error = failure;
+      if (error instanceof FeishuError && beforeRequest) {
+        // A guard change during an in-flight request takes precedence over
+        // the upstream result, including an upstream failure.
+        try {
+          await beforeRequest();
+        } catch (rechecked) {
+          error = rechecked;
+        }
+      }
       signal?.throwIfAborted();
       if (error instanceof BackgroundPausedError) throw error;
-      if (error instanceof FeishuError) await beforeRequest?.();
-      else if (beforeRequest && !(error instanceof LocalAccessChanged)) throw error;
+      // Only classification of an explicit authorization withdrawal belongs
+      // to the owning worker. Other errors make the evidence unverifiable.
+      if (beforeRequest && error instanceof ApplicationError && error.errorCode === 'FORBIDDEN')
+        throw error;
       if (readOnly && error instanceof FeishuError && error.reason === 'reconnect')
         return 'unavailable';
       if (

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ChevronDown } from 'lucide-react';
 import type { ActivityEntry, Oversight } from '@along/contracts';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { Button } from '@lorelum/lumen-ui/components/button';
@@ -10,10 +11,18 @@ import type { ActivityFilter } from '../viewmodel/presentation';
 
 const filters = Object.keys(categories) as ActivityFilter[];
 const timeClass = 'type-label-sm text-muted-foreground tabular-nums';
+const recordLinkClass =
+  'inline-flex min-h-8 items-center rounded-control underline decoration-separator underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring max-lg:min-h-11';
+// Only a canonical draft attachment may bypass the workspace navigation allowlist.
+const draftPath =
+  /^\/api\/v1\/proactive-service\/matters\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/drafts\/([1-9][0-9]{0,9})$/;
 
 function TimelineRecord({ entry }: { entry: ActivityEntry }) {
   const masked = entry.status === 'revoked' || entry.status === 'unverifiable';
-  const href = !masked && entry.href ? safeReturnTo(entry.href) : null;
+  const target = masked ? null : entry.href;
+  const draft = target && draftPath.exec(target);
+  const downloadHref = draft && Number(draft[1]) <= 2_147_483_647 ? draft[0] : null;
+  const href = target && !downloadHref ? safeReturnTo(target) : null;
   return (
     <div className="px-4 py-3">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
@@ -26,12 +35,12 @@ function TimelineRecord({ entry }: { entry: ActivityEntry }) {
         </time>
       </div>
       <p className="type-title-sm mt-1">
-        {href && href !== '/' ? (
-          <Link
-            href={href}
-            prefetch={false}
-            className="inline-flex min-h-8 items-center rounded-control underline decoration-separator underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-          >
+        {downloadHref ? (
+          <a href={downloadHref} download className={recordLinkClass}>
+            {entry.label}
+          </a>
+        ) : href && href !== '/' ? (
+          <Link href={href} prefetch={false} className={recordLinkClass}>
             {entry.label}
           </Link>
         ) : (
@@ -50,17 +59,23 @@ function QuietRun({ entries }: { entries: ActivityEntry[] }) {
   if (entries.length === 1) return <TimelineRecord entry={first} />;
   const last = entries[entries.length - 1]!;
   return (
-    <details>
-      <summary className="min-h-11 cursor-pointer rounded-control px-4 py-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
-        <span className="type-title-sm">静默巡检 · 连续 {entries.length} 次核对</span>
-        <Badge variant="glass" className="ml-2">
-          已核对，无需打扰
-        </Badge>
-        <span className={`mt-1 block ${timeClass}`}>
-          <time dateTime={last.recordedAt}>{utcTime(last.recordedAt)}</time>
-          {' – '}
-          <time dateTime={first.recordedAt}>{utcTime(first.recordedAt)}</time>
+    <details className="along-disclosure group">
+      <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-control px-4 py-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+        <span className="min-w-0">
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="type-title-sm">静默巡检 · 连续 {entries.length} 次核对</span>
+            <Badge variant="glass">已核对，无需打扰</Badge>
+          </span>
+          <span className={`mt-1 block ${timeClass}`}>
+            <time dateTime={last.recordedAt}>{utcTime(last.recordedAt)}</time>
+            {' – '}
+            <time dateTime={first.recordedAt}>{utcTime(first.recordedAt)}</time>
+          </span>
         </span>
+        <ChevronDown
+          className="size-4 shrink-0 text-muted-foreground group-open:rotate-180 motion-safe:transition-transform"
+          aria-hidden="true"
+        />
       </summary>
       <ol className="divide-y divide-separator border-t border-separator pl-4">
         {entries.map((entry) => (
@@ -95,7 +110,7 @@ export function ActivityTimeline({ timeline }: { timeline: Oversight['timeline']
             color="default"
             variant={filter === key ? 'glass' : 'clear'}
             aria-pressed={filter === key}
-            className="max-lg:min-h-11"
+            className="min-h-11"
             onClick={() => setFilter(key)}
           >
             {categories[key]}

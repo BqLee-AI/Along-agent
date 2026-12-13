@@ -280,7 +280,7 @@ export interface StoredEvidence {
   title: string;
   url: string | null;
   modified_at: Date | null;
-  observed_at: Date;
+  observed_at: string;
   paragraphs: Paragraph[];
   event: OfficeEvent | null;
   path: string[];

@@ -58,11 +58,16 @@ export async function requireBackgroundRunning(
 export async function isBackgroundOpportunitySkipped(
   client: QueryClient,
   ownerId: string,
-  eligibleAt: Date | string,
+  eligibleAt: Date | string | readonly (Date | string)[],
 ): Promise<boolean> {
+  // With multiple independent triggers, any one after the cutoff can admit the
+  // effect. Compare in PostgreSQL to retain the precision of stored timestamps.
+  const beforeResume = Array.isArray(eligibleAt)
+    ? `coalesce(resumed_at, paused_until) >= ALL($2::timestamptz[])`
+    : `$2::timestamptz <= coalesce(resumed_at, paused_until)`;
   const { rowCount } = await client.query(
     `SELECT 1 FROM account_background_pauses WHERE owner_id=$1
-     AND ((${active}) OR $2::timestamptz <= coalesce(resumed_at, paused_until))`,
+     AND ((${active}) OR ${beforeResume})`,
     [ownerId, eligibleAt],
   );
   return rowCount === 1;

@@ -30,6 +30,7 @@ export async function ReminderActivityScreen({ query }: { query: PageQuery }) {
         <Button
           variant="clear"
           color="default"
+          role="link"
           nativeButton={false}
           render={<Link href="/activity" prefetch={false} />}
         >

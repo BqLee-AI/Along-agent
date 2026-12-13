@@ -540,6 +540,7 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
     expect(await readSharedMemory(db.pool, query, office)).toEqual({
       status: 'partial',
       entries: [],
+      revisionTimes: [],
     });
     const independent = {
       ...evidence,
@@ -617,6 +618,7 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
     expect(await readSharedMemory(db.pool, query, office)).toEqual({
       status: 'available',
       entries: [],
+      revisionTimes: [],
     });
     await expect(verifySharedMemory(db.pool, selection, office)).rejects.toMatchObject({
       errorCode: 'STATE_CONFLICT',

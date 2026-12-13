@@ -6,7 +6,9 @@ import { ApiReadError } from '@/shared/http/client';
 import type { ApiResult } from '@/shared/http/result';
 import { readOversight, writeBackgroundPause } from '../model/oversight';
 
-type PauseFailure = { action: BackgroundPauseAction; message: string };
+type PauseFailure =
+  | { kind: 'rejected'; accountTimezoneRequired: boolean; message: string }
+  | { kind: 'unknown'; message: string };
 type OversightRequest = 'read' | 'write' | null;
 const timedPauseRefreshMs = 15_000;
 
@@ -45,12 +47,13 @@ export function useOversight(initial: ApiResult<Oversight>): OversightViewModel 
       }
     } catch (error) {
       if (current.current === controller) {
+        const apiFailure = error instanceof ApiReadError ? error : null;
         setResult({
           ok: false,
-          status: error instanceof ApiReadError ? error.status : 0,
-          code: null,
-          requestId: null,
-          message: '暂时无法确认最新的行迹与边界。',
+          status: apiFailure?.status ?? 0,
+          code: apiFailure?.code ?? null,
+          requestId: apiFailure?.requestId ?? null,
+          message: apiFailure?.publicMessage ?? '暂时无法确认最新的行迹与边界。',
         });
       }
     } finally {
@@ -76,11 +79,25 @@ export function useOversight(initial: ApiResult<Oversight>): OversightViewModel 
       }
     } catch (error) {
       if (current.current === controller) {
-        const message = error instanceof ApiReadError ? error.publicMessage : '';
-        setFailure({
-          action,
-          message: `${message ? `${message} ` : ''}未能确认操作结果。请重新读取状态，或明确重试。`,
-        });
+        const apiFailure = error instanceof ApiReadError ? error : null;
+        if (apiFailure?.status === 422) {
+          const details = apiFailure.details;
+          setFailure({
+            kind: 'rejected',
+            message: apiFailure.publicMessage,
+            accountTimezoneRequired:
+              apiFailure.code === 'UNKNOWN_TIMEZONE' &&
+              details !== null &&
+              typeof details === 'object' &&
+              'reason' in details &&
+              details.reason === 'ACCOUNT_TIMEZONE_REQUIRED',
+          });
+        } else {
+          setFailure({
+            kind: 'unknown',
+            message: `${apiFailure ? `${apiFailure.publicMessage} ` : ''}未能确认操作结果。请重新读取状态。`,
+          });
+        }
       }
     } finally {
       if (current.current === controller) {
@@ -92,7 +109,7 @@ export function useOversight(initial: ApiResult<Oversight>): OversightViewModel 
 
   const timedPause = result.ok && result.data.pause.paused && result.data.pause.until !== null;
   useEffect(() => {
-    if (!timedPause || request || failure) return;
+    if (!timedPause || request || failure?.kind === 'unknown') return;
     // The API alone determines whether the recorded deadline has passed.
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void refresh();

@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { Elysia } from 'elysia';
+import { forbidden } from '../../src/platform/errors.js';
 import { withTransaction } from '../../src/db/transaction.js';
 import { createAccess } from '../../src/http/access.js';
 import { createErrorHandler } from '../../src/http/errors.js';
@@ -292,7 +293,27 @@ run(
         { id: 'b2', text: 'Owner 1' },
       ]);
       expect(first?.url).toBe(docUrl);
+      const {
+        rows: [observation],
+      } = await pool.query<{ observed_at: string }>(
+        `SELECT to_char(e.observed_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS observed_at
+         FROM office_learning_evidence e JOIN office_learning_roots r ON r.id=e.root_id
+         WHERE r.owner_id=$1 AND e.source_id=$2`,
+        [owner.userId, first!.sourceId],
+      );
+      expect(first?.observedAt).toBe(observation!.observed_at);
       expect(await worker.readEvidence(owner.userId, first!)).toEqual(first);
+      expect(
+        await worker.verifyEvidence(owner.userId, first!, undefined, async () => {
+          throw new Error('unexpected admission failure');
+        }),
+      ).toBe('unavailable');
+      const withdrawn = forbidden('fixture authorization withdrawn');
+      await expect(
+        worker.verifyEvidence(owner.userId, first!, undefined, async () => {
+          throw withdrawn;
+        }),
+      ).rejects.toBe(withdrawn);
       expect(await service.listEvidence(other.userId)).toEqual([]);
       expect(await service.verifyEvidence(other.userId, first!)).toBe('ineligible');
       expect(await worker.readEvidence(other.userId, first!)).toBeNull();

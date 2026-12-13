@@ -402,15 +402,16 @@ withDatabase('proactive service', () => {
     });
   }
 
-  it('blocks queued proactive reads and models for the paused owner but runs a positive control', async () => {
+  it('serves a healthy assessment behind two paused owners in one tick', async () => {
     const paused = await seedShipment();
+    const alsoPaused = await seedShipment();
     const healthy = await seedShipment();
     const calls: string[] = [];
-    let pausedReads = 0;
+    const reads: string[] = [];
     const office: NonNullable<typeof paused.office> = {
       ...paused.office!,
       async readSourceStamp(ownerId, kind) {
-        if (ownerId === paused.actor.ownerId) pausedReads++;
+        reads.push(ownerId);
         return (ownerId === paused.actor.ownerId ? paused : healthy).office!.readSourceStamp(
           ownerId,
           kind,
@@ -446,17 +447,26 @@ withDatabase('proactive service', () => {
       return shipmentDecision(ownerId === paused.actor.ownerId ? paused : healthy);
     };
     await paused.start(infer);
+    await alsoPaused.start(infer);
     await healthy.start(infer);
-    await pause(paused.actor.ownerId);
+    for (const ownerId of [paused.actor.ownerId, alsoPaused.actor.ownerId]) {
+      await db.pool.query(
+        `UPDATE proactive_service_settings SET probe_at=clock_timestamp()-interval '1 second'
+         WHERE owner_id=$1`,
+        [ownerId],
+      );
+      await pause(ownerId);
+    }
     const auth = authorization(db.pool, office, async (_client, ownerId) =>
       ownerId === paused.actor.ownerId ? paused.provider : healthy.provider,
     );
 
     await runAssessmentTick({ pool: db.pool, office, auth, infer });
 
-    expect(pausedReads).toBe(0);
+    expect(new Set(reads)).toEqual(new Set([healthy.actor.ownerId]));
     expect(calls).toEqual([healthy.actor.ownerId]);
     expect(await paused.readMatters()).toEqual([]);
+    expect(await alsoPaused.readMatters()).toEqual([]);
     expect(await healthy.readMatters()).toHaveLength(1);
   });
 
@@ -557,11 +567,94 @@ withDatabase('proactive service', () => {
     key = 'new-notice';
     fixture.sources.documents = [
       fixture.doc,
-      { ...fixture.doc, sourceId: 'new-packing', version: 'v2', title: '新的封箱材料' },
+      {
+        ...fixture.doc,
+        sourceId: 'new-packing',
+        version: 'v2',
+        title: '新的封箱材料',
+        observedAt: new Date().toISOString(),
+      },
     ];
     await fixture.wake();
     await service.tick();
     expect(calls).toBe(2);
+    expect(fixture.deliveries).toHaveLength(1);
+  });
+
+  it('announces only the new document alongside a missed review after resuming without a tick', async () => {
+    const fixture = await seedShipment();
+    const service = await fixture.start(async (_pool, { material }) => {
+      const { sources } = JSON.parse(material) as { sources: Array<{ title: string }> };
+      const {
+        decisions: [decision],
+      } = JSON.parse(shipmentDecision(fixture));
+      return JSON.stringify({
+        decisions: sources.flatMap(({ title }, source) => {
+          const grounded = { ...decision, anchor: source, citations: [{ source, paragraph: 0 }] };
+          if (title === fixture.doc.title)
+            return [
+              {
+                ...grounded,
+                action: fixture.sources.documents.length === 1 ? 'watch' : 'prepare',
+              },
+            ];
+          if (title === '新的封箱材料') return [{ ...grounded, key: 'new-material', title }];
+          return [];
+        }),
+      });
+    });
+    await service.tick();
+    expect(await fixture.readMatters()).toMatchObject([{ conversation_id: null }]);
+
+    const ownerId = fixture.actor.ownerId;
+    await pause(ownerId);
+    await db.pool.query(
+      `UPDATE proactive_matters SET review_at=clock_timestamp()-interval '1 second'
+       WHERE owner_id=$1`,
+      [ownerId],
+    );
+    await db.pool.query(
+      `UPDATE proactive_service_settings SET probe_at=clock_timestamp()-interval '1 second'
+       WHERE owner_id=$1`,
+      [ownerId],
+    );
+    // No cleanup tick runs while paused. The new revision is observed after resume.
+    const {
+      rows: [resumed],
+    } = await db.pool.query<{ observed_at: string }>(
+      `UPDATE account_background_pauses SET resumed_at=clock_timestamp(),updated_at=clock_timestamp()
+       WHERE owner_id=$1 RETURNING
+       to_char((resumed_at+interval '1 microsecond') AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS observed_at`,
+      [ownerId],
+    );
+    fixture.sources.documents.push({
+      ...fixture.doc,
+      sourceId: 'new-packing',
+      title: '新的封箱材料',
+      observedAt: resumed!.observed_at,
+    });
+
+    await service.tick();
+
+    expect(fixture.deliveries).toHaveLength(1);
+    const { rows } = await db.pool.query(
+      `SELECT m.matter_key,m.status,m.visibility,d.status AS delivery
+       FROM proactive_matters m LEFT JOIN proactive_deliveries d ON (d.owner_id,d.matter_id)=(m.owner_id,m.id)
+       WHERE m.owner_id=$1 ORDER BY m.matter_key`,
+      [ownerId],
+    );
+    expect(rows).toEqual([
+      { matter_key: 'new-material', status: 'open', visibility: 'timely', delivery: 'unknown' },
+      { matter_key: 'oversight-shipment', status: 'open', visibility: 'silent', delivery: null },
+    ]);
+
+    await db.pool.query(
+      `UPDATE proactive_matters SET review_at=clock_timestamp()
+       WHERE owner_id=$1 AND matter_key='oversight-shipment'`,
+      [ownerId],
+    );
+    await fixture.wake();
+    await service.tick();
     expect(fixture.deliveries).toHaveLength(1);
   });
 

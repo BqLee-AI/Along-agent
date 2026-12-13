@@ -85,6 +85,50 @@ describe('account proxy security and response boundaries', () => {
       globalThis.fetch = original;
     }
   });
+  it.each([
+    ['GET', GET, ['v1', 'oversight'], 200, undefined],
+    ['POST', POST, ['v1', 'oversight', 'background-pause'], 422, '{"action":"until-tomorrow"}'],
+  ] as const)(
+    'forces no-store on the oversight %s response',
+    async (method, handler, path, status, body) => {
+      const original = globalThis.fetch;
+      const publicResponse = JSON.stringify({ request_id: 'oversight-test', data: null });
+      globalThis.fetch = (async (url, init) => {
+        expect(new URL(String(url)).pathname).toBe(`/api/${path.join('/')}`);
+        expect(init?.method).toBe(method);
+        expect(init?.cache).toBe('no-store');
+        const headers = new Headers(init?.headers);
+        expect(headers.get('cookie')).toBe('session=current');
+        if (body !== undefined) {
+          expect(headers.get('x-csrf-token')).toBe('csrf');
+          expect(await new Response(init?.body).text()).toBe(body);
+        } else {
+          expect(init?.body).toBeUndefined();
+        }
+        return new Response(publicResponse, {
+          status,
+          headers: { 'cache-control': 'public, max-age=60', 'x-request-id': 'oversight-test' },
+        });
+      }) as typeof fetch;
+      try {
+        const response = await handler(
+          new Request(`http://web.test/api/${path.join('/')}`, {
+            method,
+            headers: { cookie: 'session=current', 'x-csrf-token': 'csrf' },
+            body,
+          }) as NextRequest,
+          { params: Promise.resolve({ path: [...path] }) },
+        );
+        expect(response.status).toBe(status);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        expect(response.headers.get('x-request-id')).toBe('oversight-test');
+        expect(await response.text()).toBe(publicResponse);
+      } finally {
+        globalThis.fetch = original;
+      }
+    },
+  );
+
   it('forwards search budget updates with the session and CSRF token and forces no-store', async () => {
     const original = globalThis.fetch;
     const body = '{"personalDailyLimit":12,"freeDailyCalls":50,"paidDailyBudgetFen":123}';

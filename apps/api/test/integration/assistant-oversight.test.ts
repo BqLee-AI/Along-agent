@@ -3,6 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { BackgroundPauseStateSchema, EnvelopeSchema } from '@along/contracts';
 import { createApp, type App } from '../../src/http/app.js';
 import type { SeededSession } from '../../src/features/identity/session/seed.js';
+import { conversationMemorySources } from '../../src/features/conversations/public.js';
+import { createMemoryService } from '../../src/features/memory/public.js';
+import {
+  addModel,
+  createProvider,
+  updateProvider,
+} from '../../src/features/model-providers/public.js';
+import { createProactiveService } from '../../src/features/proactive-service/public.js';
 import {
   createIntegrationDatabase,
   databaseUrl,
@@ -115,13 +123,95 @@ const origin = process.env.APP_ORIGIN ?? 'http://localhost:3000';
     localRequest.setUTCDate(localRequest.getUTCDate() + 1);
     expect(pause.until).toBe(localRequest.toISOString());
     await db.pool.query('UPDATE users SET timezone_id=NULL WHERE id=$1', [owner.userId]);
-    expect(await request(owner, { action: 'until-tomorrow' })).toMatchObject({ status: 400 });
+    expect(await request(owner, { action: 'until-tomorrow' })).toMatchObject({
+      status: 422,
+      error: {
+        code: 'UNKNOWN_TIMEZONE',
+        message: '请先在账户设置中保存时区，再使用「暂停到明天」。',
+        details: { reason: 'ACCOUNT_TIMEZONE_REQUIRED' },
+      },
+    });
     expect(await request(owner)).toMatchObject({ data: { pause: result.data } });
+  });
+
+  test('keeps recent quiet checks after a grant is withdrawn and bounds their history', async () => {
+    const owner = await seedAdmittedSession(db.pool);
+    const oldConsent = randomUUID();
+    const recent = randomUUID();
+    const olderInSameHour = randomUUID();
+    const outsideWindow = randomUUID();
+    await db.pool.query(
+      `INSERT INTO proactive_service_settings(owner_id,enabled,policy) VALUES ($1,false,'{}')`,
+      [owner.userId],
+    );
+    await db.pool.query(
+      `INSERT INTO proactive_assessments(owner_id,id,consent_id,outcome,recorded_at)
+       VALUES ($1,$2,$5,'quiet',date_trunc('hour',now())-interval '1 hour'+interval '2 minutes'),
+              ($1,$3,$5,'quiet',date_trunc('hour',now())-interval '1 hour'+interval '1 minute'),
+              ($1,$4,$5,'quiet',now()-interval '8 days')`,
+      [owner.userId, recent, olderInSameHour, outsideWindow, oldConsent],
+    );
+    expect(await request(owner)).toMatchObject({
+      status: 200,
+      data: {
+        timeline: {
+          entries: [{ id: `proactive:assessment:${recent}`, category: 'quiet', status: 'checked' }],
+        },
+      },
+    });
+  });
+
+  test('distinguishes an unavailable prior model authorization from no background authorization', async () => {
+    const owner = await seedAdmittedSession(db.pool);
+    const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+    const proactive = createProactiveService(db.pool);
+    async function expectModelStates(state: string) {
+      const response = await request(owner);
+      expect(response.status).toBe(200);
+      expect(response.data).toMatchObject({
+        boundaries: {
+          items: expect.arrayContaining([
+            expect.objectContaining({ id: 'memory-model', state }),
+            expect.objectContaining({ id: 'proactive-model', state }),
+          ]),
+        },
+      });
+    }
+    await expectModelStates('未授权后台模型');
+    const { id: provider_id } = await createProvider(db.pool, owner.userId, 'Approved model');
+    await updateProvider(db.pool, owner.userId, provider_id, {
+      base_url: 'https://provider.example.test/v1',
+    });
+    await addModel(db.pool, owner.userId, provider_id, 'test');
+    const { binding } = await memory.account.saveSettings(owner.userId, {
+      expectedRevision: 0,
+      chat: true,
+      office: false,
+      model: { provider_id, model_id: 'test' },
+    });
+    await proactive.saveSettings(
+      { ownerId: owner.userId, sessionId: owner.sessionId },
+      {
+        destination: binding,
+        policy: {
+          enabled: true,
+          document: false,
+          calendar: false,
+          memory: true,
+          draft: false,
+          channel: 'along',
+          ordinary: 'timely',
+        },
+      },
+    );
+    await expectModelStates('Approved model · test · https://provider.example.test');
+    await updateProvider(db.pool, owner.userId, provider_id, { enabled: false });
+    await expectModelStates('原出站授权已不可用');
   });
 
   test('does not present a failed projection as empty or disclose a response after mid-read revocation', async () => {
     const owner = await seedAdmittedSession(db.pool);
-    const recordedAt = new Date().toISOString();
+    const recordedAt = '2026-12-13T00:00:00.500Z';
     const entered = Promise.withResolvers<void>();
     const gated = Promise.withResolvers<void>();
     let revoke = false;
@@ -150,6 +240,13 @@ const origin = process.env.APP_ORIGIN ?? 'http://localhost:3000';
                 status: 'checked',
                 label: '已核对',
               },
+              {
+                id: 'fixture:earlier',
+                recordedAt: '2026-12-13T00:00:00Z',
+                category: 'quiet',
+                status: 'checked',
+                label: '先前已核对',
+              },
             ];
           },
         },
@@ -157,7 +254,12 @@ const origin = process.env.APP_ORIGIN ?? 'http://localhost:3000';
     });
     expect(await request(owner)).toMatchObject({
       status: 200,
-      data: { timeline: { unavailable: ['读取失败的来源'], entries: [{ label: '已核对' }] } },
+      data: {
+        timeline: {
+          unavailable: ['读取失败的来源'],
+          entries: [{ label: '已核对' }, { label: '先前已核对' }],
+        },
+      },
     });
     revoke = true;
     const pending = request(owner);

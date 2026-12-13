@@ -2,7 +2,7 @@
 
 import { use } from 'react';
 import Link from '@/shell/view/workspace-link';
-import { CalendarDays, History, RefreshCw } from 'lucide-react';
+import { CalendarDays, RefreshCw } from 'lucide-react';
 import { Alert } from '@lorelum/lumen-ui/components/alert';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { SectionIcon } from '@/shared/ui/workspace-icons';
@@ -47,10 +47,6 @@ export function BriefSections({ workspace }: { workspace: TodayWorkspace }) {
             <Link href={workspace.refreshHref} className={linkClass}>
               <RefreshCw className="size-4" aria-hidden="true" />
               刷新
-            </Link>
-            <Link href="/activity" prefetch={false} className={linkClass}>
-              <History className="size-4" aria-hidden="true" />
-              活动记录
             </Link>
           </nav>
         </div>
@@ -127,7 +123,7 @@ export function BriefSections({ workspace }: { workspace: TodayWorkspace }) {
           )}
         </section>
       ))}
-      <Link href="/activity" prefetch={false} className={linkClass}>
+      <Link href="/activity?view=reminders" prefetch={false} className={linkClass}>
         已记录触发 <span className="font-semibold tabular-nums">{brief.summary.fired_count}</span>
       </Link>
     </div>

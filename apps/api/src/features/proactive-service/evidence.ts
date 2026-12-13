@@ -6,18 +6,23 @@ export const dateLeads = [48 * hour, 6 * hour, hour, 0];
 export const discoveryBatch = 16;
 const verificationBudget = 30_000;
 
-export function futureCalendarAt(evidence: OfficeEvidence[], at: Date) {
-  const now = +at;
+export function calendarCheckpoints(evidence: OfficeEvidence[], now: Date, pending: Date | null) {
+  const through = +now;
+  const since = pending ? +pending : Infinity;
+  const due = new Map<string, Date>();
   let next = Infinity;
   for (const row of evidence) {
     if (!row.event) continue;
     const start = Date.parse(row.event.startsAt);
+    let latest = -Infinity;
     for (const lead of dateLeads) {
       const at = start - lead;
-      if (at > now && at < next) next = at;
+      if (at > through && at < next) next = at;
+      if (at >= since && at <= through) latest = Math.max(latest, at);
     }
+    if (Number.isFinite(latest)) due.set(row.sourceId, new Date(latest));
   }
-  return Number.isFinite(next) ? new Date(next) : null;
+  return { next: Number.isFinite(next) ? new Date(next) : null, due };
 }
 
 export function evidenceBatch(

@@ -35,7 +35,9 @@ export async function readTimeline(
     if (result) entries.push(...result);
     else unavailable.push(projections[index]!.label);
   });
-  entries.sort((a, b) => b.recordedAt.localeCompare(a.recordedAt) || a.id.localeCompare(b.id));
+  entries.sort(
+    (a, b) => Date.parse(b.recordedAt) - Date.parse(a.recordedAt) || a.id.localeCompare(b.id),
+  );
   if (entries.length > query.limit) entries.length = query.limit;
   return { entries, unavailable };
 }

@@ -119,6 +119,8 @@ export async function readProactiveActivity(
     },
     readBinding,
   );
+  // Quiet checks are sampled hourly for one week. Keep the raw ledger and
+  // restrict the fold to the recent range covered by the activity index.
   const facts = await withTransaction(pool, async (client) => {
     await requireViewer(client, query);
     const { rows } = await client.query<Fact>(
@@ -126,6 +128,7 @@ export async function readProactiveActivity(
          SELECT DISTINCT ON (consent_id,date_trunc('hour',recorded_at,'UTC'))
            id,consent_id,recorded_at,outcome FROM proactive_assessments
          WHERE owner_id=$1 AND outcome='quiet'
+           AND recorded_at >= statement_timestamp() - interval '7 days'
          ORDER BY consent_id,date_trunc('hour',recorded_at,'UTC'),recorded_at DESC,id
        ), facts AS (
          SELECT concat('assessment:',id) AS fact_id,'assessment' AS kind,consent_id,recorded_at,
@@ -206,10 +209,12 @@ export async function readProactiveActivity(
       const allowed = current?.enabled && current.consent_id === row.consent_id;
       if (row.kind === 'assessment') {
         const outcome = row.outcome as AssessmentOutcome;
-        const [status, label] = assessments[!allowed && outcome === 'quiet' ? 'revoked' : outcome];
+        // Assessment rows contain no source detail. A later grant change
+        // cannot change the outcome that was recorded at the time.
+        const [status, label] = assessments[outcome];
         entries.push({
           ...base,
-          category: outcome === 'quiet' && allowed ? 'quiet' : 'proactive',
+          category: outcome === 'quiet' ? 'quiet' : 'proactive',
           status,
           label,
         });

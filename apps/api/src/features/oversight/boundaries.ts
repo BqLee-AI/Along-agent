@@ -27,10 +27,13 @@ async function modelItem(
   pool: Pool,
   ownerId: string,
   feature: BoundaryItem,
+  enabled: boolean,
   binding: AccountInferenceBinding | null,
 ): Promise<BoundaryItem> {
-  if (!binding) return { ...feature, state: '未授权后台模型' };
-  const destination = await readBackgroundModelDestination(pool, ownerId, binding);
+  // An enabled scope had an approved destination. Its current binding may be
+  // absent after revocation, model removal, or a change of approved version.
+  if (!enabled) return { ...feature, state: '未授权后台模型' };
+  const destination = binding && (await readBackgroundModelDestination(pool, ownerId, binding));
   return {
     ...feature,
     state: destination
@@ -135,7 +138,8 @@ export async function readBoundaries(
             state: '',
             href: memoryEntry,
           },
-          memory.learningEnabled ? memory.binding : null,
+          memory.learningEnabled,
+          memory.binding,
         ),
       ),
     proactive &&
@@ -149,7 +153,8 @@ export async function readBoundaries(
             state: '',
             href: proactiveEntry,
           },
-          proactive.enabled ? proactive.binding : null,
+          proactive.enabled,
+          proactive.binding,
         ),
       ),
   ]);

@@ -1,8 +1,8 @@
 import { normalize, utcToLocal } from '@along/time-core';
-import type { BackgroundPauseAction } from '@along/contracts';
+import { ERROR_CODES, type BackgroundPauseAction } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../../db/transaction.js';
-import { unauthorized, validationError } from '../../platform/errors.js';
+import { ApplicationError, notReady, unauthorized } from '../../platform/errors.js';
 import { lockViewerAccess, readUserPreferences } from '../identity/public.js';
 import { lockOwner } from '../model-providers/public.js';
 import { requireTimeContext, utcSecondIso, type TimeContext } from '../time/public.js';
@@ -15,10 +15,20 @@ async function tomorrowMorning(
   time: TimeContext,
 ): Promise<Date> {
   const { timezone_id: zone } = await readUserPreferences(client, ownerId);
-  if (!zone) throw validationError('请先在账户设置中保存时区，再使用「暂停至明早」。');
+  if (!zone)
+    throw new ApplicationError(
+      ERROR_CODES.UNKNOWN_TIMEZONE.code,
+      'UNKNOWN_TIMEZONE',
+      '请先在账户设置中保存时区，再使用「暂停到明天」。',
+      { reason: 'ACCOUNT_TIMEZONE_REQUIRED' },
+    );
   requireTimeContext(time);
+  const unavailable = '无法用账户时区确定明早，请选择其他暂停时长。';
   const local = utcToLocal(utcSecondIso(now), zone, time.ruleset);
-  if (local.kind !== 'ok') throw validationError('无法用账户时区确定明早，请选择其他暂停时长。');
+  if (local.kind === 'error') {
+    if (local.error === 'INVALID_UTC') throw notReady(unavailable);
+    throw new ApplicationError(ERROR_CODES[local.error].code, local.error, unavailable);
+  }
   // Advance the local calendar date before resolving the wall time against the same ruleset.
   const date = new Date(`${local.wall_time.slice(0, 10)}T00:00:00Z`);
   date.setUTCDate(date.getUTCDate() + 1);
@@ -28,7 +38,8 @@ async function tomorrowMorning(
     'first',
     time.ruleset,
   );
-  if (next.kind !== 'ok') throw validationError('无法用账户时区确定明早，请选择其他暂停时长。');
+  if (next.kind === 'error')
+    throw new ApplicationError(ERROR_CODES[next.error].code, next.error, unavailable);
   return new Date(next.fire_at_utc);
 }
 

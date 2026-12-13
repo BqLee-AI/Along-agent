@@ -76,7 +76,10 @@ export async function publishDecisions(
     snapshot: Snapshot;
     reply?: ReplyWork;
     audit?: DecisionAudit[];
-    suppressNotification: boolean;
+    notificationMissed?: (
+      decision: BoundDecision,
+      previous: Matter | undefined,
+    ) => Promise<boolean>;
   },
 ) {
   const { decisions, ordinary, interruptWhen, snapshot, reply } = input;
@@ -91,7 +94,8 @@ export async function publishDecisions(
     ordinary !== settings.policy.ordinary || interruptWhen !== settings.policy.interruptWhen;
   if (!reply && decisions.length && decisions.every(({ decision }) => decision.action === 'stop'))
     throw stateConflict('停止需要本人回复。');
-  for (const { decision, citations, anchor, key, botId: selectedBotId, target } of decisions) {
+  for (const bound of decisions) {
+    const { decision, citations, anchor, key, botId: selectedBotId, target } = bound;
     const audit = input.audit && {
       action: decision.action,
       delivery: decision.delivery,
@@ -233,7 +237,8 @@ export async function publishDecisions(
     // missed so another pass over the same evidence cannot notify for it.
     const missed =
       selected.visibility !== 'silent' &&
-      (input.suppressNotification || previous?.result.missedBasis === effectBasis);
+      (previous?.result.missedBasis === effectBasis ||
+        (await input.notificationMissed?.(bound, previous)) === true);
     if (missed) {
       selected.visibility =
         previous?.result.effectBasis === effectBasis ? previous.visibility : 'silent';

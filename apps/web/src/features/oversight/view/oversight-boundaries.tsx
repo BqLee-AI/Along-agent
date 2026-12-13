@@ -15,7 +15,7 @@ function TodayUsage({ usage }: { usage: BackgroundUsage | null }) {
       </h2>
       {usage ? (
         <div className="along-workspace-card space-y-3 px-4 py-3">
-          <dl className="grid gap-3 sm:grid-cols-2">
+          <dl className="grid gap-3 @sm/workspace:grid-cols-2">
             <div>
               <dt className="type-label-sm text-muted-foreground">后台实际调用</dt>
               <dd className="type-title-sm tabular-nums">
@@ -52,6 +52,7 @@ function TodayUsage({ usage }: { usage: BackgroundUsage | null }) {
 }
 
 export function OversightBoundaries({ boundaries }: { boundaries: Oversight['boundaries'] }) {
+  const unavailable = boundaries.unavailable.filter((source) => source !== '后台用量');
   return (
     <>
       <section aria-labelledby="activity-boundaries-title" className="space-y-3">
@@ -63,21 +64,16 @@ export function OversightBoundaries({ boundaries }: { boundaries: Oversight['bou
             连接、学习和模型出站是不同的权限。去对应设置收窄范围或撤销授权。
           </p>
         </header>
-        {boundaries.unavailable.length > 0 && (
-          <ErrorNotice
-            message={`以下边界或用量暂不可读取：${boundaries.unavailable.join('、')}。`}
-          />
+        {unavailable.length > 0 && (
+          <ErrorNotice message={`以下边界暂不可读取：${unavailable.join('、')}。`} />
         )}
         {boundaries.items.length > 0 ? (
           <ul className="along-workspace-card divide-y divide-separator">
             {boundaries.items.map(({ id, label, state, href }) => {
               const destination = safeReturnTo(href);
               return (
-                <li
-                  key={id}
-                  className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3"
-                >
-                  <div className="min-w-0">
+                <li key={id} className="flex items-center gap-4 px-4 py-3">
+                  <div className="min-w-0 flex-1">
                     <h3 className="type-title-sm">{label}</h3>
                     <p className="type-body-sm text-muted-foreground">{state}</p>
                   </div>
@@ -86,7 +82,7 @@ export function OversightBoundaries({ boundaries }: { boundaries: Oversight['bou
                       href={destination}
                       prefetch={false}
                       aria-label={`管理${label}`}
-                      className="type-label-sm along-control inline-flex min-h-8 items-center rounded-control text-brand hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring max-lg:min-h-11"
+                      className="type-label-sm along-control inline-flex min-h-8 shrink-0 items-center rounded-control text-brand hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring max-lg:min-h-11"
                     >
                       管理
                     </Link>
@@ -96,7 +92,7 @@ export function OversightBoundaries({ boundaries }: { boundaries: Oversight['bou
             })}
           </ul>
         ) : (
-          boundaries.unavailable.length === 0 && (
+          unavailable.length === 0 && (
             <p className="along-workspace-card type-body-sm px-4 py-3 text-muted-foreground">
               暂无已登记的边界状态。
             </p>
