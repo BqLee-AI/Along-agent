@@ -186,6 +186,31 @@ function summary(item: WorkspaceRegistration): WorkspaceSummary {
       : { output_directories: [...item.output_directories] }),
   };
 }
+/** Count only current, owner-scoped registrations whose root is still accessible. */
+export async function readWorkspaceBoundary(ownerId: string): Promise<{
+  available: number;
+  unverifiable: boolean;
+}> {
+  let available = 0;
+  let unverifiable = registryReport.state === 'invalid' || registryReport.state === 'unreadable';
+  for (const item of registry.values()) {
+    if (item.owner_id !== ownerId) continue;
+    try {
+      await checkedDirectory(item.root);
+      const current = workspaceIdentity(await lstat(item.root, { bigint: true }));
+      if (current === item.root_identity && registry.get(item.workspace_id) === item) available++;
+      else unverifiable = true;
+    } catch (error) {
+      // A changed/missing directory is not a usable registration. Do not disclose
+      // the host path or register anything from this read.
+      if (!(error instanceof WorkspaceDeniedError) && !(error instanceof Error && 'code' in error))
+        throw error;
+      unverifiable = true;
+    }
+  }
+  return { available, unverifiable };
+}
+
 export function listWorkspaces(ownerId: string): WorkspaceSummary[] {
   return [...registry.values()].filter((v) => v.owner_id === ownerId).map(summary);
 }

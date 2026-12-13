@@ -27,13 +27,22 @@ export async function ReminderActivityScreen({ query }: { query: PageQuery }) {
         >
           提醒任务
         </Button>
+        <Button
+          variant="clear"
+          color="default"
+          role="link"
+          nativeButton={false}
+          render={<Link href="/activity" prefetch={false} />}
+        >
+          行迹与边界
+        </Button>
         {selectedId ? (
           <Button
             variant="clear"
             color="default"
             role="link"
             nativeButton={false}
-            render={<Link href="/activity" />}
+            render={<Link href="/activity?view=reminders" prefetch={false} />}
           >
             清除任务选择
           </Button>

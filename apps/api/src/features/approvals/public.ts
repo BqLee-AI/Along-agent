@@ -19,6 +19,7 @@ export { confirmApproval, rejectApproval } from './reminder/confirm.js';
 export type { ConfirmResult, RejectResult } from './reminder/confirm.js';
 export { getApprovalDetail, listApprovalsForOwner } from './reminder/service.js';
 export { reviseApproval } from './reminder/revise.js';
+export { readApprovalActivity } from './activity.js';
 export { listHistoricalOwners } from './owner-history.js';
 export {
   getDocumentApproval,

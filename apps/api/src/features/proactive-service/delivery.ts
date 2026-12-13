@@ -1,7 +1,10 @@
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../../db/transaction.js';
 import { ApplicationError } from '../../platform/errors.js';
 import { lockActiveWechatBinding, sendWechat } from '../news-briefings/public.js';
+import { isActiveOwner } from '../identity/public.js';
+import { lockOwner } from '../model-providers/public.js';
+import { BackgroundPausedError, isBackgroundOpportunitySkipped } from '../oversight/public.js';
 import type { DeliveryStatus, Matter } from './model.js';
 import type { Authorization } from './store.js';
 
@@ -9,6 +12,7 @@ type Pending = Matter & {
   delivery_revision: number;
   binding_id: string;
   settings_revision: number;
+  eligible_at: string;
 };
 const denied = (error: unknown) =>
   error instanceof ApplicationError &&
@@ -16,6 +20,10 @@ const denied = (error: unknown) =>
 
 async function deliver(pool: Pool, auth: Authorization, item: Pending, send: typeof sendWechat) {
   const { id, owner_id: owner, binding_id: bindingId, delivery_revision: revision } = item;
+  async function gate(client: PoolClient) {
+    if (await isBackgroundOpportunitySkipped(client, owner, item.eligible_at))
+      throw new BackgroundPausedError();
+  }
   let permit:
     | {
         credential_ciphertext: string;
@@ -28,14 +36,35 @@ async function deliver(pool: Pool, auth: Authorization, item: Pending, send: typ
     if (item.revision !== revision || ['resolved', 'stopped', 'watching'].includes(item.status))
       throw new ApplicationError(403, 'FORBIDDEN', 'matter no longer eligible');
     await withTransaction(pool, async (client) => {
-      const settings = await auth.local(client, owner, item.consent_id, item.result.snapshot);
+      const settings = await auth.local(
+        client,
+        owner,
+        item.consent_id,
+        item.result.snapshot,
+        undefined,
+        () => gate(client),
+      );
       if (settings.revision !== item.settings_revision || settings.wechat_binding_id !== bindingId)
         throw new ApplicationError(403, 'FORBIDDEN', 'delivery preference changed');
       await auth.localSources(client, owner, item.result.snapshot);
     });
-    await auth.live(owner, item.result.snapshot);
+    await auth.live(owner, item.result.snapshot, () =>
+      withTransaction(pool, async (client) => {
+        if (!(await isActiveOwner(client, owner, { lock: 'share' })))
+          throw new ApplicationError(403, 'FORBIDDEN', 'owner authorization revoked');
+        await lockOwner(client, owner);
+        await gate(client);
+      }),
+    );
     permit = await withTransaction(pool, async (client) => {
-      const settings = await auth.local(client, owner, item.consent_id, item.result.snapshot);
+      const settings = await auth.local(
+        client,
+        owner,
+        item.consent_id,
+        item.result.snapshot,
+        undefined,
+        () => gate(client),
+      );
       if (
         settings.policy.channel !== 'wechat' ||
         settings.wechat_binding_id !== bindingId ||
@@ -71,10 +100,11 @@ async function deliver(pool: Pool, auth: Authorization, item: Pending, send: typ
         bot_id: item.bot_id,
         conversation_id: row.conversation_id,
       })}`;
-      // Invalid local configuration must not consume a send permit.
+      // Invalid local configuration must not consume a send permit. This commit
+      // is admission to the one-shot send; pause/stop after it allow only the receipt.
       const link = new URL(path, origin).href;
       await client.query(
-        `UPDATE proactive_deliveries SET status='sending',permitted_at=clock_timestamp()
+        `UPDATE proactive_deliveries SET status='sending',permitted_at=clock_timestamp(),recorded_at=clock_timestamp()
          WHERE owner_id=$1 AND matter_id=$2 AND revision=$3`,
         [owner, id, revision],
       );
@@ -95,7 +125,13 @@ async function deliver(pool: Pool, auth: Authorization, item: Pending, send: typ
   if (permit === 'busy') return;
   if (!permit) {
     await pool.query(
-      `UPDATE proactive_deliveries SET status='skipped' WHERE owner_id=$1 AND matter_id=$2 AND revision=$3 AND status='pending'`,
+      `WITH pending AS (
+         SELECT owner_id,matter_id,revision FROM proactive_deliveries
+         WHERE owner_id=$1 AND matter_id=$2 AND revision=$3 AND status='pending'
+         FOR UPDATE SKIP LOCKED
+       )
+       UPDATE proactive_deliveries d SET status='skipped',recorded_at=clock_timestamp()
+       FROM pending p WHERE (d.owner_id,d.matter_id,d.revision)=(p.owner_id,p.matter_id,p.revision)`,
       [owner, id, revision],
     );
     return;
@@ -116,7 +152,8 @@ async function deliver(pool: Pool, auth: Authorization, item: Pending, send: typ
     status = 'unknown';
   }
   await pool.query(
-    `UPDATE proactive_deliveries SET status=$4 WHERE owner_id=$1 AND matter_id=$2 AND revision=$3 AND status='sending'`,
+    `UPDATE proactive_deliveries SET status=$4,recorded_at=clock_timestamp()
+     WHERE owner_id=$1 AND matter_id=$2 AND revision=$3 AND status='sending'`,
     [owner, id, revision, status],
   );
 }
@@ -124,10 +161,11 @@ async function deliver(pool: Pool, auth: Authorization, item: Pending, send: typ
 export async function runDeliveryTick(pool: Pool, auth: Authorization, send = sendWechat) {
   // A crashed sender may have reached the provider; consume the permit without replay.
   await pool.query(
-    `UPDATE proactive_deliveries SET status='unknown' WHERE status='sending' AND permitted_at<clock_timestamp()-interval '5 minutes'`,
+    `UPDATE proactive_deliveries SET status='unknown',recorded_at=clock_timestamp()
+     WHERE status='sending' AND permitted_at<clock_timestamp()-interval '5 minutes'`,
   );
   const { rows } = await pool.query<Pending>(
-    `SELECT m.*,d.binding_id,d.revision AS delivery_revision,d.settings_revision FROM proactive_deliveries d
+    `SELECT m.*,d.binding_id,d.revision AS delivery_revision,d.settings_revision,d.eligible_at::text FROM proactive_deliveries d
      JOIN proactive_matters m ON (m.owner_id,m.id)=(d.owner_id,d.matter_id) WHERE d.status='pending' AND d.retry_at<=clock_timestamp()
      ORDER BY m.changed_at,d.owner_id,d.matter_id,d.revision LIMIT 4`,
   );

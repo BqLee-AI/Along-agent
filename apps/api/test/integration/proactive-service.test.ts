@@ -2,9 +2,17 @@ import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import {
   createProactiveService,
+  readProactiveActivity,
   type ProactiveServiceOptions,
 } from '../../src/features/proactive-service/public.js';
 import type { OfficeEvidence } from '../../src/features/office-connectors/public.js';
+import { conversationMemorySources } from '../../src/features/conversations/public.js';
+import { createMemoryService } from '../../src/features/memory/public.js';
+import {
+  addModel,
+  createProvider,
+  updateProvider,
+} from '../../src/features/model-providers/public.js';
 import { runDeliveryTick } from '../../src/features/proactive-service/delivery.js';
 import { authorization } from '../../src/features/proactive-service/store.js';
 import { runAssessmentTick } from '../../src/features/proactive-service/tick.js';
@@ -357,6 +365,521 @@ withDatabase('proactive service', () => {
       provider,
     };
   }
+
+  async function pause(ownerId: string, expired = false) {
+    await db.pool.query(
+      `INSERT INTO account_background_pauses(owner_id,paused_since,paused_until,updated_at)
+       VALUES($1,clock_timestamp()-interval '1 minute',
+         CASE WHEN $2 THEN clock_timestamp()-interval '1 millisecond' END,clock_timestamp())`,
+      [ownerId, expired],
+    );
+  }
+
+  function shipmentDecision(
+    fixture: { bot: string; deadline: string },
+    draft: string | null = null,
+  ) {
+    return JSON.stringify({
+      decisions: [
+        {
+          key: 'oversight-shipment',
+          anchor: 0,
+          botId: fixture.bot,
+          action: 'prepare',
+          title: '发货材料核对',
+          whyNow: '发货日期已定',
+          summary: '请核对封箱材料',
+          delivery: 'timely',
+          affectsDeadline: true,
+          material: true,
+          deadline: fixture.deadline,
+          reviewAt: null,
+          waitingFor: null,
+          draft,
+          citations: [{ source: 0, paragraph: 0 }],
+        },
+      ],
+    });
+  }
+
+  it('serves a healthy assessment behind two paused owners in one tick', async () => {
+    const paused = await seedShipment();
+    const alsoPaused = await seedShipment();
+    const healthy = await seedShipment();
+    const calls: string[] = [];
+    const reads: string[] = [];
+    const office: NonNullable<typeof paused.office> = {
+      ...paused.office!,
+      async readSourceStamp(ownerId, kind) {
+        reads.push(ownerId);
+        return (ownerId === paused.actor.ownerId ? paused : healthy).office!.readSourceStamp(
+          ownerId,
+          kind,
+        );
+      },
+      async listEvidence(ownerId, kind) {
+        return (ownerId === paused.actor.ownerId ? paused : healthy).office!.listEvidence(
+          ownerId,
+          kind,
+        );
+      },
+      async verifyEvidence(ownerId, ref) {
+        return (ownerId === paused.actor.ownerId ? paused : healthy).office!.verifyEvidence(
+          ownerId,
+          ref,
+        );
+      },
+      async verifyLocalEvidence(client, ownerId, refs) {
+        return (ownerId === paused.actor.ownerId ? paused : healthy).office!.verifyLocalEvidence(
+          client,
+          ownerId,
+          refs,
+        );
+      },
+      async verifyLocalSourceStamps(client, ownerId, expected) {
+        return (
+          ownerId === paused.actor.ownerId ? paused : healthy
+        ).office!.verifyLocalSourceStamps(client, ownerId, expected);
+      },
+    };
+    const infer: NonNullable<ProactiveServiceOptions['infer']> = async (_pool, { ownerId }) => {
+      calls.push(ownerId);
+      return shipmentDecision(ownerId === paused.actor.ownerId ? paused : healthy);
+    };
+    await paused.start(infer);
+    await alsoPaused.start(infer);
+    await healthy.start(infer);
+    for (const ownerId of [paused.actor.ownerId, alsoPaused.actor.ownerId]) {
+      await db.pool.query(
+        `UPDATE proactive_service_settings SET probe_at=clock_timestamp()-interval '1 second'
+         WHERE owner_id=$1`,
+        [ownerId],
+      );
+      await pause(ownerId);
+    }
+    const auth = authorization(db.pool, office, async (_client, ownerId) =>
+      ownerId === paused.actor.ownerId ? paused.provider : healthy.provider,
+    );
+
+    await runAssessmentTick({ pool: db.pool, office, auth, infer });
+
+    expect(new Set(reads)).toEqual(new Set([healthy.actor.ownerId]));
+    expect(calls).toEqual([healthy.actor.ownerId]);
+    expect(await paused.readMatters()).toEqual([]);
+    expect(await alsoPaused.readMatters()).toEqual([]);
+    expect(await healthy.readMatters()).toHaveLength(1);
+  });
+
+  it('does not review or publish an in-flight proactive result after pause and resume', async () => {
+    const fixture = await seedShipment();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let calls = 0;
+    const infer: NonNullable<ProactiveServiceOptions['infer']> = async (_pool, input) => {
+      if (input.ownerId !== fixture.actor.ownerId) return '{"decisions":[]}';
+      calls++;
+      const { drafts } = JSON.parse(input.material);
+      if (drafts) return JSON.stringify({ verified: [drafts[0].index] });
+      started.resolve();
+      await release.promise;
+      return shipmentDecision(fixture, '核对收件地点。');
+    };
+    await fixture.start(infer);
+    const auth = authorization(db.pool, fixture.office!, async () => fixture.provider);
+    const tick = runAssessmentTick({ pool: db.pool, office: fixture.office!, auth, infer });
+    try {
+      await Promise.race([started.promise, tick]);
+      await pause(fixture.actor.ownerId);
+      await db.pool.query(
+        `UPDATE account_background_pauses SET resumed_at=clock_timestamp(),updated_at=clock_timestamp()
+         WHERE owner_id=$1`,
+        [fixture.actor.ownerId],
+      );
+    } finally {
+      release.resolve();
+      await tick;
+    }
+    expect(calls).toBe(1);
+    expect(await fixture.readMatters()).toEqual([]);
+  });
+
+  it('does not replay pending WeChat after a pause with no worker tick', async () => {
+    const fixture = await seedShipment();
+    const infer = async () => shipmentDecision(fixture);
+    const service = await fixture.start(infer);
+    const auth = authorization(db.pool, fixture.office!, async () => fixture.provider);
+    await runAssessmentTick({ pool: db.pool, office: fixture.office!, auth, infer });
+    const pending = async () =>
+      (
+        await db.pool.query('SELECT status FROM proactive_deliveries WHERE owner_id=$1', [
+          fixture.actor.ownerId,
+        ])
+      ).rows;
+    expect(await pending()).toEqual([{ status: 'pending' }]);
+
+    await pause(fixture.actor.ownerId);
+    await db.pool.query(
+      `UPDATE account_background_pauses SET resumed_at=clock_timestamp(),updated_at=clock_timestamp()
+       WHERE owner_id=$1`,
+      [fixture.actor.ownerId],
+    );
+    let sends = 0;
+    await runDeliveryTick(db.pool, auth, async () => {
+      sends++;
+      return { status: 'accepted' };
+    });
+    expect(sends).toBe(0);
+    expect(await pending()).toEqual([{ status: 'skipped' }]);
+
+    const { conversation_id } = (await fixture.readMatters())[0]!;
+    await service.feedback(fixture.actor, conversation_id!, { command: 'stop', id: randomUUID() });
+    await runDeliveryTick(db.pool, auth, async () => {
+      sends++;
+      return { status: 'accepted' };
+    });
+    expect(sends).toBe(0);
+  });
+
+  it('does not replay a missed evaluation notification after timed expiry, but a new effect can notify', async () => {
+    const fixture = await seedShipment();
+    let key = 'missed-notice';
+    let calls = 0;
+    const service = await fixture.start(async () => {
+      calls++;
+      const { decisions } = JSON.parse(shipmentDecision(fixture));
+      const decision = decisions[0];
+      return JSON.stringify({
+        decisions: [{ ...decision, key, anchor: 1, citations: [{ source: 1, paragraph: 0 }] }],
+      });
+    });
+    await db.pool.query(
+      `UPDATE proactive_service_settings SET probe_at=clock_timestamp()-interval '2 seconds'
+       WHERE owner_id=$1`,
+      [fixture.actor.ownerId],
+    );
+    await pause(fixture.actor.ownerId, true);
+
+    await service.tick();
+    expect(calls).toBe(1);
+    expect(await fixture.readMatters()).toMatchObject([{ conversation_id: null }]);
+    expect(fixture.deliveries).toEqual([]);
+
+    key = 'new-notice';
+    fixture.sources.documents = [
+      fixture.doc,
+      {
+        ...fixture.doc,
+        sourceId: 'new-packing',
+        version: 'v2',
+        title: '新的封箱材料',
+        observedAt: new Date().toISOString(),
+      },
+    ];
+    await fixture.wake();
+    await service.tick();
+    expect(calls).toBe(2);
+    expect(fixture.deliveries).toHaveLength(1);
+  });
+
+  it('announces only the new document alongside a missed review after resuming without a tick', async () => {
+    const fixture = await seedShipment();
+    const service = await fixture.start(async (_pool, { material }) => {
+      const { sources } = JSON.parse(material) as { sources: Array<{ title: string }> };
+      const {
+        decisions: [decision],
+      } = JSON.parse(shipmentDecision(fixture));
+      return JSON.stringify({
+        decisions: sources.flatMap(({ title }, source) => {
+          const grounded = { ...decision, anchor: source, citations: [{ source, paragraph: 0 }] };
+          if (title === fixture.doc.title)
+            return [
+              {
+                ...grounded,
+                action: fixture.sources.documents.length === 1 ? 'watch' : 'prepare',
+              },
+            ];
+          if (title === '新的封箱材料') return [{ ...grounded, key: 'new-material', title }];
+          return [];
+        }),
+      });
+    });
+    await service.tick();
+    expect(await fixture.readMatters()).toMatchObject([{ conversation_id: null }]);
+
+    const ownerId = fixture.actor.ownerId;
+    await pause(ownerId);
+    await db.pool.query(
+      `UPDATE proactive_matters SET review_at=clock_timestamp()-interval '1 second'
+       WHERE owner_id=$1`,
+      [ownerId],
+    );
+    await db.pool.query(
+      `UPDATE proactive_service_settings SET probe_at=clock_timestamp()-interval '1 second'
+       WHERE owner_id=$1`,
+      [ownerId],
+    );
+    // No cleanup tick runs while paused. The new revision is observed after resume.
+    const {
+      rows: [resumed],
+    } = await db.pool.query<{ observed_at: string }>(
+      `UPDATE account_background_pauses SET resumed_at=clock_timestamp(),updated_at=clock_timestamp()
+       WHERE owner_id=$1 RETURNING
+       to_char((resumed_at+interval '1 microsecond') AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS observed_at`,
+      [ownerId],
+    );
+    fixture.sources.documents.push({
+      ...fixture.doc,
+      sourceId: 'new-packing',
+      title: '新的封箱材料',
+      observedAt: resumed!.observed_at,
+    });
+
+    await service.tick();
+
+    expect(fixture.deliveries).toHaveLength(1);
+    const { rows } = await db.pool.query(
+      `SELECT m.matter_key,m.status,m.visibility,d.status AS delivery
+       FROM proactive_matters m LEFT JOIN proactive_deliveries d ON (d.owner_id,d.matter_id)=(m.owner_id,m.id)
+       WHERE m.owner_id=$1 ORDER BY m.matter_key`,
+      [ownerId],
+    );
+    expect(rows).toEqual([
+      { matter_key: 'new-material', status: 'open', visibility: 'timely', delivery: 'unknown' },
+      { matter_key: 'oversight-shipment', status: 'open', visibility: 'silent', delivery: null },
+    ]);
+
+    await db.pool.query(
+      `UPDATE proactive_matters SET review_at=clock_timestamp()
+       WHERE owner_id=$1 AND matter_key='oversight-shipment'`,
+      [ownerId],
+    );
+    await fixture.wake();
+    await service.tick();
+    expect(fixture.deliveries).toHaveLength(1);
+  });
+
+  it('prevents a WeChat permit if pause starts while source review is delayed', async () => {
+    const fixture = await seedShipment();
+    const infer = async () => shipmentDecision(fixture);
+    await fixture.start(infer);
+    const office = fixture.office!;
+    const auth = authorization(db.pool, office, async () => fixture.provider);
+    await runAssessmentTick({ pool: db.pool, office, auth, infer });
+
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const verify = office.verifyEvidence;
+    let outboundChecks = 0;
+    office.verifyEvidence = async (ownerId, ref, signal, beforeRequest?: () => Promise<void>) => {
+      started.resolve();
+      await release.promise;
+      await beforeRequest?.();
+      outboundChecks++;
+      return verify(ownerId, ref, signal);
+    };
+    let sends = 0;
+    const tick = runDeliveryTick(db.pool, auth, async () => {
+      sends++;
+      return { status: 'accepted' };
+    });
+    try {
+      await Promise.race([started.promise, tick]);
+      await pause(fixture.actor.ownerId);
+    } finally {
+      release.resolve();
+      await tick;
+    }
+    expect(outboundChecks).toBe(0);
+    expect(sends).toBe(0);
+    const { rows } = await db.pool.query(
+      'SELECT status FROM proactive_deliveries WHERE owner_id=$1',
+      [fixture.actor.ownerId],
+    );
+    expect(rows).toEqual([{ status: 'skipped' }]);
+  });
+
+  it('retains the actual WeChat result in flight and permits foreground stop during pause', async () => {
+    const fixture = await seedShipment();
+    const infer = async () => shipmentDecision(fixture);
+    const service = await fixture.start(infer);
+    const office = fixture.office!;
+    const auth = authorization(db.pool, office, async () => fixture.provider);
+    await runAssessmentTick({ pool: db.pool, office, auth, infer });
+
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let calls = 0;
+    const send: NonNullable<ProactiveServiceOptions['send']> = async () => {
+      calls++;
+      started.resolve();
+      await release.promise;
+      return { status: 'accepted' };
+    };
+    const tick = runDeliveryTick(db.pool, auth, send);
+    const { conversation_id } = (await fixture.readMatters())[0]!;
+    try {
+      await Promise.race([started.promise, tick]);
+      await pause(fixture.actor.ownerId);
+      await service.feedback(fixture.actor, conversation_id!, {
+        command: 'stop',
+        id: randomUUID(),
+      });
+      expect(await service.readConversation(fixture.actor, conversation_id!)).toMatchObject({
+        status: 'stopped',
+        availability: 'unavailable',
+      });
+    } finally {
+      release.resolve();
+      await tick;
+    }
+    await runDeliveryTick(db.pool, auth, send);
+    expect(calls).toBe(1);
+    const { rows } = await db.pool.query(
+      `SELECT status,recorded_at > permitted_at AS after_permit FROM proactive_deliveries WHERE owner_id=$1`,
+      [fixture.actor.ownerId],
+    );
+    expect(rows).toEqual([{ status: 'accepted', after_permit: true }]);
+  });
+
+  it('projects real proactive facts read-only and masks protected content after verification fails or is revoked', async () => {
+    const fixture = await seedShipment(2 * 3_600_000);
+    const office = fixture.office!;
+    let eligibility: 'eligible' | 'unavailable' | 'ineligible' = 'eligible';
+    let workerChecks = 0;
+    const verify = office.verifyEvidence;
+    office.verifyEvidence = async (...args) => {
+      workerChecks++;
+      return verify(...args);
+    };
+    office.verifyEvidenceReadOnly = async () => eligibility;
+    const service = await fixture.start(async (_pool, input) =>
+      JSON.parse(input.material).drafts
+        ? '{"verified":[0]}'
+        : shipmentDecision(fixture, '核对封箱材料。'),
+    );
+    await service.tick();
+    await fixture.wake();
+    await service.tick();
+    office.readSourceStamp = async () => {
+      throw new Error('fixture source failure');
+    };
+    await fixture.wake();
+    await service.tick();
+
+    const {
+      rows: [delivery],
+    } = await db.pool.query<{ recorded_at: Date }>(
+      'SELECT recorded_at FROM proactive_deliveries WHERE owner_id=$1',
+      [fixture.actor.ownerId],
+    );
+    const query = { ...fixture.actor, limit: 20 };
+    const read = () => readProactiveActivity(db.pool, query, office, async () => fixture.provider);
+    const before = workerChecks;
+    const first = await read();
+    const draft = first.find(({ status }) => status === 'draft')!;
+    expect(draft).toMatchObject({
+      category: 'proactive',
+      detail: '发货材料核对',
+      href: expect.stringContaining('/conversations?'),
+    });
+    expect(first).toContainEqual(expect.objectContaining({ category: 'quiet', status: 'checked' }));
+    expect(first).toContainEqual(
+      expect.objectContaining({ category: 'proactive', status: 'unverifiable' }),
+    );
+    expect(first).toContainEqual(
+      expect.objectContaining({
+        category: 'delivery',
+        status: 'unknown',
+        recordedAt: delivery!.recorded_at.toISOString(),
+      }),
+    );
+    expect(await read()).toEqual(first);
+    expect(workerChecks).toBe(before);
+    expect(fixture.deliveries).toHaveLength(1);
+
+    for (const [result, status] of [
+      ['unavailable', 'unverifiable'],
+      ['ineligible', 'revoked'],
+    ] as const) {
+      eligibility = result;
+      const masked = (await read()).find(({ id }) => id === draft.id)!;
+      expect(masked.status).toBe(status);
+      expect(masked).not.toHaveProperty('detail');
+      expect(masked).not.toHaveProperty('href');
+    }
+    const stranger = await seedAdmittedSession(db.pool);
+    await expect(
+      readProactiveActivity(
+        db.pool,
+        {
+          ...query,
+          sessionId: stranger.sessionId,
+        },
+        office,
+        async () => fixture.provider,
+      ),
+    ).rejects.toThrow();
+  });
+
+  it('does not disclose a historical proactive draft after its supporting memory is forgotten', async () => {
+    const fixture = await seedShipment(2 * 3_600_000);
+    const { ownerId, sessionId } = fixture.actor;
+    const office = fixture.office!;
+    office.verifyEvidenceReadOnly = office.verifyEvidence;
+    const { id: provider_id } = await createProvider(
+      db.pool,
+      ownerId,
+      'Proactive test destination',
+    );
+    await updateProvider(db.pool, ownerId, provider_id, {
+      base_url: 'https://provider.example.test/v1',
+    });
+    await addModel(db.pool, ownerId, provider_id, 'test');
+    const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+    const { binding } = await memory.account.saveSettings(ownerId, {
+      expectedRevision: 0,
+      chat: false,
+      office: false,
+      model: { provider_id, model_id: 'test' },
+    });
+    const supporting = await memory.account.create(ownerId, randomUUID(), {
+      category: 'preference',
+      title: '记住发货前的私人联络人',
+      summary: '演练项目的发货推迟需要经本人同意。',
+      scope: '发货',
+    });
+    const service = createProactiveService(db.pool, office, {
+      infer: async (_pool, input) => {
+        expect(input.material).toContain('演练项目的发货推迟需要经本人同意。');
+        return JSON.parse(input.material).drafts
+          ? '{"verified":[0]}'
+          : shipmentDecision(fixture, '核对本人同意后再发货。');
+      },
+    });
+    await service.saveSettings(fixture.actor, {
+      destination: binding,
+      policy: {
+        enabled: true,
+        document: true,
+        calendar: true,
+        memory: true,
+        draft: true,
+        channel: 'along',
+        ordinary: 'timely',
+      },
+    });
+    await service.tick();
+    const read = () => readProactiveActivity(db.pool, { ownerId, sessionId, limit: 20 }, office);
+    const draft = (await read()).find(({ status }) => status === 'draft')!;
+    expect(draft.href).toContain('/conversations?');
+
+    await memory.account.change(ownerId, supporting, null);
+
+    const masked = (await read()).find(({ id }) => id === draft.id)!;
+    expect(masked.status).toBe('revoked');
+    expect(masked).not.toHaveProperty('detail');
+    expect(masked).not.toHaveProperty('href');
+  });
 
   it.each([null, 'Asia/Shanghai'] as const)(
     'publishes timely work and retries the same batch if brief scheduling is unavailable (%s)',

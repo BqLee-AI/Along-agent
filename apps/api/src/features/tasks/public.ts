@@ -20,6 +20,7 @@ export {
   listTasksForOwner,
   getTaskEvents,
 } from './read/queries.js';
+export { readTaskActivity } from './read/activity.js';
 export { listHistoricalOwners } from './owner-history.js';
 export { runCancelPhase } from './scheduler/cancel-phase.js';
 export { runSchedulePhase } from './scheduler/schedule.js';

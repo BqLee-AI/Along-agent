@@ -1,6 +1,33 @@
 // Notifications owns intake writes and receipt evidence queries.
 import type { PoolClient } from 'pg';
 
+export interface NoticeActivityRow {
+  id: string;
+  taskId: string;
+  idempotencyKey: string;
+  status: 'pending' | 'sent' | 'failed';
+  recordedAt: Date;
+  fireAtUtc: Date | null;
+  expectedStateVersion: number | null;
+}
+
+/** Caller has authorized the owner in this read snapshot. No notification content leaves this port. */
+export async function listNoticeActivity(
+  client: PoolClient,
+  ownerId: string,
+  limit: number,
+): Promise<NoticeActivityRow[]> {
+  const { rows } = await client.query<NoticeActivityRow>(
+    `SELECT id,task_id AS "taskId",idempotency_key AS "idempotencyKey",status,
+       coalesce(sent_at,created_at) AS "recordedAt",fire_at_utc AS "fireAtUtc",
+       expected_state_version AS "expectedStateVersion"
+     FROM notifications WHERE owner_id=$1
+     ORDER BY "recordedAt" DESC,id LIMIT $2`,
+    [ownerId, limit],
+  );
+  return rows;
+}
+
 export interface ReceivedNoticeRow {
   id: string;
   fireAtUtc: Date;

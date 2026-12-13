@@ -11,6 +11,7 @@ pg=$token-pg
 release=$token-ts
 scripts=(
   host-worker-smoke.ts
+  host-oversight-smoke.ts
   host-waiting-followup-smoke.ts
   host-followup-smoke.ts
   host-account-smoke.ts

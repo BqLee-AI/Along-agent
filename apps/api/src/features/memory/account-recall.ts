@@ -137,14 +137,16 @@ export async function memoryCandidates(
   };
 }
 
+type CurrentMemoryRow = MemoryRow & { revision_at: string };
+
 export async function currentRows(
   client: PoolClient,
   ownerId: string,
   refs: readonly AccountMemoryRef[],
 ) {
   if (!refs.length) return [];
-  const { rows } = await client.query<MemoryRow>(
-    `SELECT ${revisionProjection} ${currentRevision}
+  const { rows } = await client.query<CurrentMemoryRow>(
+    `SELECT ${revisionProjection},r.created_at::text AS revision_at ${currentRevision}
      WHERE m.owner_id=$1 AND NOT m.forgotten AND m.id=ANY($2::uuid[])
      ORDER BY m.id FOR SHARE OF m`,
     [ownerId, refs.map(({ id }) => id)],
@@ -185,7 +187,7 @@ async function readShared(
     }
     if (selected.length === limit) break;
   }
-  if (!selected.length) return { rows: selected, status };
+  if (!selected.length) return { rows: [], status };
   return withTransaction(pool, async (client) => {
     const { settings, allowed } = await botScope(client, input);
     if (!allowed) return { rows: [], status };
@@ -199,7 +201,7 @@ async function readShared(
     );
     return {
       rows: current.filter(
-        (row): row is MemoryRow =>
+        (row): row is CurrentMemoryRow =>
           !!row &&
           (!row.evidence.length || verified.get(row.id)!.some((source) => eligible.has(source))),
       ),
@@ -217,6 +219,7 @@ export async function readSharedMemoryOverview(
   return {
     status,
     topics: rows.map(({ id, revision, category, title }) => ({ id, revision, category, title })),
+    revisionTimes: rows.map(({ revision_at }) => revision_at),
   };
 }
 
@@ -236,6 +239,7 @@ export async function readSharedMemory(
       summary,
       scope,
     })),
+    revisionTimes: rows.map(({ revision_at }) => revision_at),
   };
 }
 

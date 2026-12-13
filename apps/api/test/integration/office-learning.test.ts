@@ -1,9 +1,17 @@
 import { expect, test } from 'bun:test';
 import { Elysia } from 'elysia';
+import { forbidden } from '../../src/platform/errors.js';
 import { withTransaction } from '../../src/db/transaction.js';
 import { createAccess } from '../../src/http/access.js';
 import { createErrorHandler } from '../../src/http/errors.js';
-import { createOfficeLearning } from '../../src/features/office-connectors/public.js';
+import {
+  createOfficeLearning,
+  readOfficeBoundary,
+} from '../../src/features/office-connectors/public.js';
+import {
+  BackgroundPausedError,
+  isBackgroundOpportunitySkipped,
+} from '../../src/features/oversight/public.js';
 import { createOfficeLearningController } from '../../src/features/office-connectors/learning/controller.js';
 import { digest } from '../../src/features/office-connectors/learning/feishu.js';
 import { createIntegrationDatabase, databaseUrl, seedAdmittedSession } from './setup.js';
@@ -37,6 +45,8 @@ run(
       let changeDuringBlock: (() => Promise<void>) | null = null;
       let refreshGate: (() => Promise<void>) | null = null;
       let calledBlocks = 0;
+      let nodeCalls = 0;
+      let afterNodeRequest: (() => Promise<void>) | null = null;
       let expectedChallenge: string | null = null;
       let exchanges = 0;
       let refreshes = 0;
@@ -102,6 +112,8 @@ run(
                 items: [{ space_id: 'outside', name: 'Outside' }],
               });
         if (url.pathname === '/open-apis/wiki/v2/spaces/chosen/nodes') {
+          nodeCalls++;
+          await afterNodeRequest?.();
           if (temporary) return Response.json({ code: 99991400 }, { status: 429 });
           if (url.searchParams.has('parent_node_token'))
             return ok({
@@ -169,8 +181,8 @@ run(
           ...(body ? { body: JSON.stringify(body) } : {}),
         });
       }
-      async function authorize() {
-        const response = await app.handle(request('/authorize', owner, { purpose: 'documents' }));
+      async function authorize(actor = owner) {
+        const response = await app.handle(request('/authorize', actor, { purpose: 'documents' }));
         expect(response.status).toBe(200);
         const { data } = (await response.json()) as { data: { authorizationUrl: string } };
         const url = new URL(data.authorizationUrl);
@@ -196,7 +208,17 @@ run(
       );
       expect(exchanges).toBe(1);
       expect(await worker.runDue()).toBe(0);
-
+      const boundary = await readOfficeBoundary(pool, owner.userId, config.appId);
+      expect(boundary.connections).toContainEqual({
+        label: '飞书文档',
+        state: 'connected',
+        href: '/connectors?app=feishu',
+      });
+      expect(boundary.learning).toContainEqual({
+        label: '飞书文档',
+        state: 'disabled',
+        href: '/connectors?app=feishu',
+      });
       const spacesResponse = await app.handle(request('/roots?kind=wiki'));
       const { data: spaces } = (await spacesResponse.json()) as { data: { next: string } };
       const { data: chosen } = (await (
@@ -206,6 +228,62 @@ run(
       expect((await app.handle(request('/add-root', other, { selection }))).status).toBe(400);
       expect((await app.handle(request('/add-root', owner, { selection }))).status).toBe(200);
       const selectedStamp = await worker.readSourceStamp(owner.userId);
+      expect((await readOfficeBoundary(pool, owner.userId, config.appId)).learning).toContainEqual({
+        label: '飞书文档',
+        state: 'enabled',
+        href: '/connectors?app=feishu',
+      });
+      await pool.query(
+        `INSERT INTO feishu_bot_connections(owner_id,attempt_id,expires_at,app_id,bot_name)
+         VALUES($1,gen_random_uuid(),now(),'bot-fixture','private bot name')`,
+        [other.userId],
+      );
+      await pool.query(
+        `INSERT INTO tencent_docs_connections(owner_id,revision,token_ciphertext,space_id,space_title)
+         VALUES($1,gen_random_uuid(),'private credential','space-fixture','private space title')`,
+        [other.userId],
+      );
+      const otherBoundary = await readOfficeBoundary(pool, other.userId, config.appId);
+      expect(otherBoundary.connections).toEqual([
+        { label: '飞书机器人', state: 'connected', href: '/connectors?app=feishu' },
+        { label: '腾讯文档', state: 'connected', href: '/connectors?app=tencent-docs' },
+        { label: '飞书文档', state: 'disconnected', href: '/connectors?app=feishu' },
+        { label: '飞书日历', state: 'disconnected', href: '/connectors?app=feishu' },
+      ]);
+      expect(otherBoundary.learning.every(({ state }) => state === 'disabled')).toBe(true);
+      expect(
+        (await readOfficeBoundary(pool, owner.userId, config.appId)).connections.slice(0, 2),
+      ).toEqual(boundary.connections.slice(0, 2));
+      const pause = () =>
+        pool.query(
+          `INSERT INTO account_background_pauses(owner_id,paused_since,updated_at)
+           VALUES($1,clock_timestamp(),clock_timestamp())
+           ON CONFLICT(owner_id) DO UPDATE SET paused_since=clock_timestamp(),updated_at=clock_timestamp(),resumed_at=NULL`,
+          [owner.userId],
+        );
+      const resume = () =>
+        pool.query(
+          'UPDATE account_background_pauses SET resumed_at=clock_timestamp() WHERE owner_id=$1',
+          [owner.userId],
+        );
+      const otherViewer = { ownerId: other.userId, sessionId: other.sessionId };
+      expect(
+        (await app.handle(request(await authorize(other), other))).headers.get('location'),
+      ).toEndWith('office_oauth=connected');
+      const otherPage = await service.browse(otherViewer, 'wiki', undefined, 'spaces-2');
+      await service.addRoot(otherViewer, otherPage.items[0]!.selection);
+      await pause();
+      const beforePausedScan = nodeCalls;
+      expect(await worker.runDue(1)).toBe(1);
+      expect(nodeCalls).toBe(beforePausedScan + 1);
+      expect((await service.status(viewer)).roots[0]?.status).toBe('pending');
+      const otherRoot = (await service.status(otherViewer)).roots[0]!;
+      expect(otherRoot.status).toBe('scanning');
+      await service.removeRoot(otherViewer, otherRoot.id);
+      expect((await app.handle(request('/roots?kind=wiki'))).status).toBe(200);
+      expect(await worker.runDue(1)).toBe(0);
+      expect(nodeCalls).toBe(beforePausedScan + 1);
+      await resume();
       expect(await worker.runDue(1)).toBe(1);
       expect(await worker.listEvidence(owner.userId)).toEqual([]);
       await worker.runDue(10);
@@ -215,7 +293,27 @@ run(
         { id: 'b2', text: 'Owner 1' },
       ]);
       expect(first?.url).toBe(docUrl);
+      const {
+        rows: [observation],
+      } = await pool.query<{ observed_at: string }>(
+        `SELECT to_char(e.observed_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS observed_at
+         FROM office_learning_evidence e JOIN office_learning_roots r ON r.id=e.root_id
+         WHERE r.owner_id=$1 AND e.source_id=$2`,
+        [owner.userId, first!.sourceId],
+      );
+      expect(first?.observedAt).toBe(observation!.observed_at);
       expect(await worker.readEvidence(owner.userId, first!)).toEqual(first);
+      expect(
+        await worker.verifyEvidence(owner.userId, first!, undefined, async () => {
+          throw new Error('unexpected admission failure');
+        }),
+      ).toBe('unavailable');
+      const withdrawn = forbidden('fixture authorization withdrawn');
+      await expect(
+        worker.verifyEvidence(owner.userId, first!, undefined, async () => {
+          throw withdrawn;
+        }),
+      ).rejects.toBe(withdrawn);
       expect(await service.listEvidence(other.userId)).toEqual([]);
       expect(await service.verifyEvidence(other.userId, first!)).toBe('ineligible');
       expect(await worker.readEvidence(other.userId, first!)).toBeNull();
@@ -240,6 +338,19 @@ run(
       await worker.runDue(10);
       expect(await worker.readSourceStamp(owner.userId)).toBe(initialStamp);
       expect(calledBlocks).toBe(2);
+      await due();
+      const beforeInterruptedScan = nodeCalls;
+      afterNodeRequest = async () => {
+        afterNodeRequest = null;
+        await pause();
+        await resume();
+      };
+      await worker.runDue(1);
+      expect(nodeCalls).toBe(beforeInterruptedScan + 1);
+      expect(await worker.readSourceStamp(owner.userId)).toBe(initialStamp);
+      expect((await service.status(viewer)).roots[0]?.status).toBe('ready');
+      await worker.runDue(10);
+      expect(nodeCalls).toBeGreaterThan(beforeInterruptedScan + 1);
       temporary = true;
       expect(await service.verifyEvidence(owner.userId, first!)).toBe('unavailable');
       await expect(worker.readEvidence(owner.userId, first!)).rejects.toThrow('temporary_failure');
@@ -253,6 +364,16 @@ run(
       version = 2;
       expect(await service.verifyEvidence(owner.userId, first!)).toBe('ineligible');
       expect(await worker.readEvidence(owner.userId, first!)).toBeNull();
+      const beforeInterruptedBlocks = calledBlocks;
+      changeDuringBlock = async () => {
+        changeDuringBlock = null;
+        await pause();
+        await resume();
+      };
+      await due();
+      await worker.runDue(10);
+      expect(calledBlocks - beforeInterruptedBlocks).toBe(1);
+      expect(await worker.readSourceStamp(owner.userId)).toBe(initialStamp);
       loseRevisionOnSecondBlock = true;
       await due();
       await worker.runDue(10);
@@ -273,11 +394,34 @@ run(
       await worker.runDue(10);
       const [restored] = await service.listEvidence(owner.userId);
       expect(restored?.permissionVersion).not.toBe(third!.permissionVersion);
+      await pause();
+      expect(await service.readEvidence(owner.userId, restored!)).toEqual(restored);
+      expect(await service.verifyEvidenceReadOnly!(owner.userId, restored!)).toBe('eligible');
+      await resume();
+      const {
+        rows: [attempt],
+      } = await pool.query<{ started: string }>('SELECT clock_timestamp()::text AS started');
+      const beforeGuardedRead = nodeCalls;
+      afterNodeRequest = async () => {
+        afterNodeRequest = null;
+        await pause();
+        await resume();
+      };
+      await expect(
+        service.listEvidence(owner.userId, 'document', async () => {
+          if (await isBackgroundOpportunitySkipped(pool, owner.userId, attempt!.started))
+            throw new BackgroundPausedError();
+        }),
+      ).rejects.toBeInstanceOf(BackgroundPausedError);
+      expect(nodeCalls - beforeGuardedRead).toBe(1);
+      expect(await service.verifyEvidence(owner.userId, restored!)).toBe('eligible');
 
       await pool.query(
         `UPDATE office_learning_grants SET access_expires_at=clock_timestamp() WHERE owner_id=$1`,
         [owner.userId],
       );
+      expect(await service.verifyEvidenceReadOnly!(owner.userId, restored!)).toBe('unavailable');
+      expect(refreshes).toBe(0);
       expect(
         await Promise.all([
           service.verifyEvidence(owner.userId, restored!),
@@ -333,6 +477,11 @@ run(
       await expect(lateRead).rejects.toThrow('Office learning access changed');
       expect(revoked.toSorted()).toEqual(previouslyStored);
       expect((await service.status(viewer)).connections.documents.state).toBe('disconnected');
+      expect((await readOfficeBoundary(pool, owner.userId, config.appId)).learning).toContainEqual({
+        label: '飞书文档',
+        state: 'disabled',
+        href: '/connectors?app=feishu',
+      });
     } finally {
       await workerPool.end();
       await close();

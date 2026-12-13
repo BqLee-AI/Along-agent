@@ -26,6 +26,10 @@ import { adminSearchBudgetPath, createSearchBudgetController } from './search-bu
 import { createFeishuController } from '../features/office-connectors/controller.js';
 import { createOfficeLearningController } from '../features/office-connectors/learning/controller.js';
 import { createProactiveServiceController } from '../features/proactive-service/controller.js';
+import {
+  createOversightController,
+  oversightWriteScopes,
+} from '../features/oversight/controller.js';
 import { createTencentDocsController } from '../features/office-connectors/tencent-docs/controller.js';
 import {
   createSkillController,
@@ -59,6 +63,7 @@ export function createApp(deps: AppDeps) {
     ...approvalWriteScopes,
     ...taskWriteScopes,
     ...memoryWriteScopes,
+    ...oversightWriteScopes,
     ...conversationWriteScopes,
     ...botWriteScopes,
     ...skillWriteScopes,
@@ -134,6 +139,17 @@ export function createApp(deps: AppDeps) {
       .use(createFeishuController(deps.pool, access))
       .use(createOfficeLearningController(deps.officeLearning ?? null, access))
       .use(createProactiveServiceController(deps.proactiveService ?? null, access))
+      .use(
+        createOversightController(
+          {
+            pool: deps.pool,
+            time: timeContext,
+            office: deps.officeLearning,
+            projections: deps.activityProjections,
+          },
+          access,
+        ),
+      )
       .use(createTencentDocsController(deps.pool, access))
       .use(createNewsController(deps.pool, access))
       .use(createWechatController(deps.pool, access))

@@ -15,6 +15,7 @@ export { loadMemorySemanticConfig } from './recall/semantic.js';
 export {
   enqueueLearningMessage,
   readAccountMemoryBinding,
+  readMemoryBoundary,
   type AccountMemoryRef,
 } from './account-store.js';
 export { runAccountMemoryLearning } from './account-learning.js';

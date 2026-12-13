@@ -8,6 +8,7 @@ export {
   getWorkspaceGrant,
   resolveWorkspaceGrants,
   getWorkspaceAccountStatus,
+  readWorkspaceBoundary,
   listWorkspaces,
   loadWorkspaceRegistry,
   configureWorkspaceRegistry,
@@ -23,6 +24,7 @@ export {
 export type { WorkspaceRegistration, RegistryLoadReport } from './registry/service.js';
 export {
   getWorkspaceOutputIdentity,
+  canOpenWorkspaceFile,
   readWorkspaceFile,
   readWorkspaceBytes,
   listWorkspaceFiles,
