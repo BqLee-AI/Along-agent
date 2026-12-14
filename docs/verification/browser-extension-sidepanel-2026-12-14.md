@@ -1,0 +1,23 @@
+# #296 Chrome / Edge 浏览器扩展侧栏实测验收
+
+[规格 PR #297](https://github.com/BqLee-AI/Along-agent/pull/297) 定义浏览器扩展配对令牌、最小受限作用域、零静默采集原生 MV3 侧栏、防提示注入隔离与行迹投影契约；[实现 PR #300](https://github.com/BqLee-AI/Along-agent/pull/300) 交付 `0071_browser_extension_tokens.sql`、独立扩展工作区 `apps/extension/`、受控跨源/作用域门禁及 Web 配对与常事不透明预填闭环；后续安全与体验升级经 [PR #302](https://github.com/BqLee-AI/Along-agent/pull/302)、[PR #304](https://github.com/BqLee-AI/Along-agent/pull/304) 与 [PR #306](https://github.com/BqLee-AI/Along-agent/pull/306) 合入 `main`（`aad6db13`）。以下是 2026-12-14 在真实 Edge 浏览器与隔离部署上的脱敏验收记录（不含任何明文配对码、哈希、Cookie 或私网地址）。
+
+## 真实 Edge 未打包扩展与第三方模型端到端取证
+
+部署环境：独立 PostgreSQL 16（全量迁移 `0001`–`0071`）、生产构建 `@along/api`（`ROLE=all`）与 `@along/web`（`next start`）、真实 Edge 浏览器加载未打包 `apps/extension/dist/`（MV3 Service Worker 正常加载），以及真实第三方模型 `deepseek-v4.1-flash`（Live Probe `text_stream`、`tool_round_trip`、`usage` 均通过）。
+
+| 场景                            | 验证方式                                                                                               | 真实观察结果                                                                                                                                                                                                                                                                 |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 显式配对与一次性令牌脱敏        | 在已登录 Web 签发扩展配对令牌并立即查询列表与 `/activity`                                              | 签发返回 `201` + `Cache-Control: no-store`，后续列表接口零明文回显；`/activity` 展示扩展名称、有效状态与最近使用时间，无明文或哈希                                                                                                                                           |
+| 零静默采集与输入稳定性          | 加载扩展并打开侧栏后浏览普通网页、在 `#along-draft` 连续键入中英文并核查网络与 `/activity`             | 浏览与切页期间发往服务端请求不含未附加页面 URL，`/activity` 浏览记录数 `0`；连续输入期间输入框焦点与 DOM 节点稳定不重建                                                                                                                                                      |
+| 受控跨源与受限作用域硬拒绝      | 分别以合法扩展源、非法第三方源及持扩展令牌访问管理员/发令牌/建常事/邮箱连接器接口，并提交特权页 URL    | 合法扩展源预检 `204` 且 `Access-Control-Allow-Origin` 精确回显并带 `Vary: Origin`；非法第三方源预检 `403`；高风险接口全部 `403`；特权页 URL 返回 `400`                                                                                                                       |
+| 附页真实流式对话与防提示注入    | 附带含提示注入语句的网页正文发起真实模型对话，随后在 Along Web 回看历史并核查账户设置与常事表          | 真实模型结合网页正文返回 64 字回复并持久保存来源链接；注入指令未修改账户时区，常事新增数 `0`                                                                                                                                                                                 |
+| 显式保存记忆与不透明常事预填    | 在侧栏将助手回复显式保存至个人记忆并经后续对话复核；点击「转常事」跳转 Web                             | 成功持久化个人记忆并返回修订回执；常事预填经短期不透明引用在签名 Web 会话中打开可编辑草稿，确认前创建常事数 `0`                                                                                                                                                              |
+| 一键吊销与侧栏立即清理          | 在 Web 执行一键吊销后继续以旧令牌调用 `/api/v1/bots` 与发送消息，并核查侧栏 DOM 状态                   | 吊销返回 `200`；旧令牌所有后续请求均立即返回 `401` + `Cache-Control: no-store`；侧栏退回配对态，配对码输入框与待发草稿均立即清空                                                                                                                                             |
+| 连接应用归位、自定义下拉与建Bot | 在 `aad6db13` 上于 Edge 实测 `/connectors` 浏览器侧栏三步弹窗、深色自定义 Bot 下拉与侧栏内建零越权 Bot | 入口归位至 `/connectors`（`/activity` 链接同步指向 `/connectors?app=extension`），无需手动命名；自定义深浅色 Bot 菜单与侧栏内建个人对话 Bot 实测通过；按需 `optional_host_permissions` 在切页点击时请求授权并严格绑定原点击 `tab.id`，自动脱敏抓取文本中的 `along_ext_` 令牌 |
+
+## 自动化回归与 CI 门禁
+
+- **扩展单元测试**（`apps/extension/test/` 共 22 项全部通过）：覆盖 MV3 最小权限清单（无 `history`/`tabs`/`cookies`/`webNavigation`/`host_permissions`/`content_scripts`、按需声明 `optional_host_permissions`）、零后台监听、特权页拒绝、按需宿主授权重试与授权期间切页拒读、配对码脱敏、代理对安全截断、DOM 输入/IME 稳定性、配对成功/401/断开后立即清空输入框与首次建 Bot 草稿、跨账号异步代次隔离、请求期取消停止与幂等重放。
+- **后端 PG16 集成与 Web 行为测试**：`apps/api/test/integration/browser-extension.test.ts`（含扩展零越权建 Bot 与附加工具/工作区/模型 `403` 拦截、跨账号隔离、流中吊销、提醒时间安全内核与记忆召回/遗忘）、`apps/web/test/extension-pairing.test.ts`（三步弹窗、竞态保护、剪切板降级、吊销失败诚实提示、不透明预填 `404` 不泄露）。
+- **CI 全通道**：主实现 [PR #300 CI 49260888730](https://github.com/BqLee-AI/Along-agent/actions/runs/49260888730) 与最终收口 [PR #306 CI 49307847220](https://github.com/BqLee-AI/Along-agent/actions/runs/49307847220) 的 `plan`、`checks`、`database`、`history`、`runtime`、`integration` 均全绿。
