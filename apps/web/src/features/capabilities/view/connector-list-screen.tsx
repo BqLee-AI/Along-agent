@@ -2,7 +2,7 @@
 
 import { useRef, useState } from 'react';
 import Image from 'next/image';
-import { AlertCircle, ChevronRight, ShieldCheck } from 'lucide-react';
+import { AlertCircle, ChevronRight, Plus, ShieldCheck } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { FeishuBotConnection } from './feishu-connection-screen';
 import { EmailOnboardingDialog } from './email-onboarding-dialog';
@@ -34,7 +34,7 @@ const boundaryTagClass =
   'inline-flex shrink-0 items-center rounded-md bg-(--along-selection) px-1.5 py-0.5 text-[11px] font-medium text-brand-ink';
 
 const connectChipClass =
-  'along-control inline-flex h-8 shrink-0 items-center justify-center rounded-control bg-(--along-selection) px-3 text-xs font-medium text-brand-ink hover:bg-(--brand) hover:text-(--primary-foreground) focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-40';
+  'along-control grid size-9 shrink-0 place-items-center rounded-control bg-(--along-selection) text-brand-ink hover:bg-(--brand) hover:text-(--primary-foreground) focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-40';
 
 const manageChipClass =
   'along-control inline-flex h-8 shrink-0 items-center gap-1.5 rounded-control border border-brand/35 bg-surface px-3 text-xs font-medium text-brand-ink hover:bg-(--along-selection)/60 focus-visible:outline-2 focus-visible:outline-ring';
@@ -221,7 +221,7 @@ export function ConnectorListScreen() {
                       onClick={() => openEmailOnboarding(preset)}
                       className={connectChipClass}
                     >
-                      接入
+                      <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" />
                     </button>
                   )}
                 </article>
@@ -260,7 +260,7 @@ export function ConnectorListScreen() {
                     管理
                   </>
                 ) : (
-                  '接入'
+                  <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" />
                 )}
               </WorkspaceLink>
             </article>
@@ -283,7 +283,7 @@ export function ConnectorListScreen() {
                 aria-label="连接腾讯文档"
                 className={connectChipClass}
               >
-                接入
+                <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" />
               </WorkspaceLink>
             </article>
 

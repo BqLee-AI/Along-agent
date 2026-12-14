@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Eye,
   EyeOff,
+  Plus,
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
@@ -692,9 +693,9 @@ export function EmailConnectionScreen() {
               </span>
               <span
                 aria-hidden="true"
-                className="inline-flex h-8 shrink-0 items-center justify-center rounded-control bg-(--along-selection) px-3 text-xs font-medium text-brand-ink"
+                className="grid size-9 shrink-0 place-items-center rounded-control bg-(--along-selection) text-brand-ink"
               >
-                接入
+                <Plus className="size-4" strokeWidth={2.2} />
               </span>
             </button>
           ))}

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Image from 'next/image';
-import { LoaderCircle, Unlink2 } from 'lucide-react';
+import { LoaderCircle, Plus, Unlink2 } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { ConnectionAction, ConnectionCard, DisconnectConfirmation } from './connection-card';
 import WorkspaceLink from '@/shell/view/workspace-link';
@@ -125,9 +125,9 @@ export function FeishuBotConnection({ layout = 'row' }: { layout?: 'row' | 'tile
                 aria-label="连接飞书"
                 disabled={busy}
                 onClick={() => void act('scan')}
-                className="along-control inline-flex h-8 items-center justify-center rounded-control bg-(--along-selection) px-3 text-xs font-medium text-brand-ink hover:bg-(--brand) hover:text-(--primary-foreground) focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40"
+                className="along-control grid size-9 place-items-center rounded-control bg-(--along-selection) text-brand-ink hover:bg-(--brand) hover:text-(--primary-foreground) focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40"
               >
-                接入
+                <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" />
               </button>
             ) : !bot && !error ? (
               <span className="grid size-8 place-items-center text-muted-foreground">
