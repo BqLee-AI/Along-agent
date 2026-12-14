@@ -7,12 +7,14 @@ import {
   isEmailSessionChanged,
   type EmailConnectionView,
   type EmailDiscoveredFolder,
+  type EmailProviderPresetId,
   type EmailTlsMode,
 } from '../model/email-connector';
 
 export type EmailPendingAction = null | 'load' | 'probe' | 'save' | 'update' | 'disconnect';
 
 export interface EmailCreateFormState {
+  presetId: EmailProviderPresetId;
   label: string;
   emailAddress: string;
   imapHost: string;
@@ -44,6 +46,7 @@ export interface EmailEditFormState {
 }
 
 const DEFAULT_CREATE: EmailCreateFormState = {
+  presetId: 'qq',
   label: '',
   emailAddress: '',
   imapHost: 'imap.qq.com',
@@ -77,6 +80,8 @@ export function useEmailConnector() {
   const [confirmDisconnectId, setConfirmDisconnectId] = useState<string | null>(null);
 
   const probeAbortRef = useRef<AbortController | null>(null);
+  const savePreflightAbortRef = useRef<AbortController | null>(null);
+  const [sessionResetSeq, setSessionResetSeq] = useState(0);
 
   const abortActiveProbe = useCallback(() => {
     if (probeAbortRef.current) {
@@ -87,27 +92,40 @@ export function useEmailConnector() {
     }
   }, []);
 
-  /** Clear all in-memory secret inputs & cancel any in-flight probe (pagehide / session switch). */
+  const abortSavePreflight = useCallback(() => {
+    if (savePreflightAbortRef.current) {
+      savePreflightAbortRef.current.abort();
+      savePreflightAbortRef.current = null;
+      setPending((prev) => (prev === 'save' ? null : prev));
+    }
+  }, []);
+
+  /** Clear all in-memory secret inputs & cancel any in-flight probe or unsubmitted save preflight. */
   const clearSecrets = useCallback(() => {
     abortActiveProbe();
+    abortSavePreflight();
     setCreateForm((prev) => ({ ...prev, password: '' }));
     setProbedFolders(null);
     setSelectedCreateFolders([]);
     setEditing((prev) => (prev ? { ...prev, password: '' } : prev));
-  }, [abortActiveProbe]);
+  }, [abortActiveProbe, abortSavePreflight]);
 
   const handleSessionResetIfNeeded = useCallback(
     (err: unknown) => {
       if (isEmailSessionChanged(err)) {
         abortActiveProbe();
+        abortSavePreflight();
+        setOwnerId(null);
+        setItems(null);
         setCreateForm(DEFAULT_CREATE);
         setProbedFolders(null);
         setSelectedCreateFolders([]);
         setEditing(null);
         setConfirmDisconnectId(null);
+        setSessionResetSeq((seq) => seq + 1);
       }
     },
-    [abortActiveProbe],
+    [abortActiveProbe, abortSavePreflight],
   );
 
   const load = useCallback(
@@ -135,8 +153,9 @@ export function useEmailConnector() {
     return () => {
       controller.abort();
       abortActiveProbe();
+      abortSavePreflight();
     };
-  }, [load, abortActiveProbe]);
+  }, [load, abortActiveProbe, abortSavePreflight]);
 
   const updateCreateField = useCallback(
     <K extends keyof EmailCreateFormState>(key: K, value: EmailCreateFormState[K]) => {
@@ -149,23 +168,41 @@ export function useEmailConnector() {
         setProbedFolders(null);
         setSelectedCreateFolders([]);
       }
-      setCreateForm((prev) => ({
-        ...prev,
-        [key]: value,
-        // Changing IMAP host/port/TLS clears any previously typed secret so it cannot be forwarded.
-        ...(isTargetChange ? { password: '' } : {}),
-      }));
+      setCreateForm((prev) => {
+        const next: EmailCreateFormState = {
+          ...prev,
+          [key]: value,
+          // Changing IMAP host/port/TLS clears any previously typed secret so it cannot be forwarded.
+          ...(isTargetChange ? { password: '' } : {}),
+        };
+        // Auto-match 163/126 host only while password is empty so no typed secret can be redirected.
+        if (key === 'emailAddress' && prev.presetId === '163' && !prev.password) {
+          const lower = String(value).trim().toLowerCase();
+          if (lower.endsWith('@126.com') && prev.imapHost === 'imap.163.com') {
+            next.imapHost = 'imap.126.com';
+          } else if (lower.endsWith('@163.com') && prev.imapHost === 'imap.126.com') {
+            next.imapHost = 'imap.163.com';
+          }
+        }
+        return next;
+      });
     },
     [abortActiveProbe],
   );
 
   const applyPreset = useCallback(
-    (preset: { imapHost: string; imapPort: number; tlsMode: EmailTlsMode }) => {
+    (preset: {
+      id?: EmailProviderPresetId;
+      imapHost: string;
+      imapPort: number;
+      tlsMode: EmailTlsMode;
+    }) => {
       abortActiveProbe();
       setError(null);
       setNotice(null);
       setCreateForm((prev) => ({
         ...prev,
+        presetId: preset.id ?? prev.presetId,
         imapHost: preset.imapHost,
         imapPort: preset.imapPort,
         tlsMode: preset.tlsMode,
@@ -177,18 +214,44 @@ export function useEmailConnector() {
     [abortActiveProbe],
   );
 
-  const cancelAddAnother = useCallback(() => {
-    abortActiveProbe();
-    setCreateForm(DEFAULT_CREATE);
-    setProbedFolders(null);
-    setSelectedCreateFolders([]);
-    setAddingAnother(false);
-    setError(null);
-    setNotice(null);
-  }, [abortActiveProbe]);
+  const resetCreateFlow = useCallback(
+    (preset?: {
+      id: EmailProviderPresetId;
+      imapHost: string;
+      imapPort: number;
+      tlsMode: EmailTlsMode;
+    }) => {
+      abortActiveProbe();
+      abortSavePreflight();
+      setCreateForm(
+        preset
+          ? {
+              ...DEFAULT_CREATE,
+              presetId: preset.id,
+              imapHost: preset.imapHost,
+              imapPort: preset.imapPort,
+              tlsMode: preset.tlsMode,
+            }
+          : DEFAULT_CREATE,
+      );
+      setProbedFolders(null);
+      setSelectedCreateFolders([]);
+      setError(null);
+      setNotice(null);
+    },
+    [abortActiveProbe, abortSavePreflight],
+  );
 
-  const probeNew = useCallback(async () => {
-    if (!ownerId) return;
+  const cancelAddAnother = useCallback(() => {
+    resetCreateFlow();
+    setAddingAnother(false);
+  }, [resetCreateFlow]);
+
+  const probeNew = useCallback(async (): Promise<boolean> => {
+    if (!ownerId) {
+      setError('当前未获取账号状态，请先刷新邮箱连接状态后再试。');
+      return false;
+    }
     abortActiveProbe();
     const controller = new AbortController();
     probeAbortRef.current = controller;
@@ -208,22 +271,22 @@ export function useEmailConnector() {
         csrf,
         controller.signal,
       );
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) return false;
       setProbedFolders(folders);
       const selectable = folders.filter((f) => f.selectable);
       const defaultInbox = selectable.find((f) => f.name.toUpperCase() === 'INBOX');
       setSelectedCreateFolders(
         defaultInbox ? [defaultInbox.name] : selectable[0] ? [selectable[0].name] : [],
       );
-      setNotice(
-        `连接探测成功，已发现 ${selectable.length} 个可只读打开的文件夹。请确认允许读取的范围。`,
-      );
+      setNotice(`验证成功，已发现 ${selectable.length} 个可只读打开的文件夹。请确认读取范围。`);
+      return true;
     } catch (err) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) return false;
       handleSessionResetIfNeeded(err);
       setProbedFolders(null);
       setSelectedCreateFolders([]);
-      setError(emailConnectorError(err, '连接探测失败，请检查配置后重试。'));
+      setError(emailConnectorError(err, '连接验证失败，请检查邮箱地址与授权码后重试。'));
+      return false;
     } finally {
       if (probeAbortRef.current === controller) {
         probeAbortRef.current = null;
@@ -240,32 +303,46 @@ export function useEmailConnector() {
     );
   }, []);
 
-  const saveNew = useCallback(async () => {
-    if (!ownerId || !probedFolders) return;
+  const saveNew = useCallback(async (): Promise<EmailConnectionView | null> => {
+    if (!ownerId || !probedFolders) {
+      setError('请先完成邮箱验证后再保存只读范围。');
+      return null;
+    }
     if (!selectedCreateFolders.length) {
       setError('请至少勾选一个允许读取的文件夹。');
-      return;
+      return null;
     }
+    abortSavePreflight();
+    const preflightController = new AbortController();
+    savePreflightAbortRef.current = preflightController;
     setPending('save');
     setError(null);
     setNotice(null);
+    const snapshot = { ...createForm };
+    const folderMap = new Map(probedFolders.map((f) => [f.name, f.displayName]));
+    const selected = [...selectedCreateFolders];
     try {
-      const csrf = await emailConnectorApi.csrfForOwner(ownerId);
-      const folderMap = new Map(probedFolders.map((f) => [f.name, f.displayName]));
+      const csrf = await emailConnectorApi.csrfForOwner(ownerId, preflightController.signal);
+      if (preflightController.signal.aborted) return null;
+      // Once CSRF succeeds we are about to dispatch the persistent create POST;
+      // detach preflight abort so an in-flight DB write isn't left uncertain by client abort.
+      if (savePreflightAbortRef.current === preflightController) {
+        savePreflightAbortRef.current = null;
+      }
       const created = await emailConnectorApi.create(
         {
-          label: createForm.label.trim() || undefined,
-          emailAddress: createForm.emailAddress,
-          imapHost: createForm.imapHost,
-          imapPort: createForm.imapPort,
-          tlsMode: createForm.tlsMode,
-          password: createForm.password,
-          folders: selectedCreateFolders.map((name) => ({
+          label: snapshot.label.trim() || undefined,
+          emailAddress: snapshot.emailAddress,
+          imapHost: snapshot.imapHost,
+          imapPort: snapshot.imapPort,
+          tlsMode: snapshot.tlsMode,
+          password: snapshot.password,
+          folders: selected.map((name) => ({
             name,
             displayName: folderMap.get(name) ?? name,
           })),
-          lookbackDays: createForm.lookbackDays,
-          maxMessagesPerRead: createForm.maxMessagesPerRead,
+          lookbackDays: snapshot.lookbackDays,
+          maxMessagesPerRead: snapshot.maxMessagesPerRead,
         },
         csrf,
       );
@@ -275,13 +352,26 @@ export function useEmailConnector() {
       setSelectedCreateFolders([]);
       setAddingAnother(false);
       setNotice('个人邮箱只读连接与文件夹范围已保存。');
+      return created;
     } catch (err) {
+      if (preflightController.signal.aborted) return null;
       handleSessionResetIfNeeded(err);
       setError(emailConnectorError(err, '保存个人邮箱连接失败。'));
+      return null;
     } finally {
-      setPending(null);
+      if (savePreflightAbortRef.current === preflightController) {
+        savePreflightAbortRef.current = null;
+      }
+      setPending((prev) => (prev === 'save' ? null : prev));
     }
-  }, [ownerId, probedFolders, selectedCreateFolders, createForm, handleSessionResetIfNeeded]);
+  }, [
+    ownerId,
+    probedFolders,
+    selectedCreateFolders,
+    createForm,
+    abortSavePreflight,
+    handleSessionResetIfNeeded,
+  ]);
 
   const startEdit = useCallback(
     (conn: EmailConnectionView) => {
@@ -481,6 +571,8 @@ export function useEmailConnector() {
   );
 
   return {
+    ownerId,
+    sessionResetSeq,
     items,
     pending,
     error,
@@ -491,6 +583,7 @@ export function useEmailConnector() {
     addingAnother,
     setAddingAnother,
     cancelAddAnother,
+    resetCreateFlow,
     editing,
     setEditing,
     cancelEdit,
