@@ -14,6 +14,7 @@ import { createMemoryService, runAccountMemoryLearning } from '../features/memor
 import { createProactiveService } from '../features/proactive-service/public.js';
 import { createStandingTasksService } from '../features/standing-tasks/public.js';
 import { createOfficeLearning } from '../features/office-connectors/public.js';
+import { createEmailConnectorService } from '../features/email-connectors/public.js';
 import { startAccountWork } from '../worker/account-work.js';
 import { createUserModelTransport } from '../features/model-providers/public.js';
 import { loadTimeContext } from '../features/time/public.js';
@@ -66,12 +67,17 @@ export async function startApplication(): Promise<Application> {
     const registry = await loadWorkspaceRegistry();
     const timeContext = loadTimeContext(process.env.TZDB_VERSION);
     const officeLearning = pool ? createOfficeLearning(pool) : undefined;
+    const emailConnector = pool ? createEmailConnectorService(pool) : undefined;
     const proactiveService = pool
       ? createProactiveService(pool, officeLearning, { time: timeContext })
       : undefined;
     const standingTasks =
       pool && officeLearning
-        ? createStandingTasksService(pool, { time: timeContext, office: officeLearning })
+        ? createStandingTasksService(pool, {
+            time: timeContext,
+            office: officeLearning,
+            email: emailConnector?.standing,
+          })
         : undefined;
     driver = pool ? createRunDriver(pool) : undefined;
     const runtime = {
@@ -104,6 +110,7 @@ export async function startApplication(): Promise<Application> {
         ...runtime,
         readinessPool,
         officeLearning,
+        emailConnector,
         proactiveService,
         standingTasks,
         routing: createRoutingRuntime(),

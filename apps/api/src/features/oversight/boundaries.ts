@@ -2,6 +2,7 @@ import type { Pool } from 'pg';
 import type { BoundaryItem, Oversight } from '@along/contracts';
 import { readMemoryBoundary } from '../memory/public.js';
 import { readOfficeBoundary } from '../office-connectors/public.js';
+import { readEmailBoundary } from '../email-connectors/public.js';
 import { readProactiveBoundary } from '../proactive-service/public.js';
 import {
   readBackgroundModelDestination,
@@ -47,8 +48,9 @@ export async function readBoundaries(
   pool: Pool,
   ownerId: string,
 ): Promise<Oversight['boundaries']> {
-  const [office, memory, proactive, workspace, wechat, usage, standing] = await Promise.all([
+  const [office, email, memory, proactive, workspace, wechat, usage, standing] = await Promise.all([
     readAvailable('办公连接与范围', () => readOfficeBoundary(pool, ownerId)),
+    readAvailable('个人邮箱', () => readEmailBoundary(pool, ownerId)),
     readAvailable('记忆学习', () => readMemoryBoundary(pool, ownerId)),
     readAvailable('主动服务', () => readProactiveBoundary(pool, ownerId)),
     readAvailable('工作区登记', () => readWorkspaceBoundary(ownerId)),
@@ -76,6 +78,40 @@ export async function readBoundaries(
       }),
     );
   } else unavailable.push('办公连接与范围');
+  if (email) {
+    if (email.connections.length === 0) {
+      items.push({
+        id: 'email-connector',
+        label: '个人邮箱',
+        state: '未连接',
+        href: '/connectors?app=email',
+      });
+    } else {
+      email.connections.forEach((conn, index) => {
+        const preview = conn.folderDisplayNames.slice(0, 3).join('、');
+        const folderScope =
+          conn.folderDisplayNames.length > 0
+            ? `已确认只读范围：${preview}${conn.folderDisplayNames.length > 3 ? ` 等 ${conn.folderDisplayNames.length} 个文件夹` : ''}`
+            : '尚未确认读取文件夹';
+        const errorSuffix =
+          conn.lastErrorCode === 'authentication'
+            ? ' · 最近认证失败'
+            : conn.lastErrorCode
+              ? ' · 最近读取异常'
+              : '';
+        // Never equate an email connection with background learning or model egress.
+        items.push({
+          id: `email-connector-${index}`,
+          label:
+            email.connections.length === 1
+              ? '个人邮箱'
+              : `个人邮箱 · ${conn.label || conn.emailAddress}`,
+          state: `已连接（只读）· ${folderScope}${errorSuffix}`,
+          href: '/connectors?app=email',
+        });
+      });
+    }
+  } else unavailable.push('个人邮箱');
   if (wechat !== undefined)
     items.push({
       id: 'wechat',

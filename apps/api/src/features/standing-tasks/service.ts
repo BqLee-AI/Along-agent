@@ -6,6 +6,10 @@ import { readUserPreferences } from '../identity/public.js';
 import type { ModelTransportFactory } from '../model-providers/public.js';
 import { sendWechat } from '../news-briefings/public.js';
 import { createOfficeLearning } from '../office-connectors/public.js';
+import {
+  createEmailConnectorService,
+  type StandingEmailAccess,
+} from '../email-connectors/public.js';
 import { loadTimeContext, type TimeContext } from '../time/public.js';
 import type { Pool } from 'pg';
 import {
@@ -44,6 +48,7 @@ import { admitStandingSlots, runStandingTasksTick } from './worker.js';
 export type StandingTasksDeps = {
   time?: TimeContext;
   office?: StandingOffice;
+  email?: StandingEmailAccess;
   pauseGate?: BackgroundPauseGate;
   clock?: Clock;
   modelTransport?: ModelTransportFactory;
@@ -96,7 +101,11 @@ export function createStandingTasksService(
   const time = deps.time ?? loadTimeContext(process.env.TZDB_VERSION);
   const gate = deps.pauseGate ?? standingPauseGate;
   const clock = deps.clock ?? databaseClock;
-  const authority = createStandingAuthority(pool, deps.office ?? createOfficeLearning(pool));
+  const authority = createStandingAuthority(
+    pool,
+    deps.office ?? createOfficeLearning(pool),
+    deps.email ?? createEmailConnectorService(pool).standing,
+  );
   const workerDeps = {
     pool,
     time,

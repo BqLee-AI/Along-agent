@@ -25,6 +25,11 @@ import { createWechatController } from '../features/news-briefings/wechat-contro
 import { adminSearchBudgetPath, createSearchBudgetController } from './search-budget-controller.js';
 import { createFeishuController } from '../features/office-connectors/controller.js';
 import { createOfficeLearningController } from '../features/office-connectors/learning/controller.js';
+import {
+  createEmailConnectorController,
+  emailConnectorWriteScope,
+} from '../features/email-connectors/controller.js';
+import { createEmailConnectorService } from '../features/email-connectors/public.js';
 import { createProactiveServiceController } from '../features/proactive-service/controller.js';
 import {
   createStandingTasksController,
@@ -58,11 +63,14 @@ async function unsupportedMethod(request: Request, hasPool: boolean, access: Htt
 export function createApp(deps: AppDeps) {
   const access = createAccess(deps);
   const timeContext = deps.timeContext ?? loadTimeContext(deps.tzdbVersion);
+  const emailConnector =
+    deps.emailConnector ?? (deps.pool ? createEmailConnectorService(deps.pool) : undefined);
   const writeScopes = [
     '/api/v1/channels/wechat',
     '/api/v1/news',
     '/api/v1/office/tencent-docs',
     '/api/v1/office/learning',
+    emailConnectorWriteScope,
     '/api/v1/proactive-service',
     standingTaskWriteScope,
     ...modelProviderWriteScopes,
@@ -144,6 +152,7 @@ export function createApp(deps: AppDeps) {
       .use(createMemoryController(deps.memoryService, access))
       .use(createFeishuController(deps.pool, access))
       .use(createOfficeLearningController(deps.officeLearning ?? null, access))
+      .use(createEmailConnectorController(emailConnector, access))
       .use(createProactiveServiceController(deps.proactiveService ?? null, access))
       .use(
         createStandingTasksController(
@@ -152,6 +161,7 @@ export function createApp(deps: AppDeps) {
               ? createStandingTasksService(deps.pool, {
                   time: timeContext,
                   ...(deps.officeLearning ? { office: deps.officeLearning } : {}),
+                  ...(emailConnector ? { email: emailConnector.standing } : {}),
                 })
               : undefined),
           access,

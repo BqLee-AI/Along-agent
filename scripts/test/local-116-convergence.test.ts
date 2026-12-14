@@ -169,8 +169,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
   it('initializes an empty database at the converged version', async () => {
     await isolated(async (url) => {
       await deployment(url, async (db) => {
-        expect((await db.initialize()).version).toBe('0069');
-        expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0069' });
+        expect((await db.initialize()).version).toBe('0070');
+        expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0070' });
       });
       await sql(url, async (client) => {
         expect(
@@ -229,6 +229,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
           '0067',
           '0068',
           '0069',
+          '0070',
         ]);
       });
     });
@@ -252,8 +253,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         );
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0028' });
-          expect((await db.upgrade()).version).toBe('0069');
-          expect((await db.initialize()).version).toBe('0069');
+          expect((await db.upgrade()).version).toBe('0070');
+          expect((await db.initialize()).version).toBe('0070');
         });
         await sql(url, async (client) => {
           await client.query(
@@ -316,8 +317,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         });
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0037' });
-          expect((await db.upgrade()).version).toBe('0069');
-          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0069' });
+          expect((await db.upgrade()).version).toBe('0070');
+          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0070' });
         });
         await sql(url, async (client) => {
           expect((await client.query('SELECT * FROM model_provider_defaults')).rows).toEqual(
@@ -434,8 +435,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         });
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0043' });
-          expect((await db.upgrade()).version).toBe('0069');
-          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0069' });
+          expect((await db.upgrade()).version).toBe('0070');
+          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0070' });
         });
         await sql(url, async (client) => {
           expect((await client.query(query, [owner, id])).rows).toEqual(before);
@@ -583,8 +584,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
 
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0047' });
-          expect((await db.upgrade()).version).toBe('0069');
-          expect((await db.initialize()).version).toBe('0069');
+          expect((await db.upgrade()).version).toBe('0070');
+          expect((await db.initialize()).version).toBe('0070');
         });
         await sql(url, async (client) => {
           const readAvatar = 'SELECT avatar FROM users WHERE id=$1';
@@ -600,7 +601,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({
             kind: 'unknown',
-            version: '0069',
+            version: '0070',
             reason: 'baseline_additional_triggers_mismatch',
           });
         });
@@ -641,8 +642,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         });
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0045' });
-          expect((await db.upgrade()).version).toBe('0069');
-          expect((await db.initialize()).version).toBe('0069');
+          expect((await db.upgrade()).version).toBe('0070');
+          expect((await db.initialize()).version).toBe('0070');
         });
         await sql(url, async (client) => {
           expect((await client.query('SELECT * FROM model_provider_models')).rows).toEqual([
@@ -675,7 +676,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({
             kind: 'unknown',
-            version: '0069',
+            version: '0070',
             reason: 'baseline_additional_constraints_mismatch',
           });
         });
@@ -755,8 +756,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         });
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0050' });
-          expect((await db.upgrade()).version).toBe('0069');
-          expect((await db.initialize()).version).toBe('0069');
+          expect((await db.upgrade()).version).toBe('0070');
+          expect((await db.initialize()).version).toBe('0070');
         });
         await sql(url, async (client) => {
           expect(
@@ -824,7 +825,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({
             kind: 'unknown',
-            version: '0069',
+            version: '0070',
             reason: 'baseline_additional_constraints_mismatch',
           });
         });
@@ -910,8 +911,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
           await expect(db.initialize()).rejects.toMatchObject({
             code: 'explicit_upgrade_required',
           });
-          expect((await db.upgrade()).version).toBe('0069');
-          expect((await db.initialize()).version).toBe('0069');
+          expect((await db.upgrade()).version).toBe('0070');
+          expect((await db.initialize()).version).toBe('0070');
         });
         await sql(url, async (client) => {
           expect((await client.query(ledger)).rows).toEqual([
@@ -930,6 +931,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
             { version: '0067', applied_at: expect.any(String) },
             { version: '0068', applied_at: expect.any(String) },
             { version: '0069', applied_at: expect.any(String) },
+            { version: '0070', applied_at: expect.any(String) },
           ]);
           expect((await client.query('SELECT count(*) FROM web_research_dispatches')).rows).toEqual(
             [{ count: '0' }],
@@ -941,7 +943,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({
             kind: 'unknown',
-            version: '0069',
+            version: '0070',
             reason: 'baseline_additional_constraints_mismatch',
           });
         });
@@ -974,7 +976,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
           await expect(db.initialize()).rejects.toMatchObject({
             code: 'explicit_upgrade_required',
           });
-          expect((await db.upgrade()).version).toBe('0069');
+          expect((await db.upgrade()).version).toBe('0070');
         });
         await sql(url, async (client) => {
           const legacy = await client.query(
@@ -995,7 +997,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({
             kind: 'unknown',
-            version: '0069',
+            version: '0070',
             reason: 'baseline_additional_indexes_mismatch',
           });
         });
@@ -1030,8 +1032,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         });
         await deployment(url, async (db) => {
           expect((await db.classify()).version).toBe('0068');
-          expect((await db.upgrade()).version).toBe('0069');
-          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0069' });
+          expect((await db.upgrade()).version).toBe('0070');
+          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0070' });
         });
         await sql(url, async (client) => {
           expect((await client.query('SELECT * FROM account_background_pauses')).rows).toEqual(
@@ -1047,8 +1049,54 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
     }
   }, 90_000);
 
+  it('upgrades 0069 to email connector and detects constraint drift', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'convergence-0069-'));
+    const owner = randomUUID();
+    try {
+      await copyMigrationsThrough(directory, '0069');
+      await isolated(async (url) => {
+        await deployment(
+          url,
+          async (db) => expect((await db.initialize()).version).toBe('0069'),
+          directory,
+        );
+        await sql(url, async (client) => {
+          await client.query('INSERT INTO users(id,auth_email) VALUES($1,$2)', [
+            owner,
+            `${owner}@local.invalid`,
+          ]);
+        });
+        await deployment(url, async (db) => {
+          expect((await db.classify()).version).toBe('0069');
+          expect((await db.upgrade()).version).toBe('0070');
+          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0070' });
+        });
+        await sql(url, async (client) => {
+          // Verify DB check constraint rejects connected row with NULL credential_ciphertext.
+          await expect(
+            client.query(
+              `INSERT INTO email_connections(owner_id,email_address,imap_host,imap_port,tls_mode,credential_ciphertext,status)
+               VALUES($1,'a@example.test','imap.example.test',993,'imaps',NULL,'connected')`,
+              [owner],
+            ),
+          ).rejects.toMatchObject({ code: '23514' });
+          await client.query('DROP INDEX email_connection_folders_active_uidx');
+        });
+        await deployment(url, async (db) => {
+          expect(await db.classify()).toMatchObject({
+            kind: 'unknown',
+            version: '0070',
+            reason: 'baseline_additional_indexes_mismatch',
+          });
+        });
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 90_000);
+
   for (const history of ['main', 'legacy'] as const) {
-    const target = history === 'legacy' ? '0041' : '0069';
+    const target = history === 'legacy' ? '0041' : '0070';
     it(`upgrades the actual ${history} migration history without rewriting facts or granting ordinary accounts admission`, async () => {
       await isolated(async (url) => {
         const ids = await historical(url, history);
@@ -1145,6 +1193,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
                   '0067',
                   '0068',
                   '0069',
+                  '0070',
                 ]),
           ]);
         });
