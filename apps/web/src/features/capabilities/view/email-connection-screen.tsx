@@ -1,20 +1,14 @@
 'use client';
 
 import { useEffect, useId, useRef, useState } from 'react';
-import {
-  ArrowLeft,
-  ChevronDown,
-  ChevronUp,
-  Eye,
-  EyeOff,
-  Plus,
-  RefreshCw,
-  ShieldCheck,
-} from 'lucide-react';
+import { ArrowLeft, ChevronDown, Eye, EyeOff, Plus, RefreshCw, ShieldCheck } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Input } from '@lorelum/lumen-ui/components/input';
 import { Label } from '@lorelum/lumen-ui/components/label';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
+import { Select } from '@lorelum/lumen-ui/components/select';
+import { instant, useReducedContentMotion } from '@/shared/ui/content-motion';
 import WorkspaceLink from '@/shell/view/workspace-link';
 import { ErrorNotice, PageHeading } from '@/shared/ui/page';
 import {
@@ -35,6 +29,10 @@ import { EmailProviderIcon } from './email-provider-icon';
 const cardSurface = 'rounded-2xl border border-separator bg-surface p-5 space-y-4';
 const help = 'type-body-sm text-muted-foreground';
 const touch = 'min-h-10';
+const TLS_MODE_ITEMS: { value: EmailTlsMode; label: string }[] = [
+  { value: 'imaps', label: 'IMAPS (993)' },
+  { value: 'starttls', label: 'STARTTLS (143/587)' },
+];
 
 const pendingText = {
   load: '正在查看个人邮箱连接状态…',
@@ -54,6 +52,7 @@ export function EmailConnectionScreen() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editAdvancedOpen, setEditAdvancedOpen] = useState(false);
   const [showEditPassword, setShowEditPassword] = useState(false);
+  const reduced = useReducedContentMotion();
 
   const busy = vm.pending !== null;
   const emailReady = vm.items !== null && vm.ownerId !== null;
@@ -553,84 +552,118 @@ export function EmailConnectionScreen() {
                         type="button"
                         aria-expanded={editAdvancedOpen}
                         onClick={() => setEditAdvancedOpen((prev) => !prev)}
-                        className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                        className="along-control inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                       >
                         高级服务器参数（{vm.editing.imapHost}:{vm.editing.imapPort}）
-                        {editAdvancedOpen ? (
-                          <ChevronUp className="size-3.5" aria-hidden="true" />
-                        ) : (
-                          <ChevronDown className="size-3.5" aria-hidden="true" />
-                        )}
+                        <ChevronDown
+                          className={`along-control size-3.5 ${editAdvancedOpen ? 'rotate-180' : ''}`}
+                          aria-hidden="true"
+                        />
                       </button>
 
-                      {editAdvancedOpen && (
-                        <div className="mt-2.5 grid gap-3 rounded-2xl border border-separator bg-muted/40 p-3.5 sm:grid-cols-2">
-                          <div className="grid gap-1.5">
-                            <Label htmlFor={`${id}-edit-email`}>邮箱地址</Label>
-                            <Input
-                              id={`${id}-edit-email`}
-                              variant="glass"
-                              className={touch}
-                              required
-                              disabled={busy}
-                              value={vm.editing.emailAddress}
-                              onChange={(e) =>
-                                vm.updateEditTargetField({ emailAddress: e.target.value })
-                              }
-                            />
-                          </div>
-                          <div className="grid gap-1.5">
-                            <Label htmlFor={`${id}-edit-host`}>IMAP 主机</Label>
-                            <Input
-                              id={`${id}-edit-host`}
-                              variant="glass"
-                              className={touch}
-                              required
-                              disabled={busy}
-                              value={vm.editing.imapHost}
-                              onChange={(e) =>
-                                vm.updateEditTargetField({ imapHost: e.target.value })
-                              }
-                            />
-                          </div>
-                          <div className="grid gap-1.5">
-                            <Label htmlFor={`${id}-edit-port`}>端口</Label>
-                            <Input
-                              id={`${id}-edit-port`}
-                              type="number"
-                              min={1}
-                              max={65535}
-                              variant="glass"
-                              className={touch}
-                              required
-                              disabled={busy}
-                              value={vm.editing.imapPort}
-                              onChange={(e) =>
-                                vm.updateEditTargetField({
-                                  imapPort: Number(e.target.value) || 993,
-                                })
-                              }
-                            />
-                          </div>
-                          <div className="grid gap-1.5">
-                            <Label htmlFor={`${id}-edit-tls`}>加密方式</Label>
-                            <select
-                              id={`${id}-edit-tls`}
-                              className={`${touch} rounded-control border border-separator bg-surface px-3 text-sm`}
-                              disabled={busy}
-                              value={vm.editing.tlsMode}
-                              onChange={(e) =>
-                                vm.updateEditTargetField({
-                                  tlsMode: e.target.value as EmailTlsMode,
-                                })
-                              }
-                            >
-                              <option value="imaps">IMAPS (993)</option>
-                              <option value="starttls">STARTTLS (143/587)</option>
-                            </select>
-                          </div>
-                        </div>
-                      )}
+                      <AnimatePresence initial={false}>
+                        {editAdvancedOpen && (
+                          <motion.div
+                            key="edit-advanced"
+                            initial={reduced ? false : { height: 0, opacity: 0 }}
+                            animate={{
+                              height: 'auto',
+                              opacity: 1,
+                              transition: reduced
+                                ? instant
+                                : { duration: 0.22, ease: [0.22, 0.75, 0.25, 1] },
+                            }}
+                            exit={
+                              reduced
+                                ? undefined
+                                : {
+                                    height: 0,
+                                    opacity: 0,
+                                    transition: { duration: 0.15, ease: [0.32, 0, 0.67, 0] },
+                                  }
+                            }
+                            className="overflow-hidden"
+                          >
+                            <div className="mt-2.5 grid gap-3 rounded-2xl border border-separator bg-muted/40 p-3.5 sm:grid-cols-2">
+                              <div className="grid gap-1.5">
+                                <Label htmlFor={`${id}-edit-email`}>邮箱地址</Label>
+                                <Input
+                                  id={`${id}-edit-email`}
+                                  variant="glass"
+                                  className={touch}
+                                  required
+                                  disabled={busy}
+                                  value={vm.editing.emailAddress}
+                                  onChange={(e) =>
+                                    vm.updateEditTargetField({ emailAddress: e.target.value })
+                                  }
+                                />
+                              </div>
+                              <div className="grid gap-1.5">
+                                <Label htmlFor={`${id}-edit-host`}>IMAP 主机</Label>
+                                <Input
+                                  id={`${id}-edit-host`}
+                                  variant="glass"
+                                  className={touch}
+                                  required
+                                  disabled={busy}
+                                  value={vm.editing.imapHost}
+                                  onChange={(e) =>
+                                    vm.updateEditTargetField({ imapHost: e.target.value })
+                                  }
+                                />
+                              </div>
+                              <div className="grid gap-1.5">
+                                <Label htmlFor={`${id}-edit-port`}>端口</Label>
+                                <Input
+                                  id={`${id}-edit-port`}
+                                  type="number"
+                                  min={1}
+                                  max={65535}
+                                  variant="glass"
+                                  className={touch}
+                                  required
+                                  disabled={busy}
+                                  value={vm.editing.imapPort}
+                                  onChange={(e) =>
+                                    vm.updateEditTargetField({
+                                      imapPort: Number(e.target.value) || 993,
+                                    })
+                                  }
+                                />
+                              </div>
+                              <div className="grid gap-1.5">
+                                <Label htmlFor={`${id}-edit-tls`}>加密方式</Label>
+                                <Select
+                                  items={TLS_MODE_ITEMS}
+                                  value={vm.editing.tlsMode}
+                                  disabled={busy}
+                                  onValueChange={(next) => {
+                                    if (next === 'imaps' || next === 'starttls') {
+                                      vm.updateEditTargetField({ tlsMode: next });
+                                    }
+                                  }}
+                                >
+                                  <Select.Trigger
+                                    id={`${id}-edit-tls`}
+                                    variant="glass"
+                                    className={`${touch} w-full rounded-control! border-border! bg-surface! px-3 text-sm`}
+                                  >
+                                    <Select.Value />
+                                  </Select.Trigger>
+                                  <Select.Content className="z-[60] border border-separator bg-surface! shadow-lg">
+                                    {TLS_MODE_ITEMS.map((item) => (
+                                      <Select.Item key={item.value} value={item.value}>
+                                        {item.label}
+                                      </Select.Item>
+                                    ))}
+                                  </Select.Content>
+                                </Select>
+                              </div>
+                            </div>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
                     </div>
 
                     <div className="flex flex-wrap gap-2">

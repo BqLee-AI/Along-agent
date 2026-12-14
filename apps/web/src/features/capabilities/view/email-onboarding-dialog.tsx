@@ -6,7 +6,6 @@ import {
   Ban,
   Check,
   ChevronDown,
-  ChevronUp,
   ExternalLink,
   Eye,
   EyeOff,
@@ -17,6 +16,7 @@ import {
 import { AnimatePresence, motion, useIsPresent, usePresenceData } from 'motion/react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Dialog } from '@lorelum/lumen-ui/components/dialog';
+import { Select } from '@lorelum/lumen-ui/components/select';
 import { instant, useReducedContentMotion } from '@/shared/ui/content-motion';
 import { ErrorNotice } from '@/shared/ui/page';
 import WorkspaceLink from '@/shell/view/workspace-link';
@@ -52,6 +52,11 @@ const STEP_INDEX: Record<OnboardingStep, number> = {
   scope: 2,
   done: 3,
 };
+
+const TLS_MODE_ITEMS: { value: EmailTlsMode; label: string }[] = [
+  { value: 'imaps', label: 'IMAPS (993)' },
+  { value: 'starttls', label: 'STARTTLS (143/587)' },
+];
 
 const stepArrive = [0.22, 0.75, 0.25, 1] as const;
 const stepDepart = [0.32, 0, 0.67, 0] as const;
@@ -475,11 +480,10 @@ export function EmailOnboardingDialog({
                             : `不知道「${preset.passwordLabel}」在哪找？3 步开启并获取`}
                         </span>
                       </span>
-                      {guideOpen ? (
-                        <ChevronUp className="size-4 shrink-0" aria-hidden="true" />
-                      ) : (
-                        <ChevronDown className="size-4 shrink-0" aria-hidden="true" />
-                      )}
+                      <ChevronDown
+                        className={`along-control size-4 shrink-0 ${guideOpen ? 'rotate-180' : ''}`}
+                        aria-hidden="true"
+                      />
                     </button>
 
                     <AnimatePresence initial={false}>
@@ -602,89 +606,123 @@ export function EmailOnboardingDialog({
                         aria-expanded={advancedOpen}
                         disabled={busy}
                         onClick={() => setAdvancedOpen((prev) => !prev)}
-                        className="flex w-full items-center justify-between rounded-lg px-1 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                        className="along-control flex w-full items-center justify-between rounded-lg px-1 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                       >
                         <span>
                           服务器参数（已自动填好：{vm.createForm.imapHost || '待填写'}:
                           {vm.createForm.imapPort}）
                         </span>
-                        {advancedOpen ? (
-                          <ChevronUp className="size-3.5 shrink-0" aria-hidden="true" />
-                        ) : (
-                          <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
-                        )}
+                        <ChevronDown
+                          className={`along-control size-3.5 shrink-0 ${advancedOpen ? 'rotate-180' : ''}`}
+                          aria-hidden="true"
+                        />
                       </button>
                     )}
 
-                    {advancedOpen && (
-                      <div className="space-y-2.5 rounded-xl border border-separator bg-muted/40 p-3">
-                        <div className="space-y-1">
-                          <label
-                            htmlFor={`${id}-host`}
-                            className="type-label-sm block text-foreground"
-                          >
-                            IMAP 服务器地址
-                          </label>
-                          <input
-                            id={`${id}-host`}
-                            type="text"
-                            required
-                            placeholder="imap.example.com"
-                            disabled={busy}
-                            value={vm.createForm.imapHost}
-                            onChange={(e) => vm.updateCreateField('imapHost', e.target.value)}
-                            className="h-10 w-full rounded-xl border border-separator bg-surface px-3 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
-                          />
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div className="space-y-1">
-                            <label
-                              htmlFor={`${id}-port`}
-                              className="type-label-sm block text-foreground"
-                            >
-                              端口
-                            </label>
-                            <input
-                              id={`${id}-port`}
-                              type="number"
-                              min={1}
-                              max={65535}
-                              required
-                              disabled={busy}
-                              value={vm.createForm.imapPort}
-                              onChange={(e) =>
-                                vm.updateCreateField('imapPort', Number(e.target.value) || 993)
-                              }
-                              className="h-10 w-full rounded-xl border border-separator bg-surface px-3 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
-                            />
+                    <AnimatePresence initial={false}>
+                      {advancedOpen && (
+                        <motion.div
+                          key="advanced-params"
+                          initial={reduced ? false : { height: 0, opacity: 0 }}
+                          animate={{
+                            height: 'auto',
+                            opacity: 1,
+                            transition: reduced ? instant : { duration: 0.22, ease: stepArrive },
+                          }}
+                          exit={
+                            reduced
+                              ? undefined
+                              : {
+                                  height: 0,
+                                  opacity: 0,
+                                  transition: { duration: 0.15, ease: stepDepart },
+                                }
+                          }
+                          className="overflow-hidden"
+                        >
+                          <div className="space-y-2.5 rounded-xl border border-separator bg-muted/40 p-3">
+                            <div className="space-y-1">
+                              <label
+                                htmlFor={`${id}-host`}
+                                className="type-label-sm block text-foreground"
+                              >
+                                IMAP 服务器地址
+                              </label>
+                              <input
+                                id={`${id}-host`}
+                                type="text"
+                                required
+                                placeholder="imap.example.com"
+                                disabled={busy}
+                                value={vm.createForm.imapHost}
+                                onChange={(e) => vm.updateCreateField('imapHost', e.target.value)}
+                                className="h-10 w-full rounded-control border border-border bg-surface px-3 text-sm text-foreground focus-visible:border-brand focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                              />
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                              <div className="space-y-1">
+                                <label
+                                  htmlFor={`${id}-port`}
+                                  className="type-label-sm block text-foreground"
+                                >
+                                  端口
+                                </label>
+                                <input
+                                  id={`${id}-port`}
+                                  type="number"
+                                  min={1}
+                                  max={65535}
+                                  required
+                                  disabled={busy}
+                                  value={vm.createForm.imapPort}
+                                  onChange={(e) =>
+                                    vm.updateCreateField('imapPort', Number(e.target.value) || 993)
+                                  }
+                                  className="h-10 w-full rounded-control border border-border bg-surface px-3 text-sm text-foreground focus-visible:border-brand focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                                />
+                              </div>
+                              <div className="space-y-1">
+                                <label
+                                  htmlFor={`${id}-tls`}
+                                  className="type-label-sm block text-foreground"
+                                >
+                                  加密方式
+                                </label>
+                                <Select
+                                  items={TLS_MODE_ITEMS}
+                                  value={vm.createForm.tlsMode}
+                                  disabled={busy}
+                                  onValueChange={(next) => {
+                                    if (next === 'imaps' || next === 'starttls') {
+                                      vm.updateCreateField('tlsMode', next);
+                                    }
+                                  }}
+                                >
+                                  <Select.Trigger
+                                    id={`${id}-tls`}
+                                    variant="glass"
+                                    className="h-10! min-h-10! w-full rounded-control! border-border! bg-surface! px-3 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                                  >
+                                    <Select.Value />
+                                  </Select.Trigger>
+                                  <Select.Content className="z-[60] border border-separator bg-surface! shadow-lg">
+                                    {TLS_MODE_ITEMS.map((item) => (
+                                      <Select.Item key={item.value} value={item.value}>
+                                        {item.label}
+                                      </Select.Item>
+                                    ))}
+                                  </Select.Content>
+                                </Select>
+                              </div>
+                            </div>
+                            <p className="text-xs/5 text-muted-foreground">
+                              仅支持加密只读连接，拒绝明文降级。个人 Outlook.com / Microsoft 365 需
+                              OAuth2，当前暂不支持。
+                            </p>
                           </div>
-                          <div className="space-y-1">
-                            <label
-                              htmlFor={`${id}-tls`}
-                              className="type-label-sm block text-foreground"
-                            >
-                              加密方式
-                            </label>
-                            <select
-                              id={`${id}-tls`}
-                              disabled={busy}
-                              value={vm.createForm.tlsMode}
-                              onChange={(e) =>
-                                vm.updateCreateField('tlsMode', e.target.value as EmailTlsMode)
-                              }
-                              className="h-10 w-full rounded-xl border border-separator bg-surface px-3 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
-                            >
-                              <option value="imaps">IMAPS (993)</option>
-                              <option value="starttls">STARTTLS (143/587)</option>
-                            </select>
-                          </div>
-                        </div>
-                        <p className="text-xs/5 text-muted-foreground">
-                          仅支持加密只读连接，拒绝明文降级。个人 Outlook.com / Microsoft 365 需
-                          OAuth2，当前暂不支持。
-                        </p>
-                      </div>
-                    )}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
 
                     {pagehideNotice && !vm.error && (
                       <p
