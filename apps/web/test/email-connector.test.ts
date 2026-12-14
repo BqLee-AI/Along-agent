@@ -476,6 +476,165 @@ describe('personal email connector web experience', () => {
     expect(dialog.textContent).toContain('让 Along 更好地帮你');
   });
 
+  it('guards load failures, closes dialog on session reset, keeps edit/create exclusive, and recovers scope pagehide', async () => {
+    const page = installWindow('http://web.test/connectors');
+    let failList = true;
+    globalThis.fetch = (async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/office/feishu/bot') return ok({ state: 'idle' });
+      if (url === '/api/v1/connectors/email') {
+        if (failList)
+          return Response.json(
+            {
+              code: 503,
+              msg: 'unavailable',
+              data: null,
+              error: { code: 'NOT_READY', message: '暂不可用', request_id: 'r1' },
+              request_id: 'r1',
+            },
+            { status: 503 },
+          );
+        return ok({ ownerId, items: [] });
+      }
+      throw new Error(`Unexpected: ${url}`);
+    }) as typeof fetch;
+
+    const { createRoot } = await import('react-dom/client');
+    const { ConnectorListScreen } =
+      await import('../src/features/capabilities/view/connector-list-screen');
+    const { EmailConnectionScreen } =
+      await import('../src/features/capabilities/view/email-connection-screen');
+
+    const container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(createElement(ConnectorListScreen));
+    });
+
+    // P1-3: When list fails, '+' button is disabled, retry button and manage link remain available
+    const qqAdd = container.querySelector<HTMLButtonElement>('button[aria-label="连接QQ 邮箱"]')!;
+    expect(qqAdd.disabled).toBe(true);
+    expect(container.textContent).toContain('重新读取邮箱状态');
+    expect(container.querySelector('a[href="/connectors?app=email"]')).not.toBeNull();
+
+    // Retry succeeds -> '+' becomes enabled
+    failList = false;
+    const retryBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.textContent?.includes('重新读取邮箱状态'),
+    )!;
+    await act(async () => {
+      retryBtn.click();
+    });
+    expect(
+      container.querySelector<HTMLButtonElement>('button[aria-label="连接QQ 邮箱"]')!.disabled,
+    ).toBe(false);
+
+    // P1-4, P2-5, P2-6 & P1-1 on EmailConnectionScreen
+    const existingNarrow = {
+      id: connId,
+      providerKind: 'imap',
+      label: '精细范围',
+      emailAddress: 'alice@qq.com',
+      imapHost: 'imap.qq.com',
+      imapPort: 993,
+      tlsMode: 'imaps',
+      hasCredential: true,
+      folders: [{ id: folderInboxId, name: 'INBOX', displayName: 'INBOX' }],
+      lookbackDays: 1,
+      maxMessagesPerRead: 2,
+      status: 'connected',
+      revision: rev1,
+      lastVerifiedAt: '2026-12-14T08:00:00.000Z',
+      lastErrorCode: null,
+      updatedAt: '2026-12-14T08:00:00.000Z',
+    };
+    let probeUnauthorized = false;
+    globalThis.fetch = (async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/me') {
+        if (probeUnauthorized) return new Response(null, { status: 401 });
+        return meResponse();
+      }
+      if (url === '/api/v1/connectors/email' && (!init?.method || init.method === 'GET')) {
+        return ok({ ownerId, items: [existingNarrow] });
+      }
+      if (url === '/api/v1/connectors/email/probe') {
+        return ok({
+          ok: true,
+          folders: [{ name: 'INBOX', displayName: 'INBOX', delimiter: '/', selectable: true }],
+        });
+      }
+      throw new Error(`Unexpected: ${url}`);
+    }) as typeof fetch;
+
+    await act(async () => {
+      root!.render(createElement(EmailConnectionScreen));
+    });
+
+    const findButton = (label: string, scope: ParentNode = document) =>
+      [...scope.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes(label),
+      );
+
+    // P2-6: Edit screen preserves non-preset 1 day / 2 messages via numeric inputs
+    await act(async () => {
+      findButton('编辑范围与设置', container)!.click();
+    });
+    const daysInput = container.querySelector<HTMLInputElement>('input[type="number"][max="30"]')!;
+    const maxInput = container.querySelector<HTMLInputElement>('input[type="number"][max="20"]')!;
+    expect(daysInput.value).toBe('1');
+    expect(maxInput.value).toBe('2');
+
+    // P1-4: Opening create onboarding modal closes active edit form cleanly
+    await act(async () => {
+      findButton('Gmail', container)!.click();
+    });
+    expect(container.querySelector('input[type="number"][max="30"]')).toBeNull();
+
+    const dialog = () => document.querySelector('[data-testid="email-onboarding-dialog"]');
+    await act(async () => {
+      findButton('继续', dialog()!)!.click();
+    });
+
+    const setter = Object.getOwnPropertyDescriptor(page.HTMLInputElement.prototype, 'value')!.set!;
+    const setDialogInput = async (selector: string, value: string) => {
+      const el = dialog()!.querySelector<HTMLInputElement>(selector)!;
+      await act(async () => {
+        setter.call(el, value);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    };
+
+    // P2-5: Reach Step 3 (scope) then dispatch pagehide -> returns cleanly to Step 2 with notice
+    await setDialogInput('input[type="email"]', 'alice@gmail.com');
+    await setDialogInput('input[type="password"]', 'gmail-app-pwd-16');
+    await act(async () => {
+      dialog()!
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(dialog()!.textContent).toContain('确认只读范围');
+    await act(async () => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    expect(dialog()!.textContent).toContain('连接 Gmail');
+    expect(dialog()!.textContent).toContain('页面曾离开');
+
+    // P1-1: Session invalidation (401) during Gmail probe closes dialog and wipes cached items
+    probeUnauthorized = true;
+    await setDialogInput('input[type="password"]', 'gmail-app-pwd-16');
+    await act(async () => {
+      dialog()!
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(dialog()).toBeNull();
+    expect(container.textContent).not.toContain('alice@qq.com');
+    expect(container.textContent).toContain('重新查看连接状态');
+  });
+
   it('displays authorized personal email sources in StandingTaskEditor and boundaries in /activity', async () => {
     const { StandingTaskEditor } =
       await import('../src/features/standing-tasks/view/standing-task-editor');

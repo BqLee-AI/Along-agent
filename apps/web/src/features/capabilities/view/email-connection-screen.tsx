@@ -48,12 +48,15 @@ export function EmailConnectionScreen() {
   const vm = useEmailConnector();
   const id = useId();
   const editPasswordRef = useRef<HTMLInputElement>(null);
+  const providerRefs = useRef<Partial<Record<EmailProviderPresetId, HTMLButtonElement | null>>>({});
+  const lastOpenedPresetRef = useRef<EmailProviderPresetId>('qq');
+  const [dialogMounted, setDialogMounted] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [activePresetId, setActivePresetId] = useState<EmailProviderPresetId>('qq');
   const [editAdvancedOpen, setEditAdvancedOpen] = useState(false);
   const [showEditPassword, setShowEditPassword] = useState(false);
 
   const busy = vm.pending !== null;
+  const emailReady = vm.items !== null && vm.ownerId !== null;
   const connectedItems = vm.items ?? [];
 
   const { clearSecrets } = vm;
@@ -68,13 +71,19 @@ export function EmailConnectionScreen() {
   }, [clearSecrets]);
 
   function openOnboarding(preset: EmailProviderPreset) {
-    setActivePresetId(preset.id);
+    if (!emailReady || busy) return;
+    // Keep create and edit credential flows mutually exclusive so no edit password lingers.
+    if (editPasswordRef.current) editPasswordRef.current.value = '';
+    setShowEditPassword(false);
+    if (vm.editing) vm.cancelEdit();
+    lastOpenedPresetRef.current = preset.id;
     vm.resetCreateFlow(preset);
+    setDialogMounted(true);
     setDialogOpen(true);
   }
 
   function handleSelectPreset(preset: EmailProviderPreset) {
-    setActivePresetId(preset.id);
+    lastOpenedPresetRef.current = preset.id;
     vm.applyPreset(preset);
   }
 
@@ -325,8 +334,40 @@ export function EmailConnectionScreen() {
                     </fieldset>
 
                     <div className="grid gap-4 sm:grid-cols-2">
-                      <div className="space-y-1.5">
-                        <p className="type-label-sm text-muted-foreground">回看时间窗口</p>
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <Label
+                            htmlFor={`${id}-edit-days`}
+                            className="type-label-sm text-muted-foreground"
+                          >
+                            回看时间窗口（1–30 天）
+                          </Label>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              id={`${id}-edit-days`}
+                              type="number"
+                              min={1}
+                              max={30}
+                              disabled={busy}
+                              value={vm.editing.lookbackDays}
+                              onChange={(e) =>
+                                vm.setEditing((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        lookbackDays: Math.min(
+                                          30,
+                                          Math.max(1, Number(e.target.value) || 1),
+                                        ),
+                                      }
+                                    : prev,
+                                )
+                              }
+                              className="h-8 w-16 rounded-lg border border-separator bg-surface px-2 text-center text-xs font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                            />
+                            <span className="text-xs text-muted-foreground">天</span>
+                          </div>
+                        </div>
                         <div className="grid grid-cols-4 gap-1.5">
                           {EMAIL_LOOKBACK_PRESETS.map((days) => {
                             const active = vm.editing!.lookbackDays === days;
@@ -354,8 +395,40 @@ export function EmailConnectionScreen() {
                         </div>
                       </div>
 
-                      <div className="space-y-1.5">
-                        <p className="type-label-sm text-muted-foreground">单次最多读取封数</p>
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <Label
+                            htmlFor={`${id}-edit-max`}
+                            className="type-label-sm text-muted-foreground"
+                          >
+                            单次最多读取（1–20 封）
+                          </Label>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              id={`${id}-edit-max`}
+                              type="number"
+                              min={1}
+                              max={20}
+                              disabled={busy}
+                              value={vm.editing.maxMessagesPerRead}
+                              onChange={(e) =>
+                                vm.setEditing((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        maxMessagesPerRead: Math.min(
+                                          20,
+                                          Math.max(1, Number(e.target.value) || 1),
+                                        ),
+                                      }
+                                    : prev,
+                                )
+                              }
+                              className="h-8 w-16 rounded-lg border border-separator bg-surface px-2 text-center text-xs font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                            />
+                            <span className="text-xs text-muted-foreground">封</span>
+                          </div>
+                        </div>
                         <div className="grid grid-cols-3 gap-1.5">
                           {EMAIL_MAX_MESSAGES_PRESETS.map((cap) => {
                             const active = vm.editing!.maxMessagesPerRead === cap;
@@ -598,8 +671,11 @@ export function EmailConnectionScreen() {
           {EMAIL_PROVIDER_PRESETS.map((preset) => (
             <button
               key={preset.id}
+              ref={(node) => {
+                providerRefs.current[preset.id] = node;
+              }}
               type="button"
-              disabled={busy}
+              disabled={!emailReady || busy}
               onClick={() => openOnboarding(preset)}
               className="along-control flex w-full items-center gap-3 rounded-2xl border border-separator bg-surface px-4 py-3.5 text-left hover:border-border hover:bg-muted/30 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
             >
@@ -638,14 +714,16 @@ export function EmailConnectionScreen() {
         </div>
       </section>
 
-      <EmailOnboardingDialog
-        open={dialogOpen}
-        presetId={activePresetId}
-        vm={vm}
-        showProviderSwitcher
-        onOpenChange={setDialogOpen}
-        onSelectPreset={handleSelectPreset}
-      />
+      {dialogMounted && (
+        <EmailOnboardingDialog
+          open={dialogOpen}
+          vm={vm}
+          showProviderSwitcher
+          finalFocus={() => providerRefs.current[lastOpenedPresetRef.current] ?? undefined}
+          onOpenChange={setDialogOpen}
+          onSelectPreset={handleSelectPreset}
+        />
+      )}
     </div>
   );
 }

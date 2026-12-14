@@ -23,9 +23,9 @@ import {
   EMAIL_PROVIDER_PRESETS,
   findEmailProviderPreset,
   formatEmailFolderLabel,
+  matchEmailProviderPresetId,
   type EmailConnectionView,
   type EmailProviderPreset,
-  type EmailProviderPresetId,
   type EmailTlsMode,
 } from '../model/email-connector';
 import type { useEmailConnector } from '../viewmodel/use-email-connector';
@@ -41,36 +41,40 @@ const primaryPill =
 
 export function EmailOnboardingDialog({
   open,
-  presetId,
   vm,
   initialStep = 'intro',
   showProviderSwitcher = false,
+  finalFocus,
   onOpenChange,
   onSelectPreset,
   onConnected,
 }: {
   open: boolean;
-  presetId: EmailProviderPresetId;
   vm: ReturnType<typeof useEmailConnector>;
   initialStep?: 'intro' | 'credentials';
   showProviderSwitcher?: boolean;
+  finalFocus?: () => HTMLElement | null | undefined;
   onOpenChange: (open: boolean) => void;
   onSelectPreset: (preset: EmailProviderPreset) => void;
   onConnected?: (conn: EmailConnectionView) => void;
 }) {
   const id = useId();
   const passwordRef = useRef<HTMLInputElement>(null);
-  const preset = findEmailProviderPreset(presetId);
+  // Single source of truth: provider header/guide always reflects the actual createForm preset.
+  const preset = findEmailProviderPreset(vm.createForm.presetId);
   const busy = vm.pending !== null;
 
   const [step, setStep] = useState<OnboardingStep>(initialStep);
   const [guideOpen, setGuideOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(preset.showAdvancedByDefault);
   const [showPassword, setShowPassword] = useState(false);
+  const [pagehideNotice, setPagehideNotice] = useState<string | null>(null);
   const [created, setCreated] = useState<EmailConnectionView | null>(null);
 
-  const { clearSecrets, resetCreateFlow } = vm;
+  const { clearSecrets, resetCreateFlow, sessionResetSeq } = vm;
   const wasOpenRef = useRef(false);
+  const flowGenRef = useRef(0);
+  const lastSessionResetSeqRef = useRef(sessionResetSeq);
 
   // Reset local wizard state only when the dialog opens fresh (false -> true),
   // so switching providers inside Step 2 stays on Step 2 without kicking back to intro.
@@ -78,20 +82,44 @@ export function EmailOnboardingDialog({
     const opening = open && !wasOpenRef.current;
     wasOpenRef.current = open;
     if (!opening) return;
+    flowGenRef.current += 1;
     setStep(initialStep);
     setGuideOpen(false);
     setAdvancedOpen(preset.showAdvancedByDefault);
     setShowPassword(false);
+    setPagehideNotice(null);
     setCreated(null);
   }, [open, initialStep, preset.showAdvancedByDefault]);
 
-  // Ensure secrets are wiped immediately on pagehide while the dialog is open.
+  // Close the dialog immediately if the Along session became invalid or switched accounts.
+  useEffect(() => {
+    if (sessionResetSeq === lastSessionResetSeqRef.current) return;
+    lastSessionResetSeqRef.current = sessionResetSeq;
+    if (!open) return;
+    flowGenRef.current += 1;
+    if (passwordRef.current) passwordRef.current.value = '';
+    setShowPassword(false);
+    setGuideOpen(false);
+    setPagehideNotice(null);
+    setCreated(null);
+    onOpenChange(false);
+  }, [sessionResetSeq, open, onOpenChange]);
+
+  // Ensure secrets are wiped immediately on pagehide while the dialog is open;
+  // if we were on Step 3 (scope), step back to credentials with a clear notice instead of an empty list.
   useEffect(() => {
     if (!open) return;
     function handlePageHide() {
       if (passwordRef.current) passwordRef.current.value = '';
       setShowPassword(false);
       clearSecrets();
+      setStep((current) => {
+        if (current === 'scope') {
+          setPagehideNotice('页面曾离开，已清空授权码与探测缓存，请重新输入授权码并验证。');
+          return 'credentials';
+        }
+        return current;
+      });
     }
     window.addEventListener('pagehide', handlePageHide);
     return () => window.removeEventListener('pagehide', handlePageHide);
@@ -99,9 +127,11 @@ export function EmailOnboardingDialog({
 
   function handleOpenChange(next: boolean) {
     if (!next) {
+      flowGenRef.current += 1;
       if (passwordRef.current) passwordRef.current.value = '';
       setShowPassword(false);
       setGuideOpen(false);
+      setPagehideNotice(null);
       setCreated(null);
       resetCreateFlow();
     }
@@ -112,13 +142,17 @@ export function EmailOnboardingDialog({
     if (passwordRef.current) passwordRef.current.value = '';
     setShowPassword(false);
     setGuideOpen(false);
+    setPagehideNotice(null);
     setAdvancedOpen(nextPreset.showAdvancedByDefault);
     onSelectPreset(nextPreset);
   }
 
   async function handleProbeSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const gen = flowGenRef.current;
+    setPagehideNotice(null);
     const ok = await vm.probeNew();
+    if (gen !== flowGenRef.current) return;
     if (ok) {
       setShowPassword(false);
       setStep('scope');
@@ -126,7 +160,9 @@ export function EmailOnboardingDialog({
   }
 
   async function handleSaveScope() {
+    const gen = flowGenRef.current;
     const saved = await vm.saveNew();
+    if (gen !== flowGenRef.current) return;
     if (saved) {
       if (passwordRef.current) passwordRef.current.value = '';
       setShowPassword(false);
@@ -138,11 +174,15 @@ export function EmailOnboardingDialog({
 
   const selectableFolders = (vm.probedFolders ?? []).filter((f) => f.selectable);
   const isAuthError = Boolean(vm.error && /认证|授权码|密码|登录/.test(vm.error));
+  const donePreset = created
+    ? findEmailProviderPreset(matchEmailProviderPresetId(created))
+    : preset;
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <Dialog.Content
         data-testid="email-onboarding-dialog"
+        finalFocus={finalFocus}
         className="max-h-[88dvh] max-w-[440px] overflow-y-auto rounded-3xl border border-separator bg-surface p-6 shadow-xl sm:p-7"
       >
         {step === 'intro' && (
@@ -438,6 +478,15 @@ export function EmailOnboardingDialog({
                 授权码会加密保存，保存后不再显示。
               </p>
 
+              {pagehideNotice && !vm.error && (
+                <p
+                  role="status"
+                  className="rounded-xl border border-separator bg-muted/60 px-3 py-2 text-xs/5 text-foreground"
+                >
+                  {pagehideNotice}
+                </p>
+              )}
+
               {vm.error && (
                 <div className="space-y-2">
                   <ErrorNotice message={vm.error} />
@@ -635,7 +684,7 @@ export function EmailOnboardingDialog({
               <div className="mx-auto grid size-14 place-items-center rounded-full bg-(--along-selection) text-brand-ink">
                 <Check className="size-7" strokeWidth={2.4} aria-hidden="true" />
               </div>
-              <Dialog.Title className="type-title-lg">已连接 {preset.label}</Dialog.Title>
+              <Dialog.Title className="type-title-lg">已连接 {donePreset.label}</Dialog.Title>
               <Dialog.Description className="type-body-sm text-muted-foreground">
                 Along 仅按你确认的范围只读整理邮件，不会改动未读状态或代发邮件。
               </Dialog.Description>
