@@ -108,6 +108,9 @@ test('ExtensionPairingPanel issues one-time plaintext token and handles revoke f
     expect(requests[0]!.path).toBe('/api/v1/auth/extension-tokens');
     await act(async () => requests[0]!.resolve(envelope({ items: [] })));
     expect(container.textContent).toContain('暂无已配对的浏览器扩展');
+    expect(
+      container.querySelectorAll('[data-testid="extension-onboarding-steps"] > li'),
+    ).toHaveLength(3);
 
     // Fill name and submit
     const input = container.querySelector<HTMLInputElement>('input[name="extension_name"]')!;
@@ -302,8 +305,10 @@ test('P2-1 & P2-2: late list GET cannot overwrite create/revoke and missing clip
       );
 
       // Now resolve the stale mount GET with an empty list — MUST NOT wipe the created item!
+      // And because the full list was never loaded, do not claim a misleading total count ("有效 1").
       await act(async () => requests[0]!.resolve(envelope({ items: [] })));
       expect(container.textContent).toContain('竞态测试扩展');
+      expect(container.textContent).not.toContain('有效 1');
 
       // P2-2: clicking 复制令牌 when navigator.clipboard is undefined must NOT claim 已复制令牌
       await click('复制令牌');

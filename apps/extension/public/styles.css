@@ -1,33 +1,35 @@
 :root {
   color-scheme: light dark;
-  --bg: #faf9f7;
+  --bg: #fafbf9;
   --surface: #ffffff;
-  --surface-muted: #f2efe9;
-  --border: #e5e0d8;
-  --fg: #1c1917;
-  --fg-muted: #676058;
-  --accent: #1c1917;
+  --surface-muted: #f2f4f3;
+  --border: #e0e9e0;
+  --fg: #242925;
+  --fg-muted: #56675c;
+  --accent: #242925;
   --accent-fg: #ffffff;
-  --brand: #0f766e;
+  --brand: #1f6f4a;
+  --brand-soft: #e5f0e8;
   --danger: #b91c1c;
   --warn-bg: #fef3c7;
   --warn-fg: #92400e;
   --error-bg: #fef2f2;
   --error-fg: #991b1b;
-  --radius: 10px;
+  --radius: 14px;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #141312;
-    --surface: #1e1d1b;
-    --surface-muted: #292724;
-    --border: #33302c;
-    --fg: #f5f3ef;
-    --fg-muted: #a8a29e;
-    --accent: #f5f3ef;
-    --accent-fg: #141312;
-    --brand: #2dd4bf;
+    --bg: #151515;
+    --surface: #212121;
+    --surface-muted: #2a2a2a;
+    --border: #333333;
+    --fg: #ededed;
+    --fg-muted: #ababab;
+    --accent: #ededed;
+    --accent-fg: #151515;
+    --brand: #a4dfc5;
+    --brand-soft: #303a35;
     --danger: #ef4444;
     --warn-bg: #451a03;
     --warn-fg: #fcd34d;
@@ -150,12 +152,28 @@ body,
 .input,
 .textarea {
   width: 100%;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--surface-muted);
   color: var(--fg);
   font: inherit;
-  padding: 6px 9px;
+  padding: 8px 11px;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.input::placeholder,
+.textarea::placeholder {
+  color: var(--fg-muted);
+  opacity: 1;
+}
+
+.select:focus-visible,
+.input:focus-visible,
+.textarea:focus-visible {
+  background: var(--surface);
+  border-color: color-mix(in srgb, var(--fg) 30%, transparent);
 }
 
 .select {
@@ -165,7 +183,7 @@ body,
 
 .textarea {
   resize: vertical;
-  min-height: 62px;
+  min-height: 68px;
 }
 
 .select:focus-visible,
@@ -178,13 +196,13 @@ body,
 
 .card {
   margin: 12px;
-  padding: 14px;
+  padding: 16px;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: 16px;
   background: var(--surface);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .field-label {
@@ -375,8 +393,8 @@ body,
 
 .btn {
   border: 1px solid transparent;
-  border-radius: 8px;
-  padding: 7px 12px;
+  border-radius: 999px;
+  padding: 8px 14px;
   font: inherit;
   font-weight: 500;
   cursor: pointer;
