@@ -308,7 +308,7 @@ export function EmailOnboardingDialog({
                       className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
                       aria-hidden="true"
                     />
-                    <span>绝不把未读邮件标为已读，也不改星标或标签</span>
+                    <span>绝不改动邮件的未读状态、星标或标签</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Ban

@@ -172,7 +172,7 @@ describe('personal email connector web experience', () => {
     const dialog = () => document.querySelector('[data-testid="email-onboarding-dialog"]')!;
     expect(dialog().textContent).toContain('Along 会做');
     expect(dialog().textContent).toContain('Along 绝不做');
-    expect(dialog().textContent).toContain('绝不把未读邮件标为已读');
+    expect(dialog().textContent).toContain('绝不改动邮件的未读状态');
 
     // Step 1 -> Step 2 (Along labeled credentials + inline collapsible guide)
     await act(async () => {
