@@ -1,9 +1,11 @@
 'use client';
 
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { Check, Copy, KeyRound, PanelRight, RefreshCw, ShieldCheck } from 'lucide-react';
 import type { ExtensionTokenView } from '@along/contracts';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { Button } from '@lorelum/lumen-ui/components/button';
+import { Label } from '@lorelum/lumen-ui/components/label';
 import { EmptyState, ErrorNotice } from '@/shared/ui/page';
 import {
   createExtensionToken,
@@ -19,6 +21,24 @@ interface IssuedNotice {
   copied: boolean;
   copyError: string | null;
 }
+
+const PAIRING_STEPS = [
+  {
+    step: '1',
+    title: '加载浏览器扩展',
+    detail: '在 Chrome / Edge 扩展管理页开启开发者模式，加载本地扩展目录。',
+  },
+  {
+    step: '2',
+    title: '生成一次性令牌',
+    detail: '在下方为这台浏览器命名，签发仅展示一次的受限配对令牌。',
+  },
+  {
+    step: '3',
+    title: '在侧栏粘贴配对',
+    detail: '点击浏览器工具栏的 Along 图标打开侧栏，粘贴令牌即可开始协作。',
+  },
+] as const;
 
 export function ExtensionPairingPanel() {
   const inputId = useId();
@@ -146,28 +166,58 @@ export function ExtensionPairingPanel() {
     }
   }
 
+  const activeCount = items?.filter((item) => item.status === 'active').length ?? 0;
+
   return (
     <section
       aria-labelledby="browser-extension-pairing-title"
-      className="min-w-0 space-y-5 [overflow-wrap:anywhere]"
+      className="min-w-0 max-w-3xl space-y-6 [overflow-wrap:anywhere]"
       data-testid="extension-pairing-panel"
     >
-      <div className="along-settings-surface space-y-4 px-4 py-4">
-        <header className="space-y-1">
-          <h2 id="browser-extension-pairing-title" className="type-title-md">
-            浏览器扩展侧栏
-          </h2>
-          <p className="type-body-sm text-muted-foreground">
-            为 Chrome / Edge
-            侧栏签发命名的受限配对令牌。扩展仅在您主动点击后读取当前页，不采集浏览历史，也不能执行审批确认、账户管理或直接启用常事。
-          </p>
+      <div className="space-y-5 rounded-2xl border border-separator bg-surface p-5">
+        <header className="flex items-start gap-3.5">
+          <span
+            aria-hidden="true"
+            className="grid size-11 shrink-0 place-items-center rounded-xl bg-(--along-selection) text-brand-ink"
+          >
+            <PanelRight className="size-5" strokeWidth={1.9} />
+          </span>
+          <div className="min-w-0 space-y-1">
+            <h2 id="browser-extension-pairing-title" className="type-title-md text-foreground">
+              浏览器扩展侧栏
+            </h2>
+            <p className="type-body-sm text-muted-foreground">
+              在 Chrome / Edge 侧栏按需携带当前网页与 Along 协作，绝不静默采集浏览历史。
+            </p>
+          </div>
         </header>
+
+        <ol
+          aria-label="扩展配对步骤"
+          className="grid gap-2.5 sm:grid-cols-3"
+          data-testid="extension-onboarding-steps"
+        >
+          {PAIRING_STEPS.map((item) => (
+            <li
+              key={item.step}
+              className="space-y-1 rounded-2xl border border-separator/80 bg-muted/45 p-3.5"
+            >
+              <div className="flex items-center gap-2">
+                <span className="grid size-5 shrink-0 place-items-center rounded-full bg-surface text-xs font-semibold text-foreground shadow-2xs">
+                  {item.step}
+                </span>
+                <span className="type-title-sm text-foreground">{item.title}</span>
+              </div>
+              <p className="type-body-sm text-muted-foreground">{item.detail}</p>
+            </li>
+          ))}
+        </ol>
 
         <form onSubmit={handleCreate} className="flex flex-wrap items-end gap-3">
           <div className="min-w-56 flex-1 space-y-1.5">
-            <label htmlFor={inputId} className="type-label-sm block text-foreground">
-              扩展名称
-            </label>
+            <Label htmlFor={inputId} className="type-label-sm block text-foreground">
+              为这台浏览器命名
+            </Label>
             <input
               id={inputId}
               name="extension_name"
@@ -176,10 +226,15 @@ export function ExtensionPairingPanel() {
               value={name}
               onChange={(event) => setName(event.target.value)}
               placeholder="例如：公司 Edge 侧栏"
-              className="along-control min-h-9 w-full rounded-control border border-separator bg-background px-3 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring max-lg:min-h-11"
+              className="along-control h-11 w-full rounded-2xl border border-transparent bg-muted px-4 text-sm text-foreground placeholder:text-muted-foreground focus-visible:border-foreground/30 focus-visible:bg-surface focus-visible:outline-none"
             />
           </div>
-          <Button type="submit" disabled={creating || !name.trim()}>
+          <Button
+            type="submit"
+            variant="solid"
+            disabled={creating || !name.trim()}
+            className="along-primary-action h-11! min-h-11! rounded-full! px-5!"
+          >
             {creating ? '正在生成…' : '生成配对令牌'}
           </Button>
         </form>
@@ -190,42 +245,83 @@ export function ExtensionPairingPanel() {
           <div
             role="status"
             aria-live="polite"
-            className="space-y-3 rounded-lg border border-brand/40 bg-brand/5 px-4 py-3"
+            className="along-reveal space-y-3 rounded-2xl border border-brand/35 bg-(--along-selection)/65 p-4"
             data-testid="issued-extension-token-banner"
           >
-            <p className="type-body-sm font-medium text-foreground">
-              已为「{issued.name}
-              」生成配对令牌。此明文令牌仅显示一次，关闭或离开页面后无法再次查看。
-            </p>
+            <div className="flex items-start gap-2.5">
+              <KeyRound className="mt-0.5 size-4 shrink-0 text-brand-ink" aria-hidden="true" />
+              <p className="type-body-sm font-medium text-foreground">
+                已为「{issued.name}
+                」生成配对令牌。此明文令牌仅显示一次，关闭或离开页面后无法再次查看。
+              </p>
+            </div>
             <code
               data-testid="issued-extension-token"
-              className="block overflow-x-auto rounded-control border border-separator bg-background px-3 py-2 font-mono text-xs break-all text-foreground select-all"
+              className="block overflow-x-auto rounded-xl border border-separator bg-surface px-3.5 py-2.5 font-mono text-xs break-all text-foreground select-all"
             >
               {issued.token}
             </code>
             <div className="flex flex-wrap gap-2">
-              <Button type="button" variant="glass" color="default" onClick={handleCopy}>
-                {issued.copied ? '已复制令牌' : '复制令牌'}
+              <Button
+                type="button"
+                variant="solid"
+                onClick={handleCopy}
+                className="along-primary-action min-h-9 rounded-full! px-4!"
+              >
+                {issued.copied ? (
+                  <>
+                    <Check className="size-3.5" aria-hidden="true" />
+                    已复制令牌
+                  </>
+                ) : (
+                  <>
+                    <Copy className="size-3.5" aria-hidden="true" />
+                    复制令牌
+                  </>
+                )}
               </Button>
-              <Button type="button" variant="clear" color="default" onClick={() => setIssued(null)}>
+              <Button
+                type="button"
+                variant="clear"
+                color="default"
+                onClick={() => setIssued(null)}
+                className="min-h-9 rounded-full!"
+              >
                 我已保存，收起令牌
               </Button>
             </div>
             {issued.copyError ? <ErrorNotice message={issued.copyError} /> : null}
           </div>
         ) : null}
+
+        <div className="flex items-start gap-2.5 rounded-xl bg-muted/40 px-3.5 py-2.5 text-muted-foreground">
+          <ShieldCheck className="mt-0.5 size-4 shrink-0 text-brand-ink" aria-hidden="true" />
+          <p className="text-xs/5">
+            配对令牌仅允许在侧栏发起对话、按需附带当前页、保存个人记忆和预填常事草稿，无权执行审批确认、账户管理或直接启用常事，随时可在此一键吊销。
+          </p>
+        </div>
       </div>
 
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="type-title-sm">已配对的扩展</h3>
+          <div className="flex items-center gap-2">
+            <h3 className="type-title-sm text-foreground">已配对的扩展</h3>
+            {items !== null && (
+              <span className="type-label-sm rounded-full bg-muted px-2.5 py-0.5 text-muted-foreground">
+                有效 {activeCount}
+              </span>
+            )}
+          </div>
           <Button
             type="button"
             variant="glass"
             color="default"
+            size="sm"
             disabled={loading}
             onClick={() => void reload()}
+            className="gap-1.5 rounded-full!"
           >
+            <RefreshCw className="size-3.5" aria-hidden="true" />
             刷新列表
           </Button>
         </div>
@@ -279,7 +375,7 @@ export function ExtensionPairingPanel() {
         {items && items.length > 0 ? (
           <ul
             aria-label="已配对的浏览器扩展"
-            className="along-workspace-card divide-y divide-separator"
+            className="divide-y divide-separator overflow-hidden rounded-2xl border border-separator bg-surface"
           >
             {items.map((item) => {
               const active = item.status === 'active';
@@ -289,14 +385,19 @@ export function ExtensionPairingPanel() {
                 <li
                   key={item.id}
                   data-extension-token-id={item.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="type-title-sm">{item.name}</span>
-                      <Badge variant="glass">{active ? '有效' : '已吊销'}</Badge>
+                      <span className="type-title-sm text-foreground">{item.name}</span>
+                      <Badge
+                        variant="glass"
+                        className={active ? 'bg-(--along-selection) text-brand-ink' : undefined}
+                      >
+                        {active ? '有效' : '已吊销'}
+                      </Badge>
                     </div>
-                    <p className="type-body-sm text-muted-foreground">
+                    <p className="type-body-sm tabular-nums text-muted-foreground">
                       创建于{' '}
                       <time dateTime={item.created_at}>{formatFrozenUtc(item.created_at)}</time>
                       {' · '}
@@ -323,8 +424,10 @@ export function ExtensionPairingPanel() {
                           <Button
                             type="button"
                             color="danger"
+                            size="sm"
                             disabled={revoking}
                             onClick={() => void handleRevoke(item.id)}
+                            className="rounded-full!"
                           >
                             {revoking ? '正在吊销…' : '确认吊销'}
                           </Button>
@@ -332,8 +435,10 @@ export function ExtensionPairingPanel() {
                             type="button"
                             variant="clear"
                             color="default"
+                            size="sm"
                             disabled={revoking}
                             onClick={() => setConfirmingId(null)}
+                            className="rounded-full!"
                           >
                             取消
                           </Button>
@@ -343,11 +448,13 @@ export function ExtensionPairingPanel() {
                           type="button"
                           variant="glass"
                           color="default"
+                          size="sm"
                           disabled={Boolean(revokingId)}
                           onClick={() => {
                             setRevokeError(null);
                             setConfirmingId(item.id);
                           }}
+                          className="rounded-full!"
                         >
                           吊销
                         </Button>

@@ -108,6 +108,9 @@ test('ExtensionPairingPanel issues one-time plaintext token and handles revoke f
     expect(requests[0]!.path).toBe('/api/v1/auth/extension-tokens');
     await act(async () => requests[0]!.resolve(envelope({ items: [] })));
     expect(container.textContent).toContain('暂无已配对的浏览器扩展');
+    expect(
+      container.querySelectorAll('[data-testid="extension-onboarding-steps"] > li'),
+    ).toHaveLength(3);
 
     // Fill name and submit
     const input = container.querySelector<HTMLInputElement>('input[name="extension_name"]')!;
