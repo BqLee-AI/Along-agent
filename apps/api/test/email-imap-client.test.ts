@@ -722,6 +722,7 @@ describe('IMAPS and STARTTLS read-only wire protocol against real local TLS stub
       },
     });
     const baseTarget: EmailConnectionTarget = {
+      providerKind: 'imap',
       emailAddress: 'alice@example.test',
       imapHost: 'imap.qq.com',
       imapPort: 993,
