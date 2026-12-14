@@ -6,8 +6,11 @@ export const capabilities = {
   },
   devices: {
     title: '设备',
-    boundary: '可在此管理 Chrome / Edge 浏览器扩展侧栏配对令牌，随时一键吊销。',
-    related: [{ href: '/activity', label: '查看行迹与边界' }],
+    boundary: '暂不能添加独立硬件设备。浏览器扩展侧栏请前往「连接应用」管理。',
+    related: [
+      { href: '/connectors?app=extension', label: '管理浏览器侧栏' },
+      { href: '/activity', label: '查看行迹与边界' },
+    ],
   },
   todos: {
     title: '待办',

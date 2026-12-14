@@ -35,6 +35,30 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+/** Create a crisp vector icon in real browsers, falling back gracefully in minimal test DOMs. */
+function svgIcon(paths: string[], fallbackText: string, size = 15): Node {
+  if (typeof document.createElementNS !== 'function') {
+    return document.createTextNode(fallbackText);
+  }
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of paths) {
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', d);
+    svg.append(path);
+  }
+  return svg;
+}
+
 async function openBrowserTab(url: string): Promise<void> {
   if (chrome?.tabs?.create) {
     await chrome.tabs.create({ url });
@@ -61,41 +85,86 @@ export function mountSidepanel(
 
   const shell = el('div', { class: 'along-panel' });
 
-  // --- Header ---
-  const subtitleEl = el('p', { class: 'along-subtitle' }, ['按需携带网页上下文 · 零静默采集']);
+  // --- Unified 44px Top Header (Codex / Copilot style) ---
+  const brandTitleEl = el('span', { class: 'along-title' }, ['Along']);
+  const botSelect = el('select', {
+    class: 'bot-switcher',
+    'aria-label': '选择个人 Bot',
+    hidden: true,
+  });
+  botSelect.addEventListener('change', () => controller.selectBot(botSelect.value));
+
+  const newChatBtn = el(
+    'button',
+    {
+      type: 'button',
+      class: 'icon-btn',
+      'aria-label': '新会话',
+      title: '新会话',
+      hidden: true,
+    },
+    [svgIcon(['M12 5v14', 'M5 12h14'], '+')],
+  );
+  newChatBtn.addEventListener('click', () => controller.startNewConversation());
+
+  const openWebBtn = el(
+    'button',
+    {
+      type: 'button',
+      class: 'icon-btn',
+      'aria-label': '在 Web 续聊',
+      title: '在 Web 续聊',
+      hidden: true,
+    },
+    [svgIcon(['M7 17L17 7', 'M7 7h10v10'], '↗')],
+  );
+  openWebBtn.addEventListener('click', () => {
+    const { conversationId, instanceOrigin } = controller.state;
+    if (!conversationId) return;
+    void (customDeps?.openTab ?? openBrowserTab)(
+      buildWebConversationUrl(instanceOrigin, conversationId),
+    );
+  });
+
   const disconnectBtn = el(
     'button',
-    { type: 'button', class: 'btn btn-ghost btn-sm', 'aria-label': '断开配对', hidden: true },
-    ['断开'],
+    {
+      type: 'button',
+      class: 'icon-btn',
+      'aria-label': '断开配对',
+      title: '断开配对',
+      hidden: true,
+    },
+    [svgIcon(['M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4', 'M16 17l5-5-5-5', 'M21 12H9'], '断开')],
   );
   disconnectBtn.addEventListener('click', () => void controller.disconnect());
 
   const header = el('header', { class: 'along-header' }, [
     el('div', { class: 'along-brand' }, [
       el('span', { class: 'along-logo', 'aria-hidden': 'true' }, ['A']),
-      el('div', { class: 'along-brand-text' }, [
-        el('h1', { class: 'along-title' }, ['Along 侧栏']),
-        subtitleEl,
-      ]),
+      brandTitleEl,
+      botSelect,
     ]),
-    disconnectBtn,
+    el('div', { class: 'header-actions' }, [newChatBtn, openWebBtn, disconnectBtn]),
   ]);
 
-  // --- Alerts & History Retry ---
+  // --- Inline Alerts ---
   const errorBox = el('div', { class: 'alert alert-error', role: 'alert', hidden: true });
   const errorTextEl = el('span');
   const retryHistoryBtn = el(
     'button',
-    { type: 'button', class: 'btn btn-ghost btn-xs', hidden: true },
-    ['重新读取历史'],
+    { type: 'button', class: 'chip-btn chip-btn-xs', hidden: true },
+    ['重试'],
   );
   retryHistoryBtn.addEventListener('click', () => void controller.retryRefreshHistory());
   errorBox.append(errorTextEl, retryHistoryBtn);
 
   const noticeBox = el('div', { class: 'alert alert-info', role: 'status', hidden: true });
 
-  // --- Pairing View (persistent form & inputs) ---
-  const pairingForm = el('form', { class: 'card pairing-form' });
+  // --- Pairing View (Single-focus calm welcome, zero raw URL clutter) ---
+  const pairingView = el('div', { class: 'pairing-shell' });
+  const pairingForm = el('form', { class: 'pairing-card' });
+
   const originInput = el('input', {
     id: 'along-origin',
     type: 'url',
@@ -116,70 +185,70 @@ export function mountSidepanel(
     type: 'password',
     class: 'input',
     value: '',
-    placeholder: 'along_ext_...',
+    placeholder: '粘贴配对码（along_ext_…）',
     autocomplete: 'off',
     required: true,
   });
-  const pairSubmitBtn = el('button', { type: 'submit', class: 'btn btn-primary' }, ['连接并配对']);
-  const openDevicesBtn = el('button', { type: 'button', class: 'btn btn-ghost btn-sm' }, [
-    '打开 Along「设备」页面签发令牌',
+  const pairSubmitBtn = el('button', { type: 'submit', class: 'btn btn-brand' }, ['立即连接']);
+  const openConnectorsBtn = el('button', { type: 'button', class: 'link-btn' }, [
+    '还没有配对码？去 Along「连接应用」获取 ↗',
   ]);
-  openDevicesBtn.addEventListener('click', () => {
+  openConnectorsBtn.addEventListener('click', () => {
     const base = (originInput.value || DEFAULT_INSTANCE_ORIGIN).trim().replace(/\/+$/, '');
     if (isAllowedPageContextUrl(base)) {
-      void (customDeps?.openTab ?? openBrowserTab)(`${base}/devices`);
+      void (customDeps?.openTab ?? openBrowserTab)(`${base}/connectors?app=extension`);
     }
   });
 
   const advancedApiDetails = el('details', { class: 'advanced-origin' }, [
-    el('summary', { class: 'field-label' }, ['高级设置：分离 API 地址（本地直连 3000 时使用）']),
-    el('label', { for: 'along-api-origin', class: 'field-label' }, ['独立 API 地址（可选）']),
-    apiOriginInput,
+    el('summary', { class: 'advanced-summary' }, ['连接地址设置（默认本机 3100）']),
+    el('div', { class: 'advanced-fields' }, [
+      el('label', { for: 'along-origin', class: 'field-label' }, ['Along Web 地址']),
+      originInput,
+      el('label', { for: 'along-api-origin', class: 'field-label' }, ['独立 API 地址（可选）']),
+      apiOriginInput,
+    ]),
   ]);
 
   pairingForm.append(
-    el('p', { class: 'muted' }, [
-      '请在 Along Web「设置 → 设备」中生成命名配对令牌后粘贴到此处。扩展仅在您点击后读取当前页，不会采集浏览历史。',
+    el('div', { class: 'pairing-hero' }, [
+      el('span', { class: 'pairing-logo', 'aria-hidden': 'true' }, ['A']),
+      el('h1', { class: 'pairing-heading' }, ['连接 Along 侧栏']),
+      el('p', { class: 'muted' }, ['浏览网页时随时提问，仅在你主动点击时读取当前页。']),
     ]),
-    el('label', { for: 'along-origin', class: 'field-label' }, ['Along Web 地址']),
-    originInput,
+    el('div', { class: 'pairing-field' }, [
+      el('label', { for: 'along-token', class: 'sr-only' }, ['配对码']),
+      tokenInput,
+    ]),
+    pairSubmitBtn,
+    openConnectorsBtn,
     advancedApiDetails,
-    el('label', { for: 'along-token', class: 'field-label' }, ['配对令牌']),
-    tokenInput,
-    el('div', { class: 'row-actions' }, [pairSubmitBtn, openDevicesBtn]),
   );
   pairingForm.addEventListener('submit', (event) => {
     event.preventDefault();
     void controller.pair(originInput.value, tokenInput.value, true, apiOriginInput.value);
   });
+  pairingView.append(pairingForm);
 
-  // --- Workspace View (persistent toolbar, timeline, preview, composer) ---
+  // --- Workspace View (Copilot / Codex clean thread + unified floating composer) ---
   const workspaceView = el('div', { class: 'along-workspace', hidden: true });
 
-  const botSelect = el('select', { class: 'select', 'aria-label': '选择个人 Bot' });
-  botSelect.addEventListener('change', () => controller.selectBot(botSelect.value));
-
-  const newChatBtn = el('button', { type: 'button', class: 'btn btn-ghost btn-sm' }, ['新会话']);
-  newChatBtn.addEventListener('click', () => controller.startNewConversation());
-
-  const openWebBtn = el('button', { type: 'button', class: 'btn btn-ghost btn-sm', hidden: true }, [
-    '在 Web 续聊',
-  ]);
-  openWebBtn.addEventListener('click', () => {
-    const { conversationId, instanceOrigin } = controller.state;
-    if (!conversationId) return;
-    void (customDeps?.openTab ?? openBrowserTab)(
-      buildWebConversationUrl(instanceOrigin, conversationId),
-    );
-  });
-
-  const toolbar = el('div', { class: 'toolbar' }, [botSelect, newChatBtn, openWebBtn]);
-
   const timeline = el('main', { class: 'timeline', 'aria-label': '对话记录' });
-  const emptyHintEl = el('div', { class: 'empty-hint' }, [
-    el('p', {}, ['可以直接发消息，或先点击下方「带上当前页」/「带上选中内容」再提问。']),
-    el('p', { class: 'muted' }, ['切换标签页或浏览网页不会向服务端发送任何页面内容。']),
+
+  const quickSummarizeBtn = el('button', { type: 'button', class: 'starter-chip' }, [
+    '总结当前页要点',
   ]);
+  const quickExtractBtn = el('button', { type: 'button', class: 'starter-chip' }, [
+    '提取待办与关键日期',
+  ]);
+
+  const emptyHintEl = el('div', { class: 'empty-hint' }, [
+    el('span', { class: 'welcome-logo', 'aria-hidden': 'true' }, ['A']),
+    el('p', { class: 'welcome-title' }, ['想聊聊当前网页，还是直接提问？']),
+    el('p', { class: 'muted' }, ['浏览时不会采集任何页面；点下方「+ 当前页」才会附带正文。']),
+    el('div', { class: 'starter-list' }, [quickSummarizeBtn, quickExtractBtn]),
+  ]);
+
   const messageListEl = el('div', { class: 'message-list' });
   const streamingBodyEl = el('div', { class: 'msg-body' });
   const streamingBubbleEl = el(
@@ -189,27 +258,16 @@ export function mountSidepanel(
   );
   timeline.append(emptyHintEl, messageListEl, streamingBubbleEl);
 
-  // --- Context bar & preview ---
-  const attachPageBtn = el('button', { type: 'button', class: 'btn btn-secondary btn-sm' }, [
-    '带上当前页',
-  ]);
-  attachPageBtn.addEventListener('click', () => void controller.attachContext('page'));
-
-  const attachSelBtn = el('button', { type: 'button', class: 'btn btn-secondary btn-sm' }, [
-    '带上选中内容',
-  ]);
-  attachSelBtn.addEventListener('click', () => void controller.attachContext('selection'));
-
-  const contextBar = el('div', { class: 'context-bar' }, [attachPageBtn, attachSelBtn]);
+  // --- Unified Floating Composer Card ---
+  const composerDock = el('div', { class: 'composer-dock' });
+  const composer = el('form', { class: 'composer-box' });
   const previewContainer = el('div', { class: 'preview-slot', hidden: true });
 
-  // --- Composer (textarea stays mounted permanently) ---
-  const composer = el('form', { class: 'composer' });
   const textarea = el('textarea', {
     id: 'along-draft',
-    class: 'textarea',
-    rows: '3',
-    placeholder: '输入问题或指令…（Shift+Enter 换行，Enter 发送）',
+    class: 'composer-textarea',
+    rows: '2',
+    placeholder: '向 Along 提问…（Enter 发送，Shift+Enter 换行）',
   });
   let composing = false;
   textarea.addEventListener('compositionstart', () => {
@@ -229,20 +287,63 @@ export function mountSidepanel(
     }
   });
 
-  const sendBtn = el('button', { type: 'submit', class: 'btn btn-primary' }, ['发送']);
-  const stopBtn = el('button', { type: 'button', class: 'btn btn-danger', hidden: true }, [
-    '停止生成',
+  function applyQuickStarter(prompt: string) {
+    textarea.value = prompt;
+    controller.setDraftText(prompt);
+    void controller.attachContext('page');
+    textarea.focus();
+  }
+  quickSummarizeBtn.addEventListener('click', () =>
+    applyQuickStarter('请帮我总结这篇网页的核心要点'),
+  );
+  quickExtractBtn.addEventListener('click', () =>
+    applyQuickStarter('请从当前网页中提取待办事项和关键时间点'),
+  );
+
+  const attachPageBtn = el('button', { type: 'button', class: 'tool-pill' }, [
+    svgIcon(['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z', 'M14 2v6h6'], '+', 13),
+    el('span', {}, ['当前页']),
   ]);
+  attachPageBtn.addEventListener('click', () => void controller.attachContext('page'));
+
+  const attachSelBtn = el('button', { type: 'button', class: 'tool-pill' }, [
+    svgIcon(['M4 7h16', 'M4 12h10', 'M4 17h13'], '”', 13),
+    el('span', {}, ['选中内容']),
+  ]);
+  attachSelBtn.addEventListener('click', () => void controller.attachContext('selection'));
+
+  const sendBtn = el(
+    'button',
+    { type: 'submit', class: 'send-circle', 'aria-label': '发送', title: '发送' },
+    [svgIcon(['M12 19V5', 'M5 12l7-7 7 7'], '↑', 15)],
+  );
+  const stopBtn = el(
+    'button',
+    {
+      type: 'button',
+      class: 'send-circle stop-circle',
+      'aria-label': '停止生成',
+      title: '停止生成',
+      hidden: true,
+    },
+    [svgIcon(['M6 6h12v12H6z'], '■', 12)],
+  );
   stopBtn.addEventListener('click', () => void controller.stopStreaming());
 
-  composer.append(textarea, el('div', { class: 'composer-actions' }, [sendBtn, stopBtn]));
+  const composerFooter = el('div', { class: 'composer-footer' }, [
+    el('div', { class: 'composer-tools' }, [attachPageBtn, attachSelBtn]),
+    el('div', { class: 'composer-submit' }, [sendBtn, stopBtn]),
+  ]);
+
+  composer.append(previewContainer, textarea, composerFooter);
   composer.addEventListener('submit', (event) => {
     event.preventDefault();
     void controller.sendMessage();
   });
+  composerDock.append(composer);
 
-  workspaceView.append(toolbar, timeline, contextBar, previewContainer, composer);
-  shell.append(header, errorBox, noticeBox, pairingForm, workspaceView);
+  workspaceView.append(timeline, composerDock);
+  shell.append(header, errorBox, noticeBox, pairingView, workspaceView);
   root.append(shell);
 
   // Track previous slices so we only touch DOM nodes that actually changed.
@@ -257,6 +358,11 @@ export function mountSidepanel(
 
   function renderBots(bots: PersonalBotOption[], selectedBotId: string | null) {
     botSelect.textContent = '';
+    if (bots.length === 0) {
+      botSelect.append(el('option', { value: '' }, ['未创建 Bot']));
+      botSelect.value = '';
+      return;
+    }
     for (const bot of bots) {
       const opt = el('option', { value: bot.id }, [bot.name]);
       opt.selected = bot.id === selectedBotId;
@@ -306,8 +412,8 @@ export function mountSidepanel(
         const receipt = state.memoryReceipts[memKey];
         const saveMemBtn = el(
           'button',
-          { type: 'button', class: 'btn btn-ghost btn-xs', disabled: Boolean(receipt) },
-          [receipt ? `已存记忆 v${receipt.revision}` : '保存到个人记忆'],
+          { type: 'button', class: 'chip-btn chip-btn-xs', disabled: Boolean(receipt) },
+          [receipt ? `已存记忆 v${receipt.revision}` : '存入记忆'],
         );
         saveMemBtn.addEventListener('click', () => {
           const firstLine = msg.content.split('\n')[0] ?? '';
@@ -330,7 +436,7 @@ export function mountSidepanel(
           });
         });
 
-        const standingBtn = el('button', { type: 'button', class: 'btn btn-ghost btn-xs' }, [
+        const standingBtn = el('button', { type: 'button', class: 'chip-btn chip-btn-xs' }, [
           '转为常事',
         ]);
         standingBtn.addEventListener('click', () => {
@@ -350,56 +456,55 @@ export function mountSidepanel(
       return;
     }
     previewContainer.hidden = false;
-    const removeBtn = el('button', { type: 'button', class: 'btn btn-ghost btn-xs' }, ['移除']);
+    const removeBtn = el(
+      'button',
+      { type: 'button', class: 'preview-remove', 'aria-label': '移除附带网页', title: '移除' },
+      ['×'],
+    );
     removeBtn.addEventListener('click', () => controller.removeAttachedPage());
 
     const pageMemKey = pageSnapshotKey(page);
     const pageReceipt = state.memoryReceipts[pageMemKey];
     const savePageMemBtn = el(
       'button',
-      { type: 'button', class: 'btn btn-ghost btn-xs', disabled: Boolean(pageReceipt) },
-      [pageReceipt ? `已存记忆 v${pageReceipt.revision}` : '保存此页要点'],
+      { type: 'button', class: 'chip-btn chip-btn-xs', disabled: Boolean(pageReceipt) },
+      [pageReceipt ? `已存 v${pageReceipt.revision}` : '存记忆'],
     );
     savePageMemBtn.addEventListener('click', () => {
       void controller.saveAttachedPageToMemory();
     });
 
-    const pageStandingBtn = el('button', { type: 'button', class: 'btn btn-ghost btn-xs' }, [
-      '基于此页预填常事',
+    const pageStandingBtn = el('button', { type: 'button', class: 'chip-btn chip-btn-xs' }, [
+      '转常事',
     ]);
     pageStandingBtn.addEventListener('click', () => {
       void controller.openStandingPrefillFromPage();
     });
 
-    const excerpt = truncateCodePointsSafe(page.content, 180);
-    const previewCard = el('section', { class: 'preview-card', 'aria-label': '已附带网页预览' }, [
-      el('div', { class: 'preview-head' }, [
-        el('div', { class: 'source-meta' }, [
-          el('span', { class: 'badge' }, [
-            page.mode === 'selection' ? '已附带选区' : '已附带当前页',
+    const previewChip = el('section', { class: 'attached-pill', 'aria-label': '已附带网页预览' }, [
+      el('div', { class: 'attached-top' }, [
+        el('div', { class: 'attached-info' }, [
+          el('span', { class: 'badge badge-brand' }, [
+            page.mode === 'selection' ? '选中' : '当前页',
           ]),
-          ...(page.truncated ? [el('span', { class: 'badge badge-warn' }, ['已截断'])] : []),
+          el('span', { class: 'attached-title', title: page.url }, [page.title]),
+          ...(page.truncated ? [el('span', { class: 'badge badge-warn' }, ['截断'])] : []),
         ]),
         removeBtn,
       ]),
-      el('p', { class: 'preview-title' }, [page.title]),
-      el('p', { class: 'preview-url' }, [page.url]),
-      el('p', { class: 'preview-excerpt' }, [
-        excerpt.truncated ? `${excerpt.text}…` : excerpt.text,
-      ]),
-      el('div', { class: 'msg-actions' }, [savePageMemBtn, pageStandingBtn]),
+      el('div', { class: 'attached-actions' }, [savePageMemBtn, pageStandingBtn]),
     ]);
-    previewContainer.append(previewCard);
+    previewContainer.append(previewChip);
   }
 
   function render(state: SidepanelState) {
     const isReady = state.status === 'ready';
 
     // Header
-    subtitleEl.textContent =
-      isReady && state.user
-        ? `${state.user.displayName} · ${state.instanceOrigin}`
-        : '按需携带网页上下文 · 零静默采集';
+    brandTitleEl.hidden = isReady;
+    botSelect.hidden = !isReady;
+    newChatBtn.hidden = !isReady;
+    openWebBtn.hidden = !isReady || !state.conversationId;
     disconnectBtn.hidden = !isReady;
 
     // Alerts
@@ -418,95 +523,108 @@ export function mountSidepanel(
       noticeBox.hidden = true;
     }
 
-    // Immediate token input wipe on any 401, disconnect, or successful pair (P1-9)
-    if (state.tokenClearNonce !== lastTokenClearNonce) {
-      lastTokenClearNonce = state.tokenClearNonce;
-      tokenInput.value = '';
-    }
-
-    // Sync persisted origins only when state origin itself changes (never overwrite user typing)
-    if (state.instanceOrigin !== lastOriginSynced) {
-      lastOriginSynced = state.instanceOrigin;
-      if (document.activeElement !== originInput) {
-        originInput.value = state.instanceOrigin;
-      }
-    }
-    if (state.apiOrigin !== lastApiOriginSynced) {
-      lastApiOriginSynced = state.apiOrigin;
-      if (document.activeElement !== apiOriginInput) {
-        apiOriginInput.value = state.apiOrigin ?? '';
-      }
-    }
-
-    // View visibility toggle (never destroys inputs!)
-    pairingForm.hidden = isReady;
+    // Pairing view vs workspace view
+    pairingView.hidden = isReady;
     workspaceView.hidden = !isReady;
-    pairSubmitBtn.disabled = state.status === 'connecting';
-    pairSubmitBtn.textContent = state.status === 'connecting' ? '正在校验配对…' : '连接并配对';
 
     if (!isReady) {
-      // Wipe all hidden workspace DOM nodes immediately on 401/disconnect so no prior
-      // account's draft, messages, page preview, or bot list can remain in DOM memory.
-      textarea.value = '';
-      textarea.disabled = false;
-      botSelect.textContent = '';
-      messageListEl.textContent = '';
+      if (state.tokenClearNonce !== lastTokenClearNonce) {
+        lastTokenClearNonce = state.tokenClearNonce;
+        tokenInput.value = '';
+      }
+      if (state.instanceOrigin !== lastOriginSynced) {
+        lastOriginSynced = state.instanceOrigin;
+        originInput.value = state.instanceOrigin;
+      }
+      if (state.apiOrigin !== lastApiOriginSynced) {
+        lastApiOriginSynced = state.apiOrigin;
+        apiOriginInput.value = state.apiOrigin ?? '';
+      }
+      pairSubmitBtn.disabled = state.status === 'connecting';
+      pairSubmitBtn.textContent = state.status === 'connecting' ? '正在连接…' : '立即连接';
+
+      // Immediately wipe hidden workspace DOM nodes so sensitive drafts/history never linger after 401/disconnect.
+      if (textarea.value !== '') textarea.value = '';
+      if (lastMessages === null || lastMessages.length > 0) {
+        messageListEl.textContent = '';
+        lastMessages = [];
+      }
       streamingBubbleEl.hidden = true;
       streamingBodyEl.textContent = '';
-      previewContainer.textContent = '';
-      previewContainer.hidden = true;
-      lastBots = null;
-      lastSelectedBotId = null;
-      lastMessages = null;
+      if (lastAttachedPage !== null) {
+        previewContainer.textContent = '';
+        previewContainer.hidden = true;
+        lastAttachedPage = null;
+      }
+      if (lastBots === null || lastBots.length > 0 || lastSelectedBotId !== null) {
+        botSelect.textContent = '';
+        botSelect.value = '';
+        lastBots = [];
+        lastSelectedBotId = null;
+      }
       lastMemoryReceipts = null;
-      lastAttachedPage = undefined;
       return;
     }
 
+    const isStreaming = Boolean(state.streaming);
+
     // Bots
     if (state.bots !== lastBots || state.selectedBotId !== lastSelectedBotId) {
+      renderBots(state.bots, state.selectedBotId);
       lastBots = state.bots;
       lastSelectedBotId = state.selectedBotId;
-      renderBots(state.bots, state.selectedBotId);
     }
-    openWebBtn.hidden = !state.conversationId;
+    botSelect.disabled = isStreaming || state.bots.length === 0;
+    newChatBtn.disabled = isStreaming;
 
-    // Timeline messages
+    // Empty hint
+    emptyHintEl.hidden = state.messages.length > 0 || isStreaming;
+    quickSummarizeBtn.disabled = isStreaming;
+    quickExtractBtn.disabled = isStreaming;
+
+    // Messages
     if (state.messages !== lastMessages || state.memoryReceipts !== lastMemoryReceipts) {
-      lastMessages = state.messages;
       renderMessages(state);
+      lastMessages = state.messages;
     }
-    emptyHintEl.hidden = state.messages.length > 0 || Boolean(state.streaming);
 
-    // Streaming bubble (in-place text update only)
+    // Streaming delta
     if (state.streaming) {
       streamingBubbleEl.hidden = false;
-      streamingBodyEl.textContent = state.streaming.text || '正在思考…';
+      streamingBodyEl.textContent =
+        state.streaming.text ||
+        (state.streaming.stopping ? '正在停止…' : state.streaming.goalStatus || '正在思考…');
     } else {
       streamingBubbleEl.hidden = true;
       streamingBodyEl.textContent = '';
     }
 
-    // Context buttons & preview
-    const busy = Boolean(state.streaming);
-    attachPageBtn.disabled = busy;
-    attachSelBtn.disabled = busy;
+    // Attached page preview inside composer
     if (state.attachedPage !== lastAttachedPage || state.memoryReceipts !== lastMemoryReceipts) {
-      lastAttachedPage = state.attachedPage;
-      lastMemoryReceipts = state.memoryReceipts;
       renderPreview(state);
+      lastAttachedPage = state.attachedPage;
     }
+    lastMemoryReceipts = state.memoryReceipts;
 
-    // Composer: sync value ONLY when programmatic change diverges from DOM (never disrupt typing/IME!)
-    if (textarea.value !== state.draftText) {
+    // Context pill active state
+    attachPageBtn.disabled = isStreaming;
+    attachSelBtn.disabled = isStreaming;
+    attachPageBtn.className =
+      state.attachedPage?.mode === 'page' ? 'tool-pill tool-pill-active' : 'tool-pill';
+    attachSelBtn.className =
+      state.attachedPage?.mode === 'selection' ? 'tool-pill tool-pill-active' : 'tool-pill';
+
+    // Sync textarea only when controller cleared or replaced draft programmatically
+    if (textarea.value !== state.draftText && !composing) {
       textarea.value = state.draftText;
     }
-    textarea.disabled = busy;
-    sendBtn.hidden = busy;
-    sendBtn.disabled = !state.draftText.trim() || !state.selectedBotId;
-    stopBtn.hidden = !busy;
+    textarea.disabled = isStreaming;
+
+    sendBtn.hidden = isStreaming;
+    sendBtn.disabled =
+      isStreaming || !state.selectedBotId || (!state.draftText.trim() && !state.attachedPage);
+    stopBtn.hidden = !isStreaming;
     stopBtn.disabled = Boolean(state.streaming?.stopping);
-    stopBtn.textContent = state.streaming?.stopping ? '正在停止…' : '停止生成';
   }
 
   controller.subscribe(render);
@@ -515,8 +633,8 @@ export function mountSidepanel(
 }
 
 if (typeof document !== 'undefined') {
-  const root = document.getElementById('app') ?? document.getElementById('root');
-  if (root) {
-    mountSidepanel(root);
+  const mountEl = document.getElementById('app');
+  if (mountEl) {
+    mountSidepanel(mountEl);
   }
 }

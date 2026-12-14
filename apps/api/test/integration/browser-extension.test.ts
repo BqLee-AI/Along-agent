@@ -785,7 +785,7 @@ const EVIL_ORIGIN = 'https://evil.example';
       ),
     ).toBe(0);
 
-    // Oversight (/api/v1/oversight) shows paired extension name, active status, last_used_at, links to /devices,
+    // Oversight (/api/v1/oversight) shows paired extension name, active status, last_used_at, links to /connectors?app=extension,
     // exposes ZERO token/hash, and records ZERO browsing timeline entries
     const oversightBefore = await webReq(owner, 'GET', '/api/v1/oversight');
     expect(oversightBefore.status).toBe(200);
@@ -804,7 +804,7 @@ const EVIL_ORIGIN = 'https://evil.example';
     expect(extBoundary).toBeDefined();
     expect(extBoundary?.label).toBe('浏览器扩展 · 工作 Chrome 侧栏');
     expect(extBoundary?.state).toContain('已配对有效 · 最近使用 ');
-    expect(extBoundary?.href).toBe('/devices');
+    expect(extBoundary?.href).toBe('/connectors?app=extension');
     expect(
       (oversightBefore.body!.data as { timeline: { entries: unknown[] } }).timeline.entries,
     ).toEqual([]);

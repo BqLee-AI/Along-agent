@@ -125,8 +125,9 @@ function StepBar({ step, reduced }: { step: Exclude<OnboardingStep, 'done'>; red
             </div>
             <div className="flex items-center gap-1.5">
               <motion.span
-                initial={false}
-                animate={{ scale: done ? [0.82, 1] : 1 }}
+                key={done ? 'done' : 'pending'}
+                initial={done && !reduced ? { scale: 0.82 } : false}
+                animate={{ scale: 1 }}
                 transition={reduced ? instant : { duration: 0.2, ease: stepArrive }}
                 className={`grid size-4 shrink-0 place-items-center rounded-full text-[10px] font-semibold transition-colors ${
                   done

@@ -1,3 +1,4 @@
+import { ExtensionPairingPanel } from '@/features/account/view/ExtensionPairingPanel';
 import { ConnectorListScreen } from '@/features/capabilities/view/connector-list-screen';
 import { EmailConnectionScreen } from '@/features/capabilities/view/email-connection-screen';
 import { FeishuConnectionScreen } from '@/features/capabilities/view/feishu-connection-screen';
@@ -11,6 +12,7 @@ export default async function ConnectorsPage({
 }) {
   const { app } = await searchParams;
   if (app === 'email') return <EmailConnectionScreen />;
+  if (app === 'extension') return <ExtensionPairingPanel showBackToConnectors />;
   if (app === 'feishu') return <FeishuConnectionScreen />;
   if (app === 'tencent-docs') return <TencentDocsConnectionScreen />;
   return <ConnectorListScreen />;

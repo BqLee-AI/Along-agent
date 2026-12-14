@@ -1,9 +1,12 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
-import { AlertCircle, ChevronRight, Plus, ShieldCheck } from 'lucide-react';
+import { AlertCircle, ChevronRight, PanelRight, Plus, ShieldCheck } from 'lucide-react';
+import type { ExtensionTokenView } from '@along/contracts';
 import { Button } from '@lorelum/lumen-ui/components/button';
+import { listExtensionTokens } from '@/features/account/model/extension-tokens';
+import { ExtensionOnboardingDialog } from '@/features/account/view/extension-onboarding-dialog';
 import { FeishuBotConnection } from './feishu-connection-screen';
 import { EmailOnboardingDialog } from './email-onboarding-dialog';
 import { EmailProviderIcon } from './email-provider-icon';
@@ -24,7 +27,7 @@ type DirectoryFilter = 'all' | 'email' | 'office';
 const FILTERS: ReadonlyArray<{ id: DirectoryFilter; label: string }> = [
   { id: 'all', label: '全部来源' },
   { id: 'email', label: '个人邮箱' },
-  { id: 'office', label: '办公协作' },
+  { id: 'office', label: '办公与浏览器' },
 ];
 
 const tileClass =
@@ -45,8 +48,31 @@ export function ConnectorListScreen() {
   const [filter, setFilter] = useState<DirectoryFilter>('all');
   const [dialogMounted, setDialogMounted] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [extDialogMounted, setExtDialogMounted] = useState(false);
+  const [extDialogOpen, setExtDialogOpen] = useState(false);
+  const [extItems, setExtItems] = useState<ExtensionTokenView[] | null>(null);
+  const extTriggerRef = useRef<HTMLElement | null>(null);
   const triggerRefs = useRef<Partial<Record<EmailProviderPresetId, HTMLElement | null>>>({});
   const lastOpenedPresetRef = useRef<EmailProviderPresetId>('qq');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    listExtensionTokens(controller.signal)
+      .then((items) => {
+        if (!controller.signal.aborted) setExtItems(items);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setExtItems(null);
+      });
+    return () => controller.abort();
+  }, []);
+
+  const activeExtCount = extItems?.filter((item) => item.status === 'active').length ?? 0;
+
+  function openExtensionOnboarding() {
+    setExtDialogMounted(true);
+    setExtDialogOpen(true);
+  }
 
   const emailReady = emailVm.items !== null && emailVm.ownerId !== null;
   const emailLoading = emailVm.items === null && emailVm.pending === 'load';
@@ -234,10 +260,55 @@ export function ConnectorListScreen() {
       {showOfficeSection && (
         <section aria-labelledby="connectors-office-heading" className="space-y-3">
           <h2 id="connectors-office-heading" className="type-label-sm text-muted-foreground">
-            办公协作 · 按授权范围访问
+            办公与浏览器 · 按授权范围访问
           </h2>
 
           <div className="grid grid-cols-1 gap-3 @xl/workspace:grid-cols-2">
+            <article className={tileClass} aria-label="浏览器侧栏">
+              <span
+                aria-hidden="true"
+                className="grid size-11 shrink-0 place-items-center rounded-xl bg-(--along-selection) text-brand-ink"
+              >
+                <PanelRight className="size-5" strokeWidth={1.9} />
+              </span>
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex items-center gap-1.5">
+                  <h3 className="type-title-sm truncate text-foreground">浏览器侧栏</h3>
+                  <span className={boundaryTagClass}>按需读取</span>
+                </div>
+                <p className="type-body-sm truncate text-muted-foreground">
+                  {activeExtCount > 0
+                    ? `已配对 ${activeExtCount} 个 Chrome / Edge 侧栏`
+                    : '浏览网页时随时提问，仅点击时读取当前页'}
+                </p>
+              </div>
+              {activeExtCount > 0 ? (
+                <WorkspaceLink
+                  ref={(node) => {
+                    extTriggerRef.current = node;
+                  }}
+                  href="/connectors?app=extension"
+                  aria-label="管理浏览器侧栏"
+                  className={manageChipClass}
+                >
+                  <span className="size-1.5 rounded-full bg-(--brand)" aria-hidden="true" />
+                  管理
+                </WorkspaceLink>
+              ) : (
+                <button
+                  ref={(node) => {
+                    extTriggerRef.current = node;
+                  }}
+                  type="button"
+                  aria-label="连接浏览器侧栏"
+                  onClick={openExtensionOnboarding}
+                  className={connectChipClass}
+                >
+                  <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" />
+                </button>
+              )}
+            </article>
+
             <article className={tileClass} aria-label="本人飞书资料">
               <span className="grid size-11 shrink-0 place-items-center overflow-hidden rounded-xl border border-separator/70 bg-surface [&_img]:size-9">
                 <Image src="/feishu.png" alt="" width={36} height={36} unoptimized />
@@ -299,6 +370,20 @@ export function ConnectorListScreen() {
           finalFocus={() => triggerRefs.current[lastOpenedPresetRef.current] ?? undefined}
           onOpenChange={setDialogOpen}
           onSelectPreset={handleSelectPreset}
+        />
+      )}
+
+      {extDialogMounted && (
+        <ExtensionOnboardingDialog
+          open={extDialogOpen}
+          finalFocus={() => extTriggerRef.current ?? undefined}
+          onOpenChange={setExtDialogOpen}
+          onIssued={(item) =>
+            setExtItems((prev) => [
+              item,
+              ...(prev ?? []).filter((existing) => existing.id !== item.id),
+            ])
+          }
         />
       )}
     </div>
