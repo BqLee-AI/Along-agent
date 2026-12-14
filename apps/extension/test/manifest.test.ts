@@ -13,6 +13,7 @@ describe('MV3 extension manifest and build artifacts', () => {
       manifest_version: number;
       permissions?: string[];
       host_permissions?: string[];
+      optional_host_permissions?: string[];
       content_scripts?: unknown[];
       side_panel?: { default_path?: string };
       background?: { service_worker?: string };
@@ -33,6 +34,7 @@ describe('MV3 extension manifest and build artifacts', () => {
     expect(manifest.permissions).not.toContain('webNavigation');
     expect(manifest.permissions).not.toContain('<all_urls>');
     expect(manifest.host_permissions).toBeUndefined();
+    expect(manifest.optional_host_permissions).toEqual(['http://*/*', 'https://*/*']);
     expect(manifest.content_scripts).toBeUndefined();
   });
 

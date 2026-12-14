@@ -182,7 +182,7 @@ export async function readBoundaries(
       items.push({
         id: 'browser-extension',
         label: '浏览器扩展',
-        href: '/devices',
+        href: '/connectors?app=extension',
         state: '未配对',
       });
     } else {
@@ -193,7 +193,7 @@ export async function readBoundaries(
         items.push({
           id: `browser-extension-${item.id}`,
           label: `浏览器扩展 · ${item.name}`,
-          href: '/devices',
+          href: '/connectors?app=extension',
           state:
             item.status === 'active'
               ? `已配对有效 · ${lastUsed}`

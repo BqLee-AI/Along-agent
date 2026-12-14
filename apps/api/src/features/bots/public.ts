@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { assertWritableHistory } from '../../db/legacy-history.js';
 import { withClient, withTransaction } from '../../db/transaction.js';
-import { forbidden, notFound, stateConflict } from '../../platform/errors.js';
+import { forbidden, notFound, stateConflict, unauthorized } from '../../platform/errors.js';
 import { createFirstBotConversation } from '../conversations/first-conversation.js';
 import { isActiveOwner, lockViewerAccess, type Actor } from '../identity/public.js';
 import { lockOwner, resolveSelection } from '../model-providers/public.js';
@@ -144,8 +144,19 @@ export async function createPersonalBot(
 ) {
   const { ownerId } = actor;
   return withTransaction(pool, async (client) => {
-    if (!(await lockViewerAccess(client, ownerId, actor.sessionId)))
-      throw forbidden('owner authorization revoked');
+    if (
+      !(await lockViewerAccess(
+        client,
+        ownerId,
+        actor.sessionId,
+        actor.extensionTokenId,
+        actor.authKind,
+      ))
+    ) {
+      throw actor.authKind === 'extension_token'
+        ? unauthorized('extension pairing token revoked or expired')
+        : forbidden('owner authorization revoked');
+    }
     let hash: Buffer | null = null;
     if (key !== null) {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [

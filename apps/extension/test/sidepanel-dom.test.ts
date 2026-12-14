@@ -338,14 +338,17 @@ describe('Sidepanel DOM stability (P0-5) & manual 401 token input wipe (P1-9)', 
 
       await new Promise((r) => setTimeout(r, 20));
       const textarea = root.findById('along-draft')!;
+      const firstBotInput = root.findById('along-first-bot-name')!;
       textarea.value = '敏感草稿内容';
       textarea.dispatchEvent(new FakeEvent('input'));
+      firstBotInput.value = '账号A私有助手';
       expect(textarea.value).toBe('敏感草稿内容');
 
       await controller.disconnect();
-      // Even though workspaceView is hidden, the hidden textarea and workspace DOM must be wiped immediately.
+      // Even though workspaceView is hidden, the hidden textarea, first-bot draft, and bot list DOM must be wiped immediately.
       expect(textarea.value).toBe('');
-      expect(root.findByTag('select')!.children.length).toBe(0);
+      expect(firstBotInput.value).toBe('网页阅读助手');
+      expect(root.findById('along-bot-list')!.children.length).toBe(0);
     } finally {
       Object.defineProperty(globalThis, 'document', {
         configurable: true,

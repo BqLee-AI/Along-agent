@@ -474,8 +474,46 @@ const EVIL_ORIGIN = 'https://evil.example';
     expect((await extReq(tokenA.token, 'POST', '/api/v1/model-providers', {})).status).toBe(403);
     expect((await extReq(tokenA.token, 'GET', '/api/v1/workspaces')).status).toBe(403);
     expect((await extReq(tokenA.token, 'GET', '/api/v1/oversight')).status).toBe(403);
-    expect((await extReq(tokenA.token, 'POST', '/api/v1/bots', { name: 'Hacked' })).status).toBe(
-      403,
+    // Extension token may create a zero-privilege personal chat Bot, but cannot attach tools/workspaces/skills/models or edit existing Bots
+    expect(
+      (
+        await extReq(tokenA.token, 'POST', '/api/v1/bots', {
+          name: 'Escalated Bot',
+          introduction: '',
+          role: '',
+          instructions: '',
+          model_selection: null,
+          tool_ids: ['create_reminder'],
+          workspace_ids: [],
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await extReq(tokenA.token, 'POST', `/api/v1/bots/${botA.botId}`, {
+          revision: 1,
+          name: 'Hacked',
+          introduction: '',
+          role: '',
+          instructions: '',
+          model_selection: null,
+          tool_ids: [],
+          workspace_ids: [],
+        })
+      ).status,
+    ).toBe(403);
+    const createdViaExt = await extReq(tokenA.token, 'POST', '/api/v1/bots', {
+      name: '侧栏阅读助手',
+      introduction: '',
+      role: '网页梳理',
+      instructions: '',
+      model_selection: null,
+      tool_ids: [],
+      workspace_ids: [],
+    });
+    expect(createdViaExt.status).toBe(200);
+    expect((createdViaExt.body?.data as { config?: { name?: string } })?.config?.name).toBe(
+      '侧栏阅读助手',
     );
 
     // Verify ZERO approval/task/task_events side effects
@@ -785,7 +823,7 @@ const EVIL_ORIGIN = 'https://evil.example';
       ),
     ).toBe(0);
 
-    // Oversight (/api/v1/oversight) shows paired extension name, active status, last_used_at, links to /devices,
+    // Oversight (/api/v1/oversight) shows paired extension name, active status, last_used_at, links to /connectors?app=extension,
     // exposes ZERO token/hash, and records ZERO browsing timeline entries
     const oversightBefore = await webReq(owner, 'GET', '/api/v1/oversight');
     expect(oversightBefore.status).toBe(200);
@@ -804,7 +842,7 @@ const EVIL_ORIGIN = 'https://evil.example';
     expect(extBoundary).toBeDefined();
     expect(extBoundary?.label).toBe('浏览器扩展 · 工作 Chrome 侧栏');
     expect(extBoundary?.state).toContain('已配对有效 · 最近使用 ');
-    expect(extBoundary?.href).toBe('/devices');
+    expect(extBoundary?.href).toBe('/connectors?app=extension');
     expect(
       (oversightBefore.body!.data as { timeline: { entries: unknown[] } }).timeline.entries,
     ).toEqual([]);

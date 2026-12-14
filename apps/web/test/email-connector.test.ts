@@ -165,24 +165,24 @@ describe('personal email connector web experience', () => {
         b.textContent?.includes(label),
       );
 
-    // Open QQ Mail onboarding modal -> Step 1 (value & read-only boundary confirmation)
+    // Open QQ Mail onboarding modal -> Step 1 (Along Will / Never boundary contract)
     await act(async () => {
       findButton('QQ 邮箱', container)!.click();
     });
     const dialog = () => document.querySelector('[data-testid="email-onboarding-dialog"]')!;
-    expect(dialog().textContent).toContain('让 Along 更好地帮你');
-    expect(dialog().textContent).toContain('数据由你掌控');
-    expect(dialog().textContent).toContain('需要保持关注');
+    expect(dialog().textContent).toContain('Along 会做');
+    expect(dialog().textContent).toContain('Along 绝不做');
+    expect(dialog().textContent).toContain('绝不改动邮件的未读状态');
 
-    // Step 1 -> Step 2 (minimal credentials + inline IMAP guide)
+    // Step 1 -> Step 2 (Along labeled credentials + inline collapsible guide)
     await act(async () => {
-      findButton('继续', dialog())!.click();
+      findButton('同意边界并继续', dialog())!.click();
     });
-    expect(dialog().textContent).toContain('连接 QQ 邮箱');
+    expect(dialog().textContent).toContain('验证 QQ 邮箱');
     // Inline IMAP guide expands on click with QQ settings link
     expect(document.querySelector('[data-testid="imap-onboarding-guide"]')).toBeNull();
     await act(async () => {
-      findButton('开启 IMAP', dialog())!.click();
+      findButton('在哪找', dialog())!.click();
     });
     const guide = document.querySelector('[data-testid="imap-onboarding-guide"]')!;
     expect(guide.textContent).toContain('16 位授权码');
@@ -228,21 +228,22 @@ describe('personal email connector web experience', () => {
       calls.some((c) => c.url === '/api/v1/connectors/email/probe' && c.csrf === 'csrf-email'),
     ).toBe(true);
     // Step 3: Scope confirmation with friendly folder names (no raw Modified UTF-7)
-    expect(dialog().textContent).toContain('确认只读范围');
+    expect(dialog().textContent).toContain('圈定只读目录与范围');
     expect(dialog().textContent).toContain('收件箱');
     expect(dialog().textContent).toContain('已发送');
     expect(dialog().textContent).not.toContain('&XfJT0ZAB-');
 
     // Step 3: Save
     await act(async () => {
-      findButton('确认开启只读连接', dialog())!.click();
+      findButton('开启只读连接', dialog())!.click();
     });
     expect(calls.some((c) => c.url === '/api/v1/connectors/email' && c.method === 'POST')).toBe(
       true,
     );
-    // Step 4: Completion state offers Standing Task entry and closes cleanly
-    expect(dialog().textContent).toContain('已连接 QQ 邮箱');
+    // Step 4: Completion state offers Standing Task + Activity entries and closes cleanly
+    expect(dialog().textContent).toContain('已接入 QQ 邮箱');
     expect(dialog().textContent).toContain('去「常事」开启定时邮件巡检');
+    expect(dialog().textContent).toContain('查看「行迹与边界」');
     await act(async () => {
       findButton('完成', dialog())!.click();
     });
@@ -414,7 +415,7 @@ describe('personal email connector web experience', () => {
     });
     const backBtn = dialog().querySelector<HTMLButtonElement>('button[aria-label="返回上一步"]')!;
     expect(backBtn.disabled).toBe(true);
-    expect(dialog().textContent).toContain('正在验证并读取文件夹');
+    expect(dialog().textContent).toContain('正在验证并读取目录');
 
     await act(async () => {
       window.dispatchEvent(new Event('pagehide'));
@@ -423,7 +424,7 @@ describe('personal email connector web experience', () => {
     expect(pwdInput().value).toBe('');
     // Pending lock MUST be released immediately (not stuck on 'probe')
     expect(backBtn.disabled).toBe(false);
-    expect(dialog().textContent).not.toContain('正在验证并读取文件夹');
+    expect(dialog().textContent).not.toContain('正在验证并读取目录');
 
     await act(async () => {
       setter.call(pwdInput(), 'fresh-secret-after-pagehide');
@@ -434,7 +435,7 @@ describe('personal email connector web experience', () => {
       email: emailInput().value,
       pwd: pwdInput().value,
       backDisabled: backBtn.disabled,
-      submitDisabled: findButton('验证并连接', dialog())!.disabled,
+      submitDisabled: findButton('验证并读取目录', dialog())!.disabled,
     }).toEqual({
       email: 'bob@126.com',
       pwd: 'fresh-secret-after-pagehide',
@@ -473,7 +474,8 @@ describe('personal email connector web experience', () => {
     });
     const dialog = document.querySelector('[data-testid="email-onboarding-dialog"]')!;
     expect(dialog.textContent).toContain('QQ 邮箱');
-    expect(dialog.textContent).toContain('让 Along 更好地帮你');
+    expect(dialog.textContent).toContain('Along 会做');
+    expect(dialog.textContent).toContain('Along 绝不做');
   });
 
   it('guards load failures, closes dialog on session reset, keeps edit/create exclusive, and recovers scope pagehide', async () => {
@@ -615,11 +617,11 @@ describe('personal email connector web experience', () => {
         .querySelector('form')!
         .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
-    expect(dialog()!.textContent).toContain('确认只读范围');
+    expect(dialog()!.textContent).toContain('圈定只读目录与范围');
     await act(async () => {
       window.dispatchEvent(new Event('pagehide'));
     });
-    expect(dialog()!.textContent).toContain('连接 Gmail');
+    expect(dialog()!.textContent).toContain('验证 Gmail');
     expect(dialog()!.textContent).toContain('页面曾离开');
 
     // P1-1: Session invalidation (401) during Gmail probe closes dialog and wipes cached items

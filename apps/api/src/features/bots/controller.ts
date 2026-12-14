@@ -6,7 +6,7 @@ import { idempotencyKeyOf, queryOf, type HttpAccess } from '../../http/access.js
 import { okEnvelope } from '../../http/errors.js';
 import { responses } from '../../http/model.js';
 import { literalUuidAt } from '../../http/request/path.js';
-import { notReady, validationError } from '../../platform/errors.js';
+import { forbidden, notReady, validationError } from '../../platform/errors.js';
 import {
   ActionKeySchema,
   createBotConversation,
@@ -96,6 +96,18 @@ export function createBotController(pool: Pool | null, access: HttpAccess) {
         const format = botFormatOf(request);
         if (!format && body.avatar !== undefined)
           throw validationError('Bot avatar requires format=avatars-v1');
+        // Extension pairing tokens may only create zero-privilege personal chat Bots;
+        // attaching tools, skills, workspaces, or custom model selections requires the full Web session.
+        if (actor.authKind === 'extension_token') {
+          if (
+            body.tool_ids.length > 0 ||
+            body.workspace_ids.length > 0 ||
+            (body.skill_ids && body.skill_ids.length > 0) ||
+            body.model_selection !== null
+          ) {
+            throw forbidden('extension tokens can only create zero-privilege personal Bots');
+          }
+        }
         const key = idempotencyKeyOf(request);
         if (key !== null && !ActionKeySchema.safeParse(key).success)
           throw validationError('invalid Bot creation idempotency key');

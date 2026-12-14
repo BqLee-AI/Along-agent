@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Image from 'next/image';
-import { Check, LoaderCircle, Plus, Unlink2 } from 'lucide-react';
+import { LoaderCircle, Plus, Unlink2 } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { ConnectionAction, ConnectionCard, DisconnectConfirmation } from './connection-card';
 import WorkspaceLink from '@/shell/view/workspace-link';
@@ -84,16 +84,21 @@ export function FeishuBotConnection({ layout = 'row' }: { layout?: 'row' | 'tile
     return (
       <section
         aria-label="飞书机器人"
-        className={`flex flex-col gap-3 rounded-2xl border border-separator bg-surface px-4 py-3.5 transition-colors hover:border-border ${
+        className={`flex flex-col gap-3 rounded-2xl border border-separator bg-surface px-4 py-3.5 transition-colors hover:border-brand/35 hover:bg-(--along-sidebar)/60 ${
           expandedTile ? 'col-span-full' : ''
         }`}
       >
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3.5">
           <span className="grid size-11 shrink-0 place-items-center overflow-hidden rounded-xl border border-separator/70 bg-surface [&_img]:size-9">
             <Image src="/feishu.png" alt="" width={36} height={36} unoptimized />
           </span>
           <div className="min-w-0 flex-1 space-y-0.5">
-            <h3 className="type-title-sm truncate text-foreground">飞书机器人</h3>
+            <div className="flex items-center gap-1.5">
+              <h3 className="type-title-sm truncate text-foreground">飞书机器人</h3>
+              <span className="inline-flex shrink-0 items-center rounded-md bg-(--along-selection) px-1.5 py-0.5 text-[11px] font-medium text-brand-ink">
+                扫码协作
+              </span>
+            </div>
             <p className="type-body-sm truncate text-muted-foreground">{tileSubtitle}</p>
           </div>
           <div className="shrink-0">
@@ -101,9 +106,10 @@ export function FeishuBotConnection({ layout = 'row' }: { layout?: 'row' | 'tile
               <div className="flex items-center gap-1.5">
                 <span
                   aria-label="飞书机器人已连接"
-                  className="grid size-9 place-items-center rounded-full bg-(--along-selection) text-brand-ink"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-control border border-brand/35 bg-surface px-2.5 text-xs font-medium text-brand-ink"
                 >
-                  <Check className="size-4" strokeWidth={2.4} aria-hidden="true" />
+                  <span className="size-1.5 rounded-full bg-(--brand)" aria-hidden="true" />
+                  已接入
                 </span>
                 <ConnectionAction
                   icon={Unlink2}
@@ -119,12 +125,12 @@ export function FeishuBotConnection({ layout = 'row' }: { layout?: 'row' | 'tile
                 aria-label="连接飞书"
                 disabled={busy}
                 onClick={() => void act('scan')}
-                className="along-control grid size-9 place-items-center rounded-full bg-muted text-foreground hover:bg-secondary focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40"
+                className="along-control grid size-9 place-items-center rounded-control bg-(--along-selection) text-brand-ink hover:bg-(--brand) hover:text-(--primary-foreground) focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40"
               >
                 <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" />
               </button>
             ) : !bot && !error ? (
-              <span className="grid size-9 place-items-center text-muted-foreground">
+              <span className="grid size-8 place-items-center text-muted-foreground">
                 <LoaderCircle className="along-spinner size-4" aria-hidden="true" />
               </span>
             ) : null}
