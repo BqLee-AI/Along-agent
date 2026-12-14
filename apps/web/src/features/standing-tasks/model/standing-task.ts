@@ -1,7 +1,10 @@
 import { z } from 'zod';
 import { ApiReadError, postWithCsrf, readEnvelope } from '@/shared/http/client';
 
-const source = z.object({ kind: z.enum(['document', 'calendar', 'memory']), id: z.string() });
+const source = z.object({
+  kind: z.enum(['document', 'calendar', 'memory', 'email']),
+  id: z.string(),
+});
 const sourceOption = source.extend({ label: z.string(), url: z.string().optional() });
 const destination = z.object({
   provider_id: z.string(),

@@ -15,7 +15,12 @@ export const deliveryLabels = {
   brief: '汇入晚报',
   wechat: '本人微信',
 };
-export const sourceLabels = { document: '文档', calendar: '日历', memory: '记忆' };
+export const sourceLabels = {
+  document: '文档',
+  calendar: '日历',
+  memory: '记忆',
+  email: '个人邮箱',
+};
 export const weekdays = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
 export function cadenceLabel(cadence: StandingDefinition['cadence']) {
   const frequency =

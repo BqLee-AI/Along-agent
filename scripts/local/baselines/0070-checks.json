@@ -1,0 +1,397 @@
+{
+  "version": "0070",
+  "tables": ["email_connection_folders", "email_connections"],
+  "columns": [
+    {
+      "name": "owner_id",
+      "type": "uuid",
+      "table": "email_connection_folders",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "id",
+      "type": "uuid",
+      "table": "email_connection_folders",
+      "default": "gen_random_uuid()",
+      "required": true
+    },
+    {
+      "name": "connection_id",
+      "type": "uuid",
+      "table": "email_connection_folders",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "folder_name",
+      "type": "text",
+      "table": "email_connection_folders",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "display_name",
+      "type": "text",
+      "table": "email_connection_folders",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "grant_revision",
+      "type": "uuid",
+      "table": "email_connection_folders",
+      "default": "gen_random_uuid()",
+      "required": true
+    },
+    {
+      "name": "status",
+      "type": "text",
+      "table": "email_connection_folders",
+      "default": "'active'::text",
+      "required": true
+    },
+    {
+      "name": "created_at",
+      "type": "timestamptz",
+      "table": "email_connection_folders",
+      "default": "clock_timestamp()",
+      "required": true
+    },
+    {
+      "name": "revoked_at",
+      "type": "timestamptz",
+      "table": "email_connection_folders",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "owner_id",
+      "type": "uuid",
+      "table": "email_connections",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "id",
+      "type": "uuid",
+      "table": "email_connections",
+      "default": "gen_random_uuid()",
+      "required": true
+    },
+    {
+      "name": "provider_kind",
+      "type": "text",
+      "table": "email_connections",
+      "default": "'imap'::text",
+      "required": true
+    },
+    {
+      "name": "label",
+      "type": "text",
+      "table": "email_connections",
+      "default": "''::text",
+      "required": true
+    },
+    {
+      "name": "email_address",
+      "type": "text",
+      "table": "email_connections",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "imap_host",
+      "type": "text",
+      "table": "email_connections",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "imap_port",
+      "type": "int4",
+      "table": "email_connections",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "tls_mode",
+      "type": "text",
+      "table": "email_connections",
+      "default": "",
+      "required": true
+    },
+    {
+      "name": "credential_ciphertext",
+      "type": "text",
+      "table": "email_connections",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "lookback_days",
+      "type": "int4",
+      "table": "email_connections",
+      "default": "7",
+      "required": true
+    },
+    {
+      "name": "max_messages_per_read",
+      "type": "int4",
+      "table": "email_connections",
+      "default": "20",
+      "required": true
+    },
+    {
+      "name": "status",
+      "type": "text",
+      "table": "email_connections",
+      "default": "'connected'::text",
+      "required": true
+    },
+    {
+      "name": "revision",
+      "type": "uuid",
+      "table": "email_connections",
+      "default": "gen_random_uuid()",
+      "required": true
+    },
+    {
+      "name": "grant_revision",
+      "type": "uuid",
+      "table": "email_connections",
+      "default": "gen_random_uuid()",
+      "required": true
+    },
+    {
+      "name": "last_verified_at",
+      "type": "timestamptz",
+      "table": "email_connections",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "last_error_code",
+      "type": "text",
+      "table": "email_connections",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "revoked_at",
+      "type": "timestamptz",
+      "table": "email_connections",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "created_at",
+      "type": "timestamptz",
+      "table": "email_connections",
+      "default": "clock_timestamp()",
+      "required": true
+    },
+    {
+      "name": "updated_at",
+      "type": "timestamptz",
+      "table": "email_connections",
+      "default": "clock_timestamp()",
+      "required": true
+    }
+  ],
+  "additional_checks": [],
+  "constraints": [
+    {
+      "table": "email_connection_folders",
+      "name": "email_connection_folders_check",
+      "type": "c",
+      "columns": ["status", "revoked_at"],
+      "expression": "((status = 'revoked'::text) = (revoked_at IS NOT NULL))"
+    },
+    {
+      "table": "email_connection_folders",
+      "name": "email_connection_folders_display_name_check",
+      "type": "c",
+      "columns": ["display_name"],
+      "expression": "((char_length(display_name) >= 1) AND (char_length(display_name) <= 255))"
+    },
+    {
+      "table": "email_connection_folders",
+      "name": "email_connection_folders_folder_name_check",
+      "type": "c",
+      "columns": ["folder_name"],
+      "expression": "((char_length(folder_name) >= 1) AND (char_length(folder_name) <= 255))"
+    },
+    {
+      "table": "email_connection_folders",
+      "name": "email_connection_folders_id_key",
+      "type": "u",
+      "columns": ["id"]
+    },
+    {
+      "table": "email_connection_folders",
+      "name": "email_connection_folders_owner_id_connection_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "connection_id"],
+      "target": "email_connections",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "email_connection_folders",
+      "name": "email_connection_folders_pkey",
+      "type": "p",
+      "columns": ["owner_id", "id"]
+    },
+    {
+      "table": "email_connection_folders",
+      "name": "email_connection_folders_status_check",
+      "type": "c",
+      "columns": ["status"],
+      "expression": "(status = ANY (ARRAY['active'::text, 'revoked'::text]))"
+    },
+    {
+      "table": "email_connections",
+      "name": "email_connections_check",
+      "type": "c",
+      "columns": ["status", "revoked_at"],
+      "expression": "((status = 'revoked'::text) = (revoked_at IS NOT NULL))"
+    },
+    {
+      "table": "email_connections",
+      "name": "email_connections_check1",
+      "type": "c",
+      "columns": ["status", "credential_ciphertext"],
+      "expression": "((status = 'connected'::text) = ((credential_ciphertext IS NOT NULL) AND (octet_length(credential_ciphertext) > 0)))"
+    },
+    {
+      "table": "email_connections",
+      "name": "email_connections_email_address_check",
+      "type": "c",
+      "columns": ["email_address"],
+      "expression": "((char_length(email_address) >= 3) AND (char_length(email_address) <= 320))"
+    },
+    {
+      "table": "email_connections",
+      "name": "email_connections_id_key",
+      "type": "u",
+      "columns": ["id"]
+    },
+    {
+      "table": "email_connections",
+      "name": "email_connections_imap_host_check",
+      "type": "c",
+      "columns": ["imap_host"],
+      "expression": "((char_length(imap_host) >= 1) AND (char_length(imap_host) <= 255))"
+    },
+    {
+      "table": "email_connections",
+      "name": "email_connections_imap_port_check",
+      "type": "c",
+      "columns": ["imap_port"],
+      "expression": "((imap_port >= 1) AND (imap_port <= 65535))"
+    },
+    {
+      "table": "email_connections",
+      "name": "email_connections_label_check",
+      "type": "c",
+      "columns": ["label"],
+      "expression": "(char_length(label) <= 120)"
+    },
+    {
+      "table": "email_connections",
+      "name": "email_connections_last_error_code_check",
+      "type": "c",
+      "columns": ["last_error_code"],
+      "expression": "((last_error_code IS NULL) OR (last_error_code = ANY (ARRAY['authentication'::text, 'timeout'::text, 'tls'::text, 'folder_unavailable'::text, 'connection'::text, 'blocked_address'::text, 'protocol'::text])))"
+    },
+    {
+      "table": "email_connections",
+      "name": "email_connections_lookback_days_check",
+      "type": "c",
+      "columns": ["lookback_days"],
+      "expression": "((lookback_days >= 1) AND (lookback_days <= 30))"
+    },
+    {
+      "table": "email_connections",
+      "name": "email_connections_max_messages_per_read_check",
+      "type": "c",
+      "columns": ["max_messages_per_read"],
+      "expression": "((max_messages_per_read >= 1) AND (max_messages_per_read <= 20))"
+    },
+    {
+      "table": "email_connections",
+      "name": "email_connections_owner_id_fkey",
+      "type": "f",
+      "columns": ["owner_id"],
+      "target": "users",
+      "target_columns": ["id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "email_connections",
+      "name": "email_connections_pkey",
+      "type": "p",
+      "columns": ["owner_id", "id"]
+    },
+    {
+      "table": "email_connections",
+      "name": "email_connections_provider_kind_check",
+      "type": "c",
+      "columns": ["provider_kind"],
+      "expression": "(provider_kind = 'imap'::text)"
+    },
+    {
+      "table": "email_connections",
+      "name": "email_connections_status_check",
+      "type": "c",
+      "columns": ["status"],
+      "expression": "(status = ANY (ARRAY['connected'::text, 'revoked'::text]))"
+    },
+    {
+      "table": "email_connections",
+      "name": "email_connections_tls_mode_check",
+      "type": "c",
+      "columns": ["tls_mode"],
+      "expression": "(tls_mode = ANY (ARRAY['imaps'::text, 'starttls'::text]))"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "email_connection_folders",
+      "name": "email_connection_folders_active_uidx",
+      "unique": true,
+      "plain": true,
+      "method": "btree",
+      "options": [0, 0, 0],
+      "predicate": "(status = 'active'::text)",
+      "keys": ["owner_id", "connection_id", "folder_name"]
+    },
+    {
+      "table": "email_connection_folders",
+      "name": "email_connection_folders_conn_idx",
+      "unique": false,
+      "plain": true,
+      "method": "btree",
+      "options": [0, 0, 0, 0],
+      "predicate": null,
+      "keys": ["owner_id", "connection_id", "status", "folder_name"]
+    },
+    {
+      "table": "email_connections",
+      "name": "email_connections_owner_status_idx",
+      "unique": false,
+      "plain": true,
+      "method": "btree",
+      "options": [0, 0, 3, 0],
+      "predicate": null,
+      "keys": ["owner_id", "status", "updated_at", "id"]
+    }
+  ],
+  "functions": [],
+  "triggers": []
+}

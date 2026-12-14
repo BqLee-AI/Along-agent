@@ -1,0 +1,238 @@
+import { afterEach, describe, expect, it } from 'bun:test';
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { Window } from 'happy-dom';
+import type { Oversight } from '@along/contracts';
+import ConnectorsPage from '../src/app/connectors/page';
+import { EmailConnectionScreen } from '../src/features/capabilities/view/email-connection-screen';
+import { StandingTaskEditor } from '../src/features/standing-tasks/view/standing-task-editor';
+import { OversightBoundaries } from '../src/features/oversight/view/oversight-boundaries';
+import { standingReasonLabel } from '../src/features/standing-tasks/viewmodel/run-reason';
+
+const ownerId = '11111111-1111-4111-8111-111111111111';
+const connId = '22222222-2222-4222-8222-222222222222';
+const rev1 = '33333333-3333-4333-8333-333333333333';
+const folderInboxId = '44444444-4444-4444-8444-444444444444';
+
+const originalFetch = globalThis.fetch;
+const ok = (data: unknown) =>
+  Response.json({ code: 0, msg: 'ok', data, error: null, request_id: 'test' });
+const meResponse = () =>
+  ok({
+    user: { id: ownerId, display_name: 'Owner' },
+    csrf_token: 'csrf-email',
+    confirmed_timezone: null,
+  });
+
+let root: Root | undefined;
+const windows: Window[] = [];
+const originalGlobals = new Map<string, PropertyDescriptor | undefined>();
+
+afterEach(async () => {
+  if (root) await act(async () => root?.unmount());
+  root = undefined;
+  for (const page of windows.splice(0)) await page.happyDOM.close();
+  for (const [key, desc] of originalGlobals) {
+    if (desc) Object.defineProperty(globalThis, key, desc);
+    else Reflect.deleteProperty(globalThis, key);
+  }
+  originalGlobals.clear();
+  globalThis.fetch = originalFetch;
+});
+
+function installWindow(url = 'http://web.test/connectors?app=email') {
+  const page = new Window({ url });
+  windows.push(page);
+  for (const [key, value] of Object.entries({
+    window: page,
+    document: page.document,
+    navigator: page.navigator,
+    Node: page.Node,
+    Element: page.Element,
+    HTMLElement: page.HTMLElement,
+    HTMLInputElement: page.HTMLInputElement,
+    HTMLButtonElement: page.HTMLButtonElement,
+    HTMLSelectElement: page.HTMLSelectElement,
+    Event: page.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    if (!originalGlobals.has(key))
+      originalGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+  }
+  return page;
+}
+
+describe('personal email connector web experience', () => {
+  it('renders EmailConnectionScreen when /connectors?app=email is opened', async () => {
+    const element = await ConnectorsPage({ searchParams: Promise.resolve({ app: 'email' }) });
+    const markup = renderToStaticMarkup(element);
+    expect(markup).toContain('个人邮箱（只读 IMAP）');
+    expect(markup).toContain('严格只读边界');
+    expect(markup).toContain('EXAMINE');
+    expect(markup).toContain('BODY.PEEK');
+  });
+
+  it('probes, confirms folders, saves read-only email connection, and disconnects with two-step confirmation', async () => {
+    const page = installWindow();
+    const calls: { url: string; method: string; body: unknown; csrf: string | null }[] = [];
+    const savedConnection = {
+      id: connId,
+      providerKind: 'imap',
+      label: '个人主邮箱',
+      emailAddress: 'alice@qq.com',
+      imapHost: 'imap.qq.com',
+      imapPort: 993,
+      tlsMode: 'imaps',
+      hasCredential: true,
+      folders: [{ id: folderInboxId, name: 'INBOX', displayName: 'INBOX' }],
+      lookbackDays: 7,
+      maxMessagesPerRead: 20,
+      status: 'connected',
+      revision: rev1,
+      lastVerifiedAt: '2026-12-14T08:00:00.000Z',
+      lastErrorCode: null,
+      updatedAt: '2026-12-14T08:00:00.000Z',
+    };
+
+    globalThis.fetch = (async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/me') return meResponse();
+      const method = init?.method ?? 'GET';
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      const csrf = new Headers(init?.headers).get('x-csrf-token');
+      calls.push({ url, method, body, csrf });
+      if (url === '/api/v1/connectors/email' && method === 'GET') {
+        return ok({ ownerId, items: [] });
+      }
+      if (url === '/api/v1/connectors/email/probe' && method === 'POST') {
+        return ok({
+          ok: true,
+          folders: [
+            { name: 'INBOX', displayName: 'INBOX', delimiter: '/', selectable: true },
+            { name: '&XfJT0ZAB-', displayName: '已发送', delimiter: '/', selectable: true },
+          ],
+        });
+      }
+      if (url === '/api/v1/connectors/email' && method === 'POST') {
+        return ok(savedConnection);
+      }
+      if (url === `/api/v1/connectors/email/${connId}/disconnect` && method === 'POST') {
+        return ok({ disconnected: true, id: connId });
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    }) as typeof fetch;
+
+    const container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(createElement(EmailConnectionScreen));
+    });
+
+    // Fill email & password
+    const setInput = async (selector: string, value: string) => {
+      const el = container.querySelector<HTMLInputElement>(selector)!;
+      const setter = Object.getOwnPropertyDescriptor(
+        page.HTMLInputElement.prototype,
+        'value',
+      )!.set!;
+      await act(async () => {
+        setter.call(el, value);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    };
+
+    await setInput('input[type="email"]', 'alice@qq.com');
+    await setInput('input[type="password"]', 'qq-auth-code-16');
+
+    const findButton = (label: string) =>
+      [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes(label),
+      );
+
+    // Step 1: Probe
+    const form = container.querySelector('form')!;
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+
+    expect(
+      calls.some((c) => c.url === '/api/v1/connectors/email/probe' && c.csrf === 'csrf-email'),
+    ).toBe(true);
+    expect(container.textContent).toContain('确认允许读取的文件夹范围');
+    expect(container.textContent).toContain('已发送');
+
+    // Step 2: Save
+    const saveBtn = findButton('确认保存只读范围')!;
+    await act(async () => {
+      saveBtn.click();
+    });
+    expect(calls.some((c) => c.url === '/api/v1/connectors/email' && c.method === 'POST')).toBe(
+      true,
+    );
+    expect(container.textContent).toContain('alice@qq.com');
+    expect(container.textContent).not.toContain('qq-auth-code-16');
+
+    // Step 3: Two-step disconnect confirmation
+    const disconnectBtn = findButton('断开连接')!;
+    await act(async () => {
+      disconnectBtn.click();
+    });
+    expect(container.textContent).toContain('确认断开并撤销授权');
+    expect(calls.some((c) => c.url.endsWith('/disconnect'))).toBe(false);
+
+    const confirmBtn = findButton('确认断开并撤销授权')!;
+    await act(async () => {
+      confirmBtn.click();
+    });
+    expect(calls.some((c) => c.url.endsWith('/disconnect') && c.csrf === 'csrf-email')).toBe(true);
+  });
+
+  it('displays authorized personal email sources in StandingTaskEditor and boundaries in /activity', () => {
+    const editorMarkup = renderToStaticMarkup(
+      createElement(StandingTaskEditor, {
+        options: {
+          timezone: 'Asia/Shanghai',
+          timezones: ['Asia/Shanghai'],
+          bots: [{ id: 'bot-1', name: '助理' }],
+          destination: {
+            provider_id: 'p-1',
+            model_id: 'model-1',
+            version_id: 'v-1',
+            providerName: 'Provider',
+          },
+          wechatAvailable: false,
+          sources: [{ kind: 'email', id: folderInboxId, label: 'alice@qq.com · INBOX' }],
+        },
+        onCancel: () => {},
+        onSaved: () => {},
+      }),
+    );
+    expect(editorMarkup).toContain('个人邮箱：alice@qq.com · INBOX');
+
+    const boundaries: Oversight['boundaries'] = {
+      items: [
+        {
+          id: 'email-connector-0',
+          label: '个人邮箱',
+          state: '已连接（只读）· 已确认只读范围：INBOX',
+          href: '/connectors?app=email',
+        },
+      ],
+      unavailable: [],
+      usage: null,
+    };
+    const boundaryMarkup = renderToStaticMarkup(createElement(OversightBoundaries, { boundaries }));
+    expect(boundaryMarkup).toContain('个人邮箱');
+    expect(boundaryMarkup).toContain('已连接（只读）· 已确认只读范围：INBOX');
+    expect(boundaryMarkup).toContain('/connectors?app=email');
+
+    expect(standingReasonLabel('email_auth_failed', 'run')).toContain('认证失败');
+    expect(standingReasonLabel('email_timeout', 'run')).toContain('超时');
+    expect(standingReasonLabel('email_tls_failed', 'run')).toContain('TLS');
+    expect(standingReasonLabel('email_folder_unavailable', 'run')).toContain('文件夹');
+  });
+});

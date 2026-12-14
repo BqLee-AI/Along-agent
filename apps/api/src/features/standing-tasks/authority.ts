@@ -17,9 +17,14 @@ import type {
   StandingOfficeProof,
   StandingOfficeSource,
 } from '../office-connectors/public.js';
+import type {
+  StandingEmailAccess,
+  StandingEmailProof,
+  StandingEmailSource,
+} from '../email-connectors/public.js';
 import type { Material } from './basis.js';
 
-export type SourceChoice = { kind: 'document' | 'calendar' | 'memory'; id: string };
+export type SourceChoice = { kind: 'document' | 'calendar' | 'memory' | 'email'; id: string };
 export type Destination = AccountInferenceBinding;
 export type AuthoritySnapshot = {
   botId: string;
@@ -31,9 +36,13 @@ export type AuthoritySnapshot = {
   wechatBindingId: string | null;
   office: StandingOfficeSource[];
   memory: StandingMemoryRef[];
+  email?: StandingEmailSource[];
 };
-/** Exact Feishu read identities/versions. Memory evidence and revisions are already exact in the snapshot. */
-export type AuthorityProof = { office: StandingOfficeProof[] };
+/** Exact read identities/versions for Feishu & email. Memory evidence and revisions are exact in the snapshot. */
+export type AuthorityProof = {
+  office: StandingOfficeProof[];
+  email?: StandingEmailProof[];
+};
 type SourceOption = SourceChoice & { label: string; url?: string };
 export type StandingAuthorityOptions = {
   sources: SourceOption[];
@@ -68,8 +77,14 @@ export class StandingAuthorityError extends ApplicationError {
   constructor(
     readonly kind: 'access' | 'unavailable',
     message: string,
+    details?: unknown,
   ) {
-    super(kind === 'access' ? 403 : 503, kind === 'access' ? 'FORBIDDEN' : 'NOT_READY', message);
+    super(
+      kind === 'access' ? 403 : 503,
+      kind === 'access' ? 'FORBIDDEN' : 'NOT_READY',
+      message,
+      details,
+    );
   }
 }
 
@@ -77,8 +92,8 @@ function access(message = '常事的授权已变更，请重新确认。'): neve
   throw new StandingAuthorityError('access', message);
 }
 
-function unavailable(message: string): never {
-  throw new StandingAuthorityError('unavailable', message);
+function unavailable(message: string, details?: unknown): never {
+  throw new StandingAuthorityError('unavailable', message, details);
 }
 
 async function checked<T>(operation: () => Promise<T>) {
@@ -89,7 +104,7 @@ async function checked<T>(operation: () => Promise<T>) {
       throw error;
     if (['FORBIDDEN', 'NOT_FOUND', 'STATE_CONFLICT'].includes(error.errorCode))
       access(error.message);
-    if (error.errorCode === 'NOT_READY') unavailable(error.message);
+    if (error.errorCode === 'NOT_READY') unavailable(error.message, error.details);
     throw error;
   }
 }
@@ -100,12 +115,25 @@ function sameDestination(a: Destination, b: Destination) {
   );
 }
 
-function assertProof(snapshot: AuthoritySnapshot, { office }: AuthorityProof) {
+function assertProof(snapshot: AuthoritySnapshot, { office, email = [] }: AuthorityProof) {
+  const snapshotEmail = snapshot.email ?? [];
   if (
     office.length !== snapshot.office.length ||
     snapshot.office.some((source, index) => {
       const proof = office[index];
       return proof?.id !== source.id || proof.kind !== source.kind;
+    }) ||
+    email.length !== snapshotEmail.length ||
+    snapshotEmail.some((source, index) => {
+      const proof = email[index];
+      return (
+        proof?.id !== source.id ||
+        proof.kind !== 'email' ||
+        proof.connectionId !== source.connectionId ||
+        proof.connectionGrantRevision !== source.connectionGrantRevision ||
+        proof.folderGrantRevision !== source.folderGrantRevision ||
+        proof.folderName !== source.folderName
+      );
     })
   )
     access();
@@ -136,7 +164,11 @@ export interface StandingAuthority {
   ): Promise<void>;
 }
 
-export function createStandingAuthority(pool: Pool, office: StandingOffice): StandingAuthority {
+export function createStandingAuthority(
+  pool: Pool,
+  office: StandingOffice,
+  email?: StandingEmailAccess,
+): StandingAuthority {
   async function requireBot(client: PoolClient, ownerId: string, botId: string) {
     const bot = isUuid(botId) ? await lockPersonalBot(client, ownerId, botId) : null;
     if (!bot || bot.read_only) access('所选 Bot 不再可用。');
@@ -165,6 +197,10 @@ export function createStandingAuthority(pool: Pool, office: StandingOffice): Sta
     await assertStandingMemory(client, ownerId, snapshot.memory, office);
     for (const source of snapshot.office)
       await office.assertStandingSource(client, ownerId, source);
+    for (const source of snapshot.email ?? []) {
+      if (!email) access('个人邮箱连接器暂不可用。');
+      await email.assertStandingSource(client, ownerId, source);
+    }
   }
 
   function guard(ownerId: string, snapshot: AuthoritySnapshot, authorize?: Guard): Guard {
@@ -179,7 +215,10 @@ export function createStandingAuthority(pool: Pool, office: StandingOffice): Sta
   return {
     async options(client: PoolClient, ownerId: string) {
       const grant = await currentGrant(client, ownerId);
-      const sources: SourceOption[] = await office.listStandingSources(client, ownerId);
+      const sources: SourceOption[] = [
+        ...(await office.listStandingSources(client, ownerId)),
+        ...(email ? await email.listStandingSources(client, ownerId) : []),
+      ];
       if (grant) sources.push({ kind: 'memory', id: memoryId, label: '账号记忆' });
       return {
         sources,
@@ -208,10 +247,15 @@ export function createStandingAuthority(pool: Pool, office: StandingOffice): Sta
             )
           : [];
         const selected: StandingOfficeSource[] = [];
+        const selectedEmail: StandingEmailSource[] = [];
         // Each choice is an implicit read capability only; never use a Bot/chat tool allowlist.
         for (const { kind, id } of input.sources) {
-          if (kind !== 'memory')
+          if (kind === 'email') {
+            if (!email) access('个人邮箱连接器暂不可用。');
+            selectedEmail.push(await email.freezeStandingSource(client, ownerId, { kind, id }));
+          } else if (kind !== 'memory') {
             selected.push(await office.freezeStandingSource(client, ownerId, { kind, id }));
+          }
         }
         const wechatBindingId =
           input.delivery === 'wechat' ? await readActiveWechatBindingId(client, ownerId) : null;
@@ -230,6 +274,7 @@ export function createStandingAuthority(pool: Pool, office: StandingOffice): Sta
           wechatBindingId,
           office: selected,
           memory,
+          email: selectedEmail,
         };
       });
     },
@@ -249,7 +294,7 @@ export function createStandingAuthority(pool: Pool, office: StandingOffice): Sta
           return readStandingMemory(client, ownerId, snapshot.memory);
         });
         const material: Material[] = [];
-        const proof: AuthorityProof = { office: [] };
+        const proof: AuthorityProof = { office: [], email: [] };
         let bytes = 2;
         const append = (item: Material) => {
           bytes += Buffer.byteLength(JSON.stringify(item)) + (material.length ? 1 : 0);
@@ -259,6 +304,12 @@ export function createStandingAuthority(pool: Pool, office: StandingOffice): Sta
         for (const source of snapshot.office) {
           const result = await office.readStandingSource(ownerId, source, check);
           proof.office.push(result.proof);
+          append(result.material);
+        }
+        for (const source of snapshot.email ?? []) {
+          if (!email) access('个人邮箱连接器暂不可用。');
+          const result = await email.readStandingSource(ownerId, source, check);
+          proof.email!.push(result.proof);
           append(result.material);
         }
         await verifyStandingMemory(ownerId, snapshot.memory, office, check);
@@ -286,6 +337,10 @@ export function createStandingAuthority(pool: Pool, office: StandingOffice): Sta
         await check();
         for (const [index, source] of snapshot.office.entries()) {
           await office.verifyStandingSource(ownerId, source, proof.office[index]!, check, purpose);
+        }
+        for (const [index, source] of (snapshot.email ?? []).entries()) {
+          if (!email) access('个人邮箱连接器暂不可用。');
+          await email.verifyStandingSource(ownerId, source, proof.email![index]!, check, purpose);
         }
         await verifyStandingMemory(ownerId, snapshot.memory, office, check);
         await check();

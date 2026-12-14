@@ -33,6 +33,7 @@ async function proxy(req: NextRequest, context: RouteContext): Promise<Response>
   const target = new URL(`/api/${path.join('/')}`, API_BASE);
   target.search = new URL(req.url).search;
   const tencentDocs = path[1] === 'office' && path[2] === 'tencent-docs';
+  const emailConnector = path[1] === 'connectors' && path[2] === 'email';
 
   const headers = new Headers();
   for (const name of FORWARD_REQUEST) {
@@ -52,7 +53,12 @@ async function proxy(req: NextRequest, context: RouteContext): Promise<Response>
       (req.method === 'POST' &&
         path.length === 4 &&
         tencentDocs &&
-        (path[3] === 'spaces' || path[3] === 'connect')))
+        (path[3] === 'spaces' || path[3] === 'connect')) ||
+      (req.method === 'POST' &&
+        emailConnector &&
+        (path.length === 3 ||
+          (path.length === 4 && path[3] === 'probe') ||
+          (path.length === 5 && path[4] === 'update'))))
   ) {
     headers.set('x-along-local-model-proxy', process.env.ALONG_LOCAL_MODEL_PROXY_TOKEN);
   }
@@ -126,6 +132,7 @@ async function proxy(req: NextRequest, context: RouteContext): Promise<Response>
       feishuBot ||
       searchBudgetAdmin ||
       tencentDocs ||
+      emailConnector ||
       browserTask)
   ) {
     responseHeaders.set('cache-control', 'no-store');

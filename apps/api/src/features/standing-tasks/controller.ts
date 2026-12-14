@@ -18,7 +18,7 @@ const definition = receipt.extend({
   sources: z
     .array(
       z.strictObject({
-        kind: z.enum(['document', 'calendar', 'memory']),
+        kind: z.enum(['document', 'calendar', 'memory', 'email']),
         id: z.string().trim().min(1).max(128),
       }),
     )

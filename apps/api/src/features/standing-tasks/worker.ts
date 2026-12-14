@@ -190,6 +190,30 @@ async function executionPermit(deps: WorkerDeps, client: PoolClient, work: Work)
   return now;
 }
 
+const emailFailureReason: Readonly<Record<string, string>> = {
+  authentication: 'email_auth_failed',
+  timeout: 'email_timeout',
+  tls: 'email_tls_failed',
+  folder_unavailable: 'email_folder_unavailable',
+  connection: 'email_connection_failed',
+  blocked_address: 'email_blocked_address',
+  protocol: 'email_protocol_error',
+};
+
+function typedFailureReason(stage: string, error: unknown): string {
+  if (
+    error instanceof ApplicationError &&
+    error.details &&
+    typeof error.details === 'object' &&
+    'emailFailure' in error.details &&
+    typeof error.details.emailFailure === 'string' &&
+    Object.hasOwn(emailFailureReason, error.details.emailFailure)
+  ) {
+    return emailFailureReason[error.details.emailFailure]!;
+  }
+  return `${stage}_failed`;
+}
+
 async function execute(deps: WorkerDeps, work: Work) {
   const { pool, authority } = deps;
   const { run, task } = work;
@@ -271,7 +295,7 @@ async function execute(deps: WorkerDeps, work: Work) {
         client,
         run,
         status,
-        block ?? (budget ? 'budget_exhausted' : `${stage}_failed`),
+        block ?? (budget ? 'budget_exhausted' : typedFailureReason(stage, error)),
         await deps.clock(client),
       );
     });
