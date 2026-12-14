@@ -41,6 +41,8 @@ export interface ImapStubOptions {
   smuggleAfterStarttlsOk?: string;
   advertiseLoginDisabledAfterTls?: boolean;
   omitSearchUntagged?: boolean;
+  invalidSearchTokens?: string;
+  omitUidValidity?: boolean;
   omitFetchUid?: number;
   emitUnsolicitedFetch?: boolean;
   slowDripFrameCount?: number;
@@ -276,6 +278,8 @@ export interface ImapStubHandle {
   hangOnFolder: string | undefined;
   hangAfterGreeting: boolean;
   omitSearchUntagged: boolean;
+  invalidSearchTokens: string | undefined;
+  omitUidValidity: boolean;
   omitFetchUid: number | undefined;
   emitUnsolicitedFetch: boolean;
   advertiseLoginDisabledAfterTls: boolean;
@@ -303,6 +307,8 @@ export async function startImapStubServer(options: ImapStubOptions): Promise<Ima
     hangOnFolder: options.hangOnFolder,
     hangAfterGreeting: options.hangAfterGreeting ?? false,
     omitSearchUntagged: options.omitSearchUntagged ?? false,
+    invalidSearchTokens: options.invalidSearchTokens,
+    omitUidValidity: options.omitUidValidity ?? false,
     omitFetchUid: options.omitFetchUid,
     emitUnsolicitedFetch: options.emitUnsolicitedFetch ?? false,
     advertiseLoginDisabledAfterTls: options.advertiseLoginDisabledAfterTls ?? false,
@@ -478,7 +484,9 @@ export async function startImapStubServer(options: ImapStubOptions): Promise<Ima
         }
         currentMailbox = box;
         write(`* ${box.messages.length} EXISTS`);
-        write(`* OK [UIDVALIDITY ${box.uidValidity ?? 1001}] UIDs valid`);
+        if (!handle.omitUidValidity) {
+          write(`* OK [UIDVALIDITY ${box.uidValidity ?? 1001}] UIDs valid`);
+        }
         write(`${tag} OK [READ-ONLY] EXAMINE completed`);
         return;
       }
@@ -496,6 +504,11 @@ export async function startImapStubServer(options: ImapStubOptions): Promise<Ima
         const upper = rest.toUpperCase();
         if (upper.startsWith('SEARCH ')) {
           if (handle.omitSearchUntagged) {
+            write(`${tag} OK UID SEARCH completed`);
+            return;
+          }
+          if (handle.invalidSearchTokens !== undefined) {
+            write(`* SEARCH ${handle.invalidSearchTokens}`);
             write(`${tag} OK UID SEARCH completed`);
             return;
           }

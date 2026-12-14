@@ -234,6 +234,7 @@ class ImapSession {
     this.detachSocketListeners(this.socket);
     this.buffer = Buffer.alloc(0);
     this.pendingFrames = [];
+    this.pendingFrameBytes = 0;
     this.currentLineParts = [];
     this.currentLiterals = [];
     this.currentByteLength = 0;
@@ -246,6 +247,7 @@ class ImapSession {
     this.socket = upgraded;
     this.buffer = Buffer.alloc(0);
     this.pendingFrames = [];
+    this.pendingFrameBytes = 0;
     this.currentLineParts = [];
     this.currentLiterals = [];
     this.currentByteLength = 0;
@@ -265,17 +267,23 @@ class ImapSession {
     }
   }
 
+  private pendingFrameBytes = 0;
+
   private pushFrame(frame: ImapFrame) {
     if (this.waiter) {
       const w = this.waiter;
       this.waiter = null;
       w.resolve(frame);
     } else {
-      if (this.pendingFrames.length >= this.maxCommandFrames) {
-        this.fail(new EmailProviderError('protocol', 'IMAP 未处理响应帧数超过安全上限。'));
+      if (
+        this.pendingFrames.length >= this.maxCommandFrames ||
+        this.pendingFrameBytes + frame.byteLength > this.maxCommandBytes
+      ) {
+        this.fail(new EmailProviderError('protocol', 'IMAP 未处理响应帧数或字节数超过安全上限。'));
         this.socket.destroy();
         return;
       }
+      this.pendingFrameBytes += frame.byteLength;
       this.pendingFrames.push(frame);
     }
   }
@@ -287,8 +295,13 @@ class ImapSession {
         const literal = Buffer.from(this.buffer.subarray(0, this.awaitingLiteralBytes));
         this.buffer = this.buffer.subarray(this.awaitingLiteralBytes);
         this.awaitingLiteralBytes = 0;
-        this.currentLiterals.push(literal);
         this.currentByteLength += literal.length;
+        if (this.currentByteLength > this.maxCommandBytes) {
+          this.fail(new EmailProviderError('protocol', 'IMAP 单条命令累计响应字节超过安全上限。'));
+          this.socket.destroy();
+          return;
+        }
+        this.currentLiterals.push(literal);
         this.currentLineParts.push(`{LITERAL_${this.currentLiterals.length - 1}}`);
         continue;
       }
@@ -298,16 +311,32 @@ class ImapSession {
       const lineStr = this.buffer.subarray(0, crlf).toString('latin1');
       this.buffer = this.buffer.subarray(crlf + 2);
       this.currentByteLength += crlf + 2;
+      if (this.currentByteLength > this.maxCommandBytes) {
+        this.fail(new EmailProviderError('protocol', 'IMAP 单条命令累计响应字节超过安全上限。'));
+        this.socket.destroy();
+        return;
+      }
 
       const litMatch = /\{(\d+)\}$/.exec(lineStr);
       if (litMatch) {
         const size = Number(litMatch[1]);
-        if (!Number.isSafeInteger(size) || size > MAX_LINE_BUFFER_BYTES) {
-          this.fail(new EmailProviderError('protocol', 'IMAP 响应字面量大小超限。'));
+        if (
+          !Number.isSafeInteger(size) ||
+          size > MAX_LINE_BUFFER_BYTES ||
+          this.currentByteLength + size > this.maxCommandBytes
+        ) {
+          this.fail(new EmailProviderError('protocol', 'IMAP 响应字面量大小超过安全上限。'));
           this.socket.destroy();
           return;
         }
         this.currentLineParts.push(lineStr.slice(0, litMatch.index));
+        // RFC 3501 permits zero-length literals (`{0}\r\n`); record an empty Buffer immediately
+        // instead of dropping the literal token on the next loop iteration.
+        if (size === 0) {
+          this.currentLiterals.push(Buffer.alloc(0));
+          this.currentLineParts.push(`{LITERAL_${this.currentLiterals.length - 1}}`);
+          continue;
+        }
         this.awaitingLiteralBytes = size;
         continue;
       }
@@ -327,7 +356,9 @@ class ImapSession {
 
   async readFrameUntil(deadlineAt: number): Promise<ImapFrame> {
     if (this.pendingFrames.length > 0) {
-      return this.pendingFrames.shift()!;
+      const next = this.pendingFrames.shift()!;
+      this.pendingFrameBytes = Math.max(0, this.pendingFrameBytes - next.byteLength);
+      return next;
     }
     if (this.closedError) throw this.closedError;
     if (this.signal?.aborted) {
@@ -837,16 +868,19 @@ export function createImapReadProvider(
           }
           const uidValidity = parseUidValidity(examine.untagged);
           const expected = opOptions?.expectedUidValidity?.[folderName];
-          if (
-            expected !== undefined &&
-            expected !== null &&
-            uidValidity !== null &&
-            uidValidity !== expected
-          ) {
-            throw new EmailProviderError(
-              'folder_unavailable',
-              '邮箱文件夹标识（UIDVALIDITY）已变化，无法确认仍为同一只读范围。',
-            );
+          if (expected !== undefined && expected !== null) {
+            if (uidValidity === null) {
+              throw new EmailProviderError(
+                'protocol',
+                '邮箱服务器未返回文件夹标识（UIDVALIDITY），当前暂不可核验是否仍为同一只读范围。',
+              );
+            }
+            if (uidValidity !== expected) {
+              throw new EmailProviderError(
+                'folder_unavailable',
+                '邮箱文件夹标识（UIDVALIDITY）已变化，无法确认仍为同一只读范围。',
+              );
+            }
           }
           uidValidities[folderName] = uidValidity;
         }
@@ -856,7 +890,15 @@ export function createImapReadProvider(
 
     async readFolders(
       target,
-      { folders, lookbackDays, maxMessages, now = new Date(), signal, assertPermitted },
+      {
+        folders,
+        lookbackDays,
+        maxMessages,
+        now = new Date(),
+        signal,
+        assertPermitted,
+        resolveReadBounds,
+      },
     ) {
       if (!folders.length) {
         throw new EmailProviderError('invalid_config', '未指定任何允许读取的文件夹。');
@@ -871,6 +913,7 @@ export function createImapReadProvider(
       return withAuthenticatedSession(target, { signal, assertPermitted }, async (session) => {
         const results: EmailFolderReadResult[] = [];
         let remainingBudget = boundedMax;
+        let fetchedAcrossFolders = 0;
 
         for (const folder of folders) {
           await assertPermitted?.();
@@ -894,10 +937,23 @@ export function createImapReadProvider(
             const m = /^\* SEARCH(?:\s+(.*))?$/i.exec(frame.line);
             if (!m) continue;
             sawSearchResponse = true;
-            if (!m[1]) continue;
-            for (const token of m[1].trim().split(/\s+/)) {
+            const payload = m[1]?.trim() ?? '';
+            if (!payload) continue;
+            for (const token of payload.split(/\s+/)) {
+              if (!/^[1-9]\d*$/.test(token)) {
+                throw new EmailProviderError(
+                  'protocol',
+                  'IMAP SEARCH 响应包含非法的邮件 UID，拒绝按空结果继续。',
+                );
+              }
               const uid = Number(token);
-              if (Number.isInteger(uid) && uid > 0) rawUids.push(uid);
+              if (!Number.isSafeInteger(uid) || uid <= 0) {
+                throw new EmailProviderError(
+                  'protocol',
+                  'IMAP SEARCH 响应包含越界的邮件 UID，拒绝按空结果继续。',
+                );
+              }
+              rawUids.push(uid);
             }
           }
           if (!sawSearchResponse) {
@@ -939,15 +995,41 @@ export function createImapReadProvider(
             }
           }
 
-          inWindow.sort((a, b) => b.internalDateMs - a.internalDateMs || b.uid - a.uid);
-          const selectedUids = inWindow.slice(0, remainingBudget).map((item) => item.uid);
-          const truncatedByLimit = inWindow.length > selectedUids.length;
+          // Re-check live bounds immediately before BODY.PEEK so any mid-read narrowing
+          // of lookbackDays or maxMessages takes effect before fetching message bodies.
+          let activeCutoffMs = cutoffMs;
+          let activeRemainingBudget = remainingBudget;
+          if (resolveReadBounds) {
+            const latest = await resolveReadBounds();
+            const activeDays = Math.min(
+              boundedDays,
+              Math.min(MAX_LOOKBACK_DAYS, Math.max(1, Math.trunc(latest.lookbackDays))),
+            );
+            const latestMax = Math.min(
+              MAX_MESSAGES_CAP,
+              Math.max(0, Math.trunc(latest.maxMessages)),
+            );
+            activeCutoffMs = now.getTime() - activeDays * 86_400_000;
+            activeRemainingBudget = Math.min(
+              activeRemainingBudget,
+              Math.max(0, latestMax - fetchedAcrossFolders),
+            );
+          } else {
+            await assertPermitted?.();
+          }
+
+          const narrowedInWindow = inWindow
+            .filter((item) => item.internalDateMs >= activeCutoffMs)
+            .sort((a, b) => b.internalDateMs - a.internalDateMs || b.uid - a.uid);
+          const selectedUids = narrowedInWindow
+            .slice(0, activeRemainingBudget)
+            .map((item) => item.uid);
+          const truncatedByLimit = narrowedInWindow.length > selectedUids.length;
 
           // Step 2: Fetch bounded headers + BODY.PEEK[TEXT] strictly for in-window budgeted UIDs.
           const messages: EmailMessageSummary[] = [];
           if (selectedUids.length > 0) {
             const selectedSet = new Set(selectedUids);
-            await assertPermitted?.();
             const fetch = await session.command(
               `UID FETCH ${selectedUids.join(',')} (UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT]<0.${MAX_TEXT_FETCH_BYTES}>)`,
             );
@@ -970,14 +1052,15 @@ export function createImapReadProvider(
               }
               messages.push(buildMessageSummary(folder.name, rec));
             }
-            remainingBudget = Math.max(0, remainingBudget - messages.length);
+            fetchedAcrossFolders += messages.length;
+            remainingBudget = Math.max(0, activeRemainingBudget - messages.length);
           }
 
           results.push({
             folder: folder.name,
             displayName: folder.displayName,
             uidValidity,
-            totalMatched: inWindow.length,
+            totalMatched: narrowedInWindow.length,
             returnedCount: messages.length,
             truncatedByLimit,
             messages,

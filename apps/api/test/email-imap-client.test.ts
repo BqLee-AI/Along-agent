@@ -433,6 +433,16 @@ describe('IMAPS and STARTTLS read-only wire protocol against real local TLS stub
               rawBody: '',
               rawBodyBytes: gbkBytes,
             },
+            {
+              uid: 5,
+              from: 'e@example.test',
+              subject: 'Zero-Length Literal Body',
+              ...formatStubDates(new Date(now.getTime() - 3 * 3600_000)),
+              receivedAtUtc: new Date(now.getTime() - 3 * 3600_000),
+              flags: [],
+              rawBody: '',
+              bodyWireFormat: 'literal',
+            },
           ],
         },
       ],
@@ -455,13 +465,50 @@ describe('IMAPS and STARTTLS read-only wire protocol against real local TLS stub
       maxMessages: 20,
       now,
     });
-    expect(results[0]!.totalMatched).toBe(3);
-    expect(results[0]!.messages.map((m) => m.uid)).toEqual([4, 1, 2]);
+    // UID 5 has a zero-length IMAP literal ({0}\r\n) and MUST parse cleanly as an empty body!
+    expect(results[0]!.totalMatched).toBe(4);
+    expect(results[0]!.messages.map((m) => m.uid)).toEqual([4, 1, 5, 2]);
     expect(results[0]!.messages[0]!.textExcerpt).toBe('测试');
     expect(results[0]!.messages[1]!.textExcerpt).toBe('Quoted text body');
     expect(results[0]!.messages[2]!.textExcerpt).toBe('');
+    expect(results[0]!.messages[3]!.textExcerpt).toBe('');
     // UID 3 (7d1h ago) MUST NEVER have its body fetched!
     expect(stub.fetchedBodyUids).not.toContain(3);
+
+    // Invalid non-positive-integer tokens in * SEARCH must throw protocol error, never silently skip
+    stub.invalidSearchTokens = '101 bogus-uid';
+    await expect(
+      provider.readFolders(target, {
+        folders: [{ name: 'INBOX', displayName: 'INBOX' }],
+        lookbackDays: 7,
+        maxMessages: 20,
+        now,
+      }),
+    ).rejects.toMatchObject({ code: 'protocol' });
+    stub.invalidSearchTokens = undefined;
+
+    // Missing UIDVALIDITY during delivery/disclosure verification must fail as protocol (unverifiable)
+    stub.omitUidValidity = true;
+    await expect(
+      provider.verifyFoldersAccessible(target, ['INBOX'], {
+        expectedUidValidity: { INBOX: 77 },
+      }),
+    ).rejects.toMatchObject({ code: 'protocol' });
+    stub.omitUidValidity = false;
+
+    // Cumulative literal byte limit enforced while streaming literals before frame completes
+    const tightProvider = createImapReadProvider({
+      transport: testTransportFor(stub),
+      maxCommandBytes: 96,
+    });
+    await expect(
+      tightProvider.readFolders(target, {
+        folders: [{ name: 'INBOX', displayName: 'INBOX' }],
+        lookbackDays: 7,
+        maxMessages: 20,
+        now,
+      }),
+    ).rejects.toMatchObject({ code: 'protocol' });
 
     // P0-5: Missing requested UID during FETCH must fail with protocol error, not silently drop
     stub.omitFetchUid = 1;

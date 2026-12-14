@@ -281,51 +281,68 @@ export function createStandingEmailAccess(
     },
 
     async readStandingSource(ownerId, source, authorize, options) {
-      const assertExecutionPermitted = async () => {
+      const checkAndLoadActive = async () => {
         await authorize();
-        await withTransaction(pool, async (client) => {
-          await requireFrozenGrant(client, ownerId, source);
+        return withTransaction(pool, async (client) => {
+          const row = await requireFrozenGrant(client, ownerId, source);
           if (await backgroundPauseGate.isBackgroundPaused(client, ownerId)) {
             throw new BackgroundPausedError();
           }
+          return row;
         });
       };
 
-      await assertExecutionPermitted();
-      const loaded = await withTransaction(pool, async (client) => {
-        const row = await requireFrozenGrant(client, ownerId, source);
-        if (await backgroundPauseGate.isBackgroundPaused(client, ownerId)) {
-          throw new BackgroundPausedError();
-        }
-        return row;
-      });
+      const loaded = await checkAndLoadActive();
 
       const target = decryptRowTarget(ownerId, loaded);
       // Intersect frozen confirmation bounds with current connection bounds so raising
       // connection limits never silently widens a prior delegation, and share remaining
       // per-connection message budget across folders in the same standing run.
-      const effectiveLookback = Math.min(
+      let appliedLookback = Math.min(
         source.lookbackDays ?? loaded.lookback_days,
         loaded.lookback_days,
       );
-      const effectiveMax = Math.min(
+      let appliedMax = Math.min(
         source.maxMessages ?? loaded.max_messages_per_read,
         loaded.max_messages_per_read,
       );
-      const budgetedMax =
+      const computeBudget = (maxForConnection: number) =>
         options?.maxMessagesRemaining !== undefined
-          ? Math.max(0, Math.min(effectiveMax, options.maxMessagesRemaining))
-          : effectiveMax;
+          ? Math.max(0, Math.min(maxForConnection, options.maxMessagesRemaining))
+          : maxForConnection;
+
+      const assertExecutionPermitted = async () => {
+        await checkAndLoadActive();
+      };
+
+      const resolveReadBounds = async () => {
+        const current = await checkAndLoadActive();
+        appliedLookback = Math.min(
+          appliedLookback,
+          source.lookbackDays ?? current.lookback_days,
+          current.lookback_days,
+        );
+        appliedMax = Math.min(
+          appliedMax,
+          source.maxMessages ?? current.max_messages_per_read,
+          current.max_messages_per_read,
+        );
+        return {
+          lookbackDays: appliedLookback,
+          maxMessages: computeBudget(appliedMax),
+        };
+      };
 
       let result: EmailFolderReadResult;
       try {
         const { results } = await provider.readFolders(target, {
           folders: [{ name: loaded.folder_name, displayName: loaded.display_name }],
-          lookbackDays: effectiveLookback,
-          maxMessages: budgetedMax,
+          lookbackDays: appliedLookback,
+          maxMessages: computeBudget(appliedMax),
           now: clock(),
           signal: AbortSignal.timeout(25_000),
           assertPermitted: assertExecutionPermitted,
+          resolveReadBounds,
         });
         if (results.length !== 1) {
           throw new EmailProviderError('protocol', '邮箱文件夹读取结果不完整。');
@@ -364,7 +381,7 @@ export function createStandingEmailAccess(
       await assertExecutionPermitted();
 
       return {
-        material: formatUntrustedEmailMaterial(source, result, effectiveLookback, effectiveMax),
+        material: formatUntrustedEmailMaterial(source, result, appliedLookback, appliedMax),
         proof: {
           kind: 'email',
           id: source.id,
@@ -376,11 +393,11 @@ export function createStandingEmailAccess(
           readAt: clock().toISOString(),
         },
         fetchedCount: result.returnedCount,
-        effectiveMaxMessages: effectiveMax,
+        effectiveMaxMessages: appliedMax,
       };
     },
 
-    async verifyStandingSource(ownerId, source, proof, authorize, purpose = 'execution') {
+    async verifyStandingSource(ownerId, source, proof, authorize) {
       if (
         proof.kind !== 'email' ||
         proof.id !== source.id ||
@@ -392,30 +409,24 @@ export function createStandingEmailAccess(
         throw forbidden('个人邮箱来源核验证据不匹配。');
       }
 
-      const assertVerifyPermitted = async () => {
+      // Enforce pause gate on both execution and disclosure verification before opening any
+      // upstream IMAP socket or issuing EXAMINE, always in short transactions (never across I/O).
+      const checkAndLoadForVerify = async () => {
         await authorize?.();
-        await withTransaction(pool, async (client) => {
-          await requireFrozenGrant(client, ownerId, source);
-          if (
-            purpose === 'execution' &&
-            (await backgroundPauseGate.isBackgroundPaused(client, ownerId))
-          ) {
+        return withTransaction(pool, async (client) => {
+          const row = await requireFrozenGrant(client, ownerId, source);
+          if (await backgroundPauseGate.isBackgroundPaused(client, ownerId)) {
             throw new BackgroundPausedError();
           }
+          return row;
         });
       };
 
-      await assertVerifyPermitted();
-      const loaded = await withTransaction(pool, async (client) => {
-        const row = await requireFrozenGrant(client, ownerId, source);
-        if (
-          purpose === 'execution' &&
-          (await backgroundPauseGate.isBackgroundPaused(client, ownerId))
-        ) {
-          throw new BackgroundPausedError();
-        }
-        return row;
-      });
+      const assertVerifyPermitted = async () => {
+        await checkAndLoadForVerify();
+      };
+
+      const loaded = await checkAndLoadForVerify();
 
       const target = decryptRowTarget(ownerId, loaded);
 

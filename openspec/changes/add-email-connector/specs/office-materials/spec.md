@@ -2,7 +2,7 @@
 
 ### Requirement: 标准只读 IMAP 个人邮箱连接与凭据保护
 
-系统 SHALL 在 `/connectors` 提供 provider 无关的只读个人邮箱连接器，允许本人配置邮箱地址、IMAP 主机、端口、TLS 模式及授权码或应用专用密码（覆盖 QQ、163、Gmail、Outlook 与标准企业邮箱），并支持连接探测与文件夹列表读取；内部保持协议与认证边界分离，为后续 OAuth 扩展留出边界而不承诺第一版实现。连接器 SHALL 严格只读不写，仅允许只读打开邮箱并拉取邮件内容（`EXAMINE` 与 `BODY.PEEK` 语义），禁止发信（SMTP）、创建或修改远端草稿、改变已读/未读或星标状态以及移动或删除邮件。凭据 SHALL 按既有密钥环与 owner/连接绑定加密持久化，保存后绝不向客户端、错误或日志回传明文；更新凭据遵循显式保留或替换语义；所有出站 IMAP 探测与读取均受既有反 SSRF 与私有网络策略约束，禁止凭客户端参数绕过。见 `docs/design/02-modular-monolith-and-split-triggers.md` §1–2、`docs/design/22-model-provider-settings.md` §2。
+系统 SHALL 在 `/connectors` 提供 provider 无关的只读个人邮箱连接器，允许本人配置邮箱地址、IMAP 主机、端口、TLS 模式及授权码或应用专用密码（第一版覆盖 QQ、163、Gmail 应用专用密码及支持标准密码/授权码认证的企业 IMAP，按 RFC 3501 拒绝声明 `LOGINDISABLED` 的服务；已禁用基本认证的 Outlook.com / Microsoft 365 明确归入后续 OAuth2 扩展），并支持连接探测与文件夹列表读取；内部保持协议与认证边界分离，为后续 OAuth 扩展留出边界而不承诺第一版实现。连接器 SHALL 严格只读不写，仅允许只读打开邮箱并拉取邮件内容（`EXAMINE` 与 `BODY.PEEK` 语义），禁止发信（SMTP）、创建或修改远端草稿、改变已读/未读或星标状态以及移动或删除邮件。凭据 SHALL 按既有密钥环与 owner/连接绑定加密持久化，保存后绝不向客户端、错误或日志回传明文；更新凭据遵循显式保留或替换语义；所有出站 IMAP 探测与读取均受既有反 SSRF 与私有网络策略约束，禁止凭客户端参数绕过。见 `docs/design/02-modular-monolith-and-split-triggers.md` §1–2、`docs/design/22-model-provider-settings.md` §2。
 
 #### Scenario: 连接探测、文件夹发现与严格只读读取（A1/D8）
 
@@ -21,8 +21,8 @@
 
 #### Scenario: 跨供应商标准边界与禁止写操作（D8/D10）
 
-- **WHEN** QQ、163、Gmail、Outlook 或标准企业邮箱通过同一只读连接器接入，或任一调用尝试触发发信、写远端草稿、标记已读/星标或移动/删除邮件
-- **THEN** 标准 IMAP 服务商均遵守同一只读接入合同且不要求第一版 OAuth 即可完成只读闭环；任何邮箱写入或发信请求均被硬拒绝，不能通过按钮确认、模型指令或回退降级放行
+- **WHEN** QQ、163、Gmail（应用专用密码）或支持标准密码/授权码认证的企业 IMAP 通过同一只读连接器接入，或服务端在 TLS 后声明 `LOGINDISABLED`，或任一调用尝试触发发信、写远端草稿、标记已读/星标或移动/删除邮件
+- **THEN** 支持标准密码/授权码认证的 IMAP 服务商均遵守同一只读接入合同且不要求第一版 OAuth 即可完成只读闭环；对声明 `LOGINDISABLED`（如已禁用基本认证的 Outlook.com / Microsoft 365）的服务在不发送 `LOGIN` 的前提下明确拒绝并提示需要 OAuth2；任何邮箱写入或发信请求均被硬拒绝，不能通过按钮确认、模型指令或回退降级放行
 
 ### Requirement: 个人邮箱显式范围、有界读取与失败如实暴露
 

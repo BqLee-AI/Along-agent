@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../../db/transaction.js';
-import { notFound } from '../../platform/errors.js';
+import { notFound, notReady } from '../../platform/errors.js';
 import { insertMessage, insertProactiveConversation } from '../conversations/public.js';
 import type { sendWechat } from '../news-briefings/public.js';
+import { BackgroundPausedError } from '../oversight/public.js';
 import type { TimeContext } from '../time/public.js';
 import type { AuthorityProof, AuthoritySnapshot, StandingAuthority } from './authority.js';
 import {
@@ -137,6 +138,7 @@ async function deliver(deps: DeliveryDeps, item: Candidate) {
     );
   } catch (error) {
     if (error instanceof StandingBlock) blocked = error.reason;
+    else if (error instanceof BackgroundPausedError) blocked = 'background_paused';
     else if (isAuthorityDenied(error)) blocked = 'authority_changed';
     else {
       reportFailure('delivery_verify', error);
@@ -259,6 +261,9 @@ export async function canReadDraft(deps: DraftDeps, actor: Actor, draft: DraftKe
     return true;
   } catch (error) {
     if (isAuthorityDenied(error)) return false;
+    if (error instanceof BackgroundPausedError) {
+      throw notReady('账号后台已暂停，当前暂不发起外部来源在线核验。');
+    }
     throw error;
   }
 }

@@ -85,6 +85,8 @@ export interface EmailReadProvider {
       now?: Date;
       signal?: AbortSignal;
       assertPermitted?: EmailReadGuard;
+      /** Optional pre-FETCH re-check returning narrowed { lookbackDays, maxMessages } bounds. */
+      resolveReadBounds?: () => Promise<{ lookbackDays: number; maxMessages: number }>;
     },
   ): Promise<{ results: EmailFolderReadResult[] }>;
   verifyFoldersAccessible(

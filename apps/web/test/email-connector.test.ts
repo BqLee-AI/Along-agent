@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import type { Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Window } from 'happy-dom';
 import type { Oversight } from '@along/contracts';
@@ -128,6 +128,8 @@ describe('personal email connector web experience', () => {
       throw new Error(`Unexpected request: ${method} ${url}`);
     }) as typeof fetch;
 
+    // React detects input-event support at import time, after the test DOM is installed.
+    const { createRoot } = await import('react-dom/client');
     const container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
@@ -249,6 +251,8 @@ describe('personal email connector web experience', () => {
       throw new Error(`Unexpected request: ${method} ${url}`);
     }) as typeof fetch;
 
+    // React detects input-event support at import time, after the test DOM is installed.
+    const { createRoot } = await import('react-dom/client');
     const container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
@@ -305,12 +309,75 @@ describe('personal email connector web experience', () => {
     await act(async () => {
       setter.call(pwdInput, 'secret-before-pagehide');
       pwdInput.dispatchEvent(new Event('input', { bubbles: true }));
+      pwdInput.dispatchEvent(new Event('change', { bubbles: true }));
     });
     expect(pwdInput.value).toBe('secret-before-pagehide');
+
+    // Start an in-flight probe that hangs until aborted, then trigger pagehide ->
+    // assert fetch aborted, password cleared, AND pending is released (buttons stay interactive!)
+    let probeAborted = false;
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/me') return meResponse();
+      if (url === '/api/v1/connectors/email/probe') {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            probeAborted = true;
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      }
+      return prevFetch(input, init);
+    }) as typeof fetch;
+
+    const emailInput = container.querySelector<HTMLInputElement>('input[type="email"]')!;
+    await act(async () => {
+      setter.call(emailInput, 'bob@163.com');
+      emailInput.dispatchEvent(new Event('input', { bubbles: true }));
+      emailInput.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(emailInput.value).toBe('bob@163.com');
+    const probeForm = container.querySelector('form')!;
+    await act(async () => {
+      probeForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    const probeSubmitBtn = findButton('测试连接并读取文件夹')!;
+    const cancelAddBtn = findButton('取消')!;
+    expect(probeSubmitBtn.disabled).toBe(true);
+    expect(cancelAddBtn.disabled).toBe(true);
+    expect(container.textContent).toContain('正在进行只读 IMAP 探测');
+
     await act(async () => {
       window.dispatchEvent(new Event('pagehide'));
     });
+    expect(probeAborted).toBe(true);
     expect(pwdInput.value).toBe('');
+    // Pending lock MUST be released immediately (not stuck on 'probe')
+    expect(cancelAddBtn.disabled).toBe(false);
+    expect(container.textContent).not.toContain('正在进行只读 IMAP 探测');
+    // Re-entering a secret makes the probe submit button interactive again
+    await act(async () => {
+      setter.call(pwdInput, 'fresh-secret-after-pagehide');
+      pwdInput.dispatchEvent(new Event('input', { bubbles: true }));
+      pwdInput.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const hostInput = container.querySelector<HTMLInputElement>(
+      'input[placeholder="imap.qq.com"]',
+    )!;
+    expect({
+      email: emailInput.value,
+      host: hostInput.value,
+      pwd: pwdInput.value,
+      cancelDisabled: cancelAddBtn.disabled,
+      submitDisabled: findButton('测试连接并读取文件夹')!.disabled,
+    }).toEqual({
+      email: 'bob@163.com',
+      host: 'imap.163.com',
+      pwd: 'fresh-secret-after-pagehide',
+      cancelDisabled: false,
+      submitDisabled: false,
+    });
   });
 
   it('displays authorized personal email sources in StandingTaskEditor and boundaries in /activity', () => {

@@ -79,8 +79,12 @@ export function useEmailConnector() {
   const probeAbortRef = useRef<AbortController | null>(null);
 
   const abortActiveProbe = useCallback(() => {
-    probeAbortRef.current?.abort();
-    probeAbortRef.current = null;
+    if (probeAbortRef.current) {
+      probeAbortRef.current.abort();
+      probeAbortRef.current = null;
+      // Release pending probe lock immediately so pagehide/cancel/reset cannot leave the UI stuck.
+      setPending((prev) => (prev === 'probe' ? null : prev));
+    }
   }, []);
 
   /** Clear all in-memory secret inputs & cancel any in-flight probe (pagehide / session switch). */
@@ -223,7 +227,7 @@ export function useEmailConnector() {
     } finally {
       if (probeAbortRef.current === controller) {
         probeAbortRef.current = null;
-        setPending(null);
+        setPending((prev) => (prev === 'probe' ? null : prev));
       }
     }
   }, [ownerId, createForm, abortActiveProbe, handleSessionResetIfNeeded]);
@@ -387,7 +391,7 @@ export function useEmailConnector() {
     } finally {
       if (probeAbortRef.current === controller) {
         probeAbortRef.current = null;
-        setPending(null);
+        setPending((prev) => (prev === 'probe' ? null : prev));
       }
     }
   }, [ownerId, editing, abortActiveProbe, handleSessionResetIfNeeded]);

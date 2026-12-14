@@ -470,10 +470,7 @@ run('personal email connector PG16 integration: HTTP, standing tasks, oversight,
         onCall(prompt) {
           modelCalls += 1;
           seenPrompts.push(prompt);
-          const reviewed =
-            prompt.includes('合同需于 2026-12-22') && prompt.includes('发票金额 3200 元')
-              ? [0, 1]
-              : [0];
+          const reviewed = prompt.includes('· INBOX') && prompt.includes('· 邮件') ? [0, 1] : [0];
           if (prompt.includes('发票金额 3200 元')) {
             return JSON.stringify({
               reviewed,
@@ -513,8 +510,9 @@ run('personal email connector PG16 integration: HTTP, standing tasks, oversight,
         },
       });
 
+      const time = loadTimeContext('fixture-v1');
       const standing = createStandingTasksService(pool, {
-        time: loadTimeContext('fixture-v1'),
+        time,
         email: emailConnector.standing,
         modelTransport,
       });
@@ -593,6 +591,60 @@ run('personal email connector PG16 integration: HTTP, standing tasks, oversight,
         errorCode: 'NOT_FOUND',
       });
       stub.mailboxes[0]!.uidValidity = 9001;
+
+      // Upstream omits UIDVALIDITY when proof recorded non-null -> 503 NOT_READY blocks disclosure!
+      stub.omitUidValidity = true;
+      await expect(standing.draft(actorA, multiFolderTask.id, trial.runId)).rejects.toMatchObject({
+        errorCode: 'NOT_READY',
+      });
+      stub.omitUidValidity = false;
+
+      // Pause gate on disclosure verification: paused account opens 0 IMAP connections & blocks draft!
+      await updateBackgroundPause(pool, actorA, 'indefinite', time);
+      stub.resetCounters();
+      await expect(standing.draft(actorA, multiFolderTask.id, trial.runId)).rejects.toMatchObject({
+        errorCode: 'NOT_READY',
+      });
+      expect(stub.connectionCount).toBe(0);
+      await updateBackgroundPause(pool, actorA, 'resume', time);
+
+      // Mid-read narrowing of maxMessagesPerRead between UID SEARCH and BODY.PEEK narrows fetched UIDs immediately!
+      const widenedAgain = await emailConnector.update(actorA, widened.id, {
+        revision: widened.revision,
+        maxMessagesPerRead: 2,
+        credential: { action: 'keep' },
+      });
+      let narrowedDuringSearch = false;
+      let postNarrowRevision = widenedAgain.revision;
+      stub.resetCounters();
+      stub.onCommand = async (cmd) => {
+        if (!narrowedDuringSearch && cmd.toUpperCase().startsWith('UID SEARCH')) {
+          narrowedDuringSearch = true;
+          const updated = await emailConnector.update(actorA, widenedAgain.id, {
+            revision: widenedAgain.revision,
+            maxMessagesPerRead: 1,
+            credential: { action: 'keep' },
+          });
+          postNarrowRevision = updated.revision;
+        }
+      };
+      const narrowMidReadTrial = (await standing.act(
+        actorA,
+        multiFolderTask.id,
+        'trial',
+        randomUUID(),
+      )) as { runId: string };
+      await standing.tick();
+      stub.onCommand = undefined;
+      expect(narrowedDuringSearch).toBe(true);
+      // Narrowed from 2 -> 1 before BODY.PEEK: at most 1 body fetched across both folders!
+      expect(stub.fetchedBodyUids.length).toBe(1);
+      const narrowMidReadRun = (
+        await standing.runs(actorA, multiFolderTask.id, narrowMidReadTrial.runId)
+      ).find((r) => r.id === narrowMidReadTrial.runId)!;
+      expect(narrowMidReadRun.status).toBe('draft');
+      // Sync widened.revision for subsequent update below
+      widened.revision = postNarrowRevision;
 
       // P0-2: Upstream timeout -> draft download returns 503 NOT_READY (unverifiable, zero disclosure)
       stub.hangOnFolder = 'INBOX';

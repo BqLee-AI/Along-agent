@@ -12,6 +12,7 @@ import {
 } from '../memory/public.js';
 import { readModelGrantRevision, type AccountInferenceBinding } from '../model-providers/public.js';
 import { lockActiveWechatBinding, readActiveWechatBindingId } from '../news-briefings/public.js';
+import { BackgroundPausedError } from '../oversight/public.js';
 import type {
   OfficeLearning,
   StandingOfficeProof,
@@ -100,6 +101,7 @@ async function checked<T>(operation: () => Promise<T>) {
   try {
     return await operation();
   } catch (error) {
+    if (error instanceof BackgroundPausedError) throw error;
     if (!(error instanceof ApplicationError) || error instanceof StandingAuthorityError)
       throw error;
     if (['FORBIDDEN', 'NOT_FOUND', 'STATE_CONFLICT'].includes(error.errorCode))

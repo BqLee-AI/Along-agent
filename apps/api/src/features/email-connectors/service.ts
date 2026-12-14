@@ -413,14 +413,21 @@ export function createEmailConnectorService(
         await withTransaction(pool, async (client) => {
           await requireSignedViewer(client, actor, false, true);
           if (!savedRef) return;
-          const current = await loadOwnedConnection(client, actor.ownerId, savedRef.connectionId);
+          // Lock the connection row with FOR UPDATE during final confirmation so a concurrent
+          // disconnect/update cannot interleave between SELECT and UPDATE.
+          const current = await loadOwnedConnection(
+            client,
+            actor.ownerId,
+            savedRef.connectionId,
+            updateVerified,
+          );
           if (current.revision !== savedRef.revision) {
             throw stateConflict('邮箱连接配置已变更，请刷新后重试。', {
               reason: 'EMAIL_CONNECTION_CHANGED',
             });
           }
           if (updateVerified) {
-            await client.query(
+            const updated = await client.query(
               `UPDATE email_connections
                SET last_verified_at = clock_timestamp(),
                    last_error_code = NULL,
@@ -428,6 +435,11 @@ export function createEmailConnectorService(
                WHERE owner_id = $1 AND id = $2 AND revision = $3 AND status = 'connected'`,
               [actor.ownerId, savedRef.connectionId, savedRef.revision],
             );
+            if ((updated.rowCount ?? 0) === 0) {
+              throw stateConflict('邮箱连接状态已变更，请刷新后重试。', {
+                reason: 'EMAIL_CONNECTION_CHANGED',
+              });
+            }
           }
         });
       };
