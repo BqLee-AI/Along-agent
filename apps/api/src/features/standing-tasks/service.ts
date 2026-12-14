@@ -154,13 +154,20 @@ export function createStandingTasksService(
         const { sources } = await authority.options(client, actor.ownerId);
         const matches = sources.filter(
           (item) =>
-            item.url && (item.url === source.documentUrl || source.input?.includes(item.url)),
+            item.url &&
+            (item.url === source.documentUrl ||
+              item.url === source.pageUrl ||
+              source.input?.includes(item.url)),
         );
         // Use only an exact, currently selectable source and the accepted turn's own user input.
         const selected = matches.length === 1 ? matches[0] : undefined;
+        const fallbackScope =
+          source.pageTitle || source.pageUrl
+            ? [source.pageTitle, source.pageUrl].filter(Boolean).join(' · ').slice(0, 2000)
+            : '';
         return {
           botId: source.botId,
-          scope: selected?.label ?? '',
+          scope: selected?.label ?? fallbackScope,
           output: source.input && source.input.length <= 2000 ? source.input : '',
           sources: selected ? [{ kind: selected.kind, id: selected.id }] : [],
         };

@@ -1,5 +1,5 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto';
-import type { Actor } from '../features/identity/public.js';
+import { touchBrowserExtensionToken, type Actor } from '../features/identity/public.js';
 import {
   createActorResolver,
   verifyCsrf,
@@ -7,6 +7,7 @@ import {
   type ActorResolutionContext,
 } from './auth.js';
 import type { AppDeps } from './contracts.js';
+import { isExtensionRouteAllowed } from './extension-policy.js';
 import {
   csrfMismatch,
   ApplicationError,
@@ -49,6 +50,7 @@ export function createAccess(deps: Pick<AppDeps, 'pool' | 'resolveActor'>) {
   const legacyActors = new WeakMap<Request, Promise<Actor | null>>();
   const ids = new WeakMap<Request, string>();
   const admittedWrites = new WeakSet<Request>();
+  const touchedExtensionTokens = new WeakSet<Request>();
   function requestId(request: Request): string {
     let id = ids.get(request);
     if (!id) {
@@ -67,6 +69,26 @@ export function createAccess(deps: Pick<AppDeps, 'pool' | 'resolveActor'>) {
     }
     return pending;
   }
+  async function enforceExtensionScope(request: Request, value: Actor): Promise<void> {
+    if (value.authKind !== 'extension_token') return;
+    const pathname = new URL(request.url).pathname;
+    if (!isExtensionRouteAllowed(request.method, pathname)) {
+      throw new ApplicationError(
+        403,
+        'FORBIDDEN',
+        'extension token is not permitted for this endpoint',
+        { reason: 'EXTENSION_SCOPE_DENIED' },
+      );
+    }
+    if (deps.pool && value.extensionTokenId && !touchedExtensionTokens.has(request)) {
+      touchedExtensionTokens.add(request);
+      try {
+        await touchBrowserExtensionToken(deps.pool, value.extensionTokenId, value.ownerId);
+      } catch {
+        // Metadata timestamp failure must not silently mask auth state, nor turn into unhandled rejection.
+      }
+    }
+  }
   async function requireActor(request: Request): Promise<Actor> {
     let value: Actor | null;
     try {
@@ -75,6 +97,7 @@ export function createAccess(deps: Pick<AppDeps, 'pool' | 'resolveActor'>) {
       throw error instanceof ApplicationError ? error : notReady();
     }
     if (!value) throw unauthorized();
+    await enforceExtensionScope(request, value);
     return value;
   }
   function csrf(request: Request, value: Actor): void {

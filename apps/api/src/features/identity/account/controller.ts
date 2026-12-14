@@ -16,6 +16,11 @@ import {
   validationError,
 } from '../../../platform/errors.js';
 
+import {
+  createBrowserExtensionToken,
+  listBrowserExtensionTokens,
+  revokeBrowserExtensionToken,
+} from '../extension/tokens.js';
 import { interactiveBrowserQualified } from '../../../platform/browser-qualification.js';
 
 export function createMeController(access: HttpAccess, interactiveBrowserConfigured: boolean) {
@@ -65,9 +70,9 @@ export function createAccountController(
       });
     return actor;
   }
-  function parse(signedSession: boolean, claim = false, target = false) {
+  function parse(signedSession: boolean, claim = false, target = false, requireService = true) {
     return async ({ request }: { request: Request }) => {
-      service();
+      if (requireService) service();
       if (request.headers.get('origin') !== (process.env.APP_ORIGIN ?? 'http://localhost:3000'))
         throw new ApplicationError(403, 'FORBIDDEN', 'origin mismatch', {
           reason: 'ORIGIN_MISMATCH',
@@ -459,6 +464,54 @@ export function createAccountController(
         parse: parse(true, false, true),
         body: model.authDisableUserSchema,
         response: responses(model.authUserDisabledSchema),
+      },
+    )
+    .get(
+      '/api/v1/auth/extension-tokens',
+      async ({ request, set }) => {
+        set.headers['cache-control'] = 'no-store';
+        const actor = await signed(request);
+        if (new URL(request.url).searchParams.size) throw validationError('invalid account query');
+        return okEnvelope(
+          await listBrowserExtensionTokens(deps.pool, actor),
+          access.requestId(request),
+        );
+      },
+      { response: responses(model.ExtensionTokenListSchema) },
+    )
+    .post(
+      '/api/v1/auth/extension-tokens',
+      async ({ request, body, set, status }) => {
+        set.headers['cache-control'] = 'no-store';
+        const actor = await signed(request);
+        return status(
+          201,
+          okEnvelope(
+            await createBrowserExtensionToken(deps.pool, actor, body),
+            access.requestId(request),
+          ),
+        );
+      },
+      {
+        parse: parse(true, false, false, false),
+        body: model.ExtensionTokenCreateSchema,
+        response: { 201: envelope(model.ExtensionTokenCreatedSchema), ...errorResponses },
+      },
+    )
+    .post(
+      '/api/v1/auth/extension-tokens/:id/revoke',
+      async ({ request, params, set }) => {
+        set.headers['cache-control'] = 'no-store';
+        const actor = await signed(request);
+        return okEnvelope(
+          await revokeBrowserExtensionToken(deps.pool, actor, params.id),
+          access.requestId(request),
+        );
+      },
+      {
+        parse: parse(true, false, true, false),
+        body: model.ExtensionTokenRevokeBodySchema,
+        response: responses(model.ExtensionTokenRevokedSchema),
       },
     );
 }

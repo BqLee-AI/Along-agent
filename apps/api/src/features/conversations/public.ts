@@ -52,6 +52,7 @@ export {
   getConversation,
   freezeConversationTimezone,
   insertMessage,
+  insertMessagePageContext,
   listHarnessMessageRefs,
   readHarnessMessages,
 } from './run/messages.js';

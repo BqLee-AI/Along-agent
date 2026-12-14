@@ -12,7 +12,15 @@ export async function revokeChallenges(client: PoolClient, condition: string, ar
   );
 }
 
-/** Revoke this user's sessions, optionally keeping the current session. */
+/** Revoke all paired browser extension tokens for this user. */
+export async function revokeUserExtensionTokens(client: PoolClient, userId: string) {
+  await client.query(
+    'UPDATE browser_extension_tokens SET revoked_at=COALESCE(revoked_at,clock_timestamp()) WHERE owner_id=$1 AND revoked_at IS NULL',
+    [userId],
+  );
+}
+
+/** Revoke this user's sessions, optionally keeping the current session. Global revocation also voids extension tokens. */
 export async function revokeUserSessions(
   client: PoolClient,
   userId: string,
@@ -22,6 +30,9 @@ export async function revokeUserSessions(
     'UPDATE sessions SET revoked_at=COALESCE(revoked_at,clock_timestamp()) WHERE user_id=$1 AND id IS DISTINCT FROM $2::uuid',
     [userId, keepSessionId ?? null],
   );
+  if (!keepSessionId) {
+    await revokeUserExtensionTokens(client, userId);
+  }
 }
 
 /** Credential change: bump revision, void pending challenges, revoke every session. */

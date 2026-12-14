@@ -15,6 +15,7 @@ import {
   encodeChatMessage,
   TrustedExecutionContextSchema,
   type ExecutionKind,
+  type PageContext,
   type SkillSelection,
 } from '@along/contracts';
 import type { ConversationDeps, RunContext, StartResult } from '../execution/contracts.js';
@@ -35,6 +36,7 @@ import {
   getConversation,
   insertIdempotency,
   insertMessage,
+  insertMessagePageContext,
   listHarnessMessageRefs,
   listRunEvents,
   acceptReminderDate,
@@ -129,6 +131,7 @@ function requestHashOf(input: {
   newsEditionId?: string;
   skill?: SkillSelection;
   browserUse?: { url: string };
+  pageContext?: PageContext;
 }): string {
   const material: unknown[] = [
     input.conversationId ?? null,
@@ -137,6 +140,16 @@ function requestHashOf(input: {
     input.fold,
   ];
   if (input.hasFiles) material.push({ files: true });
+  if (input.pageContext)
+    material.push({
+      page_context: [
+        input.pageContext.mode,
+        input.pageContext.title,
+        input.pageContext.url,
+        input.pageContext.content,
+        input.pageContext.truncated,
+      ],
+    });
   if (input.workspaceId !== undefined) material.push(input.workspaceId);
   if (input.workspaceIds !== undefined) material.push([...input.workspaceIds].sort());
   if (input.clarificationOfRunId !== undefined) material.push(input.clarificationOfRunId);
@@ -203,6 +216,7 @@ export async function startConversationRun(
     ...(input.news_edition_id ? { newsEditionId: input.news_edition_id } : {}),
     ...(input.skill ? { skill: input.skill } : {}),
     ...(input.browser_use ? { browserUse: input.browser_use } : {}),
+    ...(input.page_context ? { pageContext: input.page_context } : {}),
     ...(input.clarification_of_run_id
       ? { clarificationOfRunId: input.clarification_of_run_id }
       : {}),
@@ -385,6 +399,14 @@ export async function startConversationRun(
         requestId,
         ...(skill ? { skill: { id: skill.id, revision: skill.revision, name: skill.name } } : {}),
       });
+      if (input.page_context) {
+        await insertMessagePageContext(client, {
+          ownerId,
+          conversationId: conversation.id,
+          messageId: userMessageId,
+          pageContext: input.page_context,
+        });
+      }
       let targetContinuation =
         delegation &&
         execution === 'harness' &&
@@ -508,7 +530,9 @@ export async function startConversationRun(
       if (delegation && execution === 'harness' && allowedTools.has('learn_docs_search'))
         allowlist = [...allowlist, 'learn_docs_search'];
       const suppliedFeishuUrl =
-        delegation && execution === 'harness' && !input.files ? suppliedFeishuDocxUrl(text) : null;
+        delegation && execution === 'harness' && !input.files && !input.page_context
+          ? suppliedFeishuDocxUrl(text)
+          : null;
       // Only an actual new user utterance can become learning evidence. Structured
       // inputs may contain private attachments or material supplied by the application.
       if (
@@ -516,6 +540,7 @@ export async function startConversationRun(
         execution === 'harness' &&
         !suppliedFeishuUrl &&
         !input.files &&
+        !input.page_context &&
         !input.news_edition_id &&
         !input.browser_use &&
         !input.card_ref &&
@@ -553,6 +578,22 @@ export async function startConversationRun(
           ...allowlist.filter((tool) => privateReadTools[tool] === true),
           ...(feishuDocx ? ['feishu_docx_read'] : []),
         ];
+      }
+      if (input.page_context) {
+        // Untrusted webpage text must never trigger silent memory writes, preference
+        // changes, workspace edits, cancellations, or approvals. Allow create_reminder
+        // only when the user's own explicit instruction requests a reminder.
+        const explicitReminderIntent =
+          findReminderDirective(text) >= 0 || Boolean(input.clarification_of_run_id);
+        const pageSafeTools: Partial<Record<string, true>> = {
+          list_tasks: true,
+          get_task: true,
+          read_brief_cards: true,
+          get_user_prefs: true,
+          read_run_observation: true,
+          ...(explicitReminderIntent ? { create_reminder: true } : {}),
+        };
+        allowlist = allowlist.filter((tool) => pageSafeTools[tool] === true);
       }
       if (
         delegation &&
@@ -610,13 +651,18 @@ export async function startConversationRun(
       if (useR3Context && allowedTools.has(R3_MEMORY_SOURCE_TOOL_ID))
         allowlist = [...allowlist, R3_MEMORY_SOURCE_TOOL_ID];
       const hasBrowserLink =
-        !browserUse && useR3Context && delegation && !browserLinks(text).next().done;
+        !browserUse &&
+        !input.page_context &&
+        useR3Context &&
+        delegation &&
+        !browserLinks(text).next().done;
       const downloadRequested =
         useR3Context &&
         delegation &&
         !browserUse &&
         !suppliedFeishuUrl &&
         !input.files &&
+        !input.page_context &&
         !input.workspace_id &&
         !input.workspace_ids &&
         !input.news_edition_id &&
@@ -658,6 +704,7 @@ export async function startConversationRun(
         !hasBrowserLink &&
         !suppliedFeishuUrl &&
         !input.files &&
+        !input.page_context &&
         !input.workspace_id &&
         !input.workspace_ids &&
         workspaceSet.grants.length === 0 &&
@@ -850,9 +897,11 @@ export async function startConversationRun(
         execution === 'harness' &&
         delegation &&
         selected &&
+        sessionId !== null &&
         !suppliedFeishuUrl &&
         wechatTask === null &&
         !input.files &&
+        !input.page_context &&
         !input.card_ref &&
         !input.news_edition_id &&
         !input.clarification_of_run_id &&
@@ -937,7 +986,12 @@ export async function startConversationRun(
               r3Context,
               messages: [
                 ...r3Context.messages,
-                { message_id: userMessageId, role: 'user' as const, content: executionInputText },
+                {
+                  message_id: userMessageId,
+                  role: 'user' as const,
+                  content: executionInputText,
+                  ...(input.page_context ? { page_context: input.page_context } : {}),
+                },
               ],
             }
           : {}),

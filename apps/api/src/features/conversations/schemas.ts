@@ -6,6 +6,7 @@ import {
   chatMessageLimit,
   encodeChatMessage,
   ModelSelectionSchema,
+  PageContextSchema,
   SkillSelectionSchema,
   workspaceSummarySchema,
 } from '@along/contracts';
@@ -24,6 +25,7 @@ export const SendMessageBodySchema = z
       .optional(),
     raw_text: z.string().min(1).max(chatMessageLimit),
     files: ChatFilesSchema.optional(),
+    page_context: PageContextSchema.optional(),
     browser_use: z.object({ url: BrowserUseUrlSchema }).strict().optional(),
     news_edition_id: z.string().uuid().optional(),
     skill: SkillSelectionSchema.transform(({ id, revision }) => ({
@@ -90,6 +92,20 @@ export const SendMessageBodySchema = z
     {
       message: 'delegation/1 currently requires non-workspace harness execution',
       path: ['authorization_revision'],
+    },
+  )
+  .refine(
+    (input) =>
+      !input.page_context ||
+      (!input.browser_use &&
+        !input.files &&
+        !input.news_edition_id &&
+        !input.workspace_id &&
+        !input.workspace_ids),
+    {
+      message:
+        'page_context cannot be combined with files, workspaces, news editions, or browser_use',
+      path: ['page_context'],
     },
   )
   .refine(

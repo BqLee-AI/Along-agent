@@ -16,6 +16,7 @@ import {
   GoalResultSchema,
   TrustedExecutionContextSchema,
 } from './goals.js';
+import { MessagePageContextSchema, PageContextSchema } from './page-context.js';
 
 export const HARNESS_PROTOCOL_VERSION = 'harness/v6' as const;
 export const HARNESS_R3_PROTOCOL_VERSION = 'harness/v7' as const;
@@ -792,6 +793,7 @@ const r3Message = z
     message_id: uuid,
     role: z.enum(['user', 'assistant']),
     content: text,
+    page_context: MessagePageContextSchema.optional(),
   })
   .strict();
 const r3Summary = r3SummaryRef.extend({ text, message_ids: z.array(uuid).max(4096) }).strict();
@@ -801,7 +803,14 @@ export const HarnessR3ContextSchema = z
     summary: r3Summary.nullable(),
     messages: z.array(r3Message).max(4096),
     input: z.discriminatedUnion('type', [
-      z.object({ type: z.literal('user'), message_id: uuid, content: text }).strict(),
+      z
+        .object({
+          type: z.literal('user'),
+          message_id: uuid,
+          content: text,
+          page_context: PageContextSchema.optional(),
+        })
+        .strict(),
       z.object({ type: z.literal('compact_control') }).strict(),
     ]),
   })
@@ -1105,7 +1114,14 @@ export const HarnessStartSchema = z
     trusted_context: TrustedExecutionContextSchema.nullable(),
     messages: z
       .array(
-        z.object({ message_id: uuid, role: z.enum(['user', 'assistant']), content: text }).strict(),
+        z
+          .object({
+            message_id: uuid,
+            role: z.enum(['user', 'assistant']),
+            content: text,
+            page_context: z.union([PageContextSchema, MessagePageContextSchema]).optional(),
+          })
+          .strict(),
       )
       .min(1)
       .max(64),

@@ -19,6 +19,7 @@ function eventStreamResponse(
   conversationId: string,
   runId: string,
   produce: (sink: RunEventSink) => Promise<void>,
+  extraHeaders?: Record<string, string>,
 ): Response {
   const abort = new AbortController();
   const encoder = new TextEncoder();
@@ -77,6 +78,7 @@ function eventStreamResponse(
       'x-request-id': requestId,
       'x-conversation-id': conversationId,
       'x-run-id': runId,
+      ...extraHeaders,
     },
   });
 }
@@ -89,11 +91,16 @@ export async function subscribeRun(
   runId: string,
   requestId: string,
   afterSeq: number | null,
+  extraHeaders?: Record<string, string>,
 ): Promise<Response> {
   if (!deps.pool) throw new Error('database unavailable');
   await getRunView(deps, actor.ownerId, conversationId, runId, false, actor.sessionId);
-  return eventStreamResponse(requestId, conversationId, runId, (sink) =>
-    produceRunEvents(deps, actor, conversationId, runId, afterSeq, sink),
+  return eventStreamResponse(
+    requestId,
+    conversationId,
+    runId,
+    (sink) => produceRunEvents(deps, actor, conversationId, runId, afterSeq, sink),
+    extraHeaders,
   );
 }
 
@@ -127,6 +134,7 @@ export async function produceRunEvents(
         async (item) => sink.write(item),
         event,
         actor.sessionId,
+        actor.extensionTokenId,
       );
       if (!delivered) return;
       afterSeq = event.seq;
@@ -146,7 +154,8 @@ export async function produceRunEvents(
       continue;
     }
     await withTransaction(pool, async (client) => {
-      if (!(await lockViewerAccess(client, actor.ownerId, actor.sessionId))) throw unauthorized();
+      if (!(await lockViewerAccess(client, actor.ownerId, actor.sessionId, actor.extensionTokenId)))
+        throw unauthorized();
     });
     const { promise, resolve } = Promise.withResolvers<void>();
     const timer = setTimeout(done, 500);
@@ -166,33 +175,49 @@ export async function streamRun(
   started: StartResult,
   actor: Actor,
   requestId: string,
+  extraHeaders?: Record<string, string>,
 ): Promise<Response> {
   if ('serverOwned' in started && started.serverOwned === true) {
     const afterSeq =
       'afterSeq' in started && typeof started.afterSeq === 'number' ? started.afterSeq : null;
-    return subscribeRun(deps, actor, started.conversationId, started.runId, requestId, afterSeq);
+    return subscribeRun(
+      deps,
+      actor,
+      started.conversationId,
+      started.runId,
+      requestId,
+      afterSeq,
+      extraHeaders,
+    );
   }
-  return eventStreamResponse(requestId, started.conversationId, started.runId, async (sink) => {
-    if (started.replay) {
-      if (!deps.pool) throw new Error('database unavailable');
-      for (const event of started.replay) {
-        // Wait outside the transaction; authorize again at each handoff.
-        if (!(await sink.ready())) return;
-        const delivered = await writeAuthorizedEvent(
-          deps.pool,
-          actor.ownerId,
-          async (item) => sink.write(item),
-          event,
-          actor.sessionId,
-        );
-        if (!delivered) return;
+  return eventStreamResponse(
+    requestId,
+    started.conversationId,
+    started.runId,
+    async (sink) => {
+      if (started.replay) {
+        if (!deps.pool) throw new Error('database unavailable');
+        for (const event of started.replay) {
+          // Wait outside the transaction; authorize again at each handoff.
+          if (!(await sink.ready())) return;
+          const delivered = await writeAuthorizedEvent(
+            deps.pool,
+            actor.ownerId,
+            async (item) => sink.write(item),
+            event,
+            actor.sessionId,
+            actor.extensionTokenId,
+          );
+          if (!delivered) return;
+        }
+        return;
       }
-      return;
-    }
-    if (!started.context) throw new Error('run context missing');
-    const write = Object.assign(async (event: ThreadEvent) => sink.write(event), {
-      ready: sink.ready,
-    });
-    await executeRun(deps, started.context, write, sink.signal, actor.sessionId);
-  });
+      if (!started.context) throw new Error('run context missing');
+      const write = Object.assign(async (event: ThreadEvent) => sink.write(event), {
+        ready: sink.ready,
+      });
+      await executeRun(deps, started.context, write, sink.signal, actor.sessionId);
+    },
+    extraHeaders,
+  );
 }

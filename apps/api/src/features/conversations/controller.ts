@@ -2,9 +2,10 @@ import { Elysia } from 'elysia';
 import type { HttpAccess } from '../../http/access.js';
 import { idempotencyKeyOf, queryOf } from '../../http/access.js';
 import { jsonResponse, okEnvelope } from '../../http/errors.js';
+import { extensionCorsHeaders, isAllowedExtensionOrigin } from '../../http/extension-policy.js';
 import { errorResponses, responses } from '../../http/model.js';
 import { literalUuidAt } from '../../http/request/path.js';
-import { notFound, validationError } from '../../platform/errors.js';
+import { ApplicationError, notFound, validationError } from '../../platform/errors.js';
 import type { ConversationDeps } from '../../agent/execution/contracts.js';
 import { getConversationFollowups, revokeConversationFollowup } from '../followups/public.js';
 import { isMatterConversation } from '../proactive-service/public.js';
@@ -48,6 +49,11 @@ function actionKey(request: Request) {
   if (!ActionKeySchema.safeParse(key).success) throw validationError('invalid compact request');
   return key!;
 }
+function sseCorsHeaders(request: Request): Record<string, string> | undefined {
+  const origin = request.headers.get('origin')?.trim() || null;
+  if (!origin || !isAllowedExtensionOrigin(origin)) return undefined;
+  return extensionCorsHeaders(origin);
+}
 export function createConversationController(deps: ConversationDeps, access: HttpAccess) {
   return new Elysia({ name: 'conversations', strictPath: true })
     .resolve({ as: 'local' }, async ({ request }) => ({
@@ -63,6 +69,19 @@ export function createConversationController(deps: ConversationDeps, access: Htt
     .post(
       '/api/v1/conversations/messages',
       async ({ actor, request, body, requestId }) => {
+        if (
+          actor.authKind === 'extension_token' &&
+          (body.workspace_id !== undefined ||
+            body.workspace_ids !== undefined ||
+            body.browser_use !== undefined)
+        ) {
+          throw new ApplicationError(
+            403,
+            'FORBIDDEN',
+            'extension token cannot invoke workspace or interactive browser authority',
+            { reason: 'EXTENSION_SCOPE_DENIED' },
+          );
+        }
         const started = await startConversationRun(
           deps,
           actor.ownerId,
@@ -72,7 +91,7 @@ export function createConversationController(deps: ConversationDeps, access: Htt
           actor.sessionId,
           request.signal,
         );
-        return streamRun(deps, started, actor, requestId);
+        return streamRun(deps, started, actor, requestId, sseCorsHeaders(request));
       },
       { parse: access.parser(), body: model.SendMessageBodySchema, response: errorResponses },
     )
@@ -153,6 +172,7 @@ export function createConversationController(deps: ConversationDeps, access: Htt
             conversationId(path),
             queryOf(request),
             actor.sessionId,
+            actor.extensionTokenId ?? null,
           ),
           requestId,
         ),
@@ -246,7 +266,15 @@ export function createConversationController(deps: ConversationDeps, access: Htt
           new URL(request.url).searchParams.has('limit')
         )
           throw validationError('invalid events query');
-        return subscribeRun(deps, actor, id, run, requestId, parsed.data.after_seq ?? null);
+        return subscribeRun(
+          deps,
+          actor,
+          id,
+          run,
+          requestId,
+          parsed.data.after_seq ?? null,
+          sseCorsHeaders(request),
+        );
       },
       { response: errorResponses },
     )

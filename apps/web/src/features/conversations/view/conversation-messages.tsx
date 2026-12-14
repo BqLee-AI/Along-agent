@@ -3,6 +3,7 @@
 import { memo, useMemo, type ReactNode } from 'react';
 import {
   decodeChatMessage,
+  isAllowedPageContextUrl,
   type MessageHistoryItem,
   type PublicWebResearchReceipt,
   type RunView,
@@ -26,8 +27,17 @@ const bubbleClass = 'type-body-md min-w-0 [overflow-wrap:anywhere] sm:type-body-
 const userBubbleClass = `${bubbleClass} self-start! rounded-xl! bg-(--along-user-bubble)!`;
 const assistantBubbleClass = `${bubbleClass} bg-transparent! px-0!`;
 
-function UserMessage({ content, skill }: { content: string; skill?: MessageHistoryItem['skill'] }) {
+function UserMessage({
+  content,
+  skill,
+  pageContext,
+}: {
+  content: string;
+  skill?: MessageHistoryItem['skill'];
+  pageContext?: MessageHistoryItem['page_context'];
+}) {
   const attached = decodeChatMessage(content);
+  const safeUrl = pageContext && isAllowedPageContextUrl(pageContext.url) ? pageContext.url : null;
   return (
     <>
       {skill ? (
@@ -37,6 +47,30 @@ function UserMessage({ content, skill }: { content: string; skill?: MessageHisto
         >
           技能 · {skill.name} · 版本 {skill.revision}
         </Badge>
+      ) : null}
+      {pageContext ? (
+        <div
+          className="mb-2 rounded-lg border border-separator bg-background/60 px-2.5 py-1.5 text-xs"
+          data-testid="message-page-context"
+        >
+          <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
+            <span>{pageContext.mode === 'selection' ? '附带选中内容' : '附带当前页'}</span>
+            {pageContext.truncated ? <Badge variant="glass">已截断</Badge> : null}
+          </div>
+          {safeUrl ? (
+            <a
+              href={safeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-0.5 block font-medium text-brand-ink underline [overflow-wrap:anywhere]"
+            >
+              {pageContext.title}
+            </a>
+          ) : (
+            <p className="mt-0.5 font-medium [overflow-wrap:anywhere]">{pageContext.title}</p>
+          )}
+          <p className="truncate text-[11px] text-muted-foreground">{pageContext.url}</p>
+        </div>
       ) : null}
       {attached?.files_to_analyze_as_data.length ? (
         <ul aria-label="附件" className="mb-1 space-y-1 text-xs">
@@ -277,11 +311,13 @@ function ReplyActions({
 function UserBubble({
   content,
   skill,
+  pageContext,
   avatar,
   reveal = false,
 }: {
   content: string;
   skill?: MessageHistoryItem['skill'];
+  pageContext?: MessageHistoryItem['page_context'];
   avatar?: string | null;
   reveal?: boolean;
 }) {
@@ -292,7 +328,7 @@ function UserBubble({
       data-message-role="user"
     >
       <Message.Content variant="bubble" className={userBubbleClass}>
-        <UserMessage content={content} skill={skill} />
+        <UserMessage content={content} skill={skill} pageContext={pageContext} />
       </Message.Content>
       <UserAvatar avatar={avatar} className={avatarClass} />
     </Message>
@@ -362,7 +398,12 @@ export const MessageRow = memo(function MessageRow({
     <li className="min-w-0">
       {message.role === 'user' ? (
         <>
-          <UserBubble content={message.content} skill={message.skill} avatar={userAvatar} />
+          <UserBubble
+            content={message.content}
+            skill={message.skill}
+            pageContext={message.page_context}
+            avatar={userAvatar}
+          />
           {receipt ? <div className="mt-2 space-y-1 text-right">{receipt}</div> : null}
         </>
       ) : (

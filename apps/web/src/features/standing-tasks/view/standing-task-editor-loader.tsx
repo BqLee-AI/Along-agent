@@ -10,6 +10,7 @@ import {
   standingError,
   standingHref,
   type ReplyReference,
+  type StandingPrefill,
   type StandingTask,
 } from '../model/standing-task';
 import { useStandingResource } from '../viewmodel/use-standing-task';
@@ -19,6 +20,7 @@ import { editorPanel, linkClass, muted } from './standing-task-presentation';
 export function StandingEditorLoader({
   task,
   reference,
+  initialPrefill,
   scheduleDetails,
   embedded,
   onCancel,
@@ -26,6 +28,7 @@ export function StandingEditorLoader({
 }: {
   task?: StandingTask;
   reference?: ReplyReference;
+  initialPrefill?: StandingPrefill;
   scheduleDetails?: unknown;
   embedded?: boolean;
   onCancel: () => void;
@@ -39,11 +42,11 @@ export function StandingEditorLoader({
         getStandingOptions(signal),
         conversationId && messageId
           ? getStandingPrefill({ conversationId, messageId }, signal)
-          : undefined,
+          : initialPrefill,
       ]);
       return { options, prefill };
     },
-    [conversationId, messageId],
+    [conversationId, messageId, initialPrefill],
   );
   const resource = useStandingResource(load);
   if (!resource.value)

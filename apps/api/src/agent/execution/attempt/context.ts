@@ -176,6 +176,9 @@ export async function contextOf(
                 message_id: run.input_message_id!,
                 role: 'user' as const,
                 content: inputText,
+                ...(r3Context.input.type === 'user' && r3Context.input.page_context
+                  ? { page_context: r3Context.input.page_context }
+                  : {}),
               },
             ]),
       ]

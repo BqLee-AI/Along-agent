@@ -1068,8 +1068,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         });
         await deployment(url, async (db) => {
           expect((await db.classify()).version).toBe('0069');
-          expect((await db.upgrade()).version).toBe('0070');
-          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0070' });
+          expect((await db.upgrade()).version).toBe('0071');
+          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0071' });
         });
         await sql(url, async (client) => {
           // Verify DB check constraint rejects connected row with NULL credential_ciphertext.
@@ -1085,9 +1085,77 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({
             kind: 'unknown',
-            version: '0070',
+            version: '0071',
             reason: 'baseline_additional_indexes_mismatch',
           });
+        });
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 90_000);
+
+  it('upgrades 0070 to browser extension tokens and message page contexts without losing prior facts', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'convergence-0070-'));
+    const owner = randomUUID();
+    const bot = randomUUID();
+    const conversation = randomUUID();
+    const message = randomUUID();
+    const config = {
+      name: 'Existing Bot',
+      introduction: '',
+      role: '',
+      instructions: '',
+      model_selection: null,
+      tool_ids: [],
+      workspace_ids: [],
+    };
+    try {
+      await copyMigrationsThrough(directory, '0070');
+      await isolated(async (url) => {
+        await deployment(
+          url,
+          async (db) => expect((await db.initialize()).version).toBe('0070'),
+          directory,
+        );
+        const before = await sql(url, async (client) => {
+          await client.query('INSERT INTO users(id,auth_email) VALUES($1,$2)', [
+            owner,
+            `${owner}@local.invalid`,
+          ]);
+          await client.query('INSERT INTO personal_bots(id,owner_id,config) VALUES($1,$2,$3)', [
+            bot,
+            owner,
+            config,
+          ]);
+          await client.query('INSERT INTO conversations(id,owner_id,bot_id) VALUES($1,$2,$3)', [
+            conversation,
+            owner,
+            bot,
+          ]);
+          await client.query(
+            "INSERT INTO messages(id,owner_id,conversation_id,role,content) VALUES($1,$2,$3,'user','existing message')",
+            [message, owner, conversation],
+          );
+          return (await client.query('SELECT id,content FROM messages WHERE id=$1', [message]))
+            .rows;
+        });
+        await deployment(url, async (db) => {
+          expect((await db.classify()).version).toBe('0070');
+          expect((await db.upgrade()).version).toBe('0071');
+          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0071' });
+        });
+        await sql(url, async (client) => {
+          expect(
+            (await client.query('SELECT id,content FROM messages WHERE id=$1', [message])).rows,
+          ).toEqual(before);
+          expect(
+            (await client.query('SELECT count(*)::int AS count FROM browser_extension_tokens'))
+              .rows,
+          ).toEqual([{ count: 0 }]);
+          expect(
+            (await client.query('SELECT count(*)::int AS count FROM message_page_contexts')).rows,
+          ).toEqual([{ count: 0 }]);
         });
       });
     } finally {

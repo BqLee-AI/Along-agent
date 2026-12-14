@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import type { HarnessStart } from '@along/contracts';
+import type { HarnessStart, PageContext } from '@along/contracts';
 import { stateConflict } from '../../../platform/errors.js';
 import type { RunContext } from '../contracts.js';
 
@@ -74,6 +74,31 @@ export async function insertMessage(
   return id;
 }
 
+export async function insertMessagePageContext(
+  client: Pick<Pool | PoolClient, 'query'>,
+  args: {
+    ownerId: string;
+    conversationId: string;
+    messageId: string;
+    pageContext: PageContext;
+  },
+): Promise<void> {
+  await client.query(
+    `INSERT INTO message_page_contexts (message_id, owner_id, conversation_id, mode, title, url, content, truncated)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [
+      args.messageId,
+      args.ownerId,
+      args.conversationId,
+      args.pageContext.mode,
+      args.pageContext.title,
+      args.pageContext.url,
+      args.pageContext.content,
+      args.pageContext.truncated,
+    ],
+  );
+}
+
 // Freeze the newest 63 prompt-eligible predecessors plus the complete accepted
 // input. PostgreSQL preserves microsecond ordering; current input is always last.
 export async function listHarnessMessageRefs(
@@ -117,16 +142,56 @@ export async function readHarnessMessages(
     new Set(messageRefs).size !== messageRefs.length
   )
     throw stateConflict('snapshot message reference conflict');
-  const { rows } = await client.query<HarnessStart['messages'][number]>(
-    `SELECT m.id AS message_id,m.role,m.content
+  const { rows } = await client.query<{
+    message_id: string;
+    role: 'user' | 'assistant';
+    content: string;
+    page_context: PageContext | null;
+  }>(
+    `SELECT m.id AS message_id, m.role, m.content,
+            CASE WHEN pc.message_id IS NOT NULL THEN
+              jsonb_build_object(
+                'mode', pc.mode,
+                'title', pc.title,
+                'url', pc.url,
+                'content', pc.content,
+                'truncated', pc.truncated
+              )
+            END AS page_context
      FROM unnest($3::uuid[]) WITH ORDINALITY AS refs(id,position)
      JOIN messages m ON m.id=refs.id AND m.owner_id=$1 AND m.conversation_id=$2
        AND m.role IN ('user','assistant') AND m.source_run_id IS NULL
+     LEFT JOIN message_page_contexts pc
+       ON pc.message_id=m.id AND pc.owner_id=m.owner_id AND pc.conversation_id=m.conversation_id
      WHERE EXISTS (SELECT 1 FROM conversations c WHERE c.id=$2 AND c.owner_id=$1)
      ORDER BY refs.position`,
     [ownerId, conversationId, messageRefs],
   );
   if (rows.length !== messageRefs.length || rows.at(-1)?.role !== 'user')
     throw stateConflict('snapshot message reference conflict');
-  return rows;
+  return rows.map((row) => {
+    if (!row.page_context) {
+      return { message_id: row.message_id, role: row.role, content: row.content };
+    }
+    // Only the current turn receives full external page text; historical turns keep metadata only.
+    if (row.message_id === userMessageId) {
+      return {
+        message_id: row.message_id,
+        role: row.role,
+        content: row.content,
+        page_context: row.page_context,
+      };
+    }
+    return {
+      message_id: row.message_id,
+      role: row.role,
+      content: row.content,
+      page_context: {
+        mode: row.page_context.mode,
+        title: row.page_context.title,
+        url: row.page_context.url,
+        truncated: row.page_context.truncated,
+      },
+    };
+  });
 }

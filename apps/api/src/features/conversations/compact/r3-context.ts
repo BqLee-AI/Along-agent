@@ -1,4 +1,8 @@
-import { HARNESS_MAX_FRAME_BYTES } from '@along/contracts';
+import {
+  HARNESS_MAX_FRAME_BYTES,
+  type MessagePageContext,
+  type PageContext,
+} from '@along/contracts';
 import type { PoolClient } from 'pg';
 import { ApplicationError, notFound, stateConflict } from '../../../platform/errors.js';
 import { readCompactView } from './compact-store.js';
@@ -8,12 +12,22 @@ const MAX_MANIFEST_MESSAGES = 4096;
 // Bound that validation before allowing it to read any original content.
 const MAX_SOURCE_BYTES = 64 * 1024 * 1024;
 
-type Message = { message_id: string; role: 'user' | 'assistant'; content: string };
+type Message = {
+  message_id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  page_context?: MessagePageContext;
+};
 export interface R3Context {
   manifest: { message_ids: string[] };
   summary: { id: string; revision: string; text: string; message_ids: string[] } | null;
   messages: Message[];
-  input: { type: 'user'; message_id: string; content: string };
+  input: {
+    type: 'user';
+    message_id: string;
+    content: string;
+    page_context?: PageContext;
+  };
 }
 export interface R3ControlContext extends Omit<R3Context, 'input'> {
   input: { type: 'compact_control' };
@@ -145,19 +159,53 @@ async function freezeContext(
   const summaryIds = manifestIds.filter((id) => covered.has(id));
 
   const ids = userMessageId ? [...historyIds, userMessageId] : historyIds;
-  const messages = (
-    await client.query<Message>(
-      `SELECT m.id AS message_id,m.role,m.content FROM unnest($3::uuid[]) WITH ORDINALITY AS refs(id,position)
-     JOIN messages m ON m.id=refs.id AND m.owner_id=$1 AND m.conversation_id=$2 AND m.role IN ('user','assistant')
-       AND m.source_run_id IS NULL
-     ORDER BY refs.position`,
+  const rows = (
+    await client.query<{
+      message_id: string;
+      role: 'user' | 'assistant';
+      content: string;
+      page_context: PageContext | null;
+    }>(
+      `SELECT m.id AS message_id, m.role, m.content,
+              CASE WHEN pc.message_id IS NOT NULL THEN
+                jsonb_build_object(
+                  'mode', pc.mode,
+                  'title', pc.title,
+                  'url', pc.url,
+                  'content', pc.content,
+                  'truncated', pc.truncated
+                )
+              END AS page_context
+       FROM unnest($3::uuid[]) WITH ORDINALITY AS refs(id,position)
+       JOIN messages m ON m.id=refs.id AND m.owner_id=$1 AND m.conversation_id=$2 AND m.role IN ('user','assistant')
+         AND m.source_run_id IS NULL
+       LEFT JOIN message_page_contexts pc
+         ON pc.message_id=m.id AND pc.owner_id=m.owner_id AND pc.conversation_id=m.conversation_id
+       ORDER BY refs.position`,
       [ownerId, conversationId, ids],
     )
   ).rows;
-  const input = userMessageId ? messages.pop() : undefined;
+  const inputRow = userMessageId ? rows.pop() : undefined;
+  const messages: Message[] = rows.map((row) => ({
+    message_id: row.message_id,
+    role: row.role,
+    content: row.content,
+    // Keep only non-executable provenance metadata in historical turns; never re-inject old webpage bodies.
+    ...(row.page_context
+      ? {
+          page_context: {
+            mode: row.page_context.mode,
+            title: row.page_context.title,
+            url: row.page_context.url,
+            truncated: row.page_context.truncated,
+          },
+        }
+      : {}),
+  }));
   if (
     messages.length !== historyIds.length ||
-    (userMessageId && (!input || input.message_id !== userMessageId || input.role !== 'user'))
+    (userMessageId &&
+      (!inputRow || inputRow.message_id !== userMessageId || inputRow.role !== 'user'))
   )
     throw stateConflict('R3 message binding unavailable');
   const shared = {
@@ -172,13 +220,14 @@ async function freezeContext(
       : null,
     messages,
   };
-  const context: R3Context | R3ControlContext = input
+  const context: R3Context | R3ControlContext = inputRow
     ? {
         ...shared,
         input: {
           type: 'user',
-          message_id: input.message_id,
-          content: executionInputText ?? input.content,
+          message_id: inputRow.message_id,
+          content: executionInputText ?? inputRow.content,
+          ...(inputRow.page_context ? { page_context: inputRow.page_context } : {}),
         },
       }
     : { ...shared, input: { type: 'compact_control' } };

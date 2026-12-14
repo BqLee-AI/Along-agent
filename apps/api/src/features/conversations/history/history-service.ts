@@ -182,6 +182,7 @@ export async function getConversationMessages(
     ...(row.source_run_id ? { source_run_id: row.source_run_id } : {}),
     ...(row.reply_run_id ? { reply_run_id: row.reply_run_id } : {}),
     ...(row.skill ? { skill: row.skill } : {}),
+    ...(row.page_context ? { page_context: row.page_context } : {}),
   }));
   const last = items.at(-1);
   return {
@@ -204,6 +205,7 @@ export async function getConversationRuns(
   conversationId: string,
   query: HistoryQuery,
   sessionId: string | null = null,
+  extensionTokenId: string | null = null,
 ): Promise<ConversationRunPage> {
   const parsed = ConversationRunsQuerySchema.safeParse(query);
   if (!parsed.success) throw validationError('invalid runs query');
@@ -214,7 +216,8 @@ export async function getConversationRuns(
   const rows = await withTransaction(pool, async (client) => {
     // Authorize and read report metadata in one snapshot, including on read-only connections.
     await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    if (!(await readViewerAccess(client, ownerId, sessionId))) throw unauthorized();
+    if (!(await readViewerAccess(client, ownerId, sessionId, extensionTokenId)))
+      throw unauthorized();
     return listRunHistory(client, { ownerId, conversationId, cursor, limit, runId });
   });
   if (runId && rows.length === 0) throw notFound('Run not found');
