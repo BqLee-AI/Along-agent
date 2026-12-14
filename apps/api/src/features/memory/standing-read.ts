@@ -65,7 +65,8 @@ export async function freezeStandingMemory(
   const { rows } = await memoryCandidates(client, scope, undefined, office);
   if (!rows.length) throw forbidden('没有可用于此常事的账号记忆。');
   return rows.slice(0, selectionLimit).map(({ id, revision, evidence }) => {
-    const support = evidence.find(({ kind }) => kind === 'chat') ?? evidence[0];
+    const support =
+      evidence.find(({ kind }) => kind === 'chat' || kind === 'webpage') ?? evidence[0];
     return { id, revision, support: support ? freezeSupport(support) : null };
   });
 }

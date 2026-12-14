@@ -446,6 +446,7 @@ describe('SidepanelController security and collaboration invariants', () => {
   });
 
   test('P1-4: clicking Stop before the first SSE event submits cancel POST as soon as x-run-id arrives', async () => {
+    const messagesStarted = Promise.withResolvers<void>();
     const headerGate = Promise.withResolvers<Response>();
     const cancelPosts: string[] = [];
 
@@ -464,6 +465,7 @@ describe('SidepanelController security and collaboration invariants', () => {
         if (url.endsWith(`/api/v1/bots/${BOT_ID}/conversations`))
           return okJson({ conversation_id: CONV_ID });
         if (url.endsWith('/api/v1/conversations/messages')) {
+          messagesStarted.resolve();
           return headerGate.promise;
         }
         if (url.endsWith(`/api/v1/conversations/${CONV_ID}/runs/${RUN_ID}/actions/cancel`)) {
@@ -481,10 +483,8 @@ describe('SidepanelController security and collaboration invariants', () => {
     controller.setDraftText('慢速任务');
     const sendPromise = controller.sendMessage();
 
-    // Wait until sendMessageStream is awaiting response headers
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    // Wait deterministically until POST /api/v1/conversations/messages is awaiting response headers
+    await messagesStarted.promise;
 
     // User clicks Stop BEFORE any SSE event or header has arrived
     await controller.stopStreaming();
@@ -663,5 +663,63 @@ describe('SidepanelController security and collaboration invariants', () => {
     expect(await controller.sendMessage()).toBe(true);
     expect(controller.state.messages).toHaveLength(21);
     expect(controller.state.messages.at(-1)?.content).toBe('Latest message #21 on page 2');
+  });
+
+  test('P1-4: clicking stop while createConversation is in flight aborts before POST /conversations/messages (0 message posts)', async () => {
+    let resolveCreate: ((resp: Response) => void) | null = null;
+    let createAborted = false;
+    let messagePostCalls = 0;
+    let cancelPostCalls = 0;
+
+    const controller = new SidepanelController({
+      storage: memoryStorage({ instanceOrigin: 'http://127.0.0.1:3100', token: VALID_TOKEN }),
+      capturePage: async () => ({ ok: false, reason: 'unused' }),
+      fetchImpl: async (url, init) => {
+        if (url.endsWith('/api/v1/me'))
+          return okJson({
+            user: { id: '99999999-9999-4999-8999-999999999999', display_name: 'Tester' },
+            csrf_token: null,
+            confirmed_timezone: null,
+          });
+        if (url.includes('/api/v1/bots?'))
+          return okJson({ items: [{ id: BOT_ID, config: { name: 'Bot', role: 'general' } }] });
+        if (url.endsWith(`/api/v1/bots/${BOT_ID}/conversations`)) {
+          init?.signal?.addEventListener('abort', () => {
+            createAborted = true;
+          });
+          // Simulate a race where the HTTP response still resolves right as stopStreaming runs
+          return new Promise<Response>((resolve) => {
+            resolveCreate = resolve;
+          });
+        }
+        if (url.endsWith('/api/v1/conversations/messages')) {
+          messagePostCalls++;
+          return sseResponse([]);
+        }
+        if (url.endsWith('/cancel')) {
+          cancelPostCalls++;
+          return okJson({ cancelled: true });
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      },
+    });
+
+    await controller.initialize();
+    controller.setDraftText('创建会话中途就取消发送');
+    const sendPromise = controller.sendMessage();
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Click stop BEFORE createConversation resolves
+    await controller.stopStreaming();
+    expect(createAborted).toBe(true);
+    expect(controller.state.streaming).toBeNull();
+
+    // Even if createConversation resolves right after, POST /conversations/messages MUST NOT fire
+    resolveCreate!(okJson({ conversation_id: CONV_ID }));
+    expect(await sendPromise).toBe(false);
+    expect(messagePostCalls).toBe(0);
+    expect(cancelPostCalls).toBe(0);
+    expect(controller.state.streaming).toBeNull();
+    expect(controller.state.draftText).toBe('创建会话中途就取消发送');
   });
 });

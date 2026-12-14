@@ -126,6 +126,7 @@ export class SidepanelController {
   private authControllers = new Set<AbortController>();
   private sessionControllers = new Set<AbortController>();
   private activeStreamAbort: AbortController | null = null;
+  private creatingConversation = false;
   private pendingCancel = false;
   private cancelSentForRunId: string | null = null;
   private pendingSendIntent: PendingSendIntent | null = null;
@@ -179,6 +180,7 @@ export class SidepanelController {
     this.sessionGen += 1;
     this.activeStreamAbort?.abort();
     this.activeStreamAbort = null;
+    this.creatingConversation = false;
     this.pendingCancel = false;
     this.cancelSentForRunId = null;
     this.pendingSendIntent = null;
@@ -597,13 +599,33 @@ export class SidepanelController {
 
     try {
       if (!conversationId) {
-        conversationId = await client.createConversation(botId, this.newId(), streamAbort.signal);
+        this.creatingConversation = true;
+        try {
+          conversationId = await client.createConversation(botId, this.newId(), streamAbort.signal);
+        } finally {
+          this.creatingConversation = false;
+        }
         if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return false;
         activeConversationId = conversationId;
         if (this.pendingSendIntent) {
           this.pendingSendIntent.conversationId = conversationId;
         }
+        if (this.pendingCancel || streamAbort.signal.aborted) {
+          this.emit({
+            conversationId,
+            streaming: null,
+            notice: '已停止发送（消息尚未提交）。',
+          });
+          return false;
+        }
         this.emit({ conversationId });
+      }
+      if (this.pendingCancel || streamAbort.signal.aborted) {
+        this.emit({
+          streaming: null,
+          notice: '已停止发送（消息尚未提交）。',
+        });
+        return false;
       }
 
       const onEvent = (event: ThreadEvent) => {
@@ -704,7 +726,7 @@ export class SidepanelController {
         return false;
       }
       if (streamAbort.signal.aborted) {
-        if (this.pendingCancel && !observedRunId) {
+        if (this.pendingCancel && !observedRunId && this.state.streaming) {
           this.emit({
             streaming: null,
             notice: '已停止本地接收（服务端尚未返回任务号）。',
@@ -791,6 +813,18 @@ export class SidepanelController {
 
     if (!this.state.streaming) return;
     this.pendingCancel = true;
+
+    if (this.creatingConversation) {
+      // Message has not been submitted yet; abort conversation creation immediately
+      // so POST /api/v1/conversations/messages is never sent.
+      this.activeStreamAbort?.abort();
+      this.activeStreamAbort = null;
+      this.emit({
+        streaming: null,
+        notice: '已停止发送（消息尚未提交）。',
+      });
+      return;
+    }
 
     if (client && conversationId && runId) {
       this.activeStreamAbort?.abort();

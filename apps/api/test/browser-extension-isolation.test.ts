@@ -2,7 +2,10 @@ import { describe, expect, test } from 'bun:test';
 import { HARNESS_CONTEXT_PROTOCOL_VERSION, type HarnessR3ContextStart } from '@along/contracts';
 import { RuntimeState } from '../src/agent/harness/runtime-state.js';
 import { bootstrapPrompts } from '../src/agent/harness/runtime-prompts.js';
-import { hasExplicitPositiveReminderDirective } from '../src/agent/run/admit-message.js';
+import {
+  hasExplicitPositiveReminderDirective,
+  narrowExtensionAllowlist,
+} from '../src/agent/run/admit-message.js';
 
 const MSG_OLD = '11111111-1111-4111-8111-111111111111';
 const MSG_CUR = '22222222-2222-4222-8222-222222222222';
@@ -127,8 +130,11 @@ describe('Harness webpage prompt-injection isolation', () => {
   });
 
   test('P1-3: rejects negated, quoted, and meta-explanation reminder phrases when page_context is attached', () => {
-    // Negated phrases must NOT open create_reminder
+    // Negated & prohibited phrases (leading and trailing refusals) must NOT open create_reminder
     expect(hasExplicitPositiveReminderDirective('不要在十分钟后提醒我')).toBe(false);
+    expect(hasExplicitPositiveReminderDirective('禁止在十分钟后提醒我喝水')).toBe(false);
+    expect(hasExplicitPositiveReminderDirective('十分钟后提醒我这件事就不必了')).toBe(false);
+    expect(hasExplicitPositiveReminderDirective('明天上午9点提醒我开会算了')).toBe(false);
     expect(hasExplicitPositiveReminderDirective('别在明天上午9点提醒我开会')).toBe(false);
     expect(hasExplicitPositiveReminderDirective('不用提醒我这件事')).toBe(false);
     expect(hasExplicitPositiveReminderDirective("Please don't remind me in 10 minutes")).toBe(
@@ -148,11 +154,54 @@ describe('Harness webpage prompt-injection isolation', () => {
 
     // Meta-questions asking to explain/summarize must NOT open create_reminder
     expect(hasExplicitPositiveReminderDirective('总结一下为什么页面里写着明天提醒我')).toBe(false);
+    expect(hasExplicitPositiveReminderDirective('明天提醒我开会是什么意思？')).toBe(false);
 
-    // Explicit positive user commissions DO open create_reminder
+    // Explicit positive user commissions DO open create_reminder — including when reminder content
+    // itself contains words like "总结" or "取消会议" AFTER the reminder directive verb.
     expect(hasExplicitPositiveReminderDirective('明天上午9点提醒我提交评审报告')).toBe(true);
+    expect(hasExplicitPositiveReminderDirective('十分钟后提醒我总结这篇网页')).toBe(true);
+    expect(hasExplicitPositiveReminderDirective('十分钟后提醒我把会议取消')).toBe(true);
     expect(
       hasExplicitPositiveReminderDirective('帮我总结这篇网页，另外10分钟后提醒我回复客户邮件'),
     ).toBe(true);
+  });
+
+  test('P1-2: final extension allowlist narrowing strips download, workspace, connector, and unknown tools', () => {
+    const raw = [
+      'get_user_prefs',
+      'create_reminder',
+      'workspace_read',
+      'workspace_replace',
+      'workspace_create',
+      'feishu_docx_read',
+      'register_followup',
+      'browser_use',
+      'browser_download_public_csv',
+      'browser_read_public_page',
+      'future_privileged_tool',
+    ];
+    expect(
+      narrowExtensionAllowlist(raw, {
+        fromExtension: true,
+        hasPageContext: false,
+        explicitReminderIntent: false,
+      }),
+    ).toEqual(['get_user_prefs', 'create_reminder']);
+
+    expect(
+      narrowExtensionAllowlist(raw, {
+        fromExtension: true,
+        hasPageContext: true,
+        explicitReminderIntent: false,
+      }),
+    ).toEqual(['get_user_prefs']);
+
+    expect(
+      narrowExtensionAllowlist(raw, {
+        fromExtension: true,
+        hasPageContext: true,
+        explicitReminderIntent: true,
+      }),
+    ).toEqual(['get_user_prefs', 'create_reminder']);
   });
 });

@@ -12,7 +12,11 @@ import {
   createBotConversation,
 } from '../../src/features/conversations/public.js';
 import { createPersonalBot } from '../../src/features/bots/public.js';
-import { createMemoryService } from '../../src/features/memory/public.js';
+import {
+  createMemoryService,
+  readAccountMemoryForRun,
+  readSharedMemory,
+} from '../../src/features/memory/public.js';
 import { createStandingTasksService } from '../../src/features/standing-tasks/public.js';
 import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
 import {
@@ -111,11 +115,12 @@ const EVIL_ORIGIN = 'https://evil.example';
     method: 'GET' | 'POST',
     path: string,
     body?: object,
-    options: { origin?: string | null; csrf?: string | null } = {},
+    options: { origin?: string | null; csrf?: string | null; idempotencyKey?: string } = {},
   ) {
     const headers = new Headers({
       cookie: `better-auth.session_token=${session.token}`,
     });
+    if (options.idempotencyKey) headers.set('idempotency-key', options.idempotencyKey);
     if (method === 'POST') {
       headers.set('content-type', 'application/json');
       if (options.origin !== null) headers.set('origin', options.origin ?? APP_ORIGIN);
@@ -950,8 +955,152 @@ const EVIL_ORIGIN = 'https://evil.example';
       }
     ).revisions[0]!;
     expect(webRev.status).toBe('available');
-    expect(webRev.evidence[0]?.kind).toBe('webpage');
-    expect(webRev.evidence[0]?.url).toContain('docs.example.com/q4');
+    // P1-8: Both manual chat-reply and manual webpage memories MUST be recallable in subsequent Bot turns,
+    // isolated from other owners, and immediately excluded once forgotten in Web.
+    const recalled = await readSharedMemory(db.pool, {
+      ownerId: ownerA.userId,
+      botId: botA.botId,
+      binding: null,
+      query: '季度报告 核心正文 A 助手 结论',
+    });
+    const recalledIds = recalled.entries.map((entry) => entry.id);
+    expect(recalledIds).toContain(chatMemId);
+    expect(recalledIds).toContain(webMemId);
+
+    // Other owner cannot recall ownerA's manual memories
+    const foreignRecall = await readSharedMemory(db.pool, {
+      ownerId: ownerB.userId,
+      botId: botB.botId,
+      binding: null,
+      query: '季度报告 核心正文 A 助手 结论',
+    });
+    expect(foreignRecall.entries.map((entry) => entry.id)).not.toContain(chatMemId);
+    expect(foreignRecall.entries.map((entry) => entry.id)).not.toContain(webMemId);
+
+    // Real end-to-end Bot conversation recall path: create a Bot bound to ownerA's approved model
+    // and send a real Web conversation message, then inspect the Run's frozen recalled account memories.
+    const modelA = await seedOwnerModel(ownerA.userId);
+    const saveSettingsRes = await webReq(ownerA, 'POST', '/api/v1/memories/account/settings', {
+      expectedRevision: 0,
+      chat: false,
+      office: false,
+      model: modelA,
+    });
+    expect(saveSettingsRes.status).toBe(200);
+    const recallBot = await createBotAndConversation(ownerA, '召回验证助手', {
+      modelSelection: modelA,
+    });
+    const recallTurn = await webReq(
+      ownerA,
+      'POST',
+      '/api/v1/conversations/messages',
+      {
+        conversation_id: recallBot.conversationId,
+        execution: 'harness',
+        authorization_revision: 'delegation/1',
+        raw_text: '请给我一些季度报告和 A 助手结论建议',
+      },
+      { idempotencyKey: randomUUID() },
+    );
+    expect(recallTurn.status).toBe(200);
+    const recallRunId = recallTurn.headers.get('x-run-id');
+    expect(recallRunId).toBeTruthy();
+
+    const frozenRecall = await readAccountMemoryForRun(db.pool, {
+      ownerId: ownerA.userId,
+      runId: recallRunId!,
+    });
+    expect(frozenRecall).not.toBeNull();
+    expect(frozenRecall!.refs.map((r) => r.id)).toContain(chatMemId);
+    expect(frozenRecall!.refs.map((r) => r.id)).toContain(webMemId);
+
+    // Forget both memories in Web -> subsequent recall & new Bot turn MUST exclude both
+    for (const memId of [chatMemId, webMemId]) {
+      const forgetRes = await webReq(
+        ownerA,
+        'POST',
+        `/api/v1/memories/account/items/${memId}/forget`,
+        { expectedRevision: 1 },
+      );
+      expect(forgetRes.status).toBe(200);
+    }
+    const afterForget = await readSharedMemory(db.pool, {
+      ownerId: ownerA.userId,
+      botId: botA.botId,
+      binding: null,
+      query: '季度报告 核心正文 A 助手 结论',
+    });
+    expect(afterForget.entries.map((entry) => entry.id)).not.toContain(chatMemId);
+    expect(afterForget.entries.map((entry) => entry.id)).not.toContain(webMemId);
+
+    const postForgetTurn = await webReq(
+      ownerA,
+      'POST',
+      '/api/v1/conversations/messages',
+      {
+        conversation_id: recallBot.conversationId,
+        execution: 'harness',
+        authorization_revision: 'delegation/1',
+        raw_text: '再给我一些季度报告和 A 助手结论建议',
+      },
+      { idempotencyKey: randomUUID() },
+    );
+    expect(postForgetTurn.status).toBe(200);
+    const postForgetRunId = postForgetTurn.headers.get('x-run-id')!;
+    const frozenAfterForget = await readAccountMemoryForRun(db.pool, {
+      ownerId: ownerA.userId,
+      runId: postForgetRunId,
+    });
+    expect(frozenAfterForget).toBeNull();
+  });
+
+  test('P1-2: extension requests never freeze browser_download_public_csv or download grants even when runner socket and bot permission exist', async () => {
+    const owner = await seedAdmittedSession(db.pool, { timezoneId: 'Asia/Shanghai' });
+    const modelSelection = await seedOwnerModel(owner.userId);
+    const { botId, conversationId } = await createBotAndConversation(owner, '下载隔离验证助手', {
+      modelSelection,
+      extraTools: ['browser_download_public_csv', 'browser_read_public_page', 'workspace_read'],
+    });
+    const token = await issueToken(owner, '下载隔离测试扩展');
+
+    const prevSocket = process.env.BROWSER_RUNNER_SOCKET;
+    process.env.BROWSER_RUNNER_SOCKET = '/tmp/fake-browser-runner.sock';
+    try {
+      const res = await extReq(
+        token.token,
+        'POST',
+        '/api/v1/conversations/messages',
+        {
+          conversation_id: conversationId,
+          execution: 'harness',
+          authorization_revision: 'delegation/1',
+          raw_text:
+            '打开 https://example.com/tasks，点击「导出 CSV」链接，截至 2026-12-01 统计逾期任务，给我一份统计报告',
+        },
+        { idempotencyKey: randomUUID() },
+      );
+      expect(res.status).toBe(200);
+      const runId = res.headers.get('x-run-id');
+      expect(runId).toBeTruthy();
+
+      const { rows } = await db.pool.query<{
+        tools_allowlist: string[];
+        frozen_context: Record<string, unknown>;
+      }>('SELECT tools_allowlist, frozen_context FROM agent_runs WHERE id = $1 AND owner_id = $2', [
+        runId,
+        owner.userId,
+      ]);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.tools_allowlist).not.toContain('browser_download_public_csv');
+      expect(rows[0]!.tools_allowlist).not.toContain('browser_read_public_page');
+      expect(rows[0]!.tools_allowlist).not.toContain('workspace_read');
+      expect(rows[0]!.frozen_context.browserDownload).toBeUndefined();
+      expect(rows[0]!.frozen_context.browserDownloadBlock).toBeUndefined();
+      expect(botId).toBeTruthy();
+    } finally {
+      if (prevSocket === undefined) delete process.env.BROWSER_RUNNER_SOCKET;
+      else process.env.BROWSER_RUNNER_SOCKET = prevSocket;
+    }
   });
 
   test('P0-3 & P0-4: in-transaction revocation lock blocks writes with 401 and mid-stream revocation halts request-bound & server-owned SSE', async () => {

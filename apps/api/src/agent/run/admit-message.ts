@@ -185,14 +185,24 @@ function textOf(body: SendMessageBody): string {
 
 const QUOTED_SPAN_RE =
   /“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|《[^》\n]*》|"[^"\n]*"|'[^'\n]*'|`[^`\n]*`/gu;
-const NEGATED_REMINDER_RE =
-  /(?:不要|不用|不必|不需要|别|切勿|千万别|勿|无需|不再|不想|不能|不准|取消)[^\n。！？!?;；]{0,16}(?:提醒|闹钟|定时|叫我|通知我)|(?:don't|do\s+not|never|no\s+need\s+to|stop)\s+[^\n.!?;]{0,20}\b(?:remind|alarm|notify)\b/iu;
-const META_REMINDER_RE =
-  /(?:解释|说明|总结|摘要|概括|翻译|分析|评估|举例|引用|演示|测试|什么是|为什么|啥意思|什么意思)/u;
+// Negation or prohibition appearing BEFORE the reminder verb (e.g. "禁止在十分钟后提醒我喝水").
+const LEADING_NEGATION_RE =
+  /(?:不要|不用|不必|不需要|别|切勿|千万别|勿|无需|不再|不想|不能|不准|禁止|严禁|停止|取消|删掉|算了|免得)|(?:don't|do\s+not|never|no\s+need\s+to|stop|forbid|cancel)\b/iu;
+// Meta-verbs appearing BEFORE the reminder verb indicate analysis/quotation of a phrase,
+// whereas verbs appearing AFTER the reminder verb (e.g. "十分钟后提醒我总结这篇网页") are reminder content.
+const LEADING_META_RE =
+  /(?:解释|说明|总结|摘要|概括|翻译|分析|评估|举例|引用|演示|测试|什么是|为什么|啥意思|什么意思|写着|提到|原文)/u;
+// Trailing refusal or cancellation directed at the reminder action itself
+// (e.g. "十分钟后提醒我这件事就不必了", "明天提醒我算了").
+const TRAILING_REFUSAL_RE =
+  /(?:(?:(?:这|那)?(?:件事|事|个提醒|条提醒|提醒|安排))?(?:就|先|还是|都|也)?(?:不必|不用|不需要|不要|算了|免了|作罢|别设|不设|停掉|放弃)(?:了|吧|啦)?|(?:(?:这|那)?(?:件事|事|个提醒|条提醒|提醒|安排))(?:就|先|还是|都|也)?取消(?:了|吧|啦)?)\s*$/u;
+const TRAILING_META_RE = /(?:是什么|什么|啥)意思(?:啊|呢|吗)?\s*$/u;
 
 /**
  * Strict positive reminder intent check used when untrusted webpage context is attached.
- * Excludes quoted spans, negated directives, and meta-questions asking only to explain or summarize.
+ * Splits each clause at the reminder directive verb so leading prohibitions/meta-verbs and
+ * trailing refusals are rejected, while legitimate reminder subjects (such as "总结这篇网页")
+ * after the directive remain allowed.
  */
 export function hasExplicitPositiveReminderDirective(text: string): boolean {
   const withoutBlockquotes = text
@@ -204,13 +214,68 @@ export function hasExplicitPositiveReminderDirective(text: string): boolean {
     .split(/[。！？!?;；\n,，]+/u)
     .map((part) => part.trim())
     .filter(Boolean);
-  return clauses.some(
-    (clause) =>
-      findReminderDirective(clause) >= 0 &&
-      !NEGATED_REMINDER_RE.test(clause) &&
-      !META_REMINDER_RE.test(clause) &&
-      !CANCEL_INTENT.test(clause),
-  );
+  return clauses.some((clause) => {
+    const directiveIndex = findReminderDirective(clause);
+    if (directiveIndex < 0) return false;
+    const prefix = clause.slice(0, directiveIndex);
+    const rest = clause.slice(directiveIndex);
+    if (LEADING_NEGATION_RE.test(prefix) || LEADING_META_RE.test(prefix)) return false;
+    if (TRAILING_REFUSAL_RE.test(rest) || TRAILING_META_RE.test(rest)) return false;
+    if (/别再提醒/u.test(clause)) return false;
+    return true;
+  });
+}
+
+// Default-deny minimal tool whitelist for browser-extension-originated runs.
+// Applied as a final pass after all tool-selection branches so neither workspace tools,
+// private connectors, interactive browser/download grants, nor future branches can bypass it.
+export const EXTENSION_MINIMAL_TOOL_ALLOWLIST: ReadonlySet<string> = new Set<string>([
+  'get_user_prefs',
+  'set_user_timezone',
+  'create_reminder',
+  'cancel_reminder',
+  'propose_task',
+  'request_cancel_task',
+  'list_tasks',
+  'get_task',
+  'list_followups',
+  'read_brief_cards',
+  'read_run_observation',
+  ...R3_MEMORY_TOOL_IDS,
+  R3_MEMORY_SOURCE_TOOL_ID,
+  'learn_docs_search',
+  'browser_search_public_web',
+  'browser_research_public_web',
+]);
+
+export const PAGE_CONTEXT_SAFE_TOOL_IDS: ReadonlySet<string> = new Set<string>([
+  'list_tasks',
+  'get_task',
+  'read_brief_cards',
+  'get_user_prefs',
+  'read_run_observation',
+]);
+
+export function narrowExtensionAllowlist(
+  allowlist: readonly string[],
+  options: {
+    fromExtension: boolean;
+    hasPageContext: boolean;
+    explicitReminderIntent: boolean;
+  },
+): string[] {
+  let next = [...allowlist];
+  if (options.fromExtension) {
+    next = next.filter((tool) => EXTENSION_MINIMAL_TOOL_ALLOWLIST.has(tool));
+  }
+  if (options.hasPageContext) {
+    next = next.filter(
+      (tool) =>
+        PAGE_CONTEXT_SAFE_TOOL_IDS.has(tool) ||
+        (options.explicitReminderIntent && tool === 'create_reminder'),
+    );
+  }
+  return next;
 }
 
 // Runs before any SSE byte is written, so validation/idempotency failures can
@@ -624,37 +689,17 @@ export async function startConversationRun(
           ...(feishuDocx ? ['feishu_docx_read'] : []),
         ];
       }
-      if (fromExtension) {
-        // Extension-originated conversations remain within the minimal extension contract
-        // and never inherit workspace, office connector, or interactive browser tool authority.
-        const extensionDisallowedTools = new Set<string>([
-          ...DELEGATION_WORKSPACE_READ_TOOL_IDS,
-          ...DELEGATION_WORKSPACE_WRITE_TOOL_IDS,
-          ...DELEGATION_WORKSPACE_CREATE_TOOL_IDS,
-          'feishu_docx_read',
-          'register_followup',
-          'browser_use',
-          'browser_download_public_csv',
-        ]);
-        allowlist = allowlist.filter((tool) => !extensionDisallowedTools.has(tool));
-      }
-      if (input.page_context) {
-        // Untrusted webpage text must never trigger silent memory writes, preference
-        // changes, workspace edits, cancellations, or approvals. Allow create_reminder
-        // only when the user's own positive, non-quoted instruction requests a reminder
-        // or explicitly continues a real reminder clarification.
-        const explicitReminderIntent =
-          hasExplicitPositiveReminderDirective(text) ||
-          (Boolean(input.clarification_of_run_id) && reminderDate.source.kind === 'clarification');
-        const pageSafeTools: Partial<Record<string, true>> = {
-          list_tasks: true,
-          get_task: true,
-          read_brief_cards: true,
-          get_user_prefs: true,
-          read_run_observation: true,
-          ...(explicitReminderIntent ? { create_reminder: true } : {}),
-        };
-        allowlist = allowlist.filter((tool) => pageSafeTools[tool] === true);
+      const explicitReminderIntent = Boolean(
+        input.page_context &&
+        (hasExplicitPositiveReminderDirective(text) ||
+          (Boolean(input.clarification_of_run_id) && reminderDate.source.kind === 'clarification')),
+      );
+      if (fromExtension || input.page_context) {
+        allowlist = narrowExtensionAllowlist(allowlist, {
+          fromExtension,
+          hasPageContext: Boolean(input.page_context),
+          explicitReminderIntent,
+        });
       }
       if (
         delegation &&
@@ -689,6 +734,8 @@ export async function startConversationRun(
       const useR3Context = execution === 'harness' && !!ownership;
       const browserUse = input.browser_use;
       if (browserUse) {
+        if (fromExtension)
+          throw forbidden('interactive browser permission is not enabled for browser extension');
         if (!useR3Context) throw unavailable();
         if (!allowedTools.has('browser_use'))
           throw forbidden('interactive browser permission is not enabled for this Bot');
@@ -718,6 +765,7 @@ export async function startConversationRun(
         delegation &&
         !browserLinks(text).next().done;
       const downloadRequested =
+        !fromExtension &&
         useR3Context &&
         delegation &&
         !browserUse &&
@@ -747,6 +795,7 @@ export async function startConversationRun(
       const browserDownload = browserDownloadBlock ? null : downloadArgs;
       if (downloadRequested) allowlist = browserDownload ? ['browser_download_public_csv'] : [];
       const browserRead =
+        !fromExtension &&
         hasBrowserLink &&
         !downloadRequested &&
         !feishuDocx &&
@@ -787,6 +836,15 @@ export async function startConversationRun(
         ];
       // Untrusted interactive pages cannot drive other Bot capabilities in this Run.
       if (browserUse) allowlist = ['browser_use'];
+      // Final authoritative narrowing pass after all tool-selection branches so neither
+      // browser download/read/use grants nor future branches can bypass extension or page_context bounds.
+      if (fromExtension || input.page_context) {
+        allowlist = narrowExtensionAllowlist(allowlist, {
+          fromExtension,
+          hasPageContext: Boolean(input.page_context),
+          explicitReminderIntent,
+        });
+      }
       const configuredModel = bot.config.model_selection;
       const selected =
         execution === 'harness'
