@@ -30,8 +30,8 @@ const PAIRING_STEPS = [
   },
   {
     step: '2',
-    title: '生成一次性令牌',
-    detail: '在下方为这台浏览器命名，签发仅展示一次的受限配对令牌。',
+    title: '生成配对令牌',
+    detail: '在下方为这台浏览器命名并签发配对令牌（明文仅展示一次，持续有效至吊销）。',
   },
   {
     step: '3',
@@ -45,6 +45,7 @@ export function ExtensionPairingPanel() {
   const listSeqRef = useRef(0);
   const listAbortRef = useRef<AbortController | null>(null);
   const [items, setItems] = useState<ExtensionTokenView[] | null>(null);
+  const [listComplete, setListComplete] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [name, setName] = useState('');
@@ -66,6 +67,7 @@ export function ExtensionPairingPanel() {
       const next = await listExtensionTokens(controller.signal);
       if (controller.signal.aborted || seq !== listSeqRef.current) return;
       setItems(next);
+      setListComplete(true);
     } catch (error) {
       if (controller.signal.aborted || seq !== listSeqRef.current) return;
       setLoadError(extensionTokenError(error));
@@ -226,7 +228,7 @@ export function ExtensionPairingPanel() {
               value={name}
               onChange={(event) => setName(event.target.value)}
               placeholder="例如：公司 Edge 侧栏"
-              className="along-control h-11 w-full rounded-2xl border border-transparent bg-muted px-4 text-sm text-foreground placeholder:text-muted-foreground focus-visible:border-foreground/30 focus-visible:bg-surface focus-visible:outline-none"
+              className="along-control h-11 w-full rounded-2xl border border-transparent bg-muted px-4 text-sm text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:bg-surface focus-visible:outline-2 focus-visible:outline-ring"
             />
           </div>
           <Button
@@ -297,7 +299,8 @@ export function ExtensionPairingPanel() {
         <div className="flex items-start gap-2.5 rounded-xl bg-muted/40 px-3.5 py-2.5 text-muted-foreground">
           <ShieldCheck className="mt-0.5 size-4 shrink-0 text-brand-ink" aria-hidden="true" />
           <p className="text-xs/5">
-            配对令牌仅允许在侧栏发起对话、按需附带当前页、保存个人记忆和预填常事草稿，无权执行审批确认、账户管理或直接启用常事，随时可在此一键吊销。
+            配对令牌可在侧栏读取你的个人 Bot
+            与已有对话、发起新对话、按需附带当前页、保存个人记忆与预填常事草稿；无权执行审批确认、账户管理或直接启用常事，并持续有效至你在此一键吊销或账户凭据失效。
           </p>
         </div>
       </div>
@@ -306,7 +309,7 @@ export function ExtensionPairingPanel() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <h3 className="type-title-sm text-foreground">已配对的扩展</h3>
-            {items !== null && (
+            {listComplete && items !== null && (
               <span className="type-label-sm rounded-full bg-muted px-2.5 py-0.5 text-muted-foreground">
                 有效 {activeCount}
               </span>

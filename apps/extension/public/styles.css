@@ -163,6 +163,12 @@ body,
     border-color 120ms ease;
 }
 
+.input::placeholder,
+.textarea::placeholder {
+  color: var(--fg-muted);
+  opacity: 1;
+}
+
 .select:focus-visible,
 .input:focus-visible,
 .textarea:focus-visible {
