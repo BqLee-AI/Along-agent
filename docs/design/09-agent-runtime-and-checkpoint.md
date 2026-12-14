@@ -74,6 +74,7 @@ attempt: running → done | failed | fenced_out
 - 写者采用 `attempt → Run → invocation` 锁序，锁内验证最新 attempt、预期状态与引用。cancel 遇到 resume 改变当前 attempt 时重新定位，不重做工具效果。
 - finish 将已接受助手 delta 合并的消息、唯一终态 checkpoint、attempt 与 Run 同事务提交；错误全回滚。没有助手输出的结构化失败只存终态事件，不由 TS 合成助手回合。保留已接受工具事实，未完成/unknown/failed 或未决批准不能伪装 done。
 - cancel 先原子提交 cancelled、撤销执行资格和唯一取消事件，再通知/终止进程并 abort 模型 HTTP。工具先提交则事实保留，取消先提交则拒绝新动作。Run 取消不撤销独立按钮确认已建任务，也不篡改批准决定。
+- [Proposed · #309] 进行中 Run 的取消与账户停用中断优先经进程内 `AbortController` 立即生效，并通过轻量 PG `LISTEN/NOTIFY` 控制通道同步到其他可能存在的进程，替代每秒一次的 `lockRun + isActiveOwner` 事务轮询；孤儿 Run 兜底扫描降频至 30s。
 - 模型/pipe 等待不持 DB 事务。进程/协议失败脱敏为 `HARNESS_EXITED/HARNESS_PROTOCOL_ERROR`，不得覆盖已经提交的取消、挂起或终态。
 
 ## 5. ToolGateway 交互（Required）
@@ -105,6 +106,8 @@ attempt: running → done | failed | fenced_out
 ## 8. 流投影（SSE，Required；WS 延后）
 
 - 在线消息与显式 resume 使用既有 SSE 版本/schema，事件落库再投影；持久 assistant 与终态原子一致。合法长回答按每帧最多4000个 UTF-16 code units 分块，不拆开代理对；拼接保持原文本，不扩大七词 schema。
+- [Proposed · #309] 为消除逐字写放大与 500ms 轮询延迟，`message.delta` 在线阶段经进程内 `RunEventHub` 实时广播并维护进行中 Run 的内存文本累积缓存，不再逐分片开事务写 `run_checkpoints`；结构性里程碑（`thread.started`、工具调用与审批挂起、完整聚合回答、终态事件）仍原子落盘 `run_checkpoints` 以保障历史回看与只读恢复一致。断线带 `after_seq` 重连进行中 Run 时，先读已落盘事件再衔接内存未落盘的聚合增量进入实时流。
+- [Proposed · #309] 涉及 `account_memory` 或 `feishu_docx` 的私有输出在 Run 首次可见输出前完成 Run 级披露资格核验与登记，不再逐分片读写待披露表；SSE 建连时完成完整主体与会话鉴权，账户停用、会话撤销或扩展 Token 吊销提交后经内存信号与 PG `LISTEN/NOTIFY` 立即断流，替代逐事件独立 PG 行锁事务。
 - `event_seq` 是不透明全局游标。内部快照造成间隙合法；同 conversation 对外追加序列化分配和提交，避免小游标晚提交被 GET 永久漏读。游标锁采用与外键 KEY SHARE 兼容的 NO KEY UPDATE，避免并发终态消息写者升级锁死锁。
 - WS/ws-ticket、Web Push 和其他推送按各自阶段推进。
 

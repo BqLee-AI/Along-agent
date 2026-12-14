@@ -25,6 +25,8 @@ Observed / Required / Proposed / Deferred 同 01。
 
 HTTP 入口保留原生连接以读取可信 peer、限制未结束上传和控制连接收尾。Elysia 以真实方法和 URL 匹配端点，经准入检查后按需读取 body，产生 JSON 或 SSE `Response`；业务用例不依赖框架 Context。已持久化事件的订阅通过有界流桥接到原生响应，写入发生背压时在授权事务之外等待；客户端断开取消订阅流。流头建立后的错误不能再改写为 JSON，server-owned Run 的执行所有权独立于订阅连接。
 
+- [Proposed · #309] API 运行在 Bun 上时，Elysia 直接挂载至 Bun 原生 `Bun.serve` / `app.listen()`（保留 TLS、可信 peer 识别、128 KiB 请求体上限与超限提前关闭合同，不改变任何业务控制器或 Eden 客户端类型），移除外层 `node:http` 与 `http/transport/` 的 `IncomingMessage/ServerResponse` 手工转换壳。Web 端除需服务端注入 `ALONG_LOCAL_MODEL_PROXY_TOKEN` 的本地配置写路由保留服务端代理外，其余常规 API 与 SSE 经直连/重写通道转发，消除 Node `ReadableStream` 二次拷贝。
+
 ### 1.1 JSON 请求体边界（Required · #43）
 
 - HTTP入口唯一拥有请求体收集与连接收尾。批准、对话、任务POST先复用既有actor与适用的CSRF请求头门禁，再收集body；模块仍使用同一actor执行owner/业务授权，不新增身份体系。未知路由不解析或无界drain上传。
@@ -67,6 +69,7 @@ HTTP 入口保留原生连接以读取可信 peer、限制未结束上传和控�
 
 - `POST /conversations/messages` 响应 `text/event-stream`；每行 `data: {protocol_version, seq, type, payload, request_id}`，`type` 即 09 AgentEvent 词汇（zod 版本化，`packages/stream-protocol`）。
 - `Last-Event-ID`：客户端断线重连带 `seq`，服务端经 `GET /conversations/{id}?after_seq=` 补全（REST 恢复，Required）；SSE 本身不做消息可靠投递。
+- [Proposed · #309] 活跃 Run 的实时 `message.delta` 由进程内 `RunEventHub` 实时推送，不再通过 500ms 数据库轮询或逐事件行锁事务转发；断线带 `after_seq` 订阅进行中 Run 时，先补齐已落盘里程碑事件，再衔接内存聚合增量继续实时流。账户停用、会话撤销与扩展 Token 吊销经进程内信号与 PG `LISTEN/NOTIFY` 立即断开活跃流。
 - AG-UI 对照（Proposed→Required）：事件名开工前对照 `thread-stream.schema.json`（AF§7）；对照结论写入 `stream-protocol/README`（对照前本条为 Proposed）。
 - [Required] 时间错误依安全 spec Scenario 1.2 终结为 `thread.failed`，不是成功澄清。缺信息/模糊表达仍可 `message.delta + thread.completed`，但不创建 approval。
 - [Required · #30] 已建立 SSE 外层 HTTP200 不变；时间失败的 `payload.error={code,message,http_status,details?}` 用符号码及422/503语义。每 run 仅一个终结（completed/failed/cancelled 互斥），错误解释 delta 不替代失败，恢复重放相同失败事件；结构化两候选形状及 Web first/second 新键重提议见 design/05 §9.1/§9.2、conversations §4。
