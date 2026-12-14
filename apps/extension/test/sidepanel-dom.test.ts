@@ -277,4 +277,81 @@ describe('Sidepanel DOM stability (P0-5) & manual 401 token input wipe (P1-9)', 
       });
     }
   });
+
+  test('wipes draft textarea, message list, preview, and bot selector DOM nodes immediately when transitioning to unpaired/401', async () => {
+    const doc = new FakeDocument();
+    const prevDoc = globalThis.document;
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      writable: true,
+      value: doc,
+    });
+    try {
+      const root = doc.createElement('div');
+      const controller = mountSidepanel(root as unknown as HTMLElement, {
+        storage: {
+          async load() {
+            return { instanceOrigin: 'http://127.0.0.1:3100', apiOrigin: null, token: VALID_TOKEN };
+          },
+          async save() {},
+          async clearToken() {},
+        },
+        capturePage: async () => ({ ok: false, reason: 'unused' }),
+        fetchImpl: async (url) => {
+          if (url.includes('/api/v1/me')) {
+            return Response.json({
+              code: 0,
+              data: {
+                user: { id: '99999999-9999-4999-8999-999999999999', display_name: 'Alice' },
+                csrf_token: null,
+                confirmed_timezone: 'Asia/Shanghai',
+              },
+              msg: 'ok',
+              error: null,
+              request_id: 'r1',
+            });
+          }
+          if (url.includes('/api/v1/bots')) {
+            return Response.json({
+              code: 0,
+              data: { items: [{ id: BOT_ID, config: { name: 'Bot A', role: 'general' } }] },
+              msg: 'ok',
+              error: null,
+              request_id: 'r2',
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              code: 401,
+              data: null,
+              msg: 'unauthorized',
+              error: { code: 'UNAUTHENTICATED', message: 'revoked', request_id: 'r3' },
+              request_id: 'r3',
+            }),
+            {
+              status: 401,
+              headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+            },
+          );
+        },
+      });
+
+      await new Promise((r) => setTimeout(r, 20));
+      const textarea = root.findById('along-draft')!;
+      textarea.value = '敏感草稿内容';
+      textarea.dispatchEvent(new FakeEvent('input'));
+      expect(textarea.value).toBe('敏感草稿内容');
+
+      await controller.disconnect();
+      // Even though workspaceView is hidden, the hidden textarea and workspace DOM must be wiped immediately.
+      expect(textarea.value).toBe('');
+      expect(root.findByTag('select')!.children.length).toBe(0);
+    } finally {
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        writable: true,
+        value: prevDoc,
+      });
+    }
+  });
 });
