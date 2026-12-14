@@ -1,9 +1,10 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   emailConnectorApi,
   emailConnectorError,
+  isEmailSessionChanged,
   type EmailConnectionView,
   type EmailDiscoveredFolder,
   type EmailTlsMode,
@@ -22,6 +23,10 @@ export interface EmailCreateFormState {
   maxMessagesPerRead: number;
 }
 
+export interface EditFolderOption extends EmailDiscoveredFolder {
+  unavailable?: boolean;
+}
+
 export interface EmailEditFormState {
   id: string;
   revision: string;
@@ -33,7 +38,7 @@ export interface EmailEditFormState {
   credentialAction: 'keep' | 'replace';
   password: string;
   selectedFolders: string[];
-  discoveredFolders: EmailDiscoveredFolder[];
+  discoveredFolders: EditFolderOption[];
   lookbackDays: number;
   maxMessagesPerRead: number;
 }
@@ -49,6 +54,13 @@ const DEFAULT_CREATE: EmailCreateFormState = {
   maxMessagesPerRead: 20,
 };
 
+function normalizeEmailIdentity(raw: string): string {
+  const trimmed = raw.trim();
+  const at = trimmed.lastIndexOf('@');
+  if (at <= 0 || at === trimmed.length - 1) return trimmed;
+  return `${trimmed.slice(0, at)}@${trimmed.slice(at + 1).toLowerCase()}`;
+}
+
 export function useEmailConnector() {
   const [ownerId, setOwnerId] = useState<string | null>(null);
   const [items, setItems] = useState<EmailConnectionView[] | null>(null);
@@ -56,58 +68,96 @@ export function useEmailConnector() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Create workflow state
   const [createForm, setCreateForm] = useState<EmailCreateFormState>(DEFAULT_CREATE);
   const [probedFolders, setProbedFolders] = useState<EmailDiscoveredFolder[] | null>(null);
   const [selectedCreateFolders, setSelectedCreateFolders] = useState<string[]>([]);
   const [addingAnother, setAddingAnother] = useState(false);
 
-  // Edit & disconnect state
   const [editing, setEditing] = useState<EmailEditFormState | null>(null);
   const [confirmDisconnectId, setConfirmDisconnectId] = useState<string | null>(null);
 
-  const load = useCallback(async (signal?: AbortSignal) => {
-    setPending('load');
-    setError(null);
-    try {
-      const data = await emailConnectorApi.list(signal);
-      setOwnerId(data.ownerId);
-      setItems(data.items);
-    } catch (err) {
-      if (signal?.aborted) return;
-      setError(emailConnectorError(err, '暂时无法查看个人邮箱连接状态。'));
-    } finally {
-      if (!signal?.aborted) setPending(null);
-    }
+  const probeAbortRef = useRef<AbortController | null>(null);
+
+  const abortActiveProbe = useCallback(() => {
+    probeAbortRef.current?.abort();
+    probeAbortRef.current = null;
   }, []);
+
+  /** Clear all in-memory secret inputs & cancel any in-flight probe (pagehide / session switch). */
+  const clearSecrets = useCallback(() => {
+    abortActiveProbe();
+    setCreateForm((prev) => ({ ...prev, password: '' }));
+    setProbedFolders(null);
+    setSelectedCreateFolders([]);
+    setEditing((prev) => (prev ? { ...prev, password: '' } : prev));
+  }, [abortActiveProbe]);
+
+  const handleSessionResetIfNeeded = useCallback(
+    (err: unknown) => {
+      if (isEmailSessionChanged(err)) {
+        abortActiveProbe();
+        setCreateForm(DEFAULT_CREATE);
+        setProbedFolders(null);
+        setSelectedCreateFolders([]);
+        setEditing(null);
+        setConfirmDisconnectId(null);
+      }
+    },
+    [abortActiveProbe],
+  );
+
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      setPending('load');
+      setError(null);
+      try {
+        const data = await emailConnectorApi.list(signal);
+        setOwnerId(data.ownerId);
+        setItems(data.items);
+      } catch (err) {
+        if (signal?.aborted) return;
+        handleSessionResetIfNeeded(err);
+        setError(emailConnectorError(err, '暂时无法查看个人邮箱连接状态。'));
+      } finally {
+        if (!signal?.aborted) setPending(null);
+      }
+    },
+    [handleSessionResetIfNeeded],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
     void load(controller.signal);
-    return () => controller.abort();
-  }, [load]);
+    return () => {
+      controller.abort();
+      abortActiveProbe();
+    };
+  }, [load, abortActiveProbe]);
 
   const updateCreateField = useCallback(
     <K extends keyof EmailCreateFormState>(key: K, value: EmailCreateFormState[K]) => {
       setError(null);
       setNotice(null);
-      setCreateForm((prev) => ({ ...prev, [key]: value }));
-      if (
-        key === 'emailAddress' ||
-        key === 'imapHost' ||
-        key === 'imapPort' ||
-        key === 'tlsMode' ||
-        key === 'password'
-      ) {
+      const isTargetChange = key === 'imapHost' || key === 'imapPort' || key === 'tlsMode';
+      const isAuthField = key === 'emailAddress' || key === 'password' || isTargetChange;
+      if (isAuthField) {
+        abortActiveProbe();
         setProbedFolders(null);
         setSelectedCreateFolders([]);
       }
+      setCreateForm((prev) => ({
+        ...prev,
+        [key]: value,
+        // Changing IMAP host/port/TLS clears any previously typed secret so it cannot be forwarded.
+        ...(isTargetChange ? { password: '' } : {}),
+      }));
     },
-    [],
+    [abortActiveProbe],
   );
 
   const applyPreset = useCallback(
     (preset: { imapHost: string; imapPort: number; tlsMode: EmailTlsMode }) => {
+      abortActiveProbe();
       setError(null);
       setNotice(null);
       setCreateForm((prev) => ({
@@ -115,20 +165,34 @@ export function useEmailConnector() {
         imapHost: preset.imapHost,
         imapPort: preset.imapPort,
         tlsMode: preset.tlsMode,
+        password: '',
       }));
       setProbedFolders(null);
       setSelectedCreateFolders([]);
     },
-    [],
+    [abortActiveProbe],
   );
+
+  const cancelAddAnother = useCallback(() => {
+    abortActiveProbe();
+    setCreateForm(DEFAULT_CREATE);
+    setProbedFolders(null);
+    setSelectedCreateFolders([]);
+    setAddingAnother(false);
+    setError(null);
+    setNotice(null);
+  }, [abortActiveProbe]);
 
   const probeNew = useCallback(async () => {
     if (!ownerId) return;
+    abortActiveProbe();
+    const controller = new AbortController();
+    probeAbortRef.current = controller;
     setPending('probe');
     setError(null);
     setNotice(null);
     try {
-      const csrf = await emailConnectorApi.csrfForOwner(ownerId);
+      const csrf = await emailConnectorApi.csrfForOwner(ownerId, controller.signal);
       const { folders } = await emailConnectorApi.probeCredentials(
         {
           emailAddress: createForm.emailAddress,
@@ -138,7 +202,9 @@ export function useEmailConnector() {
           password: createForm.password,
         },
         csrf,
+        controller.signal,
       );
+      if (controller.signal.aborted) return;
       setProbedFolders(folders);
       const selectable = folders.filter((f) => f.selectable);
       const defaultInbox = selectable.find((f) => f.name.toUpperCase() === 'INBOX');
@@ -149,13 +215,18 @@ export function useEmailConnector() {
         `连接探测成功，已发现 ${selectable.length} 个可只读打开的文件夹。请确认允许读取的范围。`,
       );
     } catch (err) {
+      if (controller.signal.aborted) return;
+      handleSessionResetIfNeeded(err);
       setProbedFolders(null);
       setSelectedCreateFolders([]);
       setError(emailConnectorError(err, '连接探测失败，请检查配置后重试。'));
     } finally {
-      setPending(null);
+      if (probeAbortRef.current === controller) {
+        probeAbortRef.current = null;
+        setPending(null);
+      }
     }
-  }, [ownerId, createForm]);
+  }, [ownerId, createForm, abortActiveProbe, handleSessionResetIfNeeded]);
 
   const toggleCreateFolder = useCallback((folderName: string) => {
     setSelectedCreateFolders((prev) =>
@@ -201,45 +272,73 @@ export function useEmailConnector() {
       setAddingAnother(false);
       setNotice('个人邮箱只读连接与文件夹范围已保存。');
     } catch (err) {
+      handleSessionResetIfNeeded(err);
       setError(emailConnectorError(err, '保存个人邮箱连接失败。'));
     } finally {
       setPending(null);
     }
-  }, [ownerId, probedFolders, selectedCreateFolders, createForm]);
+  }, [ownerId, probedFolders, selectedCreateFolders, createForm, handleSessionResetIfNeeded]);
 
-  const startEdit = useCallback((conn: EmailConnectionView) => {
+  const startEdit = useCallback(
+    (conn: EmailConnectionView) => {
+      abortActiveProbe();
+      setError(null);
+      setNotice(null);
+      setConfirmDisconnectId(null);
+      setEditing({
+        id: conn.id,
+        revision: conn.revision,
+        label: conn.label,
+        emailAddress: conn.emailAddress,
+        imapHost: conn.imapHost,
+        imapPort: conn.imapPort,
+        tlsMode: conn.tlsMode,
+        credentialAction: 'keep',
+        password: '',
+        selectedFolders: conn.folders.map((f) => f.name),
+        discoveredFolders: conn.folders.map((f) => ({
+          name: f.name,
+          displayName: f.displayName,
+          delimiter: null,
+          selectable: true,
+        })),
+        lookbackDays: conn.lookbackDays,
+        maxMessagesPerRead: conn.maxMessagesPerRead,
+      });
+    },
+    [abortActiveProbe],
+  );
+
+  const cancelEdit = useCallback(() => {
+    abortActiveProbe();
+    setEditing(null);
     setError(null);
     setNotice(null);
-    setConfirmDisconnectId(null);
-    setEditing({
-      id: conn.id,
-      revision: conn.revision,
-      label: conn.label,
-      emailAddress: conn.emailAddress,
-      imapHost: conn.imapHost,
-      imapPort: conn.imapPort,
-      tlsMode: conn.tlsMode,
-      credentialAction: 'keep',
-      password: '',
-      selectedFolders: conn.folders.map((f) => f.name),
-      discoveredFolders: conn.folders.map((f) => ({
-        name: f.name,
-        displayName: f.displayName,
-        delimiter: null,
-        selectable: true,
-      })),
-      lookbackDays: conn.lookbackDays,
-      maxMessagesPerRead: conn.maxMessagesPerRead,
-    });
-  }, []);
+  }, [abortActiveProbe]);
+
+  const updateEditTargetField = useCallback(
+    (
+      patch: Partial<
+        Pick<EmailEditFormState, 'emailAddress' | 'imapHost' | 'imapPort' | 'tlsMode'>
+      >,
+    ) => {
+      abortActiveProbe();
+      setError(null);
+      setEditing((prev) => (prev ? { ...prev, ...patch, password: '' } : prev));
+    },
+    [abortActiveProbe],
+  );
 
   const refreshEditFolders = useCallback(async () => {
     if (!ownerId || !editing) return;
+    abortActiveProbe();
+    const controller = new AbortController();
+    probeAbortRef.current = controller;
     setPending('probe');
     setError(null);
     setNotice(null);
     try {
-      const csrf = await emailConnectorApi.csrfForOwner(ownerId);
+      const csrf = await emailConnectorApi.csrfForOwner(ownerId, controller.signal);
       const { folders } =
         editing.credentialAction === 'replace' && editing.password
           ? await emailConnectorApi.probeCredentials(
@@ -251,16 +350,47 @@ export function useEmailConnector() {
                 password: editing.password,
               },
               csrf,
+              controller.signal,
             )
-          : await emailConnectorApi.probeSaved(editing.id, editing.revision, csrf);
-      setEditing((prev) => (prev ? { ...prev, discoveredFolders: folders } : prev));
+          : await emailConnectorApi.probeSaved(
+              editing.id,
+              editing.revision,
+              csrf,
+              controller.signal,
+            );
+      if (controller.signal.aborted) return;
+      // Merge previously authorized/selected folders that disappeared remotely so
+      // they remain visible (marked unavailable) and can be explicitly unchecked (P1-4).
+      setEditing((prev) => {
+        if (!prev) return prev;
+        const remoteSelectable = new Set(folders.filter((f) => f.selectable).map((f) => f.name));
+        const previousDisplay = new Map(prev.discoveredFolders.map((f) => [f.name, f.displayName]));
+        const missingSelected: EditFolderOption[] = prev.selectedFolders
+          .filter((name) => !remoteSelectable.has(name))
+          .map((name) => ({
+            name,
+            displayName: previousDisplay.get(name) ?? name,
+            delimiter: null,
+            selectable: true,
+            unavailable: true,
+          }));
+        return {
+          ...prev,
+          discoveredFolders: [...folders, ...missingSelected],
+        };
+      });
       setNotice('已刷新邮箱文件夹列表。');
     } catch (err) {
+      if (controller.signal.aborted) return;
+      handleSessionResetIfNeeded(err);
       setError(emailConnectorError(err, '刷新文件夹列表失败。'));
     } finally {
-      setPending(null);
+      if (probeAbortRef.current === controller) {
+        probeAbortRef.current = null;
+        setPending(null);
+      }
     }
-  }, [ownerId, editing]);
+  }, [ownerId, editing, abortActiveProbe, handleSessionResetIfNeeded]);
 
   const saveEdit = useCallback(async () => {
     if (!ownerId || !editing) return;
@@ -271,7 +401,8 @@ export function useEmailConnector() {
     const original = items?.find((item) => item.id === editing.id);
     if (!original) return;
     const targetChanged =
-      editing.emailAddress.trim().toLowerCase() !== original.emailAddress.toLowerCase() ||
+      normalizeEmailIdentity(editing.emailAddress) !==
+        normalizeEmailIdentity(original.emailAddress) ||
       editing.imapHost.trim().toLowerCase() !== original.imapHost.toLowerCase() ||
       editing.imapPort !== original.imapPort ||
       editing.tlsMode !== original.tlsMode;
@@ -284,7 +415,11 @@ export function useEmailConnector() {
     setNotice(null);
     try {
       const csrf = await emailConnectorApi.csrfForOwner(ownerId);
-      const nameToDisplay = new Map(editing.discoveredFolders.map((f) => [f.name, f.displayName]));
+      const visibleSelectable = new Map(
+        editing.discoveredFolders.filter((f) => f.selectable).map((f) => [f.name, f.displayName]),
+      );
+      // Submit strictly the visible checked folders (never hidden stale entries).
+      const visibleChecked = editing.selectedFolders.filter((name) => visibleSelectable.has(name));
       const updated = await emailConnectorApi.update(
         editing.id,
         {
@@ -298,9 +433,9 @@ export function useEmailConnector() {
             editing.credentialAction === 'replace'
               ? { action: 'replace', password: editing.password }
               : { action: 'keep' },
-          folders: editing.selectedFolders.map((name) => ({
+          folders: visibleChecked.map((name) => ({
             name,
-            displayName: nameToDisplay.get(name) ?? name,
+            displayName: visibleSelectable.get(name) ?? name,
           })),
           lookbackDays: editing.lookbackDays,
           maxMessagesPerRead: editing.maxMessagesPerRead,
@@ -311,11 +446,12 @@ export function useEmailConnector() {
       setEditing(null);
       setNotice('个人邮箱只读范围与设置已更新。');
     } catch (err) {
+      handleSessionResetIfNeeded(err);
       setError(emailConnectorError(err, '更新个人邮箱设置失败。'));
     } finally {
       setPending(null);
     }
-  }, [ownerId, editing, items]);
+  }, [ownerId, editing, items, handleSessionResetIfNeeded]);
 
   const disconnect = useCallback(
     async (conn: EmailConnectionView) => {
@@ -331,12 +467,13 @@ export function useEmailConnector() {
         if (editing?.id === conn.id) setEditing(null);
         setNotice('已断开该个人邮箱连接并撤销授权。相关常事与历史草稿已停止访问。');
       } catch (err) {
+        handleSessionResetIfNeeded(err);
         setError(emailConnectorError(err, '断开个人邮箱连接失败。'));
       } finally {
         setPending(null);
       }
     },
-    [ownerId, editing],
+    [ownerId, editing, handleSessionResetIfNeeded],
   );
 
   return {
@@ -349,10 +486,14 @@ export function useEmailConnector() {
     selectedCreateFolders,
     addingAnother,
     setAddingAnother,
+    cancelAddAnother,
     editing,
     setEditing,
+    cancelEdit,
+    updateEditTargetField,
     confirmDisconnectId,
     setConfirmDisconnectId,
+    clearSecrets,
     load,
     updateCreateField,
     applyPreset,

@@ -10,13 +10,24 @@ export interface EmailCredentialBinding {
   tlsMode: EmailTlsMode;
 }
 
+/**
+ * Preserve the local-part case before `@` (RFC 5321 / IMAP LOGIN identity) while
+ * canonicalizing only the DNS domain part after the last `@` to lowercase.
+ */
+export function normalizeEmailAddressIdentity(raw: string): string {
+  const trimmed = raw.trim();
+  const at = trimmed.lastIndexOf('@');
+  if (at <= 0 || at === trimmed.length - 1) return trimmed;
+  return `${trimmed.slice(0, at)}@${trimmed.slice(at + 1).toLowerCase()}`;
+}
+
 // Bind ciphertext AAD to owner, connection ID, and exact connection target so
 // stored credentials cannot be silently decrypted for a different host/account.
 function bindingContext(binding: EmailCredentialBinding): string {
   return JSON.stringify([
     'email-imap/1',
     binding.connectionId,
-    binding.emailAddress.trim().toLowerCase(),
+    normalizeEmailAddressIdentity(binding.emailAddress),
     binding.imapHost.trim().toLowerCase(),
     binding.imapPort,
     binding.tlsMode,

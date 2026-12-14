@@ -23,6 +23,9 @@ export type StandingEmailSource = {
   folderName: string;
   displayName: string;
   emailAddress: string;
+  /** Frozen read bounds at standing-task confirmation; optional for pre-freeze backward compatibility. */
+  lookbackDays?: number;
+  maxMessages?: number;
 };
 
 export type StandingEmailProof = {
@@ -38,7 +41,12 @@ export type StandingEmailProof = {
 
 export type EmailSourceOption = StandingEmailChoice & { label: string };
 type ReadMaterial = { source: string; text: string };
-type StandingEmailRead = { material: ReadMaterial; proof: StandingEmailProof };
+type StandingEmailRead = {
+  material: ReadMaterial;
+  proof: StandingEmailProof;
+  fetchedCount: number;
+  effectiveMaxMessages: number;
+};
 type Guard = () => Promise<void>;
 
 export interface StandingEmailAccess {
@@ -57,6 +65,7 @@ export interface StandingEmailAccess {
     ownerId: string,
     source: StandingEmailSource,
     authorize: Guard,
+    options?: { maxMessagesRemaining?: number },
   ): Promise<StandingEmailRead>;
   verifyStandingSource(
     ownerId: string,
@@ -70,6 +79,7 @@ export interface StandingEmailAccess {
 interface ScopedFolderRow {
   folder_id: string;
   connection_id: string;
+  connection_revision: string;
   connection_grant_revision: string;
   folder_grant_revision: string;
   folder_name: string;
@@ -87,6 +97,7 @@ interface ScopedFolderRow {
 const SCOPED_QUERY = `
   SELECT f.id AS folder_id,
          c.id AS connection_id,
+         c.revision AS connection_revision,
          c.grant_revision AS connection_grant_revision,
          f.grant_revision AS folder_grant_revision,
          f.folder_name,
@@ -134,9 +145,12 @@ function formatUntrustedEmailMaterial(
   ].join('\n');
 
   if (result.messages.length === 0) {
+    const emptyLine = result.truncatedByLimit
+      ? '该时间窗口内存在匹配邮件，但本连接本次运行读取封数配额已达上限，未再拉取新正文。'
+      : '该时间窗口内该文件夹没有邮件。';
     return {
       source: `个人邮箱：${source.emailAddress} · ${result.displayName}`,
-      text: `${header}\n\n该时间窗口内该文件夹没有邮件。`,
+      text: `${header}\n\n${emptyLine}`,
     };
   }
 
@@ -174,9 +188,38 @@ function matchesFrozenSource(
   );
 }
 
+function decryptRowTarget(ownerId: string, row: ScopedFolderRow): EmailConnectionTarget {
+  let password: string;
+  try {
+    password = openEmailCredential(
+      emailCredentialKey(),
+      {
+        ownerId,
+        connectionId: row.connection_id,
+        emailAddress: row.email_address,
+        imapHost: row.imap_host,
+        imapPort: row.imap_port,
+        tlsMode: row.tls_mode,
+      },
+      row.credential_ciphertext,
+    );
+  } catch {
+    throw notReady('无法解封个人邮箱凭据，请重新配置授权码。');
+  }
+  return {
+    providerKind: 'imap',
+    emailAddress: row.email_address,
+    imapHost: row.imap_host,
+    imapPort: row.imap_port,
+    tlsMode: row.tls_mode,
+    password,
+  };
+}
+
 export function createStandingEmailAccess(
   pool: Pool,
   provider: EmailReadProvider,
+  clock: () => Date = () => new Date(),
 ): StandingEmailAccess {
   async function queryScoped(
     client: Pick<PoolClient, 'query'>,
@@ -228,6 +271,8 @@ export function createStandingEmailAccess(
         folderName: row.folder_name,
         displayName: row.display_name,
         emailAddress: row.email_address,
+        lookbackDays: row.lookback_days,
+        maxMessages: row.max_messages_per_read,
       };
     },
 
@@ -235,68 +280,65 @@ export function createStandingEmailAccess(
       await requireFrozenGrant(client, ownerId, source);
     },
 
-    async readStandingSource(ownerId, source, authorize) {
-      // Pre-flight check before opening any IMAP socket.
-      await authorize();
+    async readStandingSource(ownerId, source, authorize, options) {
+      const assertExecutionPermitted = async () => {
+        await authorize();
+        await withTransaction(pool, async (client) => {
+          await requireFrozenGrant(client, ownerId, source);
+          if (await backgroundPauseGate.isBackgroundPaused(client, ownerId)) {
+            throw new BackgroundPausedError();
+          }
+        });
+      };
+
+      await assertExecutionPermitted();
       const loaded = await withTransaction(pool, async (client) => {
         const row = await requireFrozenGrant(client, ownerId, source);
-        // Defense-in-depth: also enforce account-level background pause at the email read boundary.
         if (await backgroundPauseGate.isBackgroundPaused(client, ownerId)) {
           throw new BackgroundPausedError();
         }
         return row;
       });
 
-      let password: string;
-      try {
-        password = openEmailCredential(
-          emailCredentialKey(),
-          {
-            ownerId,
-            connectionId: loaded.connection_id,
-            emailAddress: loaded.email_address,
-            imapHost: loaded.imap_host,
-            imapPort: loaded.imap_port,
-            tlsMode: loaded.tls_mode,
-          },
-          loaded.credential_ciphertext,
-        );
-      } catch {
-        throw notReady('无法解封个人邮箱凭据，请重新配置授权码。');
-      }
-
-      await authorize();
-
-      const target: EmailConnectionTarget = {
-        providerKind: 'imap',
-        emailAddress: loaded.email_address,
-        imapHost: loaded.imap_host,
-        imapPort: loaded.imap_port,
-        tlsMode: loaded.tls_mode,
-        password,
-      };
+      const target = decryptRowTarget(ownerId, loaded);
+      // Intersect frozen confirmation bounds with current connection bounds so raising
+      // connection limits never silently widens a prior delegation, and share remaining
+      // per-connection message budget across folders in the same standing run.
+      const effectiveLookback = Math.min(
+        source.lookbackDays ?? loaded.lookback_days,
+        loaded.lookback_days,
+      );
+      const effectiveMax = Math.min(
+        source.maxMessages ?? loaded.max_messages_per_read,
+        loaded.max_messages_per_read,
+      );
+      const budgetedMax =
+        options?.maxMessagesRemaining !== undefined
+          ? Math.max(0, Math.min(effectiveMax, options.maxMessagesRemaining))
+          : effectiveMax;
 
       let result: EmailFolderReadResult;
       try {
-        const { results } = await provider.readFolders(
-          target,
-          {
-            folders: [{ name: loaded.folder_name, displayName: loaded.display_name }],
-            lookbackDays: loaded.lookback_days,
-            maxMessages: loaded.max_messages_per_read,
-          },
-          AbortSignal.timeout(25_000),
-        );
+        const { results } = await provider.readFolders(target, {
+          folders: [{ name: loaded.folder_name, displayName: loaded.display_name }],
+          lookbackDays: effectiveLookback,
+          maxMessages: budgetedMax,
+          now: clock(),
+          signal: AbortSignal.timeout(25_000),
+          assertPermitted: assertExecutionPermitted,
+        });
         if (results.length !== 1) {
           throw new EmailProviderError('protocol', '邮箱文件夹读取结果不完整。');
         }
         result = results[0]!;
+        // Match exact connection `revision` so an older in-flight read cannot overwrite
+        // status after credentials/config were updated (P1-6).
         await pool
           .query(
             `UPDATE email_connections
              SET last_verified_at = clock_timestamp(), last_error_code = NULL
-             WHERE owner_id = $1 AND id = $2 AND grant_revision = $3 AND status = 'connected'`,
-            [ownerId, loaded.connection_id, loaded.connection_grant_revision],
+             WHERE owner_id = $1 AND id = $2 AND revision = $3 AND status = 'connected'`,
+            [ownerId, loaded.connection_id, loaded.connection_revision],
           )
           .catch(() => undefined);
       } catch (error) {
@@ -306,8 +348,8 @@ export function createStandingEmailAccess(
               .query(
                 `UPDATE email_connections
                  SET last_error_code = $4
-                 WHERE owner_id = $1 AND id = $2 AND grant_revision = $3 AND status = 'connected'`,
-                [ownerId, loaded.connection_id, loaded.connection_grant_revision, error.code],
+                 WHERE owner_id = $1 AND id = $2 AND revision = $3 AND status = 'connected'`,
+                [ownerId, loaded.connection_id, loaded.connection_revision, error.code],
               )
               .catch(() => undefined);
           }
@@ -319,16 +361,10 @@ export function createStandingEmailAccess(
       }
 
       // Post-read guard: catch in-flight pause or revocation before handing material to model.
-      await authorize();
-      await withTransaction(pool, (client) => requireFrozenGrant(client, ownerId, source));
+      await assertExecutionPermitted();
 
       return {
-        material: formatUntrustedEmailMaterial(
-          source,
-          result,
-          loaded.lookback_days,
-          loaded.max_messages_per_read,
-        ),
+        material: formatUntrustedEmailMaterial(source, result, effectiveLookback, effectiveMax),
         proof: {
           kind: 'email',
           id: source.id,
@@ -337,12 +373,14 @@ export function createStandingEmailAccess(
           folderGrantRevision: source.folderGrantRevision,
           folderName: source.folderName,
           uidValidity: result.uidValidity,
-          readAt: new Date().toISOString(),
+          readAt: clock().toISOString(),
         },
+        fetchedCount: result.returnedCount,
+        effectiveMaxMessages: effectiveMax,
       };
     },
 
-    async verifyStandingSource(ownerId, source, proof, authorize) {
+    async verifyStandingSource(ownerId, source, proof, authorize, purpose = 'execution') {
       if (
         proof.kind !== 'email' ||
         proof.id !== source.id ||
@@ -353,9 +391,67 @@ export function createStandingEmailAccess(
       ) {
         throw forbidden('个人邮箱来源核验证据不匹配。');
       }
-      await authorize?.();
-      await withTransaction(pool, (client) => requireFrozenGrant(client, ownerId, source));
-      await authorize?.();
+
+      const assertVerifyPermitted = async () => {
+        await authorize?.();
+        await withTransaction(pool, async (client) => {
+          await requireFrozenGrant(client, ownerId, source);
+          if (
+            purpose === 'execution' &&
+            (await backgroundPauseGate.isBackgroundPaused(client, ownerId))
+          ) {
+            throw new BackgroundPausedError();
+          }
+        });
+      };
+
+      await assertVerifyPermitted();
+      const loaded = await withTransaction(pool, async (client) => {
+        const row = await requireFrozenGrant(client, ownerId, source);
+        if (
+          purpose === 'execution' &&
+          (await backgroundPauseGate.isBackgroundPaused(client, ownerId))
+        ) {
+          throw new BackgroundPausedError();
+        }
+        return row;
+      });
+
+      const target = decryptRowTarget(ownerId, loaded);
+
+      // Perform a live read-only upstream auth + EXAMINE check (with UIDVALIDITY check)
+      // before accepting execution results, delivering drafts, or disclosing saved drafts (P0-2).
+      try {
+        await provider.verifyFoldersAccessible(target, [loaded.folder_name], {
+          signal: AbortSignal.timeout(15_000),
+          assertPermitted: assertVerifyPermitted,
+          expectedUidValidity: { [loaded.folder_name]: proof.uidValidity },
+        });
+      } catch (error) {
+        if (error instanceof EmailProviderError) {
+          if (PERSISTABLE_ERRORS.has(error.code)) {
+            await pool
+              .query(
+                `UPDATE email_connections
+                 SET last_error_code = $4
+                 WHERE owner_id = $1 AND id = $2 AND revision = $3 AND status = 'connected'`,
+                [ownerId, loaded.connection_id, loaded.connection_revision, error.code],
+              )
+              .catch(() => undefined);
+          }
+          // Upstream credential revocation or removed/changed folder revokes access cleanly;
+          // transient network/timeout/TLS failures remain unverifiable (503) and still block disclosure.
+          if (error.code === 'authentication' || error.code === 'folder_unavailable') {
+            throw forbidden(error.message);
+          }
+          throw new ApplicationError(503, 'NOT_READY', error.message, {
+            emailFailure: error.code,
+          });
+        }
+        throw error;
+      }
+
+      await assertVerifyPermitted();
     },
   };
 }

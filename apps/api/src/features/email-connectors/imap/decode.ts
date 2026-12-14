@@ -1,5 +1,57 @@
 const DEFAULT_EXCERPT_CHARS = 1500;
 
+const IMAP_MONTH_INDEX: Readonly<Record<string, number>> = {
+  jan: 0,
+  feb: 1,
+  mar: 2,
+  apr: 3,
+  may: 4,
+  jun: 5,
+  jul: 6,
+  aug: 7,
+  sep: 8,
+  oct: 9,
+  nov: 10,
+  dec: 11,
+};
+
+/**
+ * Parse RFC 3501 INTERNALDATE (e.g. `13-Dec-2026 09:00:00 +0800` or ` 5-Dec-2026 09:00:00 -0500`)
+ * into an exact UTC Date instance. Returns null if malformed.
+ */
+export function parseImapInternalDate(raw: string): Date | null {
+  const match =
+    /^\s*(\d{1,2})-([A-Za-z]{3})-(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s+([+-])(\d{2})(\d{2})\s*$/.exec(
+      raw,
+    );
+  if (!match) return null;
+  const day = Number(match[1]);
+  const month = IMAP_MONTH_INDEX[match[2]!.toLowerCase()];
+  const year = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const sign = match[7] === '-' ? -1 : 1;
+  const tzHours = Number(match[8]);
+  const tzMinutes = Number(match[9]);
+  if (
+    month === undefined ||
+    day < 1 ||
+    day > 31 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 60 ||
+    tzHours > 23 ||
+    tzMinutes > 59
+  ) {
+    return null;
+  }
+  const offsetMs = sign * (tzHours * 60 + tzMinutes) * 60_000;
+  const utcMs = Date.UTC(year, month, day, hour, minute, Math.min(second, 59)) - offsetMs;
+  const date = new Date(utcMs);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
 /**
  * Decode RFC 3501 §5.1.3 IMAP Modified UTF-7 mailbox names into UTF-8 strings.
  * Unrecognized or malformed sequences are left intact rather than throwing.
@@ -49,7 +101,11 @@ function decodeCharsetBytes(bytes: Uint8Array, charset: string): string {
   const label =
     normalized === 'gb2312' || normalized === 'gbk' || normalized === 'cp936'
       ? 'gb18030'
-      : normalized === 'latin1' || normalized === 'us-ascii' || normalized === 'ascii'
+      : normalized === 'latin1' ||
+          normalized === 'iso-8859-1' ||
+          normalized === 'iso_8859-1' ||
+          normalized === 'us-ascii' ||
+          normalized === 'ascii'
         ? 'iso-8859-1'
         : normalized || 'utf-8';
   try {
@@ -137,19 +193,25 @@ function parseContentType(header: string | undefined): {
   return { mime: mimePart.trim().toLowerCase(), charset, boundary };
 }
 
-function decodeTransferText(raw: string, encoding: string | undefined, charset: string): string {
+function decodeTransferBytes(
+  rawBytes: Uint8Array,
+  encoding: string | undefined,
+  charset: string,
+): string {
   const mode = (encoding ?? '').trim().toLowerCase();
   if (mode === 'base64') {
-    const compact = raw.replace(/[^A-Za-z0-9+/=]/g, '');
+    const compact = Buffer.from(rawBytes)
+      .toString('latin1')
+      .replace(/[^A-Za-z0-9+/=]/g, '');
     return decodeCharsetBytes(Buffer.from(compact, 'base64'), charset);
   }
   if (mode === 'quoted-printable') {
-    return decodeCharsetBytes(decodeQuotedPrintable(raw, false), charset);
+    const rawLatin1 = Buffer.from(rawBytes).toString('latin1');
+    return decodeCharsetBytes(decodeQuotedPrintable(rawLatin1, false), charset);
   }
-  if (charset.toLowerCase() !== 'utf-8') {
-    return decodeCharsetBytes(Buffer.from(raw, 'latin1'), charset);
-  }
-  return raw;
+  // Preserve exact 8-bit/7-bit octets and decode once using the declared charset
+  // (e.g. GBK, GB18030, ISO-8859-1, UTF-8) instead of pre-decoding as UTF-8.
+  return decodeCharsetBytes(rawBytes, charset);
 }
 
 function stripHtml(html: string): string {
@@ -181,16 +243,16 @@ function normalizeText(value: string): string {
 }
 
 function extractFromMultipart(
-  rawBody: string,
+  rawLatin1: string,
   boundary: string,
 ): {
   text: string;
   isHtml: boolean;
 } {
-  const parts = rawBody.split(`--${boundary}`);
+  const parts = rawLatin1.split(`--${boundary}`);
   let htmlFallback: string | null = null;
   for (const part of parts.slice(1)) {
-    const trimmed = part.trimStart();
+    const trimmed = part.replace(/^\r?\n/, '');
     if (trimmed.startsWith('--')) break;
     const split = trimmed.indexOf('\r\n\r\n');
     const lfSplit = split === -1 ? trimmed.indexOf('\n\n') : -1;
@@ -198,19 +260,20 @@ function extractFromMultipart(
     const sepLen = split !== -1 ? 4 : 2;
     if (sep === -1) continue;
     const partHeaders = parseHeaderBlock(trimmed.slice(0, sep));
-    const body = trimmed.slice(sep + sepLen).trim();
+    const bodyLatin1 = trimmed.slice(sep + sepLen).replace(/\r?\n$/, '');
     const ct = parseContentType(partHeaders.get('content-type'));
     const cte = partHeaders.get('content-transfer-encoding');
     if (ct.mime.startsWith('multipart/') && ct.boundary) {
-      const nested = extractFromMultipart(body, ct.boundary);
+      const nested = extractFromMultipart(bodyLatin1, ct.boundary);
       if (nested.text) return nested;
       continue;
     }
+    const partBytes = Buffer.from(bodyLatin1, 'latin1');
     if (ct.mime === 'text/plain') {
-      const decoded = decodeTransferText(body, cte, ct.charset);
+      const decoded = decodeTransferBytes(partBytes, cte, ct.charset);
       if (decoded.trim()) return { text: decoded, isHtml: false };
     } else if (ct.mime === 'text/html' && htmlFallback === null) {
-      htmlFallback = decodeTransferText(body, cte, ct.charset);
+      htmlFallback = decodeTransferBytes(partBytes, cte, ct.charset);
     }
   }
   if (htmlFallback !== null) return { text: htmlFallback, isHtml: true };
@@ -218,21 +281,24 @@ function extractFromMultipart(
 }
 
 export function extractPlainTextBody(
-  rawBody: string,
+  rawBody: Buffer | Uint8Array | string,
   contentTypeHeader: string | undefined,
   transferEncoding: string | undefined,
   maxChars = DEFAULT_EXCERPT_CHARS,
 ): { text: string; truncated: boolean } {
+  const rawBytes =
+    typeof rawBody === 'string' ? Buffer.from(rawBody, 'utf8') : Buffer.from(rawBody);
   const ct = parseContentType(contentTypeHeader);
   let text = '';
   let isHtml = ct.mime === 'text/html';
 
   if (ct.mime.startsWith('multipart/') && ct.boundary) {
-    const extracted = extractFromMultipart(rawBody, ct.boundary);
+    // Latin-1 preserves raw octets 1:1 during ASCII boundary framing.
+    const extracted = extractFromMultipart(rawBytes.toString('latin1'), ct.boundary);
     text = extracted.text;
     isHtml = extracted.isHtml;
   } else {
-    text = decodeTransferText(rawBody, transferEncoding, ct.charset);
+    text = decodeTransferBytes(rawBytes, transferEncoding, ct.charset);
   }
 
   const normalized = normalizeText(isHtml ? stripHtml(text) : text);

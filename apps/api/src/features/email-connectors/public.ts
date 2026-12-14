@@ -5,17 +5,25 @@ export {
   type EmailFolderInfo,
   type EmailFolderReadResult,
   type EmailMessageSummary,
+  type EmailOperationOptions,
   type EmailProviderKind,
+  type EmailReadGuard,
   type EmailReadProvider,
   type EmailTlsMode,
 } from './provider.js';
 export {
   emailCredentialKey,
+  normalizeEmailAddressIdentity,
   openEmailCredential,
   sealEmailCredential,
   type EmailCredentialBinding,
 } from './crypto.js';
-export { decodeImapUtf7, decodeMimeHeader, extractPlainTextBody } from './imap/decode.js';
+export {
+  decodeImapUtf7,
+  decodeMimeHeader,
+  extractPlainTextBody,
+  parseImapInternalDate,
+} from './imap/decode.js';
 export { assertReadOnlyImapCommand, createImapReadProvider } from './imap/client.js';
 export {
   normalizeImapHost,

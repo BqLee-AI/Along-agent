@@ -61,12 +61,20 @@ export interface EmailFolderReadResult {
   messages: EmailMessageSummary[];
 }
 
+export type EmailReadGuard = () => Promise<void>;
+
+export interface EmailOperationOptions {
+  signal?: AbortSignal;
+  /** Re-checked before dialing, before LOGIN, and before each folder EXAMINE / FETCH. */
+  assertPermitted?: EmailReadGuard;
+}
+
 /** Provider-agnostic read-only email boundary; leaves room for future OAuth providers without exposing any write API. */
 export interface EmailReadProvider {
   readonly kind: EmailProviderKind;
   probeAndListFolders(
     target: EmailConnectionTarget,
-    signal?: AbortSignal,
+    options?: EmailOperationOptions,
   ): Promise<{ folders: EmailFolderInfo[] }>;
   readFolders(
     target: EmailConnectionTarget,
@@ -75,12 +83,15 @@ export interface EmailReadProvider {
       lookbackDays: number;
       maxMessages: number;
       now?: Date;
+      signal?: AbortSignal;
+      assertPermitted?: EmailReadGuard;
     },
-    signal?: AbortSignal,
   ): Promise<{ results: EmailFolderReadResult[] }>;
   verifyFoldersAccessible(
     target: EmailConnectionTarget,
     folders: readonly string[],
-    signal?: AbortSignal,
-  ): Promise<void>;
+    options?: EmailOperationOptions & {
+      expectedUidValidity?: Readonly<Record<string, number | null>>;
+    },
+  ): Promise<{ uidValidities: Record<string, number | null> }>;
 }

@@ -36,14 +36,16 @@ export function EmailConnectionScreen() {
   const connectedItems = vm.items ?? [];
   const showCreateForm = vm.items !== null && (connectedItems.length === 0 || vm.addingAnother);
 
+  const { clearSecrets } = vm;
   useEffect(() => {
     function clearSecretInputs() {
       if (createPasswordRef.current) createPasswordRef.current.value = '';
       if (editPasswordRef.current) editPasswordRef.current.value = '';
+      clearSecrets();
     }
     window.addEventListener('pagehide', clearSecretInputs);
     return () => window.removeEventListener('pagehide', clearSecretInputs);
-  }, []);
+  }, [clearSecrets]);
 
   return (
     <div className="w-full min-w-0 max-w-2xl space-y-5">
@@ -209,11 +211,7 @@ export function EmailConnectionScreen() {
                       required
                       disabled={busy}
                       value={vm.editing.emailAddress}
-                      onChange={(e) =>
-                        vm.setEditing((prev) =>
-                          prev ? { ...prev, emailAddress: e.target.value } : prev,
-                        )
-                      }
+                      onChange={(e) => vm.updateEditTargetField({ emailAddress: e.target.value })}
                     />
                   </div>
                   <div className="grid gap-1.5">
@@ -225,11 +223,7 @@ export function EmailConnectionScreen() {
                       required
                       disabled={busy}
                       value={vm.editing.imapHost}
-                      onChange={(e) =>
-                        vm.setEditing((prev) =>
-                          prev ? { ...prev, imapHost: e.target.value } : prev,
-                        )
-                      }
+                      onChange={(e) => vm.updateEditTargetField({ imapHost: e.target.value })}
                     />
                   </div>
                   <div className="grid grid-cols-2 gap-2">
@@ -246,9 +240,7 @@ export function EmailConnectionScreen() {
                         disabled={busy}
                         value={vm.editing.imapPort}
                         onChange={(e) =>
-                          vm.setEditing((prev) =>
-                            prev ? { ...prev, imapPort: Number(e.target.value) || 993 } : prev,
-                          )
+                          vm.updateEditTargetField({ imapPort: Number(e.target.value) || 993 })
                         }
                       />
                     </div>
@@ -260,9 +252,7 @@ export function EmailConnectionScreen() {
                         disabled={busy}
                         value={vm.editing.tlsMode}
                         onChange={(e) =>
-                          vm.setEditing((prev) =>
-                            prev ? { ...prev, tlsMode: e.target.value as EmailTlsMode } : prev,
-                          )
+                          vm.updateEditTargetField({ tlsMode: e.target.value as EmailTlsMode })
                         }
                       >
                         <option value="imaps">IMAPS (993)</option>
@@ -371,6 +361,9 @@ export function EmailConnectionScreen() {
                             <span className="min-w-0 [overflow-wrap:anywhere]">
                               {folder.displayName}
                               {folder.displayName !== folder.name ? ` (${folder.name})` : ''}
+                              {folder.unavailable
+                                ? ' · 当前不可用（远端已移除，建议取消勾选）'
+                                : ''}
                             </span>
                           </label>
                         );
@@ -442,7 +435,7 @@ export function EmailConnectionScreen() {
                     variant="clear"
                     className={touch}
                     disabled={busy}
-                    onClick={() => vm.setEditing(null)}
+                    onClick={vm.cancelEdit}
                   >
                     取消
                   </Button>
@@ -489,8 +482,9 @@ export function EmailConnectionScreen() {
               ))}
             </div>
             <p className={help}>
-              QQ 邮箱：imap.qq.com:993 · 163 邮箱：imap.163.com:993 · Gmail：imap.gmail.com:993 ·
-              Outlook：outlook.office365.com:993
+              QQ 邮箱：imap.qq.com:993 · 163 邮箱：imap.163.com:993 ·
+              Gmail（应用专用密码）：imap.gmail.com:993。注：个人 Outlook.com / Microsoft 365
+              已禁用基本认证，需 OAuth2（第一版暂不支持）。
             </p>
           </div>
 
@@ -620,7 +614,7 @@ export function EmailConnectionScreen() {
                   variant="clear"
                   className={touch}
                   disabled={busy}
-                  onClick={() => vm.setAddingAnother(false)}
+                  onClick={vm.cancelAddAnother}
                 >
                   取消
                 </Button>

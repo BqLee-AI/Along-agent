@@ -306,9 +306,26 @@ export function createStandingAuthority(
           proof.office.push(result.proof);
           append(result.material);
         }
+        // Share remaining per-connection message budget across multiple folders of the
+        // same email connection within a single standing run (P0-4).
+        const emailConnectionBudgets = new Map<string, number>();
         for (const source of snapshot.email ?? []) {
           if (!email) access('个人邮箱连接器暂不可用。');
-          const result = await email.readStandingSource(ownerId, source, check);
+          const remaining = emailConnectionBudgets.get(source.connectionId);
+          const result = await email.readStandingSource(
+            ownerId,
+            source,
+            check,
+            remaining !== undefined ? { maxMessagesRemaining: remaining } : undefined,
+          );
+          const startingBudget =
+            remaining !== undefined
+              ? Math.min(remaining, result.effectiveMaxMessages)
+              : result.effectiveMaxMessages;
+          emailConnectionBudgets.set(
+            source.connectionId,
+            Math.max(0, startingBudget - result.fetchedCount),
+          );
           proof.email!.push(result.proof);
           append(result.material);
         }

@@ -8,11 +8,17 @@ import {
   notFound,
   notReady,
   stateConflict,
+  unauthorized,
   validationError,
 } from '../../platform/errors.js';
 import { lockViewerAccess } from '../identity/public.js';
 import { lockOwner } from '../model-providers/public.js';
-import { emailCredentialKey, openEmailCredential, sealEmailCredential } from './crypto.js';
+import {
+  emailCredentialKey,
+  normalizeEmailAddressIdentity,
+  openEmailCredential,
+  sealEmailCredential,
+} from './crypto.js';
 import { createImapReadProvider } from './imap/client.js';
 import {
   EmailProviderError,
@@ -159,21 +165,30 @@ export function mapEmailProviderError(error: unknown): never {
 }
 
 function normalizeEmailAddress(value: string): string {
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.length > 320 || /[\s\r\n\0]/.test(trimmed) || !trimmed.includes('@')) {
+  const normalized = normalizeEmailAddressIdentity(value);
+  if (
+    !normalized ||
+    normalized.length > 320 ||
+    /[\s\r\n\0]/.test(normalized) ||
+    !normalized.includes('@')
+  ) {
     throw validationError('请输入有效的邮箱地址。');
   }
-  return trimmed;
+  return normalized;
 }
 
+/**
+ * Preserve the exact IMAP mailbox name returned by the server (never `.trim()`
+ * mailbox identity), while trimming only display labels.
+ */
 function normalizeFolders(
   input: readonly { name: string; displayName?: string }[],
 ): { name: string; displayName: string }[] {
   const seen = new Set<string>();
   const out: { name: string; displayName: string }[] = [];
   for (const item of input) {
-    const name = item.name.trim();
-    if (!name || name.length > 255 || /[\r\n\0]/.test(name)) {
+    const name = item.name;
+    if (!name || name.length > 255 || /[\r\n\0]/.test(name) || !name.trim()) {
       throw validationError('包含无效的文件夹名称。');
     }
     if (seen.has(name)) continue;
@@ -220,9 +235,16 @@ function getKeyOrNotReady(): Buffer {
   }
 }
 
-async function requireSignedViewer(client: PoolClient, actor: EmailActor, write = false) {
+async function requireSignedViewer(
+  client: PoolClient,
+  actor: EmailActor,
+  write = false,
+  recheckUnauthorized = false,
+) {
   if (!(await lockViewerAccess(client, actor.ownerId, actor.sessionId))) {
-    throw forbidden('当前会话无权访问该资源。');
+    throw recheckUnauthorized
+      ? unauthorized('会话已失效，请重新登录。')
+      : forbidden('当前会话无权访问该资源。');
   }
   if (write) await lockOwner(client, actor.ownerId);
 }
@@ -291,21 +313,20 @@ export interface EmailConnectorService {
 
 export function createEmailConnectorService(
   pool: Pool,
-  deps: { provider?: EmailReadProvider } = {},
+  deps: { provider?: EmailReadProvider; clock?: () => Date } = {},
 ): EmailConnectorService {
   const provider = deps.provider ?? createImapReadProvider();
 
-  async function recordProbeOutcome(
+  async function recordProbeFailure(
     ownerId: string,
     connectionId: string,
     revision: string,
-    errorCode: string | null,
+    errorCode: string,
   ) {
     await pool
       .query(
         `UPDATE email_connections
-         SET last_verified_at = CASE WHEN $4::text IS NULL THEN clock_timestamp() ELSE last_verified_at END,
-             last_error_code = $4,
+         SET last_error_code = $4,
              updated_at = clock_timestamp()
          WHERE owner_id = $1 AND id = $2 AND revision = $3 AND status = 'connected'`,
         [ownerId, connectionId, revision, errorCode],
@@ -388,19 +409,42 @@ export function createEmailConnectorService(
         savedRef = { connectionId: row.id, revision: row.revision };
       }
 
+      const verifyStillAuthorized = async (updateVerified: boolean) => {
+        await withTransaction(pool, async (client) => {
+          await requireSignedViewer(client, actor, false, true);
+          if (!savedRef) return;
+          const current = await loadOwnedConnection(client, actor.ownerId, savedRef.connectionId);
+          if (current.revision !== savedRef.revision) {
+            throw stateConflict('邮箱连接配置已变更，请刷新后重试。', {
+              reason: 'EMAIL_CONNECTION_CHANGED',
+            });
+          }
+          if (updateVerified) {
+            await client.query(
+              `UPDATE email_connections
+               SET last_verified_at = clock_timestamp(),
+                   last_error_code = NULL,
+                   updated_at = clock_timestamp()
+               WHERE owner_id = $1 AND id = $2 AND revision = $3 AND status = 'connected'`,
+              [actor.ownerId, savedRef.connectionId, savedRef.revision],
+            );
+          }
+        });
+      };
+
+      let folders: EmailFolderInfo[];
       try {
-        const { folders } = await provider.probeAndListFolders(target, AbortSignal.timeout(15_000));
-        if (savedRef) {
-          await recordProbeOutcome(actor.ownerId, savedRef.connectionId, savedRef.revision, null);
-        }
-        return { ok: true, folders };
+        ({ folders } = await provider.probeAndListFolders(target, {
+          signal: AbortSignal.timeout(15_000),
+          assertPermitted: () => verifyStillAuthorized(false),
+        }));
       } catch (error) {
         if (
           savedRef &&
           error instanceof EmailProviderError &&
           PERSISTABLE_ERROR_CODES.has(error.code)
         ) {
-          await recordProbeOutcome(
+          await recordProbeFailure(
             actor.ownerId,
             savedRef.connectionId,
             savedRef.revision,
@@ -409,6 +453,10 @@ export function createEmailConnectorService(
         }
         mapEmailProviderError(error);
       }
+
+      // Re-check session, owner, connection active status, and revision BEFORE returning folders.
+      await verifyStillAuthorized(true);
+      return { ok: true, folders };
     },
 
     async create(actor, input) {
@@ -427,13 +475,16 @@ export function createEmailConnectorService(
         password: input.password,
       };
 
+      const checkSession = () =>
+        withTransaction(pool, (client) => requireSignedViewer(client, actor, false, true));
+
       // Probe & explicitly EXAMINE every confirmed folder before persisting.
       let discovered: EmailFolderInfo[];
       try {
-        ({ folders: discovered } = await provider.probeAndListFolders(
-          target,
-          AbortSignal.timeout(15_000),
-        ));
+        ({ folders: discovered } = await provider.probeAndListFolders(target, {
+          signal: AbortSignal.timeout(15_000),
+          assertPermitted: checkSession,
+        }));
         const selectableByName = new Map(
           discovered.filter((f) => f.selectable).map((f) => [f.name, f]),
         );
@@ -449,14 +500,17 @@ export function createEmailConnectorService(
         await provider.verifyFoldersAccessible(
           target,
           folders.map((f) => f.name),
-          AbortSignal.timeout(15_000),
+          {
+            signal: AbortSignal.timeout(15_000),
+            assertPermitted: checkSession,
+          },
         );
       } catch (error) {
         mapEmailProviderError(error);
       }
 
       return withTransaction(pool, async (client) => {
-        await requireSignedViewer(client, actor, true);
+        await requireSignedViewer(client, actor, true, true);
         const id = randomUUID();
         const revision = randomUUID();
         const grantRevision = randomUUID();
@@ -509,7 +563,8 @@ export function createEmailConnectorService(
     },
 
     async update(actor, id, input) {
-      const key = getKeyOrNotReady();
+      // Defer key access until a branch actually decrypts/re-encrypts credentials,
+      // so pure folder narrowing or window tightening works even if the keyring is unavailable.
       const snapshot = await withTransaction(pool, async (client) => {
         await requireSignedViewer(client, actor);
         const current = await loadOwnedConnection(client, actor.ownerId, id);
@@ -536,8 +591,10 @@ export function createEmailConnectorService(
       const nextLookback = input.lookbackDays ?? current.lookback_days;
       const nextMax = input.maxMessagesPerRead ?? current.max_messages_per_read;
 
+      // Preserve local-part case when comparing email identity (P0-6).
       const targetChanged =
-        nextEmail.toLowerCase() !== current.email_address.toLowerCase() ||
+        normalizeEmailAddressIdentity(nextEmail) !==
+          normalizeEmailAddressIdentity(current.email_address) ||
         nextHost.toLowerCase() !== current.imap_host.toLowerCase() ||
         nextPort !== current.imap_port ||
         nextTls !== current.tls_mode;
@@ -562,6 +619,11 @@ export function createEmailConnectorService(
       const needsRemoteVerify =
         targetChanged || input.credential.action === 'replace' || addedFolders.length > 0;
 
+      let key: Buffer | undefined;
+      if (needsRemoteVerify || input.credential.action === 'replace') {
+        key = getKeyOrNotReady();
+      }
+
       if (needsRemoteVerify) {
         let password: string;
         if (input.credential.action === 'replace') {
@@ -569,7 +631,7 @@ export function createEmailConnectorService(
         } else {
           try {
             password = openEmailCredential(
-              key,
+              key!,
               {
                 ownerId: actor.ownerId,
                 connectionId: current.id,
@@ -592,11 +654,21 @@ export function createEmailConnectorService(
           tlsMode: nextTls,
           password,
         };
+        const verifyBeforeStep = () =>
+          withTransaction(pool, async (client) => {
+            await requireSignedViewer(client, actor, false, true);
+            const live = await loadOwnedConnection(client, actor.ownerId, id);
+            if (live.revision !== input.revision) {
+              throw stateConflict('邮箱连接配置已变更，请刷新后重试。', {
+                reason: 'EMAIL_CONNECTION_CHANGED',
+              });
+            }
+          });
         try {
-          const { folders: discovered } = await provider.probeAndListFolders(
-            target,
-            AbortSignal.timeout(15_000),
-          );
+          const { folders: discovered } = await provider.probeAndListFolders(target, {
+            signal: AbortSignal.timeout(15_000),
+            assertPermitted: verifyBeforeStep,
+          });
           const selectableByName = new Map(
             discovered.filter((f) => f.selectable).map((f) => [f.name, f]),
           );
@@ -618,7 +690,10 @@ export function createEmailConnectorService(
           await provider.verifyFoldersAccessible(
             target,
             foldersToVerify.map((f) => f.name),
-            AbortSignal.timeout(15_000),
+            {
+              signal: AbortSignal.timeout(15_000),
+              assertPermitted: verifyBeforeStep,
+            },
           );
         } catch (error) {
           mapEmailProviderError(error);
@@ -626,7 +701,7 @@ export function createEmailConnectorService(
       }
 
       return withTransaction(pool, async (client) => {
-        await requireSignedViewer(client, actor, true);
+        await requireSignedViewer(client, actor, true, true);
         const locked = await loadOwnedConnection(client, actor.ownerId, id, true);
         if (locked.revision !== input.revision) {
           throw stateConflict('邮箱连接配置在保存期间发生变更，请刷新后重试。', {
@@ -634,12 +709,15 @@ export function createEmailConnectorService(
           });
         }
         const nextRevision = randomUUID();
-        // Changing target rotates grant_revision so prior standing tasks cannot silently read a different mailbox.
-        const nextGrantRevision = targetChanged ? randomUUID() : locked.grant_revision;
+        // Rotate connection grant_revision on target change OR explicit credential replacement
+        // so prior delegations/drafts cannot continue under replaced credentials, while keeping
+        // grant_revision stable on pure folder narrowing so unaffected folders stay authorized.
+        const rotateGrantRevision = targetChanged || input.credential.action === 'replace';
+        const nextGrantRevision = rotateGrantRevision ? randomUUID() : locked.grant_revision;
         const nextCiphertext =
           input.credential.action === 'replace'
             ? sealEmailCredential(
-                key,
+                key!,
                 {
                   ownerId: actor.ownerId,
                   connectionId: locked.id,
@@ -765,6 +843,6 @@ export function createEmailConnectorService(
       });
     },
 
-    standing: createStandingEmailAccess(pool, provider),
+    standing: createStandingEmailAccess(pool, provider, deps.clock),
   };
 }

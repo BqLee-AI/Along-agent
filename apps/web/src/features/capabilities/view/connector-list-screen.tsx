@@ -40,7 +40,7 @@ export function ConnectorListScreen() {
     : emails === null
       ? '正在检查个人邮箱连接…'
       : emails.length === 0
-        ? '标准只读 IMAP（QQ/163/Gmail/Outlook/企业邮箱），仅读确认文件夹。'
+        ? '标准只读 IMAP（QQ/163/Gmail/标准企业邮箱），仅读确认文件夹。'
         : emails
             .map(
               (c) =>

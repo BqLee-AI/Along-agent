@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Window } from 'happy-dom';
 import type { Oversight } from '@along/contracts';
 import ConnectorsPage from '../src/app/connectors/page';
+import { EMAIL_PROVIDER_PRESETS } from '../src/features/capabilities/model/email-connector';
 import { EmailConnectionScreen } from '../src/features/capabilities/view/email-connection-screen';
 import { StandingTaskEditor } from '../src/features/standing-tasks/view/standing-task-editor';
 import { OversightBoundaries } from '../src/features/oversight/view/oversight-boundaries';
@@ -13,7 +14,9 @@ import { standingReasonLabel } from '../src/features/standing-tasks/viewmodel/ru
 const ownerId = '11111111-1111-4111-8111-111111111111';
 const connId = '22222222-2222-4222-8222-222222222222';
 const rev1 = '33333333-3333-4333-8333-333333333333';
+const rev2 = '33333333-3333-4333-8333-333333333334';
 const folderInboxId = '44444444-4444-4444-8444-444444444444';
+const folderGoneId = '55555555-5555-4555-8555-555555555555';
 
 const originalFetch = globalThis.fetch;
 const ok = (data: unknown) =>
@@ -65,7 +68,8 @@ function installWindow(url = 'http://web.test/connectors?app=email') {
 }
 
 describe('personal email connector web experience', () => {
-  it('renders EmailConnectionScreen when /connectors?app=email is opened', async () => {
+  it('renders EmailConnectionScreen shell with honest presets excluding Outlook basic auth (P1-1)', async () => {
+    expect(EMAIL_PROVIDER_PRESETS.some((p) => p.id === 'outlook')).toBe(false);
     const element = await ConnectorsPage({ searchParams: Promise.resolve({ app: 'email' }) });
     const markup = renderToStaticMarkup(element);
     expect(markup).toContain('个人邮箱（只读 IMAP）');
@@ -131,7 +135,10 @@ describe('personal email connector web experience', () => {
       root!.render(createElement(EmailConnectionScreen));
     });
 
-    // Fill email & password
+    // P1-1: Honest Outlook OAuth2 notice shown in the create form (no Outlook password preset)
+    expect(container.textContent).toContain('OAuth2');
+    expect(container.textContent).not.toContain('imap-mail.outlook.com');
+
     const setInput = async (selector: string, value: string) => {
       const el = container.querySelector<HTMLInputElement>(selector)!;
       const setter = Object.getOwnPropertyDescriptor(
@@ -189,6 +196,121 @@ describe('personal email connector web experience', () => {
       confirmBtn.click();
     });
     expect(calls.some((c) => c.url.endsWith('/disconnect') && c.csrf === 'csrf-email')).toBe(true);
+  });
+
+  it('merges missing authorized folders on refresh (P1-4) and clears password state on preset switch and pagehide (P1-5)', async () => {
+    const page = installWindow();
+    const calls: { url: string; method: string; body: unknown }[] = [];
+    const existing = {
+      id: connId,
+      providerKind: 'imap',
+      label: '测试邮箱',
+      emailAddress: 'alice@qq.com',
+      imapHost: 'imap.qq.com',
+      imapPort: 993,
+      tlsMode: 'imaps',
+      hasCredential: true,
+      folders: [
+        { id: folderInboxId, name: 'INBOX', displayName: 'INBOX' },
+        { id: folderGoneId, name: 'OldDeletedFolder', displayName: '已删旧目录' },
+      ],
+      lookbackDays: 7,
+      maxMessagesPerRead: 20,
+      status: 'connected',
+      revision: rev1,
+      lastVerifiedAt: '2026-12-14T08:00:00.000Z',
+      lastErrorCode: null,
+      updatedAt: '2026-12-14T08:00:00.000Z',
+    };
+
+    globalThis.fetch = (async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/me') return meResponse();
+      const method = init?.method ?? 'GET';
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      calls.push({ url, method, body });
+      if (url === '/api/v1/connectors/email' && method === 'GET') {
+        return ok({ ownerId, items: [existing] });
+      }
+      if (url === '/api/v1/connectors/email/probe' && method === 'POST') {
+        // Remote no longer returns OldDeletedFolder!
+        return ok({
+          ok: true,
+          folders: [{ name: 'INBOX', displayName: 'INBOX', delimiter: '/', selectable: true }],
+        });
+      }
+      if (url === `/api/v1/connectors/email/${connId}/update` && method === 'POST') {
+        return ok({
+          ...existing,
+          revision: rev2,
+          folders: [{ id: folderInboxId, name: 'INBOX', displayName: 'INBOX' }],
+        });
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    }) as typeof fetch;
+
+    const container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(createElement(EmailConnectionScreen));
+    });
+
+    const findButton = (label: string) =>
+      [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes(label),
+      );
+
+    // P1-4: Edit -> refresh folders -> missing authorized folder stays visible & marked unavailable so user can uncheck it
+    await act(async () => {
+      findButton('编辑范围与设置')!.click();
+    });
+    await act(async () => {
+      findButton('重新读取文件夹')!.click();
+    });
+    expect(container.textContent).toContain('已删旧目录');
+    expect(container.textContent).toContain('当前不可用');
+
+    // Uncheck the unavailable folder and save
+    const checkboxes = [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    expect(checkboxes).toHaveLength(2);
+    await act(async () => {
+      checkboxes[1]!.click();
+    });
+    const editForm = container.querySelector('form')!;
+    await act(async () => {
+      editForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    const updateCall = calls.find((c) => c.url.endsWith('/update'))!;
+    expect(
+      (updateCall.body as { folders: { name: string; displayName?: string }[] }).folders,
+    ).toEqual([{ name: 'INBOX', displayName: 'INBOX' }]);
+
+    // P1-5: Open "添加另一个个人邮箱", type password, switch preset -> password cleared; type again + pagehide -> cleared
+    await act(async () => {
+      findButton('添加另一个个人邮箱')!.click();
+    });
+    const pwdInput = container.querySelector<HTMLInputElement>('input[type="password"]')!;
+    const setter = Object.getOwnPropertyDescriptor(page.HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(pwdInput, 'secret-before-preset');
+      pwdInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(pwdInput.value).toBe('secret-before-preset');
+    await act(async () => {
+      findButton('网易 163 邮箱')!.click();
+    });
+    expect(pwdInput.value).toBe('');
+
+    await act(async () => {
+      setter.call(pwdInput, 'secret-before-pagehide');
+      pwdInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(pwdInput.value).toBe('secret-before-pagehide');
+    await act(async () => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    expect(pwdInput.value).toBe('');
   });
 
   it('displays authorized personal email sources in StandingTaskEditor and boundaries in /activity', () => {

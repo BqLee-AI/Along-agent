@@ -15,10 +15,14 @@ export interface StubEmailMessage {
   contentType?: string;
   contentTransferEncoding?: string;
   rawBody: string;
+  /** Exact raw octets for testing 8bit GBK/GB18030/ISO-8859-1 decoding. */
+  rawBodyBytes?: Buffer;
+  /** Optional IMAP nstring encoding mode for testing quoted-string and NIL bodies. */
+  bodyWireFormat?: 'literal' | 'quoted' | 'nil';
 }
 
 export interface StubMailbox {
-  name: string; // Raw IMAP name (e.g. "INBOX", "&XfJT0ZAB-")
+  name: string; // Raw IMAP name (e.g. "INBOX", "&XfJT0ZAB-", " LeadingSpace ")
   delimiter?: string;
   flags?: string[]; // e.g. ['\\Noselect']
   uidValidity?: number;
@@ -34,8 +38,44 @@ export interface ImapStubOptions {
   advertiseId?: boolean;
   advertiseStarttls?: boolean;
   rejectStarttls?: boolean;
+  smuggleAfterStarttlsOk?: string;
+  advertiseLoginDisabledAfterTls?: boolean;
+  omitSearchUntagged?: boolean;
+  omitFetchUid?: number;
+  emitUnsolicitedFetch?: boolean;
+  slowDripFrameCount?: number;
+  slowDripIntervalMs?: number;
   hangAfterGreeting?: boolean;
   hangOnFolder?: string;
+  onCommand?: (cmd: string) => Promise<void> | void;
+}
+
+const MONTH_NAMES = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+export function formatStubDates(date: Date): { date: string; internalDate: string } {
+  const day = String(date.getUTCDate()).padStart(2, '0');
+  const mon = MONTH_NAMES[date.getUTCMonth()]!;
+  const year = date.getUTCFullYear();
+  const hh = String(date.getUTCHours()).padStart(2, '0');
+  const mm = String(date.getUTCMinutes()).padStart(2, '0');
+  const ss = String(date.getUTCSeconds()).padStart(2, '0');
+  return {
+    date: date.toUTCString(),
+    internalDate: `${day}-${mon}-${year} ${hh}:${mm}:${ss} +0000`,
+  };
 }
 
 const certCache = new Map<string, { key: string; cert: string }>();
@@ -100,8 +140,8 @@ export function generateTestCertificate(hostname = 'imap.example.test'): {
   const notAfter = derGeneralizedTime(new Date(now.getTime() + 7 * 86_400_000));
   const basicConstraints = derSeq(
     derOid('2.5.29.19'),
-    Buffer.from([0x01, 0x01, 0xff]), // critical = true
-    derOctet(derSeq(Buffer.from([0x01, 0x01, 0xff]))), // cA = true
+    Buffer.from([0x01, 0x01, 0xff]),
+    derOctet(derSeq(Buffer.from([0x01, 0x01, 0xff]))),
   );
   const san = derSeq(
     derOid('2.5.29.17'),
@@ -109,7 +149,7 @@ export function generateTestCertificate(hostname = 'imap.example.test'): {
   );
   const extensions = derTag(0xa3, derSeq(basicConstraints, san));
   const tbs = derSeq(
-    derTag(0xa0, derInt(Buffer.from([0x02]))), // v3
+    derTag(0xa0, derInt(Buffer.from([0x02]))),
     serial,
     sha256WithRsa,
     name,
@@ -229,11 +269,17 @@ export interface ImapStubHandle {
   key: string;
   connectionCount: number;
   readCount: number;
+  fetchedBodyUids: number[];
   commands: string[];
   mailboxes: StubMailbox[];
   validCredentials: Record<string, string>;
   hangOnFolder: string | undefined;
   hangAfterGreeting: boolean;
+  omitSearchUntagged: boolean;
+  omitFetchUid: number | undefined;
+  emitUnsolicitedFetch: boolean;
+  advertiseLoginDisabledAfterTls: boolean;
+  onCommand: ((cmd: string) => Promise<void> | void) | undefined;
   resetCounters(): void;
   close(): Promise<void>;
 }
@@ -250,14 +296,21 @@ export async function startImapStubServer(options: ImapStubOptions): Promise<Ima
     key,
     connectionCount: 0,
     readCount: 0,
+    fetchedBodyUids: [],
     commands: [],
     mailboxes: options.mailboxes,
     validCredentials: { ...options.validCredentials },
     hangOnFolder: options.hangOnFolder,
     hangAfterGreeting: options.hangAfterGreeting ?? false,
+    omitSearchUntagged: options.omitSearchUntagged ?? false,
+    omitFetchUid: options.omitFetchUid,
+    emitUnsolicitedFetch: options.emitUnsolicitedFetch ?? false,
+    advertiseLoginDisabledAfterTls: options.advertiseLoginDisabledAfterTls ?? false,
+    onCommand: options.onCommand,
     resetCounters() {
       handle.connectionCount = 0;
       handle.readCount = 0;
+      handle.fetchedBodyUids.length = 0;
       handle.commands.length = 0;
     },
     async close() {
@@ -275,6 +328,7 @@ export async function startImapStubServer(options: ImapStubOptions): Promise<Ima
     let authenticated = false;
     let currentMailbox: StubMailbox | null = null;
     let buffer = '';
+    let chain = Promise.resolve();
 
     const write = (line: string) => {
       if (!socket.destroyed) socket.write(`${line}\r\n`);
@@ -288,11 +342,15 @@ export async function startImapStubServer(options: ImapStubOptions): Promise<Ima
         const line = buffer.slice(0, idx);
         buffer = buffer.slice(idx + 2);
         if (!line.trim()) continue;
-        handleLine(line);
+        chain = chain
+          .then(() => handleLine(line))
+          .catch(() => {
+            socket.destroy();
+          });
       }
     };
 
-    const handleLine = (line: string) => {
+    const handleLine = async (line: string) => {
       const spaceIdx = line.indexOf(' ');
       if (spaceIdx === -1) return;
       const tag = line.slice(0, spaceIdx);
@@ -304,10 +362,13 @@ export async function startImapStubServer(options: ImapStubOptions): Promise<Ima
       }
       const cmd = cmdMatch[1]!.toUpperCase();
       const rest = cmdMatch[2] ?? '';
-      // Never record plaintext passwords in test command log
       handle.commands.push(
         cmd === 'LOGIN' ? 'LOGIN <redacted>' : `${cmd}${rest ? ` ${rest}` : ''}`,
       );
+
+      if (handle.onCommand) {
+        await handle.onCommand(cmd === 'LOGIN' ? 'LOGIN' : `${cmd}${rest ? ` ${rest}` : ''}`);
+      }
 
       if (handle.hangAfterGreeting) return;
 
@@ -315,6 +376,9 @@ export async function startImapStubServer(options: ImapStubOptions): Promise<Ima
         const caps = ['IMAP4rev1'];
         if (options.mode === 'starttls' && !tlsActive && options.advertiseStarttls !== false) {
           caps.push('STARTTLS', 'LOGINDISABLED');
+        }
+        if (tlsActive && handle.advertiseLoginDisabledAfterTls) {
+          caps.push('LOGINDISABLED');
         }
         if (options.advertiseId !== false) caps.push('ID');
         write(`* CAPABILITY ${caps.join(' ')}`);
@@ -325,6 +389,13 @@ export async function startImapStubServer(options: ImapStubOptions): Promise<Ima
       if (cmd === 'STARTTLS') {
         if (options.mode !== 'starttls' || tlsActive || options.rejectStarttls) {
           write(`${tag} NO STARTTLS unavailable`);
+          return;
+        }
+        if (options.smuggleAfterStarttlsOk) {
+          // Simulate CVE-2021-33503 plaintext response smuggling immediately after STARTTLS OK.
+          if (!socket.destroyed) {
+            socket.write(`${tag} OK Begin TLS negotiation\r\n${options.smuggleAfterStarttlsOk}`);
+          }
           return;
         }
         write(`${tag} OK Begin TLS negotiation`);
@@ -376,6 +447,15 @@ export async function startImapStubServer(options: ImapStubOptions): Promise<Ima
       }
 
       if (cmd === 'LIST') {
+        if (options.slowDripFrameCount && options.slowDripIntervalMs) {
+          for (let i = 0; i < options.slowDripFrameCount; i++) {
+            await new Promise((r) => setTimeout(r, options.slowDripIntervalMs));
+            if (socket.destroyed) return;
+            write(`* LIST (\\HasNoChildren) "/" "Folder-${i}"`);
+          }
+          write(`${tag} OK LIST completed`);
+          return;
+        }
         for (const box of handle.mailboxes) {
           const flags = (box.flags ?? ['\\HasNoChildren']).join(' ');
           const delim = box.delimiter === undefined ? '"/"' : `"${box.delimiter}"`;
@@ -415,18 +495,28 @@ export async function startImapStubServer(options: ImapStubOptions): Promise<Ima
         }
         const upper = rest.toUpperCase();
         if (upper.startsWith('SEARCH ')) {
+          if (handle.omitSearchUntagged) {
+            write(`${tag} OK UID SEARCH completed`);
+            return;
+          }
           const sinceMatch = /SINCE\s+(\S+)/i.exec(rest);
           const sinceDate = sinceMatch ? parseImapDate(sinceMatch[1]!) : null;
-          const matching = currentMailbox.messages.filter(
-            (m) => !sinceDate || m.receivedAtUtc.getTime() >= sinceDate.getTime(),
-          );
+          // Simulate RFC 3501 SINCE date-only granularity (ignoring time of day!)
+          const matching = currentMailbox.messages.filter((m) => {
+            if (!sinceDate) return true;
+            const msgDayUtc = Date.UTC(
+              m.receivedAtUtc.getUTCFullYear(),
+              m.receivedAtUtc.getUTCMonth(),
+              m.receivedAtUtc.getUTCDate(),
+            );
+            return msgDayUtc >= sinceDate.getTime();
+          });
           const uids = matching.map((m) => m.uid).join(' ');
           write(uids ? `* SEARCH ${uids}` : '* SEARCH');
           write(`${tag} OK UID SEARCH completed`);
           return;
         }
         if (upper.startsWith('FETCH ')) {
-          handle.readCount += 1;
           const fetchMatch = /^FETCH\s+(\S+)\s+\((.+)\)$/i.exec(rest.trim());
           if (!fetchMatch) {
             write(`${tag} BAD invalid FETCH`);
@@ -434,18 +524,39 @@ export async function startImapStubServer(options: ImapStubOptions): Promise<Ima
           }
           const uidList = fetchMatch[1]!.split(',').map((v) => Number(v));
           const itemsSpec = fetchMatch[2]!;
-          // Record whether non-PEEK BODY was requested (which would mark \Seen!)
+          const isMetadataOnly =
+            !/BODY/i.test(itemsSpec) &&
+            !/RFC822/i.test(itemsSpec) &&
+            /INTERNALDATE/i.test(itemsSpec);
+
+          if (!isMetadataOnly) {
+            handle.readCount += 1;
+          }
+
+          if (handle.emitUnsolicitedFetch) {
+            // Emit unsolicited async FLAGS notification for an unrelated UID.
+            write('* 999 FETCH (UID 99999 FLAGS (\\Seen))');
+          }
+
           const mutatesSeen = /\bBODY\[/i.test(itemsSpec) || /\bRFC822\b/i.test(itemsSpec);
           let seq = 0;
           for (const msg of currentMailbox.messages) {
             seq += 1;
             if (!uidList.includes(msg.uid)) continue;
+            if (handle.omitFetchUid === msg.uid) continue;
+
+            if (isMetadataOnly) {
+              write(`* ${seq} FETCH (UID ${msg.uid} INTERNALDATE "${msg.internalDate}")`);
+              continue;
+            }
+
+            handle.fetchedBodyUids.push(msg.uid);
             if (mutatesSeen && !msg.flags.includes('\\Seen')) {
               msg.flags.push('\\Seen');
             }
             const headerBuf = Buffer.from(buildHeaderBlock(msg), 'utf8');
             const partialMatch = /BODY\.PEEK\[TEXT\]<(\d+)\.(\d+)>/i.exec(itemsSpec);
-            const rawBodyBuf = Buffer.from(msg.rawBody, 'utf8');
+            const rawBodyBuf = msg.rawBodyBytes ?? Buffer.from(msg.rawBody, 'utf8');
             const bodySlice = partialMatch
               ? rawBodyBuf.subarray(
                   Number(partialMatch[1]),
@@ -455,17 +566,34 @@ export async function startImapStubServer(options: ImapStubOptions): Promise<Ima
             const bodyTag = partialMatch ? `BODY[TEXT]<${partialMatch[1]}>` : 'BODY[TEXT]';
             const flagsStr = msg.flags.join(' ');
             const prefix = `* ${seq} FETCH (UID ${msg.uid} FLAGS (${flagsStr}) INTERNALDATE "${msg.internalDate}" BODY[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] {${headerBuf.length}}\r\n`;
-            const middle = ` ${bodyTag} {${bodySlice.length}}\r\n`;
-            const suffix = ')\r\n';
-            socket.write(
-              Buffer.concat([
-                Buffer.from(prefix, 'utf8'),
-                headerBuf,
-                Buffer.from(middle, 'utf8'),
-                bodySlice,
-                Buffer.from(suffix, 'utf8'),
-              ]),
-            );
+
+            if (msg.bodyWireFormat === 'nil') {
+              const tail = ` ${bodyTag} NIL)\r\n`;
+              socket.write(
+                Buffer.concat([Buffer.from(prefix, 'utf8'), headerBuf, Buffer.from(tail, 'utf8')]),
+              );
+            } else if (msg.bodyWireFormat === 'quoted') {
+              const escaped = bodySlice
+                .toString('latin1')
+                .replace(/\\/g, '\\\\')
+                .replace(/"/g, '\\"');
+              const tail = ` ${bodyTag} "${escaped}")\r\n`;
+              socket.write(
+                Buffer.concat([Buffer.from(prefix, 'utf8'), headerBuf, Buffer.from(tail, 'utf8')]),
+              );
+            } else {
+              const middle = ` ${bodyTag} {${bodySlice.length}}\r\n`;
+              const suffix = ')\r\n';
+              socket.write(
+                Buffer.concat([
+                  Buffer.from(prefix, 'utf8'),
+                  headerBuf,
+                  Buffer.from(middle, 'utf8'),
+                  bodySlice,
+                  Buffer.from(suffix, 'utf8'),
+                ]),
+              );
+            }
           }
           write(`${tag} OK UID FETCH completed`);
           return;

@@ -23,8 +23,13 @@ const emailAddressSchema = z
   .refine((v) => !/[\s\r\n\0]/.test(v) && v.includes('@'), '请输入有效的邮箱地址。');
 const imapHostSchema = z.string().trim().min(1, '请输入 IMAP 主机地址。').max(255);
 const imapPortSchema = z.number().int().min(1).max(65535);
+// Preserve exact IMAP mailbox names (do NOT .trim() mailbox identity!).
 const folderItemSchema = z.strictObject({
-  name: z.string().trim().min(1).max(255),
+  name: z
+    .string()
+    .min(1)
+    .max(255)
+    .refine((v) => !/[\r\n\0]/.test(v) && v.trim().length > 0, '包含无效的文件夹名称。'),
   displayName: z.string().trim().min(1).max(255).optional(),
 });
 const lookbackDaysSchema = z.number().int().min(1).max(30);

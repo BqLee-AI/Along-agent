@@ -82,19 +82,11 @@ export const EMAIL_PROVIDER_PRESETS: readonly EmailProviderPreset[] = [
   },
   {
     id: 'gmail',
-    label: 'Gmail',
+    label: 'Gmail（应用专用密码）',
     imapHost: 'imap.gmail.com',
     imapPort: 993,
     tlsMode: 'imaps',
-    hint: '开启两步验证后，在 Google 账户安全页生成应用专用密码。',
-  },
-  {
-    id: 'outlook',
-    label: 'Outlook / Microsoft 365',
-    imapHost: 'outlook.office365.com',
-    imapPort: 993,
-    tlsMode: 'imaps',
-    hint: '使用支持 IMAP 的应用专用密码或企业邮箱 IMAP 授权凭据。',
+    hint: '开启两步验证后，在 Google 账户安全页生成 16 位应用专用密码。',
   },
   {
     id: 'custom',
@@ -102,7 +94,7 @@ export const EMAIL_PROVIDER_PRESETS: readonly EmailProviderPreset[] = [
     imapHost: '',
     imapPort: 993,
     tlsMode: 'imaps',
-    hint: '支持 IMAPS（通常 993）或强制 STARTTLS（通常 143/587），拒绝明文降级。',
+    hint: '支持 IMAPS（通常 993）或强制 STARTTLS（通常 143/587），拒绝明文降级。注：个人 Outlook.com / Microsoft 365 已禁用基本认证，需 OAuth2（暂不支持）。',
   },
 ];
 
@@ -145,7 +137,10 @@ export function emailConnectorError(error: unknown, fallback: string): string {
     if (reason === 'EMAIL_BLOCKED_ADDRESS')
       return '邮箱主机地址未通过公网安全校验（禁止连接回环、内网或保留地址）。';
     if (reason === 'EMAIL_AUTH_FAILED')
-      return '邮箱登录认证失败。请确认邮箱地址正确，并使用 IMAP 授权码或应用专用密码。';
+      return (
+        error.publicMessage ||
+        '邮箱登录认证失败。请确认邮箱地址正确，并使用 IMAP 授权码或应用专用密码。'
+      );
     if (reason === 'EMAIL_TLS_FAILED')
       return 'IMAP TLS 证书或加密升级校验失败。服务端拒绝降级明文传输。';
     if (reason === 'EMAIL_TIMEOUT')
