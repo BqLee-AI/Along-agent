@@ -444,7 +444,24 @@ export function mountSidepanel(
     pairSubmitBtn.disabled = state.status === 'connecting';
     pairSubmitBtn.textContent = state.status === 'connecting' ? '正在校验配对…' : '连接并配对';
 
-    if (!isReady) return;
+    if (!isReady) {
+      // Wipe all hidden workspace DOM nodes immediately on 401/disconnect so no prior
+      // account's draft, messages, page preview, or bot list can remain in DOM memory.
+      textarea.value = '';
+      textarea.disabled = false;
+      botSelect.textContent = '';
+      messageListEl.textContent = '';
+      streamingBubbleEl.hidden = true;
+      streamingBodyEl.textContent = '';
+      previewContainer.textContent = '';
+      previewContainer.hidden = true;
+      lastBots = null;
+      lastSelectedBotId = null;
+      lastMessages = null;
+      lastMemoryReceipts = null;
+      lastAttachedPage = undefined;
+      return;
+    }
 
     // Bots
     if (state.bots !== lastBots || state.selectedBotId !== lastSelectedBotId) {
