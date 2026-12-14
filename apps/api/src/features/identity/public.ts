@@ -12,7 +12,11 @@ export type {
 } from './account/invited-service.js';
 export { isInstallationAdmin, lockInstallationAdmin } from './account/installation-admin.js';
 export type { Actor } from './session/actor.js';
-export { lockViewerAccess, readViewerAccess } from './session/stream-access.js';
+export {
+  lockViewerAccess,
+  readViewerAccess,
+  type ViewerAuthKind,
+} from './session/stream-access.js';
 export { createAuth } from './session/better-auth.js';
 export { seedSession } from './session/seed.js';
 export type { SeededSession, SeedSessionOptions } from './session/seed.js';

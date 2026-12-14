@@ -12,7 +12,6 @@ import {
   standingError,
   standingHref,
   type ReplyReference,
-  type StandingPrefill,
 } from '../model/standing-task';
 import { useStandingResource } from '../viewmodel/use-standing-task';
 import { StandingEditorLoader } from './standing-task-editor-loader';
@@ -30,23 +29,23 @@ export function StandingTasksScreen({
   runId,
   reminderStatus,
   prefillReference,
-  initialPrefill,
+  prefillRef,
 }: {
   taskId?: string;
   runId?: string;
   reminderStatus?: string;
   prefillReference?: ReplyReference;
-  initialPrefill?: StandingPrefill;
+  prefillRef?: string;
 }) {
   const router = useRouter();
   const workspaceHref = useContext(WorkspaceNavigationContext);
   const tasks = useStandingResource(listStandingTasks);
-  const [creating, setCreating] = useState(() => Boolean(prefillReference || initialPrefill));
+  const [creating, setCreating] = useState(() => Boolean(prefillReference || prefillRef));
   const [activePrefillRef, setActivePrefillRef] = useState<ReplyReference | undefined>(
     prefillReference,
   );
-  const [activeInitialPrefill, setActiveInitialPrefill] = useState<StandingPrefill | undefined>(
-    initialPrefill,
+  const [activeOpaquePrefillRef, setActiveOpaquePrefillRef] = useState<string | undefined>(
+    prefillRef,
   );
   const [notice, setNotice] = useState<string | null>(null);
   const selected = tasks.value?.find((item) => item.id === taskId);
@@ -95,17 +94,17 @@ export function StandingTasksScreen({
       {creating ? (
         <StandingEditorLoader
           reference={activePrefillRef}
-          initialPrefill={activeInitialPrefill}
+          prefillRef={activeOpaquePrefillRef}
           onCancel={() => {
             setCreating(false);
             setActivePrefillRef(undefined);
-            setActiveInitialPrefill(undefined);
+            setActiveOpaquePrefillRef(undefined);
             requestAnimationFrame(() => document.getElementById('new-standing-task')?.focus());
           }}
           onSaved={(task) => {
             setCreating(false);
             setActivePrefillRef(undefined);
-            setActiveInitialPrefill(undefined);
+            setActiveOpaquePrefillRef(undefined);
             setNotice('常事已启用。');
             tasks.reload();
             openTask(task.id);

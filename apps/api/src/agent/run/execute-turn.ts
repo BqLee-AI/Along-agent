@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import type { ConversationDeps, RunContext, EventWriter } from '../execution/contracts.js';
+import type { ViewerAuthKind } from '../../features/identity/public.js';
 import {
   CANCEL_INTENT,
   requirePool,
@@ -340,12 +341,22 @@ export async function executeRun(
   write: EventWriter,
   signal?: AbortSignal,
   viewerSessionId?: string | null,
+  viewerExtensionTokenId?: string | null,
+  viewerAuthKind?: ViewerAuthKind,
 ): Promise<void> {
   const pool = requirePool(deps);
   const authorizedWrite: EventWriter = async (event, authority) => {
     if (authority === 'held') return write(event);
     if (write.ready && !(await write.ready())) return false;
-    return writeAuthorizedEvent(pool, context.ownerId, write, event, viewerSessionId);
+    return writeAuthorizedEvent(
+      pool,
+      context.ownerId,
+      write,
+      event,
+      viewerSessionId,
+      viewerExtensionTokenId,
+      viewerAuthKind,
+    );
   };
   if (write.ready) authorizedWrite.ready = write.ready;
   const execution = await withTransaction(
@@ -356,6 +367,8 @@ export async function executeRun(
     await executeAttempt(deps, context, authorizedWrite, {
       signal,
       viewerSessionId,
+      viewerExtensionTokenId,
+      viewerAuthKind,
       onDisconnect: () =>
         cancelConversationRun(
           deps,

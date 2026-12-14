@@ -38,6 +38,22 @@ BEGIN
   CREATE INDEX message_page_contexts_owner_conversation_idx
     ON message_page_contexts (owner_id, conversation_id, created_at DESC);
 
+  -- Short-lived, single-owner opaque prefill references created from the browser extension
+  -- so private webpage titles, URLs, and draft goals never appear in browser address bars.
+  CREATE TABLE extension_standing_prefills (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    owner_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    bot_id uuid NOT NULL REFERENCES personal_bots (id) ON DELETE CASCADE,
+    token_hash text NOT NULL UNIQUE CHECK (char_length(token_hash) = 64),
+    title text NOT NULL CHECK (char_length(btrim(title)) BETWEEN 1 AND 300),
+    url text NOT NULL CHECK (char_length(btrim(url)) BETWEEN 1 AND 2048),
+    output text NOT NULL CHECK (char_length(output) <= 2000),
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    expires_at timestamptz NOT NULL CHECK (expires_at > created_at)
+  );
+  CREATE INDEX extension_standing_prefills_owner_expires_idx
+    ON extension_standing_prefills (owner_id, expires_at DESC);
+
   INSERT INTO schema_migrations (version) VALUES ('0070');
 END;
 $migration$;

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import type { ExtensionTokenView } from '@along/contracts';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { Button } from '@lorelum/lumen-ui/components/button';
@@ -17,10 +17,13 @@ interface IssuedNotice {
   token: string;
   name: string;
   copied: boolean;
+  copyError: string | null;
 }
 
 export function ExtensionPairingPanel() {
   const inputId = useId();
+  const listSeqRef = useRef(0);
+  const listAbortRef = useRef<AbortController | null>(null);
   const [items, setItems] = useState<ExtensionTokenView[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -32,24 +35,31 @@ export function ExtensionPairingPanel() {
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [revokeError, setRevokeError] = useState<string | null>(null);
 
-  const reload = useCallback(async (signal?: AbortSignal) => {
+  const reload = useCallback(async () => {
+    listAbortRef.current?.abort();
+    const controller = new AbortController();
+    listAbortRef.current = controller;
+    const seq = ++listSeqRef.current;
     setLoading(true);
     setLoadError(null);
     try {
-      const next = await listExtensionTokens(signal);
+      const next = await listExtensionTokens(controller.signal);
+      if (controller.signal.aborted || seq !== listSeqRef.current) return;
       setItems(next);
     } catch (error) {
-      if (signal?.aborted) return;
+      if (controller.signal.aborted || seq !== listSeqRef.current) return;
       setLoadError(extensionTokenError(error));
     } finally {
-      if (!signal?.aborted) setLoading(false);
+      if (seq === listSeqRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void reload(controller.signal);
-    return () => controller.abort();
+    void reload();
+    return () => {
+      listSeqRef.current += 1;
+      listAbortRef.current?.abort();
+    };
   }, [reload]);
 
   async function handleCreate(event: FormEvent<HTMLFormElement>) {
@@ -60,9 +70,22 @@ export function ExtensionPairingPanel() {
     setCreateError(null);
     try {
       const created = await createExtensionToken(trimmed);
-      setIssued({ token: created.token, name: created.item.name, copied: false });
+      // Supersede any in-flight list GET so an older snapshot cannot erase the newly issued token.
+      listSeqRef.current += 1;
+      listAbortRef.current?.abort();
+      setLoading(false);
+      setLoadError(null);
+      setIssued({
+        token: created.token,
+        name: created.item.name,
+        copied: false,
+        copyError: null,
+      });
       setName('');
-      setItems((prev) => [created.item, ...(prev ?? [])]);
+      setItems((prev) => [
+        created.item,
+        ...(prev ?? []).filter((item) => item.id !== created.item.id),
+      ]);
     } catch (error) {
       setCreateError(extensionTokenError(error));
     } finally {
@@ -72,11 +95,31 @@ export function ExtensionPairingPanel() {
 
   async function handleCopy() {
     if (!issued) return;
+    if (typeof navigator === 'undefined' || typeof navigator.clipboard?.writeText !== 'function') {
+      setIssued((prev) =>
+        prev
+          ? {
+              ...prev,
+              copied: false,
+              copyError: '当前浏览器环境不支持自动复制，请手动选中上方明文令牌复制。',
+            }
+          : null,
+      );
+      return;
+    }
     try {
-      await navigator.clipboard?.writeText(issued.token);
-      setIssued((prev) => (prev ? { ...prev, copied: true } : null));
+      await navigator.clipboard.writeText(issued.token);
+      setIssued((prev) => (prev ? { ...prev, copied: true, copyError: null } : null));
     } catch {
-      // Clipboard may be unavailable; user can manually select the code block.
+      setIssued((prev) =>
+        prev
+          ? {
+              ...prev,
+              copied: false,
+              copyError: '自动复制未成功，请手动选中上方明文令牌复制。',
+            }
+          : null,
+      );
     }
   }
 
@@ -86,6 +129,11 @@ export function ExtensionPairingPanel() {
     setRevokeError(null);
     try {
       const result = await revokeExtensionToken(id);
+      // Supersede any in-flight list GET so an older snapshot cannot flip a revoked item back to active.
+      listSeqRef.current += 1;
+      listAbortRef.current?.abort();
+      setLoading(false);
+      setLoadError(null);
       setConfirmingId(null);
       setItems((prev) =>
         prev ? prev.map((item) => (item.id === id ? result.item : item)) : [result.item],
@@ -163,6 +211,7 @@ export function ExtensionPairingPanel() {
                 我已保存，收起令牌
               </Button>
             </div>
+            {issued.copyError ? <ErrorNotice message={issued.copyError} /> : null}
           </div>
         ) : null}
       </div>

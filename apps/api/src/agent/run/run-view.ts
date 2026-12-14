@@ -8,7 +8,7 @@ import {
   type LockedRun,
 } from '../../features/conversations/public.js';
 import { getDocumentApproval } from '../../features/approvals/public.js';
-import { lockViewerAccess } from '../../features/identity/public.js';
+import { lockViewerAccess, type ViewerAuthKind } from '../../features/identity/public.js';
 import { validateWorkspaceGrant, WorkspaceDeniedError } from '../../features/workspaces/public.js';
 import {
   readRunCreatedReminders,
@@ -25,6 +25,8 @@ export async function viewOf(
   locked: LockedRun,
   modelTransportAvailable: boolean,
   sessionId: string | null,
+  extensionTokenId: string | null = null,
+  authKind?: ViewerAuthKind,
 ): Promise<RunView> {
   const { run, attempt } = locked;
   const pause = (
@@ -167,7 +169,8 @@ export async function viewOf(
       : undefined;
   let browserReport;
   if (run.frozen_context?.browserDownload) {
-    if (!(await lockViewerAccess(client, run.owner_id, sessionId))) throw unauthorized();
+    if (!(await lockViewerAccess(client, run.owner_id, sessionId, extensionTokenId, authKind)))
+      throw unauthorized();
     browserReport = await readBrowserReportMetadata(
       client,
       run.owner_id,

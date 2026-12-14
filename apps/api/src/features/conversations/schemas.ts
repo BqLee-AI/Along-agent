@@ -97,14 +97,15 @@ export const SendMessageBodySchema = z
   .refine(
     (input) =>
       !input.page_context ||
-      (!input.browser_use &&
+      (input.execution === 'harness' &&
+        !input.browser_use &&
         !input.files &&
         !input.news_edition_id &&
         !input.workspace_id &&
         !input.workspace_ids),
     {
       message:
-        'page_context cannot be combined with files, workspaces, news editions, or browser_use',
+        'page_context requires harness execution and cannot be combined with files, workspaces, news editions, or browser_use',
       path: ['page_context'],
     },
   )

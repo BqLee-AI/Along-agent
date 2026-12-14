@@ -6,6 +6,7 @@ import {
   ExtensionApiError,
   ExtensionUnauthorizedError,
   type FetchLike,
+  type MemorySourceInput,
   type PairedUser,
   type PersonalBotOption,
   type SavedMemoryReceipt,
@@ -13,14 +14,18 @@ import {
 import {
   DEFAULT_INSTANCE_ORIGIN,
   normalizeInstanceOrigin,
+  normalizeOptionalApiOrigin,
   validatePairingToken,
   type ConfigStorage,
 } from './config.js';
-import type { PageCaptureResult } from './page-context.js';
+import { truncateCodePointsSafe, type PageCaptureResult } from './page-context.js';
 
 export interface SidepanelState {
   status: 'unpaired' | 'connecting' | 'ready';
+  /** Validated Along Web origin used for `/devices`, `/conversations`, and `/tasks` links. */
   instanceOrigin: string;
+  /** Optional direct API origin (e.g. `http://127.0.0.1:3000`); null means use `instanceOrigin`. */
+  apiOrigin: string | null;
   user: PairedUser | null;
   bots: PersonalBotOption[];
   selectedBotId: string | null;
@@ -32,10 +37,15 @@ export interface SidepanelState {
     runId: string | null;
     text: string;
     goalStatus?: string;
+    stopping?: boolean;
   } | null;
+  /** Non-null when a Run was admitted by the server, but subsequent message history refresh failed. */
+  pendingHistoryRefresh: { conversationId: string } | null;
   notice: string | null;
   error: string | null;
   memoryReceipts: Record<string, SavedMemoryReceipt>;
+  /** Monotonic counter incremented whenever any token input field must be wiped immediately. */
+  tokenClearNonce: number;
 }
 
 export interface SidepanelControllerDeps {
@@ -46,15 +56,86 @@ export interface SidepanelControllerDeps {
   uuid?: () => string;
 }
 
+interface PendingSendIntent {
+  conversationId: string | null;
+  botId: string;
+  rawText: string;
+  pageSignature: string | null;
+  idempotencyKey: string;
+}
+
+/** Deterministic 64-bit FNV-1a signature over the full snapshot so dedup keys never collide on prefixes. */
+export function snapshotDigest(parts: readonly string[]): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  const payload = parts.join('\0');
+  for (let i = 0; i < payload.length; i++) {
+    const c = payload.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= c + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}:${payload.length}`;
+}
+
+export function pageSnapshotKey(page: PageContext): string {
+  return `page:${snapshotDigest([
+    page.mode,
+    page.title,
+    page.url,
+    page.content,
+    String(page.truncated),
+  ])}`;
+}
+
+function pageScopeLabel(page: PageContext): string {
+  try {
+    const parsed = new URL(page.url);
+    return truncateCodePointsSafe(`网页 · ${parsed.host}`, 160).text;
+  } catch {
+    return truncateCodePointsSafe(`网页 · ${page.title}`, 160).text;
+  }
+}
+
+function mergeMessages(
+  existing: readonly MessageHistoryItem[],
+  incoming: readonly MessageHistoryItem[],
+): MessageHistoryItem[] {
+  if (incoming.length === 0) return [...existing];
+  const byId = new Map<string, MessageHistoryItem>();
+  for (const item of existing) {
+    // Drop synthetic local fallback rows once durable server rows arrive.
+    if (!item.message_id.startsWith('local-')) {
+      byId.set(item.message_id, item);
+    }
+  }
+  for (const item of incoming) {
+    byId.set(item.message_id, item);
+  }
+  return [...byId.values()].sort((a, b) => {
+    if (a.created_at !== b.created_at) return a.created_at < b.created_at ? -1 : 1;
+    return a.message_id < b.message_id ? -1 : a.message_id > b.message_id ? 1 : 0;
+  });
+}
+
 export class SidepanelController {
   private client: AlongExtensionClient | null = null;
-  private abortStream: AbortController | null = null;
+  private authGen = 0;
+  private sessionGen = 0;
+  private authControllers = new Set<AbortController>();
+  private sessionControllers = new Set<AbortController>();
+  private activeStreamAbort: AbortController | null = null;
+  private pendingCancel = false;
+  private cancelSentForRunId: string | null = null;
+  private pendingSendIntent: PendingSendIntent | null = null;
   private memoryKeys = new Map<string, string>();
   private listeners = new Set<(state: SidepanelState) => void>();
 
   state: SidepanelState = {
     status: 'unpaired',
     instanceOrigin: DEFAULT_INSTANCE_ORIGIN,
+    apiOrigin: null,
     user: null,
     bots: [],
     selectedBotId: null,
@@ -63,9 +144,11 @@ export class SidepanelController {
     draftText: '',
     attachedPage: null,
     streaming: null,
+    pendingHistoryRefresh: null,
     notice: null,
     error: null,
     memoryReceipts: {},
+    tokenClearNonce: 0,
   };
 
   constructor(private readonly deps: SidepanelControllerDeps) {}
@@ -85,18 +168,67 @@ export class SidepanelController {
     return this.deps.uuid ? this.deps.uuid() : crypto.randomUUID();
   }
 
+  private abortSet(set: Set<AbortController>): void {
+    for (const controller of set) {
+      controller.abort();
+    }
+    set.clear();
+  }
+
+  private bumpSession(): number {
+    this.sessionGen += 1;
+    this.activeStreamAbort?.abort();
+    this.activeStreamAbort = null;
+    this.pendingCancel = false;
+    this.cancelSentForRunId = null;
+    this.pendingSendIntent = null;
+    this.abortSet(this.sessionControllers);
+    return this.sessionGen;
+  }
+
+  private bumpAuth(): number {
+    this.authGen += 1;
+    this.bumpSession();
+    this.abortSet(this.authControllers);
+    return this.authGen;
+  }
+
+  private trackController(scope: 'auth' | 'session'): {
+    controller: AbortController;
+    release: () => void;
+  } {
+    const controller = new AbortController();
+    const bucket = scope === 'auth' ? this.authControllers : this.sessionControllers;
+    bucket.add(controller);
+    return {
+      controller,
+      release: () => {
+        bucket.delete(controller);
+      },
+    };
+  }
+
+  private isAuthCurrent(gen: number): boolean {
+    return gen === this.authGen;
+  }
+
+  private isSessionCurrent(authGen: number, sessionGen: number): boolean {
+    return authGen === this.authGen && sessionGen === this.sessionGen;
+  }
+
   /**
-   * Immediately wipes token, pending draft, attached webpage preview, cached
-   * conversation view, and cancels any active stream on HTTP 401. Never replays writes.
+   * Immediately wipes token input, in-memory session state, pending draft, attached webpage
+   * preview, and cancels all in-flight work on HTTP 401 BEFORE clearing storage. Never replays writes.
    */
   async handleUnauthorized(
     message = '配对令牌已失效或被吊销，已清理本地待发内容与缓存，请重新配对。',
+    expectedAuthGen?: number,
   ): Promise<void> {
-    this.abortStream?.abort();
-    this.abortStream = null;
+    if (expectedAuthGen !== undefined && !this.isAuthCurrent(expectedAuthGen)) return;
+    const wipedGen = this.bumpAuth();
     this.client = null;
     this.memoryKeys.clear();
-    await this.deps.storage.clearToken().catch(() => undefined);
+    // Wipe in-memory state and trigger immediate DOM token-input clearing before awaiting storage I/O.
     this.emit({
       status: 'unpaired',
       user: null,
@@ -107,26 +239,21 @@ export class SidepanelController {
       draftText: '',
       attachedPage: null,
       streaming: null,
+      pendingHistoryRefresh: null,
       notice: null,
       error: message,
       memoryReceipts: {},
+      tokenClearNonce: this.state.tokenClearNonce + 1,
     });
-  }
-
-  private async runWithAuthGuard<T>(work: () => Promise<T>): Promise<T | undefined> {
     try {
-      return await work();
-    } catch (error) {
-      if (error instanceof ExtensionUnauthorizedError) {
-        await this.handleUnauthorized();
-        return undefined;
+      await this.deps.storage.clearToken();
+    } catch {
+      if (this.isAuthCurrent(wipedGen)) {
+        this.emit({
+          error:
+            '配对令牌已失效，本地会话视图与草稿已清空，但清理浏览器本地存储失败，请手动断开或重新配对。',
+        });
       }
-      if (error instanceof ExtensionApiError || error instanceof Error) {
-        this.emit({ error: error.message });
-        return undefined;
-      }
-      this.emit({ error: '操作未完成，请核对当前状态后重试。' });
-      return undefined;
     }
   }
 
@@ -137,14 +264,21 @@ export class SidepanelController {
       this.emit({ status: 'unpaired' });
       return;
     }
-    await this.pair(saved.instanceOrigin, saved.token, false);
+    await this.pair(saved.instanceOrigin, saved.token, false, saved.apiOrigin ?? null);
   }
 
-  async pair(rawOrigin: string, rawToken: string, persist = true): Promise<boolean> {
+  async pair(
+    rawWebOrigin: string,
+    rawToken: string,
+    persist = true,
+    rawApiOrigin?: string | null,
+  ): Promise<boolean> {
     let instanceOrigin: string;
+    let apiOrigin: string | null;
     let token: string;
     try {
-      instanceOrigin = normalizeInstanceOrigin(rawOrigin);
+      instanceOrigin = normalizeInstanceOrigin(rawWebOrigin, 'Along Web 地址');
+      apiOrigin = normalizeOptionalApiOrigin(rawApiOrigin);
       token = validatePairingToken(rawToken);
     } catch (error) {
       this.emit({
@@ -153,65 +287,148 @@ export class SidepanelController {
       });
       return false;
     }
-    this.emit({ status: 'connecting', instanceOrigin, error: null, notice: null });
-    const client = new AlongExtensionClient(instanceOrigin, token, this.deps.fetchImpl);
-    const result = await this.runWithAuthGuard(async () => {
-      const user = await client.verifyConnection();
-      const bots = await client.listBots();
-      return { user, bots };
-    });
-    if (!result) {
-      if (this.state.status === 'connecting') {
-        this.emit({ status: 'unpaired' });
-      }
-      return false;
-    }
-    this.client = client;
-    if (persist) {
-      await this.deps.storage.save({ instanceOrigin, token });
-    }
+
+    const myAuthGen = this.bumpAuth();
+    this.client = null;
+    this.memoryKeys.clear();
     this.emit({
-      status: 'ready',
+      status: 'connecting',
       instanceOrigin,
-      user: result.user,
-      bots: result.bots,
-      selectedBotId: result.bots[0]?.id ?? null,
+      apiOrigin,
+      user: null,
+      bots: [],
+      selectedBotId: null,
       conversationId: null,
       messages: [],
+      draftText: '',
+      attachedPage: null,
+      streaming: null,
+      pendingHistoryRefresh: null,
       error: null,
-      notice: result.bots.length ? null : '当前账号暂无可用个人 Bot，请先在 Along Web 创建。',
+      notice: null,
+      memoryReceipts: {},
     });
-    return true;
+
+    const effectiveApiOrigin = apiOrigin ?? instanceOrigin;
+    const client = new AlongExtensionClient(effectiveApiOrigin, token, this.deps.fetchImpl);
+    const { controller, release } = this.trackController('auth');
+    try {
+      const user = await client.verifyConnection(controller.signal);
+      if (!this.isAuthCurrent(myAuthGen)) return false;
+      const bots = await client.listBots(controller.signal);
+      if (!this.isAuthCurrent(myAuthGen)) return false;
+      if (persist) {
+        await this.deps.storage.save({ instanceOrigin, apiOrigin, token });
+        if (!this.isAuthCurrent(myAuthGen)) return false;
+      }
+      this.client = client;
+      this.emit({
+        status: 'ready',
+        instanceOrigin,
+        apiOrigin,
+        user,
+        bots,
+        selectedBotId: bots[0]?.id ?? null,
+        conversationId: null,
+        messages: [],
+        error: null,
+        notice: bots.length ? null : '当前账号暂无可用个人 Bot，请先在 Along Web 创建。',
+        tokenClearNonce: this.state.tokenClearNonce + 1,
+      });
+      return true;
+    } catch (error) {
+      if (!this.isAuthCurrent(myAuthGen)) return false;
+      if (error instanceof ExtensionUnauthorizedError) {
+        await this.handleUnauthorized(
+          '配对令牌无效或已被吊销，已清空输入的令牌，请在 Along「设备」页面重新签发。',
+          myAuthGen,
+        );
+        return false;
+      }
+      if (controller.signal.aborted) return false;
+      this.emit({
+        status: 'unpaired',
+        error:
+          error instanceof ExtensionApiError || error instanceof Error
+            ? error.message
+            : '配对校验失败，请检查地址与网络后重试。',
+      });
+      return false;
+    } finally {
+      release();
+    }
   }
 
   async disconnect(): Promise<void> {
-    await this.handleUnauthorized('已断开扩展配对，本地缓存已清理。');
-    this.emit({ error: null, notice: '已断开配对，可随时输入新令牌重新连接。' });
+    const gen = this.bumpAuth();
+    this.client = null;
+    this.memoryKeys.clear();
+    this.emit({
+      status: 'unpaired',
+      user: null,
+      bots: [],
+      selectedBotId: null,
+      conversationId: null,
+      messages: [],
+      draftText: '',
+      attachedPage: null,
+      streaming: null,
+      pendingHistoryRefresh: null,
+      error: null,
+      notice: '已断开配对，可随时输入新令牌重新连接。',
+      memoryReceipts: {},
+      tokenClearNonce: this.state.tokenClearNonce + 1,
+    });
+    try {
+      await this.deps.storage.clearToken();
+    } catch {
+      if (this.isAuthCurrent(gen)) {
+        this.emit({
+          notice: null,
+          error: '已断开当前会话，但清理浏览器本地存储中的旧令牌失败，请重新尝试断开。',
+        });
+      }
+    }
   }
 
   selectBot(botId: string): void {
     if (this.state.selectedBotId === botId) return;
+    this.bumpSession();
     this.emit({
       selectedBotId: botId,
       conversationId: null,
       messages: [],
       streaming: null,
+      pendingHistoryRefresh: null,
       error: null,
+      notice: null,
     });
   }
 
   startNewConversation(): void {
-    this.emit({ conversationId: null, messages: [], streaming: null, error: null, notice: null });
+    this.bumpSession();
+    this.emit({
+      conversationId: null,
+      messages: [],
+      streaming: null,
+      pendingHistoryRefresh: null,
+      error: null,
+      notice: null,
+    });
   }
 
   setDraftText(draftText: string): void {
+    if (this.state.draftText === draftText) return;
     this.emit({ draftText });
   }
 
   /** Explicit user click ONLY: reads active tab page or selection and freezes preview snapshot. */
   async attachContext(mode: PageContextMode): Promise<boolean> {
+    const myAuthGen = this.authGen;
+    const mySessionGen = this.sessionGen;
     this.emit({ error: null, notice: null });
     const result = await this.deps.capturePage(mode);
+    if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return false;
     if (!result.ok) {
       this.emit({ error: result.reason });
       return false;
@@ -227,6 +444,70 @@ export class SidepanelController {
 
   removeAttachedPage(): void {
     this.emit({ attachedPage: null, notice: null });
+  }
+
+  private async submitServerCancel(
+    client: AlongExtensionClient,
+    conversationId: string,
+    runId: string,
+    myAuthGen: number,
+    mySessionGen: number,
+  ): Promise<void> {
+    if (this.cancelSentForRunId === runId) return;
+    this.cancelSentForRunId = runId;
+    const { controller, release } = this.trackController('session');
+    try {
+      const receipt = await client.cancelRun({
+        conversationId,
+        runId,
+        idempotencyKey: this.newId(),
+        signal: controller.signal,
+      });
+      if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return;
+      const notice =
+        receipt.status === 'cancelled'
+          ? '本次生成已取消。'
+          : '取消请求已提交（已落库的步骤不会回滚）。';
+      try {
+        const messages = await client.listMessages(conversationId, controller.signal);
+        if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return;
+        this.emit({
+          messages: mergeMessages(this.state.messages, messages),
+          streaming: null,
+          pendingHistoryRefresh: null,
+          notice,
+          error: null,
+        });
+      } catch (refreshError) {
+        if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return;
+        if (refreshError instanceof ExtensionUnauthorizedError) {
+          await this.handleUnauthorized(undefined, myAuthGen);
+          return;
+        }
+        this.emit({
+          streaming: null,
+          pendingHistoryRefresh: { conversationId },
+          notice,
+          error: '取消已受理，但刷新历史记录失败，请点击「重新读取历史」。',
+        });
+      }
+    } catch (error) {
+      if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return;
+      if (error instanceof ExtensionUnauthorizedError) {
+        await this.handleUnauthorized(undefined, myAuthGen);
+        return;
+      }
+      if (controller.signal.aborted) return;
+      this.emit({
+        streaming: null,
+        error:
+          error instanceof ExtensionApiError || error instanceof Error
+            ? `取消请求失败：${error.message}`
+            : '取消请求失败，请刷新历史确认任务状态。',
+      });
+    } finally {
+      release();
+    }
   }
 
   async sendMessage(): Promise<boolean> {
@@ -247,52 +528,119 @@ export class SidepanelController {
     }
     if (this.state.streaming) return false;
 
+    const myAuthGen = this.authGen;
+    const mySessionGen = this.sessionGen;
     const attached = this.state.attachedPage;
-    const abort = new AbortController();
-    this.abortStream = abort;
-    this.emit({ error: null, notice: null, streaming: { runId: null, text: '' } });
+    const pageSignature = attached ? pageSnapshotKey(attached) : null;
+    let conversationId = this.state.conversationId;
 
-    const ok = await this.runWithAuthGuard(async () => {
-      let conversationId = this.state.conversationId;
+    // Reuse the exact same idempotency key when retrying an identical send whose admission outcome was unknown.
+    const samePending =
+      this.pendingSendIntent &&
+      this.pendingSendIntent.conversationId === conversationId &&
+      this.pendingSendIntent.botId === botId &&
+      this.pendingSendIntent.rawText === text &&
+      this.pendingSendIntent.pageSignature === pageSignature;
+    const idempotencyKey = samePending ? this.pendingSendIntent!.idempotencyKey : this.newId();
+    this.pendingSendIntent = {
+      conversationId,
+      botId,
+      rawText: text,
+      pageSignature,
+      idempotencyKey,
+    };
+
+    const { controller: streamAbort, release } = this.trackController('session');
+    this.activeStreamAbort = streamAbort;
+    this.pendingCancel = false;
+    this.cancelSentForRunId = null;
+
+    let admitted = false;
+    let observedRunId: string | null = null;
+    let activeConversationId: string | null = conversationId;
+    let streamedText = '';
+
+    const markAdmitted = (runId: string) => {
+      if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return;
+      observedRunId = runId;
+      if (!admitted) {
+        admitted = true;
+        // Admission is confirmed: clear draft & retry intent immediately so a later history-refresh
+        // error can never trick the user into re-sending and creating a duplicate Run.
+        this.pendingSendIntent = null;
+        this.emit({
+          draftText: '',
+          attachedPage: null,
+          streaming: {
+            runId,
+            text: this.state.streaming?.text ?? '',
+            stopping: this.pendingCancel,
+          },
+        });
+      } else if (this.state.streaming && this.state.streaming.runId !== runId) {
+        this.emit({
+          streaming: { ...this.state.streaming, runId, stopping: this.pendingCancel },
+        });
+      }
+      if (this.pendingCancel && activeConversationId) {
+        streamAbort.abort();
+        void this.submitServerCancel(client, activeConversationId, runId, myAuthGen, mySessionGen);
+      }
+    };
+
+    this.emit({
+      error: null,
+      notice: null,
+      pendingHistoryRefresh: null,
+      streaming: { runId: null, text: '' },
+    });
+
+    try {
       if (!conversationId) {
-        conversationId = await client.createConversation(botId, this.newId(), abort.signal);
+        conversationId = await client.createConversation(botId, this.newId(), streamAbort.signal);
+        if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return false;
+        activeConversationId = conversationId;
+        if (this.pendingSendIntent) {
+          this.pendingSendIntent.conversationId = conversationId;
+        }
         this.emit({ conversationId });
       }
-      const idempotencyKey = this.newId();
+
       const onEvent = (event: ThreadEvent) => {
-        if (event.type === 'thread.started') {
+        if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return;
+        if (event.payload.run_id) {
+          markAdmitted(event.payload.run_id);
+        }
+        if (event.type === 'message.delta') {
+          streamedText += event.payload.delta;
           this.emit({
             streaming: {
-              runId: event.payload.run_id,
-              text: this.state.streaming?.text ?? '',
-            },
-          });
-        } else if (event.type === 'message.delta') {
-          this.emit({
-            streaming: {
-              runId: event.payload.run_id,
-              text: (this.state.streaming?.text ?? '') + event.payload.delta,
+              runId: observedRunId ?? event.payload.run_id,
+              text: streamedText,
+              stopping: this.pendingCancel,
             },
           });
         } else if (event.type === 'thread.completed') {
           const answer =
             'goal_result' in event.payload && event.payload.goal_result
               ? event.payload.goal_result.answer
-              : (this.state.streaming?.text ?? '');
+              : streamedText;
+          streamedText = answer;
           this.emit({
             streaming: {
-              runId: event.payload.run_id,
+              runId: observedRunId ?? event.payload.run_id,
               text: answer,
               goalStatus:
                 'goal_result' in event.payload && event.payload.goal_result
                   ? event.payload.goal_result.status
                   : 'completed',
+              stopping: this.pendingCancel,
             },
           });
         } else if (event.type === 'thread.failed') {
           this.emit({ error: event.payload.error.message });
         } else if (event.type === 'thread.cancelled') {
-          this.emit({ notice: '已请求停止本次生成。' });
+          this.emit({ notice: '本次生成已取消。' });
         }
       };
 
@@ -301,53 +649,166 @@ export class SidepanelController {
         rawText: text,
         pageContext: attached,
         idempotencyKey,
+        onRunStarted: markAdmitted,
         onEvent,
-        signal: abort.signal,
+        signal: streamAbort.signal,
       });
-      if (runId && this.state.streaming && !this.state.streaming.runId) {
-        this.emit({ streaming: { ...this.state.streaming, runId } });
+      if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return false;
+      if (runId) markAdmitted(runId);
+
+      // If user already triggered stop & cancel is in flight, let submitServerCancel own the final refresh.
+      if (this.pendingCancel && observedRunId) {
+        return true;
       }
-      // Refresh durable messages from server so Along Web & Side Panel share exact history.
-      const messages = await client.listMessages(conversationId);
+
+      // Admission succeeded; refresh durable messages in its own error domain so a 503 never restores the draft.
+      try {
+        const messages = await client.listMessages(conversationId, streamAbort.signal);
+        if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return false;
+        this.emit({
+          messages: mergeMessages(this.state.messages, messages),
+          draftText: '',
+          attachedPage: null,
+          streaming: null,
+          pendingHistoryRefresh: null,
+        });
+      } catch (refreshError) {
+        if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return false;
+        if (refreshError instanceof ExtensionUnauthorizedError) {
+          await this.handleUnauthorized(undefined, myAuthGen);
+          return false;
+        }
+        const preserved: MessageHistoryItem[] = [...this.state.messages];
+        if (streamedText.trim()) {
+          preserved.push({
+            message_id: `local-${observedRunId ?? this.newId()}`,
+            role: 'assistant',
+            content: streamedText,
+            created_at: new Date().toISOString(),
+          });
+        }
+        this.emit({
+          messages: preserved,
+          draftText: '',
+          attachedPage: null,
+          streaming: null,
+          pendingHistoryRefresh: { conversationId },
+          error: '消息已提交，但刷新历史记录失败，请点击「重新读取历史」（无需重复发送）。',
+        });
+      }
+      return true;
+    } catch (error) {
+      if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return false;
+      if (error instanceof ExtensionUnauthorizedError) {
+        await this.handleUnauthorized(undefined, myAuthGen);
+        return false;
+      }
+      if (streamAbort.signal.aborted) {
+        if (this.pendingCancel && !observedRunId) {
+          this.emit({
+            streaming: null,
+            notice: '已停止本地接收（服务端尚未返回任务号）。',
+          });
+        }
+        return false;
+      }
+      if (admitted && activeConversationId) {
+        this.emit({
+          streaming: null,
+          pendingHistoryRefresh: { conversationId: activeConversationId },
+          error:
+            error instanceof ExtensionApiError || error instanceof Error
+              ? `流式连接中断（任务已受理）：${error.message}。请点击「重新读取历史」。`
+              : '流式连接中断（任务已受理），请点击「重新读取历史」。',
+        });
+        return false;
+      }
+      // Admission failed or outcome unknown: keep draftText + pendingSendIntent (same idempotencyKey)
+      // for explicit idempotent retry; clear non-retryable 4xx validation intents.
+      if (error instanceof ExtensionApiError && error.status >= 400 && error.status < 500) {
+        this.pendingSendIntent = null;
+      }
       this.emit({
-        messages,
-        draftText: '',
-        attachedPage: null,
         streaming: null,
+        error:
+          error instanceof ExtensionApiError || error instanceof Error
+            ? error.message
+            : '发送失败，请检查当前状态后重试。',
+      });
+      return false;
+    } finally {
+      if (this.activeStreamAbort === streamAbort) {
+        this.activeStreamAbort = null;
+      }
+      release();
+    }
+  }
+
+  async retryRefreshHistory(): Promise<boolean> {
+    const client = this.client;
+    const target = this.state.pendingHistoryRefresh?.conversationId ?? this.state.conversationId;
+    if (!client || !target || this.state.status !== 'ready') return false;
+    const myAuthGen = this.authGen;
+    const mySessionGen = this.sessionGen;
+    const { controller, release } = this.trackController('session');
+    this.emit({ error: null, notice: '正在重新读取历史记录…' });
+    try {
+      const messages = await client.listMessages(target, controller.signal);
+      if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return false;
+      this.emit({
+        messages: mergeMessages(this.state.messages, messages),
+        pendingHistoryRefresh: null,
+        notice: '已同步最新会话记录。',
+        error: null,
       });
       return true;
-    });
-
-    this.abortStream = null;
-    if (!ok && this.state.streaming) {
-      this.emit({ streaming: null });
+    } catch (error) {
+      if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return false;
+      if (error instanceof ExtensionUnauthorizedError) {
+        await this.handleUnauthorized(undefined, myAuthGen);
+        return false;
+      }
+      if (controller.signal.aborted) return false;
+      this.emit({
+        notice: null,
+        error:
+          error instanceof ExtensionApiError || error instanceof Error
+            ? `刷新历史失败：${error.message}`
+            : '刷新历史失败，请稍后重试。',
+      });
+      return false;
+    } finally {
+      release();
     }
-    return Boolean(ok);
   }
 
   async stopStreaming(): Promise<void> {
     const client = this.client;
     const conversationId = this.state.conversationId;
-    const runId = this.state.streaming?.runId;
-    this.abortStream?.abort();
-    this.abortStream = null;
+    const runId = this.state.streaming?.runId ?? null;
+    const myAuthGen = this.authGen;
+    const mySessionGen = this.sessionGen;
+
+    if (!this.state.streaming) return;
+    this.pendingCancel = true;
+
     if (client && conversationId && runId) {
-      await this.runWithAuthGuard(async () => {
-        await client.cancelRun({
-          conversationId,
-          runId,
-          idempotencyKey: this.newId(),
-        });
-        const messages = await client.listMessages(conversationId);
-        this.emit({
-          messages,
-          streaming: null,
-          notice: '已发送停止请求（已落库的步骤不会回滚）。',
-        });
+      this.activeStreamAbort?.abort();
+      this.activeStreamAbort = null;
+      this.emit({
+        streaming: { ...this.state.streaming, stopping: true },
+        notice: '正在提交停止请求…',
       });
-    } else {
-      this.emit({ streaming: null, notice: '已停止当前流式接收。' });
+      await this.submitServerCancel(client, conversationId, runId, myAuthGen, mySessionGen);
+      return;
     }
+
+    // Run ID has not arrived yet: keep the HTTP header read alive briefly so onRunStarted(x-run-id)
+    // can immediately fire a real server-side cancel POST instead of dropping 0 cancel requests.
+    this.emit({
+      streaming: { ...this.state.streaming, stopping: true },
+      notice: '已请求停止，正在等待服务端任务号以提交取消请求…',
+    });
   }
 
   async saveToPersonalMemory(input: {
@@ -355,6 +816,7 @@ export class SidepanelController {
     title: string;
     summary: string;
     scope: string;
+    source?: MemorySourceInput;
   }): Promise<SavedMemoryReceipt | null> {
     const client = this.client;
     if (!client || this.state.status !== 'ready') {
@@ -366,27 +828,61 @@ export class SidepanelController {
       this.emit({ notice: `该要点已保存至个人记忆（修订 v${existing.revision}）。` });
       return existing;
     }
+    const myAuthGen = this.authGen;
     let requestId = this.memoryKeys.get(input.key);
     if (!requestId) {
       requestId = this.newId();
       this.memoryKeys.set(input.key, requestId);
     }
-    const receipt = await this.runWithAuthGuard(() =>
-      client.savePersonalMemory({
-        requestId: requestId!,
-        category: 'project',
-        title: input.title.trim().slice(0, 120) || '网页要点',
-        summary: input.summary.trim().slice(0, 700),
-        scope: input.scope.trim().slice(0, 160),
-      }),
-    );
-    if (!receipt) return null;
-    this.emit({
-      memoryReceipts: { ...this.state.memoryReceipts, [input.key]: receipt },
-      notice: `已保存到本人个人记忆（修订 v${receipt.revision}），可在 Along Web 记忆页查看、更正或停止召回。`,
-      error: null,
+    const { controller, release } = this.trackController('auth');
+    try {
+      const receipt = await client.savePersonalMemory(
+        {
+          requestId,
+          category: 'project',
+          title: truncateCodePointsSafe(input.title.trim(), 120).text || '网页要点',
+          summary: truncateCodePointsSafe(input.summary.trim(), 700).text,
+          scope: truncateCodePointsSafe(input.scope.trim(), 160).text,
+          ...(input.source ? { source: input.source } : {}),
+        },
+        controller.signal,
+      );
+      if (!this.isAuthCurrent(myAuthGen)) return null;
+      this.emit({
+        memoryReceipts: { ...this.state.memoryReceipts, [input.key]: receipt },
+        notice: `已保存到本人个人记忆（修订 v${receipt.revision}），可在 Along Web 记忆页查看、更正或停止召回。`,
+        error: null,
+      });
+      return receipt;
+    } catch (error) {
+      if (!this.isAuthCurrent(myAuthGen)) return null;
+      if (error instanceof ExtensionUnauthorizedError) {
+        await this.handleUnauthorized(undefined, myAuthGen);
+        return null;
+      }
+      if (controller.signal.aborted) return null;
+      this.emit({
+        error:
+          error instanceof ExtensionApiError || error instanceof Error
+            ? error.message
+            : '保存个人记忆失败，请重试。',
+      });
+      return null;
+    } finally {
+      release();
+    }
+  }
+
+  async saveAttachedPageToMemory(): Promise<SavedMemoryReceipt | null> {
+    const page = this.state.attachedPage;
+    if (!page) return null;
+    return this.saveToPersonalMemory({
+      key: pageSnapshotKey(page),
+      title: page.title,
+      summary: page.content,
+      scope: pageScopeLabel(page),
+      source: { kind: 'webpage', title: page.title, url: page.url },
     });
-    return receipt;
   }
 
   async openStandingPrefillFromReply(messageId: string): Promise<string | null> {
@@ -400,18 +896,54 @@ export class SidepanelController {
     return url;
   }
 
+  /**
+   * Creates a short-lived, single-owner opaque prefill reference on the server so private
+   * webpage titles, URLs, and draft goals never appear in browser address bars.
+   */
   async openStandingPrefillFromPage(): Promise<string | null> {
+    const client = this.client;
     const botId = this.state.selectedBotId;
     const page = this.state.attachedPage;
-    if (!botId || !page) return null;
-    const url = buildStandingPrefillUrl(this.state.instanceOrigin, {
-      kind: 'page',
-      botId,
-      title: page.title,
-      url: page.url,
-      output: this.state.draftText.trim() || `围绕《${page.title}》定期整理关键变化`,
-    });
-    await this.deps.openTab?.(url);
-    return url;
+    if (!client || this.state.status !== 'ready' || !botId || !page) return null;
+    const myAuthGen = this.authGen;
+    const mySessionGen = this.sessionGen;
+    const { controller, release } = this.trackController('session');
+    try {
+      const output =
+        this.state.draftText.trim() ||
+        truncateCodePointsSafe(`围绕《${page.title}》定期整理关键变化`, 2000).text;
+      const created = await client.createStandingPrefill(
+        {
+          botId,
+          title: page.title,
+          url: page.url,
+          output: truncateCodePointsSafe(output, 2000).text,
+        },
+        controller.signal,
+      );
+      if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return null;
+      const url = buildStandingPrefillUrl(this.state.instanceOrigin, {
+        kind: 'opaque',
+        ref: created.ref,
+      });
+      await this.deps.openTab?.(url);
+      return url;
+    } catch (error) {
+      if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return null;
+      if (error instanceof ExtensionUnauthorizedError) {
+        await this.handleUnauthorized(undefined, myAuthGen);
+        return null;
+      }
+      if (controller.signal.aborted) return null;
+      this.emit({
+        error:
+          error instanceof ExtensionApiError || error instanceof Error
+            ? `准备常事草稿失败：${error.message}`
+            : '准备常事草稿失败，请稍后重试。',
+      });
+      return null;
+    } finally {
+      release();
+    }
   }
 }

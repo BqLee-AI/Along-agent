@@ -1,5 +1,8 @@
 import type { PoolClient } from 'pg';
-import { eligibleAccountLearningSources } from '../conversations/account-learning-source.js';
+import {
+  eligibleAccountLearningSources,
+  eligibleManualChatSources,
+} from '../conversations/account-learning-source.js';
 import {
   eligibleLocalOfficeEvidence,
   verifyLocalOfficeEvidence,
@@ -25,15 +28,24 @@ export async function eligibleLocalEvidence(
   office: LocalOffice,
 ) {
   const chat: Extract<MemoryEvidence, { kind: 'chat' }>[] = [];
+  const manualChat: Extract<MemoryEvidence, { kind: 'chat' }>[] = [];
   const documents: Extract<MemoryEvidence, { kind: 'office' }>[] = [];
+  const manualWebpages: Extract<MemoryEvidence, { kind: 'webpage' }>[] = [];
   for (const source of evidence) {
     if (source.kind === 'chat') {
-      if (source.epoch === settings?.chat_epoch) chat.push(source);
-    } else if (source.epoch === settings?.office_epoch) documents.push(source);
+      if (source.epoch === 'manual') manualChat.push(source);
+      else if (source.epoch === settings?.chat_epoch) chat.push(source);
+    } else if (source.kind === 'webpage') {
+      if (source.epoch === 'manual') manualWebpages.push(source);
+    } else if (source.epoch === settings?.office_epoch) {
+      documents.push(source);
+    }
   }
-  const eligible = new Set<MemoryEvidence>(
-    chat.length ? await eligibleAccountLearningSources(client, ownerId, chat) : [],
-  );
+  const eligible = new Set<MemoryEvidence>([
+    ...(chat.length ? await eligibleAccountLearningSources(client, ownerId, chat) : []),
+    ...(manualChat.length ? await eligibleManualChatSources(client, ownerId, manualChat) : []),
+    ...manualWebpages,
+  ]);
   if (documents.length) {
     if (office.eligibleLocalEvidence) {
       for (const source of await office.eligibleLocalEvidence(client, ownerId, documents))
@@ -63,7 +75,7 @@ export function evidenceVerifier(
     const sources: MemoryEvidence[] = [];
     const unavailable: MemoryEvidence[] = [];
     for (const source of evidence) {
-      if (source.kind === 'chat') {
+      if (source.kind === 'chat' || source.kind === 'webpage') {
         sources.push(source);
         continue;
       }

@@ -1,12 +1,8 @@
-import { isAllowedPageContextUrl } from '@along/contracts';
+import { EXTENSION_PREFILL_REF_PATTERN } from '@along/contracts';
 import type { PageQuery } from '@/shared/session/navigation';
 import { RemindersScreen } from '@/features/reminders/view/reminders-screen';
 import { StandingTasksScreen } from '@/features/standing-tasks/view/standing-tasks-screen';
-import {
-  standingHref,
-  type ReplyReference,
-  type StandingPrefill,
-} from '@/features/standing-tasks/model/standing-task';
+import { standingHref, type ReplyReference } from '@/features/standing-tasks/model/standing-task';
 import Link from '@/shell/view/workspace-link';
 import { PageHeading } from '@/shared/ui/page';
 
@@ -20,27 +16,16 @@ function first(value: string | string[] | undefined) {
 
 function parseStandingPrefillParams(query: PageQuery): {
   prefillReference?: ReplyReference;
-  initialPrefill?: StandingPrefill;
+  prefillRef?: string;
 } {
   const conversationId = first(query.prefillConversationId)?.trim();
   const messageId = first(query.prefillMessageId)?.trim();
   if (conversationId && messageId && UUID_RE.test(conversationId) && UUID_RE.test(messageId)) {
     return { prefillReference: { conversationId, messageId } };
   }
-  const botId = first(query.prefillBotId)?.trim();
-  const title = first(query.prefillTitle)?.trim().slice(0, 300);
-  const rawUrl = first(query.prefillUrl)?.trim();
-  const safeUrl = rawUrl && isAllowedPageContextUrl(rawUrl) ? rawUrl : undefined;
-  const output = first(query.prefillOutput)?.trim().slice(0, 2000) ?? '';
-  if (botId && UUID_RE.test(botId) && (title || safeUrl || output)) {
-    const scope = [title, safeUrl].filter(Boolean).join(' · ').slice(0, 2000);
-    return {
-      initialPrefill: {
-        botId,
-        scope,
-        output,
-      },
-    };
+  const ref = first(query.prefillRef)?.trim();
+  if (ref && EXTENSION_PREFILL_REF_PATTERN.test(ref)) {
+    return { prefillRef: ref };
   }
   return {};
 }
@@ -49,7 +34,7 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
   const query = await searchParams;
   const standing = first(query.tab) === 'standing';
   const status = first(query.status);
-  const { prefillReference, initialPrefill } = standing ? parseStandingPrefillParams(query) : {};
+  const { prefillReference, prefillRef } = standing ? parseStandingPrefillParams(query) : {};
   const segments = [
     {
       label: '提醒（一次性）',
@@ -88,7 +73,7 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
           runId={first(query.runId)}
           reminderStatus={status}
           prefillReference={prefillReference}
-          initialPrefill={initialPrefill}
+          prefillRef={prefillRef}
         />
       ) : (
         <RemindersScreen query={query} />

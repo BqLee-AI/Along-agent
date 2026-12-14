@@ -2,7 +2,7 @@ import type { Pool } from 'pg';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { withTransaction } from '../../../db/transaction.js';
 import { forbidden } from '../../../platform/errors.js';
-import { isActiveOwner, lockViewerAccess } from '../../identity/public.js';
+import { isActiveOwner, lockViewerAccess, type ViewerAuthKind } from '../../identity/public.js';
 import {
   privateDisclosureAccess,
   releasePrivateDisclosure,
@@ -19,6 +19,7 @@ export async function writeAuthorizedEvent(
   event: ThreadEvent,
   sessionId?: string | null,
   extensionTokenId?: string | null,
+  authKind?: ViewerAuthKind,
 ): Promise<boolean> {
   // A reconnect can deliver an answer long after generation. Check its actual
   // source outside the handoff transaction. A concurrent handoff may remove
@@ -38,10 +39,12 @@ export async function writeAuthorizedEvent(
     memoryVerified = await verifyAccountMemoryDisclosure(pool, ownerId, event.payload.run_id);
   }
   return withTransaction(pool, async (client) => {
-    if (sessionId === undefined && extensionTokenId === undefined) {
+    if (sessionId === undefined && extensionTokenId === undefined && authKind === undefined) {
       if (!(await isActiveOwner(client, ownerId, { lock: 'share' })))
         throw forbidden('owner authorization revoked');
-    } else if (!(await lockViewerAccess(client, ownerId, sessionId ?? null, extensionTokenId))) {
+    } else if (
+      !(await lockViewerAccess(client, ownerId, sessionId ?? null, extensionTokenId, authKind))
+    ) {
       throw forbidden('session authorization revoked');
     }
     const access = await privateDisclosureAccess(client, ownerId, sessionId, event, memoryVerified);

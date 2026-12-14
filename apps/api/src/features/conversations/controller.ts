@@ -90,6 +90,7 @@ export function createConversationController(deps: ConversationDeps, access: Htt
           idempotencyKeyOf(request),
           actor.sessionId,
           request.signal,
+          { extensionTokenId: actor.extensionTokenId, authKind: actor.authKind },
         );
         return streamRun(deps, started, actor, requestId, sseCorsHeaders(request));
       },
@@ -99,7 +100,13 @@ export function createConversationController(deps: ConversationDeps, access: Htt
       '/api/v1/conversations/:id',
       async ({ actor, request, path, requestId }) =>
         okEnvelope(
-          await getConversationDetail(deps, actor.ownerId, conversationId(path), queryOf(request)),
+          await getConversationDetail(
+            deps,
+            actor.ownerId,
+            conversationId(path),
+            queryOf(request),
+            actor.authKind === 'extension_token',
+          ),
           requestId,
         ),
       { response: responses(model.ConversationDetailSchema) },
@@ -140,7 +147,12 @@ export function createConversationController(deps: ConversationDeps, access: Htt
       '/api/v1/conversations/:id/bot',
       async ({ actor, path, query, requestId }) => {
         const id = conversationId(path);
-        const relation = await getConversationBot(deps, actor.ownerId, id);
+        const relation = await getConversationBot(
+          deps,
+          actor.ownerId,
+          id,
+          actor.authKind === 'extension_token',
+        );
         // Keep the old shape for strict clients, and classify only after the owner check.
         if (query.include_kind !== '1') return okEnvelope(relation, requestId);
         const proactive = await isMatterConversation(requirePool(deps), actor.ownerId, id);
@@ -157,6 +169,7 @@ export function createConversationController(deps: ConversationDeps, access: Htt
             actor.ownerId,
             conversationId(path),
             queryOf(request),
+            actor.authKind === 'extension_token',
           ),
           requestId,
         ),
@@ -173,6 +186,8 @@ export function createConversationController(deps: ConversationDeps, access: Htt
             queryOf(request),
             actor.sessionId,
             actor.extensionTokenId ?? null,
+            actor.authKind,
+            actor.authKind === 'extension_token',
           ),
           requestId,
         ),
@@ -249,6 +264,8 @@ export function createConversationController(deps: ConversationDeps, access: Htt
             literalUuidAt(path, 5, 'Run not found'),
             queryOf(request).format === 'wechat-v1',
             actor.sessionId,
+            actor.extensionTokenId,
+            actor.authKind,
           ),
           requestId,
         ),
@@ -337,6 +354,8 @@ export function createConversationController(deps: ConversationDeps, access: Htt
             body,
             undefined,
             actor.sessionId,
+            actor.extensionTokenId,
+            actor.authKind,
           ),
           requestId,
         ),

@@ -2,10 +2,19 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { withTransaction } from '../../db/transaction.js';
-import { ApplicationError, forbidden, notFound, stateConflict } from '../../platform/errors.js';
+import {
+  ApplicationError,
+  forbidden,
+  notFound,
+  stateConflict,
+  unauthorized,
+} from '../../platform/errors.js';
 import { assertWritableBot, lockPersonalBot } from '../bots/public.js';
-import { readAccountLearningSource } from '../conversations/account-learning-source.js';
-import { isActiveOwner } from '../identity/public.js';
+import {
+  readAccountLearningSource,
+  readOwnedChatMemorySource,
+} from '../conversations/account-learning-source.js';
+import { isActiveOwner, lockViewerAccess, type ViewerAuthKind } from '../identity/public.js';
 import {
   lockOwner,
   resolveSelection,
@@ -34,14 +43,26 @@ export type MessageSource = { ownerId: string; conversationId: string; messageId
 export type LearningSource =
   | { kind: 'chat'; conversationId: string; messageId: string }
   | ({ kind: 'office' } & EvidenceRef);
-export type MemoryEvidence = LearningSource & {
-  epoch: string;
-  sourceKey: string;
-  observedAt: string;
-  modifiedAt?: string | null;
-  document?: { title: string; url: string | null };
-  paragraphIds?: string[];
-};
+export type ManualMemorySource =
+  | { kind: 'chat'; conversationId: string; messageId: string }
+  | { kind: 'webpage'; title: string; url: string };
+export type MemoryEvidence =
+  | (LearningSource & {
+      epoch: string;
+      sourceKey: string;
+      observedAt: string;
+      modifiedAt?: string | null;
+      document?: { title: string; url: string | null };
+      paragraphIds?: string[];
+    })
+  | {
+      kind: 'webpage';
+      title: string;
+      url: string;
+      epoch: 'manual';
+      sourceKey: string;
+      observedAt: string;
+    };
 export type MemoryRow = MemoryFields &
   AccountMemoryRef & {
     evidence: MemoryEvidence[];
@@ -301,16 +322,40 @@ export async function appendRevision(
     );
 }
 
+export interface SharedMemoryViewer {
+  sessionId: string | null;
+  extensionTokenId: string | null;
+  authKind: ViewerAuthKind;
+}
+
 export async function createSharedMemory(
   pool: Pool,
   ownerId: string,
   requestId: string,
   fields: MemoryFields,
+  options?: { source?: ManualMemorySource; viewer?: SharedMemoryViewer },
 ) {
   return withTransaction(pool, async (client) => {
-    if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
+    const viewer = options?.viewer;
+    if (viewer && (viewer.authKind === 'extension_token' || viewer.extensionTokenId !== null)) {
+      if (
+        !(await lockViewerAccess(
+          client,
+          ownerId,
+          viewer.sessionId,
+          viewer.extensionTokenId,
+          viewer.authKind,
+        ))
+      ) {
+        throw unauthorized();
+      }
+    } else if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) {
+      throw forbidden();
+    }
     await lockOwner(client, ownerId);
-    const hash = createHash('sha256').update(JSON.stringify(fields)).digest('hex');
+    const hash = createHash('sha256')
+      .update(JSON.stringify(options?.source ? { fields, source: options.source } : fields))
+      .digest('hex');
     const {
       rows: [existing],
     } = await client.query<{ item_id: string; payload_hash: string }>(
@@ -328,13 +373,54 @@ export async function createSharedMemory(
       if (!item) throw stateConflict('shared memory has been forgotten');
       return item;
     }
+    const evidence: MemoryEvidence[] = [];
+    if (options?.source) {
+      const nowIso = (
+        await client.query<{ now: Date }>('SELECT clock_timestamp() AS now')
+      ).rows[0]!.now.toISOString();
+      if (options.source.kind === 'chat') {
+        const message = await readOwnedChatMemorySource(client, {
+          ownerId,
+          conversationId: options.source.conversationId,
+          messageId: options.source.messageId,
+        });
+        await qualifiedBot(client, ownerId, message.bot_id);
+        evidence.push({
+          kind: 'chat',
+          conversationId: options.source.conversationId,
+          messageId: options.source.messageId,
+          epoch: 'manual',
+          sourceKey: createHash('sha256')
+            .update(
+              JSON.stringify([
+                'manual-chat',
+                options.source.conversationId,
+                options.source.messageId,
+              ]),
+            )
+            .digest('hex'),
+          observedAt: nowIso,
+        });
+      } else {
+        evidence.push({
+          kind: 'webpage',
+          title: options.source.title,
+          url: options.source.url,
+          epoch: 'manual',
+          sourceKey: createHash('sha256')
+            .update(JSON.stringify(['manual-webpage', options.source.url, options.source.title]))
+            .digest('hex'),
+          observedAt: nowIso,
+        });
+      }
+    }
     const id = randomUUID();
     await client.query('INSERT INTO account_memory_items(id,owner_id,topic_key) VALUES($1,$2,$3)', [
       id,
       ownerId,
       `manual:${id}`,
     ]);
-    await appendRevision(client, ownerId, id, 1, fields, []);
+    await appendRevision(client, ownerId, id, 1, fields, evidence);
     await client.query(
       'INSERT INTO account_memory_manual_requests(owner_id,request_id,item_id,payload_hash) VALUES($1,$2,$3,$4)',
       [ownerId, requestId, id, hash],

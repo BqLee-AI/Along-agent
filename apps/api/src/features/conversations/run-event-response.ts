@@ -94,7 +94,16 @@ export async function subscribeRun(
   extraHeaders?: Record<string, string>,
 ): Promise<Response> {
   if (!deps.pool) throw new Error('database unavailable');
-  await getRunView(deps, actor.ownerId, conversationId, runId, false, actor.sessionId);
+  await getRunView(
+    deps,
+    actor.ownerId,
+    conversationId,
+    runId,
+    false,
+    actor.sessionId,
+    actor.extensionTokenId,
+    actor.authKind,
+  );
   return eventStreamResponse(
     requestId,
     conversationId,
@@ -135,6 +144,7 @@ export async function produceRunEvents(
         event,
         actor.sessionId,
         actor.extensionTokenId,
+        actor.authKind,
       );
       if (!delivered) return;
       afterSeq = event.seq;
@@ -148,13 +158,23 @@ export async function produceRunEvents(
       runId,
       false,
       actor.sessionId,
+      actor.extensionTokenId,
+      actor.authKind,
     );
     if (view.status !== 'running') {
       finalDrain = true;
       continue;
     }
     await withTransaction(pool, async (client) => {
-      if (!(await lockViewerAccess(client, actor.ownerId, actor.sessionId, actor.extensionTokenId)))
+      if (
+        !(await lockViewerAccess(
+          client,
+          actor.ownerId,
+          actor.sessionId,
+          actor.extensionTokenId,
+          actor.authKind,
+        ))
+      )
         throw unauthorized();
     });
     const { promise, resolve } = Promise.withResolvers<void>();
@@ -207,6 +227,7 @@ export async function streamRun(
             event,
             actor.sessionId,
             actor.extensionTokenId,
+            actor.authKind,
           );
           if (!delivered) return;
         }
@@ -216,7 +237,15 @@ export async function streamRun(
       const write = Object.assign(async (event: ThreadEvent) => sink.write(event), {
         ready: sink.ready,
       });
-      await executeRun(deps, started.context, write, sink.signal, actor.sessionId);
+      await executeRun(
+        deps,
+        started.context,
+        write,
+        sink.signal,
+        actor.sessionId,
+        actor.extensionTokenId,
+        actor.authKind,
+      );
     },
     extraHeaders,
   );

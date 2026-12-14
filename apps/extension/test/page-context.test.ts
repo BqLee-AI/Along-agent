@@ -63,4 +63,35 @@ describe('extension on-demand page context capture', () => {
     );
     expect(/[\uD800-\uDFFF]/u.test(cjk.content)).toBe(false);
   });
+
+  test('P2-3: truncates long titles without splitting Unicode surrogate pairs', () => {
+    // 299 ASCII chars + 1 emoji (2 UTF-16 code units) => raw.length is 301 (> 300).
+    // Naive .slice(0, 300) would leave a lone high surrogate (\uD83D) rejected by server/UTF-8.
+    const emojiTitle = `${'A'.repeat(299)}🚀尾`;
+    const result = buildPageContextSnapshot('page', {
+      title: emojiTitle,
+      url: 'https://example.com/emoji',
+      text: '正文内容',
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.pageContext.title.length).toBeLessThanOrEqual(300);
+      expect(result.pageContext.title).toBe('A'.repeat(299));
+      // encodeURIComponent throws URIError if any lone UTF-16 surrogate exists
+      expect(() => encodeURIComponent(result.pageContext.title)).not.toThrow();
+    }
+
+    // All-emoji title (200 emojis = 400 UTF-16 code units) -> 150 complete emojis (300 code units)
+    const allEmoji = '🧪'.repeat(200);
+    const res2 = buildPageContextSnapshot('page', {
+      title: allEmoji,
+      url: 'https://example.com/emoji2',
+      text: '正文内容',
+    });
+    expect(res2.ok).toBe(true);
+    if (res2.ok) {
+      expect(res2.pageContext.title.length).toBe(300);
+      expect(() => encodeURIComponent(res2.pageContext.title)).not.toThrow();
+    }
+  });
 });

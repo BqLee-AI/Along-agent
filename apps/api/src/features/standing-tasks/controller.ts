@@ -1,4 +1,5 @@
 import { Elysia } from 'elysia';
+import { ExtensionStandingPrefillCreateSchema } from '@along/contracts';
 import { z } from 'zod';
 import type { HttpAccess } from '../../http/access.js';
 import { okEnvelope } from '../../http/errors.js';
@@ -85,6 +86,41 @@ export function createStandingTasksController(
       const { service, actor } = await signed(request);
       return okEnvelope({ items: await service.brief(actor) }, access.requestId(request));
     })
+    .get(`${base}/extension-prefill/:ref`, async ({ request, params }) => {
+      const { service, actor } = await signed(request);
+      return okEnvelope(
+        await service.readExtensionPrefill(actor, params.ref),
+        access.requestId(request),
+      );
+    })
+    .post(
+      `${base}/extension-prefill`,
+      async ({ request }) => {
+        const actor = await access.requireActor(request);
+        if (actor.authKind !== 'extension_token') {
+          throw forbidden('仅限已配对浏览器扩展创建临时预填引用。');
+        }
+        if (!service) throw notReady('常事服务暂不可用。');
+        const raw = await parse({ request });
+        const parsed = ExtensionStandingPrefillCreateSchema.safeParse(raw);
+        if (!parsed.success) {
+          throw validationError(parsed.error.issues[0]?.message ?? '请确认网页预填内容。');
+        }
+        return okEnvelope(
+          await service.createExtensionPrefill(
+            {
+              ownerId: actor.ownerId,
+              sessionId: actor.sessionId,
+              extensionTokenId: actor.extensionTokenId ?? null,
+              authKind: actor.authKind,
+            },
+            parsed.data,
+          ),
+          access.requestId(request),
+        );
+      },
+      noAutoParse,
+    )
     .get(`${base}/:id`, async ({ request, params }) => {
       const { service, actor } = await signed(request);
       return okEnvelope(await service.get(actor, routeId(params.id)), access.requestId(request));

@@ -5,6 +5,7 @@ import { act, createElement } from 'react';
 import { ExtensionPairingPanel } from '../src/features/account/view/ExtensionPairingPanel';
 import { OversightScreen } from '../src/features/oversight/view/oversight-screen';
 import { MessageRow } from '../src/features/conversations/view/conversation-messages';
+import { StandingEditorLoader } from '../src/features/standing-tasks/view/standing-task-editor-loader';
 
 const envelope = (data: unknown, status = 200) =>
   Response.json({ code: 0, data, msg: 'ok', error: null, request_id: 'req-web-1' }, { status });
@@ -257,6 +258,100 @@ test('MessageRow renders read-only page_context source link and blocks javascrip
       const card = container.querySelector('[data-testid="message-page-context"]')!;
       expect(card.querySelector('a')).toBeNull();
       expect(card.textContent).toContain('Unsafe Title');
+    },
+  );
+});
+
+test('P2-1 & P2-2: late list GET cannot overwrite create/revoke and missing clipboard never claims copied', async () => {
+  const tokenId = '22222222-2222-4222-8222-222222222222';
+  const createdItem = {
+    id: tokenId,
+    name: '竞态测试扩展',
+    status: 'active' as const,
+    created_at: '2026-12-14T01:00:00.000Z',
+    last_used_at: null,
+    revoked_at: null,
+  };
+  const plaintext = `along_ext_${'z'.repeat(43)}`;
+
+  const prevClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: undefined,
+  });
+
+  try {
+    await withDom(createElement(ExtensionPairingPanel), async ({ container, requests, click }) => {
+      // Leave initial GET (requests[0]) unresolved while user immediately creates a token!
+      expect(requests[0]!.path).toBe('/api/v1/auth/extension-tokens');
+
+      const input = container.querySelector<HTMLInputElement>('input[name="extension_name"]')!;
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        'value',
+      )!.set!;
+      await act(async () => {
+        setter.call(input, '竞态测试扩展');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await click('生成配对令牌');
+
+      await act(async () => requests[1]!.resolve(me.clone()));
+      await act(async () =>
+        requests[2]!.resolve(envelope({ token: plaintext, item: createdItem }, 201)),
+      );
+
+      // Now resolve the stale mount GET with an empty list — MUST NOT wipe the created item!
+      await act(async () => requests[0]!.resolve(envelope({ items: [] })));
+      expect(container.textContent).toContain('竞态测试扩展');
+
+      // P2-2: clicking 复制令牌 when navigator.clipboard is undefined must NOT claim 已复制令牌
+      await click('复制令牌');
+      expect(container.textContent).not.toContain('已复制令牌');
+      expect(container.textContent).toContain('手动选中');
+      expect(container.querySelector('[data-testid="issued-extension-token"]')?.textContent).toBe(
+        plaintext,
+      );
+    });
+  } finally {
+    if (prevClipboard) Object.defineProperty(navigator, 'clipboard', prevClipboard);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+  }
+});
+
+test('P0-2: StandingEditorLoader loads opaque prefillRef via signed session and shows error on 404 without leaking content', async () => {
+  const ref = `along_prefill_${'q'.repeat(32)}`;
+  await withDom(
+    createElement(StandingEditorLoader, {
+      prefillRef: ref,
+      onCancel: () => {},
+      onSaved: () => {},
+    }),
+    async ({ container, requests }) => {
+      const optionsReq = requests.find((r) => r.path === '/api/v1/standing-tasks/options')!;
+      const prefillReq = requests.find(
+        (r) => r.path === `/api/v1/standing-tasks/extension-prefill/${ref}`,
+      )!;
+      expect(optionsReq).toBeTruthy();
+      expect(prefillReq).toBeTruthy();
+
+      await act(async () => {
+        optionsReq.resolve(
+          envelope({
+            timezone: 'Asia/Shanghai',
+            timezones: ['Asia/Shanghai'],
+            bots: [{ id: '44444444-4444-4444-8444-444444444444', name: '助手' }],
+            sources: [],
+            destination: null,
+            wechatAvailable: false,
+          }),
+        );
+        prefillReq.resolve(
+          errorEnvelope(404, 'NOT_FOUND', '找不到该预填草稿，可能已过期或不属于当前账号。'),
+        );
+      });
+
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('找不到该预填草稿');
     },
   );
 });

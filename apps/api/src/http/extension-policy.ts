@@ -21,6 +21,7 @@ const ALLOWED_POST_PATTERNS: readonly RegExp[] = [
   /^\/api\/v1\/conversations\/messages$/,
   new RegExp(`^/api/v1/conversations/${UUID_SEGMENT}/runs/${UUID_SEGMENT}/actions/cancel$`, 'i'),
   /^\/api\/v1\/memories\/account$/,
+  /^\/api\/v1\/standing-tasks\/extension-prefill$/,
 ];
 
 /**

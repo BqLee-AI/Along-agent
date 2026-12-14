@@ -40,6 +40,34 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
+.along-workspace {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.message-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.advanced-origin {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.advanced-origin > summary {
+  cursor: pointer;
+  color: var(--fg-muted);
+}
+
 html,
 body,
 #app {

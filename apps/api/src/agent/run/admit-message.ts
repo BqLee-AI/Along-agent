@@ -69,6 +69,7 @@ import {
   forbidden,
   notFound,
   stateConflict,
+  unauthorized,
   validationError,
   ApplicationError,
 } from '../../platform/errors.js';
@@ -79,6 +80,7 @@ import {
   isActiveOwner,
   lockViewerAccess,
   readUserPreferences,
+  type ViewerAuthKind,
 } from '../../features/identity/public.js';
 import { withRunTransaction, type RunOwnership } from '../execution/driver/ownership.js';
 import { resolveSelection, lockOwner } from '../../features/model-providers/public.js';
@@ -181,6 +183,36 @@ function textOf(body: SendMessageBody): string {
   return body.raw_text;
 }
 
+const QUOTED_SPAN_RE =
+  /“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|《[^》\n]*》|"[^"\n]*"|'[^'\n]*'|`[^`\n]*`/gu;
+const NEGATED_REMINDER_RE =
+  /(?:不要|不用|不必|不需要|别|切勿|千万别|勿|无需|不再|不想|不能|不准|取消)[^\n。！？!?;；]{0,16}(?:提醒|闹钟|定时|叫我|通知我)|(?:don't|do\s+not|never|no\s+need\s+to|stop)\s+[^\n.!?;]{0,20}\b(?:remind|alarm|notify)\b/iu;
+const META_REMINDER_RE =
+  /(?:解释|说明|总结|摘要|概括|翻译|分析|评估|举例|引用|演示|测试|什么是|为什么|啥意思|什么意思)/u;
+
+/**
+ * Strict positive reminder intent check used when untrusted webpage context is attached.
+ * Excludes quoted spans, negated directives, and meta-questions asking only to explain or summarize.
+ */
+export function hasExplicitPositiveReminderDirective(text: string): boolean {
+  const withoutBlockquotes = text
+    .split(/\r?\n/u)
+    .filter((line) => !/^\s*>/u.test(line))
+    .join('\n');
+  const unquoted = withoutBlockquotes.replace(QUOTED_SPAN_RE, ' ');
+  const clauses = unquoted
+    .split(/[。！？!?;；\n,，]+/u)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return clauses.some(
+    (clause) =>
+      findReminderDirective(clause) >= 0 &&
+      !NEGATED_REMINDER_RE.test(clause) &&
+      !META_REMINDER_RE.test(clause) &&
+      !CANCEL_INTENT.test(clause),
+  );
+}
+
 // Runs before any SSE byte is written, so validation/idempotency failures can
 // still use the JSON envelope.
 export async function startConversationRun(
@@ -191,7 +223,11 @@ export async function startConversationRun(
   idempotencyKeyHeader: string | null,
   sessionId: string | null = null,
   signal?: AbortSignal,
+  viewer?: { extensionTokenId?: string | null; authKind?: ViewerAuthKind },
 ): Promise<StartResult> {
+  const extensionTokenId = viewer?.extensionTokenId ?? null;
+  const authKind = viewer?.authKind;
+  const fromExtension = authKind === 'extension_token';
   const parsed = SendMessageBodySchema.safeParse(body);
   if (!parsed.success) throw validationError('invalid message body');
   const input = parsed.data;
@@ -260,8 +296,12 @@ export async function startConversationRun(
   let started: { conversationId: string; runId: string; context: RunContext | null };
   try {
     started = await withRunTransaction(pool, ownership, async (client: PoolClient) => {
-      if (!(await isActiveOwner(client, ownerId, { lock: 'share' })))
+      if (fromExtension || extensionTokenId !== null) {
+        if (!(await lockViewerAccess(client, ownerId, sessionId, extensionTokenId, authKind)))
+          throw unauthorized();
+      } else if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) {
         throw forbidden('owner authorization revoked');
+      }
       // Serialize the owner/key before selection resolution so a concurrent
       // replay never observes a changed or deleted default before the winner.
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
@@ -271,7 +311,10 @@ export async function startConversationRun(
       if (existing) return replayOf(client, existing);
       const conversation = await getConversation(client, input.conversation_id);
       if (!conversation) throw notFound('conversation not found');
-      if (conversation.owner_id !== ownerId) throw forbidden('conversation not found');
+      if (conversation.owner_id !== ownerId) {
+        if (fromExtension) throw notFound('conversation not found');
+        throw forbidden('conversation not found');
+      }
       assertWritableHistory(conversation.read_only);
       if (serverOwnedEligible && !ownership)
         throw stateConflict('server-owned execution capacity unavailable');
@@ -300,9 +343,11 @@ export async function startConversationRun(
         ? validateWorkspaceGrant(ownerId, workspaceGrant)
         : null;
       const delegation = input.authorization_revision === 'delegation/1';
-      let workspaceSet = delegation
-        ? resolveWorkspaceGrants(ownerId, input.workspace_ids)
-        : { grants: [], summaries: [] };
+      // Extension-originated runs never implicitly inherit or freeze Bot workspace grants.
+      let workspaceSet =
+        delegation && !fromExtension
+          ? resolveWorkspaceGrants(ownerId, input.workspace_ids)
+          : { grants: [], summaries: [] };
       workspaceSet = {
         grants: workspaceSet.grants.filter((grant) => allowedWorkspaces.has(grant.workspace_id)),
         summaries: workspaceSet.summaries.filter((item) =>
@@ -468,7 +513,7 @@ export async function startConversationRun(
           (await acceptTargetContinuation(client, { ...sourceInput, kind: 'time' })) ??
           (await acceptTargetContinuation(client, { ...sourceInput, kind: 'timezone' }));
       }
-      if (targetContinuation?.workspaceGrants) {
+      if (targetContinuation?.workspaceGrants && !fromExtension) {
         const priorIds = new Set(
           targetContinuation.workspaceGrants.map((grant) => grant.workspace_id),
         );
@@ -579,12 +624,28 @@ export async function startConversationRun(
           ...(feishuDocx ? ['feishu_docx_read'] : []),
         ];
       }
+      if (fromExtension) {
+        // Extension-originated conversations remain within the minimal extension contract
+        // and never inherit workspace, office connector, or interactive browser tool authority.
+        const extensionDisallowedTools = new Set<string>([
+          ...DELEGATION_WORKSPACE_READ_TOOL_IDS,
+          ...DELEGATION_WORKSPACE_WRITE_TOOL_IDS,
+          ...DELEGATION_WORKSPACE_CREATE_TOOL_IDS,
+          'feishu_docx_read',
+          'register_followup',
+          'browser_use',
+          'browser_download_public_csv',
+        ]);
+        allowlist = allowlist.filter((tool) => !extensionDisallowedTools.has(tool));
+      }
       if (input.page_context) {
         // Untrusted webpage text must never trigger silent memory writes, preference
         // changes, workspace edits, cancellations, or approvals. Allow create_reminder
-        // only when the user's own explicit instruction requests a reminder.
+        // only when the user's own positive, non-quoted instruction requests a reminder
+        // or explicitly continues a real reminder clarification.
         const explicitReminderIntent =
-          findReminderDirective(text) >= 0 || Boolean(input.clarification_of_run_id);
+          hasExplicitPositiveReminderDirective(text) ||
+          (Boolean(input.clarification_of_run_id) && reminderDate.source.kind === 'clarification');
         const pageSafeTools: Partial<Record<string, true>> = {
           list_tasks: true,
           get_task: true,

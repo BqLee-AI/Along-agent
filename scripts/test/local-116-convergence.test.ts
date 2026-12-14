@@ -1156,6 +1156,10 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
           expect(
             (await client.query('SELECT count(*)::int AS count FROM message_page_contexts')).rows,
           ).toEqual([{ count: 0 }]);
+          expect(
+            (await client.query('SELECT count(*)::int AS count FROM extension_standing_prefills'))
+              .rows,
+          ).toEqual([{ count: 0 }]);
         });
       });
     } finally {

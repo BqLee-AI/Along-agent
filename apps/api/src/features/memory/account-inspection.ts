@@ -77,14 +77,21 @@ export async function readAccountMemoryDetail(
                 messageId: source.messageId,
                 observedAt: source.observedAt,
               }
-            : {
-                kind: 'office' as const,
-                sourceId: source.sourceId,
-                version: source.version,
-                paragraphIds: source.paragraphIds ?? [],
-                observedAt: source.observedAt,
-                document: source.document ?? null,
-              },
+            : source.kind === 'webpage'
+              ? {
+                  kind: 'webpage' as const,
+                  title: source.title,
+                  url: source.url,
+                  observedAt: source.observedAt,
+                }
+              : {
+                  kind: 'office' as const,
+                  sourceId: source.sourceId,
+                  version: source.version,
+                  paragraphIds: source.paragraphIds ?? [],
+                  observedAt: source.observedAt,
+                  document: source.document ?? null,
+                },
         ),
       };
     });

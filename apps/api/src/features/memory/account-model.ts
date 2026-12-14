@@ -1,4 +1,9 @@
-import { ModelSelectionSchema } from '@along/contracts';
+import {
+  isAllowedPageContextUrl,
+  ModelSelectionSchema,
+  PAGE_CONTEXT_TITLE_MAX_CHARS,
+  PAGE_CONTEXT_URL_MAX_CHARS,
+} from '@along/contracts';
 import { z } from 'zod';
 import { accountMemoryCategory, accountMemoryFields } from './account-store.js';
 
@@ -29,6 +34,12 @@ export const AccountMemoryDetailSchema = AccountMemoryRefSchema.extend({
             observedAt: z.string(),
             document: z.object({ title: z.string(), url: z.string().nullable() }).nullable(),
           }),
+          z.object({
+            kind: z.literal('webpage'),
+            title: z.string(),
+            url: z.string(),
+            observedAt: z.string(),
+          }),
         ]),
       ),
     }),
@@ -44,7 +55,31 @@ export const AccountMemoryPageSchema = z.object({
   nextCursor: id.nullable(),
 });
 export const AccountMemoryQuerySchema = z.object({ cursor: id.optional() }).strict();
-export const AccountMemoryCreateSchema = accountMemoryFields.extend({ requestId: id });
+export const AccountMemoryManualSourceSchema = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('chat'),
+      conversationId: id,
+      messageId: id,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('webpage'),
+      title: z.string().trim().min(1).max(PAGE_CONTEXT_TITLE_MAX_CHARS),
+      url: z
+        .string()
+        .trim()
+        .min(1)
+        .max(PAGE_CONTEXT_URL_MAX_CHARS)
+        .refine(isAllowedPageContextUrl, 'invalid webpage url'),
+    })
+    .strict(),
+]);
+export const AccountMemoryCreateSchema = accountMemoryFields.extend({
+  requestId: id,
+  source: AccountMemoryManualSourceSchema.optional(),
+});
 export const AccountMemoryCorrectSchema = accountMemoryFields.extend({
   expectedRevision: revision,
 });

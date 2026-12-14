@@ -26,7 +26,7 @@ import {
   listRunResearchReceipts,
   type HistoryBoundary,
 } from './history-repository.js';
-import { isActiveOwner, readViewerAccess } from '../../identity/public.js';
+import { isActiveOwner, readViewerAccess, type ViewerAuthKind } from '../../identity/public.js';
 import { withClient, withTransaction } from '../../../db/transaction.js';
 import { getRunSelections } from '../../model-providers/public.js';
 import { requirePersonalBot } from '../../bots/public.js';
@@ -47,11 +47,15 @@ export async function requireHistoryConversation(
   pool: Pool,
   ownerId: string,
   conversationId: string,
+  hideForeignExistence = false,
 ): Promise<ConversationRow> {
   await requireEligibleHistoryOwner(pool, ownerId);
   const parent = await getConversation(pool, conversationId);
   if (!parent) throw notFound('conversation not found');
-  if (parent.owner_id !== ownerId) throw forbidden('conversation not found');
+  if (parent.owner_id !== ownerId) {
+    if (hideForeignExistence) throw notFound('conversation not found');
+    throw forbidden('conversation not found');
+  }
   return parent;
 }
 
@@ -59,8 +63,14 @@ export async function getConversationBot(
   deps: Pick<ConversationDeps, 'pool'>,
   ownerId: string,
   conversationId: string,
+  hideForeignExistence = false,
 ): Promise<{ bot_id: string }> {
-  const conversation = await requireHistoryConversation(requirePool(deps), ownerId, conversationId);
+  const conversation = await requireHistoryConversation(
+    requirePool(deps),
+    ownerId,
+    conversationId,
+    hideForeignExistence,
+  );
   return { bot_id: conversation.bot_id };
 }
 
@@ -166,11 +176,12 @@ export async function getConversationMessages(
   ownerId: string,
   conversationId: string,
   query: HistoryQuery,
+  hideForeignExistence = false,
 ): Promise<ConversationMessagePage> {
   const parsed = ConversationMessagesQuerySchema.safeParse(query);
   if (!parsed.success) throw validationError('invalid messages query');
   const pool = requirePool(deps);
-  await requireHistoryConversation(pool, ownerId, conversationId);
+  await requireHistoryConversation(pool, ownerId, conversationId, hideForeignExistence);
   const { limit, cursor: raw } = parsed.data;
   const cursor = cursorOf(raw, 'messages', ownerId, conversationId);
   const rows = await listMessageHistory(pool, { ownerId, conversationId, cursor, limit });
@@ -206,17 +217,19 @@ export async function getConversationRuns(
   query: HistoryQuery,
   sessionId: string | null = null,
   extensionTokenId: string | null = null,
+  authKind?: ViewerAuthKind,
+  hideForeignExistence = false,
 ): Promise<ConversationRunPage> {
   const parsed = ConversationRunsQuerySchema.safeParse(query);
   if (!parsed.success) throw validationError('invalid runs query');
   const pool = requirePool(deps);
-  await requireHistoryConversation(pool, ownerId, conversationId);
+  await requireHistoryConversation(pool, ownerId, conversationId, hideForeignExistence);
   const { limit, cursor: raw, run_id: runId } = parsed.data;
   const cursor = cursorOf(raw, 'runs', ownerId, conversationId);
   const rows = await withTransaction(pool, async (client) => {
     // Authorize and read report metadata in one snapshot, including on read-only connections.
     await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    if (!(await readViewerAccess(client, ownerId, sessionId, extensionTokenId)))
+    if (!(await readViewerAccess(client, ownerId, sessionId, extensionTokenId, authKind)))
       throw unauthorized();
     return listRunHistory(client, { ownerId, conversationId, cursor, limit, runId });
   });

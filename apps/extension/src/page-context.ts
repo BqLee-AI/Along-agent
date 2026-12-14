@@ -49,6 +49,35 @@ export function explainDisallowedUrl(rawUrl: string | undefined): string {
 }
 
 /**
+ * Truncates text strictly within UTF-16 code-unit length and optional UTF-8 byte limits
+ * without ever splitting a Unicode surrogate pair (e.g. emoji or CJK Extension B).
+ */
+export function truncateCodePointsSafe(
+  raw: string,
+  maxChars: number,
+  maxBytes?: number,
+): { text: string; truncated: boolean } {
+  const withinBytes = maxBytes === undefined || utf8Encoder.encode(raw).byteLength <= maxBytes;
+  if (raw.length <= maxChars && withinBytes) {
+    return { text: raw, truncated: false };
+  }
+  let out = '';
+  let chars = 0;
+  let bytes = 0;
+  for (const ch of raw) {
+    const chLen = ch.length;
+    const chBytes = maxBytes === undefined ? 0 : utf8Encoder.encode(ch).byteLength;
+    if (chars + chLen > maxChars || (maxBytes !== undefined && bytes + chBytes > maxBytes)) {
+      return { text: out.trimEnd(), truncated: true };
+    }
+    out += ch;
+    chars += chLen;
+    bytes += chBytes;
+  }
+  return { text: out, truncated: false };
+}
+
+/**
  * Truncates text strictly within both UTF-16 character and UTF-8 byte limits
  * without splitting surrogate pairs.
  */
@@ -62,23 +91,8 @@ export function truncatePageText(
     .replace(/\r\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  if (normalized.length <= maxChars && utf8Encoder.encode(normalized).byteLength <= maxBytes) {
-    return { content: normalized, truncated: false };
-  }
-  let out = '';
-  let chars = 0;
-  let bytes = 0;
-  for (const ch of normalized) {
-    const chLen = ch.length;
-    const chBytes = utf8Encoder.encode(ch).byteLength;
-    if (chars + chLen > maxChars || bytes + chBytes > maxBytes) {
-      return { content: out.trimEnd(), truncated: true };
-    }
-    out += ch;
-    chars += chLen;
-    bytes += chBytes;
-  }
-  return { content: out, truncated: false };
+  const { text, truncated } = truncateCodePointsSafe(normalized, maxChars, maxBytes);
+  return { content: text, truncated };
 }
 
 export function buildPageContextSnapshot(
@@ -99,16 +113,14 @@ export function buildPageContextSnapshot(
           : '当前页面没有可提取的可见正文。',
     };
   }
-  const cleanTitle = (snapshot.title || url)
-    .replace(/\0/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, PAGE_CONTEXT_TITLE_MAX_CHARS);
+  const normalizedTitle = (snapshot.title || url).replace(/\0/g, '').replace(/\s+/g, ' ').trim();
+  const cleanTitle = truncateCodePointsSafe(normalizedTitle, PAGE_CONTEXT_TITLE_MAX_CHARS).text;
+  const fallbackTitle = truncateCodePointsSafe(url, PAGE_CONTEXT_TITLE_MAX_CHARS).text;
   return {
     ok: true,
     pageContext: {
       mode,
-      title: cleanTitle || url.slice(0, PAGE_CONTEXT_TITLE_MAX_CHARS),
+      title: cleanTitle || fallbackTitle,
       url,
       content,
       truncated,
