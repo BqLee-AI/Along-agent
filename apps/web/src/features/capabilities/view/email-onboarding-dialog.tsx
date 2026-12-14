@@ -73,7 +73,9 @@ function StepStage({ reduced, children }: { reduced: boolean; children: React.Re
     <motion.div
       inert={!present}
       aria-hidden={!present || undefined}
-      className={present ? 'min-w-0' : 'pointer-events-none min-w-0'}
+      className={
+        present ? 'relative z-[1] min-w-0' : 'pointer-events-none absolute inset-x-0 top-0 min-w-0'
+      }
       initial={reduced ? false : { opacity: 0, x: enterX }}
       animate={{
         opacity: 1,
@@ -308,8 +310,8 @@ export function EmailOnboardingDialog({
       >
         {step !== 'done' && <StepBar step={step} reduced={reduced} />}
 
-        <div className="relative overflow-x-clip">
-          <AnimatePresence initial={false} mode="popLayout" custom={stepDirection}>
+        <div className="relative overflow-hidden">
+          <AnimatePresence initial={false} custom={stepDirection}>
             {step === 'intro' && (
               <StepStage key="intro" reduced={reduced}>
                 <div className="space-y-5">
