@@ -184,6 +184,41 @@ export class AlongExtensionClient {
     return [...collected.values()];
   }
 
+  /** Creates a zero-privilege personal chat Bot directly from the side panel. */
+  async createBot(
+    input: { name: string; role?: string; introduction?: string; instructions?: string },
+    idempotencyKey: string,
+    signal?: AbortSignal,
+  ): Promise<{ bot: PersonalBotOption; openingConversationId: string | null }> {
+    const data = await this.requestJson<{
+      id: string;
+      config: { name: string; role: string };
+      opening_conversation_id?: string | null;
+    }>('/api/v1/bots', {
+      method: 'POST',
+      idempotencyKey,
+      signal,
+      body: {
+        name: input.name.trim(),
+        introduction: (input.introduction ?? '').trim(),
+        role: (input.role ?? '').trim(),
+        instructions: (input.instructions ?? '').trim(),
+        model_selection: null,
+        tool_ids: [],
+        workspace_ids: [],
+      },
+    });
+    return {
+      bot: {
+        id: data.id,
+        name: data.config.name,
+        role: data.config.role,
+        readOnly: false,
+      },
+      openingConversationId: data.opening_conversation_id ?? null,
+    };
+  }
+
   async createConversation(
     botId: string,
     idempotencyKey: string,

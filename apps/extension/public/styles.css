@@ -84,6 +84,8 @@ body,
 
 /* --- Sleek 44px Copilot/Codex-style Header --- */
 .along-header {
+  position: relative;
+  z-index: 20;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -122,28 +124,307 @@ body,
   color: var(--fg);
 }
 
-.bot-switcher {
+/* --- Custom Along Bot Dropdown Popover (Light & Dark Native) --- */
+.bot-picker {
+  position: relative;
   min-width: 0;
-  max-width: 190px;
+  max-width: 210px;
+}
+
+.bot-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 30px;
+  padding: 0 9px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: 9px;
   background: transparent;
   color: var(--fg);
   font: inherit;
   font-size: 13px;
   font-weight: 600;
-  padding: 4px 8px;
   cursor: pointer;
-  transition: background-color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
 }
 
-.bot-switcher:hover:not(:disabled) {
+.bot-trigger:hover:not(:disabled),
+.bot-picker-open .bot-trigger {
+  background: var(--surface-muted);
+  border-color: var(--border);
+}
+
+.bot-trigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.bot-trigger-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bot-trigger-chevron {
+  display: inline-flex;
+  align-items: center;
+  color: var(--fg-muted);
+  flex-shrink: 0;
+  transition: transform 160ms ease;
+}
+
+.bot-picker-open .bot-trigger-chevron {
+  transform: rotate(180deg);
+}
+
+.bot-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: 224px;
+  max-width: 280px;
+  padding: 5px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.14),
+    0 2px 6px rgba(0, 0, 0, 0.06);
+  z-index: 40;
+  animation: bot-menu-in 140ms cubic-bezier(0.22, 0.75, 0.25, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  .bot-menu {
+    background: #242424;
+    border-color: #3a3a3a;
+    box-shadow:
+      0 14px 36px rgba(0, 0, 0, 0.5),
+      0 2px 8px rgba(0, 0, 0, 0.35);
+  }
+}
+
+@keyframes bot-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.bot-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.bot-menu-empty {
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.bot-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.bot-menu-item:hover {
   background: var(--surface-muted);
 }
 
-.bot-switcher:focus-visible,
+.bot-menu-item-active {
+  background: var(--brand-soft);
+}
+
+.bot-menu-item-active:hover {
+  background: var(--brand-soft);
+}
+
+.bot-menu-item-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.bot-menu-item-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bot-menu-item-active .bot-menu-item-name {
+  font-weight: 600;
+  color: var(--brand-ink);
+}
+
+.bot-menu-item-role {
+  font-size: 11px;
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bot-menu-check {
+  display: inline-flex;
+  align-items: center;
+  color: var(--brand-ink);
+  flex-shrink: 0;
+}
+
+.bot-menu-divider {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--border);
+}
+
+.bot-menu-create {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--brand-ink);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.bot-menu-create:hover:not(:disabled) {
+  background: var(--brand-soft);
+}
+
+.bot-menu-create:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* --- Inline Create Bot Sheet & First-Bot Form --- */
+.create-bot-sheet {
+  margin: 10px 12px 0;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.08);
+  flex-shrink: 0;
+  animation: bot-menu-in 150ms cubic-bezier(0.22, 0.75, 0.25, 1);
+}
+
+.create-bot-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.create-bot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.create-bot-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.create-bot-tag {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand-ink);
+}
+
+.input-sm {
+  height: 36px;
+  padding: 0 11px;
+  font-size: 12.5px;
+  border-radius: 10px;
+}
+
+.create-bot-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.btn-sm {
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
+  border-radius: 9px;
+  width: auto;
+}
+
+.btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.btn-ghost:hover {
+  background: var(--surface-muted);
+  color: var(--fg);
+}
+
+.first-bot-form {
+  width: 100%;
+  max-width: 280px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.bot-trigger:focus-visible,
+.bot-menu-item:focus-visible,
+.bot-menu-create:focus-visible,
+.btn-ghost:focus-visible,
 .icon-btn:focus-visible,
-.input:focus-visible,
 .btn:focus-visible,
 .link-btn:focus-visible,
 .tool-pill:focus-visible,
@@ -153,6 +434,12 @@ body,
 .preview-remove:focus-visible {
   outline: 2px solid var(--brand);
   outline-offset: 1px;
+}
+
+.input:focus-visible {
+  outline: none;
+  border-color: var(--brand);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 24%, transparent);
 }
 
 .header-actions {

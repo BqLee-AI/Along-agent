@@ -474,8 +474,46 @@ const EVIL_ORIGIN = 'https://evil.example';
     expect((await extReq(tokenA.token, 'POST', '/api/v1/model-providers', {})).status).toBe(403);
     expect((await extReq(tokenA.token, 'GET', '/api/v1/workspaces')).status).toBe(403);
     expect((await extReq(tokenA.token, 'GET', '/api/v1/oversight')).status).toBe(403);
-    expect((await extReq(tokenA.token, 'POST', '/api/v1/bots', { name: 'Hacked' })).status).toBe(
-      403,
+    // Extension token may create a zero-privilege personal chat Bot, but cannot attach tools/workspaces/skills/models or edit existing Bots
+    expect(
+      (
+        await extReq(tokenA.token, 'POST', '/api/v1/bots', {
+          name: 'Escalated Bot',
+          introduction: '',
+          role: '',
+          instructions: '',
+          model_selection: null,
+          tool_ids: ['create_reminder'],
+          workspace_ids: [],
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await extReq(tokenA.token, 'POST', `/api/v1/bots/${botA.botId}`, {
+          revision: 1,
+          name: 'Hacked',
+          introduction: '',
+          role: '',
+          instructions: '',
+          model_selection: null,
+          tool_ids: [],
+          workspace_ids: [],
+        })
+      ).status,
+    ).toBe(403);
+    const createdViaExt = await extReq(tokenA.token, 'POST', '/api/v1/bots', {
+      name: '侧栏阅读助手',
+      introduction: '',
+      role: '网页梳理',
+      instructions: '',
+      model_selection: null,
+      tool_ids: [],
+      workspace_ids: [],
+    });
+    expect(createdViaExt.status).toBe(200);
+    expect((createdViaExt.body?.data as { config?: { name?: string } })?.config?.name).toBe(
+      '侧栏阅读助手',
     );
 
     // Verify ZERO approval/task/task_events side effects

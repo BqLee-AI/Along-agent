@@ -29,6 +29,10 @@ export interface ChromeApi {
       args?: Args;
     }): Promise<ChromeScriptingResult<Result>[]>;
   };
+  permissions?: {
+    contains(permissions: { origins?: string[]; permissions?: string[] }): Promise<boolean>;
+    request(permissions: { origins?: string[]; permissions?: string[] }): Promise<boolean>;
+  };
   storage?: {
     local: {
       get(keys: string[]): Promise<Record<string, unknown>>;

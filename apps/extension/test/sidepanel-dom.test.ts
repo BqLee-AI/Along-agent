@@ -345,7 +345,7 @@ describe('Sidepanel DOM stability (P0-5) & manual 401 token input wipe (P1-9)', 
       await controller.disconnect();
       // Even though workspaceView is hidden, the hidden textarea and workspace DOM must be wiped immediately.
       expect(textarea.value).toBe('');
-      expect(root.findByTag('select')!.children.length).toBe(0);
+      expect(root.findById('along-bot-list')!.children.length).toBe(0);
     } finally {
       Object.defineProperty(globalThis, 'document', {
         configurable: true,

@@ -46,6 +46,7 @@ export interface SidepanelState {
   memoryReceipts: Record<string, SavedMemoryReceipt>;
   /** Monotonic counter incremented whenever any token input field must be wiped immediately. */
   tokenClearNonce: number;
+  creatingBot: boolean;
 }
 
 export interface SidepanelControllerDeps {
@@ -150,6 +151,7 @@ export class SidepanelController {
     error: null,
     memoryReceipts: {},
     tokenClearNonce: 0,
+    creatingBot: false,
   };
 
   constructor(private readonly deps: SidepanelControllerDeps) {}
@@ -246,6 +248,7 @@ export class SidepanelController {
       error: message,
       memoryReceipts: {},
       tokenClearNonce: this.state.tokenClearNonce + 1,
+      creatingBot: false,
     });
     try {
       await this.deps.storage.clearToken();
@@ -334,15 +337,16 @@ export class SidepanelController {
         conversationId: null,
         messages: [],
         error: null,
-        notice: bots.length ? null : '当前账号暂无可用个人 Bot，请先在 Along Web 创建。',
+        notice: null,
         tokenClearNonce: this.state.tokenClearNonce + 1,
+        creatingBot: false,
       });
       return true;
     } catch (error) {
       if (!this.isAuthCurrent(myAuthGen)) return false;
       if (error instanceof ExtensionUnauthorizedError) {
         await this.handleUnauthorized(
-          '配对令牌无效或已被吊销，已清空输入的令牌，请在 Along「设备」页面重新签发。',
+          '配对令牌无效或已被吊销，已清空输入的令牌，请在 Along「连接应用」页面重新签发。',
           myAuthGen,
         );
         return false;
@@ -380,6 +384,7 @@ export class SidepanelController {
       notice: '已断开配对，可随时输入新令牌重新连接。',
       memoryReceipts: {},
       tokenClearNonce: this.state.tokenClearNonce + 1,
+      creatingBot: false,
     });
     try {
       await this.deps.storage.clearToken();
@@ -405,6 +410,63 @@ export class SidepanelController {
       error: null,
       notice: null,
     });
+  }
+
+  async createPersonalBot(input: { name: string; role?: string }): Promise<boolean> {
+    if (!this.client || this.state.status !== 'ready' || this.state.creatingBot) return false;
+    const trimmedName = input.name.trim();
+    if (!trimmedName) {
+      this.emit({ error: '请输入助手名称。', notice: null });
+      return false;
+    }
+    const myAuthGen = this.authGen;
+    const { controller, release } = this.trackController('auth');
+    this.emit({ creatingBot: true, error: null, notice: null });
+    try {
+      const created = await this.client.createBot(
+        { name: trimmedName, role: input.role?.trim() ?? '' },
+        this.newId(),
+        controller.signal,
+      );
+      if (!this.isAuthCurrent(myAuthGen)) return false;
+      this.bumpSession();
+      const nextBots = [
+        created.bot,
+        ...this.state.bots.filter((item) => item.id !== created.bot.id),
+      ];
+      this.emit({
+        creatingBot: false,
+        bots: nextBots,
+        selectedBotId: created.bot.id,
+        conversationId: created.openingConversationId,
+        messages: [],
+        streaming: null,
+        pendingHistoryRefresh: null,
+        error: null,
+        notice: null,
+      });
+      return true;
+    } catch (error) {
+      if (!this.isAuthCurrent(myAuthGen)) return false;
+      if (error instanceof ExtensionUnauthorizedError) {
+        await this.handleUnauthorized(undefined, myAuthGen);
+        return false;
+      }
+      if (controller.signal.aborted) return false;
+      this.emit({
+        creatingBot: false,
+        error:
+          error instanceof ExtensionApiError || error instanceof Error
+            ? error.message
+            : '创建个人 Bot 失败，请稍后重试。',
+      });
+      return false;
+    } finally {
+      release();
+      if (this.isAuthCurrent(myAuthGen) && this.state.creatingBot) {
+        this.emit({ creatingBot: false });
+      }
+    }
   }
 
   startNewConversation(): void {

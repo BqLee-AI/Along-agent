@@ -85,14 +85,77 @@ export function mountSidepanel(
 
   const shell = el('div', { class: 'along-panel' });
 
-  // --- Unified 44px Top Header (Codex / Copilot style) ---
+  // --- Unified 44px Top Header (Custom Along Bot Picker + Icon Actions) ---
   const brandTitleEl = el('span', { class: 'along-title' }, ['Along']);
-  const botSelect = el('select', {
-    class: 'bot-switcher',
-    'aria-label': '选择个人 Bot',
-    hidden: true,
+
+  let botMenuOpen = false;
+  let createSheetOpen = false;
+
+  const botTriggerLabel = el('span', { class: 'bot-trigger-label' }, ['选择 Bot']);
+  const botTriggerChevron = el('span', { class: 'bot-trigger-chevron', 'aria-hidden': 'true' }, [
+    svgIcon(['M6 9l6 6 6-6'], '▾', 14),
+  ]);
+  const botTriggerBtn = el(
+    'button',
+    {
+      id: 'along-bot-trigger',
+      type: 'button',
+      class: 'bot-trigger',
+      'aria-label': '选择个人 Bot',
+      'aria-haspopup': 'listbox',
+      'aria-expanded': 'false',
+    },
+    [botTriggerLabel, botTriggerChevron],
+  );
+  const botListEl = el('div', {
+    id: 'along-bot-list',
+    class: 'bot-menu-list',
+    role: 'listbox',
+    'aria-label': '个人 Bot 列表',
   });
-  botSelect.addEventListener('change', () => controller.selectBot(botSelect.value));
+  const menuCreateBotBtn = el('button', { type: 'button', class: 'bot-menu-create' }, [
+    svgIcon(['M12 5v14', 'M5 12h14'], '+', 14),
+    el('span', {}, ['新建个人 Bot']),
+  ]);
+  const botMenuEl = el('div', { id: 'along-bot-menu', class: 'bot-menu', hidden: true }, [
+    botListEl,
+    el('div', { class: 'bot-menu-divider', 'aria-hidden': 'true' }),
+    menuCreateBotBtn,
+  ]);
+  const botPickerEl = el('div', { id: 'along-bot-picker', class: 'bot-picker', hidden: true }, [
+    botTriggerBtn,
+    botMenuEl,
+  ]);
+
+  function setBotMenuOpen(open: boolean) {
+    botMenuOpen = open;
+    botMenuEl.hidden = !open;
+    botTriggerBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    botPickerEl.className = open ? 'bot-picker bot-picker-open' : 'bot-picker';
+  }
+
+  botTriggerBtn.addEventListener('click', (event) => {
+    event.stopPropagation?.();
+    if (botTriggerBtn.disabled) return;
+    setBotMenuOpen(!botMenuOpen);
+  });
+
+  if (typeof document.addEventListener === 'function') {
+    document.addEventListener('click', (event) => {
+      if (!botMenuOpen) return;
+      const target = event.target as Node | null;
+      if (target && typeof botPickerEl.contains === 'function' && botPickerEl.contains(target)) {
+        return;
+      }
+      setBotMenuOpen(false);
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        if (botMenuOpen) setBotMenuOpen(false);
+        if (createSheetOpen) setCreateSheetOpen(false);
+      }
+    });
+  }
 
   const newChatBtn = el(
     'button',
@@ -143,10 +206,68 @@ export function mountSidepanel(
     el('div', { class: 'along-brand' }, [
       el('span', { class: 'along-logo', 'aria-hidden': 'true' }, ['A']),
       brandTitleEl,
-      botSelect,
+      botPickerEl,
     ]),
     el('div', { class: 'header-actions' }, [newChatBtn, openWebBtn, disconnectBtn]),
   ]);
+
+  // --- Inline Create Bot Popover Sheet (triggered from Bot picker dropdown) ---
+  const newBotNameInput = el('input', {
+    id: 'along-new-bot-name',
+    type: 'text',
+    class: 'input input-sm',
+    maxlength: '200',
+    placeholder: '助手名称，例如：网页阅读助手',
+    required: true,
+  });
+  const newBotRoleInput = el('input', {
+    id: 'along-new-bot-role',
+    type: 'text',
+    class: 'input input-sm',
+    maxlength: '400',
+    placeholder: '可选：擅长做什么（如提炼要点、翻译校对）',
+  });
+  const newBotCancelBtn = el('button', { type: 'button', class: 'btn-ghost btn-sm' }, ['取消']);
+  const newBotSubmitBtn = el('button', { type: 'submit', class: 'btn btn-brand btn-sm' }, [
+    '创建并切换',
+  ]);
+  const newBotForm = el('form', { class: 'create-bot-form' }, [
+    el('div', { class: 'create-bot-head' }, [
+      el('span', { class: 'create-bot-title' }, ['新建个人 Bot']),
+      el('span', { class: 'create-bot-tag' }, ['对话助手']),
+    ]),
+    newBotNameInput,
+    newBotRoleInput,
+    el('div', { class: 'create-bot-actions' }, [newBotCancelBtn, newBotSubmitBtn]),
+  ]);
+  const createBotSheet = el(
+    'div',
+    { id: 'along-new-bot-sheet', class: 'create-bot-sheet', hidden: true },
+    [newBotForm],
+  );
+
+  function setCreateSheetOpen(open: boolean) {
+    createSheetOpen = open;
+    createBotSheet.hidden = !open;
+    if (open) {
+      setBotMenuOpen(false);
+      newBotNameInput.focus();
+    } else {
+      newBotNameInput.value = '';
+      newBotRoleInput.value = '';
+    }
+  }
+
+  menuCreateBotBtn.addEventListener('click', () => setCreateSheetOpen(true));
+  newBotCancelBtn.addEventListener('click', () => setCreateSheetOpen(false));
+  newBotForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    void controller
+      .createPersonalBot({ name: newBotNameInput.value, role: newBotRoleInput.value })
+      .then((ok) => {
+        if (ok) setCreateSheetOpen(false);
+      });
+  });
 
   // --- Inline Alerts ---
   const errorBox = el('div', { class: 'alert alert-error', role: 'alert', hidden: true });
@@ -245,8 +366,39 @@ export function mountSidepanel(
   const emptyHintEl = el('div', { class: 'empty-hint' }, [
     el('span', { class: 'welcome-logo', 'aria-hidden': 'true' }, ['A']),
     el('p', { class: 'welcome-title' }, ['想聊聊当前网页，还是直接提问？']),
-    el('p', { class: 'muted' }, ['浏览时不会采集任何页面；点下方「+ 当前页」才会附带正文。']),
+    el('p', { class: 'muted' }, ['浏览时不会采集任何页面；点下方「当前页」才会附带正文。']),
     el('div', { class: 'starter-list' }, [quickSummarizeBtn, quickExtractBtn]),
+  ]);
+
+  const firstBotNameInput = el('input', {
+    id: 'along-first-bot-name',
+    type: 'text',
+    class: 'input',
+    value: '网页阅读助手',
+    maxlength: '200',
+    placeholder: '给你的侧栏助手起个名字',
+    required: true,
+  });
+  const firstBotSubmitBtn = el('button', { type: 'submit', class: 'btn btn-brand' }, [
+    '创建并开始使用',
+  ]);
+  const firstBotForm = el('form', { class: 'first-bot-form' }, [
+    el('label', { for: 'along-first-bot-name', class: 'sr-only' }, ['助手名称']),
+    firstBotNameInput,
+    firstBotSubmitBtn,
+  ]);
+  firstBotForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    void controller.createPersonalBot({
+      name: firstBotNameInput.value || '网页阅读助手',
+      role: '网页阅读与信息整理',
+    });
+  });
+  const noBotHintEl = el('div', { id: 'along-empty-no-bot', class: 'empty-hint', hidden: true }, [
+    el('span', { class: 'welcome-logo', 'aria-hidden': 'true' }, ['A']),
+    el('p', { class: 'welcome-title' }, ['先建一个侧栏助手']),
+    el('p', { class: 'muted' }, ['无需离开当前网页，一键创建个人对话 Bot 即可开始提问。']),
+    firstBotForm,
   ]);
 
   const messageListEl = el('div', { class: 'message-list' });
@@ -256,7 +408,7 @@ export function mountSidepanel(
     { class: 'msg msg-assistant msg-streaming', 'aria-busy': 'true', hidden: true },
     [streamingBodyEl],
   );
-  timeline.append(emptyHintEl, messageListEl, streamingBubbleEl);
+  timeline.append(noBotHintEl, emptyHintEl, messageListEl, streamingBubbleEl);
 
   // --- Unified Floating Composer Card ---
   const composerDock = el('div', { class: 'composer-dock' });
@@ -342,7 +494,7 @@ export function mountSidepanel(
   });
   composerDock.append(composer);
 
-  workspaceView.append(timeline, composerDock);
+  workspaceView.append(createBotSheet, timeline, composerDock);
   shell.append(header, errorBox, noticeBox, pairingView, workspaceView);
   root.append(shell);
 
@@ -357,18 +509,44 @@ export function mountSidepanel(
   let lastApiOriginSynced: string | null | undefined = undefined;
 
   function renderBots(bots: PersonalBotOption[], selectedBotId: string | null) {
-    botSelect.textContent = '';
+    botListEl.textContent = '';
+    const activeBot = bots.find((b) => b.id === selectedBotId) ?? bots[0] ?? null;
+    botTriggerLabel.textContent = activeBot ? activeBot.name : '创建个人 Bot';
     if (bots.length === 0) {
-      botSelect.append(el('option', { value: '' }, ['未创建 Bot']));
-      botSelect.value = '';
+      botListEl.append(el('div', { class: 'bot-menu-empty' }, ['当前还没有个人 Bot']));
       return;
     }
     for (const bot of bots) {
-      const opt = el('option', { value: bot.id }, [bot.name]);
-      opt.selected = bot.id === selectedBotId;
-      botSelect.append(opt);
+      const selected = bot.id === selectedBotId;
+      const optionBtn = el(
+        'button',
+        {
+          type: 'button',
+          role: 'option',
+          class: selected ? 'bot-menu-item bot-menu-item-active' : 'bot-menu-item',
+          'aria-selected': selected ? 'true' : 'false',
+          'data-bot-id': bot.id,
+        },
+        [
+          el('div', { class: 'bot-menu-item-text' }, [
+            el('span', { class: 'bot-menu-item-name' }, [bot.name]),
+            ...(bot.role ? [el('span', { class: 'bot-menu-item-role' }, [bot.role])] : []),
+          ]),
+          ...(selected
+            ? [
+                el('span', { class: 'bot-menu-check', 'aria-hidden': 'true' }, [
+                  svgIcon(['M20 6L9 17l-5-5'], '✓', 14),
+                ]),
+              ]
+            : []),
+        ],
+      );
+      optionBtn.addEventListener('click', () => {
+        setBotMenuOpen(false);
+        controller.selectBot(bot.id);
+      });
+      botListEl.append(optionBtn);
     }
-    botSelect.value = selectedBotId ?? '';
   }
 
   function renderMessages(state: SidepanelState) {
@@ -502,8 +680,8 @@ export function mountSidepanel(
 
     // Header
     brandTitleEl.hidden = isReady;
-    botSelect.hidden = !isReady;
-    newChatBtn.hidden = !isReady;
+    botPickerEl.hidden = !isReady;
+    newChatBtn.hidden = !isReady || state.bots.length === 0;
     openWebBtn.hidden = !isReady || !state.conversationId;
     disconnectBtn.hidden = !isReady;
 
@@ -557,16 +735,19 @@ export function mountSidepanel(
         lastAttachedPage = null;
       }
       if (lastBots === null || lastBots.length > 0 || lastSelectedBotId !== null) {
-        botSelect.textContent = '';
-        botSelect.value = '';
+        botListEl.textContent = '';
+        botTriggerLabel.textContent = '选择 Bot';
         lastBots = [];
         lastSelectedBotId = null;
       }
+      setBotMenuOpen(false);
+      setCreateSheetOpen(false);
       lastMemoryReceipts = null;
       return;
     }
 
     const isStreaming = Boolean(state.streaming);
+    const hasBots = state.bots.length > 0;
 
     // Bots
     if (state.bots !== lastBots || state.selectedBotId !== lastSelectedBotId) {
@@ -574,13 +755,23 @@ export function mountSidepanel(
       lastBots = state.bots;
       lastSelectedBotId = state.selectedBotId;
     }
-    botSelect.disabled = isStreaming || state.bots.length === 0;
+    botTriggerBtn.disabled = isStreaming || state.creatingBot;
+    menuCreateBotBtn.disabled = isStreaming || state.creatingBot;
     newChatBtn.disabled = isStreaming;
+    firstBotNameInput.disabled = state.creatingBot;
+    firstBotSubmitBtn.disabled = state.creatingBot;
+    firstBotSubmitBtn.textContent = state.creatingBot ? '正在创建…' : '创建并开始使用';
+    newBotNameInput.disabled = state.creatingBot;
+    newBotRoleInput.disabled = state.creatingBot;
+    newBotSubmitBtn.disabled = state.creatingBot;
+    newBotSubmitBtn.textContent = state.creatingBot ? '创建中…' : '创建并切换';
 
-    // Empty hint
-    emptyHintEl.hidden = state.messages.length > 0 || isStreaming;
-    quickSummarizeBtn.disabled = isStreaming;
-    quickExtractBtn.disabled = isStreaming;
+    // Empty hint vs Zero-Bot quick create
+    noBotHintEl.hidden = hasBots;
+    emptyHintEl.hidden = !hasBots || state.messages.length > 0 || isStreaming;
+    quickSummarizeBtn.disabled = isStreaming || !hasBots;
+    quickExtractBtn.disabled = isStreaming || !hasBots;
+    composerDock.hidden = !hasBots;
 
     // Messages
     if (state.messages !== lastMessages || state.memoryReceipts !== lastMemoryReceipts) {

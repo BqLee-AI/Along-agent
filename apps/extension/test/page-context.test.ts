@@ -1,6 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 import { PAGE_CONTEXT_CONTENT_MAX_BYTES, PAGE_CONTEXT_CONTENT_MAX_CHARS } from '@along/contracts';
-import { buildPageContextSnapshot, truncatePageText } from '../src/page-context.js';
+import {
+  buildPageContextSnapshot,
+  captureActiveTabContext,
+  truncatePageText,
+} from '../src/page-context.js';
 
 describe('extension on-demand page context capture', () => {
   test('rejects privileged and unreadable browser pages with readable reasons', () => {
@@ -92,6 +96,111 @@ describe('extension on-demand page context capture', () => {
     if (res2.ok) {
       expect(res2.pageContext.title.length).toBe(300);
       expect(() => encodeURIComponent(res2.pageContext.title)).not.toThrow();
+    }
+  });
+
+  test('requests optional http(s) host permission inside click gesture when activeTab is missing on a switched tab, then retries capture', async () => {
+    const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+    let execCalls = 0;
+    const permissionRequested: string[] = [];
+    Object.defineProperty(globalThis, 'chrome', {
+      configurable: true,
+      writable: true,
+      value: {
+        tabs: {
+          async query() {
+            return [{ id: 42 }];
+          },
+        },
+        permissions: {
+          async request(req: { origins?: string[] }) {
+            permissionRequested.push(...(req.origins ?? []));
+            return true;
+          },
+        },
+        scripting: {
+          async executeScript() {
+            execCalls += 1;
+            if (execCalls === 1) {
+              throw new Error(
+                'Cannot access contents of the page. Extension manifest must request permission to access the respective host.',
+              );
+            }
+            return [
+              {
+                frameId: 0,
+                result: {
+                  title: 'Example Article',
+                  url: 'https://example.com/article',
+                  text: '这是正文要点内容',
+                },
+              },
+            ];
+          },
+        },
+      },
+    });
+    try {
+      const result = await captureActiveTabContext('page');
+      expect(permissionRequested).toEqual(['http://*/*', 'https://*/*']);
+      expect(execCalls).toBe(2);
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.pageContext.title).toBe('Example Article');
+        expect(result.pageContext.url).toBe('https://example.com/article');
+        expect(result.pageContext.content).toBe('这是正文要点内容');
+      }
+    } finally {
+      if (prevChrome === undefined) Reflect.deleteProperty(globalThis, 'chrome');
+      else
+        Object.defineProperty(globalThis, 'chrome', {
+          configurable: true,
+          writable: true,
+          value: prevChrome,
+        });
+    }
+  });
+
+  test('never requests optional host permission for privileged browser pages like edge:// or extensions gallery', async () => {
+    const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+    let permissionRequested = false;
+    Object.defineProperty(globalThis, 'chrome', {
+      configurable: true,
+      writable: true,
+      value: {
+        tabs: {
+          async query() {
+            return [{ id: 7 }];
+          },
+        },
+        permissions: {
+          async request() {
+            permissionRequested = true;
+            return true;
+          },
+        },
+        scripting: {
+          async executeScript() {
+            throw new Error('Cannot access a chrome:// URL');
+          },
+        },
+      },
+    });
+    try {
+      const result = await captureActiveTabContext('page');
+      expect(permissionRequested).toBe(false);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.reason).toContain('浏览器安全策略保护');
+      }
+    } finally {
+      if (prevChrome === undefined) Reflect.deleteProperty(globalThis, 'chrome');
+      else
+        Object.defineProperty(globalThis, 'chrome', {
+          configurable: true,
+          writable: true,
+          value: prevChrome,
+        });
     }
   });
 });

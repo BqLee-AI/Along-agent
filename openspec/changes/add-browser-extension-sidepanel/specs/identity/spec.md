@@ -21,7 +21,7 @@
 
 ### Requirement: 扩展配对令牌遵循最小受限作用域
 
-浏览器扩展配对令牌 SHALL 仅授予侧栏协作所需的最小能力集：读取本人有效个人 Bot 列表、读写本人 Bot 对话并接收流式回复（含显式停止本人 Run）、显式保存要点至本人个人记忆，以及读取打开 Along Web 预填「常事」草稿所需的最小本人上下文引用。服务端 SHALL 拒绝扩展令牌访问管理员接口、账号/口令/会话/邀请管理、配对令牌自身签发与管理、审批直接确认或拒绝（`confirm`/`reject`）、直接创建/编辑/启停/试跑「常事」，以及修改连接器、工作区登记或模型供应商凭据；严格维持跨账号 owner 隔离。见 `docs/design/02-modular-monolith-and-split-triggers.md` §1–§2、`docs/design/20-goal-scoped-delegation.md` §1–§2。
+浏览器扩展配对令牌 SHALL 仅授予侧栏协作所需的最小能力集：读取本人有效个人 Bot 列表、创建无额外工具/工作区/技能/模型覆盖的个人对话 Bot、读写本人 Bot 对话并接收流式回复（含显式停止本人 Run）、显式保存要点至本人个人记忆，以及读取打开 Along Web 预填「常事」草稿所需的最小本人上下文引用。服务端 SHALL 拒绝扩展令牌访问管理员接口、账号/口令/会话/邀请管理、配对令牌自身签发与管理、审批直接确认或拒绝（`confirm`/`reject`）、直接创建/编辑/启停/试跑「常事」、修改既有 Bot 配置或为新建 Bot 绑定工具/工作区/技能/模型凭据，以及修改连接器、工作区登记或模型供应商凭据；严格维持跨账号 owner 隔离。见 `docs/design/02-modular-monolith-and-split-triggers.md` §1–§2、`docs/design/20-goal-scoped-delegation.md` §1–§2。
 
 #### Scenario: 最小协作能力在本人边界内可用（D1/D8）
 
