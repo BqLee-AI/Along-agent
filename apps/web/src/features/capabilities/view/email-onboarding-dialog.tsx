@@ -3,15 +3,16 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Ban,
   Check,
   ChevronDown,
   ChevronUp,
   ExternalLink,
   Eye,
   EyeOff,
+  HelpCircle,
   LoaderCircle,
-  Lock,
-  Sparkles,
+  ShieldCheck,
 } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Dialog } from '@lorelum/lumen-ui/components/dialog';
@@ -33,11 +34,69 @@ import { EmailProviderIcon } from './email-provider-icon';
 
 type OnboardingStep = 'intro' | 'credentials' | 'scope' | 'done';
 
-const softInput =
-  'h-12 w-full rounded-2xl border border-transparent bg-muted px-4 text-sm text-foreground placeholder:text-muted-foreground transition-colors focus-visible:border-ring focus-visible:bg-surface focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50';
+const STEP_ORDER: ReadonlyArray<{
+  id: Exclude<OnboardingStep, 'done'>;
+  num: number;
+  label: string;
+}> = [
+  { id: 'intro', num: 1, label: '约定边界' },
+  { id: 'credentials', num: 2, label: '验证连接' },
+  { id: 'scope', num: 3, label: '选定范围' },
+];
 
-const primaryPill =
-  'along-primary-action min-h-11! h-11! w-full rounded-full! type-label-md justify-center';
+const alongInput =
+  'h-11 w-full rounded-control border border-border bg-surface px-3.5 text-sm text-foreground placeholder:text-muted-foreground transition-colors focus-visible:border-brand focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50';
+
+const brandCta =
+  'along-brand-action min-h-11! h-11! w-full rounded-control! type-label-md justify-center';
+
+function StepBar({ step }: { step: Exclude<OnboardingStep, 'done'> }) {
+  const activeIdx = STEP_ORDER.findIndex((item) => item.id === step);
+  return (
+    <ol
+      aria-label="接入步骤"
+      className="grid grid-cols-3 gap-2 border-b border-separator pb-3.5 pr-7"
+    >
+      {STEP_ORDER.map((item, idx) => {
+        const done = idx < activeIdx;
+        const active = idx === activeIdx;
+        return (
+          <li key={item.id} className="space-y-1.5">
+            <div
+              className={`h-1 rounded-full transition-colors ${
+                done || active ? 'bg-(--brand)' : 'bg-separator'
+              }`}
+            />
+            <div className="flex items-center gap-1.5">
+              <span
+                className={`grid size-4 shrink-0 place-items-center rounded-full text-[10px] font-semibold ${
+                  done
+                    ? 'bg-(--brand) text-(--primary-foreground)'
+                    : active
+                      ? 'bg-(--along-selection) text-brand-ink'
+                      : 'bg-muted text-muted-foreground'
+                }`}
+              >
+                {done ? (
+                  <Check className="size-2.5" strokeWidth={3} aria-hidden="true" />
+                ) : (
+                  item.num
+                )}
+              </span>
+              <span
+                className={`truncate text-xs ${
+                  active ? 'font-semibold text-foreground' : 'text-muted-foreground'
+                }`}
+              >
+                {item.label}
+              </span>
+            </div>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
 
 export function EmailOnboardingDialog({
   open,
@@ -183,91 +242,128 @@ export function EmailOnboardingDialog({
       <Dialog.Content
         data-testid="email-onboarding-dialog"
         finalFocus={finalFocus}
-        className="max-h-[88dvh] max-w-[440px] overflow-y-auto rounded-3xl border border-separator bg-surface p-6 shadow-xl sm:p-7"
+        className="max-h-[88dvh] max-w-[468px] overflow-y-auto rounded-2xl border border-separator bg-surface p-5 shadow-xl sm:p-6"
       >
+        {step !== 'done' && <StepBar step={step} />}
+
         {step === 'intro' && (
-          <div className="space-y-6">
-            <Dialog.Header className="items-center space-y-2 pr-0! text-center">
-              <div className="mx-auto">
-                <EmailProviderIcon presetId={preset.id} size="lg" />
+          <div className="space-y-5">
+            <div className="flex items-center gap-3.5">
+              <EmailProviderIcon presetId={preset.id} size="md" />
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Dialog.Title className="type-title-md">接入 {preset.label}</Dialog.Title>
+                  <span className="inline-flex items-center rounded-md bg-(--along-selection) px-2 py-0.5 text-[11px] font-medium text-brand-ink">
+                    严格只读
+                  </span>
+                </div>
+                <Dialog.Description className="type-body-sm text-muted-foreground">
+                  接入前先约定读取边界，后续随时可在「行迹与边界」暂停或断开。
+                </Dialog.Description>
               </div>
-              <Dialog.Title className="type-title-lg pt-1">{preset.label}</Dialog.Title>
-              <Dialog.Description className="type-body-sm text-muted-foreground">
-                {preset.subtitle}
-              </Dialog.Description>
-            </Dialog.Header>
-
-            <ul className="space-y-4">
-              <li className="flex items-start gap-3">
-                <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg bg-muted text-foreground">
-                  <Sparkles className="size-4" aria-hidden="true" />
-                </span>
-                <div className="min-w-0 space-y-0.5">
-                  <p className="type-title-sm text-foreground">让 Along 更好地帮你</p>
-                  <p className="type-body-sm text-muted-foreground">
-                    连接 {preset.label} 后，Along
-                    可按你确认的只读范围查找邮件、提炼重点、整理待跟进事项，不会改动未读状态或代发邮件。
-                  </p>
-                </div>
-              </li>
-              <li className="flex items-start gap-3">
-                <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg bg-muted text-foreground">
-                  <Lock className="size-4" aria-hidden="true" />
-                </span>
-                <div className="min-w-0 space-y-0.5">
-                  <p className="type-title-sm text-foreground">数据由你掌控</p>
-                  <p className="type-body-sm text-muted-foreground">
-                    授权码会加密保存，仅供你本人只读使用，绝不与他人共享。你可以随时在「连接应用」或「行迹与边界」中断开或暂停。
-                  </p>
-                </div>
-              </li>
-              <li className="flex items-start gap-3">
-                <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg bg-muted text-foreground">
-                  <Eye className="size-4" aria-hidden="true" />
-                </span>
-                <div className="min-w-0 space-y-0.5">
-                  <p className="type-title-sm text-foreground">需要保持关注</p>
-                  <p className="type-body-sm text-muted-foreground">
-                    AI 可能会出错，请核实重要邮件原文与结论。
-                  </p>
-                </div>
-              </li>
-            </ul>
-
-            <div className="space-y-3 pt-1">
-              <p className="type-body-sm text-center text-muted-foreground">
-                严格只读连接：绝不发信、不改未读状态、不移动或删除邮件。
-              </p>
-              <Button
-                type="button"
-                variant="solid"
-                className={primaryPill}
-                onClick={() => setStep('credentials')}
-              >
-                继续
-              </Button>
             </div>
+
+            <div className="grid gap-3 sm:grid-cols-2" data-testid="email-boundary-contract">
+              <div className="space-y-2.5 rounded-xl border border-brand/25 bg-(--along-selection)/45 p-3.5">
+                <p className="type-label-sm flex items-center gap-1.5 text-brand-ink">
+                  <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />
+                  Along 会做
+                </p>
+                <ul className="space-y-2 text-xs/5 text-foreground">
+                  <li className="flex items-start gap-2">
+                    <Check
+                      className="mt-0.5 size-3.5 shrink-0 text-brand-ink"
+                      strokeWidth={2.4}
+                      aria-hidden="true"
+                    />
+                    <span>仅按你勾选的目录和时间窗口读取邮件要点</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <Check
+                      className="mt-0.5 size-3.5 shrink-0 text-brand-ink"
+                      strokeWidth={2.4}
+                      aria-hidden="true"
+                    />
+                    <span>供「常事」按约定节律为你整理私人草稿</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <Check
+                      className="mt-0.5 size-3.5 shrink-0 text-brand-ink"
+                      strokeWidth={2.4}
+                      aria-hidden="true"
+                    />
+                    <span>加密保存授权码，并将巡检记录留存到「行迹与边界」</span>
+                  </li>
+                </ul>
+              </div>
+
+              <div className="space-y-2.5 rounded-xl border border-separator bg-muted/50 p-3.5">
+                <p className="type-label-sm flex items-center gap-1.5 text-muted-foreground">
+                  <Ban className="size-3.5 shrink-0" aria-hidden="true" />
+                  Along 绝不做
+                </p>
+                <ul className="space-y-2 text-xs/5 text-secondary-foreground">
+                  <li className="flex items-start gap-2">
+                    <Ban
+                      className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <span>绝不把未读邮件标为已读，也不改星标或标签</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <Ban
+                      className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <span>绝不代你发送、回复、移动或删除任何邮件</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <Ban
+                      className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <span>绝不默认开启自动记忆学习或跨账号共享</span>
+                  </li>
+                </ul>
+              </div>
+            </div>
+
+            <p className="type-body-sm text-muted-foreground">
+              AI 归纳可能存在遗漏，重要决策请以邮箱原文为准。
+            </p>
+
+            <Button
+              type="button"
+              variant="solid"
+              className={brandCta}
+              onClick={() => setStep('credentials')}
+            >
+              同意边界并继续
+            </Button>
           </div>
         )}
 
         {step === 'credentials' && (
-          <div className="space-y-5">
-            <button
-              type="button"
-              aria-label="返回上一步"
-              disabled={busy}
-              onClick={() => setStep('intro')}
-              className="along-control absolute top-3 left-3 grid size-8 place-items-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40"
-            >
-              <ArrowLeft className="size-4" aria-hidden="true" />
-            </button>
-            <Dialog.Title className="type-title-lg px-8 text-center">
-              连接 {preset.label}
-            </Dialog.Title>
+          <div className="space-y-4">
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                aria-label="返回上一步"
+                disabled={busy}
+                onClick={() => setStep('intro')}
+                className="along-control grid size-8 shrink-0 place-items-center rounded-lg border border-separator bg-surface text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40"
+              >
+                <ArrowLeft className="size-4" aria-hidden="true" />
+              </button>
+              <div className="flex min-w-0 items-center gap-2.5">
+                <EmailProviderIcon presetId={preset.id} size="sm" />
+                <Dialog.Title className="type-title-md truncate">验证 {preset.label}</Dialog.Title>
+              </div>
+            </div>
 
             {showProviderSwitcher && (
               <div
-                className="flex flex-wrap justify-center gap-1.5"
+                className="inline-flex w-full flex-wrap gap-1 rounded-xl border border-separator bg-muted/60 p-1"
                 role="group"
                 aria-label="选择邮箱服务商"
               >
@@ -280,10 +376,10 @@ export function EmailOnboardingDialog({
                       disabled={busy}
                       aria-pressed={active}
                       onClick={() => handleSwitchPreset(item)}
-                      className={`along-control rounded-full px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring ${
+                      className={`along-control flex-1 rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap focus-visible:outline-2 focus-visible:outline-ring ${
                         active
-                          ? 'bg-foreground text-background'
-                          : 'bg-muted text-secondary-foreground hover:bg-secondary'
+                          ? 'bg-surface text-foreground shadow-2xs'
+                          : 'text-muted-foreground hover:text-foreground'
                       }`}
                     >
                       {item.label}
@@ -293,30 +389,37 @@ export function EmailOnboardingDialog({
               </div>
             )}
 
-            <div className="space-y-2.5">
-              <p className="type-body-sm text-muted-foreground">
-                {preset.guideLead}
-                <button
-                  type="button"
-                  aria-expanded={guideOpen}
-                  onClick={() => setGuideOpen((prev) => !prev)}
-                  className="mx-0.5 inline font-medium text-foreground underline decoration-foreground/50 underline-offset-4 transition-colors hover:text-brand-ink hover:decoration-brand-ink focus-visible:outline-2 focus-visible:outline-ring"
-                >
-                  {preset.guideTrigger}
-                </button>
-                {preset.guideTail}
-              </p>
+            <div className="overflow-hidden rounded-xl border border-brand/25 bg-(--along-selection)/45">
+              <button
+                type="button"
+                aria-expanded={guideOpen}
+                onClick={() => setGuideOpen((prev) => !prev)}
+                className="along-control flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-brand-ink hover:bg-(--along-selection)/70 focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <span className="flex items-center gap-2">
+                  <HelpCircle className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    {preset.id === 'custom'
+                      ? '不知道 IMAP 参数和授权码在哪找？查看说明'
+                      : `不知道「${preset.passwordLabel}」在哪找？3 步开启并获取`}
+                  </span>
+                </span>
+                {guideOpen ? (
+                  <ChevronUp className="size-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="size-4 shrink-0" aria-hidden="true" />
+                )}
+              </button>
 
               {guideOpen && (
                 <div
                   data-testid="imap-onboarding-guide"
-                  className="along-reveal space-y-2.5 rounded-2xl border border-separator bg-muted/60 p-3.5"
+                  className="along-reveal space-y-2.5 border-t border-brand/20 bg-surface/85 px-3.5 py-3"
                 >
-                  <p className="type-label-sm text-foreground">获取步骤</p>
                   <ol className="space-y-1.5 text-xs/5 text-secondary-foreground">
                     {preset.guideSteps.map((stepText, idx) => (
                       <li key={stepText} className="flex gap-2">
-                        <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-surface text-[11px] font-semibold text-foreground">
+                        <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-(--along-selection) text-[11px] font-semibold text-brand-ink">
                           {idx + 1}
                         </span>
                         <span className="min-w-0">{stepText}</span>
@@ -338,9 +441,9 @@ export function EmailOnboardingDialog({
               )}
             </div>
 
-            <form className="space-y-3" onSubmit={(event) => void handleProbeSubmit(event)}>
-              <div className="space-y-1">
-                <label htmlFor={`${id}-email`} className="sr-only">
+            <form className="space-y-3.5" onSubmit={(event) => void handleProbeSubmit(event)}>
+              <div className="space-y-1.5">
+                <label htmlFor={`${id}-email`} className="type-label-sm block text-foreground">
                   邮箱地址
                 </label>
                 <input
@@ -352,43 +455,48 @@ export function EmailOnboardingDialog({
                   disabled={busy}
                   value={vm.createForm.emailAddress}
                   onChange={(e) => vm.updateCreateField('emailAddress', e.target.value)}
-                  className={softInput}
+                  className={alongInput}
                 />
               </div>
 
-              <div className="relative">
-                <label htmlFor={`${id}-password`} className="sr-only">
+              <div className="space-y-1.5">
+                <label htmlFor={`${id}-password`} className="type-label-sm block text-foreground">
                   {preset.passwordLabel}
                 </label>
-                <input
-                  id={`${id}-password`}
-                  ref={passwordRef}
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete="off"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  required
-                  maxLength={1024}
-                  placeholder={preset.passwordPlaceholder}
-                  disabled={busy}
-                  value={vm.createForm.password}
-                  onChange={(e) => vm.updateCreateField('password', e.target.value)}
-                  className={`${softInput} pr-11`}
-                />
-                <button
-                  type="button"
-                  aria-label={showPassword ? '隐藏授权码' : '显示授权码'}
-                  aria-pressed={showPassword}
-                  disabled={busy}
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  className="along-control absolute top-1/2 right-2 grid size-8 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:bg-surface/80 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40"
-                >
-                  {showPassword ? (
-                    <EyeOff className="size-4" aria-hidden="true" />
-                  ) : (
-                    <Eye className="size-4" aria-hidden="true" />
-                  )}
-                </button>
+                <div className="relative">
+                  <input
+                    id={`${id}-password`}
+                    ref={passwordRef}
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    required
+                    maxLength={1024}
+                    placeholder={preset.passwordPlaceholder}
+                    disabled={busy}
+                    value={vm.createForm.password}
+                    onChange={(e) => vm.updateCreateField('password', e.target.value)}
+                    className={`${alongInput} pr-11`}
+                  />
+                  <button
+                    type="button"
+                    aria-label={showPassword ? '隐藏授权码' : '显示授权码'}
+                    aria-pressed={showPassword}
+                    disabled={busy}
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="along-control absolute top-1/2 right-2 grid size-8 -translate-y-1/2 place-items-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="size-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="size-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  仅在服务端加密保存，验证后绝不再明文回显。
+                </p>
               </div>
 
               {!preset.showAdvancedByDefault && (
@@ -397,10 +505,10 @@ export function EmailOnboardingDialog({
                   aria-expanded={advancedOpen}
                   disabled={busy}
                   onClick={() => setAdvancedOpen((prev) => !prev)}
-                  className="flex w-full items-center justify-between rounded-xl px-1 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  className="flex w-full items-center justify-between rounded-lg px-1 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   <span>
-                    高级服务器参数（已自动填好：{vm.createForm.imapHost || '待填写'}:
+                    服务器参数（已自动填好：{vm.createForm.imapHost || '待填写'}:
                     {vm.createForm.imapPort}）
                   </span>
                   {advancedOpen ? (
@@ -412,7 +520,7 @@ export function EmailOnboardingDialog({
               )}
 
               {advancedOpen && (
-                <div className="space-y-2.5 rounded-2xl border border-separator bg-muted/40 p-3">
+                <div className="space-y-2.5 rounded-xl border border-separator bg-muted/40 p-3">
                   <div className="space-y-1">
                     <label htmlFor={`${id}-host`} className="type-label-sm block text-foreground">
                       IMAP 服务器地址
@@ -472,10 +580,6 @@ export function EmailOnboardingDialog({
                 </div>
               )}
 
-              <p className="type-body-sm text-muted-foreground">
-                授权码会加密保存，保存后不再显示。
-              </p>
-
               {pagehideNotice && !vm.error && (
                 <p
                   role="status"
@@ -489,59 +593,60 @@ export function EmailOnboardingDialog({
                 <div className="space-y-2">
                   <ErrorNotice message={vm.error} />
                   {isAuthError && (
-                    <p className="rounded-xl bg-muted/70 px-3 py-2 text-xs/5 text-secondary-foreground">
+                    <p className="rounded-xl border border-brand/25 bg-(--along-selection)/45 px-3 py-2 text-xs/5 text-foreground">
                       {preset.authTip}
                     </p>
                   )}
                 </div>
               )}
 
-              <div className="pt-1">
-                <Button
-                  type="submit"
-                  variant="solid"
-                  className={primaryPill}
-                  disabled={
-                    busy ||
-                    !vm.createForm.emailAddress.trim() ||
-                    !vm.createForm.imapHost.trim() ||
-                    !vm.createForm.password
-                  }
-                >
-                  {vm.pending === 'probe' ? (
-                    <>
-                      <LoaderCircle className="along-spinner size-4" aria-hidden="true" />
-                      正在验证并读取文件夹…
-                    </>
-                  ) : (
-                    '验证并连接'
-                  )}
-                </Button>
-              </div>
+              <Button
+                type="submit"
+                variant="solid"
+                className={brandCta}
+                disabled={
+                  busy ||
+                  !vm.createForm.emailAddress.trim() ||
+                  !vm.createForm.imapHost.trim() ||
+                  !vm.createForm.password
+                }
+              >
+                {vm.pending === 'probe' ? (
+                  <>
+                    <LoaderCircle className="along-spinner size-4" aria-hidden="true" />
+                    正在验证并读取目录…
+                  </>
+                ) : (
+                  '验证并读取目录'
+                )}
+              </Button>
             </form>
           </div>
         )}
 
         {step === 'scope' && (
-          <div className="space-y-5">
-            <button
-              type="button"
-              aria-label="返回修改凭据"
-              disabled={busy}
-              onClick={() => setStep('credentials')}
-              className="along-control absolute top-3 left-3 grid size-8 place-items-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40"
-            >
-              <ArrowLeft className="size-4" aria-hidden="true" />
-            </button>
-            <Dialog.Title className="type-title-lg px-8 text-center">确认只读范围</Dialog.Title>
-
-            <p className="type-body-sm text-center text-muted-foreground">
-              仅读取你勾选的文件夹，其余文件夹绝不会被扫描；后续随时可收窄或断开。
-            </p>
+          <div className="space-y-4">
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                aria-label="返回修改凭据"
+                disabled={busy}
+                onClick={() => setStep('credentials')}
+                className="along-control grid size-8 shrink-0 place-items-center rounded-lg border border-separator bg-surface text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40"
+              >
+                <ArrowLeft className="size-4" aria-hidden="true" />
+              </button>
+              <div className="min-w-0">
+                <Dialog.Title className="type-title-md">圈定只读目录与范围</Dialog.Title>
+                <p className="type-body-sm text-muted-foreground">
+                  未勾选的目录绝不会被扫描；后续可随时收窄或断开。
+                </p>
+              </div>
+            </div>
 
             <fieldset disabled={busy} className="space-y-2">
               <legend className="type-label-sm text-muted-foreground">
-                允许读取的文件夹（已选 {vm.selectedCreateFolders.length} 个）
+                允许读取的目录（已选 {vm.selectedCreateFolders.length} 个）
               </legend>
               <div className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
                 {selectableFolders.map((folder) => {
@@ -550,10 +655,10 @@ export function EmailOnboardingDialog({
                   return (
                     <label
                       key={folder.name}
-                      className={`along-control flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 text-sm ${
+                      className={`along-control flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2 text-sm ${
                         checked
                           ? 'border-brand/50 bg-(--along-selection) text-foreground'
-                          : 'border-separator bg-surface text-foreground hover:bg-muted/50'
+                          : 'border-separator bg-surface text-foreground hover:bg-muted/40'
                       }`}
                     >
                       <span className="flex min-w-0 items-center gap-2.5">
@@ -581,7 +686,11 @@ export function EmailOnboardingDialog({
             <div className="space-y-3">
               <div className="space-y-1.5">
                 <p className="type-label-sm text-muted-foreground">回看时间窗口</p>
-                <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="回看时间窗口">
+                <div
+                  className="grid grid-cols-4 gap-1 rounded-xl border border-separator bg-muted/50 p-1"
+                  role="group"
+                  aria-label="回看时间窗口"
+                >
                   {EMAIL_LOOKBACK_PRESETS.map((days) => {
                     const active = vm.createForm.lookbackDays === days;
                     return (
@@ -591,10 +700,10 @@ export function EmailOnboardingDialog({
                         disabled={busy}
                         aria-pressed={active}
                         onClick={() => vm.updateCreateField('lookbackDays', days)}
-                        className={`along-control min-h-9 rounded-full border text-xs font-medium focus-visible:outline-2 focus-visible:outline-ring ${
+                        className={`along-control min-h-8 rounded-lg text-xs font-medium focus-visible:outline-2 focus-visible:outline-ring ${
                           active
-                            ? 'border-foreground bg-foreground text-background'
-                            : 'border-separator bg-surface text-secondary-foreground hover:bg-muted'
+                            ? 'bg-(--along-selection) text-brand-ink shadow-2xs'
+                            : 'text-secondary-foreground hover:text-foreground'
                         }`}
                       >
                         近 {days} 天
@@ -607,7 +716,7 @@ export function EmailOnboardingDialog({
               <div className="space-y-1.5">
                 <p className="type-label-sm text-muted-foreground">单次最多读取封数</p>
                 <div
-                  className="grid grid-cols-3 gap-1.5"
+                  className="grid grid-cols-3 gap-1 rounded-xl border border-separator bg-muted/50 p-1"
                   role="group"
                   aria-label="单次最多读取封数"
                 >
@@ -620,10 +729,10 @@ export function EmailOnboardingDialog({
                         disabled={busy}
                         aria-pressed={active}
                         onClick={() => vm.updateCreateField('maxMessagesPerRead', cap)}
-                        className={`along-control min-h-9 rounded-full border text-xs font-medium focus-visible:outline-2 focus-visible:outline-ring ${
+                        className={`along-control min-h-8 rounded-lg text-xs font-medium focus-visible:outline-2 focus-visible:outline-ring ${
                           active
-                            ? 'border-foreground bg-foreground text-background'
-                            : 'border-separator bg-surface text-secondary-foreground hover:bg-muted'
+                            ? 'bg-(--along-selection) text-brand-ink shadow-2xs'
+                            : 'text-secondary-foreground hover:text-foreground'
                         }`}
                       >
                         最多 {cap} 封
@@ -648,7 +757,7 @@ export function EmailOnboardingDialog({
                   placeholder={`例如：我的${preset.label}`}
                   value={vm.createForm.label}
                   onChange={(e) => vm.updateCreateField('label', e.target.value)}
-                  className="h-10 w-full rounded-xl border border-transparent bg-muted px-3.5 text-sm text-foreground placeholder:text-muted-foreground focus-visible:border-foreground/30 focus-visible:bg-surface focus-visible:outline-none disabled:opacity-50"
+                  className="h-10 w-full rounded-control border border-border bg-surface px-3.5 text-sm text-foreground placeholder:text-muted-foreground focus-visible:border-brand focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
                 />
               </div>
             </div>
@@ -658,7 +767,7 @@ export function EmailOnboardingDialog({
             <Button
               type="button"
               variant="solid"
-              className={primaryPill}
+              className={brandCta}
               disabled={busy || vm.selectedCreateFolders.length === 0}
               onClick={() => void handleSaveScope()}
             >
@@ -668,29 +777,31 @@ export function EmailOnboardingDialog({
                   正在加密保存只读范围…
                 </>
               ) : (
-                '确认开启只读连接'
+                '开启只读连接'
               )}
             </Button>
           </div>
         )}
 
         {step === 'done' && created && (
-          <div className="space-y-6 text-center">
-            <div className="space-y-2.5 pt-2">
-              <div className="mx-auto grid size-14 place-items-center rounded-full bg-(--along-selection) text-brand-ink">
-                <Check className="size-7" strokeWidth={2.4} aria-hidden="true" />
+          <div className="space-y-5">
+            <div className="flex items-start gap-3.5 pr-6">
+              <div className="grid size-11 shrink-0 place-items-center rounded-xl bg-(--along-selection) text-brand-ink">
+                <Check className="size-6" strokeWidth={2.4} aria-hidden="true" />
               </div>
-              <Dialog.Title className="type-title-lg">已连接 {donePreset.label}</Dialog.Title>
-              <Dialog.Description className="type-body-sm text-muted-foreground">
-                Along 仅按你确认的范围只读整理邮件，不会改动未读状态或代发邮件。
-              </Dialog.Description>
+              <div className="min-w-0 space-y-1">
+                <Dialog.Title className="type-title-md">已接入 {donePreset.label}</Dialog.Title>
+                <Dialog.Description className="type-body-sm text-muted-foreground">
+                  已按约定范围开启严格只读连接，并纳入「行迹与边界」统一管控。
+                </Dialog.Description>
+              </div>
             </div>
 
-            <div className="space-y-1.5 rounded-2xl border border-separator bg-muted/50 px-4 py-3 text-left">
+            <div className="space-y-1.5 rounded-xl border border-brand/25 bg-(--along-selection)/40 px-4 py-3">
               <p className="type-title-sm text-foreground [overflow-wrap:anywhere]">
                 {created.emailAddress}
               </p>
-              <p className="type-body-sm text-muted-foreground">
+              <p className="type-body-sm text-secondary-foreground">
                 只读范围：
                 {created.folders.map((f) => formatEmailFolderLabel(f).primary).join('、')} · 回看近{' '}
                 {created.lookbackDays} 天 · 单次最多 {created.maxMessagesPerRead} 封
@@ -703,19 +814,31 @@ export function EmailOnboardingDialog({
                 nativeButton={false}
                 role="link"
                 variant="solid"
-                className={primaryPill}
+                className={brandCta}
                 onClick={() => handleOpenChange(false)}
               >
                 去「常事」开启定时邮件巡检
               </Button>
-              <Button
-                type="button"
-                variant="clear"
-                className="min-h-10! h-10! w-full justify-center rounded-full!"
-                onClick={() => handleOpenChange(false)}
-              >
-                完成
-              </Button>
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  render={<WorkspaceLink href="/activity" />}
+                  nativeButton={false}
+                  role="link"
+                  variant="glass"
+                  className="min-h-10! h-10! justify-center rounded-control!"
+                  onClick={() => handleOpenChange(false)}
+                >
+                  查看「行迹与边界」
+                </Button>
+                <Button
+                  type="button"
+                  variant="clear"
+                  className="min-h-10! h-10! justify-center rounded-control!"
+                  onClick={() => handleOpenChange(false)}
+                >
+                  完成
+                </Button>
+              </div>
             </div>
           </div>
         )}

@@ -202,10 +202,10 @@ export function ExtensionPairingPanel() {
           {PAIRING_STEPS.map((item) => (
             <li
               key={item.step}
-              className="space-y-1 rounded-2xl border border-separator/80 bg-muted/45 p-3.5"
+              className="space-y-1 rounded-xl border border-separator bg-(--along-sidebar) p-3.5"
             >
               <div className="flex items-center gap-2">
-                <span className="grid size-5 shrink-0 place-items-center rounded-full bg-surface text-xs font-semibold text-foreground shadow-2xs">
+                <span className="grid size-5 shrink-0 place-items-center rounded-md bg-(--along-selection) text-xs font-semibold text-brand-ink">
                   {item.step}
                 </span>
                 <span className="type-title-sm text-foreground">{item.title}</span>
@@ -228,14 +228,14 @@ export function ExtensionPairingPanel() {
               value={name}
               onChange={(event) => setName(event.target.value)}
               placeholder="例如：公司 Edge 侧栏"
-              className="along-control h-11 w-full rounded-2xl border border-transparent bg-muted px-4 text-sm text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:bg-surface focus-visible:outline-2 focus-visible:outline-ring"
+              className="along-control h-11 w-full rounded-control border border-border bg-surface px-3.5 text-sm text-foreground placeholder:text-muted-foreground focus-visible:border-brand focus-visible:outline-2 focus-visible:outline-ring"
             />
           </div>
           <Button
             type="submit"
             variant="solid"
             disabled={creating || !name.trim()}
-            className="along-primary-action h-11! min-h-11! rounded-full! px-5!"
+            className="along-brand-action h-11! min-h-11! rounded-control! px-5!"
           >
             {creating ? '正在生成…' : '生成配对令牌'}
           </Button>
@@ -268,7 +268,7 @@ export function ExtensionPairingPanel() {
                 type="button"
                 variant="solid"
                 onClick={handleCopy}
-                className="along-primary-action min-h-9 rounded-full! px-4!"
+                className="along-brand-action min-h-9 rounded-control! px-4!"
               >
                 {issued.copied ? (
                   <>
@@ -287,7 +287,7 @@ export function ExtensionPairingPanel() {
                 variant="clear"
                 color="default"
                 onClick={() => setIssued(null)}
-                className="min-h-9 rounded-full!"
+                className="min-h-9 rounded-control!"
               >
                 我已保存，收起令牌
               </Button>

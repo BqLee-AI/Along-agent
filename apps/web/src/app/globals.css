@@ -91,6 +91,18 @@
   }
 }
 
+.along-brand-action[data-slot='button'] {
+  background: var(--brand);
+  color: var(--primary-foreground);
+  box-shadow: none;
+}
+
+@media (hover: hover) {
+  .along-brand-action[data-slot='button']:not(:disabled):hover {
+    background: color-mix(in oklab, var(--brand) 88%, var(--foreground));
+  }
+}
+
 @utility along-control {
   transition:
     color var(--along-motion-fast) var(--along-motion-ease),

@@ -7,7 +7,6 @@ import {
   ChevronUp,
   Eye,
   EyeOff,
-  Plus,
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
@@ -186,7 +185,7 @@ export function EmailConnectionScreen() {
                         role="link"
                         variant="solid"
                         size="sm"
-                        className="along-primary-action min-h-9 rounded-full!"
+                        className="along-brand-action min-h-9 rounded-control!"
                       >
                         去「常事」设置巡检
                       </Button>
@@ -368,7 +367,7 @@ export function EmailConnectionScreen() {
                             <span className="text-xs text-muted-foreground">天</span>
                           </div>
                         </div>
-                        <div className="grid grid-cols-4 gap-1.5">
+                        <div className="grid grid-cols-4 gap-1 rounded-xl border border-separator bg-muted/50 p-1">
                           {EMAIL_LOOKBACK_PRESETS.map((days) => {
                             const active = vm.editing!.lookbackDays === days;
                             return (
@@ -382,10 +381,10 @@ export function EmailConnectionScreen() {
                                     prev ? { ...prev, lookbackDays: days } : prev,
                                   )
                                 }
-                                className={`along-control min-h-9 rounded-full border text-xs font-medium focus-visible:outline-2 focus-visible:outline-ring ${
+                                className={`along-control min-h-8 rounded-lg text-xs font-medium focus-visible:outline-2 focus-visible:outline-ring ${
                                   active
-                                    ? 'border-foreground bg-foreground text-background'
-                                    : 'border-separator bg-surface text-secondary-foreground hover:bg-muted'
+                                    ? 'bg-(--along-selection) text-brand-ink shadow-2xs'
+                                    : 'text-secondary-foreground hover:text-foreground'
                                 }`}
                               >
                                 {days} 天
@@ -429,7 +428,7 @@ export function EmailConnectionScreen() {
                             <span className="text-xs text-muted-foreground">封</span>
                           </div>
                         </div>
-                        <div className="grid grid-cols-3 gap-1.5">
+                        <div className="grid grid-cols-3 gap-1 rounded-xl border border-separator bg-muted/50 p-1">
                           {EMAIL_MAX_MESSAGES_PRESETS.map((cap) => {
                             const active = vm.editing!.maxMessagesPerRead === cap;
                             return (
@@ -443,10 +442,10 @@ export function EmailConnectionScreen() {
                                     prev ? { ...prev, maxMessagesPerRead: cap } : prev,
                                   )
                                 }
-                                className={`along-control min-h-9 rounded-full border text-xs font-medium focus-visible:outline-2 focus-visible:outline-ring ${
+                                className={`along-control min-h-8 rounded-lg text-xs font-medium focus-visible:outline-2 focus-visible:outline-ring ${
                                   active
-                                    ? 'border-foreground bg-foreground text-background'
-                                    : 'border-separator bg-surface text-secondary-foreground hover:bg-muted'
+                                    ? 'bg-(--along-selection) text-brand-ink shadow-2xs'
+                                    : 'text-secondary-foreground hover:text-foreground'
                                 }`}
                               >
                                 {cap} 封
@@ -637,7 +636,7 @@ export function EmailConnectionScreen() {
                       <Button
                         type="submit"
                         variant="solid"
-                        className="along-primary-action min-h-10 rounded-full! px-5!"
+                        className="along-brand-action min-h-10 rounded-control! px-5!"
                         disabled={busy}
                       >
                         保存更新
@@ -677,20 +676,25 @@ export function EmailConnectionScreen() {
               type="button"
               disabled={!emailReady || busy}
               onClick={() => openOnboarding(preset)}
-              className="along-control flex w-full items-center gap-3 rounded-2xl border border-separator bg-surface px-4 py-3.5 text-left hover:border-border hover:bg-muted/30 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+              className="along-control flex w-full items-center gap-3.5 rounded-2xl border border-separator bg-surface px-4 py-3.5 text-left hover:border-brand/35 hover:bg-(--along-sidebar)/60 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
             >
               <EmailProviderIcon presetId={preset.id} size="md" />
               <span className="min-w-0 flex-1 space-y-0.5">
-                <span className="type-title-sm block truncate text-foreground">{preset.label}</span>
+                <span className="flex items-center gap-1.5">
+                  <span className="type-title-sm truncate text-foreground">{preset.label}</span>
+                  <span className="inline-flex shrink-0 items-center rounded-md bg-(--along-selection) px-1.5 py-0.5 text-[11px] font-medium text-brand-ink">
+                    只读
+                  </span>
+                </span>
                 <span className="type-body-sm block truncate text-muted-foreground">
                   {preset.subtitle}
                 </span>
               </span>
               <span
                 aria-hidden="true"
-                className="grid size-9 shrink-0 place-items-center rounded-full bg-muted text-foreground"
+                className="inline-flex h-8 shrink-0 items-center justify-center rounded-control bg-(--along-selection) px-3 text-xs font-medium text-brand-ink"
               >
-                <Plus className="size-4" strokeWidth={2.2} />
+                接入
               </span>
             </button>
           ))}
