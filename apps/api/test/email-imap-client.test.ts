@@ -704,4 +704,80 @@ describe('IMAPS and STARTTLS read-only wire protocol against real local TLS stub
       }),
     ).rejects.toMatchObject({ code: 'timeout' });
   });
+
+  it('permits operator-allowlisted 198.18.0.0/15 fake-DNS hostnames while still blocking raw IPs, unlisted hosts, and private/loopback addresses', async () => {
+    const previous = process.env.EMAIL_CONNECTOR_ALLOWED_FAKE_DNS_HOSTS;
+    const dialed: string[] = [];
+    const fakeTransport = (resolvedAddress: string): ImapTransport => ({
+      resolve: async () => [{ address: resolvedAddress, family: 4 }],
+      connectTls: ({ address }) => {
+        dialed.push(address);
+        throw new EmailProviderError('connection', 'dial-reached');
+      },
+      connectTcp: () => {
+        throw new EmailProviderError('connection', 'unexpected-tcp');
+      },
+      upgradeTls: () => {
+        throw new EmailProviderError('connection', 'unexpected-upgrade');
+      },
+    });
+    const baseTarget: EmailConnectionTarget = {
+      emailAddress: 'alice@example.test',
+      imapHost: 'imap.qq.com',
+      imapPort: 993,
+      tlsMode: 'imaps',
+      password: 'secret',
+    };
+
+    try {
+      delete process.env.EMAIL_CONNECTOR_ALLOWED_FAKE_DNS_HOSTS;
+      await expect(
+        createImapReadProvider({ transport: fakeTransport('198.18.2.238') }).probeAndListFolders(
+          baseTarget,
+        ),
+      ).rejects.toMatchObject({ code: 'blocked_address' });
+      expect(dialed).toHaveLength(0);
+
+      process.env.EMAIL_CONNECTOR_ALLOWED_FAKE_DNS_HOSTS = 'imap.qq.com, imap.163.com';
+
+      // Exact allowlisted hostname on 198.18/15 passes DNS guard and reaches pinned TLS dial.
+      await expect(
+        createImapReadProvider({ transport: fakeTransport('198.18.2.238') }).probeAndListFolders(
+          baseTarget,
+        ),
+      ).rejects.toMatchObject({ code: 'connection', message: 'dial-reached' });
+      expect(dialed).toEqual(['198.18.2.238']);
+
+      // Unlisted hostname on 198.18/15 remains blocked.
+      await expect(
+        createImapReadProvider({ transport: fakeTransport('198.18.2.240') }).probeAndListFolders({
+          ...baseTarget,
+          imapHost: 'imap.unlisted.example',
+        }),
+      ).rejects.toMatchObject({ code: 'blocked_address' });
+
+      // Raw IP in 198.18/15 is never matched by fake-DNS allowlist.
+      await expect(
+        createImapReadProvider({ transport: fakeTransport('198.18.2.238') }).probeAndListFolders({
+          ...baseTarget,
+          imapHost: '198.18.2.238',
+        }),
+      ).rejects.toMatchObject({ code: 'blocked_address' });
+
+      // Even an allowlisted hostname resolving to loopback or RFC1918 stays blocked.
+      await expect(
+        createImapReadProvider({ transport: fakeTransport('127.0.0.1') }).probeAndListFolders(
+          baseTarget,
+        ),
+      ).rejects.toMatchObject({ code: 'blocked_address' });
+      await expect(
+        createImapReadProvider({ transport: fakeTransport('10.0.0.1') }).probeAndListFolders(
+          baseTarget,
+        ),
+      ).rejects.toMatchObject({ code: 'blocked_address' });
+    } finally {
+      if (previous === undefined) delete process.env.EMAIL_CONNECTOR_ALLOWED_FAKE_DNS_HOSTS;
+      else process.env.EMAIL_CONNECTOR_ALLOWED_FAKE_DNS_HOSTS = previous;
+    }
+  });
 });

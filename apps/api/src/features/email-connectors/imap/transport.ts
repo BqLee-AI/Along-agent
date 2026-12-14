@@ -60,6 +60,18 @@ export function normalizeImapHost(rawHost: string): string {
   return trimmed.toLowerCase();
 }
 
+// Allow operator-approved hostnames on local TUN/Fake-IP resolvers (198.18.0.0/15),
+// mirroring MODEL_PROVIDER_ALLOWED_FAKE_DNS_ORIGINS: raw IPs never match, TLS still
+// authenticates the original hostname, and loopback/RFC1918/link-local/metadata stay blocked.
+function isApprovedFakeDnsHost(hostname: string, address: string): boolean {
+  if (isIP(hostname) !== 0 || isIP(address) !== 4) return false;
+  const [a, b] = address.split('.').map(Number);
+  if (a !== 198 || (b !== 18 && b !== 19)) return false;
+  return (process.env.EMAIL_CONNECTOR_ALLOWED_FAKE_DNS_HOSTS ?? '')
+    .split(',')
+    .some((entry) => entry.trim().toLowerCase() === hostname);
+}
+
 export async function resolveAndValidateImapHost(
   rawHost: string,
   port: number,
@@ -96,6 +108,7 @@ export async function resolveAndValidateImapHost(
   // Reject if ANY resolved address is non-public (prevents DNS rebinding & internal SSRF).
   const isAllowed = (address: string) =>
     isPublicAddress(address) ||
+    isApprovedFakeDnsHost(hostname, address) ||
     (transport.allowTestLoopback === true && (address === '127.0.0.1' || address === '::1'));
 
   if (!records.length || records.some((record) => !isAllowed(record.address))) {
