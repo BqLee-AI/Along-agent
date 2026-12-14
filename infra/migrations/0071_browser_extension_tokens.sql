@@ -2,9 +2,9 @@ BEGIN;
 LOCK TABLE schema_migrations IN EXCLUSIVE MODE;
 DO $migration$
 BEGIN
-  IF EXISTS (SELECT FROM schema_migrations WHERE version = '0070') THEN RETURN; END IF;
-  IF NOT EXISTS (SELECT FROM schema_migrations WHERE version = '0069') THEN
-    RAISE EXCEPTION '0069 must be applied before 0070';
+  IF EXISTS (SELECT FROM schema_migrations WHERE version = '0071') THEN RETURN; END IF;
+  IF NOT EXISTS (SELECT FROM schema_migrations WHERE version = '0070') THEN
+    RAISE EXCEPTION '0070 must be applied before 0071';
   END IF;
 
   -- Named scoped pairing tokens for Chrome / Edge Side Panel extension.
@@ -54,7 +54,7 @@ BEGIN
   CREATE INDEX extension_standing_prefills_owner_expires_idx
     ON extension_standing_prefills (owner_id, expires_at DESC);
 
-  INSERT INTO schema_migrations (version) VALUES ('0070');
+  INSERT INTO schema_migrations (version) VALUES ('0071');
 END;
 $migration$;
 COMMIT;
