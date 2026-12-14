@@ -51,20 +51,31 @@ export function ConnectorListScreen() {
   const [extDialogMounted, setExtDialogMounted] = useState(false);
   const [extDialogOpen, setExtDialogOpen] = useState(false);
   const [extItems, setExtItems] = useState<ExtensionTokenView[] | null>(null);
+  const [extLoadState, setExtLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const extListSeqRef = useRef(0);
+  const extAbortRef = useRef<AbortController | null>(null);
   const extTriggerRef = useRef<HTMLElement | null>(null);
   const triggerRefs = useRef<Partial<Record<EmailProviderPresetId, HTMLElement | null>>>({});
   const lastOpenedPresetRef = useRef<EmailProviderPresetId>('qq');
 
   useEffect(() => {
     const controller = new AbortController();
+    extAbortRef.current = controller;
+    const seq = ++extListSeqRef.current;
     listExtensionTokens(controller.signal)
       .then((items) => {
-        if (!controller.signal.aborted) setExtItems(items);
+        if (controller.signal.aborted || seq !== extListSeqRef.current) return;
+        setExtItems(items);
+        setExtLoadState('ready');
       })
       .catch(() => {
-        if (!controller.signal.aborted) setExtItems(null);
+        if (controller.signal.aborted || seq !== extListSeqRef.current) return;
+        setExtLoadState('error');
       });
-    return () => controller.abort();
+    return () => {
+      extListSeqRef.current += 1;
+      controller.abort();
+    };
   }, []);
 
   const activeExtCount = extItems?.filter((item) => item.status === 'active').length ?? 0;
@@ -279,10 +290,12 @@ export function ConnectorListScreen() {
                 <p className="type-body-sm truncate text-muted-foreground">
                   {activeExtCount > 0
                     ? `已配对 ${activeExtCount} 个 Chrome / Edge 侧栏`
-                    : '浏览网页时随时提问，仅点击时读取当前页'}
+                    : extLoadState === 'error'
+                      ? '状态暂不可用，可前往管理页查看或配对'
+                      : '浏览网页时随时提问，仅点击时读取当前页'}
                 </p>
               </div>
-              {activeExtCount > 0 ? (
+              {activeExtCount > 0 || extLoadState === 'error' ? (
                 <WorkspaceLink
                   ref={(node) => {
                     extTriggerRef.current = node;
@@ -291,7 +304,9 @@ export function ConnectorListScreen() {
                   aria-label="管理浏览器侧栏"
                   className={manageChipClass}
                 >
-                  <span className="size-1.5 rounded-full bg-(--brand)" aria-hidden="true" />
+                  {activeExtCount > 0 && (
+                    <span className="size-1.5 rounded-full bg-(--brand)" aria-hidden="true" />
+                  )}
                   管理
                 </WorkspaceLink>
               ) : (
@@ -378,12 +393,15 @@ export function ConnectorListScreen() {
           open={extDialogOpen}
           finalFocus={() => extTriggerRef.current ?? undefined}
           onOpenChange={setExtDialogOpen}
-          onIssued={(item) =>
+          onIssued={(item) => {
+            extListSeqRef.current += 1;
+            extAbortRef.current?.abort();
+            setExtLoadState('ready');
             setExtItems((prev) => [
               item,
               ...(prev ?? []).filter((existing) => existing.id !== item.id),
-            ])
-          }
+            ]);
+          }}
         />
       )}
     </div>

@@ -904,6 +904,18 @@ body,
   gap: 4px;
 }
 
+.attached-snippet {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--fg-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
 .preview-remove {
   display: grid;
   place-items: center;

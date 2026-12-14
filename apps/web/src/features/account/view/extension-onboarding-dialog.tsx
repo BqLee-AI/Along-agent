@@ -187,16 +187,21 @@ export function ExtensionOnboardingDialog({
     setIssued(null);
   }, [open]);
 
-  // Clear one-time plaintext token immediately if the tab hides or navigates away.
+  // Abort any in-flight token issuance, wipe plaintext token, and close the dialog cleanly on pagehide
+  // so browser back/forward cache restoration can never show a blank token step.
   useEffect(() => {
-    if (!issued || typeof window === 'undefined') return;
+    if (!open || typeof window === 'undefined') return;
     const onPageHide = () => {
       flowGenRef.current += 1;
       setIssued(null);
+      setError(null);
+      setInstallGuideOpen(false);
+      setStep('boundary');
+      onOpenChange(false);
     };
     window.addEventListener('pagehide', onPageHide);
     return () => window.removeEventListener('pagehide', onPageHide);
-  }, [issued]);
+  }, [open, onOpenChange]);
 
   function handleOpenChange(next: boolean) {
     if (!next) {

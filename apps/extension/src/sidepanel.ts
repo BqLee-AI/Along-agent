@@ -321,8 +321,25 @@ export function mountSidepanel(
     }
   });
 
+  const advancedSummaryEl = el('summary', { class: 'advanced-summary' }, [
+    `连接目标：${DEFAULT_INSTANCE_ORIGIN}`,
+  ]);
+  function updateTargetSummary() {
+    const activeTarget =
+      (apiOriginInput.value || '').trim() ||
+      (originInput.value || '').trim() ||
+      DEFAULT_INSTANCE_ORIGIN;
+    advancedSummaryEl.textContent = `连接目标：${activeTarget}`;
+  }
+  originInput.addEventListener('input', () => {
+    // Switching Web instance clears any stale standalone API override so tokens are never sent to a previous host.
+    if (apiOriginInput.value !== '') apiOriginInput.value = '';
+    updateTargetSummary();
+  });
+  apiOriginInput.addEventListener('input', updateTargetSummary);
+
   const advancedApiDetails = el('details', { class: 'advanced-origin' }, [
-    el('summary', { class: 'advanced-summary' }, ['连接地址设置（默认本机 3100）']),
+    advancedSummaryEl,
     el('div', { class: 'advanced-fields' }, [
       el('label', { for: 'along-origin', class: 'field-label' }, ['Along Web 地址']),
       originInput,
@@ -659,6 +676,7 @@ export function mountSidepanel(
       void controller.openStandingPrefillFromPage();
     });
 
+    const snippet = truncateCodePointsSafe(page.content.replace(/\s+/g, ' ').trim(), 160);
     const previewChip = el('section', { class: 'attached-pill', 'aria-label': '已附带网页预览' }, [
       el('div', { class: 'attached-top' }, [
         el('div', { class: 'attached-info' }, [
@@ -669,6 +687,9 @@ export function mountSidepanel(
           ...(page.truncated ? [el('span', { class: 'badge badge-warn' }, ['截断'])] : []),
         ]),
         removeBtn,
+      ]),
+      el('p', { class: 'attached-snippet' }, [
+        snippet.truncated ? `${snippet.text}…` : snippet.text,
       ]),
       el('div', { class: 'attached-actions' }, [savePageMemBtn, pageStandingBtn]),
     ]);
@@ -701,15 +722,17 @@ export function mountSidepanel(
       noticeBox.hidden = true;
     }
 
+    // Always honor token-clear events immediately (including right after successful pairing).
+    if (state.tokenClearNonce !== lastTokenClearNonce) {
+      lastTokenClearNonce = state.tokenClearNonce;
+      tokenInput.value = '';
+    }
+
     // Pairing view vs workspace view
     pairingView.hidden = isReady;
     workspaceView.hidden = !isReady;
 
     if (!isReady) {
-      if (state.tokenClearNonce !== lastTokenClearNonce) {
-        lastTokenClearNonce = state.tokenClearNonce;
-        tokenInput.value = '';
-      }
       if (state.instanceOrigin !== lastOriginSynced) {
         lastOriginSynced = state.instanceOrigin;
         originInput.value = state.instanceOrigin;
@@ -718,11 +741,13 @@ export function mountSidepanel(
         lastApiOriginSynced = state.apiOrigin;
         apiOriginInput.value = state.apiOrigin ?? '';
       }
+      updateTargetSummary();
       pairSubmitBtn.disabled = state.status === 'connecting';
       pairSubmitBtn.textContent = state.status === 'connecting' ? '正在连接…' : '立即连接';
 
       // Immediately wipe hidden workspace DOM nodes so sensitive drafts/history never linger after 401/disconnect.
       if (textarea.value !== '') textarea.value = '';
+      if (firstBotNameInput.value !== '网页阅读助手') firstBotNameInput.value = '网页阅读助手';
       if (lastMessages === null || lastMessages.length > 0) {
         messageListEl.textContent = '';
         lastMessages = [];
@@ -747,6 +772,7 @@ export function mountSidepanel(
     }
 
     const isStreaming = Boolean(state.streaming);
+    const isBusy = isStreaming || state.capturingPage || state.creatingBot;
     const hasBots = state.bots.length > 0;
 
     // Bots
@@ -757,20 +783,20 @@ export function mountSidepanel(
     }
     botTriggerBtn.disabled = isStreaming || state.creatingBot;
     menuCreateBotBtn.disabled = isStreaming || state.creatingBot;
-    newChatBtn.disabled = isStreaming;
+    newChatBtn.disabled = isStreaming || state.creatingBot;
     firstBotNameInput.disabled = state.creatingBot;
     firstBotSubmitBtn.disabled = state.creatingBot;
     firstBotSubmitBtn.textContent = state.creatingBot ? '正在创建…' : '创建并开始使用';
-    newBotNameInput.disabled = state.creatingBot;
-    newBotRoleInput.disabled = state.creatingBot;
-    newBotSubmitBtn.disabled = state.creatingBot;
+    newBotNameInput.disabled = isStreaming || state.creatingBot;
+    newBotRoleInput.disabled = isStreaming || state.creatingBot;
+    newBotSubmitBtn.disabled = isStreaming || state.creatingBot;
     newBotSubmitBtn.textContent = state.creatingBot ? '创建中…' : '创建并切换';
 
     // Empty hint vs Zero-Bot quick create
     noBotHintEl.hidden = hasBots;
     emptyHintEl.hidden = !hasBots || state.messages.length > 0 || isStreaming;
-    quickSummarizeBtn.disabled = isStreaming || !hasBots;
-    quickExtractBtn.disabled = isStreaming || !hasBots;
+    quickSummarizeBtn.disabled = isBusy || !hasBots;
+    quickExtractBtn.disabled = isBusy || !hasBots;
     composerDock.hidden = !hasBots;
 
     // Messages
@@ -798,8 +824,8 @@ export function mountSidepanel(
     lastMemoryReceipts = state.memoryReceipts;
 
     // Context pill active state
-    attachPageBtn.disabled = isStreaming;
-    attachSelBtn.disabled = isStreaming;
+    attachPageBtn.disabled = isBusy;
+    attachSelBtn.disabled = isBusy;
     attachPageBtn.className =
       state.attachedPage?.mode === 'page' ? 'tool-pill tool-pill-active' : 'tool-pill';
     attachSelBtn.className =
@@ -813,7 +839,7 @@ export function mountSidepanel(
 
     sendBtn.hidden = isStreaming;
     sendBtn.disabled =
-      isStreaming || !state.selectedBotId || (!state.draftText.trim() && !state.attachedPage);
+      isBusy || !state.selectedBotId || (!state.draftText.trim() && !state.attachedPage);
     stopBtn.hidden = !isStreaming;
     stopBtn.disabled = Boolean(state.streaming?.stopping);
   }

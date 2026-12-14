@@ -47,6 +47,7 @@ export interface SidepanelState {
   /** Monotonic counter incremented whenever any token input field must be wiped immediately. */
   tokenClearNonce: number;
   creatingBot: boolean;
+  capturingPage: boolean;
 }
 
 export interface SidepanelControllerDeps {
@@ -124,6 +125,7 @@ export class SidepanelController {
   private client: AlongExtensionClient | null = null;
   private authGen = 0;
   private sessionGen = 0;
+  private captureSeq = 0;
   private authControllers = new Set<AbortController>();
   private sessionControllers = new Set<AbortController>();
   private activeStreamAbort: AbortController | null = null;
@@ -131,6 +133,8 @@ export class SidepanelController {
   private pendingCancel = false;
   private cancelSentForRunId: string | null = null;
   private pendingSendIntent: PendingSendIntent | null = null;
+  private pendingCreateBotIntent: { name: string; role: string; idempotencyKey: string } | null =
+    null;
   private memoryKeys = new Map<string, string>();
   private listeners = new Set<(state: SidepanelState) => void>();
 
@@ -152,6 +156,7 @@ export class SidepanelController {
     memoryReceipts: {},
     tokenClearNonce: 0,
     creatingBot: false,
+    capturingPage: false,
   };
 
   constructor(private readonly deps: SidepanelControllerDeps) {}
@@ -180,6 +185,7 @@ export class SidepanelController {
 
   private bumpSession(): number {
     this.sessionGen += 1;
+    this.captureSeq += 1;
     this.activeStreamAbort?.abort();
     this.activeStreamAbort = null;
     this.creatingConversation = false;
@@ -192,6 +198,7 @@ export class SidepanelController {
 
   private bumpAuth(): number {
     this.authGen += 1;
+    this.pendingCreateBotIntent = null;
     this.bumpSession();
     this.abortSet(this.authControllers);
     return this.authGen;
@@ -249,6 +256,7 @@ export class SidepanelController {
       memoryReceipts: {},
       tokenClearNonce: this.state.tokenClearNonce + 1,
       creatingBot: false,
+      capturingPage: false,
     });
     try {
       await this.deps.storage.clearToken();
@@ -340,6 +348,7 @@ export class SidepanelController {
         notice: null,
         tokenClearNonce: this.state.tokenClearNonce + 1,
         creatingBot: false,
+        capturingPage: false,
       });
       return true;
     } catch (error) {
@@ -385,6 +394,7 @@ export class SidepanelController {
       memoryReceipts: {},
       tokenClearNonce: this.state.tokenClearNonce + 1,
       creatingBot: false,
+      capturingPage: false,
     });
     try {
       await this.deps.storage.clearToken();
@@ -406,6 +416,7 @@ export class SidepanelController {
       conversationId: null,
       messages: [],
       streaming: null,
+      capturingPage: false,
       pendingHistoryRefresh: null,
       error: null,
       notice: null,
@@ -413,29 +424,53 @@ export class SidepanelController {
   }
 
   async createPersonalBot(input: { name: string; role?: string }): Promise<boolean> {
-    if (!this.client || this.state.status !== 'ready' || this.state.creatingBot) return false;
+    if (
+      !this.client ||
+      this.state.status !== 'ready' ||
+      this.state.creatingBot ||
+      this.state.streaming
+    ) {
+      return false;
+    }
     const trimmedName = input.name.trim();
+    const trimmedRole = (input.role ?? '').trim();
     if (!trimmedName) {
       this.emit({ error: '请输入助手名称。', notice: null });
       return false;
     }
     const myAuthGen = this.authGen;
+    const mySessionGen = this.sessionGen;
+    const sameIntent =
+      this.pendingCreateBotIntent &&
+      this.pendingCreateBotIntent.name === trimmedName &&
+      this.pendingCreateBotIntent.role === trimmedRole;
+    const idempotencyKey = sameIntent ? this.pendingCreateBotIntent!.idempotencyKey : this.newId();
+    this.pendingCreateBotIntent = { name: trimmedName, role: trimmedRole, idempotencyKey };
+
     const { controller, release } = this.trackController('auth');
     this.emit({ creatingBot: true, error: null, notice: null });
     try {
       const created = await this.client.createBot(
-        { name: trimmedName, role: input.role?.trim() ?? '' },
-        this.newId(),
+        { name: trimmedName, role: trimmedRole },
+        idempotencyKey,
         controller.signal,
       );
       if (!this.isAuthCurrent(myAuthGen)) return false;
-      this.bumpSession();
+      this.pendingCreateBotIntent = null;
       const nextBots = [
         created.bot,
         ...this.state.bots.filter((item) => item.id !== created.bot.id),
       ];
+      // Only switch active session if the user has not already started another session or stream.
+      const canSwitch = this.isSessionCurrent(myAuthGen, mySessionGen) && !this.state.streaming;
+      if (!canSwitch) {
+        this.emit({ creatingBot: false, bots: nextBots });
+        return true;
+      }
+      const nextSessionGen = this.bumpSession();
       this.emit({
         creatingBot: false,
+        capturingPage: false,
         bots: nextBots,
         selectedBotId: created.bot.id,
         conversationId: created.openingConversationId,
@@ -445,6 +480,20 @@ export class SidepanelController {
         error: null,
         notice: null,
       });
+      if (created.openingConversationId && this.client) {
+        const openingId = created.openingConversationId;
+        const { controller: msgCtrl, release: releaseMsg } = this.trackController('session');
+        void this.client
+          .listMessages(openingId, msgCtrl.signal)
+          .then((msgs) => {
+            if (!this.isSessionCurrent(myAuthGen, nextSessionGen)) return;
+            if (msgs.length > 0) {
+              this.emit({ messages: mergeMessages(this.state.messages, msgs) });
+            }
+          })
+          .catch(() => {})
+          .finally(() => releaseMsg());
+      }
       return true;
     } catch (error) {
       if (!this.isAuthCurrent(myAuthGen)) return false;
@@ -453,6 +502,9 @@ export class SidepanelController {
         return false;
       }
       if (controller.signal.aborted) return false;
+      if (error instanceof ExtensionApiError && error.status >= 400 && error.status < 500) {
+        this.pendingCreateBotIntent = null;
+      }
       this.emit({
         creatingBot: false,
         error:
@@ -475,6 +527,7 @@ export class SidepanelController {
       conversationId: null,
       messages: [],
       streaming: null,
+      capturingPage: false,
       pendingHistoryRefresh: null,
       error: null,
       notice: null,
@@ -488,26 +541,33 @@ export class SidepanelController {
 
   /** Explicit user click ONLY: reads active tab page or selection and freezes preview snapshot. */
   async attachContext(mode: PageContextMode): Promise<boolean> {
+    if (this.state.streaming || this.state.creatingBot) return false;
     const myAuthGen = this.authGen;
     const mySessionGen = this.sessionGen;
-    this.emit({ error: null, notice: null });
+    const myCaptureSeq = ++this.captureSeq;
+    // Clear any previously attached page immediately so a slow or failing capture can never mix pages.
+    this.emit({ capturingPage: true, attachedPage: null, error: null, notice: null });
     const result = await this.deps.capturePage(mode);
-    if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return false;
+    if (!this.isSessionCurrent(myAuthGen, mySessionGen) || myCaptureSeq !== this.captureSeq) {
+      return false;
+    }
     if (!result.ok) {
-      this.emit({ error: result.reason });
+      this.emit({ capturingPage: false, error: result.reason });
       return false;
     }
     this.emit({
+      capturingPage: false,
       attachedPage: result.pageContext,
       notice: result.pageContext.truncated
-        ? '已附带当前内容（因超过长度或字节上限，已安全截断）。发送前可随时移除。'
+        ? '已附带当前内容（因超过长度或字节上限，已安全截断）。发送前可预览或移除。'
         : '已附带当前内容，发送前可预览或一键移除。',
     });
     return true;
   }
 
   removeAttachedPage(): void {
-    this.emit({ attachedPage: null, notice: null });
+    this.captureSeq += 1;
+    this.emit({ capturingPage: false, attachedPage: null, notice: null });
   }
 
   private async submitServerCancel(
@@ -590,7 +650,7 @@ export class SidepanelController {
       this.emit({ error: '请先选择一个个人 Bot。' });
       return false;
     }
-    if (this.state.streaming) return false;
+    if (this.state.streaming || this.state.capturingPage || this.state.creatingBot) return false;
 
     const myAuthGen = this.authGen;
     const mySessionGen = this.sessionGen;

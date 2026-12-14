@@ -77,6 +77,16 @@ export function truncateCodePointsSafe(
   return { text: out, truncated: false };
 }
 
+const PAIRING_TOKEN_PATTERN = /\balong_ext_[A-Za-z0-9_-]{16,}\b/g;
+
+/**
+ * Redacts Along extension pairing tokens from captured webpage/selection text
+ * so an open onboarding modal can never accidentally leak a bearer token to a model or history.
+ */
+export function redactSensitivePageText(raw: string): string {
+  return raw.replace(PAIRING_TOKEN_PATTERN, '[已脱敏的配对码]');
+}
+
 /**
  * Truncates text strictly within both UTF-16 character and UTF-8 byte limits
  * without splitting surrogate pairs.
@@ -86,7 +96,7 @@ export function truncatePageText(
   maxChars = PAGE_CONTEXT_CONTENT_MAX_CHARS,
   maxBytes = PAGE_CONTEXT_CONTENT_MAX_BYTES,
 ): { content: string; truncated: boolean } {
-  const normalized = raw
+  const normalized = redactSensitivePageText(raw)
     .replace(/\0/g, '')
     .replace(/\r\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
@@ -213,11 +223,19 @@ export async function captureActiveTabContext(mode: PageContextMode): Promise<Pa
       }
       try {
         const refreshedTabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        const refreshed = refreshedTabs[0] ?? tab;
+        const refreshed = refreshedTabs[0];
+        // Bind strictly to the tab originally clicked by the user so switching tabs
+        // during the permission dialog can never silently read an unintended page.
+        if (!refreshed?.id || refreshed.id !== tab.id) {
+          return {
+            ok: false,
+            reason: '授权期间活动标签页已切换，未读取新页面；请切回目标网页后重新点击「当前页」。',
+          };
+        }
         if (refreshed.url && !isAllowedPageContextUrl(refreshed.url)) {
           return { ok: false, reason: explainDisallowedUrl(refreshed.url) };
         }
-        return await runTabCaptureScript(refreshed.id ?? tab.id, mode);
+        return await runTabCaptureScript(tab.id, mode);
       } catch (retryError) {
         const retryMsg = retryError instanceof Error ? retryError.message : '';
         if (isPrivilegedPageError(retryMsg)) {
