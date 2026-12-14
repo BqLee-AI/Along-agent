@@ -7,8 +7,10 @@ import {
   ApplicationError,
   forbidden,
   stateConflict,
+  unauthorized,
   validationError,
 } from '../../platform/errors.js';
+import { lockViewerAccess, type ViewerAuthKind } from '../../features/identity/public.js';
 import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
 import { getDocumentApproval } from '../../features/approvals/public.js';
 import { readRunWechatStatus } from '../../features/run-result-wechat/public.js';
@@ -181,9 +183,23 @@ export async function getRunView(
   runId: string,
   includeWechatDelivery = false,
   sessionId: string | null = null,
+  extensionTokenId: string | null = null,
+  authKind?: ViewerAuthKind,
 ): Promise<RunView> {
   return withLatest(deps, ownerId, conversationId, runId, async (client, locked) => {
-    const view = await viewOf(client, locked, !!deps.modelTransport, sessionId);
+    if (
+      authKind === 'extension_token' &&
+      !(await lockViewerAccess(client, ownerId, sessionId, extensionTokenId, authKind))
+    )
+      throw unauthorized();
+    const view = await viewOf(
+      client,
+      locked,
+      !!deps.modelTransport,
+      sessionId,
+      extensionTokenId,
+      authKind,
+    );
     if (includeWechatDelivery) {
       const delivery = await readRunWechatStatus(client, { ownerId, runId });
       if (delivery) view.wechat_delivery = delivery;
@@ -205,6 +221,8 @@ export async function cancelConversationRun(
     approval: string | null;
   },
   sessionId: string | null = null,
+  extensionTokenId: string | null = null,
+  authKind?: ViewerAuthKind,
 ): Promise<RunView> {
   const parsed = CancelRunBodySchema.safeParse(body);
   if (!parsed.success) throw validationError('invalid cancel body');
@@ -216,6 +234,11 @@ export async function cancelConversationRun(
     conversationId,
     runId,
     async (client, locked) => {
+      if (
+        (authKind === 'extension_token' || extensionTokenId !== null) &&
+        !(await lockViewerAccess(client, ownerId, sessionId, extensionTokenId, authKind))
+      )
+        throw unauthorized();
       if (
         expectedWaiting &&
         (locked.run.status !== 'suspended_approval' ||

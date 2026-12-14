@@ -15,6 +15,7 @@ import { RuntimeState } from '../../harness/runtime-state.js';
 import { captureRuntimeReply } from '../../harness/runtime-model.js';
 import { commitTerminal } from '../result/commit.js';
 import { createHarnessSession } from './session.js';
+import type { ViewerAuthKind } from '../../../features/identity/public.js';
 import type { ConversationDeps, EventWriter, RunContext } from '../contracts.js';
 import { unavailable } from './context.js';
 import { activeExecutions, withRunTransaction } from '../driver/ownership.js';
@@ -28,11 +29,15 @@ export async function executeAttempt(
     interruption,
     onDisconnect,
     viewerSessionId,
+    viewerExtensionTokenId,
+    viewerAuthKind,
   }: {
     signal?: AbortSignal;
     interruption?: AbortSignal;
     onDisconnect?: () => Promise<unknown>;
     viewerSessionId?: string | null;
+    viewerExtensionTokenId?: string | null;
+    viewerAuthKind?: ViewerAuthKind;
   } = {},
 ): Promise<void> {
   const pool = requirePool(deps);
@@ -91,6 +96,8 @@ export async function executeAttempt(
       context.ownership ? 'subscription' : 'inline',
       beforeOperation,
       viewerSessionId,
+      viewerExtensionTokenId,
+      viewerAuthKind,
     );
     closeSession = session.close;
     if (session.start.snapshot === null) {

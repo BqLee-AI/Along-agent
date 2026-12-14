@@ -7,7 +7,12 @@ import { Button } from '@lorelum/lumen-ui/components/button';
 import { WorkspaceNavigationContext } from '@/shell/viewmodel/workspace-navigation-context';
 import { EmptyState, ErrorNotice } from '@/shared/ui/page';
 import Link from '@/shell/view/workspace-link';
-import { listStandingTasks, standingError, standingHref } from '../model/standing-task';
+import {
+  listStandingTasks,
+  standingError,
+  standingHref,
+  type ReplyReference,
+} from '../model/standing-task';
 import { useStandingResource } from '../viewmodel/use-standing-task';
 import { StandingEditorLoader } from './standing-task-editor-loader';
 import {
@@ -23,15 +28,25 @@ export function StandingTasksScreen({
   taskId,
   runId,
   reminderStatus,
+  prefillReference,
+  prefillRef,
 }: {
   taskId?: string;
   runId?: string;
   reminderStatus?: string;
+  prefillReference?: ReplyReference;
+  prefillRef?: string;
 }) {
   const router = useRouter();
   const workspaceHref = useContext(WorkspaceNavigationContext);
   const tasks = useStandingResource(listStandingTasks);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState(() => Boolean(prefillReference || prefillRef));
+  const [activePrefillRef, setActivePrefillRef] = useState<ReplyReference | undefined>(
+    prefillReference,
+  );
+  const [activeOpaquePrefillRef, setActiveOpaquePrefillRef] = useState<string | undefined>(
+    prefillRef,
+  );
   const [notice, setNotice] = useState<string | null>(null);
   const selected = tasks.value?.find((item) => item.id === taskId);
   function openTask(id: string, run?: string) {
@@ -78,12 +93,18 @@ export function StandingTasksScreen({
       ) : null}
       {creating ? (
         <StandingEditorLoader
+          reference={activePrefillRef}
+          prefillRef={activeOpaquePrefillRef}
           onCancel={() => {
             setCreating(false);
+            setActivePrefillRef(undefined);
+            setActiveOpaquePrefillRef(undefined);
             requestAnimationFrame(() => document.getElementById('new-standing-task')?.focus());
           }}
           onSaved={(task) => {
             setCreating(false);
+            setActivePrefillRef(undefined);
+            setActiveOpaquePrefillRef(undefined);
             setNotice('常事已启用。');
             tasks.reload();
             openTask(task.id);

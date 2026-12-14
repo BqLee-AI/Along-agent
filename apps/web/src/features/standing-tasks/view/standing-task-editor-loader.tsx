@@ -5,6 +5,7 @@ import Link from '@/shell/view/workspace-link';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { ErrorNotice } from '@/shared/ui/page';
 import {
+  getExtensionStandingPrefill,
   getStandingOptions,
   getStandingPrefill,
   standingError,
@@ -19,6 +20,7 @@ import { editorPanel, linkClass, muted } from './standing-task-presentation';
 export function StandingEditorLoader({
   task,
   reference,
+  prefillRef,
   scheduleDetails,
   embedded,
   onCancel,
@@ -26,6 +28,7 @@ export function StandingEditorLoader({
 }: {
   task?: StandingTask;
   reference?: ReplyReference;
+  prefillRef?: string;
   scheduleDetails?: unknown;
   embedded?: boolean;
   onCancel: () => void;
@@ -39,11 +42,13 @@ export function StandingEditorLoader({
         getStandingOptions(signal),
         conversationId && messageId
           ? getStandingPrefill({ conversationId, messageId }, signal)
-          : undefined,
+          : prefillRef
+            ? getExtensionStandingPrefill(prefillRef, signal)
+            : undefined,
       ]);
       return { options, prefill };
     },
-    [conversationId, messageId],
+    [conversationId, messageId, prefillRef],
   );
   const resource = useStandingResource(load);
   if (!resource.value)

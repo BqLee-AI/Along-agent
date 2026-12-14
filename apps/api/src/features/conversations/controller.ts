@@ -2,9 +2,10 @@ import { Elysia } from 'elysia';
 import type { HttpAccess } from '../../http/access.js';
 import { idempotencyKeyOf, queryOf } from '../../http/access.js';
 import { jsonResponse, okEnvelope } from '../../http/errors.js';
+import { extensionCorsHeaders, isAllowedExtensionOrigin } from '../../http/extension-policy.js';
 import { errorResponses, responses } from '../../http/model.js';
 import { literalUuidAt } from '../../http/request/path.js';
-import { notFound, validationError } from '../../platform/errors.js';
+import { ApplicationError, notFound, validationError } from '../../platform/errors.js';
 import type { ConversationDeps } from '../../agent/execution/contracts.js';
 import { getConversationFollowups, revokeConversationFollowup } from '../followups/public.js';
 import { isMatterConversation } from '../proactive-service/public.js';
@@ -48,6 +49,11 @@ function actionKey(request: Request) {
   if (!ActionKeySchema.safeParse(key).success) throw validationError('invalid compact request');
   return key!;
 }
+function sseCorsHeaders(request: Request): Record<string, string> | undefined {
+  const origin = request.headers.get('origin')?.trim() || null;
+  if (!origin || !isAllowedExtensionOrigin(origin)) return undefined;
+  return extensionCorsHeaders(origin);
+}
 export function createConversationController(deps: ConversationDeps, access: HttpAccess) {
   return new Elysia({ name: 'conversations', strictPath: true })
     .resolve({ as: 'local' }, async ({ request }) => ({
@@ -63,6 +69,19 @@ export function createConversationController(deps: ConversationDeps, access: Htt
     .post(
       '/api/v1/conversations/messages',
       async ({ actor, request, body, requestId }) => {
+        if (
+          actor.authKind === 'extension_token' &&
+          (body.workspace_id !== undefined ||
+            body.workspace_ids !== undefined ||
+            body.browser_use !== undefined)
+        ) {
+          throw new ApplicationError(
+            403,
+            'FORBIDDEN',
+            'extension token cannot invoke workspace or interactive browser authority',
+            { reason: 'EXTENSION_SCOPE_DENIED' },
+          );
+        }
         const started = await startConversationRun(
           deps,
           actor.ownerId,
@@ -71,8 +90,9 @@ export function createConversationController(deps: ConversationDeps, access: Htt
           idempotencyKeyOf(request),
           actor.sessionId,
           request.signal,
+          { extensionTokenId: actor.extensionTokenId, authKind: actor.authKind },
         );
-        return streamRun(deps, started, actor, requestId);
+        return streamRun(deps, started, actor, requestId, sseCorsHeaders(request));
       },
       { parse: access.parser(), body: model.SendMessageBodySchema, response: errorResponses },
     )
@@ -80,7 +100,13 @@ export function createConversationController(deps: ConversationDeps, access: Htt
       '/api/v1/conversations/:id',
       async ({ actor, request, path, requestId }) =>
         okEnvelope(
-          await getConversationDetail(deps, actor.ownerId, conversationId(path), queryOf(request)),
+          await getConversationDetail(
+            deps,
+            actor.ownerId,
+            conversationId(path),
+            queryOf(request),
+            actor.authKind === 'extension_token',
+          ),
           requestId,
         ),
       { response: responses(model.ConversationDetailSchema) },
@@ -121,7 +147,12 @@ export function createConversationController(deps: ConversationDeps, access: Htt
       '/api/v1/conversations/:id/bot',
       async ({ actor, path, query, requestId }) => {
         const id = conversationId(path);
-        const relation = await getConversationBot(deps, actor.ownerId, id);
+        const relation = await getConversationBot(
+          deps,
+          actor.ownerId,
+          id,
+          actor.authKind === 'extension_token',
+        );
         // Keep the old shape for strict clients, and classify only after the owner check.
         if (query.include_kind !== '1') return okEnvelope(relation, requestId);
         const proactive = await isMatterConversation(requirePool(deps), actor.ownerId, id);
@@ -138,6 +169,7 @@ export function createConversationController(deps: ConversationDeps, access: Htt
             actor.ownerId,
             conversationId(path),
             queryOf(request),
+            actor.authKind === 'extension_token',
           ),
           requestId,
         ),
@@ -153,6 +185,9 @@ export function createConversationController(deps: ConversationDeps, access: Htt
             conversationId(path),
             queryOf(request),
             actor.sessionId,
+            actor.extensionTokenId ?? null,
+            actor.authKind,
+            actor.authKind === 'extension_token',
           ),
           requestId,
         ),
@@ -229,6 +264,8 @@ export function createConversationController(deps: ConversationDeps, access: Htt
             literalUuidAt(path, 5, 'Run not found'),
             queryOf(request).format === 'wechat-v1',
             actor.sessionId,
+            actor.extensionTokenId,
+            actor.authKind,
           ),
           requestId,
         ),
@@ -246,7 +283,15 @@ export function createConversationController(deps: ConversationDeps, access: Htt
           new URL(request.url).searchParams.has('limit')
         )
           throw validationError('invalid events query');
-        return subscribeRun(deps, actor, id, run, requestId, parsed.data.after_seq ?? null);
+        return subscribeRun(
+          deps,
+          actor,
+          id,
+          run,
+          requestId,
+          parsed.data.after_seq ?? null,
+          sseCorsHeaders(request),
+        );
       },
       { response: errorResponses },
     )
@@ -309,6 +354,8 @@ export function createConversationController(deps: ConversationDeps, access: Htt
             body,
             undefined,
             actor.sessionId,
+            actor.extensionTokenId,
+            actor.authKind,
           ),
           requestId,
         ),

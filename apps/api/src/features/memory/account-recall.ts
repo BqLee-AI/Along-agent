@@ -84,13 +84,15 @@ function terms(value: string) {
 }
 
 // Ignore obsolete consent epochs before ranking or limiting. Reserve independent candidate
-// capacity for local facts so unreadable office evidence cannot consume that entire window.
+// capacity for local facts (including explicit manual chat/webpage memories) so unreadable
+// office evidence cannot consume that entire window.
 const candidatesSql = `WITH ranked AS (
   SELECT ${revisionProjection}, rank.score,
     row_number() OVER (PARTITION BY scope.kind ORDER BY rank.score DESC,r.created_at DESC,m.id) AS n
   ${currentRevision}
   CROSS JOIN LATERAL (
     SELECT CASE WHEN jsonb_array_length(r.evidence)=0 THEN 0
+                WHEN bool_or(e->>'kind' IN ('chat','webpage') AND e->>'epoch'='manual') THEN 0
                 WHEN bool_or(e->>'kind'='chat' AND e->>'epoch'=$3) THEN 1
                 WHEN bool_or(e->>'kind'='office' AND e->>'epoch'=$4) THEN 2 END AS kind
     FROM jsonb_array_elements(r.evidence) e
@@ -175,7 +177,9 @@ async function readShared(
   const selected: MemoryRow[] = [];
   const limit = query === undefined ? overviewLimit : selectionLimit;
   for (const row of rows) {
-    const local = row.evidence.filter((source) => source.kind === 'chat');
+    const local = row.evidence.filter(
+      (source) => source.kind === 'chat' || source.kind === 'webpage',
+    );
     const check =
       local.length || !row.evidence.length
         ? { sources: local, unavailable: [] }
@@ -291,9 +295,11 @@ export async function verifyCurrentMemoryRows(
   let checkedOffice = false;
   for (const row of snapshot) {
     if (!row.evidence.length) continue;
-    const chat = row.evidence.filter((source) => source.kind === 'chat');
-    if (chat.length) {
-      verified.set(row.id, chat);
+    const local = row.evidence.filter(
+      (source) => source.kind === 'chat' || source.kind === 'webpage',
+    );
+    if (local.length) {
+      verified.set(row.id, local);
       continue;
     }
     checkedOffice = true;

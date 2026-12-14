@@ -23,13 +23,16 @@ type Support =
   | Pick<
       Extract<MemoryEvidence, { kind: 'office' }>,
       'kind' | 'sourceId' | 'version' | 'permissionVersion' | 'epoch'
-    >;
+    >
+  | Pick<Extract<MemoryEvidence, { kind: 'webpage' }>, 'kind' | 'title' | 'url' | 'epoch'>;
 export type StandingMemoryRef = AccountMemoryRef & { support: Support | null };
 
 function exactSupport(ref: Support, evidence: MemoryEvidence) {
   if (ref.epoch !== evidence.epoch) return false;
   if (ref.kind === 'chat' && evidence.kind === 'chat')
     return ref.conversationId === evidence.conversationId && ref.messageId === evidence.messageId;
+  if (ref.kind === 'webpage' && evidence.kind === 'webpage')
+    return ref.url === evidence.url && ref.title === evidence.title;
   return (
     ref.kind === 'office' &&
     evidence.kind === 'office' &&
@@ -43,6 +46,7 @@ function freezeSupport(evidence: MemoryEvidence): Support {
   const { kind, epoch } = evidence;
   if (kind === 'chat')
     return { kind, epoch, conversationId: evidence.conversationId, messageId: evidence.messageId };
+  if (kind === 'webpage') return { kind, epoch, title: evidence.title, url: evidence.url };
   return {
     kind,
     epoch,
@@ -61,7 +65,8 @@ export async function freezeStandingMemory(
   const { rows } = await memoryCandidates(client, scope, undefined, office);
   if (!rows.length) throw forbidden('没有可用于此常事的账号记忆。');
   return rows.slice(0, selectionLimit).map(({ id, revision, evidence }) => {
-    const support = evidence.find(({ kind }) => kind === 'chat') ?? evidence[0];
+    const support =
+      evidence.find(({ kind }) => kind === 'chat' || kind === 'webpage') ?? evidence[0];
     return { id, revision, support: support ? freezeSupport(support) : null };
   });
 }

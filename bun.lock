@@ -43,6 +43,14 @@
         "typescript": "5.9.3",
       },
     },
+    "apps/extension": {
+      "name": "@along/extension",
+      "version": "0.1.0",
+      "dependencies": {
+        "@along/contracts": "workspace:*",
+        "@along/stream-protocol": "workspace:*",
+      },
+    },
     "apps/web": {
       "name": "@along/web",
       "version": "0.0.0",
@@ -144,6 +152,8 @@
     "@along/api": ["@along/api@workspace:apps/api"],
 
     "@along/contracts": ["@along/contracts@workspace:packages/contracts"],
+
+    "@along/extension": ["@along/extension@workspace:apps/extension"],
 
     "@along/notifier-core": ["@along/notifier-core@workspace:packages/notifier-core"],
 

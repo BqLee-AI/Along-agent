@@ -38,6 +38,7 @@ export type AccountMemoryDetail = {
     fields: AccountMemoryFields | null;
     evidence: (
       | { kind: 'chat'; conversationId: string; messageId: string; observedAt: string }
+      | { kind: 'webpage'; title: string; url: string; observedAt: string }
       | {
           kind: 'office';
           sourceId: string;

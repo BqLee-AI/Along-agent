@@ -166,6 +166,8 @@ export * from './goals.js';
 export * from './model-providers.js';
 export * from './skills.js';
 export * from './oversight.js';
+export * from './extension.js';
+export * from './page-context.js';
 export {
   SEARCH_BUDGET_MAX_SETTING,
   SearchBudgetSettingsSchema,

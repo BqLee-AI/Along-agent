@@ -24,7 +24,7 @@ import { createModelHandlers, type ModelStartReply } from './model.js';
 import { createToolHandlers, type ToolInvokeReply, type ToolReserveReply } from './tools.js';
 import type { AttemptState } from './state.js';
 import type { PoolClient } from 'pg';
-import { lockViewerAccess } from '../../../features/identity/public.js';
+import { lockViewerAccess, type ViewerAuthKind } from '../../../features/identity/public.js';
 import {
   HARNESS_R3_PROTOCOL_VERSION,
   HARNESS_CONTEXT_PROTOCOL_VERSION,
@@ -134,6 +134,8 @@ export async function createHarnessSession(
   privateDelivery: 'inline' | 'subscription' = 'inline',
   beforeDirectOperation?: () => Promise<void>,
   viewerSessionId?: string | null,
+  viewerExtensionTokenId?: string | null,
+  viewerAuthKind?: ViewerAuthKind,
 ): Promise<HarnessSession> {
   const pool = requirePool(deps);
   const initial = await loadHarnessSession(pool, deps, supplied);
@@ -248,7 +250,15 @@ export async function createHarnessSession(
       ? await withRunTransaction(pool, context.ownership, async (client) => {
           // Terminal facts have already committed; a delta still needs a running attempt.
           await lockRun(client, context, event.type === 'message.delta');
-          if (!(await lockViewerAccess(client, context.ownerId, viewerSessionId ?? null)))
+          if (
+            !(await lockViewerAccess(
+              client,
+              context.ownerId,
+              viewerSessionId ?? null,
+              viewerExtensionTokenId,
+              viewerAuthKind,
+            ))
+          )
             throw forbidden('viewer authorization revoked');
           const pending =
             !!context.feishuDocx ||

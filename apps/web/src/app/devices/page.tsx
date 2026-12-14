@@ -1,4 +1,11 @@
-import { CapabilityScreen } from '@/features/capabilities/view/capability-screen';
+import { PageHeading } from '@/shared/ui/page';
+import { ExtensionPairingPanel } from '@/features/account/view/ExtensionPairingPanel';
+
 export default function DevicesPage() {
-  return <CapabilityScreen capability="devices" />;
+  return (
+    <div className="w-full min-w-0 space-y-6" data-testid="devices-page">
+      <PageHeading title="设备" />
+      <ExtensionPairingPanel />
+    </div>
+  );
 }

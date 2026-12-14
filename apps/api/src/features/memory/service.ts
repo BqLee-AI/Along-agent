@@ -44,14 +44,24 @@ import type {
   AccountMemorySaveSettings,
   AccountMemorySettings,
 } from './account-model.js';
-import type { AccountMemoryRef, MemoryFields } from './account-store.js';
+import type {
+  AccountMemoryRef,
+  ManualMemorySource,
+  MemoryFields,
+  SharedMemoryViewer,
+} from './account-store.js';
 
 interface AccountMemoryManagement {
   settings(ownerId: string): Promise<AccountMemorySettings>;
   saveSettings(ownerId: string, input: AccountMemorySaveSettings): Promise<AccountMemorySettings>;
   list(ownerId: string, cursor: string | null): Promise<AccountMemoryPage>;
   detail(ownerId: string, id: string): Promise<AccountMemoryDetail>;
-  create(ownerId: string, key: string, fields: MemoryFields): Promise<AccountMemoryRef>;
+  create(
+    ownerId: string,
+    key: string,
+    fields: MemoryFields,
+    options?: { source?: ManualMemorySource; viewer?: SharedMemoryViewer },
+  ): Promise<AccountMemoryRef>;
   change(
     ownerId: string,
     ref: AccountMemoryRef,
@@ -69,7 +79,8 @@ function createAccountMemoryManagement(pool: Pool): AccountMemoryManagement {
     saveSettings: (ownerId, input) => saveSettings(pool, ownerId, input),
     list: (ownerId: string, cursor: string | null) => listAccountMemory(pool, ownerId, cursor),
     detail: (ownerId: string, id: string) => readAccountMemoryDetail(pool, ownerId, id),
-    create: (ownerId, key, fields) => createSharedMemory(pool, ownerId, key, fields),
+    create: (ownerId, key, fields, options) =>
+      createSharedMemory(pool, ownerId, key, fields, options),
     change: (ownerId, ref, fields) => changeSharedMemory(pool, ownerId, ref, fields),
   };
 }

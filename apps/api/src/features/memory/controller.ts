@@ -52,8 +52,18 @@ export function createMemoryController(service: MemoryService | undefined, acces
     )
     .post(
       '/api/v1/memories/account',
-      async ({ actor, service, body: { requestId: key, ...fields }, requestId }) =>
-        okEnvelope(await service.account.create(actor.ownerId, key, fields), requestId),
+      async ({ actor, service, body: { requestId: key, source, ...fields }, requestId }) =>
+        okEnvelope(
+          await service.account.create(actor.ownerId, key, fields, {
+            ...(source ? { source } : {}),
+            viewer: {
+              sessionId: actor.sessionId,
+              extensionTokenId: actor.extensionTokenId ?? null,
+              authKind: actor.authKind,
+            },
+          }),
+          requestId,
+        ),
       {
         parse,
         body: account.AccountMemoryCreateSchema,

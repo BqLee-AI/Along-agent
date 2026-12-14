@@ -13,15 +13,25 @@ const FORWARD_REQUEST = [
   'x-request-id',
   'accept',
   'origin',
+  'access-control-request-method',
+  'access-control-request-headers',
 ];
 const FORWARD_RESPONSE = [
   'content-type',
   'content-disposition',
   'cache-control',
   'x-request-id',
+  'x-conversation-id',
+  'x-run-id',
   'set-cookie',
   'retry-after',
   'x-content-type-options',
+  'access-control-allow-origin',
+  'access-control-expose-headers',
+  'access-control-allow-methods',
+  'access-control-allow-headers',
+  'access-control-max-age',
+  'vary',
 ];
 
 interface RouteContext {
@@ -77,7 +87,7 @@ async function proxy(req: NextRequest, context: RouteContext): Promise<Response>
     redirect: 'manual',
     signal: controller.signal,
   };
-  if (req.method !== 'GET' && req.method !== 'HEAD' && req.body) {
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && req.body) {
     init.body = req.body;
     init.duplex = 'half';
   }
@@ -171,4 +181,11 @@ async function proxy(req: NextRequest, context: RouteContext): Promise<Response>
 
 export const dynamic = 'force-dynamic';
 
-export { proxy as GET, proxy as POST, proxy as PUT, proxy as PATCH, proxy as DELETE };
+export {
+  proxy as GET,
+  proxy as POST,
+  proxy as PUT,
+  proxy as PATCH,
+  proxy as DELETE,
+  proxy as OPTIONS,
+};

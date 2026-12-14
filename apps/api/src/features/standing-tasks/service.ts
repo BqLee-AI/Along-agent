@@ -1,8 +1,14 @@
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  EXTENSION_PREFILL_REF_PATTERN,
+  type ExtensionStandingPrefillCreateInput,
+  type ExtensionStandingPrefillCreated,
+} from '@along/contracts';
 import { withTransaction } from '../../db/transaction.js';
-import { notFound, stateConflict, validationError } from '../../platform/errors.js';
-import { listPersonalBots } from '../bots/public.js';
+import { notFound, stateConflict, unauthorized, validationError } from '../../platform/errors.js';
+import { assertWritableBot, listPersonalBots, lockPersonalBot } from '../bots/public.js';
 import { readStandingPrefillSource } from '../conversations/public.js';
-import { readUserPreferences } from '../identity/public.js';
+import { lockViewerAccess, readUserPreferences, type ViewerAuthKind } from '../identity/public.js';
 import type { ModelTransportFactory } from '../model-providers/public.js';
 import { sendWechat } from '../news-briefings/public.js';
 import { createOfficeLearning } from '../office-connectors/public.js';
@@ -71,6 +77,19 @@ export interface StandingTasksService {
     actor: Actor,
     conversationId: string,
     messageId: string,
+  ): Promise<{ botId: string; scope: string; output: string; sources: Definition['sources'] }>;
+  createExtensionPrefill(
+    actor: {
+      ownerId: string;
+      sessionId: string | null;
+      extensionTokenId: string | null;
+      authKind: ViewerAuthKind;
+    },
+    input: ExtensionStandingPrefillCreateInput,
+  ): Promise<ExtensionStandingPrefillCreated>;
+  readExtensionPrefill(
+    actor: Actor,
+    ref: string,
   ): Promise<{ botId: string; scope: string; output: string; sources: Definition['sources'] }>;
   save(
     actor: Actor,
@@ -154,14 +173,96 @@ export function createStandingTasksService(
         const { sources } = await authority.options(client, actor.ownerId);
         const matches = sources.filter(
           (item) =>
-            item.url && (item.url === source.documentUrl || source.input?.includes(item.url)),
+            item.url &&
+            (item.url === source.documentUrl ||
+              item.url === source.pageUrl ||
+              source.input?.includes(item.url)),
         );
         // Use only an exact, currently selectable source and the accepted turn's own user input.
         const selected = matches.length === 1 ? matches[0] : undefined;
+        const fallbackScope =
+          source.pageTitle || source.pageUrl
+            ? [source.pageTitle, source.pageUrl].filter(Boolean).join(' · ').slice(0, 2000)
+            : '';
         return {
           botId: source.botId,
-          scope: selected?.label ?? '',
+          scope: selected?.label ?? fallbackScope,
           output: source.input && source.input.length <= 2000 ? source.input : '',
+          sources: selected ? [{ kind: selected.kind, id: selected.id }] : [],
+        };
+      }),
+    createExtensionPrefill: (actor, input) =>
+      withTransaction(pool, async (client) => {
+        if (
+          !(await lockViewerAccess(
+            client,
+            actor.ownerId,
+            actor.sessionId,
+            actor.extensionTokenId,
+            actor.authKind,
+          ))
+        ) {
+          throw unauthorized();
+        }
+        const bot = await lockPersonalBot(client, actor.ownerId, input.botId);
+        if (!bot) throw notFound('找不到所选个人 Bot。');
+        await assertWritableBot(client, actor.ownerId, input.botId);
+        // Opportunistically purge expired drafts for this owner so stale private metadata is removed.
+        await client.query(
+          'DELETE FROM extension_standing_prefills WHERE owner_id = $1 AND expires_at <= clock_timestamp()',
+          [actor.ownerId],
+        );
+        const ref = `along_prefill_${randomBytes(24).toString('base64url')}`;
+        const tokenHash = createHash('sha256').update(ref, 'utf8').digest('hex');
+        const { rows } = await client.query<{ expires_at: Date }>(
+          `INSERT INTO extension_standing_prefills (owner_id, bot_id, token_hash, title, url, output, expires_at)
+           VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp() + interval '15 minutes')
+           RETURNING expires_at`,
+          [actor.ownerId, input.botId, tokenHash, input.title, input.url, input.output],
+        );
+        return { ref, expiresAt: new Date(rows[0]!.expires_at).toISOString() };
+      }),
+    readExtensionPrefill: (actor, ref) =>
+      withTransaction(pool, async (client) => {
+        await viewer(client, actor, true);
+        if (!EXTENSION_PREFILL_REF_PATTERN.test(ref)) {
+          throw notFound('找不到该预填草稿，可能已过期或不属于当前账号。');
+        }
+        const tokenHash = createHash('sha256').update(ref, 'utf8').digest('hex');
+        const { rows } = await client.query<{
+          bot_id: string;
+          title: string;
+          url: string;
+          output: string;
+        }>(
+          `SELECT bot_id, title, url, output
+             FROM extension_standing_prefills
+            WHERE token_hash = $1
+              AND owner_id = $2
+              AND expires_at > clock_timestamp()
+            LIMIT 1`,
+          [tokenHash, actor.ownerId],
+        );
+        const row = rows[0];
+        if (!row) {
+          throw notFound('找不到该预填草稿，可能已过期或不属于当前账号。');
+        }
+        // Re-verify that the referenced Bot still belongs to this owner and remains writable.
+        const bot = await lockPersonalBot(client, actor.ownerId, row.bot_id);
+        if (!bot) throw notFound('该预填草稿对应的个人 Bot 已不可用。');
+        try {
+          await assertWritableBot(client, actor.ownerId, row.bot_id);
+        } catch {
+          throw notFound('该预填草稿对应的个人 Bot 已不可用。');
+        }
+        const { sources } = await authority.options(client, actor.ownerId);
+        const matches = sources.filter((item) => item.url && item.url === row.url);
+        const selected = matches.length === 1 ? matches[0] : undefined;
+        const fallbackScope = [row.title, row.url].filter(Boolean).join(' · ').slice(0, 2000);
+        return {
+          botId: row.bot_id,
+          scope: selected?.label ?? fallbackScope,
+          output: row.output.slice(0, 2000),
           sources: selected ? [{ kind: selected.kind, id: selected.id }] : [],
         };
       }),

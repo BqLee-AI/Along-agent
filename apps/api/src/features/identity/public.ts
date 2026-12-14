@@ -12,7 +12,11 @@ export type {
 } from './account/invited-service.js';
 export { isInstallationAdmin, lockInstallationAdmin } from './account/installation-admin.js';
 export type { Actor } from './session/actor.js';
-export { lockViewerAccess, readViewerAccess } from './session/stream-access.js';
+export {
+  lockViewerAccess,
+  readViewerAccess,
+  type ViewerAuthKind,
+} from './session/stream-access.js';
 export { createAuth } from './session/better-auth.js';
 export { seedSession } from './session/seed.js';
 export type { SeededSession, SeedSessionOptions } from './session/seed.js';
@@ -31,3 +35,13 @@ export {
 export { runIdentityMailTick } from './delivery/mail.js';
 export { readOwnerDisplayName } from './profile/owner-display.js';
 export { parseIdentityKeyring } from './security/email-security.js';
+export {
+  createBrowserExtensionToken,
+  hashExtensionToken,
+  listBrowserExtensionTokens,
+  readBrowserExtensionBoundary,
+  resolveBrowserExtensionToken,
+  revokeBrowserExtensionToken,
+  touchBrowserExtensionToken,
+} from './extension/tokens.js';
+export type { ExtensionBoundaryItem, ResolvedExtensionToken } from './extension/tokens.js';

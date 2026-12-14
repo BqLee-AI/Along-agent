@@ -1,0 +1,402 @@
+{
+  "version": "0071",
+  "tables": ["browser_extension_tokens", "extension_standing_prefills", "message_page_contexts"],
+  "columns": [
+    {
+      "table": "browser_extension_tokens",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": "gen_random_uuid()"
+    },
+    {
+      "table": "browser_extension_tokens",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "browser_extension_tokens",
+      "name": "name",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "browser_extension_tokens",
+      "name": "token_hash",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "browser_extension_tokens",
+      "name": "token_prefix",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "browser_extension_tokens",
+      "name": "created_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "clock_timestamp()"
+    },
+    {
+      "table": "browser_extension_tokens",
+      "name": "last_used_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "browser_extension_tokens",
+      "name": "revoked_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "extension_standing_prefills",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": "gen_random_uuid()"
+    },
+    {
+      "table": "extension_standing_prefills",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "extension_standing_prefills",
+      "name": "bot_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "extension_standing_prefills",
+      "name": "token_hash",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "extension_standing_prefills",
+      "name": "title",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "extension_standing_prefills",
+      "name": "url",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "extension_standing_prefills",
+      "name": "output",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "extension_standing_prefills",
+      "name": "created_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "clock_timestamp()"
+    },
+    {
+      "table": "extension_standing_prefills",
+      "name": "expires_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "message_page_contexts",
+      "name": "message_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "message_page_contexts",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "message_page_contexts",
+      "name": "conversation_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "message_page_contexts",
+      "name": "mode",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "message_page_contexts",
+      "name": "title",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "message_page_contexts",
+      "name": "url",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "message_page_contexts",
+      "name": "content",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "message_page_contexts",
+      "name": "truncated",
+      "type": "bool",
+      "required": true,
+      "default": "false"
+    },
+    {
+      "table": "message_page_contexts",
+      "name": "created_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "clock_timestamp()"
+    }
+  ],
+  "constraints": [
+    {
+      "table": "browser_extension_tokens",
+      "name": "browser_extension_tokens_name_check",
+      "type": "c",
+      "columns": ["name"],
+      "expression": "((char_length(btrim(name)) >= 1) AND (char_length(btrim(name)) <= 80))"
+    },
+    {
+      "table": "browser_extension_tokens",
+      "name": "browser_extension_tokens_owner_id_fkey",
+      "type": "f",
+      "columns": ["owner_id"],
+      "target": "users",
+      "target_columns": ["id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "browser_extension_tokens",
+      "name": "browser_extension_tokens_pkey",
+      "type": "p",
+      "columns": ["id"]
+    },
+    {
+      "table": "browser_extension_tokens",
+      "name": "browser_extension_tokens_token_hash_check",
+      "type": "c",
+      "columns": ["token_hash"],
+      "expression": "(char_length(token_hash) = 64)"
+    },
+    {
+      "table": "browser_extension_tokens",
+      "name": "browser_extension_tokens_token_hash_key",
+      "type": "u",
+      "columns": ["token_hash"]
+    },
+    {
+      "table": "browser_extension_tokens",
+      "name": "browser_extension_tokens_token_prefix_check",
+      "type": "c",
+      "columns": ["token_prefix"],
+      "expression": "((char_length(token_prefix) >= 4) AND (char_length(token_prefix) <= 24))"
+    },
+    {
+      "table": "extension_standing_prefills",
+      "name": "extension_standing_prefills_bot_id_fkey",
+      "type": "f",
+      "columns": ["bot_id"],
+      "target": "personal_bots",
+      "target_columns": ["id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "extension_standing_prefills",
+      "name": "extension_standing_prefills_check",
+      "type": "c",
+      "columns": ["expires_at", "created_at"],
+      "expression": "(expires_at > created_at)"
+    },
+    {
+      "table": "extension_standing_prefills",
+      "name": "extension_standing_prefills_output_check",
+      "type": "c",
+      "columns": ["output"],
+      "expression": "(char_length(output) <= 2000)"
+    },
+    {
+      "table": "extension_standing_prefills",
+      "name": "extension_standing_prefills_owner_id_fkey",
+      "type": "f",
+      "columns": ["owner_id"],
+      "target": "users",
+      "target_columns": ["id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "extension_standing_prefills",
+      "name": "extension_standing_prefills_pkey",
+      "type": "p",
+      "columns": ["id"]
+    },
+    {
+      "table": "extension_standing_prefills",
+      "name": "extension_standing_prefills_title_check",
+      "type": "c",
+      "columns": ["title"],
+      "expression": "((char_length(btrim(title)) >= 1) AND (char_length(btrim(title)) <= 300))"
+    },
+    {
+      "table": "extension_standing_prefills",
+      "name": "extension_standing_prefills_token_hash_check",
+      "type": "c",
+      "columns": ["token_hash"],
+      "expression": "(char_length(token_hash) = 64)"
+    },
+    {
+      "table": "extension_standing_prefills",
+      "name": "extension_standing_prefills_token_hash_key",
+      "type": "u",
+      "columns": ["token_hash"]
+    },
+    {
+      "table": "extension_standing_prefills",
+      "name": "extension_standing_prefills_url_check",
+      "type": "c",
+      "columns": ["url"],
+      "expression": "((char_length(btrim(url)) >= 1) AND (char_length(btrim(url)) <= 2048))"
+    },
+    {
+      "table": "message_page_contexts",
+      "name": "message_page_contexts_content_check",
+      "type": "c",
+      "columns": ["content"],
+      "expression": "((char_length(content) >= 1) AND (char_length(content) <= 16000))"
+    },
+    {
+      "table": "message_page_contexts",
+      "name": "message_page_contexts_conversation_id_fkey",
+      "type": "f",
+      "columns": ["conversation_id"],
+      "target": "conversations",
+      "target_columns": ["id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "message_page_contexts",
+      "name": "message_page_contexts_message_id_fkey",
+      "type": "f",
+      "columns": ["message_id"],
+      "target": "messages",
+      "target_columns": ["id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "message_page_contexts",
+      "name": "message_page_contexts_mode_check",
+      "type": "c",
+      "columns": ["mode"],
+      "expression": "(mode = ANY (ARRAY['page'::text, 'selection'::text]))"
+    },
+    {
+      "table": "message_page_contexts",
+      "name": "message_page_contexts_owner_id_fkey",
+      "type": "f",
+      "columns": ["owner_id"],
+      "target": "users",
+      "target_columns": ["id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "message_page_contexts",
+      "name": "message_page_contexts_pkey",
+      "type": "p",
+      "columns": ["message_id"]
+    },
+    {
+      "table": "message_page_contexts",
+      "name": "message_page_contexts_title_check",
+      "type": "c",
+      "columns": ["title"],
+      "expression": "((char_length(btrim(title)) >= 1) AND (char_length(btrim(title)) <= 300))"
+    },
+    {
+      "table": "message_page_contexts",
+      "name": "message_page_contexts_url_check",
+      "type": "c",
+      "columns": ["url"],
+      "expression": "((char_length(btrim(url)) >= 1) AND (char_length(btrim(url)) <= 2048))"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "browser_extension_tokens",
+      "name": "browser_extension_tokens_owner_created_idx",
+      "unique": false,
+      "plain": true,
+      "method": "btree",
+      "options": [0, 3, 3],
+      "predicate": null,
+      "keys": ["owner_id", "created_at", "id"]
+    },
+    {
+      "table": "extension_standing_prefills",
+      "name": "extension_standing_prefills_owner_expires_idx",
+      "unique": false,
+      "plain": true,
+      "method": "btree",
+      "options": [0, 3],
+      "predicate": null,
+      "keys": ["owner_id", "expires_at"]
+    },
+    {
+      "table": "message_page_contexts",
+      "name": "message_page_contexts_owner_conversation_idx",
+      "unique": false,
+      "plain": true,
+      "method": "btree",
+      "options": [0, 0, 3],
+      "predicate": null,
+      "keys": ["owner_id", "conversation_id", "created_at"]
+    }
+  ]
+}

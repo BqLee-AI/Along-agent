@@ -15,6 +15,7 @@ import {
   encodeChatMessage,
   TrustedExecutionContextSchema,
   type ExecutionKind,
+  type PageContext,
   type SkillSelection,
 } from '@along/contracts';
 import type { ConversationDeps, RunContext, StartResult } from '../execution/contracts.js';
@@ -35,6 +36,7 @@ import {
   getConversation,
   insertIdempotency,
   insertMessage,
+  insertMessagePageContext,
   listHarnessMessageRefs,
   listRunEvents,
   acceptReminderDate,
@@ -67,6 +69,7 @@ import {
   forbidden,
   notFound,
   stateConflict,
+  unauthorized,
   validationError,
   ApplicationError,
 } from '../../platform/errors.js';
@@ -77,6 +80,7 @@ import {
   isActiveOwner,
   lockViewerAccess,
   readUserPreferences,
+  type ViewerAuthKind,
 } from '../../features/identity/public.js';
 import { withRunTransaction, type RunOwnership } from '../execution/driver/ownership.js';
 import { resolveSelection, lockOwner } from '../../features/model-providers/public.js';
@@ -129,6 +133,7 @@ function requestHashOf(input: {
   newsEditionId?: string;
   skill?: SkillSelection;
   browserUse?: { url: string };
+  pageContext?: PageContext;
 }): string {
   const material: unknown[] = [
     input.conversationId ?? null,
@@ -137,6 +142,16 @@ function requestHashOf(input: {
     input.fold,
   ];
   if (input.hasFiles) material.push({ files: true });
+  if (input.pageContext)
+    material.push({
+      page_context: [
+        input.pageContext.mode,
+        input.pageContext.title,
+        input.pageContext.url,
+        input.pageContext.content,
+        input.pageContext.truncated,
+      ],
+    });
   if (input.workspaceId !== undefined) material.push(input.workspaceId);
   if (input.workspaceIds !== undefined) material.push([...input.workspaceIds].sort());
   if (input.clarificationOfRunId !== undefined) material.push(input.clarificationOfRunId);
@@ -168,6 +183,101 @@ function textOf(body: SendMessageBody): string {
   return body.raw_text;
 }
 
+const QUOTED_SPAN_RE =
+  /“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|《[^》\n]*》|"[^"\n]*"|'[^'\n]*'|`[^`\n]*`/gu;
+// Negation or prohibition appearing BEFORE the reminder verb (e.g. "禁止在十分钟后提醒我喝水").
+const LEADING_NEGATION_RE =
+  /(?:不要|不用|不必|不需要|别|切勿|千万别|勿|无需|不再|不想|不能|不准|禁止|严禁|停止|取消|删掉|算了|免得)|(?:don't|do\s+not|never|no\s+need\s+to|stop|forbid|cancel)\b/iu;
+// Meta-verbs appearing BEFORE the reminder verb indicate analysis/quotation of a phrase,
+// whereas verbs appearing AFTER the reminder verb (e.g. "十分钟后提醒我总结这篇网页") are reminder content.
+const LEADING_META_RE =
+  /(?:解释|说明|总结|摘要|概括|翻译|分析|评估|举例|引用|演示|测试|什么是|为什么|啥意思|什么意思|写着|提到|原文)/u;
+// Trailing refusal or cancellation directed at the reminder action itself
+// (e.g. "十分钟后提醒我这件事就不必了", "明天提醒我算了").
+const TRAILING_REFUSAL_RE =
+  /(?:(?:(?:这|那)?(?:件事|事|个提醒|条提醒|提醒|安排))?(?:就|先|还是|都|也)?(?:不必|不用|不需要|不要|算了|免了|作罢|别设|不设|停掉|放弃)(?:了|吧|啦)?|(?:(?:这|那)?(?:件事|事|个提醒|条提醒|提醒|安排))(?:就|先|还是|都|也)?取消(?:了|吧|啦)?)\s*$/u;
+const TRAILING_META_RE = /(?:是什么|什么|啥)意思(?:啊|呢|吗)?\s*$/u;
+
+/**
+ * Strict positive reminder intent check used when untrusted webpage context is attached.
+ * Splits each clause at the reminder directive verb so leading prohibitions/meta-verbs and
+ * trailing refusals are rejected, while legitimate reminder subjects (such as "总结这篇网页")
+ * after the directive remain allowed.
+ */
+export function hasExplicitPositiveReminderDirective(text: string): boolean {
+  const withoutBlockquotes = text
+    .split(/\r?\n/u)
+    .filter((line) => !/^\s*>/u.test(line))
+    .join('\n');
+  const unquoted = withoutBlockquotes.replace(QUOTED_SPAN_RE, ' ');
+  const clauses = unquoted
+    .split(/[。！？!?;；\n,，]+/u)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return clauses.some((clause) => {
+    const directiveIndex = findReminderDirective(clause);
+    if (directiveIndex < 0) return false;
+    const prefix = clause.slice(0, directiveIndex);
+    const rest = clause.slice(directiveIndex);
+    if (LEADING_NEGATION_RE.test(prefix) || LEADING_META_RE.test(prefix)) return false;
+    if (TRAILING_REFUSAL_RE.test(rest) || TRAILING_META_RE.test(rest)) return false;
+    if (/别再提醒/u.test(clause)) return false;
+    return true;
+  });
+}
+
+// Default-deny minimal tool whitelist for browser-extension-originated runs.
+// Applied as a final pass after all tool-selection branches so neither workspace tools,
+// private connectors, interactive browser/download grants, nor future branches can bypass it.
+export const EXTENSION_MINIMAL_TOOL_ALLOWLIST: ReadonlySet<string> = new Set<string>([
+  'get_user_prefs',
+  'set_user_timezone',
+  'create_reminder',
+  'cancel_reminder',
+  'propose_task',
+  'request_cancel_task',
+  'list_tasks',
+  'get_task',
+  'list_followups',
+  'read_brief_cards',
+  'read_run_observation',
+  ...R3_MEMORY_TOOL_IDS,
+  R3_MEMORY_SOURCE_TOOL_ID,
+  'learn_docs_search',
+  'browser_search_public_web',
+  'browser_research_public_web',
+]);
+
+export const PAGE_CONTEXT_SAFE_TOOL_IDS: ReadonlySet<string> = new Set<string>([
+  'list_tasks',
+  'get_task',
+  'read_brief_cards',
+  'get_user_prefs',
+  'read_run_observation',
+]);
+
+export function narrowExtensionAllowlist(
+  allowlist: readonly string[],
+  options: {
+    fromExtension: boolean;
+    hasPageContext: boolean;
+    explicitReminderIntent: boolean;
+  },
+): string[] {
+  let next = [...allowlist];
+  if (options.fromExtension) {
+    next = next.filter((tool) => EXTENSION_MINIMAL_TOOL_ALLOWLIST.has(tool));
+  }
+  if (options.hasPageContext) {
+    next = next.filter(
+      (tool) =>
+        PAGE_CONTEXT_SAFE_TOOL_IDS.has(tool) ||
+        (options.explicitReminderIntent && tool === 'create_reminder'),
+    );
+  }
+  return next;
+}
+
 // Runs before any SSE byte is written, so validation/idempotency failures can
 // still use the JSON envelope.
 export async function startConversationRun(
@@ -178,7 +288,11 @@ export async function startConversationRun(
   idempotencyKeyHeader: string | null,
   sessionId: string | null = null,
   signal?: AbortSignal,
+  viewer?: { extensionTokenId?: string | null; authKind?: ViewerAuthKind },
 ): Promise<StartResult> {
+  const extensionTokenId = viewer?.extensionTokenId ?? null;
+  const authKind = viewer?.authKind;
+  const fromExtension = authKind === 'extension_token';
   const parsed = SendMessageBodySchema.safeParse(body);
   if (!parsed.success) throw validationError('invalid message body');
   const input = parsed.data;
@@ -203,6 +317,7 @@ export async function startConversationRun(
     ...(input.news_edition_id ? { newsEditionId: input.news_edition_id } : {}),
     ...(input.skill ? { skill: input.skill } : {}),
     ...(input.browser_use ? { browserUse: input.browser_use } : {}),
+    ...(input.page_context ? { pageContext: input.page_context } : {}),
     ...(input.clarification_of_run_id
       ? { clarificationOfRunId: input.clarification_of_run_id }
       : {}),
@@ -246,8 +361,12 @@ export async function startConversationRun(
   let started: { conversationId: string; runId: string; context: RunContext | null };
   try {
     started = await withRunTransaction(pool, ownership, async (client: PoolClient) => {
-      if (!(await isActiveOwner(client, ownerId, { lock: 'share' })))
+      if (fromExtension || extensionTokenId !== null) {
+        if (!(await lockViewerAccess(client, ownerId, sessionId, extensionTokenId, authKind)))
+          throw unauthorized();
+      } else if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) {
         throw forbidden('owner authorization revoked');
+      }
       // Serialize the owner/key before selection resolution so a concurrent
       // replay never observes a changed or deleted default before the winner.
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
@@ -257,7 +376,10 @@ export async function startConversationRun(
       if (existing) return replayOf(client, existing);
       const conversation = await getConversation(client, input.conversation_id);
       if (!conversation) throw notFound('conversation not found');
-      if (conversation.owner_id !== ownerId) throw forbidden('conversation not found');
+      if (conversation.owner_id !== ownerId) {
+        if (fromExtension) throw notFound('conversation not found');
+        throw forbidden('conversation not found');
+      }
       assertWritableHistory(conversation.read_only);
       if (serverOwnedEligible && !ownership)
         throw stateConflict('server-owned execution capacity unavailable');
@@ -286,9 +408,11 @@ export async function startConversationRun(
         ? validateWorkspaceGrant(ownerId, workspaceGrant)
         : null;
       const delegation = input.authorization_revision === 'delegation/1';
-      let workspaceSet = delegation
-        ? resolveWorkspaceGrants(ownerId, input.workspace_ids)
-        : { grants: [], summaries: [] };
+      // Extension-originated runs never implicitly inherit or freeze Bot workspace grants.
+      let workspaceSet =
+        delegation && !fromExtension
+          ? resolveWorkspaceGrants(ownerId, input.workspace_ids)
+          : { grants: [], summaries: [] };
       workspaceSet = {
         grants: workspaceSet.grants.filter((grant) => allowedWorkspaces.has(grant.workspace_id)),
         summaries: workspaceSet.summaries.filter((item) =>
@@ -385,6 +509,14 @@ export async function startConversationRun(
         requestId,
         ...(skill ? { skill: { id: skill.id, revision: skill.revision, name: skill.name } } : {}),
       });
+      if (input.page_context) {
+        await insertMessagePageContext(client, {
+          ownerId,
+          conversationId: conversation.id,
+          messageId: userMessageId,
+          pageContext: input.page_context,
+        });
+      }
       let targetContinuation =
         delegation &&
         execution === 'harness' &&
@@ -446,7 +578,7 @@ export async function startConversationRun(
           (await acceptTargetContinuation(client, { ...sourceInput, kind: 'time' })) ??
           (await acceptTargetContinuation(client, { ...sourceInput, kind: 'timezone' }));
       }
-      if (targetContinuation?.workspaceGrants) {
+      if (targetContinuation?.workspaceGrants && !fromExtension) {
         const priorIds = new Set(
           targetContinuation.workspaceGrants.map((grant) => grant.workspace_id),
         );
@@ -508,7 +640,9 @@ export async function startConversationRun(
       if (delegation && execution === 'harness' && allowedTools.has('learn_docs_search'))
         allowlist = [...allowlist, 'learn_docs_search'];
       const suppliedFeishuUrl =
-        delegation && execution === 'harness' && !input.files ? suppliedFeishuDocxUrl(text) : null;
+        delegation && execution === 'harness' && !input.files && !input.page_context
+          ? suppliedFeishuDocxUrl(text)
+          : null;
       // Only an actual new user utterance can become learning evidence. Structured
       // inputs may contain private attachments or material supplied by the application.
       if (
@@ -516,6 +650,7 @@ export async function startConversationRun(
         execution === 'harness' &&
         !suppliedFeishuUrl &&
         !input.files &&
+        !input.page_context &&
         !input.news_edition_id &&
         !input.browser_use &&
         !input.card_ref &&
@@ -554,6 +689,18 @@ export async function startConversationRun(
           ...(feishuDocx ? ['feishu_docx_read'] : []),
         ];
       }
+      const explicitReminderIntent = Boolean(
+        input.page_context &&
+        (hasExplicitPositiveReminderDirective(text) ||
+          (Boolean(input.clarification_of_run_id) && reminderDate.source.kind === 'clarification')),
+      );
+      if (fromExtension || input.page_context) {
+        allowlist = narrowExtensionAllowlist(allowlist, {
+          fromExtension,
+          hasPageContext: Boolean(input.page_context),
+          explicitReminderIntent,
+        });
+      }
       if (
         delegation &&
         input.clarification_of_run_id &&
@@ -587,6 +734,8 @@ export async function startConversationRun(
       const useR3Context = execution === 'harness' && !!ownership;
       const browserUse = input.browser_use;
       if (browserUse) {
+        if (fromExtension)
+          throw forbidden('interactive browser permission is not enabled for browser extension');
         if (!useR3Context) throw unavailable();
         if (!allowedTools.has('browser_use'))
           throw forbidden('interactive browser permission is not enabled for this Bot');
@@ -610,13 +759,19 @@ export async function startConversationRun(
       if (useR3Context && allowedTools.has(R3_MEMORY_SOURCE_TOOL_ID))
         allowlist = [...allowlist, R3_MEMORY_SOURCE_TOOL_ID];
       const hasBrowserLink =
-        !browserUse && useR3Context && delegation && !browserLinks(text).next().done;
+        !browserUse &&
+        !input.page_context &&
+        useR3Context &&
+        delegation &&
+        !browserLinks(text).next().done;
       const downloadRequested =
+        !fromExtension &&
         useR3Context &&
         delegation &&
         !browserUse &&
         !suppliedFeishuUrl &&
         !input.files &&
+        !input.page_context &&
         !input.workspace_id &&
         !input.workspace_ids &&
         !input.news_edition_id &&
@@ -640,6 +795,7 @@ export async function startConversationRun(
       const browserDownload = browserDownloadBlock ? null : downloadArgs;
       if (downloadRequested) allowlist = browserDownload ? ['browser_download_public_csv'] : [];
       const browserRead =
+        !fromExtension &&
         hasBrowserLink &&
         !downloadRequested &&
         !feishuDocx &&
@@ -658,6 +814,7 @@ export async function startConversationRun(
         !hasBrowserLink &&
         !suppliedFeishuUrl &&
         !input.files &&
+        !input.page_context &&
         !input.workspace_id &&
         !input.workspace_ids &&
         workspaceSet.grants.length === 0 &&
@@ -679,6 +836,15 @@ export async function startConversationRun(
         ];
       // Untrusted interactive pages cannot drive other Bot capabilities in this Run.
       if (browserUse) allowlist = ['browser_use'];
+      // Final authoritative narrowing pass after all tool-selection branches so neither
+      // browser download/read/use grants nor future branches can bypass extension or page_context bounds.
+      if (fromExtension || input.page_context) {
+        allowlist = narrowExtensionAllowlist(allowlist, {
+          fromExtension,
+          hasPageContext: Boolean(input.page_context),
+          explicitReminderIntent,
+        });
+      }
       const configuredModel = bot.config.model_selection;
       const selected =
         execution === 'harness'
@@ -850,9 +1016,11 @@ export async function startConversationRun(
         execution === 'harness' &&
         delegation &&
         selected &&
+        sessionId !== null &&
         !suppliedFeishuUrl &&
         wechatTask === null &&
         !input.files &&
+        !input.page_context &&
         !input.card_ref &&
         !input.news_edition_id &&
         !input.clarification_of_run_id &&
@@ -937,7 +1105,12 @@ export async function startConversationRun(
               r3Context,
               messages: [
                 ...r3Context.messages,
-                { message_id: userMessageId, role: 'user' as const, content: executionInputText },
+                {
+                  message_id: userMessageId,
+                  role: 'user' as const,
+                  content: executionInputText,
+                  ...(input.page_context ? { page_context: input.page_context } : {}),
+                },
               ],
             }
           : {}),

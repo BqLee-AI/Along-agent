@@ -341,7 +341,9 @@ async function applyJudgment(
     const sameSource = effective.find((source) =>
       source.kind === 'chat'
         ? evidence.kind === 'chat' && source.messageId === evidence.messageId
-        : evidence.kind === 'office' && source.sourceId === evidence.sourceId,
+        : source.kind === 'office' &&
+          evidence.kind === 'office' &&
+          source.sourceId === evidence.sourceId,
     );
     if (
       equivalent &&
@@ -355,7 +357,8 @@ async function applyJudgment(
     // A late retry cannot overwrite a newer conflicting fact that still has effective support.
     if (!equivalent) {
       const newer = (source: MemoryEvidence) =>
-        Date.parse(source.modifiedAt ?? source.observedAt) > effectiveAt;
+        Date.parse(('modifiedAt' in source ? source.modifiedAt : null) ?? source.observedAt) >
+        effectiveAt;
       if (effective.some(newer)) continue;
       if (check.unavailable.some((source) => eligible.has(source) && newer(source)))
         throw new SourceUnavailable();

@@ -5,6 +5,7 @@ import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import Link from '@/shell/view/workspace-link';
 import { ErrorNotice } from '@/shared/ui/page';
+import { isAllowedPageContextUrl } from '@along/contracts';
 import { formatLocalTime } from '@/shared/format/local-time';
 import { safeHttpsUrl } from '@/shared/http/safe-url';
 import {
@@ -29,6 +30,8 @@ function MemoryEvidence({
   source: AccountMemoryDetail['revisions'][number]['evidence'][number];
 }) {
   const sourceUrl = source.kind === 'office' ? safeHttpsUrl(source.document?.url) : null;
+  const webpageUrl =
+    source.kind === 'webpage' && isAllowedPageContextUrl(source.url) ? source.url : null;
   const officeTitle = source.kind === 'office' ? source.document?.title || '飞书资料' : '';
   return (
     <>
@@ -39,6 +42,14 @@ function MemoryEvidence({
         >
           本人对话
         </Link>
+      ) : source.kind === 'webpage' ? (
+        webpageUrl ? (
+          <a href={webpageUrl} className="underline" target="_blank" rel="noopener noreferrer">
+            {source.title}
+          </a>
+        ) : (
+          <span>{source.title}</span>
+        )
       ) : sourceUrl ? (
         <a href={sourceUrl.href} className="underline" target="_blank" rel="noopener noreferrer">
           {officeTitle}
@@ -57,6 +68,12 @@ function MemoryEvidence({
             会话 ID：{source.conversationId}
             <br />
             消息 ID：{source.messageId}
+          </p>
+        ) : source.kind === 'webpage' ? (
+          <p>
+            网页标题：{source.title}
+            <br />
+            网页地址：{source.url}
           </p>
         ) : (
           <p>

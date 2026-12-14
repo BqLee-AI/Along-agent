@@ -7,6 +7,7 @@ import {
   RunViewSchema,
 } from './harness.js';
 import { SkillMetadataSchema, SkillSelectionSchema } from './skills.js';
+import { MessagePageContextSchema } from './page-context.js';
 
 // PostgreSQL timestamps are rendered in UTC at their stored microsecond
 // precision. Keep them as strings: Date would discard the keyset's last digits.
@@ -58,6 +59,7 @@ export const MessageHistoryItemSchema = z
     source_run_id: uuid.optional(),
     reply_run_id: uuid.optional(),
     skill: SkillSelectionSchema.extend({ name: SkillMetadataSchema.shape.name }).optional(),
+    page_context: MessagePageContextSchema.optional(),
   })
   .strict();
 const originalMessage = z

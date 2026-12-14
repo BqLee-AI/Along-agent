@@ -23,13 +23,17 @@ export async function getConversationDetail(
   ownerId: string,
   conversationId: string,
   query: Record<string, string | string[] | undefined>,
+  hideForeignExistence = false,
 ): Promise<ConversationDetail> {
   const pool = requirePool(deps);
   const parsed = ConversationEventsQuerySchema.safeParse(query);
   if (!parsed.success) throw validationError('invalid events query');
   const conversation = await getConversation(pool, conversationId);
   if (!conversation) throw notFound('conversation not found');
-  if (conversation.owner_id !== ownerId) throw forbidden('conversation not found');
+  if (conversation.owner_id !== ownerId) {
+    if (hideForeignExistence) throw notFound('conversation not found');
+    throw forbidden('conversation not found');
+  }
   if (
     parsed.data.run_id &&
     !(await requireHistoryRun(pool, ownerId, conversationId, parsed.data.run_id))

@@ -34,10 +34,14 @@ const lanes = {
   web: [
     ['run', 'build:api'],
     lint('apps/web'),
+    lint('apps/extension'),
     workspace('web', 'typecheck'),
+    workspace('extension', 'typecheck'),
     [...unit, './apps/web'],
+    [...unit, './apps/extension'],
     boundaries(['apps/web'], 'apps/web/'),
     workspace('web', 'build'),
+    workspace('extension', 'build'),
   ],
   api: [
     ['run', 'build:api'],
