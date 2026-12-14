@@ -7,12 +7,14 @@ import {
   isEmailSessionChanged,
   type EmailConnectionView,
   type EmailDiscoveredFolder,
+  type EmailProviderPresetId,
   type EmailTlsMode,
 } from '../model/email-connector';
 
 export type EmailPendingAction = null | 'load' | 'probe' | 'save' | 'update' | 'disconnect';
 
 export interface EmailCreateFormState {
+  presetId: EmailProviderPresetId;
   label: string;
   emailAddress: string;
   imapHost: string;
@@ -44,6 +46,7 @@ export interface EmailEditFormState {
 }
 
 const DEFAULT_CREATE: EmailCreateFormState = {
+  presetId: 'qq',
   label: '',
   emailAddress: '',
   imapHost: 'imap.qq.com',
@@ -149,23 +152,41 @@ export function useEmailConnector() {
         setProbedFolders(null);
         setSelectedCreateFolders([]);
       }
-      setCreateForm((prev) => ({
-        ...prev,
-        [key]: value,
-        // Changing IMAP host/port/TLS clears any previously typed secret so it cannot be forwarded.
-        ...(isTargetChange ? { password: '' } : {}),
-      }));
+      setCreateForm((prev) => {
+        const next: EmailCreateFormState = {
+          ...prev,
+          [key]: value,
+          // Changing IMAP host/port/TLS clears any previously typed secret so it cannot be forwarded.
+          ...(isTargetChange ? { password: '' } : {}),
+        };
+        // Auto-match 163/126 host only while password is empty so no typed secret can be redirected.
+        if (key === 'emailAddress' && prev.presetId === '163' && !prev.password) {
+          const lower = String(value).trim().toLowerCase();
+          if (lower.endsWith('@126.com') && prev.imapHost === 'imap.163.com') {
+            next.imapHost = 'imap.126.com';
+          } else if (lower.endsWith('@163.com') && prev.imapHost === 'imap.126.com') {
+            next.imapHost = 'imap.163.com';
+          }
+        }
+        return next;
+      });
     },
     [abortActiveProbe],
   );
 
   const applyPreset = useCallback(
-    (preset: { imapHost: string; imapPort: number; tlsMode: EmailTlsMode }) => {
+    (preset: {
+      id?: EmailProviderPresetId;
+      imapHost: string;
+      imapPort: number;
+      tlsMode: EmailTlsMode;
+    }) => {
       abortActiveProbe();
       setError(null);
       setNotice(null);
       setCreateForm((prev) => ({
         ...prev,
+        presetId: preset.id ?? prev.presetId,
         imapHost: preset.imapHost,
         imapPort: preset.imapPort,
         tlsMode: preset.tlsMode,
@@ -177,18 +198,40 @@ export function useEmailConnector() {
     [abortActiveProbe],
   );
 
-  const cancelAddAnother = useCallback(() => {
-    abortActiveProbe();
-    setCreateForm(DEFAULT_CREATE);
-    setProbedFolders(null);
-    setSelectedCreateFolders([]);
-    setAddingAnother(false);
-    setError(null);
-    setNotice(null);
-  }, [abortActiveProbe]);
+  const resetCreateFlow = useCallback(
+    (preset?: {
+      id: EmailProviderPresetId;
+      imapHost: string;
+      imapPort: number;
+      tlsMode: EmailTlsMode;
+    }) => {
+      abortActiveProbe();
+      setCreateForm(
+        preset
+          ? {
+              ...DEFAULT_CREATE,
+              presetId: preset.id,
+              imapHost: preset.imapHost,
+              imapPort: preset.imapPort,
+              tlsMode: preset.tlsMode,
+            }
+          : DEFAULT_CREATE,
+      );
+      setProbedFolders(null);
+      setSelectedCreateFolders([]);
+      setError(null);
+      setNotice(null);
+    },
+    [abortActiveProbe],
+  );
 
-  const probeNew = useCallback(async () => {
-    if (!ownerId) return;
+  const cancelAddAnother = useCallback(() => {
+    resetCreateFlow();
+    setAddingAnother(false);
+  }, [resetCreateFlow]);
+
+  const probeNew = useCallback(async (): Promise<boolean> => {
+    if (!ownerId) return false;
     abortActiveProbe();
     const controller = new AbortController();
     probeAbortRef.current = controller;
@@ -208,22 +251,22 @@ export function useEmailConnector() {
         csrf,
         controller.signal,
       );
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) return false;
       setProbedFolders(folders);
       const selectable = folders.filter((f) => f.selectable);
       const defaultInbox = selectable.find((f) => f.name.toUpperCase() === 'INBOX');
       setSelectedCreateFolders(
         defaultInbox ? [defaultInbox.name] : selectable[0] ? [selectable[0].name] : [],
       );
-      setNotice(
-        `连接探测成功，已发现 ${selectable.length} 个可只读打开的文件夹。请确认允许读取的范围。`,
-      );
+      setNotice(`验证成功，已发现 ${selectable.length} 个可只读打开的文件夹。请确认读取范围。`);
+      return true;
     } catch (err) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) return false;
       handleSessionResetIfNeeded(err);
       setProbedFolders(null);
       setSelectedCreateFolders([]);
-      setError(emailConnectorError(err, '连接探测失败，请检查配置后重试。'));
+      setError(emailConnectorError(err, '连接验证失败，请检查邮箱地址与授权码后重试。'));
+      return false;
     } finally {
       if (probeAbortRef.current === controller) {
         probeAbortRef.current = null;
@@ -240,11 +283,11 @@ export function useEmailConnector() {
     );
   }, []);
 
-  const saveNew = useCallback(async () => {
-    if (!ownerId || !probedFolders) return;
+  const saveNew = useCallback(async (): Promise<EmailConnectionView | null> => {
+    if (!ownerId || !probedFolders) return null;
     if (!selectedCreateFolders.length) {
       setError('请至少勾选一个允许读取的文件夹。');
-      return;
+      return null;
     }
     setPending('save');
     setError(null);
@@ -275,9 +318,11 @@ export function useEmailConnector() {
       setSelectedCreateFolders([]);
       setAddingAnother(false);
       setNotice('个人邮箱只读连接与文件夹范围已保存。');
+      return created;
     } catch (err) {
       handleSessionResetIfNeeded(err);
       setError(emailConnectorError(err, '保存个人邮箱连接失败。'));
+      return null;
     } finally {
       setPending(null);
     }
@@ -491,6 +536,7 @@ export function useEmailConnector() {
     addingAnother,
     setAddingAnother,
     cancelAddAnother,
+    resetCreateFlow,
     editing,
     setEditing,
     cancelEdit,

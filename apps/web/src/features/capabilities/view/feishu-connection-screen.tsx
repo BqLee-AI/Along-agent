@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Image from 'next/image';
-import { LoaderCircle, Unlink2 } from 'lucide-react';
+import { Check, LoaderCircle, Plus, Unlink2 } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { ConnectionAction, ConnectionCard, DisconnectConfirmation } from './connection-card';
 import WorkspaceLink from '@/shell/view/workspace-link';
@@ -15,7 +15,7 @@ import {
 import { PageHeading } from '@/shared/ui/page';
 import { OfficeLearningPanel } from '@/features/office-learning/view/office-learning-panel';
 
-export function FeishuBotConnection() {
+export function FeishuBotConnection({ layout = 'row' }: { layout?: 'row' | 'tile' }) {
   const [bot, setBot] = useState<FeishuBotStatus>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -58,6 +58,156 @@ export function FeishuBotConnection() {
     } finally {
       setBusy(false);
     }
+  }
+
+  const expandedTile =
+    layout === 'tile' &&
+    Boolean(
+      bot?.state === 'waiting' ||
+      bot?.state === 'preparing' ||
+      bot?.state === 'other_session' ||
+      confirmDisconnect ||
+      error,
+    );
+
+  if (layout === 'tile') {
+    const connected = bot?.state === 'connected';
+    const tileSubtitle =
+      bot?.state === 'connected'
+        ? `已连接 · ${bot.name}`
+        : bot?.state === 'waiting'
+          ? '请在飞书扫码并选择机器人'
+          : bot?.state === 'preparing'
+            ? '正在生成二维码…'
+            : '扫码接入飞书机器人协作';
+
+    return (
+      <section
+        aria-label="飞书机器人"
+        className={`flex flex-col gap-3 rounded-2xl border border-separator bg-surface px-4 py-3.5 transition-colors hover:border-border ${
+          expandedTile ? 'col-span-full' : ''
+        }`}
+      >
+        <div className="flex items-center gap-3">
+          <span className="grid size-11 shrink-0 place-items-center overflow-hidden rounded-xl border border-separator/70 bg-surface [&_img]:size-9">
+            <Image src="/feishu.png" alt="" width={36} height={36} unoptimized />
+          </span>
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <h3 className="type-title-sm truncate text-foreground">飞书机器人</h3>
+            <p className="type-body-sm truncate text-muted-foreground">{tileSubtitle}</p>
+          </div>
+          <div className="shrink-0">
+            {connected ? (
+              <div className="flex items-center gap-1.5">
+                <span
+                  aria-label="飞书机器人已连接"
+                  className="grid size-9 place-items-center rounded-full bg-(--along-selection) text-brand-ink"
+                >
+                  <Check className="size-4" strokeWidth={2.4} aria-hidden="true" />
+                </span>
+                <ConnectionAction
+                  icon={Unlink2}
+                  label="断开飞书机器人"
+                  destructive
+                  disabled={busy || confirmDisconnect}
+                  onClick={() => setConfirmDisconnect(true)}
+                />
+              </div>
+            ) : bot?.state === 'idle' || bot?.state === 'failed' ? (
+              <button
+                type="button"
+                aria-label="连接飞书"
+                disabled={busy}
+                onClick={() => void act('scan')}
+                className="along-control grid size-9 place-items-center rounded-full bg-muted text-foreground hover:bg-secondary focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40"
+              >
+                <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" />
+              </button>
+            ) : !bot && !error ? (
+              <span className="grid size-9 place-items-center text-muted-foreground">
+                <LoaderCircle className="along-spinner size-4" aria-hidden="true" />
+              </span>
+            ) : null}
+          </div>
+        </div>
+
+        <div role="status" className="type-body-sm text-muted-foreground empty:hidden">
+          {busy && <p className="sr-only">正在处理连接请求…</p>}
+          {bot?.state === 'connected' && (
+            <p className="sr-only">已连接飞书机器人「{bot.name}」。</p>
+          )}
+          {bot?.state === 'failed' && <p className="along-feedback">扫码未完成，请重试。</p>}
+          {bot?.state === 'other_session' && <p>另一个会话正在扫码。</p>}
+          {error && <p className="along-feedback">{error}</p>}
+        </div>
+
+        {bot?.state === 'waiting' && (
+          <div className="along-reveal flex flex-wrap items-center gap-4 border-t border-separator pt-3">
+            {/* Locally generated PNG for the current sign-in session; never fetched from a third party. */}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={bot.scan.qr}
+              alt="连接飞书机器人二维码"
+              width={160}
+              height={160}
+              className="rounded-xl border border-separator bg-white p-2"
+            />
+            <div className="space-y-2">
+              <p className="type-body-sm text-foreground">请用飞书扫描二维码并选择机器人。</p>
+              <a
+                className="inline-block text-xs font-medium text-brand-ink underline underline-offset-4"
+                href={bot.scan.url}
+                target="_blank"
+                rel="noreferrer"
+              >
+                在飞书打开确认页
+              </a>
+            </div>
+          </div>
+        )}
+
+        {bot?.state === 'connected' && confirmDisconnect && (
+          <DisconnectConfirmation
+            label="确认断开"
+            busy={busy}
+            onConfirm={() => void act('disconnect')}
+            onCancel={() => setConfirmDisconnect(false)}
+          >
+            断开与「{bot.name}」的连接？
+          </DisconnectConfirmation>
+        )}
+
+        {(bot && bot.state !== 'idle' && bot.state !== 'connected') || error ? (
+          <div className="flex flex-wrap gap-2">
+            {bot && bot.state !== 'idle' && bot.state !== 'connected' && (
+              <Button
+                type="button"
+                variant="glass"
+                size="sm"
+                disabled={busy}
+                onClick={() => void act('cancel')}
+              >
+                {bot.state === 'other_session' ? '取消旧扫码' : '取消扫码'}
+              </Button>
+            )}
+            {error && (
+              <Button
+                type="button"
+                variant="glass"
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  setError('');
+                  setRevision((n) => n + 1);
+                }}
+              >
+                重新检查
+              </Button>
+            )}
+          </div>
+        ) : null}
+      </section>
+    );
   }
 
   return (
