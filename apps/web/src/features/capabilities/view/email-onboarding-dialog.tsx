@@ -34,7 +34,7 @@ import { EmailProviderIcon } from './email-provider-icon';
 type OnboardingStep = 'intro' | 'credentials' | 'scope' | 'done';
 
 const softInput =
-  'h-12 w-full rounded-2xl border border-transparent bg-muted px-4 text-sm text-foreground placeholder:text-muted-foreground transition-colors focus-visible:border-foreground/30 focus-visible:bg-surface focus-visible:outline-none disabled:opacity-50';
+  'h-12 w-full rounded-2xl border border-transparent bg-muted px-4 text-sm text-foreground placeholder:text-muted-foreground transition-colors focus-visible:border-ring focus-visible:bg-surface focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50';
 
 const primaryPill =
   'along-primary-action min-h-11! h-11! w-full rounded-full! type-label-md justify-center';
@@ -252,20 +252,18 @@ export function EmailOnboardingDialog({
 
         {step === 'credentials' && (
           <div className="space-y-5">
-            <div className="relative flex items-center justify-center">
-              <button
-                type="button"
-                aria-label="返回上一步"
-                disabled={busy}
-                onClick={() => setStep('intro')}
-                className="along-control absolute left-0 grid size-9 place-items-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40"
-              >
-                <ArrowLeft className="size-4" aria-hidden="true" />
-              </button>
-              <Dialog.Title className="type-title-lg px-10 text-center">
-                连接 {preset.label}
-              </Dialog.Title>
-            </div>
+            <button
+              type="button"
+              aria-label="返回上一步"
+              disabled={busy}
+              onClick={() => setStep('intro')}
+              className="along-control absolute top-3 left-3 grid size-8 place-items-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40"
+            >
+              <ArrowLeft className="size-4" aria-hidden="true" />
+            </button>
+            <Dialog.Title className="type-title-lg px-8 text-center">
+              连接 {preset.label}
+            </Dialog.Title>
 
             {showProviderSwitcher && (
               <div
@@ -526,18 +524,16 @@ export function EmailOnboardingDialog({
 
         {step === 'scope' && (
           <div className="space-y-5">
-            <div className="relative flex items-center justify-center">
-              <button
-                type="button"
-                aria-label="返回修改凭据"
-                disabled={busy}
-                onClick={() => setStep('credentials')}
-                className="along-control absolute left-0 grid size-9 place-items-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40"
-              >
-                <ArrowLeft className="size-4" aria-hidden="true" />
-              </button>
-              <Dialog.Title className="type-title-lg px-10 text-center">确认只读范围</Dialog.Title>
-            </div>
+            <button
+              type="button"
+              aria-label="返回修改凭据"
+              disabled={busy}
+              onClick={() => setStep('credentials')}
+              className="along-control absolute top-3 left-3 grid size-8 place-items-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40"
+            >
+              <ArrowLeft className="size-4" aria-hidden="true" />
+            </button>
+            <Dialog.Title className="type-title-lg px-8 text-center">确认只读范围</Dialog.Title>
 
             <p className="type-body-sm text-center text-muted-foreground">
               仅读取你勾选的文件夹，其余文件夹绝不会被扫描；后续随时可收窄或断开。

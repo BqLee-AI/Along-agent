@@ -691,6 +691,9 @@ a.along-workspace-card:hover {
 [data-testid='bot-settings-panel'] {
   background-color: var(--popover) !important;
 }
+[data-testid='email-onboarding-dialog'] {
+  background-color: var(--surface) !important;
+}
 /* 工作台自己管理滚动。弹层解除滚动锁定的瞬间，文档会短暂出现滚动条，把整个页面挤窄 8px 再弹回，所以这里固定为不滚动。 */
 :root:has([data-testid='workspace-shell']),
 :root:has([data-testid='workspace-shell']) body {
