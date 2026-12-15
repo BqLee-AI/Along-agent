@@ -195,14 +195,19 @@ export class RunDriver {
     }
   }
 
-  async release(owner: RunOwnership): Promise<void> {
+  async release(
+    owner: RunOwnership,
+    options: { notifyOnlyIfCapacityBlocked?: boolean } = {},
+  ): Promise<void> {
     if (!this.owners.delete(owner)) return;
     try {
       await owner.close();
     } finally {
       this.slots--;
+      const shouldNotify =
+        !this.stopping && (!options.notifyOnlyIfCapacityBlocked || this.capacityBlocked);
       this.capacityBlocked = false;
-      this.notifySlotReleased();
+      if (shouldNotify) this.notifySlotReleased();
     }
   }
 
@@ -352,6 +357,7 @@ export class RunDriver {
     // Advance boundedly across full 32-row pages within a single sweep; if the page
     // budget is reached before wrapping, schedule a brief continuation instead of
     // waiting another full 5s interval so orphan recovery stays inside 6–8s.
+    let shouldContinue = false;
     try {
       for (let page = 0; page < this.orphanScanMaxPages && !this.stopping; page++) {
         const candidates = await this.ownershipPool.query<{
@@ -425,12 +431,14 @@ export class RunDriver {
           }
         }
         if (!hasMorePages) break;
+        if (page === this.orphanScanMaxPages - 1) shouldContinue = true;
       }
     } catch {
-      // Database outages leave facts untouched; a later scan can retry.
+      shouldContinue = false;
+      // Database outages leave facts untouched; wait for the next normal scan interval.
     } finally {
       this.scanning = false;
-      if (!this.stopping && this.scanAfter !== null && this.scanContinuationTimer === null) {
+      if (!this.stopping && shouldContinue && this.scanContinuationTimer === null) {
         this.scanContinuationTimer = setTimeout(() => {
           this.scanContinuationTimer = null;
           void this.scan();

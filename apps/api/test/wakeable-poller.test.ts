@@ -265,7 +265,8 @@ describe('WakeablePoller and bounded /readyz deadline', () => {
     }
   });
 
-  test('RunDriver orphan scan continues across full-page budget without waiting a full 5s cycle', async () => {
+  test('RunDriver orphan scan continues on healthy page budget exhaustion but backs off on query error', async () => {
+    // Part A: Healthy full page hits orphanScanMaxPages=1 -> continues in 50ms and wraps.
     const cursors: Array<string | null> = [];
     const wrapped = Promise.withResolvers<void>();
     let pageCalls = 0;
@@ -274,7 +275,6 @@ describe('WakeablePoller and bounded /readyz deadline', () => {
         cursors.push(params[0]);
         pageCalls++;
         if (pageCalls === 1) {
-          // Full 32-row page hits orphanScanMaxPages=1 budget.
           return {
             rows: Array.from({ length: 32 }, (_, idx) => ({
               id: `00000000-0000-0000-0000-${String(idx + 1).padStart(12, '0')}`,
@@ -284,13 +284,11 @@ describe('WakeablePoller and bounded /readyz deadline', () => {
           };
         }
         if (pageCalls === 2) {
-          // Continuation pass finishes wrapping and resets cursor to null.
           wrapped.resolve();
           return { rows: [] };
         }
         return { rows: [] };
       },
-      // Simulate every candidate still owned by another host (tryAcquire returns busy).
       connect: async () => ({
         query: async () => ({ rows: [{ acquired: false }] }),
         release: () => undefined,
@@ -314,6 +312,51 @@ describe('WakeablePoller and bounded /readyz deadline', () => {
       expect(cursors).toEqual([null, '00000000-0000-0000-0000-000000000032']);
     } finally {
       await driver.shutdown();
+    }
+
+    // Part B: Page 1 returns 32 rows, page 2 fails with a DB error -> must NOT enter a 50ms retry storm.
+    let errorPassCalls = 0;
+    const secondFailed = Promise.withResolvers<void>();
+    const failingPagePool = {
+      query: async () => {
+        errorPassCalls++;
+        if (errorPassCalls === 1) {
+          return {
+            rows: Array.from({ length: 32 }, (_, idx) => ({
+              id: `00000000-0000-0000-0000-${String(idx + 1).padStart(12, '0')}`,
+              owner_id: 'owner-1',
+              conversation_id: 'conv-1',
+            })),
+          };
+        }
+        secondFailed.resolve();
+        throw new Error('simulated DB outage on page 2');
+      },
+      connect: async () => ({
+        query: async () => ({ rows: [{ acquired: false }] }),
+        release: () => undefined,
+        on: () => undefined,
+        removeListener: () => undefined,
+      }),
+      end: async () => undefined,
+    } as unknown as Pool;
+
+    const failingDriver = new RunDriver(failingPagePool, 4, {
+      orphanScanIntervalMs: 60_000,
+      orphanScanMaxPages: 2,
+    });
+    try {
+      await Promise.race([
+        secondFailed.promise,
+        delay(1_000).then(() => {
+          throw new Error('second page query was not reached');
+        }),
+      ]);
+      await delay(220);
+      // Must NOT spin at 50ms after catching a query error (strictly 2 calls total).
+      expect(errorPassCalls).toBe(2);
+    } finally {
+      await failingDriver.shutdown();
     }
   });
 });

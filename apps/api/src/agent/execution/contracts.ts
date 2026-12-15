@@ -63,7 +63,10 @@ export interface ConversationDeps {
   officeLearning?: OfficeLearning | undefined;
   runDriver?: {
     acquire(runId: string, waitForLock?: boolean): Promise<RunOwnership>;
-    release(owner: RunOwnership): Promise<void>;
+    release(
+      owner: RunOwnership,
+      options?: { notifyOnlyIfCapacityBlocked?: boolean },
+    ): Promise<void>;
     start(deps: ConversationDeps, context: RunContext, continueCompact: ContinueCompact): void;
   };
 }

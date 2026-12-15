@@ -267,6 +267,8 @@ export async function admitDueFollowup(
     started = true;
     return { kind: 'admitted', runId };
   } finally {
-    if (!started) await runDriver.release(ownership);
+    // Only wake local schedulers when releasing an unstarted admission slot if another
+    // caller actually hit capacity; prevents infinite self-wake on repeated admission errors.
+    if (!started) await runDriver.release(ownership, { notifyOnlyIfCapacityBlocked: true });
   }
 }

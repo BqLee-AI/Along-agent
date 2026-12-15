@@ -548,5 +548,118 @@ const timeContext = loadTimeContext('fixture-v1');
         await tinyMain.end();
       }
     }, 30_000);
+
+    test('repeated followup admission transaction failures apply bounded backoff instead of self-waking via slot release', async () => {
+      const driver = createRunDriver(db.pool);
+      const { userId: ownerId } = await seedAdmittedSession(db.pool);
+      const botId = await seedFixtureBot(db.pool, ownerId);
+      const convId = await createFixtureConversation(db.pool, ownerId);
+      const runId = randomUUID();
+      const msgId = randomUUID();
+      await db.pool.query(
+        `INSERT INTO messages(id,owner_id,conversation_id,role,content)
+         VALUES($1,$2,$3,'user','check doc')`,
+        [msgId, ownerId, convId],
+      );
+      await db.pool.query(
+        `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,status,
+          budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id)
+         VALUES($1,$2,$3,'rev-1','chat','done',8,4096,'harness','["workspace_read"]'::jsonb,'{}'::jsonb,$4)`,
+        [runId, ownerId, convId, msgId],
+      );
+      const payloadHash = 'b'.repeat(64);
+      const followupId = (
+        await db.pool.query<{ id: string }>(
+          `INSERT INTO agent_followups(owner_id,conversation_id,bot_id,source_run_id,input_message_id,
+            workspace_id,document_path,condition,workspace_grant,due_at,expires_at,payload_hash,status)
+           VALUES($1,$2,$3,$4,$5,'docs','a.md','done','{}'::jsonb,
+            clock_timestamp() - interval '1 second',clock_timestamp() + interval '5 minutes',$6,'queued')
+           RETURNING id`,
+          [ownerId, convId, botId, runId, msgId, payloadHash],
+        )
+      ).rows[0]!.id;
+      const eventId = (
+        await db.pool.query<{ id: string }>(
+          `INSERT INTO agent_event_inbox(owner_id,conversation_id,source,source_key,payload_hash)
+           VALUES($1,$2,'followup',$3,$4) RETURNING id`,
+          [ownerId, convId, followupId, payloadHash],
+        )
+      ).rows[0]!.id;
+
+      // Inject a DB error inside `ownership.transaction()` right when `admitDueFollowup` tries
+      // to reject or hand off this event — forcing `!started` -> `runDriver.release(ownership)`.
+      await db.pool.query(`
+        CREATE FUNCTION fail_p1b_followup_admission() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'injected p1b admission failure'; END $$;
+        CREATE TRIGGER fail_p1b_followup_admission BEFORE UPDATE ON agent_event_inbox
+        FOR EACH ROW WHEN (OLD.id = '${eventId}')
+        EXECUTE FUNCTION fail_p1b_followup_admission()
+      `);
+
+      const errors: unknown[] = [];
+      const deps = {
+        pool: db.pool,
+        timeContext,
+        runDriver: driver,
+        harness: {
+          maxIterations: 4,
+          maxTokens: 4_000,
+          contextPolicy: createContextPolicy({ model: 'fault-test', completionCap: 256 }),
+        },
+        modelTransport: async () => ({
+          measure: measureSdkContext,
+          model: async function* () {
+            yield {
+              type: 'complete' as const,
+              reply: { message: { content: null, tool_calls: [] }, usage: null },
+            };
+          },
+        }),
+      };
+
+      const poller = startWakeablePoller({
+        name: 'test-admission-backoff',
+        run: () => runFollowupTick(deps, (err) => errors.push(err)),
+        subscribeWake: [(onWake) => driver.onSlotReleased(onWake)],
+        fallbackMs: 15_000,
+        errorRetryMs: 120,
+      });
+      try {
+        // Under continuous admission failure with errorRetryMs=120ms, 300ms must yield ~2-4 ticks
+        // (never a 0ms self-wake storm!).
+        await delay(300);
+        expect(errors.length).toBeGreaterThanOrEqual(2);
+        expect(poller.completedTicks).toBeLessThanOrEqual(5);
+
+        // Remove injected fault: without calling poller.wake(), automatic error retry recovers
+        // and resolves the inbox event (rejected cleanly as invalid_source_authority).
+        await db.pool.query(`
+          DROP TRIGGER IF EXISTS fail_p1b_followup_admission ON agent_event_inbox;
+          DROP FUNCTION IF EXISTS fail_p1b_followup_admission()
+        `);
+        const deadline = Date.now() + 2_000;
+        let resolved = false;
+        while (!resolved && Date.now() < deadline) {
+          const row = (
+            await db.pool.query<{ run_id: string | null; rejected_at: Date | null }>(
+              'SELECT run_id, rejected_at FROM agent_event_inbox WHERE id=$1',
+              [eventId],
+            )
+          ).rows[0];
+          if (row && (row.run_id !== null || row.rejected_at !== null)) resolved = true;
+          else await delay(25);
+        }
+        expect(resolved).toBe(true);
+      } finally {
+        await poller.stop();
+        await db.pool
+          .query(
+            `DROP TRIGGER IF EXISTS fail_p1b_followup_admission ON agent_event_inbox;
+             DROP FUNCTION IF EXISTS fail_p1b_followup_admission()`,
+          )
+          .catch(() => undefined);
+        await driver.shutdown();
+      }
+    }, 30_000);
   },
 );
