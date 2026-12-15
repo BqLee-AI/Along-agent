@@ -345,7 +345,13 @@ export async function createHarnessSession(
       (!initial.snapshot || !initial.compact)
     )
       throw stateConflict('compact control requires a published successor');
-    await guarded(async () => undefined);
+    // Skip redundant empty guarded transactions on hot delta streaming steps:
+    // `emitDelta` and terminal `nextModelStep` each enforce full transactional authority.
+    if (request.type !== 'model_next' && request.type !== 'answer') {
+      await guarded(async () => undefined);
+    } else if (attemptState.stopped || sessionSignal.aborted) {
+      throw stateConflict('harness attempt stopped');
+    }
     if (attemptState.modelStream && request.type === 'finish' && request.outcome !== 'done')
       await modelHandlers.close();
     if (attemptState.modelStream && request.type !== 'model_next' && request.type !== 'answer')
@@ -451,11 +457,12 @@ export async function createHarnessSession(
       attemptState.modelStream.pendingDelta = null;
       return { accepted: true };
     }
-    const { event, privateOutput } = await guarded((client) =>
-      persistAttemptOutput(client, context, () =>
+    const { event, privateOutput } = await guarded(async (client) => {
+      await assertActionAuthority(client);
+      return persistAttemptOutput(client, context, () =>
         appendEvent(client, context, 'message.delta', { ...eventPayload(context), delta }),
-      ),
-    );
+      );
+    });
     await send(event, privateOutput);
     if (attemptState.modelStream) attemptState.modelStream.pendingDelta = null;
     return { accepted: true };
@@ -827,7 +834,8 @@ export async function createHarnessSession(
       if (request.type === 'model_next') return modelHandlers.next(request.model_ref);
       if (request.type === 'context_source') return await readContextSource(request);
       if (request.type === 'measure_context') return await modelHandlers.model(request);
-      if (request.type === 'model') return await modelHandlers.model(request, request.request_ref);
+      if (request.type === 'model')
+        return await modelHandlers.model(request, request.request_ref, { rawFrames: true });
       if (request.type === 'reserve') return await toolHandlers.reserve(request);
       if (request.type === 'invoke') return await toolHandlers.invoke(request);
       if (request.type === 'snapshot') return await writeSnapshot(request.context);

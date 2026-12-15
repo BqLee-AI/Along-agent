@@ -2,42 +2,45 @@ import type { Pool } from 'pg';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { withTransaction } from '../../../db/transaction.js';
 import { forbidden } from '../../../platform/errors.js';
-import { isActiveOwner, lockViewerAccess, type ViewerAuthKind } from '../../identity/public.js';
 import {
-  privateDisclosureAccess,
-  releasePrivateDisclosure,
+  isActiveOwner,
+  lockViewerAccess,
+  readViewerAccess,
+  type ViewerAuthKind,
+} from '../../identity/public.js';
+import {
+  evaluateLockedPrivateDisclosure,
+  hasPendingAccountMemoryDisclosures,
+  lockPendingPrivateDisclosures,
+  releasePrivateDisclosures,
   verifyAccountMemoryDisclosure,
 } from './private-disclosure.js';
 
-// The sender holds the same user lock that serializes account deactivation
-// until the writer has handed off the event. Already handed-off bytes cannot
-// be recalled; a deactivation that commits first prevents new disclosure.
-export async function writeAuthorizedEvent(
+/**
+ * Authorize and hand off a bounded batch of persisted events for a single Run
+ * within one database transaction. The user/session locks serialize delivery
+ * with revocation, natural expiry (`expires_at`), and deactivation; private
+ * disclosure markers are released ONLY for events actually handed off.
+ */
+export async function writeAuthorizedBatch(
   pool: Pool,
   ownerId: string,
-  write: (event: ThreadEvent) => Promise<boolean>,
-  event: ThreadEvent,
+  writeBatch: (events: readonly ThreadEvent[]) => Promise<boolean>,
+  events: readonly ThreadEvent[],
   sessionId?: string | null,
   extensionTokenId?: string | null,
   authKind?: ViewerAuthKind,
 ): Promise<boolean> {
-  // A reconnect can deliver an answer long after generation. Check its actual
-  // source outside the handoff transaction. A concurrent handoff may remove
-  // the ledger row, so the transaction also decides whether this was public.
+  if (events.length === 0) return true;
+  const runId = events[0]!.payload.run_id;
+  const seqs = events.map((event) => event.seq);
+
+  // Live source verification runs outside the local handoff transaction.
   let memoryVerified = false;
-  if (
-    sessionId &&
-    (
-      await pool.query(
-        `SELECT 1 FROM feishu_pending_disclosures p
-         JOIN agent_runs r ON r.id=p.run_id
-         WHERE p.run_id=$1 AND p.event_seq=$2 AND r.owner_id=$3 AND p.source_kind='account_memory'`,
-        [event.payload.run_id, event.seq, ownerId],
-      )
-    ).rowCount
-  ) {
-    memoryVerified = await verifyAccountMemoryDisclosure(pool, ownerId, event.payload.run_id);
+  if (sessionId && (await hasPendingAccountMemoryDisclosures(pool, ownerId, runId, seqs))) {
+    memoryVerified = await verifyAccountMemoryDisclosure(pool, ownerId, runId);
   }
+
   return withTransaction(pool, async (client) => {
     if (sessionId === undefined && extensionTokenId === undefined && authKind === undefined) {
       if (!(await isActiveOwner(client, ownerId, { lock: 'share' })))
@@ -47,10 +50,63 @@ export async function writeAuthorizedEvent(
     ) {
       throw forbidden('session authorization revoked');
     }
-    const access = await privateDisclosureAccess(client, ownerId, sessionId, event, memoryVerified);
-    if (access === 'withhold') return true;
-    const open = await write(event);
-    if (open && access === 'allowed') await releasePrivateDisclosure(client, event);
+
+    const pendingMap = await lockPendingPrivateDisclosures(client, ownerId, runId, seqs);
+    const memo: { accountMemory?: boolean; feishuDocx?: boolean } = {};
+    const deliverable: ThreadEvent[] = [];
+    const toRelease: number[] = [];
+
+    for (const event of events) {
+      const access = await evaluateLockedPrivateDisclosure(
+        client,
+        ownerId,
+        sessionId,
+        runId,
+        pendingMap.get(event.seq),
+        memoryVerified,
+        memo,
+      );
+      if (access === 'withhold') continue;
+      deliverable.push(event);
+      if (access === 'allowed') toRelease.push(event.seq);
+    }
+
+    if (deliverable.length === 0) return true;
+    // Re-check session natural expiry against PG clock_timestamp() right before synchronous
+    // handoff; waiting on FOR UPDATE OF p or source checks does not freeze wall clock time.
+    if (
+      sessionId &&
+      !extensionTokenId &&
+      !(await readViewerAccess(client, ownerId, sessionId, extensionTokenId, authKind))
+    ) {
+      throw forbidden('session authorization expired');
+    }
+    const open = await writeBatch(deliverable);
+    // Release private disclosure markers strictly for events whose synchronous handoff succeeded.
+    if (open && toRelease.length > 0) {
+      await releasePrivateDisclosures(client, runId, toRelease);
+    }
     return open;
   });
+}
+
+// Single-event convenience wrapper preserving the existing signature for callers and tests.
+export async function writeAuthorizedEvent(
+  pool: Pool,
+  ownerId: string,
+  write: (event: ThreadEvent) => Promise<boolean>,
+  event: ThreadEvent,
+  sessionId?: string | null,
+  extensionTokenId?: string | null,
+  authKind?: ViewerAuthKind,
+): Promise<boolean> {
+  return writeAuthorizedBatch(
+    pool,
+    ownerId,
+    (batch) => write(batch[0]!),
+    [event],
+    sessionId,
+    extensionTokenId,
+    authKind,
+  );
 }

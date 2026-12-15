@@ -5,6 +5,7 @@ import {
   type ExtensionTokenCreated,
   type ExtensionTokenView,
 } from '@along/contracts';
+import { notifyAuthRevoked } from '../../../db/signal-hub.js';
 import { withTransaction } from '../../../db/transaction.js';
 import {
   ApplicationError,
@@ -147,6 +148,7 @@ export async function revokeBrowserExtensionToken(
     );
     const row = rows[0];
     if (!row) throw notFound('extension token not found');
+    await notifyAuthRevoked(client, { ownerId: actor.ownerId, extensionTokenId: row.id });
     return { revoked: true as const, item: toView(row) };
   });
 }

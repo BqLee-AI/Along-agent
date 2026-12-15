@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { ZodError } from 'zod';
 import type { PoolClient } from 'pg';
 import { assertWritableHistory } from '../../db/legacy-history.js';
+import { notifyRunCancelled } from '../../db/signal-hub.js';
 import {
   ApplicationError,
   forbidden,
@@ -311,6 +312,7 @@ export async function cancelConversationRun(
             reason,
           },
         );
+        await notifyRunCancelled(client, runId);
         if (terminal.protocol_version === 'v2' && terminal.type === 'thread.cancelled')
           locked.run.goal_result = terminal.payload.goal_result;
         locked.run.status = 'cancelled';

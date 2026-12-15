@@ -2,10 +2,10 @@ import { permitsMemoryContextTool } from './memory-tool-scope.js';
 import { hasPendingPauseWithinTransaction } from '../../../features/conversations/public.js';
 import {
   HarnessContextMeasurementSchema,
-  HarnessModelStepSchema,
   type HarnessContextMeasurement,
   type HarnessModelStep,
 } from '@along/contracts';
+import { ModelDeltaBatcher } from './delta-batch.js';
 import { ApplicationError, forbidden, stateConflict } from '../../../platform/errors.js';
 import { resolveRunSelection } from '../../../features/model-providers/public.js';
 import {
@@ -51,7 +51,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     const current = attemptState.modelStream;
     attemptState.modelStream = null;
     // The pending next() owns any transport error; cleanup must not replace it.
-    const closing = current?.iterator.return().catch(() => undefined);
+    const closing = current?.batcher.close().catch(() => undefined);
     if (context.ownership && sessionSignal.aborted) void closing;
     else await closing;
   }
@@ -59,19 +59,19 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     const current = attemptState.modelStream;
     if (!current || current.pendingDelta !== null || current.pulling)
       throw stateConflict('model continuation requires an acknowledged previous delta');
+    if (attemptState.stopped || sessionSignal.aborted)
+      throw stateConflict('harness attempt stopped');
     current.pulling = true;
     try {
-      await guarded(assertActionAuthority);
-      const next = await current.iterator.next();
-      if (next.done)
-        throw new ApplicationError(502, 'HARNESS_PROTOCOL_ERROR', 'model ended without completion');
-      const parsed = HarnessModelStepSchema.safeParse(next.value);
-      if (!parsed.success)
-        throw new ApplicationError(502, 'HARNESS_PROTOCOL_ERROR', 'model step rejected');
-      const step = parsed.data;
-      await guarded(assertActionAuthority);
-      if (step.type === 'delta') current.pendingDelta = step.delta;
-      else {
+      const step = await current.batcher.next(modelSignal);
+      if (attemptState.stopped || sessionSignal.aborted)
+        throw stateConflict('harness attempt stopped');
+      if (step.type === 'delta') {
+        // Authority and private-output checks for delta batches run once in emitDelta's
+        // guarded transaction instead of multiplying per-chunk DB round-trips.
+        current.pendingDelta = step.delta;
+      } else {
+        await guarded(assertActionAuthority);
         if (step.type === 'complete') {
           attemptState.latestModelMessage =
             step.reply.message.tool_calls.length <= 1 ? step.reply.message : null;
@@ -89,7 +89,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         )
           throw new ApplicationError(502, 'HARNESS_PROTOCOL_ERROR', 'model usage overflow');
         attemptState.modelStream = null;
-        await current.iterator.return();
+        await current.batcher.close();
       }
       return step;
     } catch (error) {
@@ -104,11 +104,16 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       throw stateConflict('model continuation reference conflict');
     return nextModelStep();
   }
-  function model(request: ModelInput, modelRef: string): Promise<ModelStartReply>;
+  function model(
+    request: ModelInput,
+    modelRef: string,
+    options?: { rawFrames?: boolean },
+  ): Promise<ModelStartReply>;
   function model(request: MeasureInput): Promise<HarnessContextMeasurement>;
   async function model(
     request: ModelInput | MeasureInput,
     modelRef?: string,
+    options?: { rawFrames?: boolean },
   ): Promise<ModelStartReply | HarnessContextMeasurement> {
     attemptState.measuredForCompact = false;
     if (
@@ -328,11 +333,24 @@ export function createModelHandlers(environment: AttemptEnvironment) {
           : undefined;
       // Establish the model reservation under the same attempt → Run
       // locks used by pause registration, before invoking the transport.
+      // - Production runs (`session.operations.startModel`) use bounded delta batching
+      //   (100ms / 2 KiB / <=4000 UTF-16 units); legacy Feishu Docx runs disable cross-chunk
+      //   coalescing (`windowMs: 0`) to preserve per-chunk revocation boundaries.
+      // - Fixture-only raw frame calls (`session.handleRequest`) preserve 1:1 protocol frames
+      //   up to the 4000 UTF-16 code unit frame contract.
+      const batchOptions = options?.rawFrames
+        ? { windowMs: 0, maxUtf8Bytes: Number.MAX_SAFE_INTEGER }
+        : context.feishuDocx
+          ? { windowMs: 0 }
+          : undefined;
       attemptState.modelStream = {
         ref: modelRef!,
-        iterator: transport
-          .model({ ...effective, type: 'model' }, permittedTools, modelSignal, authorizeDispatch)
-          [Symbol.asyncIterator](),
+        batcher: new ModelDeltaBatcher(
+          transport
+            .model({ ...effective, type: 'model' }, permittedTools, modelSignal, authorizeDispatch)
+            [Symbol.asyncIterator](),
+          batchOptions,
+        ),
         pendingDelta: null,
         pulling: false,
       };

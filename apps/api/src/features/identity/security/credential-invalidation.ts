@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { notifyAuthRevoked } from '../../../db/signal-hub.js';
 
 /** `condition` is a trusted SQL fragment built by identity code, never from input. */
 export async function revokeChallenges(client: PoolClient, condition: string, args: unknown[]) {
@@ -18,6 +19,7 @@ export async function revokeUserExtensionTokens(client: PoolClient, userId: stri
     'UPDATE browser_extension_tokens SET revoked_at=COALESCE(revoked_at,clock_timestamp()) WHERE owner_id=$1 AND revoked_at IS NULL',
     [userId],
   );
+  await notifyAuthRevoked(client, { ownerId: userId, allExtensionTokens: true });
 }
 
 /** Revoke this user's sessions, optionally keeping the current session. Global revocation also voids extension tokens. */
@@ -33,6 +35,10 @@ export async function revokeUserSessions(
   if (!keepSessionId) {
     await revokeUserExtensionTokens(client, userId);
   }
+  await notifyAuthRevoked(client, {
+    ownerId: userId,
+    ...(keepSessionId ? { keepSessionId } : {}),
+  });
 }
 
 /** Credential change: bump revision, void pending challenges, revoke every session. */

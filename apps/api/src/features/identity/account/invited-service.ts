@@ -1,5 +1,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import { notifyAuthRevoked } from '../../../db/signal-hub.js';
+import { commitTransaction, discardAfterCommit } from '../../../db/transaction.js';
 import { z } from 'zod';
 import {
   authContactRequestSchema,
@@ -241,10 +243,11 @@ export function createInvitedAccountService(
       client = await pool.connect();
       await client.query('BEGIN');
       const result = await work(client);
-      await client.query('COMMIT');
+      await commitTransaction(client);
       return result;
     } catch (error) {
       if (client) {
+        discardAfterCommit(client);
         try {
           await client.query('ROLLBACK');
         } catch {
@@ -254,6 +257,7 @@ export function createInvitedAccountService(
       if (error instanceof ApplicationError) throw error;
       throw notReady('account dependency unavailable; inspect current state before retrying');
     } finally {
+      if (client) discardAfterCommit(client);
       client?.release();
     }
   }
@@ -1256,6 +1260,7 @@ export function createInvitedAccountService(
           [sessionId, actor.ownerId],
         );
         if (!result.rowCount) throw notFound();
+        await notifyAuthRevoked(client, { ownerId: actor.ownerId, sessionId });
       });
       const signedOut = sessionId === actor.sessionId;
       return { signed_out: signedOut, cookies: signedOut ? await clearCookies(headers) : [] };
