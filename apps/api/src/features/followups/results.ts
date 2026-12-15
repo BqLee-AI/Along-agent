@@ -1,5 +1,6 @@
 import { workspaceGrantSchema, type WorkspaceGrant } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
+import { notifyWakeTopic } from '../../db/signal-hub.js';
 import { withTransaction } from '../../db/transaction.js';
 import { ApplicationError, stateConflict } from '../../platform/errors.js';
 import { botScopeAllows, lockRunBotScope, type BotScope } from '../bots/public.js';
@@ -73,6 +74,7 @@ export async function recordFollowupOutcome(
   );
   if (inserted.rowCount !== 1)
     throw stateConflict('followup outcome no longer has a valid handoff');
+  await notifyWakeTopic(client, 'followups');
 }
 
 /** Runs that stop without finishing the structured goal still leave a durable result. */

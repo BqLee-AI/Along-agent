@@ -160,7 +160,7 @@ maybe('server-owned approval resume across processes', () => {
         writable_paths: ['brief.txt'],
       },
     ]);
-    const driver = createRunDriver(database.pool);
+    const driver = createRunDriver(database.pool, { orphanScanIntervalMs: 500 });
     const deps = {
       pool: database.pool,
       timeContext: loadTimeContext('fixture-v1'),
@@ -277,7 +277,7 @@ maybe('server-owned approval resume across processes', () => {
           owner_id: process.env.RACE_OWNER, root: process.env.RACE_ROOT,
           readable_paths: ['brief.txt'], writable_paths: ['brief.txt'] }]);
         const pool = new Pool({ connectionString: process.env.RACE_DATABASE });
-        const driver = createRunDriver(pool);
+        const driver = createRunDriver(pool, { orphanScanIntervalMs: 500 });
         const deps = { pool, runDriver: driver, timeContext: loadTimeContext('fixture-v1'),
           harness: {
             maxIterations: 8, maxTokens: 8000,

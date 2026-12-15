@@ -164,7 +164,7 @@ import {
       randomUUID(),
       { idempotency_key: randomUUID() },
     );
-    const driver = createRunDriver(database.pool);
+    const driver = createRunDriver(database.pool, { orphanScanIntervalMs: 500 });
     try {
       await Promise.all([waitForFailure(interrupted.runId), waitForFailure(published.runId)]);
       const first = (
@@ -292,7 +292,7 @@ import {
     } finally {
       client.release();
     }
-    const driver = createRunDriver(database.pool);
+    const driver = createRunDriver(database.pool, { orphanScanIntervalMs: 500 });
     try {
       const deadline = Date.now() + 12000;
       while ((await status(f.runId)) === 'running' && Date.now() < deadline) await delay(50);

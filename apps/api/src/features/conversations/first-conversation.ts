@@ -1,4 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
+import { notifyWakeTopic } from '../../db/signal-hub.js';
+import { withTransaction } from '../../db/transaction.js';
 import { activeOwnerIds } from '../identity/public.js';
 
 export type OpeningAddress = { ownerId: string; conversationId: string };
@@ -27,12 +29,36 @@ export async function claimBotOpenings(
 }
 
 export async function releaseBotOpening(pool: Pool, claim: OpeningClaim, retryDelay: number) {
-  await pool.query(
-    `UPDATE bot_openings SET claim_id=NULL,
-       available_at=clock_timestamp()+($3::integer * interval '1 second')
-     WHERE conversation_id=$1 AND claim_id=$2`,
-    [claim.conversationId, claim.claimId, retryDelay],
+  await withTransaction(pool, async (client) => {
+    const updated = await client.query(
+      `UPDATE bot_openings SET claim_id=NULL,
+         available_at=clock_timestamp()+($3::integer * interval '1 second')
+       WHERE conversation_id=$1 AND claim_id=$2`,
+      [claim.conversationId, claim.claimId, retryDelay],
+    );
+    // Notify on any release (including positive retryDelay that shortens a 30s lease)
+    // so remote workers recompute their nearest `available_at` timer instead of sleeping 15s.
+    if (updated.rowCount) {
+      await notifyWakeTopic(client, 'bot_openings');
+    }
+  });
+}
+
+/**
+ * Compute milliseconds until the earliest pending bot_opening `available_at`
+ * (covering both active 30s claim leases and retry backoffs) using PG clock_timestamp().
+ */
+export async function readNextBotOpeningDelayMs(pool: Pool): Promise<number | null> {
+  const { rows } = await pool.query<{ delay_ms: number | null }>(
+    `SELECT EXTRACT(EPOCH FROM (MIN(o.available_at) - clock_timestamp())) * 1000 AS delay_ms
+       FROM bot_openings o
+      WHERE o.owner_id IN (${activeOwnerIds})
+        AND o.message_id IS NULL`,
   );
+  const raw = rows[0]?.delay_ms;
+  if (raw === null || raw === undefined) return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 /** Creates the first thread and its durable opening in the Bot creation transaction. */
@@ -51,6 +77,7 @@ export async function createFirstBotConversation(
        SELECT $1,$2,id,$3,$4 FROM first_thread RETURNING conversation_id`,
     [ownerId, botId, key, hash],
   );
+  await notifyWakeTopic(client, 'bot_openings');
   return rows[0]!.conversation_id;
 }
 

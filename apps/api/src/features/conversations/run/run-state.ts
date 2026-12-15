@@ -5,7 +5,7 @@ import {
   ThreadEventSchema,
   type ThreadEvent,
 } from '@along/stream-protocol';
-import { notifyRunChanged } from '../../../db/signal-hub.js';
+import { notifyRunChanged, notifyWakeTopic } from '../../../db/signal-hub.js';
 import { stateConflict } from '../../../platform/errors.js';
 import { appendCheckpoint } from './checkpoints.js';
 import { finishAttempt } from './repository.js';
@@ -131,5 +131,8 @@ export async function commitTerminalFacts(
       waiting_invocation_id=NULL,waiting_approval_id=NULL,goal_result=$3::jsonb WHERE id=$1`,
     [context.runId, status, goal ? JSON.stringify(goal) : null],
   );
+  // Terminal Run completion can unblock a queued followup in the same conversation
+  // or require followup result reconciliation.
+  await notifyWakeTopic(client, 'followups');
   return event;
 }

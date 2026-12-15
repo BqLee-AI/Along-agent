@@ -1,11 +1,12 @@
 import type { Server } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { createPool } from '../db/pool.js';
-import { closeSignalHub } from '../db/signal-hub.js';
+import { closeSignalHub, getSignalHub } from '../db/signal-hub.js';
 import type { AppDeps } from '../http/contracts.js';
 import { serve } from '../http/server.js';
 import { createRunDriver, type RunDriver } from '../agent/execution/driver/driver.js';
 import { runFollowupTick } from '../worker/followups.js';
+import { startWakeablePoller } from '../worker/wakeable-poller.js';
 import { loadHarnessServices } from './harness-services.js';
 import { createRoutingRuntime } from '../agent/routing/index.js';
 import { processBotOpenings } from '../features/bots/opening.js';
@@ -33,7 +34,6 @@ export interface Application {
 export async function startApplication(): Promise<Application> {
   const role = parseRole(process.env.ROLE);
   const pool = createPool();
-  let readinessPool: ReturnType<typeof createPool> = null;
   let driver: RunDriver | undefined;
   let server: Server | undefined;
   let worker: WorkerLoopHandle | undefined;
@@ -58,7 +58,6 @@ export async function startApplication(): Promise<Application> {
         } finally {
           await closeSignalHub(pool).catch(() => undefined);
           await pool?.end().catch(() => undefined);
-          await readinessPool?.end().catch(() => undefined);
         }
       })();
     }
@@ -90,16 +89,6 @@ export async function startApplication(): Promise<Application> {
       modelTransport: createUserModelTransport,
     };
     if (role === 'api' || role === 'all') {
-      const connectionString = process.env.DATABASE_URL;
-      if (connectionString) {
-        readinessPool = createPool({
-          connectionString,
-          max: 1,
-          connectionTimeoutMillis: 1500,
-          statement_timeout: 1500,
-          query_timeout: 1500,
-        });
-      }
       console.info(
         'Workspace registry:',
         registry.state,
@@ -110,7 +99,6 @@ export async function startApplication(): Promise<Application> {
       );
       const deps: AppDeps = {
         ...runtime,
-        readinessPool,
         officeLearning,
         emailConnector,
         proactiveService,
@@ -142,6 +130,7 @@ export async function startApplication(): Promise<Application> {
         pool,
         timeContext,
         runFollowups: (reportError) => runFollowupTick(runtime, reportError),
+        subscribeFollowupWake: driver ? (onWake) => driver!.onSlotReleased(onWake) : undefined,
       });
       if (pool && officeLearning) {
         let standingExecution: Promise<void> | undefined;
@@ -182,17 +171,19 @@ export async function startApplication(): Promise<Application> {
           await stopPhases();
           await standingExecution;
         };
-        // The first conversation is already visible to its owner. A short queue
-        // interval avoids delaying its opening behind the office discovery clock.
-        stopBotOpenings = startAccountWork(
-          [
-            {
-              name: 'bot-openings',
-              run: () => processBotOpenings(pool, officeLearning, runtime.modelTransport),
-            },
-          ],
-          1_000,
-        );
+        // Event-driven bot openings: wakes immediately on Bot creation / immediate retry
+        // via PG NOTIFY and tracks nearest lease/backoff `available_at` with 15s idle fallback.
+        const botOpeningsPoller = startWakeablePoller({
+          name: 'bot-openings',
+          run: () => processBotOpenings(pool, officeLearning, runtime.modelTransport),
+          signalHub: getSignalHub(pool),
+          topic: 'bot_openings',
+          onError: (error: unknown) =>
+            console.error('[worker] account work failed: bot-openings', {
+              kind: error instanceof Error ? error.name : 'UNKNOWN',
+            }),
+        });
+        stopBotOpenings = () => botOpeningsPoller.stop();
       }
     }
     return { role, stop };

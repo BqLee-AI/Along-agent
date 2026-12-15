@@ -1,6 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { notifyAuthRevoked } from '../../../db/signal-hub.js';
+import { notifyAuthRevoked, notifyOwnerDisabled } from '../../../db/signal-hub.js';
 import { commitTransaction, discardAfterCommit } from '../../../db/transaction.js';
 import { z } from 'zod';
 import {
@@ -289,6 +289,8 @@ export function createInvitedAccountService(
       status,
     ]);
     await invalidateUser(client, userId);
+    // Distinct from ordinary sign-out: owner deactivation interrupts running server-owned Runs.
+    await notifyOwnerDisabled(client, userId);
   }
   async function actorUser(client: PoolClient, actor: Actor, admin = false): Promise<User> {
     if (!actor.sessionId) throw unauthorized();
