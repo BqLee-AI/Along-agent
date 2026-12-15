@@ -86,7 +86,7 @@ Bot 配置字段为 `name`、`introduction`、`role`、`instructions`、`model_s
 - 公开搜索不需要消息字段。`delegation/1` 普通聊天在 Bot 授权和部署配置有效时，模型可提交 `{query}`：1–128 字符的公开搜索词，允许承接用户谈及的主题和必要时间。旧的逐条或本轮原文授权不能开放此能力。附件、显式工作区、技能、新闻简报、卡片和澄清续接不开放搜索；含完整 HTTPS 链接仍走独立的直读路径。
 - 搜索与其他业务工具互斥；重复发送只回放原 Run。可信搜索端点可以聚合多个来源，有可用来源则继续；无可用结果的上游验证、限流或故障返回 `WEB_SEARCH_UNAVAILABLE` 而不是成功空列表。部署缺配置时仍可聊天。详见[网页搜索指南](../../guides/browser-runner.md#按主题搜索网页)。
 - `execution` 可选 `business | harness`，省略时使用确定性业务。`harness` 选择 Bun 进程内的 TypeScript Harness，`mode=chat` 保持独立。缺实际依赖在新写入和 SSE 前返回 `503 HARNESS_UNAVAILABLE`。
-- Web 默认 Agent 对话显式传 `execution:'harness',authorization_revision:'delegation/1'`；提醒快捷入口仍为 business，资料快捷入口传 harness 与显式 `workspace_id`，均保持 legacy。HTTP 省略 execution 的默认值不变。
+- Web 全部对话发送入口（普通对话、提醒快捷入口、资料快捷入口、浏览器任务）统一显式传 `execution:'harness',authorization_revision:'delegation/1'`：提醒快捷入口按 `create_reminder` 能力判定可见性与发送资格，支持普通 `time`/`timezone` 澄清显式关联 `clarification_of_run_id` 及完整 DST 重提；资料快捷入口传 `workspace_ids:[workspaceId]` 并前置拦截与本地文件附件的非法组合，展示受管登记的 `output_directories`。后端 HTTP 仍保留省略 `execution` 默认 `business` 及显式 `business`、legacy `workspace_id`/非委托 `harness`、`v1` SSE 与历史批准只读恢复的兼容接纳合同。
 - `authorization_revision`：可选，唯一值 `delegation/1`；必须显式 `execution:'harness'` 且省略单数 `workspace_id`，否则400。省略按 legacy 合同执行，不能从部署、wire 或历史推断升级。实际工具以该 Run 冻结 allowlist 和资源为准。
 - 严格 elapsed 的有效时区按工具显式提示、同 Run 已接受设置、接纳时冻结时区的顺序选择。有效时区来自本人明确指定时，规则不可用或无法转换须返回时间错误，不能静默换成 UTC；只有默认偏好或无时区且无明确本地要求时可采用真实 UTC 展示。
 - 新 Harness Run 在接纳事务内冻结同 owner、同 conversation 最新63条可见 user/assistant 消息引用并按 `created_at/id` 排序，随后追加本轮完整用户输入一次，总计最多64条。执行和批准恢复按冻结引用读原文，不混入后来消息、其他会话或 system 消息，不把旧 tool_calls 作为待执行动作。该窗口不是永久记忆；完整窗口、工具定义与观察超1MiB时明确失败 `HARNESS_CONTEXT_LIMIT`，不截断当前输入。缺跨轮引用的旧 Run 保持仅原输入的上下文。
