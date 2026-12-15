@@ -14,4 +14,4 @@
 ## 3. 全量验证、CI 门禁与归档
 
 - [x] 3.1 在清理 `apps/api/dist/` 与 `packages/*/dist/` 的干净状态下验证：① `bun run test:unit` 与 `verify --skip typecheck` 的单元步骤无需预编 `dist/` 即可通过；② 从源码启动 API 服务可完成真实工作区 MCP 读取（`workspace_list`/`workspace_read`）；③ `bun run verify`、`bun run depcruise`、`scripts/test/boundaries.test.ts`、`scripts/check-gate-manifest.mjs`、`scripts/check-gates-executable.mjs`、`scripts/scan-copy-claims.mjs` 与 `bunx openspec validate retire-r2b-and-inline-packages --strict` 全绿。
-- [ ] 3.2 全部实现 PR 的 GitHub Linux CI（`checks`、`database`、`runtime`、`history`、`integration`）全绿后，执行 `openspec archive retire-r2b-and-inline-packages`，收口 PR 写 `Closes #314`。
+- [x] 3.2 全部实现 PR 的 GitHub Linux CI（`checks`、`database`、`runtime`、`history`、`integration`）全绿后，执行 `openspec archive retire-r2b-and-inline-packages`，收口 PR 写 `Closes #314`。

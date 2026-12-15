@@ -71,8 +71,7 @@ Along-agent/
     stream-protocol/        # SSE/AG-UI 投影版本化 zod（对照 thread-stream.schema.json）
     time-core/              # 纯函数 normalize（禁时钟、禁 agent-runtime 依赖）
     office-materials/       # API 与 Web 共享的办公材料解析/生成契约
-    scheduler-core/         # [Proposed · #314 拟内联至 apps/api/src/features/tasks/scheduler/policy.ts]
-    notifier-core/          # [Proposed · #314 拟内联至 apps/api/src/features/notifications/policy.ts]
+  # 原 scheduler-core / notifier-core 已按业务所有权内联至 apps/api/src/features/{tasks/scheduler,notifications}/policy.ts（保留 D1 纯度门禁）
   infra/
     docker/                 # 单镜像 Dockerfile
     compose/                # compose 冒烟（见 13）
@@ -100,7 +99,7 @@ Along-agent/
 
 `http/app.ts` 组装 Elysia 功能控制器；`access.ts` 和 `request/` 保持认证、端点识别、CSRF、连接资格与有限 body 解析的顺序。未匹配交给 `routing/fallback-controller.ts`，不执行另一套业务路由。`transport/` 负责 Node socket 与 Web Request/Response 桥接、连接收尾和 SSE 背压；`errors.ts` 映射公共错误。Next.js 继续提供同源代理，JSON 网关通过 Eden 从 API 声明推导类型，SSE 继续使用独立事件协议。
 
-Harness 会话初始化在原 Run 事务内读取续接快照；模型流、暂停许可与终态仍由同一会话协调，不复制其可变状态。（注：#314 Proposed 拟移除默认关闭的 R2-B 冻结路由策略与路由事实校验钩子。）
+Harness 会话初始化在原 Run 事务内读取续接快照；模型流、暂停许可与终态仍由同一会话协调，不复制其可变状态。原默认关闭的 R2-B 只读意图路由已随 #314 退役。
 
 Harness 通过单次执行会话调用模型、工具和持久化。工具资格、领域事实和事务仍由对应能力所有者裁决。
 
@@ -112,11 +111,10 @@ Harness 通过单次执行会话调用模型、工具和持久化。工具资格
 ## 3. 依赖方向（Required，CI 死规矩前身）
 
 ```text
-apps/api ──depends──▶ packages/{contracts, stream-protocol,
-                        scheduler-core, notifier-core, time-core}
+apps/api ──depends──▶ packages/{contracts, stream-protocol, time-core, office-materials}
 TypeScript Harness ──执行会话──▶ ToolGateway / Run 存储接口
-packages/scheduler-core ──depends──▶ packages/{contracts, time-core}  # #314 Proposed 内联后保持同纯度门禁
-packages/notifier-core ──depends──▶ packages/contracts                # #314 Proposed 内联后保持同纯度门禁
+apps/api/src/features/tasks/scheduler/policy.ts ──depends──▶ packages/{contracts, time-core}  # D1 tasks-scheduler-policy-purity
+apps/api/src/features/notifications/policy.ts ──depends──▶ packages/contracts                 # D1 notifications-policy-purity
 packages/time-core ──depends──▶ （零依赖：只用 IANA TZDB 只读数据 + 纯函数）
 packages/contracts ──depends──▶ zod（仅此）
 ```
