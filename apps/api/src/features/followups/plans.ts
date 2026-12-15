@@ -7,6 +7,7 @@ import {
   type WorkspaceGrant,
 } from '@along/contracts';
 import { assertWritableConversation } from '../../db/legacy-history.js';
+import { notifyWakeTopic } from '../../db/signal-hub.js';
 import {
   forbidden,
   isUuid,
@@ -192,7 +193,10 @@ async function registerPlan(
      RETURNING id,due_at AS "dueAt",expires_at AS "expiresAt"`,
     params,
   );
-  if (inserted.rows[0]) return inserted.rows[0];
+  if (inserted.rows[0]) {
+    await notifyWakeTopic(client, 'followups');
+    return inserted.rows[0];
+  }
   const {
     rows: [existing],
   } = await client.query<FollowupRegistration & { payload_hash: string }>(
@@ -285,10 +289,10 @@ export async function cancelFollowup(
   return { ...view, status: 'cancelled', reason: 'cancelled_by_owner' };
 }
 
-export async function enqueueDueFollowups(pool: Pool): Promise<void> {
+export async function enqueueDueFollowups(pool: Pool): Promise<number> {
   // Selection, out-of-window transition and event publication share one PG
   // statement. A failed insert rolls back the plan transition as well.
-  await pool.query(
+  const { rows } = await pool.query<{ advanced_count: number }>(
     `WITH due AS (
        SELECT f.id FROM agent_followups f
        JOIN conversations c ON c.id=f.conversation_id AND c.owner_id=f.owner_id
@@ -300,10 +304,45 @@ export async function enqueueDueFollowups(pool: Pool): Promise<void> {
          WHEN f.expires_at <= clock_timestamp() THEN 'expired' ELSE 'queued' END
        FROM due WHERE f.id=due.id
        RETURNING f.id,f.owner_id,f.conversation_id,f.payload_hash,f.status
+     ), inserted AS (
+       INSERT INTO agent_event_inbox(owner_id,conversation_id,source,source_key,payload_hash)
+       SELECT owner_id,conversation_id,'followup',id::text,payload_hash FROM advanced WHERE status='queued'
      )
-     INSERT INTO agent_event_inbox(owner_id,conversation_id,source,source_key,payload_hash)
-     SELECT owner_id,conversation_id,'followup',id::text,payload_hash FROM advanced WHERE status='queued'`,
+     SELECT count(*)::int AS advanced_count FROM advanced`,
   );
+  return rows[0]?.advanced_count ?? 0;
+}
+
+/**
+ * Compute milliseconds until the earliest upcoming followup due_at or pending
+ * inbox expires_at using PostgreSQL clock_timestamp() to avoid host clock skew.
+ */
+export async function readNextFollowupDelayMs(pool: Pool): Promise<number | null> {
+  const { rows } = await pool.query<{ delay_ms: number | null }>(
+    `SELECT EXTRACT(EPOCH FROM (MIN(next_ts) - clock_timestamp())) * 1000 AS delay_ms
+       FROM (
+         SELECT f.due_at AS next_ts
+           FROM agent_followups f
+           JOIN conversations c ON c.id=f.conversation_id AND c.owner_id=f.owner_id
+           LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
+          WHERE f.status='scheduled' AND h.bot_id IS NULL
+         UNION ALL
+         SELECT f.expires_at AS next_ts
+           FROM agent_event_inbox e
+           JOIN conversations c ON c.id=e.conversation_id AND c.owner_id=e.owner_id
+           LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
+           JOIN agent_followups f ON f.id=CASE WHEN e.source_key ~
+             '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+             THEN e.source_key::uuid END AND f.owner_id=e.owner_id AND f.conversation_id=e.conversation_id
+          WHERE e.source='followup' AND e.run_id IS NULL AND e.rejected_at IS NULL
+            AND h.bot_id IS NULL AND f.status IS DISTINCT FROM 'cancelled'
+            AND f.expires_at > clock_timestamp()
+       ) upcoming`,
+  );
+  const raw = rows[0]?.delay_ms;
+  if (raw === null || raw === undefined) return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 export async function listDueFollowupEvents(pool: Pool, limit: number): Promise<string[]> {

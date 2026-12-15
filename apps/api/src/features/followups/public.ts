@@ -5,6 +5,7 @@ export {
   listFollowups,
   lockDueFollowup,
   readFollowupSource,
+  readNextFollowupDelayMs,
   registerFollowupFromSource,
   type AuthenticatedFollowupSource,
   type FollowupRegistration,

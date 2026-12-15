@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Pool, type PoolClient } from 'pg';
+import { DEFAULT_OWNERSHIP_POOL_MAX } from '../../../db/pool.js';
+import { getSignalHub, type SignalHub } from '../../../db/signal-hub.js';
 import { ApplicationError, stateConflict } from '../../../platform/errors.js';
 import type { ContinueCompact, ConversationDeps, RunContext } from '../contracts.js';
 import { executeAttempt } from '../attempt/execute.js';
@@ -64,11 +66,27 @@ async function interruptPausedCompact(
   );
 }
 
+export const ORPHAN_SCAN_INTERVAL_MS = 5_000;
+export const CONNECTED_CONTROL_CHECK_MS = 30_000;
+export const DISCONNECTED_CONTROL_CHECK_MS = 2_500;
+
+export interface RunDriverOptions {
+  /** Override orphan scanner interval (default 5_000ms to keep 6–8s crash recovery window). */
+  orphanScanIntervalMs?: number;
+  /** Periodic control safety check when LISTEN is healthy (default 30_000ms). */
+  connectedCheckIntervalMs?: number;
+  /** Bounded control fallback check while LISTEN is disconnected (default 2_500ms). */
+  disconnectedCheckIntervalMs?: number;
+  /** Optional explicit SignalHub (useful for multi-instance / isolated-bus tests). */
+  signalHub?: SignalHub | null;
+}
+
 /** Use the control pool's connection settings, with a separate bounded pool. */
-export function createRunDriver(pool: Pool): RunDriver {
+export function createRunDriver(pool: Pool, options: RunDriverOptions = {}): RunDriver {
   const ownershipPool = new Pool({
     ...pool.options,
-    max: 5,
+    password: pool.options.password,
+    max: DEFAULT_OWNERSHIP_POOL_MAX,
     connectionTimeoutMillis: 3000,
     statement_timeout: 5000,
     query_timeout: 6000,
@@ -76,7 +94,7 @@ export function createRunDriver(pool: Pool): RunDriver {
     keepAliveInitialDelayMillis: 1000,
   });
   ownershipPool.on('error', () => console.error('[run-owner] idle connection lost'));
-  return new RunDriver(ownershipPool, 4);
+  return new RunDriver(ownershipPool, DEFAULT_OWNERSHIP_POOL_MAX - 1, options);
 }
 
 // The lock pool is separate from the control pool: cancellation and reads must
@@ -86,19 +104,49 @@ export class RunDriver {
   private stopping = false;
   private readonly executions = new Set<Promise<void>>();
   private readonly owners = new Set<RunOwnership>();
+  private readonly slotReleaseListeners = new Set<() => void>();
   private readonly scanner: NodeJS.Timeout;
+  private readonly connectedCheckIntervalMs: number;
+  private readonly disconnectedCheckIntervalMs: number;
+  private readonly signalHub: SignalHub | null;
   private scanning = false;
   private scanAfter: string | null = null;
 
   constructor(
     private readonly ownershipPool: Pool,
     private readonly capacity = 4,
+    options: RunDriverOptions = {},
   ) {
+    this.connectedCheckIntervalMs = options.connectedCheckIntervalMs ?? CONNECTED_CONTROL_CHECK_MS;
+    this.disconnectedCheckIntervalMs =
+      options.disconnectedCheckIntervalMs ?? DISCONNECTED_CONTROL_CHECK_MS;
+    this.signalHub = options.signalHub ?? null;
     this.scanner = setInterval(() => {
       void this.scan();
-    }, 2000);
+    }, options.orphanScanIntervalMs ?? ORPHAN_SCAN_INTERVAL_MS);
     this.scanner.unref();
     void this.scan();
+  }
+
+  /**
+   * Register a process-local listener invoked whenever an execution capacity slot
+   * is actually released (after `owner.close()` in `release()` or on failed `acquire()`).
+   */
+  onSlotReleased(listener: () => void): () => void {
+    this.slotReleaseListeners.add(listener);
+    return () => {
+      this.slotReleaseListeners.delete(listener);
+    };
+  }
+
+  private notifySlotReleased(): void {
+    for (const listener of [...this.slotReleaseListeners]) {
+      try {
+        listener();
+      } catch {
+        // Best-effort local wakeup must never disrupt slot accounting.
+      }
+    }
   }
 
   async acquire(runId: string, waitForLock = false): Promise<RunOwnership> {
@@ -123,6 +171,7 @@ export class RunDriver {
       }
     } catch (error) {
       this.slots--;
+      this.notifySlotReleased();
       throw error;
     }
   }
@@ -133,6 +182,7 @@ export class RunDriver {
       await owner.close();
     } finally {
       this.slots--;
+      this.notifySlotReleased();
     }
   }
 
@@ -146,12 +196,46 @@ export class RunDriver {
       throw stateConflict('Run execution owner unavailable');
     let current = context;
     const interrupted = new AbortController();
+    const hub = this.signalHub ?? (deps.pool ? getSignalHub(deps.pool) : null);
+    let finished = false;
     let checking = false;
-    const probe = setInterval(() => {
-      if (checking || owner.signal.aborted) return;
+    let recheckPending = false;
+    let checkTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearCheckTimer = () => {
+      if (checkTimer !== null) {
+        clearTimeout(checkTimer);
+        checkTimer = null;
+      }
+    };
+
+    const scheduleNextCheck = () => {
+      if (finished || owner.signal.aborted || interrupted.signal.aborted) return;
+      clearCheckTimer();
+      const delayMs = hub?.isConnected()
+        ? this.connectedCheckIntervalMs
+        : this.disconnectedCheckIntervalMs;
+      checkTimer = setTimeout(() => {
+        checkTimer = null;
+        void recheckInterrupt();
+      }, delayMs);
+      checkTimer.unref?.();
+    };
+
+    // Event-driven control verification: post-commit cancel / owner-deactivation signals
+    // (local or remote via PG NOTIFY) trigger an immediate authoritative DB check;
+    // when LISTEN is down, bounded disconnected fallback guarantees convergence.
+    const recheckInterrupt = async (): Promise<void> => {
+      if (finished || owner.signal.aborted || interrupted.signal.aborted) return;
+      if (checking) {
+        recheckPending = true;
+        return;
+      }
+      clearCheckTimer();
       checking = true;
-      void owner
-        .transaction(async (client) => {
+      recheckPending = false;
+      try {
+        const shouldInterrupt = await owner.transaction(async (client) => {
           const attemptId = await latestAttemptId(client, current.ownerId, current.runId);
           const locked = await lockRun(client, { ...current, attemptId }, false, false);
           await owner.assert(client, current.runId, attemptId);
@@ -160,16 +244,38 @@ export class RunDriver {
             (locked.run.status === 'running' && locked.attempt.status !== 'running') ||
             !(await isActiveOwner(client, current.ownerId))
           );
-        })
-        .then((shouldInterrupt) => {
-          if (shouldInterrupt) interrupted.abort();
-        })
-        .catch(() => owner.revoke())
-        .finally(() => {
-          checking = false;
         });
-    }, 1000);
-    probe.unref();
+        if (shouldInterrupt) interrupted.abort();
+      } catch {
+        owner.revoke();
+      } finally {
+        checking = false;
+        if (!finished && !owner.signal.aborted && !interrupted.signal.aborted) {
+          if (recheckPending) {
+            recheckPending = false;
+            void recheckInterrupt();
+          } else {
+            scheduleNextCheck();
+          }
+        }
+      }
+    };
+
+    let checkQueued = false;
+    const onControlSignal = () => {
+      if (finished || owner.signal.aborted || interrupted.signal.aborted || checkQueued) return;
+      // Coalesce synchronous duplicate wakeups (e.g. wakeAllSubscribers hitting both
+      // cancel and owner-disabled listeners) into a single DB verification.
+      checkQueued = true;
+      queueMicrotask(() => {
+        checkQueued = false;
+        void recheckInterrupt();
+      });
+    };
+    const unsubCancel = hub?.subscribeRunCancel(current.runId, onControlSignal);
+    const unsubOwnerDisabled = hub?.subscribeOwnerDisabled(current.ownerId, onControlSignal);
+    scheduleNextCheck();
+
     const deadline = setTimeout(() => owner.revoke(), 5 * 60_000);
     deadline.unref();
     const execution = (async () => {
@@ -202,7 +308,10 @@ export class RunDriver {
         }
       })
       .finally(async () => {
-        clearInterval(probe);
+        finished = true;
+        clearCheckTimer();
+        unsubCancel?.();
+        unsubOwnerDisabled?.();
         clearTimeout(deadline);
         await this.release(owner);
       });

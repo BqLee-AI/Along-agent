@@ -12,6 +12,7 @@ import {
 import {
   claimBotOpenings,
   publishBotOpening,
+  readNextBotOpeningDelayMs,
   releaseBotOpening,
   type OpeningClaim,
 } from '../conversations/first-conversation.js';
@@ -300,11 +301,16 @@ export async function processBotOpenings(
   pool: Pool,
   office = createOfficeLearning(pool),
   factory?: ModelTransportFactory,
-) {
+): Promise<{ hasMore: boolean; nextDelayMs: number | null }> {
   const jobs = await claimBotOpenings(pool, randomUUID(), 4);
   const results = await Promise.allSettled(jobs.map((job) => deliver(pool, job, office, factory)));
   const failure = results.find((result) => result.status === 'rejected');
   if (failure) throw failure.reason;
+  const hasMore = jobs.length >= 4;
+  return {
+    hasMore,
+    nextDelayMs: hasMore ? 0 : await readNextBotOpeningDelayMs(pool),
+  };
 }
 
 /** First user admission cannot overtake the real assistant message or freeze context without it. */

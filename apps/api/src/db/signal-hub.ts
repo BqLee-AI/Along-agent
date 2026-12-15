@@ -8,9 +8,13 @@ export const SIGNAL_CHANNEL = 'along_signal';
 const IDLE_DISCONNECT_MS = 1_000;
 const RECONNECT_DELAYS_MS = [200, 500, 1_000, 2_000] as const;
 
+export type WakeTopic = 'followups' | 'bot_openings';
+
 export type SignalMessage =
   | { k: 'run'; id: string }
   | { k: 'cancel'; id: string }
+  | { k: 'owner_disabled'; owner: string }
+  | { k: 'wake'; topic: WakeTopic }
   | {
       k: 'revoke';
       owner: string;
@@ -94,6 +98,10 @@ function normalizeId(value: string): string {
   return value.trim().toLowerCase();
 }
 
+function isWakeTopic(value: unknown): value is WakeTopic {
+  return value === 'followups' || value === 'bot_openings';
+}
+
 function parseSignal(raw: string | undefined): SignalMessage | null {
   if (!raw) return null;
   try {
@@ -102,6 +110,12 @@ function parseSignal(raw: string | undefined): SignalMessage | null {
     const msg = parsed as Record<string, unknown>;
     if ((msg.k === 'run' || msg.k === 'cancel') && typeof msg.id === 'string') {
       return { k: msg.k, id: normalizeId(msg.id) };
+    }
+    if (msg.k === 'owner_disabled' && typeof msg.owner === 'string') {
+      return { k: 'owner_disabled', owner: normalizeId(msg.owner) };
+    }
+    if (msg.k === 'wake' && isWakeTopic(msg.topic)) {
+      return { k: 'wake', topic: msg.topic };
     }
     if (msg.k === 'revoke' && typeof msg.owner === 'string') {
       return {
@@ -124,6 +138,12 @@ function parseSignal(raw: string | undefined): SignalMessage | null {
 function normalizeMessage(message: SignalMessage): SignalMessage {
   if (message.k === 'run' || message.k === 'cancel') {
     return { k: message.k, id: normalizeId(message.id) };
+  }
+  if (message.k === 'owner_disabled') {
+    return { k: 'owner_disabled', owner: normalizeId(message.owner) };
+  }
+  if (message.k === 'wake') {
+    return message;
   }
   return {
     k: 'revoke',
@@ -171,6 +191,8 @@ function revocationMatches(
 export class SignalHub {
   private readonly runListeners = new Map<string, Set<RunListener>>();
   private readonly cancelListeners = new Map<string, Set<() => void>>();
+  private readonly ownerDisabledListeners = new Map<string, Set<() => void>>();
+  private readonly wakeListeners = new Map<WakeTopic, Set<() => void>>();
   private readonly revokeListeners = new Map<string, Set<RevokeListener>>();
   private readonly isolateLocalBus: boolean;
   private readonly idleDisconnectMs: number;
@@ -212,6 +234,8 @@ export class SignalHub {
     let total = 0;
     for (const set of this.runListeners.values()) total += set.size;
     for (const set of this.cancelListeners.values()) total += set.size;
+    for (const set of this.ownerDisabledListeners.values()) total += set.size;
+    for (const set of this.wakeListeners.values()) total += set.size;
     for (const set of this.revokeListeners.values()) total += set.size;
     return total;
   }
@@ -369,6 +393,50 @@ export class SignalHub {
     };
   }
 
+  subscribeOwnerDisabled(ownerId: string, onDisabled: () => void): () => void {
+    const key = normalizeId(ownerId);
+    let set = this.ownerDisabledListeners.get(key);
+    if (!set) {
+      set = new Set();
+      this.ownerDisabledListeners.set(key, set);
+    }
+    set.add(onDisabled);
+    this.onListenerAdded();
+    return () => {
+      const bucket = this.ownerDisabledListeners.get(key);
+      if (bucket) {
+        bucket.delete(onDisabled);
+        if (bucket.size === 0) this.ownerDisabledListeners.delete(key);
+      }
+      this.onListenerRemoved();
+    };
+  }
+
+  subscribeWakeTopic(topic: WakeTopic, onWake: () => void): () => void {
+    let set = this.wakeListeners.get(topic);
+    if (!set) {
+      set = new Set();
+      this.wakeListeners.set(topic, set);
+    }
+    set.add(onWake);
+    this.onListenerAdded();
+    return () => {
+      const bucket = this.wakeListeners.get(topic);
+      if (bucket) {
+        bucket.delete(onWake);
+        if (bucket.size === 0) this.wakeListeners.delete(topic);
+      }
+      this.onListenerRemoved();
+    };
+  }
+
+  /** Directly wake local subscribers for a topic without any database write (e.g. slot release). */
+  wakeTopicLocal(topic: WakeTopic): void {
+    if (this.closed) return;
+    const listeners = this.wakeListeners.get(topic);
+    if (listeners) for (const fn of [...listeners]) fn();
+  }
+
   subscribeViewerRevocation(target: ViewerTarget, onRevoke: () => void): () => void {
     const normalized = normalizeTarget(target);
     const entry: RevokeListener = { target: normalized, onRevoke };
@@ -404,6 +472,16 @@ export class SignalHub {
       if (runs) for (const listener of [...runs]) listener.wake();
       return;
     }
+    if (message.k === 'owner_disabled') {
+      const listeners = this.ownerDisabledListeners.get(message.owner);
+      if (listeners) for (const fn of [...listeners]) fn();
+      return;
+    }
+    if (message.k === 'wake') {
+      const listeners = this.wakeListeners.get(message.topic);
+      if (listeners) for (const fn of [...listeners]) fn();
+      return;
+    }
     if (message.k === 'revoke') {
       const revokes = this.revokeListeners.get(message.owner);
       if (revokes) {
@@ -420,9 +498,18 @@ export class SignalHub {
     }
   }
 
-  /** Wake every active subscriber when LISTEN becomes ready (initial connect or reconnect). */
+  /** Wake every active subscriber when LISTEN becomes ready or drops so state is reconciled. */
   private wakeAllSubscribers(): void {
     this.wakeAllRuns();
+    for (const listeners of this.cancelListeners.values()) {
+      for (const fn of [...listeners]) fn();
+    }
+    for (const listeners of this.ownerDisabledListeners.values()) {
+      for (const fn of [...listeners]) fn();
+    }
+    for (const listeners of this.wakeListeners.values()) {
+      for (const fn of [...listeners]) fn();
+    }
     for (const listeners of this.revokeListeners.values()) {
       for (const entry of [...listeners]) entry.onRevoke();
     }
@@ -642,6 +729,16 @@ export function notifyRunChanged(client: PoolClient, runId: string): Promise<voi
 /** Notify local and remote execution drivers/subscribers that a Run cancellation committed. */
 export function notifyRunCancelled(client: PoolClient, runId: string): Promise<void> {
   return emitTransactionalSignal(client, { k: 'cancel', id: runId });
+}
+
+/** Notify local and remote execution drivers that an owner account was deactivated. */
+export function notifyOwnerDisabled(client: PoolClient, ownerId: string): Promise<void> {
+  return emitTransactionalSignal(client, { k: 'owner_disabled', owner: ownerId });
+}
+
+/** Notify local and remote WakeablePollers that durable work for a topic changed. */
+export function notifyWakeTopic(client: PoolClient, topic: WakeTopic): Promise<void> {
+  return emitTransactionalSignal(client, { k: 'wake', topic });
 }
 
 /** Notify local and remote SSE streams that an owner, session, or extension token was revoked. */

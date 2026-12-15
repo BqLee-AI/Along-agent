@@ -5,7 +5,8 @@
 // this loop owns a separate, single-connection notification receive pool.
 import { randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
-import { createPool, type Pool } from '../db/pool.js';
+import { createPool, DEFAULT_RECEIVE_POOL_MAX, type Pool } from '../db/pool.js';
+import { getSignalHub, type SignalHub } from '../db/signal-hub.js';
 import { OUTBOX_POLL_INTERVAL_MS } from '@along/scheduler-core';
 import { prepareRunWechatResult } from '../agent/execution/result/wechat-summary.js';
 import { runBotResultWechatTick } from '../features/run-result-wechat/public.js';
@@ -20,6 +21,11 @@ import { runIdentityMailTick } from '../features/identity/public.js';
 import { runNewsTick } from '../features/news-briefings/worker.js';
 import type { TimeContext } from '../features/time/public.js';
 import { FOLLOWUP_POLL_INTERVAL_MS } from './followups.js';
+import {
+  startWakeablePoller,
+  type WakeablePollerHandle,
+  type WakeableTickResult,
+} from './wakeable-poller.js';
 
 const schedulerTicks = channel('along.scheduler.tick');
 
@@ -29,7 +35,11 @@ export interface WorkerLoopOptions {
   workerId?: string;
   onError?: (phase: string, err: unknown) => void;
   timeContext?: TimeContext;
-  runFollowups?: (reportError: (error: unknown) => void) => Promise<void>;
+  runFollowups?: (reportError: (error: unknown) => void) => Promise<WakeableTickResult | void>;
+  /** Optional local wake subscription (e.g. `driver.onSlotReleased`) for followups. */
+  subscribeFollowupWake?: (onWake: () => void) => () => void;
+  signalHub?: SignalHub | null;
+  followupFallbackMs?: number;
 }
 
 export interface WorkerLoopHandle {
@@ -44,15 +54,20 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
   const workerId = options.workerId ?? `worker-${randomUUID()}`;
   const onError = options.onError ?? (() => undefined);
   // pg hides explicit passwords from enumeration on Pool.options.
+  // Keep a dedicated 1-connection receive pool so runSendPhase holding a task lock on
+  // the main pool can never deadlock on local in-app notification intake (v0-safety-contract).
   const receivePool = pool
-    ? createPool({ ...pool.options, password: pool.options.password, max: 1 })
+    ? createPool({
+        ...pool.options,
+        password: pool.options.password,
+        max: DEFAULT_RECEIVE_POOL_MAX,
+      })
     : null;
   const provider = receivePool ? createLocalInAppProvider(receivePool) : null;
   let activeTick: Promise<void> | null = null;
   let activeMailTick: Promise<void> | null = null;
   let activeNewsTick: Promise<void> | null = null;
   let activeWechatTick: Promise<void> | null = null;
-  let activeFollowups: Promise<void> | null = null;
   let stopped = false;
   let stopping: Promise<void> | null = null;
 
@@ -120,16 +135,17 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
     if (options.onError) options.onError('followups', error);
     else console.error('[worker] phase failed: followups', error);
   }
-  const followupTimer =
+  const followupPoller: WakeablePollerHandle | undefined =
     pool && runFollowups
-      ? setInterval(() => {
-          if (activeFollowups || stopped) return;
-          activeFollowups = runFollowups(reportFollowupError)
-            .catch(reportFollowupError)
-            .finally(() => {
-              activeFollowups = null;
-            });
-        }, FOLLOWUP_POLL_INTERVAL_MS)
+      ? startWakeablePoller({
+          name: 'followups',
+          run: () => runFollowups(reportFollowupError),
+          signalHub: options.signalHub ?? getSignalHub(pool),
+          topic: 'followups',
+          subscribeWake: options.subscribeFollowupWake ? [options.subscribeFollowupWake] : [],
+          fallbackMs: options.followupFallbackMs ?? FOLLOWUP_POLL_INTERVAL_MS,
+          onError: reportFollowupError,
+        })
       : undefined;
 
   return {
@@ -137,7 +153,6 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
       if (!stopping) {
         stopped = true;
         clearInterval(timer);
-        clearInterval(followupTimer);
         stopping = (async () => {
           try {
             await Promise.all([
@@ -145,7 +160,7 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
               activeMailTick,
               activeNewsTick,
               activeWechatTick,
-              activeFollowups,
+              followupPoller?.stop(),
             ]);
           } finally {
             await receivePool?.end();
