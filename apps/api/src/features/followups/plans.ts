@@ -7,7 +7,7 @@ import {
   type WorkspaceGrant,
 } from '@along/contracts';
 import { assertWritableConversation } from '../../db/legacy-history.js';
-import { notifyWakeTopic } from '../../db/signal-hub.js';
+import { emitLocalWakeTopic, notifyWakeTopic, SIGNAL_CHANNEL } from '../../db/signal-hub.js';
 import {
   forbidden,
   isUuid,
@@ -290,9 +290,10 @@ export async function cancelFollowup(
 }
 
 export async function enqueueDueFollowups(pool: Pool): Promise<number> {
-  // Selection, out-of-window transition and event publication share one PG
-  // statement. A failed insert rolls back the plan transition as well.
-  const { rows } = await pool.query<{ advanced_count: number }>(
+  // Selection, out-of-window transition, inbox publication, and cross-process
+  // `pg_notify` share one atomic PostgreSQL statement so a concurrent worker
+  // cannot miss newly queued inbox rows (even under 1s validity windows).
+  const { rows } = await pool.query<{ advanced_count: number; enqueued_count: number }>(
     `WITH due AS (
        SELECT f.id FROM agent_followups f
        JOIN conversations c ON c.id=f.conversation_id AND c.owner_id=f.owner_id
@@ -307,9 +308,18 @@ export async function enqueueDueFollowups(pool: Pool): Promise<number> {
      ), inserted AS (
        INSERT INTO agent_event_inbox(owner_id,conversation_id,source,source_key,payload_hash)
        SELECT owner_id,conversation_id,'followup',id::text,payload_hash FROM advanced WHERE status='queued'
+       RETURNING id
+     ), notified AS (
+       SELECT pg_notify($1, $2) WHERE EXISTS (SELECT 1 FROM inserted)
      )
-     SELECT count(*)::int AS advanced_count FROM advanced`,
+     SELECT (SELECT count(*)::int FROM advanced) AS advanced_count,
+            (SELECT count(*)::int FROM inserted) AS enqueued_count,
+            (SELECT count(*)::int FROM notified) AS notified_count`,
+    [SIGNAL_CHANNEL, JSON.stringify({ k: 'wake', topic: 'followups' })],
   );
+  if ((rows[0]?.enqueued_count ?? 0) > 0) {
+    emitLocalWakeTopic('followups');
+  }
   return rows[0]?.advanced_count ?? 0;
 }
 

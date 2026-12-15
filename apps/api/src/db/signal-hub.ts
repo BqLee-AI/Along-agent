@@ -741,6 +741,14 @@ export function notifyWakeTopic(client: PoolClient, topic: WakeTopic): Promise<v
   return emitTransactionalSignal(client, { k: 'wake', topic });
 }
 
+/**
+ * Emit a process-local wakeup for a topic immediately after a single-statement
+ * PostgreSQL query that already issued `pg_notify` atomically.
+ */
+export function emitLocalWakeTopic(topic: WakeTopic): void {
+  processLocalBus.emit({ k: 'wake', topic });
+}
+
 /** Notify local and remote SSE streams that an owner, session, or extension token was revoked. */
 export function notifyAuthRevoked(
   client: PoolClient,

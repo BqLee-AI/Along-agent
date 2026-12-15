@@ -36,7 +36,9 @@ export async function releaseBotOpening(pool: Pool, claim: OpeningClaim, retryDe
        WHERE conversation_id=$1 AND claim_id=$2`,
       [claim.conversationId, claim.claimId, retryDelay],
     );
-    if (updated.rowCount && retryDelay <= 0) {
+    // Notify on any release (including positive retryDelay that shortens a 30s lease)
+    // so remote workers recompute their nearest `available_at` timer instead of sleeping 15s.
+    if (updated.rowCount) {
       await notifyWakeTopic(client, 'bot_openings');
     }
   });

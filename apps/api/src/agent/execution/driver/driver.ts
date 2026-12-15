@@ -67,8 +67,12 @@ async function interruptPausedCompact(
 }
 
 export const ORPHAN_SCAN_INTERVAL_MS = 5_000;
-export const CONNECTED_CONTROL_CHECK_MS = 30_000;
-export const DISCONNECTED_CONTROL_CHECK_MS = 2_500;
+// Active-Run safety check interval (0 idle QPS since it runs only during active execution):
+// API cancel/disable aborts immediately via PG NOTIFY, while 2s keeps out-of-band SQL
+// disablement and disconnected control channels within the 3s acceptance boundary.
+export const CONNECTED_CONTROL_CHECK_MS = 2_000;
+export const DISCONNECTED_CONTROL_CHECK_MS = 2_000;
+const MAX_ORPHAN_SCAN_PAGES = 16;
 
 export interface RunDriverOptions {
   /** Override orphan scanner interval (default 5_000ms to keep 6–8s crash recovery window). */
@@ -101,6 +105,7 @@ export function createRunDriver(pool: Pool, options: RunDriverOptions = {}): Run
 // remain available even while all execution slots are occupied.
 export class RunDriver {
   private slots = 0;
+  private capacityBlocked = false;
   private stopping = false;
   private readonly executions = new Set<Promise<void>>();
   private readonly owners = new Set<RunOwnership>();
@@ -150,8 +155,10 @@ export class RunDriver {
   }
 
   async acquire(runId: string, waitForLock = false): Promise<RunOwnership> {
-    if (this.stopping || this.slots >= this.capacity)
+    if (this.stopping || this.slots >= this.capacity) {
+      if (!this.stopping) this.capacityBlocked = true;
       throw stateConflict('server-owned execution capacity unavailable');
+    }
     this.slots++;
     try {
       const deadline = Date.now() + (waitForLock ? 3000 : 0);
@@ -171,7 +178,13 @@ export class RunDriver {
       }
     } catch (error) {
       this.slots--;
-      this.notifySlotReleased();
+      // Only wake local schedulers on failed `acquire()` if another caller actually hit
+      // the capacity cap while this attempt was in flight; prevents infinite self-wake
+      // error loops when ownership connections are failing under non-full capacity.
+      if (this.capacityBlocked) {
+        this.capacityBlocked = false;
+        this.notifySlotReleased();
+      }
       throw error;
     }
   }
@@ -182,6 +195,7 @@ export class RunDriver {
       await owner.close();
     } finally {
       this.slots--;
+      this.capacityBlocked = false;
       this.notifySlotReleased();
     }
   }
@@ -325,75 +339,81 @@ export class RunDriver {
     this.scanning = true;
     // The fifth bounded ownership connection is reserved for recovery; using
     // the unbounded control pool can strand every later scan on a blackhole.
+    // Advance boundedly across full 32-row pages within a single sweep so 32+ active
+    // Runs cannot push orphan recovery past the 6–8s crash recovery window.
     try {
-      const candidates = await this.ownershipPool.query<{
-        id: string;
-        owner_id: string;
-        conversation_id: string;
-      }>(
-        `SELECT r.id,r.owner_id,r.conversation_id FROM agent_runs r
-         JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
-         LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
-         WHERE h.bot_id IS NULL AND r.frozen_context->>'execution_lifecycle'='server-owned'
-           AND (r.status='running' OR (r.status='paused' AND EXISTS (
-             SELECT 1 FROM harness_pauses p WHERE p.run_id=r.id AND p.state='paused' AND p.reason='runtime'
-           ))) AND ($1::uuid IS NULL OR r.id > $1::uuid)
-         ORDER BY r.id LIMIT 32`,
-        [this.scanAfter],
-      );
-      this.scanAfter = candidates.rows.length === 32 ? candidates.rows[31]!.id : null;
-      for (const row of candidates.rows) {
-        if (this.stopping) break;
-        const owner = await RunOwnership.tryAcquire(this.ownershipPool, row.id);
-        if (!owner) continue;
-        try {
-          await owner.transaction(async (client) => {
-            await owner.assert(client, row.id);
-            const attemptId = await latestAttemptId(client, row.owner_id, row.id);
-            const binding = {
-              ownerId: row.owner_id,
-              conversationId: row.conversation_id,
-              runId: row.id,
-              attemptId,
-              requestId: randomUUID(),
-            };
-            const locked = await lockRun(client, binding, false, false);
-            if (locked.run.status === 'paused' && locked.attempt.status === 'done') {
-              await interruptPausedCompact(client, binding, 'COMPACT_RUNTIME_INTERRUPTED');
-              return;
-            }
-            if (
-              locked.run.status !== 'running' ||
-              locked.attempt.status !== 'running' ||
-              locked.run.frozen_context?.execution_lifecycle !== 'server-owned'
-            )
-              return;
-            await client.query(
-              "UPDATE run_attempts SET status='fenced_out',ended_at=now() WHERE id=$1",
-              [attemptId],
-            );
-            await owner.assert(client, row.id);
-            await commitTerminal(
-              client,
-              binding,
-              'failed',
-              {
-                conversation_id: row.conversation_id,
-                run_id: row.id,
-                error: {
-                  code: 'HARNESS_UNAVAILABLE',
-                  message: '服务端执行中断。',
-                  http_status: 503,
+      for (let page = 0; page < MAX_ORPHAN_SCAN_PAGES && !this.stopping; page++) {
+        const candidates = await this.ownershipPool.query<{
+          id: string;
+          owner_id: string;
+          conversation_id: string;
+        }>(
+          `SELECT r.id,r.owner_id,r.conversation_id FROM agent_runs r
+           JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
+           LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
+           WHERE h.bot_id IS NULL AND r.frozen_context->>'execution_lifecycle'='server-owned'
+             AND (r.status='running' OR (r.status='paused' AND EXISTS (
+               SELECT 1 FROM harness_pauses p WHERE p.run_id=r.id AND p.state='paused' AND p.reason='runtime'
+             ))) AND ($1::uuid IS NULL OR r.id > $1::uuid)
+           ORDER BY r.id LIMIT 32`,
+          [this.scanAfter],
+        );
+        const hasMorePages = candidates.rows.length === 32;
+        this.scanAfter = hasMorePages ? candidates.rows[31]!.id : null;
+        for (const row of candidates.rows) {
+          if (this.stopping) break;
+          const owner = await RunOwnership.tryAcquire(this.ownershipPool, row.id);
+          if (!owner) continue;
+          try {
+            await owner.transaction(async (client) => {
+              await owner.assert(client, row.id);
+              const attemptId = await latestAttemptId(client, row.owner_id, row.id);
+              const binding = {
+                ownerId: row.owner_id,
+                conversationId: row.conversation_id,
+                runId: row.id,
+                attemptId,
+                requestId: randomUUID(),
+              };
+              const locked = await lockRun(client, binding, false, false);
+              if (locked.run.status === 'paused' && locked.attempt.status === 'done') {
+                await interruptPausedCompact(client, binding, 'COMPACT_RUNTIME_INTERRUPTED');
+                return;
+              }
+              if (
+                locked.run.status !== 'running' ||
+                locked.attempt.status !== 'running' ||
+                locked.run.frozen_context?.execution_lifecycle !== 'server-owned'
+              )
+                return;
+              await client.query(
+                "UPDATE run_attempts SET status='fenced_out',ended_at=now() WHERE id=$1",
+                [attemptId],
+              );
+              await owner.assert(client, row.id);
+              await commitTerminal(
+                client,
+                binding,
+                'failed',
+                {
+                  conversation_id: row.conversation_id,
+                  run_id: row.id,
+                  error: {
+                    code: 'HARNESS_UNAVAILABLE',
+                    message: '服务端执行中断。',
+                    http_status: 503,
+                  },
                 },
-              },
-              { preserveAttemptStatus: true },
-            );
-          });
-        } catch {
-          // Another control operation may have won. Retry the bounded scan later.
-        } finally {
-          await owner.close();
+                { preserveAttemptStatus: true },
+              );
+            });
+          } catch {
+            // Another control operation may have won. Retry the bounded scan later.
+          } finally {
+            await owner.close();
+          }
         }
+        if (!hasMorePages) break;
       }
     } catch {
       // Database outages leave facts untouched; a later scan can retry.

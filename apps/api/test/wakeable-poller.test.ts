@@ -116,13 +116,18 @@ describe('WakeablePoller and bounded /readyz deadline', () => {
     await delay(10);
     expect(lateReleased).toBe(true);
 
-    // Case 2: connect takes 40ms + query hangs -> total stays within 100ms deadline and destroys hung client.
+    // Case 2: connect (65ms) and query (65ms) each fit inside 100ms alone,
+    // but their sum (130ms) exceeds the 100ms TOTAL deadline -> must fail with NOT_READY
+    // and destroy the hung connection (proving no per-stage timeout reset).
     let destroyedOnTimeout: unknown = null;
-    const hangingQueryPool = {
+    const twoStageExceedsTotalPool = {
       connect: async () => {
-        await delay(40);
+        await delay(65);
         return {
-          query: () => new Promise(() => undefined),
+          query: async () => {
+            await delay(65);
+            return { rows: [{ '?column?': 1 }] };
+          },
           release: (err?: unknown) => {
             destroyedOnTimeout = err;
           },
@@ -131,10 +136,10 @@ describe('WakeablePoller and bounded /readyz deadline', () => {
     } as unknown as Pool;
 
     const start2 = performance.now();
-    const res2 = await readiness(hangingQueryPool, time, 100);
+    const res2 = await readiness(twoStageExceedsTotalPool, time, 100);
     const elapsed2 = performance.now() - start2;
     expect(res2).toEqual({ status: 'not_ready', reason: 'NOT_READY' });
-    expect(elapsed2).toBeLessThan(400);
+    expect(elapsed2).toBeLessThan(350);
     expect(destroyedOnTimeout).toBe(true);
 
     // Case 3: concurrent default-deadline probes coalesce into a single DB checkout (no unbounded queue).
@@ -155,5 +160,52 @@ describe('WakeablePoller and bounded /readyz deadline', () => {
     );
     expect(burst.every((r) => r.status === 'ok')).toBe(true);
     expect(burstConnects).toBe(1);
+  });
+
+  test('applies bounded error backoff when a tick fails with zero progress and mid-tick self-wakeup', async () => {
+    let failing = true;
+    let recovered = false;
+    let selfWake: (() => void) | null = null;
+
+    const poller = startWakeablePoller({
+      name: 'error-backoff-test',
+      subscribeWake: [
+        (onWake) => {
+          selfWake = onWake;
+          return () => {
+            selfWake = null;
+          };
+        },
+      ],
+      fallbackMs: 15_000,
+      errorRetryMs: 80,
+      run: async () => {
+        if (failing) {
+          // Simulate a mid-tick self-wakeup (e.g. failed acquire releasing its own slot):
+          // must NOT bypass errorRetryMs into a 0ms infinite spin.
+          selfWake?.();
+          return { hasMore: false, hadErrors: true, nextDelayMs: 0 };
+        }
+        recovered = true;
+        return { hasMore: false, nextDelayMs: null };
+      },
+    });
+
+    try {
+      await delay(200);
+      // With errorRetryMs = 80ms over 200ms, at most ~3 ticks (vs hundreds if 0ms spinning).
+      expect(poller.completedTicks).toBeGreaterThanOrEqual(2);
+      expect(poller.completedTicks).toBeLessThanOrEqual(5);
+
+      // Recovery works immediately on next backoff tick (or external wake).
+      failing = false;
+      const deadline = Date.now() + 1_000;
+      while (!recovered && Date.now() < deadline) {
+        await delay(10);
+      }
+      expect(recovered).toBe(true);
+    } finally {
+      await poller.stop();
+    }
   });
 });

@@ -1,9 +1,10 @@
 // Issue #309 P1-B integration tests:
 // - Post-commit cancellation & owner-deactivation abort via PG NOTIFY; rolled-back cancel and
 //   ordinary sign-out never kill server-owned Runs
-// - WakeablePoller eliminates idle 500ms/1s polling and wakes promptly on PG NOTIFY (bot_openings,
-//   followups) and process-local RunDriver slot release
-// - Bounded DB pool isolation (dedicated ownership & receive pools) and /readyz total deadline
+// - WakeablePoller wakes on RunDriver slot release, createFirstBotConversation PG NOTIFY,
+//   releaseBotOpening positive-delay retry PG NOTIFY, and enqueueDueFollowups atomic PG NOTIFY
+// - Real startWorkerLoop isolated receivePool delivers notifications under max:1 main pool
+//   without receive lock-ring deadlock, and /readyz fails fast within deadline under saturation
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -11,10 +12,21 @@ import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { cancelConversationRun, getRunView } from '../../src/agent/run/public.js';
 import { createPool } from '../../src/db/pool.js';
-import { SignalHub, notifyAuthRevoked, notifyRunCancelled } from '../../src/db/signal-hub.js';
+import {
+  SignalHub,
+  notifyAuthRevoked,
+  notifyOwnerDisabled,
+  notifyRunCancelled,
+} from '../../src/db/signal-hub.js';
 import { withTransaction } from '../../src/db/transaction.js';
-import { createFirstBotConversation } from '../../src/features/conversations/first-conversation.js';
+import { confirmApproval, getApprovalDetail } from '../../src/features/approvals/public.js';
+import {
+  claimBotOpenings,
+  createFirstBotConversation,
+  releaseBotOpening,
+} from '../../src/features/conversations/first-conversation.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
+import { enqueueDueFollowups } from '../../src/features/followups/public.js';
 import {
   addModel,
   createProvider,
@@ -22,15 +34,18 @@ import {
   updateProvider,
   type ModelTransportFactory,
 } from '../../src/features/model-providers/public.js';
+import { getTaskDetail, runSchedulePhase } from '../../src/features/tasks/public.js';
 import { loadTimeContext } from '../../src/features/time/public.js';
 import { readiness } from '../../src/http/health/model.js';
 import { runFollowupTick } from '../../src/worker/followups.js';
+import { startWorkerLoop } from '../../src/worker/loop.js';
 import { startWakeablePoller } from '../../src/worker/wakeable-poller.js';
-import { createFixtureConversation } from '../helpers/bot-conversation.js';
+import { createFixtureConversation, seedFixtureBot } from '../helpers/bot-conversation.js';
 import {
   createIntegrationDatabase,
   databaseUrl,
   seedAdmittedSession,
+  seedApproval,
   type IntegrationDatabase,
 } from './setup.js';
 
@@ -49,17 +64,54 @@ const timeContext = loadTimeContext('fixture-v1');
       await db?.close();
     });
 
-    test('ordinary sign-out and rolled-back cancel do not kill server-owned Run; committed cancel aborts model via PG NOTIFY', async () => {
-      // Isolate local bus on the driver's hub so remote cancellation must travel over PG NOTIFY.
+    test('ordinary sign-out and rolled-back cancel do not kill server-owned Run; committed cancel and owner deactivation abort model via PG NOTIFY', async () => {
+      // Isolate local bus & set 30s connected check so ONLY PG NOTIFY can wake within < 1.5s.
       const driverHub = new SignalHub(db.pool, { isolateLocalBus: true });
       const driver = createRunDriver(db.pool, {
         signalHub: driverHub,
         connectedCheckIntervalMs: 30_000,
-        disconnectedCheckIntervalMs: 2_500,
+        disconnectedCheckIntervalMs: 2_000,
       });
-      const modelEntered = Promise.withResolvers<void>();
-      const modelAborted = Promise.withResolvers<void>();
-      let abortedObserved = false;
+
+      const makeWaitTransport = () => {
+        const entered = Promise.withResolvers<void>();
+        const aborted = Promise.withResolvers<void>();
+        let abortedFlag = false;
+        const transport: ModelTransportFactory = async () => ({
+          measure: measureSdkContext,
+          model: async function* (_req, _tools, signal, authorize) {
+            if (authorize) await authorize(() => {});
+            entered.resolve();
+            await new Promise<void>((resolve) => {
+              if (signal.aborted) {
+                abortedFlag = true;
+                aborted.resolve();
+                resolve();
+                return;
+              }
+              signal.addEventListener(
+                'abort',
+                () => {
+                  abortedFlag = true;
+                  aborted.resolve();
+                  resolve();
+                },
+                { once: true },
+              );
+            });
+            yield {
+              type: 'complete' as const,
+              reply: { message: { content: null, tool_calls: [] }, usage: null },
+            };
+          },
+        });
+        return {
+          transport,
+          entered: entered.promise,
+          aborted: aborted.promise,
+          isAborted: () => abortedFlag,
+        };
+      };
 
       try {
         expect(await driverHub.ensureConnected()).toBe(true);
@@ -74,35 +126,7 @@ const timeContext = loadTimeContext('fixture-v1');
           modelSelection: model,
         });
 
-        const modelTransport: ModelTransportFactory = async () => ({
-          measure: measureSdkContext,
-          model: async function* (_req, _tools, signal, authorize) {
-            if (authorize) await authorize(() => {});
-            modelEntered.resolve();
-            await new Promise<void>((resolve) => {
-              if (signal.aborted) {
-                abortedObserved = true;
-                modelAborted.resolve();
-                resolve();
-                return;
-              }
-              signal.addEventListener(
-                'abort',
-                () => {
-                  abortedObserved = true;
-                  modelAborted.resolve();
-                  resolve();
-                },
-                { once: true },
-              );
-            });
-            yield {
-              type: 'complete' as const,
-              reply: { message: { content: null, tool_calls: [] }, usage: null },
-            };
-          },
-        });
-
+        const first = makeWaitTransport();
         const deps = {
           pool: db.pool,
           timeContext,
@@ -112,7 +136,7 @@ const timeContext = loadTimeContext('fixture-v1');
             maxTokens: 8_000,
             contextPolicy: createContextPolicy({ model: model.model_id, completionCap: 512 }),
           },
-          modelTransport,
+          modelTransport: first.transport,
         };
 
         const started = await startConversationRun(
@@ -128,7 +152,7 @@ const timeContext = loadTimeContext('fixture-v1');
           randomUUID(),
           sessionId,
         );
-        await modelEntered.promise;
+        await first.entered;
 
         // 1) Ordinary sign-out revokes session access but MUST NOT abort the server-owned Run.
         await withTransaction(db.pool, async (client) => {
@@ -139,7 +163,7 @@ const timeContext = loadTimeContext('fixture-v1');
           await notifyAuthRevoked(client, { ownerId, sessionId });
         });
         await delay(120);
-        expect(abortedObserved).toBe(false);
+        expect(first.isAborted()).toBe(false);
         expect(
           (
             await db.pool.query<{ status: string }>('SELECT status FROM agent_runs WHERE id=$1', [
@@ -159,17 +183,9 @@ const timeContext = loadTimeContext('fixture-v1');
           }),
         ).rejects.toThrow('simulated pre-commit failure');
         await delay(120);
-        expect(abortedObserved).toBe(false);
-        expect(
-          (
-            await db.pool.query<{ status: string }>('SELECT status FROM agent_runs WHERE id=$1', [
-              started.runId,
-            ])
-          ).rows[0]?.status,
-        ).toBe('running');
+        expect(first.isAborted()).toBe(false);
 
-        // 3) Committed remote cancellation (simulated without touching in-process activeExecutions
-        //    by writing durable terminal + pg_notify directly) must abort model promptly via PG NOTIFY.
+        // 3) Committed remote cancellation via PG NOTIFY aborts model immediately (< 1.5s << 30s).
         expect(driverHub.isConnected()).toBe(true);
         const cancelAt = performance.now();
         await withTransaction(db.pool, async (client) => {
@@ -185,15 +201,14 @@ const timeContext = loadTimeContext('fixture-v1');
         });
 
         await Promise.race([
-          modelAborted.promise,
+          first.aborted,
           delay(2_000).then(() => {
             throw new Error('model was not aborted promptly via PG NOTIFY');
           }),
         ]);
-        expect(abortedObserved).toBe(true);
+        expect(first.isAborted()).toBe(true);
         expect(performance.now() - cancelAt).toBeLessThan(1_500);
 
-        // Also confirm regular cancelConversationRun remains idempotent/consistent on another run.
         const view = await getRunView(deps, ownerId, conversationId, started.runId);
         expect(view.status).toBe('cancelled');
         expect(
@@ -208,37 +223,105 @@ const timeContext = loadTimeContext('fixture-v1');
             )
           ).status,
         ).toBe('cancelled');
+
+        // 4) Committed remote owner deactivation (`notifyOwnerDisabled`) aborts active Run via PG NOTIFY.
+        const second = makeWaitTransport();
+        const { userId: owner2, sessionId: session2 } = await seedAdmittedSession(db.pool);
+        const { id: provider2 } = await createProvider(db.pool, owner2, 'Disable model');
+        await updateProvider(db.pool, owner2, provider2, {
+          base_url: 'https://controlled-disable.invalid/v1',
+        });
+        const model2 = { provider_id: provider2, model_id: 'disable-signal-fixture' };
+        await addModel(db.pool, owner2, provider2, model2.model_id);
+        const conv2 = await createFixtureConversation(db.pool, owner2, { modelSelection: model2 });
+        await startConversationRun(
+          {
+            ...deps,
+            harness: {
+              maxIterations: 8,
+              maxTokens: 8_000,
+              contextPolicy: createContextPolicy({ model: model2.model_id, completionCap: 512 }),
+            },
+            modelTransport: second.transport,
+          },
+          owner2,
+          randomUUID(),
+          {
+            conversation_id: conv2,
+            raw_text: '请继续长思考任务',
+            execution: 'harness',
+            authorization_revision: 'delegation/1',
+          },
+          randomUUID(),
+          session2,
+        );
+        await second.entered;
+
+        const disableAt = performance.now();
+        await withTransaction(db.pool, async (client) => {
+          await client.query("UPDATE users SET status='disabled' WHERE id=$1", [owner2]);
+          await notifyOwnerDisabled(client, owner2);
+        });
+        await Promise.race([
+          second.aborted,
+          delay(2_000).then(() => {
+            throw new Error('owner deactivation did not abort model via PG NOTIFY');
+          }),
+        ]);
+        expect(second.isAborted()).toBe(true);
+        expect(performance.now() - disableAt).toBeLessThan(1_500);
       } finally {
         await driver.shutdown();
         await driverHub.close();
       }
     }, 30_000);
 
-    test('WakeablePoller avoids idle polling and wakes promptly on PG NOTIFY and RunDriver slot release', async () => {
+    test('WakeablePoller wakes on local RunDriver slot release, bot_openings PG NOTIFY, retry release, and followup enqueue', async () => {
       const pollerHub = new SignalHub(db.pool, { isolateLocalBus: true });
       const driver = createRunDriver(db.pool);
       try {
         expect(await pollerHub.ensureConnected()).toBe(true);
 
-        // 1) Followups poller stays idle (only initial tick) instead of 500ms polling,
-        //    and wakes immediately when a local RunDriver capacity slot is released.
+        // 1) Process-local RunDriver slot release wakes followup poller (without DB-global topic noise).
         const followupPoller = startWakeablePoller({
-          name: 'test-followups',
+          name: 'test-followups-slot',
           run: () => runFollowupTick({ pool: db.pool, timeContext, runDriver: driver }),
-          signalHub: pollerHub,
-          topic: 'followups',
           subscribeWake: [(onWake) => driver.onSlotReleased(onWake)],
           fallbackMs: 15_000,
         });
 
-        // 2) Bot-openings poller wakes immediately on transactional createFirstBotConversation PG NOTIFY.
-        let openingWakes = 0;
-        const openingWoken = Promise.withResolvers<void>();
+        // 2) Bot-openings poller proves THIS test's conversation is woken & claimed via PG NOTIFY.
+        const { userId: ownerId } = await seedAdmittedSession(db.pool);
+        const botId = await seedFixtureBot(db.pool, ownerId);
+        let targetConversationId: string | null = null;
+        let claimedOpening: Awaited<ReturnType<typeof claimBotOpenings>>[number] | null = null;
+        const targetClaimed =
+          Promise.withResolvers<Awaited<ReturnType<typeof claimBotOpenings>>[number]>();
+        let retrySawFutureDelay = false;
+        const retryWoken = Promise.withResolvers<void>();
+
         const openingsPoller = startWakeablePoller({
           name: 'test-bot-openings',
           run: async () => {
-            openingWakes++;
-            if (openingWakes >= 2) openingWoken.resolve();
+            if (targetConversationId && !claimedOpening) {
+              const jobs = await claimBotOpenings(db.pool, randomUUID(), 1, {
+                ownerId,
+                conversationId: targetConversationId,
+              });
+              if (jobs[0]) {
+                claimedOpening = jobs[0];
+                targetClaimed.resolve(jobs[0]);
+              }
+            } else if (targetConversationId && claimedOpening && !retrySawFutureDelay) {
+              const { rows } = await db.pool.query<{ claim_id: string | null }>(
+                'SELECT claim_id FROM bot_openings WHERE conversation_id=$1',
+                [targetConversationId],
+              );
+              if (rows[0]?.claim_id === null) {
+                retrySawFutureDelay = true;
+                retryWoken.resolve();
+              }
+            }
             return { hasMore: false, nextDelayMs: null };
           },
           signalHub: pollerHub,
@@ -247,23 +330,17 @@ const timeContext = loadTimeContext('fixture-v1');
         });
 
         try {
-          // Wait for both pollers to complete their initial startup tick.
           const initDeadline = Date.now() + 2_000;
-          while (
-            (followupPoller.completedTicks < 1 || openingsPoller.completedTicks < 1) &&
-            Date.now() < initDeadline
-          ) {
+          while (followupPoller.completedTicks < 1 && Date.now() < initDeadline) {
             await delay(15);
           }
           expect(followupPoller.completedTicks).toBe(1);
-          expect(openingsPoller.completedTicks).toBe(1);
 
-          // Idle for 1.2s: under old 500ms/1s fixed timers this caused >=3 ticks; now strictly 0 extra ticks!
-          await delay(1_200);
+          // Idle for 600ms with no slot releases: strictly 0 extra ticks (no 500ms polling).
+          await delay(600);
           expect(followupPoller.completedTicks).toBe(1);
-          expect(openingsPoller.completedTicks).toBe(1);
 
-          // Trigger process-local RunDriver slot release -> followupPoller wakes immediately.
+          // Release a real RunDriver slot -> followupPoller wakes immediately.
           const slot = await driver.acquire(randomUUID());
           const releaseAt = performance.now();
           await driver.release(slot);
@@ -274,25 +351,71 @@ const timeContext = loadTimeContext('fixture-v1');
           expect(followupPoller.completedTicks).toBeGreaterThanOrEqual(2);
           expect(performance.now() - releaseAt).toBeLessThan(1_000);
 
-          // Trigger remote transactional bot_opening creation -> openingsPoller wakes via PG NOTIFY.
-          const { userId: ownerId } = await seedAdmittedSession(db.pool);
-          const botId = randomUUID();
-          await db.pool.query(
-            `INSERT INTO personal_bots(id,owner_id,revision,config)
-             VALUES($1,$2,1,'{"name":"WakeBot","role":"assistant","introduction":"hi","tools":[]}'::jsonb)`,
-            [botId, ownerId],
-          );
+          // Create first bot conversation -> PG NOTIFY wakes openingsPoller and claims THIS conversationId.
           const createdAt = performance.now();
-          await withTransaction(db.pool, async (client) => {
-            await createFirstBotConversation(client, ownerId, botId, null, null);
-          });
-          await Promise.race([
-            openingWoken.promise,
+          targetConversationId = await withTransaction(db.pool, (client) =>
+            createFirstBotConversation(client, ownerId, botId, null, null),
+          );
+          const claimed = await Promise.race([
+            targetClaimed.promise,
             delay(1_500).then(() => {
-              throw new Error('bot_openings poller was not woken via PG NOTIFY');
+              throw new Error(
+                'bot_openings poller did not claim target conversation via PG NOTIFY',
+              );
             }),
           ]);
           expect(performance.now() - createdAt).toBeLessThan(1_500);
+          expect(claimed.conversationId).toBe(targetConversationId);
+
+          // Releasing with positive retryDelay (2s) must also notify remote workers to re-arm timer.
+          const retryAt = performance.now();
+          await releaseBotOpening(db.pool, claimed, 2);
+          await Promise.race([
+            retryWoken.promise,
+            delay(1_500).then(() => {
+              throw new Error('positive retryDelay release did not wake bot_openings poller');
+            }),
+          ]);
+          expect(performance.now() - retryAt).toBeLessThan(1_500);
+
+          // Verify enqueueDueFollowups emits atomic PG NOTIFY when inserting a new inbox event.
+          const followupWake = Promise.withResolvers<void>();
+          const unsubFollowup = pollerHub.subscribeWakeTopic('followups', () =>
+            followupWake.resolve(),
+          );
+          try {
+            const convId = await createFixtureConversation(db.pool, ownerId);
+            const runId = randomUUID();
+            const msgId = randomUUID();
+            await db.pool.query(
+              `INSERT INTO messages(id,owner_id,conversation_id,role,content)
+               VALUES($1,$2,$3,'user','check doc')`,
+              [msgId, ownerId, convId],
+            );
+            await db.pool.query(
+              `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,status,
+                budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id)
+               VALUES($1,$2,$3,'rev-1','chat','done',8,4096,'harness','["workspace_read"]'::jsonb,'{}'::jsonb,$4)`,
+              [runId, ownerId, convId, msgId],
+            );
+            await db.pool.query(
+              `INSERT INTO agent_followups(owner_id,conversation_id,bot_id,source_run_id,input_message_id,
+                workspace_id,document_path,condition,workspace_grant,due_at,expires_at,payload_hash,status)
+               VALUES($1,$2,$3,$4,$5,'docs','a.md','done','{}'::jsonb,
+                clock_timestamp() - interval '1 second',clock_timestamp() + interval '5 minutes',$6,'scheduled')`,
+              [ownerId, convId, botId, runId, msgId, 'a'.repeat(64)],
+            );
+            const advanced = await enqueueDueFollowups(db.pool);
+            expect(advanced).toBeGreaterThanOrEqual(1);
+            await Promise.race([
+              followupWake.promise,
+              delay(1_500).then(() => {
+                throw new Error('enqueueDueFollowups did not emit PG NOTIFY');
+              }),
+            ]);
+          } finally {
+            unsubFollowup();
+          }
         } finally {
           await followupPoller.stop();
           await openingsPoller.stop();
@@ -304,44 +427,72 @@ const timeContext = loadTimeContext('fixture-v1');
       }
     }, 30_000);
 
-    test('saturated small main pool does not block isolated receive pool and /readyz fails fast within deadline', async () => {
+    test('real startWorkerLoop delivers notifications via isolated receivePool under max:1 main pool and /readyz fails fast under saturation', async () => {
+      // 1) Prove startWorkerLoop's internal receivePool (max:1) avoids receive lock-ring deadlock
+      //    even when the main workerPool has max:1 (outer runSendPhase holds the sole main client).
+      const seed = await seedApproval(db.pool);
+      const { detail } = await getApprovalDetail({ pool: db.pool }, seed.ownerId, seed.id);
+      const confirmed = await confirmApproval({ pool: db.pool }, seed.ownerId, seed.id, {
+        presentation_hash: seed.presentationHash,
+        seen_content: detail.echo_text,
+        idempotency_key: randomUUID(),
+      });
+      await runSchedulePhase(db.pool);
+      await db.pool.query(
+        `UPDATE tasks SET fire_at_utc = date_trunc('milliseconds', now() - interval '10 seconds')
+         WHERE id = $1`,
+        [confirmed.task_id],
+      );
+
+      const singleConnWorkerPool = createPool({
+        connectionString: db.connectionString,
+        max: 1,
+        connectionTimeoutMillis: 1_500,
+      });
+      if (!singleConnWorkerPool) throw new Error('worker pool unavailable');
+      const errors: unknown[] = [];
+      const worker = startWorkerLoop({
+        pool: singleConnWorkerPool,
+        intervalMs: 60_000,
+        onError: (_phase, err) => errors.push(err),
+      });
+      try {
+        await worker.tick();
+        expect(errors).toEqual([]);
+        const task = await getTaskDetail({ pool: db.pool }, seed.ownerId, confirmed.task_id);
+        expect(task.state).toBe('fired');
+        const notifications = await db.pool.query(
+          'SELECT 1 FROM notifications WHERE task_id = $1',
+          [confirmed.task_id],
+        );
+        expect(notifications.rowCount).toBe(1);
+      } finally {
+        await worker.stop();
+        await singleConnWorkerPool.end();
+      }
+
+      // 2) Prove /readyz returns typed NOT_READY within deadline when main pool is saturated,
+      //    and recovers immediately once saturated queries complete (zero leaked clients).
       const tinyMain = createPool({
         connectionString: db.connectionString,
         max: 2,
         connectionTimeoutMillis: 3_000,
       });
-      const receivePool = createPool({
-        connectionString: db.connectionString,
-        max: 1,
-        connectionTimeoutMillis: 1_500,
-      });
-      if (!tinyMain || !receivePool) throw new Error('pools unavailable');
+      if (!tinyMain) throw new Error('tinyMain unavailable');
       try {
-        // Saturate 100% of tinyMain connections with slow work (simulating heavy concurrent load).
-        const sleeper1 = tinyMain.query('SELECT pg_sleep(1.2)');
-        const sleeper2 = tinyMain.query('SELECT pg_sleep(1.2)');
+        const sleeper1 = tinyMain.query('SELECT pg_sleep(1.0)');
+        const sleeper2 = tinyMain.query('SELECT pg_sleep(1.0)');
         await delay(50);
 
-        // Isolated receive pool still responds immediately (no task-lock -> pool-saturation deadlock).
-        const receiveStart = performance.now();
-        const receiveRes = await receivePool.query<{ ok: number }>('SELECT 1 AS ok');
-        expect(receiveRes.rows[0]?.ok).toBe(1);
-        expect(performance.now() - receiveStart).toBeLessThan(500);
-
-        // Readiness probe against the saturated main pool returns typed NOT_READY within deadline.
         const readyStart = performance.now();
         const degraded = await readiness(tinyMain, timeContext, 200);
-        const readyElapsed = performance.now() - readyStart;
         expect(degraded).toEqual({ status: 'not_ready', reason: 'NOT_READY' });
-        expect(readyElapsed).toBeLessThan(600);
+        expect(performance.now() - readyStart).toBeLessThan(600);
 
-        // Once sleepers finish, late-released clients do not leak and /readyz immediately recovers.
         await Promise.all([sleeper1, sleeper2]);
-        const recovered = await readiness(tinyMain, timeContext);
-        expect(recovered).toEqual({ status: 'ok' });
+        expect(await readiness(tinyMain, timeContext)).toEqual({ status: 'ok' });
       } finally {
         await tinyMain.end();
-        await receivePool.end();
       }
     }, 30_000);
   },

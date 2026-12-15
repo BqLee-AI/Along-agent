@@ -22,11 +22,13 @@ export async function runFollowupTick(
   // Take a bounded snapshot and let the driver enforce execution capacity.
   const events = await listDueFollowupEvents(deps.pool, FOLLOWUP_BATCH_LIMIT);
   let progressed = 0;
+  let hadAdmissionError = false;
   for (const eventId of events) {
     try {
       const outcome = await admitDueFollowup(deps, eventId);
       if (outcome.kind !== 'pending') progressed++;
     } catch (error) {
+      hadAdmissionError = true;
       reportError(new Error(`follow-up event ${eventId} admission failed`, { cause: error }));
     }
   }
@@ -37,8 +39,10 @@ export async function runFollowupTick(
     processedResults >= FOLLOWUP_BATCH_LIMIT ||
     enqueued >= 100 ||
     (events.length >= FOLLOWUP_BATCH_LIMIT && progressed > 0);
+  const hadErrors = hadAdmissionError && progressed === 0;
   return {
-    hasMore,
-    nextDelayMs: hasMore ? 0 : await readNextFollowupDelayMs(deps.pool),
+    hasMore: hadErrors ? false : hasMore,
+    hadErrors,
+    nextDelayMs: hasMore && !hadErrors ? 0 : await readNextFollowupDelayMs(deps.pool),
   };
 }

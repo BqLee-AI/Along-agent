@@ -14,6 +14,8 @@ const DEFAULT_ERROR_RETRY_MS = 2_000;
 export interface WakeableTickResult {
   /** True when the tick hit a batch cap and made progress so remaining backlog should drain immediately. */
   hasMore?: boolean;
+  /** True when the tick made zero progress due to transient errors and should apply error backoff. */
+  hadErrors?: boolean;
   /** Milliseconds until the next known due/expiry/lease deadline from PostgreSQL clock_timestamp(), or null. */
   nextDelayMs?: number | null;
 }
@@ -118,15 +120,19 @@ export function startWakeablePoller(options: WakeablePollerOptions): WakeablePol
         running = false;
         activeTick = null;
         if (!stopped) {
-          if (wakePending) {
+          const errored = failed || outcome?.hadErrors === true;
+          if (errored) {
+            // Apply bounded error backoff even if a mid-tick self-wakeup fired during failure;
+            // external wake() calls arriving after backoff starts can still wake immediately.
             wakePending = false;
-            scheduleIn(0);
-          } else if (failed) {
             const cap =
               options.signalHub && !options.signalHub.isConnected()
                 ? disconnectedFallbackMs
                 : fallbackMs;
             scheduleIn(Math.min(cap, errorRetryMs));
+          } else if (wakePending) {
+            wakePending = false;
+            scheduleIn(0);
           } else {
             scheduleIn(computeSleepMs(outcome));
           }
