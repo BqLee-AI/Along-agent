@@ -1,9 +1,9 @@
 # 19. R2-B 有限只读意图路由
 
-> 状态：已退役（[Issue #314](../../openspec/changes/retire-r2b-and-inline-packages/proposal.md) 已移除运行时代码、`apps/embedding/` 与未归档的 `define-readonly-intent-routing` 变更，保留 `0020_conversation_readonly_routing.sql` 历史迁移与本文供追溯；原 #88 未完成的自然 shadow、受控接管与镜像许可清算从未宣称通过）。
+> 状态：已退役（[Issue #314](../../openspec/changes/archive/2026-12-15-retire-r2b-and-inline-packages/proposal.md) 已移除运行时代码、`apps/embedding/` 与未归档的 `define-readonly-intent-routing` 变更，保留 `0020_conversation_readonly_routing.sql` 历史迁移与本文供追溯；原 #88 未完成的自然 shadow、受控接管与镜像许可清算从未宣称通过）。
 > 范围：Issue #88，完整规则、轻量语义匹配与原聊天模型之间的路由，限三类现成只读用例。
 > 不包含：写动作、批准或恢复接管、工作区任务、多目标执行、记忆、额外聊天分类器、自动上线或原安装升级。
-> 阶段标签：R2-B（已退役，替代方案见 [retire-r2b-and-inline-packages](../../openspec/changes/retire-r2b-and-inline-packages/proposal.md)）；既有职责见 [09](09-agent-runtime-and-checkpoint.md) 与 [R2-A](18-r2a-harness-context.md)。
+> 阶段标签：R2-B（已退役，归档记录见 [2026-12-15-retire-r2b-and-inline-packages](../../openspec/changes/archive/2026-12-15-retire-r2b-and-inline-packages/proposal.md)）；既有职责见 [09](09-agent-runtime-and-checkpoint.md) 与 [R2-A](18-r2a-harness-context.md)。
 
 ## 1. 范围与不变项
 
