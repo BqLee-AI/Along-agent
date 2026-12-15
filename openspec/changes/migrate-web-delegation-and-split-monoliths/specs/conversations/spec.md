@@ -4,10 +4,20 @@
 
 系统 SHALL 默认提供真实Agent对话；Web 全部对话发送入口（普通对话 `chat`、提醒快捷入口 `reminder`、资料快捷入口 `document`、浏览器任务 `browser`）SHALL 统一按 [design/20 §3、§7](../../../docs/design/20-goal-scoped-delegation.md) 的 `delegation/1` 契约（`{ execution: 'harness', authorization_revision: 'delegation/1' }`）接纳，不让手动资料模式/工具选择成为合法目标前置。选择与填写本身不执行；显式选择已读取真实资料登记、不可用失败、历史 Run 只读查看与后端既有兼容接纳合同保持不变。
 
-#### Scenario: 统一目标委托入口与显式资料登记（D6/D8）
+#### Scenario: 统一目标委托入口、委托权限判定与显式资料登记（D6/D8/D10）
 
 - **WHEN** 用户直接发送普通对话，或通过提醒/资料/浏览器快捷入口明确发送消息
-- **THEN** 全部 Web 入口均以 `{ execution: 'harness', authorization_revision: 'delegation/1' }` 接纳；普通对话不要求先选工具或资料登记；提醒入口不再退回 `business` 或因旧 `business` 限制禁止搭配已选技能，且帮助文案如实说明 `delegation/1` 行为而不虚假声称“批准前不会登记提醒”；资料入口仍须用户显式选择已读取的真实登记（不得默选首项），并以 `workspace_ids: [workspaceId]` 提交且在发送前拦截与本地文件附件的非法组合；除 DST 歧义澄清重提外不再由前端覆盖个人档案时区；表单入口 query 不修改历史 Run，不因目标切换继续旧 Run 或重发旧消息
+- **THEN** 全部 Web 新发送均以 `{ execution: 'harness', authorization_revision: 'delegation/1' }` 接纳；普通对话不要求先选工具或资料登记；提醒快捷入口的菜单可见性、直接 query 进入、发送资格与不可用提示统一按 `delegation/1` 提醒创建能力（`create_reminder`）判定（不沿用 legacy `propose_task`），不再退回 `business` 或禁止搭配已选个人技能，且帮助文案如实说明 `delegation/1` 行为而不承诺“批准前不会登记提醒”；资料快捷入口仍须用户显式选择已读取的真实登记（不得默选首项），以 `workspace_ids: [workspaceId]` 提交并在发送前拦截与本地文件附件的非法组合，同时展示 `readable_paths`、`writable_paths` 与 `output_directories` 并在文案中明确区分“委托范围内直接执行修改/创建”“范围外新增影响经精确预览后一次授权并继续（授权不等于已保存）”与“legacy 文档批准独立审阅并显式继续”；表单入口 query 不修改历史 Run，不因目标切换继续旧 Run 或重发旧消息
+
+#### Scenario: 普通时间澄清显式接续与 DST 歧义重提（D1/D8/D10、A4）
+
+- **WHEN** 用户在 `delegation/1` 对话或提醒/资料入口收到普通 `time`/`timezone` 缺口澄清（或 `destination`/`target_selection` 澄清），或收到 DST 重复时刻候选，亦或直接发起独立新请求
+- **THEN** 普通时间/时区缺口允许用户显式关联可信前序 Run 并携带 `clarification_of_run_id`（兼容同日延迟、跨本地午夜、来源不唯一拒绝与部分完成后仅补未完成事项），独立新请求不自动关联最近一次 Run；DST 重提保留完整原文、真实候选 `timezone_id`（作为 `confirmed_timezone`）、`fold_choice`（`first`/`second`）与 `clarification_of_run_id`；除 DST 歧义澄清重提外不再由前端覆盖已持久化的个人档案时区
+
+#### Scenario: 跨版本遗留待重试请求的只读核对边界（D6/D8/D10）
+
+- **WHEN** 浏览器从 `sessionStorage` 恢复旧版本遗留的待确认发送记录（`execution: 'business'`、缺少 `authorization_revision: 'delegation/1'` 或携带旧单数 `workspace_id`）
+- **THEN** 新版 Web 识别该遗留待确认记录，保留只读历史核对与事实状态说明，禁止自动重发、同键改写授权范围或静默换键，且在核实原结果前不引导用户重复执行同一目标；既有 `delegation/1` 待确认记录继续支持原请求体同键显式重试
 
 #### Scenario: 没能力和真正多义（D1/D8/D10）
 
@@ -36,4 +46,4 @@
 #### Scenario: 历史或兼容 business 与文档路径不扩展（D5/D8）
 
 - **WHEN** 用户查看历史或兼容接口产生的已完成 business 提议，或审阅文档批准
-- **THEN** business 继续使用既有独立提醒批准页，不虚构挂起 checkpoint 或继续；文档仍独立审阅与显式继续，提醒按钮不批准或执行文件修改，独立批准详情链接保留新标签页路径
+- **THEN** business 继续使用既有独立提醒批准页，不虚构挂起 checkpoint 或继续；历史/legacy 文档批准仍独立审阅与显式继续，`delegation/1` 新增影响文档批准沿用精确预览后的一次授权并继续合同，提醒按钮不批准或执行文件修改，独立批准详情链接保留新标签页路径

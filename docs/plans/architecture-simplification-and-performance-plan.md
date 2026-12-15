@@ -100,7 +100,7 @@
 
 旧授权与历史机制承载不同真实职责（例如前端 `apps/web/src/features/conversations/model/task.ts` 的提醒快捷入口与资料入口此前仍发 `business` 和不带 `delegation/1` 的 `harness` 请求；`db/legacy-history.ts` 承担迁移后历史会话只读保护；后端 `business` / `v6/v7` / `v1` SSE 仍承载既有 D8/v0 兼容合同），因此本批（#323）先完成高确定性落地，后端旧协议彻底退场留待后续独立决策：
 
-1. **迁移全部旧前端入口**：将提醒快捷入口与资料入口统一切换至 `{ execution: 'harness', authorization_revision: 'delegation/1' }`（资料入口改用 `workspace_ids: [workspaceId]` 并前置拦截本地文件附件，保留显式选择已读取真实登记；除 DST 澄清重提外不再覆盖个人档案时区；更新提醒帮助文案并删除死代码 `selectedWorkspace`）；
+1. **迁移全部旧前端入口**：将提醒快捷入口与资料入口统一切换至 `{ execution: 'harness', authorization_revision: 'delegation/1' }`：提醒入口按委托能力 `create_reminder` 判定权限（不沿用 legacy `propose_task`），扩展普通 `time`/`timezone` 澄清的显式 `clarification_of_run_id` 接续并保留 DST 重提完整载荷；资料入口改用 `workspace_ids: [workspaceId]`、前置拦截本地文件附件、保留显式选择已读取真实登记并展示 `output_directories`；同步修正提醒/资料/等待点 D10 文案，对跨版本 `sessionStorage` 遗留待重试记录只保留只读历史核对（禁止自动重发或同键改权），并删除死代码 `selectedWorkspace`；
 2. **保留历史只读保护与后端兼容**：遵循既有 `openspec/specs/conversations/spec.md` 与 D8 合同，保持 `db/legacy-history.ts` 只读保护语义、历史批准详情页及后端 `business`/`v6/v7`/`v1` SSE 兼容；
 3. **拆解两份千行巨石**：将 `admit-message.ts`（1,162 行）按职责拆出 `admission/{request-hash,allowlist,continuation}.ts`，将 `invocations.ts`（1,159 行）按生命周期拆分为 `{binding,reserve,accept,execute}.ts` + 薄重导出入口 `invocations.ts`，保持零行为变化与 `depcruise` 0 violations；
 4. **[Deferred] 后端旧协议彻底下线**：在后续独立退场提案完成存量等待点处置与 v0/D8 legacy 用例退场后，再移除后端 `business` / `v6/v7` / `v1` SSE 分支。
