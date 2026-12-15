@@ -37,7 +37,7 @@ API 服务 SHALL 继续保持 Elysia 业务控制器、`@elysia/eden` 类型契�
 - **WHEN** 客户端直接经生产明文与 TLS 监听器发送未认证大请求、CSRF 失败大请求、带 `Expect: 100-continue` 的未认证或已认证上传、恰好 128 KiB 与超 1 字节的声明/分块 JSON、持续上传中途断开以及非 loopback 伪造协议头的模型写入
 - **THEN** 认证/CSRF 拒绝优先于 413 触发且对未认证请求不提前放行 `100-continue`，超限返回统一 JSON envelope 的 `413 PAYLOAD_TOO_LARGE` 且 `request_id` 一致并及时关连，128 KiB 合法请求正常解析并保留 keep-alive，非 loopback 模型写入仅在合法服务端代理令牌或 TLS 下放行
 
-#### Scenario: Web 代理直通上游流并守住身份、OAuth 与断连取消边界（代理边界专项 / D8）
+#### Scenario: 长静默 SSE 不断流且 Web 代理直通并守住身份、OAuth 与断连取消边界（代理边界专项 / D8）
 
-- **WHEN** 用户经 Web 同源代理完成登录多 Cookie 下发、OAuth 回调跳转、本地模型/连接器凭据写入，或在 SSE 流响应头到达前后及读取期间由请求中断或读取器取消断开连接
-- **THEN** Web 代理直接透传上游 `Response.body` 不做手工 `ReadableStream` 二次拷贝；登录/退出多 `Set-Cookie`、`no-store`、OAuth `no-referrer` 与受限 `303` 跳转、精确路由代理令牌注入以及各类断连取消传播关闭上游连接全部等价通过
+- **WHEN** 模型思考或工具调用静默超过 15 秒无新字节产出后恢复吐字，且用户经 Web 同源代理完成登录多 Cookie 下发、OAuth 回调跳转、本地模型/连接器凭据写入，或在 SSE 流响应头到达前后及读取期间由浏览器/请求中断或读取器取消断开连接
+- **THEN** SSE 在 15 秒静默后保持连通并完整收到后续输出；Web 代理直接透传上游 `Response.body` 不做手工 `ReadableStream` 二次拷贝；登录/退出多 `Set-Cookie`、`no-store`、OAuth `no-referrer` 与受限 `303` 跳转、精确路由代理令牌注入以及各类断连取消传播关闭上游连接全部等价通过

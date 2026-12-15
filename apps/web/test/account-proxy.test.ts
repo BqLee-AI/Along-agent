@@ -205,6 +205,13 @@ describe('account proxy security and response boundaries', () => {
         { path: ['v1', 'office', 'tencent-docs', 'spaces', 'extra'], token: null },
         { path: ['v1', 'office', 'tencent-docs', 'create'], token: null },
         { path: ['v1', 'office', 'tencent-docs', 'connect', 'extra'], token: null },
+        { path: ['v1', 'connectors', 'email'], token },
+        { path: ['v1', 'connectors', 'email'], token: null, method: 'GET' },
+        { path: ['v1', 'connectors', 'email', 'probe'], token },
+        { path: ['v1', 'connectors', 'email', 'probe'], token: null, method: 'GET' },
+        { path: ['v1', 'connectors', 'email', 'conn-1', 'update'], token },
+        { path: ['v1', 'connectors', 'email', 'conn-1', 'update'], token: null, method: 'GET' },
+        { path: ['v1', 'connectors', 'email', 'conn-1', 'disconnect'], token: null },
       ];
       for (const entry of cases) {
         const path = `/api/${entry.path.join('/')}`;
@@ -224,7 +231,7 @@ describe('account proxy security and response boundaries', () => {
         expect(response.status).toBe(200);
         expect(await response.text()).toBe('saved');
         expect(response.headers.get('x-along-local-model-proxy')).toBeNull();
-        if (entry.path[2] === 'tencent-docs') {
+        if (entry.path[2] === 'tencent-docs' || entry.path[2] === 'email') {
           expect(response.headers.get('cache-control')).toBe('no-store');
         }
       }
