@@ -35,8 +35,27 @@
 
 #### Scenario: I4 非法恢复点
 
-- **WHEN** 调用者提交他人、旧等待点、普通中间 checkpoint、已取消 Run 或已退役旧协议 Run 的恢复请求
-- **THEN** 不启动新 attempt、不重放工具，返回 `409 STATE_CONFLICT`；仅有效 `v8` 批准等待点可继续
+- **WHEN** 调用者对不存在或属于他人的 Run 发起恢复/继续请求，或对本人可访问的旧等待点、普通中间 checkpoint、已取消 Run 或已退役旧协议 Run 发起批准恢复请求
+- **THEN** 身份与归属校验先行：不存在或不属于本人的 Run 保持返回 `404 NOT_FOUND`（不泄露跨账号资源存在性）；本人可访问的无效等待点、已取消 Run 与已退役旧协议 Run 返回 `409 STATE_CONFLICT`，不启动新 attempt、不重放工具；批准恢复入口仅允许恢复有效 `v8` 批准等待点（不影响合法用户安全点暂停继续入口）
+
+### Requirement: 批准等待与同一 Run 显式恢复
+
+TypeScript Harness SHALL 在真实待批准结果（`delegation/1` 新增影响文档批准与浏览器受控动作批准）后保存有限上下文并等待，可信运行边界核对对应调用和批准后原子保存等待点。当前文档等待点被拒绝时 SHALL 在原拒绝事务内直接原子终结 Run 为 `cancelled`（零新 attempt、零文件写入），后续继续/恢复请求返回 `409 STATE_CONFLICT`；拒绝早于挂起提交时 SHALL 保留真实拒绝决议并阻断挂起及后续执行；浏览器批准沿用其现役决议与恢复合同；提醒独立批准仍由 `/api/v1/approvals/*` 单事务安全内核接口独立执行，不再保留已退役的 Harness 任务批准挂起恢复。见 `docs/design/09-agent-runtime-and-checkpoint.md` §6、`docs/design/06-approvals-confirmation-gate.md` 及 `docs/design/14-r1-document-task-loop.md` §5、§7。
+
+#### Scenario: I3 文档批准确认后继续
+
+- **WHEN** `delegation/1` 文档提议建立冻结批准，Harness 挂起，用户按钮确认后显式继续
+- **THEN** 等待时 Run 非成功终态；恢复使用同 Run 的唯一新 attempt，引用原 invocation/批准及真实决议执行冻结替换并完成独立新回读，不重建批准、不改写原接受结果；pending 批准禁止继续
+
+#### Scenario: I3 重复或提前决议
+
+- **WHEN** 批准早于等待提交，或恢复并发、回答丢失后重交、同等待点换新幂等键
+- **THEN** 系统依据真实批准决议处理；同一有效等待点最多分配一次有效新 attempt，不依赖一次通知，也不因重交重复动作
+
+#### Scenario: I3 文档拒绝原子终结、早到拒绝阻断与浏览器批准决议
+
+- **WHEN** 用户拒绝当前已挂起的文档批准等待点，或在挂起提交前提前拒绝文档批准，或对浏览器受控动作批准作出决议
+- **THEN** 当前文档等待点拒绝在原拒绝事务内直接将 Run 标记为 `cancelled`（零新 attempt、零文件写入），后续恢复请求返回 `409 STATE_CONFLICT`；早到文档拒绝持久化真实决议并阻断挂起与后续工具执行；浏览器批准沿用其现役决议与恢复合同
 
 #### Scenario: R1 未知效果正常终结（D8/D10）
 
@@ -83,12 +102,12 @@
 
 ### Requirement: profile与协议前向迁移不扩历史权限
 
-系统 SHALL 统一所有新用户与复查 Run 采用单一现役栈：`execution: 'harness'`、`authorization_revision: 'delegation/1'`、`execution_profile: 'compact-memory/1'`、`protocol: 'harness/v8'`、`snapshot_version: 4` 与 `SSE v2`（无论 `request-bound` 还是 `server-owned` 均在接纳时冻结合法 R3 上下文）；内部空闲压缩控制 Run（`start-idle-compact`）同样运行在 `compact-memory/1` + `harness/v8` + `SSE v2`，但保持 `compactControl: true`、`input_message_id: null` 与零业务工具权限。系统 SHALL 退役 `execution: 'business'`、非委托用户 `harness`、`propose_task`/`request_cancel_task` 工具、单数 `workspace_id` 消息入站、`harness/v6`/`v7`、`snapshot 1/2/3`、`pause/1`/`pause-memory/1`、旧 63+1 窗口与 `SSE v1`；已退役的旧入站参数返回 `400 VALIDATION_ERROR`，已退役的历史协议恢复返回 `409 STATE_CONFLICT`，同时保持 `infra/migrations/` 零修改与 `db/legacy-history.ts` 对 `legacy_history_bots` 的只读保护。见 `docs/design/20-goal-scoped-delegation.md` §1、§9 与 `docs/design/09-agent-runtime-and-checkpoint.md` §1–§2、§8。
+系统 SHALL 统一所有新用户与复查 Run 采用单一现役栈：`execution: 'harness'`、`authorization_revision: 'delegation/1'`、`execution_profile: 'compact-memory/1'`、`protocol: 'harness/v8'`、`snapshot_version: 4` 与 `SSE v2`（普通消息入站无论 `request-bound` 还是 `server-owned` 均在接纳时冻结合法 R3 上下文，但 `auto_compact` 执行资格独立于 R3 上下文冻结资格，仅在具备 `server-owned` 占有与后继 `runDriver` 时启用）；内部空闲压缩控制 Run（`start-idle-compact`）同样运行在 `compact-memory/1` + `harness/v8` + `SSE v2`，但保持 `compactControl: true`、`input_message_id: null` 与零业务工具权限。系统 SHALL 退役 `execution: 'business'`、非委托用户 `harness`、`propose_task`/`request_cancel_task` 工具、单数 `workspace_id` 消息入站、`harness/v6`/`v7`、`snapshot 1/2/3`、`pause/1`/`pause-memory/1`、旧 63+1 窗口与 `SSE v1`；已退役的旧入站参数返回 `400 VALIDATION_ERROR`，已退役的历史协议恢复返回 `409 STATE_CONFLICT`，同时保持 `infra/migrations/` 零修改与 `db/legacy-history.ts` 对 `legacy_history_bots` 的只读保护。见 `docs/design/20-goal-scoped-delegation.md` §1、§9 与 `docs/design/09-agent-runtime-and-checkpoint.md` §1–§2、§8。
 
-#### Scenario: 单一现役协议接纳、空闲压缩控制 Run 与退役入口拒绝（D6/D8）
+#### Scenario: 单一现役协议接纳、空闲压缩控制 Run、request-bound 无自动压缩与退役入口拒绝（D6/D8）
 
-- **WHEN** 客户端向 `POST /api/v1/conversations/messages` 发送省略或显式 `execution: 'harness'`、`authorization_revision: 'delegation/1'` 的请求，或在空闲会话发起 `/compact` 控制 Run，或发送已退役的 `execution: 'business'`、非法 `authorization_revision` 或单数 `workspace_id`
-- **THEN** 合法用户请求统一按 `harness` + `delegation/1` + `compact-memory/1` + `harness/v8` + `SSE v2` 接纳与执行；空闲 `/compact` 控制 Run 以零业务工具权限、不伪造用户消息的 `compact_control` 视图完成压缩发布并以不插入伪助手消息的 `v2` 受控终态结束（受限容量、失败与未知结果保持既有保护）；已退役参数返回 `400 VALIDATION_ERROR` 且零 Run 创建
+- **WHEN** 客户端向 `POST /api/v1/conversations/messages` 发送省略或显式 `execution: 'harness'`、`authorization_revision: 'delegation/1'` 的请求（含无 `runDriver` 且存在超阈值历史消息的 `request-bound` 宿主），或在空闲会话发起 `/compact` 控制 Run（经首次启动、压缩预览与摘要后继三阶段），或发送已退役的 `execution: 'business'`、非法 `authorization_revision` 或单数 `workspace_id`
+- **THEN** 合法用户请求统一按 `harness` + `delegation/1` + `compact-memory/1` + `harness/v8` + `SSE v2` 接纳与执行，无 `runDriver` 的 `request-bound` 运行不启用 `auto_compact`、不产生无人接手的 runtime `paused` 状态；空闲 `/compact` 控制 Run 以零业务工具权限、不伪造用户消息的 `compact_control` 视图通过首次启动/预览/后继校验并以不插入伪助手消息的 `v2` 受控终态结束（受限容量、失败与未知结果保持既有保护）；已退役参数返回 `400 VALIDATION_ERROR` 且零 Run 创建
 
 #### Scenario: 一次性复查持久化独立单消息 R3 冻结与压缩边界（D6/D8）
 
@@ -120,7 +139,7 @@
 
 运行态边界 SHALL 保持以下硬约束：
 ① `apps/api/src/agent/execution/{contracts.ts,driver/*,result/*,load-approval-decision.ts}` 与既有 D1 依赖边界入口保持不变；
-② `packages/contracts` 保留 `HARNESS_MAX_FRAME_BYTES`（1 MiB）、`HARNESS_CONTEXT_PROTOCOL_VERSION`（`harness/v8`）、`HarnessR3ContextStartSchema`（`trusted_context: null` 仅允许用于 `compact_control` 空工具控制 Run）、`HarnessR3SnapshotSchema`（`version: 4`）及对外共享 DTO；
+② `packages/contracts` 保留 `HARNESS_MAX_FRAME_BYTES`（1 MiB）、`HARNESS_CONTEXT_PROTOCOL_VERSION`（`harness/v8`）、`HarnessR3ContextStartSchema`（复用有效上下文 `full ?? start.snapshot?.context` 解析，仅当有效输入为 `compact_control`、工具集合为空且无普通委托资格时允许 `trusted_context: null`，覆盖首次启动、压缩预览与摘要后继）、`HarnessR3SnapshotSchema`（`version: 4`）及对外共享 DTO；
 ③ 逻辑模型输入统一为不含已废弃跨进程字段的进程内输入对象，`measureSdkContext` 与实际供应商 `http_bytes` 均独立受 1 MiB 与 256 条消息上限约束；
 ④ 在真实职责边界保留运行时校验与无副作用拒绝：`writeSnapshot` 与 `pausePoint` 校验 `v4` 快照 schema；`pauseProbe` 的 `auto_compact` 仅接受省略或显式 `true`（非法值如 `false` 拒绝且不改写许可或数据库）；模型输入保留未知 `remaining_tokens` 合法、`max_output_tokens` 为正、256/257 消息边界；`RuntimeState.preview()` 保持耗尽预算 `0` 语义；`emitDelta` 保持增量精确匹配、事务授权、私有披露串行化与统一有界批次路径；
 ⑤ 保持 `infra/migrations/` 只读红线、安全内核 5 条及迁移至统一 `delegation/1` 运行时的 D1–D10 正式消费者合同。见 `docs/design/01-tech-stack-and-repo-structure.md` §2 与 `docs/design/09-agent-runtime-and-checkpoint.md` §1–§2。

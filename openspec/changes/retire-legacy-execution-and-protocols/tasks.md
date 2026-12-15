@@ -5,7 +5,7 @@
   - 统一 `request-hash.ts` 为单一规范哈希与幂等材料（移除 legacy/delegation 双轨）；
   - 删除 `apps/api/src/agent/run/execute-turn.ts` 中的 `executeBusinessTurn` 与业务分发分支，仅保留 Harness 执行入口；
   - 移除 `frozen_context.workspaceGrant` 单工作区双轨（保留工具单次调用上下文内按读取/批准/显式参数从 `workspaceGrants[]` 解析的目标授权引用）；保持工作区默认集合为当前身份、入口来源、Bot、登记与原目标授权的交集（**浏览器扩展来源始终冻结空工作区集合，不隐式继承 Bot 工作区**，澄清接续不扩权）；
-  - 统一所有新 Harness Run（含 `request-bound` 与 `server-owned`，无论是否配置 `runDriver`）在接纳时冻结 `compact-memory/1` R3 上下文，消除测试宿主对 `pause-memory/1` 的隐式依赖；
+  - 统一全部普通消息入站与空闲压缩控制 Run（含 `request-bound` 与 `server-owned`，无论是否配置 `runDriver`）在接纳时冻结 `compact-memory/1` R3 上下文，消除 D8 测试宿主对 `pause-memory/1` 的隐式依赖；同时将 R3 上下文冻结资格与自动压缩（`auto_compact`）执行资格分离，仅在存在 `server-owned` 执行占有及后继 `runDriver` 驱动能力时启用 `auto_compact` 策略（补充无 driver、含历史消息且达到自动压缩阈值的 `request-bound` 验收，确认不会停留在无人接手的 `paused` 状态）；`event-followup` 在 L1-A 暂保留原隔离路径，由 L1-B 完成迁移；
   - 既有 Bot 配置中遗留的 `propose_task`/`request_cancel_task` 在白名单交集过滤时安全忽略，不破坏既有 Bot 行读取。
 - [ ] 1.2 清理工具目录、snapshot v1 引导与非委托用户运行时分支，并收口空闲 compact 控制 Run：
   - 从 `apps/api/src/agent/tools/{contracts,catalog,definitions,schemas,reminders/reminder-handlers,workspace/workspace-handlers,invocations/*}.ts` 与 `apps/api/src/agent/run/admission/allowlist.ts` 移除 `BUSINESS_TOOL_IDS`、`HARNESS_BASE_TOOL_IDS`、`TOOL_IDS`（旧联合）、`propose_task`/`request_cancel_task` 工具处理器与旧版顶层 `workspace_propose_replace`（`old_text`/`new_text`）输入双轨（保留合法 `change: { kind: 'literal', old_text, new_text } | { kind: 'full', new_content }` 结构）；
@@ -31,17 +31,17 @@
   - 在 `apps/api/src/agent/run/event-followup.ts` 接入 `freezeSingleMessageR3Context` 与 `execution_profile: 'compact-memory/1'`，使 `compact-continuation.ts` 与 `validateR3SnapshotContext` 正常校验；
   - 明确手动压缩对复查 Run（`followup` / 空历史）的资格拒绝边界（返回明确 `COMPACT_NO_CONTENT` / 不支持压缩错误且不产生副作用）。
 - [ ] 2.2 收敛运行态协议为单一 `harness/v8` + `compact-memory/1` + `snapshot v4`：
-  - 在 `packages/contracts/src/harness.ts` 与 `packages/contracts/src/index.ts` 移除 `HARNESS_PROTOCOL_VERSION`（`v6`）、`HARNESS_R3_PROTOCOL_VERSION`（`v7`）、`HarnessStartSchema`、`HarnessSnapshotSchema`（`v2`）、`HarnessPauseSnapshotSchema`（`v3`）与 `HistoricalHarnessSnapshotSchema`（`v1/v2`），仅保留 `HARNESS_CONTEXT_PROTOCOL_VERSION`（`harness/v8`）、`HarnessR3ContextStartSchema`（`trusted_context: null` 仅限 `r3_context.input.type === 'compact_control'` 且空工具集）与 `HarnessR3SnapshotSchema`（`version: 4`）；
+  - 在 `packages/contracts/src/harness.ts` 与 `packages/contracts/src/index.ts` 移除 `HARNESS_PROTOCOL_VERSION`（`v6`）、`HARNESS_R3_PROTOCOL_VERSION`（`v7`）、`HarnessStartSchema`、`HarnessSnapshotSchema`（`v2`）、`HarnessPauseSnapshotSchema`（`v3`）与 `HistoricalHarnessSnapshotSchema`（`v1/v2`），仅保留 `HARNESS_CONTEXT_PROTOCOL_VERSION`（`harness/v8`）、`HarnessR3ContextStartSchema` 与 `HarnessR3SnapshotSchema`（`version: 4`）；复用既有有效上下文解析（`const current = full ?? start.snapshot?.context`），仅当有效输入 `current?.input.type === 'compact_control'`、工具集合为空且无普通委托资格时允许 `trusted_context: null`（覆盖首次启动、压缩预览 `r3_context: null` 与摘要后继三阶段）；
   - 在 `apps/api/src/agent/{runtime,run,execution,compact}/` 与 `apps/api/src/features/conversations/run/` 中移除 `pause/1`、`pause-memory/1`、`snapshot 1/2/3` 解码、旧 63+1 `readHarnessMessages` 路径及多协议条件分支；对已退役旧协议的历史 Run 恢复/继续统一返回类型化 `409 STATE_CONFLICT`，不静默扩权或产生 500；
   - 保留升级维护显式停止路径（`apps/api/src/agent/run/maintenance/release-stop.ts` → `cancelConversationRun`）：对已退役旧协议的等待中历史 Run 执行显式停止时，原子更新 Run 为 `cancelled`、清理等待引用并写入内部停机检查点（不伪造 `v2` 委托 `goal_result`、不改写既有历史 checkpoint、不解除 `legacy_history_bots` 只读保护）；
   - 保留 `writeSnapshot`/`pausePoint` 的 `v4` schema 校验、`pauseProbe` 的 `auto_compact` 严格校验（仅允许省略或显式 `true`，非法值如 `false` 无副作用拒绝）与 1 MiB / 256 消息容量限制。
 - [ ] 2.3 收敛 SSE 为单一 `SSE v2` 并闭合历史查询边界：
   - 在 `packages/stream-protocol/src/thread-events.ts` 移除 `THREAD_PROTOCOL_VERSION`（`v1`）与 `LegacyThreadEventSchema`，统一 `ThreadEventSchema` 为 `v2`（保持七词封闭集不变）；
-  - 在 `apps/api/src/features/conversations/run/checkpoints.ts` 查询历史与补读事件时按 `payload->>'protocol_version' = 'v2'` 过滤，确保纯 `v1` 历史查询返回空 `v2` 列表、同会话 `v1/v2` 混合分页连续稳定读取现役 `v2` 事件（不漏帧、不循环、不返回 500、不改写原行）；
+  - 在 `apps/api/src/features/conversations/run/checkpoints.ts` 的 `listRunEvents` 与 `listConversationEvents` 查询中，在排序与分页限制之前按列条件 `AND c.stream_protocol_version = 'v2'` 过滤（保留现有 owner、Run、attempt 与私有披露条件），确保纯 `v2` 历史完整读回、纯 `v1` 历史返回空 `v2` 列表、同会话 `v1/v2` 混合分页连续稳定读取现役 `v2` 事件（不漏帧、不循环、不返回 500、不改写原行）；
   - 移除 `apps/api/src/features/conversations/run/run-state.ts`、`apps/api/src/agent/runtime/execute.ts` 与 `apps/web/src/features/conversations/{model/conversation-run,viewmodel/use-conversation-task}.ts` 中的 `SSE v1` 序列化与解码双轨。
 - [ ] 2.4 删除纯测 `harness/v6`/`v7`、`snapshot 1/2/3`、`pause/1`/`pause-memory/1` 与 `SSE v1` 的旧测试；补充验收测试覆盖：
   - 退役旧协议历史等待点恢复返回 `409 STATE_CONFLICT`，但经 `stopReleaseWaiting` / 取消接口可显式停止并零伪造 `v2` 事实；
-  - 纯 `v1` 历史读取与同会话 `v1/v2` 混合分页正确读取现役事件且不返回 500；
+  - 纯 `v2` 历史完整读回、纯 `v1` 历史返回空列表，以及同会话 `v1/v2` 混合分页连续正确读取现役事件且不返回 500；
   - `event-followup` 升级 `compact-memory/1` 后覆盖原消息已被摘要覆盖、复查登记后存在后续消息、暂停恢复与手动压缩请求拒绝四个场景。
 
 ## 3. 验证、量化统计与归档
