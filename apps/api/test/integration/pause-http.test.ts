@@ -735,6 +735,39 @@ maybe('user pause and continue over HTTP', () => {
     try {
       expect(session.start.protocol).toBe(HARNESS_PROTOCOL_VERSION);
       expect((await f.post('pause', { reason: 'user', purpose: 'none' })).status).toBe(409);
+      await expect(session.operations.pauseProbe({})).rejects.toMatchObject({
+        errorCode: 'STATE_CONFLICT',
+        message: 'pause protocol not enabled for Run',
+      });
+      await expect(
+        session.operations.pausePoint({
+          context: {
+            version: 3,
+            message_refs: [legacyContext.userMessageId],
+            tool_refs: [],
+            next_call_no: 1,
+            usage: { iterations: 0, tokens: 0 },
+            waiting: null,
+            native_state: {
+              protected_messages: [],
+              units: [],
+              hard_denied: '',
+              closing_goal: false,
+              pending_model: null,
+            },
+          },
+        }),
+      ).rejects.toMatchObject({
+        errorCode: 'STATE_CONFLICT',
+        message: 'pause protocol not enabled for Run',
+      });
+      expect(
+        (
+          await database.pool.query('SELECT count(*)::int n FROM harness_pauses WHERE run_id=$1', [
+            f.started.runId,
+          ])
+        ).rows[0]?.n,
+      ).toBe(0);
       const args = {
         raw_time_text: legacyContext.inputText,
         timezone_hint: 'Asia/Shanghai',
@@ -919,7 +952,7 @@ maybe('user pause and continue over HTTP', () => {
     }
   }, 30000);
 
-  it('rejects invalid pause_point snapshots and v7 auto_compact probes without mutating pause state', async () => {
+  it('rejects invalid pause_point/writeSnapshot inputs and v7 auto_compact probes without mutating state', async () => {
     const f = await fresh();
     const session = await createHarnessSession(
       deps(),
@@ -931,6 +964,7 @@ maybe('user pause and continue over HTTP', () => {
       expect(session.start.protocol).toBe(HARNESS_R3_PROTOCOL_VERSION);
       await expect(session.operations.pauseProbe({ auto_compact: true })).rejects.toMatchObject({
         errorCode: 'STATE_CONFLICT',
+        message: 'automatic compact proposal requires harness/v8',
       });
       // Rejected auto_compact probe on v7 must not grant a safe-point permit.
       await expect(
@@ -941,11 +975,69 @@ maybe('user pause and continue over HTTP', () => {
         }),
       ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
 
+      const v4Snapshot = {
+        version: 4 as const,
+        original_manifest: { message_ids: [] },
+        original_summary: null,
+        context: {
+          manifest: { message_ids: [] },
+          summary: null,
+          messages: [],
+          input: { type: 'user' as const, message_id: f.context.userMessageId, content: 'x' },
+        },
+        tool_refs: [],
+        next_call_no: 1,
+        usage: { iterations: 0, tokens: 0 },
+        waiting: null,
+        native_state: {
+          protected_messages: [],
+          history_index: 0,
+          units: [],
+          hard_denied: '',
+          closing_goal: false,
+          pending_model: null,
+        },
+      };
+
+      // Reject schema-invalid and protocol-mismatched writeSnapshot calls without inserting checkpoints.
+      await expect(
+        session.operations.writeSnapshot({
+          version: 1,
+          message_refs: [f.context.userMessageId],
+          tool_refs: [],
+          next_call_no: 1,
+          usage: { iterations: 0, tokens: 0 },
+          waiting: null,
+        } as unknown as Parameters<typeof session.operations.writeSnapshot>[0]),
+      ).rejects.toBeInstanceOf(z.ZodError);
+      await expect(
+        session.operations.writeSnapshot({
+          version: 2,
+          message_refs: [f.context.userMessageId],
+          tool_refs: [],
+          next_call_no: 1,
+          usage: { iterations: 0, tokens: 0 },
+          waiting: { invocation_id: randomUUID(), approval_id: randomUUID(), kind: 'document' },
+        } as unknown as Parameters<typeof session.operations.writeSnapshot>[0]),
+      ).rejects.toBeInstanceOf(z.ZodError);
+      await expect(session.operations.writeSnapshot(v4Snapshot)).rejects.toMatchObject({
+        errorCode: 'STATE_CONFLICT',
+        message: 'snapshot version does not match protocol',
+      });
+      expect(
+        (
+          await database.pool.query(
+            `SELECT count(*)::int n FROM run_checkpoints WHERE attempt_id=$1 AND kind='harness_snapshot'`,
+            [f.context.attemptId],
+          )
+        ).rows[0]?.n,
+      ).toBe(0);
+
       const requested = await f.post('pause', { reason: 'user', purpose: 'none' });
       expect(requested.status).toBe(200);
       const { pause_id } = ((await requested.json()) as { data: { pause_id: string } }).data;
 
-      // Reject v2 approval snapshot on pausePoint (schema mismatch).
+      // Reject v2 approval snapshot on pausePoint via decodePauseSnapshot schema validation.
       await expect(
         session.operations.pausePoint({
           context: {
@@ -957,36 +1049,13 @@ maybe('user pause and continue over HTTP', () => {
             waiting: null,
           } as unknown as Parameters<typeof session.operations.pausePoint>[0]['context'],
         }),
-      ).rejects.toThrow();
+      ).rejects.toBeInstanceOf(z.ZodError);
 
-      // Reject v4 R3 snapshot on a v7 session (protocol version mismatch).
-      await expect(
-        session.operations.pausePoint({
-          context: {
-            version: 4,
-            original_manifest: { message_ids: [] },
-            original_summary: null,
-            context: {
-              manifest: { message_ids: [] },
-              summary: null,
-              messages: [],
-              input: { type: 'user', message_id: f.context.userMessageId, content: 'x' },
-            },
-            tool_refs: [],
-            next_call_no: 1,
-            usage: { iterations: 0, tokens: 0 },
-            waiting: null,
-            native_state: {
-              protected_messages: [],
-              history_index: 0,
-              units: [],
-              hard_denied: '',
-              closing_goal: false,
-              pending_model: null,
-            },
-          },
-        }),
-      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+      // Reject v4 R3 snapshot on a v7 session specifically via assertSnapshotVersion.
+      await expect(session.operations.pausePoint({ context: v4Snapshot })).rejects.toMatchObject({
+        errorCode: 'STATE_CONFLICT',
+        message: 'snapshot version does not match protocol',
+      });
 
       expect(
         (await database.pool.query('SELECT state FROM harness_pauses WHERE id=$1', [pause_id]))

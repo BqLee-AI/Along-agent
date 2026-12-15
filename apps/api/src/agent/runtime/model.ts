@@ -2,7 +2,6 @@ import { permitsMemoryContextTool } from './memory-tool-scope.js';
 import { hasPendingPauseWithinTransaction } from '../../features/conversations/public.js';
 import {
   HarnessContextMeasurementSchema,
-  HarnessModelInputSchema,
   type HarnessContextMeasurement,
   type HarnessModelStep,
 } from '@along/contracts';
@@ -111,13 +110,6 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     request: ModelInput | MeasureInput,
     modelRef?: string,
   ): Promise<ModelStartReply | HarnessContextMeasurement> {
-    // Enforce the model input contract (1..256 messages, non-negative/null balance, positive
-    // max_output_tokens) before consuming safe-point permits or touching DB/provider state.
-    HarnessModelInputSchema.parse({
-      messages: request.messages,
-      remaining_tokens: request.remaining_tokens,
-      max_output_tokens: request.max_output_tokens,
-    });
     attemptState.measuredForCompact = false;
     if (
       (context.executionProfile === 'pause/1' ||

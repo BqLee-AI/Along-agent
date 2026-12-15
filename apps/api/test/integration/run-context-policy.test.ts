@@ -155,9 +155,7 @@ maybe('harness frozen admission context', () => {
       meter_revision: 'fixture/1',
     });
     const request = {
-      protocol: 'harness/v6' as const,
       type: 'measure_context' as const,
-      request_ref: 'window',
       messages: [{ role: 'user' as const, content: 'window' }],
       remaining_tokens: 8000,
       max_output_tokens: 100,

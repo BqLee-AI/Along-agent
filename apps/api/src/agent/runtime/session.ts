@@ -21,6 +21,7 @@ import { lockViewerAccess, type ViewerAuthKind } from '../../features/identity/p
 import {
   HARNESS_R3_PROTOCOL_VERSION,
   HARNESS_CONTEXT_PROTOCOL_VERSION,
+  HarnessModelInputSchema,
   type GoalResult,
   type HarnessContextMeasurement,
   type HarnessModelInput,
@@ -429,31 +430,29 @@ export async function createHarnessSession(
       throw stateConflict('snapshot version does not match protocol');
   }
 
+  const validateModelInput = (input: HarnessModelInput) =>
+    HarnessModelInputSchema.parse({
+      messages: input.messages,
+      remaining_tokens: input.remaining_tokens,
+      max_output_tokens: input.max_output_tokens,
+    });
+
   const operations: HarnessSessionOperations = {
-    measureContext: ({ messages, remaining_tokens, max_output_tokens }) =>
-      runDirect({ type: 'measure_context' }, () =>
-        modelHandlers.model({
-          type: 'measure_context',
-          messages,
-          remaining_tokens,
-          max_output_tokens,
-        }),
-      ),
-    startModel: (input, accept) =>
-      transferDirect(
+    measureContext: async (input) => {
+      // Validate model input bounds before entering runDirect/DB transactions or row locks.
+      const validated = validateModelInput(input);
+      return runDirect({ type: 'measure_context' }, () =>
+        modelHandlers.model({ type: 'measure_context', ...validated }),
+      );
+    },
+    startModel: async (input, accept) => {
+      const validated = validateModelInput(input);
+      return transferDirect(
         { type: 'model' },
-        () =>
-          modelHandlers.model(
-            {
-              type: 'model',
-              messages: input.messages,
-              remaining_tokens: input.remaining_tokens,
-              max_output_tokens: input.max_output_tokens,
-            },
-            input.model_ref,
-          ),
+        () => modelHandlers.model({ type: 'model', ...validated }, input.model_ref),
         accept,
-      ),
+      );
+    },
     nextModel: (modelRef, accept) =>
       transferDirect({ type: 'model_next' }, () => modelHandlers.next(modelRef), accept),
     emitDelta: (delta) => runDirect({ type: 'answer' }, () => emitDelta(delta)),

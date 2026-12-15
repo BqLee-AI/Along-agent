@@ -12,10 +12,8 @@ import {
   HARNESS_PROTOCOL_VERSION,
   HARNESS_R3_PROTOCOL_VERSION,
   DocumentApprovalReceiptSchema,
-  type GoalResult,
   type HarnessModelInput,
   type HarnessModelStep,
-  type HarnessPauseSnapshot,
   type HarnessR3Snapshot,
   type HarnessSnapshot,
   type HarnessStart,
@@ -107,44 +105,16 @@ const proposalReply = z.object({
 const timeContext = loadTimeContext('fixture-v1');
 
 type SessionOp =
-  | ({ type: 'model'; request_ref: string } & HarnessModelInput)
-  | ({ type: 'measure_context'; request_ref: string } & HarnessModelInput)
-  | { type: 'model_next'; request_ref: string; model_ref: string }
-  | {
-      type: 'context_source';
-      request_ref: string;
-      invocation_id: string;
-      view: 'full' | 'projected';
-    }
-  | {
-      type: 'reserve';
-      request_ref: string;
-      call_key: string;
-      tool_id: string;
-      args: Record<string, unknown>;
-    }
-  | {
-      type: 'invoke';
-      request_ref: string;
-      invocation_id: string;
-      tool_id: string;
-      args: Record<string, unknown>;
-    }
-  | { type: 'snapshot'; request_ref: string; context: HarnessSnapshot | HarnessR3Snapshot }
-  | { type: 'pause_probe'; request_ref: string; auto_compact?: true }
-  | { type: 'pause_point'; request_ref: string; context: HarnessPauseSnapshot | HarnessR3Snapshot }
-  | {
-      type: 'suspend';
-      request_ref: string;
-      checkpoint_ref: string;
-      invocation_id: string;
-      approval_id: string;
-    }
-  | { type: 'answer'; request_ref: string; delta: string }
-  | { type: 'finish_goal'; request_ref: string; goal_result: GoalResult; usage: HarnessUsage }
+  | ({ type: 'model'; model_ref: string } & HarnessModelInput)
+  | ({ type: 'measure_context' } & HarnessModelInput)
+  | { type: 'model_next'; model_ref: string }
+  | { type: 'reserve'; call_key: string; tool_id: string; args: Record<string, unknown> }
+  | { type: 'invoke'; invocation_id: string; tool_id: string; args: Record<string, unknown> }
+  | { type: 'snapshot'; context: HarnessSnapshot | HarnessR3Snapshot }
+  | { type: 'suspend'; checkpoint_ref: string; invocation_id: string; approval_id: string }
+  | { type: 'answer'; delta: string }
   | {
       type: 'finish';
-      request_ref: string;
       outcome: 'done' | 'failed' | 'cancelled';
       usage: HarnessUsage;
       error?: { code: string; message: string };
@@ -167,7 +137,7 @@ async function dispatchOperation(authority: HarnessSession, op: SessionOp): Prom
       return captureReply((accept) =>
         authority.operations.startModel(
           {
-            model_ref: op.request_ref,
+            model_ref: op.model_ref,
             messages: op.messages,
             remaining_tokens: op.remaining_tokens,
             max_output_tokens: op.max_output_tokens,
@@ -183,13 +153,6 @@ async function dispatchOperation(authority: HarnessSession, op: SessionOp): Prom
       });
     case 'model_next':
       return captureReply((accept) => authority.operations.nextModel(op.model_ref, accept));
-    case 'context_source':
-      return captureReply((accept) =>
-        authority.operations.readContextSource(
-          { invocation_id: op.invocation_id, view: op.view },
-          accept,
-        ),
-      );
     case 'reserve':
       return authority.operations.reserveTool({
         call_key: op.call_key,
@@ -205,12 +168,6 @@ async function dispatchOperation(authority: HarnessSession, op: SessionOp): Prom
       );
     case 'snapshot':
       return authority.operations.writeSnapshot(op.context);
-    case 'pause_probe':
-      return authority.operations.pauseProbe(
-        op.auto_compact ? { auto_compact: op.auto_compact } : {},
-      );
-    case 'pause_point':
-      return authority.operations.pausePoint({ context: op.context });
     case 'suspend':
       return authority.operations.suspend({
         checkpoint_ref: op.checkpoint_ref,
@@ -219,8 +176,6 @@ async function dispatchOperation(authority: HarnessSession, op: SessionOp): Prom
       });
     case 'answer':
       return authority.operations.emitDelta(op.delta);
-    case 'finish_goal':
-      return authority.operations.finishGoal({ goal_result: op.goal_result, usage: op.usage });
     case 'finish':
       return authority.operations.finish({
         outcome: op.outcome,
@@ -271,7 +226,6 @@ async function createHarnessSession(
         authority.start.protocol === HARNESS_R3_PROTOCOL_VERSION &&
         (request.type === 'model' ||
           request.type === 'reserve' ||
-          request.type === 'finish_goal' ||
           (request.type === 'finish' && request.outcome === 'done'))
       ) {
         await probe(authority);
@@ -363,13 +317,11 @@ maybe('harness durable authority against PostgreSQL', () => {
   }
   function request<T extends SessionOp['type']>(
     type: T,
-    value: Omit<Extract<SessionOp, { type: T }>, 'type' | 'request_ref'>,
+    value: T extends 'model' ? HarnessModelInput : Omit<Extract<SessionOp, { type: T }>, 'type'>,
   ): Extract<SessionOp, { type: T }> {
-    return {
-      request_ref: randomUUID(),
-      type,
-      ...value,
-    } as Extract<SessionOp, { type: T }>;
+    return (type === 'model'
+      ? { type, model_ref: randomUUID(), ...value }
+      : { type, ...value }) as unknown as Extract<SessionOp, { type: T }>;
   }
   async function beginModelAnswer(
     session: LegacyHarnessSession,
@@ -383,7 +335,7 @@ maybe('harness durable authority against PostgreSQL', () => {
       max_output_tokens: context.contextPolicy!.completion_cap,
     });
     expect(await session.call(model)).toEqual({ type: 'delta', delta });
-    return model.request_ref;
+    return model.model_ref;
   }
   async function acceptModelAnswer(
     fixture: Pick<Fixture, 'session' | 'context' | 'frame'>,
@@ -1627,61 +1579,77 @@ maybe('harness durable authority against PostgreSQL', () => {
   });
 
   it('cancel between native answer deltas persists only accepted bounded batch and prevents all later effects', async () => {
-    const fixture = await fresh();
-    const session = await createHarnessSession(
-      modelDeps('a'.repeat(4000)),
-      fixture.context,
-      async (event) => {
-        if (event.type === 'message.delta')
-          await cancelConversationRun(
-            deps,
-            fixture.actor.userId,
-            fixture.context.conversationId,
-            fixture.context.runId,
-            randomUUID(),
-            { idempotency_key: randomUUID() },
-          );
-        return true;
-      },
-      new AbortController().signal,
-    );
-    // Production bounded batching splits the 4000-byte chunk into a 2048-byte first batch
-    // and a remaining 1952-byte batch; cancellation after batch 1 must block batch 2 and all effects.
-    const firstBatch = 'a'.repeat(2048);
-    const modelRef = await beginModelAnswer(session, fixture.context, firstBatch);
-    expect(await session.call(request('answer', { delta: firstBatch }))).toEqual({
-      accepted: true,
-    });
-    await expect(
-      session.call(request('model_next', { model_ref: modelRef })),
-    ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
-    await expect(session.call(request('answer', { delta: 'a' }))).rejects.toMatchObject({
-      errorCode: 'STATE_CONFLICT',
-    });
-    await expect(
-      session.call(request('finish', { outcome: 'done', usage: { iterations: 1, tokens: null } })),
-    ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
-    await expect(
-      session.call(request('reserve', { call_key: 'harness/1', tool_id: 'list_tasks', args: {} })),
-    ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
-    const events = await listRunEvents(database.pool, fixture.actor.userId, fixture.context.runId);
-    expect(events.map((event) => event.type)).toEqual(['message.delta', 'thread.cancelled']);
-    expect(events[0]).toMatchObject({ payload: { delta: firstBatch } });
-    expect(
-      (
-        await database.pool.query(
-          `SELECT content FROM messages WHERE conversation_id=$1 AND role='assistant'`,
-          [fixture.context.conversationId],
-        )
-      ).rows,
-    ).toEqual([{ content: firstBatch }]);
-    expect(
-      (
-        await database.pool.query('SELECT count(*)::int n FROM tool_invocations WHERE run_id=$1', [
-          fixture.context.runId,
-        ])
-      ).rows[0]?.n,
-    ).toBe(0);
+    const previousMaxBytes = process.env.ALONG_DELTA_BATCH_MAX_BYTES;
+    process.env.ALONG_DELTA_BATCH_MAX_BYTES = '2048';
+    try {
+      const fixture = await fresh();
+      const session = await createHarnessSession(
+        modelDeps('a'.repeat(4000)),
+        fixture.context,
+        async (event) => {
+          if (event.type === 'message.delta')
+            await cancelConversationRun(
+              deps,
+              fixture.actor.userId,
+              fixture.context.conversationId,
+              fixture.context.runId,
+              randomUUID(),
+              { idempotency_key: randomUUID() },
+            );
+          return true;
+        },
+        new AbortController().signal,
+      );
+      // Production bounded batching splits the 4000-byte chunk into a 2048-byte first batch
+      // and a remaining 1952-byte batch; cancellation after batch 1 must block batch 2 and all effects.
+      const firstBatch = 'a'.repeat(2048);
+      const modelRef = await beginModelAnswer(session, fixture.context, firstBatch);
+      expect(await session.call(request('answer', { delta: firstBatch }))).toEqual({
+        accepted: true,
+      });
+      await expect(
+        session.call(request('model_next', { model_ref: modelRef })),
+      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+      await expect(session.call(request('answer', { delta: 'a' }))).rejects.toMatchObject({
+        errorCode: 'STATE_CONFLICT',
+      });
+      await expect(
+        session.call(
+          request('finish', { outcome: 'done', usage: { iterations: 1, tokens: null } }),
+        ),
+      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+      await expect(
+        session.call(
+          request('reserve', { call_key: 'harness/1', tool_id: 'list_tasks', args: {} }),
+        ),
+      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+      const events = await listRunEvents(
+        database.pool,
+        fixture.actor.userId,
+        fixture.context.runId,
+      );
+      expect(events.map((event) => event.type)).toEqual(['message.delta', 'thread.cancelled']);
+      expect(events[0]).toMatchObject({ payload: { delta: firstBatch } });
+      expect(
+        (
+          await database.pool.query(
+            `SELECT content FROM messages WHERE conversation_id=$1 AND role='assistant'`,
+            [fixture.context.conversationId],
+          )
+        ).rows,
+      ).toEqual([{ content: firstBatch }]);
+      expect(
+        (
+          await database.pool.query(
+            'SELECT count(*)::int n FROM tool_invocations WHERE run_id=$1',
+            [fixture.context.runId],
+          )
+        ).rows[0]?.n,
+      ).toBe(0);
+    } finally {
+      if (previousMaxBytes === undefined) delete process.env.ALONG_DELTA_BATCH_MAX_BYTES;
+      else process.env.ALONG_DELTA_BATCH_MAX_BYTES = previousMaxBytes;
+    }
   });
 
   it('conversation cursor assignment cannot overtake an uncommitted earlier event', async () => {
@@ -1867,7 +1835,7 @@ maybe('harness durable authority against PostgreSQL', () => {
         fixture.frame(request('model_next', { model_ref: 'wrong-model' })),
       ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
       await expect(
-        fixture.frame(request('model_next', { model_ref: model.request_ref })),
+        fixture.frame(request('model_next', { model_ref: model.model_ref })),
       ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
       await expect(
         fixture.frame(request('answer', { delta: 'invented text' })),
@@ -1887,10 +1855,10 @@ maybe('harness durable authority against PostgreSQL', () => {
         accepted: true,
       });
       expect(
-        await fixture.frame(request('model_next', { model_ref: model.request_ref })),
+        await fixture.frame(request('model_next', { model_ref: model.model_ref })),
       ).toMatchObject({ type: 'complete', reply: { message: { content: 'answer' } } });
       await expect(
-        fixture.frame(request('model_next', { model_ref: model.request_ref })),
+        fixture.frame(request('model_next', { model_ref: model.model_ref })),
       ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
       await expect(fixture.frame(request('answer', { delta: 'answer' }))).rejects.toMatchObject({
         errorCode: 'STATE_CONFLICT',
@@ -3192,11 +3160,12 @@ maybe('harness durable authority against PostgreSQL', () => {
       ],
     ]);
     const model = fixture.frame(8000);
+    if (model.type !== 'model') throw new Error('expected model operation');
     await expect(fixture.session.call(model)).resolves.toEqual({
       type: 'delta',
       delta: 'accepted prefix 😀',
     });
-    const next = request('model_next', { model_ref: model.request_ref });
+    const next = request('model_next', { model_ref: model.model_ref });
     await expect(fixture.session.call(next)).rejects.toMatchObject({
       errorCode: 'STATE_CONFLICT',
     });
