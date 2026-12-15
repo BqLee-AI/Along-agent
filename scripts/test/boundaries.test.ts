@@ -137,7 +137,7 @@ async function expectRed(entry: string, rule: string, cwd = target) {
   // Local fixture imports use .js specifiers: a resolved .ts target proves real resolution.
   // The remaining cases resolve to an installed package or a Node builtin.
   expect(result.output).toMatch(
-    /→ (?:[^\s]+\.ts|fs|[^\s]*node_modules\/(?:typescript|elysia)\/[^\s]+\.js)(?:\s|$)/,
+    /→ (?:[^\s]+\.ts|fs|[^\s]*node_modules\/(?:typescript|elysia)\/[^\s]+\.m?js)(?:\s|$)/,
   );
   console.info(`[red] exit=${result.code}${result.output}`);
 }
@@ -397,4 +397,79 @@ describe.concurrent('D1 dependency boundaries (real depcruise)', () => {
       }
     },
   );
+
+  it('resolves bare @along/* package specifiers in inlined policies without dist and still rejects undeclared packages', async () => {
+    const isolated = mkdtempSync(join(tmpdir(), 'along-policy-bare-specifier-'));
+    try {
+      cpSync(join(root, 'scripts', 'fixtures', 'boundaries'), isolated, { recursive: true });
+      mkdirSync(join(isolated, 'node_modules', '@along'), { recursive: true });
+      for (const pkg of ['contracts', 'time-core', 'stream-protocol'] as const) {
+        writeFileSync(
+          join(isolated, 'packages', pkg, 'package.json'),
+          JSON.stringify({
+            name: `@along/${pkg}`,
+            type: 'module',
+            main: './dist/index.js',
+            types: './dist/index.d.ts',
+            exports: {
+              '.': {
+                types: './dist/index.d.ts',
+                bun: './src/index.ts',
+                default: './dist/index.js',
+              },
+            },
+          }),
+        );
+        symlinkSync(
+          join(isolated, 'packages', pkg),
+          join(isolated, 'node_modules', '@along', pkg),
+          'junction',
+        );
+      }
+
+      const schedulerPolicy = 'apps/api/src/features/tasks/scheduler/policy.ts';
+      const notificationPolicy = 'apps/api/src/features/notifications/policy.ts';
+      writeFileSync(
+        join(isolated, schedulerPolicy),
+        "export { value as contract } from '@along/contracts';\nexport { value as time } from '@along/time-core';\n",
+      );
+      writeFileSync(
+        join(isolated, notificationPolicy),
+        "export { value as contract } from '@along/contracts';\n",
+      );
+
+      for (const [entry, expectedTargets] of [
+        [schedulerPolicy, ['packages/contracts/src/index.ts', 'packages/time-core/src/index.ts']],
+        [notificationPolicy, ['packages/contracts/src/index.ts']],
+      ] as const) {
+        const result = await cruise(entry, 'json', isolated);
+        expect(result.code, result.output).toBe(0);
+        const report = JSON.parse(result.output);
+        expect(report.summary.violations).toEqual([]);
+        const mod = report.modules.find((item: { source: string }) => item.source === entry);
+        expect(mod).toBeDefined();
+        expect(
+          mod.dependencies.filter((dep: { couldNotResolve?: boolean }) => dep.couldNotResolve),
+        ).toEqual([]);
+        expect(mod.dependencies.map((dep: { resolved: string }) => dep.resolved).sort()).toEqual(
+          [...expectedTargets].sort(),
+        );
+      }
+
+      // Disallowed bare workspace package specifiers must still trip each purity rule without dist.
+      writeFileSync(
+        join(isolated, schedulerPolicy),
+        "export { value } from '@along/stream-protocol';\n",
+      );
+      await expectRed(schedulerPolicy, 'tasks-scheduler-policy-purity', isolated);
+
+      writeFileSync(
+        join(isolated, notificationPolicy),
+        "export { value } from '@along/time-core';\n",
+      );
+      await expectRed(notificationPolicy, 'notifications-policy-purity', isolated);
+    } finally {
+      rmSync(isolated, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
 });

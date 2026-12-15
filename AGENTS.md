@@ -6,7 +6,7 @@ TypeScript + Next.js（App Router）+ PostgreSQL 16 的云端个人助理；包�
 
 - 服务端：TS 模块化单体，一个镜像三种角色 `api|worker|all`；Postgres 唯一事实源，Redis 延后不引入。
 - 认证：Better Auth 自建 credential（#1 已定，单租户；v0 端点只暴露 `GET /me`）。
-- 布局：`apps/api`（服务端入口）、`apps/web`（Next.js）；`packages/time-core|scheduler-core|notifier-core|stream-protocol|contracts`；详见 `docs/design/01-tech-stack-and-repo-structure.md §2`。
+- 布局：`apps/api`（服务端入口）、`apps/web`（Next.js）；`packages/time-core|stream-protocol|contracts|office-materials`（原 `scheduler-core`/`notifier-core` 已内联至 `apps/api/src/features/{tasks/scheduler,notifications}/policy.ts` 并保留 D1 纯度门禁）；详见 `docs/design/01-tech-stack-and-repo-structure.md §2`。
 - 待定不猜：目标市场、LLM 供应商、推送通道、计费（见 `docs/prd/04-acceptance-open-questions.md`）。生产 Harness 在 Bun 进程内运行，代码在 `apps/api/src/agent/harness/`，执行资格、工具调用和持久化由可信会话控制，见 design/09。R1 受管工作区与文档批准合同见 design/14，实现、受控合同和真实材料验收分别取证。
 
 ## 常用命令

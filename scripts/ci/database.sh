@@ -73,7 +73,16 @@ if [[ "$scope" == api-tests ]]; then
   bun test --parallel=4 --timeout 30000 "${api_tests[@]}"
   exit
 fi
-# Compile while independent history databases are exercised; API tests wait below.
+# Verify source-first scheduler and workspace MCP integration suites before any dist exists.
+for dir in apps/api/dist packages/contracts/dist packages/stream-protocol/dist packages/time-core/dist packages/office-materials/dist; do
+  test ! -d "$dir"
+done
+bun run test:scheduler
+bun test --timeout 30000 ./apps/api/test/integration/tool-invocations-workspace.test.ts
+for dir in apps/api/dist packages/contracts/dist packages/stream-protocol/dist packages/time-core/dist packages/office-materials/dist; do
+  test ! -d "$dir"
+done
+# Compile while independent history databases are exercised; remaining API tests wait below.
 setsid bun run build:api &
 build_pid=$!
 bun scripts/check-migrations.mjs
@@ -90,7 +99,13 @@ sh scripts/db/d3-concurrent.test.sh
 wait "$build_pid"
 build_pid=''
 mapfile -t runtime_tests < ci/runtime-tests.txt
-runtime_names=()
+runtime_names=(
+  scheduler-fault.test.ts
+  scheduler-schedule.test.ts
+  tasks-cancel.test.ts
+  scheduler-recovery.test.ts
+  tool-invocations-workspace.test.ts
+)
 for test in "${runtime_tests[@]}"; do runtime_names+=("${test##*/}"); done
 ignore="$(IFS=,; echo "${runtime_names[*]}")"
 bun test --parallel=4 --timeout 30000 \
