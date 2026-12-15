@@ -210,6 +210,11 @@
 - 后台 `followups` 与 `bot-openings` 由分源唤醒调度驱动（DB 状态变化在事务内 `pg_notify`，本进程 `RunDriver` 槽位实际释放后直接唤醒本地调度器，时间/租约到期与超 16 积压由本地计时推进，兜底 10–15s）；Run 取消与停用在业务事务内发 `pg_notify`，**仅在事务成功提交后**触发本地 `AbortController`（回滚绝不误中断，退出登录不误杀 `server-owned`），5s 孤儿扫描维持既有 6–8s 恢复窗口；同配置空载 60 秒后台 DB QPS 较基线下降 90% 以上。单进程严控总连接预算并保留 `ownership` 并发上限、通知独立接收专用连接（无接收锁环）及 `/readyz` 1500ms 总截止时间（D7）。
 - API 保持 Elysia、Eden 契约与现行 `node:http`/`node:https` 生产监听器（保留 `Expect: 100-continue` 鉴权门禁、`401` 优先于 128 KiB `413 PAYLOAD_TOO_LARGE`、`modelConnection()` 双端 loopback 与长静默 SSE 不断流，规避 Bun 1.4 `Bun.serve` 自动放行 `100 Continue` 与缺失 `localAddress` 的底层限制）；Web 端同源代理消除手工 `ReadableStream` 二次拷贝直接透传上游流，完整保留多 `Set-Cookie`、`no-store`、OAuth `no-referrer`/受限跳转、精确路由令牌注入及各类 SSE 断连取消传播。
 
+## 架构减负：R2-B 退场与微小核心包内联（#314，Proposed）
+
+- 移除默认关闭的 R2-B 只读意图路由全家桶（`apps/embedding/`、`apps/api/src/agent/routing/`、`scripts/routing/`、`packages/contracts/src/routing.ts` 及相关钩子与测试），不改动历史 SQL 迁移，不影响历史 Run 读取，并完整保留 R3 短期记忆字面召回与可选外部 `MEMORY_ENCODER_URL` 语义召回。
+- 将仅由 API 消费的 `scheduler-core` 与 `notifier-core` 按规则所有权内联至 `apps/api/src/features/tasks/scheduler/policy.ts` 与 `apps/api/src/features/notifications/policy.ts`，保持等价的 D1 静态依赖纯度门禁与越界变红证据以及 D10 诚实口径扫描；通过 4 个保留共享包的 Bun 条件源码导出消除 `dev`、`test:unit` 与 `test:scheduler` 启动前不必要的 `build:api` 编译步骤。
+
 ## Deferred 清单（每条写明阻塞阶段）
 
 | #   | 事项         | 现状                                                                        | 阻塞阶段                                      |

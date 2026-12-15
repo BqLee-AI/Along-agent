@@ -73,18 +73,18 @@
 
 ---
 
-### 阶段二：切除死重子系统与开发构建瓶颈（后续独立 Issue）
+### 阶段二：切除死重子系统与开发构建瓶颈（Issue #314，对应 OpenSpec `retire-r2b-and-inline-packages`）
 
 #### 2.1 移除 R2-B 意图路由全家桶
 
-- 删除 `apps/embedding/`、`apps/api/src/agent/routing/`、`scripts/routing/`、`packages/contracts/src/routing.ts` 及其关联测试与 `package.json` 脚本；清理 `bootstrap/application.ts`、`admit-message.ts`、`session.ts`、`runtime-loop.ts` 中的路由钩子。
-- **不动历史 SQL 迁移**：保留 `infra/migrations/` 既有文件，不删表、不改旧迁移。
+- 删除 `apps/embedding/`、`apps/api/src/agent/routing/`、`apps/api/src/agent/harness/runtime-routing.ts`、`scripts/routing/`、`packages/contracts/src/routing.ts`、`openspec/changes/define-readonly-intent-routing/` 及其关联测试与 `package.json` 脚本；清理 `bootstrap/application.ts`、`http/contracts.ts`、`http/app.ts`、`admit-message.ts`、`session.ts`、`state.ts`、`runtime-loop.ts`、`scripts/local/{config,compose}.mjs` 中的路由钩子。
+- **保留边界**：不动 `infra/migrations/` 下任何已合并迁移文件（安全忽略历史 `harness_routing_*` 检查点行）；完整保留 `apps/api/src/platform/encoder.ts` 与 `apps/api/src/features/memory/recall/semantic.ts`（R3 记忆字面召回与外部 `MEMORY_ENCODER_URL` 语义召回不受影响）。
 
-#### 2.2 按规则所有权收编微小包，去掉开发态全量 `tsc`
+#### 2.2 按规则所有权收编微小包，消除开发与单测前置 `build:api`
 
 - **保留的包**：`packages/time-core`（D1 零依赖红线）、`packages/contracts`、`packages/stream-protocol`、`packages/office-materials`（被 API 与 Web 共同消费）。
-- **内联回规则所有者**：`packages/scheduler-core`（162 行，仅 API 用）→ `apps/api/src/features/tasks/scheduler/policy.ts`；`packages/notifier-core`（120 行，仅 API 用）→ `apps/api/src/features/notifications/policy.ts`；同步更新 `.dependency-cruiser.cjs` 与 CI scope 映射。
-- **消除开发态前置 `build:api`**：内部 workspace 包配置开发/源码导出，`@along/api/client-type` 直接指向源码类型入口，仅生产镜像与 `build` 阶段执行全量 `tsc`。
+- **内联回规则所有者**：`packages/scheduler-core`（126 行，仅 API 用）→ `apps/api/src/features/tasks/scheduler/policy.ts`（经既定公开叶入口 `tasks/notification-source.ts` 暴露 `sendKeyFor`）；`packages/notifier-core`（84 行，仅 API 用）→ `apps/api/src/features/notifications/policy.ts`；同步将 `.dependency-cruiser.cjs`、`scripts/fixtures/boundaries/`、`openspec/specs/gates/spec.md` 与 CI scope 映射更新为等价的内联纯度门禁（`tasks-scheduler-policy-purity`、`notifications-policy-purity`）。
+- **消除开发/单测前置 `build:api`**：为 4 个保留共享包增加 `"bun": "./src/index.ts"` 条件导出（同时保留 `"types": "./dist/index.d.ts"` 与 `"default": "./dist/index.js"` 供 `tsc`/Node/Next 构建使用）；将 `dev` 前置步骤从 `build:api` 收敛为 `build:packages`，移除 `test:scheduler` 的 `build:api` 前置与 `scripts/test-unit.mjs` 的无条件 `build:packages` 前置；`typecheck`、`build`、`test:integration`（需 `dist/features/workspaces/mcp/mcp-server.js`）与 `Dockerfile` 继续保留 `build:api`。
 
 ---
 
@@ -143,8 +143,8 @@
 | **P1-A** | 阶段一（#309） | 有界批次聚合落盘（`nextModelStep` + `emitDelta`）+ 跨进程可达唤醒（`RunEventHub` + 事务内 `pg_notify`）+ 单次需求批内串行授权                      | 流式聚合/基准指标（checkpoint 写、总事务、SQL 往返、P50/P95/P99、慢订阅内存）；单短片段独立刷新、双进程远端终态、独立事务挂起/暂停、双进程延迟 `NOTIFY` 与控制断线撤权零泄露；`harness-native.test.ts`、`conversations-sse.test.ts`、`account-memory-disclosure.test.ts`、`feishu-private-history.test.ts`、`run-ownership.test.ts` |
 | **P1-B** | 阶段一（#309） | 分源 `WakeablePoller`（DB 事务 `pg_notify` + 本地槽位释放 + 本地计时，兜底 10–15s）+ 提交后本地中断与 5s 孤儿扫描 + 受控连接预算与死锁隔离         | 同配置空载 60s DB QPS 下降 ≥ 90%；Run 终结提交与本进程槽位释放、超 16 积压与租约到期唤醒；取消回滚不误中断、退出不误杀 `server-owned`；小连接预算并发竞争无接收锁环且 `/readyz` ≤ 1500ms（D7/D9）；`elapsed-cancel-followup.test.ts`、`pause-http.test.ts`、`tasks-cancel.test.ts`                                                  |
 | **P1-C** | 阶段一（#309） | 保留 API `node:http` 安全边界（规避 Bun 1.4 `100-continue`/`localAddress` 限制）+ Web 代理直通 `upstream.body` 去二次流拷贝                        | 生产明文/TLS 监听器继续通过 `http-body.test.ts`、`http-server.test.ts`、`model-provider-local-proxy.test.ts`；>15s 静默 SSE 不断流；Web 代理通过 `account-proxy.test.ts`、`feishu-proxy.test.ts`、`conversation-run.test.ts` 及真实浏览器登录/退出/SSE 断连取消验收                                                                 |
-| **P2-A** | 阶段二         | 删除 R2-B（`apps/embedding`、`agent/routing`、`scripts/routing` 及钩子）                                                                           | `bun run verify` 全绿；无残留 routing 引用                                                                                                                                                                                                                                                                                          |
-| **P2-B** | 阶段二         | 内联 `scheduler-core`/`notifier-core` + 源码直引取消 `dev`/`test:unit` 前置 `build:api`                                                            | `depcruise`（D1）通过；`bun run dev` 与 `bun run test:unit` 无需预构建 `dist/`                                                                                                                                                                                                                                                      |
+| **P2-A** | 阶段二（#314） | 删除 R2-B（`apps/embedding`、`agent/routing`、`runtime-routing.ts`、`scripts/routing`、`contracts/routing.ts` 及钩子），保留 R3 记忆与历史迁移     | `bun run verify` 与 `memory-native-wiring.test.ts` 全绿；无残留 R2-B 路由引用；历史 `harness_routing_*` 检查点读取安全忽略                                                                                                                                                                                                          |
+| **P2-B** | 阶段二（#314） | 内联 `scheduler-core`/`notifier-core`（保留 D1 纯度门禁）+ 4 个共享包增 `"bun"` 源码导出，取消 `dev`/`test:unit`/`test:scheduler` 前置 `build:api` | `depcruise` 与 `scripts/test/boundaries.test.ts`（D1）全绿；干净目录 `bun run test:unit` 无需预编 `dist/`；`bun run dev` 不触发 `build:api`                                                                                                                                                                                         |
 | **P3-A** | 阶段三         | 合并 `agent/execution/attempt/*` 与 `agent/harness/*` 为 `agent/runtime/*`，删除进程内传输帧并保留持久快照与历史协议读取                           | D8 正式消费者合同全绿；`pause-http.test.ts`、`r3-compact-http.test.ts`、`compact-runtime.test.ts` 与既有等待点恢复通过                                                                                                                                                                                                              |
 | **P3-B** | 阶段三         | 先迁前端旧入口并处置存量等待点，保留历史只读保护行为后再删旧协议读取/旧授权与 `v1` SSE，拆分 `admit-message.ts` 和 `invocations.ts`，同步 OpenSpec | `openspec validate --strict` 与全量验证通过；旧入口全量切换且历史只读保护不回归                                                                                                                                                                                                                                                     |
 | **P4-A** | 阶段四         | 拆分 `use-conversation-task.ts` 与 `task-views.tsx`，加 `rAF` delta 合并与消息项 `memo`                                                            | Web 单测与浏览器交互测试全绿；流式输出历史消息零重复渲染                                                                                                                                                                                                                                                                            |
