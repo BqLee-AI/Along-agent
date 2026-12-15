@@ -58,17 +58,20 @@ export async function resolveAdmissionContinuation(
   let workspaceSet = options.workspaceSet;
   let allowlist: readonly string[] = options.allowlist;
 
-  // Gate each clarification kind by the current Run's own granted capabilities so
-  // document-only or create_reminder-only Bots can continue within scope without
-  // requiring unrelated reminder-cancellation permissions.
+  // Gate each clarification kind by the current Run's own granted capabilities and live
+  // workspace intersection so minimal-privilege Bots continue within scope while revoked
+  // capabilities or revoked workspace registrations cannot consume an unrelated gap.
   const canContinueReminderCancel =
     allowlist.includes('get_task') && allowlist.includes('cancel_reminder');
   const canContinueReminderCreate = allowlist.includes('create_reminder');
-  const canContinueWorkspace = allowlist.includes('workspace_read') && !fromExtension;
+  const currentWorkspaceIds = new Set(workspaceSet.grants.map((grant) => grant.workspace_id));
+  const canContinueWorkspace =
+    allowlist.includes('workspace_read') && !fromExtension && currentWorkspaceIds.size > 0;
   const continuationCapabilities = {
     workspace: canContinueWorkspace,
     reminderCancel: canContinueReminderCancel,
     reminderCreate: canContinueReminderCreate,
+    allowedWorkspaceIds: currentWorkspaceIds,
   };
 
   let targetContinuation =

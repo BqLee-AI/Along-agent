@@ -1261,3 +1261,261 @@ test('startConversationRun admits a create_reminder-only Bot partial timezone co
     client.release();
   }
 });
+
+test('startConversationRun rejects mixed-capability cancellation target_selection after reminder-cancel revocation without consuming the gap', async () => {
+  const ownerId = randomUUID();
+  const root = await mkdtemp(join(tmpdir(), 'along-mixed-cap-continuation-'));
+  try {
+    await writeFile(join(root, 'memo.txt'), 'draft\n', { mode: 0o600 });
+    await configureWorkspaceRegistry([
+      {
+        workspace_id: 'documents',
+        owner_id: ownerId,
+        label: 'Managed docs',
+        root,
+        readable_paths: ['memo.txt'],
+        writable_paths: [],
+      },
+    ]);
+    await db.pool.query(
+      "INSERT INTO users(id,auth_email,display_name) VALUES($1,$2,'mixed-cap tester')",
+      [ownerId, `${ownerId}@target.test`],
+    );
+    await admitTestUser(db.pool, ownerId);
+    await configureTestModel(db.pool, ownerId, 'test');
+
+    // Start with BOTH workspace_read and reminder-cancel permissions.
+    const botId = (
+      await db.pool.query<{ id: string }>(
+        'INSERT INTO personal_bots(owner_id,config) VALUES($1,$2) RETURNING id',
+        [
+          ownerId,
+          {
+            name: 'Mixed Cap Bot',
+            introduction: '',
+            role: '',
+            instructions: '',
+            model_selection: null,
+            tool_ids: ['workspace_read', 'get_task', 'cancel_reminder'],
+            workspace_ids: ['documents'],
+          },
+        ],
+      )
+    ).rows[0]!.id;
+    const conversationId = randomUUID();
+    await db.pool.query(
+      `INSERT INTO conversations(id,owner_id,bot_id,title) VALUES($1,$2,$3,'mixed')`,
+      [conversationId, ownerId, botId],
+    );
+    const deps = {
+      pool: db.pool,
+      timeContext,
+      harness: {
+        maxIterations: 8,
+        maxTokens: 8000,
+        contextPolicy: createContextPolicy({ completionCap: 512, model: 'test' }),
+        // oxlint-disable-next-line require-yield -- Admission-only test never executes the model.
+        model: async function* () {
+          throw new Error('must not execute');
+        },
+      },
+    };
+    const turn1 = await startConversationRun(
+      deps,
+      ownerId,
+      randomUUID(),
+      {
+        raw_text: '帮我取消“同名提醒”这条提醒。',
+        conversation_id: conversationId,
+        execution: 'harness',
+        authorization_revision: 'delegation/1',
+      },
+      null,
+    );
+    expect(turn1.context).not.toBeNull();
+    expect(turn1.context!.allowlist).toContain('workspace_read');
+    expect(turn1.context!.allowlist).toContain('cancel_reminder');
+
+    const question = '请确认要取消哪一条提醒：\n1. 2026-11-05 09:00（同名提醒）';
+    await db.pool.query(
+      `UPDATE agent_runs SET status='done', goal_result=$2::jsonb, cancellation_scope_candidates=$3::jsonb WHERE id=$1`,
+      [
+        turn1.runId,
+        JSON.stringify({
+          status: 'blocked',
+          outcomes: [{ description: '取消提醒', status: 'blocked', receipt_refs: [] }],
+          clarification: { kind: 'target_selection', question },
+          answer: question,
+        }),
+        JSON.stringify({ original: '帮我取消“同名提醒”这条提醒。', question }),
+      ],
+    );
+
+    // Revoke get_task and cancel_reminder while keeping workspace_read + documents.
+    await db.pool.query(
+      `UPDATE personal_bots SET config = jsonb_set(config, '{tool_ids}', '["workspace_read"]'::jsonb) WHERE id=$1`,
+      [botId],
+    );
+
+    await expectApplicationRejection(
+      startConversationRun(
+        deps,
+        ownerId,
+        randomUUID(),
+        {
+          raw_text: '第一条',
+          conversation_id: conversationId,
+          execution: 'harness',
+          authorization_revision: 'delegation/1',
+          clarification_of_run_id: turn1.runId,
+        },
+        null,
+      ),
+      { status: 400, message: expect.stringContaining('请说明') },
+    );
+
+    const runCount = (
+      await db.pool.query<{ n: number }>(
+        'SELECT count(*)::int AS n FROM agent_runs WHERE conversation_id=$1',
+        [conversationId],
+      )
+    ).rows[0]!.n;
+    expect(runCount).toBe(1);
+  } finally {
+    await configureWorkspaceRegistry([]);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('startConversationRun rejects document destination continuation when original workspace A is revoked even if workspace B remains allowed', async () => {
+  const ownerId = randomUUID();
+  const rootA = await mkdtemp(join(tmpdir(), 'along-doc-ws-a-'));
+  const rootB = await mkdtemp(join(tmpdir(), 'along-doc-ws-b-'));
+  try {
+    await writeFile(join(rootA, 'a.txt'), 'alpha\n', { mode: 0o600 });
+    await mkdir(join(rootA, 'outputs'), { mode: 0o700 });
+    await writeFile(join(rootB, 'b.txt'), 'beta\n', { mode: 0o600 });
+    await mkdir(join(rootB, 'outputs'), { mode: 0o700 });
+    await configureWorkspaceRegistry([
+      {
+        workspace_id: 'workspace-a',
+        owner_id: ownerId,
+        label: 'Workspace A',
+        root: rootA,
+        readable_paths: ['a.txt'],
+        writable_paths: [],
+        output_directories: ['outputs'],
+      },
+      {
+        workspace_id: 'workspace-b',
+        owner_id: ownerId,
+        label: 'Workspace B',
+        root: rootB,
+        readable_paths: ['b.txt'],
+        writable_paths: [],
+        output_directories: ['outputs'],
+      },
+    ]);
+    await db.pool.query(
+      "INSERT INTO users(id,auth_email,display_name) VALUES($1,$2,'ws-revoke tester')",
+      [ownerId, `${ownerId}@target.test`],
+    );
+    await admitTestUser(db.pool, ownerId);
+    await configureTestModel(db.pool, ownerId, 'test');
+
+    const botId = (
+      await db.pool.query<{ id: string }>(
+        'INSERT INTO personal_bots(owner_id,config) VALUES($1,$2) RETURNING id',
+        [
+          ownerId,
+          {
+            name: 'Doc Bot A',
+            introduction: '',
+            role: '',
+            instructions: '',
+            model_selection: null,
+            tool_ids: ['workspace_read', 'workspace_create'],
+            workspace_ids: ['workspace-a'],
+          },
+        ],
+      )
+    ).rows[0]!.id;
+    const conversationId = randomUUID();
+    await db.pool.query(
+      `INSERT INTO conversations(id,owner_id,bot_id,title) VALUES($1,$2,$3,'doc-revoke')`,
+      [conversationId, ownerId, botId],
+    );
+    const deps = {
+      pool: db.pool,
+      timeContext,
+      harness: {
+        maxIterations: 8,
+        maxTokens: 8000,
+        contextPolicy: createContextPolicy({ completionCap: 512, model: 'test' }),
+        // oxlint-disable-next-line require-yield -- Admission-only test never executes the model.
+        model: async function* () {
+          throw new Error('must not execute');
+        },
+      },
+    };
+    const turn1 = await startConversationRun(
+      deps,
+      ownerId,
+      randomUUID(),
+      {
+        raw_text: '生成分析草稿',
+        conversation_id: conversationId,
+        execution: 'harness',
+        authorization_revision: 'delegation/1',
+        workspace_ids: ['workspace-a'],
+      },
+      null,
+    );
+    expect(turn1.context).not.toBeNull();
+    await db.pool.query(`UPDATE agent_runs SET status='done', goal_result=$2::jsonb WHERE id=$1`, [
+      turn1.runId,
+      JSON.stringify({
+        status: 'blocked',
+        outcomes: [{ description: '生成分析草稿', status: 'blocked', receipt_refs: [] }],
+        clarification: { kind: 'destination', question: '要保存到哪个目录？' },
+        answer: '请选择目录。',
+      }),
+    ]);
+
+    // Revoke workspace-a from Bot, keeping workspace-b and workspace_read valid.
+    await db.pool.query(
+      `UPDATE personal_bots SET config = jsonb_set(config, '{workspace_ids}', '["workspace-b"]'::jsonb) WHERE id=$1`,
+      [botId],
+    );
+
+    // Ordinary chat reply without workspace_ids must NOT consume workspace-a's destination gap.
+    await expectApplicationRejection(
+      startConversationRun(
+        deps,
+        ownerId,
+        randomUUID(),
+        {
+          raw_text: '放到 outputs',
+          conversation_id: conversationId,
+          execution: 'harness',
+          authorization_revision: 'delegation/1',
+          clarification_of_run_id: turn1.runId,
+        },
+        null,
+      ),
+      { status: 400, message: expect.stringContaining('请说明') },
+    );
+
+    const runCount = (
+      await db.pool.query<{ n: number }>(
+        'SELECT count(*)::int AS n FROM agent_runs WHERE conversation_id=$1',
+        [conversationId],
+      )
+    ).rows[0]!.n;
+    expect(runCount).toBe(1);
+  } finally {
+    await configureWorkspaceRegistry([]);
+    await rm(rootA, { recursive: true, force: true });
+    await rm(rootB, { recursive: true, force: true });
+  }
+});
