@@ -45,20 +45,20 @@
 
 #### 1.1 有界批次聚合落盘 + 单游标内存唤醒 + 批内串行授权
 
-- **为什么放弃“未落盘内存自造游标”**：前端与协议包均以数据库 `run_checkpoints.event_seq` 作为唯一去重与 `after_seq` 重连游标。若内存 `message.delta` 独立自增序号，重连会越过真实持久事件或按追加语义重复拼接；而“有界批次聚合落盘 + 内存唤醒推送”既将 200 次写入/事务压缩到 ~5–15 次，又 100% 保持单一持久游标与现行协议兼容。
+- **为什么放弃“未落盘内存自造游标”**：前端与协议包均以数据库 `run_checkpoints.event_seq` 作为唯一去重与 `after_seq` 重连游标。若内存 `message.delta` 独立自增序号，重连会越过真实持久事件或按追加语义重复拼接；而“有界批次聚合落盘 + 跨进程可达唤醒”在固定 200 分片基准下预计可将写入与事务压缩至约 5–15 次（待基准实测验证的估计值），同时 100% 保持单一持久游标与现行协议兼容。
 - **新运行链**：
-  - **写侧批次聚合**：改造 `nextModelStep()`、`beforeOperation()` 与 `emitDelta()`，将相邻模型文本分片按有界时间窗或字节阈值（起步参数：~100ms 或 2 KiB；单帧硬上限 ≤ 4000 UTF-16 code units 且不拆开代理对）聚合为一个输出段，一次性落盘 `run_checkpoints`；模型流读取循环的数据库资格校验收敛到批次提交、工具预约/调用、暂停点与终态边界，批次累积期间由进程内 `AbortSignal` 提供即时取消中断。
-  - **轻量唤醒总线（`RunEventHub`）**：仅维护按 `runId` 分组的唤醒句柄，**不缓存未授权私有内容，不为慢消费者累积无界分片队列**。批次事务提交后通知 `RunEventHub` 唤醒在线订阅者。
-  - **无竞态订阅与慢消费者隔离**：SSE 订阅严格遵循「先向 `RunEventHub` 注册唤醒句柄 → 再按 `after_seq` 追平 PostgreSQL 持久事件 → 追平且 Run 仍 `running` 时等待唤醒（控制连接断线时退回 2–5s 有界兜底核对）」；慢订阅者沿用 `highWaterMark: 0` 拉取背压，断开后仅通过只读 `after_seq` 恢复，不阻塞 Run 执行。
-- **撤权串行化与私有披露遮蔽（不降级）**：
+  - **写侧批次聚合**：改造 `nextModelStep()`、`beforeOperation()` 与 `emitDelta()`，区分原始模型分片接收与有界输出批次持久化接受，将相邻模型文本分片按有界时间窗或字节阈值（起步参数：~100ms 或 2 KiB；非空批次到达时间上限独立刷新而不依赖下一分片或最终 usage；单帧硬上限 ≤ 4000 UTF-16 code units 且不拆开代理对）聚合为一个输出段后一次性落盘 `run_checkpoints`；模型流读取循环的数据库资格校验收敛到批次提交、工具预约/调用、暂停点与终态边界，批次累积期间由进程内 `AbortSignal` 提供即时取消中断。
+  - **跨进程可达轻量唤醒（`RunEventHub` + 事务内 `pg_notify`）**：所有新增可见持久事件及改变订阅结束条件的状态事务（正常完成、失败、取消、批准挂起、安全点暂停、孤儿收尾）均在**事务内**发出跨进程可达的轻量 `pg_notify` 唤醒，并在事务成功提交后同步唤醒本进程 `RunEventHub`。`RunEventHub` 仅维护按 `runId` 分组的可合并、不因未进入等待而丢失的唤醒句柄，**不缓存未授权私有内容，不为慢消费者累积无界分片队列**，并在订阅关闭、撤权或异常退出时立即注销句柄。
+  - **无竞态订阅与慢消费者隔离**：SSE 订阅严格遵循「先向 `RunEventHub` 注册唤醒句柄 → 再按 `after_seq` 追平 PostgreSQL 持久事件并核对 Run 状态 → 追平且 Run 仍 `running` 时等待唤醒（控制连接断线时退回 2–5s 有界兜底核对）」；慢订阅者沿用 `highWaterMark: 0` 拉取背压，断开后仅通过只读 `after_seq` 恢复，不阻塞 Run 执行。
+- **撤权串行化、单次需求交接与私有披露遮蔽（不降级）**：
   - 保留 `writeAuthorizedEvent` 与撤权事务的数据库串行化，以及 `feishu_pending_disclosures` 对未交付私有输出（`account_memory` / `feishu_docx`）的可见性遮蔽（包括未交付终态继续遮蔽 `goal_result`、历史消息、Run 详情及慢订阅，且已交付前缀绝不自动授权后续未交付后缀）。
-  - 允许将多个已落盘事件组成有界交付批次，在单次授权事务内完成 `lockViewerAccess`（含 `expires_at > clock_timestamp()` 自然到期检查）、当前私有来源复核与向已就绪 sink 的同步交接（绝不持锁等待未来网络需求）。
+  - 在 `highWaterMark: 0` 单次已就绪读取需求内，允许按单次授权事务同步交接单个已聚合输出段，或将多个合法 SSE 帧合并为单个有界传输块同步写出；事务内完成 `lockViewerAccess`（含 `expires_at > clock_timestamp()` 自然到期检查）、当前私有来源复核与同步交接，**仅对本次实际同步交接成功的内容解除遮蔽**（绝不在单次需求内多次写失败或持锁等待未来网络需求）。
   - 在账户停用、会话撤销与扩展 Token 吊销的**业务事务内**调用 `pg_notify('along_control', ...)`，作为立即唤醒并断流的加速器，不替代交付时的串行资格检查。
 
-#### 1.2 全事件源唤醒调度、事务内取消中断与受控连接隔离
+#### 1.2 分源事件唤醒调度、提交后中断与受控连接隔离
 
-- **全事件源 `WakeablePoller`**：替换 `followups`（500ms）与 `bot-openings`（1s）高频固定轮询。唤醒触发与下次休眠时间同时覆盖：新待办入队、最近 `due_at` / 有效截止时刻、同会话前序 Run 终结解除占用、执行容量槽位释放、单批处理上限（16）未清完积压、待核对结果到达与 Bot 开场租约到期；写入与状态释放在事务内发 `pg_notify('along_wake', topic)`，保底周期 10–15s。
-- **Run 取消与孤儿恢复**：取消 Run 与账户停用在业务事务内调用 `pg_notify('along_control', ...)`，同进程立即触发 `AbortController.abort()` 中断在途模型请求；保留 PG session 独占与最新 attempt 资格校验（控制信号不替代执行权证明）；孤儿扫描调整为 **5 秒**以维持既有 6–8 秒故障恢复验收窗口；普通退出登录仅撤销会话访问，绝不误杀 `server-owned` Run。
+- **分源 `WakeablePoller`**：替换 `followups`（500ms）与 `bot-openings`（1s）高频固定轮询，明确区分三类唤醒路径：① 数据库状态变化（新待办入队、同会话前序 Run 终结、待核对结果写入）在对应业务事务内发 `pg_notify('along_wake', topic)` 并于提交后唤醒本地；② 本进程 `RunDriver` 执行容量槽位在实际释放（`finally` 释放连接或获取所有权失败）后直接唤醒本地调度器，不依赖数据库写入；③ 时间到期（最近 `due_at` / 有效截止时刻）、Bot 开场租约到期与单批上限（16）积压续批由本地计时或调度循环直接推进（兜底周期 10–15s）。
+- **Run 取消与孤儿恢复**：取消 Run 与账户停用严格遵循提交后中断顺序：① 在业务事务内写持久事实并调用 `pg_notify('along_control', ...)`；② **仅在事务成功提交后**触发本地 `AbortController.abort()`（事务回滚不得触发任何本地或远端中断）；③ 远端监听者收到提交后通知并复核状态后再中断。保留 PG session 独占与最新 attempt 资格校验（控制信号不替代执行权证明）；孤儿扫描调整为 **5 秒**以维持既有 6–8 秒故障恢复验收窗口；普通退出登录仅撤销会话访问，绝不误杀 `server-owned` Run。
 - **受控总连接预算与死锁隔离（不机械强合并为 1 个 Pool）**：
   - 控制单进程总数据库连接预算，但按真实并发死锁与超时边界保留最小必需隔离：
     1. 长独占 PG session 的 `ownership` 保留独立有界并发上限；
@@ -96,17 +96,18 @@
 
 #### 3.1 合并 `agent/execution/attempt/*` 与 `agent/harness/*`
 
-- 取消同进程“宿主 session ↔ harness 客户端”的双边帧仿真，收敛为 `apps/api/src/agent/runtime/`（`loop.ts`、`context.ts`、`snapshot.ts`、`driver.ts`），删除同进程内帧协议 Zod 校验与 `v6/v7/v8` 兼容层，将 [packages/contracts/src/harness.ts](../../packages/contracts/src/harness.ts) 精简至仅存落盘快照与外部共享 DTO。
+- 取消同进程“宿主 session ↔ harness 客户端”的双边传输帧仿真与冗余编解码，收敛为 `apps/api/src/agent/runtime/`（`loop.ts`、`context.ts`、`snapshot.ts`、`driver.ts`），删除仅用于同进程通信的传输帧协议校验，将 [packages/contracts/src/harness.ts](../../packages/contracts/src/harness.ts) 精简为持久快照与外部共享 DTO。
+- **兼容性边界**：P3-A **保留**既有持久快照、冻结 profile 与 `v6/v7/v8` 历史协议的读取和恢复能力，确保在 P3-B 处置存量等待点之前，所有合法等待中的 Run 均可正常继续与回滚。
 - 保留 D8 正式消费者合同要求的全部可观察行为（批准挂起恢复、拒绝与非法参数拦截、取消中断、重放幂等、`unknown` 效果阻断）。
 
 #### 3.2 分步清理旧授权路径与拆解千行巨石
 
-旧授权与历史机制承载不同真实职责（例如前端 `apps/web/src/features/conversations/model/task.ts` 的提醒快捷入口与资料入口目前仍发 `business` 和不带 `delegation/1` 的 `harness` 请求；`db/legacy-history.ts` 承担迁移后历史会话只读保护），因此按四步独立推进并配对应 OpenSpec 变更：
+旧授权与历史机制承载不同真实职责（例如前端 `apps/web/src/features/conversations/model/task.ts` 的提醒快捷入口与资料入口目前仍发 `business` 和不带 `delegation/1` 的 `harness` 请求；`db/legacy-history.ts` 承担迁移后历史会话只读保护），因此按四步独立推进并配对应 OpenSpec 变更（须在 P3-A 之后）：
 
 1. **迁移旧前端入口**：先将提醒快捷入口与资料入口切到现行统一目标委托契约并验证覆盖；
 2. **处置存量等待点**：清点或终结旧版等待点，明确不再恢复旧审批流；
-3. **区分旧协议读兼容与历史只读保护**：评估是否仍需历史只读保护（`legacy-history.ts`），避免与旧授权 profile 混为一删；
-4. **删除旧后端分支并拆巨石**：移除旧授权 profile 与 `v1` SSE 分支，同步拆解 `admit-message.ts`（1195 行）与 `invocations.ts`（1158 行），并同步修订 `openspec/specs/`。
+3. **保留历史只读保护行为**：遵循既有 `openspec/specs/conversations/spec.md` 规定，确保旧会话只读保护行为继续保留（可简化或替换底层实现，但不得删除只读保护语义）；
+4. **删除旧协议读取与旧后端分支并拆巨石**：在前述合同获批、旧入口迁移与存量等待处置完成后，再移除旧 `v6/v7` 协议读取、旧授权 profile 与 `v1` SSE 分支，同步拆解 `admit-message.ts`（1195 行）与 `invocations.ts`（1158 行），并同步修订 `openspec/specs/`。
 
 ---
 
@@ -132,27 +133,27 @@
 
 ### 阶段一性能基准计量口径（P1-A / P1-B 共用）
 
-| 指标                   | 可复现计量口径                                                                                                                          |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| 200-delta 写入与事务量 | 固定模型输入与 200 分片、无工具、无暂停的基准 Run，分别统计 `run_checkpoints` 写入数、总 DB 事务数、SQL 往返总数（改前/改后同条件对比） |
-| SSE 交付延迟           | 从受控模型分片到达服务端至 SSE 客户端解析完成，记录 P50 / P95 / P99（消除旧 500ms 轮询阶梯）                                            |
-| 空载后台 QPS           | 相同角色（`ROLE=all`）、数据库状态、后台功能开关与连接配置下连续观测 60 秒，对比改前/改后 SQL 查询总量（目标下降 ≥ 90%）                |
-| 连接与内存占用         | 同时记录峰值连接数、连接池等待时间与慢订阅者内存增长（确认无无界队列积累）                                                              |
+| 指标                   | 可复现计量口径                                                                                                                                                                                                                                                              |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 200-delta 写入与事务量 | 固定模型输入、固定单分片大小（如 24 字节 UTF-8）与固定到达节奏（如每 10ms 1 片，共 200 片）、无工具、无暂停的基准 Run，分别统计 `run_checkpoints` 写入数、总 DB 事务数、SQL 往返总数（改前/改后同条件对比，要求写入数与总事务数较逐分片基线显著下降，且实测值写入 PR 证据） |
+| SSE 交付延迟           | 在上述固定节奏基准 Run 中，记录从受控模型分片到达服务端至 SSE 客户端解析完成的 P50 / P95 / P99（消除旧 500ms 轮询阶梯），并单独验证单个短片段在时间窗内独立刷新                                                                                                             |
+| 空载后台 QPS           | 相同角色（`ROLE=all`）、数据库状态、后台功能开关与连接配置下连续观测 60 秒，对比改前/改后 SQL 查询总量（目标下降 ≥ 90%）                                                                                                                                                    |
+| 连接与内存占用         | 同时记录峰值连接数、连接池等待时间与慢订阅者内存增长（确认无无界队列积累且关闭后句柄注销）                                                                                                                                                                                  |
 
 ### 批次清单（每批独立分支与 PR）
 
-| 批次     | 对应阶段       | 核心改动范围                                                                                                   | 专项与门禁验收边界                                                                                                                                                                                                                                       |
-| -------- | -------------- | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **P1-A** | 阶段一（#309） | 有界批次聚合落盘（`nextModelStep` + `emitDelta`）+ 轻量 `RunEventHub` 唤醒 + 批内串行授权 + 事务内 `pg_notify` | 流式聚合/基准指标（checkpoint 写、总事务、SQL 往返、P50/P95/P99、慢订阅内存）；双进程延迟 `NOTIFY` 与控制断线撤权零泄露；`conversations-sse.test.ts`、`account-memory-disclosure.test.ts`、`feishu-private-history.test.ts`、`run-ownership.test.ts`     |
-| **P1-B** | 阶段一（#309） | 全事件源 `WakeablePoller`（兜底 10–15s）+ 事务内取消通知与 5s 孤儿扫描 + 受控连接预算与死锁隔离                | 同配置空载 60s DB QPS 下降 ≥ 90%；前序 Run 终结/槽位释放/超 16 积压/租约到期唤醒；退出不误杀 `server-owned`；小连接预算并发竞争无接收锁环且 `/readyz` ≤ 1500ms（D7/D9）；`elapsed-cancel-followup.test.ts`、`pause-http.test.ts`、`tasks-cancel.test.ts` |
-| **P1-C** | 阶段一（#309） | API 切 Elysia 原生 `Bun.serve`（含 SSE `timeout(req, 0)`、401>413、双端 loopback）+ Web 转发边界等价去双跳     | 经真实生产明文/TLS 监听器通过 `apps/api/test/http-body.test.ts`（含 `100-continue`）与 `apps/api/test/http-server.test.ts`；>15s 静默 SSE 不断流；`apps/web/test/account-proxy.test.ts`、OAuth 回调与本地凭据写入通过                                    |
-| **P2-A** | 阶段二         | 删除 R2-B（`apps/embedding`、`agent/routing`、`scripts/routing` 及钩子）                                       | `bun run verify` 全绿；无残留 routing 引用                                                                                                                                                                                                               |
-| **P2-B** | 阶段二         | 内联 `scheduler-core`/`notifier-core` + 源码直引取消 `dev`/`test:unit` 前置 `build:api`                        | `depcruise`（D1）通过；`bun run dev` 与 `bun run test:unit` 无需预构建 `dist/`                                                                                                                                                                           |
-| **P3-A** | 阶段三         | 合并 `agent/execution/attempt/*` 与 `agent/harness/*` 为 `agent/runtime/*`，精简 `contracts/src/harness.ts`    | D8 正式消费者合同全绿；`pause-http.test.ts`、`r3-compact-http.test.ts`、`compact-runtime.test.ts` 通过                                                                                                                                                   |
-| **P3-B** | 阶段三         | 先迁前端旧入口再清 `legacy` 与 `v1` SSE，拆分 `admit-message.ts` 与 `invocations.ts`，同步 OpenSpec            | `openspec validate --strict` 与全量验证通过；旧入口全量切换且历史只读边界明确                                                                                                                                                                            |
-| **P4-A** | 阶段四         | 拆分 `use-conversation-task.ts` 与 `task-views.tsx`，加 `rAF` delta 合并与消息项 `memo`                        | Web 单测与浏览器交互测试全绿；流式输出历史消息零重复渲染                                                                                                                                                                                                 |
-| **P4-B** | 阶段四         | （待独立安全合同获批）本地提醒调度演进提案与实现                                                               | 先独立安全合同评审，守住 D3/D4/D5/D9 与 `fired` 状态及独立接收/回执裁决                                                                                                                                                                                  |
-| **P4-C** | 阶段四         | 收敛 `scripts/local/baselines/`、移出 vendored `.tgz`、清理废弃测试与文档索引                                  | 全仓 `bun run verify` 通过；CI 耗时与仓库体积可测下降                                                                                                                                                                                                    |
+| 批次     | 对应阶段       | 核心改动范围                                                                                                                                       | 专项与门禁验收边界                                                                                                                                                                                                                                                                                                                  |
+| -------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **P1-A** | 阶段一（#309） | 有界批次聚合落盘（`nextModelStep` + `emitDelta`）+ 跨进程可达唤醒（`RunEventHub` + 事务内 `pg_notify`）+ 单次需求批内串行授权                      | 流式聚合/基准指标（checkpoint 写、总事务、SQL 往返、P50/P95/P99、慢订阅内存）；单短片段独立刷新、双进程远端终态、独立事务挂起/暂停、双进程延迟 `NOTIFY` 与控制断线撤权零泄露；`harness-native.test.ts`、`conversations-sse.test.ts`、`account-memory-disclosure.test.ts`、`feishu-private-history.test.ts`、`run-ownership.test.ts` |
+| **P1-B** | 阶段一（#309） | 分源 `WakeablePoller`（DB 事务 `pg_notify` + 本地槽位释放 + 本地计时，兜底 10–15s）+ 提交后本地中断与 5s 孤儿扫描 + 受控连接预算与死锁隔离         | 同配置空载 60s DB QPS 下降 ≥ 90%；Run 终结提交与本进程槽位释放、超 16 积压与租约到期唤醒；取消回滚不误中断、退出不误杀 `server-owned`；小连接预算并发竞争无接收锁环且 `/readyz` ≤ 1500ms（D7/D9）；`elapsed-cancel-followup.test.ts`、`pause-http.test.ts`、`tasks-cancel.test.ts`                                                  |
+| **P1-C** | 阶段一（#309） | API 切 Elysia 原生 `Bun.serve`（含 SSE `timeout(req, 0)`、401>413、双端 loopback）+ Web 转发边界等价去双跳                                         | 经真实生产明文/TLS 监听器通过 `apps/api/test/http-body.test.ts`（含 `100-continue`）与 `apps/api/test/http-server.test.ts`；>15s 静默 SSE 不断流；`apps/web/test/account-proxy.test.ts`、OAuth 回调与本地凭据写入通过                                                                                                               |
+| **P2-A** | 阶段二         | 删除 R2-B（`apps/embedding`、`agent/routing`、`scripts/routing` 及钩子）                                                                           | `bun run verify` 全绿；无残留 routing 引用                                                                                                                                                                                                                                                                                          |
+| **P2-B** | 阶段二         | 内联 `scheduler-core`/`notifier-core` + 源码直引取消 `dev`/`test:unit` 前置 `build:api`                                                            | `depcruise`（D1）通过；`bun run dev` 与 `bun run test:unit` 无需预构建 `dist/`                                                                                                                                                                                                                                                      |
+| **P3-A** | 阶段三         | 合并 `agent/execution/attempt/*` 与 `agent/harness/*` 为 `agent/runtime/*`，删除进程内传输帧并保留持久快照与历史协议读取                           | D8 正式消费者合同全绿；`pause-http.test.ts`、`r3-compact-http.test.ts`、`compact-runtime.test.ts` 与既有等待点恢复通过                                                                                                                                                                                                              |
+| **P3-B** | 阶段三         | 先迁前端旧入口并处置存量等待点，保留历史只读保护行为后再删旧协议读取/旧授权与 `v1` SSE，拆分 `admit-message.ts` 和 `invocations.ts`，同步 OpenSpec | `openspec validate --strict` 与全量验证通过；旧入口全量切换且历史只读保护不回归                                                                                                                                                                                                                                                     |
+| **P4-A** | 阶段四         | 拆分 `use-conversation-task.ts` 与 `task-views.tsx`，加 `rAF` delta 合并与消息项 `memo`                                                            | Web 单测与浏览器交互测试全绿；流式输出历史消息零重复渲染                                                                                                                                                                                                                                                                            |
+| **P4-B** | 阶段四         | （待独立安全合同获批）本地提醒调度演进提案与实现                                                                                                   | 先独立安全合同评审，守住 D3/D4/D5/D9 与 `fired` 状态及独立接收/回执裁决                                                                                                                                                                                                                                                             |
+| **P4-C** | 阶段四         | 收敛 `scripts/local/baselines/`、移出 vendored `.tgz`、清理废弃测试与文档索引                                                                      | 全仓 `bun run verify` 通过；CI 耗时与仓库体积可测下降                                                                                                                                                                                                                                                                               |
 
 ---
 

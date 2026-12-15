@@ -32,7 +32,9 @@ Observed / Required / Proposed / Deferred 同 01；运行记录只写进对应�
 
 委托型聊天和后台复查遇到同会话运行或等待中的 Run 都须让行。旧版请求绑定聊天之间保留原并发与审批等待合同；手动暂停或已有委托型 Run 时，新聊天仍被阻止。
 
-复查 Worker 每 500 毫秒扫描一次，按进程剩余执行容量接纳一批到期事件。每个事件独立完成接单事务，生产宿主驱动本轮已交接的各个 Run。等待同一会话或执行容量的事件留在收件箱，后续扫描仍按原有效期裁决。复查与固定提醒、新闻、身份邮件、微信结果投递各自轮询，互不等待。
+复查 Worker 现行基线每 500 毫秒扫描一次，按进程剩余执行容量接纳一批到期事件。每个事件独立完成接单事务，生产宿主驱动本轮已交接的各个 Run。等待同一会话或执行容量的事件留在收件箱，后续扫描仍按原有效期裁决。复查与固定提醒、新闻、身份邮件、微信结果投递各自轮询，互不等待。
+
+- [Proposed · #309] 复查与 Bot 开场调度改由分源事件唤醒与动态休眠驱动（兜底 10–15s）：数据库状态变化（新待办入队、前序 Run 终结、待核对结果写入）在事务内发 `pg_notify` 并于提交后唤醒本地；本进程 `RunDriver` 执行槽位在实际 `finally`/获取失败释放后直接唤醒本地调度器；时间到期、租约到期与超单批上限（16）积压由本地计时或调度循环直接推进。
 
 后台复查引用原用户消息，在原会话创建新的服务端 Run。该 Run 只能在委托和当前授权的交集内读约定材料。断开聊天连接后，Worker 仍可办理委托。重复领取已交接事件时只查询原 Run。执行者丢失时按既有中断合同收尾。
 
@@ -49,7 +51,7 @@ Observed / Required / Proposed / Deferred 同 01；运行记录只写进对应�
 HTTP 消息及 Run 读、取消、恢复接口见 [conversations API](../api/conversations/conversations_routes.md)。`executeAttempt` 将 `session.operations` 交给 `executeRuntimeLoop`，用进程内调用代替仓颉 NDJSON 管道。现有快照与调用引用保留版本兼容，详见 [Harness 迁移合同](../../openspec/changes/migrate-production-harness-to-typescript/specs/agent-runtime/spec.md)。
 
 - 模型 transport 使用 Run 冻结的本人接入和受控出站路径。Harness 组装上下文、解析提议并选择下一步。实际模型依赖缺失时拒绝新 Harness Run。
-- 模型使用 `stream:true`。会话接受并保存当前增量后，Harness 才拉取下一步。完整结果用于工具决策、历史与用量，正文只投影一次。参数未完整时不执行工具，取消关闭在途 reader。
+- 模型使用 `stream:true`。现行基线按单个增量接受并保存后拉取下一步；[Proposed · #309] 区分原始 provider 分片接收与有界输出批次持久化接受：模型流读取在批次累积期内连续接收原始分片，到达有界时间窗或字节上限（非空批次到达时间上限独立刷新而不依赖下一分片或 usage）后一次性持久化为 `message.delta` 批次再推进对外投影，批次内由进程内 `AbortSignal` 提供即时取消中断。完整结果用于工具决策、历史与用量，正文只投影一次。参数未完整时不执行工具，取消关闭在途 reader。
 - 每步最多执行一个工具提议。供应商返回多个提议时，整批不预约、不执行，由模型在原预算内重新选择。模型收到真实观察后才决定下一步。已接受或效果未知的调用不能重做。
 - 标准函数历史成对保留 `assistant.tool_calls` 与 `role=tool` 的 `tool_call_id`。快照保留完整事实引用，后续尝试按来源恢复有限上下文。
 - 部署默认预算为 24 迭代、64000 token，由 `HARNESS_MAX_ITERATIONS` 与 `HARNESS_MAX_TOKENS` 配置并在接纳时冻结。Harness 跨 attempt 强制累计上限。缺失的 usage 保持未知，超限后不安排后续模型或工具。
@@ -74,7 +76,7 @@ attempt: running → done | failed | fenced_out
 - 写者采用 `attempt → Run → invocation` 锁序，锁内验证最新 attempt、预期状态与引用。cancel 遇到 resume 改变当前 attempt 时重新定位，不重做工具效果。
 - finish 将已接受助手 delta 合并的消息、唯一终态 checkpoint、attempt 与 Run 同事务提交；错误全回滚。没有助手输出的结构化失败只存终态事件，不由 TS 合成助手回合。保留已接受工具事实，未完成/unknown/failed 或未决批准不能伪装 done。
 - cancel 先原子提交 cancelled、撤销执行资格和唯一取消事件，再通知/终止进程并 abort 模型 HTTP。工具先提交则事实保留，取消先提交则拒绝新动作。Run 取消不撤销独立按钮确认已建任务，也不篡改批准决定。
-- [Proposed · #309] 进行中 Run 的取消与账户停用中断在各自业务事务内调用 PG `pg_notify` 并同步触发进程内 `AbortController` 立即生效（控制信号仅作加速中断，不替代 PG session 独占与最新 attempt 资格校验；控制连接断开期间保持 2–5s 有界兜底核对，重连后立即核对一次）；模型流读取循环的数据库资格校验收敛到有界输出批次、工具预约/调用、暂停与终态边界；孤儿 Run 兜底扫描调整为 5s 以维持既有 6–8s 故障恢复窗口。普通退出登录仅撤销会话访问，不得误杀已冻结为 `server-owned` 的执行。
+- [Proposed · #309] 进行中 Run 的取消与账户停用严格遵循提交后中断顺序：① 在业务事务内写入持久取消/停用事实并调用 PG `pg_notify`；② **仅在事务成功提交后**触发进程内 `AbortController`；③ 远端监听者收到提交后通知并复核持久化状态后再中断；④ 事务回滚绝不触发任何本地或远端中断。控制信号仅作加速中断，不替代 PG session 独占与最新 attempt 资格校验；控制连接断开期间保持 2–5s 有界兜底核对，重连后立即核对一次；模型流读取循环的数据库资格校验收敛到有界输出批次、工具预约/调用、暂停与终态边界；孤儿 Run 兜底扫描调整为 5s 以维持既有 6–8s 故障恢复窗口。普通退出登录仅撤销会话访问，不得误杀已冻结为 `server-owned` 的执行。
 - 模型/pipe 等待不持 DB 事务。进程/协议失败脱敏为 `HARNESS_EXITED/HARNESS_PROTOCOL_ERROR`，不得覆盖已经提交的取消、挂起或终态。
 
 ## 5. ToolGateway 交互（Required）
@@ -106,8 +108,8 @@ attempt: running → done | failed | fenced_out
 ## 8. 流投影（SSE，Required；WS 延后）
 
 - 在线消息与显式 resume 使用既有 SSE 版本/schema，事件落库再投影；持久 assistant 与终态原子一致。合法长回答按每帧最多4000个 UTF-16 code units 分块，不拆开代理对；拼接保持原文本，不扩大七词 schema。
-- [Proposed · #309] 为消除逐字写放大、逐片事务放大与 500ms 轮询延迟，模型连续产生的 `message.delta` 按有界时间窗与字节上限（如 ~100ms 或 2 KiB，单帧 ≤ 4000 UTF-16 code units 且不拆代理对）聚合为有界输出段后落盘 `run_checkpoints`，保持数据库 `event_seq` 为唯一恢复与去重游标；提交后经进程内 `RunEventHub` 仅广播轻量唤醒信号（不缓冲未授权私有内容或慢消费者无界队列）。SSE 订阅遵循「先注册唤醒句柄 → 再按 `after_seq` 追平持久事件 → 等待批次提交唤醒或有界兜底核对」，避免交接期丢帧与重连重复拼接。
-- [Proposed · #309] 保留实际交付与账户/会话撤权的数据库串行化以及 `feishu_pending_disclosures` 对未交付私有输出（`account_memory` / `feishu_docx`，含 `goal_result`、历史与慢订阅）的遮蔽边界：允许将多个已落盘事件组成有界交付批次，在单次授权事务内完成当前主体/会话有效性（含 `expires_at > clock_timestamp()`）、当前私有来源授权核验与向已就绪 `highWaterMark: 0` sink 的同步交接（绝不持锁等待未来网络需求）；已交付前缀不得自动授权后续未交付后缀。账户停用、会话撤销与扩展 Token 吊销在业务事务内调用 `pg_notify` 作为加速断流机制，不替代交付时的串行资格检查。
+- [Proposed · #309] 为消除逐字写放大、逐片事务放大与 500ms 轮询延迟，模型连续产生的 `message.delta` 按有界时间窗与字节上限（起步值 ~100ms 或 2 KiB，非空批次到达时间上限独立刷新而不依赖下一分片或 usage，单帧 ≤ 4000 UTF-16 code units 且不拆代理对）聚合为有界输出段后落盘 `run_checkpoints`，保持数据库 `event_seq` 为唯一恢复与去重游标。所有新增可见持久事件及改变订阅结束条件的状态事务（完成、失败、取消、批准挂起、安全点暂停、孤儿收尾）均在**事务内**发出跨进程可达的轻量 `pg_notify` 唤醒（提交后同步唤醒本进程 `RunEventHub`）；`RunEventHub` 仅传递可合并、不因未进入等待而丢失的唤醒信号（不缓冲未授权私有内容或慢消费者无界队列，订阅关闭/撤权/异常退出时注销句柄）。SSE 订阅遵循「先注册唤醒句柄 → 再按 `after_seq` 追平持久事件与 Run 状态 → 等待唤醒或有界兜底核对」，避免跨进程/挂起永久等待、交接期丢帧与重连重复拼接。
+- [Proposed · #309] 保留实际交付与账户/会话撤权的数据库串行化以及 `feishu_pending_disclosures` 对未交付私有输出（`account_memory` / `feishu_docx`，含 `goal_result`、历史与慢订阅）的遮蔽边界：在 `highWaterMark: 0` 单次已就绪读取需求内，允许按一次授权事务同步交接单个已聚合输出段，或将多个合法 SSE 帧合并为单个有界传输块同步写出；事务内完成当前主体/会话有效性（含 `expires_at > clock_timestamp()`）、当前私有来源授权核验与同步交接，**仅对本次实际同步交接成功的内容解除披露遮蔽**（绝不在单次需求内多次写失败或持锁等待下一次网络读取需求）；已交付前缀不得自动授权后续未交付后缀。账户停用、会话撤销与扩展 Token 吊销在业务事务内调用 `pg_notify` 作为加速断流机制，不替代交付时的串行资格检查。
 - `event_seq` 是不透明全局游标。内部快照造成间隙合法；同 conversation 对外追加序列化分配和提交，避免小游标晚提交被 GET 永久漏读。游标锁采用与外键 KEY SHARE 兼容的 NO KEY UPDATE，避免并发终态消息写者升级锁死锁。
 - WS/ws-ticket、Web Push 和其他推送按各自阶段推进。
 
