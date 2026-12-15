@@ -364,7 +364,9 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
             {run?.can_resume ? '已可继续原运行' : '此运行正在等待审阅或继续'}
           </p>
           <p className="text-secondary-foreground">
-            请核对下方批准与结果。提醒可就地确认并继续；文档批准不会自动继续，也不表示文件已保存。
+            {run?.authorization_revision === 'delegation/1'
+              ? '请核对下方批准与结果。委托范围外的新增影响文件修改经精确预览后可一次授权并继续，授权不等于文件已保存；提醒按钮不会批准或执行文件修改。'
+              : '请核对下方批准与结果。提醒可就地确认并继续；旧版文档批准需独立审阅并显式继续，批准不等于文件已保存。'}
           </p>
           <div className="flex flex-wrap gap-2">
             <Button
@@ -546,7 +548,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
         run: task.run,
         runs: task.runs,
         ambiguous: Boolean(task.ambiguousProposal && !task.foldChoice),
-        active: task.active || Boolean(task.skill && task.intent === 'reminder'),
+        active: task.active,
         eligibilityReason: task.eligibility.reason,
       }) ?? task.fileBlockedReason);
   return (
@@ -593,18 +595,26 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
       {task.sendUncertain ? (
         <Alert role="alert" color="warning" variant="glass">
           <Alert.Content>
-            <Alert.Title>发送结果尚未确认</Alert.Title>
+            <Alert.Title>
+              {task.sendRetryEligible ? '发送结果尚未确认' : '发送结果尚未确认（只读核对）'}
+            </Alert.Title>
             <Alert.Description>
-              <p>先读取历史核实，不要另开同目标任务。仅可显式重试同一原文与请求键。</p>
+              <p>
+                {task.sendRetryEligible
+                  ? '先读取历史核实，不要另开同目标任务。仅可显式重试同一原文与请求键。'
+                  : '存在遗留或不可安全重试的待确认发送记录。不会自动重发、改写授权范围或静默换键；请先读取当前会话历史核实原结果，核实前不要重复执行同一目标。'}
+              </p>
               <div className="mt-2 flex flex-wrap gap-2">
-                <Button
-                  variant="glass"
-                  color="default"
-                  disabled={task.busy || task.effectsUnknown}
-                  onClick={() => void task.send(true)}
-                >
-                  重试原发送（同键）
-                </Button>
+                {task.sendRetryEligible ? (
+                  <Button
+                    variant="glass"
+                    color="default"
+                    disabled={task.busy || task.effectsUnknown}
+                    onClick={() => void task.send(true)}
+                  >
+                    重试原发送（同键）
+                  </Button>
+                ) : null}
                 <Button
                   type="button"
                   variant="glass"
@@ -877,14 +887,17 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
                 </summary>
                 <div className="space-y-3 pb-3 pt-2">
                   <p>
-                    只操作此登记的受管文件；若为副本，不直接修改未登记原件。修改前先审阅冻结预览，批准后仍需明确继续。
+                    只操作此登记的受管文件；若为副本，不直接修改未登记原件。委托范围内已授权的修改或创建会直接执行；范围外新增影响需先核对精确预览并一次授权后继续（授权不等于已保存）；历史或旧版文档批准仍需独立审阅并显式继续。
                   </p>
                   {workspace && task.workspaceState === 'ready' ? (
                     <>
                       <ScopePaths title="可读取" paths={workspace.readable_paths} />
                       <ScopePaths title="可修改" paths={workspace.writable_paths} />
-                      {!workspace.writable_paths.length ? (
-                        <p>此资料模式不可修改，可提出只读资料任务。</p>
+                      {workspace.output_directories?.length ? (
+                        <ScopePaths title="可新建目录" paths={workspace.output_directories} />
+                      ) : null}
+                      {!workspace.writable_paths.length && !workspace.output_directories?.length ? (
+                        <p>此资料登记当前为只读范围，可提出只读资料任务。</p>
                       ) : null}
                     </>
                   ) : null}
@@ -911,7 +924,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
           ) : null}
           {task.intent === 'reminder' ? (
             <p id="task-help" className="text-sm text-secondary-foreground">
-              请包含日期、年份、时间与时区。沿用已确认时区，不从浏览器猜测；批准前不会登记提醒。
+              请包含日期、年份、时间与时区（或明确相对时长）。未指定时沿用已确认时区，不从浏览器猜测；本人委托内明确且具备资格的提醒会直接创建，存在缺口或重复时刻时再向你澄清。
             </p>
           ) : null}
           {task.intent !== 'browser' && task.clarificationSourceId && !task.ambiguousProposal ? (
@@ -982,7 +995,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
             >
               <Dropdown.Item
                 className="min-h-8 max-lg:min-h-11 gap-3"
-                disabled={task.intent === 'browser'}
+                disabled={task.intent === 'browser' || task.intent === 'document'}
                 onClick={() => fileInput.current?.click()}
               >
                 <Files className="size-4" aria-hidden="true" />
@@ -1010,7 +1023,10 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
                     key={value}
                     className="min-h-8 max-lg:min-h-11 gap-3"
                     onClick={() => task.setIntent(value)}
-                    disabled={value === 'browser' && Boolean(task.files.length || task.skill)}
+                    disabled={
+                      (value === 'browser' && Boolean(task.files.length || task.skill)) ||
+                      (value === 'document' && Boolean(task.files.length))
+                    }
                   >
                     <Icon className="size-4" aria-hidden="true" />
                     {label}

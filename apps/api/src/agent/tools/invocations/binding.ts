@@ -1,0 +1,298 @@
+import { workspaceGrantSchema } from '@along/contracts';
+import { createHash, randomUUID } from 'node:crypto';
+import type { PoolClient } from 'pg';
+import { z } from 'zod';
+import { botScopeAllows, lockRunBotScope } from '../../../features/bots/public.js';
+import {
+  lockToolEffectAcceptanceBinding,
+  lockToolRunBinding as lockConversationToolBinding,
+} from '../../../features/conversations/public.js';
+import { feishuBotDocxGrantSchema } from '../../../features/office-connectors/public.js';
+import { validateWorkspaceGrant } from '../../../features/workspaces/public.js';
+import { canonicalJson as serializeCanonicalJson } from '../../../platform/canonical-json.js';
+import { ApplicationError, forbidden, notFound } from '../../../platform/errors.js';
+import type { InvocationInput, ToolContext, ToolResult } from '../contracts.js';
+import { resultKind } from '../result-schema.js';
+
+const HASH_DOMAIN = 'along/tool-args/v1\0';
+
+export const frozenSchema = z
+  .object({
+    confirmedTimezone: z.string().nullable(),
+    anchorReceivedAtUtc: z.string(),
+    receivedAtUtc: z.string(),
+    foldChoice: z.enum(['first', 'second', 'none']),
+    rulesetId: z.string(),
+    tzdbVersion: z.string(),
+    aliasVersion: z.string(),
+    available: z.boolean(),
+    workspaceGrant: workspaceGrantSchema.nullable().optional(),
+    documentApprovalId: z.string().uuid().optional(),
+    authorizationRevision: z.literal('delegation/1').optional(),
+    feishuDocx: z
+      .union([
+        z
+          .object({
+            connectionId: z.string().uuid(),
+            sessionId: z.string().uuid(),
+            url: z.string(),
+          })
+          .strict(),
+        feishuBotDocxGrantSchema,
+      ])
+      .optional(),
+    documentEdit: z
+      .object({
+        base_read_invocation_id: z.string().uuid(),
+        relative_path: z.string(),
+        base_version: z.string(),
+        exact_new_content: z.string().optional(),
+        new_version: z.string().optional(),
+        operation_error: z
+          .enum(['literal_not_found', 'literal_not_unique', 'unchanged'])
+          .optional(),
+        replaces_invocation_id: z.string().uuid().optional(),
+      })
+      .strict()
+      .optional(),
+    documentCreate: z
+      .object({
+        output_directory: z.string(),
+        directory_identity: z.string(),
+        relative_path: z.string(),
+        content_base64: z
+          .string()
+          .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/),
+        new_version: z.string(),
+        replaces_invocation_id: z.string().uuid().optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
+export const invocationSchema = z.object({
+  invocation_id: z.string().uuid(),
+  owner_id: z.string().uuid(),
+  conversation_id: z.string().uuid(),
+  run_id: z.string().uuid(),
+  tool_id: z.string(),
+  args_hash: z.string(),
+  args_bytes: z.number().int(),
+  execution_kind: z.enum(['local', 'read_only', 'non_transactional']),
+  frozen_context: frozenSchema,
+  state: z.enum(['reserved', 'unknown', 'completed']),
+  outcome_kind: z.string().nullable(),
+  accepted_result: z.unknown(),
+  result_version: z.number().nullable(),
+  approval_id: z.string().uuid().nullable(),
+});
+
+export type Invocation = z.infer<typeof invocationSchema>;
+
+export const canonicalJson = (value: unknown) =>
+  serializeCanonicalJson(value, 'tool arguments must be JSON');
+
+// JSON identity is computed before tool schemas supply defaults. Nothing here
+// trims strings, normalizes Unicode, or persists the original arguments.
+export function digestInvocationArgs(args: unknown): { argsHash: string; argsBytes: number } {
+  const canonical = canonicalJson(args);
+  return {
+    argsHash: createHash('sha256').update(HASH_DOMAIN).update(canonical).digest('hex'),
+    argsBytes: Buffer.byteLength(canonical, 'utf8'),
+  };
+}
+
+// Only explicit, trusted domain failures become durable failed results. In
+// particular pg errors and unknown exceptions must abort the whole transaction.
+export class ToolExecutionError extends Error {
+  constructor() {
+    super('tool execution failed');
+  }
+}
+
+export const failed: ToolResult = {
+  status: 'failed',
+  error: { code: 'TOOL_ERROR', message: '工具执行失败；本次调用不会自动重试。' },
+};
+export const unknown: ToolResult = {
+  status: 'unknown',
+  error: { code: 'TOOL_EFFECT_UNKNOWN', message: '工具效果尚未确认；不会自动再次执行。' },
+};
+export const denied: ToolResult = {
+  status: 'denied',
+  error: { code: 'TOOL_FORBIDDEN', message: '当前无权访问此工具调用。' },
+};
+export const permissionDenied: ToolResult = {
+  status: 'denied',
+  error: { code: 'TOOL_DENIED', message: 'tool not in allowlist' },
+};
+
+// Conversations owns execution qualification; tools owns the immutable result
+// ledger. Keep the permission-stop check under the same Run lock as acceptance.
+export async function lockToolRunBinding(client: PoolClient, ctx: ToolContext) {
+  const binding = await lockConversationToolBinding(client, ctx);
+  if (!binding.canExecute || ctx.authorizationRevision !== 'delegation/1') return binding;
+  const result = await client.query<{ denied: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM tool_invocations
+       WHERE owner_id=$1 AND conversation_id=$2 AND run_id=$3
+         AND (state='unknown' OR (state='completed'
+           AND accepted_result->>'status'='denied'
+           AND accepted_result->'error'->>'code' IN ('TOOL_FORBIDDEN','TOOL_DENIED')))
+     ) AS denied`,
+    [ctx.ownerId, ctx.conversationId, ctx.runId],
+  );
+  return { canExecute: !result.rows[0]!.denied };
+}
+
+export function freezeContext(ctx: ToolContext): z.infer<typeof frozenSchema> {
+  return {
+    confirmedTimezone: ctx.confirmedTimezone,
+    anchorReceivedAtUtc: ctx.anchorReceivedAtUtc,
+    receivedAtUtc: ctx.receivedAtUtc,
+    foldChoice: ctx.foldChoice,
+    rulesetId: ctx.timeContext.ruleset_id,
+    tzdbVersion: ctx.timeContext.tzdb_version,
+    aliasVersion: ctx.timeContext.available ? ctx.timeContext.aliases.version : 'unavailable',
+    available: ctx.timeContext.available,
+    workspaceGrant: ctx.workspaceGrant ?? null,
+    ...(ctx.authorizationRevision ? { authorizationRevision: ctx.authorizationRevision } : {}),
+    ...(ctx.feishuDocx ? { feishuDocx: ctx.feishuDocx } : {}),
+  };
+}
+
+export function workspaceAuthorized(ctx: ToolContext, row: Invocation): boolean {
+  if (!row.tool_id.startsWith('workspace_')) return true;
+  const grant = row.frozen_context.workspaceGrant;
+  if (
+    !grant ||
+    (ctx.authorizationRevision === 'delegation/1'
+      ? !ctx.workspaceGrants?.some((item) => canonicalJson(item) === canonicalJson(grant))
+      : canonicalJson(grant) !== canonicalJson(ctx.workspaceGrant ?? null))
+  )
+    return false;
+  try {
+    validateWorkspaceGrant(ctx.ownerId, grant);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function liveBotAllows(
+  client: PoolClient,
+  ctx: ToolContext,
+  row: Invocation,
+): Promise<boolean> {
+  return botScopeAllows(
+    await lockRunBotScope(client, ctx),
+    row.tool_id,
+    row.frozen_context.workspaceGrant?.workspace_id,
+  );
+}
+
+export function executionContext(ctx: ToolContext, row: Invocation): ToolContext {
+  const frozen = row.frozen_context;
+  if (ctx.authorizationRevision !== frozen.authorizationRevision)
+    throw forbidden('authorization revision differs from frozen invocation');
+  if (
+    row.tool_id === 'feishu_docx_read' &&
+    (!ctx.feishuDocx ||
+      !frozen.feishuDocx ||
+      canonicalJson(ctx.feishuDocx) !== canonicalJson(frozen.feishuDocx))
+  )
+    throw forbidden('Feishu grant differs from frozen invocation');
+  if (
+    frozen.workspaceGrant &&
+    (ctx.authorizationRevision === 'delegation/1'
+      ? !ctx.workspaceGrants?.some(
+          (item) => canonicalJson(item) === canonicalJson(frozen.workspaceGrant),
+        )
+      : canonicalJson(frozen.workspaceGrant) !== canonicalJson(ctx.workspaceGrant ?? null))
+  )
+    throw forbidden('workspace grant differs from frozen invocation');
+  if (frozen.workspaceGrant) validateWorkspaceGrant(ctx.ownerId, frozen.workspaceGrant);
+  if (
+    frozen.available &&
+    (!ctx.timeContext.available ||
+      ctx.timeContext.ruleset_id !== frozen.rulesetId ||
+      ctx.timeContext.tzdb_version !== frozen.tzdbVersion ||
+      ctx.timeContext.aliases.version !== frozen.aliasVersion)
+  ) {
+    throw new ApplicationError(400006, 'TZDB_UNAVAILABLE', '预约的时间规则版本暂不可用。');
+  }
+  return {
+    ...ctx,
+    workspaceGrant: frozen.workspaceGrant ?? null,
+    documentEdit: frozen.documentEdit,
+    documentCreate: frozen.documentCreate,
+    confirmedTimezone: frozen.confirmedTimezone,
+    anchorReceivedAtUtc: frozen.anchorReceivedAtUtc,
+    receivedAtUtc: frozen.receivedAtUtc,
+    foldChoice: frozen.foldChoice,
+    timeContext: frozen.available
+      ? ctx.timeContext
+      : {
+          available: false,
+          ruleset_id: frozen.rulesetId,
+          tzdb_version: frozen.tzdbVersion,
+          missing: [],
+        },
+  };
+}
+
+export async function loadInvocation(
+  client: PoolClient,
+  ctx: ToolContext,
+  input: InvocationInput,
+  acceptingExternalFact = false,
+): Promise<{ row: Invocation; canExecute: boolean }> {
+  // Always lock Run/attempt binding BEFORE locking tool_invocations to preserve global lock order.
+  const binding = await (
+    acceptingExternalFact ? lockToolEffectAcceptanceBinding : lockToolRunBinding
+  )(client, ctx);
+  const result = await client.query(
+    `SELECT * FROM tool_invocations WHERE invocation_id = $1 AND owner_id = $2 AND run_id = $3 AND conversation_id = $4 FOR UPDATE`,
+    [input.invocationId, ctx.ownerId, ctx.runId, ctx.conversationId],
+  );
+  if (!result.rows[0]) throw notFound('tool invocation not found');
+  return { row: invocationSchema.parse(result.rows[0]), canExecute: binding.canExecute };
+}
+
+export async function audit(
+  client: PoolClient,
+  ctx: ToolContext,
+  row: Invocation,
+  kind: string,
+  result: ToolResult,
+  hash = row.args_hash,
+): Promise<void> {
+  const approvalId =
+    result.status === 'ok' && result.result.kind === 'approval'
+      ? result.result.approval.approvalId
+      : null;
+  await client.query(
+    `INSERT INTO tool_calls (id,owner_id,run_id,attempt_id,tool_id,args_hash,decision,approval_id,error_code,invocation_id,request_id,record_kind,outcome_kind)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+    [
+      randomUUID(),
+      ctx.ownerId,
+      ctx.runId,
+      ctx.attemptId,
+      row.tool_id,
+      hash,
+      result.status === 'denied' ? 'deny' : 'allow',
+      approvalId,
+      result.status === 'ok'
+        ? result.result.kind === 'time_error'
+          ? result.result.error.code
+          : null
+        : result.error.code,
+      row.invocation_id,
+      ctx.requestId,
+      kind,
+      resultKind(result),
+    ],
+  );
+}

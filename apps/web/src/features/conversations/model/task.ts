@@ -1,7 +1,7 @@
 import type { ResumeRequest } from './conversation-run';
 import type {
+  ChatFile,
   ConversationRunHistoryItem,
-  ExecutionKind,
   RunView,
   WorkspaceSummary,
 } from '@along/contracts';
@@ -37,13 +37,121 @@ export function taskIntentFromQuery(query: {
   return query.intent === 'reminder' || query.intent === 'document' ? query.intent : 'chat';
 }
 
+// All Web admission entries unify on delegation/1; backend still retains legacy compatibility.
 export function taskAdmission(intent: TaskIntent): {
-  execution: ExecutionKind;
-  authorization_revision?: 'delegation/1';
+  execution: 'harness';
+  authorization_revision: 'delegation/1';
 } {
-  return intent === 'chat' || intent === 'browser'
-    ? { execution: 'harness', authorization_revision: 'delegation/1' }
-    : { execution: intent === 'reminder' ? 'business' : 'harness' };
+  switch (intent) {
+    case 'chat':
+    case 'reminder':
+    case 'document':
+    case 'browser':
+      return { execution: 'harness', authorization_revision: 'delegation/1' };
+  }
+}
+
+/** Reminder shortcut eligibility follows delegation/1 create_reminder, never legacy propose_task. */
+export function canUseReminderShortcut(toolIds: readonly string[]): boolean {
+  return toolIds.includes('create_reminder');
+}
+
+const clarificationContinuationKinds = new Set([
+  'time',
+  'timezone',
+  'destination',
+  'target_selection',
+]);
+
+/**
+ * Only an explicit user choice links a follow-up to a completed delegation/1 Run waiting on
+ * clarification; ordinary new requests stay unlinked.
+ */
+export function clarificationContinuationSourceId({
+  intent,
+  filesCount,
+  selectedRunId,
+  run,
+}: {
+  intent: TaskIntent;
+  filesCount: number;
+  selectedRunId: string | null | undefined;
+  run: Pick<RunView, 'run_id' | 'status' | 'authorization_revision' | 'goal_result'> | null;
+}): string | null {
+  const kind = run?.goal_result?.clarification?.kind;
+  return filesCount === 0 &&
+    intent !== 'browser' &&
+    Boolean(selectedRunId) &&
+    selectedRunId === run?.run_id &&
+    run?.status === 'done' &&
+    run.authorization_revision === 'delegation/1' &&
+    (run.goal_result?.status === 'blocked' || run.goal_result?.status === 'partial') &&
+    typeof kind === 'string' &&
+    clarificationContinuationKinds.has(kind)
+    ? run.run_id
+    : null;
+}
+
+/**
+ * Pending sends restored from sessionStorage across versions can only be retried with the same
+ * idempotency key when their frozen payload already conforms to delegation/1 without legacy
+ * singular workspace_id.
+ */
+export function isDelegatedPendingSendBody(body: Record<string, unknown>): boolean {
+  return (
+    body.execution === 'harness' &&
+    body.authorization_revision === 'delegation/1' &&
+    !Object.prototype.hasOwnProperty.call(body, 'workspace_id')
+  );
+}
+
+/** Builds the exact POST /api/v1/conversations/messages admission payload for Web entries. */
+export function buildAdmissionMessageBody({
+  text,
+  conversationId,
+  intent,
+  idempotencyKey,
+  files = [],
+  skill = null,
+  pendingNewsEditionId = null,
+  workspaceId = '',
+  browserUrl = null,
+  ambiguousProposal = null,
+  foldChoice = '',
+  clarificationReply = false,
+  clarificationSourceId = null,
+}: {
+  text: string;
+  conversationId: string;
+  intent: TaskIntent;
+  idempotencyKey: string;
+  files?: readonly ChatFile[];
+  skill?: { id: string; revision: number } | null;
+  pendingNewsEditionId?: string | null;
+  workspaceId?: string;
+  browserUrl?: string | null;
+  ambiguousProposal?: { timezone_id: string; source_run_id: string } | null;
+  foldChoice?: 'first' | 'second' | '';
+  clarificationReply?: boolean;
+  clarificationSourceId?: string | null;
+}): Record<string, unknown> {
+  return {
+    raw_text: text,
+    ...(files.length ? { files } : {}),
+    ...(skill ? { skill: { id: skill.id, revision: skill.revision } } : {}),
+    conversation_id: conversationId,
+    ...(pendingNewsEditionId ? { news_edition_id: pendingNewsEditionId } : {}),
+    // Only DST fold disambiguation carries confirmed_timezone; ordinary sends rely on profile prefs.
+    confirmed_timezone: ambiguousProposal?.timezone_id,
+    fold_choice: ambiguousProposal ? foldChoice : undefined,
+    clarification_of_run_id:
+      ambiguousProposal?.source_run_id ??
+      (clarificationReply && clarificationSourceId ? clarificationSourceId : undefined),
+    ...taskAdmission(intent),
+    ...(browserUrl ? { browser_use: { url: browserUrl } } : {}),
+    ...(intent === 'document' ? { workspace_ids: [workspaceId] } : {}),
+    idempotency_key: idempotencyKey,
+  };
 }
 
 export function taskSendEligibility({

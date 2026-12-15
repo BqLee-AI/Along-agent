@@ -59,10 +59,13 @@ import type {
   ResumeRequest,
 } from '@/features/conversations/model/conversation-run';
 import {
+  buildAdmissionMessageBody,
+  canUseReminderShortcut,
+  clarificationContinuationSourceId,
   conversationSendBlocked,
+  isDelegatedPendingSendBody,
   selectResumeRequest,
   compactCommand,
-  taskAdmission,
   taskSendEligibility,
 } from '@/features/conversations/model/task';
 import type { TaskIntent } from '@/features/conversations/model/task';
@@ -155,6 +158,7 @@ export interface ConversationTask {
   streaming: boolean;
   retryResume: ResumeRequest | null;
   sendUncertain: boolean;
+  sendRetryEligible: boolean;
   admitting: boolean;
   clarificationSourceId: string | null;
   clarificationReply: boolean;
@@ -242,7 +246,7 @@ export function useConversationTask({
     window.addEventListener(skillCatalogChanged, refresh);
     return () => window.removeEventListener(skillCatalogChanged, refresh);
   }, [availableSkillTarget, readSkillChoices]);
-  const reminderAllowed = toolIds.includes('propose_task');
+  const reminderAllowed = canUseReminderShortcut(toolIds);
   const documentAllowed =
     workspaceIds.length > 0 && toolIds.some((tool) => tool.startsWith('workspace_'));
   const browserAllowed = useBrowserEnabled(!readOnly && toolIds.includes(browserToolId));
@@ -274,6 +278,10 @@ export function useConversationTask({
     if (!incoming.length || fileRead.current || busyRef.current || sendUncertain) return;
     if (intent === 'browser') {
       setFileError({ message: '浏览器任务不能添加本地文件。' });
+      return;
+    }
+    if (intent === 'document') {
+      setFileError({ message: '使用已登记资料时不能添加本地文件，请切换到普通对话后再添加。' });
       return;
     }
     if (pendingNewsEditionId) {
@@ -339,6 +347,7 @@ export function useConversationTask({
   const [streaming, setStreaming] = useState(false);
   const [retryResume, setRetryResume] = useState<ResumeRequest | null>(null);
   const [sendUncertain, setSendUncertain] = useState(false);
+  const [sendRetryEligible, setSendRetryEligible] = useState(false);
   const [ambiguousProposal, setAmbiguousProposal] = useState<AmbiguousProposal | null>(null);
   const [foldChoice, setFoldChoice] = useState<'first' | 'second' | ''>('');
   const [leaving, setLeaving] = useState(false);
@@ -431,6 +440,7 @@ export function useConversationTask({
       if (pendingStorage.current) sessionStorage.removeItem(pendingStorage.current);
       pendingStorage.current = null;
       setSendUncertain(false);
+      setSendRetryEligible(false);
       const destination = new URL(window.location.href);
       destination.searchParams.set('conversation_id', cid);
       destination.searchParams.set('run_id', rid);
@@ -814,6 +824,7 @@ export function useConversationTask({
             pendingSend.current = null;
             if (pendingStorage.current) sessionStorage.removeItem(pendingStorage.current);
             pendingStorage.current = null;
+            setSendRetryEligible(false);
             setLiveReply(false);
             setLiveOriginal(null);
           }
@@ -856,22 +867,17 @@ export function useConversationTask({
     : filePayloadLength && filePayloadLength + JSON.stringify(input).length - 2 > chatMessageLimit
       ? '消息和文件内容超出单条消息的容量。'
       : null;
-  const clarificationKind = run?.goal_result?.clarification?.kind;
-  const clarificationSourceId =
-    !files.length &&
-    intent === 'chat' &&
-    selected?.runId === run?.run_id &&
-    run?.status === 'done' &&
-    run.authorization_revision === 'delegation/1' &&
-    (run.goal_result?.status === 'blocked' || run.goal_result?.status === 'partial') &&
-    (clarificationKind === 'destination' || clarificationKind === 'target_selection')
-      ? run.run_id
-      : null;
+  const clarificationSourceId = clarificationContinuationSourceId({
+    intent,
+    filesCount: files.length,
+    selectedRunId: selected?.runId,
+    run,
+  });
   const clarificationReply =
     clarificationSourceId !== null && clarificationSourceId === clarificationReplyTo;
   const scopeBlockedReason =
     intent === 'reminder' && !reminderAllowed
-      ? '此 Bot 未获准提议创建提醒。'
+      ? '此 Bot 未获准创建提醒。'
       : intent === 'document' && !documentAllowed
         ? '此 Bot 没有获准使用已登记资料。'
         : null;
@@ -890,7 +896,9 @@ export function useConversationTask({
     fileBlockedReason ??
     scopeBlockedReason ??
     browserBlockedReason ??
-    (skill && intent === 'reminder' ? '请先移除技能，或切换到普通对话。' : null) ??
+    (intent === 'document' && files.length
+      ? '使用已登记资料时不能同时附带本地文件，请先移除附件或切换到普通对话。'
+      : null) ??
     (pendingNewsEditionId && (intent !== 'chat' || files.length)
       ? '附上新闻简报的首条消息需要使用普通对话，且不能添加本地文件。'
       : null);
@@ -1018,7 +1026,7 @@ export function useConversationTask({
       busyRef.current ||
       unknownRef.current ||
       (!retry && !eligibility.allowed) ||
-      (retry && !pendingSend.current) ||
+      (retry && (!pendingSend.current || !isDelegatedPendingSendBody(pendingSend.current.body))) ||
       (ambiguousProposal && !foldChoice)
     )
       return;
@@ -1032,32 +1040,32 @@ export function useConversationTask({
     try {
       let pending = retry ? pendingSend.current : null;
       if (!pending) {
-        const me = await loadMe(authentication.signal);
+        // Keep pre-send /me verification so expired sessions fail before persisting a pending send.
+        await loadMe(authentication.signal);
         if (!mounted.current || authentication.signal.aborted) return;
         const proposal = ambiguousProposal;
         const text = proposal?.raw_text ?? input;
         pending = {
           text,
           ...(skill ? { skillName: skill.name } : {}),
-          body: {
-            raw_text: text,
-            ...(files.length ? { files } : {}),
-            ...(skill ? { skill: { id: skill.id, revision: skill.revision } } : {}),
-            conversation_id: cid,
-            ...(pendingNewsEditionId ? { news_edition_id: pendingNewsEditionId } : {}),
-            confirmed_timezone:
-              proposal?.timezone_id ??
-              (intent === 'reminder' || intent === 'document' ? me.confirmed_timezone : undefined),
-            fold_choice: proposal ? foldChoice : undefined,
-            clarification_of_run_id:
-              proposal?.source_run_id ?? (clarificationReply ? clarificationSourceId : undefined),
-            ...taskAdmission(intent),
-            ...(browserUrlForAdmission ? { browser_use: { url: browserUrlForAdmission } } : {}),
-            ...(intent === 'document' ? { workspace_id: workspaceId } : {}),
-            idempotency_key: crypto.randomUUID(),
-          },
+          body: buildAdmissionMessageBody({
+            text,
+            conversationId: cid,
+            intent,
+            idempotencyKey: crypto.randomUUID(),
+            files,
+            skill,
+            pendingNewsEditionId,
+            workspaceId,
+            browserUrl: browserUrlForAdmission,
+            ambiguousProposal: proposal,
+            foldChoice,
+            clarificationReply,
+            clarificationSourceId,
+          }),
         };
         pendingSend.current = pending;
+        setSendRetryEligible(true);
       }
       const storageKey = `conversation-send:${cid}`;
       sessionStorage.setItem(storageKey, JSON.stringify(pending));
@@ -1502,11 +1510,21 @@ export function useConversationTask({
     const stored = sessionStorage.getItem(storageKey);
     if (!stored) return;
     setSendUncertain(true);
+    setSendRetryEligible(false);
     pendingStorage.current = storageKey;
     try {
       const pending = PendingSendSchema.parse(JSON.parse(stored));
       if (pending.body.conversation_id !== id) throw new Error('原发送的会话身份不匹配。');
+      if (!isDelegatedPendingSendBody(pending.body)) {
+        // Never auto-resend, rewrite authorization scope, or re-key a legacy pending record.
+        pendingSend.current = null;
+        setError(
+          '检测到旧版本遗留的待确认发送记录，当前不会自动重发、改写授权范围或换键重提。请先读取当前会话历史核实原请求结果，核实前不要重复发起同一目标。',
+        );
+        return;
+      }
       pendingSend.current = pending;
+      setSendRetryEligible(true);
       setInput(pending.text);
       const restoredFiles = ChatFilesSchema.safeParse(pending.body.files);
       if (restoredFiles.success) setFiles(restoredFiles.data);
@@ -1519,6 +1537,8 @@ export function useConversationTask({
         setBrowserUrl(browser.data.url);
       }
     } catch (failure) {
+      pendingSend.current = null;
+      setSendRetryEligible(false);
       setError(
         `原发送结果未知，不能创建另一条消息。${failure instanceof Error ? failure.message : '原请求记录无法读取。'}`,
       );
@@ -1598,6 +1618,7 @@ export function useConversationTask({
     setReadError(null);
     setRetryResume(null);
     setSendUncertain(false);
+    setSendRetryEligible(false);
     setEffectsUnknown(false);
     resetApprovalResults();
     setAmbiguousProposal(null);
@@ -1937,6 +1958,7 @@ export function useConversationTask({
     streaming,
     retryResume,
     sendUncertain,
+    sendRetryEligible,
     admitting,
     clarificationSourceId,
     clarificationReply,

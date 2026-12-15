@@ -14,10 +14,6 @@ export function approvalHref(approvalId: string, cardId?: string): string {
   return `/${document ? 'document-approvals' : 'approvals'}/${encodeURIComponent(approvalId)}`;
 }
 
-export function selectedWorkspace(execution: 'business' | 'harness', workspaceId: string) {
-  return execution === 'harness' && workspaceId ? { workspace_id: workspaceId } : {};
-}
-
 export const documentEffectLabel: Record<DocumentApprovalEffect['status'], string> = {
   not_started: '尚未执行文件替换；批准只授权，不代表已保存。',
   reserved: '文件替换调用已预约，尚无已接受的写入结果。',

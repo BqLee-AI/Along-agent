@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'bun:test';
 import type { ConversationRunHistoryItem, RunView, WorkspaceSummary } from '@along/contracts';
 import {
+  buildAdmissionMessageBody,
+  canUseReminderShortcut,
+  clarificationContinuationSourceId,
   conversationSendBlocked,
   compactCommand,
+  isDelegatedPendingSendBody,
   isNearChatBottom,
   taskAdmission,
   selectResumeRequest,
@@ -37,20 +41,189 @@ describe('explicit conversation task entry', () => {
     expect(compactCommand('/compactly')).toBeNull();
   });
 
-  it('opts plain Agent into delegation while preserving legacy shortcut admission without fallback', () => {
-    expect(taskAdmission('reminder')).toEqual({ execution: 'business' });
-    expect(taskAdmission('document')).toEqual({ execution: 'harness' });
-    expect(taskAdmission('chat')).toEqual({
-      execution: 'harness',
-      authorization_revision: 'delegation/1',
-    });
-    expect(taskAdmission('browser')).toEqual(taskAdmission('chat'));
+  it('unifies all Web admission entries on delegation/1 without fallback to legacy business', () => {
+    const delegated = {
+      execution: 'harness' as const,
+      authorization_revision: 'delegation/1' as const,
+    };
+    expect(taskAdmission('chat')).toEqual(delegated);
+    expect(taskAdmission('reminder')).toEqual(delegated);
+    expect(taskAdmission('document')).toEqual(delegated);
+    expect(taskAdmission('browser')).toEqual(delegated);
     expect(taskIntentFromQuery({ intent: 'browser' })).toBe('chat');
     expect(taskIntentFromQuery({ intent: 'reminder' })).toBe('reminder');
     expect(taskIntentFromQuery({ intent: 'document' })).toBe('document');
     expect(taskIntentFromQuery({ intent: 'harness' })).toBe('chat');
     expect(taskIntentFromQuery({ intent: ['document', 'reminder'] })).toBe('chat');
     expect(taskIntentFromQuery({})).toBe('chat');
+  });
+
+  it('determines reminder shortcut permission solely from delegation create_reminder', () => {
+    expect(canUseReminderShortcut(['create_reminder'])).toBe(true);
+    expect(canUseReminderShortcut(['propose_task'])).toBe(false);
+    expect(canUseReminderShortcut(['create_reminder', 'propose_task'])).toBe(true);
+    expect(canUseReminderShortcut([])).toBe(false);
+  });
+
+  it('supports explicit clarification continuation for time/timezone/destination/target_selection across non-browser intents', () => {
+    const baseRun = {
+      run_id: 'run-clarify',
+      status: 'done' as const,
+      authorization_revision: 'delegation/1' as const,
+      goal_result: {
+        status: 'blocked' as const,
+        outcomes: [{ description: '创建提醒', status: 'blocked' as const, receipt_refs: [] }],
+        clarification: { kind: 'timezone' as const, question: '请提供时区' },
+        answer: '请提供时区',
+      },
+    };
+    for (const kind of ['time', 'timezone', 'destination', 'target_selection'] as const) {
+      const run = {
+        ...baseRun,
+        goal_result: {
+          status: 'partial' as const,
+          outcomes: [
+            { description: '已完成项', status: 'achieved' as const, receipt_refs: [] },
+            { description: '待补充项', status: 'blocked' as const, receipt_refs: [] },
+          ],
+          clarification: { kind, question: '请补充' },
+          answer: '请补充',
+        },
+      };
+      for (const intent of ['chat', 'reminder', 'document'] as const) {
+        expect(
+          clarificationContinuationSourceId({
+            intent,
+            filesCount: 0,
+            selectedRunId: run.run_id,
+            run,
+          }),
+        ).toBe(run.run_id);
+      }
+      expect(
+        clarificationContinuationSourceId({
+          intent: 'browser',
+          filesCount: 0,
+          selectedRunId: run.run_id,
+          run,
+        }),
+      ).toBeNull();
+      expect(
+        clarificationContinuationSourceId({
+          intent: 'chat',
+          filesCount: 1,
+          selectedRunId: run.run_id,
+          run,
+        }),
+      ).toBeNull();
+    }
+    expect(
+      clarificationContinuationSourceId({
+        intent: 'reminder',
+        filesCount: 0,
+        selectedRunId: baseRun.run_id,
+        run: { ...baseRun, authorization_revision: undefined },
+      }),
+    ).toBeNull();
+  });
+
+  it('builds delegated admission payloads with workspace_ids, explicit clarification, and DST-only confirmed_timezone', () => {
+    const key = '11111111-1111-4111-8111-111111111111';
+    const cid = '22222222-2222-4222-8222-222222222222';
+    const sourceRunId = '33333333-3333-4333-8333-333333333333';
+
+    const reminderBody = buildAdmissionMessageBody({
+      text: '明天上午九点提醒我交报告',
+      conversationId: cid,
+      intent: 'reminder',
+      idempotencyKey: key,
+      skill: { id: 'skill-1', revision: 2 },
+      clarificationReply: false,
+      clarificationSourceId: sourceRunId,
+    });
+    expect(reminderBody).toEqual({
+      raw_text: '明天上午九点提醒我交报告',
+      skill: { id: 'skill-1', revision: 2 },
+      conversation_id: cid,
+      confirmed_timezone: undefined,
+      fold_choice: undefined,
+      clarification_of_run_id: undefined,
+      execution: 'harness',
+      authorization_revision: 'delegation/1',
+      idempotency_key: key,
+    });
+
+    const clarifiedReminderBody = buildAdmissionMessageBody({
+      text: '北京时间',
+      conversationId: cid,
+      intent: 'reminder',
+      idempotencyKey: key,
+      clarificationReply: true,
+      clarificationSourceId: sourceRunId,
+    });
+    expect(clarifiedReminderBody.clarification_of_run_id).toBe(sourceRunId);
+    expect(clarifiedReminderBody.confirmed_timezone).toBeUndefined();
+
+    const dstBody = buildAdmissionMessageBody({
+      text: '2026-11-01 01:30 提醒我交报告',
+      conversationId: cid,
+      intent: 'reminder',
+      idempotencyKey: key,
+      ambiguousProposal: { timezone_id: 'America/New_York', source_run_id: sourceRunId },
+      foldChoice: 'second',
+    });
+    expect(dstBody).toMatchObject({
+      raw_text: '2026-11-01 01:30 提醒我交报告',
+      confirmed_timezone: 'America/New_York',
+      fold_choice: 'second',
+      clarification_of_run_id: sourceRunId,
+      execution: 'harness',
+      authorization_revision: 'delegation/1',
+    });
+
+    const documentBody = buildAdmissionMessageBody({
+      text: '整理资料并生成摘要',
+      conversationId: cid,
+      intent: 'document',
+      workspaceId: 'managed-copy',
+      idempotencyKey: key,
+    });
+    expect(documentBody).toMatchObject({
+      execution: 'harness',
+      authorization_revision: 'delegation/1',
+      workspace_ids: ['managed-copy'],
+    });
+    expect(documentBody).not.toHaveProperty('workspace_id');
+    expect(documentBody.confirmed_timezone).toBeUndefined();
+  });
+
+  it('distinguishes legacy pending-send payloads from retryable delegation/1 records', () => {
+    expect(
+      isDelegatedPendingSendBody({
+        execution: 'harness',
+        authorization_revision: 'delegation/1',
+        workspace_ids: ['managed-copy'],
+      }),
+    ).toBe(true);
+    expect(
+      isDelegatedPendingSendBody({
+        execution: 'business',
+        raw_text: 'legacy reminder',
+      }),
+    ).toBe(false);
+    expect(
+      isDelegatedPendingSendBody({
+        execution: 'harness',
+        raw_text: 'legacy harness without delegation revision',
+      }),
+    ).toBe(false);
+    expect(
+      isDelegatedPendingSendBody({
+        execution: 'harness',
+        authorization_revision: 'delegation/1',
+        workspace_id: 'legacy-single-workspace',
+      }),
+    ).toBe(false);
   });
 
   it('never applies an entry intent to a URL carrying any historical identity', () => {
