@@ -21,9 +21,21 @@ import type { ToolContext } from '../contracts.js';
 import { ToolExecutionError } from '../invocations/invocations.js';
 
 const BUN_EXECUTABLE = process.execPath;
-const SERVER_ENTRY = fileURLToPath(
-  new URL('../../../../dist/features/workspaces/mcp/mcp-server.js', import.meta.url),
-);
+
+/**
+ * Resolve the workspace MCP stdio server alongside the active module tree:
+ * source execution (`src/.../*.ts`) spawns `mcp-server.ts` directly without
+ * requiring a prebuilt `apps/api/dist/`; compiled execution (`dist/.../*.js`)
+ * spawns `mcp-server.js`.
+ */
+export function resolveWorkspaceMcpEntry(moduleUrl: string = import.meta.url): string {
+  const relative = moduleUrl.endsWith('.ts')
+    ? '../../../features/workspaces/mcp/mcp-server.ts'
+    : '../../../features/workspaces/mcp/mcp-server.js';
+  return fileURLToPath(new URL(relative, moduleUrl));
+}
+
+const SERVER_ENTRY = resolveWorkspaceMcpEntry();
 const MCP_TOOLS = ['list_files', 'read_file', 'search_files'];
 const names = {
   workspace_list: 'list_files',

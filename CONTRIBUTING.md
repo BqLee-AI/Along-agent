@@ -87,7 +87,7 @@
 - S0 冻结别名禁入：`outbox_events`、`schedule_confirmed`、`SERVICE_NOT_READY`、`C-XXXX`、整句文本确认。
 
 - 一键 verify：`bun run verify`，保留 `scripts/verify.mjs`；也可用 `bun scripts/verify.mjs` 或 `node scripts/verify.mjs` 调用，内部统一执行 Bun 命令。按序跑 `lint → typecheck → depcruise → gate-manifest → gates-executable → frozen-names → copy-claims → test:unit → openspec validate --all --strict → format:check`，任一失败即停并报步名与非零退出码。`openspec/changes` 下无 active change 时 OpenSpec 步提示跳过，也可用 `--skip openspec` 主动跳过。
-- 同次 `verify` 仅在 `typecheck` 成功后，让后续单元步骤复用其已构建的共享 packages，省去重复构建；失败即停，不消费失败构建。共享包构建保留依赖拓扑，其后的 workspace 类型检查用 `--sequential` 串行执行，不省略源码、测试或 Next route typegen。独立 `bun run test:unit` 或 `verify --skip typecheck` 仍先构建包，不以旧 `dist/`、跨次运行标记或其他 job 的产物代替准备。
+- 保留的 4 个共享工作区包（`time-core`、`contracts`、`stream-protocol`、`office-materials`）提供 `"bun": "./src/index.ts"` 条件导出与 `"types"`/`"default"` 编译产物导出：独立 `bun run test:unit`、`verify --skip typecheck` 的单元步骤与 `bun run test:scheduler` 直接消费共享包源码，不依赖预先生成的 `packages/*/dist/` 或 `apps/api/dist/`；开发态 API 源码启动时工作区 MCP 解析源码入口（`.ts`），编译态解析编译入口（`.js`）。需要编译产物或声明文件的入口（`typecheck`、`build`、`test:integration`、Web `@along/api/client-type`、`dev` 前置 `build:packages`、Docker 镜像及 CI 对应分域）仍先完成真实构建，不以旧 `dist/` 或跨 job 产物代替准备；`typecheck` 使用 `--sequential` 串行检查各 workspace，任一步失败即停、不消费失败构建。
 - 红例含义：`lint/typecheck` 红=代码或类型坏；`depcruise` 红=越 D1 依赖边界；治理脚本红=门清单/执行证据/冻结名/文案断言坏（看输出行）；`test:unit` 红=单元坏；`openspec validate` 红=change 的 proposal/tasks/spec 不一致；`format:check` 红=跑 `bun run format` 后重提，不能作为非阻塞警告放行。
 - 测试统一使用 `bun:test`，通过文件级并行提速，保留文件状态隔离与 mock/spy/时钟恢复；不把有共享状态的用例改成文件内 concurrent。单元入口排除数据库与正式 native 合同集；契约入口保留 healthz/契约包，并运行相同业务的本地公共用例与真实签名 HTTP/native 消费者。本次报告缺失、必需 case 漏跑/重复/跳过/失败均拒绝，不以声明或旧测试绿色代替。数据库与调度故障入口使用真实 PostgreSQL 16、原迁移和明确测试环境，不跳过唯一性、只追加或取消窗口断言。
 - PostgreSQL 集成测试每文件用 `createIntegrationDatabase()` 创建随机独立 schema，并在其中应用原始迁移；连接的 `search_path` 不回退 public，worker 不能消费其他文件的夹具。新连接用该句柄的 `connect()`，子进程显式继承该句柄的连接串；结束时 `close()` 只清理本文件创建的 schema。测试角色需有数据库 CREATE 权限。
@@ -135,7 +135,7 @@
 - API 按执行目录下 `apps/api/src/features/` 的实际子目录发现业务所有者。功能跨所有者及 agent→功能的导入（含类型和再导出）只允许目标功能根目录的 `public.ts` 及配置中逐路径声明的窄入口；同一所有者的内部导入不受此限制。保留 confirm→tasks/public→cancel，直接引用 tasks/cancel 或 tasks/cancel-repository 均失败。
 - Conversations 的 Run 所有权检查及 tasks 的通知来源读取是避免 barrel 循环的显式窄入口。仅实际 HTTP 适配器可以从功能层引用 HTTP 实现；对 agent 的适配器依赖按来源和目标路径逐一声明。业务、HTTP 和数据层均不得反向导入 bootstrap。
 - Web 不得加载 API 运行时代码（`no-web-to-api`），类型导入只允许声明的 `dist/client-type.d.ts`（`no-web-private-api-types`）。
-- 共享包依赖范围：time-core 仅自身源码；contracts、stream-protocol 仅自身源码与 zod；scheduler-core 仅自身源码、contracts、time-core；notifier-core 仅自身源码、contracts。未声明的 workspace、应用、外部包和 Node 内置模块均拒绝。
+- 共享包与内联纯规则依赖范围：`time-core` 仅自身源码；`contracts`、`stream-protocol` 仅自身源码与 `zod`；已内联的 `apps/api/src/features/tasks/scheduler/policy.ts`（`tasks-scheduler-policy-purity`）仅自身、`@along/contracts` 与 `@along/time-core`；已内联的 `apps/api/src/features/notifications/policy.ts`（`notifications-policy-purity`）仅自身与 `@along/contracts`。未声明的 workspace、应用、外部包和 Node 内置模块均拒绝。
 - `scripts/fixtures/boundaries/` 保留扫描输入；测试复制到只读使用的临时目录并链接已安装的真实 zod/TypeScript，最多两个异步 CLI 同时运行，逐条断言 depcruise 退出码、违规规则名且无未解析依赖。绿例保留 err/JSON 两种真实扫描，清理前等待已排队及运行中的 CLI 结束；红例输出 `[red] exit=1 <规则>: <来源> → <目标>`，D1 evidence 由 `ci/gates.json` 登记。此并发仅用于边界 fixture，不改共享时钟、mock 或数据库用例的并发。
 - D1 绿色仅证明上述静态导入规则，不解析 SQL 表归属、owner 过滤或事务原子性。公共函数中直接 SQL 仍需按模块所有权人工审查及行为验证；受控确认事务包含创建和取消分支，不是跨模块存储导入豁免（design/02 §1–§2，ADR 0009）。
 

@@ -9,9 +9,9 @@ import {
   notificationStatusOf,
   noticeCopyFor,
   outcomeOf,
-} from '../src/index.js';
+} from '../src/features/notifications/policy.js';
 
-describe('notifier-core copy ceiling', () => {
+describe('notifications policy copy ceiling (D10)', () => {
   it('stays in-app and reports degraded capabilities', () => {
     expect(INAPP_CHANNEL).toBe('inapp');
     expect(INAPP_CAPABILITIES).toEqual({

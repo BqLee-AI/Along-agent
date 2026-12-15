@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { channel } from 'node:diagnostics_channel';
 import type { Pool, PoolClient } from 'pg';
-import { sendKeyFor } from '@along/scheduler-core';
+import { sendKeyFor } from '../../src/features/tasks/scheduler/policy.js';
 import { createActorResolver } from '../../src/http/auth.js';
 import {
   hashSessionToken,

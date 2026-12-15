@@ -13,7 +13,7 @@ import {
   scheduleKeyFor,
   scheduleReceiptFor,
   sendKeyFor,
-} from '../src/index.js';
+} from '../src/features/tasks/scheduler/policy.js';
 
 const FIRE_AT = Date.parse('2026-10-17T01:20:00.000Z');
 

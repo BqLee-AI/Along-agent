@@ -15,8 +15,8 @@
           "scripts/fixtures/boundaries/apps/api/src/features/approvals/bad.ts",
           "scripts/fixtures/boundaries/apps/api/src/features/identity/shapes/bad-0.ts",
           "scripts/fixtures/boundaries/apps/web/bad-type.ts",
-          "scripts/fixtures/boundaries/packages/scheduler-core/src/bad-workspace.ts",
-          "scripts/fixtures/boundaries/packages/notifier-core/src/bad-builtin.ts",
+          "scripts/fixtures/boundaries/policy-negative/tasks-scheduler-bad-workspace.ts",
+          "scripts/fixtures/boundaries/policy-negative/notifications-bad-builtin.ts",
           "scripts/fixtures/boundaries/packages/stream-protocol/src/bad-external.ts"
         ]
       }

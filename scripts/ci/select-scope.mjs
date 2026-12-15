@@ -108,11 +108,7 @@ export function classifyChanges(changes, runtimeTests = []) {
     else if (path.startsWith('apps/api/')) {
       checks.add('web');
       backend(true);
-    } else if (
-      /^packages\/(contracts|stream-protocol|time-core|scheduler-core|notifier-core|office-materials)\//.test(
-        path,
-      )
-    ) {
+    } else if (/^packages\/(contracts|stream-protocol|time-core|office-materials)\//.test(path)) {
       checks.add('packages');
       backend(true);
       checks.add('web');

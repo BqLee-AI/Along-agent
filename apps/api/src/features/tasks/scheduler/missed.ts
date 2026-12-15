@@ -1,6 +1,6 @@
 // Registered tasks reconcile independent intake before missing. Never-registered
 // tasks terminate directly, including residue from already-failed commands.
-import { isPastFireWindow, sendKeyFor } from '@along/scheduler-core';
+import { isPastFireWindow, sendKeyFor } from './policy.js';
 import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../../../db/transaction.js';
 import { appendTaskEvent } from '../task-event-ledger.js';

@@ -1,1 +1,1 @@
-export { value } from '../../scheduler-core/src/local.js';
+export { value } from '../../time-core/src/local.js';

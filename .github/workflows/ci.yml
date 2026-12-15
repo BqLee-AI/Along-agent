@@ -49,6 +49,16 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Check common gates
         run: bun scripts/ci/checks.mjs common
+      - name: Verify source-first unit and gates without dist
+        if: contains(fromJSON(needs.plan.outputs.plan).checks, 'api') || contains(fromJSON(needs.plan.outputs.plan).checks, 'packages') || contains(fromJSON(needs.plan.outputs.plan).checks, 'tooling')
+        run: |
+          for dir in apps/api/dist packages/contracts/dist packages/stream-protocol/dist packages/time-core/dist packages/office-materials/dist; do
+            test ! -d "$dir"
+          done
+          bun run verify -- --skip typecheck
+          for dir in apps/api/dist packages/contracts/dist packages/stream-protocol/dist packages/time-core/dist packages/office-materials/dist; do
+            test ! -d "$dir"
+          done
       - name: Build shared check inputs once
         if: fromJSON(needs.plan.outputs.plan).checks[0] != null
         env:
@@ -68,6 +78,9 @@ jobs:
       - name: Check tooling
         if: contains(fromJSON(needs.plan.outputs.plan).checks, 'tooling')
         run: bun scripts/ci/checks.mjs tooling
+      - name: Verify full local gate chain
+        if: contains(fromJSON(needs.plan.outputs.plan).checks, 'web') && contains(fromJSON(needs.plan.outputs.plan).checks, 'api') && contains(fromJSON(needs.plan.outputs.plan).checks, 'packages') && contains(fromJSON(needs.plan.outputs.plan).checks, 'tooling')
+        run: bun run verify
 
   database:
     needs: plan

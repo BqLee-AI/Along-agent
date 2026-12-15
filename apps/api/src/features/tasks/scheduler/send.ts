@@ -1,6 +1,6 @@
 // A committed CAS grants only this stack one call. Recovery of acked_unknown
 // reconciles independent receipts; it never recreates that permission.
-import { ACK_CHECK_DELAYS_MS, isPastFireWindow } from '@along/scheduler-core';
+import { ACK_CHECK_DELAYS_MS, isPastFireWindow } from './policy.js';
 import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../../../db/transaction.js';
 import { deliverInApp, type InAppProvider } from '../../notifications/public.js';

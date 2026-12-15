@@ -1,6 +1,6 @@
 // Unknown delivery is reconciliation-only, including after the third check.
 // A missing receipt never grants another call or proves delivery failure.
-import { ACK_CHECK_DELAYS_MS, MAX_ACK_CHECKS, ackDelayForCheck } from '@along/scheduler-core';
+import { ACK_CHECK_DELAYS_MS, MAX_ACK_CHECKS, ackDelayForCheck } from './policy.js';
 import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../../../db/transaction.js';
 import { reconcileReceivedSend } from './delivery.js';

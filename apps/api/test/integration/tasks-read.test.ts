@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { Pool, type PoolClient } from 'pg';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { sendKeyFor } from '@along/scheduler-core';
+import { sendKeyFor } from '../../src/features/tasks/scheduler/policy.js';
 import { handleRequest } from '../helpers/http-app.js';
 import type { ActorResolver } from '../../src/http/auth.js';
 import { z } from 'zod';

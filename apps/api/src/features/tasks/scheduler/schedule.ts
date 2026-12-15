@@ -1,7 +1,7 @@
 // Schedule phase: consumes durable PG schedule commands. Under task/outbox
 // locks, the transaction stores the schedule receipt, state and event; PG is
 // the schedule registry and survives worker process restarts.
-import { isPastFireWindow, scheduleReceiptFor } from '@along/scheduler-core';
+import { isPastFireWindow, scheduleReceiptFor } from './policy.js';
 import type { Pool, PoolClient } from 'pg';
 import { withClient, withTransaction } from '../../../db/transaction.js';
 import { appendTaskEvent } from '../task-event-ledger.js';

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import type { PoolClient } from 'pg';
-import { noticeCopyFor } from '@along/notifier-core';
+import { noticeCopyFor } from '../src/features/notifications/policy.js';
 import { getTaskNotificationSource } from '../src/features/tasks/notification-source.js';
 
 function clientFor(row: object): PoolClient {

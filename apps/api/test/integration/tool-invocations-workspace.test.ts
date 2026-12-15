@@ -1,11 +1,20 @@
 import { afterAll, beforeAll, describe, expect, it, spyOn } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { DocumentApprovalReceipt } from '@along/contracts';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { withTransaction } from '../../src/db/transaction.js';
+import {
+  addModel,
+  createProvider,
+  setDefault,
+  updateProvider,
+} from '../../src/features/model-providers/public.js';
+import { jsonBody, listen, sendModelSse } from '../helpers/harness-consumer.js';
 import {
   validateDocumentApprovalsDone,
   validateDocumentApprovalApply,
@@ -29,7 +38,12 @@ import {
   type ToolOutcome,
 } from '../../src/agent/tools/contracts.js';
 import { seedContext } from './tool-invocations-probe.js';
-import { createIntegrationDatabase, databaseUrl, type IntegrationDatabase } from './setup.js';
+import {
+  createIntegrationDatabase,
+  databaseUrl,
+  seedAdmittedSession,
+  type IntegrationDatabase,
+} from './setup.js';
 
 const maybe = databaseUrl && process.platform === 'linux' ? describe : describe.skip;
 const initial = '\uFEFFfirst\r\nold 中文\r\nlast  \r\n';
@@ -506,4 +520,220 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
     });
     expect(await readFile(join(f.root, 'memo.txt'), 'utf8')).toBe(receipt.exact_new_content);
   });
+
+  it('boots apps/api/src/main.ts from source without dist, loads WORKSPACE_REGISTRY_FILE, and completes real workspace_list and workspace_read over HTTP', async () => {
+    const owner = await seedAdmittedSession(database.pool, {});
+    const root = await mkdtemp(join(tmpdir(), 'along-source-api-mcp-'));
+    roots.push(root);
+    const workspaceRoot = join(root, 'docs');
+    await mkdir(workspaceRoot, { mode: 0o700 });
+    await writeFile(join(workspaceRoot, 'memo.txt'), initial, { mode: 0o600 });
+    const workspaceId = 'source-api-workspace';
+    const registryFile = join(root, 'workspace-registry.json');
+    await writeFile(
+      registryFile,
+      JSON.stringify([
+        {
+          workspace_id: workspaceId,
+          owner_id: owner.userId,
+          label: 'Source API Workspace',
+          root: workspaceRoot,
+          readable_paths: ['memo.txt'],
+          writable_paths: [],
+        },
+      ]),
+      { mode: 0o600 },
+    );
+
+    let round = 0;
+    let sawListResult = false;
+    let sawReadResult = false;
+    const modelServer = createServer((req, res) => {
+      void (async () => {
+        const body = (await jsonBody(req)) as {
+          messages?: Array<{ content?: unknown }>;
+        };
+        const transcript = (body.messages ?? [])
+          .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '')))
+          .join('\n');
+        round++;
+        if (round === 1) {
+          sendModelSse(res, {
+            message: {
+              content: null,
+              tool_calls: [
+                {
+                  id: 'source-api-list-1',
+                  type: 'function',
+                  function: { name: 'workspace_list', arguments: JSON.stringify({ path: '' }) },
+                },
+              ],
+            },
+            usage: { total_tokens: 15 },
+          });
+          return;
+        }
+        if (round === 2) {
+          if (transcript.includes('memo.txt')) sawListResult = true;
+          sendModelSse(res, {
+            message: {
+              content: null,
+              tool_calls: [
+                {
+                  id: 'source-api-read-1',
+                  type: 'function',
+                  function: {
+                    name: 'workspace_read',
+                    arguments: JSON.stringify({ path: 'memo.txt' }),
+                  },
+                },
+              ],
+            },
+            usage: { total_tokens: 15 },
+          });
+          return;
+        }
+        if (transcript.includes('old 中文')) sawReadResult = true;
+        sendModelSse(res, {
+          message: { content: '已通过源码启动的 API 服务完成工作区读取：old 中文', tool_calls: [] },
+          usage: { total_tokens: 15 },
+        });
+      })().catch(() => {
+        res.writeHead(500);
+        res.end();
+      });
+    });
+    const modelOrigin = await listen(modelServer);
+
+    // Reserve a free loopback port for the source-booted API process.
+    const probe = createServer();
+    const apiOrigin = await listen(probe);
+    const apiPort = new URL(apiOrigin).port;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+
+    const encryptionKey = Buffer.alloc(32, 7).toString('base64');
+    const previousEncryptionKey = process.env.MODEL_PROVIDER_ENCRYPTION_KEY;
+    const previousAllowedOrigins = process.env.MODEL_PROVIDER_ALLOWED_LOCAL_ORIGINS;
+    process.env.MODEL_PROVIDER_ENCRYPTION_KEY = encryptionKey;
+    process.env.MODEL_PROVIDER_ALLOWED_LOCAL_ORIGINS = modelOrigin;
+
+    const mainEntry = fileURLToPath(new URL('../../src/main.ts', import.meta.url));
+    const appOrigin = 'http://127.0.0.1:3100';
+    let child: ReturnType<typeof Bun.spawn> | undefined;
+
+    try {
+      const provider = await createProvider(database.pool, owner.userId, 'Source API MCP Fixture');
+      await updateProvider(database.pool, owner.userId, provider.id, {
+        base_url: `${modelOrigin}/v1`,
+        credential: { action: 'replace', api_key: 'fixture-only' },
+      });
+      await addModel(database.pool, owner.userId, provider.id, 'source-api-model');
+      await setDefault(database.pool, owner.userId, {
+        provider_id: provider.id,
+        model_id: 'source-api-model',
+      });
+
+      child = Bun.spawn([process.execPath, '--no-env-file', mainEntry], {
+        env: {
+          ...process.env,
+          ROLE: 'api',
+          PORT: apiPort,
+          APP_ORIGIN: appOrigin,
+          TZDB_VERSION: 'fixture-v1',
+          WORKSPACE_REGISTRY_FILE: registryFile,
+          HARNESS_COMPLETION_CAP: '512',
+          DATABASE_URL: database.connectionString,
+          MODEL_PROVIDER_ENCRYPTION_KEY: encryptionKey,
+          MODEL_PROVIDER_ALLOWED_LOCAL_ORIGINS: modelOrigin,
+        },
+        stdout: 'ignore',
+        stderr: 'pipe',
+      });
+
+      for (const deadline = performance.now() + 10_000; ;) {
+        if (
+          await fetch(`${apiOrigin}/healthz`).then(
+            (r) => r.ok,
+            () => false,
+          )
+        )
+          break;
+        if (performance.now() >= deadline || child.exitCode !== null) {
+          const stderrText =
+            child.stderr && typeof child.stderr !== 'number'
+              ? await new Response(child.stderr).text()
+              : '';
+          throw new Error(`source API failed to start (exit=${child.exitCode}): ${stderrText}`);
+        }
+        await Bun.sleep(100);
+      }
+
+      const headers = {
+        cookie: `better-auth.session_token=${owner.token}`,
+        'x-csrf-token': owner.csrfToken,
+        'content-type': 'application/json',
+        origin: appOrigin,
+      };
+      const workspacesRes = await fetch(`${apiOrigin}/api/v1/workspaces`, { headers });
+      expect(workspacesRes.status).toBe(200);
+      const workspacesBody = (await workspacesRes.json()) as {
+        data: { items: Array<{ workspace_id: string }> };
+      };
+      expect(workspacesBody.data.items.map((item) => item.workspace_id)).toContain(workspaceId);
+
+      const botRes = await fetch(`${apiOrigin}/api/v1/bots`, {
+        method: 'POST',
+        headers: { ...headers, 'idempotency-key': randomUUID() },
+        body: JSON.stringify({
+          name: 'Source API MCP Bot',
+          introduction: '',
+          role: '',
+          instructions: '',
+          model_selection: null,
+          tool_ids: ['workspace_list', 'workspace_read'],
+          workspace_ids: [workspaceId],
+        }),
+      });
+      expect(botRes.status).toBe(200);
+      const botId = ((await botRes.json()) as { data: { id: string } }).data.id;
+
+      const convRes = await fetch(`${apiOrigin}/api/v1/bots/${botId}/conversations`, {
+        method: 'POST',
+        headers: { ...headers, 'idempotency-key': randomUUID() },
+        body: JSON.stringify({}),
+      });
+      expect(convRes.status).toBe(200);
+      const conversationId = ((await convRes.json()) as { data: { conversation_id: string } }).data
+        .conversation_id;
+
+      const msgRes = await fetch(`${apiOrigin}/api/v1/conversations/messages`, {
+        method: 'POST',
+        headers: { ...headers, 'idempotency-key': randomUUID() },
+        body: JSON.stringify({
+          conversation_id: conversationId,
+          execution: 'harness',
+          workspace_id: workspaceId,
+          raw_text: '请列出工作区并读取 memo.txt',
+        }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      const sseText = await msgRes.text();
+      expect(msgRes.status, sseText).toBe(200);
+      expect(sawListResult).toBe(true);
+      expect(sawReadResult).toBe(true);
+      expect(sseText).toContain('thread.completed');
+      expect(sseText).toContain('已通过源码启动的 API 服务完成工作区读取：old 中文');
+    } finally {
+      if (child && child.exitCode === null) {
+        child.kill('SIGTERM');
+        await child.exited;
+      }
+      await new Promise<void>((resolve) => modelServer.close(() => resolve()));
+      if (previousEncryptionKey === undefined) delete process.env.MODEL_PROVIDER_ENCRYPTION_KEY;
+      else process.env.MODEL_PROVIDER_ENCRYPTION_KEY = previousEncryptionKey;
+      if (previousAllowedOrigins === undefined)
+        delete process.env.MODEL_PROVIDER_ALLOWED_LOCAL_ORIGINS;
+      else process.env.MODEL_PROVIDER_ALLOWED_LOCAL_ORIGINS = previousAllowedOrigins;
+    }
+  }, 30_000);
 });

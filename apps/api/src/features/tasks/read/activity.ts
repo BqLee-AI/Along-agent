@@ -1,4 +1,4 @@
-import { sendKeyFor } from '@along/scheduler-core';
+import { sendKeyFor } from '../scheduler/policy.js';
 import type { Pool } from 'pg';
 import { withTransaction } from '../../../db/transaction.js';
 import { unauthorized } from '../../../platform/errors.js';

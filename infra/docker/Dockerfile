@@ -9,8 +9,6 @@ COPY apps/web/vendor apps/web/vendor
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/stream-protocol/package.json packages/stream-protocol/
 COPY packages/time-core/package.json packages/time-core/
-COPY packages/scheduler-core/package.json packages/scheduler-core/
-COPY packages/notifier-core/package.json packages/notifier-core/
 COPY packages/office-materials/package.json packages/office-materials/
 COPY scripts/package.json scripts/
 RUN --mount=type=cache,id=along-bun-downloads,target=/root/.bun/install/cache,sharing=locked \
@@ -23,10 +21,6 @@ COPY packages/stream-protocol/tsconfig.json packages/stream-protocol/
 COPY packages/stream-protocol/src packages/stream-protocol/src
 COPY packages/time-core/tsconfig.json packages/time-core/
 COPY packages/time-core/src packages/time-core/src
-COPY packages/scheduler-core/tsconfig.json packages/scheduler-core/
-COPY packages/scheduler-core/src packages/scheduler-core/src
-COPY packages/notifier-core/tsconfig.json packages/notifier-core/
-COPY packages/notifier-core/src packages/notifier-core/src
 COPY packages/office-materials/tsconfig.json packages/office-materials/
 COPY packages/office-materials/src packages/office-materials/src
 COPY apps/api/tsconfig.json apps/api/
