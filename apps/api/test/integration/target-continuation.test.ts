@@ -20,7 +20,7 @@ import { loadTimeContext } from '../../src/features/time/context.js';
 import { utcSecondIso } from '../../src/features/time/public.js';
 import {
   configureWorkspaceRegistry,
-  getWorkspaceGrant,
+  resolveWorkspaceGrants,
 } from '../../src/features/workspaces/public.js';
 import {
   admitTestUser,
@@ -930,7 +930,9 @@ test('startConversationRun admits a document-only Bot destination continuation w
         output_directories: ['outputs'],
       },
     ]);
-    const grant = getWorkspaceGrant(ownerId, 'documents');
+    const [grant] = resolveWorkspaceGrants(ownerId, ['documents']).grants;
+    expect(grant?.output_directories).toHaveLength(1);
+    expect(grant?.output_directories?.[0]?.path).toBe('outputs');
     await db.pool.query(
       "INSERT INTO users(id,auth_email,display_name) VALUES($1,$2,'doc-only tester')",
       [ownerId, `${ownerId}@target.test`],
@@ -1019,7 +1021,7 @@ test('startConversationRun admits a document-only Bot destination continuation w
     expect(turn2.context!.allowlist).not.toContain('get_task');
     expect(turn2.context!.allowlist).not.toContain('cancel_reminder');
     expect(turn2.context!.workspaceGrants?.[0]?.output_directories).toEqual(
-      grant.output_directories,
+      grant!.output_directories,
     );
     expect(turn2.context!.trustedExecutionContext?.continuation).toMatchObject({
       run_id: turn1.runId,
