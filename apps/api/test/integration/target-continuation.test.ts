@@ -1519,3 +1519,183 @@ test('startConversationRun rejects document destination continuation when origin
     await rm(rootB, { recursive: true, force: true });
   }
 });
+
+test('startConversationRun rejects revoked cancel_reminder TARGET_SCOPE_UNCLEAR clarification even without cancellation_scope_candidates snapshot', async () => {
+  const ownerId = randomUUID();
+  const root = await mkdtemp(join(tmpdir(), 'along-cancel-tool-clarify-'));
+  try {
+    await writeFile(join(root, 'memo.txt'), 'draft\n', { mode: 0o600 });
+    await configureWorkspaceRegistry([
+      {
+        workspace_id: 'documents',
+        owner_id: ownerId,
+        label: 'Managed docs',
+        root,
+        readable_paths: ['memo.txt'],
+        writable_paths: [],
+      },
+    ]);
+    await db.pool.query(
+      "INSERT INTO users(id,auth_email,display_name) VALUES($1,$2,'cancel-clarify tester')",
+      [ownerId, `${ownerId}@target.test`],
+    );
+    await admitTestUser(db.pool, ownerId);
+    await configureTestModel(db.pool, ownerId, 'test');
+
+    // Seed two active same-note tasks so cancel_reminder returns TARGET_SCOPE_UNCLEAR.
+    const taskIds = [randomUUID(), randomUUID()];
+    for (const [index, id] of taskIds.entries()) {
+      const source = await seedApproval(db.pool, { ownerId, state: 'consumed' });
+      const day = index === 0 ? '04' : '05';
+      await db.pool.query(
+        `INSERT INTO tasks(id,owner_id,original_note,fire_at_utc,wall_time,timezone_id,fold,
+        resolved_utc_offset_seconds,tzdb_version,occurrence,state,state_version,source_approval_id)
+       VALUES($1,$2,'喝水',$3,$4,'Asia/Shanghai',0,28800,'fixture-v1','once','scheduled',1,$5)`,
+        [id, ownerId, `2027-11-${day}T01:20:00Z`, `2027-11-${day} 09:20`, source.id],
+      );
+    }
+
+    const botId = (
+      await db.pool.query<{ id: string }>(
+        'INSERT INTO personal_bots(owner_id,config) VALUES($1,$2) RETURNING id',
+        [
+          ownerId,
+          {
+            name: 'Mixed Cancel Clarify Bot',
+            introduction: '',
+            role: '',
+            instructions: '',
+            model_selection: null,
+            tool_ids: ['workspace_read', 'get_task', 'cancel_reminder'],
+            workspace_ids: ['documents'],
+          },
+        ],
+      )
+    ).rows[0]!.id;
+    const conversationId = randomUUID();
+    await db.pool.query(
+      `INSERT INTO conversations(id,owner_id,bot_id,title) VALUES($1,$2,$3,'cancel-clarify')`,
+      [conversationId, ownerId, botId],
+    );
+    const deps = {
+      pool: db.pool,
+      timeContext,
+      harness: {
+        maxIterations: 8,
+        maxTokens: 8000,
+        contextPolicy: createContextPolicy({ completionCap: 512, model: 'test' }),
+        // oxlint-disable-next-line require-yield -- Admission-only test never executes the model.
+        model: async function* () {
+          throw new Error('must not execute');
+        },
+      },
+    };
+    // Phrasing intentionally outside isBoundedCancellationForNote so validateGoalResult
+    // leaves cancellation_scope_candidates NULL while cancel_reminder returns TARGET_SCOPE_UNCLEAR.
+    const turn1 = await startConversationRun(
+      deps,
+      ownerId,
+      randomUUID(),
+      {
+        raw_text: '帮我取消喝水提醒，我不需要了。',
+        conversation_id: conversationId,
+        execution: 'harness',
+        authorization_revision: 'delegation/1',
+      },
+      null,
+    );
+    expect(turn1.context).not.toBeNull();
+    const priorCtx = {
+      ownerId,
+      conversationId,
+      runId: turn1.runId,
+      attemptId: turn1.context!.attemptId,
+      requestId: turn1.context!.requestId,
+      allowlist: turn1.context!.allowlist,
+      authorizationRevision: 'delegation/1' as const,
+      workspaceGrants: turn1.context!.workspaceGrants,
+      confirmedTimezone: turn1.context!.confirmedTimezone,
+      anchorReceivedAtUtc: turn1.context!.anchorReceivedAtUtc,
+      receivedAtUtc: turn1.context!.receivedAtUtc,
+      foldChoice: turn1.context!.foldChoice,
+      timeContext,
+    };
+    const cancelArgs = { task_id: taskIds[0]! };
+    const reserved = await reserveToolInvocation(db.pool, priorCtx, {
+      callKey: 'cancel/1',
+      toolId: 'cancel_reminder',
+      args: cancelArgs,
+    });
+    const outcome = await invokeTool(db.pool, priorCtx, {
+      ...reserved,
+      toolId: 'cancel_reminder',
+      args: cancelArgs,
+    });
+    expect(outcome.status).toBe('ok');
+    if (outcome.status !== 'ok' || outcome.result.kind !== 'clarify')
+      throw new Error('expected cancel_reminder TARGET_SCOPE_UNCLEAR clarification');
+    expect(outcome.result.reason).toBe('TARGET_SCOPE_UNCLEAR');
+    const clarifyText = outcome.result.text;
+
+    const suppliedGoal: GoalResult = {
+      status: 'blocked',
+      outcomes: [{ description: '取消喝水提醒', status: 'blocked', receipt_refs: [] }],
+      clarification: { kind: 'target_selection', question: clarifyText },
+      answer: clarifyText,
+    };
+    const client = await db.pool.connect();
+    let validatedGoal: GoalResult;
+    try {
+      validatedGoal = await validateGoalResult(client, priorCtx, suppliedGoal);
+    } finally {
+      client.release();
+    }
+    // Confirm cancellation_scope_candidates was NOT written by validateGoalResult.
+    const snapshotRow = (
+      await db.pool.query<{ cancellation_scope_candidates: unknown }>(
+        'SELECT cancellation_scope_candidates FROM agent_runs WHERE id=$1',
+        [turn1.runId],
+      )
+    ).rows[0]!;
+    expect(snapshotRow.cancellation_scope_candidates).toBeNull();
+
+    await db.pool.query(`UPDATE agent_runs SET status='done', goal_result=$2::jsonb WHERE id=$1`, [
+      turn1.runId,
+      JSON.stringify(validatedGoal),
+    ]);
+
+    // Revoke get_task and cancel_reminder while retaining workspace_read + documents.
+    await db.pool.query(
+      `UPDATE personal_bots SET config = jsonb_set(config, '{tool_ids}', '["workspace_read"]'::jsonb) WHERE id=$1`,
+      [botId],
+    );
+
+    await expectApplicationRejection(
+      startConversationRun(
+        deps,
+        ownerId,
+        randomUUID(),
+        {
+          raw_text: '第一条',
+          conversation_id: conversationId,
+          execution: 'harness',
+          authorization_revision: 'delegation/1',
+          clarification_of_run_id: turn1.runId,
+        },
+        null,
+      ),
+      { status: 400, message: expect.stringContaining('请说明') },
+    );
+
+    const runCount = (
+      await db.pool.query<{ n: number }>(
+        'SELECT count(*)::int AS n FROM agent_runs WHERE conversation_id=$1',
+        [conversationId],
+      )
+    ).rows[0]!.n;
+    expect(runCount).toBe(1);
+  } finally {
+    await configureWorkspaceRegistry([]);
+    await rm(root, { recursive: true, force: true });
+  }
+});

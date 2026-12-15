@@ -59,12 +59,33 @@ function hasValidWorkspaceIntersection(
   return grants.data.some((grant) => allowedWorkspaceIds.has(grant.workspace_id));
 }
 
-function hasCancellationTargetEvidence(run: { cancellation_scope_candidates?: unknown }): boolean {
+function hasCancellationTargetEvidence(run: {
+  cancellation_scope_candidates?: unknown;
+  has_cancel_clarification?: boolean;
+}): boolean {
+  if (run.has_cancel_clarification) return true;
   if (!run.cancellation_scope_candidates || typeof run.cancellation_scope_candidates !== 'object')
     return false;
   const record = run.cancellation_scope_candidates as Record<string, unknown>;
   return typeof record.question === 'string' && record.question.length > 0;
 }
+
+const CANCEL_CLARIFICATION_EXISTS_SQL = `EXISTS (
+  SELECT 1 FROM tool_invocations i
+  WHERE i.owner_id = r.owner_id
+    AND i.conversation_id = r.conversation_id
+    AND i.run_id = r.id
+    AND i.tool_id = 'cancel_reminder'
+    AND i.state = 'completed'
+    AND i.outcome_kind = 'clarification'
+    AND i.accepted_result->>'status' = 'ok'
+    AND i.accepted_result->'result'->>'kind' = 'clarify'
+    AND i.accepted_result->'result'->>'reason' = 'TARGET_SCOPE_UNCLEAR'
+    AND (
+      i.accepted_result->'result'->>'text' = r.goal_result->'clarification'->>'question'
+      OR i.accepted_result->'result'->>'text' = r.goal_result->>'answer'
+    )
+)`;
 
 /**
  * Shared eligibility predicate for both the target predecessor check and the
@@ -75,6 +96,7 @@ function isEligibleContinuationCandidate(
     tools_allowlist: string[];
     frozen_context: Frozen;
     cancellation_scope_candidates?: unknown;
+    has_cancel_clarification?: boolean;
   },
   kind: ContinuationKind,
   ownerId: string,
@@ -131,11 +153,13 @@ export async function acceptTargetContinuation(
       frozen_context: Frozen;
       tools_allowlist: string[];
       cancellation_scope_candidates: unknown;
+      has_cancel_clarification: boolean;
     }>(
       `WITH previous AS (
       SELECT id FROM messages WHERE owner_id=$1 AND conversation_id=$2 AND role='user' AND id<>$3
       ORDER BY created_at DESC,id DESC LIMIT 1
-    ) SELECT r.id,r.status,r.input_message_id,r.goal_result,r.frozen_context,r.tools_allowlist,r.cancellation_scope_candidates
+    ) SELECT r.id,r.status,r.input_message_id,r.goal_result,r.frozen_context,r.tools_allowlist,r.cancellation_scope_candidates,
+      ${CANCEL_CLARIFICATION_EXISTS_SQL} AS has_cancel_clarification
       FROM previous p JOIN agent_runs r ON r.input_message_id=p.id
       WHERE r.owner_id=$1 AND r.conversation_id=$2`,
       [input.ownerId, input.conversationId, input.inputMessageId],
@@ -175,9 +199,12 @@ export async function acceptTargetContinuation(
     frozen_context: Frozen;
     tools_allowlist: string[];
     cancellation_scope_candidates: unknown;
+    has_cancel_clarification: boolean;
     kind: ContinuationKind;
   }>(
-    `SELECT r.id,r.frozen_context,r.tools_allowlist,r.cancellation_scope_candidates,r.goal_result->'clarification'->>'kind' AS kind
+    `SELECT r.id,r.frozen_context,r.tools_allowlist,r.cancellation_scope_candidates,
+      ${CANCEL_CLARIFICATION_EXISTS_SQL} AS has_cancel_clarification,
+      r.goal_result->'clarification'->>'kind' AS kind
     FROM agent_runs r
     WHERE r.owner_id=$1 AND r.conversation_id=$2 AND r.status='done'
       AND r.frozen_context->>'authorization_revision'='delegation/1'
