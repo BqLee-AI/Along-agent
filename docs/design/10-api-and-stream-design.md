@@ -25,7 +25,7 @@ Observed / Required / Proposed / Deferred 同 01。
 
 HTTP 入口保留原生连接以读取可信 peer、限制未结束上传和控制连接收尾。Elysia 以真实方法和 URL 匹配端点，经准入检查后按需读取 body，产生 JSON 或 SSE `Response`；业务用例不依赖框架 Context。已持久化事件的订阅通过有界流桥接到原生响应，写入发生背压时在授权事务之外等待；客户端断开取消订阅流。流头建立后的错误不能再改写为 JSON，server-owned Run 的执行所有权独立于订阅连接。
 
-- [Proposed · #309] API 运行在 Bun 上时，Elysia 直接挂载至 Bun 原生 `Bun.serve` / `app.listen()`（保留 TLS、可信 peer 识别、128 KiB 请求体上限与超限提前关闭合同，不改变任何业务控制器或 Eden 客户端类型），移除外层 `node:http` 与 `http/transport/` 的 `IncomingMessage/ServerResponse` 手工转换壳。Web 端除需服务端注入 `ALONG_LOCAL_MODEL_PROXY_TOKEN` 的本地配置写路由保留服务端代理外，其余常规 API 与 SSE 经直连/重写通道转发，消除 Node `ReadableStream` 二次拷贝。
+- [Proposed · #309] API 运行在 Bun 上时，Elysia 直接挂载至 Bun 原生 `Bun.serve` / `app.listen()`（保留全部业务控制器、前端 `@elysia/eden` 类型推导、TLS、`modelConnection()` 双端 loopback/TLS/令牌校验、SSE 请求级禁用 Bun 默认 10s 空闲超时，以及应用层身份/CSRF 优先于 128 KiB 原始 JSON 累计上限与 `Expect: 100-continue`/提前关连等价合同），移除外层 `node:http` 与 `http/transport/` 的 `IncomingMessage/ServerResponse` 手工转换壳。Web 端调整转发拓扑时，须逐条保留真实 `Origin`、防浏览器伪造代理头、多 `Set-Cookie` 透传、`no-store`、OAuth 回调 `no-referrer` 与受限 `303` 跳转、SSE 断连取消传播及精确路由 `ALONG_LOCAL_MODEL_PROXY_TOKEN` 注入边界，在此前提下消除常规 SSE 的 Node `ReadableStream` 二次拷贝。
 
 ### 1.1 JSON 请求体边界（Required · #43）
 
@@ -69,7 +69,7 @@ HTTP 入口保留原生连接以读取可信 peer、限制未结束上传和控�
 
 - `POST /conversations/messages` 响应 `text/event-stream`；每行 `data: {protocol_version, seq, type, payload, request_id}`，`type` 即 09 AgentEvent 词汇（zod 版本化，`packages/stream-protocol`）。
 - `Last-Event-ID`：客户端断线重连带 `seq`，服务端经 `GET /conversations/{id}?after_seq=` 补全（REST 恢复，Required）；SSE 本身不做消息可靠投递。
-- [Proposed · #309] 活跃 Run 的实时 `message.delta` 由进程内 `RunEventHub` 实时推送，不再通过 500ms 数据库轮询或逐事件行锁事务转发；断线带 `after_seq` 订阅进行中 Run 时，先补齐已落盘里程碑事件，再衔接内存聚合增量继续实时流。账户停用、会话撤销与扩展 Token 吊销经进程内信号与 PG `LISTEN/NOTIFY` 立即断开活跃流。
+- [Proposed · #309] 活跃 Run 的 `message.delta` 按有界批次聚合落盘 `run_checkpoints` 后，经进程内 `RunEventHub` 立即唤醒在线 SSE 订阅者，消除 500ms 数据库轮询并继续以唯一持久 `event_seq` 作为去重与 `after_seq` 重连游标（单帧 ≤ 4000 UTF-16 code units 且不拆代理对）。订阅建立采用「先注册唤醒句柄 → 再追平持久游标 → 等待唤醒」；待交付事件按有界批次在单次授权事务内完成主体/会话有效性（含自然到期）与私有来源核验后同步交接，账户停用、会话撤销与扩展 Token 吊销在事务内发出 `pg_notify` 作为加速断流机制。
 - AG-UI 对照（Proposed→Required）：事件名开工前对照 `thread-stream.schema.json`（AF§7）；对照结论写入 `stream-protocol/README`（对照前本条为 Proposed）。
 - [Required] 时间错误依安全 spec Scenario 1.2 终结为 `thread.failed`，不是成功澄清。缺信息/模糊表达仍可 `message.delta + thread.completed`，但不创建 approval。
 - [Required · #30] 已建立 SSE 外层 HTTP200 不变；时间失败的 `payload.error={code,message,http_status,details?}` 用符号码及422/503语义。每 run 仅一个终结（completed/failed/cancelled 互斥），错误解释 delta 不替代失败，恢复重放相同失败事件；结构化两候选形状及 Web first/second 新键重提议见 design/05 §9.1/§9.2、conversations §4。

@@ -74,7 +74,7 @@ attempt: running → done | failed | fenced_out
 - 写者采用 `attempt → Run → invocation` 锁序，锁内验证最新 attempt、预期状态与引用。cancel 遇到 resume 改变当前 attempt 时重新定位，不重做工具效果。
 - finish 将已接受助手 delta 合并的消息、唯一终态 checkpoint、attempt 与 Run 同事务提交；错误全回滚。没有助手输出的结构化失败只存终态事件，不由 TS 合成助手回合。保留已接受工具事实，未完成/unknown/failed 或未决批准不能伪装 done。
 - cancel 先原子提交 cancelled、撤销执行资格和唯一取消事件，再通知/终止进程并 abort 模型 HTTP。工具先提交则事实保留，取消先提交则拒绝新动作。Run 取消不撤销独立按钮确认已建任务，也不篡改批准决定。
-- [Proposed · #309] 进行中 Run 的取消与账户停用中断优先经进程内 `AbortController` 立即生效，并通过轻量 PG `LISTEN/NOTIFY` 控制通道同步到其他可能存在的进程，替代每秒一次的 `lockRun + isActiveOwner` 事务轮询；孤儿 Run 兜底扫描降频至 30s。
+- [Proposed · #309] 进行中 Run 的取消与账户停用中断在各自业务事务内调用 PG `pg_notify` 并同步触发进程内 `AbortController` 立即生效（控制信号仅作加速中断，不替代 PG session 独占与最新 attempt 资格校验；控制连接断开期间保持 2–5s 有界兜底核对，重连后立即核对一次）；模型流读取循环的数据库资格校验收敛到有界输出批次、工具预约/调用、暂停与终态边界；孤儿 Run 兜底扫描调整为 5s 以维持既有 6–8s 故障恢复窗口。普通退出登录仅撤销会话访问，不得误杀已冻结为 `server-owned` 的执行。
 - 模型/pipe 等待不持 DB 事务。进程/协议失败脱敏为 `HARNESS_EXITED/HARNESS_PROTOCOL_ERROR`，不得覆盖已经提交的取消、挂起或终态。
 
 ## 5. ToolGateway 交互（Required）
@@ -106,8 +106,8 @@ attempt: running → done | failed | fenced_out
 ## 8. 流投影（SSE，Required；WS 延后）
 
 - 在线消息与显式 resume 使用既有 SSE 版本/schema，事件落库再投影；持久 assistant 与终态原子一致。合法长回答按每帧最多4000个 UTF-16 code units 分块，不拆开代理对；拼接保持原文本，不扩大七词 schema。
-- [Proposed · #309] 为消除逐字写放大与 500ms 轮询延迟，`message.delta` 在线阶段经进程内 `RunEventHub` 实时广播并维护进行中 Run 的内存文本累积缓存，不再逐分片开事务写 `run_checkpoints`；结构性里程碑（`thread.started`、工具调用与审批挂起、完整聚合回答、终态事件）仍原子落盘 `run_checkpoints` 以保障历史回看与只读恢复一致。断线带 `after_seq` 重连进行中 Run 时，先读已落盘事件再衔接内存未落盘的聚合增量进入实时流。
-- [Proposed · #309] 涉及 `account_memory` 或 `feishu_docx` 的私有输出在 Run 首次可见输出前完成 Run 级披露资格核验与登记，不再逐分片读写待披露表；SSE 建连时完成完整主体与会话鉴权，账户停用、会话撤销或扩展 Token 吊销提交后经内存信号与 PG `LISTEN/NOTIFY` 立即断流，替代逐事件独立 PG 行锁事务。
+- [Proposed · #309] 为消除逐字写放大、逐片事务放大与 500ms 轮询延迟，模型连续产生的 `message.delta` 按有界时间窗与字节上限（如 ~100ms 或 2 KiB，单帧 ≤ 4000 UTF-16 code units 且不拆代理对）聚合为有界输出段后落盘 `run_checkpoints`，保持数据库 `event_seq` 为唯一恢复与去重游标；提交后经进程内 `RunEventHub` 仅广播轻量唤醒信号（不缓冲未授权私有内容或慢消费者无界队列）。SSE 订阅遵循「先注册唤醒句柄 → 再按 `after_seq` 追平持久事件 → 等待批次提交唤醒或有界兜底核对」，避免交接期丢帧与重连重复拼接。
+- [Proposed · #309] 保留实际交付与账户/会话撤权的数据库串行化以及 `feishu_pending_disclosures` 对未交付私有输出（`account_memory` / `feishu_docx`，含 `goal_result`、历史与慢订阅）的遮蔽边界：允许将多个已落盘事件组成有界交付批次，在单次授权事务内完成当前主体/会话有效性（含 `expires_at > clock_timestamp()`）、当前私有来源授权核验与向已就绪 `highWaterMark: 0` sink 的同步交接（绝不持锁等待未来网络需求）；已交付前缀不得自动授权后续未交付后缀。账户停用、会话撤销与扩展 Token 吊销在业务事务内调用 `pg_notify` 作为加速断流机制，不替代交付时的串行资格检查。
 - `event_seq` 是不透明全局游标。内部快照造成间隙合法；同 conversation 对外追加序列化分配和提交，避免小游标晚提交被 GET 永久漏读。游标锁采用与外键 KEY SHARE 兼容的 NO KEY UPDATE，避免并发终态消息写者升级锁死锁。
 - WS/ws-ticket、Web Push 和其他推送按各自阶段推进。
 

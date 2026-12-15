@@ -205,10 +205,10 @@
 
 ## 热路径实时流与唤醒执行（#309，Proposed）
 
-- 在线对话流式输出经进程内实时总线直推 `message.delta`，仅在结构性里程碑（启动、工具/审批、完整聚合回答与终态）落盘 `run_checkpoints`；200 分片回复的检查点写入较逐字落库显著减少，端到端单分片延迟低于 20ms，刷新与只读历史回看仍还原完整内容。
-- 私有输出（账号记忆与飞书 Docx）在 Run 首次可见输出前完成 Run 级披露资格校验；账户停用、会话撤销或扩展 Token 吊销后，活跃 SSE 经内存信号与 PG `LISTEN/NOTIFY` 立即断流且不再泄露后续私有内容。
-- 后台 `followups` 与 `bot-openings` 由事件唤醒与最近到期时间动态休眠驱动，Run 取消与中断由内存信号与 PG `LISTEN/NOTIFY` 驱动，4 个独立 `pg.Pool` 收敛为单主池；空载 60 秒后台 DB QPS 较基线下降 90% 以上，同时保持取消优先（D9）与崩溃恢复不回归。
-- API 保持 Elysia 与 Eden 契约不变，去掉外层 `node:http` 转换壳直接运行在原生 `Bun.serve` 上，保留 128 KiB 请求体上限、超限 413 及时关连、TLS 与 `/readyz` 类型化失败（D7）；Web 常规 API 与 SSE 消除 Next Route Handler 二次流拷贝。
+- 在线对话流式输出按有界批次（时间窗/字节上限，单帧 ≤ 4000 UTF-16 code units 且不拆代理对）聚合落盘 `run_checkpoints`，经进程内 `RunEventHub` 立即唤醒在线 SSE 订阅者并保持单一持久 `event_seq`；在固定无工具 200-delta 基准 Run 上，分别核对 `run_checkpoints` 写入数、总 DB 事务数、SQL 往返数、分片到达至客户端解析延迟（P50/P95/P99）及慢订阅内存占用，消除 500ms 轮询卡顿且刷新/断线重连零重复拼接、零漏帧。
+- 保留交付与撤权的数据库串行化及未交付私有输出（`account_memory` / `feishu_docx`）对 `goal_result` 与历史的遮蔽语义，将逐分片事务与披露登记优化为有界交付批次单次授权事务（含 `expires_at` 自然到期核验）；账户停用、会话撤销与扩展 Token 吊销在业务事务内发 `pg_notify` 加速断流，且在主动延迟通知或控制连接断开时撤权提交后仍零新私有字节泄露。
+- 后台 `followups` 与 `bot-openings` 由覆盖全推进事件源（新待办、到期/有效期、前序 Run 终结、槽位释放、单批积压、待核对结果与租约到期）的唤醒调度驱动（兜底 10–15s），Run 取消在事务内发 `pg_notify` 立即中断模型请求且 5s 孤儿扫描维持既有 6–8s 恢复窗口（退出登录不误杀 `server-owned`）；同配置空载 60 秒后台 DB QPS 较基线下降 90% 以上。单进程严控总连接预算并保留 `ownership` 并发上限、通知独立接收专用连接（无接收锁环）及 `/readyz` 1500ms 总截止时间（D7）。
+- API 保持 Elysia 与 Eden 契约不变，移除外层 `node:http` 转换壳直接运行在原生 `Bun.serve` 上：SSE 禁用 Bun 默认 10s 空闲超时（>15s 静默不断流），在真实明文/TLS 生产监听器上保持 `401` 优先于 128 KiB `413 PAYLOAD_TOO_LARGE`、`Expect: 100-continue` 与 `modelConnection()` 双端 loopback 等价；Web 端去双跳完整保留多 `Set-Cookie`、`no-store`、OAuth `no-referrer`/受限跳转、精确路由令牌注入及 SSE 断连取消。
 
 ## Deferred 清单（每条写明阻塞阶段）
 

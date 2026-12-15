@@ -1,39 +1,60 @@
+## MODIFIED Requirements
+
+### Requirement: 常用 Agent 的真实流式聊天体验
+
+系统 SHALL 将模型供应商生成中的可见增量经原生 Harness 和 TS 按有界批次（受时间窗与字节上限约束，单帧不超过 4000 个 UTF-16 code units 且不拆开代理对）接受并持久化到 `run_checkpoints` 后，经进程内事件唤醒机制立即投影既有 SSE，而非逐字符开事务落盘、依赖 500ms 数据库轮询或等待完整回答后拆分。单一持久 `event_seq` 仍为唯一恢复与去重游标。聊天采用可滚动消息区与视口底部常驻输入，流式与历史助手文本共用安全 Markdown；提醒和资料工具收进输入框左侧加号菜单。运行技术信息默认折叠，必要的批准、明确继续与未知效果提示仍可见，不改变原事实与执行归属。见 `docs/design/09-agent-runtime-and-checkpoint.md` §8 与 `docs/design/10-api-and-stream-design.md` §4。
+
+#### Scenario: 模型未完成时按有界批次持久并即时投影（D6/D8）
+
+- **WHEN** 模型在基准无工具 Run 中连续输出 200 个可见文本分片且尚未返回最终用量
+- **THEN** 服务端将相邻分片按有界批次聚合后落盘并立即唤醒在线 SSE 订阅者，用户持续看到递增的格式化回复且不等待 500ms 轮询；`run_checkpoints` 写入数与总数据库事务数较逐分片显著下降，最终历史只读恢复与在线输出逐字一致且不重复追加
+
+#### Scenario: 输入框工具与键盘（D8）
+
+- **WHEN** 用户点击输入框左侧加号、选择提醒或资料，或用键盘关闭菜单和输入多行消息
+- **THEN** 工具菜单可键盘访问并返回焦点，选择本身不发送；资料仍须显式选择已读取的登记，Enter明确发送，Shift+Enter和输入法确认不误发，生成中停止仍按原取消回执合同
+
+#### Scenario: 长回复与窄屏阅读（D8）
+
+- **WHEN** 回复包含标题、列表、长代码和表格，或用户在375px窄屏向上查看前文
+- **THEN** 内容安全格式化且不造成整页横向溢出，输入和发送/停止保持可达；用户离开底部后不强制追尾，并可明确回到最新
+
+#### Scenario: 默认中文与明确语言切换（D8/D10）
+
+- **WHEN** 普通消息未明确指定回复语言，或用户明确要求本条用其他语言回复
+- **THEN** 原生系统上下文指示默认简体中文、明确语言要求优先；不靠前端翻译或伪造回答，不强制改写代码和专有名称
+
 ## ADDED Requirements
 
-### Requirement: 实时流式增量推送与里程碑落盘
+### Requirement: 持久单游标唤醒订阅与慢消费者隔离
 
-服务端 SHALL 经进程内实时事件总线向已授权 SSE 订阅者直接推送进行中 Run 的 `message.delta`，不再为每个增量分片开启数据库事务或写入 `run_checkpoints`；结构性里程碑（`thread.started`、工具调用与审批挂起、完整聚合回答以及唯一终态事件 `thread.completed`/`thread.failed`/`thread.cancelled`）SHALL 仍按原事务边界原子落盘，保证历史回看、只读恢复与只追加语义不变。客户端携带 `after_seq` 重连进行中 Run 时，服务端 SHALL 先补齐已落盘里程碑事件，再衔接内存中未落盘的聚合文本增量继续实时推送，且不重复拼入最终聚合消息。见 `docs/design/09-agent-runtime-and-checkpoint.md` §8 与 `docs/design/10-api-and-stream-design.md` §4。
+SSE 订阅建立 SHALL 遵循「先向进程内 `RunEventHub` 注册唤醒句柄、再按 `after_seq` 从 PostgreSQL 读取持久事件直至追平、随后等待批次提交唤醒或控制连接断线时的有界兜底核对」的顺序，避免读库与挂订阅交接期间丢失终态或里程碑事件。`RunEventHub` 仅传递轻量唤醒信号，不向订阅者提前复制未授权私有内容，也不为慢消费者维护无界分片缓冲队列；慢订阅者按既有拉取背压（`highWaterMark: 0`）受控推进，超限或断开后仅通过只读 `after_seq` 恢复，不阻塞 Run 执行。见 `docs/design/09-agent-runtime-and-checkpoint.md` §8 与 `docs/design/10-api-and-stream-design.md` §4。
 
-#### Scenario: 多分片流式回答避免逐字写库且保持历史完整（D6/D8）
+#### Scenario: 订阅注册与终态提交并发不丢事件（流式恢复专项）
 
-- **WHEN** 一个 Run 在线输出 200 个 `message.delta` 分片并正常完成，随后用户刷新页面以只读模式打开同一会话与 Run
-- **THEN** 客户端在线实时收到全部增量（不经 500ms 轮询等待），该 Run 期间 `run_checkpoints` 的写入仅覆盖里程碑与最终聚合结果而非逐分片写入，且只读历史恢复得到的完整回复与在线输出逐字一致
+- **WHEN** 客户端在 Run 即将提交最后一批输出与终态事件的瞬间携带 `after_seq` 建立 SSE 订阅，且终态提交恰好发生在首轮读库之后、进入等待之前
+- **THEN** 已提前注册的唤醒句柄捕获该次提交信号，订阅循环立即完成最终补读并按单一持久 `event_seq` 顺序送达聚合输出与唯一终态，不出现丢帧、重复拼接或卡死
 
-#### Scenario: 进行中 Run 断线带 after_seq 重连衔接未落盘增量（D6/D8）
+#### Scenario: 跨 attempt、断线重连与慢消费者恢复（流式恢复专项）
 
-- **WHEN** 客户端在 Run 输出半程断开 SSE，随后携带最后收到的持久游标 `after_seq` 重新订阅该仍在运行中的 Run
-- **THEN** 服务端先发送游标之后的已落盘里程碑事件，再衔接当前内存累积的未落盘增量并继续实时推送后续分片；Run 终结后最终持久化结果不出现重复文本或漏字
+- **WHEN** 慢消费者在 Run 持续输出期间暂停读取并触发背压，或跨批准挂起/恢复后携带最新持久 `after_seq` 重连（同实例或跨实例）
+- **THEN** 慢消费者不阻塞 Run 执行且不在服务端积累无界内存缓冲；重连严格从持久 `after_seq` 之后按序续传已落盘事件，单帧不超 4000 UTF-16 code units 且不拆代理对，进程崩溃后仅呈现已提交持久事实
 
-#### Scenario: 进程崩溃或重启后的恢复边界（D6/D8/D10）
+### Requirement: 批内串行授权、私有披露遮蔽与事务内撤权加速
 
-- **WHEN** 持有内存增量的服务进程在 Run 终结前异常重启
-- **THEN** 历史读取仅返回已落盘的真实里程碑与失败/取消终态，不伪造未提交的完成状态，也不改变已接受的工具调用事实
+服务端 SHALL 保留实际交付与账户/会话撤权之间的数据库串行化保证，以及 `feishu_pending_disclosures` 对未实际交付私有输出（含 `account_memory` 与 `feishu_docx`）的可见性遮蔽合同：允许将多个已落盘事件组成有界交付批次，在单次授权事务内完成当前主体/会话有效性（含 `expires_at > clock_timestamp()`）、当前私有来源授权核验与向已就绪 SSE sink 的同步交接，不得持数据库锁等待未来的网络读取需求。未实际交付的私有输出与私有终态 SHALL 继续遮蔽 `goal_result`、消息历史与 Run 详情，已交付前缀不得自动授权后续未交付后缀或未来生成的私有内容。账户停用、会话撤销与扩展 Token 吊销 SHALL 在各自业务事务内调用 PostgreSQL `pg_notify` 作为加速中断机制，用于立即打断活跃 SSE 等待并触发收尾核对，但不得替代交付时的串行资格检查。见 `docs/design/09-agent-runtime-and-checkpoint.md` §8 与 `docs/design/10-api-and-stream-design.md` §4。
 
-### Requirement: SSE 建连鉴权与撤权即时断流
+#### Scenario: 撤权通知延迟时待交付批次仍无法泄露（私有披露与撤权专项）
 
-服务端 SHALL 在建立 SSE 订阅时完成一次完整主体、会话与扩展 Token 资格校验，不再为每个推送事件开启独立的数据库行锁事务；涉及 `account_memory` 或 `feishu_docx` 的 Run SHALL 在首次产生用户可见私有输出前完成一次 Run 级披露资格校验并登记。账户停用、会话撤销或扩展 Token 吊销事务提交后，服务端 SHALL 立即通过进程内信号与 PostgreSQL `LISTEN/NOTIFY` 控制通道终止受影响的活跃 SSE 连接，阻断后续私有输出披露。见 `docs/design/09-agent-runtime-and-checkpoint.md` §8 与 `docs/design/10-api-and-stream-design.md` §4。
+- **WHEN** 实例 A 的 SSE 订阅已建连并准备交付新的私有输出批次，实例 B 先提交了账户停用、会话撤销或扩展 Token 吊销事务，且实例 A 对 `NOTIFY` 的接收被刻意延迟或控制连接恰好断开
+- **THEN** 实例 A 在交付批次的串行授权事务中检测到会话/主体已失效并拒绝写出该批次，撤权提交后零新私有字节被交给 SSE sink
 
-#### Scenario: 账户停用或会话撤销立即踢断活跃 SSE（D8/D9）
+#### Scenario: 会话自然到期与慢订阅期间撤销私有来源（私有披露与撤权专项）
 
-- **WHEN** 用户正在通过 SSE 接收进行中 Run 的实时流，此时管理员停用该账户或本人撤销当前会话/扩展 Token 并提交成功
-- **THEN** 服务端通过进程内信号（或跨进程 PG `NOTIFY`）立即中断该活跃 SSE 连接，不再向客户端写出后续任何增量或终态私有内容；已写入底层网络缓冲的字节不虚称撤回
+- **WHEN** 持有私有来源（`account_memory` 或 `feishu_docx`）的 Run 已产出前缀并提交私有终态，但客户端因慢订阅尚未接收终态，期间发生会话自然到期或用户撤销了记忆来源/飞书文档授权，随后客户端重连 SSE 或查询 Run/历史详情
+- **THEN** 未交付的私有终态继续保持遮蔽（`goal_result` 仍为 `null`、历史与重连不泄露未交付答案），前缀交付不放行后续私有内容；自然到期会话在不发生数据库写事件的情况下同样被交付前 `expires_at` 检查阻断
 
-#### Scenario: 私有来源 Run 首次输出前校验披露资格且撤权不泄露（D8/D9）
+#### Scenario: 控制连接恢复与多订阅会话隔离（私有披露与撤权专项）
 
-- **WHEN** 携带 `account_memory` 或 `feishu_docx` 私有来源的 Run 准备产生可见输出时，对应连接权限已被撤销或来源不再有效
-- **THEN** Run 级披露校验拦截该输出并停止继续向客户端泄露私有正文，且正常已授权 Run 不再为每个 `message.delta` 反复读写 `feishu_pending_disclosures`
-
-#### Scenario: 跨进程撤权信号经 PG LISTEN/NOTIFY 生效（D8/D9）
-
-- **WHEN** SSE 订阅位于实例 A，而账户停用或会话撤销在实例 B 提交
-- **THEN** 实例 B 提交后发出的 PG `NOTIFY` 触发实例 A 立即断开对应用户的活跃 SSE 连接，不依赖高频数据库轮询
+- **WHEN** 同一账号存在多个并发会话订阅同一 Run，其中一个会话被撤销而另一合法会话仍有效，或控制 `LISTEN` 连接短暂中断后重连
+- **THEN** 被撤销会话立即断流并拒绝后续交付，未受影响的合法会话按自身独立资格继续；控制连接中断期间订阅回退到有界兜底核对，重连后主动执行一次资格核对，不丢失撤权约束
