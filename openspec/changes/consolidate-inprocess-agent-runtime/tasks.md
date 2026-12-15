@@ -1,0 +1,19 @@
+## 1. 拆除进程间传输帧外壳并收敛契约与计量边界
+
+- [ ] 1.1 清理 `packages/contracts/src/harness.ts` 与 `packages/contracts/src/index.ts` 中仅用于原跨进程 NDJSON 帧封装的 `HarnessRequestSchema` / `HarnessRequest`、`HarnessReplySchema` / `HarnessReply` 与 `HarnessCancelSchema`；导出最小类型化契约（如 `HarnessModelInput`、`HarnessProtocolVersion`）替代全部生产与测试中的 `Extract<HarnessRequest, ...>` 引用，并完整保留 `HARNESS_MAX_FRAME_BYTES`、`HARNESS_PROTOCOL_VERSION` / `HARNESS_R3_PROTOCOL_VERSION` / `HARNESS_CONTEXT_PROTOCOL_VERSION` 及全部持久快照、启动上下文、观察、模型步进与对外 DTO schema。
+- [ ] 1.2 更新 `packages/contracts/test/{delegation,harness,harness-context,harness-r3-context}.test.ts`：仅删除纯跨进程帧外壳（`protocol`/`request_ref`/`HarnessReply`/`HarnessCancel`/`context_preview` 帧）校验，保留全部持久快照、启动上下文、R3 上下文、目标结果、委托批准与模型步进契约断言，并将原承载于 `HarnessRequestSchema` 测试中的有效行为断言明确迁至对应真实消费边界（见 1.4 与 2.3）。
+- [ ] 1.3 更新全部生产与契约测试中的 `HarnessRequest` 类型及旧帧字段消费者：`apps/api/src/features/model-providers/{inference/model-contract,outbound/probe}.ts`、`apps/api/src/agent/compact/compact-transform.ts`、`apps/api/src/agent/execution/result/finish.ts`、`apps/api/src/agent/runtime/{bot-prompt-scope,learn-query,pause,runtime-context,tools}.ts` 以及 `apps/api/test/contracts/compact-transform.test.ts`（移除对已废弃 `protocol`/`request_ref` 字段的断言）。
+- [ ] 1.4 统一逻辑模型输入（`{ type, messages, remaining_tokens, max_output_tokens }`，不含旧 `protocol`/`request_ref`）并强化模型/计量边界校验与测试：在 `measureSdkContext` / 模型调用边界覆盖未知 `remaining_tokens` 合法、实际模型请求 `max_output_tokens` 必须为正（拒绝 `<= 0` 且无调用副作用）、256 条完整消息合法而第 257 条拒绝且不截断、逻辑输入 `wire_bytes` 与实际供应商 `http_bytes` 恰好 1 MiB / 超出 1 字节 / 多字节 UTF-8 边界，以及 `RuntimeState.preview()` 的 `v8` 预览与耗尽预算 `0` 语义。
+
+## 2. 合并运行态目录并移除 `handleRequest` / `rawFrames` 旁路
+
+- [ ] 2.1 将 `apps/api/src/agent/harness/*` 与 `apps/api/src/agent/execution/attempt/*` 合并至 `apps/api/src/agent/runtime/`，删除两个空目录并更新所有生产代码与测试导入路径；保持 `apps/api/src/agent/execution/{contracts.ts,driver/*,result/*,load-approval-decision.ts}` 及 D1 边界入口不变。
+- [ ] 2.2 在 `apps/api/src/agent/runtime/session.ts` 与 `model.ts` 中删除 `session.handleRequest`、`dispatchRequest` 与测试专用 `options.rawFrames` 旁路，为 `HarnessSessionOperations` 定义显式内部类型；在职责边界保留运行时校验：① `writeSnapshot` 与 `pausePoint` 执行持久快照 schema 校验（`decodeCurrentSnapshot` / `decodePauseSnapshot`）与 `v8` ↔ `version === 4` 协议匹配；② `pauseProbe` 与 `pausePoint` 执行 `v7`/`v8` 协议门禁，且 `pauseProbe` 对 `auto_compact` 仅接受省略或显式 `true`（仅 `v8` 可用，传入 `false` 等非法值时先类型化拒绝且不改动 `nextPermit` 或数据库）；③ 实际模型请求入口拒绝非正 `max_output_tokens`；④ `emitDelta` 保持增量精确匹配、事务授权与私有披露串行化。
+- [ ] 2.3 迁移全部生产外测试消费者至 `session.operations.*` 与新类型契约：涵盖 7 份 `session.handleRequest` 集成测试（`auto-compact-probe`、`delegated-document-rejection`、`feishu-docx-gateway`、`harness-authority`、`harness-premodel-answer`、`pause-http`、`private-snapshots`）、第 8 份仅引用 `HarnessRequest` 类型的集成测试（`memory-native-wiring.test.ts`）以及全部相关单测与契约测试；在 `harness-authority.test.ts` 中按真实生产有界批次路径验证流式增量取消（无 `rawFrames` 旁路），并补充职责边界负例（非法/错版本暂停快照、非法协议及 `auto_compact: false` 探测拒绝且无许可/DB 副作用等），确保有效行为覆盖零削弱。
+- [ ] 2.4 同步更新 `AGENTS.md` 中的进程内运行态目录路径，核对活动文档中对旧 `agent/harness/` 与 `agent/execution/attempt/` 路径的现行说明。
+
+## 3. 验证与归档
+
+- [ ] 3.1 验证生产源码、测试、构建配置及活动文档的现行引用中零残留 `apps/api/src/agent/harness/`、`apps/api/src/agent/execution/attempt/`、`session.handleRequest`、`rawFrames` 以及 `HarnessRequestSchema`/`HarnessReplySchema`/`HarnessCancelSchema`（保留 `openspec/changes/archive/` 历史归档与描述本次退场的规范文字），且 `infra/migrations/` 零修改。
+- [ ] 3.2 在本地与 GitHub Linux CI 完成全量验证：`bun run verify`（含 `lint`、`typecheck`、`depcruise`、D1–D10 声明、全量单测、`openspec validate --all --strict`、`format:check`），以及按 CI 影响范围选中的全部必需作业通过（`checks`、`database`、`history`、`runtime` 必须实际执行 D8 正式消费者合同、`integration`），未选中作业（如未触及浏览器服务与 Compose/CI 配置时的 `browser`）符合 CI 跳过规则。
+- [ ] 3.3 实施 PR 合并后，独立归档 `openspec/changes/consolidate-inprocess-agent-runtime`，同步 `docs/design/`、`docs/prd/`、`docs/README.md` 与 `docs/plans/architecture-simplification-and-performance-plan.md` 状态并关闭 Issue #319。
