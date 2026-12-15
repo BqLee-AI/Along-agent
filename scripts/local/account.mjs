@@ -7,6 +7,7 @@ import pg from 'pg';
 import {
   loadConfig,
   updateConfig,
+  validateConfig,
   loadPrivateJson,
   loadPrivateJsonSnapshot,
   savePrivateJson,
@@ -355,9 +356,11 @@ export async function maintainAccount(
     publishRegistry: savePrivateJson,
     verifyRegistry,
     reload: reloadInstallation,
-    async fileVersion(target, expected) {
+    async fileVersion(target, expected, normalize = (value) => value) {
       const current = await loadPrivateJsonSnapshot(target);
-      if (!same(current.value, expected)) throw failure('ACCOUNT_INSTALLATION_CHANGED');
+      // Compare semantically via caller's normalizer (e.g. validateConfig strips retired
+      // routing fields) while returning raw byte version for concurrent-write detection.
+      if (!same(normalize(current.value), expected)) throw failure('ACCOUNT_INSTALLATION_CHANGED');
       return current.version;
     },
     ...injected,
@@ -379,7 +382,7 @@ export async function maintainAccount(
   try {
     const prepared = await dependencies.lock(file, async () => {
       snapshot = await dependencies.loadConfig(file);
-      configVersion = await dependencies.fileVersion(file, snapshot);
+      configVersion = await dependencies.fileVersion(file, snapshot, validateConfig);
       context = await dependencies.prepare(file, snapshot);
       const original = await registryFact(snapshot.registryFile, snapshot, context, dependencies);
       originalRegistry = { ...original, file: snapshot.registryFile };
@@ -524,14 +527,14 @@ export async function maintainAccount(
         },
         { expectedVersion: configVersion },
       );
-      configVersion = await dependencies.fileVersion(file, snapshot);
+      configVersion = await dependencies.fileVersion(file, snapshot, validateConfig);
     }
     saved = true;
     stateReport(io, 'config_saved');
     await dependencies.lock(file, async () => {
       const current = await dependencies.loadConfig(file);
       if (!same(current, snapshot)) throw failure('ACCOUNT_INSTALLATION_CHANGED');
-      if ((await dependencies.fileVersion(file, current)) !== configVersion)
+      if ((await dependencies.fileVersion(file, current, validateConfig)) !== configVersion)
         throw failure('CONFIG_VERSION_CONFLICT');
       const identity = await dependencies.openIdentity(current, context, async () => verified);
       try {

@@ -125,6 +125,30 @@ databaseTests('historical schema upgrade admission against PG16', () => {
     }
   }, 90_000);
 
+  it('refuses a damaged closed kind constraint without repair', async () => {
+    await isolated(async (url) => {
+      await deployment(url, async (database) => {
+        expect((await database.initialize()).version).toBe('0020');
+      });
+      await sql(url, async (client) => {
+        await client.query(
+          'ALTER TABLE run_checkpoints DROP CONSTRAINT run_checkpoints_kind_check',
+        );
+      });
+      await deployment(url, async (database) => {
+        const state = await database.classify();
+        expect(state.kind).toBe('unknown');
+        await expect(database.initialize()).rejects.toMatchObject({
+          code: 'unknown_database_refused',
+        });
+        await expect(database.upgrade()).rejects.toMatchObject({
+          code: 'unsupported_upgrade_source',
+        });
+        expect(await database.classify()).toEqual(state);
+      });
+    });
+  }, 90_000);
+
   it('upgrades 0028 to the pause schema and rejects a damaged live-pause index', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'pause-lifecycle-'));
     const migrations = new URL('../../infra/migrations/', import.meta.url);

@@ -128,7 +128,7 @@ task/document 批准判别、有限 workspace 上下文和同 Run 文档批准�
 
 [Required] [18](18-r2a-harness-context.md) §2–§9 定义累计预算、窗口、单次输出、字节容量、不可变 Run 策略与来源投影。Harness 选择上下文及动作，可信会话计量完整请求并查询已接受来源。保留冻结输入、快照完整引用、用量、调用号和等待身份。保护集无法容纳时停止，旧 Run 不自动扩大工具范围。精确修改、新读取与未知效果按 §9 和 design/14 处理。
 
-## 11. R2-B 只读意图路由（已实现，默认 off，#88）
+## 11. R2-B 只读意图路由（已由 #314 退役）
 
 [Retired · #314] 原 R2-B 首步只读路由已整体下线，新 Harness Run 不再冻结路由策略、执行 `route_probe` 或写入 `harness_routing_*` 检查点；`0020_conversation_readonly_routing.sql` 历史迁移保留不变，只读查询与恢复安全忽略历史 `harness_routing_*` 行。模型路径的正文仅接受与当前 provider delta 一致的内容；`business`、省略 `execution`、GET、同入站键补读与批准 resume 保持原语义。历史设计见 [design/19](19-r2b-readonly-intent-routing.md)。
 
