@@ -92,8 +92,8 @@
 
 #### 3.1 合并 `agent/execution/attempt/*` 与 `agent/harness/*`（Issue #319，对应 OpenSpec `consolidate-inprocess-agent-runtime`）
 
-- 将 `apps/api/src/agent/harness/*` 与 `apps/api/src/agent/execution/attempt/*` 收敛为 `apps/api/src/agent/runtime/`（保留 `apps/api/src/agent/execution/{contracts.ts,driver/*,result/*,load-approval-decision.ts}` 及既有 D1 边界入口），删除已无生产消费者的 `session.handleRequest`、`dispatchRequest`、`model.ts` `options.rawFrames` 旁路以及 [packages/contracts/src/harness.ts](../../packages/contracts/src/harness.ts) 中的跨进程传输帧外壳（`HarnessRequestSchema`/`HarnessReplySchema`/`HarnessCancelSchema`），保留 `HARNESS_MAX_FRAME_BYTES`、`v6/v7/v8` 常量、持久快照与外部共享 DTO，并以精简类型化输入（如 `HarnessModelInput`）替代内部 `Extract<HarnessRequest, ...>`。
-- **兼容性边界**：P3-A **保留**既有持久快照、冻结 profile 与 `v6/v7/v8` 历史协议的读取和恢复能力、在 `session.operations` 边界补齐 `pausePoint` 快照 schema 校验并保持协议门禁，确保在 P3-B 处置存量等待点之前，所有合法等待中的 Run 均可正常继续与回滚。
+- 将 `apps/api/src/agent/harness/*` 与 `apps/api/src/agent/execution/attempt/*` 收敛为 `apps/api/src/agent/runtime/`（保留 `apps/api/src/agent/execution/{contracts.ts,driver/*,result/*,load-approval-decision.ts}` 及既有 D1 边界入口），删除已无生产消费者的 `session.handleRequest`、`dispatchRequest`、`model.ts` `options.rawFrames` 旁路以及 [packages/contracts/src/harness.ts](../../packages/contracts/src/harness.ts) 中的跨进程传输帧外壳（`HarnessRequestSchema`/`HarnessReplySchema`/`HarnessCancelSchema`），保留 `HARNESS_MAX_FRAME_BYTES`、`v6/v7/v8` 常量、持久快照与外部共享 DTO，并以精简类型化输入（`HarnessModelInput`、`HarnessProtocolVersion`）替代全部生产与测试中的 `Extract<HarnessRequest, ...>`；同步移除 `compact-transform`、`learn-query` 与 `probe` 的旧 `protocol`/`request_ref` 字段，统一逻辑模型输入与实际 HTTP body 的 1 MiB 独立计量边界。
+- **兼容性边界**：P3-A **保留**既有持久快照、冻结 profile 与 `v6/v7/v8` 历史协议的读取和恢复能力；在职责边界保留并补齐运行时校验与负例（`writeSnapshot`/`pausePoint` 快照 schema 与版本匹配、`pauseProbe` 仅允许省略或显式 `true` 的 `auto_compact` 且非法值无副作用拒绝、模型输入正输出额度与 256/257 消息上限、`RuntimeState.preview()` 的 `v8` 预览语义），确保在 P3-B 处置存量等待点之前，所有合法等待中的 Run 均可正常继续与回滚。
 - 保留 D8 正式消费者合同要求的全部可观察行为（批准挂起恢复、拒绝与非法参数拦截、取消中断、重放幂等、`unknown` 效果阻断），并将流式取消测试统一至生产有界批次路径。
 
 #### 3.2 分步清理旧授权路径与拆解千行巨石
