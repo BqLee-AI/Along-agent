@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { HARNESS_R3_PROTOCOL_VERSION, DocumentApprovalReceiptSchema } from '@along/contracts';
 import { rejectDocumentApproval } from '../../src/agent/run/approvals/document-decision.js';
 import { resumeConversationRun } from '../../src/agent/run/run-actions.js';
-import { createHarnessSession } from '../../src/agent/execution/attempt/session.js';
+import { createHarnessSession } from '../../src/agent/runtime/session.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { executeReadOnlyInvocation } from '../../src/agent/tools/invocations/invocations.js';
@@ -93,23 +93,18 @@ maybe('delegated document rejection', () => {
     );
     if (session.start.protocol !== HARNESS_R3_PROTOCOL_VERSION)
       throw new Error('v7 harness protocol expected');
-    const request = (type: string, fields: object) =>
-      ({
-        protocol: HARNESS_R3_PROTOCOL_VERSION,
-        request_ref: randomUUID(),
-        type,
-        ...fields,
-      }) as never;
     const probe = async () => {
-      expect(await session.handleRequest(request('pause_probe', {}))).toEqual({ pending: false });
+      expect(await session.operations.pauseProbe({})).toEqual({ pending: false });
     };
     const id = z.object({ invocation_id: z.string().uuid() });
     const readArgs = { workspace_id: 'documents', path: 'brief.txt' };
     await probe();
     const read = id.parse(
-      await session.handleRequest(
-        request('reserve', { call_key: 'harness/1', tool_id: 'workspace_read', args: readArgs }),
-      ),
+      await session.operations.reserveTool({
+        call_key: 'harness/1',
+        tool_id: 'workspace_read',
+        args: readArgs,
+      }),
     );
     await executeReadOnlyInvocation(
       pool,
@@ -129,9 +124,19 @@ maybe('delegated document rejection', () => {
     };
     await probe();
     const proposed = id.parse(
-      await session.handleRequest(
-        request('reserve', { call_key: 'harness/2', tool_id: 'workspace_propose_replace', args }),
-      ),
+      await session.operations.reserveTool({
+        call_key: 'harness/2',
+        tool_id: 'workspace_propose_replace',
+        args,
+      }),
+    );
+    let invoked: unknown;
+    await session.operations.invokeTool(
+      { invocation_id: proposed.invocation_id, tool_id: 'workspace_propose_replace', args },
+      (reply) => {
+        invoked = reply;
+        return undefined;
+      },
     );
     const outcome = z
       .object({
@@ -141,37 +146,25 @@ maybe('delegated document rejection', () => {
           approval: DocumentApprovalReceiptSchema,
         }),
       })
-      .parse(
-        await session.handleRequest(
-          request('invoke', {
-            invocation_id: proposed.invocation_id,
-            tool_id: 'workspace_propose_replace',
-            args,
-          }),
-        ),
-      );
+      .parse(invoked);
     const receipt = outcome.result.approval;
     const checkpoint = z.object({ checkpoint_ref: z.string().uuid() }).parse(
-      await session.handleRequest(
-        request('snapshot', {
-          context: {
-            version: 2,
-            message_refs: [context.userMessageId],
-            tool_refs: [read.invocation_id, proposed.invocation_id],
-            next_call_no: 3,
-            usage: { iterations: 2, tokens: null },
-            waiting: { invocation_id: proposed.invocation_id, approval_id: receipt.approval_id },
-          },
-        }),
-      ),
+      await session.operations.writeSnapshot({
+        version: 2,
+        message_refs: [context.userMessageId],
+        tool_refs: [read.invocation_id, proposed.invocation_id],
+        next_call_no: 3,
+        usage: { iterations: 2, tokens: null },
+        waiting: { invocation_id: proposed.invocation_id, approval_id: receipt.approval_id },
+      }),
     );
-    const suspendRequest = request('suspend', {
+    const suspendInput = {
       checkpoint_ref: checkpoint.checkpoint_ref,
       invocation_id: proposed.invocation_id,
       approval_id: receipt.approval_id,
-    });
-    if (suspend) await session.handleRequest(suspendRequest);
-    return { actor, context, deps, session, receipt, checkpoint, suspendRequest, root, probe };
+    };
+    if (suspend) await session.operations.suspend(suspendInput);
+    return { actor, context, deps, session, receipt, checkpoint, suspendInput, root, probe };
   }
 
   it('atomically rejects the current waiting point without a new attempt or document write', async () => {
@@ -289,18 +282,15 @@ maybe('delegated document rejection', () => {
         idempotency_key: randomUUID(),
       }),
     ).toMatchObject({ status: 'rejected', duplicate: false });
-    await expect(f.session.handleRequest(f.suspendRequest)).rejects.toMatchObject({
+    await expect(f.session.operations.suspend(f.suspendInput)).rejects.toMatchObject({
       errorCode: 'FORBIDDEN',
     });
     await expect(
-      f.session.handleRequest({
-        protocol: HARNESS_R3_PROTOCOL_VERSION,
-        request_ref: randomUUID(),
-        type: 'reserve',
+      f.session.operations.reserveTool({
         call_key: 'harness/3',
         tool_id: 'workspace_read',
         args: { workspace_id: 'documents', path: 'brief.txt' },
-      } as never),
+      }),
     ).rejects.toMatchObject({ errorCode: 'FORBIDDEN' });
     expect(
       (

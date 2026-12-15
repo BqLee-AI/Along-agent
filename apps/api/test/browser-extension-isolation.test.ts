@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { HARNESS_CONTEXT_PROTOCOL_VERSION, type HarnessR3ContextStart } from '@along/contracts';
-import { RuntimeState } from '../src/agent/harness/runtime-state.js';
-import { bootstrapPrompts } from '../src/agent/harness/runtime-prompts.js';
+import { RuntimeState } from '../src/agent/runtime/runtime-state.js';
+import { bootstrapPrompts } from '../src/agent/runtime/runtime-prompts.js';
 import {
   hasExplicitPositiveReminderDirective,
   narrowExtensionAllowlist,

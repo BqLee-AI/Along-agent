@@ -1,6 +1,6 @@
 import type { BrowserResearchPublicWebPayload, GoalResult } from '@along/contracts';
 import { expect, test } from 'bun:test';
-import { RuntimeResearch } from '../src/agent/harness/runtime-research.js';
+import { RuntimeResearch } from '../src/agent/runtime/runtime-research.js';
 
 const tool = 'browser_research_public_web';
 const searchId = '00000000-0000-4000-8000-000000000001';

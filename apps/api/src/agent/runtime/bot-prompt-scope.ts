@@ -1,14 +1,15 @@
 import type { PoolClient } from 'pg';
-import { botScopeAllows, type BotScope } from '../../../features/bots/public.js';
-import { assertSkillActive } from '../../../features/skills/public.js';
-import { validateWorkspaceGrant } from '../../../features/workspaces/public.js';
-import { forbidden, stateConflict } from '../../../platform/errors.js';
-import type { RunContext } from '../contracts.js';
-import type { HarnessRequest } from '@along/contracts';
+import { botScopeAllows, type BotScope } from '../../features/bots/public.js';
+import { assertSkillActive } from '../../features/skills/public.js';
+import { validateWorkspaceGrant } from '../../features/workspaces/public.js';
+import { forbidden, stateConflict } from '../../platform/errors.js';
+import type { RunContext } from '../execution/contracts.js';
+import type { HarnessModelInput } from '@along/contracts';
 
-export function withBotInstructions<
-  T extends Pick<Extract<HarnessRequest, { type: 'model' }>, 'messages'>,
->(request: T, profile: RunContext['personalBot']): T {
+export function withBotInstructions<T extends Pick<HarnessModelInput, 'messages'>>(
+  request: T,
+  profile: RunContext['personalBot'],
+): T {
   const first = request.messages[0];
   if (
     !profile ||

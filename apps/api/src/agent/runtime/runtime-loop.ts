@@ -5,8 +5,8 @@ import {
   type HarnessStart,
 } from '@along/contracts';
 import { ApplicationError } from '../../platform/errors.js';
-import type { HarnessSessionOperations } from '../execution/attempt/session.js';
-import type { ToolInvokeReply } from '../execution/attempt/tools.js';
+import type { HarnessSessionOperations } from './session.js';
+import type { ToolInvokeReply } from './tools.js';
 import type { ToolResult } from '../tools/contracts.js';
 import { modelObservationView, RuntimeContext } from './runtime-context.js';
 import { captureRuntimeReply, readRuntimeModel } from './runtime-model.js';

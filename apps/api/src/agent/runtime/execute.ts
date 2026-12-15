@@ -1,6 +1,6 @@
 import { httpStatusForError } from '@along/contracts';
 import { THREAD_PROTOCOL_VERSION } from '@along/stream-protocol';
-import { withTransaction } from '../../../db/transaction.js';
+import { withTransaction } from '../../db/transaction.js';
 import {
   appendEvent,
   callBrowserRunner,
@@ -8,17 +8,17 @@ import {
   lockRun,
   PrivateDisclosureUnavailable,
   requirePool,
-} from '../../../features/conversations/public.js';
-import { ApplicationError } from '../../../platform/errors.js';
-import { executeRuntimeLoop } from '../../harness/runtime-loop.js';
-import { RuntimeState } from '../../harness/runtime-state.js';
-import { captureRuntimeReply } from '../../harness/runtime-model.js';
-import { commitTerminal } from '../result/commit.js';
+} from '../../features/conversations/public.js';
+import { ApplicationError } from '../../platform/errors.js';
+import { executeRuntimeLoop } from './runtime-loop.js';
+import { RuntimeState } from './runtime-state.js';
+import { captureRuntimeReply } from './runtime-model.js';
+import { commitTerminal } from '../execution/result/commit.js';
 import { createHarnessSession } from './session.js';
-import type { ViewerAuthKind } from '../../../features/identity/public.js';
-import type { ConversationDeps, EventWriter, RunContext } from '../contracts.js';
+import type { ViewerAuthKind } from '../../features/identity/public.js';
+import type { ConversationDeps, EventWriter, RunContext } from '../execution/contracts.js';
 import { unavailable } from './context.js';
-import { activeExecutions, withRunTransaction } from '../driver/ownership.js';
+import { activeExecutions, withRunTransaction } from '../execution/driver/ownership.js';
 
 export async function executeAttempt(
   deps: ConversationDeps,

@@ -10,7 +10,7 @@ import { handleRequest } from '../helpers/http-app.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { createLocalFixtureModelTransport } from '../helpers/local-fixture-model.js';
 import { resumeConversationRun } from '../../src/agent/run/run-actions.js';
-import { createHarnessSession } from '../../src/agent/execution/attempt/session.js';
+import { createHarnessSession } from '../../src/agent/runtime/session.js';
 import { continueConversationPause } from '../../src/agent/run/pause.js';
 import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
@@ -522,10 +522,7 @@ maybe('user pause and continue over HTTP', () => {
         .object({ data: z.object({ pause_id: z.string().uuid() }) })
         .parse(await response.json()).data;
       expect(
-        await session.handleRequest({
-          protocol: HARNESS_R3_PROTOCOL_VERSION,
-          request_ref: randomUUID(),
-          type: 'pause_point',
+        await session.operations.pausePoint({
           context: {
             version: 3,
             message_refs: [f.context.userMessageId],
@@ -574,13 +571,7 @@ maybe('user pause and continue over HTTP', () => {
       try {
         expect(protocol).toBe(HARNESS_R3_PROTOCOL_VERSION);
         expect(session.start.tools.map((tool) => tool.name)).not.toContain('read_memory_source');
-        expect(
-          await session.handleRequest({
-            protocol,
-            request_ref: randomUUID(),
-            type: 'pause_probe',
-          }),
-        ).toEqual({ pending: false });
+        expect(await session.operations.pauseProbe({})).toEqual({ pending: false });
         await locker.query('BEGIN');
         await locker.query('SELECT id FROM run_attempts WHERE id=$1 FOR UPDATE', [
           f.context.attemptId,
@@ -599,25 +590,29 @@ maybe('user pause and continue over HTTP', () => {
             randomUUID(),
           ],
         );
-        const request =
+        const pending =
           action === 'model'
-            ? {
-                protocol,
-                request_ref: randomUUID(),
-                type: 'model' as const,
-                messages: [{ role: 'user' as const, content: f.context.inputText }],
-                remaining_tokens: f.context.maxTokens,
-                max_output_tokens: 128,
-              }
-            : {
-                protocol,
-                request_ref: randomUUID(),
-                type: 'reserve' as const,
+            ? (async () => {
+                let received: unknown;
+                await session.operations.startModel(
+                  {
+                    model_ref: randomUUID(),
+                    messages: [{ role: 'user', content: f.context.inputText }],
+                    remaining_tokens: f.context.maxTokens,
+                    max_output_tokens: 128,
+                  },
+                  (reply) => {
+                    received = reply;
+                    return undefined;
+                  },
+                );
+                return received;
+              })()
+            : session.operations.reserveTool({
                 call_key: 'harness/1',
                 tool_id: 'list_tasks',
                 args: {},
-              };
-        const pending = session.handleRequest(request);
+              });
         await delay(30);
         await locker.query('COMMIT');
         expect(await pending).toEqual(
@@ -631,18 +626,9 @@ maybe('user pause and continue over HTTP', () => {
             )
           ).rows[0]?.n,
         ).toBe(0);
+        expect(await session.operations.pauseProbe({})).toEqual({ pending: true });
         expect(
-          await session.handleRequest({
-            protocol,
-            request_ref: randomUUID(),
-            type: 'pause_probe',
-          }),
-        ).toEqual({ pending: true });
-        expect(
-          await session.handleRequest({
-            protocol,
-            request_ref: randomUUID(),
-            type: 'pause_point',
+          await session.operations.pausePoint({
             context: {
               version: 3,
               message_refs: [f.context.userMessageId],
@@ -684,24 +670,14 @@ maybe('user pause and continue over HTTP', () => {
       new AbortController().signal,
     );
     try {
-      const protocol = HARNESS_R3_PROTOCOL_VERSION;
       const args = {
         raw_time_text: f.context.inputText,
         timezone_hint: 'Asia/Shanghai',
         note: '喝水',
         occurrence: 'once' as const,
       };
-      expect(
-        await session.handleRequest({
-          protocol,
-          request_ref: randomUUID(),
-          type: 'pause_probe',
-        }),
-      ).toEqual({ pending: false });
-      const reserve = (await session.handleRequest({
-        protocol,
-        request_ref: randomUUID(),
-        type: 'reserve',
+      expect(await session.operations.pauseProbe({})).toEqual({ pending: false });
+      const reserve = (await session.operations.reserveTool({
         call_key: 'harness/1',
         tool_id: 'propose_task',
         args,
@@ -711,32 +687,25 @@ maybe('user pause and continue over HTTP', () => {
       const { pause_id } = z
         .object({ data: z.object({ pause_id: z.string().uuid() }) })
         .parse(await pause.json()).data;
-      const outcome = (await session.handleRequest({
-        protocol,
-        request_ref: randomUUID(),
-        type: 'invoke',
-        invocation_id: reserve.invocation_id,
-        tool_id: 'propose_task',
-        args,
-      })) as { result: { approval: { approvalId: string } } };
-      const approvalId = outcome.result.approval.approvalId;
-      const checkpoint = (await session.handleRequest({
-        protocol,
-        request_ref: randomUUID(),
-        type: 'snapshot',
-        context: {
-          version: 2,
-          message_refs: [f.context.userMessageId],
-          tool_refs: [reserve.invocation_id],
-          next_call_no: 2,
-          usage: { iterations: 1, tokens: null },
-          waiting: { invocation_id: reserve.invocation_id, approval_id: approvalId },
+      let invoked: unknown;
+      await session.operations.invokeTool(
+        { invocation_id: reserve.invocation_id, tool_id: 'propose_task', args },
+        (reply) => {
+          invoked = reply;
+          return undefined;
         },
-      })) as { checkpoint_ref: string };
-      await session.handleRequest({
-        protocol,
-        request_ref: randomUUID(),
-        type: 'suspend',
+      );
+      const outcome = invoked as { result: { approval: { approvalId: string } } };
+      const approvalId = outcome.result.approval.approvalId;
+      const checkpoint = await session.operations.writeSnapshot({
+        version: 2,
+        message_refs: [f.context.userMessageId],
+        tool_refs: [reserve.invocation_id],
+        next_call_no: 2,
+        usage: { iterations: 1, tokens: null },
+        waiting: { invocation_id: reserve.invocation_id, approval_id: approvalId },
+      });
+      await session.operations.suspend({
         checkpoint_ref: checkpoint.checkpoint_ref,
         invocation_id: reserve.invocation_id,
         approval_id: approvalId,
@@ -772,22 +741,20 @@ maybe('user pause and continue over HTTP', () => {
         note: '喝水',
         occurrence: 'once' as const,
       };
-      const reserve = (await session.handleRequest({
-        protocol: HARNESS_PROTOCOL_VERSION,
-        request_ref: randomUUID(),
-        type: 'reserve',
+      const reserve = (await session.operations.reserveTool({
         call_key: 'harness/1',
         tool_id: 'propose_task',
         args,
       })) as { invocation_id: string };
-      const outcome = (await session.handleRequest({
-        protocol: HARNESS_PROTOCOL_VERSION,
-        request_ref: randomUUID(),
-        type: 'invoke',
-        invocation_id: reserve.invocation_id,
-        tool_id: 'propose_task',
-        args,
-      })) as { result: { approval: { approvalId: string } } };
+      let invoked: unknown;
+      await session.operations.invokeTool(
+        { invocation_id: reserve.invocation_id, tool_id: 'propose_task', args },
+        (reply) => {
+          invoked = reply;
+          return undefined;
+        },
+      );
+      const outcome = invoked as { result: { approval: { approvalId: string } } };
       const approvalId = outcome.result.approval.approvalId;
       const snapshot = {
         version: 2 as const,
@@ -797,16 +764,8 @@ maybe('user pause and continue over HTTP', () => {
         usage: { iterations: 1, tokens: null },
         waiting: { invocation_id: reserve.invocation_id, approval_id: approvalId },
       };
-      const checkpoint = (await session.handleRequest({
-        protocol: HARNESS_PROTOCOL_VERSION,
-        request_ref: randomUUID(),
-        type: 'snapshot',
-        context: snapshot,
-      })) as { checkpoint_ref: string };
-      await session.handleRequest({
-        protocol: HARNESS_PROTOCOL_VERSION,
-        request_ref: randomUUID(),
-        type: 'suspend',
+      const checkpoint = await session.operations.writeSnapshot(snapshot);
+      await session.operations.suspend({
         checkpoint_ref: checkpoint.checkpoint_ref,
         invocation_id: reserve.invocation_id,
         approval_id: approvalId,
@@ -888,10 +847,7 @@ maybe('user pause and continue over HTTP', () => {
       release.resolve();
       expect((await execution).status).toBe('unknown');
       await expect(
-        session.handleRequest({
-          protocol: HARNESS_R3_PROTOCOL_VERSION,
-          request_ref: randomUUID(),
-          type: 'pause_point',
+        session.operations.pausePoint({
           context: {
             version: 3,
             message_refs: [f.context.userMessageId],
@@ -925,10 +881,7 @@ maybe('user pause and continue over HTTP', () => {
           .rows[0]?.state,
       ).not.toBe('paused');
       expect((await f.post('continue', { pause_id })).status).toBe(409);
-      await session.handleRequest({
-        protocol: HARNESS_R3_PROTOCOL_VERSION,
-        request_ref: randomUUID(),
-        type: 'finish',
+      await session.operations.finish({
         outcome: 'failed',
         usage: { iterations: 0, tokens: 0 },
         error: { code: 'TOOL_EFFECT_UNKNOWN', message: '工具效果尚未确认；不会自动再次执行。' },
@@ -962,6 +915,88 @@ maybe('user pause and continue over HTTP', () => {
       ).toBe(1);
     } finally {
       release.resolve();
+      await session.close();
+    }
+  }, 30000);
+
+  it('rejects invalid pause_point snapshots and v7 auto_compact probes without mutating pause state', async () => {
+    const f = await fresh();
+    const session = await createHarnessSession(
+      deps(),
+      f.context,
+      async () => true,
+      new AbortController().signal,
+    );
+    try {
+      expect(session.start.protocol).toBe(HARNESS_R3_PROTOCOL_VERSION);
+      await expect(session.operations.pauseProbe({ auto_compact: true })).rejects.toMatchObject({
+        errorCode: 'STATE_CONFLICT',
+      });
+      // Rejected auto_compact probe on v7 must not grant a safe-point permit.
+      await expect(
+        session.operations.reserveTool({
+          call_key: 'harness/1',
+          tool_id: 'list_tasks',
+          args: {},
+        }),
+      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+
+      const requested = await f.post('pause', { reason: 'user', purpose: 'none' });
+      expect(requested.status).toBe(200);
+      const { pause_id } = ((await requested.json()) as { data: { pause_id: string } }).data;
+
+      // Reject v2 approval snapshot on pausePoint (schema mismatch).
+      await expect(
+        session.operations.pausePoint({
+          context: {
+            version: 2,
+            message_refs: [f.context.userMessageId],
+            tool_refs: [],
+            next_call_no: 1,
+            usage: { iterations: 0, tokens: 0 },
+            waiting: null,
+          } as unknown as Parameters<typeof session.operations.pausePoint>[0]['context'],
+        }),
+      ).rejects.toThrow();
+
+      // Reject v4 R3 snapshot on a v7 session (protocol version mismatch).
+      await expect(
+        session.operations.pausePoint({
+          context: {
+            version: 4,
+            original_manifest: { message_ids: [] },
+            original_summary: null,
+            context: {
+              manifest: { message_ids: [] },
+              summary: null,
+              messages: [],
+              input: { type: 'user', message_id: f.context.userMessageId, content: 'x' },
+            },
+            tool_refs: [],
+            next_call_no: 1,
+            usage: { iterations: 0, tokens: 0 },
+            waiting: null,
+            native_state: {
+              protected_messages: [],
+              history_index: 0,
+              units: [],
+              hard_denied: '',
+              closing_goal: false,
+              pending_model: null,
+            },
+          },
+        }),
+      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+
+      expect(
+        (await database.pool.query('SELECT state FROM harness_pauses WHERE id=$1', [pause_id]))
+          .rows[0]?.state,
+      ).toBe('pending');
+      expect(
+        (await database.pool.query('SELECT status FROM agent_runs WHERE id=$1', [f.started.runId]))
+          .rows[0]?.status,
+      ).toBe('running');
+    } finally {
       await session.close();
     }
   }, 30000);

@@ -1,15 +1,8 @@
-import {
-  HARNESS_PROTOCOL_VERSION,
-  HarnessModelStepSchema,
-  LearnDocsQuerySchema,
-} from '@along/contracts';
+import { HarnessModelStepSchema, LearnDocsQuerySchema } from '@along/contracts';
 import { z } from 'zod';
-import { botScopeAllows, lockRunBotScope } from '../../../features/bots/public.js';
-import {
-  lockUsableRunModel,
-  resolveRunSelection,
-} from '../../../features/model-providers/public.js';
-import { ApplicationError, forbidden } from '../../../platform/errors.js';
+import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
+import { lockUsableRunModel, resolveRunSelection } from '../../features/model-providers/public.js';
+import { ApplicationError, forbidden } from '../../platform/errors.js';
 import type { AttemptEnvironment } from './state.js';
 
 const prompt =
@@ -51,8 +44,6 @@ export async function formLearnQuery(
     operation: 'model',
   });
   const input = {
-    protocol: HARNESS_PROTOCOL_VERSION,
-    request_ref: 'learn-query',
     messages: [
       { role: 'system' as const, content: prompt },
       { role: 'user' as const, content: context.inputText },

@@ -5,7 +5,7 @@ import {
   ModelDeltaBatcher,
   splitSafeDeltaChunks,
   splitSafeUtf16Chunks,
-} from '../src/agent/execution/attempt/delta-batch.js';
+} from '../src/agent/runtime/delta-batch.js';
 
 function completeStep(content: string): HarnessModelStep {
   return {

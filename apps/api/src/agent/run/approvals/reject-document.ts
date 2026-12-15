@@ -7,7 +7,7 @@ import {
 } from '../../../features/conversations/public.js';
 import { commitTerminal } from '../../execution/result/commit.js';
 import { readRunApprovalDecision } from '../../execution/load-approval-decision.js';
-import { readSnapshot } from '../../execution/attempt/restore-snapshot.js';
+import { readSnapshot } from '../../runtime/restore-snapshot.js';
 
 // The approval decision and this transition share the caller's transaction.
 // The caller already holds attempt -> Run -> approval; re-locking the same rows

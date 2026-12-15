@@ -29,7 +29,7 @@ import {
 } from '../../features/conversations/public.js';
 import { activeExecutions } from '../execution/driver/ownership.js';
 import { commitTerminal } from '../execution/result/commit.js';
-import { readSnapshot } from '../execution/attempt/restore-snapshot.js';
+import { readSnapshot } from '../runtime/restore-snapshot.js';
 import { readRunApprovalDecision } from '../execution/load-approval-decision.js';
 import { resumeRun } from './resume-run.js';
 import { viewOf } from './run-view.js';
@@ -40,8 +40,8 @@ import {
   restoreSnapshotContext,
   unavailable,
   withLatest,
-} from '../execution/attempt/context.js';
-import { sessionAborts } from '../execution/attempt/session.js';
+} from '../runtime/context.js';
+import { sessionAborts } from '../runtime/session.js';
 
 async function validateDocumentApprovalGrant(client: PoolClient, run: RunRow, approvalId: string) {
   const approval = await getDocumentApproval(client, run.owner_id, approvalId);

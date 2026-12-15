@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import { z } from 'zod';
-import type { HarnessRequest } from '@along/contracts';
+import type { HarnessModelInput } from '@along/contracts';
 import { handleRequest } from '../helpers/http-app.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { measureSdkContext } from '../../src/features/model-providers/public.js';
@@ -44,7 +44,7 @@ maybe('cross-session memory through native harness', () => {
     provider = createServer((req, res) => {
       void (async () => {
         const body = (await jsonBody(req)) as {
-          messages: Extract<HarnessRequest, { type: 'model' }>['messages'];
+          messages: HarnessModelInput['messages'];
         };
         const result = findModelObservation(body.messages, observation);
         if (result) seen.push(result.result.result);

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { HARNESS_MAX_FRAME_BYTES, HARNESS_PROTOCOL_VERSION } from '@along/contracts';
+import { HARNESS_MAX_FRAME_BYTES } from '@along/contracts';
 import {
   assembleCompact,
   interpretCompact,
@@ -69,9 +69,7 @@ test('assembles the exact tool-free native prompt with canonical nested JSON ord
     status: 'assembled',
     coverage,
     request: {
-      protocol: HARNESS_PROTOCOL_VERSION,
       type: 'model',
-      request_ref: 'compact-model',
       remaining_tokens: 100,
       max_output_tokens: 100,
       messages: [

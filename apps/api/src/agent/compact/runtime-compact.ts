@@ -22,10 +22,7 @@ import {
 import { validateWorkspaceGrant } from '../../features/workspaces/public.js';
 import { resolveRunSelection } from '../../features/model-providers/public.js';
 import type { ConversationDeps, RunContext } from '../execution/contracts.js';
-import {
-  assertBotPromptScope,
-  withBotInstructions,
-} from '../execution/attempt/bot-prompt-scope.js';
+import { assertBotPromptScope, withBotInstructions } from '../runtime/bot-prompt-scope.js';
 import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
 import {
   ActionKeySchema,
@@ -49,15 +46,15 @@ import {
 } from '../../features/conversations/public.js';
 import { executeCompact } from './execute-compact.js';
 import { GOAL_CONTROL_TOOL } from '../tools/goal-control.js';
-import { captureRuntimeReply } from '../harness/runtime-model.js';
-import { RuntimeState } from '../harness/runtime-state.js';
+import { captureRuntimeReply } from '../runtime/runtime-model.js';
+import { RuntimeState } from '../runtime/runtime-state.js';
 import { activeExecutions } from '../execution/driver/ownership.js';
 import {
   buildHarnessStart,
   contextOf,
   readSnapshotObservations,
   withLatest,
-} from '../execution/attempt/context.js';
+} from '../runtime/context.js';
 
 function eventPayload(context: RunContext) {
   return { conversation_id: context.conversationId, run_id: context.runId };

@@ -9,7 +9,7 @@ import {
   lockRun,
   writeAuthorizedEvent,
 } from '../../features/conversations/public.js';
-import { executeAttempt } from '../execution/attempt/execute.js';
+import { executeAttempt } from '../runtime/execute.js';
 import { cancelConversationRun } from './run-actions.js';
 import { commitTerminal } from '../execution/result/commit.js';
 import { findReminderDirective } from '@along/time-core';

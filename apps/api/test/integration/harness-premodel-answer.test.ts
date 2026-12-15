@@ -2,8 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { ConversationDeps, HarnessServices } from '../../src/agent/execution/contracts.js';
-import { buildHarnessStart, contextOf } from '../../src/agent/execution/attempt/context.js';
-import { createHarnessSession } from '../../src/agent/execution/attempt/session.js';
+import { buildHarnessStart, contextOf } from '../../src/agent/runtime/context.js';
+import { createHarnessSession } from '../../src/agent/runtime/session.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { initializeRun, policyForSelectedModel } from '../../src/agent/run/initialize-run.js';
 import { continueConversationPause, requestConversationPause } from '../../src/agent/run/pause.js';
@@ -237,20 +237,9 @@ maybe('harness trusted pre-model answer boundary and legacy routing checkpoints'
       new AbortController().signal,
     );
     try {
-      expect(
-        await session.handleRequest({
-          protocol: session.start.protocol,
-          type: 'pause_probe',
-          request_ref: randomUUID(),
-        }),
-      ).toEqual({ pending: false });
+      expect(await session.operations.pauseProbe({})).toEqual({ pending: false });
       await expect(
-        session.handleRequest({
-          protocol: session.start.protocol,
-          type: 'answer',
-          request_ref: randomUUID(),
-          delta: '伪造已完成且未经 provider 接受的答案',
-        }),
+        session.operations.emitDelta('伪造已完成且未经 provider 接受的答案'),
       ).rejects.toThrow('native answer must match the accepted model delta');
       expect(disclosed).toEqual([]);
       expect(await listRunEvents(database.pool, actor.userId, started.runId)).toEqual([]);
@@ -299,10 +288,7 @@ maybe('harness trusted pre-model answer boundary and legacy routing checkpoints'
       );
       expect(paused.status).toBe('pending');
       expect(
-        await pauseSession.handleRequest({
-          protocol: pauseSession.start.protocol,
-          request_ref: randomUUID(),
-          type: 'pause_point',
+        await pauseSession.operations.pausePoint({
           context: {
             version: 3,
             message_refs: [pauseRun.userMessageId],
@@ -346,60 +332,41 @@ maybe('harness trusted pre-model answer boundary and legacy routing checkpoints'
       new AbortController().signal,
     );
     try {
-      const protocol = approvalSession.start.protocol;
       const toolArgs = {
         raw_time_text: '明天上午9点',
         timezone_hint: 'Asia/Shanghai',
         note: '喝水',
         occurrence: 'once',
       };
-      expect(
-        await approvalSession.handleRequest({
-          protocol,
-          request_ref: randomUUID(),
-          type: 'pause_probe',
-        }),
-      ).toEqual({ pending: false });
+      expect(await approvalSession.operations.pauseProbe({})).toEqual({ pending: false });
       const reserved = idReply.parse(
-        await approvalSession.handleRequest({
-          protocol,
-          request_ref: randomUUID(),
-          type: 'reserve',
+        await approvalSession.operations.reserveTool({
           call_key: 'harness/1',
           tool_id: 'propose_task',
           args: toolArgs,
         }),
       );
-      const outcome = proposalReply.parse(
-        await approvalSession.handleRequest({
-          protocol,
-          request_ref: randomUUID(),
-          type: 'invoke',
-          invocation_id: reserved.invocation_id,
-          tool_id: 'propose_task',
-          args: toolArgs,
-        }),
+      let invoked: unknown;
+      await approvalSession.operations.invokeTool(
+        { invocation_id: reserved.invocation_id, tool_id: 'propose_task', args: toolArgs },
+        (reply) => {
+          invoked = reply;
+          return undefined;
+        },
       );
+      const outcome = proposalReply.parse(invoked);
       const approvalId = outcome.result.approval.approvalId;
       const snapshot = checkpointReply.parse(
-        await approvalSession.handleRequest({
-          protocol,
-          request_ref: randomUUID(),
-          type: 'snapshot',
-          context: {
-            version: 2,
-            message_refs: [approvalRun.userMessageId],
-            tool_refs: [reserved.invocation_id],
-            next_call_no: 2,
-            usage: { iterations: 1, tokens: null },
-            waiting: { invocation_id: reserved.invocation_id, approval_id: approvalId },
-          },
+        await approvalSession.operations.writeSnapshot({
+          version: 2,
+          message_refs: [approvalRun.userMessageId],
+          tool_refs: [reserved.invocation_id],
+          next_call_no: 2,
+          usage: { iterations: 1, tokens: null },
+          waiting: { invocation_id: reserved.invocation_id, approval_id: approvalId },
         }),
       );
-      await approvalSession.handleRequest({
-        protocol,
-        request_ref: randomUUID(),
-        type: 'suspend',
+      await approvalSession.operations.suspend({
         checkpoint_ref: snapshot.checkpoint_ref,
         invocation_id: reserved.invocation_id,
         approval_id: approvalId,

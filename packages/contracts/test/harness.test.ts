@@ -1,10 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import {
   HarnessApprovalDecisionSchema,
-  HarnessCancelSchema,
-  HarnessReplySchema,
   HarnessModelStepSchema,
-  HarnessRequestSchema,
   HarnessSnapshotSchema,
   HarnessPauseSnapshotSchema,
   HarnessR3ContextStartSchema,
@@ -159,62 +156,20 @@ describe('harness/v6 executable contract', () => {
     expect<unknown>(HarnessSnapshotSchema.parse(snapshot)).toEqual(snapshot);
     expect<unknown>(HarnessStartSchema.parse({ ...start, snapshot }).snapshot).toEqual(snapshot);
     expect(
-      HarnessRequestSchema.parse({
-        protocol: 'harness/v6',
-        type: 'snapshot',
-        request_ref: 'snapshot-1',
-        context: snapshot,
-      }),
-    ).toMatchObject({ context: snapshot });
-    expect(
       HarnessSnapshotSchema.safeParse({
         ...snapshot,
         waiting: { ...snapshot.waiting, kind: 'document' },
       }).success,
     ).toBe(false);
-    expect(
-      HarnessRequestSchema.safeParse({
-        protocol: 'harness/v6',
-        type: 'suspend',
-        request_ref: 'suspend-1',
-        checkpoint_ref: messageId,
-        invocation_id: invocationId,
-        approval_id: approvalId,
-        kind: 'document',
-      }).success,
-    ).toBe(false);
   });
 
-  it('accepts correlated model pulls and bounded delta-or-complete-or-failed replies only', () => {
-    expect(
-      HarnessRequestSchema.parse({
-        protocol: 'harness/v6',
-        type: 'model_next',
-        request_ref: 'next-1',
-        model_ref: 'model-1',
-      }),
-    ).toMatchObject({ model_ref: 'model-1' });
-    expect(
-      HarnessRequestSchema.safeParse({
-        protocol: 'harness/v6',
-        type: 'model_next',
-        request_ref: 'next-1',
-      }).success,
-    ).toBe(false);
+  it('accepts bounded delta-or-complete-or-failed model steps only', () => {
     expect(HarnessModelStepSchema.parse({ type: 'delta', delta: '中文😀' })).toEqual({
       type: 'delta',
       delta: '中文😀',
     });
     for (const delta of ['', 'x'.repeat(4001)]) {
       expect(HarnessModelStepSchema.safeParse({ type: 'delta', delta }).success).toBe(false);
-      expect(
-        HarnessRequestSchema.safeParse({
-          protocol: 'harness/v6',
-          type: 'answer',
-          request_ref: 'answer-1',
-          delta,
-        }).success,
-      ).toBe(false);
     }
     expect(
       HarnessModelStepSchema.parse({
@@ -240,42 +195,11 @@ describe('harness/v6 executable contract', () => {
     }
   });
 
-  it('rejects v1 executable frames and v1 snapshots rather than running a fallback protocol', () => {
+  it('rejects v1 executable starts and v1 snapshots rather than running a fallback protocol', () => {
     expect(HarnessStartSchema.safeParse({ ...start, protocol: 'harness/v1' }).success).toBe(false);
     const legacy = { ...snapshot, version: 1 };
     expect(HarnessSnapshotSchema.safeParse(legacy).success).toBe(false);
     expect(HarnessStartSchema.safeParse({ ...start, snapshot: legacy }).success).toBe(false);
-    expect(
-      HarnessRequestSchema.safeParse({
-        protocol: 'harness/v6',
-        type: 'snapshot',
-        request_ref: 'snapshot-1',
-        context: legacy,
-      }).success,
-    ).toBe(false);
-    expect(
-      HarnessRequestSchema.safeParse({
-        protocol: 'harness/v1',
-        type: 'answer',
-        request_ref: 'answer-1',
-        delta: 'legacy answer',
-      }).success,
-    ).toBe(false);
-    expect(
-      HarnessReplySchema.safeParse({
-        protocol: 'harness/v1',
-        type: 'reply',
-        reply_to: 'answer-1',
-        value: null,
-      }).success,
-    ).toBe(false);
-    expect(
-      HarnessCancelSchema.safeParse({
-        protocol: 'harness/v1',
-        type: 'cancel',
-        reason: 'legacy cancel',
-      }).success,
-    ).toBe(false);
   });
 });
 
@@ -292,25 +216,9 @@ describe('harness/v7 user pause contract', () => {
       pending_model: null,
     },
   };
-  const frame = { protocol: 'harness/v7', request_ref: 'pause-1' };
 
-  it('accepts pause frames and version 3 restores only on v7', () => {
+  it('accepts version 3 pause restores only on v7', () => {
     expect(HarnessPauseSnapshotSchema.safeParse(pauseSnapshot).success).toBe(true);
-    expect(HarnessRequestSchema.safeParse({ ...frame, type: 'pause_probe' }).success).toBe(true);
-    expect(
-      HarnessRequestSchema.safeParse({ ...frame, type: 'pause_point', context: pauseSnapshot })
-        .success,
-    ).toBe(true);
-    for (const type of ['pause_probe', 'pause_point']) {
-      expect(
-        HarnessRequestSchema.safeParse({
-          ...frame,
-          protocol: 'harness/v6',
-          type,
-          ...(type === 'pause_point' ? { context: pauseSnapshot } : {}),
-        }).success,
-      ).toBe(false);
-    }
     expect(HarnessStartSchema.safeParse({ ...start, snapshot: pauseSnapshot }).success).toBe(false);
     expect(
       HarnessStartSchema.safeParse({ ...start, protocol: 'harness/v7', snapshot: pauseSnapshot })
@@ -338,30 +246,7 @@ describe('harness/v7 user pause contract', () => {
         native_state: { ...pauseSnapshot.native_state, history_index: 0 },
       }).success,
     ).toBe(false);
-    expect(
-      HarnessRequestSchema.safeParse({ ...frame, type: 'pause_point', context: snapshot }).success,
-    ).toBe(false);
-    expect(
-      HarnessRequestSchema.safeParse({
-        ...frame,
-        type: 'pause_point',
-        context: pauseSnapshot,
-        extra: true,
-      }).success,
-    ).toBe(false);
     expect(HarnessStartSchema.safeParse({ ...start, protocol: 'harness/v8' }).success).toBe(false);
-  });
-
-  it('supports v7 replies and cancellation without breaking v6', () => {
-    for (const protocol of ['harness/v6', 'harness/v7']) {
-      expect(
-        HarnessReplySchema.safeParse({ protocol, type: 'reply', reply_to: 'pause-1', value: null })
-          .success,
-      ).toBe(true);
-      expect(
-        HarnessCancelSchema.safeParse({ protocol, type: 'cancel', reason: 'stop' }).success,
-      ).toBe(true);
-    }
   });
 
   it('exposes only user pause state while retaining old run views', () => {

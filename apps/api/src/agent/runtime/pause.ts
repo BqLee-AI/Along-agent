@@ -1,22 +1,26 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { HarnessR3SnapshotSchema, type HarnessRequest } from '@along/contracts';
-import { notifyRunChanged } from '../../../db/signal-hub.js';
-import { stateConflict } from '../../../platform/errors.js';
+import {
+  HarnessR3SnapshotSchema,
+  type HarnessPauseSnapshot,
+  type HarnessR3Snapshot,
+} from '@along/contracts';
+import { notifyRunChanged } from '../../db/signal-hub.js';
+import { stateConflict } from '../../platform/errors.js';
 import {
   hasBlockingInvocationFailure,
   readRunInvocationStates,
-} from '../../tools/invocations/run-state.js';
-import { readRunContextSource } from '../../tools/invocations/context-query.js';
-import type { RunContext } from '../contracts.js';
+} from '../tools/invocations/run-state.js';
+import { readRunContextSource } from '../tools/invocations/context-query.js';
+import type { RunContext } from '../execution/contracts.js';
 import {
   decodeRunSnapshot,
   encodeRunSnapshot,
   insertCompactPause,
   type LockedRun,
-} from '../../../features/conversations/public.js';
+} from '../../features/conversations/public.js';
 import { buildHarnessStart } from './context.js';
-import { canonicalJson } from '../../../platform/canonical-json.js';
+import { canonicalJson } from '../../platform/canonical-json.js';
 import type { createSnapshotValidator } from './snapshot.js';
 
 interface PauseState {
@@ -37,9 +41,7 @@ export function createPauseHandlers(
   assertActionAuthority: (client: PoolClient) => Promise<void>,
   validateSnapshot: ReturnType<typeof createSnapshotValidator>,
 ) {
-  async function pauseProbe(
-    request: Pick<Extract<HarnessRequest, { type: 'pause_probe' }>, 'auto_compact'>,
-  ) {
+  async function pauseProbe(request: { auto_compact?: true }) {
     return guarded(async (client) => {
       await assertActionAuthority(client);
       let pending =
@@ -117,9 +119,7 @@ export function createPauseHandlers(
     });
   }
 
-  async function pausePoint(
-    request: Pick<Extract<HarnessRequest, { type: 'pause_point' }>, 'context'>,
-  ) {
+  async function pausePoint(request: { context: HarnessPauseSnapshot | HarnessR3Snapshot }) {
     const paused = await guarded(async (client) => {
       const pending = (
         await client.query<{ id: string }>(

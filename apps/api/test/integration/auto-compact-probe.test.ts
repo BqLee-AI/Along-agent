@@ -1,10 +1,9 @@
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { HARNESS_CONTEXT_PROTOCOL_VERSION, type HarnessRequest } from '@along/contracts';
 import { withTransaction } from '../../src/db/transaction.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
-import { createHarnessSession } from '../../src/agent/execution/attempt/session.js';
+import { createHarnessSession } from '../../src/agent/runtime/session.js';
 import { freezeR3Context } from '../../src/features/conversations/compact/r3-context.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
@@ -38,17 +37,6 @@ const contextPolicy = createContextPolicy({
   meterRevision: 'fixture-meter/1',
   reserveTokens: 128,
 });
-const frame = <T extends HarnessRequest['type']>(
-  type: T,
-  value: Omit<Extract<HarnessRequest, { type: T }>, 'type' | 'protocol' | 'request_ref'>,
-) =>
-  ({
-    protocol: HARNESS_CONTEXT_PROTOCOL_VERSION,
-    request_ref: randomUUID(),
-    type,
-    ...value,
-  }) as Extract<HarnessRequest, { type: T }>;
-
 (databaseUrl ? describe : describe.skip)('automatic compact final measurement authority', () => {
   let db: IntegrationDatabase;
   beforeAll(async () => {
@@ -185,15 +173,13 @@ const frame = <T extends HarnessRequest['type']>(
       new AbortController().signal,
     );
     const measure = () =>
-      session.handleRequest(
-        frame('measure_context', {
-          messages: [{ role: 'user', content: 'current input' }],
-          remaining_tokens: 8000,
-          max_output_tokens: 512,
-        }),
-      );
+      session.operations.measureContext({
+        messages: [{ role: 'user', content: 'current input' }],
+        remaining_tokens: 8000,
+        max_output_tokens: 512,
+      });
     const probe = (final = false) =>
-      session.handleRequest(frame('pause_probe', final ? { auto_compact: true } : {}));
+      session.operations.pauseProbe(final ? { auto_compact: true } : {});
     const operations = async () =>
       (
         await db.pool.query(
@@ -225,12 +211,14 @@ const frame = <T extends HarnessRequest['type']>(
         { state: 'pending', purpose: 'automatic_compact', status: 'pending' },
       ]);
       await expect(
-        f.session.handleRequest(
-          frame('model', {
+        f.session.operations.startModel(
+          {
+            model_ref: randomUUID(),
             messages: [{ role: 'user', content: 'current input' }],
             remaining_tokens: 8000,
             max_output_tokens: 512,
-          }),
+          },
+          () => undefined,
         ),
       ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
       expect(await f.probe(true)).toEqual({ pending: true });
@@ -286,4 +274,48 @@ const frame = <T extends HarnessRequest['type']>(
       }
     });
   }
+
+  it('rejects non-true auto_compact and non-positive max_output_tokens without side effects', async () => {
+    const f = await fixture();
+    try {
+      await expect(
+        f.session.operations.pauseProbe({ auto_compact: false as unknown as true }),
+      ).rejects.toMatchObject({ errorCode: 'VALIDATION_ERROR' });
+      expect(await f.operations()).toEqual([]);
+      // Invalid probe must not have granted a safe-point permit.
+      await expect(
+        f.session.operations.startModel(
+          {
+            model_ref: randomUUID(),
+            messages: [{ role: 'user', content: 'current input' }],
+            remaining_tokens: 8000,
+            max_output_tokens: 512,
+          },
+          () => undefined,
+        ),
+      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+
+      expect(await f.probe()).toEqual({ pending: false });
+      await expect(
+        f.session.operations.startModel(
+          {
+            model_ref: randomUUID(),
+            messages: [{ role: 'user', content: 'current input' }],
+            remaining_tokens: 8000,
+            max_output_tokens: 0,
+          },
+          () => undefined,
+        ),
+      ).rejects.toThrow();
+      expect(f.counts().modelCalls).toBe(0);
+      // Rejected invalid model input must not have consumed the safe-point permit.
+      await f.measure();
+      expect(await f.probe(true)).toEqual({ pending: true });
+      expect(await f.operations()).toEqual([
+        { state: 'pending', purpose: 'automatic_compact', status: 'pending' },
+      ]);
+    } finally {
+      await f.session.close();
+    }
+  });
 });

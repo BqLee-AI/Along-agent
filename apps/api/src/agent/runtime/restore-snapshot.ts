@@ -1,10 +1,10 @@
 import type { PoolClient } from 'pg';
-import { decodeHistoricalSnapshot, decodeCompactSnapshot } from '../../harness/snapshot-codec.js';
+import { decodeHistoricalSnapshot, decodeCompactSnapshot } from './snapshot-codec.js';
 import type { HarnessSnapshot, HarnessR3Snapshot } from '@along/contracts';
-import { stateConflict } from '../../../platform/errors.js';
-import { BUSINESS_TOOL_IDS } from '../../tools/contracts.js';
-import { readRunInvocationStates } from '../../tools/invocations/run-state.js';
-import { readRunSnapshotPayload, type RunRow } from '../../../features/conversations/public.js';
+import { stateConflict } from '../../platform/errors.js';
+import { BUSINESS_TOOL_IDS } from '../tools/contracts.js';
+import { readRunInvocationStates } from '../tools/invocations/run-state.js';
+import { readRunSnapshotPayload, type RunRow } from '../../features/conversations/public.js';
 
 export async function readSnapshot(
   client: PoolClient,

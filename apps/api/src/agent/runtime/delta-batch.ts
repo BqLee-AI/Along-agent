@@ -5,7 +5,7 @@
 // - Flushes any non-empty batch independently when `windowMs` elapses, without waiting for the
 //   next provider chunk or terminal usage, preserving live incremental streaming.
 import { HarnessModelStepSchema, type HarnessModelStep } from '@along/contracts';
-import { ApplicationError, stateConflict } from '../../../platform/errors.js';
+import { ApplicationError, stateConflict } from '../../platform/errors.js';
 
 export const DEFAULT_DELTA_BATCH_WINDOW_MS = 100;
 export const DEFAULT_DELTA_BATCH_MAX_BYTES = 2048;

@@ -17,8 +17,8 @@ import {
 } from '../tools/evidence/run-evidence.js';
 import { getRunSelections, isRunSelectionUsable } from '../../features/model-providers/public.js';
 import { readRunApprovalDecision } from '../execution/load-approval-decision.js';
-import { supportsFrozenTools } from '../execution/attempt/frozen-tool-eligibility.js';
-import { readSnapshot } from '../execution/attempt/restore-snapshot.js';
+import { supportsFrozenTools } from '../runtime/frozen-tool-eligibility.js';
+import { readSnapshot } from '../runtime/restore-snapshot.js';
 
 export async function viewOf(
   client: PoolClient,

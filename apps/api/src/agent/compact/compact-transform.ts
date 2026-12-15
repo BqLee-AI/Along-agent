@@ -2,8 +2,7 @@ import { z } from 'zod';
 import {
   ContextPolicySchema,
   HARNESS_MAX_FRAME_BYTES,
-  HARNESS_PROTOCOL_VERSION,
-  type HarnessRequest,
+  type HarnessModelInput,
 } from '@along/contracts';
 
 const ref = z.string().min(1).max(128);
@@ -51,7 +50,7 @@ export type CompactAssemblyResult =
   | {
       status: 'assembled';
       coverage: CompactCoverage;
-      request: Extract<HarnessRequest, { type: 'model' }>;
+      request: HarnessModelInput & { type: 'model' };
     }
   | { status: 'invalid_coverage' | 'budget' | 'context_limit' };
 
@@ -134,9 +133,7 @@ export function assembleCompact({
     status: 'assembled',
     coverage,
     request: {
-      protocol: HARNESS_PROTOCOL_VERSION,
       type: 'model',
-      request_ref: 'compact-model',
       messages: [
         { role: 'system', content: compactInstruction },
         { role: 'user', content },

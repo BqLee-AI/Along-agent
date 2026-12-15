@@ -1,20 +1,19 @@
 import { expect, test } from 'bun:test';
 import type { z } from 'zod';
-import { HarnessRequestSchema, HarnessStartSchema } from '../src/harness.js';
+import { HarnessModelInputSchema, HarnessStartSchema } from '../src/harness.js';
 
-const request = {
-  protocol: 'harness/v6',
-  request_ref: 'r1',
-  type: 'measure_context',
+const input = {
   messages: [{ role: 'user', content: 'Full frozen input' }],
   remaining_tokens: null,
   max_output_tokens: 37,
-} satisfies z.input<typeof HarnessRequestSchema>;
+} satisfies z.input<typeof HarnessModelInputSchema>;
 
-test('R2-A wire accepts an unknown actual balance without inventing a remaining budget', () => {
-  expect(HarnessRequestSchema.parse(request)).toEqual(request);
-  expect(HarnessRequestSchema.safeParse({ ...request, owner_id: 'untrusted' }).success).toBe(false);
-  expect(HarnessRequestSchema.safeParse({ ...request, max_output_tokens: 0 }).success).toBe(false);
+test('R2-A model input accepts an unknown actual balance without inventing a remaining budget', () => {
+  expect(HarnessModelInputSchema.parse(input)).toEqual(input);
+  expect(HarnessModelInputSchema.safeParse({ ...input, owner_id: 'untrusted' }).success).toBe(
+    false,
+  );
+  expect(HarnessModelInputSchema.safeParse({ ...input, max_output_tokens: 0 }).success).toBe(false);
 });
 
 test('R2-A start retains all typed provenance and full immutable input', () => {
@@ -59,11 +58,11 @@ test('R2-A start retains all typed provenance and full immutable input', () => {
   ).toBe(false);
 });
 
-test('R2-A wire accepts 256 complete messages and rejects message 257 without truncation', () => {
+test('R2-A model input accepts 256 complete messages and rejects message 257 without truncation', () => {
   const messages = Array.from({ length: 256 }, () => ({ role: 'user' as const, content: 'whole' }));
-  expect(HarnessRequestSchema.safeParse({ ...request, messages }).success).toBe(true);
-  const rejected = HarnessRequestSchema.safeParse({
-    ...request,
+  expect(HarnessModelInputSchema.safeParse({ ...input, messages }).success).toBe(true);
+  const rejected = HarnessModelInputSchema.safeParse({
+    ...input,
     messages: [...messages, { role: 'user', content: 'must not be silently removed' }],
   });
   expect(rejected.success).toBe(false);

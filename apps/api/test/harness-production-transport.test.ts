@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { createServer } from 'node:http';
-import { HARNESS_PROTOCOL_VERSION, type HarnessRequest } from '@along/contracts';
+import type { HarnessModelInput } from '@along/contracts';
 import { createContextPolicy } from '../src/features/conversations/public.js';
 import { loadHarnessServices } from '../src/bootstrap/harness-services.js';
 import { createUserModelTransport } from '../src/features/model-providers/public.js';
@@ -28,10 +28,8 @@ test('production user transport binds SDK measurement and calls only approved ou
   if (!address || typeof address === 'string') throw new Error('missing server address');
   const origin = `http://127.0.0.1:${address.port}`;
   const previous = process.env.MODEL_PROVIDER_ALLOWED_LOCAL_ORIGINS;
-  const request: Extract<HarnessRequest, { type: 'model' }> = {
-    protocol: HARNESS_PROTOCOL_VERSION,
+  const request: HarnessModelInput & { type: 'model' } = {
     type: 'model',
-    request_ref: 'production-transport',
     messages: [{ role: 'user', content: 'hello' }],
     remaining_tokens: 1000,
     max_output_tokens: 32,

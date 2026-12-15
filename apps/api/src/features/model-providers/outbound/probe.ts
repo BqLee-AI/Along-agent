@@ -1,10 +1,8 @@
 import type { Pool } from 'pg';
-import { randomUUID } from 'node:crypto';
 import {
-  HARNESS_PROTOCOL_VERSION,
   HarnessModelStepSchema,
+  type HarnessModelInput,
   type HarnessModelReply,
-  type HarnessRequest,
   type HarnessTool,
   type ProviderConnectionTest,
   type ProviderTest,
@@ -140,15 +138,10 @@ export async function testProvider(
     status,
     latency_ms: Math.max(0, Math.round(performance.now() - since)),
   });
-  const run = async (
-    messages: Extract<HarnessRequest, { type: 'model' }>['messages'],
-    tools: readonly HarnessTool[],
-  ) => {
+  const run = async (messages: HarnessModelInput['messages'], tools: readonly HarnessTool[]) => {
     let reply: HarnessModelReply | undefined;
     let delta = false;
-    const request: Extract<HarnessRequest, { type: 'model' }> = {
-      protocol: HARNESS_PROTOCOL_VERSION,
-      request_ref: randomUUID(),
+    const request: HarnessModelInput & { type: 'model' } = {
       type: 'model',
       messages,
       remaining_tokens: 512,

@@ -3,7 +3,7 @@ import { ZodError } from 'zod';
 import {
   decodeCurrentSnapshot,
   decodeHistoricalSnapshot,
-} from '../../src/agent/harness/snapshot-codec.js';
+} from '../../src/agent/runtime/snapshot-codec.js';
 
 test('reads legacy checkpoints without letting the runtime write the legacy format', () => {
   const current = {

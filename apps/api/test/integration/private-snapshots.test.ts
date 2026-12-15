@@ -4,7 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { HarnessSnapshot } from '@along/contracts';
 import { continueConversationPause, requestConversationPause } from '../../src/agent/run/pause.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
-import { createHarnessSession } from '../../src/agent/execution/attempt/session.js';
+import { createHarnessSession } from '../../src/agent/runtime/session.js';
 import type { ConversationDeps } from '../../src/agent/execution/contracts.js';
 import { withTransaction } from '../../src/db/transaction.js';
 import {
@@ -309,31 +309,29 @@ suite('private Harness snapshots', () => {
           new AbortController().signal,
         );
         try {
-          const frame = () => ({ protocol: session.start.protocol, request_ref: randomUUID() });
-          expect(await session.handleRequest({ ...frame(), type: 'pause_probe' })).toEqual({
-            pending: false,
+          expect(await session.operations.pauseProbe({})).toEqual({ pending: false });
+          const modelRef = randomUUID();
+          let firstStep: unknown;
+          await session.operations.startModel(
+            {
+              model_ref: modelRef,
+              messages: [{ role: 'user', content: rawText }],
+              remaining_tokens: context.maxTokens,
+              max_output_tokens: 32,
+            },
+            (reply) => {
+              firstStep = reply;
+              return undefined;
+            },
+          );
+          expect(firstStep).toEqual({ type: 'delta', delta: delivered });
+          expect(await session.operations.emitDelta(delivered)).toEqual({ accepted: true });
+          let nextStep: unknown;
+          await session.operations.nextModel(modelRef, (reply) => {
+            nextStep = reply;
+            return undefined;
           });
-          const modelRequest = {
-            ...frame(),
-            type: 'model' as const,
-            messages: [{ role: 'user' as const, content: rawText }],
-            remaining_tokens: context.maxTokens,
-            max_output_tokens: 32,
-          };
-          expect(await session.handleRequest(modelRequest)).toEqual({
-            type: 'delta',
-            delta: delivered,
-          });
-          expect(
-            await session.handleRequest({ ...frame(), type: 'answer', delta: delivered }),
-          ).toEqual({ accepted: true });
-          expect(
-            await session.handleRequest({
-              ...frame(),
-              type: 'model_next',
-              model_ref: modelRequest.request_ref,
-            }),
-          ).toMatchObject({ type: 'complete' });
+          expect(nextStep).toMatchObject({ type: 'complete' });
           const { pause_id } = await requestConversationPause(
             beforeRestart,
             ownerId,
@@ -343,9 +341,7 @@ suite('private Harness snapshots', () => {
             randomUUID(),
           );
           expect(
-            await session.handleRequest({
-              ...frame(),
-              type: 'pause_point',
+            await session.operations.pausePoint({
               context: {
                 version: 3,
                 message_refs: [context.userMessageId],
@@ -379,27 +375,18 @@ suite('private Harness snapshots', () => {
         new AbortController().signal,
       );
       try {
-        const protocol = activeSession.start.protocol;
         const usage = { iterations: 0, tokens: 0 };
-        await activeSession.handleRequest({
-          protocol,
-          request_ref: randomUUID(),
-          type: 'snapshot',
-          context: {
-            version: 2,
-            message_refs: [active.userMessageId],
-            tool_refs: [],
-            next_call_no: 1,
-            usage,
-            waiting: null,
-          },
+        await activeSession.operations.writeSnapshot({
+          version: 2,
+          message_refs: [active.userMessageId],
+          tool_refs: [],
+          next_call_no: 1,
+          usage,
+          waiting: null,
         });
         delete process.env[observationKeyEnv];
         expect(
-          await activeSession.handleRequest({
-            protocol,
-            request_ref: randomUUID(),
-            type: 'finish',
+          await activeSession.operations.finish({
             outcome: 'cancelled',
             usage,
           }),
@@ -476,10 +463,7 @@ suite('private Harness snapshots', () => {
       try {
         expect(ordinary.start.snapshot?.usage).toEqual({ iterations: 1, tokens: null });
         expect(
-          await ordinary.handleRequest({
-            protocol: ordinary.start.protocol,
-            request_ref: randomUUID(),
-            type: 'finish_goal',
+          await ordinary.operations.finishGoal({
             usage: { iterations: 1, tokens: null },
             goal_result: {
               status: 'completed',
