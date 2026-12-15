@@ -15,5 +15,6 @@
 ## 3. 验证与归档
 
 - [x] 3.1 验证生产源码、测试、构建配置及活动文档的现行引用中零残留 `apps/api/src/agent/harness/`、`apps/api/src/agent/execution/attempt/`、`session.handleRequest`、`rawFrames` 以及 `HarnessRequestSchema`/`HarnessReplySchema`/`HarnessCancelSchema`（保留 `openspec/changes/archive/` 历史归档与描述本次退场的规范文字），且 `infra/migrations/` 零修改。
-- [ ] 3.2 在本地与 GitHub Linux CI 完成全量验证：`bun run verify`（含 `lint`、`typecheck`、`depcruise`、D1–D10 声明、全量单测、`openspec validate --all --strict`、`format:check`），以及按 CI 影响范围选中的全部必需作业通过（`checks`、`database`、`history`、`runtime` 必须实际执行 D8 正式消费者合同、`integration`），未选中作业（如未触及浏览器服务与 Compose/CI 配置时的 `browser`）符合 CI 跳过规则。
-- [ ] 3.3 实施 PR 合并后，独立归档 `openspec/changes/consolidate-inprocess-agent-runtime`，同步 `docs/design/`、`docs/prd/`、`docs/README.md` 与 `docs/plans/architecture-simplification-and-performance-plan.md` 状态并关闭 Issue #319。
+- [x] 3.2 在本地与 GitHub Linux CI 完成全量验证：`bun run verify`（含 `lint`、`typecheck`、`depcruise`、D1–D10 声明、全量单测、`openspec validate --all --strict`、`format:check`），以及按 CI 影响范围选中的全部必需作业通过（`checks`、`database`、`history`、`runtime` 必须实际执行 D8 正式消费者合同、`integration`），未选中作业（如未触及浏览器服务与 Compose/CI 配置时的 `browser`）符合 CI 跳过规则。
+  - 证据：PR #321（`5e6b5240`）首轮 Run `49561340541`（全量 10 步 `bun run verify`、`database` full 858 pass、`history` 102 pass、`runtime` 300 pass 含 D8 44/44 唯一通过、`integration`）与二轮 Run `49566826257`（无 `dist` 9 步 verify + Web/API、`database` 858 pass、`history` 102 pass、`runtime` 300 pass 含 D8 44/44、`integration`）均通过，并获独立审查 Approve。
+- [x] 3.3 实施 PR 合并后，独立归档 `openspec/changes/consolidate-inprocess-agent-runtime`，同步 `docs/design/`、`docs/prd/`、`docs/README.md` 与 `docs/plans/architecture-simplification-and-performance-plan.md` 状态并关闭 Issue #319。
