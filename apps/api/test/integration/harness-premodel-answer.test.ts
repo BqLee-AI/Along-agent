@@ -20,7 +20,7 @@ import {
 } from '../../src/features/conversations/public.js';
 import { listRunEvents } from '../../src/features/conversations/run/checkpoints.js';
 import { lockOwner, resolveSelection } from '../../src/features/model-providers/public.js';
-import { loadTimeContext } from '../../src/features/time/context.js';
+import { loadTimeContext, utcSecondIso } from '../../src/features/time/public.js';
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { configureTestModel, controlledModelDeps } from '../helpers/model-selection.js';
 import {
@@ -88,10 +88,13 @@ maybe('harness trusted pre-model answer boundary and legacy routing checkpoints'
     const requestId = randomUUID();
     const runId = randomUUID();
     const attemptId = randomUUID();
-    const receivedAtUtc = '2026-12-15T00:00:00.000Z';
 
     const seeded = await withTransaction(database.pool, async (client) => {
       await lockOwner(client, actor.userId);
+      const acceptedClock = (await client.query<{ now: Date }>('SELECT clock_timestamp() AS now'))
+        .rows[0]?.now;
+      if (!acceptedClock) throw new Error('database clock unavailable');
+      const receivedAtUtc = utcSecondIso(acceptedClock);
       const { rows: convRows } = await client.query<{ bot_id: string }>(
         'SELECT bot_id FROM conversations WHERE id=$1 AND owner_id=$2',
         [conversationId, actor.userId],
@@ -346,6 +349,13 @@ maybe('harness trusted pre-model answer boundary and legacy routing checkpoints'
         note: '喝水',
         occurrence: 'once',
       };
+      expect(
+        await approvalSession.handleRequest({
+          protocol,
+          request_ref: randomUUID(),
+          type: 'pause_probe',
+        }),
+      ).toEqual({ pending: false });
       const reserved = idReply.parse(
         await approvalSession.handleRequest({
           protocol,
