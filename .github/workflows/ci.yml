@@ -78,6 +78,9 @@ jobs:
       - name: Check tooling
         if: contains(fromJSON(needs.plan.outputs.plan).checks, 'tooling')
         run: bun scripts/ci/checks.mjs tooling
+      - name: Verify full local gate chain
+        if: contains(fromJSON(needs.plan.outputs.plan).checks, 'web') && contains(fromJSON(needs.plan.outputs.plan).checks, 'api') && contains(fromJSON(needs.plan.outputs.plan).checks, 'packages') && contains(fromJSON(needs.plan.outputs.plan).checks, 'tooling')
+        run: bun run verify
 
   database:
     needs: plan
