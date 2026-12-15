@@ -1620,7 +1620,12 @@ test('startConversationRun rejects revoked cancel_reminder TARGET_SCOPE_UNCLEAR 
       foldChoice: turn1.context!.foldChoice,
       timeContext,
     };
-    const cancelArgs = { task_id: taskIds[0]! };
+    const cancelArgs = {
+      task_id: taskIds[0]!,
+      expected_note: '喝水',
+      expected_wall_time: '2027-11-04 09:20',
+      expected_timezone_id: 'Asia/Shanghai',
+    };
     const reserved = await reserveToolInvocation(db.pool, priorCtx, {
       callKey: 'cancel/1',
       toolId: 'cancel_reminder',
