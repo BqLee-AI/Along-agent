@@ -4,7 +4,7 @@ Issue: #309
 
 ## Why
 
-当前后端在对话热路径与空载后台存在明显的数据库写放大、事务放大与空轮询开销：模型每吐出一个 `message.delta` 分片就在 `nextModelStep()` 与 `emitDelta()` 内触发多次独立 PG 事务并逐片写 `run_checkpoints`；SSE 订阅每 500ms 轮询数据库并对每条事件执行独立披露查询与行锁事务；无流量状态下后台常驻 6 个以上高频 `setInterval`（500ms/1s/2s）和 4 个未统一预算的 `pg.Pool`；同时 Bun 进程外层仍套着 `node:http` 手工转换壳，Web 端常规 API 与 SSE 经 Next Route Handler 二次流拷贝。本变更在不削弱撤权串行化、未交付私有内容遮蔽、单一持久游标恢复及接收无死锁等核心安全不变量的前提下，通过有界批次聚合、跨进程可达唤醒、事务内 `pg_notify`、全事件源调度与 Elysia 原生 `Bun.serve` 显著降低热路径数据库开销与端到端延迟。
+当前后端在对话热路径与空载后台存在明显的数据库写放大、事务放大与空轮询开销：模型每吐出一个 `message.delta` 分片就在 `nextModelStep()` 与 `emitDelta()` 内触发多次独立 PG 事务并逐片写 `run_checkpoints`；SSE 订阅每 500ms 轮询数据库并对每条事件执行独立披露查询与行锁事务；无流量状态下后台常驻 6 个以上高频 `setInterval`（500ms/1s/2s）和 4 个未统一预算的 `pg.Pool`；同时 Web 端常规 API 与 SSE 经 Next Route Handler 二次流拷贝。本变更在不削弱撤权串行化、未交付私有内容遮蔽、单一持久游标恢复、接收无死锁及 HTTP `100-continue`/双端 loopback 门禁等核心安全不变量的前提下，通过有界批次聚合、跨进程可达唤醒、事务内 `pg_notify`、全事件源调度与 Web 代理直接透传显著降低热路径数据库开销与端到端延迟。
 
 Spec：`docs/design/09-agent-runtime-and-checkpoint.md` §1–§2、§4、§8；`docs/design/10-api-and-stream-design.md` §1、§1.1、§4；`docs/design/08-scheduler-and-delivery.md` §1、§7–§8；`docs/plans/architecture-simplification-and-performance-plan.md` §3（阶段一）。
 
@@ -18,9 +18,9 @@ Spec：`docs/design/09-agent-runtime-and-checkpoint.md` §1–§2、§4、§8；
   - 用 `WakeablePoller` 替换 `followups`（500ms）与 `bot-openings`（1s）高频固定空轮询，明确区分三类唤醒路径：数据库状态变化在对应事务内发 `pg_notify`；本进程 `RunDriver` 执行槽位在实际释放后直接唤醒本地调度器；时间到期、租约到期与单批上限积压续批由本地计时或调度循环推进（兜底周期 10–15s）。
   - 取消与账户停用在业务事务内写入持久事实并调用 `pg_notify`，**仅在事务成功提交后**触发本地 `AbortController`（回滚不得中断执行）；保留 PG session 独占与 attempt 资格校验；孤儿扫描调整为 5s 以维持既有 6–8s 恢复窗口；普通退出仅撤会话访问，不误杀 `server-owned` Run。
   - 控制单进程总连接预算并按真实死锁与超时边界隔离连接池（保留 `ownership` 独立并发上限与通知独立接收专用连接以防接收锁环，`/readyz` 覆盖取连+建连+查询 1500ms 总截止时间，加至多 1 条控制 `LISTEN` 连接）。
-- **Elysia 原生 `Bun.serve` 与安全等价直通（P1-C）**：
-  - 保留 Elysia 与 `@elysia/eden` 契约，移除外层 `node:http` 与 `http/transport/` 转换壳，由 Elysia 直接挂载原生 `Bun.serve`：显式禁用 SSE 10s 默认空闲超时，保持应用层认证/CSRF 优先于 128 KiB 原始 JSON 累计上限（含统一 JSON envelope/`request_id`、TLS 与 `100-continue` 等价验证）以及 `modelConnection()` 双端 loopback 校验。
-  - 明确 Web 端去双跳的受支持转发拓扑，严格保留真实 `Origin`、多 `Set-Cookie`、`no-store`、OAuth 回调 `no-referrer`/受限跳转、SSE 断连取消传播及精确路由 `ALONG_LOCAL_MODEL_PROXY_TOKEN` 注入边界。
+- **HTTP 监听器安全边界核验与 Web 代理直通（P1-C）**：
+  - 经 Bun 1.4 实测，`Bun.serve` 底层 parser 会在进入 `fetch` 前自动回复 `100 Continue` 且不暴露单连接 `localAddress`；因此 API 显式保留现行 `node:http`/`node:https` 监听器与 `http/transport/`（214 行），不妥协 `Expect: 100-continue` 鉴权门禁、双端 loopback 校验与长静默 SSE 稳定性。
+  - 简化 Web 同源代理（`apps/web/src/app/api/[...path]/route.ts`）：移除手工 `ReadableStream` 二次拷贝与冗余 `AbortController` 包装，直接透传 `upstream.body` 与 `req.signal`，严格保留真实 `Origin`、多 `Set-Cookie`、`no-store`、OAuth 回调 `no-referrer`/受限跳转、SSE 断连取消传播及精确路由 `ALONG_LOCAL_MODEL_PROXY_TOKEN` 注入边界。
 
 ## 非目标 / Deferred
 

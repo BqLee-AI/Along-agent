@@ -256,4 +256,78 @@ describe('account proxy security and response boundaries', () => {
       else process.env.ALONG_LOCAL_MODEL_PROXY_TOKEN = originalToken;
     }
   });
+
+  it('passes upstream SSE streams straight through without re-wrapping and propagates cancel', async () => {
+    const originalFetch = globalThis.fetch;
+    let cancelReason: unknown;
+    const upstreamStream = new ReadableStream<Uint8Array<ArrayBuffer>>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: frame-1\n\n'));
+      },
+      cancel(reason) {
+        cancelReason = reason;
+      },
+    });
+    globalThis.fetch = Object.assign(
+      async () =>
+        new Response(upstreamStream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' },
+        }),
+      { preconnect: originalFetch.preconnect },
+    );
+    try {
+      const response = await GET(
+        new Request('http://web.test/api/v1/conversations/c1/runs/r1/events') as NextRequest,
+        {
+          params: Promise.resolve({ path: ['v1', 'conversations', 'c1', 'runs', 'r1', 'events'] }),
+        },
+      );
+      expect(response.body).toBe(upstreamStream);
+      const reader = response.body!.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: frame-1\n\n');
+      await reader.cancel('downstream closed');
+      expect(cancelReason).toBe('downstream closed');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('cancels the upstream stream when the request aborts as headers resolve', async () => {
+    const originalFetch = globalThis.fetch;
+    let cancelReason: unknown;
+    const controller = new AbortController();
+    const upstreamStream = new ReadableStream<Uint8Array<ArrayBuffer>>({
+      cancel(reason) {
+        cancelReason = reason;
+      },
+    });
+    globalThis.fetch = Object.assign(
+      async () => {
+        controller.abort('mid-handshake abort');
+        return new Response(upstreamStream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      },
+      { preconnect: originalFetch.preconnect },
+    );
+    try {
+      await expect(
+        GET(
+          new Request('http://web.test/api/v1/conversations/c1/runs/r1/events', {
+            signal: controller.signal,
+          }) as NextRequest,
+          {
+            params: Promise.resolve({
+              path: ['v1', 'conversations', 'c1', 'runs', 'r1', 'events'],
+            }),
+          },
+        ),
+      ).rejects.toBe('mid-handshake abort');
+      expect(cancelReason).toBe('mid-handshake abort');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

@@ -593,7 +593,7 @@ describe('same-origin Run proxy', () => {
     },
   );
 
-  it.each(['request', 'reader'] as const)(
+  it.each(['request', 'reader', 'abort-before-read'] as const)(
     'closes the actual unfinished upstream HTTP response on %s cancellation',
     async (kind) => {
       const receipt = Promise.withResolvers<boolean>();
@@ -603,6 +603,12 @@ describe('same-origin Run proxy', () => {
         request(`v1/conversations?kind=${kind}`, { signal: controller.signal }),
         { params: Promise.resolve({ path: ['v1', 'conversations'] }) },
       );
+      if (kind === 'abort-before-read') {
+        controller.abort('client disconnected before reading');
+        expect(await receipt.promise).toBe(true);
+        closed.delete(kind);
+        return;
+      }
       const reader = response.body!.getReader();
       try {
         expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: waiting\n\n');

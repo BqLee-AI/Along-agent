@@ -10,15 +10,15 @@
 - [x] 2.2 改造 `RunDriver` 与取消入口：严格遵守「取消/停用事务内写持久事实并调用 `pg_notify` → 仅在事务成功提交后触发本地 `AbortController` → 远端监听者复核状态后中断 → 事务回滚绝不触发中断」；保留 PG session 独占、attempt 资格校验及控制断线 2–5s 兜底核对；孤儿扫描周期调整为 5s 以维持既有 6–8s 恢复窗口；明确普通退出不误杀 `server-owned` Run。
 - [x] 2.3 收敛数据库连接池预算并保持死锁/超时隔离：控制单进程总连接上限，保留 `ownership` 独立并发上限与通知独立接收专用 1 条连接（严守 `v0-safety-contract` 无接收锁环），`/readyz` 覆盖取连+建连+查询 1500ms 总截止时间，加至多 1 条控制 `LISTEN` 连接。
 
-## 3. P1-C：Elysia 原生 Bun.serve 与等价代理直通
+## 3. P1-C：HTTP 监听器安全边界核验与 Web 代理直通
 
-- [ ] 3.1 将 `apps/api/src/http/server.ts` 切换为 Elysia 原生 `Bun.serve` / `app.listen()`（支持 TLS、真实双端 peer 识别、SSE 请求级禁用 10s 默认空闲超时 `server.timeout(req, 0)`，并保持应用层认证/CSRF 优先于 128 KiB 原始 JSON 累计校验与统一 JSON envelope/`request_id`、`100-continue` 等价），移除 `apps/api/src/http/transport/` 手工 Node 转换壳，保留全部业务控制器与 `@elysia/eden` 类型契约。
-- [ ] 3.2 明确并落实 Web 端受支持转发拓扑：在不降级 `account-proxy.test.ts`、真实 `Origin`、多 `Set-Cookie`、`no-store`、OAuth 回调 `no-referrer`/受限跳转、SSE 断连取消传播及精确路由 `ALONG_LOCAL_MODEL_PROXY_TOKEN` 注入边界的前提下，消除常规 SSE 的 Node `ReadableStream` 二次拷贝。
+- [x] 3.1 核验 Bun 1.4 原生 `Bun.serve` 运行时能力边界（实测其在 `fetch` 前自动回复 `100 Continue` 且不暴露单连接 `localAddress`），决策保留 API 现行 `node:http`/`node:https` 生产监听器以守住 `Expect: 100-continue` 鉴权门禁、双端 loopback `modelConnection()`、128 KiB 401>413 与长静默 SSE 不断流合同，保留全部 Elysia 业务控制器与 `@elysia/eden` 类型契约。
+- [x] 3.2 精简 Web 端同源代理（`apps/web/src/app/api/[...path]/route.ts`）：在不降级 `account-proxy.test.ts`、`feishu-proxy.test.ts` 与 `conversation-run.test.ts` 保护的全部安全边界（真实 `Origin`、多 `Set-Cookie`、`no-store`、OAuth 回调 `no-referrer`/受限跳转、精确路由 `ALONG_LOCAL_MODEL_PROXY_TOKEN` 注入与各类 SSE 断连取消传播）的前提下，移除手工 `ReadableStream` 二次拷贝与冗余 `AbortController` 包装，直接透传 `upstream.body` 与 `req.signal`。
 
 ## 4. 专项验收、基准计量、变红测试与归档
 
 - [ ] 4.1 **流式聚合、恢复与性能基准（P1-A 专项 + D6/D8）**：在固定分片字节数与到达节奏的无工具/无暂停 200-delta 基准 Run 上，分别对比改前/改后 `run_checkpoints` 写入数、总 DB 事务数、SQL 往返次数、分片到达至客户端解析延迟（P50/P95/P99，消除旧 500ms 阶梯）及慢订阅内存占用；覆盖单短片段到达时间上限独立刷新（不依赖下一分片或 usage）、双进程远端提交终态且后续零事件、最后审批事件已读后独立事务批准挂起/安全点暂停、终态提交与订阅注册并发不丢事件、跨 attempt 与断线重连单一 `after_seq` 无重复拼接、订阅关闭句柄注销以及 4000 UTF-16 代理对边界（纳入并扩展 `harness-native.test.ts`、`conversations-sse.test.ts`、`run-ownership.test.ts`）。
 - [ ] 4.2 **私有披露与撤权串行化（P1-A 专项）**：在真实 PG16 与双进程场景下，覆盖主动延迟 `NOTIFY` 与控制连接断开时撤权先提交零新字节泄露、单次读取需求同步交接失败保留遮蔽、会话自然到期拦截、慢订阅与多订阅会话撤销私有来源时未交付终态持续遮蔽 `goal_result` 与历史（纳入并扩展 `account-memory-disclosure.test.ts`、`feishu-private-history.test.ts`）。
 - [ ] 4.3 **唤醒调度、控制通道与连接容量隔离（P1-B 专项 + D1/D7/D9/A3）**：同配置对比空载 60 秒后台 DB QPS 下降 ≥ 90%（附连接峰值与池等待时间）；验证 Run 终结提交与本进程槽位实际释放、超单批上限 16 积压与租约到期及时唤醒；验证取消事务成功提交后立即中断模型、取消事务提交前失败回滚绝不误中断、5s 孤儿扫描在 6–8s 内收尾、退出登录不误杀 `server-owned`；验证小连接预算 + 多活跃 Run + 并发取消 + 通知独立接收 + `/readyz` 竞争无接收死锁且 `/readyz` 在 1500ms 内类型化返回（`elapsed-cancel-followup.test.ts`、`pause-http.test.ts`、`tasks-cancel.test.ts`、`run-ownership.test.ts`）。
-- [ ] 4.4 **原生 HTTP、长静默 SSE 与 Web 代理边界（P1-C 专项 + D7/D8）**：通过实际生产 `Bun.serve` 明文与 TLS 监听器运行 `apps/api/test/http-body.test.ts` 与 `apps/api/test/http-server.test.ts`（含 `100-continue`、401 优先于 413、声明/分块 128 KiB 与中途断开）；验证 > 15s 静默期 SSE 不断流；验证 `apps/web/test/account-proxy.test.ts`、OAuth 回调、本地模型/连接器双端 loopback 凭据写入与真实浏览器登录/退出/SSE 断连取消。
+- [x] 4.4 **HTTP 监听器与 Web 代理边界（P1-C 专项 + D7/D8）**：验证生产明文/TLS 监听器继续通过 `apps/api/test/http-body.test.ts`、`apps/api/test/http-server.test.ts`（含 `100-continue` 门禁、401 优先于 413、声明/分块 128 KiB 与中途断开）与 `apps/api/test/model-provider-local-proxy.test.ts`；验证 `apps/web/test/account-proxy.test.ts`、`apps/web/test/feishu-proxy.test.ts` 与 `apps/web/test/conversation-run.test.ts`（覆盖上游流零二次包装直通、响应头到达前后与读取器取消关闭上游连接、多 `Set-Cookie`、`no-store`、OAuth 回调与精确路由令牌注入）。
 - [ ] 4.5 `bun run verify`、`bun run test:contracts`（D8）、相关真实 PG16 集成测试（含 D9）与真实 Web+API+PG 路径验收全部留证后，执行 `openspec archive optimize-stream-runtime-hotpath`，收口 PR 写 `Closes #309`。
