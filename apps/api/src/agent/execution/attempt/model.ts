@@ -328,12 +328,15 @@ export function createModelHandlers(environment: AttemptEnvironment) {
           : undefined;
       // Establish the model reservation under the same attempt → Run
       // locks used by pause registration, before invoking the transport.
+      // Preserve per-chunk transfer/revocation boundaries for legacy Feishu Docx runs
+      // by disabling cross-chunk coalescing (`windowMs: 0`) while still enforcing safe splitting.
       attemptState.modelStream = {
         ref: modelRef!,
         batcher: new ModelDeltaBatcher(
           transport
             .model({ ...effective, type: 'model' }, permittedTools, modelSignal, authorizeDispatch)
             [Symbol.asyncIterator](),
+          context.feishuDocx ? { windowMs: 0 } : undefined,
         ),
         pendingDelta: null,
         pulling: false,

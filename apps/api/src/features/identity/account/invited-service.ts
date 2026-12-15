@@ -1,7 +1,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { notifyAuthRevoked } from '../../../db/signal-hub.js';
-import { discardAfterCommit, flushAfterCommit } from '../../../db/transaction.js';
+import { commitTransaction, discardAfterCommit } from '../../../db/transaction.js';
 import { z } from 'zod';
 import {
   authContactRequestSchema,
@@ -243,8 +243,7 @@ export function createInvitedAccountService(
       client = await pool.connect();
       await client.query('BEGIN');
       const result = await work(client);
-      await client.query('COMMIT');
-      flushAfterCommit(client);
+      await commitTransaction(client);
       return result;
     } catch (error) {
       if (client) {

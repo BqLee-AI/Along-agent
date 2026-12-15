@@ -2,7 +2,12 @@ import type { Pool } from 'pg';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { withTransaction } from '../../../db/transaction.js';
 import { forbidden } from '../../../platform/errors.js';
-import { isActiveOwner, lockViewerAccess, type ViewerAuthKind } from '../../identity/public.js';
+import {
+  isActiveOwner,
+  lockViewerAccess,
+  readViewerAccess,
+  type ViewerAuthKind,
+} from '../../identity/public.js';
 import {
   evaluateLockedPrivateDisclosure,
   hasPendingAccountMemoryDisclosures,
@@ -67,6 +72,15 @@ export async function writeAuthorizedBatch(
     }
 
     if (deliverable.length === 0) return true;
+    // Re-check session natural expiry against PG clock_timestamp() right before synchronous
+    // handoff; waiting on FOR UPDATE OF p or source checks does not freeze wall clock time.
+    if (
+      sessionId &&
+      !extensionTokenId &&
+      !(await readViewerAccess(client, ownerId, sessionId, extensionTokenId, authKind))
+    ) {
+      throw forbidden('session authorization expired');
+    }
     const open = await writeBatch(deliverable);
     // Release private disclosure markers strictly for events whose synchronous handoff succeeded.
     if (open && toRelease.length > 0) {

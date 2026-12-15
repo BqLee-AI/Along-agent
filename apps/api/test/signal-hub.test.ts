@@ -1,7 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import type { Pool, PoolClient } from 'pg';
 import { SignalHub } from '../src/db/signal-hub.js';
-import { discardAfterCommit, flushAfterCommit, onAfterCommit } from '../src/db/transaction.js';
+import {
+  commitTransaction,
+  discardAfterCommit,
+  flushAfterCommit,
+  onAfterCommit,
+} from '../src/db/transaction.js';
 
 function fakePool(): Pool {
   return {
@@ -86,7 +91,42 @@ describe('SignalHub and transaction after-commit hooks', () => {
     }
   });
 
-  test('after-commit hooks fire strictly on flushAfterCommit and never on discardAfterCommit', () => {
+  test('normalizes UUID casing across subscribe and dispatch and wakes parked subscribers on disconnect', async () => {
+    const hub = new SignalHub(fakePool(), { isolateLocalBus: true });
+    const runSub = hub.subscribeRun('AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE');
+    let revoked = 0;
+    const unsubRevoke = hub.subscribeViewerRevocation(
+      {
+        ownerId: '11111111-2222-3333-4444-555555555555',
+        sessionId: 'AAAAAAAA-1111-2222-3333-444444444444',
+      },
+      () => revoked++,
+    );
+    const controller = new AbortController();
+    try {
+      hub.dispatch({ k: 'run', id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' });
+      expect(await runSub.wait(controller.signal, 5_000)).toBe('woken');
+
+      hub.dispatch({
+        k: 'revoke',
+        owner: '11111111-2222-3333-4444-555555555555',
+        session: 'aaaaaaaa-1111-2222-3333-444444444444',
+      });
+      expect(revoked).toBe(1);
+
+      // Parked 30s waiter must wake immediately when LISTEN drops so it switches to 2s fallback.
+      const parked = runSub.wait(controller.signal, 30_000);
+      hub.simulateDisconnect();
+      expect(await parked).toBe('woken');
+    } finally {
+      unsubRevoke();
+      runSub.close();
+      expect(hub.activeListenerCount).toBe(0);
+      await hub.close();
+    }
+  });
+
+  test('after-commit hooks fire strictly on actual COMMIT and discard when PG returns ROLLBACK', async () => {
     const client = {} as PoolClient;
     let calls = 0;
     onAfterCommit(client, () => {
@@ -104,5 +144,19 @@ describe('SignalHub and transaction after-commit hooks', () => {
     // Second flush is a no-op.
     flushAfterCommit(client);
     expect(calls).toBe(1);
+
+    // Simulated PostgreSQL aborted transaction where COMMIT resolves with command='ROLLBACK'.
+    const abortedClient = {
+      query: async () => ({ command: 'ROLLBACK', rows: [] }),
+    } as unknown as PoolClient;
+    let abortedCalls = 0;
+    onAfterCommit(abortedClient, () => {
+      abortedCalls++;
+    });
+    await expect(commitTransaction(abortedClient)).rejects.toThrow('aborted before commit');
+    expect(abortedCalls).toBe(0);
+    // Confirm hooks were discarded, not left dangling.
+    flushAfterCommit(abortedClient);
+    expect(abortedCalls).toBe(0);
   });
 });

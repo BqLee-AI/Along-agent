@@ -18,27 +18,68 @@ export interface DeltaBatchOptions {
 }
 
 /**
+ * Split a string into chunks respecting BOTH UTF-8 byte budget and UTF-16 code unit
+ * budget without ever bisecting a UTF-16 surrogate pair (design/09 §8).
+ */
+export function splitSafeDeltaChunks(
+  text: string,
+  maxUtf8Bytes = DEFAULT_DELTA_BATCH_MAX_BYTES,
+  maxUtf16Units = MAX_DELTA_UTF16_UNITS,
+): string[] {
+  if (text.length === 0) return [];
+  // Floor at 4 UTF-8 bytes / 2 UTF-16 units so a single 4-byte Unicode scalar always fits.
+  const effectiveMaxUnits = Math.max(2, Math.min(maxUtf16Units, MAX_DELTA_UTF16_UNITS));
+  const effectiveMaxBytes = Math.max(4, maxUtf8Bytes);
+  if (text.length <= effectiveMaxUnits && Buffer.byteLength(text, 'utf8') <= effectiveMaxBytes) {
+    return [text];
+  }
+
+  const chunks: string[] = [];
+  let start = 0;
+  let chunkBytes = 0;
+  let i = 0;
+  while (i < text.length) {
+    const code = text.charCodeAt(i);
+    let stepUnits = 1;
+    let stepBytes = 1;
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const low = text.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        stepUnits = 2;
+        stepBytes = 4;
+      } else {
+        stepBytes = 3;
+      }
+    } else if (code <= 0x7f) {
+      stepBytes = 1;
+    } else if (code <= 0x7ff) {
+      stepBytes = 2;
+    } else {
+      stepBytes = 3;
+    }
+
+    const currentUnits = i - start;
+    if (
+      currentUnits > 0 &&
+      (currentUnits + stepUnits > effectiveMaxUnits || chunkBytes + stepBytes > effectiveMaxBytes)
+    ) {
+      chunks.push(text.slice(start, i));
+      start = i;
+      chunkBytes = 0;
+    }
+    i += stepUnits;
+    chunkBytes += stepBytes;
+  }
+  if (start < text.length) chunks.push(text.slice(start));
+  return chunks;
+}
+
+/**
  * Split a string into chunks of at most `maxUnits` UTF-16 code units without
  * ever bisecting a UTF-16 surrogate pair (design/09 §8).
  */
 export function splitSafeUtf16Chunks(text: string, maxUnits = MAX_DELTA_UTF16_UNITS): string[] {
-  if (text.length <= maxUnits) return [text];
-  const chunks: string[] = [];
-  let offset = 0;
-  while (offset < text.length) {
-    let end = Math.min(offset + maxUnits, text.length);
-    if (end < text.length && end > offset) {
-      const lastUnit = text.charCodeAt(end - 1);
-      const nextUnit = text.charCodeAt(end);
-      // Avoid splitting a high surrogate (0xD800..0xDBFF) from its low surrogate (0xDC00..0xDFFF).
-      if (lastUnit >= 0xd800 && lastUnit <= 0xdbff && nextUnit >= 0xdc00 && nextUnit <= 0xdfff) {
-        if (end - 1 > offset) end -= 1;
-      }
-    }
-    chunks.push(text.slice(offset, end));
-    offset = end;
-  }
-  return chunks;
+  return splitSafeDeltaChunks(text, Number.MAX_SAFE_INTEGER, maxUnits);
 }
 
 function parseBatchEnvInt(name: string, fallback: number, min: number, max: number): number {
@@ -64,13 +105,15 @@ export class ModelDeltaBatcher {
   ) {
     this.windowMs =
       options.windowMs ??
-      parseBatchEnvInt('ALONG_DELTA_BATCH_WINDOW_MS', DEFAULT_DELTA_BATCH_WINDOW_MS, 1, 5_000);
-    this.maxUtf8Bytes =
+      parseBatchEnvInt('ALONG_DELTA_BATCH_WINDOW_MS', DEFAULT_DELTA_BATCH_WINDOW_MS, 0, 5_000);
+    this.maxUtf8Bytes = Math.max(
+      4,
       options.maxUtf8Bytes ??
-      parseBatchEnvInt('ALONG_DELTA_BATCH_MAX_BYTES', DEFAULT_DELTA_BATCH_MAX_BYTES, 1, 16_384);
-    this.maxUtf16Units = Math.min(
-      options.maxUtf16Units ?? MAX_DELTA_UTF16_UNITS,
-      MAX_DELTA_UTF16_UNITS,
+        parseBatchEnvInt('ALONG_DELTA_BATCH_MAX_BYTES', DEFAULT_DELTA_BATCH_MAX_BYTES, 4, 16_384),
+    );
+    this.maxUtf16Units = Math.max(
+      2,
+      Math.min(options.maxUtf16Units ?? MAX_DELTA_UTF16_UNITS, MAX_DELTA_UTF16_UNITS),
     );
   }
 
@@ -93,15 +136,17 @@ export class ModelDeltaBatcher {
   }
 
   private enqueueDeltaText(text: string): void {
-    for (const chunk of splitSafeUtf16Chunks(text, this.maxUtf16Units)) {
+    for (const chunk of splitSafeDeltaChunks(text, this.maxUtf8Bytes, this.maxUtf16Units)) {
       this.pendingDeltas.push(chunk);
     }
   }
 
   private canFit(currentText: string, currentBytes: number, addition: string): boolean {
-    if (currentText.length === 0) return true;
-    if (currentText.length + addition.length > this.maxUtf16Units) return false;
     const addBytes = Buffer.byteLength(addition, 'utf8');
+    if (currentText.length === 0) {
+      return addition.length <= this.maxUtf16Units && addBytes <= this.maxUtf8Bytes;
+    }
+    if (currentText.length + addition.length > this.maxUtf16Units) return false;
     return currentBytes + addBytes <= this.maxUtf8Bytes;
   }
 
@@ -119,7 +164,11 @@ export class ModelDeltaBatcher {
       this.pendingDeltas.shift();
       accumulated += head;
       accumulatedBytes += Buffer.byteLength(head, 'utf8');
-      if (accumulatedBytes >= this.maxUtf8Bytes || accumulated.length >= this.maxUtf16Units) {
+      if (
+        this.windowMs <= 0 ||
+        accumulatedBytes >= this.maxUtf8Bytes ||
+        accumulated.length >= this.maxUtf16Units
+      ) {
         return { type: 'delta', delta: accumulated };
       }
     }
@@ -143,6 +192,7 @@ export class ModelDeltaBatcher {
       accumulated = head;
       accumulatedBytes = Buffer.byteLength(head, 'utf8');
       if (
+        this.windowMs <= 0 ||
         this.pendingDeltas.length > 0 ||
         accumulatedBytes >= this.maxUtf8Bytes ||
         accumulated.length >= this.maxUtf16Units
@@ -156,6 +206,7 @@ export class ModelDeltaBatcher {
     // flushes as soon as `windowMs` expires without waiting for another chunk or usage.
     const deadline = Date.now() + this.windowMs;
     while (
+      this.windowMs > 0 &&
       accumulatedBytes < this.maxUtf8Bytes &&
       accumulated.length < this.maxUtf16Units &&
       !signal.aborted
@@ -178,7 +229,7 @@ export class ModelDeltaBatcher {
         break;
       }
 
-      const pieces = splitSafeUtf16Chunks(step.delta, this.maxUtf16Units);
+      const pieces = splitSafeDeltaChunks(step.delta, this.maxUtf8Bytes, this.maxUtf16Units);
       let overflow = false;
       for (let i = 0; i < pieces.length; i++) {
         const piece = pieces[i]!;

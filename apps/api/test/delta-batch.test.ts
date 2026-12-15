@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { HarnessModelStep } from '@along/contracts';
 import {
   ModelDeltaBatcher,
+  splitSafeDeltaChunks,
   splitSafeUtf16Chunks,
 } from '../src/agent/execution/attempt/delta-batch.js';
 
@@ -27,6 +28,60 @@ describe('ModelDeltaBatcher and UTF-16 safe splitting', () => {
     expect(chunks[0]!.length).toBe(3999);
     expect(chunks[1]!.startsWith(emoji)).toBe(true);
     expect(chunks.join('')).toBe(text);
+  });
+
+  test('enforces both UTF-8 byte budget and UTF-16 unit budget on single oversized legal chunks', async () => {
+    const cases = [
+      { name: '4000 ASCII chars', input: 'a'.repeat(4000) },
+      { name: '4000 CJK chars (12 KiB UTF-8)', input: '中'.repeat(4000) },
+      { name: '1000 4-byte emoji (4000 bytes, 2000 UTF-16 units)', input: '😀'.repeat(1000) },
+    ];
+    for (const { input } of cases) {
+      // Direct splitter check
+      const direct = splitSafeDeltaChunks(input, 2048, 4000);
+      expect(direct.join('')).toBe(input);
+      for (const piece of direct) {
+        expect(Buffer.byteLength(piece, 'utf8')).toBeLessThanOrEqual(2048);
+        expect(piece.length).toBeLessThanOrEqual(4000);
+      }
+
+      // Through ModelDeltaBatcher
+      async function* stream(): AsyncGenerator<HarnessModelStep, void, unknown> {
+        yield { type: 'delta', delta: input };
+        yield completeStep(input);
+      }
+      const batcher = new ModelDeltaBatcher(stream(), { windowMs: 50, maxUtf8Bytes: 2048 });
+      const controller = new AbortController();
+      const out: string[] = [];
+      for (;;) {
+        const step = await batcher.next(controller.signal);
+        if (step.type === 'delta') {
+          expect(Buffer.byteLength(step.delta, 'utf8')).toBeLessThanOrEqual(2048);
+          expect(step.delta.length).toBeLessThanOrEqual(4000);
+          out.push(step.delta);
+        } else {
+          expect(step.type).toBe('complete');
+          break;
+        }
+      }
+      expect(out.join('')).toBe(input);
+      expect(out.length).toBeGreaterThanOrEqual(2);
+      await batcher.close();
+    }
+  });
+
+  test('windowMs=0 preserves exact per-chunk boundaries without coalescing adjacent deltas', async () => {
+    async function* stream(): AsyncGenerator<HarnessModelStep, void, unknown> {
+      yield { type: 'delta', delta: 'first ' };
+      yield { type: 'delta', delta: 'second' };
+      yield completeStep('first second');
+    }
+    const batcher = new ModelDeltaBatcher(stream(), { windowMs: 0, maxUtf8Bytes: 2048 });
+    const controller = new AbortController();
+    expect(await batcher.next(controller.signal)).toEqual({ type: 'delta', delta: 'first ' });
+    expect(await batcher.next(controller.signal)).toEqual({ type: 'delta', delta: 'second' });
+    expect((await batcher.next(controller.signal)).type).toBe('complete');
+    await batcher.close();
   });
 
   test('flushes a single short delta independently when windowMs elapses without waiting for next chunk', async () => {

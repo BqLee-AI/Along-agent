@@ -76,6 +76,10 @@ class LocalSignalBus {
 const processLocalBus = new LocalSignalBus();
 const poolHubs = new WeakMap<Pool, SignalHub>();
 
+function normalizeId(value: string): string {
+  return value.trim().toLowerCase();
+}
+
 function parseSignal(raw: string | undefined): SignalMessage | null {
   if (!raw) return null;
   try {
@@ -83,15 +87,17 @@ function parseSignal(raw: string | undefined): SignalMessage | null {
     if (!parsed || typeof parsed !== 'object') return null;
     const msg = parsed as Record<string, unknown>;
     if ((msg.k === 'run' || msg.k === 'cancel') && typeof msg.id === 'string') {
-      return { k: msg.k, id: msg.id };
+      return { k: msg.k, id: normalizeId(msg.id) };
     }
     if (msg.k === 'revoke' && typeof msg.owner === 'string') {
       return {
         k: 'revoke',
-        owner: msg.owner,
-        ...(typeof msg.session === 'string' ? { session: msg.session } : {}),
-        ...(typeof msg.keepSession === 'string' ? { keepSession: msg.keepSession } : {}),
-        ...(typeof msg.token === 'string' ? { token: msg.token } : {}),
+        owner: normalizeId(msg.owner),
+        ...(typeof msg.session === 'string' ? { session: normalizeId(msg.session) } : {}),
+        ...(typeof msg.keepSession === 'string'
+          ? { keepSession: normalizeId(msg.keepSession) }
+          : {}),
+        ...(typeof msg.token === 'string' ? { token: normalizeId(msg.token) } : {}),
         ...(msg.allTokens === true ? { allTokens: true } : {}),
       };
     }
@@ -99,6 +105,30 @@ function parseSignal(raw: string | undefined): SignalMessage | null {
     return null;
   }
   return null;
+}
+
+function normalizeMessage(message: SignalMessage): SignalMessage {
+  if (message.k === 'run' || message.k === 'cancel') {
+    return { k: message.k, id: normalizeId(message.id) };
+  }
+  return {
+    k: 'revoke',
+    owner: normalizeId(message.owner),
+    ...(message.session ? { session: normalizeId(message.session) } : {}),
+    ...(message.keepSession ? { keepSession: normalizeId(message.keepSession) } : {}),
+    ...(message.token ? { token: normalizeId(message.token) } : {}),
+    ...(message.allTokens ? { allTokens: true } : {}),
+  };
+}
+
+function normalizeTarget(target: ViewerTarget): ViewerTarget {
+  return {
+    ownerId: normalizeId(target.ownerId),
+    sessionId: target.sessionId ? normalizeId(target.sessionId) : target.sessionId,
+    extensionTokenId: target.extensionTokenId
+      ? normalizeId(target.extensionTokenId)
+      : target.extensionTokenId,
+  };
 }
 
 function revocationMatches(
@@ -179,6 +209,8 @@ export class SignalHub {
       active.removeAllListeners();
       void active.end().catch(() => undefined);
     }
+    // Wake already-waiting subscribers so they switch from 30s to disconnected fallback immediately.
+    this.wakeAllRuns();
     if (!this.closed && this.activeListenerCount > 0) {
       this.scheduleReconnect();
     }
@@ -188,11 +220,12 @@ export class SignalHub {
   async ensureConnected(): Promise<boolean> {
     if (this.closed) return false;
     if (this.connected) return true;
-    await this.startListening();
+    await this.startListening(true);
     return this.connected;
   }
 
   subscribeRun(runId: string): WakeSubscription {
+    const key = normalizeId(runId);
     let dirty = false;
     let disposed = false;
     let resolveWait: ((result: 'woken' | 'timeout' | 'aborted') => void) | null = null;
@@ -211,10 +244,10 @@ export class SignalHub {
       },
     };
 
-    let set = this.runListeners.get(runId);
+    let set = this.runListeners.get(key);
     if (!set) {
       set = new Set();
-      this.runListeners.set(runId, set);
+      this.runListeners.set(key, set);
     }
     set.add(listener);
     this.onListenerAdded();
@@ -251,10 +284,10 @@ export class SignalHub {
           resolveWait = null;
           resolve('aborted');
         }
-        const bucket = this.runListeners.get(runId);
+        const bucket = this.runListeners.get(key);
         if (bucket) {
           bucket.delete(listener);
-          if (bucket.size === 0) this.runListeners.delete(runId);
+          if (bucket.size === 0) this.runListeners.delete(key);
         }
         this.onListenerRemoved();
       },
@@ -262,44 +295,47 @@ export class SignalHub {
   }
 
   subscribeRunCancel(runId: string, onCancel: () => void): () => void {
-    let set = this.cancelListeners.get(runId);
+    const key = normalizeId(runId);
+    let set = this.cancelListeners.get(key);
     if (!set) {
       set = new Set();
-      this.cancelListeners.set(runId, set);
+      this.cancelListeners.set(key, set);
     }
     set.add(onCancel);
     this.onListenerAdded();
     return () => {
-      const bucket = this.cancelListeners.get(runId);
+      const bucket = this.cancelListeners.get(key);
       if (bucket) {
         bucket.delete(onCancel);
-        if (bucket.size === 0) this.cancelListeners.delete(runId);
+        if (bucket.size === 0) this.cancelListeners.delete(key);
       }
       this.onListenerRemoved();
     };
   }
 
   subscribeViewerRevocation(target: ViewerTarget, onRevoke: () => void): () => void {
-    const entry: RevokeListener = { target, onRevoke };
-    let set = this.revokeListeners.get(target.ownerId);
+    const normalized = normalizeTarget(target);
+    const entry: RevokeListener = { target: normalized, onRevoke };
+    let set = this.revokeListeners.get(normalized.ownerId);
     if (!set) {
       set = new Set();
-      this.revokeListeners.set(target.ownerId, set);
+      this.revokeListeners.set(normalized.ownerId, set);
     }
     set.add(entry);
     this.onListenerAdded();
     return () => {
-      const bucket = this.revokeListeners.get(target.ownerId);
+      const bucket = this.revokeListeners.get(normalized.ownerId);
       if (bucket) {
         bucket.delete(entry);
-        if (bucket.size === 0) this.revokeListeners.delete(target.ownerId);
+        if (bucket.size === 0) this.revokeListeners.delete(normalized.ownerId);
       }
       this.onListenerRemoved();
     };
   }
 
-  dispatch(message: SignalMessage): void {
+  dispatch(rawMessage: SignalMessage): void {
     if (this.closed) return;
+    const message = normalizeMessage(rawMessage);
     if (message.k === 'run') {
       const listeners = this.runListeners.get(message.id);
       if (listeners) for (const listener of [...listeners]) listener.wake();
@@ -322,11 +358,15 @@ export class SignalHub {
     }
   }
 
-  /** Wake every active subscriber after a LISTEN reconnect so missed signals are reconciled. */
-  private wakeAllOnReconnect(): void {
+  private wakeAllRuns(): void {
     for (const listeners of this.runListeners.values()) {
       for (const listener of [...listeners]) listener.wake();
     }
+  }
+
+  /** Wake every active subscriber when LISTEN becomes ready (initial connect or reconnect). */
+  private wakeAllSubscribers(): void {
+    this.wakeAllRuns();
     for (const listeners of this.revokeListeners.values()) {
       for (const entry of [...listeners]) entry.onRevoke();
     }
@@ -358,7 +398,7 @@ export class SignalHub {
     this.idleTimer.unref?.();
   }
 
-  private async startListening(): Promise<void> {
+  private async startListening(allowIdle = false): Promise<void> {
     if (this.closed || this.connected) return;
     if (this.connecting) return this.connecting;
     const task = (async () => {
@@ -395,6 +435,9 @@ export class SignalHub {
         this.connected = false;
         client.removeAllListeners();
         void client.end().catch(() => undefined);
+        // Immediately wake subscribers already waiting on the 30s connected fallback
+        // so they recheck PostgreSQL and switch to the 2s disconnected fallback.
+        this.wakeAllRuns();
         if (!this.closed && this.activeListenerCount > 0) this.scheduleReconnect();
       };
       client.on('notification', onNotification);
@@ -403,7 +446,7 @@ export class SignalHub {
       try {
         await client.connect();
         await client.query(`LISTEN ${SIGNAL_CHANNEL}`);
-        if (this.closed || this.activeListenerCount === 0) {
+        if (this.closed || (!allowIdle && this.activeListenerCount === 0)) {
           client.removeAllListeners();
           await client.end().catch(() => undefined);
           return;
@@ -412,11 +455,13 @@ export class SignalHub {
         const stream = (client as unknown as { connection?: { stream?: { unref?: () => void } } })
           .connection?.stream;
         stream?.unref?.();
-        const wasReconnect = this.reconnectAttempt > 0;
         this.client = client;
         this.connected = true;
         this.reconnectAttempt = 0;
-        if (wasReconnect) this.wakeAllOnReconnect();
+        // Reconcile on EVERY LISTEN establishment (both initial connect and reconnect)
+        // so commits racing before LISTEN became active are never stuck until 30s fallback.
+        this.wakeAllSubscribers();
+        if (this.activeListenerCount === 0) this.onListenerRemoved();
       } catch {
         client.removeAllListeners();
         await client.end().catch(() => undefined);
@@ -492,7 +537,11 @@ export async function closeSignalHub(pool: Pool | null | undefined): Promise<voi
   await hub.close();
 }
 
-async function emitTransactionalSignal(client: PoolClient, message: SignalMessage): Promise<void> {
+async function emitTransactionalSignal(
+  client: PoolClient,
+  rawMessage: SignalMessage,
+): Promise<void> {
+  const message = normalizeMessage(rawMessage);
   await client.query('SELECT pg_notify($1, $2)', [SIGNAL_CHANNEL, JSON.stringify(message)]);
   // Local wakeup fires only after COMMIT succeeds (never on ROLLBACK).
   onAfterCommit(client, () => processLocalBus.emit(message));

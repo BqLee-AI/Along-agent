@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { discardAfterCommit, flushAfterCommit, withTransaction } from '../../../db/transaction.js';
+import { commitTransaction, discardAfterCommit, withTransaction } from '../../../db/transaction.js';
 import { ApplicationError, stateConflict } from '../../../platform/errors.js';
 
 export const activeExecutions = new Map<string, AbortController>();
@@ -118,13 +118,12 @@ export class RunOwnership {
         throw stateConflict('Run ownership lost');
       }
       try {
-        await this.client.query('COMMIT');
+        await commitTransaction(this.client);
       } catch (error) {
         discardAfterCommit(this.client);
         this.lose();
         throw error;
       }
-      flushAfterCommit(this.client);
       return value;
     } finally {
       resolve();

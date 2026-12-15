@@ -206,6 +206,7 @@ export async function produceRunEvents(
   const runSub = hub.subscribeRun(runId);
 
   let needsAuthRecheck = false;
+  let wakeReady: (() => void) | null = null;
   const unsubRevoke = hub.subscribeViewerRevocation(
     {
       ownerId: actor.ownerId,
@@ -215,6 +216,9 @@ export async function produceRunEvents(
     () => {
       needsAuthRecheck = true;
       runSub.wake();
+      const wake = wakeReady;
+      wakeReady = null;
+      wake?.();
     },
   );
 
@@ -241,6 +245,43 @@ export async function produceRunEvents(
     });
   }
 
+  // Wait for client pull demand while still reacting immediately to revocation signals,
+  // so a slow consumer parked on `sink.ready()` disconnects and unregisters without delay.
+  let pendingReady: Promise<boolean> | null = null;
+  async function waitUntilReadyOrRevoked(): Promise<boolean> {
+    while (!sink.signal.aborted) {
+      if (needsAuthRecheck) {
+        needsAuthRecheck = false;
+        await assertViewerStillAuthorized();
+      }
+      if (!pendingReady) pendingReady = sink.ready();
+      const revokeInterrupt = new Promise<'revoke'>((resolve) => {
+        if (needsAuthRecheck) {
+          resolve('revoke');
+          return;
+        }
+        wakeReady = () => resolve('revoke');
+      });
+      const outcome = await Promise.race([
+        pendingReady.then((open) => ({ kind: 'ready' as const, open })),
+        revokeInterrupt.then(() => ({ kind: 'revoke' as const })),
+      ]);
+      wakeReady = null;
+      if (outcome.kind === 'ready') {
+        pendingReady = null;
+        if (!outcome.open) return false;
+        if (needsAuthRecheck) {
+          needsAuthRecheck = false;
+          await assertViewerStillAuthorized();
+        }
+        return true;
+      }
+      needsAuthRecheck = false;
+      await assertViewerStillAuthorized();
+    }
+    return false;
+  }
+
   try {
     let finalDrain = false;
     while (!sink.signal.aborted) {
@@ -255,7 +296,7 @@ export async function produceRunEvents(
 
       const batches = sink.writeBatch ? sliceDeliveryBatches(events) : events.map((e) => [e]);
       for (const batch of batches) {
-        if (!(await sink.ready())) return;
+        if (!(await waitUntilReadyOrRevoked())) return;
         const delivered = await writeAuthorizedBatch(
           pool,
           actor.ownerId,

@@ -1,16 +1,19 @@
 // Issue #309 P1-A integration tests:
-// - 200-delta bounded batch benchmark (checkpoint writes, latency, exact history fidelity)
-// - Cross-process PG NOTIFY wakeup for terminal commit and standalone suspend without new deltas
-// - Delayed NOTIFY / disconnected LISTEN revocation serialization (zero post-revocation disclosure)
-// - Failed synchronous handoff preserves feishu_pending_disclosures masking
+// - 200-delta bounded batch benchmark (checkpoint writes, cross-process PG NOTIFY wakeup, history fidelity)
+// - Standalone approval suspend without new deltas wakes cross-process subscriber promptly
+// - Real account_memory failed handoff preserves private masking & delayed NOTIFY blocks post-revocation disclosure
+// - Slow consumer parked on sink.ready() disconnects immediately on revocation & aborted PG COMMIT discards hooks
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import type { HarnessSnapshot } from '@along/contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
+import { getRunView } from '../../src/agent/run/public.js';
+import * as gateway from '../../src/agent/tools/gateway.js';
 import { SignalHub, notifyAuthRevoked } from '../../src/db/signal-hub.js';
-import { withTransaction } from '../../src/db/transaction.js';
+import { onAfterCommit, withTransaction } from '../../src/db/transaction.js';
 import {
   conversationMemorySources,
   createContextPolicy,
@@ -22,7 +25,7 @@ import { stagePrivateDisclosure } from '../../src/features/conversations/run/pri
 import { appendEvent } from '../../src/features/conversations/run/run-state.js';
 import { writeAuthorizedBatch } from '../../src/features/conversations/run/stream-authorization.js';
 import { subscribeRun } from '../../src/features/conversations/run-event-response.js';
-import { createMemoryService } from '../../src/features/memory/public.js';
+import { createMemoryService, hasAccountMemoryForRun } from '../../src/features/memory/public.js';
 import {
   addModel,
   createProvider,
@@ -32,6 +35,7 @@ import {
 } from '../../src/features/model-providers/public.js';
 import { loadTimeContext } from '../../src/features/time/public.js';
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
+import { configureTestModel } from '../helpers/model-selection.js';
 import {
   createIntegrationDatabase,
   databaseUrl,
@@ -149,6 +153,7 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
           modelTransport,
         };
 
+        expect(await subscriberHub.ensureConnected()).toBe(true);
         const started = await startConversationRun(
           deps,
           ownerId,
@@ -163,7 +168,6 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
           sessionId,
         );
         expect('serverOwned' in started && started.serverOwned).toBe(true);
-        await subscriberHub.ensureConnected();
 
         const res = await subscribeRun(
           deps,
@@ -186,8 +190,8 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
 
         const deltaRows = await db.pool.query<{ count: string }>(
           `SELECT count(*)::text AS count FROM run_checkpoints c
-         JOIN run_attempts a ON a.id=c.attempt_id
-         WHERE a.run_id=$1 AND c.kind='message.delta'`,
+           JOIN run_attempts a ON a.id=c.attempt_id
+           WHERE a.run_id=$1 AND c.kind='message.delta'`,
           [started.runId],
         );
         const deltaWriteCount = Number(deltaRows.rows[0]!.count);
@@ -213,78 +217,147 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
       try {
         const { userId: ownerId, sessionId } = await seedAdmittedSession(db.pool);
         const actor = { ownerId, sessionId, displayName: 'Suspend', timezoneId: 'Asia/Shanghai' };
+        await configureTestModel(db.pool, ownerId, 'suspend-notify-model');
         const conversationId = await createFixtureConversation(db.pool, ownerId);
-        const runId = randomUUID();
-        const attemptId = randomUUID();
-        const checkpointId = randomUUID();
-        const invocationId = randomUUID();
-        const approvalId = randomUUID();
 
+        const deps = {
+          pool: db.pool,
+          timeContext,
+          harness: {
+            maxIterations: 8,
+            maxTokens: 8_000,
+            contextPolicy: createContextPolicy({
+              model: 'suspend-notify-model',
+              completionCap: 512,
+            }),
+          },
+        };
+        const started = await startConversationRun(
+          deps,
+          ownerId,
+          randomUUID(),
+          {
+            conversation_id: conversationId,
+            execution: 'harness',
+            raw_text: '2027-11-02 09:20 提醒我喝水',
+            confirmed_timezone: 'Asia/Shanghai',
+            idempotency_key: randomUUID(),
+          },
+          null,
+        );
+        if (!started.context?.userMessageId) throw new Error('fixture context missing');
+        const context = { ...started.context, userMessageId: started.context.userMessageId };
+        const toolArgs = {
+          raw_time_text: context.inputText,
+          timezone_hint: 'Asia/Shanghai',
+          note: '喝水',
+          occurrence: 'once',
+        };
+        const reserved = await gateway.reserveToolInvocation(db.pool, context, {
+          callKey: 'harness/1',
+          toolId: 'propose_task',
+          args: toolArgs,
+        });
+        const outcome = await gateway.invokeTool(db.pool, context, {
+          invocationId: reserved.invocationId,
+          toolId: 'propose_task',
+          args: toolArgs,
+        });
+        expect(outcome.status).toBe('ok');
+        if (
+          outcome.status !== 'ok' ||
+          !('approval' in outcome.result) ||
+          !('approvalId' in outcome.result.approval)
+        ) {
+          throw new Error('expected approval outcome from propose_task');
+        }
+        const approvalId = outcome.result.approval.approvalId;
+
+        const checkpointId = randomUUID();
+        const snapshot: HarnessSnapshot = {
+          version: 2,
+          message_refs: [context.userMessageId],
+          tool_refs: [reserved.invocationId],
+          next_call_no: 2,
+          usage: { iterations: 1, tokens: null },
+          waiting: { invocation_id: reserved.invocationId, approval_id: approvalId },
+        };
         await withTransaction(db.pool, async (client) => {
-          const inputMessageId = await insertMessage(client, {
-            ownerId,
-            conversationId,
-            role: 'user',
-            content: 'hi',
-            requestId: randomUUID(),
-          });
-          await client.query(
-            `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,status,
-             budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id)
-           VALUES($1,$2,$3,'rev-1','chat','running',8,4096,'harness','[]'::jsonb,
-             '{"execution_lifecycle":"server-owned"}'::jsonb,$4)`,
-            [runId, ownerId, conversationId, inputMessageId],
-          );
-          await client.query(
-            `INSERT INTO run_attempts(id,owner_id,run_id,attempt_no,status) VALUES($1,$2,$3,1,'running')`,
-            [attemptId, ownerId, runId],
-          );
           await appendEvent(
             client,
-            { ownerId, conversationId, runId, attemptId, requestId: randomUUID() },
+            {
+              ownerId,
+              conversationId,
+              runId: context.runId,
+              attemptId: context.attemptId,
+              requestId: randomUUID(),
+            },
             'thread.started',
             {
               conversation_id: conversationId,
-              run_id: runId,
+              run_id: context.runId,
               stream_protocol_version: 'v1',
               ruleset_id: timeContext.ruleset_id,
               tzdb_version: timeContext.tzdb_version,
             },
           );
+          await client.query(
+            `INSERT INTO run_checkpoints(id,owner_id,attempt_id,seq,kind,payload,stream_protocol_version)
+             VALUES($1,$2,$3,(SELECT COALESCE(max(seq),0)::int+1 FROM run_checkpoints WHERE attempt_id=$3),
+               'harness_snapshot',$4::jsonb,'harness/v2')`,
+            [checkpointId, ownerId, context.attemptId, JSON.stringify(snapshot)],
+          );
         });
 
-        const deps = { pool: db.pool, timeContext };
-        await subscriberHub.ensureConnected();
+        expect(await subscriberHub.ensureConnected()).toBe(true);
         const res = await subscribeRun(
           deps,
           actor,
           conversationId,
-          runId,
+          context.runId,
           randomUUID(),
           null,
           undefined,
           { signalHub: subscriberHub },
         );
 
-        const startedAt = performance.now();
-        const reading = readSseEvents(res);
-        await delay(80);
+        const reader = res.body!.getReader();
+        const decoder = new TextDecoder();
+        const firstChunk = await reader.read();
+        expect(firstChunk.done).toBe(false);
+        expect(decoder.decode(firstChunk.value)).toContain('thread.started');
 
-        // Remote transaction suspends Run without appending any new message.delta.
+        // Subscriber has now read all visible events while Run is still `running`.
+        // Suspend in an independent remote transaction without appending any new visible event.
+        await delay(50);
+        const suspendAt = performance.now();
         await withTransaction(db.pool, async (client) => {
           await suspendRunWithinTransaction(
             client,
-            { ownerId, conversationId, runId, attemptId },
-            { checkpointId, invocationId, approvalId },
+            { ownerId, conversationId, runId: context.runId, attemptId: context.attemptId },
+            { checkpointId, invocationId: reserved.invocationId, approvalId },
           );
         });
 
-        const events = await reading;
-        const elapsed = performance.now() - startedAt;
-        expect(events.map((e) => e.type)).toEqual(['thread.started']);
-        // Must wake and close promptly via PG NOTIFY, not hang until 30s fallback.
+        const endChunk = await reader.read();
+        const elapsed = performance.now() - suspendAt;
+        expect(endChunk.done).toBe(true);
+        // Must wake and close promptly via PG NOTIFY, never stalling until the 30s fallback.
         expect(elapsed).toBeLessThan(3_000);
         expect(subscriberHub.activeListenerCount).toBe(0);
+
+        const finalView = await getRunView(
+          deps,
+          ownerId,
+          conversationId,
+          context.runId,
+          false,
+          sessionId,
+        );
+        expect(finalView).toMatchObject({
+          status: 'suspended_approval',
+          waiting: { invocation_id: reserved.invocationId, approval_id: approvalId },
+        });
       } finally {
         await subscriberHub.close();
       }
@@ -294,6 +367,7 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
       const delayedHub = new SignalHub(db.pool, { isolateLocalBus: true, notifyDelayMs: 5_000 });
       try {
         const { userId: ownerId, sessionId } = await seedAdmittedSession(db.pool);
+        const actor = { ownerId, sessionId, displayName: 'Memory', timezoneId: 'Asia/Shanghai' };
         const { id: providerId } = await createProvider(db.pool, ownerId, 'Memory model');
         await updateProvider(db.pool, ownerId, providerId, {
           base_url: 'https://controlled-mem.invalid/v1',
@@ -316,35 +390,28 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
         });
         await account.create(ownerId, randomUUID(), {
           category: 'preference',
-          title: '保密偏好',
-          scope: '保密偏好',
-          summary: '仅本人可见的演示偏好。',
+          title: '客户演示',
+          scope: '客户演示',
+          summary: '合成演示资料：用青绿色图表对照两个版本。',
         });
 
-        const runStarted = await startConversationRun(
-          {
-            pool: db.pool,
-            timeContext,
-            harness: {
-              maxIterations: 8,
-              maxTokens: 8_000,
-              contextPolicy: createContextPolicy({ model: model.model_id, completionCap: 512 }),
-            },
-            modelTransport: async () => ({
-              measure: measureSdkContext,
-              model: async function* () {
-                yield {
-                  type: 'complete' as const,
-                  reply: { message: { content: null, tool_calls: [] }, usage: { total_tokens: 1 } },
-                };
-              },
-            }),
+        const deps = {
+          pool: db.pool,
+          timeContext,
+          harness: {
+            maxIterations: 8,
+            maxTokens: 8_000,
+            contextPolicy: createContextPolicy({ model: model.model_id, completionCap: 512 }),
           },
+        };
+        // Exact advice phrasing triggers freezeAccountMemoryForRun on admission.
+        const runStarted = await startConversationRun(
+          deps,
           ownerId,
           randomUUID(),
           {
             conversation_id: conversationId,
-            raw_text: '保密偏好怎么演示？',
+            raw_text: '客户演示怎么开头？',
             execution: 'harness',
             authorization_revision: 'delegation/1',
           },
@@ -352,6 +419,11 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
           sessionId,
         );
         const runId = runStarted.runId;
+        const memoryFrozen = await withTransaction(db.pool, (client) =>
+          hasAccountMemoryForRun(client, { ownerId, runId }),
+        );
+        expect(memoryFrozen).toBe(true);
+
         const attemptRow = await db.pool.query<{ id: string }>(
           'SELECT id FROM run_attempts WHERE run_id=$1 ORDER BY attempt_no DESC LIMIT 1',
           [runId],
@@ -359,6 +431,18 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
         const attemptId = attemptRow.rows[0]!.id;
         let deltaEvent!: ThreadEvent;
         await withTransaction(db.pool, async (client) => {
+          await appendEvent(
+            client,
+            { ownerId, conversationId, runId, attemptId, requestId: randomUUID() },
+            'thread.started',
+            {
+              conversation_id: conversationId,
+              run_id: runId,
+              stream_protocol_version: 'v1',
+              ruleset_id: timeContext.ruleset_id,
+              tzdb_version: timeContext.tzdb_version,
+            },
+          );
           deltaEvent = await appendEvent(
             client,
             { ownerId, conversationId, runId, attemptId, requestId: randomUUID() },
@@ -368,15 +452,20 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
           await stagePrivateDisclosure(client, deltaEvent, 'account_memory');
         });
 
-        // 1) Even when authorized, a failed synchronous handoff (`writeBatch` returns false)
-        // must NOT release the feishu_pending_disclosures masking row.
+        // 1) Even when account_memory is genuinely authorized, a failed synchronous handoff
+        // (`writeBatch` returns false) must invoke the sink once and keep the masking row intact.
+        let sinkCalls = 0;
         const handedOff = await writeAuthorizedBatch(
           db.pool,
           ownerId,
-          async () => false,
+          async () => {
+            sinkCalls++;
+            return false;
+          },
           [deltaEvent],
           sessionId,
         );
+        expect(sinkCalls).toBe(1);
         expect(handedOff).toBe(false);
         const stillMasked = await db.pool.query(
           'SELECT 1 FROM feishu_pending_disclosures WHERE run_id=$1 AND event_seq=$2',
@@ -384,7 +473,28 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
         );
         expect(stillMasked.rowCount).toBe(1);
 
-        // 2) Revoke session on instance B while instance A's NOTIFY is delayed by 5s.
+        // 2) Wire delayedHub (5s NOTIFY delay) into real subscribeRun:
+        // read `thread.started` (standalone batch), revoke session before next read,
+        // and verify zero private bytes leak even while PG NOTIFY is still delayed.
+        expect(await delayedHub.ensureConnected()).toBe(true);
+        const response = await subscribeRun(
+          deps,
+          actor,
+          conversationId,
+          runId,
+          randomUUID(),
+          null,
+          undefined,
+          { signalHub: delayedHub },
+        );
+        const reader = response.body!.getReader();
+        const decoder = new TextDecoder();
+        const first = await reader.read();
+        expect(first.done).toBe(false);
+        const firstText = decoder.decode(first.value);
+        expect(firstText).toContain('thread.started');
+        expect(firstText).not.toContain('机密片段');
+
         await withTransaction(db.pool, async (client) => {
           await client.query(
             'UPDATE sessions SET revoked_at=clock_timestamp() WHERE id=$1 AND user_id=$2',
@@ -393,22 +503,129 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
           await notifyAuthRevoked(client, { ownerId, sessionId });
         });
 
-        let sinkWrites = 0;
-        await expect(
-          writeAuthorizedBatch(
-            db.pool,
-            ownerId,
-            async () => {
-              sinkWrites++;
-              return true;
-            },
-            [deltaEvent],
-            sessionId,
-          ),
-        ).rejects.toThrow('session authorization revoked');
-        expect(sinkWrites).toBe(0);
+        // Resume reading immediately — well before the 5_000ms delayed NOTIFY can arrive.
+        const afterRevoke = await reader.read();
+        expect(afterRevoke.done).toBe(true);
+        const remainingMask = await db.pool.query(
+          'SELECT 1 FROM feishu_pending_disclosures WHERE run_id=$1 AND event_seq=$2',
+          [runId, deltaEvent.seq],
+        );
+        expect(remainingMask.rowCount).toBe(1);
+        expect(delayedHub.activeListenerCount).toBe(0);
       } finally {
         await delayedHub.close();
+      }
+    }, 30_000);
+
+    test('slow consumer parked on sink.ready() disconnects promptly on revocation and aborted PG COMMIT discards afterCommit', async () => {
+      const hub = new SignalHub(db.pool, { isolateLocalBus: true });
+      try {
+        const { userId: ownerId, sessionId } = await seedAdmittedSession(db.pool);
+        const actor = { ownerId, sessionId, displayName: 'Slow', timezoneId: 'Asia/Shanghai' };
+        const conversationId = await createFixtureConversation(db.pool, ownerId);
+        const runId = randomUUID();
+        const attemptId = randomUUID();
+
+        await withTransaction(db.pool, async (client) => {
+          const inputMessageId = await insertMessage(client, {
+            ownerId,
+            conversationId,
+            role: 'user',
+            content: 'slow consumer check',
+            requestId: randomUUID(),
+          });
+          await client.query(
+            `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,status,
+             budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id)
+             VALUES($1,$2,$3,'rev-1','chat','running',8,4096,'harness','[]'::jsonb,
+               '{"execution_lifecycle":"server-owned"}'::jsonb,$4)`,
+            [runId, ownerId, conversationId, inputMessageId],
+          );
+          await client.query(
+            `INSERT INTO run_attempts(id,owner_id,run_id,attempt_no,status) VALUES($1,$2,$3,1,'running')`,
+            [attemptId, ownerId, runId],
+          );
+          await appendEvent(
+            client,
+            { ownerId, conversationId, runId, attemptId, requestId: randomUUID() },
+            'thread.started',
+            {
+              conversation_id: conversationId,
+              run_id: runId,
+              stream_protocol_version: 'v1',
+              ruleset_id: timeContext.ruleset_id,
+              tzdb_version: timeContext.tzdb_version,
+            },
+          );
+          await appendEvent(
+            client,
+            { ownerId, conversationId, runId, attemptId, requestId: randomUUID() },
+            'message.delta',
+            { conversation_id: conversationId, run_id: runId, delta: 'pending-for-slow-reader' },
+          );
+        });
+
+        expect(await hub.ensureConnected()).toBe(true);
+        const response = await subscribeRun(
+          { pool: db.pool, timeContext },
+          actor,
+          conversationId,
+          runId,
+          randomUUID(),
+          null,
+          undefined,
+          { signalHub: hub },
+        );
+        const reader = response.body!.getReader();
+        const first = await reader.read();
+        expect(first.done).toBe(false);
+        // Stop pulling! Producer now parks on `waitUntilReadyOrRevoked()` for the second batch.
+        await delay(60);
+        expect(hub.activeListenerCount).toBeGreaterThan(0);
+
+        const revokeAt = performance.now();
+        await withTransaction(db.pool, async (client) => {
+          await client.query(
+            'UPDATE sessions SET revoked_at=clock_timestamp() WHERE id=$1 AND user_id=$2',
+            [sessionId, ownerId],
+          );
+          await notifyAuthRevoked(client, { ownerId, sessionId });
+        });
+
+        // Hub handles must unregister promptly WITHOUT the slow client ever reading again.
+        const deadline = Date.now() + 3_000;
+        while (hub.activeListenerCount > 0 && Date.now() < deadline) {
+          await delay(20);
+        }
+        expect(hub.activeListenerCount).toBe(0);
+        expect(performance.now() - revokeAt).toBeLessThan(3_000);
+
+        // Server-owned Run must remain running (ordinary session revocation never cancels Run).
+        const runStatus = await db.pool.query<{ status: string }>(
+          'SELECT status FROM agent_runs WHERE id=$1',
+          [runId],
+        );
+        expect(runStatus.rows[0]?.status).toBe('running');
+        await reader.cancel();
+
+        // Real PG aborted transaction: swallowing a SQL error causes COMMIT to return ROLLBACK,
+        // so commitTransaction must reject and never fire onAfterCommit hooks.
+        let afterCommitFired = false;
+        await expect(
+          withTransaction(db.pool, async (client) => {
+            onAfterCommit(client, () => {
+              afterCommitFired = true;
+            });
+            try {
+              await client.query('SELECT 1 / 0');
+            } catch {
+              // Swallow SQL error so transaction enters aborted state before COMMIT.
+            }
+          }),
+        ).rejects.toThrow('aborted before commit');
+        expect(afterCommitFired).toBe(false);
+      } finally {
+        await hub.close();
       }
     }, 30_000);
   },

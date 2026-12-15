@@ -35,6 +35,21 @@ export function discardAfterCommit(client: PoolClient): void {
   afterCommitCallbacks.delete(client);
 }
 
+/**
+ * Commit an active PostgreSQL transaction and flush post-commit hooks ONLY if
+ * PostgreSQL actually committed (`command === 'COMMIT'`). PostgreSQL resolves
+ * `COMMIT` on an already-aborted transaction with `command === 'ROLLBACK'` instead
+ * of rejecting, so checking the command prevents firing local hooks after rollback.
+ */
+export async function commitTransaction(client: PoolClient): Promise<void> {
+  const outcome = await client.query('COMMIT');
+  if (typeof outcome?.command === 'string' && outcome.command !== 'COMMIT') {
+    discardAfterCommit(client);
+    throw new Error(`PostgreSQL transaction aborted before commit (command=${outcome.command})`);
+  }
+  flushAfterCommit(client);
+}
+
 // Read-only helper: run fn with a checked-out client, always released.
 export async function withClient<T>(
   pool: Pool,
@@ -56,16 +71,21 @@ export async function withTransaction<T>(
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    let result: T;
     try {
-      const result = await fn(client);
-      await client.query('COMMIT');
-      flushAfterCommit(client);
-      return result;
+      result = await fn(client);
     } catch (err) {
       discardAfterCommit(client);
       await client.query('ROLLBACK');
       throw err;
     }
+    try {
+      await commitTransaction(client);
+    } catch (err) {
+      discardAfterCommit(client);
+      throw err;
+    }
+    return result;
   } finally {
     discardAfterCommit(client);
     client.release();

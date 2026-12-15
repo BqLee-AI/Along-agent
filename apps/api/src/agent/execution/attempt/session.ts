@@ -315,13 +315,7 @@ export async function createHarnessSession(
       request.type === 'context_source' ||
       request.type === 'model' ||
       request.type === 'model_next';
-    const isDeltaStep =
-      (request.type === 'model' || request.type === 'model_next') &&
-      typeof result === 'object' &&
-      result !== null &&
-      'type' in result &&
-      (result as { type?: unknown }).type === 'delta';
-    if (!context.feishuDocx || !potentiallyPrivate || !result || isDeltaStep) {
+    if (!context.feishuDocx || !potentiallyPrivate || !result) {
       transfer();
       return;
     }
