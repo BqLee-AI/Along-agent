@@ -33,16 +33,15 @@ export async function runFollowupTick(
     }
   }
   // Continue draining immediately when a batch cap was hit AND work made progress.
-  // If every item returned `pending` (e.g. full driver capacity or blocking Run), sleep
-  // until a slot release, Run termination wakeup, or upcoming deadline instead of spinning.
+  // Track temporary admission errors independently of `progressed` so mixed batches
+  // (some admitted, some temporarily failed) still schedule a bounded error retry.
   const hasMore =
     processedResults >= FOLLOWUP_BATCH_LIMIT ||
     enqueued >= 100 ||
     (events.length >= FOLLOWUP_BATCH_LIMIT && progressed > 0);
-  const hadErrors = hadAdmissionError && progressed === 0;
   return {
-    hasMore: hadErrors ? false : hasMore,
-    hadErrors,
-    nextDelayMs: hasMore && !hadErrors ? 0 : await readNextFollowupDelayMs(deps.pool),
+    hasMore,
+    hadErrors: hadAdmissionError,
+    nextDelayMs: hasMore ? 0 : await readNextFollowupDelayMs(deps.pool),
   };
 }

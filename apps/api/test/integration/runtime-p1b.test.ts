@@ -8,6 +8,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { Client, type Notification } from 'pg';
 import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { cancelConversationRun, getRunView } from '../../src/agent/run/public.js';
@@ -277,7 +278,51 @@ const timeContext = loadTimeContext('fixture-v1');
     }, 30_000);
 
     test('WakeablePoller wakes on local RunDriver slot release, bot_openings PG NOTIFY, retry release, and followup enqueue', async () => {
-      const pollerHub = new SignalHub(db.pool, { isolateLocalBus: true });
+      // Observe exact PostgreSQL Notification processIds so parallel CI schemas
+      // sharing `along_signal` cannot cause false positives for this test's assertions.
+      const observedNotifications: Array<{ pid: number; payload: string | undefined }> = [];
+      const notificationWaiters = new Set<() => void>();
+      const pollerHub = new SignalHub(db.pool, {
+        isolateLocalBus: true,
+        createClient: (config) => {
+          const real = new Client(config);
+          real.on('notification', (msg: Notification) => {
+            observedNotifications.push({ pid: msg.processId, payload: msg.payload });
+            for (const wake of [...notificationWaiters]) wake();
+          });
+          return real;
+        },
+      });
+      const waitForPidTopic = async (
+        pid: number,
+        topic: 'followups' | 'bot_openings',
+        sinceIndex: number,
+        timeoutMs = 1_500,
+      ): Promise<void> => {
+        const expected = JSON.stringify({ k: 'wake', topic });
+        const matched = () =>
+          observedNotifications
+            .slice(sinceIndex)
+            .some((item) => item.pid === pid && item.payload === expected);
+        if (matched()) return;
+        await new Promise<void>((resolve, reject) => {
+          const onNotify = () => {
+            if (!matched()) return;
+            cleanup();
+            resolve();
+          };
+          const timer = setTimeout(() => {
+            cleanup();
+            reject(new Error(`did not observe PG NOTIFY topic=${topic} from pid=${pid}`));
+          }, timeoutMs);
+          const cleanup = () => {
+            clearTimeout(timer);
+            notificationWaiters.delete(onNotify);
+          };
+          notificationWaiters.add(onNotify);
+        });
+      };
+
       const driver = createRunDriver(db.pool);
       try {
         expect(await pollerHub.ensureConnected()).toBe(true);
@@ -351,11 +396,18 @@ const timeContext = loadTimeContext('fixture-v1');
           expect(followupPoller.completedTicks).toBeGreaterThanOrEqual(2);
           expect(performance.now() - releaseAt).toBeLessThan(1_000);
 
-          // Create first bot conversation -> PG NOTIFY wakes openingsPoller and claims THIS conversationId.
+          // Create first bot conversation -> capture targetConversationId BEFORE COMMIT so
+          // the LISTEN notification cannot race ahead, and verify exact publisher backend PID.
+          const createNotifyIdx = observedNotifications.length;
           const createdAt = performance.now();
-          targetConversationId = await withTransaction(db.pool, (client) =>
-            createFirstBotConversation(client, ownerId, botId, null, null),
-          );
+          const created = await withTransaction(db.pool, async (client) => {
+            const pid = (await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
+              .rows[0]!.pid;
+            const id = await createFirstBotConversation(client, ownerId, botId, null, null);
+            targetConversationId = id;
+            return { pid, id };
+          });
+          await waitForPidTopic(created.pid, 'bot_openings', createNotifyIdx);
           const claimed = await Promise.race([
             targetClaimed.promise,
             delay(1_500).then(() => {
@@ -365,25 +417,30 @@ const timeContext = loadTimeContext('fixture-v1');
             }),
           ]);
           expect(performance.now() - createdAt).toBeLessThan(1_500);
-          expect(claimed.conversationId).toBe(targetConversationId);
+          expect(claimed.conversationId).toBe(created.id);
 
-          // Releasing with positive retryDelay (2s) must also notify remote workers to re-arm timer.
-          const retryAt = performance.now();
-          await releaseBotOpening(db.pool, claimed, 2);
-          await Promise.race([
-            retryWoken.promise,
-            delay(1_500).then(() => {
-              throw new Error('positive retryDelay release did not wake bot_openings poller');
-            }),
-          ]);
-          expect(performance.now() - retryAt).toBeLessThan(1_500);
-
-          // Verify enqueueDueFollowups emits atomic PG NOTIFY when inserting a new inbox event.
-          const followupWake = Promise.withResolvers<void>();
-          const unsubFollowup = pollerHub.subscribeWakeTopic('followups', () =>
-            followupWake.resolve(),
-          );
+          // Releasing with positive retryDelay (2s) via a dedicated 1-connection pool lets us
+          // assert the exact publisher PID emitted PG NOTIFY AND woke the openings poller.
+          const dedicatedPool = createPool({ connectionString: db.connectionString, max: 1 });
+          if (!dedicatedPool) throw new Error('dedicated pool unavailable');
           try {
+            const dedicatedPid = (
+              await dedicatedPool.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+            ).rows[0]!.pid;
+
+            const retryNotifyIdx = observedNotifications.length;
+            const retryAt = performance.now();
+            await releaseBotOpening(dedicatedPool, claimed, 2);
+            await waitForPidTopic(dedicatedPid, 'bot_openings', retryNotifyIdx);
+            await Promise.race([
+              retryWoken.promise,
+              delay(1_500).then(() => {
+                throw new Error('positive retryDelay release did not wake bot_openings poller');
+              }),
+            ]);
+            expect(performance.now() - retryAt).toBeLessThan(1_500);
+
+            // Verify enqueueDueFollowups emits atomic PG NOTIFY from dedicatedPid on new inbox insert.
             const convId = await createFixtureConversation(db.pool, ownerId);
             const runId = randomUUID();
             const msgId = randomUUID();
@@ -405,16 +462,12 @@ const timeContext = loadTimeContext('fixture-v1');
                 clock_timestamp() - interval '1 second',clock_timestamp() + interval '5 minutes',$6,'scheduled')`,
               [ownerId, convId, botId, runId, msgId, 'a'.repeat(64)],
             );
-            const advanced = await enqueueDueFollowups(db.pool);
+            const enqueueNotifyIdx = observedNotifications.length;
+            const advanced = await enqueueDueFollowups(dedicatedPool);
             expect(advanced).toBeGreaterThanOrEqual(1);
-            await Promise.race([
-              followupWake.promise,
-              delay(1_500).then(() => {
-                throw new Error('enqueueDueFollowups did not emit PG NOTIFY');
-              }),
-            ]);
+            await waitForPidTopic(dedicatedPid, 'followups', enqueueNotifyIdx);
           } finally {
-            unsubFollowup();
+            await dedicatedPool.end();
           }
         } finally {
           await followupPoller.stop();

@@ -88,10 +88,13 @@ export function startWakeablePoller(options: WakeablePollerOptions): WakeablePol
     if (!keepAlive) timer.unref?.();
   }
 
-  function computeSleepMs(result: WakeableTickResult | void): number {
+  function computeSleepMs(result: WakeableTickResult | void, errored: boolean): number {
     if (result?.hasMore) return backlogDelayMs;
-    const cap =
+    let cap =
       options.signalHub && !options.signalHub.isConnected() ? disconnectedFallbackMs : fallbackMs;
+    // Treat error retry as a bounded upper deadline, never overriding an earlier real
+    // business due/expiry timestamp (`nextDelayMs`) or immediate backlog (`hasMore`).
+    if (errored) cap = Math.min(cap, errorRetryMs);
     if (result?.nextDelayMs !== null && result?.nextDelayMs !== undefined) {
       if (!Number.isFinite(result.nextDelayMs)) return cap;
       return Math.min(cap, Math.max(minDelayMs, Math.ceil(result.nextDelayMs)));
@@ -121,20 +124,11 @@ export function startWakeablePoller(options: WakeablePollerOptions): WakeablePol
         activeTick = null;
         if (!stopped) {
           const errored = failed || outcome?.hadErrors === true;
-          if (errored) {
-            // Apply bounded error backoff even if a mid-tick self-wakeup fired during failure;
-            // external wake() calls arriving after backoff starts can still wake immediately.
-            wakePending = false;
-            const cap =
-              options.signalHub && !options.signalHub.isConnected()
-                ? disconnectedFallbackMs
-                : fallbackMs;
-            scheduleIn(Math.min(cap, errorRetryMs));
-          } else if (wakePending) {
+          if (wakePending) {
             wakePending = false;
             scheduleIn(0);
           } else {
-            scheduleIn(computeSleepMs(outcome));
+            scheduleIn(computeSleepMs(failed ? undefined : outcome, errored));
           }
         }
       }

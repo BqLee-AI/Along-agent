@@ -73,13 +73,16 @@ export const ORPHAN_SCAN_INTERVAL_MS = 5_000;
 export const CONNECTED_CONTROL_CHECK_MS = 2_000;
 export const DISCONNECTED_CONTROL_CHECK_MS = 2_000;
 const MAX_ORPHAN_SCAN_PAGES = 16;
+const ORPHAN_SCAN_CONTINUATION_MS = 50;
 
 export interface RunDriverOptions {
   /** Override orphan scanner interval (default 5_000ms to keep 6–8s crash recovery window). */
   orphanScanIntervalMs?: number;
-  /** Periodic control safety check when LISTEN is healthy (default 30_000ms). */
+  /** Maximum 32-row pages scanned per pass before yielding briefly to continue wrapping (default 16). */
+  orphanScanMaxPages?: number;
+  /** Periodic control safety check when LISTEN is healthy (default 2_000ms). */
   connectedCheckIntervalMs?: number;
-  /** Bounded control fallback check while LISTEN is disconnected (default 2_500ms). */
+  /** Bounded control fallback check while LISTEN is disconnected (default 2_000ms). */
   disconnectedCheckIntervalMs?: number;
   /** Optional explicit SignalHub (useful for multi-instance / isolated-bus tests). */
   signalHub?: SignalHub | null;
@@ -111,6 +114,8 @@ export class RunDriver {
   private readonly owners = new Set<RunOwnership>();
   private readonly slotReleaseListeners = new Set<() => void>();
   private readonly scanner: NodeJS.Timeout;
+  private scanContinuationTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly orphanScanMaxPages: number;
   private readonly connectedCheckIntervalMs: number;
   private readonly disconnectedCheckIntervalMs: number;
   private readonly signalHub: SignalHub | null;
@@ -122,6 +127,7 @@ export class RunDriver {
     private readonly capacity = 4,
     options: RunDriverOptions = {},
   ) {
+    this.orphanScanMaxPages = Math.max(1, options.orphanScanMaxPages ?? MAX_ORPHAN_SCAN_PAGES);
     this.connectedCheckIntervalMs = options.connectedCheckIntervalMs ?? CONNECTED_CONTROL_CHECK_MS;
     this.disconnectedCheckIntervalMs =
       options.disconnectedCheckIntervalMs ?? DISCONNECTED_CONTROL_CHECK_MS;
@@ -336,13 +342,18 @@ export class RunDriver {
 
   private async scan(): Promise<void> {
     if (this.stopping || this.scanning) return;
+    if (this.scanContinuationTimer !== null) {
+      clearTimeout(this.scanContinuationTimer);
+      this.scanContinuationTimer = null;
+    }
     this.scanning = true;
     // The fifth bounded ownership connection is reserved for recovery; using
     // the unbounded control pool can strand every later scan on a blackhole.
-    // Advance boundedly across full 32-row pages within a single sweep so 32+ active
-    // Runs cannot push orphan recovery past the 6–8s crash recovery window.
+    // Advance boundedly across full 32-row pages within a single sweep; if the page
+    // budget is reached before wrapping, schedule a brief continuation instead of
+    // waiting another full 5s interval so orphan recovery stays inside 6–8s.
     try {
-      for (let page = 0; page < MAX_ORPHAN_SCAN_PAGES && !this.stopping; page++) {
+      for (let page = 0; page < this.orphanScanMaxPages && !this.stopping; page++) {
         const candidates = await this.ownershipPool.query<{
           id: string;
           owner_id: string;
@@ -419,12 +430,23 @@ export class RunDriver {
       // Database outages leave facts untouched; a later scan can retry.
     } finally {
       this.scanning = false;
+      if (!this.stopping && this.scanAfter !== null && this.scanContinuationTimer === null) {
+        this.scanContinuationTimer = setTimeout(() => {
+          this.scanContinuationTimer = null;
+          void this.scan();
+        }, ORPHAN_SCAN_CONTINUATION_MS);
+        this.scanContinuationTimer.unref?.();
+      }
     }
   }
 
   async shutdown(): Promise<void> {
     this.stopping = true;
     clearInterval(this.scanner);
+    if (this.scanContinuationTimer !== null) {
+      clearTimeout(this.scanContinuationTimer);
+      this.scanContinuationTimer = null;
+    }
     for (const owner of this.owners) owner.revoke();
     await Promise.allSettled([...this.executions]);
     await Promise.allSettled([...this.owners].map((owner) => this.release(owner)));

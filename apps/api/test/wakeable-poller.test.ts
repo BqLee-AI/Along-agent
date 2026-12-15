@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Pool, PoolClient } from 'pg';
+import { RunDriver } from '../src/agent/execution/driver/driver.js';
 import { SignalHub } from '../src/db/signal-hub.js';
 import { readiness } from '../src/http/health/model.js';
 import { loadTimeContext } from '../src/features/time/public.js';
@@ -162,42 +163,63 @@ describe('WakeablePoller and bounded /readyz deadline', () => {
     expect(burstConnects).toBe(1);
   });
 
-  test('applies bounded error backoff when a tick fails with zero progress and mid-tick self-wakeup', async () => {
+  test('error backoff respects earlier nextDelayMs, preserves external mid-tick wakeups, and retries mixed batches', async () => {
+    // 1) Event A fails admission while Plan B is due in 60ms (with errorRetryMs=2000):
+    //    Poller must wake for Plan B at ~60ms instead of sleeping 2000ms.
+    let tick = 0;
+    const planBProcessedAt = Promise.withResolvers<number>();
+    const startAt = performance.now();
+    const pollerA = startWakeablePoller({
+      name: 'error-with-earlier-due',
+      fallbackMs: 15_000,
+      errorRetryMs: 2_000,
+      minDelayMs: 20,
+      run: async () => {
+        tick++;
+        if (tick === 1) {
+          return { hasMore: false, hadErrors: true, nextDelayMs: 60 };
+        }
+        if (tick === 2) {
+          planBProcessedAt.resolve(performance.now() - startAt);
+        }
+        return { hasMore: false, nextDelayMs: null };
+      },
+    });
+    try {
+      const elapsed = await Promise.race([
+        planBProcessedAt.promise,
+        delay(1_000).then(() => {
+          throw new Error('earlier nextDelayMs was suppressed by errorRetryMs');
+        }),
+      ]);
+      expect(elapsed).toBeGreaterThanOrEqual(45);
+      expect(elapsed).toBeLessThan(500);
+    } finally {
+      await pollerA.stop();
+    }
+
+    // 2) Mixed batch (A succeeded, B temporarily failed -> hadErrors=true, nextDelayMs=8000):
+    //    Poller must retry B on errorRetryMs (80ms) while staying bounded under persistent failure.
     let failing = true;
     let recovered = false;
-    let selfWake: (() => void) | null = null;
-
-    const poller = startWakeablePoller({
-      name: 'error-backoff-test',
-      subscribeWake: [
-        (onWake) => {
-          selfWake = onWake;
-          return () => {
-            selfWake = null;
-          };
-        },
-      ],
+    const pollerB = startWakeablePoller({
+      name: 'mixed-batch-error-retry',
       fallbackMs: 15_000,
       errorRetryMs: 80,
       run: async () => {
         if (failing) {
-          // Simulate a mid-tick self-wakeup (e.g. failed acquire releasing its own slot):
-          // must NOT bypass errorRetryMs into a 0ms infinite spin.
-          selfWake?.();
-          return { hasMore: false, hadErrors: true, nextDelayMs: 0 };
+          return { hasMore: false, hadErrors: true, nextDelayMs: 8_000 };
         }
         recovered = true;
         return { hasMore: false, nextDelayMs: null };
       },
     });
-
     try {
       await delay(200);
-      // With errorRetryMs = 80ms over 200ms, at most ~3 ticks (vs hundreds if 0ms spinning).
-      expect(poller.completedTicks).toBeGreaterThanOrEqual(2);
-      expect(poller.completedTicks).toBeLessThanOrEqual(5);
+      // Bounded by 80ms errorRetryMs (~2-4 ticks in 200ms, never spinning at 0ms).
+      expect(pollerB.completedTicks).toBeGreaterThanOrEqual(2);
+      expect(pollerB.completedTicks).toBeLessThanOrEqual(5);
 
-      // Recovery works immediately on next backoff tick (or external wake).
       failing = false;
       const deadline = Date.now() + 1_000;
       while (!recovered && Date.now() < deadline) {
@@ -205,7 +227,93 @@ describe('WakeablePoller and bounded /readyz deadline', () => {
       }
       expect(recovered).toBe(true);
     } finally {
-      await poller.stop();
+      await pollerB.stop();
+    }
+
+    // 3) External wakeup arriving mid-tick during an errored tick must NOT be dropped.
+    let externalTick = 0;
+    const midTickGate = Promise.withResolvers<void>();
+    const tick1Started = Promise.withResolvers<void>();
+    const tick2Started = Promise.withResolvers<void>();
+    const pollerC = startWakeablePoller({
+      name: 'error-preserves-external-wake',
+      fallbackMs: 15_000,
+      errorRetryMs: 5_000,
+      run: async () => {
+        externalTick++;
+        if (externalTick === 1) {
+          tick1Started.resolve();
+          await midTickGate.promise;
+          return { hasMore: false, hadErrors: true, nextDelayMs: null };
+        }
+        tick2Started.resolve();
+        return { hasMore: false, nextDelayMs: null };
+      },
+    });
+    try {
+      await tick1Started.promise;
+      pollerC.wake();
+      midTickGate.resolve();
+      await Promise.race([
+        tick2Started.promise,
+        delay(500).then(() => {
+          throw new Error('external mid-tick wake was dropped by error branch');
+        }),
+      ]);
+    } finally {
+      await pollerC.stop();
+    }
+  });
+
+  test('RunDriver orphan scan continues across full-page budget without waiting a full 5s cycle', async () => {
+    const cursors: Array<string | null> = [];
+    const wrapped = Promise.withResolvers<void>();
+    let pageCalls = 0;
+    const mockOwnershipPool = {
+      query: async (_sql: string, params: [string | null]) => {
+        cursors.push(params[0]);
+        pageCalls++;
+        if (pageCalls === 1) {
+          // Full 32-row page hits orphanScanMaxPages=1 budget.
+          return {
+            rows: Array.from({ length: 32 }, (_, idx) => ({
+              id: `00000000-0000-0000-0000-${String(idx + 1).padStart(12, '0')}`,
+              owner_id: 'owner-1',
+              conversation_id: 'conv-1',
+            })),
+          };
+        }
+        if (pageCalls === 2) {
+          // Continuation pass finishes wrapping and resets cursor to null.
+          wrapped.resolve();
+          return { rows: [] };
+        }
+        return { rows: [] };
+      },
+      // Simulate every candidate still owned by another host (tryAcquire returns busy).
+      connect: async () => ({
+        query: async () => ({ rows: [{ acquired: false }] }),
+        release: () => undefined,
+        on: () => undefined,
+        removeListener: () => undefined,
+      }),
+      end: async () => undefined,
+    } as unknown as Pool;
+
+    const driver = new RunDriver(mockOwnershipPool, 4, {
+      orphanScanIntervalMs: 60_000,
+      orphanScanMaxPages: 1,
+    });
+    try {
+      await Promise.race([
+        wrapped.promise,
+        delay(1_000).then(() => {
+          throw new Error('orphan scan stalled until next interval instead of continuing');
+        }),
+      ]);
+      expect(cursors).toEqual([null, '00000000-0000-0000-0000-000000000032']);
+    } finally {
+      await driver.shutdown();
     }
   });
 });
