@@ -230,7 +230,7 @@ strict body `{checkpoint_id,idempotency_key}`，仅 harness Run 的最后有效�
 委托 Run 的冻结工作区集合非空时，即使请求看似符合只读意图，也不走 direct；未显式选择时该集合默认为本人有效登记。无有效登记的空集合不阻止路由；legacy 仍按单个冻结工作区判断。
 
 - R2-B 本身不新增 HTTP 路由、execution 值、请求策略字段、RunView 字段或 SSE 词；business/省略 execution 仍原业务，显式 harness 仍正式 native，不新增 auto，不用路由掩盖 `HARNESS_UNAVAILABLE`。内部路由帧和 routing checkpoint 不传给浏览器；§2 的授权修订与 v2 目标结果不代表路由开启。
-- 新接纳 harness Run 冻结路由策略（默认 off），仅 fresh 首 attempt 首模型前可分类一次。off、缺策略旧 Run、所有 GET/历史补读、同入站键重放及批准 resume 零分类、不补路由策略；R2-A 上下文策略的独立恢复规则不受此限制替换。shadow 只记潜在候选，不调用候选旁路业务工具，最终仍原模型回答。
+- [Retired · #314] 原 R2-B 只读路由已下线，新接纳 harness Run 不再冻结或写入路由策略；既有历史 `harness_routing_*` 检查点行在 GET/历史补读、同入站键重放与批准 resume 中被安全忽略；R2-A 上下文策略的独立恢复规则保持不变。
 - enforce direct 仅对已启用白名单且来源/参数/当前资格满足的请求生效；目标/参数由本轮原话或明确默认绑定，owner 从认证事实注入，工具仍通过原 ToolGateway。模型 fallback 继续处理完整其他目标，不把多目标或筛选请求缩水为一次有限查询。
 - direct 回答是既有 provider 正文之外的明确受控来源：唯一真实只读成功 accepted_result、已接受 snapshot 和 TS 固定 renderer，不接受 native 自写正文，不伪造 provider 调用/usage。delta 与内部 render 回执同事务保存后才投影原 `message.delta`，成功终结须真实结果、回执及零模型；GET/重放只读这些原已存事实，不重新查工具或生成答案。
 - 展示不扩大工具结果含义：提醒仅当前有界活动集合，不宣称查全/筛选/已核实；时区仅本人记录的 timezone_id 或未设置，不声称写入；简报仅明确合法单日且最多50张，不将截页说成全量。精确模板及来源约束归 design/19 §9。

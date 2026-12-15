@@ -177,7 +177,10 @@ export function defaultConfigPath() {
 export function validateConfig(input) {
   const parsed = configSchema.safeParse(input);
   if (!parsed.success) throw new LocalConfigError('CONFIG_INVALID');
-  const config = parsed.data;
+  // R2-B routing is retired (#314): accept legacy valid routing blocks on read
+  // so existing installations can still stop/update/upgrade, then strip on save.
+  const { routing: _retiredRouting, ...config } = parsed.data;
+  void _retiredRouting;
   if (
     new Set(Object.values(config.ports)).size !== 3 ||
     config.postgresVolume === config.workspaceVolume
@@ -220,7 +223,6 @@ export function createConfig(input) {
     model: values.model ?? null,
     ...(values.harnessLimits !== undefined ? { harnessLimits: values.harnessLimits } : {}),
     ...(values.browserRunner !== undefined ? { browserRunner: values.browserRunner } : {}),
-    ...(values.routing !== undefined ? { routing: values.routing } : {}),
     registryFile: values.registryFile ?? null,
     ...(values.identityKeyringFile !== undefined
       ? { identityKeyringFile: values.identityKeyringFile }

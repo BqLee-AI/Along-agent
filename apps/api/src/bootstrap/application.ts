@@ -8,7 +8,6 @@ import { createRunDriver, type RunDriver } from '../agent/execution/driver/drive
 import { runFollowupTick } from '../worker/followups.js';
 import { startWakeablePoller } from '../worker/wakeable-poller.js';
 import { loadHarnessServices } from './harness-services.js';
-import { createRoutingRuntime } from '../agent/routing/index.js';
 import { processBotOpenings } from '../features/bots/opening.js';
 import { conversationMemorySources } from '../features/conversations/public.js';
 import { createInvitedAccountService } from '../features/identity/public.js';
@@ -103,7 +102,6 @@ export async function startApplication(): Promise<Application> {
         emailConnector,
         proactiveService,
         standingTasks,
-        routing: createRoutingRuntime(),
         ...(pool
           ? {
               accountService: createConfiguredAccountService(pool),

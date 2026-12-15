@@ -7,7 +7,6 @@ import { readRunInvocationStates } from '../../tools/invocations/run-state.js';
 import type { ToolOutcome, ToolPayload } from '../../tools/contracts.js';
 import { appendEvent } from '../../../features/conversations/public.js';
 import { DelegatedWorkspaceReadInputSchema } from '../../tools/schemas.js';
-import { routingIdentity } from '../../routing/routing-checkpoints.js';
 import { formLearnQuery } from './learn-query.js';
 import { assertAccountMemoryForRun } from '../../../features/memory/public.js';
 import { permitsMemoryContextTool } from './memory-tool-scope.js';
@@ -23,7 +22,6 @@ export type ToolInvokeReply = ToolOutcome | { outcome: ToolOutcome; auxiliary_us
 /** Reservation and acceptance remain synchronous; there is no second execution queue. */
 export function createToolHandlers(
   environment: AttemptEnvironment,
-  directInvocation: (client: PoolClient, invocationId: string) => Promise<void>,
   send: (event: ThreadEvent) => Promise<void>,
 ) {
   const {
@@ -40,8 +38,6 @@ export function createToolHandlers(
     run_id: context.runId,
   });
   async function checkMemoryScope(client: PoolClient, tool: string) {
-    // A direct route has no model call and uses only the frozen original arguments.
-    if (attemptState.routingDecision?.payload.decision === 'direct') return;
     if (
       context.personalBot &&
       context.authorizationRevision &&
@@ -112,30 +108,10 @@ export function createToolHandlers(
       )
         throw forbidden('tool target outside scheduled followup');
     }
-    if (
-      attemptState.routingDecision?.payload.decision === 'direct' &&
-      (request.call_key !== 'harness/1' ||
-        request.tool_id !== attemptState.routingDecision.payload.tool_id ||
-        routingIdentity(request.args) !==
-          routingIdentity(attemptState.routingDecision.payload.args))
-    )
-      throw forbidden('routing direct must reserve original unique tool and arguments');
     await guarded(async (client) => {
       await assertActionAuthority(client);
       await checkMemoryScope(client, request.tool_id);
       const states = await readRunInvocationStates(client, context);
-      if (attemptState.routingDecision?.payload.decision === 'direct') {
-        if (
-          states.length > 1 ||
-          states.some(
-            (state) =>
-              state.call_key !== 'harness/1' ||
-              state.tool_id !== attemptState.routingDecision!.payload.tool_id ||
-              state.state !== 'reserved',
-          )
-        )
-          throw stateConflict('routing direct cannot reserve a second slot');
-      }
       assertActionsUnblocked(states, initial.snapshot?.tool_refs);
       const accepted = states.filter((row) => row.state === 'completed').length;
       if (accepted >= 64)
@@ -150,10 +126,9 @@ export function createToolHandlers(
     };
     const toolCtx = { ...context, signal: sessionSignal };
     const reserved =
-      attemptState.routingDecision?.payload.decision !== 'direct' &&
-      (context.executionProfile === 'pause/1' ||
-        context.executionProfile === 'pause-memory/1' ||
-        context.executionProfile === 'compact-memory/1')
+      context.executionProfile === 'pause/1' ||
+      context.executionProfile === 'pause-memory/1' ||
+      context.executionProfile === 'compact-memory/1'
         ? await reserveToolInvocation(pool, toolCtx, reservation, { deferOnPause: true })
         : await reserveToolInvocation(pool, toolCtx, reservation);
     if ('pauseRequested' in reserved) return { pause_requested: true };
@@ -170,20 +145,11 @@ export function createToolHandlers(
       throw stateConflict('goal correction cannot invoke business actions');
     if (!approvalAuthorizesActions(initial.approval))
       throw forbidden('rejected approval cannot authorize another action');
-    if (
-      attemptState.routingDecision?.payload.decision === 'direct' &&
-      (request.tool_id !== attemptState.routingDecision.payload.tool_id ||
-        routingIdentity(request.args) !==
-          routingIdentity(attemptState.routingDecision.payload.args))
-    )
-      throw forbidden('routing direct must invoke original tool and arguments');
     if (initial.snapshot?.tool_refs.includes(request.invocation_id))
       throw stateConflict('resume consumes stored observations without reinvoking them');
     await guarded(async (client) => {
       await assertActionAuthority(client);
       await checkMemoryScope(client, request.tool_id);
-      if (attemptState.routingDecision?.payload.decision === 'direct')
-        await directInvocation(client, request.invocation_id);
       const states = await readRunInvocationStates(client, context);
       assertActionsUnblocked(states, initial.snapshot?.tool_refs, request.invocation_id);
     });

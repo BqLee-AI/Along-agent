@@ -190,7 +190,7 @@ describe('affected CI selection', () => {
       ['infra/migrations/001.sql', plan([], 'full', true)],
       ['infra/docker/compose.yml', plan([], 'none', true)],
       ['.dockerignore', plan([], 'none', true)],
-      ['apps/embedding/src/main.ts', all],
+      ['apps/unknown/src/main.ts', all],
       ['scripts/local/start.mjs', plan(['tooling'], 'full')],
       ['scripts/test/local.test.ts', plan(['tooling'], 'full')],
       ['scripts/db/migrate.mjs', plan([], 'full')],

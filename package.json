@@ -21,8 +21,6 @@
     "local:stop": "bun --no-env-file --no-install scripts/local/cli.mjs stop",
     "local:upgrade": "bun --no-env-file --no-install scripts/local/cli.mjs upgrade",
     "local:account": "bun --no-env-file --no-install scripts/local/cli.mjs account",
-    "routing:calibrate": "bun run build:packages && bun scripts/routing/cli.ts calibrate",
-    "routing:evaluate": "bun run build:packages && bun scripts/routing/cli.ts evaluate",
     "typecheck": "bun run build:api && bun run --bun --sequential --filter '*' typecheck",
     "lint": "oxlint .",
     "test": "bun run test:unit",

@@ -12,7 +12,6 @@ import type {
   ModelStepTransport,
 } from '../../features/model-providers/public.js';
 import type { ContextPolicy, HarnessR3ContextStart, HarnessStart } from '@along/contracts';
-import type { RoutingRuntime } from '../routing/index.js';
 import type { RunOwnership } from './driver/ownership.js';
 import type {
   FeishuBotDocxGrant,
@@ -58,7 +57,6 @@ export interface ConversationDeps {
     start: HarnessStart | HarnessR3ContextStart;
     signal: AbortSignal;
   }) => Promise<void>;
-  routing?: RoutingRuntime;
   modelTransport?: ModelTransportFactory;
   officeLearning?: OfficeLearning | undefined;
   runDriver?: {

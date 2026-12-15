@@ -70,22 +70,52 @@ async function privateAccess(path: string, directory: boolean) {
 }
 
 describe('strict local configuration', () => {
-  it('keeps routing off unless an explicit installation configuration is supplied', () => {
-    expect(installationEnvironment(fixture()).HARNESS_ROUTING_MODE).toBe('off');
-    const routing = {
+  it('accepts and strips retired legacy routing config while emitting no HARNESS_ROUTING_* env', async () => {
+    const baseEnv = installationEnvironment(fixture());
+    expect(Object.keys(baseEnv).filter((key) => key.startsWith('HARNESS_ROUTING_'))).toEqual([]);
+
+    const legacyRouting = {
       mode: 'shadow',
       bundleFile: resolve('bundle.json'),
       encoderUrl: 'http://encoder:8080',
       intents: ['prefs_timezone_read'],
     };
-    const config = createConfig({ mode: 'new', tzdbVersion: '2025b', routing });
-    expect(config.routing).toEqual(routing);
-    expect(installationEnvironment(config)).toMatchObject({
-      HARNESS_ROUTING_MODE: 'shadow',
-      HARNESS_ROUTING_BUNDLE: '/run/along-routing-bundle.json',
-      HARNESS_ROUTING_ENCODER_URL: 'http://encoder:8080',
-      HARNESS_ROUTING_INTENTS: 'prefs_timezone_read',
-    });
+    const legacyConfig = { ...fixture(), routing: legacyRouting };
+    const validated = validateConfig(legacyConfig);
+    expect('routing' in validated).toBe(false);
+    expect(validated.installationId).toBe(legacyConfig.installationId);
+    expect(
+      Object.keys(installationEnvironment(validated)).filter((key) =>
+        key.startsWith('HARNESS_ROUTING_'),
+      ),
+    ).toEqual([]);
+
+    // Malformed legacy routing or unknown keys remain strictly rejected.
+    expect(() => validateConfig({ ...fixture(), routing: { mode: 'invalid' } })).toThrow(
+      'CONFIG_INVALID',
+    );
+    expect(() => validateConfig({ ...fixture(), unknownField: true })).toThrow('CONFIG_INVALID');
+
+    // Reading and updating a persisted legacy config removes the retired routing key.
+    const directory = await mkdtemp(join(tmpdir(), 'along-legacy-routing-config-'));
+    try {
+      const file = join(directory, 'local.json');
+      await savePrivateJson(file, legacyConfig);
+      const loaded = await loadConfig(file);
+      expect('routing' in loaded).toBe(false);
+      expect(loaded.installationId).toBe(legacyConfig.installationId);
+      const updated = await updateConfig(file, (current) => ({
+        ...current,
+        tzdbVersion: '2026a',
+      }));
+      expect(updated.tzdbVersion).toBe('2026a');
+      expect('routing' in updated).toBe(false);
+      const persisted = await loadPrivateJson(file);
+      expect('routing' in persisted).toBe(false);
+      expect(persisted.installationId).toBe(legacyConfig.installationId);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
   it('forwards only explicitly approved literal local model origins', () => {
     const original = fixture();

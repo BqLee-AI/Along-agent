@@ -73,8 +73,6 @@ import {
   validationError,
   ApplicationError,
 } from '../../platform/errors.js';
-import { insertRoutingPolicy } from '../routing/routing-checkpoints.js';
-import { routingRuntimeOf } from '../routing/runtime-policy.js';
 import { acceptTargetContinuation } from './continuation/target.js';
 import {
   isActiveOwner,
@@ -1044,22 +1042,6 @@ export async function startConversationRun(
       }
       if (wechatTask !== null)
         await freezeRunWechat(client, { ownerId, runId, botName: bot.config.name });
-      const routingPolicy =
-        execution === 'harness' &&
-        !feishuDocx &&
-        !skill &&
-        !browserRead &&
-        !browserSearch &&
-        !browserUse &&
-        !downloadRequested
-          ? routingRuntimeOf(deps).policy()
-          : null;
-      if (routingPolicy)
-        await insertRoutingPolicy(
-          client,
-          { ownerId, runId, attemptId, userMessageId },
-          routingPolicy,
-        );
       await deleteExpiredIdempotency(client, ownerId, key);
       await insertIdempotency(client, {
         ownerId,
@@ -1124,20 +1106,7 @@ export async function startConversationRun(
           : {}),
         timeContext: deps.timeContext,
       };
-      if (r3Context)
-        buildHarnessStart(
-          runContext,
-          null,
-          [],
-          null,
-          routingPolicy,
-          !feishuDocx &&
-            !trustedExecutionContext?.continuation &&
-            !r3Context.summary &&
-            routingPolicy?.mode !== 'off'
-            ? 'fresh_first_step'
-            : 'disabled',
-        );
+      if (r3Context) buildHarnessStart(runContext, null, [], null);
       return { conversationId: conversation.id, runId, context: runContext };
     });
   } catch (err) {

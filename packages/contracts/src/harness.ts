@@ -9,7 +9,6 @@ import {
   DocumentApprovalDecisionSchema,
   DocumentApprovalReceiptSchema,
 } from './document-approvals.js';
-import { RoutingPolicySchema, RoutingIntentSchema } from './routing.js';
 import {
   ExecutionLifecycleSchema,
   ElapsedTimeBasisSchema,
@@ -905,33 +904,6 @@ export const HarnessRequestSchema = z
     z
       .object({
         ...request,
-        type: z.literal('route_probe'),
-        stage: z.enum(['facts', 'embedding']),
-        facts_ref: uuid.nullable(),
-      })
-      .strict(),
-    z
-      .object({
-        ...request,
-        type: z.literal('route_decide'),
-        decision: z.enum(['direct', 'fallback']),
-        facts_ref: uuid,
-        candidate_intent: RoutingIntentSchema.nullable(),
-        reason: reference,
-      })
-      .strict(),
-    z
-      .object({
-        ...request,
-        type: z.literal('render_route_result'),
-        decision_ref: uuid,
-        invocation_ref: uuid,
-        template_revision: reference,
-      })
-      .strict(),
-    z
-      .object({
-        ...request,
         type: z.literal('model'),
         messages: z.array(HarnessModelMessageSchema).min(1).max(256),
         remaining_tokens: safe.nullable(),
@@ -1070,21 +1042,6 @@ export const HarnessRequestSchema = z
         message: 'snapshot version does not match protocol',
       });
     }
-    if (value.type === 'route_probe' && (value.stage === 'facts') !== (value.facts_ref === null)) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'probe stage requires its exact facts reference',
-      });
-    }
-    if (
-      value.type === 'route_decide' &&
-      (value.decision === 'direct') !== (value.candidate_intent !== null)
-    ) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'only direct may authorize a candidate intent',
-      });
-    }
   });
 export const HarnessTaskApprovalDecisionSchema = z
   .object({
@@ -1127,8 +1084,6 @@ export const HarnessStartSchema = z
       .max(64),
     tools: z.array(HarnessToolSchema).max(64),
     context_policy: ContextPolicySchema,
-    routing_policy: RoutingPolicySchema.nullable(),
-    eligible_phase: z.enum(['fresh_first_step', 'disabled']),
     budget: z
       .object({
         max_iterations: z.number().int().positive(),
@@ -1196,8 +1151,6 @@ export const HarnessR3ContextStartSchema = z
       .optional(),
     tools: z.array(HarnessToolSchema).max(64),
     context_policy: ContextPolicySchema,
-    routing_policy: RoutingPolicySchema.nullable(),
-    eligible_phase: z.enum(['fresh_first_step', 'disabled']),
     budget: z.object({ max_iterations: positive, max_tokens: positive }).strict(),
     snapshot: HarnessR3SnapshotSchema.nullable(),
     observations: z.array(HarnessObservationSchema).max(64),

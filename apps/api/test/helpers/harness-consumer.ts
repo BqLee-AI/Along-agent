@@ -323,7 +323,6 @@ export class HarnessConsumer {
         tzdbVersion: 'fixture-v1',
         harness: this.deps.harness,
         modelTransport: this.deps.modelTransport,
-        routing: this.deps.routing,
       }).catch(() => res.destroy());
     });
     this.base = await listen(this.server);

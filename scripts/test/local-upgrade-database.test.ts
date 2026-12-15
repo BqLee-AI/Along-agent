@@ -9,29 +9,28 @@ import { DeploymentDatabase } from '../local/database.mjs';
 const connectionString = process.env.DATABASE_URL;
 const databaseTests = connectionString ? describe : describe.skip;
 
-databaseTests('routing lifecycle schema admission against PG16', () => {
+databaseTests('historical schema upgrade admission against PG16', () => {
   const admin = new pg.Pool({ connectionString, max: 1 });
-  let routingMigrationsDirectory: string;
+  let baseline0020Directory: string;
   beforeAll(async () => {
-    routingMigrationsDirectory = await mkdtemp(join(tmpdir(), 'routing-0020-'));
+    baseline0020Directory = await mkdtemp(join(tmpdir(), 'upgrade-0020-'));
     const migrations = new URL('../../infra/migrations/', import.meta.url);
     for (const name of (await readdir(migrations)).filter(
       (name) => name.endsWith('.sql') && name.slice(0, 4) <= '0020',
     )) {
-      await copyFile(new URL(name, migrations), join(routingMigrationsDirectory, name));
+      await copyFile(new URL(name, migrations), join(baseline0020Directory, name));
     }
   });
   afterAll(async () => {
     try {
       await admin.end();
     } finally {
-      if (routingMigrationsDirectory)
-        await rm(routingMigrationsDirectory, { recursive: true, force: true });
+      if (baseline0020Directory) await rm(baseline0020Directory, { recursive: true, force: true });
     }
   });
 
   async function isolated(action: (url: string) => Promise<void>) {
-    const name = `routing_lifecycle_${randomUUID().replaceAll('-', '')}`;
+    const name = `upgrade_lifecycle_${randomUUID().replaceAll('-', '')}`;
     await admin.query(`CREATE DATABASE "${name}"`);
     const url = new URL(connectionString!);
     url.pathname = `/${name}`;
@@ -45,7 +44,7 @@ databaseTests('routing lifecycle schema admission against PG16', () => {
   async function deployment(
     url: string,
     action: (database: DeploymentDatabase) => Promise<void>,
-    migrationsDirectory = routingMigrationsDirectory,
+    migrationsDirectory = baseline0020Directory,
   ) {
     const database = new DeploymentDatabase({
       connectionString: url,
@@ -70,7 +69,7 @@ databaseTests('routing lifecycle schema admission against PG16', () => {
   }
 
   it('accepts the original 0019 schema, requires explicit upgrade and preserves facts across read-only 0020 restarts', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'routing-0019-'));
+    const directory = await mkdtemp(join(tmpdir(), 'upgrade-0019-'));
     const migrations = new URL('../../infra/migrations/', import.meta.url);
     try {
       for (const name of (await readdir(migrations)).filter(
@@ -109,9 +108,9 @@ databaseTests('routing lifecycle schema admission against PG16', () => {
             (await client.query('SELECT to_jsonb(u) value FROM users u WHERE id=$1', [user]))
               .rows[0].value,
           ).toEqual(before);
-          await client.query(`CREATE FUNCTION routing_reject_restart_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$
+          await client.query(`CREATE FUNCTION upgrade_reject_restart_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$
             BEGIN RAISE EXCEPTION 'readonly restart attempted DDL'; END; $$;
-            CREATE EVENT TRIGGER routing_restart_readonly ON ddl_command_start EXECUTE FUNCTION routing_reject_restart_ddl()`);
+            CREATE EVENT TRIGGER upgrade_restart_readonly ON ddl_command_start EXECUTE FUNCTION upgrade_reject_restart_ddl()`);
         });
         for (let restart = 0; restart < 2; restart++) {
           await deployment(url, async (database) => {
@@ -126,41 +125,6 @@ databaseTests('routing lifecycle schema admission against PG16', () => {
     }
   }, 90_000);
 
-  it.each([
-    ['unique receipt index', 'DROP INDEX run_checkpoints_routing_attempt_kind_unique'],
-    [
-      'source trigger',
-      'ALTER TABLE run_checkpoints DISABLE TRIGGER run_checkpoints_routing_source',
-    ],
-    [
-      'closed kind constraint',
-      'ALTER TABLE run_checkpoints DROP CONSTRAINT run_checkpoints_kind_check',
-    ],
-  ])(
-    'refuses a damaged %s without repair',
-    async (_name, mutation) => {
-      await isolated(async (url) => {
-        await deployment(url, async (database) => {
-          expect((await database.initialize()).version).toBe('0020');
-        });
-        await sql(url, async (client) => {
-          await client.query(mutation);
-        });
-        await deployment(url, async (database) => {
-          const state = await database.classify();
-          expect(state.kind).toBe('unknown');
-          await expect(database.initialize()).rejects.toMatchObject({
-            code: 'unknown_database_refused',
-          });
-          await expect(database.upgrade()).rejects.toMatchObject({
-            code: 'unsupported_upgrade_source',
-          });
-          expect(await database.classify()).toEqual(state);
-        });
-      });
-    },
-    90_000,
-  );
   it('upgrades 0028 to the pause schema and rejects a damaged live-pause index', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'pause-lifecycle-'));
     const migrations = new URL('../../infra/migrations/', import.meta.url);
@@ -203,6 +167,7 @@ databaseTests('routing lifecycle schema admission against PG16', () => {
       await rm(directory, { recursive: true, force: true });
     }
   }, 120000);
+
   it('upgrades each memory schema version without losing facts and rejects a damaged revision trigger', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'memory-lifecycle-'));
     const migrations = new URL('../../infra/migrations/', import.meta.url);
@@ -278,6 +243,7 @@ databaseTests('routing lifecycle schema admission against PG16', () => {
       await rm(directory, { recursive: true, force: true });
     }
   }, 120000);
+
   it('upgrades 0032 through compact and context versions without rewriting pause facts', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'compact-lifecycle-'));
     const migrations = new URL('../../infra/migrations/', import.meta.url);

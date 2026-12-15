@@ -16,7 +16,7 @@ import {
   type LockedRun,
 } from '../../../features/conversations/public.js';
 import { buildHarnessStart } from './context.js';
-import { routingIdentity } from '../../routing/routing-checkpoints.js';
+import { canonicalJson } from '../../../platform/canonical-json.js';
 import type { createSnapshotValidator } from './snapshot.js';
 
 interface PauseState {
@@ -91,7 +91,10 @@ export function createPauseHandlers(
               row.snapshot,
             ),
           );
-          if (routingIdentity(previous.context) === routingIdentity(context.r3Context)) {
+          if (
+            canonicalJson(previous.context, 'invalid pause context') ===
+            canonicalJson(context.r3Context, 'invalid pause context')
+          ) {
             alreadyCompacted = true;
             break;
           }
@@ -136,8 +139,8 @@ export function createPauseHandlers(
       if (
         snapshot.native_state.pending_model &&
         (state.modelToolCount !== state.delivered.size ||
-          routingIdentity(snapshot.native_state.pending_model) !==
-            routingIdentity(state.latestModelMessage))
+          canonicalJson(snapshot.native_state.pending_model, 'invalid pause pending model') !==
+            canonicalJson(state.latestModelMessage, 'invalid pause pending model'))
       )
         throw stateConflict('pause pending model call differs from accepted response');
       if (
@@ -175,7 +178,10 @@ export function createPauseHandlers(
             unit.observation.invocation_id,
             unit.observation.view,
           );
-          if (routingIdentity(authoritative) !== routingIdentity(unit.observation))
+          if (
+            canonicalJson(authoritative, 'invalid pause observation') !==
+            canonicalJson(unit.observation, 'invalid pause observation')
+          )
             throw stateConflict('pause observation differs from accepted result');
         }
         buildHarnessStart(context, snapshot, observations, null);

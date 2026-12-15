@@ -9,15 +9,7 @@ import {
   type HarnessApprovalDecision,
   type HarnessR3Context,
 } from '@along/contracts';
-import {
-  type RoutingRecord,
-  type RoutingPolicyPayload,
-  readRoutingPolicy,
-  readRoutingRecord,
-  type RoutingDecisionPayload,
-} from '../../routing/routing-checkpoints.js';
 import { stateConflict } from '../../../platform/errors.js';
-import { readRunInvocationStates } from '../../tools/invocations/run-state.js';
 import { assertContextSourcesAuthorized } from '../../tools/invocations/context-source.js';
 import type { ConversationDeps, RunContext } from '../contracts.js';
 import { withRunTransaction } from '../driver/ownership.js';
@@ -37,9 +29,6 @@ export interface LoadedAttempt {
   snapshot: HarnessSnapshot | HarnessPauseSnapshot | HarnessR3Snapshot | null;
   observations: HarnessStart['observations'];
   approval: HarnessApprovalDecision | null;
-  policy: RoutingRecord<RoutingPolicyPayload> | null;
-  eligible: boolean;
-  decision: RoutingRecord<RoutingDecisionPayload> | null;
   compact: { snapshot: HarnessR3Snapshot; context: HarnessR3Context } | null;
 }
 
@@ -134,28 +123,6 @@ export async function loadHarnessSession(
           snapshot.waiting.approval_id,
         )
       : null;
-    const policy = await readRoutingPolicy(client, context.ownerId, context.runId);
-    const decision = await readRoutingRecord<RoutingDecisionPayload>(
-      client,
-      context,
-      'harness_routing_decision',
-    );
-    const states = await readRunInvocationStates(client, context);
-    const checkpoint = await client.query(
-      `SELECT 1 FROM run_checkpoints WHERE attempt_id=$1 AND kind='harness_snapshot' LIMIT 1`,
-      [context.attemptId],
-    );
-    const eligible =
-      !context.trustedExecutionContext?.continuation &&
-      !context.r3Context?.summary &&
-      locked.attempt.attempt_no === 1 &&
-      !resume &&
-      !snapshot &&
-      !decision &&
-      !states.length &&
-      !checkpoint.rowCount &&
-      policy?.payload.policy.mode !== 'off' &&
-      policy !== null;
-    return { context, snapshot, observations, approval, policy, eligible, decision, compact };
+    return { context, snapshot, observations, approval, compact };
   });
 }

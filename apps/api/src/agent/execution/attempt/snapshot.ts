@@ -16,11 +16,7 @@ import {
 import type { RunContext } from '../contracts.js';
 import { buildHarnessStart } from './context.js';
 import { readRunApprovalDecision } from '../load-approval-decision.js';
-import {
-  routingIdentity,
-  type RoutingDecisionPayload,
-  type RoutingRecord,
-} from '../../routing/routing-checkpoints.js';
+import { canonicalJson } from '../../../platform/canonical-json.js';
 import { validateR3SnapshotContext } from '../../../features/conversations/public.js';
 
 interface SnapshotState {
@@ -29,7 +25,6 @@ interface SnapshotState {
   readonly modelToolCount: number;
   readonly delivered: Set<string>;
   readonly latestModelMessage: unknown;
-  readonly routingDecision: RoutingRecord<RoutingDecisionPayload> | null;
   readonly lastSnapshot: HarnessSnapshot | HarnessPauseSnapshot | HarnessR3Snapshot | null;
 }
 
@@ -48,7 +43,8 @@ export function createSnapshotValidator(context: RunContext, state: SnapshotStat
     if (snapshot.version === 4) {
       if (
         context.executionProfile !== 'compact-memory/1' ||
-        routingIdentity(snapshot.context) !== routingIdentity(context.r3Context)
+        canonicalJson(snapshot.context, 'invalid snapshot context') !==
+          canonicalJson(context.r3Context, 'invalid snapshot context')
       )
         throw stateConflict('snapshot context differs from trusted execution view');
       await validateR3SnapshotContext(client, context, snapshot);
@@ -85,14 +81,17 @@ export function createSnapshotValidator(context: RunContext, state: SnapshotStat
           unit.observation.invocation_id,
           unit.observation.view,
         );
-        if (routingIdentity(source) !== routingIdentity(unit.observation))
+        if (
+          canonicalJson(source, 'invalid snapshot observation') !==
+          canonicalJson(unit.observation, 'invalid snapshot observation')
+        )
           throw stateConflict('snapshot observation differs from accepted result');
       }
       if (
         snapshot.native_state.pending_model &&
         (state.modelToolCount !== state.delivered.size ||
-          routingIdentity(snapshot.native_state.pending_model) !==
-            routingIdentity(state.latestModelMessage))
+          canonicalJson(snapshot.native_state.pending_model, 'invalid snapshot pending model') !==
+            canonicalJson(state.latestModelMessage, 'invalid snapshot pending model'))
       )
         throw stateConflict('snapshot pending model differs from accepted response');
     }
@@ -103,15 +102,6 @@ export function createSnapshotValidator(context: RunContext, state: SnapshotStat
     }, 1);
     if (snapshot.next_call_no !== next || snapshot.usage.iterations > context.maxIterations)
       throw stateConflict('snapshot usage or call counter conflict');
-    if (
-      state.routingDecision?.payload.decision === 'direct' &&
-      (snapshot.usage.iterations !== 0 ||
-        snapshot.usage.tokens !== 0 ||
-        snapshot.waiting ||
-        snapshot.tool_refs.length !== 1 ||
-        accepted.length !== 1)
-    )
-      throw stateConflict('routing snapshot must retain unique result and zero model usage');
     const previous = await readLatestRunSnapshotPayload(client, context);
     const baseline = previous
       ? context.executionProfile === 'compact-memory/1'

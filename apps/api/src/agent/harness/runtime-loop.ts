@@ -12,7 +12,6 @@ import { modelObservationView, RuntimeContext } from './runtime-context.js';
 import { captureRuntimeReply, readRuntimeModel } from './runtime-model.js';
 import { RuntimeState } from './runtime-state.js';
 import { RuntimeResearch } from './runtime-research.js';
-import { routeRuntimeFirstStep } from './runtime-routing.js';
 
 type Start = HarnessStart | HarnessR3ContextStart;
 const invalidGoal = {
@@ -163,13 +162,6 @@ export async function executeRuntimeLoop(
     return finish('COMPACT_PAUSE_UNAVAILABLE');
   }
   if (await pausePoint()) return;
-  if (
-    start.eligible_phase === 'fresh_first_step' &&
-    !start.snapshot &&
-    !start.approval &&
-    (await routeRuntimeFirstStep(state, start.routing_policy, ops, pausePoint, checkpoint, finish))
-  )
-    return;
   if (!state.restoredPause && budget.canStartModel) await context.restoreBootstrap(budget);
   while (true) {
     if (await pausePoint()) return;

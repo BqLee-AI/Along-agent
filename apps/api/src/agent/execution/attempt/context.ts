@@ -13,7 +13,6 @@ import {
   type HarnessR3Snapshot,
   type HarnessStart,
   type HarnessApprovalDecision,
-  type RoutingPolicy,
 } from '@along/contracts';
 import { ApplicationError, stateConflict } from '../../../platform/errors.js';
 import { omitRetainedDocxObservations } from '../../tools/invocations/context-source.js';
@@ -275,8 +274,6 @@ export function buildHarnessStart(
   snapshot: HarnessSnapshot | HarnessPauseSnapshot | HarnessR3Snapshot | null,
   observations: HarnessStart['observations'],
   approval: HarnessApprovalDecision | null,
-  routingPolicy: RoutingPolicy | null = null,
-  eligiblePhase: HarnessStart['eligible_phase'] = 'disabled',
   compactPreview?: HarnessR3ContextStart['compact_preview'],
 ): HarnessStart | HarnessR3ContextStart {
   if (!context.contextPolicy || !context.messages) throw unavailable();
@@ -308,8 +305,6 @@ export function buildHarnessStart(
     type: 'start' as const,
     trusted_context: context.trustedExecutionContext ?? null,
     context_policy: context.contextPolicy,
-    routing_policy: routingPolicy,
-    eligible_phase: eligiblePhase,
     tools,
     budget: { max_iterations: context.maxIterations, max_tokens: context.maxTokens },
     approval,
