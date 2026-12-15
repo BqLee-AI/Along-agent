@@ -129,7 +129,11 @@ maybe('harness trusted pre-model answer boundary and legacy routing checkpoints'
         rulesetId: timeContext.ruleset_id,
         tzdbVersion: timeContext.tzdb_version,
         aliasVersion: timeContext.available ? timeContext.aliases.version : null,
-        reminderDateSource: { kind: 'new' as const },
+        reminderDateSource: {
+          version: 1 as const,
+          kind: 'new' as const,
+          inputMessageId: userMessageId,
+        },
         messageRefs: [userMessageId],
       };
       await initializeRun(
