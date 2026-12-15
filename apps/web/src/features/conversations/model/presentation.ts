@@ -95,6 +95,7 @@ export function composerBlockedReason(input: {
   ambiguous: boolean;
   active: boolean;
   eligibilityReason: string | null;
+  idleBlockedReason?: string | null;
 }): string | null {
   if (input.effectsUnknown) return '原操作效果未知，不能重新发送；请只读核对。';
   if (input.reading) return '正在读取会话…';
@@ -112,5 +113,5 @@ export function composerBlockedReason(input: {
   )
     return null;
   if (input.ambiguous) return '请选择一次时刻，再明确提交。';
-  return input.active ? input.eligibilityReason : null;
+  return input.idleBlockedReason ?? (input.active ? input.eligibilityReason : null);
 }

@@ -91,6 +91,7 @@ function composerTask(overrides: Partial<ConversationTask> = {}): ConversationTa
     streaming: false,
     retryResume: null,
     sendUncertain: false,
+    sendRetryEligible: false,
     admitting: false,
     clarificationSourceId: null,
     clarificationReply: false,
@@ -893,21 +894,148 @@ describe('composer consumer states', () => {
     expect(input).not.toMatch(/\sdisabled(?:=|[\s>])/);
   });
 
-  it('protects the original draft while a send acknowledgement is unknown', () => {
-    const markup = renderToStaticMarkup(
+  it('protects the original draft while a send acknowledgement is unknown and restricts retry to delegated records', () => {
+    const delegatedMarkup = renderToStaticMarkup(
       createElement(TaskComposer, {
         botName,
         task: composerTask({
           sendUncertain: true,
+          sendRetryEligible: true,
           active: true,
           eligibility: { allowed: false, reason: '原发送待核实' },
         }),
       }),
     );
-    const input = markup.match(/<textarea\b[^>]*id="task-message"[^>]*>/)?.[0];
+    const input = delegatedMarkup.match(/<textarea\b[^>]*id="task-message"[^>]*>/)?.[0];
     expect(input).toBeDefined();
     expect(input).toMatch(/\sdisabled(?:=|[\s>])/);
-    expect(openingTag(markup, 'send-message')).toMatch(/\sdisabled(?:=|[\s>])/);
+    expect(openingTag(delegatedMarkup, 'send-message')).toMatch(/\sdisabled(?:=|[\s>])/);
+    expect(delegatedMarkup).toContain('重试原发送（同键）');
+    expect(delegatedMarkup).toContain('读取当前会话历史');
+
+    const legacyMarkup = renderToStaticMarkup(
+      createElement(TaskComposer, {
+        botName,
+        task: composerTask({
+          sendUncertain: true,
+          sendRetryEligible: false,
+          active: true,
+          eligibility: { allowed: false, reason: '原发送待核实' },
+        }),
+      }),
+    );
+    expect(legacyMarkup).not.toContain('重试原发送（同键）');
+    expect(legacyMarkup).toContain('只读核对');
+    expect(legacyMarkup).toContain('读取当前会话历史');
+    expect(openingTag(legacyMarkup, 'send-message')).toMatch(/\sdisabled(?:=|[\s>])/);
+  });
+
+  it('renders output_directories capability and D10 delegated vs legacy copy accurately', () => {
+    const outputOnly = renderToStaticMarkup(
+      createElement(TaskComposer, {
+        botName,
+        task: composerTask({
+          intent: 'document',
+          workspaceId: 'output-only',
+          workspaces: [
+            {
+              workspace_id: 'output-only',
+              label: '仅新建输出目录',
+              readable_paths: ['notes/source.md'],
+              writable_paths: [],
+              output_directories: ['outputs/reports'],
+            },
+          ],
+        }),
+      }),
+    );
+    expect(outputOnly).toContain('可创建文件的目录');
+    expect(outputOnly).toContain('仅可创建新文件，不可覆盖已有名称或创建目录。');
+    expect(outputOnly).not.toContain('可新建目录');
+    expect(outputOnly).toContain('outputs/reports');
+    expect(outputOnly).not.toContain('此资料登记当前为只读范围');
+    expect(outputOnly).toContain('委托范围内已授权的修改或创建会直接执行');
+    expect(outputOnly).toContain('授权不等于已保存');
+    expect(outputOnly).toContain('历史或旧版文档批准仍需独立审阅并显式继续');
+
+    const reminderDenied = renderToStaticMarkup(
+      createElement(TaskComposer, {
+        botName,
+        task: composerTask({
+          intent: 'reminder',
+          reminderAllowed: false,
+          active: false,
+          eligibility: { allowed: false, reason: '此 Bot 未获准创建提醒。' },
+        }),
+      }),
+    );
+    expect(reminderDenied).toContain('id="task-send-reason"');
+    expect(reminderDenied).toContain('此 Bot 未获准创建提醒。');
+    expect(reminderDenied).not.toContain('id="task-help"');
+    expect(openingTag(reminderDenied, 'send-message')).toMatch(/\sdisabled(?:=|[\s>])/);
+
+    const documentDenied = renderToStaticMarkup(
+      createElement(TaskComposer, {
+        botName,
+        task: composerTask({
+          intent: 'document',
+          documentAllowed: false,
+          active: false,
+          eligibility: { allowed: false, reason: '此 Bot 没有获准使用已登记资料。' },
+        }),
+      }),
+    );
+    expect(documentDenied).toContain('id="task-send-reason"');
+    expect(documentDenied).toContain('此 Bot 没有获准使用已登记资料。');
+    expect(openingTag(documentDenied, 'send-message')).toMatch(/\sdisabled(?:=|[\s>])/);
+
+    const reminderMarkup = renderToStaticMarkup(
+      createElement(TaskComposer, {
+        botName,
+        task: composerTask({
+          intent: 'reminder',
+          skill: { id: 'skill-1', name: 'weekly-report', revision: 1 },
+        }),
+      }),
+    );
+    expect(reminderMarkup).not.toContain('批准前不会登记提醒');
+    expect(reminderMarkup).toContain('本人委托内明确且具备资格的提醒会直接创建');
+    expect(openingTag(reminderMarkup, 'send-message')).not.toMatch(/\sdisabled(?:=|[\s>])/);
+
+    const waitingRunBase = {
+      run_id: 'run',
+      conversation_id: 'conversation',
+      waiting: {
+        checkpoint_id: 'checkpoint',
+        invocation_id: 'invocation',
+        approval_id: 'approval',
+      },
+      status: 'suspended_approval' as const,
+      can_resume: true,
+      execution: 'harness' as const,
+      model_selection: { state: 'legacy_unavailable' as const },
+      attempt_no: 1,
+      attempt_id: 'attempt',
+    };
+    const delegatedWaiting = renderToStaticMarkup(
+      createElement(RunStatusPanel, {
+        task: composerTask({
+          selected: { conversationId: 'conversation', runId: 'run' },
+          run: { ...waitingRunBase, authorization_revision: 'delegation/1' },
+        }),
+      }),
+    );
+    expect(delegatedWaiting).toContain('一次授权并继续');
+    expect(delegatedWaiting).toContain('授权不等于文件已保存');
+    const legacyWaiting = renderToStaticMarkup(
+      createElement(RunStatusPanel, {
+        task: composerTask({
+          selected: { conversationId: 'conversation', runId: 'run' },
+          run: waitingRunBase,
+        }),
+      }),
+    );
+    expect(legacyWaiting).toContain('旧版文档批准需独立审阅并显式继续');
   });
 
   it('offers compact alongside stop while streaming', () => {

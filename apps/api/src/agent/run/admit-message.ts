@@ -1,32 +1,21 @@
 // Admission owns the complete transaction and execution bindings for new runs.
-import {
-  listReminderClarifications,
-  readReminderTimeErrors,
-} from '../tools/reminders/reminder-source.js';
-import { interactiveBrowserQualified } from '../../platform/browser-qualification.js';
-import { browserLinks } from '../tools/browser-links.js';
-import { browserDownloadGrant, requestsBrowserDownload } from '../tools/browser-download-grant.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { assertWritableHistory } from '../../db/legacy-history.js';
 import {
   CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT,
   chatMessageLimit,
   encodeChatMessage,
   TrustedExecutionContextSchema,
-  type ExecutionKind,
-  type PageContext,
-  type SkillSelection,
 } from '@along/contracts';
-import type { ConversationDeps, RunContext, StartResult } from '../execution/contracts.js';
-import { buildHarnessStart, unavailable } from '../runtime/context.js';
-import { isAccountMemoryAdvice, permitsMemoryContextTool } from '../runtime/memory-tool-scope.js';
+import { findReminderDirective } from '@along/time-core';
+import { assertWritableHistory } from '../../db/legacy-history.js';
+import { withTransaction } from '../../db/transaction.js';
+import { lockPersonalBot } from '../../features/bots/public.js';
+import { ensureBotOpening } from '../../features/bots/opening.js';
 import {
   AutoCompactPolicySchema,
+  CANCEL_INTENT,
   createAutoCompactPolicy,
-  SendMessageBodySchema,
-  type SendMessageBody,
-  type IdempotencyRow,
   deleteExpiredIdempotency,
   findIdempotency,
   freezeConversationTimezone,
@@ -36,62 +25,59 @@ import {
   insertMessagePageContext,
   listHarnessMessageRefs,
   listRunEvents,
-  acceptReminderDate,
-  CANCEL_INTENT,
   requirePool,
+  SendMessageBodySchema,
+  type IdempotencyRow,
 } from '../../features/conversations/public.js';
-import { enqueueLearningMessage, freezeAccountMemoryForRun } from '../../features/memory/public.js';
-import { executeRuntimeCompact } from '../compact/runtime-compact.js';
-import {
-  BUSINESS_TOOL_IDS,
-  HARNESS_BASE_TOOL_IDS,
-  R3_MEMORY_TOOL_IDS,
-  R3_MEMORY_SOURCE_TOOL_ID,
-  DELEGATION_TOOL_IDS,
-  FOLLOWUP_TOOL_IDS,
-  DELEGATION_WORKSPACE_READ_TOOL_IDS,
-  DELEGATION_WORKSPACE_WRITE_TOOL_IDS,
-  DELEGATION_WORKSPACE_CREATE_TOOL_IDS,
-  TOOL_IDS,
-} from '../tools/contracts.js';
-import {
-  getWorkspaceGrant,
-  resolveWorkspaceGrants,
-  validateWorkspaceGrant,
-} from '../../features/workspaces/public.js';
-import { findReminderDirective } from '@along/time-core';
-import { requireTimeContext, utcSecondIso } from '../../features/time/public.js';
-import { withTransaction } from '../../db/transaction.js';
-import {
-  forbidden,
-  notFound,
-  stateConflict,
-  unauthorized,
-  validationError,
-  ApplicationError,
-} from '../../platform/errors.js';
-import { acceptTargetContinuation } from './continuation/target.js';
 import {
   isActiveOwner,
   lockViewerAccess,
   readUserPreferences,
   type ViewerAuthKind,
 } from '../../features/identity/public.js';
-import { withRunTransaction, type RunOwnership } from '../execution/driver/ownership.js';
-import { resolveSelection, lockOwner } from '../../features/model-providers/public.js';
+import { enqueueLearningMessage, freezeAccountMemoryForRun } from '../../features/memory/public.js';
+import { lockOwner, resolveSelection } from '../../features/model-providers/public.js';
+import { readEdition } from '../../features/news-briefings/public.js';
 import {
   freezeFeishuBotDocxGrant,
   loadFeishuBotDocxConfiguration,
   readFeishuBotObservationKey,
   suppliedFeishuDocxUrl,
 } from '../../features/office-connectors/public.js';
-import { botScopeAllows, lockPersonalBot } from '../../features/bots/public.js';
-import { ensureBotOpening } from '../../features/bots/opening.js';
-import { readEdition } from '../../features/news-briefings/public.js';
-import { lockAdmittedSkill } from '../../features/skills/public.js';
 import { freezeRunWechat } from '../../features/run-result-wechat/public.js';
-import { readWechatResultTask } from './wechat-result-request.js';
-import { webSearchBackend } from '../tools/web-search-client.js';
+import { lockAdmittedSkill } from '../../features/skills/public.js';
+import { requireTimeContext, utcSecondIso } from '../../features/time/public.js';
+import {
+  getWorkspaceGrant,
+  resolveWorkspaceGrants,
+  validateWorkspaceGrant,
+} from '../../features/workspaces/public.js';
+import { interactiveBrowserQualified } from '../../platform/browser-qualification.js';
+import {
+  ApplicationError,
+  forbidden,
+  notFound,
+  stateConflict,
+  unauthorized,
+  validationError,
+} from '../../platform/errors.js';
+import { executeRuntimeCompact } from '../compact/runtime-compact.js';
+import type { ConversationDeps, RunContext, StartResult } from '../execution/contracts.js';
+import { withRunTransaction, type RunOwnership } from '../execution/driver/ownership.js';
+import { buildHarnessStart, unavailable } from '../runtime/context.js';
+import { isAccountMemoryAdvice, permitsMemoryContextTool } from '../runtime/memory-tool-scope.js';
+import {
+  appendDelegationAndMemoryTools,
+  buildInitialAllowlist,
+  hasExplicitPositiveReminderDirective,
+  narrowExtensionAllowlist,
+  narrowPrivateSourceAllowlist,
+  resolveBrowserAndSearchAllowlist,
+  EXTENSION_MINIMAL_TOOL_ALLOWLIST,
+  PAGE_CONTEXT_SAFE_TOOL_IDS,
+} from './admission/allowlist.js';
+import { resolveAdmissionContinuation } from './admission/continuation.js';
+import { payloadHashOf, pgErrorOf, requestHashOf, textOf } from './admission/request-hash.js';
 import {
   findBlockingRun,
   handOffEvent,
@@ -99,179 +85,17 @@ import {
   readChatEventHash,
 } from './event-inbox.js';
 import { initializeRun, policyForSelectedModel } from './initialize-run.js';
+import { readWechatResultTask } from './wechat-result-request.js';
+
+export {
+  hasExplicitPositiveReminderDirective,
+  EXTENSION_MINIMAL_TOOL_ALLOWLIST,
+  PAGE_CONTEXT_SAFE_TOOL_IDS,
+  narrowExtensionAllowlist,
+};
 
 const BUSINESS_MAX_ITERATIONS = 10;
 const BUSINESS_MAX_TOKENS = 8000;
-
-function pgErrorOf(err: unknown): { code?: string; constraint?: string } | null {
-  if (!err || typeof err !== 'object') return null;
-  const code = 'code' in err ? err.code : undefined;
-  const constraint = 'constraint' in err ? err.constraint : undefined;
-  return {
-    code: typeof code === 'string' ? code : undefined,
-    constraint: typeof constraint === 'string' ? constraint : undefined,
-  };
-}
-
-function requestHashOf(input: {
-  conversationId: string | undefined;
-  text: string;
-  hasFiles?: boolean;
-  timezone: string | null;
-  fold: string;
-  execution: ExecutionKind;
-  workspaceId?: string;
-  workspaceIds?: string[];
-  clarificationOfRunId?: string;
-  authorizationRevision?: 'delegation/1';
-  modelSelection?: { provider_id: string; model_id: string };
-  newsEditionId?: string;
-  skill?: SkillSelection;
-  browserUse?: { url: string };
-  pageContext?: PageContext;
-}): string {
-  const material: unknown[] = [
-    input.conversationId ?? null,
-    input.text,
-    input.timezone,
-    input.fold,
-  ];
-  if (input.hasFiles) material.push({ files: true });
-  if (input.pageContext)
-    material.push({
-      page_context: [
-        input.pageContext.mode,
-        input.pageContext.title,
-        input.pageContext.url,
-        input.pageContext.content,
-        input.pageContext.truncated,
-      ],
-    });
-  if (input.workspaceId !== undefined) material.push(input.workspaceId);
-  if (input.workspaceIds !== undefined) material.push([...input.workspaceIds].sort());
-  if (input.clarificationOfRunId !== undefined) material.push(input.clarificationOfRunId);
-  if (input.newsEditionId) material.push({ news_edition_id: input.newsEditionId });
-  if (input.skill) material.push({ skill: [input.skill.id, input.skill.revision] });
-  if (input.browserUse) material.push({ browser_use: input.browserUse.url });
-  if (input.authorizationRevision) material.push(input.authorizationRevision);
-  if (input.modelSelection !== undefined)
-    material.push({
-      model_selection: [input.modelSelection.provider_id, input.modelSelection.model_id],
-    });
-  const canonical = JSON.stringify(material);
-  return createHash('sha256')
-    .update(
-      input.workspaceIds !== undefined
-        ? 'harness/workspace-set/v1\0'
-        : input.workspaceId !== undefined
-          ? 'harness/workspace/v2\0'
-          : input.execution === 'harness'
-            ? 'harness/v1\0'
-            : '',
-    )
-    .update(canonical, 'utf8')
-    .digest('hex');
-}
-
-function textOf(body: SendMessageBody): string {
-  if (!body.raw_text) throw validationError('raw_text is required');
-  return body.raw_text;
-}
-
-const QUOTED_SPAN_RE =
-  /“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|《[^》\n]*》|"[^"\n]*"|'[^'\n]*'|`[^`\n]*`/gu;
-// Negation or prohibition appearing BEFORE the reminder verb (e.g. "禁止在十分钟后提醒我喝水").
-const LEADING_NEGATION_RE =
-  /(?:不要|不用|不必|不需要|别|切勿|千万别|勿|无需|不再|不想|不能|不准|禁止|严禁|停止|取消|删掉|算了|免得)|(?:don't|do\s+not|never|no\s+need\s+to|stop|forbid|cancel)\b/iu;
-// Meta-verbs appearing BEFORE the reminder verb indicate analysis/quotation of a phrase,
-// whereas verbs appearing AFTER the reminder verb (e.g. "十分钟后提醒我总结这篇网页") are reminder content.
-const LEADING_META_RE =
-  /(?:解释|说明|总结|摘要|概括|翻译|分析|评估|举例|引用|演示|测试|什么是|为什么|啥意思|什么意思|写着|提到|原文)/u;
-// Trailing refusal or cancellation directed at the reminder action itself
-// (e.g. "十分钟后提醒我这件事就不必了", "明天提醒我算了").
-const TRAILING_REFUSAL_RE =
-  /(?:(?:(?:这|那)?(?:件事|事|个提醒|条提醒|提醒|安排))?(?:就|先|还是|都|也)?(?:不必|不用|不需要|不要|算了|免了|作罢|别设|不设|停掉|放弃)(?:了|吧|啦)?|(?:(?:这|那)?(?:件事|事|个提醒|条提醒|提醒|安排))(?:就|先|还是|都|也)?取消(?:了|吧|啦)?)\s*$/u;
-const TRAILING_META_RE = /(?:是什么|什么|啥)意思(?:啊|呢|吗)?\s*$/u;
-
-/**
- * Strict positive reminder intent check used when untrusted webpage context is attached.
- * Splits each clause at the reminder directive verb so leading prohibitions/meta-verbs and
- * trailing refusals are rejected, while legitimate reminder subjects (such as "总结这篇网页")
- * after the directive remain allowed.
- */
-export function hasExplicitPositiveReminderDirective(text: string): boolean {
-  const withoutBlockquotes = text
-    .split(/\r?\n/u)
-    .filter((line) => !/^\s*>/u.test(line))
-    .join('\n');
-  const unquoted = withoutBlockquotes.replace(QUOTED_SPAN_RE, ' ');
-  const clauses = unquoted
-    .split(/[。！？!?;；\n,，]+/u)
-    .map((part) => part.trim())
-    .filter(Boolean);
-  return clauses.some((clause) => {
-    const directiveIndex = findReminderDirective(clause);
-    if (directiveIndex < 0) return false;
-    const prefix = clause.slice(0, directiveIndex);
-    const rest = clause.slice(directiveIndex);
-    if (LEADING_NEGATION_RE.test(prefix) || LEADING_META_RE.test(prefix)) return false;
-    if (TRAILING_REFUSAL_RE.test(rest) || TRAILING_META_RE.test(rest)) return false;
-    if (/别再提醒/u.test(clause)) return false;
-    return true;
-  });
-}
-
-// Default-deny minimal tool whitelist for browser-extension-originated runs.
-// Applied as a final pass after all tool-selection branches so neither workspace tools,
-// private connectors, interactive browser/download grants, nor future branches can bypass it.
-export const EXTENSION_MINIMAL_TOOL_ALLOWLIST: ReadonlySet<string> = new Set<string>([
-  'get_user_prefs',
-  'set_user_timezone',
-  'create_reminder',
-  'cancel_reminder',
-  'propose_task',
-  'request_cancel_task',
-  'list_tasks',
-  'get_task',
-  'list_followups',
-  'read_brief_cards',
-  'read_run_observation',
-  ...R3_MEMORY_TOOL_IDS,
-  R3_MEMORY_SOURCE_TOOL_ID,
-  'learn_docs_search',
-  'browser_search_public_web',
-  'browser_research_public_web',
-]);
-
-export const PAGE_CONTEXT_SAFE_TOOL_IDS: ReadonlySet<string> = new Set<string>([
-  'list_tasks',
-  'get_task',
-  'read_brief_cards',
-  'get_user_prefs',
-  'read_run_observation',
-]);
-
-export function narrowExtensionAllowlist(
-  allowlist: readonly string[],
-  options: {
-    fromExtension: boolean;
-    hasPageContext: boolean;
-    explicitReminderIntent: boolean;
-  },
-): string[] {
-  let next = [...allowlist];
-  if (options.fromExtension) {
-    next = next.filter((tool) => EXTENSION_MINIMAL_TOOL_ALLOWLIST.has(tool));
-  }
-  if (options.hasPageContext) {
-    next = next.filter(
-      (tool) =>
-        PAGE_CONTEXT_SAFE_TOOL_IDS.has(tool) ||
-        (options.explicitReminderIntent && tool === 'create_reminder'),
-    );
-  }
-  return next;
-}
 
 // Runs before any SSE byte is written, so validation/idempotency failures can
 // still use the JSON envelope.
@@ -317,13 +141,7 @@ export async function startConversationRun(
       ? { clarificationOfRunId: input.clarification_of_run_id }
       : {}),
   });
-  // Card binding affects routing eligibility but was absent from the legacy ledger.
-  const payloadHash =
-    input.card_ref === undefined
-      ? requestHash
-      : createHash('sha256')
-          .update(JSON.stringify([requestHash, input.card_ref]))
-          .digest('hex');
+  const payloadHash = payloadHashOf(requestHash, input.card_ref);
   const pool = requirePool(deps);
   // Opening reads may need live source checks. Finish those before holding admission locks
   // so the first user reply sees the assistant message in its frozen conversation history.
@@ -414,25 +232,14 @@ export async function startConversationRun(
           allowedWorkspaces.has(item.workspace_id),
         ),
       };
-      let allowlist: readonly string[] =
-        execution === 'harness'
-          ? workspaceGrant
-            ? TOOL_IDS
-            : delegation
-              ? [
-                  ...DELEGATION_TOOL_IDS,
-                  ...(workspaceSet.grants.length ? DELEGATION_WORKSPACE_READ_TOOL_IDS : []),
-                  ...(workspaceSet.summaries.some((summary) => summary.writable_paths.length)
-                    ? DELEGATION_WORKSPACE_WRITE_TOOL_IDS
-                    : []),
-                  ...(workspaceSet.grants.some((grant) => grant.output_directories?.length)
-                    ? DELEGATION_WORKSPACE_CREATE_TOOL_IDS
-                    : []),
-                ]
-              : HARNESS_BASE_TOOL_IDS
-          : BUSINESS_TOOL_IDS;
+      let allowlist: readonly string[] = buildInitialAllowlist({
+        execution,
+        workspaceGrant,
+        delegation,
+        workspaceSet,
+        allowedTools,
+      });
 
-      allowlist = allowlist.filter((tool) => allowedTools.has(tool));
       const acceptedClock = (await client.query<{ now: Date }>('SELECT clock_timestamp() AS now'))
         .rows[0]?.now;
       if (!acceptedClock) throw new Error('database clock unavailable');
@@ -512,128 +319,31 @@ export async function startConversationRun(
           pageContext: input.page_context,
         });
       }
-      let targetContinuation =
-        delegation &&
-        execution === 'harness' &&
-        input.clarification_of_run_id &&
-        (allowlist as readonly string[]).includes('get_task') &&
-        (allowlist as readonly string[]).includes('cancel_reminder')
-          ? ((await acceptTargetContinuation(client, {
-              ownerId,
-              conversationId: conversation.id,
-              inputMessageId: userMessageId,
-              sourceRunId: input.clarification_of_run_id,
-              timeContext: deps.timeContext,
-            })) ??
-            (await acceptTargetContinuation(client, {
-              ownerId,
-              conversationId: conversation.id,
-              inputMessageId: userMessageId,
-              sourceRunId: input.clarification_of_run_id,
-              timeContext: deps.timeContext,
-              kind: 'destination',
-            })))
-          : null;
-      const reminderDate = await acceptReminderDate(
-        client,
-        {
-          ownerId,
-          conversationId: conversation.id,
-          inputMessageId: userMessageId,
-          text,
-          receivedAtUtc,
-          foldChoice: input.fold_choice,
-          confirmedTimezone,
-          directCreation:
-            delegation && (allowlist as readonly string[]).includes('create_reminder'),
-          ...(input.clarification_of_run_id
-            ? { clarificationOfRunId: input.clarification_of_run_id }
-            : {}),
-        },
-        { listReminderClarifications, readReminderTimeErrors },
-      );
-      if (
-        !targetContinuation &&
-        delegation &&
-        execution === 'harness' &&
-        reminderDate.source.kind === 'clarification' &&
-        reminderDate.source.sourceRunId &&
-        (allowlist as readonly string[]).includes('get_task') &&
-        (allowlist as readonly string[]).includes('cancel_reminder')
-      ) {
-        const sourceInput = {
-          ownerId,
-          conversationId: conversation.id,
-          inputMessageId: userMessageId,
-          sourceRunId: reminderDate.source.sourceRunId,
-          sourceInvocationId: reminderDate.source.sourceInvocationId,
-          timeContext: deps.timeContext,
-        };
-        targetContinuation =
-          (await acceptTargetContinuation(client, { ...sourceInput, kind: 'time' })) ??
-          (await acceptTargetContinuation(client, { ...sourceInput, kind: 'timezone' }));
-      }
-      if (targetContinuation?.workspaceGrants && !fromExtension) {
-        const priorIds = new Set(
-          targetContinuation.workspaceGrants.map((grant) => grant.workspace_id),
-        );
-        if (input.workspace_ids?.some((id) => !priorIds.has(id)))
-          throw validationError('workspace selection exceeds the original goal scope');
-        const continuedIds = (input.workspace_ids ?? [...priorIds]).filter((id) =>
-          allowedWorkspaces.has(id),
-        );
-        workspaceSet = continuedIds.length
-          ? resolveWorkspaceGrants(ownerId, continuedIds)
-          : { grants: [], summaries: [] };
-        const continuedGrants = workspaceSet.grants.map((grant) => {
-          const previous = targetContinuation.workspaceGrants!.find(
-            (candidate) => candidate.workspace_id === grant.workspace_id,
-          );
-          const directories = targetContinuation.workspaceCreateAllowed
-            ? grant.output_directories?.filter((directory) =>
-                previous?.output_directories?.some(
-                  (old) => old.path === directory.path && old.identity === directory.identity,
-                ),
-              )
-            : undefined;
-          const base = {
-            workspace_id: grant.workspace_id,
-            owner_id: grant.owner_id,
-            registration_digest: grant.registration_digest,
-            root_identity: grant.root_identity,
-          };
-          return directories?.length ? { ...base, output_directories: directories } : base;
-        });
-        workspaceSet = {
-          grants: continuedGrants,
-          summaries: continuedGrants.map((grant) => validateWorkspaceGrant(ownerId, grant)),
-        };
-        allowlist = [
-          ...DELEGATION_TOOL_IDS,
-          ...(workspaceSet.grants.length ? DELEGATION_WORKSPACE_READ_TOOL_IDS : []),
-          ...(workspaceSet.summaries.some((summary) => summary.writable_paths.length)
-            ? DELEGATION_WORKSPACE_WRITE_TOOL_IDS
-            : []),
-          ...(workspaceSet.grants.some((grant) => grant.output_directories?.length)
-            ? DELEGATION_WORKSPACE_CREATE_TOOL_IDS
-            : []),
-        ];
-      }
-      allowlist = allowlist.filter((tool) => allowedTools.has(tool));
-      if (execution === 'harness' && delegation) {
-        allowlist = [
-          ...allowlist,
-          ...FOLLOWUP_TOOL_IDS.filter(
-            (tool) =>
-              allowedTools.has(tool) &&
-              (tool !== 'register_followup' || allowlist.includes('workspace_read')),
-          ),
-        ];
-      }
-      if (execution === 'harness')
-        allowlist = [...allowlist, ...R3_MEMORY_TOOL_IDS.filter((tool) => allowedTools.has(tool))];
-      if (delegation && execution === 'harness' && allowedTools.has('learn_docs_search'))
-        allowlist = [...allowlist, 'learn_docs_search'];
+
+      const continuation = await resolveAdmissionContinuation(client, {
+        ownerId,
+        conversationId: conversation.id,
+        userMessageId,
+        text,
+        receivedAtUtc,
+        confirmedTimezone,
+        input,
+        execution,
+        delegation,
+        fromExtension,
+        allowedWorkspaces,
+        workspaceSet,
+        allowlist,
+        timeContext: deps.timeContext,
+      });
+      const { targetContinuation, reminderDate } = continuation;
+      workspaceSet = continuation.workspaceSet;
+      allowlist = appendDelegationAndMemoryTools(continuation.allowlist, {
+        execution,
+        delegation,
+        allowedTools,
+      });
+
       const suppliedFeishuUrl =
         delegation && execution === 'harness' && !input.files && !input.page_context
           ? suppliedFeishuDocxUrl(text)
@@ -669,21 +379,10 @@ export async function startConversationRun(
         (await lockViewerAccess(client, ownerId, sessionId))
           ? await freezeFeishuBotDocxGrant(client, feishuConfig, { ownerId, sessionId }, feishuUrl)
           : null;
-      if (feishuDocx || input.files) {
-        // Private source text may inform the reply without granting tools new authority.
-        const privateReadTools: Partial<Record<string, true>> = {
-          list_tasks: true,
-          get_task: true,
-          list_followups: true,
-          read_brief_cards: true,
-          get_user_prefs: true,
-          read_run_observation: true,
-        };
-        allowlist = [
-          ...allowlist.filter((tool) => privateReadTools[tool] === true),
-          ...(feishuDocx ? ['feishu_docx_read'] : []),
-        ];
-      }
+      allowlist = narrowPrivateSourceAllowlist(allowlist, {
+        hasFeishuDocx: Boolean(feishuDocx),
+        hasFiles: Boolean(input.files),
+      });
       const explicitReminderIntent = Boolean(
         input.page_context &&
         (hasExplicitPositiveReminderDirective(text) ||
@@ -751,95 +450,32 @@ export async function startConversationRun(
       // loses the delivery clause, and attached data remains in its envelope.
       const executionInputText =
         wechatTask === null ? content : encodeChatMessage(wechatTask, input.files ?? []);
-      if (useR3Context && allowedTools.has(R3_MEMORY_SOURCE_TOOL_ID))
-        allowlist = [...allowlist, R3_MEMORY_SOURCE_TOOL_ID];
-      const hasBrowserLink =
-        !browserUse &&
-        !input.page_context &&
-        useR3Context &&
-        delegation &&
-        !browserLinks(text).next().done;
-      const downloadRequested =
-        !fromExtension &&
-        useR3Context &&
-        delegation &&
-        !browserUse &&
-        !suppliedFeishuUrl &&
-        !input.files &&
-        !input.page_context &&
-        !input.workspace_id &&
-        !input.workspace_ids &&
-        !input.news_edition_id &&
-        !input.card_ref &&
-        !input.clarification_of_run_id &&
-        !targetContinuation &&
-        reminderDate.source.kind !== 'clarification' &&
-        !skill &&
-        wechatTask === null &&
-        requestsBrowserDownload(text);
-      const downloadArgs = downloadRequested ? browserDownloadGrant(text) : null;
-      const browserDownloadBlock: RunContext['browserDownloadBlock'] = !downloadRequested
-        ? undefined
-        : !downloadArgs
-          ? 'request'
-          : !process.env.BROWSER_RUNNER_SOCKET
-            ? 'disabled'
-            : !allowedTools.has('browser_download_public_csv')
-              ? 'permission'
-              : undefined;
-      const browserDownload = browserDownloadBlock ? null : downloadArgs;
-      if (downloadRequested) allowlist = browserDownload ? ['browser_download_public_csv'] : [];
-      const browserRead =
-        !fromExtension &&
-        hasBrowserLink &&
-        !downloadRequested &&
-        !feishuDocx &&
-        !input.files &&
-        !!process.env.BROWSER_RUNNER_SOCKET &&
-        allowedTools.has('browser_read_public_page');
-      // An untrusted page may inform the answer, but this Run cannot use its
-      // contents to drive other capabilities.
-      if (browserRead) allowlist = ['browser_read_public_page'];
-      const searchBackend = webSearchBackend();
-      const browserSearch =
-        useR3Context &&
-        delegation &&
-        !browserUse &&
-        !downloadRequested &&
-        !hasBrowserLink &&
-        !suppliedFeishuUrl &&
-        !input.files &&
-        !input.page_context &&
-        !input.workspace_id &&
-        !input.workspace_ids &&
-        workspaceSet.grants.length === 0 &&
-        !input.news_edition_id &&
-        !input.card_ref &&
-        !input.clarification_of_run_id &&
-        !targetContinuation &&
-        reminderDate.source.kind !== 'clarification' &&
-        !skill &&
-        botScopeAllows(bot.config, 'browser_search_public_web') &&
-        searchBackend !== null &&
-        /\S/u.test(text);
-      if (browserSearch)
-        allowlist = [
-          ...allowlist,
-          searchBackend.kind === 'deepseek'
-            ? 'browser_research_public_web'
-            : 'browser_search_public_web',
-        ];
-      // Untrusted interactive pages cannot drive other Bot capabilities in this Run.
-      if (browserUse) allowlist = ['browser_use'];
-      // Final authoritative narrowing pass after all tool-selection branches so neither
-      // browser download/read/use grants nor future branches can bypass extension or page_context bounds.
-      if (fromExtension || input.page_context) {
-        allowlist = narrowExtensionAllowlist(allowlist, {
-          fromExtension,
-          hasPageContext: Boolean(input.page_context),
-          explicitReminderIntent,
-        });
-      }
+      const browserAndSearch = resolveBrowserAndSearchAllowlist(allowlist, {
+        text,
+        input,
+        useR3Context,
+        delegation,
+        fromExtension,
+        explicitReminderIntent,
+        suppliedFeishuUrl,
+        hasFeishuDocx: Boolean(feishuDocx),
+        hasTargetContinuation: Boolean(targetContinuation),
+        reminderSourceKind: reminderDate.source.kind,
+        hasSkill: Boolean(skill),
+        hasWechatTask: wechatTask !== null,
+        workspaceSet,
+        allowedTools,
+        botConfig: bot.config,
+      });
+      allowlist = browserAndSearch.allowlist;
+      const {
+        hasBrowserLink,
+        downloadRequested,
+        browserDownload,
+        browserDownloadBlock,
+        browserSearch,
+      } = browserAndSearch;
+
       const configuredModel = bot.config.model_selection;
       const selected =
         execution === 'harness'
@@ -883,8 +519,8 @@ export async function startConversationRun(
             authorization_revision: 'delegation/1',
             execution_lifecycle: ownership ? 'server-owned' : 'request-bound',
             ...(execution === 'harness' &&
-            (allowlist as readonly string[]).includes('workspace_create') &&
-            (allowlist as readonly string[]).includes('workspace_read')
+            allowlist.includes('workspace_create') &&
+            allowlist.includes('workspace_read')
               ? { create_resolution_revision: 'create-resolution/2' as const }
               : {}),
             input_message_id: userMessageId,
@@ -947,7 +583,7 @@ export async function startConversationRun(
         tzdbVersion: deps.timeContext.tzdb_version,
         aliasVersion: deps.timeContext.available ? deps.timeContext.aliases.version : null,
         reminderDateSource: reminderDate.source,
-        ...(delegation && (allowlist as readonly string[]).includes('cancel_reminder')
+        ...(delegation && allowlist.includes('cancel_reminder')
           ? { cancellationScopeRevision: 'scope/1' as const }
           : {}),
         ...(messageRefs ? { messageRefs } : {}),
@@ -966,8 +602,8 @@ export async function startConversationRun(
           ? { createdArtifactReadRevision: 'owner-created/1' as const }
           : {}),
         ...(delegation &&
-        (allowlist as readonly string[]).includes('workspace_create') &&
-        (allowlist as readonly string[]).includes('workspace_read')
+        allowlist.includes('workspace_create') &&
+        allowlist.includes('workspace_read')
           ? { createResolutionRevision: 'create-resolution/2' as const }
           : {}),
         ...(trustedExecutionContext

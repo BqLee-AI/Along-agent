@@ -25,6 +25,15 @@ type Frozen = {
   createdArtifactReadRevision?: 'owner-created/1';
   trustedExecutionContext?: { continuation?: { run_id: string } | null };
 };
+type ContinuationKind = 'target_selection' | 'destination' | 'time' | 'timezone';
+
+interface ContinuationCapabilityGates {
+  allowWorkspace: boolean;
+  allowReminderCancel: boolean;
+  allowReminderCreate: boolean;
+  allowedWorkspaceIds?: ReadonlySet<string>;
+}
+
 function hasWorkspaceScope(
   run: { tools_allowlist: string[]; frozen_context: Frozen },
   ownerId: string,
@@ -38,6 +47,80 @@ function hasWorkspaceScope(
   );
 }
 
+function hasValidWorkspaceIntersection(
+  run: { tools_allowlist: string[]; frozen_context: Frozen },
+  ownerId: string,
+  allowedWorkspaceIds?: ReadonlySet<string>,
+): boolean {
+  if (!hasWorkspaceScope(run, ownerId)) return false;
+  if (!allowedWorkspaceIds) return true;
+  const grants = workspaceGrantSchema.array().safeParse(run.frozen_context?.workspaceGrants);
+  if (!grants.success) return false;
+  return grants.data.some((grant) => allowedWorkspaceIds.has(grant.workspace_id));
+}
+
+function hasCancellationTargetEvidence(run: {
+  cancellation_scope_candidates?: unknown;
+  has_cancel_clarification?: boolean;
+}): boolean {
+  if (run.has_cancel_clarification) return true;
+  if (!run.cancellation_scope_candidates || typeof run.cancellation_scope_candidates !== 'object')
+    return false;
+  const record = run.cancellation_scope_candidates as Record<string, unknown>;
+  return typeof record.question === 'string' && record.question.length > 0;
+}
+
+const CANCEL_CLARIFICATION_EXISTS_SQL = `EXISTS (
+  SELECT 1 FROM tool_invocations i
+  WHERE i.owner_id = r.owner_id
+    AND i.conversation_id = r.conversation_id
+    AND i.run_id = r.id
+    AND i.tool_id = 'cancel_reminder'
+    AND i.state = 'completed'
+    AND i.outcome_kind = 'clarification'
+    AND i.accepted_result->>'status' = 'ok'
+    AND i.accepted_result->'result'->>'kind' = 'clarify'
+    AND i.accepted_result->'result'->>'reason' = 'TARGET_SCOPE_UNCLEAR'
+    AND (
+      i.accepted_result->'result'->>'text' = r.goal_result->'clarification'->>'question'
+      OR i.accepted_result->'result'->>'text' = r.goal_result->>'answer'
+    )
+)`;
+
+/**
+ * Shared eligibility predicate for both the target predecessor check and the
+ * unanswered-candidate uniqueness filter so the two paths can never diverge.
+ */
+function isEligibleContinuationCandidate(
+  candidate: {
+    tools_allowlist: string[];
+    frozen_context: Frozen;
+    cancellation_scope_candidates?: unknown;
+    has_cancel_clarification?: boolean;
+  },
+  kind: ContinuationKind,
+  ownerId: string,
+  gates: ContinuationCapabilityGates,
+): boolean {
+  const ws =
+    gates.allowWorkspace &&
+    hasValidWorkspaceIntersection(candidate, ownerId, gates.allowedWorkspaceIds);
+  const reminderCancel =
+    gates.allowReminderCancel &&
+    candidate.tools_allowlist.includes('get_task') &&
+    candidate.tools_allowlist.includes('cancel_reminder');
+  const reminderCreate =
+    gates.allowReminderCreate && candidate.tools_allowlist.includes('create_reminder');
+  if (kind === 'destination') return ws;
+  if (kind === 'target_selection') {
+    // Persisted cancellation-target evidence proves this gap belongs to reminder
+    // cancellation; a workspace-only current Bot must not consume it.
+    if (hasCancellationTargetEvidence(candidate)) return reminderCancel;
+    return ws || reminderCancel;
+  }
+  return reminderCancel || reminderCreate;
+}
+
 // The caller holds the conversation admission lock. Only immutable, completed
 // predecessor results are read; no Run lock is taken out of attempt order.
 export async function acceptTargetContinuation(
@@ -46,8 +129,19 @@ export async function acceptTargetContinuation(
     sourceRunId: string;
     inputMessageId: string;
     timeContext: TimeContext;
-    kind?: 'target_selection' | 'destination' | 'time' | 'timezone';
+    kind?: ContinuationKind;
     sourceInvocationId?: string;
+    /**
+     * Current-run capability gates passed by admission so a minimal-privilege Bot can continue
+     * clarifications within its own granted scope without requiring unrelated reminder tools,
+     * and cannot continue a clarification whose capability or workspace scope was revoked.
+     */
+    capabilities?: {
+      workspace?: boolean;
+      reminderCancel?: boolean;
+      reminderCreate?: boolean;
+      allowedWorkspaceIds?: ReadonlySet<string>;
+    };
   },
 ) {
   const prior = (
@@ -58,11 +152,14 @@ export async function acceptTargetContinuation(
       goal_result: unknown;
       frozen_context: Frozen;
       tools_allowlist: string[];
+      cancellation_scope_candidates: unknown;
+      has_cancel_clarification: boolean;
     }>(
       `WITH previous AS (
       SELECT id FROM messages WHERE owner_id=$1 AND conversation_id=$2 AND role='user' AND id<>$3
       ORDER BY created_at DESC,id DESC LIMIT 1
-    ) SELECT r.id,r.status,r.input_message_id,r.goal_result,r.frozen_context,r.tools_allowlist
+    ) SELECT r.id,r.status,r.input_message_id,r.goal_result,r.frozen_context,r.tools_allowlist,r.cancellation_scope_candidates,
+      ${CANCEL_CLARIFICATION_EXISTS_SQL} AS has_cancel_clarification
       FROM previous p JOIN agent_runs r ON r.input_message_id=p.id
       WHERE r.owner_id=$1 AND r.conversation_id=$2`,
       [input.ownerId, input.conversationId, input.inputMessageId],
@@ -72,15 +169,14 @@ export async function acceptTargetContinuation(
   const run = prior[0]!;
   const goal = GoalResultSchema.safeParse(run.goal_result);
   const kind = input.kind ?? 'target_selection';
+  const gates: ContinuationCapabilityGates = {
+    allowWorkspace: input.capabilities?.workspace ?? true,
+    allowReminderCancel: input.capabilities?.reminderCancel ?? true,
+    allowReminderCreate: input.capabilities?.reminderCreate ?? true,
+    allowedWorkspaceIds: input.capabilities?.allowedWorkspaceIds,
+  };
   const workspaceScope = hasWorkspaceScope(run, input.ownerId);
-  const reminderScope =
-    run.tools_allowlist.includes('get_task') && run.tools_allowlist.includes('cancel_reminder');
-  const eligible =
-    kind === 'destination'
-      ? workspaceScope
-      : kind === 'target_selection'
-        ? workspaceScope || reminderScope
-        : reminderScope;
+  const eligible = isEligibleContinuationCandidate(run, kind, input.ownerId, gates);
   if (
     run.status !== 'done' ||
     run.frozen_context?.authorization_revision !== 'delegation/1' ||
@@ -102,9 +198,13 @@ export async function acceptTargetContinuation(
     id: string;
     frozen_context: Frozen;
     tools_allowlist: string[];
-    kind: string;
+    cancellation_scope_candidates: unknown;
+    has_cancel_clarification: boolean;
+    kind: ContinuationKind;
   }>(
-    `SELECT r.id,r.frozen_context,r.tools_allowlist,r.goal_result->'clarification'->>'kind' AS kind
+    `SELECT r.id,r.frozen_context,r.tools_allowlist,r.cancellation_scope_candidates,
+      ${CANCEL_CLARIFICATION_EXISTS_SQL} AS has_cancel_clarification,
+      r.goal_result->'clarification'->>'kind' AS kind
     FROM agent_runs r
     WHERE r.owner_id=$1 AND r.conversation_id=$2 AND r.status='done'
       AND r.frozen_context->>'authorization_revision'='delegation/1'
@@ -123,16 +223,9 @@ export async function acceptTargetContinuation(
         : [kind],
     ],
   );
-  const eligibleCandidates = candidates.rows.filter((candidate) => {
-    const reminder =
-      candidate.tools_allowlist.includes('get_task') &&
-      candidate.tools_allowlist.includes('cancel_reminder');
-    return candidate.kind === 'destination'
-      ? hasWorkspaceScope(candidate, input.ownerId)
-      : candidate.kind === 'target_selection'
-        ? hasWorkspaceScope(candidate, input.ownerId) || reminder
-        : reminder;
-  });
+  const eligibleCandidates = candidates.rows.filter((candidate) =>
+    isEligibleContinuationCandidate(candidate, candidate.kind, input.ownerId, gates),
+  );
   if (eligibleCandidates.length !== 1 || eligibleCandidates[0]!.id !== run.id) return null;
   const previousContinuation = run.frozen_context.trustedExecutionContext?.continuation;
   const originalId =

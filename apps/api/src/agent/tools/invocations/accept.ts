@@ -1,0 +1,339 @@
+import { httpStatusForError } from '@along/contracts';
+import type { PoolClient } from 'pg';
+import {
+  readDocumentApprovalReceipt,
+  readFrozenToolApproval,
+} from '../../../features/approvals/public.js';
+import { assertToolRunBinding } from '../../../features/conversations/public.js';
+import { isActiveOwner } from '../../../features/identity/public.js';
+import {
+  loadFeishuBotDocxConfiguration,
+  readFeishuBotObservationKey,
+  sealFeishuBotObservation,
+} from '../../../features/office-connectors/public.js';
+import { ApplicationError, forbidden, notFound, stateConflict } from '../../../platform/errors.js';
+import type { InvocationInput, ToolContext, ToolOutcome, ToolResult } from '../contracts.js';
+import { parseResult, resultKind } from '../result-schema.js';
+import { ReadRunObservationInputSchema } from '../schemas.js';
+import {
+  readAcceptedInvocationResult,
+  validateAcceptedMemoryObservation,
+} from './accepted-result.js';
+import {
+  audit,
+  canonicalJson,
+  denied,
+  digestInvocationArgs,
+  invocationSchema,
+  liveBotAllows,
+  permissionDenied,
+  workspaceAuthorized,
+  type Invocation,
+} from './binding.js';
+import { assertContextSourceAuthorized } from './context-source.js';
+
+export interface InvocationSnapshot {
+  invocation_id: string;
+  tool_id: string;
+  result: ToolResult;
+}
+
+// Bootstrap reads accepted facts only. No invocation/attempt/Run locks are
+// acquired here: callers may already hold attempt -> Run locks, and historical
+// reads remain valid after suspension or completion.
+export async function readInvocationSnapshots(
+  client: PoolClient,
+  ctx: ToolContext,
+  invocationIds: readonly string[],
+): Promise<InvocationSnapshot[]> {
+  await assertToolRunBinding(client, ctx);
+  if (invocationIds.length === 0) return [];
+  const { rows } = await client.query(
+    `SELECT * FROM tool_invocations
+     WHERE invocation_id = ANY($1::uuid[]) AND owner_id = $2
+       AND conversation_id = $3 AND run_id = $4`,
+    [invocationIds, ctx.ownerId, ctx.conversationId, ctx.runId],
+  );
+  const invocations = new Map(
+    rows.map((row) => {
+      const parsed = invocationSchema.parse(row);
+      return [parsed.invocation_id, parsed] as const;
+    }),
+  );
+  const snapshots: InvocationSnapshot[] = [];
+  for (const invocationId of invocationIds) {
+    const row = invocations.get(invocationId);
+    if (!row) throw notFound('tool invocation not found');
+    if (row.state !== 'completed') throw stateConflict('tool invocation has no accepted result');
+    if (!workspaceAuthorized(ctx, row)) throw forbidden('workspace authorization revoked');
+    const accepted = parseResult(await readAcceptedInvocationResult(client, ctx, row));
+    if (resultKind(accepted) !== row.outcome_kind)
+      throw stateConflict('invalid accepted tool result');
+    await validateAcceptedMemoryObservation(client, ctx, invocationId, accepted);
+    snapshots.push({
+      invocation_id: row.invocation_id,
+      tool_id: row.tool_id,
+      result: ctx.allowlist.includes(row.tool_id) ? accepted : permissionDenied,
+    });
+  }
+  return snapshots;
+}
+
+export async function accept(
+  client: PoolClient,
+  ctx: ToolContext,
+  row: Invocation,
+  value: ToolResult,
+  recordKind: string,
+  evidenceRef: string | null = null,
+  fileIdentity?: string,
+): Promise<ToolResult> {
+  const result = parseResult(value);
+  if (result.status === 'unknown') throw stateConflict('unknown is not a completed tool result');
+  if (
+    result.status === 'ok' &&
+    (result.result.kind === 'create_applied' ||
+      result.result.kind === 'create_conflict' ||
+      result.result.kind === 'create_failed')
+  ) {
+    const target = row.frozen_context.documentCreate;
+    const grant = row.frozen_context.workspaceGrant;
+    const payload = result.result;
+    if (
+      row.tool_id !== 'workspace_create' ||
+      row.frozen_context.authorizationRevision !== 'delegation/1' ||
+      !target ||
+      !grant ||
+      payload.workspace_id !== grant.workspace_id ||
+      payload.path !== target.relative_path ||
+      payload.invocation_id !== row.invocation_id ||
+      payload.args_hash !== row.args_hash ||
+      (payload.kind === 'create_applied' &&
+        (!fileIdentity ||
+          payload.version !== target.new_version ||
+          payload.byte_length !== Buffer.from(target.content_base64, 'base64').length ||
+          payload.evidence_ref !== `workspace-create:${row.invocation_id}:${target.new_version}` ||
+          evidenceRef !== payload.evidence_ref))
+    )
+      throw stateConflict('invalid create effect evidence');
+  }
+  let stored: unknown = result;
+  let approvalId: string | null = null;
+  if (result.status === 'ok' && result.result.kind === 'create_applied')
+    stored = { ...result, file_identity: fileIdentity };
+  if (result.status === 'ok' && result.result.kind === 'approval') {
+    const approval = result.result.approval;
+    const receipt = {
+      approvalId: approval.approvalId,
+      fireAtUtc: approval.fireAtUtc,
+      presentationHash: approval.presentationHash,
+      presentationVersion: approval.presentationVersion,
+    };
+    const frozen = await readFrozenToolApproval(client, { ownerId: ctx.ownerId, ...receipt });
+    if (canonicalJson(frozen) !== canonicalJson(result.result))
+      throw stateConflict('tool approval differs from frozen receipt');
+    stored = receipt;
+    approvalId = approval.approvalId;
+  }
+  if (result.status === 'ok' && result.result.kind === 'document_approval') {
+    if (row.tool_id !== 'workspace_propose_replace')
+      throw stateConflict('invalid document proposal tool');
+    const approval = await readDocumentApprovalReceipt(
+      client,
+      ctx.ownerId,
+      result.result.approval.approval_id,
+    );
+    if (
+      canonicalJson(approval) !== canonicalJson(result.result.approval) ||
+      approval.run_id !== ctx.runId
+    )
+      throw stateConflict('document approval differs from frozen receipt');
+    approvalId = approval.approval_id;
+    stored = {
+      kind: 'document_approval_receipt',
+      approval_id: approvalId,
+      presentation_hash: approval.presentation_hash,
+    };
+  }
+  if (result.status === 'ok' && result.result.kind === 'browser_approval') {
+    if (row.tool_id !== 'browser_use') throw stateConflict('invalid browser approval tool');
+    // The held request was persisted atomically by the acceptance callback.
+    // Only its reference belongs in the model receipt, not the submitted payload.
+    approvalId = result.result.approval.approval_id;
+  }
+  if (
+    result.status === 'ok' &&
+    (result.result.kind === 'context_slice' ||
+      (result.result.kind === 'operation_error' &&
+        result.result.reason === 'unsupported_source')) &&
+    row.tool_id !== 'read_run_observation'
+  )
+    throw stateConflict('context result requires observation reader');
+  const logical = JSON.stringify(stored);
+  const logicalBytes = Buffer.byteLength(logical, 'utf8');
+  const docx =
+    result.status === 'ok' && result.result.kind === 'feishu_docx_read' ? result.result : undefined;
+  if (result.status === 'ok' && Boolean(docx) !== (row.tool_id === 'feishu_docx_read'))
+    throw stateConflict('invalid Feishu observation tool');
+  if (
+    result.status === 'ok' &&
+    (result.result.kind === 'browser_research_public_web') !==
+      (row.tool_id === 'browser_research_public_web')
+  )
+    throw stateConflict('invalid public web research tool');
+  // Research normalizes NULs at the provider boundary. Keep its receipts
+  // queryable even when ordinary page text contains the literal "\u0000".
+  let serialized = logical;
+  if (docx) {
+    const grant = row.frozen_context.feishuDocx;
+    const config = loadFeishuBotDocxConfiguration();
+    const key = config && readFeishuBotObservationKey(config);
+    if (
+      !grant ||
+      !('kind' in grant) ||
+      !config ||
+      !key ||
+      docx.source.identity !== 'bot' ||
+      docx.source.url !== grant.url
+    )
+      throw forbidden('Feishu receipt has no matching frozen bot grant');
+    serialized = JSON.stringify({
+      encoding: 'feishu-aead/2',
+      keyId: config.observationKeyEnv,
+      ciphertext: sealFeishuBotObservation(
+        key,
+        {
+          ownerId: ctx.ownerId,
+          runId: ctx.runId,
+          invocationId: row.invocation_id,
+          grant,
+        },
+        logical,
+      ),
+    });
+  } else if (row.tool_id !== 'browser_research_public_web' && logical.includes('\\u0000')) {
+    serialized = JSON.stringify({
+      encoding: 'json-base64/1',
+      data: Buffer.from(logical, 'utf8').toString('base64'),
+    });
+  }
+  if (logicalBytes > 240000) throw stateConflict('tool result exceeds safe snapshot bound');
+  if (result.status === 'ok' && result.result.kind === 'context_slice' && logicalBytes > 16384)
+    throw stateConflict('context page exceeds safe snapshot bound');
+  await client.query(
+    `UPDATE tool_invocations SET state = 'completed', outcome_kind = $2, result_version = 1,
+       accepted_result = $3::jsonb, approval_id = $4, accepted_attempt_id = $5,
+       accepted_request_id = $6, accepted_at = clock_timestamp(), evidence_ref = $7 WHERE invocation_id = $1`,
+    [
+      row.invocation_id,
+      resultKind(result),
+      serialized,
+      approvalId,
+      ctx.attemptId,
+      ctx.requestId,
+      evidenceRef,
+    ],
+  );
+  await audit(client, ctx, row, recordKind, result);
+  return result;
+}
+
+export async function denyInvocation(
+  client: PoolClient,
+  ctx: ToolContext,
+  row: Invocation,
+  result: ToolResult = denied,
+  mode: 'audit' | 'complete-reservation' = 'audit',
+): Promise<ToolOutcome> {
+  if (mode === 'complete-reservation' && row.state === 'reserved')
+    await accept(client, ctx, row, result, 'denied');
+  else await audit(client, ctx, row, 'denied', result);
+  return { ...result, invocationId: row.invocation_id, replayed: false };
+}
+
+export async function gate(
+  client: PoolClient,
+  ctx: ToolContext,
+  row: Invocation,
+  input: InvocationInput,
+  canExecute: boolean,
+  validateReplay?: (client: PoolClient, result: ToolResult) => Promise<boolean>,
+  denialMode: 'audit' | 'complete-reservation' = 'complete-reservation',
+): Promise<ToolOutcome | null> {
+  const digest = digestInvocationArgs(input.args);
+  if (
+    !(await isActiveOwner(
+      client,
+      ctx.ownerId,
+      [
+        'create_reminder',
+        'cancel_reminder',
+        'register_followup',
+        'cancel_followup',
+        'browser_download_public_csv',
+        'browser_use',
+      ].includes(row.tool_id)
+        ? { lock: 'share' }
+        : {},
+    ))
+  )
+    return denyInvocation(client, ctx, row);
+  if (
+    row.tool_id !== input.toolId ||
+    row.args_hash !== digest.argsHash ||
+    row.args_bytes !== digest.argsBytes
+  ) {
+    const conflict: ToolResult = {
+      status: 'denied',
+      error: { code: 'STATE_CONFLICT', message: '调用引用的工具或内容不一致。' },
+    };
+    await audit(client, ctx, row, 'denied', conflict, digest.argsHash);
+    return { ...conflict, invocationId: row.invocation_id, replayed: false };
+  }
+  if (!workspaceAuthorized(ctx, row) || ctx.signal?.aborted)
+    return denyInvocation(client, ctx, row);
+  if (!ctx.allowlist.includes(row.tool_id))
+    return denyInvocation(client, ctx, row, permissionDenied, denialMode);
+  // A previously issued permit may still be reconciled without granting another effect.
+  if (row.state !== 'unknown' && !(await liveBotAllows(client, ctx, row)))
+    return denyInvocation(client, ctx, row, permissionDenied, denialMode);
+  if (
+    [
+      'set_user_timezone',
+      'create_reminder',
+      'get_task',
+      'cancel_reminder',
+      'register_followup',
+      'list_followups',
+      'cancel_followup',
+    ].includes(row.tool_id) &&
+    (ctx.authorizationRevision !== 'delegation/1' ||
+      row.frozen_context.authorizationRevision !== 'delegation/1')
+  )
+    return denyInvocation(client, ctx, row, denied, denialMode);
+  if (row.tool_id === 'read_run_observation') {
+    if (!canExecute || ctx.signal?.aborted) return denyInvocation(client, ctx, row);
+    const parsed = ReadRunObservationInputSchema.safeParse(input.args);
+    let authorized = parsed.success;
+    if (parsed.success) {
+      try {
+        await assertContextSourceAuthorized(client, ctx, parsed.data.source_invocation_id);
+      } catch (error) {
+        if (!(error instanceof ApplicationError) || httpStatusForError(error.code) !== 403)
+          throw error;
+        authorized = false;
+      }
+    }
+    if (!authorized) return denyInvocation(client, ctx, row, denied, denialMode);
+  }
+  if (row.state === 'completed') {
+    if (row.tool_id === 'feishu_docx_read' && !canExecute) return denyInvocation(client, ctx, row);
+    const result = await readAcceptedInvocationResult(client, ctx, row);
+    if (validateReplay && (!canExecute || !(await validateReplay(client, result))))
+      return denyInvocation(client, ctx, row);
+    await audit(client, ctx, row, 'replayed', result);
+    return { ...result, invocationId: row.invocation_id, replayed: true };
+  }
+  if (row.state === 'reserved' && !canExecute) return denyInvocation(client, ctx, row);
+  return null;
+}
