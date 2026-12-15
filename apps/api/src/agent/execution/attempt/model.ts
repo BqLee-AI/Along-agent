@@ -104,11 +104,16 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       throw stateConflict('model continuation reference conflict');
     return nextModelStep();
   }
-  function model(request: ModelInput, modelRef: string): Promise<ModelStartReply>;
+  function model(
+    request: ModelInput,
+    modelRef: string,
+    options?: { rawFrames?: boolean },
+  ): Promise<ModelStartReply>;
   function model(request: MeasureInput): Promise<HarnessContextMeasurement>;
   async function model(
     request: ModelInput | MeasureInput,
     modelRef?: string,
+    options?: { rawFrames?: boolean },
   ): Promise<ModelStartReply | HarnessContextMeasurement> {
     attemptState.measuredForCompact = false;
     if (
@@ -328,15 +333,23 @@ export function createModelHandlers(environment: AttemptEnvironment) {
           : undefined;
       // Establish the model reservation under the same attempt → Run
       // locks used by pause registration, before invoking the transport.
-      // Preserve per-chunk transfer/revocation boundaries for legacy Feishu Docx runs
-      // by disabling cross-chunk coalescing (`windowMs: 0`) while still enforcing safe splitting.
+      // - Production runs (`session.operations.startModel`) use bounded delta batching
+      //   (100ms / 2 KiB / <=4000 UTF-16 units); legacy Feishu Docx runs disable cross-chunk
+      //   coalescing (`windowMs: 0`) to preserve per-chunk revocation boundaries.
+      // - Fixture-only raw frame calls (`session.handleRequest`) preserve 1:1 protocol frames
+      //   up to the 4000 UTF-16 code unit frame contract.
+      const batchOptions = options?.rawFrames
+        ? { windowMs: 0, maxUtf8Bytes: Number.MAX_SAFE_INTEGER }
+        : context.feishuDocx
+          ? { windowMs: 0 }
+          : undefined;
       attemptState.modelStream = {
         ref: modelRef!,
         batcher: new ModelDeltaBatcher(
           transport
             .model({ ...effective, type: 'model' }, permittedTools, modelSignal, authorizeDispatch)
             [Symbol.asyncIterator](),
-          context.feishuDocx ? { windowMs: 0 } : undefined,
+          batchOptions,
         ),
         pendingDelta: null,
         pulling: false,

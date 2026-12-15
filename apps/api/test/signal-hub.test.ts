@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import type { Pool, PoolClient } from 'pg';
-import { SignalHub } from '../src/db/signal-hub.js';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { Notification, Pool, PoolClient } from 'pg';
+import { SIGNAL_CHANNEL, SignalHub, type ListenClient } from '../src/db/signal-hub.js';
 import {
   commitTransaction,
   discardAfterCommit,
@@ -158,5 +159,78 @@ describe('SignalHub and transaction after-commit hooks', () => {
     // Confirm hooks were discarded, not left dangling.
     flushAfterCommit(abortedClient);
     expect(abortedCalls).toBe(0);
+  });
+
+  test('auto-recovers LISTEN when a new subscriber registers while a previous connect attempt is closing', async () => {
+    const firstEndGate = Promise.withResolvers<void>();
+    const firstConnectStarted = Promise.withResolvers<void>();
+    let clientAttempts = 0;
+    let notifySecond: ((msg: Notification) => void) | null = null;
+
+    const createClient = (): ListenClient => {
+      const attempt = ++clientAttempts;
+      let onNotification: ((msg: Notification) => void) | null = null;
+      return {
+        async connect() {
+          if (attempt === 1) {
+            firstConnectStarted.resolve();
+            throw new Error('simulated transient connect failure');
+          }
+        },
+        async query() {
+          return { rows: [] };
+        },
+        async end() {
+          if (attempt === 1) await firstEndGate.promise;
+        },
+        on(event, listener) {
+          if (event === 'notification') {
+            onNotification = listener as (msg: Notification) => void;
+            if (attempt === 2) notifySecond = onNotification;
+          }
+          return this;
+        },
+        removeAllListeners() {
+          onNotification = null;
+          return this;
+        },
+      };
+    };
+
+    const hub = new SignalHub(fakePool(), { isolateLocalBus: true, createClient });
+    const controller = new AbortController();
+    const subA = hub.subscribeRun('run-a');
+    let subB: ReturnType<SignalHub['subscribeRun']> | null = null;
+    try {
+      await firstConnectStarted.promise;
+      // Subscriber A leaves while attempt #1 is closing its failed client.
+      subA.close();
+      // Subscriber B registers BEFORE attempt #1 finishes `client.end()`.
+      subB = hub.subscribeRun('run-b');
+      firstEndGate.resolve();
+
+      // Without registering any third subscriber, hub must auto-reconnect on attempt #2.
+      const deadline = Date.now() + 2_000;
+      while (!hub.isConnected() && Date.now() < deadline) {
+        await delay(20);
+      }
+      expect(hub.isConnected()).toBe(true);
+      expect(clientAttempts).toBe(2);
+      expect(notifySecond).not.toBeNull();
+
+      // Drain initial connect reconciliation wakeup, then prove live notification wakes subB.
+      expect(await subB.wait(controller.signal, 500)).toBe('woken');
+      const waiting = subB.wait(controller.signal, 5_000);
+      notifySecond!({
+        processId: 1,
+        channel: SIGNAL_CHANNEL,
+        payload: JSON.stringify({ k: 'run', id: 'run-b' }),
+      });
+      expect(await waiting).toBe('woken');
+    } finally {
+      subB?.close();
+      expect(hub.activeListenerCount).toBe(0);
+      await hub.close();
+    }
   });
 });

@@ -206,7 +206,16 @@ export async function produceRunEvents(
   const runSub = hub.subscribeRun(runId);
 
   let needsAuthRecheck = false;
-  let wakeReady: (() => void) | null = null;
+  // Track the single in-flight `sink.ready()` call with ONE completion callback so
+  // repeated reconnects or disconnected fallback ticks never stack `.then()` handlers.
+  let readyState: 'idle' | 'pending' | 'ready' | 'closed' = 'idle';
+  let readyWaiter: (() => void) | null = null;
+  const wakeReadyWaiter = () => {
+    const fn = readyWaiter;
+    readyWaiter = null;
+    fn?.();
+  };
+
   const unsubRevoke = hub.subscribeViewerRevocation(
     {
       ownerId: actor.ownerId,
@@ -216,9 +225,7 @@ export async function produceRunEvents(
     () => {
       needsAuthRecheck = true;
       runSub.wake();
-      const wake = wakeReady;
-      wakeReady = null;
-      wake?.();
+      wakeReadyWaiter();
     },
   );
 
@@ -245,39 +252,61 @@ export async function produceRunEvents(
     });
   }
 
-  // Wait for client pull demand while still reacting immediately to revocation signals,
-  // so a slow consumer parked on `sink.ready()` disconnects and unregisters without delay.
-  let pendingReady: Promise<boolean> | null = null;
+  function ensureReadyStarted(): void {
+    if (readyState !== 'idle') return;
+    readyState = 'pending';
+    void sink.ready().then(
+      (open) => {
+        readyState = open ? 'ready' : 'closed';
+        wakeReadyWaiter();
+      },
+      () => {
+        readyState = 'closed';
+        wakeReadyWaiter();
+      },
+    );
+  }
+
+  // Wait for client pull demand while reacting immediately to revocation signals,
+  // LISTEN drops/reconnects, and bounded disconnected fallback auth rechecks without
+  // holding any database locks across waits.
   async function waitUntilReadyOrRevoked(): Promise<boolean> {
     while (!sink.signal.aborted) {
       if (needsAuthRecheck) {
         needsAuthRecheck = false;
         await assertViewerStillAuthorized();
       }
-      if (!pendingReady) pendingReady = sink.ready();
-      const revokeInterrupt = new Promise<'revoke'>((resolve) => {
-        if (needsAuthRecheck) {
-          resolve('revoke');
-          return;
-        }
-        wakeReady = () => resolve('revoke');
-      });
-      const outcome = await Promise.race([
-        pendingReady.then((open) => ({ kind: 'ready' as const, open })),
-        revokeInterrupt.then(() => ({ kind: 'revoke' as const })),
-      ]);
-      wakeReady = null;
-      if (outcome.kind === 'ready') {
-        pendingReady = null;
-        if (!outcome.open) return false;
+      ensureReadyStarted();
+      if (readyState === 'ready') {
+        readyState = 'idle';
         if (needsAuthRecheck) {
           needsAuthRecheck = false;
           await assertViewerStillAuthorized();
         }
         return true;
       }
-      needsAuthRecheck = false;
-      await assertViewerStillAuthorized();
+      if (readyState === 'closed') return false;
+
+      const timeoutMs = hub.isConnected() ? CONNECTED_FALLBACK_POLL_MS : disconnectedFallbackMs;
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          if (readyWaiter === finish) readyWaiter = null;
+          clearTimeout(timer);
+          sink.signal.removeEventListener('abort', finish);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          // Periodic auth check when LISTEN is disconnected (2s) or connected expiry sweep (30s).
+          needsAuthRecheck = true;
+          finish();
+        }, timeoutMs);
+        timer.unref?.();
+        readyWaiter = finish;
+        sink.signal.addEventListener('abort', finish, { once: true });
+        if (readyState !== 'pending' || needsAuthRecheck || sink.signal.aborted) {
+          finish();
+        }
+      });
     }
     return false;
   }

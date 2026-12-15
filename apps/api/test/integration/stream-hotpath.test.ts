@@ -213,7 +213,11 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
     }, 30_000);
 
     test('cross-process PG NOTIFY wakes subscriber for standalone suspend without new deltas', async () => {
-      const subscriberHub = new SignalHub(db.pool, { isolateLocalBus: true });
+      const parked = Promise.withResolvers<void>();
+      const subscriberHub = new SignalHub(db.pool, {
+        isolateLocalBus: true,
+        onWaitEntered: () => parked.resolve(),
+      });
       try {
         const { userId: ownerId, sessionId } = await seedAdmittedSession(db.pool);
         const actor = { ownerId, sessionId, displayName: 'Suspend', timezoneId: 'Asia/Shanghai' };
@@ -327,9 +331,13 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
         expect(firstChunk.done).toBe(false);
         expect(decoder.decode(firstChunk.value)).toContain('thread.started');
 
-        // Subscriber has now read all visible events while Run is still `running`.
+        // Deterministically wait until the producer has completed `getRunView()` (seeing
+        // `running`) and actually parked inside `runSub.wait()` with a healthy LISTEN channel.
+        await parked.promise;
+        expect(subscriberHub.isConnected()).toBe(true);
+        const endReading = reader.read();
+
         // Suspend in an independent remote transaction without appending any new visible event.
-        await delay(50);
         const suspendAt = performance.now();
         await withTransaction(db.pool, async (client) => {
           await suspendRunWithinTransaction(
@@ -339,11 +347,12 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
           );
         });
 
-        const endChunk = await reader.read();
+        const endChunk = await endReading;
         const elapsed = performance.now() - suspendAt;
         expect(endChunk.done).toBe(true);
-        // Must wake and close promptly via PG NOTIFY, never stalling until the 30s fallback.
-        expect(elapsed).toBeLessThan(3_000);
+        // Strictly below both the 30s connected fallback AND the 2s disconnected fallback,
+        // proving wakeup came from cross-process PostgreSQL NOTIFY.
+        expect(elapsed).toBeLessThan(1_500);
         expect(subscriberHub.activeListenerCount).toBe(0);
 
         const finalView = await getRunView(
@@ -364,7 +373,7 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
     }, 30_000);
 
     test('delayed NOTIFY blocks post-revocation disclosure and failed handoff preserves private masking', async () => {
-      const delayedHub = new SignalHub(db.pool, { isolateLocalBus: true, notifyDelayMs: 5_000 });
+      const delayedHub = new SignalHub(db.pool, { isolateLocalBus: true });
       try {
         const { userId: ownerId, sessionId } = await seedAdmittedSession(db.pool);
         const actor = { ownerId, sessionId, displayName: 'Memory', timezoneId: 'Asia/Shanghai' };
@@ -473,9 +482,9 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
         );
         expect(stillMasked.rowCount).toBe(1);
 
-        // 2) Wire delayedHub (5s NOTIFY delay) into real subscribeRun:
-        // read `thread.started` (standalone batch), revoke session before next read,
-        // and verify zero private bytes leak even while PG NOTIFY is still delayed.
+        // 2) Wire delayedHub into real subscribeRun and hold PG NOTIFY behind a deterministic
+        // barrier: read `thread.started`, commit session revocation while NOTIFY stays held,
+        // and verify delivery transaction blocks disclosure BEFORE NOTIFY is ever released.
         expect(await delayedHub.ensureConnected()).toBe(true);
         const response = await subscribeRun(
           deps,
@@ -495,23 +504,35 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
         expect(firstText).toContain('thread.started');
         expect(firstText).not.toContain('机密片段');
 
-        await withTransaction(db.pool, async (client) => {
-          await client.query(
-            'UPDATE sessions SET revoked_at=clock_timestamp() WHERE id=$1 AND user_id=$2',
-            [sessionId, ownerId],
-          );
-          await notifyAuthRevoked(client, { ownerId, sessionId });
-        });
+        const releaseNotify = delayedHub.holdNotifications();
+        try {
+          await withTransaction(db.pool, async (client) => {
+            await client.query(
+              'UPDATE sessions SET revoked_at=clock_timestamp() WHERE id=$1 AND user_id=$2',
+              [sessionId, ownerId],
+            );
+            await notifyAuthRevoked(client, { ownerId, sessionId });
+          });
 
-        // Resume reading immediately — well before the 5_000ms delayed NOTIFY can arrive.
-        const afterRevoke = await reader.read();
-        expect(afterRevoke.done).toBe(true);
-        const remainingMask = await db.pool.query(
-          'SELECT 1 FROM feishu_pending_disclosures WHERE run_id=$1 AND event_seq=$2',
-          [runId, deltaEvent.seq],
-        );
-        expect(remainingMask.rowCount).toBe(1);
-        expect(delayedHub.activeListenerCount).toBe(0);
+          // Resume reading while PG NOTIFY is STILL held behind the deterministic barrier.
+          const afterRevoke = await reader.read();
+          expect(afterRevoke.done).toBe(true);
+          // Wait briefly for the PG NOTIFY packet to land in the hold queue, confirming
+          // delivery rejection succeeded strictly BEFORE the notification was dispatched.
+          const notifyDeadline = Date.now() + 1_500;
+          while (delayedHub.heldNotificationCount === 0 && Date.now() < notifyDeadline) {
+            await delay(10);
+          }
+          expect(delayedHub.heldNotificationCount).toBeGreaterThanOrEqual(1);
+          const remainingMask = await db.pool.query(
+            'SELECT 1 FROM feishu_pending_disclosures WHERE run_id=$1 AND event_seq=$2',
+            [runId, deltaEvent.seq],
+          );
+          expect(remainingMask.rowCount).toBe(1);
+          expect(delayedHub.activeListenerCount).toBe(0);
+        } finally {
+          releaseNotify();
+        }
       } finally {
         await delayedHub.close();
       }
@@ -624,6 +645,105 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
           }),
         ).rejects.toThrow('aborted before commit');
         expect(afterCommitFired).toBe(false);
+      } finally {
+        await hub.close();
+      }
+    }, 30_000);
+
+    test('slow consumer parked on sink.ready() disconnects within disconnected fallback when LISTEN stays down', async () => {
+      const hub = new SignalHub(db.pool, { isolateLocalBus: true });
+      try {
+        const { userId: ownerId, sessionId } = await seedAdmittedSession(db.pool);
+        const actor = { ownerId, sessionId, displayName: 'SlowDrop', timezoneId: 'Asia/Shanghai' };
+        const conversationId = await createFixtureConversation(db.pool, ownerId);
+        const runId = randomUUID();
+        const attemptId = randomUUID();
+
+        await withTransaction(db.pool, async (client) => {
+          const inputMessageId = await insertMessage(client, {
+            ownerId,
+            conversationId,
+            role: 'user',
+            content: 'slow consumer disconnected LISTEN check',
+            requestId: randomUUID(),
+          });
+          await client.query(
+            `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,status,
+             budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id)
+             VALUES($1,$2,$3,'rev-1','chat','running',8,4096,'harness','[]'::jsonb,
+               '{"execution_lifecycle":"server-owned"}'::jsonb,$4)`,
+            [runId, ownerId, conversationId, inputMessageId],
+          );
+          await client.query(
+            `INSERT INTO run_attempts(id,owner_id,run_id,attempt_no,status) VALUES($1,$2,$3,1,'running')`,
+            [attemptId, ownerId, runId],
+          );
+          await appendEvent(
+            client,
+            { ownerId, conversationId, runId, attemptId, requestId: randomUUID() },
+            'thread.started',
+            {
+              conversation_id: conversationId,
+              run_id: runId,
+              stream_protocol_version: 'v1',
+              ruleset_id: timeContext.ruleset_id,
+              tzdb_version: timeContext.tzdb_version,
+            },
+          );
+          await appendEvent(
+            client,
+            { ownerId, conversationId, runId, attemptId, requestId: randomUUID() },
+            'message.delta',
+            { conversation_id: conversationId, run_id: runId, delta: 'pending-during-drop' },
+          );
+        });
+
+        expect(await hub.ensureConnected()).toBe(true);
+        const response = await subscribeRun(
+          { pool: db.pool, timeContext },
+          actor,
+          conversationId,
+          runId,
+          randomUUID(),
+          null,
+          undefined,
+          { signalHub: hub, disconnectedFallbackMs: 200 },
+        );
+        const reader = response.body!.getReader();
+        const first = await reader.read();
+        expect(first.done).toBe(false);
+        // Client stops pulling; producer parks on waitUntilReadyOrRevoked() for batch #2.
+        await delay(60);
+        expect(hub.activeListenerCount).toBeGreaterThan(0);
+
+        // Drop LISTEN and keep reconnect paused so remote NOTIFY cannot arrive.
+        hub.simulateDisconnect({ pauseReconnect: true });
+        expect(hub.isConnected()).toBe(false);
+
+        const revokeAt = performance.now();
+        await withTransaction(db.pool, async (client) => {
+          await client.query(
+            'UPDATE sessions SET revoked_at=clock_timestamp() WHERE id=$1 AND user_id=$2',
+            [sessionId, ownerId],
+          );
+          await notifyAuthRevoked(client, { ownerId, sessionId });
+        });
+
+        // Without the client ever pulling again, disconnected fallback must detect revocation
+        // and unregister all Hub handles promptly while keeping the server-owned Run running.
+        const deadline = Date.now() + 2_000;
+        while (hub.activeListenerCount > 0 && Date.now() < deadline) {
+          await delay(20);
+        }
+        expect(hub.activeListenerCount).toBe(0);
+        expect(performance.now() - revokeAt).toBeLessThan(1_500);
+
+        const runStatus = await db.pool.query<{ status: string }>(
+          'SELECT status FROM agent_runs WHERE id=$1',
+          [runId],
+        );
+        expect(runStatus.rows[0]?.status).toBe('running');
+        await reader.cancel();
       } finally {
         await hub.close();
       }

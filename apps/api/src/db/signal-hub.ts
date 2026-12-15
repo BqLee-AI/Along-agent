@@ -1,7 +1,7 @@
 // Lightweight process-local + PostgreSQL LISTEN/NOTIFY wakeup hub.
 // Never buffers private event payloads or maintains a second sequence space:
 // signals carry only opaque IDs so subscribers re-check durable PostgreSQL facts.
-import { Client, type Notification, type Pool, type PoolClient } from 'pg';
+import { Client, type ClientConfig, type Notification, type Pool, type PoolClient } from 'pg';
 import { onAfterCommit } from './transaction.js';
 
 export const SIGNAL_CHANNEL = 'along_signal';
@@ -39,6 +39,16 @@ export interface ViewerTarget {
   extensionTokenId?: string | null;
 }
 
+export interface ListenClient {
+  connect(): Promise<void>;
+  query(sql: string): Promise<unknown>;
+  end(): Promise<void>;
+  on(event: 'notification', listener: (msg: Notification) => void): unknown;
+  on(event: 'error', listener: (err: unknown) => void): unknown;
+  on(event: 'end', listener: () => void): unknown;
+  removeAllListeners(): unknown;
+}
+
 export interface SignalHubOptions {
   /** Disable process-local bus fanout so multi-instance tests force cross-connection PG NOTIFY. */
   isolateLocalBus?: boolean;
@@ -46,6 +56,10 @@ export interface SignalHubOptions {
   notifyDelayMs?: number;
   /** Keep LISTEN connection idle timeout configurable for tests. */
   idleDisconnectMs?: number;
+  /** Test hook invoked when a run subscription actually parks inside `wait()`. */
+  onWaitEntered?: (runId: string) => void;
+  /** Test hook to inject a controlled LISTEN client factory. */
+  createClient?: (config: ClientConfig) => ListenClient;
 }
 
 interface RunListener {
@@ -160,16 +174,21 @@ export class SignalHub {
   private readonly revokeListeners = new Map<string, Set<RevokeListener>>();
   private readonly isolateLocalBus: boolean;
   private readonly idleDisconnectMs: number;
+  private readonly onWaitEntered?: (runId: string) => void;
+  private readonly createClient: (config: ClientConfig) => ListenClient;
   private notifyDelayMs: number;
 
-  private client: Client | null = null;
+  private client: ListenClient | null = null;
   private connecting: Promise<void> | null = null;
   private connected = false;
   private closed = false;
+  private reconnectPaused = false;
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+  private holdGateDepth = 0;
+  private heldNotifications: SignalMessage[] = [];
 
   constructor(
     private readonly pool: Pool,
@@ -178,6 +197,8 @@ export class SignalHub {
     this.isolateLocalBus = options.isolateLocalBus ?? false;
     this.notifyDelayMs = options.notifyDelayMs ?? 0;
     this.idleDisconnectMs = options.idleDisconnectMs ?? IDLE_DISCONNECT_MS;
+    this.onWaitEntered = options.onWaitEntered;
+    this.createClient = options.createClient ?? ((config) => new Client(config));
     if (!this.isolateLocalBus) processLocalBus.register(this);
   }
 
@@ -195,13 +216,42 @@ export class SignalHub {
     return total;
   }
 
+  /** Number of PG NOTIFY messages currently queued behind `holdNotifications()`. */
+  get heldNotificationCount(): number {
+    return this.heldNotifications.length;
+  }
+
   /** Test control: adjust artificial delay on PG NOTIFY delivery. */
   setNotifyDelayMs(ms: number): void {
     this.notifyDelayMs = Math.max(0, ms);
   }
 
+  /**
+   * Test control: deterministically pause PG NOTIFY dispatch until the returned
+   * release callback is invoked (without relying on wall-clock sleep windows).
+   */
+  holdNotifications(): () => void {
+    this.holdGateDepth++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.holdGateDepth = Math.max(0, this.holdGateDepth - 1);
+      if (this.holdGateDepth === 0 && !this.closed && this.heldNotifications.length > 0) {
+        const queued = this.heldNotifications;
+        this.heldNotifications = [];
+        for (const msg of queued) this.dispatch(msg);
+      }
+    };
+  }
+
   /** Test control: force-close the LISTEN connection to exercise fallback and reconnect. */
-  simulateDisconnect(): void {
+  simulateDisconnect(options: { pauseReconnect?: boolean } = {}): void {
+    this.reconnectPaused = options.pauseReconnect ?? false;
+    if (this.reconnectPaused && this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     const active = this.client;
     this.client = null;
     this.connected = false;
@@ -209,9 +259,10 @@ export class SignalHub {
       active.removeAllListeners();
       void active.end().catch(() => undefined);
     }
-    // Wake already-waiting subscribers so they switch from 30s to disconnected fallback immediately.
-    this.wakeAllRuns();
-    if (!this.closed && this.activeListenerCount > 0) {
+    // Wake already-waiting run & slow-consumer subscribers so they recheck PostgreSQL
+    // and switch immediately from 30s connected wait to the bounded disconnected fallback.
+    this.wakeAllSubscribers();
+    if (!this.closed && !this.reconnectPaused && this.activeListenerCount > 0) {
       this.scheduleReconnect();
     }
   }
@@ -219,8 +270,9 @@ export class SignalHub {
   /** Wait until the LISTEN connection is established (useful in multi-instance tests). */
   async ensureConnected(): Promise<boolean> {
     if (this.closed) return false;
+    this.reconnectPaused = false;
     if (this.connected) return true;
-    await this.startListening(true);
+    await this.startListening();
     return this.connected;
   }
 
@@ -272,7 +324,11 @@ export class SignalHub {
           timer.unref?.();
           resolveWait = onWake;
           signal.addEventListener('abort', onAbort, { once: true });
-          if (disposed || signal.aborted) finish('aborted');
+          if (disposed || signal.aborted) {
+            finish('aborted');
+          } else {
+            this.onWaitEntered?.(key);
+          }
         });
       },
       wake: () => listener.wake(),
@@ -398,12 +454,12 @@ export class SignalHub {
     this.idleTimer.unref?.();
   }
 
-  private async startListening(allowIdle = false): Promise<void> {
-    if (this.closed || this.connected) return;
+  private async startListening(): Promise<void> {
+    if (this.closed || this.connected || this.reconnectPaused) return;
     if (this.connecting) return this.connecting;
     const task = (async () => {
       const opts = this.pool.options;
-      const client = new Client({
+      const client = this.createClient({
         connectionString: opts.connectionString,
         host: opts.host,
         port: opts.port,
@@ -418,10 +474,18 @@ export class SignalHub {
         if (msg.channel !== SIGNAL_CHANNEL) return;
         const parsed = parseSignal(msg.payload);
         if (!parsed) return;
+        if (this.holdGateDepth > 0) {
+          this.heldNotifications.push(parsed);
+          return;
+        }
         if (this.notifyDelayMs > 0) {
           const timer = setTimeout(() => {
             this.pendingTimers.delete(timer);
-            this.dispatch(parsed);
+            if (this.holdGateDepth > 0) {
+              this.heldNotifications.push(parsed);
+            } else {
+              this.dispatch(parsed);
+            }
           }, this.notifyDelayMs);
           timer.unref?.();
           this.pendingTimers.add(timer);
@@ -435,10 +499,12 @@ export class SignalHub {
         this.connected = false;
         client.removeAllListeners();
         void client.end().catch(() => undefined);
-        // Immediately wake subscribers already waiting on the 30s connected fallback
-        // so they recheck PostgreSQL and switch to the 2s disconnected fallback.
-        this.wakeAllRuns();
-        if (!this.closed && this.activeListenerCount > 0) this.scheduleReconnect();
+        // Immediately wake all run & slow-consumer subscribers so they recheck PostgreSQL
+        // and switch from the 30s connected wait to the bounded disconnected fallback.
+        this.wakeAllSubscribers();
+        if (!this.closed && !this.reconnectPaused && this.activeListenerCount > 0) {
+          this.scheduleReconnect();
+        }
       };
       client.on('notification', onNotification);
       client.on('error', onDrop);
@@ -446,7 +512,7 @@ export class SignalHub {
       try {
         await client.connect();
         await client.query(`LISTEN ${SIGNAL_CHANNEL}`);
-        if (this.closed || (!allowIdle && this.activeListenerCount === 0)) {
+        if (this.closed || this.reconnectPaused) {
           client.removeAllListeners();
           await client.end().catch(() => undefined);
           return;
@@ -461,21 +527,40 @@ export class SignalHub {
         // Reconcile on EVERY LISTEN establishment (both initial connect and reconnect)
         // so commits racing before LISTEN became active are never stuck until 30s fallback.
         this.wakeAllSubscribers();
+        // If all listeners disconnected while connect was in flight, adopt the live client
+        // and let the idle timer close it cleanly so any concurrent new subscriber reuses it
+        // immediately instead of racing against an async `client.end()`.
         if (this.activeListenerCount === 0) this.onListenerRemoved();
       } catch {
         client.removeAllListeners();
         await client.end().catch(() => undefined);
-        if (!this.closed && this.activeListenerCount > 0) this.scheduleReconnect();
       }
     })().finally(() => {
       this.connecting = null;
+      // Re-verify invariant after `connecting` clears: if active listeners registered
+      // while a failed/closing attempt was settling, ensure reconnect is scheduled.
+      if (
+        !this.closed &&
+        !this.connected &&
+        !this.reconnectPaused &&
+        this.activeListenerCount > 0 &&
+        !this.reconnectTimer
+      ) {
+        this.scheduleReconnect();
+      }
     });
     this.connecting = task;
     return task;
   }
 
   private scheduleReconnect(): void {
-    if (this.closed || this.reconnectTimer || this.activeListenerCount === 0) return;
+    if (
+      this.closed ||
+      this.reconnectPaused ||
+      this.reconnectTimer ||
+      this.activeListenerCount === 0
+    )
+      return;
     const delay =
       RECONNECT_DELAYS_MS[Math.min(this.reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)]!;
     this.reconnectAttempt++;
@@ -510,6 +595,8 @@ export class SignalHub {
     }
     for (const timer of this.pendingTimers) clearTimeout(timer);
     this.pendingTimers.clear();
+    this.holdGateDepth = 0;
+    this.heldNotifications = [];
     const active = this.client;
     this.client = null;
     this.connected = false;

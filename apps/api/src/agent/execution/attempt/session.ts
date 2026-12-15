@@ -834,7 +834,8 @@ export async function createHarnessSession(
       if (request.type === 'model_next') return modelHandlers.next(request.model_ref);
       if (request.type === 'context_source') return await readContextSource(request);
       if (request.type === 'measure_context') return await modelHandlers.model(request);
-      if (request.type === 'model') return await modelHandlers.model(request, request.request_ref);
+      if (request.type === 'model')
+        return await modelHandlers.model(request, request.request_ref, { rawFrames: true });
       if (request.type === 'reserve') return await toolHandlers.reserve(request);
       if (request.type === 'invoke') return await toolHandlers.invoke(request);
       if (request.type === 'snapshot') return await writeSnapshot(request.context);
