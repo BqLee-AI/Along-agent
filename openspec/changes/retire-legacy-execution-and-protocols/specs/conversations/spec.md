@@ -2,12 +2,12 @@
 
 ### Requirement: 面向用户目标的确定入口
 
-系统 SHALL 统一所有对话入站（Web 全部四类入口 `chat`/`reminder`/`document`/`browser`、浏览器扩展与 HTTP API）按 `execution: 'harness'` 与 `authorization_revision: 'delegation/1'` 接纳（HTTP 省略 `execution` 或 `authorization_revision` 时默认同上），直接拒绝已退役的 `execution: 'business'`、非 `delegation/1` 修订与单数 `workspace_id`（返回 `400 VALIDATION_ERROR`）。选择与填写本身不执行；显式选择已读取真实资料登记、不可用失败、独立 `/approvals` 页面与 `db/legacy-history.ts` 只读保护保持不变。见 `docs/design/20-goal-scoped-delegation.md` §1、§3、§7。
+系统 SHALL 统一所有普通对话入站（Web 全部四类入口 `chat`/`reminder`/`document`/`browser`、浏览器扩展与 HTTP API）按 `execution: 'harness'` 与 `authorization_revision: 'delegation/1'` 接纳（HTTP 省略 `execution` 或 `authorization_revision` 时默认同上），直接拒绝已退役的 `execution: 'business'`、非 `delegation/1` 修订与单数 `workspace_id`（返回 `400 VALIDATION_ERROR`）。各入口继续遵守各自最小权限边界（例如浏览器扩展不隐式继承 Bot 工作区且保持扩展最小工具白名单，澄清接续不扩大原范围）。选择与填写本身不执行；显式选择已读取真实资料登记、不可用失败、独立 `/approvals` 页面与 `db/legacy-history.ts` 只读保护保持不变。见 `docs/design/20-goal-scoped-delegation.md` §1、§3、§7。
 
-#### Scenario: 统一目标委托入口与退役参数拒绝（D6/D8/D10）
+#### Scenario: 统一目标委托入口、入口最小权限与退役参数拒绝（D6/D8/D10）
 
-- **WHEN** 用户经 Web 四类入口、扩展或 HTTP API 发送消息，或调用方提交已退役的 `execution: 'business'`、非法 `authorization_revision` 或单数 `workspace_id`
-- **THEN** 合法发送统一按 `execution: 'harness'` + `authorization_revision: 'delegation/1'` + `SSE v2` 接纳；提醒快捷入口按 `create_reminder` 判定可见性与发送资格，资料入口显式选择已读取登记并以 `workspace_ids: [workspaceId]` 提交且前置拦截本地文件附件，同时展示 `readable_paths`/`writable_paths`/`output_directories`；已退役参数被 HTTP 入口直接返回 `400 VALIDATION_ERROR` 且零 Run 创建
+- **WHEN** 用户经 Web 四类入口、浏览器扩展或 HTTP API 发送消息，或调用方提交已退役的 `execution: 'business'`、非法 `authorization_revision` 或单数 `workspace_id`
+- **THEN** 合法发送统一按 `execution: 'harness'` + `authorization_revision: 'delegation/1'` + `SSE v2` 接纳；提醒快捷入口按 `create_reminder` 判定可见性与发送资格；资料入口显式选择已读取登记并以 `workspace_ids: [workspaceId]` 提交且前置拦截本地文件附件，同时展示 `readable_paths`/`writable_paths`/`output_directories`；浏览器扩展来源即使省略 `workspace_ids` 仍冻结空工作区集合与扩展最小工具白名单；已退役参数被 HTTP 入口直接返回 `400 VALIDATION_ERROR` 且零 Run 创建
 
 #### Scenario: 普通时间澄清显式接续与 DST 歧义重提（D1/D8/D10、A4）
 
@@ -26,7 +26,7 @@
 
 ### Requirement: 常驻输入与连续会话
 
-系统 SHALL 在首次发送、运行中和运行结束后保留可达的对话输入面；完成后可在同一会话明确发送下一轮。连续消息来自已存可见消息与原运行 `SSE v2` 事件，不凭文本相似度猜测关联或重复拼接最终档案与同一流式回复。所有新 Run 统一按 `compact-memory/1` 冻结会话摘要及未覆盖可见消息与本轮完整输入，按冻结顺序执行和批准恢复，不再保留旧 63+1 窗口实现；不是永久记忆，不重放旧工具调用。
+系统 SHALL 在首次发送、运行中和运行结束后保留可达的对话输入面；完成后可在同一会话明确发送下一轮。连续消息来自已存可见消息与原运行 `SSE v2` 事件，不凭文本相似度猜测关联或重复拼接最终档案与同一流式回复。所有新用户 Run 统一按 `compact-memory/1` 冻结会话摘要及未覆盖可见消息与本轮完整输入，按冻结顺序执行和批准恢复，不再保留旧 63+1 窗口实现；不是永久记忆，不重放旧工具调用。
 
 #### Scenario: 不选工具的多轮交流与 R3 有界上下文（D5/D8/D10）
 
@@ -65,7 +65,7 @@
 
 ### Requirement: 当前 Harness 提醒等待点的就地明确确认
 
-**Reason**: 提醒工具已全面收敛至 `delegation/1` 的直接创建（`create_reminder`）与直接取消（`cancel_reminder`），旧 `propose_task` / `request_cancel_task` 工具与非委托 Harness 路径整体退役，不再产生挂起于提醒批准等待点的 Harness Run；独立 `/approvals` 页面与 `/api/v1/approvals/*` 单事务确认/修改/拒绝接口（安全内核 #1）继续保留。
+**Reason**: 提醒工具已全面收敛至 `delegation/1` 的直接创建（`create_reminder`）与直接取消（`cancel_reminder`），旧 `propose_task` / `request_cancel_task` 工具与非委托用户 Harness 路径整体退役，不再产生挂起于提醒批准等待点的 Harness Run；独立 `/approvals` 页面与 `/api/v1/approvals/*` 单事务确认/修改/拒绝接口（安全内核 #1）继续保留。
 **Migration**: 新提醒请求统一经 `delegation/1` 直接执行；新增影响文档批准与浏览器批准沿各自精确授权与恢复合同运行。
 
 ### Requirement: 仅按原授权与等待点衔接恢复
