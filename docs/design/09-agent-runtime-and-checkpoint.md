@@ -18,7 +18,7 @@ Observed / Required / Proposed / Deferred 同 01；运行记录只写进对应�
 ## 1. Harness 与可信执行会话的职责
 
 - TypeScript Harness 与单次 attempt 可信会话收敛在 `apps/api/src/agent/runtime/`，在 Bun 进程内独占模型和工具循环、上下文、工具观察、行动选择、迭代与 usage 计数、等待及停止；Harness 直接经强类型 `session.operations` 调用模型、预约与调用工具、写快照、挂起与提交结果（已随 #319 移除原仓颉跨进程传输帧外壳与测试旁路，同时保持快照校验、协议门禁、历史 `v6/v7/v8` 恢复、`HARNESS_MAX_FRAME_BYTES` 与 D8 合同不变）。业务模块负责身份权限、ToolGateway、批准、时间、任务、调度和通知。Run、checkpoint、结果和事件以 PostgreSQL 提交事实为准。
-- `execution=business` 是确定性业务，省略时保持后端兼容；[Proposed · #323] Web 全部对话入口（`chat`/`reminder`/`document`/`browser`）统一通过 `execution=harness` + `authorization_revision=delegation/1`（资料入口使用 `workspace_ids`）接纳，不再由前端发出 `business` 或非委托请求，同时保留历史 Run 查看、独立批准详情页与 `db/legacy-history.ts` 只读保护。`execution=harness` 明确进入 Harness，`mode=chat` 不触发隐式分派。依赖缺失时按合同失败。
+- `execution=business` 是确定性业务，省略时保持后端兼容；Web 全部对话入口（`chat`/`reminder`/`document`/`browser`）统一通过 `execution=harness` + `authorization_revision=delegation/1`（资料入口使用 `workspace_ids` 并前置拦截本地文件附件，提醒入口按 `create_reminder` 判定资格）接纳，不再由前端发出 `business` 或非委托请求，同时保留后端兼容接纳、历史 Run 查看、独立批准详情页与 `db/legacy-history.ts` 只读保护。`execution=harness` 明确进入 Harness，`mode=chat` 不触发隐式分派。依赖缺失时按合同失败。
 - Run 接纳时冻结 revision、工具范围、输入与时间规则。会话绑定有效 attempt，每次动作重新核验 owner、当前权限、Run/attempt 与取消状态。用户停用或明确撤权拒绝新动作，普通 session 轮换不自行取消已接受 Run。
 
 ### 聊天接单与一次性跟进（Required，#245）
