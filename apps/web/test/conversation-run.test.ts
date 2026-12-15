@@ -520,6 +520,7 @@ describe('same-origin Run proxy', () => {
   let server: Server;
   let proxyGet: typeof ProxyGet;
   const closed = new Map<string, { promise: Promise<boolean>; resolve(value: boolean): void }>();
+  const arrived = new Map<string, { promise: Promise<void>; resolve(): void }>();
 
   beforeAll(async () => {
     server = createServer((req, res) => {
@@ -539,7 +540,15 @@ describe('same-origin Run proxy', () => {
         );
         return;
       }
+      if (kind === 'reset') {
+        req.socket.destroy();
+        return;
+      }
       res.once('close', () => closed.get(kind)?.resolve(!res.writableEnded && res.destroyed));
+      if (kind === 'abort-before-headers') {
+        arrived.get(kind)?.resolve();
+        return;
+      }
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.write('data: waiting\n\n');
     });
@@ -593,7 +602,7 @@ describe('same-origin Run proxy', () => {
     },
   );
 
-  it.each(['request', 'reader'] as const)(
+  it.each(['request', 'reader', 'abort-before-read'] as const)(
     'closes the actual unfinished upstream HTTP response on %s cancellation',
     async (kind) => {
       const receipt = Promise.withResolvers<boolean>();
@@ -603,6 +612,12 @@ describe('same-origin Run proxy', () => {
         request(`v1/conversations?kind=${kind}`, { signal: controller.signal }),
         { params: Promise.resolve({ path: ['v1', 'conversations'] }) },
       );
+      if (kind === 'abort-before-read') {
+        controller.abort('client disconnected before reading');
+        expect(await receipt.promise).toBe(true);
+        closed.delete(kind);
+        return;
+      }
       const reader = response.body!.getReader();
       try {
         expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: waiting\n\n');
@@ -615,4 +630,44 @@ describe('same-origin Run proxy', () => {
       }
     },
   );
+
+  it('rethrows the client abort reason and closes the upstream socket before headers arrive', async () => {
+    const kind = 'abort-before-headers';
+    const seen = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<boolean>();
+    arrived.set(kind, seen);
+    closed.set(kind, receipt);
+    const controller = new AbortController();
+    try {
+      const pending = proxyGet(
+        request(`v1/conversations?kind=${kind}`, { signal: controller.signal }),
+        { params: Promise.resolve({ path: ['v1', 'conversations'] }) },
+      );
+      await seen.promise;
+      controller.abort('client disconnected before headers');
+      await expect(pending).rejects.toBe('client disconnected before headers');
+      expect(await receipt.promise).toBe(true);
+    } finally {
+      arrived.delete(kind);
+      closed.delete(kind);
+    }
+  });
+
+  it('returns a 502 BAD_GATEWAY envelope on non-abort upstream transport failure', async () => {
+    const response = await proxyGet(
+      new NextRequest('http://web.test/api/v1/conversations?kind=reset', {
+        headers: { 'x-request-id': 'proxy-reset-check' },
+      }),
+      { params: Promise.resolve({ path: ['v1', 'conversations'] }) },
+    );
+    expect(response.status).toBe(502);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('x-request-id')).toBe('proxy-reset-check');
+    expect(await response.json()).toMatchObject({
+      code: 502,
+      data: null,
+      error: { code: 'BAD_GATEWAY', request_id: 'proxy-reset-check' },
+      request_id: 'proxy-reset-check',
+    });
+  });
 });

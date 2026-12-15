@@ -28,16 +28,16 @@
 - **WHEN** 连接预算受限且多个 `server-owned` Run 正在运行，同时发生并发取消、Worker 持 task 锁触发本地通知独立接收以及外部请求 `/readyz`
 - **THEN** 通知接收端不因主池饱和发生接收锁环，`/readyz` 在 1500ms 总截止时间内返回准确 `200` 或类型化 `503`（`TZDB_UNAVAILABLE` / `NOT_READY`），不出现无界排队
 
-### Requirement: Elysia 原生 Bun HTTP 入口、长静默 SSE 与等价代理边界
+### Requirement: HTTP 监听器安全边界与 Web 代理等价直通
 
-API 服务在 Bun 运行时下 SHALL 直接将 Elysia 应用挂载于 Bun 原生 `Bun.serve` / `app.listen()`，移除外层 `node:http` 与 `http/transport/` 的手工 `IncomingMessage/ServerResponse` 转换壳，同时完整保留 Elysia 控制器与 `@elysia/eden` 类型推导。原生监听器 SHALL：① 对 SSE 连接禁用 Bun 默认 10 秒空闲超时（如请求级 `server.timeout(req, 0)`），保证模型长思考或工具等待期间不断流；② 保持身份与 CSRF 门禁先于 128 KiB 原始 JSON 累计上限，超限返回统一 JSON envelope 的 `413 PAYLOAD_TOO_LARGE` 与一致 `request_id` 并及时关闭连接，同时保持明文、TLS、`Expect: 100-continue`、声明长度、无长度分块、持续上传与中途断开等价；③ 保留 `modelConnection()` 对真实远端与本地 loopback 地址、TLS 状态及服务端代理令牌的联合校验。Web 端调整转发拓扑时 SHALL 逐条保留真实 `Origin`、防浏览器伪造代理头、多 `Set-Cookie` 透传、`no-store`、OAuth 回调 `no-referrer` 与受限 `303` 跳转、SSE 断连取消传播以及精确路由的服务端令牌注入边界。见 `docs/design/10-api-and-stream-design.md` §1、§1.1。
+API 服务 SHALL 继续保持 Elysia 业务控制器、`@elysia/eden` 类型契约以及现行 `node:http` / `node:https` 生产监听器（因 Bun 1.4 的 `Bun.serve` 在底层 parser 阶段自动回复 `100 Continue` 且不暴露单连接 `localAddress`，无法等价守住 `checkContinue` 鉴权门禁与通配绑定下的双端 loopback 判定），确保：① 保持身份与 CSRF 门禁先于 128 KiB 原始 JSON 累计上限，超限返回统一 JSON envelope 的 `413 PAYLOAD_TOO_LARGE` 与一致 `request_id` 并及时关闭连接，同时保持明文、TLS、`Expect: 100-continue` 鉴权前不放行、声明长度、无长度分块、持续上传与中途断开合同；② 保留 `modelConnection()` 对真实远端与本地双端 loopback 地址、TLS 状态及服务端代理令牌的联合校验；③ 长静默 SSE 连接不因默认空闲超时断流。Web 端同源代理（`apps/web/src/app/api/[...path]/route.ts`）SHALL 消除手工 `ReadableStream` 二次流拷贝与冗余 `AbortController` 包装，直接透传上游响应体与请求中断信号，同时逐条保留真实 `Origin`、防浏览器伪造代理头、多 `Set-Cookie` 透传、`no-store`、OAuth 回调 `no-referrer` 与受限 `303` 跳转、SSE 断连取消传播（含响应头到达前后与读取器取消）以及精确路由的服务端令牌注入边界。见 `docs/design/10-api-and-stream-design.md` §1、§1.1。
 
-#### Scenario: 生产监听器下 128 KiB 优先级、TLS 与 100-continue 等价（原生 HTTP 专项 / D7/D8）
+#### Scenario: 生产监听器保持 128 KiB 优先级、TLS、100-continue 门禁与双端 loopback（HTTP 边界专项 / D7/D8）
 
-- **WHEN** 客户端直接经生产 `Bun.serve` 明文与 TLS 监听器发送未认证大请求、CSRF 失败大请求、带 `Expect: 100-continue` 的未认证或超限上传、恰好 128 KiB 与超 1 字节的声明/分块 JSON、以及持续上传中途断开
-- **THEN** 认证/CSRF 拒绝优先于 413 触发且不提前放行 `100-continue`，超限返回统一 JSON envelope 的 `413 PAYLOAD_TOO_LARGE` 且 `request_id` 一致并及时关连，128 KiB 合法请求正常解析并保留 keep-alive
+- **WHEN** 客户端直接经生产明文与 TLS 监听器发送未认证大请求、CSRF 失败大请求、带 `Expect: 100-continue` 的未认证或已认证上传、恰好 128 KiB 与超 1 字节的声明/分块 JSON、持续上传中途断开以及非 loopback 伪造协议头的模型写入
+- **THEN** 认证/CSRF 拒绝优先于 413 触发且对未认证请求不提前放行 `100-continue`，超限返回统一 JSON envelope 的 `413 PAYLOAD_TOO_LARGE` 且 `request_id` 一致并及时关连，128 KiB 合法请求正常解析并保留 keep-alive，非 loopback 模型写入仅在合法服务端代理令牌或 TLS 下放行
 
-#### Scenario: 长静默 SSE 不断流且 Web 转发守住身份与 OAuth 边界（原生 HTTP 专项 / D8）
+#### Scenario: 长静默 SSE 不断流且 Web 代理直通并守住身份、OAuth 与断连取消边界（代理边界专项 / D8）
 
-- **WHEN** 模型思考或工具调用静默超过 15 秒无新字节产出后恢复吐字，且用户经 Web 转发路径完成登录多 Cookie 下发、OAuth 回调跳转、本地模型/连接器凭据写入及浏览器主动断开 SSE
-- **THEN** SSE 在 15 秒静默后保持连通并完整收到后续输出，不触发 Bun 默认 10 秒超时断连；登录/退出多 `Set-Cookie`、`no-store`、OAuth `no-referrer` 与受限跳转、本地双端 loopback/代理令牌隔离以及 SSE 断连取消传播全部等价通过
+- **WHEN** 模型思考或工具调用静默超过 15 秒无新字节产出后恢复吐字，且用户经 Web 同源代理完成登录多 Cookie 下发、OAuth 回调跳转、本地模型/连接器凭据写入，或在 SSE 流响应头到达前后及读取期间由浏览器/请求中断或读取器取消断开连接
+- **THEN** SSE 在 15 秒静默后保持连通并完整收到后续输出；Web 代理直接透传上游 `Response.body` 不做手工 `ReadableStream` 二次拷贝；登录/退出多 `Set-Cookie`、`no-store`、OAuth `no-referrer` 与受限 `303` 跳转、精确路由代理令牌注入以及各类断连取消传播关闭上游连接全部等价通过

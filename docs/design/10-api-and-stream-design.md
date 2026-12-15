@@ -25,7 +25,7 @@ Observed / Required / Proposed / Deferred 同 01。
 
 HTTP 入口保留原生连接以读取可信 peer、限制未结束上传和控制连接收尾。Elysia 以真实方法和 URL 匹配端点，经准入检查后按需读取 body，产生 JSON 或 SSE `Response`；业务用例不依赖框架 Context。已持久化事件的订阅通过有界流桥接到原生响应，写入发生背压时在授权事务之外等待；客户端断开取消订阅流。流头建立后的错误不能再改写为 JSON，server-owned Run 的执行所有权独立于订阅连接。
 
-- [Proposed · #309] API 运行在 Bun 上时，Elysia 直接挂载至 Bun 原生 `Bun.serve` / `app.listen()`（保留全部业务控制器、前端 `@elysia/eden` 类型推导、TLS、`modelConnection()` 双端 loopback/TLS/令牌校验、SSE 请求级禁用 Bun 默认 10s 空闲超时，以及应用层身份/CSRF 优先于 128 KiB 原始 JSON 累计上限与 `Expect: 100-continue`/提前关连等价合同），移除外层 `node:http` 与 `http/transport/` 的 `IncomingMessage/ServerResponse` 手工转换壳。Web 端调整转发拓扑时，须逐条保留真实 `Origin`、防浏览器伪造代理头、多 `Set-Cookie` 透传、`no-store`、OAuth 回调 `no-referrer` 与受限 `303` 跳转、SSE 断连取消传播及精确路由 `ALONG_LOCAL_MODEL_PROXY_TOKEN` 注入边界，在此前提下消除常规 SSE 的 Node `ReadableStream` 二次拷贝。
+- [Proposed · #309] API 在 Bun 1.4 下显式保留 `node:http` / `node:https` 生产监听器与 `http/transport/` 轻量桥接（因原生 `Bun.serve` 在底层 parser 阶段自动回复 `100 Continue` 且不暴露单连接 `localAddress`，保留现行监听器可完整守住 `Expect: 100-continue` 鉴权门禁、`modelConnection()` 双端 loopback/TLS/令牌校验、128 KiB `401/CSRF > 413` 提前关连及长静默 SSE 不断流）。Web 端同源代理（`apps/web/src/app/api/[...path]/route.ts`）直接透传 `upstream.body` 与 `req.signal`，消除常规 SSE 的手工 `ReadableStream` 二次拷贝与冗余 `AbortController` 包装，同时逐条保留真实 `Origin`、防浏览器伪造代理头、多 `Set-Cookie` 透传、`no-store`、OAuth 回调 `no-referrer` 与受限 `303` 跳转、各类 SSE 断连取消传播及精确路由 `ALONG_LOCAL_MODEL_PROXY_TOKEN` 注入边界。
 
 ### 1.1 JSON 请求体边界（Required · #43）
 
