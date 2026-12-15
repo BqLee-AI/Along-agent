@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../../db/transaction.js';
+import { discardAfterCommit, flushAfterCommit, withTransaction } from '../../../db/transaction.js';
 import { ApplicationError, stateConflict } from '../../../platform/errors.js';
 
 export const activeExecutions = new Map<string, AbortController>();
@@ -95,6 +95,7 @@ export class RunOwnership {
       try {
         value = await fn(this.client);
       } catch (error) {
+        discardAfterCommit(this.client);
         // A driver/SQL error can leave the session or the COMMIT outcome
         // uncertain. Domain rejections are safe to roll back and continue.
         if (!(error instanceof ApplicationError)) this.lose();
@@ -108,6 +109,7 @@ export class RunOwnership {
         throw error;
       }
       if (this.lost || this.closed) {
+        discardAfterCommit(this.client);
         try {
           await this.client.query('ROLLBACK');
         } catch {
@@ -118,9 +120,11 @@ export class RunOwnership {
       try {
         await this.client.query('COMMIT');
       } catch (error) {
+        discardAfterCommit(this.client);
         this.lose();
         throw error;
       }
+      flushAfterCommit(this.client);
       return value;
     } finally {
       resolve();

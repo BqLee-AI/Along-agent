@@ -315,7 +315,13 @@ export async function createHarnessSession(
       request.type === 'context_source' ||
       request.type === 'model' ||
       request.type === 'model_next';
-    if (!context.feishuDocx || !potentiallyPrivate || !result) {
+    const isDeltaStep =
+      (request.type === 'model' || request.type === 'model_next') &&
+      typeof result === 'object' &&
+      result !== null &&
+      'type' in result &&
+      (result as { type?: unknown }).type === 'delta';
+    if (!context.feishuDocx || !potentiallyPrivate || !result || isDeltaStep) {
       transfer();
       return;
     }
@@ -345,7 +351,13 @@ export async function createHarnessSession(
       (!initial.snapshot || !initial.compact)
     )
       throw stateConflict('compact control requires a published successor');
-    await guarded(async () => undefined);
+    // Skip redundant empty guarded transactions on hot delta streaming steps:
+    // `emitDelta` and terminal `nextModelStep` each enforce full transactional authority.
+    if (request.type !== 'model_next' && request.type !== 'answer') {
+      await guarded(async () => undefined);
+    } else if (attemptState.stopped || sessionSignal.aborted) {
+      throw stateConflict('harness attempt stopped');
+    }
     if (attemptState.modelStream && request.type === 'finish' && request.outcome !== 'done')
       await modelHandlers.close();
     if (attemptState.modelStream && request.type !== 'model_next' && request.type !== 'answer')
@@ -451,11 +463,12 @@ export async function createHarnessSession(
       attemptState.modelStream.pendingDelta = null;
       return { accepted: true };
     }
-    const { event, privateOutput } = await guarded((client) =>
-      persistAttemptOutput(client, context, () =>
+    const { event, privateOutput } = await guarded(async (client) => {
+      await assertActionAuthority(client);
+      return persistAttemptOutput(client, context, () =>
         appendEvent(client, context, 'message.delta', { ...eventPayload(context), delta }),
-      ),
-    );
+      );
+    });
     await send(event, privateOutput);
     if (attemptState.modelStream) attemptState.modelStream.pendingDelta = null;
     return { accepted: true };

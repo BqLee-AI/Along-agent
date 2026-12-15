@@ -1,13 +1,13 @@
 import type { Pool, PoolClient } from 'pg';
 import type {
   HarnessApprovalDecision,
-  HarnessModelStep,
   HarnessStart,
   RoutingEmbedding,
   RoutingFacts,
 } from '@along/contracts';
 import type { ConversationDeps, RunContext } from '../contracts.js';
 import type { LockedRun } from '../../../features/conversations/public.js';
+import type { ModelDeltaBatcher } from './delta-batch.js';
 import type { LoadedAttempt } from './load.js';
 import { stateConflict } from '../../../platform/errors.js';
 import {
@@ -62,7 +62,7 @@ export interface AttemptState {
   measuredForCompact: boolean;
   modelStream: {
     ref: string;
-    iterator: AsyncGenerator<HarnessModelStep, void, unknown>;
+    batcher: ModelDeltaBatcher;
     pendingDelta: string | null;
     pulling: boolean;
   } | null;

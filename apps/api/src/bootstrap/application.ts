@@ -1,6 +1,7 @@
 import type { Server } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { createPool } from '../db/pool.js';
+import { closeSignalHub } from '../db/signal-hub.js';
 import type { AppDeps } from '../http/contracts.js';
 import { serve } from '../http/server.js';
 import { createRunDriver, type RunDriver } from '../agent/execution/driver/driver.js';
@@ -55,6 +56,7 @@ export async function startApplication(): Promise<Application> {
             driver?.shutdown().catch(() => undefined),
           ]);
         } finally {
+          await closeSignalHub(pool).catch(() => undefined);
           await pool?.end().catch(() => undefined);
           await readinessPool?.end().catch(() => undefined);
         }

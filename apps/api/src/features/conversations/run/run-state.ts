@@ -5,6 +5,7 @@ import {
   ThreadEventSchema,
   type ThreadEvent,
 } from '@along/stream-protocol';
+import { notifyRunChanged } from '../../../db/signal-hub.js';
 import { stateConflict } from '../../../platform/errors.js';
 import { appendCheckpoint } from './checkpoints.js';
 import { finishAttempt } from './repository.js';
@@ -49,6 +50,7 @@ export async function appendEvent(
     payloadJson: JSON.stringify({ type, payload, request_id: context.requestId }),
     protocol: event.protocol_version,
   });
+  await notifyRunChanged(client, context.runId);
   return event;
 }
 

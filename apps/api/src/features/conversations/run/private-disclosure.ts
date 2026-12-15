@@ -31,6 +31,110 @@ export async function releasePrivateDisclosure(client: PoolClient, event: Thread
   ]);
 }
 
+export async function releasePrivateDisclosures(
+  client: PoolClient,
+  runId: string,
+  seqs: readonly number[],
+) {
+  if (seqs.length === 0) return;
+  await client.query(
+    'DELETE FROM feishu_pending_disclosures WHERE run_id=$1 AND event_seq = ANY($2::bigint[])',
+    [runId, seqs],
+  );
+}
+
+export async function hasPendingAccountMemoryDisclosures(
+  pool: Pool,
+  ownerId: string,
+  runId: string,
+  seqs: readonly number[],
+): Promise<boolean> {
+  if (seqs.length === 0) return false;
+  return !!(
+    await pool.query(
+      `SELECT 1 FROM feishu_pending_disclosures p
+       JOIN agent_runs r ON r.id=p.run_id
+       WHERE p.run_id=$1 AND p.event_seq = ANY($2::bigint[]) AND r.owner_id=$3
+         AND p.source_kind='account_memory'
+       LIMIT 1`,
+      [runId, seqs, ownerId],
+    )
+  ).rowCount;
+}
+
+export interface LockedPrivateDisclosure {
+  event_seq: number;
+  grant: unknown;
+  source_kind: DisclosureSource;
+}
+
+export async function lockPendingPrivateDisclosures(
+  client: PoolClient,
+  ownerId: string,
+  runId: string,
+  seqs: readonly number[],
+): Promise<Map<number, LockedPrivateDisclosure>> {
+  const result = new Map<number, LockedPrivateDisclosure>();
+  if (seqs.length === 0) return result;
+  const { rows } = await client.query<{
+    event_seq: string;
+    grant: unknown;
+    source_kind: DisclosureSource;
+  }>(
+    `SELECT p.event_seq::text AS event_seq, r.frozen_context->'feishuDocx' AS grant, p.source_kind
+     FROM feishu_pending_disclosures p JOIN agent_runs r ON r.id=p.run_id
+     WHERE p.run_id=$1 AND p.event_seq = ANY($2::bigint[]) AND r.owner_id=$3
+     ORDER BY p.event_seq ASC
+     FOR UPDATE OF p`,
+    [runId, seqs, ownerId],
+  );
+  for (const row of rows) {
+    const seq = Number(row.event_seq);
+    result.set(seq, { event_seq: seq, grant: row.grant, source_kind: row.source_kind });
+  }
+  return result;
+}
+
+export async function evaluateLockedPrivateDisclosure(
+  client: PoolClient,
+  ownerId: string,
+  sessionId: string | null | undefined,
+  runId: string,
+  pending: LockedPrivateDisclosure | undefined,
+  memoryVerified: boolean,
+  memo?: { accountMemory?: boolean; feishuDocx?: boolean },
+): Promise<'public' | 'allowed' | 'withhold'> {
+  if (!pending) return 'public';
+  if (!sessionId) return 'withhold';
+  if (pending.source_kind === 'account_memory') {
+    if (!memoryVerified) return 'withhold';
+    if (memo?.accountMemory !== undefined) return memo.accountMemory ? 'allowed' : 'withhold';
+    try {
+      const ok = await assertAccountMemoryForRun(client, { ownerId, runId });
+      if (memo) memo.accountMemory = ok;
+      return ok ? 'allowed' : 'withhold';
+    } catch (error) {
+      if (error instanceof ApplicationError) {
+        if (memo) memo.accountMemory = false;
+        return 'withhold';
+      }
+      throw error;
+    }
+  }
+  if (pending.source_kind !== 'feishu_docx') return 'withhold';
+  if (memo?.feishuDocx !== undefined) return memo.feishuDocx ? 'allowed' : 'withhold';
+  const grant = feishuBotDocxGrantSchema.safeParse(pending.grant);
+  const config = loadFeishuBotDocxConfiguration();
+  const ok = !!(
+    grant.success &&
+    config &&
+    readFeishuBotObservationKey(config) &&
+    (await matchFeishuBotDocxGrant(client, config, { ownerId, sessionId }, grant.data))
+  );
+  if (memo) memo.feishuDocx = ok;
+  return ok ? 'allowed' : 'withhold';
+}
+
 export async function hasPendingPrivateTerminal(client: PoolClient, runId: string) {
   return !!(
     await client.query(

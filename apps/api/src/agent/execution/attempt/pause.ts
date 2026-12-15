@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { HarnessR3SnapshotSchema, type HarnessRequest } from '@along/contracts';
+import { notifyRunChanged } from '../../../db/signal-hub.js';
 import { stateConflict } from '../../../platform/errors.js';
 import {
   hasBlockingInvocationFailure,
@@ -196,6 +197,7 @@ export function createPauseHandlers(
       await client.query(`UPDATE run_attempts SET status='done',ended_at=now() WHERE id=$1`, [
         context.attemptId,
       ]);
+      await notifyRunChanged(client, context.runId);
       return true;
     });
     if (paused) state.stopped = true;

@@ -3,6 +3,8 @@ import { APIError } from 'better-auth/api';
 import type { Pool, PoolClient } from 'pg';
 import type { AuthStatus } from '@along/contracts';
 import { authInitializeSchema, authPasswordChangeSchema, authSignInSchema } from '@along/contracts';
+import { notifyAuthRevoked } from '../../../db/signal-hub.js';
+import { discardAfterCommit, flushAfterCommit } from '../../../db/transaction.js';
 import {
   ApplicationError,
   notReady,
@@ -128,9 +130,11 @@ export function createAccountService(pool: Pool, options: AccountServiceOptions)
       if (installationLock) await client.query('SELECT pg_advisory_xact_lock(680068, 1)');
       const result = await work(client);
       await client.query('COMMIT');
+      flushAfterCommit(client);
       return result;
     } catch (error) {
       if (client) {
+        discardAfterCommit(client);
         try {
           await client.query('ROLLBACK');
         } catch {
@@ -140,6 +144,7 @@ export function createAccountService(pool: Pool, options: AccountServiceOptions)
       if (error instanceof ApplicationError) throw error;
       throw notReady('account dependency unavailable; inspect account status before trying again');
     } finally {
+      if (client) discardAfterCommit(client);
       client?.release();
     }
   }
@@ -436,6 +441,7 @@ export function createAccountService(pool: Pool, options: AccountServiceOptions)
           [sessionId, userId],
         );
         if (!result.rowCount) throw unauthorized();
+        await notifyAuthRevoked(client, { ownerId: userId, sessionId });
       }, false);
       try {
         const auth = createAuth(pool, { secret, origin });

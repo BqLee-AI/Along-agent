@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { HarnessSnapshot, HarnessPauseSnapshot, HarnessR3Snapshot } from '@along/contracts';
+import { notifyRunChanged } from '../../../db/signal-hub.js';
 import { stateConflict } from '../../../platform/errors.js';
 import type { RunContext } from '../contracts.js';
 import { decodeRunSnapshot, encodeRunSnapshot } from './snapshot-storage.js';
@@ -104,6 +105,7 @@ export async function suspendRunWithinTransaction(
   await client.query(`UPDATE run_attempts SET status='done',ended_at=now() WHERE id=$1`, [
     binding.attemptId,
   ]);
+  await notifyRunChanged(client, binding.runId);
 }
 
 export async function hasPendingPauseWithinTransaction(
