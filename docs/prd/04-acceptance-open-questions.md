@@ -212,8 +212,8 @@
 
 ## 架构减负：R2-B 退场与微小核心包内联（#314，Proposed）
 
-- 移除默认关闭的 R2-B 只读意图路由全家桶（`apps/embedding/`、`apps/api/src/agent/routing/`、`scripts/routing/`、`packages/contracts/src/routing.ts` 及相关钩子与测试），不改动历史 SQL 迁移，不影响历史 Run 读取，并完整保留 R3 短期记忆字面召回与可选外部 `MEMORY_ENCODER_URL` 语义召回。
-- 将仅由 API 消费的 `scheduler-core` 与 `notifier-core` 按规则所有权内联至 `apps/api/src/features/tasks/scheduler/policy.ts` 与 `apps/api/src/features/notifications/policy.ts`，保持等价的 D1 静态依赖纯度门禁与越界变红证据以及 D10 诚实口径扫描；通过 4 个保留共享包的 Bun 条件源码导出消除 `dev`、`test:unit` 与 `test:scheduler` 启动前不必要的 `build:api` 编译步骤。
+- 移除默认关闭的 R2-B 只读意图路由全家桶（`apps/embedding/`、`apps/api/src/agent/routing/`、`scripts/routing/`、`packages/contracts/src/routing.ts` 及专属钩子与测试），仅影响原本选择 Harness 执行的新 Run，不改变 `business` 路径、GET 只读历史、同键重放与批准恢复；不改动历史 SQL 迁移，旧本地安装含 `routing` 字段的 `config.json` 可兼容读取并在写回时移除，并完整保留 R3 短期记忆字面召回、编码器不可用降级、`platform/encoder.ts` 防护与可选外部 `MEMORY_ENCODER_URL` 语义召回。
+- 将仅由 API 消费的 `scheduler-core` 与 `notifier-core` 按规则所有权内联至 `apps/api/src/features/tasks/scheduler/policy.ts` 与 `apps/api/src/features/notifications/policy.ts`，保持等价的 D1 静态依赖纯度门禁（含越界变红证据）与 D10 诚实口径扫描；通过 4 个保留共享包的 `"bun"` 条件源码导出与开发态 MCP 源码入口消除 `dev`、`test:unit` 与 `test:scheduler` 启动前不必要的 `build:api` 编译步骤，同时保留 Web `@along/api/client-type`、`typecheck`、`build`、`test:integration` 与 `Dockerfile` 的真实构建契约。
 
 ## Deferred 清单（每条写明阻塞阶段）
 
