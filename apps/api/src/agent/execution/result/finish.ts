@@ -3,7 +3,7 @@ import {
   HarnessR3SnapshotSchema,
   HistoricalHarnessSnapshotSchema,
   type GoalResult,
-  type HarnessRequest,
+  type HarnessUsage,
 } from '@along/contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { ApplicationError, forbidden, stateConflict } from '../../../platform/errors.js';
@@ -13,7 +13,7 @@ import {
   hasBlockingInvocationFailure,
   readRunInvocationStates,
 } from '../../tools/invocations/run-state.js';
-import { approvalAuthorizesActions, type AttemptEnvironment } from '../attempt/state.js';
+import { approvalAuthorizesActions, type AttemptEnvironment } from '../../runtime/state.js';
 import { persistAttemptOutput } from './private-output.js';
 import { MissingResearchEvidence, validateGoalResult } from './goal-result.js';
 import { finishFollowupGoal } from './followup-goal.js';
@@ -34,9 +34,10 @@ export function createFinishHandlers(
     conversation_id: context.conversationId,
     run_id: context.runId,
   });
-  async function finishGoal(
-    request: Pick<Extract<HarnessRequest, { type: 'finish_goal' }>, 'goal_result' | 'usage'>,
-  ): Promise<FinishGoalReply> {
+  async function finishGoal(request: {
+    goal_result: GoalResult;
+    usage: HarnessUsage;
+  }): Promise<FinishGoalReply> {
     if (context.executionProfile === 'compact-memory/1') {
       if (!attemptState.nextPermit)
         throw stateConflict('goal completion requires a safe-point permit');
@@ -95,9 +96,11 @@ export function createFinishHandlers(
     await send(result.event, result.privateOutput);
     return { accepted: true };
   }
-  async function finish(
-    request: Pick<Extract<HarnessRequest, { type: 'finish' }>, 'outcome' | 'usage' | 'error'>,
-  ): Promise<{ accepted: true }> {
+  async function finish(request: {
+    outcome: 'done' | 'failed' | 'cancelled';
+    usage: HarnessUsage;
+    error?: { code: string; message: string };
+  }): Promise<{ accepted: true }> {
     if (
       !context.compactControl &&
       (context.executionProfile === 'pause/1' ||

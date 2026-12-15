@@ -7,7 +7,7 @@ import { reserveToolInvocation, invokeTool } from '../../src/agent/tools/gateway
 import { readInvocationSnapshots } from '../../src/agent/tools/invocations/invocations.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { loadTimeContext } from '../../src/features/time/public.js';
-import { contextOf } from '../../src/agent/execution/attempt/context.js';
+import { contextOf } from '../../src/agent/runtime/context.js';
 import type { RunRow } from '../../src/features/conversations/public.js';
 import { configureTestModel, controlledModelDeps } from '../helpers/model-selection.js';
 import { createIntegrationDatabase, seedAdmittedSession } from './setup.js';

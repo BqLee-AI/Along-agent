@@ -891,158 +891,17 @@ export const HarnessModelStepSchema = z.discriminatedUnion('type', [
     })
     .strict(),
 ]);
-const request = {
-  protocol: z.enum([
-    HARNESS_PROTOCOL_VERSION,
-    HARNESS_R3_PROTOCOL_VERSION,
-    HARNESS_CONTEXT_PROTOCOL_VERSION,
-  ]),
-  request_ref: reference,
-};
-export const HarnessRequestSchema = z
-  .discriminatedUnion('type', [
-    z
-      .object({
-        ...request,
-        type: z.literal('model'),
-        messages: z.array(HarnessModelMessageSchema).min(1).max(256),
-        remaining_tokens: safe.nullable(),
-        max_output_tokens: positive,
-      })
-      .strict(),
-    z
-      .object({
-        ...request,
-        type: z.literal('measure_context'),
-        messages: z.array(HarnessModelMessageSchema).min(1).max(256),
-        remaining_tokens: safe.nullable(),
-        max_output_tokens: positive,
-      })
-      .strict(),
-    z
-      .object({
-        ...request,
-        type: z.literal('context_preview'),
-        messages: z.array(HarnessModelMessageSchema).min(1).max(256),
-        remaining_tokens: safe.nullable(),
-        max_output_tokens: safe,
-        pending_model: z.boolean(),
-      })
-      .strict(),
-    z.object({ ...request, type: z.literal('model_next'), model_ref: reference }).strict(),
-    z
-      .object({
-        ...request,
-        type: z.literal('context_source'),
-        invocation_id: uuid,
-        view: z.enum(['full', 'projected']),
-      })
-      .strict(),
-    z
-      .object({
-        ...request,
-        type: z.literal('reserve'),
-        call_key: reference,
-        tool_id: reference,
-        args,
-      })
-      .strict(),
-    z
-      .object({
-        ...request,
-        type: z.literal('invoke'),
-        invocation_id: uuid,
-        tool_id: reference,
-        args,
-      })
-      .strict(),
-    z
-      .object({
-        ...request,
-        type: z.literal('snapshot'),
-        context: z.union([HarnessSnapshotSchema, HarnessR3SnapshotSchema]),
-      })
-      .strict(),
-    z
-      .object({
-        ...request,
-        type: z.literal('pause_probe'),
-        auto_compact: z.literal(true).optional(),
-      })
-      .strict(),
-    z
-      .object({
-        ...request,
-        type: z.literal('pause_point'),
-        context: z.union([HarnessPauseSnapshotSchema, HarnessR3SnapshotSchema]),
-      })
-      .strict(),
-    z
-      .object({
-        ...request,
-        type: z.literal('suspend'),
-        checkpoint_ref: uuid,
-        invocation_id: uuid,
-        approval_id: uuid,
-      })
-      .strict(),
-    z
-      .object({ ...request, type: z.literal('answer'), delta: z.string().min(1).max(4000) })
-      .strict(),
-    z
-      .object({
-        ...request,
-        type: z.literal('finish_goal'),
-        goal_result: GoalResultSchema,
-        usage: HarnessUsageSchema,
-      })
-      .strict(),
-    z
-      .object({
-        ...request,
-        type: z.literal('finish'),
-        outcome: z.enum(['done', 'failed', 'cancelled']),
-        usage: HarnessUsageSchema,
-        error: z
-          .object({ code: reference, message: z.string().max(8192) })
-          .strict()
-          .optional(),
-      })
-      .strict(),
-  ])
-  .superRefine((value, context) => {
-    if (value.type === 'context_preview' && value.protocol !== HARNESS_CONTEXT_PROTOCOL_VERSION) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'context preview requires harness/v8',
-      });
-    }
-    if (
-      (value.type === 'pause_point' || value.type === 'pause_probe') &&
-      value.protocol === HARNESS_PROTOCOL_VERSION
-    ) {
-      context.addIssue({ code: z.ZodIssueCode.custom, message: 'pause requires harness/v7 or v8' });
-    }
-    if (
-      value.type === 'pause_probe' &&
-      value.auto_compact &&
-      value.protocol !== HARNESS_CONTEXT_PROTOCOL_VERSION
-    ) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'automatic compact proposal requires harness/v8',
-      });
-    }
-    if (
-      (value.type === 'snapshot' || value.type === 'pause_point') &&
-      (value.protocol === HARNESS_CONTEXT_PROTOCOL_VERSION) !== (value.context.version === 4)
-    ) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'snapshot version does not match protocol',
-      });
-    }
-  });
+export type HarnessProtocolVersion =
+  | typeof HARNESS_PROTOCOL_VERSION
+  | typeof HARNESS_R3_PROTOCOL_VERSION
+  | typeof HARNESS_CONTEXT_PROTOCOL_VERSION;
+export const HarnessModelInputSchema = z
+  .object({
+    messages: z.array(HarnessModelMessageSchema).min(1).max(256),
+    remaining_tokens: safe.nullable(),
+    max_output_tokens: positive,
+  })
+  .strict();
 export const HarnessTaskApprovalDecisionSchema = z
   .object({
     kind: z.literal('task'),
@@ -1244,43 +1103,6 @@ export const HarnessR3ContextStartSchema = z
       }
     }
   });
-export const HarnessReplySchema = z.union([
-  z
-    .object({
-      protocol: z.enum([
-        HARNESS_PROTOCOL_VERSION,
-        HARNESS_R3_PROTOCOL_VERSION,
-        HARNESS_CONTEXT_PROTOCOL_VERSION,
-      ]),
-      type: z.literal('reply'),
-      reply_to: reference,
-      value: z.unknown(),
-    })
-    .strict(),
-  z
-    .object({
-      protocol: z.enum([
-        HARNESS_PROTOCOL_VERSION,
-        HARNESS_R3_PROTOCOL_VERSION,
-        HARNESS_CONTEXT_PROTOCOL_VERSION,
-      ]),
-      type: z.literal('reply'),
-      reply_to: reference,
-      error: z.object({ code: reference, message: z.string().max(8192) }).strict(),
-    })
-    .strict(),
-]);
-export const HarnessCancelSchema = z
-  .object({
-    protocol: z.enum([
-      HARNESS_PROTOCOL_VERSION,
-      HARNESS_R3_PROTOCOL_VERSION,
-      HARNESS_CONTEXT_PROTOCOL_VERSION,
-    ]),
-    type: z.literal('cancel'),
-    reason: z.string().max(512),
-  })
-  .strict();
 export const RunModelSelectionSchema = z.discriminatedUnion('state', [
   z
     .object({
@@ -1385,10 +1207,10 @@ export type HarnessR3Context = z.infer<typeof HarnessR3ContextSchema>;
 export type HarnessR3Snapshot = z.infer<typeof HarnessR3SnapshotSchema>;
 export type HarnessR3ContextStart = z.infer<typeof HarnessR3ContextStartSchema>;
 export type HarnessTool = z.infer<typeof HarnessToolSchema>;
+export type HarnessModelMessage = z.infer<typeof HarnessModelMessageSchema>;
+export type HarnessModelInput = z.infer<typeof HarnessModelInputSchema>;
 export type HarnessModelReply = z.infer<typeof HarnessModelReplySchema>;
-export type HarnessRequest = z.infer<typeof HarnessRequestSchema>;
 export type HarnessStart = z.infer<typeof HarnessStartSchema>;
-export type HarnessReply = z.infer<typeof HarnessReplySchema>;
 export type HarnessApprovalDecision = z.infer<typeof HarnessApprovalDecisionSchema>;
 export type RunView = z.infer<typeof RunViewSchema>;
 export type ContextPolicy = z.infer<typeof ContextPolicySchema>;

@@ -2,7 +2,7 @@ import { listRunEvents, requirePool, type LockedRun } from '../../features/conve
 import type { PoolClient } from 'pg';
 import { assertWritableHistory } from '../../db/legacy-history.js';
 import { executeRuntimeCompact } from '../compact/runtime-compact.js';
-import { unavailable, withLatest } from '../execution/attempt/context.js';
+import { unavailable, withLatest } from '../runtime/context.js';
 import type { ConversationDeps, StartResult } from '../execution/contracts.js';
 import type { RunOwnership } from '../execution/driver/ownership.js';
 import { stateConflict } from '../../platform/errors.js';

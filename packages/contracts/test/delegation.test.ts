@@ -1,10 +1,6 @@
 import { expect, test } from 'bun:test';
-import {
-  HarnessStartSchema,
-  HarnessRequestSchema,
-  HarnessToolPayloadSchema,
-  RunViewSchema,
-} from '../src/harness.js';
+import { GoalResultSchema } from '../src/goals.js';
+import { HarnessStartSchema, HarnessToolPayloadSchema, RunViewSchema } from '../src/harness.js';
 import {
   workspaceGrantSchema,
   workspaceResultSchema,
@@ -106,33 +102,19 @@ test('v6 accepts the delivered elapsed revision without granting unknown revisio
     }).success,
   ).toBe(true);
 });
-test('finish_goal carries outcomes and receipts, not a plain Run done', () => {
-  const request = {
-    protocol: 'harness/v6',
-    type: 'finish_goal',
-    request_ref: 'finish',
-    usage: { iterations: 2, tokens: 500 },
-    goal_result: {
-      status: 'completed',
-      outcomes: [{ description: '保存时区', status: 'achieved', receipt_refs: [id] }],
-      clarification: null,
-      answer: '已保存。',
-    },
+test('goal_result carries outcomes and receipts, not a plain Run done', () => {
+  const goalResult = {
+    status: 'completed',
+    outcomes: [{ description: '保存时区', status: 'achieved', receipt_refs: [id] }],
+    clarification: null,
+    answer: '已保存。',
   };
-  expect(HarnessRequestSchema.safeParse(request).success).toBe(true);
+  expect(GoalResultSchema.safeParse(goalResult).success).toBe(true);
+  expect(GoalResultSchema.safeParse({ ...goalResult, status: 'done' }).success).toBe(false);
   expect(
-    HarnessRequestSchema.safeParse({
-      ...request,
-      goal_result: { ...request.goal_result, status: 'done' },
-    }).success,
-  ).toBe(false);
-  expect(
-    HarnessRequestSchema.safeParse({
-      ...request,
-      goal_result: {
-        ...request.goal_result,
-        outcomes: [{ description: '保存时区', status: 'achieved', receipt_refs: ['invented'] }],
-      },
+    GoalResultSchema.safeParse({
+      ...goalResult,
+      outcomes: [{ description: '保存时区', status: 'achieved', receipt_refs: ['invented'] }],
     }).success,
   ).toBe(false);
 });
@@ -145,26 +127,20 @@ test('creation resolution is optional, strict and requires unique nonempty colli
     created_invocation_id: '00000000-0000-4000-8000-000000000002',
     read_invocation_id: '00000000-0000-4000-8000-000000000003',
   };
-  const request = {
-    protocol: 'harness/v6',
-    type: 'finish_goal',
-    request_ref: 'finish',
-    usage: { iterations: 1, tokens: 1 },
-    goal_result: {
-      status: 'completed',
-      outcomes: [
-        {
-          description: '创建报告',
-          status: 'achieved',
-          receipt_refs: [],
-          create_resolution: resolution,
-        },
-      ],
-      clarification: null,
-      answer: '已创建。',
-    },
+  const goalResult = {
+    status: 'completed',
+    outcomes: [
+      {
+        description: '创建报告',
+        status: 'achieved',
+        receipt_refs: [],
+        create_resolution: resolution,
+      },
+    ],
+    clarification: null,
+    answer: '已创建。',
   };
-  expect(HarnessRequestSchema.safeParse(request).success).toBe(true);
+  expect(GoalResultSchema.safeParse(goalResult).success).toBe(true);
   for (const patch of [
     { zero_write_invocation_ids: [] },
     { zero_write_invocation_ids: [id, id] },
@@ -173,15 +149,10 @@ test('creation resolution is optional, strict and requires unique nonempty colli
     { extra: true },
   ]) {
     const outcome = {
-      ...request.goal_result.outcomes[0],
+      ...goalResult.outcomes[0],
       create_resolution: { ...resolution, ...patch },
     };
-    expect(
-      HarnessRequestSchema.safeParse({
-        ...request,
-        goal_result: { ...request.goal_result, outcomes: [outcome] },
-      }).success,
-    ).toBe(false);
+    expect(GoalResultSchema.safeParse({ ...goalResult, outcomes: [outcome] }).success).toBe(false);
   }
   expect(
     HarnessStartSchema.safeParse({

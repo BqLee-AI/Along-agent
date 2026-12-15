@@ -1,10 +1,6 @@
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import {
-  HarnessR3ContextSchema,
-  HarnessR3SnapshotSchema,
-  HarnessRequestSchema,
-} from '../src/harness.js';
+import { HarnessR3ContextSchema, HarnessR3SnapshotSchema } from '../src/harness.js';
 
 const ids = Array.from({ length: 4 }, () => randomUUID());
 const context = {
@@ -60,47 +56,10 @@ test('v8 validates exact interleaved coverage without conflating input and histo
   ).toBe(true);
 });
 
-test('v4 snapshots are exclusive to v8 and bind the immutable manifest', () => {
+test('v4 snapshots bind the immutable manifest', () => {
   expect(HarnessR3SnapshotSchema.safeParse(snapshot).success).toBe(true);
   expect(
     HarnessR3SnapshotSchema.safeParse({ ...snapshot, original_manifest: { message_ids: [] } })
       .success,
   ).toBe(false);
-  const request = { type: 'pause_point', request_ref: 'r1', context: snapshot };
-  expect(HarnessRequestSchema.safeParse({ ...request, protocol: 'harness/v8' }).success).toBe(true);
-  expect(HarnessRequestSchema.safeParse({ ...request, protocol: 'harness/v7' }).success).toBe(
-    false,
-  );
-});
-
-test('context preview is v8-only and may truthfully report exhausted budget', () => {
-  const preview = {
-    type: 'context_preview',
-    request_ref: 'r1',
-    messages: [{ role: 'user', content: 'complete current input' }],
-    remaining_tokens: 0,
-    max_output_tokens: 0,
-    pending_model: true,
-  };
-  expect(HarnessRequestSchema.safeParse({ ...preview, protocol: 'harness/v8' }).success).toBe(true);
-  expect(HarnessRequestSchema.safeParse({ ...preview, protocol: 'harness/v7' }).success).toBe(
-    false,
-  );
-});
-
-test('only v8 may propose automatic compact on a pause probe', () => {
-  const probe = { type: 'pause_probe', request_ref: 'r1' };
-  expect(
-    HarnessRequestSchema.safeParse({ ...probe, protocol: 'harness/v8', auto_compact: true })
-      .success,
-  ).toBe(true);
-  expect(
-    HarnessRequestSchema.safeParse({ ...probe, protocol: 'harness/v8', auto_compact: false })
-      .success,
-  ).toBe(false);
-  expect(
-    HarnessRequestSchema.safeParse({ ...probe, protocol: 'harness/v7', auto_compact: true })
-      .success,
-  ).toBe(false);
-  expect(HarnessRequestSchema.safeParse({ ...probe, protocol: 'harness/v7' }).success).toBe(true);
 });

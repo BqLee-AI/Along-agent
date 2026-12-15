@@ -7,7 +7,7 @@ import {
   insertRun,
 } from '../../features/conversations/public.js';
 import { bindRunSelection, type ResolvedSelection } from '../../features/model-providers/public.js';
-import { AGENT_REVISION } from '../execution/attempt/context.js';
+import { AGENT_REVISION } from '../runtime/context.js';
 
 export function policyForSelectedModel(
   defaults: ContextPolicy,

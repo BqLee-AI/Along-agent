@@ -1,26 +1,21 @@
 import type {
   ContextPolicy,
   HarnessContextMeasurement,
+  HarnessModelInput,
   HarnessModelStep,
-  HarnessRequest,
   HarnessTool,
 } from '@along/contracts';
 import type { AuthorizeDispatch } from '../outbound/outbound.js';
 
-type ModelInput = Pick<
-  Extract<HarnessRequest, { type: 'model' }>,
-  'messages' | 'remaining_tokens' | 'max_output_tokens'
->;
-
 export type ModelStepTransport = (
-  request: ModelInput & { type: 'model'; reasoning_effort?: 'none' },
+  request: HarnessModelInput & { type: 'model'; reasoning_effort?: 'none' },
   tools: readonly HarnessTool[],
   signal: AbortSignal,
   authorizeDispatch?: AuthorizeDispatch,
 ) => AsyncGenerator<HarnessModelStep, void, unknown>;
 
 export type ModelContextMeasurement = (
-  request: ModelInput & { type: 'measure_context' },
+  request: HarnessModelInput & { type: 'measure_context' },
   tools: readonly HarnessTool[],
   policy: ContextPolicy,
 ) => HarnessContextMeasurement | Promise<HarnessContextMeasurement>;

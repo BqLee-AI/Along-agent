@@ -4,11 +4,11 @@ import {
   type ContextPolicy,
   type HarnessContextMeasurement,
   type HarnessObservation,
+  type HarnessProtocolVersion,
   type HarnessR3ContextStart,
-  type HarnessRequest,
 } from '@along/contracts';
 import { ApplicationError } from '../../platform/errors.js';
-import type { HarnessSessionOperations } from '../execution/attempt/session.js';
+import type { HarnessSessionOperations } from './session.js';
 
 type ContextOperations = Pick<HarnessSessionOperations, 'measureContext' | 'readContextSource'>;
 type ModelCandidate = Parameters<ContextOperations['measureContext']>[0];
@@ -30,7 +30,7 @@ export interface RuntimeContextBudget {
 }
 
 export interface RuntimeContextOptions {
-  protocol: HarnessRequest['protocol'];
+  protocol: HarnessProtocolVersion;
   toolNames: ReadonlySet<string>;
   contextPolicy: ContextPolicy;
   autoCompact?: HarnessR3ContextStart['auto_compact'];

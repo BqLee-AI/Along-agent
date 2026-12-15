@@ -1,4 +1,4 @@
-import { hasBlockingInvocationFailure } from '../../tools/invocations/run-state.js';
+import { hasBlockingInvocationFailure } from '../tools/invocations/run-state.js';
 import {
   writeHarnessSnapshotWithinTransaction,
   readLatestAttemptSnapshotId,
@@ -10,87 +10,118 @@ import {
   releasePrivateDisclosure,
   requirePool,
   verifyAccountMemoryDisclosure,
-} from '../../../features/conversations/public.js';
-import { createFinishHandlers, type FinishGoalReply } from '../result/finish.js';
-import { decodeCurrentSnapshot } from '../../harness/snapshot-codec.js';
+} from '../../features/conversations/public.js';
+import { createFinishHandlers, type FinishGoalReply } from '../execution/result/finish.js';
+import { decodeCurrentSnapshot, decodePauseSnapshot } from './snapshot-codec.js';
 import { createModelHandlers, type ModelStartReply } from './model.js';
 import { createToolHandlers, type ToolInvokeReply, type ToolReserveReply } from './tools.js';
 import type { AttemptState } from './state.js';
 import type { PoolClient } from 'pg';
-import { lockViewerAccess, type ViewerAuthKind } from '../../../features/identity/public.js';
+import { lockViewerAccess, type ViewerAuthKind } from '../../features/identity/public.js';
 import {
   HARNESS_R3_PROTOCOL_VERSION,
   HARNESS_CONTEXT_PROTOCOL_VERSION,
-  HarnessRequestSchema,
+  HarnessModelInputSchema,
+  type GoalResult,
   type HarnessContextMeasurement,
+  type HarnessModelInput,
   type HarnessModelStep,
   type HarnessObservation,
-  type HarnessRequest,
+  type HarnessPauseSnapshot,
   type HarnessR3ContextStart,
+  type HarnessR3Snapshot,
+  type HarnessSnapshot,
   type HarnessStart,
+  type HarnessUsage,
 } from '@along/contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
-import { forbidden, stateConflict } from '../../../platform/errors.js';
-import { hasRejectedDocumentApproval } from '../../../features/approvals/public.js';
-import { readRunContextSource } from '../../tools/invocations/context-query.js';
-import { assertContextSourcesAuthorized } from '../../tools/invocations/context-source.js';
-import { GOAL_CONTROL_TOOL } from '../../tools/goal-control.js';
-import { validateWorkspaceGrant } from '../../../features/workspaces/public.js';
-import type { ConversationDeps, EventWriter, RunContext } from '../contracts.js';
-import { withRunTransaction } from '../driver/ownership.js';
+import { forbidden, stateConflict, validationError } from '../../platform/errors.js';
+import { hasRejectedDocumentApproval } from '../../features/approvals/public.js';
+import { readRunContextSource } from '../tools/invocations/context-query.js';
+import { assertContextSourcesAuthorized } from '../tools/invocations/context-source.js';
+import { GOAL_CONTROL_TOOL } from '../tools/goal-control.js';
+import { validateWorkspaceGrant } from '../../features/workspaces/public.js';
+import type { ConversationDeps, EventWriter, RunContext } from '../execution/contracts.js';
+import { withRunTransaction } from '../execution/driver/ownership.js';
 import { readSnapshot } from './restore-snapshot.js';
 import { createPauseHandlers } from './pause.js';
 import { guardHarnessStart, loadHarnessSession } from './load.js';
 import { createSnapshotValidator } from './snapshot.js';
 import { buildHarnessStart } from './context.js';
-import { authorizePrivateOutput, persistAttemptOutput } from '../result/private-output.js';
+import {
+  authorizePrivateOutput,
+  persistAttemptOutput,
+} from '../execution/result/private-output.js';
 
 export const sessionAborts = new Map<string, Set<AbortController>>();
 
-type OperationInput<T extends HarnessRequest['type']> = Omit<
-  Extract<HarnessRequest, { type: T }>,
-  'type' | 'protocol' | 'request_ref'
->;
+type SessionOperationKind =
+  | 'measure_context'
+  | 'model'
+  | 'model_next'
+  | 'answer'
+  | 'reserve'
+  | 'invoke'
+  | 'context_source'
+  | 'pause_probe'
+  | 'pause_point'
+  | 'snapshot'
+  | 'suspend'
+  | 'finish_goal'
+  | 'finish';
 type OperationControl =
-  | { type: Exclude<HarnessRequest['type'], 'finish'> }
-  | Pick<Extract<HarnessRequest, { type: 'finish' }>, 'type' | 'outcome'>;
+  | { type: Exclude<SessionOperationKind, 'finish'> }
+  | { type: 'finish'; outcome: 'done' | 'failed' | 'cancelled' };
 type ReplySource =
-  | { type: Exclude<HarnessRequest['type'], 'context_source'> }
+  | { type: Exclude<SessionOperationKind, 'context_source'> }
   | { type: 'context_source'; invocation_id: string };
 
 /** Transfer the reply synchronously without mutating it or starting the next operation. */
 type AcceptReply<T> = (reply: T) => undefined;
 
 export interface HarnessSessionOperations {
-  measureContext(input: OperationInput<'measure_context'>): Promise<HarnessContextMeasurement>;
+  measureContext(input: HarnessModelInput): Promise<HarnessContextMeasurement>;
   startModel(
-    input: OperationInput<'model'> & { model_ref: string },
+    input: HarnessModelInput & { model_ref: string },
     accept: AcceptReply<ModelStartReply>,
   ): Promise<void>;
   nextModel(modelRef: string, accept: AcceptReply<HarnessModelStep>): Promise<void>;
   emitDelta(delta: string): Promise<{ accepted: true }>;
-  reserveTool(input: OperationInput<'reserve'>): Promise<ToolReserveReply>;
-  invokeTool(input: OperationInput<'invoke'>, accept: AcceptReply<ToolInvokeReply>): Promise<void>;
+  reserveTool(input: {
+    call_key: string;
+    tool_id: string;
+    args: Record<string, unknown>;
+  }): Promise<ToolReserveReply>;
+  invokeTool(
+    input: { invocation_id: string; tool_id: string; args: Record<string, unknown> },
+    accept: AcceptReply<ToolInvokeReply>,
+  ): Promise<void>;
   readContextSource(
-    input: OperationInput<'context_source'>,
+    input: { invocation_id: string; view: 'full' | 'projected' },
     accept: AcceptReply<HarnessObservation>,
   ): Promise<void>;
-  pauseProbe(input: OperationInput<'pause_probe'>): Promise<{ pending: boolean }>;
-  pausePoint(input: OperationInput<'pause_point'>): Promise<{ paused: boolean }>;
-  writeSnapshot(
-    snapshot: OperationInput<'snapshot'>['context'],
-  ): Promise<{ checkpoint_ref: string }>;
-  suspend(input: OperationInput<'suspend'>): Promise<{ suspended: true }>;
-  finishGoal(input: OperationInput<'finish_goal'>): Promise<FinishGoalReply>;
-  finish(input: OperationInput<'finish'>): Promise<{ accepted: true }>;
+  pauseProbe(input: { auto_compact?: true }): Promise<{ pending: boolean }>;
+  pausePoint(input: {
+    context: HarnessPauseSnapshot | HarnessR3Snapshot;
+  }): Promise<{ paused: boolean }>;
+  writeSnapshot(snapshot: HarnessSnapshot | HarnessR3Snapshot): Promise<{ checkpoint_ref: string }>;
+  suspend(input: {
+    checkpoint_ref: string;
+    invocation_id: string;
+    approval_id: string;
+  }): Promise<{ suspended: true }>;
+  finishGoal(input: { goal_result: GoalResult; usage: HarnessUsage }): Promise<FinishGoalReply>;
+  finish(input: {
+    outcome: 'done' | 'failed' | 'cancelled';
+    usage: HarnessUsage;
+    error?: { code: string; message: string };
+  }): Promise<{ accepted: true }>;
 }
 
 export interface HarnessSession {
   start: HarnessStart | HarnessR3ContextStart;
   guardStart(accept: AcceptReply<HarnessStart | HarnessR3ContextStart>): Promise<void>;
   operations: HarnessSessionOperations;
-  /** Schema-checked in-process requests for fixtures; runtime uses typed operations. */
-  handleRequest(request: HarnessRequest): Promise<unknown>;
   close(): Promise<void>;
 }
 
@@ -298,7 +329,13 @@ export async function createHarnessSession(
       throw stateConflict('pause protocol not enabled for Run');
   }
 
-  async function readContextSource({ invocation_id, view }: OperationInput<'context_source'>) {
+  async function readContextSource({
+    invocation_id,
+    view,
+  }: {
+    invocation_id: string;
+    view: 'full' | 'projected';
+  }) {
     if (!attemptState.delivered.has(invocation_id))
       throw forbidden('context source outside accepted Run references');
     const observation = await guarded((client) =>
@@ -308,8 +345,7 @@ export async function createHarnessSession(
     return observation;
   }
 
-  async function writeSnapshot(snapshotInput: OperationInput<'snapshot'>['context']) {
-    const snapshot = decodeCurrentSnapshot(snapshotInput);
+  async function writeSnapshot(snapshot: HarnessSnapshot | HarnessR3Snapshot) {
     const id = await guarded(async (client) => {
       await validateSnapshot(client, snapshot);
       return writeHarnessSnapshotWithinTransaction(client, context, snapshot, start.protocol);
@@ -318,7 +354,11 @@ export async function createHarnessSession(
     return { checkpoint_ref: id };
   }
 
-  async function suspend(request: OperationInput<'suspend'>): Promise<{ suspended: true }> {
+  async function suspend(request: {
+    checkpoint_ref: string;
+    invocation_id: string;
+    approval_id: string;
+  }): Promise<{ suspended: true }> {
     await guarded(async (client, locked) => {
       await assertActionAuthority(client);
       const latest = await readLatestAttemptSnapshotId(client, context.attemptId);
@@ -390,31 +430,29 @@ export async function createHarnessSession(
       throw stateConflict('snapshot version does not match protocol');
   }
 
+  const validateModelInput = (input: HarnessModelInput) =>
+    HarnessModelInputSchema.parse({
+      messages: input.messages,
+      remaining_tokens: input.remaining_tokens,
+      max_output_tokens: input.max_output_tokens,
+    });
+
   const operations: HarnessSessionOperations = {
-    measureContext: ({ messages, remaining_tokens, max_output_tokens }) =>
-      runDirect({ type: 'measure_context' }, () =>
-        modelHandlers.model({
-          type: 'measure_context',
-          messages,
-          remaining_tokens,
-          max_output_tokens,
-        }),
-      ),
-    startModel: (input, accept) =>
-      transferDirect(
+    measureContext: async (input) => {
+      // Validate model input bounds before entering runDirect/DB transactions or row locks.
+      const validated = validateModelInput(input);
+      return runDirect({ type: 'measure_context' }, () =>
+        modelHandlers.model({ type: 'measure_context', ...validated }),
+      );
+    },
+    startModel: async (input, accept) => {
+      const validated = validateModelInput(input);
+      return transferDirect(
         { type: 'model' },
-        () =>
-          modelHandlers.model(
-            {
-              type: 'model',
-              messages: input.messages,
-              remaining_tokens: input.remaining_tokens,
-              max_output_tokens: input.max_output_tokens,
-            },
-            input.model_ref,
-          ),
+        () => modelHandlers.model({ type: 'model', ...validated }, input.model_ref),
         accept,
-      ),
+      );
+    },
     nextModel: (modelRef, accept) =>
       transferDirect({ type: 'model_next' }, () => modelHandlers.next(modelRef), accept),
     emitDelta: (delta) => runDirect({ type: 'answer' }, () => emitDelta(delta)),
@@ -427,21 +465,27 @@ export async function createHarnessSession(
         () => readContextSource(input),
         accept,
       ),
-    pauseProbe: (input) =>
-      runDirect({ type: 'pause_probe' }, () => {
+    pauseProbe: (input) => {
+      // Reject non-true auto_compact values before touching nextPermit or DB state.
+      if (input.auto_compact !== undefined && input.auto_compact !== true)
+        return Promise.reject(validationError('pause probe auto_compact must be true when set'));
+      return runDirect({ type: 'pause_probe' }, () => {
         if (input.auto_compact && start.protocol !== HARNESS_CONTEXT_PROTOCOL_VERSION)
           throw stateConflict('automatic compact proposal requires harness/v8');
         return pauseHandlers.pauseProbe(input);
-      }),
+      });
+    },
     pausePoint: (input) =>
       runDirect({ type: 'pause_point' }, () => {
-        assertSnapshotVersion(input.context);
-        return pauseHandlers.pausePoint(input);
+        const snapshot = decodePauseSnapshot(input.context);
+        assertSnapshotVersion(snapshot);
+        return pauseHandlers.pausePoint({ context: snapshot });
       }),
     writeSnapshot: (snapshot) =>
       runDirect({ type: 'snapshot' }, () => {
-        assertSnapshotVersion(snapshot);
-        return writeSnapshot(snapshot);
+        const parsed = decodeCurrentSnapshot(snapshot);
+        assertSnapshotVersion(parsed);
+        return writeSnapshot(parsed);
       }),
     suspend: (input) => runDirect({ type: 'suspend' }, () => suspend(input)),
     finishGoal: (input) =>
@@ -462,30 +506,5 @@ export async function createHarnessSession(
         sessionAborts.delete(context.runId);
       await modelHandlers.close();
     },
-    handleRequest: async (suppliedRequest) => {
-      const request = HarnessRequestSchema.parse(suppliedRequest);
-      if (request.protocol !== start.protocol)
-        throw stateConflict('harness protocol version conflict');
-      return await dispatchRequest(request);
-    },
   };
-
-  async function dispatchRequest(request: HarnessRequest): Promise<unknown> {
-    await beforeOperation(request);
-    if (request.type === 'pause_probe') return pauseHandlers.pauseProbe(request);
-    if (request.type === 'pause_point') return await pauseHandlers.pausePoint(request);
-    if (request.type === 'model_next') return modelHandlers.next(request.model_ref);
-    if (request.type === 'context_source') return await readContextSource(request);
-    if (request.type === 'measure_context') return await modelHandlers.model(request);
-    if (request.type === 'model')
-      return await modelHandlers.model(request, request.request_ref, { rawFrames: true });
-    if (request.type === 'reserve') return await toolHandlers.reserve(request);
-    if (request.type === 'invoke') return await toolHandlers.invoke(request);
-    if (request.type === 'snapshot') return await writeSnapshot(request.context);
-    if (request.type === 'suspend') return await suspend(request);
-    if (request.type === 'answer') return await emitDelta(request.delta);
-    if (request.type === 'finish_goal') return await finishHandlers.finishGoal(request);
-    if (request.type !== 'finish') throw stateConflict('unsupported terminal control');
-    return await finishHandlers.finish(request);
-  }
 }

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { ConversationDeps, RunContext } from '../execution/contracts.js';
-import { buildHarnessStart } from '../execution/attempt/context.js';
+import { buildHarnessStart } from '../runtime/context.js';
 import {
   freezeR3ControlContext,
   readCompactView,
@@ -26,7 +26,7 @@ import {
   bindRunSelection,
   lockOwner,
 } from '../../features/model-providers/public.js';
-import { AGENT_REVISION } from '../execution/attempt/context.js';
+import { AGENT_REVISION } from '../runtime/context.js';
 import { utcSecondIso } from '../../features/time/public.js';
 
 /** Admit an explicit idle compact command; no ordinary message is created.

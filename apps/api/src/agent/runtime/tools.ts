@@ -1,14 +1,14 @@
 import type { PoolClient } from 'pg';
-import { decodeChatMessage, type HarnessRequest, type HarnessUsage } from '@along/contracts';
+import { decodeChatMessage, type HarnessUsage } from '@along/contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
-import { ApplicationError, forbidden, stateConflict } from '../../../platform/errors.js';
-import { invokeTool, reserveToolInvocation } from '../../tools/gateway.js';
-import { readRunInvocationStates } from '../../tools/invocations/run-state.js';
-import type { ToolOutcome, ToolPayload } from '../../tools/contracts.js';
-import { appendEvent } from '../../../features/conversations/public.js';
-import { DelegatedWorkspaceReadInputSchema } from '../../tools/schemas.js';
+import { ApplicationError, forbidden, stateConflict } from '../../platform/errors.js';
+import { invokeTool, reserveToolInvocation } from '../tools/gateway.js';
+import { readRunInvocationStates } from '../tools/invocations/run-state.js';
+import type { ToolOutcome, ToolPayload } from '../tools/contracts.js';
+import { appendEvent } from '../../features/conversations/public.js';
+import { DelegatedWorkspaceReadInputSchema } from '../tools/schemas.js';
 import { formLearnQuery } from './learn-query.js';
-import { assertAccountMemoryForRun } from '../../../features/memory/public.js';
+import { assertAccountMemoryForRun } from '../../features/memory/public.js';
 import { permitsMemoryContextTool } from './memory-tool-scope.js';
 import {
   approvalAuthorizesActions,
@@ -80,9 +80,11 @@ export function createToolHandlers(
     ]);
     for (const event of events) await send(event);
   }
-  async function reserve(
-    request: Pick<Extract<HarnessRequest, { type: 'reserve' }>, 'call_key' | 'tool_id' | 'args'>,
-  ): Promise<ToolReserveReply> {
+  async function reserve(request: {
+    call_key: string;
+    tool_id: string;
+    args: Record<string, unknown>;
+  }): Promise<ToolReserveReply> {
     if (
       context.executionProfile === 'pause/1' ||
       context.executionProfile === 'pause-memory/1' ||
@@ -135,12 +137,11 @@ export function createToolHandlers(
     await guarded(async () => undefined);
     return { invocation_id: reserved.invocationId };
   }
-  async function invoke(
-    request: Pick<
-      Extract<HarnessRequest, { type: 'invoke' }>,
-      'invocation_id' | 'tool_id' | 'args'
-    >,
-  ): Promise<ToolInvokeReply> {
+  async function invoke(request: {
+    invocation_id: string;
+    tool_id: string;
+    args: Record<string, unknown>;
+  }): Promise<ToolInvokeReply> {
     if (attemptState.correctingGoal)
       throw stateConflict('goal correction cannot invoke business actions');
     if (!approvalAuthorizesActions(initial.approval))

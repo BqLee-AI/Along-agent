@@ -6,18 +6,18 @@ import {
   type HarnessPauseSnapshot,
   type HarnessR3Snapshot,
 } from '@along/contracts';
-import { stateConflict } from '../../../platform/errors.js';
-import { readLatestRunSnapshotPayload } from '../../../features/conversations/public.js';
-import { readRunInvocationStates } from '../../tools/invocations/run-state.js';
+import { stateConflict } from '../../platform/errors.js';
+import { readLatestRunSnapshotPayload } from '../../features/conversations/public.js';
+import { readRunInvocationStates } from '../tools/invocations/run-state.js';
 import {
   readRunContextObservations,
   readRunContextSource,
-} from '../../tools/invocations/context-query.js';
-import type { RunContext } from '../contracts.js';
+} from '../tools/invocations/context-query.js';
+import type { RunContext } from '../execution/contracts.js';
 import { buildHarnessStart } from './context.js';
-import { readRunApprovalDecision } from '../load-approval-decision.js';
-import { canonicalJson } from '../../../platform/canonical-json.js';
-import { validateR3SnapshotContext } from '../../../features/conversations/public.js';
+import { readRunApprovalDecision } from '../execution/load-approval-decision.js';
+import { canonicalJson } from '../../platform/canonical-json.js';
+import { validateR3SnapshotContext } from '../../features/conversations/public.js';
 
 interface SnapshotState {
   readonly modelStarted: boolean;

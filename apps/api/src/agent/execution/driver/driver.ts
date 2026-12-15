@@ -5,7 +5,7 @@ import { DEFAULT_OWNERSHIP_POOL_MAX } from '../../../db/pool.js';
 import { getSignalHub, type SignalHub } from '../../../db/signal-hub.js';
 import { ApplicationError, stateConflict } from '../../../platform/errors.js';
 import type { ContinueCompact, ConversationDeps, RunContext } from '../contracts.js';
-import { executeAttempt } from '../attempt/execute.js';
+import { executeAttempt } from '../../runtime/execute.js';
 import {
   latestAttemptId,
   lockRun,

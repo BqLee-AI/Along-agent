@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { createServer, request as httpRequest, type ClientRequest, type Server } from 'node:http';
-import { HARNESS_PROTOCOL_VERSION, type HarnessRequest } from '@along/contracts';
+import type { HarnessModelInput } from '@along/contracts';
 import { createConfiguredSdkStep } from '../src/features/model-providers/public.js';
 import { createContextPolicy } from '../src/features/conversations/public.js';
 import { measureSdkContext } from '../src/features/model-providers/public.js';
@@ -22,10 +22,8 @@ afterEach(async () => {
   );
 });
 
-const request: Extract<HarnessRequest, { type: 'model' }> = {
-  protocol: HARNESS_PROTOCOL_VERSION,
+const request: HarnessModelInput & { type: 'model' } = {
   type: 'model',
-  request_ref: 'm1',
   messages: [{ role: 'user', content: 'hello' }],
   remaining_tokens: 1000,
   max_output_tokens: 32,

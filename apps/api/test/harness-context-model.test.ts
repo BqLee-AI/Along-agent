@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http';
 import { createLocalFixtureModelTransport } from './helpers/local-fixture-model.js';
 import { createContextPolicy } from '../src/features/conversations/public.js';
 import { serializeSdkRequest, measureSdkContext } from '../src/features/model-providers/public.js';
-import type { HarnessRequest } from '@along/contracts';
+import { HARNESS_MAX_FRAME_BYTES, type HarnessModelInput } from '@along/contracts';
 
 const servers: Server[] = [];
 afterEach(async () => {
@@ -78,10 +78,8 @@ test('verified complete input enforces both window reserve and cumulative balanc
     inputMeter: 'verified',
     meterRevision: 'complete-fixture/1',
   });
-  const candidate: Extract<HarnessRequest, { type: 'measure_context' }> = {
-    protocol: 'harness/v6',
+  const candidate: HarnessModelInput & { type: 'measure_context' } = {
     type: 'measure_context',
-    request_ref: 'm1',
     messages: [{ role: 'user', content: 'hello' }],
     remaining_tokens: 1000,
     max_output_tokens: 37,
@@ -122,10 +120,8 @@ test('missing current meter and missing provider usage remain unknown rather tha
     inputMeter: 'verified',
     meterRevision: 'temporarily-offline/1',
   });
-  const candidate: Extract<HarnessRequest, { type: 'measure_context' }> = {
-    protocol: 'harness/v6',
+  const candidate: HarnessModelInput & { type: 'measure_context' } = {
     type: 'measure_context',
-    request_ref: 'm1',
     messages: [{ role: 'user', content: 'hello' }],
     remaining_tokens: null,
     max_output_tokens: 37,
@@ -138,10 +134,8 @@ test('missing current meter and missing provider usage remain unknown rather tha
 });
 
 test('SDK preview serializes an accepted unanswered tool call without inventing a result', async () => {
-  const candidate: Extract<HarnessRequest, { type: 'measure_context' }> = {
-    protocol: 'harness/v8',
+  const candidate: HarnessModelInput & { type: 'measure_context' } = {
     type: 'measure_context',
-    request_ref: 'preview',
     messages: [
       { role: 'user', content: 'read preferences' },
       {
@@ -176,10 +170,8 @@ test('SDK preview serializes an accepted unanswered tool call without inventing 
 test('browser screenshots are images only for an image-enabled provider', async () => {
   const png =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRhwAAAAASUVORK5CYII=';
-  const candidate: Extract<HarnessRequest, { type: 'measure_context' }> = {
-    protocol: 'harness/v8',
+  const candidate: HarnessModelInput & { type: 'measure_context' } = {
     type: 'measure_context',
-    request_ref: 'browser-image',
     remaining_tokens: null,
     max_output_tokens: 37,
     messages: [
@@ -262,10 +254,8 @@ test('SDK preflight meters the exact body later sent without contacting the prov
     inputMeter: 'verified',
     meterRevision: 'capture/1',
   });
-  const candidate: Extract<HarnessRequest, { type: 'model' }> = {
-    protocol: 'harness/v6',
+  const candidate: HarnessModelInput & { type: 'model' } = {
     type: 'model',
-    request_ref: 'm1',
     messages: [
       { role: 'system', content: '系统' },
       { role: 'user', content: '你好😀' },
@@ -302,4 +292,172 @@ test('SDK preflight meters the exact body later sent without contacting the prov
   expect(sent).toBe(measured);
   expect(JSON.parse(sent).messages[2].tool_calls[0].function.arguments).toBe('{malformed');
   expect(measurement.http_bytes).toBe(Buffer.byteLength(sent, 'utf8'));
+});
+
+test('measureSdkContext enforces independent 1 MiB logical and HTTP byte caps and 256-message limit', async () => {
+  const policy = createContextPolicy({
+    completionCap: 37,
+    model: 'm',
+    inputMeter: 'unavailable',
+    meterRevision: 'unavailable/1',
+  });
+  const baseCandidate = (content: string): HarnessModelInput & { type: 'measure_context' } => ({
+    type: 'measure_context',
+    messages: [{ role: 'user', content }],
+    remaining_tokens: null,
+    max_output_tokens: 37,
+  });
+
+  // 1. Provider HTTP body boundary: exact 1 MiB passes, +1 byte and multi-byte UTF-8 fail.
+  const emptyHttpBytes = Buffer.byteLength(
+    await serializeSdkRequest('m', baseCandidate(''), []),
+    'utf8',
+  );
+  const exactHttpAsciiLen = HARNESS_MAX_FRAME_BYTES - emptyHttpBytes;
+  const httpAtLimit = await measureSdkContext(
+    baseCandidate('a'.repeat(exactHttpAsciiLen)),
+    [],
+    policy,
+  );
+  expect(httpAtLimit.http_bytes).toBe(HARNESS_MAX_FRAME_BYTES);
+  expect(httpAtLimit.wire_bytes).toBe(
+    Buffer.byteLength(
+      JSON.stringify({
+        type: 'model',
+        messages: [{ role: 'user', content: 'a'.repeat(exactHttpAsciiLen) }],
+        remaining_tokens: null,
+        max_output_tokens: 37,
+      }),
+      'utf8',
+    ),
+  );
+  expect(httpAtLimit.wire_bytes).toBeLessThan(HARNESS_MAX_FRAME_BYTES);
+  expect(httpAtLimit.limit_reason).toBeNull();
+
+  const httpOverByOne = await measureSdkContext(
+    baseCandidate('a'.repeat(exactHttpAsciiLen + 1)),
+    [],
+    policy,
+  );
+  expect(httpOverByOne.http_bytes).toBe(HARNESS_MAX_FRAME_BYTES + 1);
+  expect(httpOverByOne.wire_bytes).toBeLessThanOrEqual(HARNESS_MAX_FRAME_BYTES);
+  expect(httpOverByOne.limit_reason).toBe('context');
+
+  // Multi-byte UTF-8: replacing 1 ASCII byte with a 4-byte emoji pushes UTF-8 bytes past 1 MiB.
+  const httpUtf8Over = await measureSdkContext(
+    baseCandidate('a'.repeat(exactHttpAsciiLen - 1) + '😀'),
+    [],
+    policy,
+  );
+  expect(httpUtf8Over.http_bytes).toBe(HARNESS_MAX_FRAME_BYTES + 3);
+  expect(httpUtf8Over.limit_reason).toBe('context');
+
+  // 2. Logical wire_bytes boundary independent of HTTP body: stripped browser screenshots keep
+  // http_bytes small while pushing logical wire_bytes to exact 1 MiB / 1 MiB + 1 / UTF-8 over.
+  const shot = 'iVBORw0KGgo' + 'A'.repeat(148_000);
+  const screenshotMessages = Array.from({ length: 7 }, (_, i) => [
+    {
+      role: 'assistant' as const,
+      content: '',
+      tool_calls: [
+        {
+          id: `obs-${i}`,
+          type: 'function' as const,
+          function: { name: 'browser_use', arguments: '{"type":"observe","screenshot":true}' },
+        },
+      ],
+    },
+    {
+      role: 'tool' as const,
+      tool_call_id: `obs-${i}`,
+      content: JSON.stringify({
+        view: 'full',
+        invocation_id: `00000000-0000-4000-8000-00000000000${i + 1}`,
+        tool_id: 'browser_use',
+        result: {
+          status: 'ok',
+          result: {
+            kind: 'browser_use',
+            result: {
+              kind: 'snapshot',
+              url: 'https://example.com/',
+              title: 'T',
+              text: 'x',
+              elements: [],
+              screenshot: shot,
+            },
+          },
+        },
+      }),
+    },
+  ]).flat();
+  const wireCandidate = (tail: string): HarnessModelInput & { type: 'measure_context' } => ({
+    type: 'measure_context',
+    messages: [...screenshotMessages, { role: 'user', content: tail }],
+    remaining_tokens: null,
+    max_output_tokens: 37,
+  });
+  const emptyWireBytes = Buffer.byteLength(
+    JSON.stringify({ ...wireCandidate(''), type: 'model' }),
+    'utf8',
+  );
+  const exactWireAsciiLen = HARNESS_MAX_FRAME_BYTES - emptyWireBytes;
+  expect(exactWireAsciiLen).toBeGreaterThan(100);
+  const wireAtLimit = await measureSdkContext(
+    wireCandidate('A'.repeat(exactWireAsciiLen)),
+    [],
+    policy,
+  );
+  expect(wireAtLimit.wire_bytes).toBe(HARNESS_MAX_FRAME_BYTES);
+  expect(wireAtLimit.http_bytes).toBeLessThan(20_000);
+  expect(wireAtLimit.limit_reason).toBeNull();
+
+  const wireOverByOne = await measureSdkContext(
+    wireCandidate('A'.repeat(exactWireAsciiLen + 1)),
+    [],
+    policy,
+  );
+  expect(wireOverByOne.wire_bytes).toBe(HARNESS_MAX_FRAME_BYTES + 1);
+  expect(wireOverByOne.http_bytes).toBeLessThan(20_000);
+  expect(wireOverByOne.limit_reason).toBe('context');
+
+  const wireUtf8Over = await measureSdkContext(
+    wireCandidate('A'.repeat(exactWireAsciiLen - 1) + '中'),
+    [],
+    policy,
+  );
+  expect(wireUtf8Over.wire_bytes).toBe(HARNESS_MAX_FRAME_BYTES + 2);
+  expect(wireUtf8Over.http_bytes).toBeLessThan(20_000);
+  expect(wireUtf8Over.limit_reason).toBe('context');
+
+  // 3. 256 messages accepted; 257th rejected with limit_reason='context' without truncation.
+  const exact256 = Array.from({ length: 256 }, () => ({ role: 'user' as const, content: 'ok' }));
+  expect(
+    (
+      await measureSdkContext(
+        {
+          type: 'measure_context',
+          messages: exact256,
+          remaining_tokens: null,
+          max_output_tokens: 37,
+        },
+        [],
+        policy,
+      )
+    ).limit_reason,
+  ).toBeNull();
+  expect(
+    (
+      await measureSdkContext(
+        {
+          type: 'measure_context',
+          messages: [...exact256, { role: 'user', content: '257' }],
+          remaining_tokens: null,
+          max_output_tokens: 37,
+        },
+        [],
+        policy,
+      )
+    ).limit_reason,
+  ).toBe('context');
 });

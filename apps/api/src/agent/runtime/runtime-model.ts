@@ -4,7 +4,7 @@ import {
   type HarnessModelStep,
 } from '@along/contracts';
 import { ApplicationError } from '../../platform/errors.js';
-import type { HarnessSessionOperations } from '../execution/attempt/session.js';
+import type { HarnessSessionOperations } from './session.js';
 
 type Usage = { iterations: number; tokens: number | null };
 

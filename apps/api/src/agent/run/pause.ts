@@ -19,7 +19,7 @@ import {
   readSnapshotObservations,
   restoreSnapshotContext,
   withLatest,
-} from '../execution/attempt/context.js';
+} from '../runtime/context.js';
 import { resumeRun } from './resume-run.js';
 
 export async function requestConversationPause(

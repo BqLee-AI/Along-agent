@@ -19,11 +19,8 @@ import {
   type SkillSelection,
 } from '@along/contracts';
 import type { ConversationDeps, RunContext, StartResult } from '../execution/contracts.js';
-import { buildHarnessStart, unavailable } from '../execution/attempt/context.js';
-import {
-  isAccountMemoryAdvice,
-  permitsMemoryContextTool,
-} from '../execution/attempt/memory-tool-scope.js';
+import { buildHarnessStart, unavailable } from '../runtime/context.js';
+import { isAccountMemoryAdvice, permitsMemoryContextTool } from '../runtime/memory-tool-scope.js';
 import {
   AutoCompactPolicySchema,
   createAutoCompactPolicy,

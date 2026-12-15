@@ -14,20 +14,20 @@ import {
   type HarnessStart,
   type HarnessApprovalDecision,
 } from '@along/contracts';
-import { ApplicationError, stateConflict } from '../../../platform/errors.js';
-import { omitRetainedDocxObservations } from '../../tools/invocations/context-source.js';
-import { readRunContextObservations } from '../../tools/invocations/context-query.js';
+import { ApplicationError, stateConflict } from '../../platform/errors.js';
+import { omitRetainedDocxObservations } from '../tools/invocations/context-source.js';
+import { readRunContextObservations } from '../tools/invocations/context-query.js';
 import {
   HARNESS_TOOL_DEFINITIONS,
   DELEGATION_TOOL_DEFINITIONS,
   R3_MEMORY_TOOL_DEFINITIONS,
   R3_COMPACT_MEMORY_TOOL_DEFINITIONS,
   R3_MEMORY_SOURCE_TOOL_DEFINITION,
-} from '../../tools/catalog.js';
-import { validateWorkspaceGrant } from '../../../features/workspaces/public.js';
-import type { ConversationDeps, RunContext } from '../contracts.js';
-import { readRunContextPolicy } from '../../../features/conversations/public.js';
-import { withRunTransaction, type RunOwnership } from '../driver/ownership.js';
+} from '../tools/catalog.js';
+import { validateWorkspaceGrant } from '../../features/workspaces/public.js';
+import type { ConversationDeps, RunContext } from '../execution/contracts.js';
+import { readRunContextPolicy } from '../../features/conversations/public.js';
+import { withRunTransaction, type RunOwnership } from '../execution/driver/ownership.js';
 import {
   latestAttemptId,
   requirePool,
@@ -39,9 +39,9 @@ import {
   readR3Context,
   readR3ControlContext,
   AutoCompactPolicySchema,
-} from '../../../features/conversations/public.js';
+} from '../../features/conversations/public.js';
 import { supportsFrozenTools } from './frozen-tool-eligibility.js';
-import { resolveRunSelection } from '../../../features/model-providers/public.js';
+import { resolveRunSelection } from '../../features/model-providers/public.js';
 
 export function unavailable(): ApplicationError {
   return new ApplicationError(503, 'HARNESS_UNAVAILABLE', '原生 Agent 暂不可用。');

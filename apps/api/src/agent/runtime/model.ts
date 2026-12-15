@@ -1,26 +1,26 @@
 import { permitsMemoryContextTool } from './memory-tool-scope.js';
-import { hasPendingPauseWithinTransaction } from '../../../features/conversations/public.js';
+import { hasPendingPauseWithinTransaction } from '../../features/conversations/public.js';
 import {
   HarnessContextMeasurementSchema,
   type HarnessContextMeasurement,
   type HarnessModelStep,
 } from '@along/contracts';
 import { ModelDeltaBatcher } from './delta-batch.js';
-import { ApplicationError, forbidden, stateConflict } from '../../../platform/errors.js';
-import { resolveRunSelection } from '../../../features/model-providers/public.js';
+import { ApplicationError, forbidden, stateConflict } from '../../platform/errors.js';
+import { resolveRunSelection } from '../../features/model-providers/public.js';
 import {
   assertAccountMemoryForRun,
   readAccountMemoryForRun,
-} from '../../../features/memory/public.js';
-import { botScopeAllows, lockRunBotScope } from '../../../features/bots/public.js';
-import { assertContextSourcesAuthorized } from '../../tools/invocations/context-source.js';
-import { requireCurrentFeishuBotAuthority } from '../../tools/invocations/accepted-result.js';
-import { readRunInvocationStates } from '../../tools/invocations/run-state.js';
+} from '../../features/memory/public.js';
+import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
+import { assertContextSourcesAuthorized } from '../tools/invocations/context-source.js';
+import { requireCurrentFeishuBotAuthority } from '../tools/invocations/accepted-result.js';
+import { readRunInvocationStates } from '../tools/invocations/run-state.js';
 import { assertBotPromptScope, withBotInstructions } from './bot-prompt-scope.js';
 import type {
   ModelContextMeasurement,
   ModelStepTransport,
-} from '../../../features/model-providers/public.js';
+} from '../../features/model-providers/public.js';
 import { unavailable } from './context.js';
 import {
   approvalAuthorizesActions,
@@ -104,16 +104,11 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       throw stateConflict('model continuation reference conflict');
     return nextModelStep();
   }
-  function model(
-    request: ModelInput,
-    modelRef: string,
-    options?: { rawFrames?: boolean },
-  ): Promise<ModelStartReply>;
+  function model(request: ModelInput, modelRef: string): Promise<ModelStartReply>;
   function model(request: MeasureInput): Promise<HarnessContextMeasurement>;
   async function model(
     request: ModelInput | MeasureInput,
     modelRef?: string,
-    options?: { rawFrames?: boolean },
   ): Promise<ModelStartReply | HarnessContextMeasurement> {
     attemptState.measuredForCompact = false;
     if (
@@ -333,16 +328,10 @@ export function createModelHandlers(environment: AttemptEnvironment) {
           : undefined;
       // Establish the model reservation under the same attempt → Run
       // locks used by pause registration, before invoking the transport.
-      // - Production runs (`session.operations.startModel`) use bounded delta batching
-      //   (100ms / 2 KiB / <=4000 UTF-16 units); legacy Feishu Docx runs disable cross-chunk
-      //   coalescing (`windowMs: 0`) to preserve per-chunk revocation boundaries.
-      // - Fixture-only raw frame calls (`session.handleRequest`) preserve 1:1 protocol frames
-      //   up to the 4000 UTF-16 code unit frame contract.
-      const batchOptions = options?.rawFrames
-        ? { windowMs: 0, maxUtf8Bytes: Number.MAX_SAFE_INTEGER }
-        : context.feishuDocx
-          ? { windowMs: 0 }
-          : undefined;
+      // Bounded delta batching (100ms / 2 KiB / <=4000 UTF-16 units) applies uniformly;
+      // legacy Feishu Docx runs disable cross-chunk coalescing (`windowMs: 0`) to preserve
+      // per-chunk revocation boundaries.
+      const batchOptions = context.feishuDocx ? { windowMs: 0 } : undefined;
       attemptState.modelStream = {
         ref: modelRef!,
         batcher: new ModelDeltaBatcher(

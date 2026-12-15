@@ -4,10 +4,10 @@ import { randomUUID } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
 import { Pool } from 'pg';
 import { cancelConversationRun, getRunView } from '../../src/agent/run/run-actions.js';
-import { createHarnessSession } from '../../src/agent/execution/attempt/session.js';
-import { loadHarnessSession } from '../../src/agent/execution/attempt/load.js';
-import { createModelHandlers } from '../../src/agent/execution/attempt/model.js';
-import type { AttemptState } from '../../src/agent/execution/attempt/state.js';
+import { createHarnessSession } from '../../src/agent/runtime/session.js';
+import { loadHarnessSession } from '../../src/agent/runtime/load.js';
+import { createModelHandlers } from '../../src/agent/runtime/model.js';
+import type { AttemptState } from '../../src/agent/runtime/state.js';
 import type { ConversationDeps, RunContext } from '../../src/agent/execution/contracts.js';
 import { RunOwnership } from '../../src/agent/execution/driver/ownership.js';
 import { withTransaction } from '../../src/db/transaction.js';
@@ -358,7 +358,6 @@ run(
               new AbortController().signal,
               afterCommit === 'publish' || afterCommit === 'unread' ? 'subscription' : 'inline',
             );
-            const frame = () => ({ protocol: session.start.protocol, request_ref: randomUUID() });
             try {
               if (afterCommit === 'handoff') {
                 await session.operations.pauseProbe({});
@@ -383,28 +382,29 @@ run(
                 await connect();
                 continue;
               }
-              await session.handleRequest({ ...frame(), type: 'pause_probe' });
-              const model = {
-                ...frame(),
-                type: 'model' as const,
-                messages: [{ role: 'user' as const, content }],
-                remaining_tokens: context.maxTokens,
-                max_output_tokens: 32,
-              };
-              expect(await session.handleRequest(model)).toEqual({
-                type: 'delta',
-                delta: delivered,
+              await session.operations.pauseProbe({});
+              const modelRef = randomUUID();
+              let firstStep: unknown;
+              await session.operations.startModel(
+                {
+                  model_ref: modelRef,
+                  messages: [{ role: 'user', content }],
+                  remaining_tokens: context.maxTokens,
+                  max_output_tokens: 32,
+                },
+                (reply) => {
+                  firstStep = reply;
+                  return undefined;
+                },
+              );
+              expect(firstStep).toEqual({ type: 'delta', delta: delivered });
+              expect(await session.operations.emitDelta(delivered)).toEqual({ accepted: true });
+              let nextStep: unknown;
+              await session.operations.nextModel(modelRef, (reply) => {
+                nextStep = reply;
+                return undefined;
               });
-              expect(
-                await session.handleRequest({ ...frame(), type: 'answer', delta: delivered }),
-              ).toEqual({ accepted: true });
-              expect(
-                await session.handleRequest({
-                  ...frame(),
-                  type: 'model_next',
-                  model_ref: model.request_ref,
-                }),
-              ).toMatchObject({ type: type === 'answer' ? 'delta' : 'complete' });
+              expect(nextStep).toMatchObject({ type: type === 'answer' ? 'delta' : 'complete' });
               if (afterCommit === true) {
                 const transaction = ownership.transaction.bind(ownership);
                 ownership.transaction = async (action) => {
@@ -420,10 +420,8 @@ run(
               // Omitting the receipt reference must not let the final answer bypass the check.
               const publication =
                 type === 'answer'
-                  ? session.handleRequest({ ...frame(), type, delta: content })
-                  : session.handleRequest({
-                      ...frame(),
-                      type,
+                  ? session.operations.emitDelta(content)
+                  : session.operations.finishGoal({
                       usage: { iterations: 1, tokens: null },
                       goal_result: {
                         status: 'completed',

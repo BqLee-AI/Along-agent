@@ -9,7 +9,8 @@ import {
   modelObservationView,
   type RuntimeContextBudget,
   type RuntimeModelMessage,
-} from '../src/agent/harness/runtime-context.js';
+} from '../src/agent/runtime/runtime-context.js';
+import { RuntimeState } from '../src/agent/runtime/runtime-state.js';
 
 type Operations = ConstructorParameters<typeof RuntimeContext>[0];
 type Options = ConstructorParameters<typeof RuntimeContext>[1];
@@ -271,4 +272,84 @@ test('Feishu excerpt bounds original UTF-8 bytes and leaves the accepted fact un
     },
   });
   expect(receipt).toMatchObject({ view: 'full', result: { result: { content } } });
+});
+
+test('RuntimeState.preview is v8-only and truthfully reports exhausted budget as zero', () => {
+  const msgId = '10000000-0000-4000-8000-000000000010';
+  const contextPolicy = {
+    revision: 'r2a/1' as const,
+    completion_cap: 100,
+    model_window_tokens: 1000,
+    reserve_tokens: 10,
+    input_meter: 'verified' as const,
+    meter_revision: 'fixture/1',
+    model_binding: { model: 'fixture', adapter_revision: 'fixture/1' },
+  };
+  const v8State = new RuntimeState({
+    protocol: 'harness/v8',
+    type: 'start',
+    trusted_context: null,
+    context_policy: contextPolicy,
+    r3_context: null,
+    tools: [],
+    budget: { max_iterations: 2, max_tokens: 100 },
+    snapshot: {
+      version: 4,
+      original_manifest: { message_ids: [] },
+      original_summary: null,
+      context: {
+        manifest: { message_ids: [] },
+        summary: null,
+        messages: [],
+        input: { type: 'user', message_id: msgId, content: 'complete current input' },
+      },
+      tool_refs: [],
+      next_call_no: 1,
+      usage: { iterations: 2, tokens: 100 },
+      waiting: null,
+      native_state: {
+        protected_messages: [{ role: 'user', content: 'complete current input' }],
+        history_index: 0,
+        units: [],
+        hard_denied: '',
+        closing_goal: false,
+        pending_model: { content: 'partial', tool_calls: [] },
+      },
+    },
+    observations: [],
+    approval: null,
+  });
+  expect(v8State.preview()).toMatchObject({
+    remaining_tokens: 0,
+    max_output_tokens: 0,
+    pending_model: true,
+  });
+
+  const v7State = new RuntimeState({
+    protocol: 'harness/v7',
+    type: 'start',
+    trusted_context: null,
+    context_policy: contextPolicy,
+    messages: [{ message_id: msgId, role: 'user', content: 'complete current input' }],
+    tools: [],
+    budget: { max_iterations: 2, max_tokens: 100 },
+    snapshot: {
+      version: 3,
+      message_refs: [msgId],
+      tool_refs: [],
+      next_call_no: 1,
+      usage: { iterations: 1, tokens: 10 },
+      waiting: null,
+      native_state: {
+        protected_messages: [{ role: 'user', content: 'complete current input' }],
+        units: [],
+        hard_denied: '',
+        closing_goal: false,
+        pending_model: null,
+      },
+    },
+    observations: [],
+    approval: null,
+  });
+  expect(() => v7State.preview()).toThrow();
 });

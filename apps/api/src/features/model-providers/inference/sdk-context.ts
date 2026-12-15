@@ -162,9 +162,17 @@ export async function measureSdkContext(
 ): Promise<HarnessContextMeasurement> {
   const body = await serializeSdkRequest(policy.model_binding.model, request, tools, browserImages);
   const httpBytes = Buffer.byteLength(body, 'utf8');
-  // Native callers retain their decoded envelope for frame sizing. Direct
-  // callers supply just the in-process candidate; provider bytes are separate.
-  const wireBytes = Buffer.byteLength(JSON.stringify({ ...request, type: 'model' }), 'utf8');
+  // Measure the canonical in-process logical model input (without obsolete cross-process
+  // frame fields); serialized provider HTTP body bytes are metered independently above.
+  const wireBytes = Buffer.byteLength(
+    JSON.stringify({
+      type: 'model',
+      messages: request.messages,
+      remaining_tokens: request.remaining_tokens,
+      max_output_tokens: request.max_output_tokens,
+    }),
+    'utf8',
+  );
   let input: InputMeter = {
     quality: 'unavailable',
     input_tokens: null,

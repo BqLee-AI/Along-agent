@@ -1,14 +1,14 @@
 import type { Pool, PoolClient } from 'pg';
 import type { HarnessApprovalDecision, HarnessStart } from '@along/contracts';
-import type { ConversationDeps, RunContext } from '../contracts.js';
-import type { LockedRun } from '../../../features/conversations/public.js';
+import type { ConversationDeps, RunContext } from '../execution/contracts.js';
+import type { LockedRun } from '../../features/conversations/public.js';
 import type { ModelDeltaBatcher } from './delta-batch.js';
 import type { LoadedAttempt } from './load.js';
-import { stateConflict } from '../../../platform/errors.js';
+import { stateConflict } from '../../platform/errors.js';
 import {
   hasBlockingInvocationFailure,
   type RunInvocationState,
-} from '../../tools/invocations/run-state.js';
+} from '../tools/invocations/run-state.js';
 
 export function assertActionsUnblocked(
   states: readonly RunInvocationState[],

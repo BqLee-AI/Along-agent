@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { TrustedExecutionContextSchema } from '@along/contracts';
 import { executeRuntimeCompact } from '../compact/runtime-compact.js';
-import { buildHarnessStart, contextOf } from '../execution/attempt/context.js';
+import { buildHarnessStart, contextOf } from '../runtime/context.js';
 import type { ConversationDeps, RunContext } from '../execution/contracts.js';
 import type { RunOwnership } from '../execution/driver/ownership.js';
 import { botScopeAllows, lockPersonalBot } from '../../features/bots/public.js';

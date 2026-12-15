@@ -9,19 +9,19 @@ import {
   type HarnessApprovalDecision,
   type HarnessR3Context,
 } from '@along/contracts';
-import { stateConflict } from '../../../platform/errors.js';
-import { assertContextSourcesAuthorized } from '../../tools/invocations/context-source.js';
-import type { ConversationDeps, RunContext } from '../contracts.js';
-import { withRunTransaction } from '../driver/ownership.js';
-import { decodeRunSnapshot, lockRun } from '../../../features/conversations/public.js';
-import { lockRunBotScope } from '../../../features/bots/public.js';
+import { stateConflict } from '../../platform/errors.js';
+import { assertContextSourcesAuthorized } from '../tools/invocations/context-source.js';
+import type { ConversationDeps, RunContext } from '../execution/contracts.js';
+import { withRunTransaction } from '../execution/driver/ownership.js';
+import { decodeRunSnapshot, lockRun } from '../../features/conversations/public.js';
+import { lockRunBotScope } from '../../features/bots/public.js';
 import { assertBotPromptScope } from './bot-prompt-scope.js';
 import { readSnapshot } from './restore-snapshot.js';
-import { readRunApprovalDecision } from '../load-approval-decision.js';
+import { readRunApprovalDecision } from '../execution/load-approval-decision.js';
 import {
   readConsumedCompactContinuation,
   validateR3SnapshotContext,
-} from '../../../features/conversations/public.js';
+} from '../../features/conversations/public.js';
 import { contextOf, readSnapshotObservations } from './context.js';
 
 export interface LoadedAttempt {

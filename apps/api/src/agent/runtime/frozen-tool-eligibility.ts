@@ -1,4 +1,4 @@
-import type { RunRow } from '../../../features/conversations/public.js';
+import type { RunRow } from '../../features/conversations/public.js';
 import {
   DELEGATION_TOOL_IDS,
   FOLLOWUP_TOOL_IDS,
@@ -9,7 +9,7 @@ import {
   R3_MEMORY_TOOL_IDS,
   R3_MEMORY_SOURCE_TOOL_ID,
   TOOL_IDS,
-} from '../../tools/contracts.js';
+} from '../tools/contracts.js';
 
 const delegationTools: readonly string[] = [
   ...DELEGATION_TOOL_IDS,
