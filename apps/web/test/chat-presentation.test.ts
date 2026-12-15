@@ -949,12 +949,45 @@ describe('composer consumer states', () => {
         }),
       }),
     );
-    expect(outputOnly).toContain('可新建目录');
+    expect(outputOnly).toContain('可创建文件的目录');
+    expect(outputOnly).toContain('仅可创建新文件，不可覆盖已有名称或创建目录。');
+    expect(outputOnly).not.toContain('可新建目录');
     expect(outputOnly).toContain('outputs/reports');
     expect(outputOnly).not.toContain('此资料登记当前为只读范围');
     expect(outputOnly).toContain('委托范围内已授权的修改或创建会直接执行');
     expect(outputOnly).toContain('授权不等于已保存');
     expect(outputOnly).toContain('历史或旧版文档批准仍需独立审阅并显式继续');
+
+    const reminderDenied = renderToStaticMarkup(
+      createElement(TaskComposer, {
+        botName,
+        task: composerTask({
+          intent: 'reminder',
+          reminderAllowed: false,
+          active: false,
+          eligibility: { allowed: false, reason: '此 Bot 未获准创建提醒。' },
+        }),
+      }),
+    );
+    expect(reminderDenied).toContain('id="task-send-reason"');
+    expect(reminderDenied).toContain('此 Bot 未获准创建提醒。');
+    expect(reminderDenied).not.toContain('id="task-help"');
+    expect(openingTag(reminderDenied, 'send-message')).toMatch(/\sdisabled(?:=|[\s>])/);
+
+    const documentDenied = renderToStaticMarkup(
+      createElement(TaskComposer, {
+        botName,
+        task: composerTask({
+          intent: 'document',
+          documentAllowed: false,
+          active: false,
+          eligibility: { allowed: false, reason: '此 Bot 没有获准使用已登记资料。' },
+        }),
+      }),
+    );
+    expect(documentDenied).toContain('id="task-send-reason"');
+    expect(documentDenied).toContain('此 Bot 没有获准使用已登记资料。');
+    expect(openingTag(documentDenied, 'send-message')).toMatch(/\sdisabled(?:=|[\s>])/);
 
     const reminderMarkup = renderToStaticMarkup(
       createElement(TaskComposer, {

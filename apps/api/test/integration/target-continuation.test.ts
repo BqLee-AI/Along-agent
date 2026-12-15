@@ -7,6 +7,9 @@ import {
 import { configureTestModel } from '../helpers/model-selection.js';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { GoalResult } from '@along/contracts';
 import {
   acceptTargetContinuation,
@@ -14,6 +17,11 @@ import {
 } from '../../src/agent/run/continuation/target.js';
 import { acceptReminderDate } from '../../src/features/conversations/run/reminder-date-continuation.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
+import { utcSecondIso } from '../../src/features/time/public.js';
+import {
+  configureWorkspaceRegistry,
+  getWorkspaceGrant,
+} from '../../src/features/workspaces/public.js';
 import {
   admitTestUser,
   createIntegrationDatabase,
@@ -902,5 +910,352 @@ test('workspace tools alone or a foreign frozen grant cannot authorize a documen
     } finally {
       client.release();
     }
+  }
+});
+
+test('startConversationRun admits a document-only Bot destination continuation without reminder permissions and rejects cross-capability escalation', async () => {
+  const ownerId = randomUUID();
+  const root = await mkdtemp(join(tmpdir(), 'along-doc-continuation-'));
+  try {
+    await writeFile(join(root, 'memo.txt'), 'draft\n', { mode: 0o600 });
+    await mkdir(join(root, 'outputs'), { mode: 0o700 });
+    await configureWorkspaceRegistry([
+      {
+        workspace_id: 'documents',
+        owner_id: ownerId,
+        label: 'Managed docs',
+        root,
+        readable_paths: ['memo.txt'],
+        writable_paths: [],
+        output_directories: ['outputs'],
+      },
+    ]);
+    const grant = getWorkspaceGrant(ownerId, 'documents');
+    await db.pool.query(
+      "INSERT INTO users(id,auth_email,display_name) VALUES($1,$2,'doc-only tester')",
+      [ownerId, `${ownerId}@target.test`],
+    );
+    await admitTestUser(db.pool, ownerId);
+    await configureTestModel(db.pool, ownerId, 'test');
+
+    // Minimal-privilege document-only Bot: zero reminder permissions.
+    const botId = (
+      await db.pool.query<{ id: string }>(
+        'INSERT INTO personal_bots(owner_id,config) VALUES($1,$2) RETURNING id',
+        [
+          ownerId,
+          {
+            name: 'Doc Only Bot',
+            introduction: '',
+            role: '',
+            instructions: '',
+            model_selection: null,
+            tool_ids: ['workspace_read', 'workspace_create'],
+            workspace_ids: ['documents'],
+          },
+        ],
+      )
+    ).rows[0]!.id;
+    const conversationId = randomUUID();
+    await db.pool.query(
+      `INSERT INTO conversations(id,owner_id,bot_id,title) VALUES($1,$2,$3,'docs')`,
+      [conversationId, ownerId, botId],
+    );
+
+    const deps = {
+      pool: db.pool,
+      timeContext,
+      harness: {
+        maxIterations: 8,
+        maxTokens: 8000,
+        contextPolicy: createContextPolicy({ completionCap: 512, model: 'test' }),
+        // oxlint-disable-next-line require-yield -- Admission-only test never executes the model.
+        model: async function* () {
+          throw new Error('must not execute');
+        },
+      },
+    };
+    const turn1 = await startConversationRun(
+      deps,
+      ownerId,
+      randomUUID(),
+      {
+        raw_text: '生成周报草稿',
+        conversation_id: conversationId,
+        execution: 'harness',
+        authorization_revision: 'delegation/1',
+        workspace_ids: ['documents'],
+      },
+      null,
+    );
+    expect(turn1.context).not.toBeNull();
+    const goal: GoalResult = {
+      status: 'blocked',
+      outcomes: [{ description: '生成周报草稿', status: 'blocked', receipt_refs: [] }],
+      clarification: { kind: 'destination', question: '要保存到哪个输出目录？' },
+      answer: '请确认保存目录。',
+    };
+    await db.pool.query(`UPDATE agent_runs SET status='done', goal_result=$2::jsonb WHERE id=$1`, [
+      turn1.runId,
+      JSON.stringify(goal),
+    ]);
+
+    const turn2 = await startConversationRun(
+      deps,
+      ownerId,
+      randomUUID(),
+      {
+        raw_text: '放到 outputs 目录',
+        conversation_id: conversationId,
+        execution: 'harness',
+        authorization_revision: 'delegation/1',
+        workspace_ids: ['documents'],
+        clarification_of_run_id: turn1.runId,
+      },
+      null,
+    );
+    expect(turn2.context).not.toBeNull();
+    expect(turn2.context!.allowlist).toEqual(['workspace_read', 'workspace_create']);
+    expect(turn2.context!.allowlist).not.toContain('get_task');
+    expect(turn2.context!.allowlist).not.toContain('cancel_reminder');
+    expect(turn2.context!.workspaceGrants?.[0]?.output_directories).toEqual(
+      grant.output_directories,
+    );
+    expect(turn2.context!.trustedExecutionContext?.continuation).toMatchObject({
+      run_id: turn1.runId,
+      original_input_message_id: turn1.context!.userMessageId,
+      original_text: '生成周报草稿',
+      goal_result: goal,
+      receipts: [],
+    });
+
+    // Negative check: a document-only Bot must NOT continue a reminder-cancel-only target_selection gap.
+    const reminderConvId = randomUUID();
+    const reminderMsgId = randomUUID();
+    const reminderRunId = randomUUID();
+    const anchor = utcSecondIso(
+      (await db.pool.query<{ now: Date }>('SELECT clock_timestamp() AS now')).rows[0]!.now,
+    );
+    await db.pool.query(
+      `INSERT INTO conversations(id,owner_id,bot_id,title,anchor_received_at_utc) VALUES($1,$2,$3,'cancel',$4)`,
+      [reminderConvId, ownerId, botId, anchor],
+    );
+    await db.pool.query(
+      "INSERT INTO messages(id,owner_id,conversation_id,role,content,created_at) VALUES($1,$2,$3,'user','取消提醒',clock_timestamp()-interval '1 minute')",
+      [reminderMsgId, ownerId, reminderConvId],
+    );
+    await db.pool.query(
+      `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,status,budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id,goal_result)
+       VALUES($1,$2,$3,'test','chat','done',16,4096,'harness',$4::jsonb,$5::jsonb,$6,$7::jsonb)`,
+      [
+        reminderRunId,
+        ownerId,
+        reminderConvId,
+        JSON.stringify(['get_task', 'cancel_reminder']),
+        JSON.stringify({
+          authorization_revision: 'delegation/1',
+          anchorReceivedAtUtc: anchor,
+          reminderDateSource: { version: 1, kind: 'new', inputMessageId: reminderMsgId },
+        }),
+        reminderMsgId,
+        JSON.stringify({
+          status: 'blocked',
+          outcomes: [{ description: '取消提醒', status: 'blocked', receipt_refs: [] }],
+          clarification: { kind: 'target_selection', question: '取消哪一条？' },
+          answer: '请选择提醒。',
+        }),
+      ],
+    );
+    await expectApplicationRejection(
+      startConversationRun(
+        deps,
+        ownerId,
+        randomUUID(),
+        {
+          raw_text: '第一条',
+          conversation_id: reminderConvId,
+          execution: 'harness',
+          authorization_revision: 'delegation/1',
+          clarification_of_run_id: reminderRunId,
+        },
+        null,
+      ),
+      { status: 400, message: expect.stringContaining('请说明') },
+    );
+  } finally {
+    await configureWorkspaceRegistry([]);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('startConversationRun admits a create_reminder-only Bot partial timezone continuation and preserves inherited receipts', async () => {
+  const ownerId = randomUUID();
+  await db.pool.query(
+    "INSERT INTO users(id,auth_email,display_name) VALUES($1,$2,'reminder-only tester')",
+    [ownerId, `${ownerId}@target.test`],
+  );
+  await admitTestUser(db.pool, ownerId);
+  await configureTestModel(db.pool, ownerId, 'test');
+
+  // Minimal-privilege create_reminder-only Bot: zero get_task/cancel_reminder/workspace tools.
+  const botId = (
+    await db.pool.query<{ id: string }>(
+      'INSERT INTO personal_bots(owner_id,config) VALUES($1,$2) RETURNING id',
+      [
+        ownerId,
+        {
+          name: 'Reminder Create Only Bot',
+          introduction: '',
+          role: '',
+          instructions: '',
+          model_selection: null,
+          tool_ids: ['create_reminder'],
+          workspace_ids: [],
+        },
+      ],
+    )
+  ).rows[0]!.id;
+  const conversationId = randomUUID();
+  await db.pool.query(
+    `INSERT INTO conversations(id,owner_id,bot_id,title) VALUES($1,$2,$3,'reminders')`,
+    [conversationId, ownerId, botId],
+  );
+  const deps = {
+    pool: db.pool,
+    timeContext,
+    harness: {
+      maxIterations: 8,
+      maxTokens: 8000,
+      contextPolicy: createContextPolicy({ completionCap: 512, model: 'test' }),
+      // oxlint-disable-next-line require-yield -- Admission-only test never executes the model.
+      model: async function* () {
+        throw new Error('must not execute');
+      },
+    },
+  };
+  const originalText = '十分钟后提醒我喝水，明天上午九点提醒我开会';
+  const turn1 = await startConversationRun(
+    deps,
+    ownerId,
+    randomUUID(),
+    {
+      raw_text: originalText,
+      conversation_id: conversationId,
+      execution: 'harness',
+      authorization_revision: 'delegation/1',
+    },
+    null,
+  );
+  expect(turn1.context).not.toBeNull();
+  const priorCtx = {
+    ownerId,
+    conversationId,
+    runId: turn1.runId,
+    attemptId: turn1.context!.attemptId,
+    requestId: turn1.context!.requestId,
+    allowlist: turn1.context!.allowlist,
+    authorizationRevision: 'delegation/1' as const,
+    confirmedTimezone: turn1.context!.confirmedTimezone,
+    anchorReceivedAtUtc: turn1.context!.anchorReceivedAtUtc,
+    receivedAtUtc: turn1.context!.receivedAtUtc,
+    foldChoice: turn1.context!.foldChoice,
+    timeContext,
+  };
+  const createArgs = {
+    raw_time_text: '十分钟后提醒我喝水',
+    note: '喝水',
+    occurrence: 'once' as const,
+    time_kind: 'elapsed' as const,
+    duration_seconds: 600,
+  };
+  const reserved = await reserveToolInvocation(db.pool, priorCtx, {
+    callKey: 'reminder/1',
+    toolId: 'create_reminder',
+    args: createArgs,
+  });
+  const created = await invokeTool(db.pool, priorCtx, {
+    ...reserved,
+    toolId: 'create_reminder',
+    args: createArgs,
+  });
+  expect(created.status).toBe('ok');
+  const partialGoal: GoalResult = {
+    status: 'partial',
+    outcomes: [
+      {
+        description: '十分钟后喝水提醒',
+        status: 'achieved',
+        receipt_refs: [reserved.invocationId],
+      },
+      { description: '明天上午九点开会提醒', status: 'blocked', receipt_refs: [] },
+    ],
+    clarification: { kind: 'timezone', question: '请提供明天开会提醒的时区' },
+    answer: '已记录喝水提醒；请提供明天开会提醒的时区。',
+  };
+  await db.pool.query(`UPDATE agent_runs SET status='done', goal_result=$2::jsonb WHERE id=$1`, [
+    turn1.runId,
+    JSON.stringify(partialGoal),
+  ]);
+
+  const turn2 = await startConversationRun(
+    deps,
+    ownerId,
+    randomUUID(),
+    {
+      raw_text: '北京时间',
+      conversation_id: conversationId,
+      execution: 'harness',
+      authorization_revision: 'delegation/1',
+      clarification_of_run_id: turn1.runId,
+    },
+    null,
+  );
+  expect(turn2.context).not.toBeNull();
+  expect(turn2.context!.allowlist).toEqual(['create_reminder']);
+  expect(turn2.context!.trustedExecutionContext?.continuation).toMatchObject({
+    run_id: turn1.runId,
+    original_input_message_id: turn1.context!.userMessageId,
+    original_text: originalText,
+    goal_result: partialGoal,
+    receipts: [
+      {
+        invocation_id: reserved.invocationId,
+        tool_id: 'create_reminder',
+        result: { status: 'ok' },
+      },
+    ],
+  });
+
+  // Verify validateGoalResult enforces preserving the inherited achieved reminder receipt.
+  const client = await db.pool.connect();
+  try {
+    const nextCtx = {
+      ...priorCtx,
+      runId: turn2.runId,
+      attemptId: turn2.context!.attemptId,
+      confirmedTimezone: turn2.context!.confirmedTimezone,
+    };
+    const omitted: GoalResult = {
+      status: 'completed',
+      outcomes: [{ description: '全部完成', status: 'achieved', receipt_refs: [] }],
+      clarification: null,
+      answer: '已处理。',
+    };
+    await expect(validateGoalResult(client, nextCtx, omitted)).rejects.toThrow();
+    const preserved: GoalResult = {
+      status: 'completed',
+      outcomes: [
+        {
+          description: '十分钟后喝水提醒',
+          status: 'achieved',
+          receipt_refs: [reserved.invocationId],
+        },
+      ],
+      clarification: null,
+      answer: '已保留原喝水提醒。',
+    };
+    expect(await validateGoalResult(client, nextCtx, preserved)).toEqual(preserved);
+  } finally {
+    client.release();
   }
 });

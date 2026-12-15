@@ -58,27 +58,42 @@ export async function resolveAdmissionContinuation(
   let workspaceSet = options.workspaceSet;
   let allowlist: readonly string[] = options.allowlist;
 
+  // Gate each clarification kind by the current Run's own granted capabilities so
+  // document-only or create_reminder-only Bots can continue within scope without
+  // requiring unrelated reminder-cancellation permissions.
+  const canContinueReminderCancel =
+    allowlist.includes('get_task') && allowlist.includes('cancel_reminder');
+  const canContinueReminderCreate = allowlist.includes('create_reminder');
+  const canContinueWorkspace = allowlist.includes('workspace_read') && !fromExtension;
+  const continuationCapabilities = {
+    workspace: canContinueWorkspace,
+    reminderCancel: canContinueReminderCancel,
+    reminderCreate: canContinueReminderCreate,
+  };
+
   let targetContinuation =
-    delegation &&
-    execution === 'harness' &&
-    input.clarification_of_run_id &&
-    allowlist.includes('get_task') &&
-    allowlist.includes('cancel_reminder')
-      ? ((await acceptTargetContinuation(client, {
-          ownerId,
-          conversationId,
-          inputMessageId: userMessageId,
-          sourceRunId: input.clarification_of_run_id,
-          timeContext,
-        })) ??
-        (await acceptTargetContinuation(client, {
-          ownerId,
-          conversationId,
-          inputMessageId: userMessageId,
-          sourceRunId: input.clarification_of_run_id,
-          timeContext,
-          kind: 'destination',
-        })))
+    delegation && execution === 'harness' && input.clarification_of_run_id
+      ? ((canContinueReminderCancel || canContinueWorkspace
+          ? await acceptTargetContinuation(client, {
+              ownerId,
+              conversationId,
+              inputMessageId: userMessageId,
+              sourceRunId: input.clarification_of_run_id,
+              timeContext,
+              capabilities: continuationCapabilities,
+            })
+          : null) ??
+        (canContinueWorkspace
+          ? await acceptTargetContinuation(client, {
+              ownerId,
+              conversationId,
+              inputMessageId: userMessageId,
+              sourceRunId: input.clarification_of_run_id,
+              timeContext,
+              kind: 'destination',
+              capabilities: continuationCapabilities,
+            })
+          : null))
       : null;
 
   const reminderDate = await acceptReminderDate(
@@ -91,7 +106,7 @@ export async function resolveAdmissionContinuation(
       receivedAtUtc,
       foldChoice: input.fold_choice,
       confirmedTimezone,
-      directCreation: delegation && allowlist.includes('create_reminder'),
+      directCreation: delegation && canContinueReminderCreate,
       ...(input.clarification_of_run_id
         ? { clarificationOfRunId: input.clarification_of_run_id }
         : {}),
@@ -105,8 +120,7 @@ export async function resolveAdmissionContinuation(
     execution === 'harness' &&
     reminderDate.source.kind === 'clarification' &&
     reminderDate.source.sourceRunId &&
-    allowlist.includes('get_task') &&
-    allowlist.includes('cancel_reminder')
+    (canContinueReminderCancel || canContinueReminderCreate)
   ) {
     const sourceInput = {
       ownerId,
@@ -115,6 +129,7 @@ export async function resolveAdmissionContinuation(
       sourceRunId: reminderDate.source.sourceRunId,
       sourceInvocationId: reminderDate.source.sourceInvocationId,
       timeContext,
+      capabilities: continuationCapabilities,
     };
     targetContinuation =
       (await acceptTargetContinuation(client, { ...sourceInput, kind: 'time' })) ??

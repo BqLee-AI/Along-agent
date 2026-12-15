@@ -48,6 +48,16 @@ export async function acceptTargetContinuation(
     timeContext: TimeContext;
     kind?: 'target_selection' | 'destination' | 'time' | 'timezone';
     sourceInvocationId?: string;
+    /**
+     * Current-run capability gates passed by admission so a minimal-privilege Bot can continue
+     * clarifications within its own granted scope without requiring unrelated reminder tools,
+     * and cannot continue a clarification whose capability was revoked.
+     */
+    capabilities?: {
+      workspace?: boolean;
+      reminderCancel?: boolean;
+      reminderCreate?: boolean;
+    };
   },
 ) {
   const prior = (
@@ -72,15 +82,20 @@ export async function acceptTargetContinuation(
   const run = prior[0]!;
   const goal = GoalResultSchema.safeParse(run.goal_result);
   const kind = input.kind ?? 'target_selection';
+  const allowWorkspace = input.capabilities?.workspace ?? true;
+  const allowReminderCancel = input.capabilities?.reminderCancel ?? true;
+  const allowReminderCreate = input.capabilities?.reminderCreate ?? true;
   const workspaceScope = hasWorkspaceScope(run, input.ownerId);
-  const reminderScope =
+  const reminderCancelScope =
     run.tools_allowlist.includes('get_task') && run.tools_allowlist.includes('cancel_reminder');
+  const reminderCreateScope = run.tools_allowlist.includes('create_reminder');
   const eligible =
     kind === 'destination'
-      ? workspaceScope
+      ? allowWorkspace && workspaceScope
       : kind === 'target_selection'
-        ? workspaceScope || reminderScope
-        : reminderScope;
+        ? (allowWorkspace && workspaceScope) || (allowReminderCancel && reminderCancelScope)
+        : (allowReminderCancel && reminderCancelScope) ||
+          (allowReminderCreate && reminderCreateScope);
   if (
     run.status !== 'done' ||
     run.frozen_context?.authorization_revision !== 'delegation/1' ||
@@ -124,14 +139,18 @@ export async function acceptTargetContinuation(
     ],
   );
   const eligibleCandidates = candidates.rows.filter((candidate) => {
-    const reminder =
+    const ws = allowWorkspace && hasWorkspaceScope(candidate, input.ownerId);
+    const reminderCancel =
+      allowReminderCancel &&
       candidate.tools_allowlist.includes('get_task') &&
       candidate.tools_allowlist.includes('cancel_reminder');
+    const reminderCreate =
+      allowReminderCreate && candidate.tools_allowlist.includes('create_reminder');
     return candidate.kind === 'destination'
-      ? hasWorkspaceScope(candidate, input.ownerId)
+      ? ws
       : candidate.kind === 'target_selection'
-        ? hasWorkspaceScope(candidate, input.ownerId) || reminder
-        : reminder;
+        ? ws || reminderCancel
+        : reminderCancel || reminderCreate;
   });
   if (eligibleCandidates.length !== 1 || eligibleCandidates[0]!.id !== run.id) return null;
   const previousContinuation = run.frozen_context.trustedExecutionContext?.continuation;

@@ -56,6 +56,21 @@ export function canUseReminderShortcut(toolIds: readonly string[]): boolean {
   return toolIds.includes('create_reminder');
 }
 
+/** Idle shortcut scope denial shared by hook eligibility and composer display. */
+export function taskScopeBlockedReason({
+  intent,
+  reminderAllowed,
+  documentAllowed,
+}: {
+  intent: TaskIntent | null;
+  reminderAllowed: boolean;
+  documentAllowed: boolean;
+}): string | null {
+  if (intent === 'reminder' && !reminderAllowed) return '此 Bot 未获准创建提醒。';
+  if (intent === 'document' && !documentAllowed) return '此 Bot 没有获准使用已登记资料。';
+  return null;
+}
+
 const clarificationContinuationKinds = new Set([
   'time',
   'timezone',

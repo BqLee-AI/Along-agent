@@ -29,7 +29,11 @@ import {
   runStatusLabel,
   userPauseCanContinue,
 } from '@/features/conversations/model/conversation-run';
-import { compactCommand, shouldSubmitMessage } from '@/features/conversations/model/task';
+import {
+  compactCommand,
+  shouldSubmitMessage,
+  taskScopeBlockedReason,
+} from '@/features/conversations/model/task';
 import type { ConversationTask } from '@/features/conversations/viewmodel/use-conversation-task';
 import { composerBlockedReason } from '../model/presentation';
 import { useComposerDisplay } from '../viewmodel/use-composer-display';
@@ -535,13 +539,18 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
     !task.readError;
   const showStopFallback =
     usePause && run.pause?.status !== 'pending' && (task.pauseBusy || task.error);
+  const idleScopeBlockedReason = taskScopeBlockedReason({
+    intent: task.intent,
+    reminderAllowed: task.reminderAllowed,
+    documentAllowed: task.documentAllowed,
+  });
   const blockedReason = command
     ? task.intent === 'browser'
       ? '请切换到普通对话后再使用 /compact。'
       : task.compactAvailable
         ? null
         : '当前压缩请求尚不可提交。'
-    : (composerBlockedReason({
+    : composerBlockedReason({
         effectsUnknown: task.effectsUnknown,
         reading: task.reading,
         streaming: task.streaming,
@@ -550,7 +559,8 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
         ambiguous: Boolean(task.ambiguousProposal && !task.foldChoice),
         active: task.active,
         eligibilityReason: task.eligibility.reason,
-      }) ?? task.fileBlockedReason);
+        idleBlockedReason: idleScopeBlockedReason ?? task.fileBlockedReason,
+      });
   return (
     <section
       className="flex max-h-[min(460px,calc(100dvh-14rem))] min-h-0 min-w-0 flex-col gap-2 overflow-y-auto p-1 text-sm leading-[22px]"
@@ -894,7 +904,15 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
                       <ScopePaths title="可读取" paths={workspace.readable_paths} />
                       <ScopePaths title="可修改" paths={workspace.writable_paths} />
                       {workspace.output_directories?.length ? (
-                        <ScopePaths title="可新建目录" paths={workspace.output_directories} />
+                        <>
+                          <ScopePaths
+                            title="可创建文件的目录"
+                            paths={workspace.output_directories}
+                          />
+                          <p className="text-secondary-foreground">
+                            仅可创建新文件，不可覆盖已有名称或创建目录。
+                          </p>
+                        </>
                       ) : null}
                       {!workspace.writable_paths.length && !workspace.output_directories?.length ? (
                         <p>此资料登记当前为只读范围，可提出只读资料任务。</p>
@@ -922,7 +940,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
               </details>
             </section>
           ) : null}
-          {task.intent === 'reminder' ? (
+          {task.intent === 'reminder' && task.reminderAllowed ? (
             <p id="task-help" className="text-sm text-secondary-foreground">
               请包含日期、年份、时间与时区（或明确相对时长）。未指定时沿用已确认时区，不从浏览器猜测；本人委托内明确且具备资格的提醒会直接创建，存在缺口或重复时刻时再向你澄清。
             </p>
@@ -1059,7 +1077,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
             }
             value={task.input}
             disabled={task.sendUncertain || task.admitting}
-            aria-describedby={`task-ai-note${blockedReason ? ' task-send-reason' : ''}${task.intent === 'reminder' ? ' task-help' : ''}${task.error ? ' task-form-error' : ''}`}
+            aria-describedby={`task-ai-note${blockedReason ? ' task-send-reason' : ''}${task.intent === 'reminder' && task.reminderAllowed ? ' task-help' : ''}${task.error ? ' task-form-error' : ''}`}
             onChange={(event) => task.setInput(event.target.value)}
             onCompositionStart={() => {
               composing.current = true;

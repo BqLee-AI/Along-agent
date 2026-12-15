@@ -66,6 +66,7 @@ import {
   isDelegatedPendingSendBody,
   selectResumeRequest,
   compactCommand,
+  taskScopeBlockedReason,
   taskSendEligibility,
 } from '@/features/conversations/model/task';
 import type { TaskIntent } from '@/features/conversations/model/task';
@@ -875,12 +876,11 @@ export function useConversationTask({
   });
   const clarificationReply =
     clarificationSourceId !== null && clarificationSourceId === clarificationReplyTo;
-  const scopeBlockedReason =
-    intent === 'reminder' && !reminderAllowed
-      ? '此 Bot 未获准创建提醒。'
-      : intent === 'document' && !documentAllowed
-        ? '此 Bot 没有获准使用已登记资料。'
-        : null;
+  const scopeBlockedReason = taskScopeBlockedReason({
+    intent,
+    reminderAllowed,
+    documentAllowed,
+  });
   const browserUrlForAdmission = intent === 'browser' ? browserStartUrl(browserUrl) : null;
   const browserBlockedReason =
     intent !== 'browser'

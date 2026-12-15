@@ -185,7 +185,8 @@ try {
     body: JSON.stringify({
       conversation_id: firstConversation,
       raw_text,
-      ...taskAdmission('reminder'),
+      // Phase 1 exercises backend legacy business approval, idempotent replay, and cancel compatibility.
+      execution: 'business',
       confirmed_timezone: 'Asia/Shanghai',
     }),
     signal: AbortSignal.timeout(10_000),
@@ -250,8 +251,8 @@ try {
       body: JSON.stringify({
         conversation_id: delegatedConversation,
         raw_text: elapsed,
-        execution: 'harness',
-        authorization_revision: 'delegation/1',
+        // Phase 2 exercises the unified Web delegation/1 reminder admission path end-to-end.
+        ...taskAdmission('reminder'),
       }),
       signal: AbortSignal.timeout(25_000),
     });
@@ -300,8 +301,7 @@ try {
     body: JSON.stringify({
       conversation_id: await newConversation(),
       raw_text: '回答一个问题',
-      execution: 'harness',
-      authorization_revision: 'delegation/1',
+      ...taskAdmission('chat'),
     }),
     signal: AbortSignal.timeout(20_000),
   });
