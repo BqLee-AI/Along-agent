@@ -38,8 +38,6 @@ const start = {
     reserve_tokens: 0,
     model_binding: { model: 'fixture', adapter_revision: 'openai-chat/v1' },
   },
-  routing_policy: { revision: 'r2b/1', mode: 'off' },
-  eligible_phase: 'disabled',
   budget: { max_iterations: 8, max_tokens: 8000 },
   snapshot: null,
   observations: [],

@@ -128,17 +128,9 @@ task/document 批准判别、有限 workspace 上下文和同 Run 文档批准�
 
 [Required] [18](18-r2a-harness-context.md) §2–§9 定义累计预算、窗口、单次输出、字节容量、不可变 Run 策略与来源投影。Harness 选择上下文及动作，可信会话计量完整请求并查询已接受来源。保留冻结输入、快照完整引用、用量、调用号和等待身份。保护集无法容纳时停止，旧 Run 不自动扩大工具范围。精确修改、新读取与未知效果按 §9 和 design/14 处理。
 
-## 11. R2-B 只读意图路由（已实现，默认 off，#88）
+## 11. R2-B 只读意图路由（已由 #314 退役）
 
-Harness 只在 `eligible_phase=fresh_first_step` 且符合路由资格时探测一次。规则未命中时可执行一次 embedding。direct 使用原工具预约、调用和固定结果渲染。路由默认 off。内部合同、不可变记录、展示和失败边界以 [design/19](19-r2b-readonly-intent-routing.md) §7–§10 为准。
-
-- 仅 fresh Run 首 attempt 首模型前允许一次路由；`off` 默认且零分类，缺路由策略的旧 Run 按 off，不补录。GET、同入站键补读、批准 resume 零分类；这不改变 R2-A 对上下文策略的独立恢复合同。business/省略 execution 不变，不新增 auto 或公开 execution/SSE。
-- Harness 决定下一步。可信会话提供事实、参数来源、编码和评分，并经原 ToolGateway 执行。shadow 只记录候选，回答仍走原模型路径。
-- 新 Run 在接纳事务中记录路由策略。内部 checkpoint 由 `0020_conversation_readonly_routing.sql` 建立，详见 design/19 §8。记录保持在内部存储。
-- enforce 仅接管已批准的 `task_list_bounded→list_tasks`、`prefs_timezone_read→get_user_prefs`、`brief_cards_read→read_brief_cards`。来源必须是本轮原话可定位范围或明确合同默认，owner 由 TS 注入；其他目标完整交原 LLM，不能丢掉筛选、否定或第二目标来凑白名单。
-- direct 接纳后只允许一次绑定目标及参数的调用。真实成功结果与快照接受后，固定 renderer 从真实事实生成正文，同事务保存 delta 和渲染回执。done 须有唯一真实成功结果与渲染回执，模型请求数为零。
-- 模型路径的正文仅接受与当前 provider delta 一致的内容。direct 路径的正文仅来自固定 renderer。
-- direct 前低分/不适用/可选编码失败才可回原 LLM；事实、协议、权限或 DB 错误不能伪作拒识。direct 接纳后 reserve/invoke/render 失败不得再切模型或新 slot 重做。取消先提交仍拒绝迟到候选/输出；编码在锁外且可 abort，原 invocation、入站/取消幂等与只读重放保护不变。
+[Retired · #314] 原 R2-B 首步只读路由已整体下线，新 Harness Run 不再冻结路由策略、执行 `route_probe` 或写入 `harness_routing_*` 检查点；`0020_conversation_readonly_routing.sql` 历史迁移保留不变，只读查询与恢复安全忽略历史 `harness_routing_*` 行。模型路径的正文仅接受与当前 provider delta 一致的内容；`business`、省略 `execution`、GET、同入站键补读与批准 resume 保持原语义。历史设计见 [design/19](19-r2b-readonly-intent-routing.md)。
 
 ## 引用
 

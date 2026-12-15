@@ -32,8 +32,6 @@ test('R2-A start retains all typed provenance and full immutable input', () => {
     protocol: 'harness/v6',
     type: 'start',
     trusted_context: null,
-    routing_policy: { revision: 'r2b/1', mode: 'off' },
-    eligible_phase: 'disabled',
     context_policy: {
       revision: 'r2a/1',
       completion_cap: 37,

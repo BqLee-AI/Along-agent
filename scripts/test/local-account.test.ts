@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { hostEnvironment } from '../local/commands.mjs';
-import { mkdir, mkdtemp, rename, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { maintainAccount } from '../local/account.mjs';
+import { createConfig, savePrivateJson } from '../local/config.mjs';
 import {
   configureWorkspaceRegistry,
   getWorkspaceGrant,
@@ -771,6 +772,134 @@ describe('local:account explicit maintenance and non-atomic recovery', () => {
         });
         expect(result.status).not.toBe(0);
         expect(result.stderr).toContain('[ARGUMENT_INVALID]');
+      }
+    });
+  });
+
+  describe('legacy routing config compatibility on real files (#314)', () => {
+    it('accepts an on-disk config.json with retired routing during admit and strips it on administrator config save', async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), 'along-account-legacy-routing-'));
+      try {
+        const realConfigFile = path.join(dir, 'local.json');
+        const legacyConfig = {
+          ...createConfig({ mode: 'new', tzdbVersion: '2025b' }),
+          registryFile: null,
+          routing: {
+            mode: 'enforce',
+            bundleFile: path.join(dir, 'routing-bundle.json'),
+            encoderUrl: 'http://127.0.0.1:8100/encode',
+            intents: ['prefs_timezone_read'],
+          },
+        };
+        await savePrivateJson(realConfigFile, legacyConfig, { exclusive: true });
+
+        // 1. admit uses real loadConfig + real fileVersion (no config/version stubs)
+        const admitFixture = fixture({
+          bound: null,
+          configured: false,
+          answers: ['1', 'CONFIRM 1', 'alice', 'correct horse battery', 'correct horse battery'],
+        });
+        const {
+          loadConfig: _lc1,
+          fileVersion: _fv1,
+          updateConfig: _uc1,
+          ...admitDeps
+        } = admitFixture.dependencies;
+        void _lc1;
+        void _fv1;
+        void _uc1;
+        const admitted = await maintainAccount(realConfigFile, admitFixture.io, admitDeps, {
+          operation: 'admit',
+        });
+        expect(admitted).toEqual({ account: 'committed', workspace: 'unconfigured' });
+        expect(admitFixture.admitCalls).toBe(1);
+
+        // 2. administrator publishes registry and saves config using real file/config persistence + real fileVersion
+        const adminFixture = fixture({
+          bound: admin,
+          configured: false,
+          registry: null,
+          answers: [...configureAnswers],
+        });
+        const {
+          loadConfig: _lc2,
+          fileVersion: _fv2,
+          updateConfig: _uc2,
+          loadRegistry: _lr2,
+          publishRegistry: _pr2,
+          reload: _rl2,
+          ...adminDeps
+        } = adminFixture.dependencies;
+        void _lc2;
+        void _fv2;
+        void _uc2;
+        void _lr2;
+        void _pr2;
+        void _rl2;
+        const result = await maintainAccount(
+          realConfigFile,
+          adminFixture.io,
+          {
+            ...adminDeps,
+            async reload(_target: string, options: { expectedConfig: Record<string, unknown> }) {
+              expect('routing' in options.expectedConfig).toBe(false);
+              return { workspace: { state: 'loaded' } };
+            },
+          },
+          { operation: 'administrator' },
+        );
+        expect(result).toEqual({ account: 'committed', workspace: 'loaded' });
+        const savedRaw = JSON.parse(await readFile(realConfigFile, 'utf8'));
+        expect('routing' in savedRaw).toBe(false);
+        expect(savedRaw.installationId).toBe(legacyConfig.installationId);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }, 15_000);
+
+    it('still rejects a concurrent config change when real fileVersion compares normalized config', async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), 'along-account-legacy-conflict-'));
+      try {
+        const realConfigFile = path.join(dir, 'local.json');
+        const legacyConfig = {
+          ...createConfig({ mode: 'new', tzdbVersion: '2025b' }),
+          registryFile: null,
+          routing: {
+            mode: 'enforce',
+            bundleFile: path.join(dir, 'routing-bundle.json'),
+            encoderUrl: 'http://127.0.0.1:8100/encode',
+            intents: ['prefs_timezone_read'],
+          },
+        };
+        await savePrivateJson(realConfigFile, legacyConfig, { exclusive: true });
+
+        const f = fixture({
+          bound: null,
+          configured: false,
+          answers: ['1', 'CONFIRM 1', 'alice', 'correct horse battery', 'correct horse battery'],
+        });
+        const { fileVersion: _fv, updateConfig: _uc, ...deps } = f.dependencies;
+        void _fv;
+        void _uc;
+        await expect(
+          maintainAccount(
+            realConfigFile,
+            f.io,
+            {
+              ...deps,
+              async loadConfig() {
+                // Return a snapshot whose tzdbVersion differs from disk to simulate concurrent change.
+                return {
+                  ...createConfig({ mode: 'new', tzdbVersion: '2026a' }),
+                  registryFile: null,
+                };
+              },
+            },
+            { operation: 'admit' },
+          ),
+        ).rejects.toMatchObject({ code: 'ACCOUNT_INSTALLATION_CHANGED' });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
       }
     });
   });

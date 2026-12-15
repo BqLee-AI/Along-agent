@@ -1,10 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import type {
-  HarnessApprovalDecision,
-  HarnessStart,
-  RoutingEmbedding,
-  RoutingFacts,
-} from '@along/contracts';
+import type { HarnessApprovalDecision, HarnessStart } from '@along/contracts';
 import type { ConversationDeps, RunContext } from '../contracts.js';
 import type { LockedRun } from '../../../features/conversations/public.js';
 import type { ModelDeltaBatcher } from './delta-batch.js';
@@ -44,11 +39,6 @@ export interface AttemptState {
   lastSnapshot: LoadedAttempt['snapshot'];
   delivered: Set<string>;
   cumulative: { iterations: number; tokens: number | null };
-  facts: RoutingFacts | null;
-  embedding: RoutingEmbedding | null;
-  encodingCount: number;
-  encodingPending: boolean;
-  routingDecision: LoadedAttempt['decision'];
   modelStarted: boolean;
   latestModelMessage:
     | Extract<

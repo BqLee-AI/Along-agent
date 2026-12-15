@@ -29,8 +29,6 @@ const start = {
   protocol: 'harness/v6',
   type: 'start',
   trusted_context: null,
-  routing_policy: { revision: 'r2b/1', mode: 'off' },
-  eligible_phase: 'disabled',
   messages: [{ message_id: messageId, role: 'user', content: 'Read the registered workspace.' }],
   tools: [],
   budget: { max_iterations: 8, max_tokens: 8000 },

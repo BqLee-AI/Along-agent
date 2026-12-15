@@ -223,18 +223,11 @@ strict body `{checkpoint_id,idempotency_key}`，仅 harness Run 的最后有效�
 - 新工具 read_run_observation 经既有 ToolGateway，不新增公开“按 UUID 任意取结果”端点；当前授权及新 invocation/预算照常。context_slice 不是新 workspace_read，不足以 verified。
 - 批准恢复仍是显式有效批准等待点、同 Run 唯一新 attempt；完整冻结输入/快照引用不丢弃。用户安全点暂停与继续见 §9，不消费批准等待。GET/刷新/重登/同入站补读不创建策略、调用模型/工具或自动继续。公开查询/错误不泄漏原正文、provider body 或计量配置秘密。
 
-## 8. R2-B 只读路由的公开边界（已实现，默认 off，#88）
+## 8. R2-B 只读路由的公开边界（已由 #314 退役）
 
-本节跟随 [design/19](../../design/19-r2b-readonly-intent-routing.md) 的只读路由合同，不替换 §1–§7。配套 `harness/v6` 支持 legacy 和新 delegation；默认 off，只有新 Run 冻结策略为 enforce 且命中时才执行 direct。委托直达的目标结果绑定唯一真实读取回执与已展示正文；续接仍不分类。
-
-委托 Run 的冻结工作区集合非空时，即使请求看似符合只读意图，也不走 direct；未显式选择时该集合默认为本人有效登记。无有效登记的空集合不阻止路由；legacy 仍按单个冻结工作区判断。
-
-- R2-B 本身不新增 HTTP 路由、execution 值、请求策略字段、RunView 字段或 SSE 词；business/省略 execution 仍原业务，显式 harness 仍正式 native，不新增 auto，不用路由掩盖 `HARNESS_UNAVAILABLE`。内部路由帧和 routing checkpoint 不传给浏览器；§2 的授权修订与 v2 目标结果不代表路由开启。
-- 新接纳 harness Run 冻结路由策略（默认 off），仅 fresh 首 attempt 首模型前可分类一次。off、缺策略旧 Run、所有 GET/历史补读、同入站键重放及批准 resume 零分类、不补路由策略；R2-A 上下文策略的独立恢复规则不受此限制替换。shadow 只记潜在候选，不调用候选旁路业务工具，最终仍原模型回答。
-- enforce direct 仅对已启用白名单且来源/参数/当前资格满足的请求生效；目标/参数由本轮原话或明确默认绑定，owner 从认证事实注入，工具仍通过原 ToolGateway。模型 fallback 继续处理完整其他目标，不把多目标或筛选请求缩水为一次有限查询。
-- direct 回答是既有 provider 正文之外的明确受控来源：唯一真实只读成功 accepted_result、已接受 snapshot 和 TS 固定 renderer，不接受 native 自写正文，不伪造 provider 调用/usage。delta 与内部 render 回执同事务保存后才投影原 `message.delta`，成功终结须真实结果、回执及零模型；GET/重放只读这些原已存事实，不重新查工具或生成答案。
-- 展示不扩大工具结果含义：提醒仅当前有界活动集合，不宣称查全/筛选/已核实；时区仅本人记录的 timezone_id 或未设置，不声称写入；简报仅明确合法单日且最多50张，不将截页说成全量。精确模板及来源约束归 design/19 §9。
-- direct 前可拒识/可选编码失败回原 LLM，事实、协议、权限或 DB 错误不伪作正常拒识；direct 接纳后 reserve/invoke/render 任一失败不切 LLM、不新 slot 重做。原入站 hash/同键冲突、取消动作幂等和当前权限不变；取消先提交仍禁止迟到候选、工具动作或正文，编码等待可 abort。原 SSE 断连、终态和显式批准恢复语义保持。
+- [Retired · #314] 原 R2-B 首步只读路由已整体下线，不再作为活跃运行时合同。新接纳的 Harness Run 统一沿正式 Harness 模型与工具网关执行，不再冻结或写入 `harness_routing_*` 检查点，也不再暴露路由直达路径。
+- 历史兼容边界：`0020_conversation_readonly_routing.sql` 历史迁移及库内既有 `harness_routing_*` 行保留不变；GET、历史补读、同入站键重放、批准恢复与用户安全点继续均安全忽略这些历史行。`business`、省略 `execution`、R2-A 上下文策略及现有取消/批准语义保持不变。
+- 原 R2-B 历史设计留档见 [design/19](../../design/19-r2b-readonly-intent-routing.md)。
 
 ## 9. 用户安全点暂停和继续
 
@@ -242,7 +235,7 @@ strict body `{checkpoint_id,idempotency_key}`，仅 harness Run 的最后有效�
 
 - `POST /conversations/{cid}/runs/{rid}/actions/pause`，body 为 `{"reason":"user","purpose":"none"}`。响应给出 `pause_id` 和 `pending` 或 `paused`；在途模型流和已接纳工具动作须先按真实状态收尾，登记不等于已暂停。
 - `POST /conversations/{cid}/runs/{rid}/actions/continue`，body 为 `{"pause_id":"<uuid>"}`。仅显式继续有效的用户暂停，在同一 Run 创建唯一后继 attempt 并返回 SSE；预算累计、冻结权限及已接受效果保持，继续前重验当前资格。
-- 只读 direct 路由决策先接纳时该有界动作可完成；暂停先登记时不接纳新的 direct 决策。已接纳工具进入批准等待时，未到达的用户暂停失效，仍按原批准合同处理；取消或终态也使暂停资格失效。未知工具效果不能伪装为可恢复暂停。
+- 已接纳工具进入批准等待时，未到达的用户暂停失效，仍按原批准合同处理；取消或终态也使暂停资格失效。未知工具效果不能伪装为可恢复暂停。
 - GET、刷新或重连只读既有状态，不自动继续。暂停不等于批准，也不保证任意崩溃恢复。
 
 ## 10. 手动与自动 compact

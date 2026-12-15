@@ -79,8 +79,6 @@ function makeStart(options: { includeHistoryPage?: boolean } = {}): HarnessR3Con
       reserve_tokens: 1024,
       model_binding: { model: 'test-model', adapter_revision: 'v1' },
     },
-    routing_policy: null,
-    eligible_phase: 'disabled',
     budget: { max_iterations: 4, max_tokens: 8000 },
     snapshot: null,
     observations: [],

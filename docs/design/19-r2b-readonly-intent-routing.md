@@ -1,9 +1,9 @@
 # 19. R2-B 有限只读意图路由
 
-> 状态：受控实现合同（默认关闭；[Issue #314](../../openspec/changes/retire-r2b-and-inline-packages/proposal.md) Proposed 拟整体退场移除运行时与 `apps/embedding/`，保留历史迁移与本文供追溯）。
+> 状态：已退役（[Issue #314](../../openspec/changes/retire-r2b-and-inline-packages/proposal.md) 已移除运行时代码、`apps/embedding/` 与未归档的 `define-readonly-intent-routing` 变更，保留 `0020_conversation_readonly_routing.sql` 历史迁移与本文供追溯；原 #88 未完成的自然 shadow、受控接管与镜像许可清算从未宣称通过）。
 > 范围：Issue #88，完整规则、轻量语义匹配与原聊天模型之间的路由，限三类现成只读用例。
 > 不包含：写动作、批准或恢复接管、工作区任务、多目标执行、记忆、额外聊天分类器、自动上线或原安装升级。
-> 阶段标签：R2-B；行为增量见 [OpenSpec change](../../openspec/changes/define-readonly-intent-routing/proposal.md)，既有职责见 [09](09-agent-runtime-and-checkpoint.md) 与 [R2-A](18-r2a-harness-context.md)。
+> 阶段标签：R2-B（已退役，替代方案见 [retire-r2b-and-inline-packages](../../openspec/changes/retire-r2b-and-inline-packages/proposal.md)）；既有职责见 [09](09-agent-runtime-and-checkpoint.md) 与 [R2-A](18-r2a-harness-context.md)。
 
 ## 1. 范围与不变项
 
@@ -83,7 +83,7 @@ TS 中的命令、中文参数与模板只有一份；仓颉使用可信事实�
 
 BGE INT8 的逻辑架构来自 BGE-small，但量化文件是社区发布，不能写成 BAAI 原 FP32 文件或官方自制导出。模型 SHA256、tokenizer 与实测依赖见实验记录；构建产物必须带逐文件 manifest 并复核许可。不能借原始模型 MIT 名称跳过量化发行物及镜像的许可核对。
 
-量化仓库缺少独立许可声明，不等于已经确认禁止使用，也不能仅凭基础模型 MIT 自动宣称全部发行物已清算。[模型第三方声明](../../apps/embedding/third-party/bge-small-zh-v1.5/NOTICE.md)及同目录 `LICENSE`、`provenance.json` 记录原模型 MIT、量化作者“所有量化沿用原许可”的公开声明、固定版本与实物哈希；作者声明位于其他型号讨论，应用到当前固定文件的推断边界须保留。模型的 MIT 使用依据与完整镜像/依赖分发清算分开。
+量化仓库缺少独立许可声明，不等于已经确认禁止使用，也不能仅凭基础模型 MIT 自动宣称全部发行物已清算。原仓内模型第三方声明（历史路径 `apps/embedding/third-party/bge-small-zh-v1.5/NOTICE.md`、`LICENSE`、`provenance.json`，已随 #314 移除）记录了原模型 MIT、量化作者“所有量化沿用原许可”的公开声明、固定版本与实物哈希；作者声明位于其他型号讨论，应用到当时固定文件的推断边界须保留。模型的 MIT 使用依据与完整镜像/依赖分发清算分开。
 
 历史冻结 manifest 的 `quantized_distribution: not_declared` 与 `production_distribution_cleared: false` 保持原样，新增许可核验记录不回写旧实验或改变编码 binding。编码服务镜像携带上述声明，但模型权重始终作为外部只读资产，不装入应用或编码服务镜像；分发权重时同时保留相应版权及完整 MIT 文本。
 
@@ -270,7 +270,7 @@ off 不要求编码服务或缓存。可选路由故障只停优化，核心 `/r
 | 资源与收益   | 目标宿主真实 HTTP 冷/热/并发、拒识增量和整体完成，L1 miss 的新增正确交付与真实模型调用数分账                         | D6/D8/D10，非仅单元测试 |
 | 原有保证     | R2-A 额度/unknown usage/来源/批准恢复、冻结展示、取消回执及 A1–A4 不削弱；新 kind 不泄漏外部 SSE                     | D1–D10、A1–A4 原范围    |
 
-源码依据：`packages/contracts/src/harness.ts`、`routing.ts`（wire/snapshot）；`apps/harness/src/session/`（首模型前/原循环）；`apps/api/src/modules/conversations/lifecycle/admission.ts`（接纳）、`harness/harness-authority.ts` 与 `harness/harness-session.ts`（资格/answer/render）、`routing/routing-checkpoints.ts`（内部记录）、`routing/`（事实/资产/编码/打分/展示）、`run/repository.ts`（公开过滤）；`apps/api/src/modules/tools/schemas.ts` 与公共只读用例（原参数/投影）；`infra/migrations/0020_conversation_readonly_routing.sql`（扩充0015封闭 kind 及来源约束）。实现变更与分级实测结果记录在 [change tasks](../../openspec/changes/define-readonly-intent-routing/tasks.md)，长期合同不保存临时交付进度。
+历史源码依据：原 `packages/contracts/src/routing.ts`、`apps/api/src/agent/routing/`、`scripts/routing/` 与 `apps/embedding/` 已随 #314 整体退役删除；数据库历史迁移 `infra/migrations/0020_conversation_readonly_routing.sql` 保留不变，只读查询与恢复安全忽略既有 `harness_routing_*` 行。
 
 ## 15. 配置与受控实验
 

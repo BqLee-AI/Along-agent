@@ -262,7 +262,6 @@ export function createApp(deps: AppDeps) {
             pool: deps.pool,
             timeContext,
             harness: deps.harness,
-            routing: deps.routing,
             runDriver: deps.runDriver,
             modelTransport: deps.modelTransport,
             officeLearning: deps.officeLearning,

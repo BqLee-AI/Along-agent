@@ -161,7 +161,6 @@ export * from './conversations.js';
 export * from './followup-notices.js';
 export * from './chat-files.js';
 export * from './approvals.js';
-export * from './routing.js';
 export * from './goals.js';
 export * from './model-providers.js';
 export * from './skills.js';

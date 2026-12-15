@@ -513,7 +513,7 @@ async function executeRuntimeCompactWork(
             )
           ).rows[0]?.revision;
           if (!revision) throw stateConflict('compact freeze unavailable');
-          const start = buildHarnessStart(context, snapshot, observations, null, null, 'disabled', {
+          const start = buildHarnessStart(context, snapshot, observations, null, {
             summary: {
               id: randomUUID(),
               revision,
