@@ -85,7 +85,7 @@ Along-agent/
 
 [Required] API 按功能组织 MVC：Elysia 控制器直接声明路由与 Zod 输入输出契约，并调用具体用例；Service 接收明确参数，持有业务判断、事务与锁，不接收框架 Context；Model 是请求与响应契约，不是数据库实体。JSON、Cookie 和 SSE 编码留在 HTTP 边界。不为目录对称增加空壳层。
 
-`agent/run/` 编排消息接纳、暂停、继续、取消和批准恢复。`agent/compact/` 编排压缩及其后继执行。`agent/execution/driver/` 持有跨请求执行权，`attempt/` 管单次执行的操作，`result/` 负责目标证据、披露和终态组装。`agent/harness/` 组织唯一模型与工具循环。`features/conversations/` 保存会话历史，按 Run 状态、消息、checkpoint 和幂等账本提供事务内操作。
+`agent/run/` 编排消息接纳、暂停、继续、取消和批准恢复。`agent/compact/` 编排压缩及其后继执行。`agent/execution/driver/` 持有跨请求执行权，`attempt/` 管单次执行的操作，`result/` 负责目标证据、披露和终态组装。`agent/harness/` 组织唯一模型与工具循环（[Proposed · #319] 将 `agent/harness/` 与 `agent/execution/attempt/` 合并为 `agent/runtime/`，并移除遗留进程间传输帧外壳 `HarnessRequestSchema`/`HarnessReplySchema`/`HarnessCancelSchema`、`session.handleRequest` 与 `rawFrames` 旁路，保持 `agent/execution/{contracts.ts,driver/,result/}` 及历史快照恢复不变）。`features/conversations/` 保存会话历史，按 Run 状态、消息、checkpoint 和幂等账本提供事务内操作。
 
 其他 API 功能按能力和生命周期组织：
 

@@ -19,6 +19,7 @@ Observed / Required / Proposed / Deferred 同 01；运行记录只写进对应�
 
 - TypeScript Harness 位于 `apps/api/src/agent/harness/`，在 Bun 进程内独占模型和工具循环、上下文、工具观察、行动选择、迭代与 usage 计数、等待及停止。
 - `agent/execution/attempt/` 持有可信会话。Harness 经会话操作调用模型、预约与调用工具、写快照、挂起与提交结果。业务模块负责身份权限、ToolGateway、批准、时间、任务、调度和通知。Run、checkpoint、结果和事件以 PostgreSQL 提交事实为准。
+- [Proposed · #319] `agent/harness/` 与 `agent/execution/attempt/` 将收敛为统一目录 `apps/api/src/agent/runtime/`，移除已无生产调用方的跨进程帧外壳（`HarnessRequestSchema`/`HarnessReplySchema`/`HarnessCancelSchema`、`session.handleRequest`、`dispatchRequest`、`rawFrames`），所有运行态与会话测试统一经强类型 `session.operations` 执行，同时保持快照校验、协议门禁、历史 `v6/v7/v8` 恢复、`HARNESS_MAX_FRAME_BYTES` 与 D8 合同不变。
 - `execution=business` 是确定性业务，省略时保持兼容。`execution=harness` 明确进入 Harness，`mode=chat` 不触发隐式分派。依赖缺失时按合同失败。
 - Run 接纳时冻结 revision、工具范围、输入与时间规则。会话绑定有效 attempt，每次动作重新核验 owner、当前权限、Run/attempt 与取消状态。用户停用或明确撤权拒绝新动作，普通 session 轮换不自行取消已接受 Run。
 
@@ -48,7 +49,7 @@ Observed / Required / Proposed / Deferred 同 01；运行记录只写进对应�
 
 ## 2. 接口语义与正式传输
 
-HTTP 消息及 Run 读、取消、恢复接口见 [conversations API](../api/conversations/conversations_routes.md)。`executeAttempt` 将 `session.operations` 交给 `executeRuntimeLoop`，用进程内调用代替仓颉 NDJSON 管道。现有快照与调用引用保留版本兼容，详见 [Harness 迁移合同](../../openspec/changes/migrate-production-harness-to-typescript/specs/agent-runtime/spec.md)。
+HTTP 消息及 Run 读、取消、恢复接口见 [conversations API](../api/conversations/conversations_routes.md)。`executeAttempt` 将 `session.operations` 交给 `executeRuntimeLoop`，用进程内调用代替仓颉 NDJSON 管道；[Proposed · #319] 将同步拆除仅用于旧夹具的 `session.handleRequest` 与跨进程帧 schema，保持 `session.operations` 唯一强类型调用边界与统一有界流式批次路径。现有快照与调用引用保留版本兼容，详见 [Harness 迁移合同](../../openspec/changes/migrate-production-harness-to-typescript/specs/agent-runtime/spec.md)。
 
 - 模型 transport 使用 Run 冻结的本人接入和受控出站路径。Harness 组装上下文、解析提议并选择下一步。实际模型依赖缺失时拒绝新 Harness Run。
 - 模型使用 `stream:true`。现行基线按单个增量接受并保存后拉取下一步；[Proposed · #309] 区分原始 provider 分片接收与有界输出批次持久化接受：模型流读取在批次累积期内连续接收原始分片，到达有界时间窗或字节上限（非空批次到达时间上限独立刷新而不依赖下一分片或 usage）后一次性持久化为 `message.delta` 批次再推进对外投影，批次内由进程内 `AbortSignal` 提供即时取消中断。完整结果用于工具决策、历史与用量，正文只投影一次。参数未完整时不执行工具，取消关闭在途 reader。
