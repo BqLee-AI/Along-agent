@@ -19,7 +19,7 @@ API 将业务能力放在 `features/`，将跨功能操作、Run 执行和进程
 Microsoft Learn 公开资料搜索由普通对话的现有模型按需使用，无需连接或专用模式；固定服务、模型 query、来源和执行边界见 [Microsoft Learn 合同](api/microsoft-learn.md)，带日期的实验与验收见[验证记录](verification/remote-mcp-verification-2026-11-23.md)。
 模型接入与单次 Run 的模型选择见 [design/22](design/22-model-provider-settings.md)，模块职责与事务内资格校验见 [design/02 §2](design/02-modular-monolith-and-split-triggers.md)。
 一次性资料复查的接单、授权和通知边界见 [Harness 设计](design/09-agent-runtime-and-checkpoint.md#聊天接单与一次性跟进required245)；关页后到期、撤权和故障恢复见[验收记录](verification/agent-event-inbox-2026-12-04.md)。
-热路径有界批次流式唤醒、全事件源后台调度、受控连接隔离与 Web 代理等价直通的阶段一合同见 [架构瘦身与性能优化方案](plans/architecture-simplification-and-performance-plan.md) 与 [OpenSpec 变更提案](../openspec/changes/optimize-stream-runtime-hotpath/proposal.md)（#309，Proposed）。
+热路径有界批次流式唤醒、全事件源后台调度、受控连接隔离与 Web 代理等价直通的阶段一合同见 [架构瘦身与性能优化方案](plans/architecture-simplification-and-performance-plan.md) 与 [OpenSpec 变更提案](../openspec/changes/optimize-stream-runtime-hotpath/proposal.md)（#309，Proposed）；阶段二（R2-B 退场、微小核心包内联与开发启动提速）见 [OpenSpec 变更提案](../openspec/changes/retire-r2b-and-inline-packages/proposal.md)（#314，Proposed）。
 
 ## 一、PRD（产品需求，5 篇）
 
