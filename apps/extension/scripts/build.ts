@@ -93,6 +93,9 @@ const built = await Bun.build({
   entrypoints: [join(root, 'src/sidepanel.ts'), join(root, 'src/background.ts')],
   outdir: distDir,
   target: 'browser',
+  // Resolve workspace packages (`@along/contracts`, `@along/stream-protocol`) directly
+  // from their `"bun"` source export so clean checkouts and `test:unit` work without `dist/`.
+  conditions: ['bun'],
   format: 'esm',
   minify: false,
   sourcemap: 'none',

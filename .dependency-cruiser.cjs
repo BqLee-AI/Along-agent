@@ -193,18 +193,23 @@ module.exports = {
       to: { path: '^(apps/web/src/lib|@/lib)(/|$)' },
     },
     {
-      name: 'scheduler-core-dependencies',
-      comment: 'D1: scheduler-core may depend only on itself, contracts and time-core.',
+      name: 'tasks-scheduler-policy-purity',
+      comment: 'D1: inlined scheduler policy may depend only on itself, contracts and time-core.',
       severity: 'error',
-      from: { path: '^packages/scheduler-core/src/' },
-      to: { pathNot: '^packages/(scheduler-core/src|contracts|time-core)/' },
+      from: { path: '^apps/api/src/features/tasks/scheduler/policy\\.ts$' },
+      to: {
+        pathNot:
+          '^(apps/api/src/features/tasks/scheduler/policy\\.ts$|packages/(contracts|time-core)/)',
+      },
     },
     {
-      name: 'notifier-core-dependencies',
-      comment: 'D1: notifier-core may depend only on itself and contracts.',
+      name: 'notifications-policy-purity',
+      comment: 'D1: inlined notification policy may depend only on itself and contracts.',
       severity: 'error',
-      from: { path: '^packages/notifier-core/src/' },
-      to: { pathNot: '^packages/(notifier-core/src|contracts)/' },
+      from: { path: '^apps/api/src/features/notifications/policy\\.ts$' },
+      to: {
+        pathNot: '^(apps/api/src/features/notifications/policy\\.ts$|packages/contracts/)',
+      },
     },
     {
       name: 'stream-protocol-zod-only',

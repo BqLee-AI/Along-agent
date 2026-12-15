@@ -1,12 +1,12 @@
 // Local intake commits independently of the worker's task/outbox transaction.
 import { channel } from 'node:diagnostics_channel';
 import type { Pool, PoolClient } from 'pg';
-import { noticeCopyFor } from '@along/notifier-core';
-import { sendKeyFor } from '@along/scheduler-core';
+import { noticeCopyFor } from './policy.js';
 import { withTransaction } from '../../db/transaction.js';
 import {
   getNotificationSendVersion,
   getTaskNotificationSource,
+  sendKeyFor,
 } from '../tasks/notification-source.js';
 import { isActiveOwner } from '../identity/public.js';
 import { findReceivedNotice, insertReceivedNotice, listTaskNotices } from './repository.js';

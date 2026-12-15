@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -24,19 +25,16 @@ const targets: string[] = [];
 const consumers = [
   {
     path: 'apps/consumer.test.ts',
-    import: '../packages/prepared/dist/index.js',
     name: 'apps',
     value: 21,
   },
   {
     path: 'packages/prepared/test/consumer.test.ts',
-    import: '../dist/index.js',
     name: 'packages',
     value: 22,
   },
   {
     path: 'scripts/test/consumer.test.ts',
-    import: '../../packages/prepared/dist/index.js',
     name: 'scripts',
     value: 23,
   },
@@ -102,11 +100,27 @@ function fixture({ buildFails = false, typecheckFails = false } = {}) {
       name: '@verify-fixture/prepared',
       private: true,
       type: 'module',
+      main: './dist/index.js',
+      types: './dist/index.d.ts',
+      exports: {
+        '.': {
+          types: './dist/index.d.ts',
+          bun: './src/index.ts',
+          default: './dist/index.js',
+        },
+      },
       scripts: {
         build: 'bun measure-build.mjs && bun build src/index.ts --outdir dist --target bun',
         typecheck: `bun "${typescript}" --noEmit --strict --target es2022 --module esnext --moduleResolution bundler src/check.ts`,
       },
     }),
+  );
+  // Mirror Bun workspace linking so all three discovery roots resolve the real package export map.
+  mkdirSync(join(target, 'node_modules', '@verify-fixture'), { recursive: true });
+  symlinkSync(
+    join(target, 'packages', 'prepared'),
+    join(target, 'node_modules', '@verify-fixture', 'prepared'),
+    'junction',
   );
   // Count real build attempts, not a substitute for building or consuming the resulting module.
   put(
@@ -137,8 +151,8 @@ export { result, response };
       consumer.path,
       `import { expect, test } from 'bun:test';
 import { writeFileSync } from 'node:fs';
-import { double } from '${consumer.import}';
-test('consumes the built package from ${consumer.name}', () => {
+import { double } from '@verify-fixture/prepared';
+test('consumes the workspace package from ${consumer.name}', () => {
   const result = double(${consumer.value});
   expect(result).toBe(${consumer.value * 2});
   writeFileSync('consumed-${consumer.name}.json', JSON.stringify(result));
@@ -174,7 +188,8 @@ function verify(target: string, skipTypecheck = false) {
 }
 
 function attempts(target: string) {
-  return JSON.parse(readFileSync(join(target, 'packages/prepared/build-attempts.json'), 'utf8'));
+  const file = join(target, 'packages/prepared/build-attempts.json');
+  return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : 0;
 }
 
 function expectConsumed(target: string) {
@@ -191,71 +206,67 @@ function expectNotConsumed(target: string) {
   }
 }
 
-describe('package preparation through real Bun builds and unit consumers', () => {
-  it('builds missing packages before standalone unit consumes all three discovery roots', () => {
+describe('source-first unit consumers and artifact-producing verify gates', () => {
+  it('runs standalone unit across all three discovery roots without building workspace dist', () => {
     const target = fixture();
     expect(existsSync(join(target, 'packages/prepared/dist'))).toBe(false);
     const result = run(target, ['run', 'test:unit']);
     expect(result.code, result.output).toBe(0);
-    expect(attempts(target)).toBe(1);
+    expect(attempts(target)).toBe(0);
+    expect(existsSync(join(target, 'packages/prepared/dist'))).toBe(false);
     expectConsumed(target);
   }, 30_000);
 
-  it('reuses the successful typecheck preparation in the same verify invocation', () => {
+  it('runs verify with --skip typecheck without building workspace dist', () => {
+    const target = fixture();
+    expect(existsSync(join(target, 'packages/prepared/dist'))).toBe(false);
+    const result = verify(target, true);
+    expect(result.code, result.output).toBe(0);
+    expect(attempts(target)).toBe(0);
+    expect(existsSync(join(target, 'packages/prepared/dist'))).toBe(false);
+    expectConsumed(target);
+  }, 30_000);
+
+  it('performs real package and API builds during full verify before unit runs', () => {
     const target = fixture();
     const result = verify(target);
     expect(result.code, result.output).toBe(0);
     expect(attempts(target)).toBe(1);
+    expect(existsSync(join(target, 'packages/prepared/dist/index.js'))).toBe(true);
+    expect(existsSync(join(target, 'apps/api/dist/index.d.ts'))).toBe(true);
     expectConsumed(target);
   }, 30_000);
 
-  it('builds missing packages when verify skips typecheck', () => {
-    const target = fixture();
-    const result = verify(target, true);
-    expect(result.code, result.output).toBe(0);
-    expect(attempts(target)).toBe(1);
-    expectConsumed(target);
-  }, 30_000);
-
-  it('does not carry preparation into another verify invocation or standalone unit', () => {
+  it('rebuilds stale dist artifacts on subsequent artifact-consuming verify runs', () => {
     const target = fixture();
     const first = verify(target);
     expect(first.code, first.output).toBe(0);
     expectConsumed(target);
-    for (const [index, args] of [
-      ['scripts/verify.mjs', '--skip', ...otherSteps, 'typecheck'],
-      ['run', 'test:unit'],
-    ].entries()) {
-      // Existing, incorrect dist must be replaced rather than treated as preparation evidence.
-      writeFileSync(
-        join(target, 'packages/prepared/dist/index.js'),
-        'export const double = () => -1;',
-      );
-      for (const consumer of consumers) {
-        rmSync(join(target, `consumed-${consumer.name}.json`));
-      }
-      const result = run(target, args);
-      expect(result.code, result.output).toBe(0);
-      expect(attempts(target)).toBe(index + 2);
-      expectConsumed(target);
+    // Corrupt dist to prove artifact-consuming typecheck never trusts stale dist files.
+    writeFileSync(
+      join(target, 'packages/prepared/dist/index.js'),
+      'export const double = () => -1;',
+    );
+    for (const consumer of consumers) {
+      rmSync(join(target, `consumed-${consumer.name}.json`));
     }
+    const second = verify(target);
+    expect(second.code, second.output).toBe(0);
+    expect(attempts(target)).toBe(2);
+    expect(readFileSync(join(target, 'packages/prepared/dist/index.js'), 'utf8')).not.toContain(
+      '() => -1',
+    );
+    expectConsumed(target);
   }, 30_000);
 
-  it.each(['standalone', 'verify', 'verify-skip-typecheck'])(
-    'stops %s before unit consumers when real package preparation fails',
-    (entry) => {
-      const target = fixture({ buildFails: true });
-      const result =
-        entry === 'standalone'
-          ? run(target, ['run', 'test:unit'])
-          : verify(target, entry === 'verify-skip-typecheck');
-      expect(result.code, result.output).not.toBe(0);
-      expect(attempts(target)).toBe(1);
-      expectNotConsumed(target);
-      expect(existsSync(join(target, 'packages/prepared/dist/index.js'))).toBe(false);
-    },
-    30_000,
-  );
+  it('stops verify before unit consumers when real package build fails', () => {
+    const target = fixture({ buildFails: true });
+    const result = verify(target);
+    expect(result.code, result.output).not.toBe(0);
+    expect(attempts(target)).toBe(1);
+    expectNotConsumed(target);
+    expect(existsSync(join(target, 'packages/prepared/dist/index.js'))).toBe(false);
+  }, 30_000);
 
   it('stops before unit consumers when typecheck fails after a successful package build', () => {
     const target = fixture({ typecheckFails: true });

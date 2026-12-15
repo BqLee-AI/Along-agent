@@ -1,6 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout } from 'bun:test';
 import { execFile } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -20,10 +28,20 @@ const modules = [
 const packages = [
   ['time-core', 'time-core-zero-egress'],
   ['contracts', 'contracts-zod-only'],
-  ['scheduler-core', 'scheduler-core-dependencies'],
-  ['notifier-core', 'notifier-core-dependencies'],
   ['stream-protocol', 'stream-protocol-zod-only'],
 ];
+const inlinedPolicies = [
+  {
+    name: 'tasks-scheduler',
+    targetPath: 'apps/api/src/features/tasks/scheduler/policy.ts',
+    rule: 'tasks-scheduler-policy-purity',
+  },
+  {
+    name: 'notifications',
+    targetPath: 'apps/api/src/features/notifications/policy.ts',
+    rule: 'notifications-policy-purity',
+  },
+] as const;
 let target: string;
 // Queue time counts towards Bun's per-test timeout; only this isolated file is concurrent.
 setDefaultTimeout(30_000);
@@ -67,7 +85,11 @@ afterAll(async () => {
   if (target) rmSync(target, { recursive: true, force: true });
 });
 
-function cruise(entry: string, reporter = 'err'): Promise<{ code: number; output: string }> {
+function cruise(
+  entry: string,
+  reporter = 'err',
+  cwd = target,
+): Promise<{ code: number; output: string }> {
   if (closing) return Promise.reject(new Error('Boundary fixture is closing'));
   const args = [
     join(root, 'node_modules', 'dependency-cruiser', 'bin', 'dependency-cruiser.mjs'),
@@ -85,7 +107,7 @@ function cruise(entry: string, reporter = 'err'): Promise<{ code: number; output
           process.execPath,
           args,
           {
-            cwd: target,
+            cwd,
             encoding: 'utf8',
             env: { ...process.env, NO_COLOR: '1' },
           },
@@ -108,8 +130,8 @@ function cruise(entry: string, reporter = 'err'): Promise<{ code: number; output
   return result;
 }
 
-async function expectRed(entry: string, rule: string) {
-  const result = await cruise(entry);
+async function expectRed(entry: string, rule: string, cwd = target) {
+  const result = await cruise(entry, 'err', cwd);
   expect(result.code, result.output).toBeGreaterThan(0);
   expect(result.output).toContain(`error ${rule}: ${entry} → `);
   // Local fixture imports use .js specifiers: a resolved .ts target proves real resolution.
@@ -340,4 +362,39 @@ describe.concurrent('D1 dependency boundaries (real depcruise)', () => {
   )('rejects $name → undeclared $kind dependency', async ({ name, rule, kind }) => {
     await expectRed(`packages/${name}/src/bad-${kind}.ts`, rule);
   });
+
+  it.each(
+    inlinedPolicies.flatMap((policy) =>
+      (['workspace', 'app', 'builtin', 'external'] as const).map((kind) => ({
+        ...policy,
+        kind,
+      })),
+    ),
+  )(
+    'rejects inlined $name policy → undeclared $kind dependency',
+    async ({ name, targetPath, rule, kind }) => {
+      // Mount each checked-in negative fixture at the exact production policy path in an
+      // isolated temp copy so concurrent tests never mutate the shared green fixture.
+      const isolated = mkdtempSync(join(tmpdir(), `along-policy-${name}-${kind}-`));
+      try {
+        cpSync(join(root, 'scripts', 'fixtures', 'boundaries'), isolated, { recursive: true });
+        symlinkSync(join(target, 'node_modules'), join(isolated, 'node_modules'), 'junction');
+        const badSource = readFileSync(
+          join(
+            root,
+            'scripts',
+            'fixtures',
+            'boundaries',
+            'policy-negative',
+            `${name}-bad-${kind}.ts`,
+          ),
+          'utf8',
+        );
+        writeFileSync(join(isolated, targetPath), badSource);
+        await expectRed(targetPath, rule, isolated);
+      } finally {
+        rmSync(isolated, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      }
+    },
+  );
 });

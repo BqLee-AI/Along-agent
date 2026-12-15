@@ -4,7 +4,7 @@ import { beforeAll, afterAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 import { Pool } from 'pg';
-import { sendKeyFor } from '@along/scheduler-core';
+import { sendKeyFor } from '../../src/features/tasks/scheduler/policy.js';
 import { confirmApproval } from '../../src/features/approvals/reminder/confirm.js';
 import { getApprovalDetail } from '../../src/features/approvals/reminder/service.js';
 import { updateBackgroundPause } from '../../src/features/oversight/pause.js';

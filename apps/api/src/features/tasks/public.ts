@@ -22,6 +22,7 @@ export {
 } from './read/queries.js';
 export { readTaskActivity } from './read/activity.js';
 export { listHistoricalOwners } from './owner-history.js';
+export { OUTBOX_POLL_INTERVAL_MS } from './scheduler/policy.js';
 export { runCancelPhase } from './scheduler/cancel-phase.js';
 export { runSchedulePhase } from './scheduler/schedule.js';
 export { runClaimPhase } from './scheduler/claim.js';

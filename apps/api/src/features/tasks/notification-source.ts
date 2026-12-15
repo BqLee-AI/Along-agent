@@ -2,6 +2,7 @@
 // of tasks/read/queries.ts, which consumes notifications for task-detail reads.
 import type { PoolClient } from 'pg';
 import { getTask } from './read/repository.js';
+export { sendKeyFor } from './scheduler/policy.js';
 
 export interface TaskNotificationSource {
   fireAtUtc: string;

@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// 独立 CLI 总是先构建；只有 verify 可传入本次成功 typecheck 的内存状态。
+// 共享包通过 `"bun": "./src/index.ts"` 条件导出直接提供源码，单测不前置 build:packages。
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,13 +9,8 @@ import { fileURLToPath } from 'node:url';
 const UNIT_COMMAND =
   'bun test --parallel=4 --path-ignore-patterns "**/test/{integration,contracts}/**" --path-ignore-patterns "**/browser-test/**" --path-ignore-patterns "**/browser-runner/test/**" ./apps ./packages ./scripts/test';
 
-export function runUnit({ packagesPrepared = false } = {}) {
-  const options = { cwd: process.cwd(), stdio: 'inherit', shell: true };
-  if (!packagesPrepared) {
-    const preparation = spawnSync('bun run build:packages', options);
-    if (preparation.status !== 0) return preparation;
-  }
-  return spawnSync(UNIT_COMMAND, options);
+export function runUnit() {
+  return spawnSync(UNIT_COMMAND, { cwd: process.cwd(), stdio: 'inherit', shell: true });
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

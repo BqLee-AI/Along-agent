@@ -1,7 +1,7 @@
 // Cancel worker: lock task before outbox, validate the cancellation fence,
 // revoke PG queue work/leases, verify it, persist a receipt, then append the
 // cancelled event and complete the command in the same transaction.
-import { backoffMsForAttempt } from '@along/scheduler-core';
+import { backoffMsForAttempt } from './policy.js';
 import type { Pool, PoolClient } from 'pg';
 import { withClient, withTransaction } from '../../../db/transaction.js';
 import {

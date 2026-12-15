@@ -1,6 +1,6 @@
-// scheduler-core: pure scheduling predicates and idempotency-key builders.
-// No I/O, no Date.now inside predicates (callers pass `nowMs`); DB clock is
-// authoritative at the repository layer, these functions only encode policy.
+// Inlined pure scheduling predicates and idempotency-key builders (formerly @along/scheduler-core).
+// Guarded by D1 `tasks-scheduler-policy-purity`: no I/O, no Date.now inside predicates
+// (callers pass `nowMs`); DB clock is authoritative at the repository layer.
 
 // Fire window: a due task may fire while now is within [fireAt, fireAt + 15min].
 // The 15-minute upper bound is inclusive (design/08 §5).
@@ -33,7 +33,7 @@ export function cancelReceiptFor(taskId: string): string {
   return `cancel:${taskId}`;
 }
 
-// Idempotency keys carried on outbox commands (design/08 §1:贯穿 outbox→
+// Idempotency keys carried on outbox commands (design/08 §1: 贯穿 outbox→
 // schedule→send; same key retried without re-asking the user).
 export function scheduleKeyFor(taskId: string): string {
   return `schedule:${taskId}`;

@@ -1,6 +1,6 @@
 // One fence and one receipt-only finalizer for send, ack, and missed.
 import { channel } from 'node:diagnostics_channel';
-import { sendKeyFor } from '@along/scheduler-core';
+import { sendKeyFor } from './policy.js';
 import type { PoolClient } from 'pg';
 import { getReceivedInApp } from '../../notifications/public.js';
 import { appendTaskEvent } from '../task-event-ledger.js';
