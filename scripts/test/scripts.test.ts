@@ -5,6 +5,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isSourceFirstReceiptValid, planLaneSteps } from '../ci/checks.mjs';
+import { REQUIRED_WEB_E2E_JOURNEYS, verifyWebE2eJunit } from '../ci/verify-web-e2e-report.mjs';
+import {
+  createIdempotentShutdown,
+  createLifecycleCoordinator,
+  StartupAbortedError,
+} from '../ci/web-e2e-host.js';
 import {
   computeMigrationPrefixKey,
   ensureAndCloneFromPrefix,
@@ -577,5 +583,269 @@ describe('history migration prefix template content-hash key and lifecycle safet
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Playwright E2E and Bun unit discovery isolation', () => {
+  it('excludes apps/web/e2e from root unit and Web CI unit lanes while preserving static checks', () => {
+    const unitScript = readFileSync(join(root, 'scripts/test-unit.mjs'), 'utf8');
+    expect(unitScript).toContain('--path-ignore-patterns "**/e2e/**"');
+
+    const webSteps = planLaneSteps('web', {});
+    const webUnitSteps = webSteps.filter((step) => step.kind === 'unit');
+    expect(webUnitSteps.length).toBeGreaterThanOrEqual(2);
+    for (const step of webUnitSteps) {
+      expect(step.args).toContain('**/e2e/**');
+    }
+
+    const webTsconfig = JSON.parse(readFileSync(join(root, 'apps/web/tsconfig.json'), 'utf8')) as {
+      include?: string[];
+    };
+    expect(webTsconfig.include).toContain('e2e/**/*.ts');
+
+    const oxlintConfig = JSON.parse(readFileSync(join(root, '.oxlintrc.json'), 'utf8')) as {
+      ignorePatterns?: string[];
+    };
+    expect(oxlintConfig.ignorePatterns?.some((pattern) => pattern.includes('e2e'))).toBe(false);
+  });
+
+  it('runs ordinary unit tests and skips e2e files when Bun applies the e2e ignore glob', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'along-e2e-isolation-'));
+    try {
+      mkdirSync(join(dir, 'test'), { recursive: true });
+      mkdirSync(join(dir, 'e2e'), { recursive: true });
+      writeFileSync(
+        join(dir, 'test', 'ordinary.test.ts'),
+        `import { expect, it } from 'bun:test';\nit('runs ordinary unit test', () => { expect(1 + 1).toBe(2); });\n`,
+      );
+      writeFileSync(
+        join(dir, 'e2e', 'playwright-only.test.ts'),
+        `throw new Error('e2e test must never be loaded by unit discovery');\n`,
+      );
+      const result = spawnSync(
+        process.execPath,
+        ['test', '--path-ignore-patterns', '**/e2e/**', dir],
+        { cwd: root, encoding: 'utf8' },
+      );
+      expect(result.status).toBe(0);
+      expect(`${result.stdout}${result.stderr}`).toContain('runs ordinary unit test');
+      expect(`${result.stdout}${result.stderr}`).not.toContain('playwright-only.test.ts');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps apps/web/e2e/journeys.test.ts fail-closed without conditional describe.skip', () => {
+    const source = readFileSync(join(root, 'apps/web/e2e/journeys.test.ts'), 'utf8');
+    expect(source).not.toContain('describe.skip');
+    expect(source).not.toContain('it.skip');
+    for (const journey of REQUIRED_WEB_E2E_JOURNEYS) {
+      expect(source).toContain(`'${journey}'`);
+    }
+  });
+
+  it('verifies Web E2E JUnit reports strictly and blocks skipped, missing, duplicate, zero, or failed journeys', () => {
+    const renderJunit = (entries: Array<{ name: string; body?: string }>) =>
+      `<?xml version="1.0" encoding="UTF-8"?><testsuites tests="${entries.length}">${entries
+        .map((item) =>
+          item.body
+            ? `<testcase name="${item.name}">${item.body}</testcase>`
+            : `<testcase name="${item.name}" />`,
+        )
+        .join('')}</testsuites>`;
+
+    const complete = renderJunit(REQUIRED_WEB_E2E_JOURNEYS.map((name) => ({ name })));
+    expect(verifyWebE2eJunit(complete)).toEqual({
+      total: REQUIRED_WEB_E2E_JOURNEYS.length,
+      passed: REQUIRED_WEB_E2E_JOURNEYS.length,
+    });
+
+    const withOneSkipped = renderJunit(
+      REQUIRED_WEB_E2E_JOURNEYS.map((name, index) =>
+        index === 2 ? { name, body: '<skipped />' } : { name },
+      ),
+    );
+    expect(() => verifyWebE2eJunit(withOneSkipped)).toThrow('Web E2E journeys were skipped');
+
+    const withOneMissing = renderJunit(
+      REQUIRED_WEB_E2E_JOURNEYS.slice(0, -1).map((name) => ({ name })),
+    );
+    expect(() => verifyWebE2eJunit(withOneMissing)).toThrow('Missing required Web E2E journeys');
+
+    const withOneFailed = renderJunit(
+      REQUIRED_WEB_E2E_JOURNEYS.map((name, index) =>
+        index === 0 ? { name, body: '<failure message="boom" />' } : { name },
+      ),
+    );
+    expect(() => verifyWebE2eJunit(withOneFailed)).toThrow('Web E2E journeys failed');
+
+    const withDuplicate = renderJunit([
+      ...REQUIRED_WEB_E2E_JOURNEYS.map((name) => ({ name })),
+      { name: REQUIRED_WEB_E2E_JOURNEYS[0]! },
+    ]);
+    expect(() => verifyWebE2eJunit(withDuplicate)).toThrow('Duplicate required Web E2E journeys');
+
+    expect(() => verifyWebE2eJunit(renderJunit([]))).toThrow('recorded zero testcases');
+  });
+
+  it('shares a single cleanup promise across overlapping shutdown signals and preserves failures without skipping later steps', async () => {
+    const order: string[] = [];
+    const gate = Promise.withResolvers<void>();
+    const shutdown = createIdempotentShutdown([
+      {
+        name: 'delayed-web-stop',
+        run: async () => {
+          order.push('web-start');
+          await gate.promise;
+          order.push('web-done');
+        },
+      },
+      {
+        name: 'failing-api-stop',
+        run: async () => {
+          order.push('api-fail');
+          throw new Error('api stop timed out');
+        },
+      },
+      {
+        name: 'db-and-workspace-cleanup',
+        run: async () => {
+          order.push('db-cleaned');
+        },
+      },
+    ]);
+
+    let firstSettled = false;
+    let secondSettled = false;
+    const rawFirst = shutdown();
+    const rawSecond = shutdown();
+    expect(rawSecond).toBe(rawFirst);
+    const first = rawFirst.then(
+      () => {
+        firstSettled = true;
+        return null;
+      },
+      (error: unknown) => {
+        firstSettled = true;
+        return error;
+      },
+    );
+    const second = rawSecond.then(
+      () => {
+        secondSettled = true;
+        return null;
+      },
+      (error: unknown) => {
+        secondSettled = true;
+        return error;
+      },
+    );
+    await Bun.sleep(20);
+    // Overlapping second signal MUST NOT resolve early while step 1 is still pending.
+    expect(firstSettled).toBe(false);
+    expect(secondSettled).toBe(false);
+
+    gate.resolve();
+    const [firstError, secondError] = await Promise.all([first, second]);
+    expect(firstError).toBeInstanceOf(Error);
+    expect((firstError as Error).message).toBe('failing-api-stop: api stop timed out');
+    expect(secondError).toBe(firstError);
+    expect(order).toEqual(['web-start', 'web-done', 'api-fail', 'db-cleaned']);
+  });
+
+  it('waits for an in-flight startup init handle before cleanup and blocks subsequent startup steps', async () => {
+    const events: string[] = [];
+    const dbInitGate = Promise.withResolvers<void>();
+    let dbHandle: { close: () => Promise<void> } | undefined;
+
+    const lifecycle = createLifecycleCoordinator([
+      {
+        name: 'close-db',
+        run: async () => {
+          if (dbHandle) await dbHandle.close();
+          else events.push('db-handle-missing');
+        },
+      },
+    ]);
+
+    let signalAbortedDuringInit = false;
+    const initRun = lifecycle.runInitStep(async (signal) => {
+      events.push('db-creating');
+      signal.addEventListener('abort', () => {
+        signalAbortedDuringInit = true;
+      });
+      await dbInitGate.promise;
+      dbHandle = {
+        close: async () => {
+          events.push('db-dropped');
+        },
+      };
+      events.push('db-assigned');
+    });
+
+    // Trigger shutdown while createIntegrationDatabase-equivalent init is still running.
+    let shutdownDone = false;
+    const shutdownRun = lifecycle.shutdown().then(() => {
+      shutdownDone = true;
+    });
+    expect(lifecycle.signal.aborted).toBe(true);
+    expect(signalAbortedDuringInit).toBe(true);
+    await Bun.sleep(20);
+    expect(shutdownDone).toBe(false);
+    expect(events).toEqual(['db-creating']);
+
+    dbInitGate.resolve();
+    const initError = await initRun.then(
+      () => null,
+      (error: unknown) => error,
+    );
+    await shutdownRun;
+    expect(initError).toBeInstanceOf(StartupAbortedError);
+    expect(events).toEqual(['db-creating', 'db-assigned', 'db-dropped']);
+
+    // Subsequent startup steps must abort immediately without creating new resources.
+    let nextStepRan = false;
+    await expect(
+      lifecycle.runInitStep(async () => {
+        nextStepRan = true;
+      }),
+    ).rejects.toThrow(StartupAbortedError);
+    expect(nextStepRan).toBe(false);
+  });
+
+  it('enters resource cleanup cleanly when an in-flight startup operation fails after a bounded timeout during shutdown', async () => {
+    const events: string[] = [];
+    const lifecycle = createLifecycleCoordinator([
+      {
+        name: 'stop-api',
+        run: async () => {
+          events.push('api-stopped');
+        },
+      },
+      {
+        name: 'close-db',
+        run: async () => {
+          events.push('db-closed');
+        },
+      },
+    ]);
+
+    // Simulate a DB query that ignores AbortSignal directly and fails when PostgreSQL statement_timeout expires.
+    const slowDbStep = lifecycle.runInitStep(async () => {
+      events.push('db-query-start');
+      await Bun.sleep(40);
+      events.push('db-query-timed-out');
+      throw new Error('canceling statement due to statement timeout');
+    });
+
+    const shutdownRun = lifecycle.shutdown();
+    const stepError = await slowDbStep.then(
+      () => null,
+      (error: unknown) => error,
+    );
+    await shutdownRun;
+    expect(stepError).toBeInstanceOf(Error);
+    expect((stepError as Error).message).toContain('statement timeout');
+    expect(events).toEqual(['db-query-start', 'db-query-timed-out', 'api-stopped', 'db-closed']);
   });
 });

@@ -86,18 +86,19 @@ afterAll(async () => {
 });
 
 function cruise(
-  entry: string,
+  entry: string | readonly string[],
   reporter = 'err',
   cwd = target,
 ): Promise<{ code: number; output: string }> {
   if (closing) return Promise.reject(new Error('Boundary fixture is closing'));
+  const targetArgs = typeof entry === 'string' ? [entry] : [...entry];
   const args = [
     join(root, 'node_modules', 'dependency-cruiser', 'bin', 'dependency-cruiser.mjs'),
     '--config',
     join(root, '.dependency-cruiser.cjs'),
     '--output-type',
     reporter,
-    entry,
+    ...targetArgs,
   ];
   const slot = nextCruise++ % cruises.length;
   const result = cruises[slot]!.then(
@@ -468,6 +469,105 @@ describe.concurrent('D1 dependency boundaries (real depcruise)', () => {
         "export { value } from '@along/time-core';\n",
       );
       await expectRed(notificationPolicy, 'notifications-policy-purity', isolated);
+    } finally {
+      rmSync(isolated, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('rejects ordinary Web source or unit-test imports of apps/web/e2e or playwright-core under the Web-only depcruise lane', async () => {
+    const isolated = mkdtempSync(join(tmpdir(), 'along-web-e2e-boundary-'));
+    try {
+      // Provide an empty API features dir (read by .dependency-cruiser.cjs) and a clean Web tree
+      // without the shared fixture's intentional bad-* files so the full Web-only lane runs cleanly.
+      mkdirSync(join(isolated, 'apps/api/src/features'), { recursive: true });
+      mkdirSync(join(isolated, 'apps/web/src'), { recursive: true });
+      mkdirSync(join(isolated, 'apps/web/e2e'), { recursive: true });
+      mkdirSync(join(isolated, 'apps/web/browser-test'), { recursive: true });
+      mkdirSync(join(isolated, 'apps/web/test/helpers'), { recursive: true });
+      mkdirSync(join(isolated, 'apps/web/node_modules'), { recursive: true });
+      writeFileSync(
+        join(isolated, 'apps/web/tsconfig.json'),
+        JSON.stringify({ compilerOptions: { strict: true, moduleResolution: 'bundler' } }),
+      );
+      symlinkSync(join(target, 'node_modules'), join(isolated, 'node_modules'), 'junction');
+      symlinkSync(
+        join(root, 'apps', 'web', 'node_modules', 'playwright-core'),
+        join(isolated, 'apps', 'web', 'node_modules', 'playwright-core'),
+        'junction',
+      );
+
+      // Green fixture: shared helper has zero e2e/playwright imports; e2e and browser-test may import playwright-core.
+      writeFileSync(
+        join(isolated, 'apps/web/test/helpers/child-process-lifecycle.ts'),
+        'export const stopChildProcess = () => Promise.resolve();\n',
+      );
+      writeFileSync(
+        join(isolated, 'apps/web/e2e/harness.ts'),
+        "import { chromium } from 'playwright-core';\nimport { stopChildProcess } from '../test/helpers/child-process-lifecycle';\nexport const start = () => ({ chromium, stopChildProcess });\n",
+      );
+      writeFileSync(
+        join(isolated, 'apps/web/browser-test/nav.test.ts'),
+        "import { chromium } from 'playwright-core';\nexport const run = () => chromium;\n",
+      );
+      writeFileSync(
+        join(isolated, 'apps/web/test/good-lifecycle.test.ts'),
+        "import { stopChildProcess } from './helpers/child-process-lifecycle';\nexport const ok = () => stopChildProcess();\n",
+      );
+
+      const webLaneArgs = ['--focus', 'apps/web/', 'apps/web'] as const;
+      const green = await cruise(webLaneArgs, 'json', isolated);
+      expect(green.code, green.output).toBe(0);
+      expect(JSON.parse(green.output).summary.violations).toEqual([]);
+
+      const expectWebLaneRed = async (expectedFrom: string, expectedToFragment: string) => {
+        const errRun = await cruise(webLaneArgs, 'err', isolated);
+        expect(errRun.code, errRun.output).toBeGreaterThan(0);
+        expect(errRun.output).toContain('web-non-e2e-no-e2e-or-playwright');
+
+        const jsonRun = await cruise(webLaneArgs, 'json', isolated);
+        const violations = JSON.parse(jsonRun.output).summary.violations as Array<{
+          rule: { name: string };
+          from: string;
+          to: string;
+        }>;
+        expect(
+          violations.some(
+            (v) =>
+              v.rule.name === 'web-non-e2e-no-e2e-or-playwright' &&
+              v.from === expectedFrom &&
+              v.to.includes(expectedToFragment),
+          ),
+        ).toBe(true);
+      };
+
+      // Red fixture 1: ordinary Web unit test importing apps/web/e2e/harness.
+      const badUnitE2e = join(isolated, 'apps/web/test/bad-e2e-import.test.ts');
+      writeFileSync(
+        badUnitE2e,
+        "import { start } from '../e2e/harness';\nexport const leak = () => start();\n",
+      );
+      await expectWebLaneRed('apps/web/test/bad-e2e-import.test.ts', 'apps/web/e2e/harness.ts');
+      rmSync(badUnitE2e);
+
+      // Red fixture 2: ordinary Web unit test importing playwright-core directly.
+      const badUnitPlaywright = join(isolated, 'apps/web/test/bad-playwright-import.test.ts');
+      writeFileSync(
+        badUnitPlaywright,
+        "import { chromium } from 'playwright-core';\nexport const leak = () => chromium;\n",
+      );
+      await expectWebLaneRed(
+        'apps/web/test/bad-playwright-import.test.ts',
+        'node_modules/playwright-core',
+      );
+      rmSync(badUnitPlaywright);
+
+      // Red fixture 3: Web runtime source importing apps/web/e2e/harness.
+      const badSrcE2e = join(isolated, 'apps/web/src/bad-e2e-import.ts');
+      writeFileSync(
+        badSrcE2e,
+        "import { start } from '../e2e/harness';\nexport const leak = () => start();\n",
+      );
+      await expectWebLaneRed('apps/web/src/bad-e2e-import.ts', 'apps/web/e2e/harness.ts');
     } finally {
       rmSync(isolated, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     }

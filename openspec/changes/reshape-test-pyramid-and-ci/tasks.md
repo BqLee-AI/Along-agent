@@ -21,13 +21,13 @@
 
 ## 4. 批次 T4：建立少量高价值真实 Web Playwright E2E（封顶测试金字塔）
 
-- [ ] 4.1 搭建 `apps/web/e2e/` Playwright 真实浏览器 E2E 基础设施与 5–6 条核心端到端旅程（对抗真实 Next.js + API + PG16 + 本地受控模型服务），并同步更新 `scripts/test-unit.mjs`、`scripts/ci/checks.mjs` 与发现测试，确保根 `test:unit`、无 `dist/` verify 与 Web 分域单测均不收集 `apps/web/e2e/`（不扩大 lint/typecheck/depcruise 忽略范围，普通 Web 单测完整发现）：
+- [x] 4.1 搭建 `apps/web/e2e/` Playwright 真实浏览器 E2E 基础设施与 5–6 条核心端到端旅程（对抗真实 Next.js + API + PG16 + 本地受控模型服务），并同步更新 `scripts/test-unit.mjs`、`scripts/ci/checks.mjs` 与发现测试，确保根 `test:unit`、无 `dist/` verify 与 Web 分域单测均不收集 `apps/web/e2e/`（不扩大 lint/typecheck/depcruise 忽略范围，普通 Web 单测完整发现）：
   - 旅程 1：正式登录、Session Cookie/CSRF 保护与受保护页 401 重登只读恢复；
   - 旅程 2：新对话发送消息、真实 SSE 流式增量呈现与刷新页面只读恢复；
   - 旅程 3：明确提醒直接创建、任务列表/详情核对与显式取消；
   - 旅程 4：受管资料编辑与独立文档审批页（完整冻结预览、授权并继续 / 明确拒绝）；
   - 旅程 5：在途 Run 显式停止及跨工作区标签切换不中断当前对话连接边界。
-- [ ] 4.2 接入 CI 独立 `web-e2e` 作业：在 `.github/workflows/ci.yml` 与 `scripts/ci/select-scope.mjs` 新增按确定触发矩阵执行的 `web-e2e` 作业（覆盖 `apps/web/{src,e2e,package.json,vendor}`、E2E 配置/锁文件、共享契约、`infra/migrations` 及核心 API 入口；纯文档/普通 Web 单测/`browser-runner` 变更不触发；混合修改取并集；完整范围/未知路径强制执行；初期不参与祖先复用），并由 `integration` 严格核对预期状态（选中须 `success`、未选中须 `skipped`，缺字段/意外跳过/失败/取消均阻塞）；同步补齐 `select-scope.mjs` 触发与失败阻塞测试。
+- [x] 4.2 接入 CI 独立 `web-e2e` 作业：在 `.github/workflows/ci.yml` 与 `scripts/ci/select-scope.mjs` 新增按确定触发矩阵执行的 `web-e2e` 作业（覆盖 `apps/web/{src,e2e,package.json,vendor}`、E2E 配置/锁文件、共享契约、`infra/migrations` 及核心 API 入口；纯文档/普通 Web 单测/`browser-runner` 变更不触发；混合修改取并集；完整范围/未知路径强制执行；初期不参与祖先复用），并由 `integration` 严格核对预期状态（选中须 `success`、未选中须 `skipped`，缺字段/意外跳过/失败/取消均阻塞）；同步补齐 `select-scope.mjs` 触发与失败阻塞测试。
 
 ## 5. 验证、量化统计与归档
 
