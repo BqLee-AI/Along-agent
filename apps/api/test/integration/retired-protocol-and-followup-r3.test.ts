@@ -228,8 +228,8 @@ maybe('L1-B retired protocol isolation, SSE v2 pagination, and followup R3 freez
       ]);
       if (options.readOnlyBot) {
         await client.query(
-          `INSERT INTO legacy_history_bots(bot_id)
-           SELECT bot_id FROM conversations WHERE id=$1`,
+          `INSERT INTO legacy_history_bots(owner_id, bot_id)
+           SELECT owner_id, bot_id FROM conversations WHERE id=$1`,
           [conversationId],
         );
       }
@@ -731,7 +731,7 @@ maybe('L1-B retired protocol isolation, SSE v2 pagination, and followup R3 freez
         allowlist: [],
         frozenContext: {
           execution_profile: 'compact-memory/1',
-          execution_lifecycle: 'server-owned',
+          execution_lifecycle: 'request-bound',
           authorization_revision: 'delegation/1',
         },
         inputMessageId: compactInputId,

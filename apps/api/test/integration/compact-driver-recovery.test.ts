@@ -55,6 +55,7 @@ import {
           JSON.stringify({
             execution_profile: 'compact-memory/1',
             execution_lifecycle: 'server-owned',
+            authorization_revision: 'delegation/1',
           }),
         ],
       );

@@ -66,7 +66,12 @@ export {
   assertToolRunInterruptionBinding,
 } from './run/tool-binding.js';
 export { CANCEL_INTENT, requirePool } from './run/run-input.js';
-export { appendEvent, commitRetiredCancellation, commitTerminalFacts } from './run/run-state.js';
+export {
+  appendEvent,
+  commitRetiredCancellation,
+  commitRetiredTerminal,
+  commitTerminalFacts,
+} from './run/run-state.js';
 export type { TerminalFactOptions } from './run/run-state.js';
 export { requireHistoryRun } from './history/history-repository.js';
 export { writeAuthorizedEvent } from './run/stream-authorization.js';

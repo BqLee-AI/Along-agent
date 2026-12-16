@@ -7,6 +7,7 @@ import { ApplicationError, stateConflict } from '../../../platform/errors.js';
 import type { ContinueCompact, ConversationDeps, RunContext } from '../contracts.js';
 import { executeAttempt } from '../../runtime/execute.js';
 import {
+  commitRetiredTerminal,
   latestAttemptId,
   lockRun,
   failCompact,
@@ -53,17 +54,28 @@ async function interruptPausedCompact(
     operation.candidate_status === 'pending'
   )
     await failCompactCandidates(client, binding, operation.summary_id, code);
-  await commitTerminal(
-    client,
-    context,
-    'failed',
-    {
-      conversation_id: context.conversationId,
-      run_id: context.runId,
-      error: { code, message: '服务端 compact 执行中断。', http_status: 503 },
-    },
-    { preserveAttemptStatus: true },
-  );
+  const failedPayload = {
+    conversation_id: context.conversationId,
+    run_id: context.runId,
+    error: { code, message: '服务端 compact 执行中断。', http_status: 503 },
+  };
+  const runAuth = (
+    await client.query<{ active: boolean }>(
+      `SELECT (frozen_context->>'authorization_revision' = 'delegation/1'
+               OR COALESCE((frozen_context->>'compactControl')::boolean, false)) AS active
+         FROM agent_runs WHERE id=$1 AND owner_id=$2`,
+      [context.runId, context.ownerId],
+    )
+  ).rows[0]?.active;
+  if (runAuth) {
+    await commitTerminal(client, context, 'failed', failedPayload, {
+      preserveAttemptStatus: true,
+    });
+  } else {
+    await commitRetiredTerminal(client, context, 'failed', failedPayload, {
+      preserveAttemptStatus: true,
+    });
+  }
 }
 
 export const ORPHAN_SCAN_INTERVAL_MS = 5_000;
@@ -408,21 +420,27 @@ export class RunDriver {
                 [attemptId],
               );
               await owner.assert(client, row.id);
-              await commitTerminal(
-                client,
-                binding,
-                'failed',
-                {
-                  conversation_id: row.conversation_id,
-                  run_id: row.id,
-                  error: {
-                    code: 'HARNESS_UNAVAILABLE',
-                    message: '服务端执行中断。',
-                    http_status: 503,
-                  },
+              const failedPayload = {
+                conversation_id: row.conversation_id,
+                run_id: row.id,
+                error: {
+                  code: 'HARNESS_UNAVAILABLE',
+                  message: '服务端执行中断。',
+                  http_status: 503,
                 },
-                { preserveAttemptStatus: true },
-              );
+              };
+              const isActiveV2Run =
+                locked.run.frozen_context?.authorization_revision === 'delegation/1' ||
+                locked.run.frozen_context?.compactControl === true;
+              if (isActiveV2Run) {
+                await commitTerminal(client, binding, 'failed', failedPayload, {
+                  preserveAttemptStatus: true,
+                });
+              } else {
+                await commitRetiredTerminal(client, binding, 'failed', failedPayload, {
+                  preserveAttemptStatus: true,
+                });
+              }
             });
           } catch {
             // Another control operation may have won. Retry the bounded scan later.

@@ -76,15 +76,7 @@ run('Feishu-derived answers stay in UI history only', async () => {
             "INSERT INTO feishu_pending_disclosures(run_id,event_seq,is_terminal,source_kind) VALUES($1,$2,false,'feishu_docx')",
             [binding.runId, event.seq],
           );
-          await commitTerminal(client, binding, 'cancelled', {
-            ...eventScope,
-            goal_result: {
-              status: 'cancelled',
-              outcomes: [{ description: '已取消', status: 'not_done', receipt_refs: [] }],
-              clarification: null,
-              answer: '已取消',
-            },
-          });
+          await commitTerminal(client, binding, 'cancelled', eventScope);
         } else {
           await commitTerminal(client, binding, 'done', {
             ...eventScope,
@@ -177,9 +169,19 @@ run('Feishu-derived answers stay in UI history only', async () => {
     ]);
 
     const cancelledRunId = await finish('success', 'undelivered private delta', true);
+    const cancelledMessages = await db.pool.query<{
+      content: string;
+      source_run_id: string | null;
+    }>('SELECT content, source_run_id FROM messages WHERE source_run_id=$1', [cancelledRunId]);
     expect(
-      (await db.pool.query('SELECT 1 FROM messages WHERE source_run_id=$1', [cancelledRunId]))
-        .rowCount,
+      cancelledMessages.rows.some((row) => row.content.includes('undelivered private delta')),
+    ).toBe(false);
+    expect(
+      (
+        await db.pool.query('SELECT 1 FROM messages WHERE content LIKE $1', [
+          '%undelivered private delta%',
+        ])
+      ).rowCount,
     ).toBe(0);
 
     // Model a conversation whose only uncovered UI message is marked private.

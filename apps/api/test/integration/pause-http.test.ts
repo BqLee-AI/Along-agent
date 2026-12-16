@@ -947,7 +947,8 @@ maybe('user pause and continue over HTTP', () => {
       await expect(
         session.operations.pauseProbe({ auto_compact: false as unknown as true }),
       ).rejects.toMatchObject({
-        errorCode: 'STATE_CONFLICT',
+        errorCode: 'VALIDATION_ERROR',
+        message: 'pause probe auto_compact must be true when set',
       });
       // Rejected auto_compact probe must not grant a safe-point permit.
       await expect(

@@ -78,6 +78,7 @@ import {
           JSON.stringify({
             execution_profile: 'compact-memory/1',
             execution_lifecycle: 'request-bound',
+            authorization_revision: 'delegation/1',
           }),
         ],
       );
