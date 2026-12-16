@@ -388,7 +388,9 @@ async function main(): Promise<void> {
 
         let aborted = false;
         let activeGate: GateState | undefined;
-        request.on('close', () => {
+        // Observe client disconnect on the open SSE response socket (request 'close'
+        // fires as soon as the POST body is consumed, before streaming begins).
+        response.on('close', () => {
           if (!response.writableEnded) {
             aborted = true;
             if (activeGate) {

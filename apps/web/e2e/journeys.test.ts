@@ -379,9 +379,18 @@ describe('Web Playwright critical user journeys', () => {
         expect(await changePres.nth(1).textContent()).toBe(APPROVED_MEMO);
         expect(await approvalBody.locator('#target pre').textContent()).toBe(APPROVED_MEMO);
         const frozenBody = (await approvalBody.locator('#frozen pre').textContent()) ?? '';
-        expect(frozenBody).toContain('memo.txt');
-        expect(frozenBody).toContain(BASELINE_MEMO);
-        expect(frozenBody).toContain(APPROVED_MEMO);
+        const parsedFrozen = JSON.parse(frozenBody) as {
+          presentation_version?: string;
+          workspace_id?: string;
+          relative_path?: string;
+          before?: string;
+          after?: string;
+        };
+        expect(parsedFrozen.presentation_version).toBe('document_replace.v1');
+        expect(parsedFrozen.workspace_id).toBe(harness.info.workspaceId);
+        expect(parsedFrozen.relative_path).toBe('memo.txt');
+        expect(parsedFrozen.before).toBe(BASELINE_MEMO);
+        expect(parsedFrozen.after).toBe(APPROVED_MEMO);
 
         await approvalBody
           .getByRole('button', { name: '批准此版本（仅授权）', exact: true })
@@ -470,8 +479,18 @@ describe('Web Playwright critical user journeys', () => {
         expect(await rejectChangePres.nth(1).textContent()).toBe(REJECTED_MEMO);
         expect(await rejectBody.locator('#target pre').textContent()).toBe(REJECTED_MEMO);
         const rejectFrozenBody = (await rejectBody.locator('#frozen pre').textContent()) ?? '';
-        expect(rejectFrozenBody).toContain('memo.txt');
-        expect(rejectFrozenBody).toContain(REJECTED_MEMO);
+        const parsedRejectFrozen = JSON.parse(rejectFrozenBody) as {
+          presentation_version?: string;
+          workspace_id?: string;
+          relative_path?: string;
+          before?: string;
+          after?: string;
+        };
+        expect(parsedRejectFrozen.presentation_version).toBe('document_replace.v1');
+        expect(parsedRejectFrozen.workspace_id).toBe(harness.info.workspaceId);
+        expect(parsedRejectFrozen.relative_path).toBe('memo.txt');
+        expect(parsedRejectFrozen.before).toBe(BASELINE_MEMO);
+        expect(parsedRejectFrozen.after).toBe(REJECTED_MEMO);
 
         await rejectBody.getByRole('button', { name: '拒绝本次修改', exact: true }).click();
         await rejectBody.getByRole('status').filter({ hasText: '已拒绝' }).first().waitFor();
