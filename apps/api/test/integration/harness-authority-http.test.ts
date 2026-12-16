@@ -66,7 +66,7 @@ maybe('harness authority signed HTTP boundary', () => {
   }
 
   it('missing native services fails before SSE and writes no Run, message, invocation, or approval', async () => {
-    const { headers, conversationId } = await actor();
+    const { session, headers, conversationId } = await actor();
     const response = await post(
       '/api/v1/conversations/messages',
       {
@@ -246,7 +246,7 @@ maybe('harness authority signed HTTP boundary', () => {
   });
 
   it('owner GET and CSRF cancel are durable and idempotent without executing a model or native process', async () => {
-    const { headers, conversationId } = await actor();
+    const { session, headers, conversationId } = await actor();
     const foreign = await actor();
     let models = 0;
     const started = await startConversationRun(
@@ -317,7 +317,7 @@ maybe('harness authority signed HTTP boundary', () => {
   });
 
   it('cancel reason bounds reject before writes and preserve the longest accepted reason once', async () => {
-    const { headers, conversationId } = await actor();
+    const { session, headers, conversationId } = await actor();
     const started = await startConversationRun(
       controlledModelDeps({
         pool: database.pool,
