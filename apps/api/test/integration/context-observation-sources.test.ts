@@ -69,7 +69,10 @@ maybe('immutable accepted context sources', () => {
       allowlist: ['workspace_read', 'workspace_grep', 'workspace_list', 'read_run_observation'],
     };
     async function accept(toolId: string, result: ToolPayload) {
-      const args = { path: 'memo.txt' };
+      const args =
+        toolId === 'workspace_grep'
+          ? { workspace_id: 'context-source', path: 'memo.txt', literal: 'needle' }
+          : { workspace_id: 'context-source', path: 'memo.txt' };
       const input = {
         ...(await reserveToolInvocation(database.pool, ctx, {
           callKey: randomUUID(),

@@ -405,6 +405,9 @@ run(
                 return undefined;
               });
               expect(nextStep).toMatchObject({ type: type === 'answer' ? 'delta' : 'complete' });
+              if (type === 'finish_goal') {
+                expect(await session.operations.pauseProbe({})).toEqual({ pending: false });
+              }
               if (afterCommit === true) {
                 const transaction = ownership.transaction.bind(ownership);
                 ownership.transaction = async (action) => {

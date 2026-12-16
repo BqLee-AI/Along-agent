@@ -25,17 +25,36 @@ maybe('agent event inbox admission', () => {
     await database?.close();
   });
 
+  function admissionDeps(pool: IntegrationDatabase['pool']) {
+    return controlledModelDeps({
+      pool,
+      timeContext,
+      harness: {
+        maxIterations: 8,
+        maxTokens: 8000,
+        contextPolicy: createContextPolicy({ completionCap: 512, model: 'inbox-fixture' }),
+        // oxlint-disable-next-line require-yield -- Admission-only test never executes the model.
+        model: async function* () {
+          throw new Error('admission test must not execute model');
+        },
+      },
+    });
+  }
+
   it('durably deduplicates chat across independent PG sessions and rejects key reuse with other data', async () => {
     const { pool } = database;
     const other = database.connect();
     try {
       const { userId } = await seedAdmittedSession(pool);
+      await configureTestModel(pool, userId, 'inbox-fixture');
       const conversationId = await createFixtureConversation(pool, userId);
       const key = randomUUID();
       const body = { conversation_id: conversationId, raw_text: '你好' };
+      const depsPool = admissionDeps(pool);
+      const depsOther = admissionDeps(other);
       const results = await Promise.all([
-        startConversationRun({ pool, timeContext }, userId, randomUUID(), body, key),
-        startConversationRun({ pool: other, timeContext }, userId, randomUUID(), body, key),
+        startConversationRun(depsPool, userId, randomUUID(), body, key),
+        startConversationRun(depsOther, userId, randomUUID(), body, key),
       ]);
       const fresh = results.find((item) => item.context);
       const replay = results.find((item) => !item.context);
@@ -61,15 +80,13 @@ maybe('agent event inbox admission', () => {
       ]);
 
       if (!fresh?.context) throw new Error('chat did not start');
-      expect(
-        await startConversationRun({ pool, timeContext }, userId, randomUUID(), body, key),
-      ).toMatchObject({
+      expect(await startConversationRun(depsPool, userId, randomUUID(), body, key)).toMatchObject({
         runId: fresh?.runId,
         context: null,
       });
       await expect(
         startConversationRun(
-          { pool, timeContext },
+          depsPool,
           userId,
           randomUUID(),
           { ...body, raw_text: '其他正文' },
@@ -86,7 +103,7 @@ maybe('agent event inbox admission', () => {
       );
       const nextConversation = await createFixtureConversation(pool, userId);
       const next = await startConversationRun(
-        { pool, timeContext },
+        depsPool,
         userId,
         randomUUID(),
         { conversation_id: nextConversation, raw_text: '新正文' },
@@ -170,6 +187,7 @@ maybe('agent event inbox admission', () => {
   it('rolls back the user input, Run and attempt when handoff cannot commit', async () => {
     const { pool } = database;
     const { userId } = await seedAdmittedSession(pool);
+    await configureTestModel(pool, userId, 'inbox-fixture');
     const conversationId = await createFixtureConversation(pool, userId);
     await pool.query(`
       CREATE FUNCTION fail_test_inbox_handoff() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -180,7 +198,7 @@ maybe('agent event inbox admission', () => {
       CREATE TRIGGER fail_test_inbox_handoff BEFORE UPDATE OF run_id ON agent_event_inbox
       FOR EACH ROW EXECUTE FUNCTION fail_test_inbox_handoff();
     `);
-    const deps = { pool, timeContext };
+    const deps = admissionDeps(pool);
     const body = { conversation_id: conversationId, raw_text: '原始输入' };
     await expect(
       startConversationRun(deps, userId, randomUUID(), body, 'same-key'),

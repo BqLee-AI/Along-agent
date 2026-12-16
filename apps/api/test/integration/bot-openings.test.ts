@@ -9,9 +9,12 @@ import {
 } from '../../src/features/bots/opening.js';
 import {
   conversationMemorySources,
+  createContextPolicy,
   listHarnessMessageRefs,
   readHarnessMessages,
 } from '../../src/features/conversations/public.js';
+import type { HarnessServices } from '../../src/agent/execution/contracts.js';
+import { configureTestModel } from '../helpers/model-selection.js';
 import { createMemoryService } from '../../src/features/memory/public.js';
 import {
   addModel,
@@ -50,9 +53,46 @@ const memoryFields = {
 (databaseUrl ? describe : describe.skip)('durable Bot opening over HTTP', () => {
   let db: IntegrationDatabase;
   let app: ReturnType<typeof createApp>;
+  function openingHarness(model = 'opening-test'): HarnessServices {
+    return {
+      maxIterations: 4,
+      maxTokens: 4096,
+      contextPolicy: createContextPolicy({ completionCap: 512, model }),
+      model: async function* () {
+        yield { type: 'delta', delta: '已收到。' };
+        yield {
+          type: 'complete',
+          reply: {
+            message: {
+              content: '已收到。',
+              tool_calls: [
+                {
+                  id: randomUUID(),
+                  type: 'function',
+                  function: {
+                    name: 'finish_goal',
+                    arguments: JSON.stringify({
+                      status: 'completed',
+                      outcomes: [{ description: '完成回复', status: 'achieved', receipt_refs: [] }],
+                      clarification: null,
+                      answer: '已收到。',
+                    }),
+                  },
+                },
+              ],
+            },
+            usage: { total_tokens: 10 },
+          },
+        };
+      },
+    };
+  }
+
   beforeAll(async () => {
     db = await createIntegrationDatabase();
-    app = createApp(httpTestDeps({ pool: db.pool, tzdbVersion: 'fixture-v1' }));
+    app = createApp(
+      httpTestDeps({ pool: db.pool, tzdbVersion: 'fixture-v1', harness: openingHarness() }),
+    );
   });
   afterAll(async () => {
     await db?.close();
@@ -167,6 +207,7 @@ const memoryFields = {
 
   test('preserves immediate user input after the opening even while a worker races admission', async () => {
     const owner = await seedAdmittedSession(db.pool);
+    await configureTestModel(db.pool, owner.userId, 'opening-test');
     const { opening_conversation_id: conversationId } = await create(owner, {
       ...config,
       role: '',
@@ -181,7 +222,7 @@ const memoryFields = {
       processBotOpenings(db.pool),
     ]);
     expect(sent.status).toBe(200);
-    expect(await sent.text()).toContain('approval_required');
+    expect(await sent.text()).toContain('thread.completed');
     const messages = await archive(owner, conversationId);
     expect(messages[0]?.role).toBe('assistant');
     expect(messages[0]?.content).toContain('食材');
@@ -293,6 +334,7 @@ const memoryFields = {
       httpTestDeps({
         pool: db.pool,
         tzdbVersion: 'fixture-v1',
+        harness: openingHarness(),
         modelTransport: factory,
       }),
     );
@@ -478,10 +520,12 @@ const memoryFields = {
         ...refs,
       ],
     };
+    await configureTestModel(db.pool, owner.userId, 'opening-test');
     const server = createApp(
       httpTestDeps({
         pool: db.pool,
         tzdbVersion: 'fixture-v1',
+        harness: openingHarness(),
         officeLearning: office,
       }),
     );

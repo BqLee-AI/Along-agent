@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { requestHashOf } from '../../src/agent/run/admission/request-hash.js';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -55,13 +56,12 @@ const proposalReply = z.object({
 });
 
 function harnessRequestHash(conversationId: string, text: string): string {
-  return createHash('sha256')
-    .update('delegation/1\0')
-    .update(
-      JSON.stringify([conversationId, text, null, 'none', [], null, null, null, null, null, null]),
-      'utf8',
-    )
-    .digest('hex');
+  return requestHashOf({
+    conversationId,
+    text,
+    timezone: null,
+    fold: 'none',
+  });
 }
 
 maybe('harness trusted pre-model answer boundary and legacy routing checkpoints', () => {

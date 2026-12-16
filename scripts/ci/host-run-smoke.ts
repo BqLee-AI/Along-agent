@@ -481,7 +481,7 @@ try {
     [autoIds.run_id],
   );
   assert.deepEqual(autoOperations.rows, [
-    { purpose: 'auto_compact', state: 'consumed', status: 'published', usage_recorded: true },
+    { purpose: 'automatic_compact', state: 'consumed', status: 'published', usage_recorded: true },
   ]);
   assert.equal(modelCalls.compact, 3);
   assert.equal(modelCalls.pause, 2);

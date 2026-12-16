@@ -224,29 +224,33 @@ maybe('harness frozen admission context', () => {
         started.runId,
       ])
     ).rows[0];
-    expect(run.frozen_context.messageRefs).toEqual([
-      ...predecessors.slice(-63),
-      run.input_message_id,
-    ]);
+    expect(run.frozen_context.execution_profile).toBe('compact-memory/1');
+    const frozenR3 = (
+      await pool.query<{
+        context: { manifest: { message_ids: string[] }; input: { content: string } };
+      }>('SELECT context FROM r3_context_freezes WHERE run_id=$1', [started.runId])
+    ).rows[0]?.context;
+    expect(frozenR3?.manifest.message_ids).toEqual(predecessors);
+    expect(frozenR3?.input.content).toBe(input);
     expect(started.context?.inputText).toBe(input);
     expect(
       (await pool.query('SELECT content FROM messages WHERE id=$1', [run.input_message_id])).rows[0]
         ?.content,
     ).toBe(input);
     expect(await readRunContextPolicy(pool, ownerId, started.runId)).toEqual(policy);
-    expect(started.context?.messageRefs).toEqual(run.frozen_context.messageRefs);
-    const binding = { ownerId, conversationId, userMessageId: run.input_message_id };
-    const visible = await readHarnessMessages(pool, binding, run.frozen_context.messageRefs);
     const laterId = randomUUID();
     await pool.query(
       `INSERT INTO messages(id,owner_id,conversation_id,role,content) VALUES($1,$2,$3,'assistant','must not enter frozen input')`,
       [laterId, ownerId, conversationId],
     );
-    expect(await readHarnessMessages(pool, binding, run.frozen_context.messageRefs)).toEqual(
-      visible,
-    );
-    expect(visible.at(-1)?.content).toBe(input);
-    expect(visible.map((message) => message.message_id)).not.toContain(laterId);
+    const rereadR3 = (
+      await pool.query<{ context: { manifest: { message_ids: string[] } } }>(
+        'SELECT context FROM r3_context_freezes WHERE run_id=$1',
+        [started.runId],
+      )
+    ).rows[0]?.context;
+    expect(rereadR3?.manifest.message_ids).toEqual(predecessors);
+    expect(rereadR3?.manifest.message_ids).not.toContain(laterId);
   });
 
   it('keeps deployment changes and same inbound replay from replacing the accepted policy', async () => {
@@ -332,23 +336,24 @@ maybe('harness frozen admission context', () => {
         ])
       ).rows[0].n,
     ).toBe(1);
-    const business = await startConversationRun(
-      dependencies(pool),
-      binding.ownerId,
-      randomUUID(),
-      {
-        conversation_id: await createFixtureConversation(pool, binding.ownerId),
-        raw_text: 'business chat',
-      },
-      randomUUID(),
-    );
-    expect(await readRunContextPolicy(pool, binding.ownerId, business.runId)).toBeNull();
+    await expect(
+      startConversationRun(
+        dependencies(pool),
+        binding.ownerId,
+        randomUUID(),
+        {
+          conversation_id: await createFixtureConversation(pool, binding.ownerId),
+          raw_text: 'business chat',
+          execution: 'business' as never,
+        },
+        randomUUID(),
+      ),
+    ).rejects.toThrow();
     expect(
       (
-        await pool.query(
-          'SELECT count(*)::int n FROM run_context_policies WHERE run_id=ANY($1::uuid[])',
-          [[binding.runId, business.runId]],
-        )
+        await pool.query('SELECT count(*)::int n FROM run_context_policies WHERE run_id=$1', [
+          binding.runId,
+        ])
       ).rows[0].n,
     ).toBe(0);
   });

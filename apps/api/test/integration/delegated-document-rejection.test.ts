@@ -6,11 +6,9 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
-import {
-  HARNESS_CONTEXT_PROTOCOL_VERSION,
-  DocumentApprovalReceiptSchema,
-  type HarnessObservation,
-} from '@along/contracts';
+import { HARNESS_CONTEXT_PROTOCOL_VERSION, DocumentApprovalReceiptSchema } from '@along/contracts';
+import { withTransaction } from '../../src/db/transaction.js';
+import { readRunContextSource } from '../../src/agent/tools/invocations/context-query.js';
 import { rejectDocumentApproval } from '../../src/agent/run/approvals/document-decision.js';
 import { resumeConversationRun } from '../../src/agent/run/run-actions.js';
 import { createHarnessSession } from '../../src/agent/runtime/session.js';
@@ -158,13 +156,8 @@ maybe('delegated document rejection', () => {
       .parse(invoked);
     const receipt = outcome.result.approval;
     const readObs = async (invocationId: string) => {
-      let obs!: HarnessObservation;
-      await session.operations.readContextSource(
-        { invocation_id: invocationId, view: 'full' },
-        (reply) => {
-          obs = reply;
-          return undefined;
-        },
+      const obs = await withTransaction(pool, (client) =>
+        readRunContextSource(client, context, invocationId, 'full'),
       );
       return { entries: [], observation: obs, seen: true, projected: false };
     };
@@ -179,7 +172,7 @@ maybe('delegated document rejection', () => {
         context: r3Context,
         tool_refs: [read.invocation_id, proposed.invocation_id],
         next_call_no: 3,
-        usage: { iterations: 0, tokens: null },
+        usage: { iterations: 0, tokens: 0 },
         waiting: { invocation_id: proposed.invocation_id, approval_id: receipt.approval_id },
         native_state: {
           protected_messages: [],

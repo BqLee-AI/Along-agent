@@ -131,7 +131,7 @@ maybe('Run ownership PostgreSQL session', () => {
          budget_max_iterations,budget_max_tokens,frozen_context)
        SELECT $2,owner_id,conversation_id,agent_revision,mode,
          budget_max_iterations,budget_max_tokens,
-         jsonb_build_object('execution_lifecycle','server-owned')
+         jsonb_build_object('execution_lifecycle','server-owned','authorization_revision','delegation/1')
        FROM agent_runs WHERE id=$1`,
       [original.runId, runId],
     );
@@ -301,7 +301,7 @@ maybe('Run ownership PostgreSQL session', () => {
          budget_max_iterations,budget_max_tokens,frozen_context)
        SELECT $2,owner_id,conversation_id,agent_revision,mode,
          budget_max_iterations,budget_max_tokens,
-         jsonb_build_object('execution_lifecycle','server-owned')
+         jsonb_build_object('execution_lifecycle','server-owned','authorization_revision','delegation/1')
        FROM agent_runs WHERE id=$1`,
       [original.runId, runId],
     );
@@ -400,7 +400,7 @@ maybe('Run ownership PostgreSQL session', () => {
          budget_max_iterations,budget_max_tokens,frozen_context)
        SELECT $2,owner_id,conversation_id,agent_revision,mode,
          budget_max_iterations,budget_max_tokens,
-         jsonb_build_object('execution_lifecycle','server-owned')
+         jsonb_build_object('execution_lifecycle','server-owned','authorization_revision','delegation/1')
        FROM agent_runs WHERE id=$1`,
       [original.runId, runId],
     );
@@ -516,7 +516,7 @@ maybe('Run ownership PostgreSQL session', () => {
          budget_max_iterations,budget_max_tokens,frozen_context)
        SELECT $2,owner_id,conversation_id,agent_revision,mode,
          budget_max_iterations,budget_max_tokens,
-         jsonb_build_object('execution_lifecycle','server-owned')
+         jsonb_build_object('execution_lifecycle','server-owned','authorization_revision','delegation/1')
        FROM agent_runs WHERE id=$1`,
       [original.runId, runId],
     );

@@ -153,7 +153,7 @@ function makeV4Snapshot(
     context: ctx,
     tool_refs: [],
     next_call_no: 1,
-    usage: { iterations: 0, tokens: null },
+    usage: { iterations: 0, tokens: 0 },
     waiting: null,
     native_state: {
       protected_messages: [],
@@ -484,7 +484,10 @@ maybe('harness durable authority against PostgreSQL', () => {
       { invocationId: read.invocation_id, toolId: 'workspace_read', args: readArgs },
       async () => ({
         status: 'ok',
-        result: await readWorkspaceFile(actor.userId, grant, 'brief.txt'),
+        result: {
+          ...(await readWorkspaceFile(actor.userId, grant, 'brief.txt')),
+          workspace_id: grant.workspace_id,
+        },
       }),
     );
     const proposeArgs = {
@@ -501,7 +504,7 @@ maybe('harness durable authority against PostgreSQL', () => {
     const snapshot = makeV4Snapshot(session.start, {
       tool_refs: [read.invocation_id, invoked.invocationId],
       next_call_no: 3,
-      usage: { iterations: 0, tokens: null },
+      usage: { iterations: 0, tokens: 0 },
       waiting: { invocation_id: invoked.invocationId, approval_id: approvalId },
       native_state: {
         protected_messages: [],
@@ -1003,11 +1006,14 @@ maybe('harness durable authority against PostgreSQL', () => {
       { invocationId: pendingRead.invocation_id, toolId: 'workspace_read', args: pendingReadArgs },
       async () => ({
         status: 'ok',
-        result: await readWorkspaceFile(
-          pendingActor.userId,
-          pendingContext.workspaceGrants![0]!,
-          'brief.txt',
-        ),
+        result: {
+          ...(await readWorkspaceFile(
+            pendingActor.userId,
+            pendingContext.workspaceGrants![0]!,
+            'brief.txt',
+          )),
+          workspace_id: 'pending-doc',
+        },
       }),
     );
     await invoke(
@@ -1085,7 +1091,7 @@ maybe('harness durable authority against PostgreSQL', () => {
     const snapshot = makeV4Snapshot(fixture.session.start, {
       tool_refs: [invocation.invocationId],
       next_call_no: 2,
-      usage: { iterations: 0, tokens: null },
+      usage: { iterations: 0, tokens: 0 },
       waiting: null,
       native_state: {
         protected_messages: [],
@@ -1137,7 +1143,7 @@ maybe('harness durable authority against PostgreSQL', () => {
     const client = await database.pool.connect();
     try {
       await client.query('BEGIN');
-      const locked = await lockRun(client, fixture.context);
+      const locked = await lockRun(client, fixture.context, false);
       await expect(readSnapshot(client, locked.run, fixture.checkpointId)).rejects.toMatchObject({
         errorCode: 'STATE_CONFLICT',
         code: 400010,
@@ -1459,15 +1465,17 @@ maybe('harness durable authority against PostgreSQL', () => {
           request('reserve', { call_key: 'harness/2', tool_id: 'list_tasks', args: {} }),
         ),
       ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
-      await acceptModelAnswer(fixture, 'answer');
-      expect(
-        await fixture.frame(
+      await expect(acceptModelAnswer(fixture, 'answer')).rejects.toMatchObject({
+        errorCode: 'STATE_CONFLICT',
+      });
+      await expect(
+        fixture.frame(
           request('finish_goal', {
             goal_result: doneGoal('answer'),
-            usage: { iterations: 1, tokens: null },
+            usage: { iterations: 0, tokens: 0 },
           }),
         ),
-      ).toMatchObject({ accepted: false, code: 'INVALID_GOAL_RESULT' });
+      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
       expect(
         (
           await database.pool.query('SELECT status FROM agent_runs WHERE id=$1', [
@@ -1543,7 +1551,10 @@ maybe('harness durable authority against PostgreSQL', () => {
       { invocationId: read.invocation_id, toolId: 'workspace_read', args: readArgs },
       async () => ({
         status: 'ok',
-        result: await readWorkspaceFile(actor.userId, context.workspaceGrants![0]!, 'brief.txt'),
+        result: {
+          ...(await readWorkspaceFile(actor.userId, context.workspaceGrants![0]!, 'brief.txt')),
+          workspace_id: 'barrier-doc',
+        },
       }),
     );
     const args = {
@@ -1673,6 +1684,9 @@ maybe('harness durable authority against PostgreSQL', () => {
 
   it('two terminal writers finish after both assistant inserts hold conversation foreign-key locks', async () => {
     const first = await fresh('first assistant');
+    await database.pool.query("UPDATE agent_runs SET status='done' WHERE id=$1", [
+      first.context.runId,
+    ]);
     const second = await startConversationRun(
       deps,
       first.actor.userId,
@@ -1685,6 +1699,9 @@ maybe('harness durable authority against PostgreSQL', () => {
       },
       null,
     );
+    await database.pool.query("UPDATE agent_runs SET status='running' WHERE id=$1", [
+      first.context.runId,
+    ]);
     if (!second.context?.userMessageId) throw new Error('second user context missing');
     const secondContext = { ...second.context, userMessageId: second.context.userMessageId };
     const secondSession = await createHarnessSession(
@@ -1816,7 +1833,7 @@ maybe('harness durable authority against PostgreSQL', () => {
             [fixture.context.conversationId],
           )
         ).rows,
-      ).toEqual([{ content: firstBatch }]);
+      ).toEqual([{ content: '本轮执行已中断；已接受的效果不会回滚，刷新或重连不会重做。' }]);
       expect(
         (
           await database.pool.query(
@@ -1833,6 +1850,9 @@ maybe('harness durable authority against PostgreSQL', () => {
 
   it('conversation cursor assignment cannot overtake an uncommitted earlier event', async () => {
     const first = await fresh();
+    await database.pool.query("UPDATE agent_runs SET status='done' WHERE id=$1", [
+      first.context.runId,
+    ]);
     const second = await startConversationRun(
       deps,
       first.actor.userId,
@@ -1845,6 +1865,9 @@ maybe('harness durable authority against PostgreSQL', () => {
       },
       null,
     );
+    await database.pool.query("UPDATE agent_runs SET status='running' WHERE id=$1", [
+      first.context.runId,
+    ]);
     if (!second.context) throw new Error('second context missing');
     const session = await createHarnessSession(
       modelDeps('second'),

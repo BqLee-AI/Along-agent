@@ -385,7 +385,7 @@ suite('private Harness snapshots', () => {
       );
       try {
         if (!active.r3Context) throw new Error('expected compact-memory/1 active r3Context');
-        const usage = { iterations: 0, tokens: null };
+        const usage = { iterations: 0, tokens: 0 };
         await activeSession.operations.writeSnapshot({
           version: 4,
           original_manifest: active.r3Context.manifest,

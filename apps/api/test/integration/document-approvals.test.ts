@@ -128,7 +128,10 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
       { invocationId: reserved.invocationId, toolId: 'workspace_read', args: readArgs },
       async () => ({
         status: 'ok',
-        result: await readWorkspaceFile(ctx.ownerId, ctx.workspaceGrants![0]!, 'memo.txt'),
+        result: {
+          ...(await readWorkspaceFile(ctx.ownerId, ctx.workspaceGrants![0]!, 'memo.txt')),
+          workspace_id: 'document-test',
+        },
       }),
     );
     const evidence = await withTransaction(pool, (client) => readRunDocumentEvidence(client, ctx));
@@ -150,10 +153,17 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
       failAfterCreate = false,
     ): Promise<DocumentApprovalReceipt> {
       const actual = { ...input, ...change };
+      const changeArg =
+        'change' in actual && actual.change
+          ? actual.change
+          : {
+              kind: 'literal' as const,
+              old_text: 'oldText' in actual ? (actual.oldText ?? '') : '',
+              new_text: 'newText' in actual ? (actual.newText ?? '') : '',
+            };
       const args = {
         read_invocation_id: actual.baseRead.invocation_id,
-        old_text: actual.oldText,
-        new_text: actual.newText,
+        change: changeArg,
       };
       const reservation = await reserveInvocation(pool, ctx, {
         callKey: `proposal/${randomUUID()}`,
@@ -663,7 +673,7 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
     const frozenBefore = (
       await pool.query('SELECT * FROM document_approvals WHERE id=$1', [first.approval_id])
     ).rows[0];
-    const readArgs = { path: 'memo.txt' };
+    const readArgs = { workspace_id: 'document-test', path: 'memo.txt' };
     const reread = await reserveInvocation(pool, f.ctx, {
       callKey: 'read/after-conflict',
       toolId: 'workspace_read',
@@ -680,7 +690,10 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
       },
       async () => ({
         status: 'ok',
-        result: await readWorkspaceFile(f.ctx.ownerId, f.input.workspaceGrant, 'memo.txt'),
+        result: {
+          ...(await readWorkspaceFile(f.ctx.ownerId, f.input.workspaceGrant, 'memo.txt')),
+          workspace_id: 'document-test',
+        },
       }),
     );
     const evidence = await withTransaction(pool, (client) =>
@@ -734,7 +747,7 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
       first.approval_id,
       confirmBody(first, key),
     );
-    const readArgs = { path: 'other.txt' };
+    const readArgs = { workspace_id: 'document-test', path: 'other.txt' };
     const reserved = await reserveInvocation(pool, f.ctx, {
       callKey: 'read/other-target',
       toolId: 'workspace_read',
@@ -751,7 +764,10 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
       },
       async () => ({
         status: 'ok',
-        result: await readWorkspaceFile(f.ctx.ownerId, f.input.workspaceGrant, 'other.txt'),
+        result: {
+          ...(await readWorkspaceFile(f.ctx.ownerId, f.input.workspaceGrant, 'other.txt')),
+          workspace_id: 'document-test',
+        },
       }),
     );
     const evidence = await withTransaction(pool, (client) =>

@@ -52,6 +52,7 @@ maybe('memory tools and receipts', () => {
           JSON.stringify({
             execution_profile: profile,
             execution_lifecycle: 'request-bound',
+            authorization_revision: 'delegation/1',
           }),
         ],
       );
@@ -225,6 +226,7 @@ maybe('memory tools and receipts', () => {
         JSON.stringify({
           execution_profile: 'pause-memory/1',
           execution_lifecycle: 'request-bound',
+          authorization_revision: 'delegation/1',
         }),
       ],
     );

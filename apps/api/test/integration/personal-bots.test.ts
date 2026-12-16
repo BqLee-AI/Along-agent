@@ -296,9 +296,54 @@ maybe('owner-scoped personal Bots over HTTP', () => {
       { key: randomUUID() },
     );
     const { conversation_id } = payload.data as { conversation_id: string };
+    async function seedHistoricalOrigin(
+      client: import('pg').PoolClient,
+      toolId: 'propose_task' | 'request_cancel_task',
+      approvalId: string,
+      rawText: string,
+    ) {
+      const msgId = randomUUID();
+      const runId = randomUUID();
+      const attemptId = randomUUID();
+      const reqId = randomUUID();
+      await client.query(
+        `INSERT INTO messages(id,owner_id,conversation_id,role,content) VALUES($1,$2,$3,'user',$4)`,
+        [msgId, owner.userId, conversation_id, rawText],
+      );
+      await client.query(
+        `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,status,
+           budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id)
+         VALUES($1,$2,$3,'legacy','chat','done',8,8000,'business',$4::jsonb,'{}'::jsonb,$5)`,
+        [runId, owner.userId, conversation_id, JSON.stringify([toolId]), msgId],
+      );
+      await client.query(
+        `INSERT INTO run_attempts(id,owner_id,run_id,attempt_no,status,ended_at)
+         VALUES($1,$2,$3,1,'done',now())`,
+        [attemptId, owner.userId, runId],
+      );
+      await client.query(
+        `INSERT INTO tool_invocations(invocation_id,owner_id,conversation_id,run_id,call_key,
+           first_attempt_id,first_request_id,tool_id,args_hash,args_bytes,execution_kind,
+           frozen_context,state,outcome_kind,result_version,approval_id,accepted_result,
+           accepted_attempt_id,accepted_request_id,accepted_at)
+         VALUES($1,$2,$3,$4,'legacy/1',$5,$6,$7,repeat('0',64),2,'local',
+           '{}'::jsonb,'completed','approval_pending',1,$8,$9::jsonb,$5,$6,now())`,
+        [
+          randomUUID(),
+          owner.userId,
+          conversation_id,
+          runId,
+          attemptId,
+          reqId,
+          toolId,
+          approvalId,
+          JSON.stringify({ status: 'ok', result: { kind: 'approval', approval: { approvalId } } }),
+        ],
+      );
+    }
     async function proposeCreate(raw_text: string): Promise<string> {
-      const created = await withTransaction(db.pool, (client) =>
-        createTaskApproval(client, {
+      return withTransaction(db.pool, async (client) => {
+        const created = await createTaskApproval(client, {
           ownerId: owner.userId,
           conversationId: conversation_id,
           originalText: raw_text,
@@ -309,13 +354,14 @@ maybe('owner-scoped personal Bots over HTTP', () => {
           offsetSeconds: 28800,
           fireAtUtc: '2027-11-02T01:20:00Z',
           tzdbVersion: 'fixture-v1',
-        }),
-      );
-      return created.approvalId;
+        });
+        await seedHistoricalOrigin(client, 'propose_task', created.approvalId, raw_text);
+        return created.approvalId;
+      });
     }
     async function proposeCancel(taskId: string): Promise<string> {
-      const created = await withTransaction(db.pool, (client) =>
-        createCancelTaskApproval(client, {
+      return withTransaction(db.pool, async (client) => {
+        const created = await createCancelTaskApproval(client, {
           ownerId: owner.userId,
           conversationId: conversation_id,
           targetTaskId: taskId,
@@ -327,9 +373,15 @@ maybe('owner-scoped personal Bots over HTTP', () => {
           offsetSeconds: 28800,
           fireAtUtc: '2027-11-02T01:20:00Z',
           tzdbVersion: 'fixture-v1',
-        }),
-      );
-      return created.approvalId;
+        });
+        await seedHistoricalOrigin(
+          client,
+          'request_cancel_task',
+          created.approvalId,
+          `取消任务 ${taskId}`,
+        );
+        return created.approvalId;
+      });
     }
     async function confirmation(approval: string) {
       const url = `/api/v1/approvals/${approval}`;

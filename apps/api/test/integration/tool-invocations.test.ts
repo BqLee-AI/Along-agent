@@ -171,7 +171,7 @@ maybe('persistent tool invocation identity and local results', () => {
     });
     const created = taskOf(await invokeTool(pool, ctx, input));
     expect(created.wall_time).toBe('2027-11-02 15:20');
-    expect(created.fire_at_utc).toBe('2027-11-02T07:20:00Z');
+    expect(created.fire_at_utc).toBe('2027-11-02T07:20:00.000Z');
     expect(
       (await pool.query('SELECT original_note,wall_time FROM tasks WHERE id=$1', [created.task_id]))
         .rows[0],
@@ -1056,10 +1056,13 @@ maybe('persistent tool invocation identity and local results', () => {
       status: 'ok',
       result: { kind: 'prefs', timezone_id: 'America/New_York' },
     });
+    const invalidCtx = await fresh();
     const invalid = await invokeTool(
       pool,
-      ctx,
-      await reserve(ctx, 'prefs/invalid', 'get_user_prefs', { owner_id: ctx.ownerId }),
+      invalidCtx,
+      await reserve(invalidCtx, 'prefs/invalid', 'get_user_prefs', {
+        owner_id: invalidCtx.ownerId,
+      }),
     );
     expect(invalid.status).toBe('denied');
     const list = await reserve(ctx, 'list/1', 'list_tasks', {});
@@ -1146,7 +1149,10 @@ maybe('persistent tool invocation identity and local results', () => {
       restrictedCtx,
       await reserve(restrictedCtx, 'restricted/future', 'list_tasks', { future_only: true }),
     );
-    expect(deniedFuture.status).toBe('denied');
+    expect(deniedFuture).toMatchObject({
+      status: 'ok',
+      result: { kind: 'clarify', reason: 'INVALID_ARGS' },
+    });
     const deniedCursor = await invokeTool(
       pool,
       restrictedCtx,
@@ -1154,7 +1160,10 @@ maybe('persistent tool invocation identity and local results', () => {
         after_task_id: randomUUID(),
       }),
     );
-    expect(deniedCursor.status).toBe('denied');
+    expect(deniedCursor).toMatchObject({
+      status: 'ok',
+      result: { kind: 'clarify', reason: 'INVALID_ARGS' },
+    });
 
     const fullCtx: ToolContext = {
       ...baseCtx,

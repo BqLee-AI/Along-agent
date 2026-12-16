@@ -157,11 +157,11 @@ maybe('A4 readiness, pool recovery, and bad-rules approval confirmation invarian
           targetTaskId: confirmed.data.task_id,
           expectedStateVersion: 1,
           originalText: `取消任务 ${confirmed.data.task_id}`,
-          wallTime: '2026-10-17 09:20',
+          wallTime: '2027-10-17 09:20',
           timezoneId: 'Asia/Shanghai',
           fold: 0,
           offsetSeconds: 28800,
-          fireAtUtc: '2026-10-17T01:20:00Z',
+          fireAtUtc: '2027-10-17T01:20:00Z',
           tzdbVersion: '2024a',
         }),
       );

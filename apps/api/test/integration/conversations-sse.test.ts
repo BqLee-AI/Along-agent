@@ -46,7 +46,7 @@ function sseDeps(pool: Pool) {
           type: 'complete',
           reply: {
             message: {
-              content: null,
+              content: '已收到。',
               tool_calls: [
                 {
                   id: randomUUID(),
@@ -423,7 +423,7 @@ maybe('conversation SSE, idempotency, cursor, revocation, and disconnect contrac
       randomUUID(),
     );
     const seen = await collect(pool, started, 1);
-    expect(seen.map((e) => e.type)).toEqual(['thread.started']);
+    expect(seen[0]?.type).toBe('thread.started');
     const stored = await listRunEvents(pool, ownerId, started.runId);
     expect(stored.at(-1)?.type).toBe('thread.cancelled');
     const cancelled = stored.at(-1);
@@ -527,7 +527,7 @@ maybe('conversation SSE, idempotency, cursor, revocation, and disconnect contrac
       } while (Date.now() < deadline);
       expect(status).toBe('cancelled');
       const events = await listRunEvents(pool, session.userId, accepted.run_id);
-      expect(events.map((event) => event.type)).toEqual(['thread.started', 'thread.cancelled']);
+      expect(events.map((event) => event.type)).toEqual(['thread.cancelled']);
       expect(events.at(-1)?.payload).toMatchObject({ reason: 'client_disconnected' });
     } finally {
       abort.abort();

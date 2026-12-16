@@ -13,6 +13,8 @@ import {
 import { readRunInvocationStates } from '../../src/agent/tools/invocations/run-state.js';
 import type { ToolContext, ToolOutcome, ToolResult } from '../../src/agent/tools/contracts.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
+import { createContextPolicy } from '../../src/features/conversations/public.js';
+import { configureTestModel, controlledModelDeps } from '../helpers/model-selection.js';
 import { createIntegrationDatabase, databaseUrl, type IntegrationDatabase } from './setup.js';
 
 const maybe = databaseUrl ? describe : describe.skip;
@@ -37,8 +39,21 @@ maybe('read-only accepted invocation bootstrap', () => {
       [ownerId, `${ownerId}@fixture.test`],
     );
     await admitTestUser(pool, ownerId);
+    await configureTestModel(pool, ownerId, 'snapshot-fixture');
     const started = await startConversationRun(
-      { pool, timeContext: loadTimeContext('fixture-v1') },
+      controlledModelDeps({
+        pool,
+        timeContext: loadTimeContext('fixture-v1'),
+        harness: {
+          maxIterations: 8,
+          maxTokens: 8000,
+          contextPolicy: createContextPolicy({ completionCap: 512, model: 'snapshot-fixture' }),
+          // oxlint-disable-next-line require-yield -- Snapshot tests never invoke a model.
+          model: async function* () {
+            throw new Error('snapshot test must not invoke model');
+          },
+        },
+      }),
       ownerId,
       randomUUID(),
       {
