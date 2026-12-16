@@ -1701,3 +1701,180 @@ test('startConversationRun rejects revoked cancel_reminder TARGET_SCOPE_UNCLEAR 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('startConversationRun rejects workspace continuation on same-ID root swap or path expansion and preserves only unchanged grants in multi-workspace continuation', async () => {
+  const ownerId = randomUUID();
+  const rootA1 = await mkdtemp(join(tmpdir(), 'along-ws-rereg-a1-'));
+  const rootA2 = await mkdtemp(join(tmpdir(), 'along-ws-rereg-a2-'));
+  const rootB = await mkdtemp(join(tmpdir(), 'along-ws-rereg-b-'));
+  try {
+    await writeFile(join(rootA1, 'a.txt'), 'alpha-1\n', { mode: 0o600 });
+    await writeFile(join(rootA1, 'secret.txt'), 'secret-1\n', { mode: 0o600 });
+    await mkdir(join(rootA1, 'outputs'), { mode: 0o700 });
+    await writeFile(join(rootA2, 'a.txt'), 'alpha-2\n', { mode: 0o600 });
+    await mkdir(join(rootA2, 'outputs'), { mode: 0o700 });
+    await writeFile(join(rootB, 'b.txt'), 'beta\n', { mode: 0o600 });
+    await mkdir(join(rootB, 'outputs'), { mode: 0o700 });
+
+    const baseRegA = {
+      workspace_id: 'workspace-a',
+      owner_id: ownerId,
+      label: 'Workspace A',
+      root: rootA1,
+      readable_paths: ['a.txt'],
+      writable_paths: [],
+      output_directories: ['outputs'],
+    };
+    const baseRegB = {
+      workspace_id: 'workspace-b',
+      owner_id: ownerId,
+      label: 'Workspace B',
+      root: rootB,
+      readable_paths: ['b.txt'],
+      writable_paths: [],
+      output_directories: ['outputs'],
+    };
+    await configureWorkspaceRegistry([baseRegA, baseRegB]);
+    await db.pool.query(
+      "INSERT INTO users(id,auth_email,display_name) VALUES($1,$2,'ws-rereg tester')",
+      [ownerId, `${ownerId}@target.test`],
+    );
+    await admitTestUser(db.pool, ownerId);
+    await configureTestModel(db.pool, ownerId, 'test');
+
+    const botId = (
+      await db.pool.query<{ id: string }>(
+        'INSERT INTO personal_bots(owner_id,config) VALUES($1,$2) RETURNING id',
+        [
+          ownerId,
+          {
+            name: 'Doc Bot Rereg',
+            introduction: '',
+            role: '',
+            instructions: '',
+            model_selection: null,
+            tool_ids: ['workspace_read', 'workspace_create'],
+            workspace_ids: ['workspace-a', 'workspace-b'],
+          },
+        ],
+      )
+    ).rows[0]!.id;
+    const deps = {
+      pool: db.pool,
+      timeContext,
+      harness: {
+        maxIterations: 8,
+        maxTokens: 8000,
+        contextPolicy: createContextPolicy({ completionCap: 512, model: 'test' }),
+        // oxlint-disable-next-line require-yield -- Admission-only test never executes the model.
+        model: async function* () {
+          throw new Error('must not execute');
+        },
+      },
+    };
+    const makeConversation = async (title: string) => {
+      const id = randomUUID();
+      await db.pool.query(
+        `INSERT INTO conversations(id,owner_id,bot_id,title) VALUES($1,$2,$3,$4)`,
+        [id, ownerId, botId, title],
+      );
+      return id;
+    };
+    const seedDestinationClarify = async (conversationId: string, workspaceIds: string[]) => {
+      const turn = await startConversationRun(
+        deps,
+        ownerId,
+        randomUUID(),
+        {
+          raw_text: '生成分析草稿',
+          conversation_id: conversationId,
+          workspace_ids: workspaceIds,
+        },
+        null,
+      );
+      expect(turn.context).not.toBeNull();
+      await db.pool.query(
+        `UPDATE agent_runs SET status='done', goal_result=$2::jsonb WHERE id=$1`,
+        [
+          turn.runId,
+          JSON.stringify({
+            status: 'blocked',
+            outcomes: [{ description: '生成分析草稿', status: 'blocked', receipt_refs: [] }],
+            clarification: { kind: 'destination', question: '要保存到哪个目录？' },
+            answer: '请选择目录。',
+          }),
+        ],
+      );
+      return turn;
+    };
+
+    // 1. Same workspace_id re-registered to a different root must reject continuation.
+    const convSwap = await makeConversation('ws-root-swap');
+    const turnSwap = await seedDestinationClarify(convSwap, ['workspace-a']);
+    await configureWorkspaceRegistry([{ ...baseRegA, root: rootA2 }, baseRegB]);
+    await expectApplicationRejection(
+      startConversationRun(
+        deps,
+        ownerId,
+        randomUUID(),
+        {
+          raw_text: '放到 outputs',
+          conversation_id: convSwap,
+          clarification_of_run_id: turnSwap.runId,
+        },
+        null,
+      ),
+      { status: 400, message: expect.stringContaining('请说明') },
+    );
+
+    // 2. Same workspace_id re-registered with expanded readable_paths must reject continuation.
+    await configureWorkspaceRegistry([baseRegA, baseRegB]);
+    const convExpand = await makeConversation('ws-path-expand');
+    const turnExpand = await seedDestinationClarify(convExpand, ['workspace-a']);
+    await configureWorkspaceRegistry([
+      { ...baseRegA, readable_paths: ['a.txt', 'secret.txt'] },
+      baseRegB,
+    ]);
+    await expectApplicationRejection(
+      startConversationRun(
+        deps,
+        ownerId,
+        randomUUID(),
+        {
+          raw_text: '放到 outputs',
+          conversation_id: convExpand,
+          clarification_of_run_id: turnExpand.runId,
+        },
+        null,
+      ),
+      { status: 400, message: expect.stringContaining('请说明') },
+    );
+
+    // 3. Multi-workspace {A, B}: when A changes registration while B stays unchanged,
+    // continuation succeeds with ONLY B's original grant and never substitutes A's new grant.
+    await configureWorkspaceRegistry([baseRegA, baseRegB]);
+    const convMulti = await makeConversation('ws-partial-invalid');
+    const turnMulti = await seedDestinationClarify(convMulti, ['workspace-a', 'workspace-b']);
+    const priorGrantB = turnMulti.context!.workspaceGrants!.find(
+      (grant) => grant.workspace_id === 'workspace-b',
+    )!;
+    await configureWorkspaceRegistry([{ ...baseRegA, root: rootA2 }, baseRegB]);
+    const continued = await startConversationRun(
+      deps,
+      ownerId,
+      randomUUID(),
+      {
+        raw_text: '放到 workspace-b 的 outputs',
+        conversation_id: convMulti,
+        clarification_of_run_id: turnMulti.runId,
+      },
+      null,
+    );
+    expect(continued.context?.workspaceGrants).toEqual([priorGrantB]);
+  } finally {
+    await configureWorkspaceRegistry([]);
+    await rm(rootA1, { recursive: true, force: true });
+    await rm(rootA2, { recursive: true, force: true });
+    await rm(rootB, { recursive: true, force: true });
+  }
+});

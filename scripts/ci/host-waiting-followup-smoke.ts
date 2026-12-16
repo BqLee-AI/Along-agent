@@ -47,13 +47,17 @@ const modelErrors: unknown[] = [];
 
 function parsePayloads(messages: Array<{ role: string; content: string | null }>) {
   return messages.flatMap(({ content }) => {
-    const start = content?.indexOf('{') ?? -1;
-    if (content == null || start < 0) return [];
-    try {
-      return [JSON.parse(content.slice(start))];
-    } catch {
-      return [];
+    if (content == null) return [];
+    const results: Array<Record<string, unknown>> = [];
+    for (let index = content.indexOf('{'); index >= 0; index = content.indexOf('{', index + 1)) {
+      try {
+        const parsed = JSON.parse(content.slice(index));
+        if (parsed && typeof parsed === 'object') results.push(parsed as Record<string, unknown>);
+      } catch {
+        // Ignore literal brace placeholders such as `{approval_id}` in prompt prose before the trailing JSON payload.
+      }
     }
+    return results;
   });
 }
 

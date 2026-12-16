@@ -92,7 +92,7 @@ maybe('harness authority signed HTTP boundary', () => {
   });
 
   it('omitted and explicit delegation/1 harness share inbound idempotency while retired business returns 400', async () => {
-    const { headers, conversationId } = await actor();
+    const { session, headers, conversationId } = await actor();
     const body = {
       conversation_id: conversationId,
       raw_text: '你好',
@@ -132,6 +132,63 @@ maybe('harness authority signed HTTP boundary', () => {
       headers,
     );
     expect(injected.status).toBe(400);
+
+    // Omitted execution/authorization_revision and explicit delegation/1 harness share the exact
+    // same normalized idempotency key and return the same Run without duplicating messages/attempts.
+    const deps = controlledModelDeps({
+      pool: database.pool,
+      timeContext: loadTimeContext('fixture-v1'),
+      harness: {
+        maxIterations: 8,
+        maxTokens: 8000,
+        contextPolicy: createContextPolicy({ completionCap: 512, model: 'http-test-model' }),
+        // oxlint-disable-next-line require-yield -- Admission-only idempotency check.
+        model: async function* () {
+          throw new Error('idempotency check must not execute model');
+        },
+      } satisfies HarnessServices,
+    });
+    const first = await startConversationRun(deps, session.userId, randomUUID(), body, null);
+    expect(first.replay).toBeNull();
+    const replayedExplicit = await startConversationRun(
+      deps,
+      session.userId,
+      randomUUID(),
+      { ...body, execution: 'harness', authorization_revision: 'delegation/1' },
+      null,
+    );
+    expect(replayedExplicit).toMatchObject({
+      runId: first.runId,
+      conversationId,
+      context: null,
+    });
+    expect(replayedExplicit.replay).not.toBeNull();
+    expect(
+      (
+        await database.pool.query(
+          `SELECT (SELECT count(*)::int FROM messages WHERE conversation_id=$1 AND role='user') AS messages,
+                  (SELECT count(*)::int FROM agent_runs WHERE conversation_id=$1) AS runs,
+                  (SELECT count(*)::int FROM run_attempts WHERE run_id=$2) AS attempts`,
+          [conversationId, first.runId],
+        )
+      ).rows[0],
+    ).toEqual({ messages: 1, runs: 1, attempts: 1 });
+    // Cancel the admitted Run cleanly and prove HTTP replay with explicit fields returns 200 for the same Run.
+    const cancelRes = await post(
+      `/api/v1/conversations/${conversationId}/runs/${first.runId}/actions/cancel`,
+      { idempotency_key: randomUUID(), reason: 'user_cancelled' },
+      headers,
+    );
+    expect(cancelRes.status).toBe(200);
+    const httpReplay = await post(
+      '/api/v1/conversations/messages',
+      { ...body, execution: 'harness', authorization_revision: 'delegation/1' },
+      headers,
+    );
+    expect(httpReplay.status).toBe(200);
+    expect(httpReplay.headers.get('x-run-id')).toBe(first.runId);
+    const replayText = await httpReplay.text();
+    expect(replayText).toContain('thread.cancelled');
   });
 
   it('owner GET and CSRF cancel are durable and idempotent without executing a model or native process', async () => {

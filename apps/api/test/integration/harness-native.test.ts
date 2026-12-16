@@ -31,6 +31,7 @@ import type { ThreadEvent } from '@along/stream-protocol';
 import { handleRequest } from '../helpers/http-app.js';
 import { createLocalFixtureModelTransport } from '../helpers/local-fixture-model.js';
 import {
+  createAutoCompactPolicy,
   createContextPolicy,
   dispatchBrowserRelease,
 } from '../../src/features/conversations/public.js';
@@ -182,6 +183,8 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
   let modelServer: Server;
   let base: string;
   let maxIterations = 8;
+  let testMaxTokens = 8000;
+  let testContextPolicy: ReturnType<typeof createContextPolicy> | undefined;
   let browserRunDriver: RunDriver | undefined;
   const modelCalls = new Map<string, number>();
   const modelRequests = new Map<string, z.infer<typeof ModelBody>[]>();
@@ -902,11 +905,13 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         ...(browserRunDriver ? { runDriver: browserRunDriver } : {}),
         harness: {
           maxIterations,
-          maxTokens: 8000,
-          contextPolicy: createContextPolicy({
-            completionCap: 1024,
-            model: 'fixture-transport-only',
-          }),
+          maxTokens: testMaxTokens,
+          contextPolicy:
+            testContextPolicy ??
+            createContextPolicy({
+              completionCap: 1024,
+              model: 'fixture-transport-only',
+            }),
         },
         // Controlled HTTP protocol fixture, not SDK or outbound-policy coverage.
         modelTransport: async ({ model_id }) => ({
@@ -3025,7 +3030,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
     });
     const run = started(events);
     const freeze = await database.pool.query<{ manifest: { message_ids: string[] } }>(
-      'SELECT manifest FROM r3_context_freezes WHERE run_id=$1',
+      `SELECT context->'manifest' AS manifest FROM r3_context_freezes WHERE run_id=$1`,
       [run.run_id],
     );
     expect(freeze.rows[0]?.manifest.message_ids).toHaveLength(65);
@@ -3430,34 +3435,60 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
 
   it('request-bound Run without runDriver freezes compact-memory/1 R3 context but disables auto_compact above threshold', async () => {
     const { session, headers, conversationId } = await actor();
-    // Seed large history that would trigger automatic compact on a server-owned Run.
-    await database.pool.query(
-      `INSERT INTO messages(id,owner_id,conversation_id,role,content,created_at)
-       VALUES (gen_random_uuid(),$1,$2,'user',$3,now()-interval '2 minutes'),
-              (gen_random_uuid(),$1,$2,'assistant',$4,now()-interval '1 minute')`,
-      [session.userId, conversationId, '历史资料'.repeat(4500), '历史回复'.repeat(4500)],
-    );
-    const id = randomUUID();
-    const response = await post(
-      '/api/v1/conversations/messages',
-      input(conversationId, id, 'read'),
-      headers,
-    );
-    expect(response.status).toBe(200);
-    const events = frames(await response.text());
-    const run = started(events);
-    expect(events.at(-1)?.type).toBe('thread.completed');
-    const final = await view(run.conversation_id, run.run_id, headers);
-    expect(final.status).toBe('done');
-    expect(final.execution_lifecycle).toBe('request-bound');
-    const persisted = (
-      await database.pool.query<{ execution_profile: string; pauses: number }>(
-        `SELECT r.frozen_context->>'execution_profile' AS execution_profile,
-                (SELECT count(*)::int FROM harness_pauses p WHERE p.run_id=r.id) AS pauses
-           FROM agent_runs r WHERE r.id=$1`,
-        [run.run_id],
-      )
-    ).rows[0];
-    expect(persisted).toEqual({ execution_profile: 'compact-memory/1', pauses: 0 });
+    const eligiblePolicy = createContextPolicy({
+      completionCap: 1024,
+      model: 'fixture-transport-only',
+      modelWindowTokens: 2048,
+      inputMeter: 'estimated',
+      meterRevision: 'fixture-meter/1',
+    });
+    const autoPolicy = createAutoCompactPolicy(eligiblePolicy);
+    // Prove the policy + budget genuinely qualify for auto_compact when serverOwned is true,
+    // so this test fails if the serverOwned guard in admit-message.ts is ever removed.
+    expect(autoPolicy).not.toBeNull();
+    testMaxTokens = 20000;
+    testContextPolicy = eligiblePolicy;
+    try {
+      await database.pool.query(
+        `INSERT INTO messages(id,owner_id,conversation_id,role,content,created_at)
+         VALUES (gen_random_uuid(),$1,$2,'user',$3,now()-interval '2 minutes'),
+                (gen_random_uuid(),$1,$2,'assistant',$4,now()-interval '1 minute')`,
+        [session.userId, conversationId, '历史资料'.repeat(2500), '历史回复'.repeat(2500)],
+      );
+      const id = randomUUID();
+      const response = await post(
+        '/api/v1/conversations/messages',
+        input(conversationId, id, 'read'),
+        headers,
+      );
+      expect(response.status).toBe(200);
+      const events = frames(await response.text());
+      const run = started(events);
+      expect(events.at(-1)?.type).toBe('thread.completed');
+      const final = await view(run.conversation_id, run.run_id, headers);
+      expect(final.status).toBe('done');
+      expect(final.execution_lifecycle).toBe('request-bound');
+      const persisted = (
+        await database.pool.query<{
+          execution_profile: string;
+          auto_compact_policy: unknown;
+          pauses: number;
+        }>(
+          `SELECT r.frozen_context->>'execution_profile' AS execution_profile,
+                  r.frozen_context->'autoCompactPolicy' AS auto_compact_policy,
+                  (SELECT count(*)::int FROM harness_pauses p WHERE p.run_id=r.id) AS pauses
+             FROM agent_runs r WHERE r.id=$1`,
+          [run.run_id],
+        )
+      ).rows[0];
+      expect(persisted).toEqual({
+        execution_profile: 'compact-memory/1',
+        auto_compact_policy: null,
+        pauses: 0,
+      });
+    } finally {
+      testMaxTokens = 8000;
+      testContextPolicy = undefined;
+    }
   });
 });

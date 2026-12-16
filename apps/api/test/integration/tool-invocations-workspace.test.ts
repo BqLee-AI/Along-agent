@@ -289,15 +289,21 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
       status: 'denied',
     });
     const f2 = await fresh();
-    expect(
-      await f2.call('workspace_read', {
+    await expect(
+      f2.call('workspace_read', {
         workspace_id: 'gateway-test',
         path: 'memo.txt',
         root: f2.root,
       }),
-    ).toMatchObject({
-      status: 'denied',
-    });
+    ).rejects.toThrow();
+    expect(
+      (
+        await database.pool.query(
+          'SELECT count(*)::int n FROM tool_invocations WHERE owner_id=$1',
+          [f2.ctx.ownerId],
+        )
+      ).rows[0]?.n,
+    ).toBe(0);
     const f = await fresh();
     const read = await f.call('workspace_read', { workspace_id: 'gateway-test', path: 'memo.txt' });
     expect(

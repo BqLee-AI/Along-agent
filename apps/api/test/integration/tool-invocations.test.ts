@@ -29,11 +29,11 @@ import {
 
 const maybe = databaseUrl ? describe : describe.skip;
 const tools = ['create_reminder', 'list_tasks', 'read_brief_cards', 'get_user_prefs'];
+const futureWallDate = `${new Date().getUTCFullYear() + 1}-11-02`;
 const args = {
-  raw_time_text: '2026-11-02 09:20',
+  raw_time_text: `${futureWallDate} 09:20`,
   note: '喝水',
   occurrence: 'once' as const,
-  time_kind: 'wall' as const,
 };
 
 function taskOf(outcome: ToolOutcome) {
@@ -144,7 +144,6 @@ maybe('persistent tool invocation identity and local results', () => {
         raw_time_text: rawTime,
         note,
         occurrence: 'once',
-        time_kind: 'wall',
       });
       const outcome = await invokeTool(pool, ctx, input);
       expect(outcome).toMatchObject({
@@ -169,7 +168,6 @@ maybe('persistent tool invocation identity and local results', () => {
       raw_time_text: '2027年11月2日下午三点二十分',
       note: '买二十三瓶水',
       occurrence: 'once',
-      time_kind: 'wall',
     });
     const created = taskOf(await invokeTool(pool, ctx, input));
     expect(created.wall_time).toBe('2027-11-02 15:20');
@@ -928,7 +926,6 @@ maybe('persistent tool invocation identity and local results', () => {
       note: args.note,
       occurrence: args.occurrence,
       raw_time_text: args.raw_time_text,
-      time_kind: args.time_kind,
     });
     expect(same.invocationId).toBe(input.invocationId);
     await expect(

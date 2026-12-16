@@ -1,11 +1,12 @@
 import type { PoolClient } from 'pg';
+import type { WorkspaceGrant, WorkspaceSummary } from '@along/contracts';
 import {
   acceptReminderDate,
   type SendMessageBody,
 } from '../../../features/conversations/public.js';
 import {
-  resolveWorkspaceGrants,
   validateWorkspaceGrant,
+  WorkspaceDeniedError,
 } from '../../../features/workspaces/public.js';
 import { validationError } from '../../../platform/errors.js';
 import type { ConversationDeps } from '../../execution/contracts.js';
@@ -56,14 +57,13 @@ export async function resolveAdmissionContinuation(
   const canContinueReminderCancel =
     allowlist.includes('get_task') && allowlist.includes('cancel_reminder');
   const canContinueReminderCreate = allowlist.includes('create_reminder');
-  const currentWorkspaceIds = new Set(workspaceSet.grants.map((grant) => grant.workspace_id));
   const canContinueWorkspace =
-    allowlist.includes('workspace_read') && !fromExtension && currentWorkspaceIds.size > 0;
+    allowlist.includes('workspace_read') && !fromExtension && workspaceSet.grants.length > 0;
   const continuationCapabilities = {
     workspace: canContinueWorkspace,
     reminderCancel: canContinueReminderCancel,
     reminderCreate: canContinueReminderCreate,
-    allowedWorkspaceIds: currentWorkspaceIds,
+    currentWorkspaceGrants: workspaceSet.grants,
   };
 
   let targetContinuation = input.clarification_of_run_id
@@ -129,37 +129,50 @@ export async function resolveAdmissionContinuation(
   }
 
   if (targetContinuation?.workspaceGrants && !fromExtension) {
-    const priorIds = new Set(targetContinuation.workspaceGrants.map((grant) => grant.workspace_id));
-    if (input.workspace_ids?.some((id) => !priorIds.has(id)))
-      throw validationError('workspace selection exceeds the original goal scope');
-    const continuedIds = (input.workspace_ids ?? [...priorIds]).filter((id) =>
-      allowedWorkspaces.has(id),
+    const priorById = new Map(
+      targetContinuation.workspaceGrants.map((grant) => [grant.workspace_id, grant]),
     );
-    workspaceSet = continuedIds.length
-      ? resolveWorkspaceGrants(ownerId, continuedIds)
-      : { grants: [], summaries: [] };
-    const continuedGrants = workspaceSet.grants.map((grant) => {
-      const previous = targetContinuation.workspaceGrants!.find(
-        (candidate) => candidate.workspace_id === grant.workspace_id,
-      );
+    if (input.workspace_ids?.some((id) => !priorById.has(id)))
+      throw validationError('workspace selection exceeds the original goal scope');
+    const requestedIds = input.workspace_ids ?? [...priorById.keys()];
+    const continuedGrants: WorkspaceGrant[] = [];
+    const continuedSummaries: WorkspaceSummary[] = [];
+    for (const id of requestedIds) {
+      if (!allowedWorkspaces.has(id)) {
+        if (input.workspace_ids) throw validationError('workspace selection is no longer allowed');
+        continue;
+      }
+      const prior = priorById.get(id);
+      if (!prior) continue;
+      // Validate the exact original frozen grant (registration_digest, root_identity, owner_id,
+      // and output_directories) against the live registry; never silently substitute a re-registered grant.
+      let summary: WorkspaceSummary;
+      try {
+        summary = validateWorkspaceGrant(ownerId, prior);
+      } catch (error) {
+        if (error instanceof WorkspaceDeniedError) {
+          if (input.workspace_ids) throw error;
+          continue;
+        }
+        throw error;
+      }
       const directories = targetContinuation.workspaceCreateAllowed
-        ? grant.output_directories?.filter((directory) =>
-            previous?.output_directories?.some(
-              (old) => old.path === directory.path && old.identity === directory.identity,
-            ),
-          )
+        ? prior.output_directories
         : undefined;
       const base = {
-        workspace_id: grant.workspace_id,
-        owner_id: grant.owner_id,
-        registration_digest: grant.registration_digest,
-        root_identity: grant.root_identity,
+        workspace_id: prior.workspace_id,
+        owner_id: prior.owner_id,
+        registration_digest: prior.registration_digest,
+        root_identity: prior.root_identity,
       };
-      return directories?.length ? { ...base, output_directories: directories } : base;
-    });
+      continuedGrants.push(
+        directories?.length ? { ...base, output_directories: directories } : base,
+      );
+      continuedSummaries.push(summary);
+    }
     workspaceSet = {
       grants: continuedGrants,
-      summaries: continuedGrants.map((grant) => validateWorkspaceGrant(ownerId, grant)),
+      summaries: continuedSummaries,
     };
     allowlist = buildDelegationAllowlist(workspaceSet);
   }

@@ -11,6 +11,7 @@ import {
   HARNESS_CONTEXT_PROTOCOL_VERSION,
   HARNESS_PROTOCOL_VERSION,
   HARNESS_R3_PROTOCOL_VERSION,
+  type HarnessObservation,
 } from '@along/contracts';
 import { z } from 'zod';
 import { handleRequest } from '../helpers/http-app.js';
@@ -747,6 +748,28 @@ maybe('user pause and continue over HTTP', () => {
         );
         const outcome = invoked as { result: { approval: { approval_id: string } } };
         const approvalId = outcome.result.approval.approval_id;
+        let readObs: HarnessObservation | undefined;
+        let proposeObs: HarnessObservation | undefined;
+        await session.operations.readContextSource(
+          { invocation_id: readReserve.invocation_id, view: 'full' },
+          (reply) => {
+            readObs = reply;
+            return undefined;
+          },
+        );
+        await session.operations.readContextSource(
+          { invocation_id: reserve.invocation_id, view: 'full' },
+          (reply) => {
+            proposeObs = reply;
+            return undefined;
+          },
+        );
+        const toUnit = (observation: HarnessObservation) => ({
+          observation,
+          entries: [{ role: 'user' as const, content: JSON.stringify(observation) }],
+          seen: false,
+          projected: false,
+        });
         const checkpoint = await session.operations.writeSnapshot({
           version: 4,
           original_manifest: f.context.r3Context!.manifest,
@@ -754,12 +777,12 @@ maybe('user pause and continue over HTTP', () => {
           context: f.context.r3Context!,
           tool_refs: [readReserve.invocation_id, reserve.invocation_id],
           next_call_no: 3,
-          usage: { iterations: 0, tokens: null },
+          usage: { iterations: 0, tokens: 0 },
           waiting: { invocation_id: reserve.invocation_id, approval_id: approvalId },
           native_state: {
             protected_messages: [],
             history_index: 0,
-            units: [],
+            units: [toUnit(readObs!), toUnit(proposeObs!)],
             hard_denied: '',
             closing_goal: false,
             pending_model: null,

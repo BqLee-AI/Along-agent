@@ -591,9 +591,10 @@ maybe('harness durable authority against PostgreSQL', () => {
       await client.query(
         `INSERT INTO tool_invocations(invocation_id,owner_id,conversation_id,run_id,call_key,
           first_attempt_id,first_request_id,tool_id,args_hash,args_bytes,execution_kind,
-          frozen_context,state,outcome_kind,approval_id,accepted_result)
+          frozen_context,state,outcome_kind,result_version,approval_id,accepted_result,
+          accepted_attempt_id,accepted_request_id,accepted_at)
          VALUES($1,$2,$3,$4,'harness/1',$5,$6,'propose_task',repeat('0',64),2,'local',
-          '{}'::jsonb,'completed','approval_pending',$7,$8::jsonb)`,
+          '{}'::jsonb,'completed','approval_pending',1,$7,$8::jsonb,$5,$6,now())`,
         [
           invocationId,
           context.ownerId,
@@ -1139,7 +1140,7 @@ maybe('harness durable authority against PostgreSQL', () => {
       const locked = await lockRun(client, fixture.context);
       await expect(readSnapshot(client, locked.run, fixture.checkpointId)).rejects.toMatchObject({
         errorCode: 'STATE_CONFLICT',
-        status: 409,
+        code: 400010,
       });
       await client.query('COMMIT');
     } finally {
@@ -1165,7 +1166,7 @@ maybe('harness durable authority against PostgreSQL', () => {
     });
     await expect(resume(fixture)).rejects.toMatchObject({
       errorCode: 'STATE_CONFLICT',
-      status: 409,
+      code: 400010,
     });
   });
 

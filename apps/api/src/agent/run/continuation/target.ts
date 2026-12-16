@@ -31,7 +31,7 @@ interface ContinuationCapabilityGates {
   allowWorkspace: boolean;
   allowReminderCancel: boolean;
   allowReminderCreate: boolean;
-  allowedWorkspaceIds?: ReadonlySet<string>;
+  currentWorkspaceGrants?: readonly WorkspaceGrant[];
 }
 
 function hasWorkspaceScope(
@@ -47,16 +47,34 @@ function hasWorkspaceScope(
   );
 }
 
+function sameWorkspaceRegistration(
+  prior: WorkspaceGrant,
+  current: WorkspaceGrant,
+  ownerId: string,
+): boolean {
+  return (
+    prior.owner_id === ownerId &&
+    current.owner_id === ownerId &&
+    current.workspace_id === prior.workspace_id &&
+    current.registration_digest === prior.registration_digest &&
+    current.root_identity === prior.root_identity
+  );
+}
+
 function hasValidWorkspaceIntersection(
   run: { tools_allowlist: string[]; frozen_context: Frozen },
   ownerId: string,
-  allowedWorkspaceIds?: ReadonlySet<string>,
+  currentWorkspaceGrants?: readonly WorkspaceGrant[],
 ): boolean {
   if (!hasWorkspaceScope(run, ownerId)) return false;
-  if (!allowedWorkspaceIds) return true;
+  if (!currentWorkspaceGrants) return true;
   const grants = workspaceGrantSchema.array().safeParse(run.frozen_context?.workspaceGrants);
   if (!grants.success) return false;
-  return grants.data.some((grant) => allowedWorkspaceIds.has(grant.workspace_id));
+  // Require exact registration identity match (digest + root_identity), not bare workspace_id,
+  // so re-registering the same ID to a new root or wider paths cannot silently expand scope.
+  return grants.data.some((prior) =>
+    currentWorkspaceGrants.some((current) => sameWorkspaceRegistration(prior, current, ownerId)),
+  );
 }
 
 function hasCancellationTargetEvidence(run: {
@@ -104,7 +122,7 @@ function isEligibleContinuationCandidate(
 ): boolean {
   const ws =
     gates.allowWorkspace &&
-    hasValidWorkspaceIntersection(candidate, ownerId, gates.allowedWorkspaceIds);
+    hasValidWorkspaceIntersection(candidate, ownerId, gates.currentWorkspaceGrants);
   const reminderCancel =
     gates.allowReminderCancel &&
     candidate.tools_allowlist.includes('get_task') &&
@@ -140,7 +158,7 @@ export async function acceptTargetContinuation(
       workspace?: boolean;
       reminderCancel?: boolean;
       reminderCreate?: boolean;
-      allowedWorkspaceIds?: ReadonlySet<string>;
+      currentWorkspaceGrants?: readonly WorkspaceGrant[];
     };
   },
 ) {
@@ -173,7 +191,7 @@ export async function acceptTargetContinuation(
     allowWorkspace: input.capabilities?.workspace ?? true,
     allowReminderCancel: input.capabilities?.reminderCancel ?? true,
     allowReminderCreate: input.capabilities?.reminderCreate ?? true,
-    allowedWorkspaceIds: input.capabilities?.allowedWorkspaceIds,
+    currentWorkspaceGrants: input.capabilities?.currentWorkspaceGrants,
   };
   const workspaceScope = hasWorkspaceScope(run, input.ownerId);
   const eligible = isEligibleContinuationCandidate(run, kind, input.ownerId, gates);

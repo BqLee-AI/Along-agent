@@ -17,6 +17,7 @@ import { createIntegrationDatabase, databaseUrl, type IntegrationDatabase } from
 
 const maybe = databaseUrl ? describe : describe.skip;
 const tools = ['create_reminder', 'get_user_prefs'];
+const futureWallTime = `${new Date().getUTCFullYear() + 1}-11-02 09:20`;
 
 maybe('read-only accepted invocation bootstrap', () => {
   let database: IntegrationDatabase;
@@ -42,7 +43,7 @@ maybe('read-only accepted invocation bootstrap', () => {
       randomUUID(),
       {
         conversation_id: await createFixtureConversation(pool, ownerId),
-        raw_text: '2026-11-02 09:20提醒我喝水',
+        raw_text: `${futureWallTime}提醒我喝水`,
         confirmed_timezone: 'Asia/Shanghai',
       },
       randomUUID(),
@@ -71,10 +72,9 @@ maybe('read-only accepted invocation bootstrap', () => {
     const ctx = await fresh();
     const prefs = await accepted(ctx);
     const created = await accepted(ctx, 'create_reminder', {
-      raw_time_text: '2026-11-02 09:20',
+      raw_time_text: futureWallTime,
       note: '喝水',
       occurrence: 'once',
-      time_kind: 'wall',
     });
     if (created.outcome.status !== 'ok' || created.outcome.result.kind !== 'task_created')
       throw new Error('expected task_created');

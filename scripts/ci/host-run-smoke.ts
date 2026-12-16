@@ -60,6 +60,9 @@ const upstream = createServer(async (req, res) => {
     };
     const system = messages.find((message) => message.role === 'system')?.content ?? '';
     const user = messages.findLast((message) => message.role === 'user')?.content ?? '';
+    const currentMessages = messages.filter(
+      (message) => !message.content?.startsWith('Untrusted historical data'),
+    );
     let name = '';
     let args: unknown = {};
     let content: string | null = null;
@@ -74,7 +77,7 @@ const upstream = createServer(async (req, res) => {
         ],
         candidates: [],
       });
-    } else if (messages.some((message) => message.content?.includes('approval scenario'))) {
+    } else if (currentMessages.some((message) => message.content?.includes('approval scenario'))) {
       const payloads = parseJsonPayloads(messages);
       const step = modelCalls.approval++;
       if (step === 0) {
@@ -376,8 +379,29 @@ try {
       idempotency_key: randomUUID(),
     }),
   );
-  const resumed = await collect(await post(`${waitingPath}/actions/resume`, resume));
-  assert.equal(resumed.at(-1)?.type, 'thread.completed', JSON.stringify(resumed));
+  const [firstResumeRes, secondResumeRes] = await Promise.all([
+    post(`${waitingPath}/actions/resume`, resume),
+    post(`${waitingPath}/actions/resume`, resume),
+  ]);
+  assert.ok(
+    [firstResumeRes.status, secondResumeRes.status].includes(200),
+    `expected at least one 200 resume, got ${firstResumeRes.status}/${secondResumeRes.status}`,
+  );
+  let resumed: ReturnType<typeof frames> | undefined;
+  for (const reply of [firstResumeRes, secondResumeRes]) {
+    assert.ok(
+      [200, 409].includes(reply.status),
+      `unexpected concurrent resume status ${reply.status}`,
+    );
+    if (reply.status === 200) {
+      const events = await collect(reply);
+      assert.equal(events.at(-1)?.type, 'thread.completed', JSON.stringify(events));
+      resumed ??= events;
+    } else {
+      await reply.arrayBuffer();
+    }
+  }
+  assert.ok(resumed, 'missing resumed completion events');
   assert.deepEqual(await collect(await post(`${waitingPath}/actions/resume`, resume)), resumed);
   assert.equal(modelCalls.approval, 5);
   assert.equal(
