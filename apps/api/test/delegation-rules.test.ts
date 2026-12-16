@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import type { GoalResult } from '@along/contracts';
+import { ApplicationError } from '../src/platform/errors.js';
 import { validateGoalDocuments } from '../src/agent/execution/result/goal-result.js';
 import type { RunGoalDocumentEvidence } from '../src/agent/tools/evidence/run-evidence.js';
 import {
@@ -233,6 +234,16 @@ describe('delegated goal document receipt validation', () => {
       expected: 'goal completion has unresolved document effects',
     },
   ])('rejects $label with STATE_CONFLICT', ({ goal, docs, expected }) => {
-    expect(() => validateGoalDocuments(goal, docs)).toThrow(expected);
+    try {
+      validateGoalDocuments(goal, docs);
+      throw new Error(`expected STATE_CONFLICT: ${expected}`);
+    } catch (error) {
+      expect(error).toBeInstanceOf(ApplicationError);
+      expect(error).toMatchObject({
+        code: 400010,
+        errorCode: 'STATE_CONFLICT',
+      });
+      expect((error as ApplicationError).message).toContain(expected);
+    }
   });
 });

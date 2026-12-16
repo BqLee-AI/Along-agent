@@ -108,7 +108,17 @@ describe('standing tasks assessment basis rules', () => {
       expected: '核对结果没有可追溯的资料依据。',
     },
   ])('rejects $label with STATE_CONFLICT', ({ raw, expected }) => {
-    expect(() => assess(raw, material)).toThrow(expected);
+    try {
+      assess(raw, material);
+      throw new Error(`expected STATE_CONFLICT: ${expected}`);
+    } catch (error) {
+      expect(error).toBeInstanceOf(ApplicationError);
+      expect(error).toMatchObject({
+        code: 400010,
+        errorCode: 'STATE_CONFLICT',
+      });
+      expect((error as ApplicationError).message).toContain(expected);
+    }
   });
 });
 
@@ -215,14 +225,42 @@ describe('standing tasks background and authority guards', () => {
 
 describe('standing tasks cadence validation and DST slot calculation', () => {
   it.each([
-    { cadence: { frequency: 'daily', time: '09:30' }, valid: true },
-    { cadence: { frequency: 'weekly', time: '08:00', weekday: 5 }, valid: true },
-    { cadence: { frequency: 'monthly', time: '23:59', day: 31 }, valid: true },
-    { cadence: { frequency: 'daily', time: '9:30' }, valid: false },
-    { cadence: { frequency: 'weekly', time: '08:00', weekday: 8 }, valid: false },
-    { cadence: { frequency: 'monthly', time: '08:00', day: 0 }, valid: false },
-    { cadence: { frequency: 'daily', time: '08:00', extra: true }, valid: false },
-  ])('validates cadence schema ($cadence.frequency, valid=$valid)', ({ cadence, valid }) => {
+    {
+      label: 'accepts valid daily cadence with HH:MM',
+      cadence: { frequency: 'daily', time: '09:30' },
+      valid: true,
+    },
+    {
+      label: 'accepts valid weekly cadence with weekday 1..7',
+      cadence: { frequency: 'weekly', time: '08:00', weekday: 5 },
+      valid: true,
+    },
+    {
+      label: 'accepts valid monthly cadence with day 1..31',
+      cadence: { frequency: 'monthly', time: '23:59', day: 31 },
+      valid: true,
+    },
+    {
+      label: 'rejects daily time missing a leading zero',
+      cadence: { frequency: 'daily', time: '9:30' },
+      valid: false,
+    },
+    {
+      label: 'rejects weekly cadence with out-of-range weekday 8',
+      cadence: { frequency: 'weekly', time: '08:00', weekday: 8 },
+      valid: false,
+    },
+    {
+      label: 'rejects monthly cadence with out-of-range day 0',
+      cadence: { frequency: 'monthly', time: '08:00', day: 0 },
+      valid: false,
+    },
+    {
+      label: 'rejects daily cadence containing unknown extra fields',
+      cadence: { frequency: 'daily', time: '08:00', extra: true },
+      valid: false,
+    },
+  ])('$label', ({ cadence, valid }) => {
     expect(cadenceSchema.safeParse(cadence).success).toBe(valid);
   });
 
@@ -273,6 +311,7 @@ describe('standing tasks cadence validation and DST slot calculation', () => {
       now: new Date('2026-03-08T06:00:00Z'),
       cadence: { frequency: 'daily', time: '02:30' } as Cadence,
       timezone: 'America/New_York',
+      expectedNumericCode: 400004,
       expectedCode: 'NONEXISTENT_LOCAL_TIME',
     },
     {
@@ -280,6 +319,7 @@ describe('standing tasks cadence validation and DST slot calculation', () => {
       now: new Date('2026-12-16T00:00:00Z'),
       cadence: { frequency: 'daily', time: '09:00' } as Cadence,
       timezone: 'Mars/Olympus_Mons',
+      expectedNumericCode: 400007,
       expectedCode: 'UNKNOWN_TIMEZONE',
     },
     {
@@ -287,14 +327,19 @@ describe('standing tasks cadence validation and DST slot calculation', () => {
       now: new Date('invalid'),
       cadence: { frequency: 'daily', time: '09:00' } as Cadence,
       timezone: 'Asia/Shanghai',
+      expectedNumericCode: 400,
       expectedCode: 'VALIDATION_ERROR',
     },
-  ])('rejects $label with $expectedCode', ({ now, cadence, timezone, expectedCode }) => {
-    try {
-      calculateSlot(time, now, cadence, timezone, 'none');
-      throw new Error(`expected ${expectedCode}`);
-    } catch (error) {
-      expect(error).toMatchObject({ errorCode: expectedCode });
-    }
-  });
+  ])(
+    'rejects $label with $expectedCode ($expectedNumericCode)',
+    ({ now, cadence, timezone, expectedNumericCode, expectedCode }) => {
+      try {
+        calculateSlot(time, now, cadence, timezone, 'none');
+        throw new Error(`expected ${expectedCode}`);
+      } catch (error) {
+        expect(error).toBeInstanceOf(ApplicationError);
+        expect(error).toMatchObject({ code: expectedNumericCode, errorCode: expectedCode });
+      }
+    },
+  );
 });

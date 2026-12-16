@@ -40,9 +40,15 @@ describe('extension background entrypoint', () => {
     expect(calls).toEqual([{ openPanelOnActionClick: true }]);
   });
 
+  it('degrades safely without ReferenceError when the chrome global binding is absent', async () => {
+    Reflect.deleteProperty(globalThis, 'chrome');
+    expect('chrome' in globalThis).toBe(false);
+    await expect(loadBackgroundFresh('absent-chrome-global')).resolves.toBeUndefined();
+  });
+
   it.each([
     {
-      label: 'chrome global is unavailable',
+      label: 'chrome global is explicitly undefined',
       chromeValue: undefined,
     },
     {
