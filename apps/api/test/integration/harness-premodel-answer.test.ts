@@ -9,6 +9,7 @@ import { TrustedExecutionContextSchema } from '@along/contracts';
 import type { ConversationDeps, HarnessServices } from '../../src/agent/execution/contracts.js';
 import { buildHarnessStart, contextOf } from '../../src/agent/runtime/context.js';
 import { createHarnessSession } from '../../src/agent/runtime/session.js';
+import { readRunContextSource } from '../../src/agent/tools/invocations/context-query.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { initializeRun, policyForSelectedModel } from '../../src/agent/run/initialize-run.js';
 import { continueConversationPause, requestConversationPause } from '../../src/agent/run/pause.js';
@@ -448,6 +449,16 @@ maybe('harness trusted pre-model answer boundary and legacy routing checkpoints'
         );
         const outcome = proposalReply.parse(invoked);
         const approvalId = outcome.result.approval.approval_id;
+        const readUnit = async (invocationId: string) => {
+          const observation = await withTransaction(database.pool, (client) =>
+            readRunContextSource(client, approvalRun.context!, invocationId, 'full'),
+          );
+          return { entries: [], observation, seen: true, projected: false };
+        };
+        const units = await Promise.all([
+          readUnit(readReserved.invocation_id),
+          readUnit(reserved.invocation_id),
+        ]);
         const snapshot = checkpointReply.parse(
           await approvalSession.operations.writeSnapshot({
             version: 4,
@@ -456,12 +467,12 @@ maybe('harness trusted pre-model answer boundary and legacy routing checkpoints'
             context: approvalRun.context.r3Context!,
             tool_refs: [readReserved.invocation_id, reserved.invocation_id],
             next_call_no: 3,
-            usage: { iterations: 2, tokens: null },
+            usage: { iterations: 0, tokens: 0 },
             waiting: { invocation_id: reserved.invocation_id, approval_id: approvalId },
             native_state: {
               protected_messages: [],
               history_index: 0,
-              units: [],
+              units,
               hard_denied: '',
               closing_goal: false,
               pending_model: null,

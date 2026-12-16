@@ -484,6 +484,7 @@ suite('private Harness snapshots', () => {
       );
       try {
         expect(ordinary.start.snapshot?.usage).toEqual({ iterations: 1, tokens: null });
+        expect(await ordinary.operations.pauseProbe({})).toEqual({ pending: false });
         expect(
           await ordinary.operations.finishGoal({
             usage: { iterations: 1, tokens: null },

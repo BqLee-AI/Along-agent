@@ -36,9 +36,9 @@ maybe('server-owned one-time external dispatch permit', () => {
     const runId = randomUUID();
     const attemptId = randomUUID();
     await database.pool.query(
-      `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,
+      `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,execution,
          budget_max_iterations,budget_max_tokens,frozen_context)
-       SELECT $2,owner_id,conversation_id,agent_revision,mode,
+       SELECT $2,owner_id,conversation_id,agent_revision,mode,'harness',
          budget_max_iterations,budget_max_tokens,
          jsonb_build_object('execution_lifecycle','server-owned','authorization_revision','delegation/1')
        FROM agent_runs WHERE id=$1`,

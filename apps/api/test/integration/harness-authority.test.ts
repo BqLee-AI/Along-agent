@@ -14,7 +14,6 @@ import {
   type GoalResult,
   type HarnessModelInput,
   type HarnessModelStep,
-  type HarnessObservation,
   type HarnessR3ContextStart,
   type HarnessR3Snapshot,
   type HarnessSnapshot,
@@ -83,6 +82,7 @@ import {
   configureWorkspaceRegistry,
   getWorkspaceGrant,
 } from '../../src/features/workspaces/public.js';
+import { readRunContextSource } from '../../src/agent/tools/invocations/context-query.js';
 import { readWorkspaceFile } from '../../src/features/workspaces/read/files.js';
 import { assertToolRunBinding } from '../../src/features/conversations/run/tool-binding.js';
 import { DELEGATION_TOOL_IDS } from '../../src/agent/tools/contracts.js';
@@ -290,13 +290,12 @@ async function createHarnessSession(
 }
 
 async function readUnit(
-  session: V8HarnessSession,
+  pool: IntegrationDatabase['pool'],
+  context: RunContext,
   invocationId: string,
 ): Promise<HarnessR3Snapshot['native_state']['units'][number]> {
-  const observation = await captureReply<HarnessObservation>((accept) =>
-    authoritySessions
-      .get(session)!
-      .operations.readContextSource({ invocation_id: invocationId, view: 'full' }, accept),
+  const observation = await withTransaction(pool, (client) =>
+    readRunContextSource(client, context, invocationId, 'full'),
   );
   return { entries: [], observation, seen: true, projected: false };
 }
@@ -498,8 +497,8 @@ maybe('harness durable authority against PostgreSQL', () => {
     const receipt = documentProposalReply.parse(invoked.outcome).result.approval;
     const approvalId = receipt.approval_id;
     const units = await Promise.all([
-      readUnit(session, read.invocation_id),
-      readUnit(session, invoked.invocationId),
+      readUnit(database.pool, context, read.invocation_id),
+      readUnit(database.pool, context, invoked.invocationId),
     ]);
     const snapshot = makeV4Snapshot(session.start, {
       tool_refs: [read.invocation_id, invoked.invocationId],
@@ -1025,18 +1024,17 @@ maybe('harness durable authority against PostgreSQL', () => {
       },
       'harness/2',
     );
-    await acceptModelAnswer(pendingFixture, 'answer');
-    expect(
-      await pendingFixture.frame(
+    await expect(acceptModelAnswer(pendingFixture, 'answer')).rejects.toMatchObject({
+      errorCode: 'STATE_CONFLICT',
+    });
+    await expect(
+      pendingFixture.frame(
         request('finish_goal', {
           goal_result: doneGoal('answer'),
-          usage: { iterations: 1, tokens: null },
+          usage: { iterations: 0, tokens: 0 },
         }),
       ),
-    ).toMatchObject({
-      accepted: false,
-      code: 'INVALID_GOAL_RESULT',
-    });
+    ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
     const clean = await fresh('accepted visible delta');
     await acceptModelAnswer(clean, 'accepted visible delta');
     const name = `terminal_fault_${clean.context.runId.replaceAll('-', '')}`;
@@ -1087,7 +1085,7 @@ maybe('harness durable authority against PostgreSQL', () => {
   it('validates actual snapshot references/counters/monotone usage and filters internal snapshots from both event consumers', async () => {
     const fixture = await fresh('read result accepted');
     const invocation = await invoke(fixture);
-    const unit = await readUnit(fixture.session, invocation.invocationId);
+    const unit = await readUnit(database.pool, fixture.context, invocation.invocationId);
     const snapshot = makeV4Snapshot(fixture.session.start, {
       tool_refs: [invocation.invocationId],
       next_call_no: 2,

@@ -82,9 +82,13 @@ maybe('immutable accepted context sources', () => {
         toolId,
         args,
       };
+      const normalizedResult =
+        result.kind === 'read' || result.kind === 'list' || result.kind === 'search'
+          ? ({ workspace_id: 'context-source', ...result } as ToolPayload)
+          : result;
       return executeReadOnlyInvocation(database.pool, ctx, input, async () => ({
         status: 'ok',
-        result,
+        result: normalizedResult,
       }));
     }
     async function page(source: string, field = 'content', offset = 0, limit = 100000) {

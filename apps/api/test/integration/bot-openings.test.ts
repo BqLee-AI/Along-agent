@@ -90,8 +90,14 @@ const memoryFields = {
 
   beforeAll(async () => {
     db = await createIntegrationDatabase();
+    const harness = openingHarness();
     app = createApp(
-      httpTestDeps({ pool: db.pool, tzdbVersion: 'fixture-v1', harness: openingHarness() }),
+      httpTestDeps({
+        pool: db.pool,
+        tzdbVersion: 'fixture-v1',
+        harness,
+        modelTransport: async () => ({ model: harness.model!, measure: measureSdkContext }),
+      }),
     );
   });
   afterAll(async () => {

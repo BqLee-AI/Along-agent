@@ -104,6 +104,7 @@ suite('model selection admission and historical projection', () => {
       instructions: 'Check names.',
       tool_ids: [],
     });
+    await db.pool.query("UPDATE agent_runs SET status='done' WHERE id=$1", [a.runId]);
     const following = await startConversationRun(
       deps,
       owner.userId,

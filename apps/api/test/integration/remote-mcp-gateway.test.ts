@@ -181,19 +181,23 @@ test('ordinary Runs search attempt-formed queries with frozen scopes, immutable 
     };
     const restoreClient = await db.pool.connect();
     try {
-      for (const ctx of [old, fresh]) {
-        const { rows } = await restoreClient.query<RunRow>('SELECT * FROM agent_runs WHERE id=$1', [
-          ctx.runId,
-        ]);
-        const restored = await contextOf(
-          restoreClient,
-          deps,
-          rows[0]!,
-          ctx.attemptId,
-          randomUUID(),
-        );
-        expect(restored.allowlist.includes('learn_docs_search')).toBe(ctx === fresh);
-      }
+      const oldRows = (
+        await restoreClient.query<RunRow>('SELECT * FROM agent_runs WHERE id=$1', [old.runId])
+      ).rows;
+      await expect(
+        contextOf(restoreClient, deps, oldRows[0]!, old.attemptId, randomUUID()),
+      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+      const freshRows = (
+        await restoreClient.query<RunRow>('SELECT * FROM agent_runs WHERE id=$1', [fresh.runId])
+      ).rows;
+      const restored = await contextOf(
+        restoreClient,
+        deps,
+        freshRows[0]!,
+        fresh.attemptId,
+        randomUUID(),
+      );
+      expect(restored.allowlist).toContain('learn_docs_search');
     } finally {
       restoreClient.release();
     }

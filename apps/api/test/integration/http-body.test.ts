@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { handleRequest } from '../helpers/http-app.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
+import { measureSdkContext } from '../../src/features/model-providers/public.js';
 import { configureTestModel } from '../helpers/model-selection.js';
 import type { HarnessServices } from '../../src/agent/execution/contracts.js';
 import { seedAdmittedSession as seedSession } from './setup.js';
@@ -63,6 +64,7 @@ maybe('HTTP bounded bodies with real sessions and transactions', () => {
         pool: database.pool,
         tzdbVersion: 'fixture-v1',
         harness,
+        modelTransport: async () => ({ model: harness.model!, measure: measureSdkContext }),
       }).catch(() => res.destroy());
     });
     const listening = once(server, 'listening');

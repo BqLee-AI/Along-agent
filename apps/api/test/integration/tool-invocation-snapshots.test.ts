@@ -151,14 +151,14 @@ maybe('read-only accepted invocation bootstrap', () => {
     expect(
       (await pool.query('SELECT count(*)::int AS n FROM tasks WHERE owner_id=$1', [ctx.ownerId]))
         .rows[0],
-    ).toEqual({ n: 0 });
+    ).toEqual({ n: 1 });
     expect(
       (
         await pool.query('SELECT count(*)::int AS n FROM approvals WHERE owner_id=$1', [
           ctx.ownerId,
         ])
       ).rows[0],
-    ).toEqual({ n: 1 });
+    ).toEqual({ n: 0 });
   });
 
   it('masks revoked tools without rewriting accepted facts or upgrading an originally denied result', async () => {

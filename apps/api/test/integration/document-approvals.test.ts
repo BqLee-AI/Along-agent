@@ -521,10 +521,11 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
     expect(await readFile(join(f.root, 'memo.txt'), 'utf8')).toBe(content);
   });
   it('rejects preview/hash mismatch, another owner and accepted read forgery without deciding', async () => {
-    const f = await fresh();
+    const forged = await fresh();
     await expect(
-      f.propose({ baseRead: { ...f.input.baseRead, run_id: randomUUID() } }),
+      forged.propose({ baseRead: { ...forged.input.baseRead, run_id: randomUUID() } }),
     ).rejects.toThrow();
+    const f = await fresh();
     const receipt = await f.propose();
     await expectApplicationRejection(
       confirmDocumentApproval({ pool }, randomUUID(), receipt.approval_id, confirmBody(receipt)),
@@ -556,21 +557,24 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
     ).toBe(0);
   });
   it('rolls back the approval with invocation acceptance failure and rejects ambiguous, unchanged, stale and untried replacement proposals', async () => {
-    const f = await fresh();
-    await expect(f.propose({}, true)).rejects.toThrow('acceptance unavailable');
+    const rollback = await fresh();
+    await expect(rollback.propose({}, true)).rejects.toThrow('acceptance unavailable');
     expect(
       (
         await pool.query('SELECT count(*)::int AS n FROM document_approvals WHERE run_id=$1', [
-          f.ctx.runId,
+          rollback.ctx.runId,
         ])
       ).rows[0]?.n,
     ).toBe(0);
+    const f = await fresh();
     await expect(f.propose({ oldText: '', newText: 'new' })).rejects.toThrow();
     await expect(f.propose({ oldText: 'old', newText: 'old' })).rejects.toThrow();
     await expect(f.propose({ oldText: 'missing' })).rejects.toThrow();
     await expect(f.propose({ oldText: 'i' })).rejects.toThrow();
     await writeFile(join(f.root, 'memo.txt'), 'externally changed');
-    await expect(f.propose()).rejects.toThrow('version_changed');
+    await expect(
+      withTransaction(pool, (client) => createDocumentApproval(client, f.input)),
+    ).rejects.toThrow('version_changed');
     await writeFile(join(f.root, 'memo.txt'), f.input.baseRead.result.content);
     const receipt = await f.propose();
     await confirmDocumentApproval(
@@ -579,7 +583,9 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
       receipt.approval_id,
       confirmBody(receipt),
     );
-    await expect(f.propose()).rejects.toThrow('zero-write conflict');
+    await expect(
+      withTransaction(pool, (client) => createDocumentApproval(client, f.input)),
+    ).rejects.toThrow('zero-write conflict');
   });
   it('binds one apply invocation immutably and validates the same binding at dispatch', async () => {
     const f = await fresh();
@@ -701,7 +707,9 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
     );
     const baseRead = evidence.reads.find((read) => read.invocation_id === reread.invocationId);
     if (!baseRead) throw new Error('fresh conflict read missing');
-    await expect(f.propose({ evidence })).rejects.toThrow('zero-write conflict');
+    await expect(
+      withTransaction(pool, (client) => createDocumentApproval(client, { ...f.input, evidence })),
+    ).rejects.toThrow('zero-write conflict');
     const successor = await f.propose({ baseRead, evidence });
     expect(successor.replaces_approval_id).toBe(first.approval_id);
     expect(
