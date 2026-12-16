@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -137,7 +137,9 @@ describe('affected CI selection', () => {
   });
 
   it('widens shared integration setup and backend shared state', () => {
-    expect(select(['apps/api/test/integration/setup.ts'])).toEqual(plan(['api'], 'full', true));
+    expect(select(['apps/api/test/integration/setup.ts'])).toEqual(
+      plan(['api'], 'full', true, [], true),
+    );
     for (const path of [
       'apps/api/src/db/schema.ts',
       'apps/api/src/features/identity/account/account-service.ts',
@@ -229,6 +231,8 @@ describe('affected CI selection', () => {
     ['Web package manifest triggers web-e2e', ['apps/web/package.json'], true],
     ['Web vendor archive triggers web-e2e', ['apps/web/vendor/ui.tgz'], true],
     ['Web E2E runner script triggers web-e2e', ['scripts/ci/web-e2e.sh'], true],
+    ['Web E2E JUnit verifier triggers web-e2e', ['scripts/ci/verify-web-e2e-report.mjs'], true],
+    ['Shared API integration setup triggers web-e2e', ['apps/api/test/integration/setup.ts'], true],
     ['Shared contracts trigger web-e2e', ['packages/contracts/src/index.ts'], true],
     ['Migrations trigger web-e2e', ['infra/migrations/0025_example.sql'], true],
     ['API entrypoint triggers web-e2e', ['apps/api/src/main.ts'], true],
@@ -330,7 +334,7 @@ describe('CI event entry point', () => {
     });
   });
 
-  it('wires web-e2e into ci.yml and enforces strict boolean plan verification in integration', () => {
+  it('wires web-e2e into ci.yml and executes the extracted integration jq gate across all valid and fail-closed states', () => {
     const workflow = readFileSync(
       fileURLToPath(new URL('../../.github/workflows/ci.yml', import.meta.url)),
       'utf8',
@@ -338,8 +342,79 @@ describe('CI event entry point', () => {
     expect(workflow).toContain('\n  web-e2e:\n');
     expect(workflow).toContain('needs: [plan, runtime, database, history, browser, web-e2e]');
     expect(workflow).toContain('WEB_E2E: ${{ needs.web-e2e.result }}');
-    expect(workflow).toContain('(.webE2e | type) == "boolean"');
-    expect(workflow).toContain('$web_e2e == expected(.webE2e)');
+
+    const match = workflow.match(
+      /jq -e --arg db "\$DATABASE" --arg history "\$HISTORY" --arg runtime "\$RUNTIME" --arg browser "\$BROWSER" --arg web_e2e "\$WEB_E2E" '([\s\S]*?)' <<< "\$PLAN"/,
+    );
+    expect(match).not.toBeNull();
+    const jqFilter = match![1]!;
+    expect(jqFilter).toContain('(.webE2e | type) == "boolean"');
+    expect(jqFilter).toContain('$web_e2e == expected(.webE2e)');
+
+    const probe = spawnSync('jq', ['--version'], { encoding: 'utf8' });
+    if (process.platform === 'linux') {
+      expect(probe.status).toBe(0);
+    }
+    if (probe.status !== 0) return;
+
+    const basePlan = {
+      checks: [],
+      database: { mode: 'none', tests: [] },
+      runtime: false,
+      browser: false,
+    };
+    const matrix: ReadonlyArray<readonly [string, Record<string, unknown>, string, boolean]> = [
+      ['selected webE2e=true with success passes', { ...basePlan, webE2e: true }, 'success', true],
+      ['selected webE2e=true with skipped blocks', { ...basePlan, webE2e: true }, 'skipped', false],
+      ['selected webE2e=true with failure blocks', { ...basePlan, webE2e: true }, 'failure', false],
+      [
+        'selected webE2e=true with cancelled blocks',
+        { ...basePlan, webE2e: true },
+        'cancelled',
+        false,
+      ],
+      [
+        'unselected webE2e=false with skipped passes',
+        { ...basePlan, webE2e: false },
+        'skipped',
+        true,
+      ],
+      [
+        'unselected webE2e=false with unexpected success blocks',
+        { ...basePlan, webE2e: false },
+        'success',
+        false,
+      ],
+      ['missing webE2e field blocks', { ...basePlan }, 'skipped', false],
+      ['null webE2e field blocks', { ...basePlan, webE2e: null }, 'skipped', false],
+      ['string "false" webE2e field blocks', { ...basePlan, webE2e: 'false' }, 'skipped', false],
+    ];
+    for (const [, payload, webE2eResult, expectedPass] of matrix) {
+      const result = spawnSync(
+        'jq',
+        [
+          '-e',
+          '--arg',
+          'db',
+          'skipped',
+          '--arg',
+          'history',
+          'skipped',
+          '--arg',
+          'runtime',
+          'skipped',
+          '--arg',
+          'browser',
+          'skipped',
+          '--arg',
+          'web_e2e',
+          webE2eResult,
+          jqFilter,
+        ],
+        { input: JSON.stringify(payload), encoding: 'utf8' },
+      );
+      expect(result.status === 0).toBe(expectedPass);
+    }
   });
 });
 

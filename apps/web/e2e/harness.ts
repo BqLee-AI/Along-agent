@@ -7,9 +7,15 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 
+export type E2eScriptedStreamStage = {
+  chunk: string;
+  gate?: string;
+};
+
 export type E2eScriptedTurn = {
   chunks?: string[];
   gateAfterFirstChunk?: string;
+  stages?: E2eScriptedStreamStage[];
   toolCall?: {
     name: string;
     args: Record<string, unknown>;
@@ -56,6 +62,7 @@ export type E2eControlClient = {
     conversation_id: string;
   } | null>;
   readTask(taskId: string): Promise<{ id: string; state: string; wall_time: string } | null>;
+  readRun(runId: string): Promise<{ id: string; status: string; conversation_id: string } | null>;
   latestRun(): Promise<{ id: string; status: string; conversation_id: string } | null>;
 };
 
@@ -144,6 +151,12 @@ function createControlClient(controlUrl: string): E2eControlClient {
       }>(controlUrl, `/control/db/task/${encodeURIComponent(taskId)}`);
       return data.task;
     },
+    async readRun(runId) {
+      const data = await controlJson<{
+        run: { id: string; status: string; conversation_id: string } | null;
+      }>(controlUrl, `/control/db/run/${encodeURIComponent(runId)}`);
+      return data.run;
+    },
     async latestRun() {
       const data = await controlJson<{
         run: { id: string; status: string; conversation_id: string } | null;
@@ -151,6 +164,38 @@ function createControlClient(controlUrl: string): E2eControlClient {
       return data.run;
     },
   };
+}
+
+/** Gracefully closes a stdio child process via stdin EOF, escalating to SIGTERM/SIGKILL and awaiting actual exit. */
+async function stopChildProcess(
+  proc: ChildProcessByStdio<Writable, Readable, null>,
+  graceMs = 12_000,
+): Promise<void> {
+  if (proc.exitCode !== null || proc.signalCode !== null) return;
+  const exited = new Promise<void>((resolveExit) => {
+    proc.once('exit', () => resolveExit());
+  });
+  try {
+    proc.stdin.end();
+  } catch {}
+  const cleanExit = await Promise.race([
+    exited.then(() => true),
+    Bun.sleep(graceMs).then(() => false),
+  ]);
+  if (cleanExit) return;
+  try {
+    proc.kill('SIGTERM');
+  } catch {}
+  const termExit = await Promise.race([
+    exited.then(() => true),
+    Bun.sleep(3_000).then(() => false),
+  ]);
+  if (!termExit) {
+    try {
+      proc.kill('SIGKILL');
+    } catch {}
+    await exited;
+  }
 }
 
 async function launchChromiumBrowser(): Promise<{
@@ -182,94 +227,120 @@ async function launchChromiumBrowser(): Promise<{
     { cwd: resolve(REPO_ROOT, 'apps/web'), stdio: ['pipe', 'pipe', 'inherit'] },
   );
   const output = createInterface({ input: driver.stdout });
-  const firstLine = await output[Symbol.asyncIterator]().next();
-  if (!firstLine.value) {
-    output.close();
-    driver.kill();
-    throw new Error('Playwright Chromium server did not emit a WebSocket endpoint');
-  }
-  const browser = await chromium.connect(firstLine.value, { timeout: 10_000 });
-  return {
-    browser,
-    async closeBrowser() {
-      try {
-        await browser.close();
-      } finally {
-        output.close();
-        driver.stdin.end();
-      }
-    },
+  let browser: Browser | undefined;
+  const teardownDriver = async () => {
+    try {
+      await browser?.close();
+    } finally {
+      output.close();
+      await stopChildProcess(driver, 5_000);
+    }
   };
+  try {
+    const firstLine = await output[Symbol.asyncIterator]().next();
+    if (!firstLine.value) {
+      throw new Error('Playwright Chromium server did not emit a WebSocket endpoint');
+    }
+    browser = await chromium.connect(firstLine.value, { timeout: 10_000 });
+    return {
+      browser,
+      closeBrowser: teardownDriver,
+    };
+  } catch (error) {
+    await teardownDriver().catch(() => undefined);
+    throw error;
+  }
 }
 
-/** Boots the isolated PG16 + API + Next.js + model fixture host and headless Chromium. */
+/**
+ * Boots the isolated PG16 + API + Next.js + model fixture host and headless Chromium.
+ * Fails closed when neither DATABASE_URL nor E2E_CONTROL_URL is configured and tears down
+ * any partially started host/browser resources before propagating startup errors.
+ */
 export async function startE2eHarness(): Promise<E2eHarness> {
-  let hostProc: ChildProcessByStdio<Writable, Readable, null> | undefined;
-  let hostLineReader: ReturnType<typeof createInterface> | undefined;
-  let controlUrl = process.env.E2E_CONTROL_URL;
-
-  if (!controlUrl) {
-    hostProc = spawn(
-      process.execPath,
-      ['--no-env-file', resolve(REPO_ROOT, 'scripts/ci/web-e2e-host.ts')],
-      {
-        cwd: REPO_ROOT,
-        env: process.env,
-        stdio: ['pipe', 'pipe', 'inherit'],
-      },
+  if (!process.env.DATABASE_URL && !process.env.E2E_CONTROL_URL) {
+    throw new Error(
+      'Web E2E requires DATABASE_URL or E2E_CONTROL_URL; refusing to skip critical journeys.',
     );
-    hostLineReader = createInterface({ input: hostProc.stdout });
-    const first = await hostLineReader[Symbol.asyncIterator]().next();
-    if (!first.value) {
-      hostLineReader.close();
-      hostProc.kill('SIGTERM');
-      throw new Error('web-e2e-host exited before reporting its control endpoint');
-    }
-    const parsed = JSON.parse(first.value) as { controlUrl?: string };
-    if (!parsed.controlUrl) {
-      throw new Error(`Unexpected web-e2e-host handshake: ${first.value}`);
-    }
-    controlUrl = parsed.controlUrl;
   }
 
-  const control = createControlClient(controlUrl);
-  const info = await control.info();
-  const { browser, closeBrowser } = await launchChromiumBrowser();
+  let hostProc: ChildProcessByStdio<Writable, Readable, null> | undefined;
+  let hostLineReader: ReturnType<typeof createInterface> | undefined;
+  let closeBrowser: (() => Promise<void>) | undefined;
+  let closingPromise: Promise<void> | undefined;
 
-  return {
-    control,
-    info,
-    browser,
-    async newPage() {
-      const context = await browser.newContext({
-        viewport: { width: 1440, height: 900 },
-        reducedMotion: 'reduce',
-      });
-      const page = await context.newPage();
-      page.setDefaultTimeout(20_000);
-      return { context, page };
-    },
-    async close() {
+  const teardownAll = () => {
+    closingPromise ??= (async () => {
+      const errors: unknown[] = [];
       try {
-        await closeBrowser();
-      } finally {
-        hostLineReader?.close();
-        if (hostProc) {
-          hostProc.stdin.end();
-          await new Promise<void>((resolveExit) => {
-            const timer = setTimeout(() => {
-              hostProc?.kill('SIGTERM');
-              resolveExit();
-            }, 5_000);
-            hostProc?.once('exit', () => {
-              clearTimeout(timer);
-              resolveExit();
-            });
-          });
+        await closeBrowser?.();
+      } catch (error) {
+        errors.push(error);
+      }
+      hostLineReader?.close();
+      if (hostProc) {
+        try {
+          await stopChildProcess(hostProc, 12_000);
+        } catch (error) {
+          errors.push(error);
         }
       }
-    },
+      if (errors.length === 1) throw errors[0];
+      if (errors.length > 1) {
+        throw new AggregateError(errors, 'E2E harness teardown encountered multiple errors');
+      }
+    })();
+    return closingPromise;
   };
+
+  try {
+    let controlUrl = process.env.E2E_CONTROL_URL;
+    if (!controlUrl) {
+      hostProc = spawn(
+        process.execPath,
+        ['--no-env-file', resolve(REPO_ROOT, 'scripts/ci/web-e2e-host.ts')],
+        {
+          cwd: REPO_ROOT,
+          env: process.env,
+          stdio: ['pipe', 'pipe', 'inherit'],
+        },
+      );
+      hostLineReader = createInterface({ input: hostProc.stdout });
+      const first = await hostLineReader[Symbol.asyncIterator]().next();
+      if (!first.value) {
+        throw new Error('web-e2e-host exited before reporting its control endpoint');
+      }
+      const parsed = JSON.parse(first.value) as { controlUrl?: string };
+      if (!parsed.controlUrl) {
+        throw new Error(`Unexpected web-e2e-host handshake: ${first.value}`);
+      }
+      controlUrl = parsed.controlUrl;
+    }
+
+    const control = createControlClient(controlUrl);
+    const info = await control.info();
+    const launched = await launchChromiumBrowser();
+    closeBrowser = launched.closeBrowser;
+
+    return {
+      control,
+      info,
+      browser: launched.browser,
+      async newPage() {
+        const context = await launched.browser.newContext({
+          viewport: { width: 1440, height: 900 },
+          reducedMotion: 'reduce',
+        });
+        const page = await context.newPage();
+        page.setDefaultTimeout(20_000);
+        return { context, page };
+      },
+      close: teardownAll,
+    };
+  } catch (error) {
+    await teardownAll().catch(() => undefined);
+    throw error;
+  }
 }
 
 /** Completes the real `/login` username + password flow and waits for post-login navigation. */

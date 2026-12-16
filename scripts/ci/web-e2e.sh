@@ -5,9 +5,12 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
 
 postgres="along-ci-web-e2e-postgres-$$"
+report_dir="$(mktemp -d)"
+report_file="$report_dir/web-e2e-junit.xml"
 cleanup() {
   local result=$?
   trap - EXIT
+  rm -rf "$report_dir" >/dev/null 2>&1 || true
   docker rm -f "$postgres" >/dev/null 2>&1 || true
   exit "$result"
 }
@@ -40,4 +43,5 @@ export TZDB_VERSION=fixture-v1
 
 bun run build:api
 bun run --bun --filter @along/web build
-bun run test:e2e
+bun test --timeout 90000 --reporter=junit --reporter-outfile="$report_file" ./apps/web/e2e
+node scripts/ci/verify-web-e2e-report.mjs "$report_file"

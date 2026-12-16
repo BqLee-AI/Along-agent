@@ -7,9 +7,16 @@ import {
   type E2eHarness,
 } from './harness';
 
-const maybe = process.env.DATABASE_URL || process.env.E2E_CONTROL_URL ? describe : describe.skip;
+const BASELINE_MEMO = 'Alpha baseline\nOld paragraph\nFooter\n';
+const APPROVED_MEMO = 'Alpha baseline\nApproved E2E paragraph\nFooter\n';
+const REJECTED_MEMO = 'Alpha baseline\nRejected E2E paragraph\nFooter\n';
 
-maybe('Web Playwright critical user journeys', () => {
+function isApiMutation(method: string, url: string): boolean {
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method.toUpperCase())) return false;
+  return new URL(url).pathname.startsWith('/api/v1/');
+}
+
+describe('Web Playwright critical user journeys', () => {
   let harness: E2eHarness;
 
   beforeAll(async () => {
@@ -22,7 +29,7 @@ maybe('Web Playwright critical user journeys', () => {
 
   beforeEach(async () => {
     await harness.control.resetModel();
-    await harness.control.resetWorkspaceFile();
+    await harness.control.resetWorkspaceFile(BASELINE_MEMO);
   });
 
   it('signs in with cookie and CSRF enforcement, then recovers read-only access after 401 session revocation', async () => {
@@ -30,7 +37,7 @@ maybe('Web Playwright critical user journeys', () => {
     try {
       // Unauthenticated protected page redirects to /login with returnTo preserved.
       await page.goto(`${harness.info.webUrl}/tasks`);
-      await page.waitForURL((url) => new URL(url).pathname === '/login');
+      await page.waitForURL((url) => url.pathname === '/login');
       expect(new URL(page.url()).searchParams.get('returnTo')).toBe('/tasks');
 
       await signInViaLoginForm(page, harness.info, '/tasks');
@@ -41,7 +48,7 @@ maybe('Web Playwright critical user journeys', () => {
       expect(sessionCookie).toBeDefined();
       expect(sessionCookie?.httpOnly).toBe(true);
 
-      // Verify /api/v1/me returns CSRF token and mutating POST without CSRF is rejected.
+      // Verify /api/v1/me returns CSRF token and mutating POST without CSRF is rejected with 403.
       const authProbe = await page.evaluate(async () => {
         const meResponse = await fetch('/api/v1/me', { cache: 'no-store' });
         const meJson = (await meResponse.json()) as { data?: { csrf_token?: string } };
@@ -60,17 +67,36 @@ maybe('Web Playwright critical user journeys', () => {
       expect(authProbe.hasCsrf).toBe(true);
       expect(authProbe.missingCsrfStatus).toBe(403);
 
-      // Revoke the session in PG16 and reload protected /tasks -> 401 redirects cleanly to /login.
+      // Revoke the session in PG16 and confirm protected API immediately returns HTTP 401.
       expect(await harness.control.revokeAllSessions()).toBeGreaterThanOrEqual(1);
-      await page.goto(`${harness.info.webUrl}/tasks`);
-      await page.waitForURL((url) => new URL(url).pathname === '/login');
-      expect(new URL(page.url()).searchParams.get('returnTo')).toBe('/tasks');
-      expect(await harness.control.modelCallCount()).toBe(0);
+      const revokedMeStatus = await page.evaluate(async () => {
+        const response = await fetch('/api/v1/me', { cache: 'no-store' });
+        return response.status;
+      });
+      expect(revokedMeStatus).toBe(401);
 
-      // Re-login restores read-only access without replaying writes.
-      await signInViaLoginForm(page, harness.info, '/tasks');
-      await page.getByRole('heading', { name: '任务', exact: true }).waitFor();
-      expect(await harness.control.modelCallCount()).toBe(0);
+      // Track every mutating /api/v1/* request across 401 redirect and re-login recovery.
+      const recoveryMutations: string[] = [];
+      const onRequest = (request: { method(): string; url(): string }) => {
+        if (isApiMutation(request.method(), request.url())) {
+          recoveryMutations.push(`${request.method()} ${new URL(request.url()).pathname}`);
+        }
+      };
+      page.on('request', onRequest);
+      try {
+        await page.goto(`${harness.info.webUrl}/tasks`);
+        await page.waitForURL((url) => url.pathname === '/login');
+        expect(new URL(page.url()).searchParams.get('returnTo')).toBe('/tasks');
+        expect(recoveryMutations).toEqual([]);
+
+        // Re-login restores read-only access with sign-in as the sole mutating API request.
+        await signInViaLoginForm(page, harness.info, '/tasks');
+        await page.getByRole('heading', { name: '任务', exact: true }).waitFor();
+        expect(recoveryMutations).toEqual(['POST /api/v1/auth/sign-in']);
+        expect(await harness.control.modelCallCount()).toBe(0);
+      } finally {
+        page.off('request', onRequest);
+      }
     } finally {
       await context.close();
     }
@@ -116,19 +142,37 @@ maybe('Web Playwright critical user journeys', () => {
       // Release the stream gate and wait for completion.
       await harness.control.releaseGate('journey-2-stream');
       await chatPane.getByText(fullReply).waitFor({ state: 'visible' });
-      await pollUntil(async () => {
+      const completedRun = await pollUntil(async () => {
         const run = await harness.control.latestRun();
         return run?.status === 'done' ? run : null;
       }, 'Journey 2 run completion');
 
+      const conversationIdBeforeReload = new URL(page.url()).searchParams.get('conversation_id');
+      expect(conversationIdBeforeReload).toBe(completedRun.conversation_id);
       const callsBeforeReload = await harness.control.modelCallCount();
       expect(callsBeforeReload).toBe(1);
 
-      // Reload verifies read-only persistence without re-sending or triggering extra model calls.
-      await page.reload();
-      await chatPane.getByText('请演示实时流式增量回复').waitFor({ state: 'visible' });
-      await chatPane.getByText(fullReply).waitFor({ state: 'visible' });
-      expect(await harness.control.modelCallCount()).toBe(callsBeforeReload);
+      // Reload verifies read-only persistence: zero mutating API writes, same Run ID, zero new model calls.
+      const reloadMutations: string[] = [];
+      const onRequest = (request: { method(): string; url(): string }) => {
+        if (isApiMutation(request.method(), request.url())) {
+          reloadMutations.push(`${request.method()} ${new URL(request.url()).pathname}`);
+        }
+      };
+      page.on('request', onRequest);
+      try {
+        await page.reload();
+        await chatPane.getByText('请演示实时流式增量回复').waitFor({ state: 'visible' });
+        await chatPane.getByText(fullReply).waitFor({ state: 'visible' });
+        expect(new URL(page.url()).searchParams.get('conversation_id')).toBe(
+          conversationIdBeforeReload,
+        );
+        expect(reloadMutations).toEqual([]);
+        expect((await harness.control.latestRun())?.id).toBe(completedRun.id);
+        expect(await harness.control.modelCallCount()).toBe(callsBeforeReload);
+      } finally {
+        page.off('request', onRequest);
+      }
     } finally {
       await context.close();
     }
@@ -182,7 +226,7 @@ maybe('Web Playwright critical user journeys', () => {
       await page.locator('#task-message').fill('九十秒后提醒我核对 E2E 周报');
       await page.getByTestId('send-message').click();
 
-      // Wait for the created reminder receipt link in RunStatusPanel.
+      // Wait for the created reminder receipt link in RunStatusPanel and verify its frozen wall_time.
       const reminderList = page.getByRole('list', { name: '此次已创建的提醒' });
       const taskLink = reminderList.locator('a[href^="/tasks/"]').first();
       await taskLink.waitFor({ state: 'visible' });
@@ -192,20 +236,28 @@ maybe('Web Playwright critical user journeys', () => {
       expect(taskPathname).toMatch(/^\/tasks\/[0-9a-f-]{36}$/i);
       const taskId = taskPathname.slice('/tasks/'.length);
 
-      // Verify the task appears in /tasks list first.
+      const createdTask = await harness.control.readTask(taskId);
+      expect(createdTask).not.toBeNull();
+      const frozenWallTime = createdTask!.wall_time;
+      expect(frozenWallTime).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?$/);
+      expect(await taskLink.textContent()).toContain(frozenWallTime);
+
+      // Verify the task and its exact frozen wall time appear in /tasks list first.
       await page.goto(`${harness.info.webUrl}/tasks`);
       const workspaceBody = page.getByTestId('workspace-body');
       const taskListLink = workspaceBody
         .locator(`a[href="/tasks/${taskId}"], a[href^="/tasks/${taskId}?"]`)
         .first();
       await taskListLink.waitFor({ state: 'visible' });
+      expect(await taskListLink.textContent()).toContain(frozenWallTime);
 
-      // Navigate to the task detail page, inspect frozen reminder details, and cancel explicitly.
+      // Navigate to the task detail page, inspect exact frozen wall time and origin, and cancel explicitly.
       await taskListLink.click();
-      await page.waitForURL((url) => new URL(url).pathname === `/tasks/${taskId}`);
+      await page.waitForURL((url) => url.pathname === `/tasks/${taskId}`);
       await workspaceBody
         .getByRole('heading', { name: '冻结提醒时间' })
         .waitFor({ state: 'visible' });
+      await workspaceBody.getByText(frozenWallTime, { exact: true }).waitFor({ state: 'visible' });
       await workspaceBody
         .getByText('Asia/Shanghai · 创建时冻结的本地时间，不在 Web 换算')
         .waitFor({ state: 'visible' });
@@ -235,7 +287,7 @@ maybe('Web Playwright critical user journeys', () => {
       await page.goto(`${harness.info.webUrl}/login`);
       await signInViaLoginForm(page, harness.info);
 
-      // Part A: Propose managed workspace edit -> approve on standalone page (zero file write) -> resume Run -> verify file saved.
+      // Part A: Propose managed workspace edit -> verify full frozen preview -> approve (zero write) -> resume -> verify full file saved.
       await openFreshConversation(page, harness.info);
       await harness.control.queueTurns([
         {
@@ -319,18 +371,17 @@ maybe('Web Playwright critical user journeys', () => {
         await approvalBody
           .getByRole('heading', { name: /审阅对 memo\.txt 的修改/ })
           .waitFor({ state: 'visible' });
-        await approvalBody
-          .locator('#change')
-          .getByText('Old paragraph')
-          .waitFor({ state: 'visible' });
-        await approvalBody
-          .locator('#change')
-          .getByText('Approved E2E paragraph')
-          .waitFor({ state: 'visible' });
-        await approvalBody
-          .locator('#target')
-          .getByText('Approved E2E paragraph')
-          .waitFor({ state: 'visible' });
+
+        // Verify all three frozen sections: #change (full before & after), #target (exact new content), and #frozen (frozen approval body).
+        const changePres = approvalBody.locator('#change pre');
+        expect(await changePres.count()).toBe(2);
+        expect(await changePres.nth(0).textContent()).toBe(BASELINE_MEMO);
+        expect(await changePres.nth(1).textContent()).toBe(APPROVED_MEMO);
+        expect(await approvalBody.locator('#target pre').textContent()).toBe(APPROVED_MEMO);
+        const frozenBody = (await approvalBody.locator('#frozen pre').textContent()) ?? '';
+        expect(frozenBody).toContain('memo.txt');
+        expect(frozenBody).toContain(BASELINE_MEMO);
+        expect(frozenBody).toContain(APPROVED_MEMO);
 
         await approvalBody
           .getByRole('button', { name: '批准此版本（仅授权）', exact: true })
@@ -338,13 +389,12 @@ maybe('Web Playwright critical user journeys', () => {
         await approvalBody.getByText('已授权，不代表已保存').waitFor({ state: 'visible' });
 
         // Standalone approval page MUST NOT write to disk before explicit resume.
-        expect(await harness.control.readWorkspaceFile()).toContain('Old paragraph');
-        expect(await harness.control.readWorkspaceFile()).not.toContain('Approved E2E paragraph');
+        expect(await harness.control.readWorkspaceFile()).toBe(BASELINE_MEMO);
       } finally {
         await approvalPage.close();
       }
 
-      // Return to original conversation tab, refresh status if needed, and explicitly resume.
+      // Return to original conversation tab, refresh status, and explicitly resume.
       const resumeButton = page.getByTestId('resume-run');
       const refreshButton = page
         .getByTestId('run-waiting')
@@ -356,15 +406,16 @@ maybe('Web Playwright critical user journeys', () => {
       );
       await resumeButton.click();
 
-      await pollUntil(async () => {
+      const writtenContent = await pollUntil(async () => {
         const content = await harness.control.readWorkspaceFile();
-        return content.includes('Approved E2E paragraph') ? content : null;
-      }, 'approved workspace file write');
+        return content === APPROVED_MEMO ? content : null;
+      }, 'approved full workspace file write');
+      expect(writtenContent).toBe(APPROVED_MEMO);
       await page.getByText('已保存并经新全文读取核对。').waitFor({ state: 'visible' });
 
-      // Part B: Second document proposal -> explicit reject on standalone approval page leaves file untouched.
+      // Part B: Second document proposal -> explicit reject on standalone approval page leaves full file untouched.
       await harness.control.resetModel();
-      await harness.control.resetWorkspaceFile();
+      await harness.control.resetWorkspaceFile(BASELINE_MEMO);
       await openFreshConversation(page, harness.info);
       await harness.control.queueTurns([
         {
@@ -411,9 +462,17 @@ maybe('Web Playwright critical user journeys', () => {
         );
         const rejectBody = rejectPage.getByTestId('workspace-body');
         await rejectBody
-          .locator('#change')
-          .getByText('Rejected E2E paragraph')
+          .getByRole('heading', { name: /审阅对 memo\.txt 的修改/ })
           .waitFor({ state: 'visible' });
+        const rejectChangePres = rejectBody.locator('#change pre');
+        expect(await rejectChangePres.count()).toBe(2);
+        expect(await rejectChangePres.nth(0).textContent()).toBe(BASELINE_MEMO);
+        expect(await rejectChangePres.nth(1).textContent()).toBe(REJECTED_MEMO);
+        expect(await rejectBody.locator('#target pre').textContent()).toBe(REJECTED_MEMO);
+        const rejectFrozenBody = (await rejectBody.locator('#frozen pre').textContent()) ?? '';
+        expect(rejectFrozenBody).toContain('memo.txt');
+        expect(rejectFrozenBody).toContain(REJECTED_MEMO);
+
         await rejectBody.getByRole('button', { name: '拒绝本次修改', exact: true }).click();
         await rejectBody.getByRole('status').filter({ hasText: '已拒绝' }).first().waitFor();
       } finally {
@@ -423,8 +482,7 @@ maybe('Web Playwright critical user journeys', () => {
       const rejectedRecord = await harness.control.latestDocumentApproval();
       expect(rejectedRecord?.id).toBe(secondApproval.id);
       expect(rejectedRecord?.state).toBe('rejected');
-      expect(await harness.control.readWorkspaceFile()).toContain('Old paragraph');
-      expect(await harness.control.readWorkspaceFile()).not.toContain('Rejected E2E paragraph');
+      expect(await harness.control.readWorkspaceFile()).toBe(BASELINE_MEMO);
     } finally {
       await context.close();
     }
@@ -437,70 +495,123 @@ maybe('Web Playwright critical user journeys', () => {
       await signInViaLoginForm(page, harness.info);
       await openFreshConversation(page, harness.info);
 
-      const liveChunk = '正在执行在途长任务，等待显式停止测试…';
+      const firstStageChunk = '第一阶段在途流式输出：';
+      const postSwitchChunk = '切页后经同一原连接持续送达的新增量。';
+      const blockedAfterStopChunk = '停止后绝不应输出的内容。';
+
       await harness.control.queueTurns([
         {
-          chunks: [liveChunk, '不应在停止后继续输出。'],
-          gateAfterFirstChunk: 'journey-5-stop',
+          stages: [
+            { chunk: firstStageChunk, gate: 'journey-5-before-switch' },
+            { chunk: postSwitchChunk, gate: 'journey-5-before-stop' },
+            { chunk: blockedAfterStopChunk },
+          ],
           toolCall: {
             name: 'finish_goal',
             args: {
               status: 'completed',
               outcomes: [{ description: '不会到达的完成', status: 'achieved', receipt_refs: [] }],
               clarification: null,
-              answer: '不应在停止后完成。',
+              answer: `${firstStageChunk}${postSwitchChunk}${blockedAfterStopChunk}`,
             },
           },
         },
       ]);
 
-      await page.locator('#task-message').fill('请开始长耗时分析任务');
-      await page.getByTestId('send-message').click();
+      // Monitor browser-side SSE stream requests and failures to distinguish continuous streaming
+      // from disconnect-and-refollow during workspace tab switches.
+      const followStreamRequests: string[] = [];
+      const failedStreamRequests: string[] = [];
+      const isSseEndpoint = (url: string) => {
+        const pathname = new URL(url).pathname;
+        return (
+          pathname === '/api/v1/conversations/messages' ||
+          /^\/api\/v1\/conversations\/[^/]+\/runs\/[^/]+\/events$/.test(pathname)
+        );
+      };
+      const onRequest = (request: { method(): string; url(): string }) => {
+        const pathname = new URL(request.url()).pathname;
+        if (/^\/api\/v1\/conversations\/[^/]+\/runs\/[^/]+\/events$/.test(pathname)) {
+          followStreamRequests.push(`${request.method()} ${pathname}`);
+        }
+      };
+      const onRequestFailed = (request: { method(): string; url(): string }) => {
+        if (isSseEndpoint(request.url())) {
+          failedStreamRequests.push(`${request.method()} ${new URL(request.url()).pathname}`);
+        }
+      };
+      page.on('request', onRequest);
+      page.on('requestfailed', onRequestFailed);
 
-      const gate = await harness.control.waitForGate('journey-5-stop');
-      expect(gate.entered).toBe(true);
+      try {
+        await page.locator('#task-message').fill('请开始长耗时分析任务');
+        await page.getByTestId('send-message').click();
 
-      const chatPane = page.getByTestId('persistent-chat-pane');
-      await chatPane.getByText(liveChunk).waitFor({ state: 'visible' });
+        const firstGate = await harness.control.waitForGate('journey-5-before-switch');
+        expect(firstGate.entered).toBe(true);
 
-      // Switch workspace tabs on desktop while the Run is mid-stream; persistent chat pane stays alive.
-      const workspaceNav = page.getByRole('navigation', { name: '工作区工具' });
-      await workspaceNav.getByRole('link', { name: '提醒' }).click();
-      await page.waitForURL((url) => new URL(url).pathname === '/tasks');
-      await page
-        .getByTestId('assistant-workspace')
-        .getByRole('heading', { name: '任务' })
-        .waitFor();
+        const chatPane = page.getByTestId('persistent-chat-pane');
+        await chatPane.getByText(firstStageChunk).waitFor({ state: 'visible' });
+        const activeRun = await harness.control.latestRun();
+        expect(activeRun?.status).toBe('running');
 
-      await workspaceNav.getByRole('link', { name: '记忆' }).click();
-      await page.waitForURL((url) => new URL(url).pathname === '/memories');
+        // Switch workspace tabs on desktop while the Run is mid-stream; persistent chat pane stays mounted.
+        const workspaceNav = page.getByRole('navigation', { name: '工作区工具' });
+        await workspaceNav.getByRole('link', { name: '提醒' }).click();
+        await page.waitForURL((url) => url.pathname === '/tasks');
+        await page
+          .getByTestId('assistant-workspace')
+          .getByRole('heading', { name: '任务' })
+          .waitFor();
 
-      // Confirm switching workspace tabs did NOT abort the upstream model stream or cancel the Run.
-      const gateAfterSwitch = await harness.control.gateStatus('journey-5-stop');
-      expect(gateAfterSwitch.aborted).toBe(false);
-      const runBeforeStop = await harness.control.latestRun();
-      expect(runBeforeStop?.status).toBe('running');
-      expect(await chatPane.getByText(liveChunk).isVisible()).toBe(true);
+        await workspaceNav.getByRole('link', { name: '记忆' }).click();
+        await page.waitForURL((url) => url.pathname === '/memories');
 
-      // Explicitly stop the in-flight Run (either direct stop-reply or pause -> explicit stop).
-      const stopReply = chatPane.getByTestId('stop-reply');
-      const pauseReply = chatPane.getByTestId('pause-reply');
-      if (await stopReply.isVisible()) {
-        await stopReply.click();
-      } else {
-        await pauseReply.waitFor({ state: 'visible' });
-        await pauseReply.click();
-        const explicitStop = chatPane.getByRole('button', { name: '停止此运行', exact: true });
-        await explicitStop.waitFor({ state: 'visible' });
-        await explicitStop.click();
+        // Release stage 1 WHILE still on /memories and prove brand-new SSE delta arrives on the SAME
+        // unbroken browser stream connection (zero stream failures, zero follow/reconnect requests).
+        await harness.control.releaseGate('journey-5-before-switch');
+        const secondGate = await harness.control.waitForGate('journey-5-before-stop');
+        expect(secondGate.entered).toBe(true);
+        await chatPane.getByText(postSwitchChunk).waitFor({ state: 'visible' });
+        expect(failedStreamRequests).toEqual([]);
+        expect(followStreamRequests).toEqual([]);
+        expect((await harness.control.readRun(activeRun!.id))?.status).toBe('running');
+
+        // Explicitly stop the in-flight Run (direct stop-reply or pause -> explicit stop).
+        const stopReply = chatPane.getByTestId('stop-reply');
+        const pauseReply = chatPane.getByTestId('pause-reply');
+        if (await stopReply.isVisible()) {
+          await stopReply.click();
+        } else {
+          await pauseReply.waitFor({ state: 'visible' });
+          await pauseReply.click();
+          const explicitStop = chatPane.getByRole('button', { name: '停止此运行', exact: true });
+          await explicitStop.waitFor({ state: 'visible' });
+          await explicitStop.click();
+        }
+
+        // Verify the SAME Run reaches cancelled AND the upstream model HTTP request was genuinely aborted.
+        const cancelledRun = await pollUntil(async () => {
+          const current = await harness.control.readRun(activeRun!.id);
+          return current?.status === 'cancelled' ? current : null;
+        }, 'explicitly stopped run reaching cancelled status');
+        expect(cancelledRun.id).toBe(activeRun!.id);
+        expect(cancelledRun.status).toBe('cancelled');
+
+        const stopGateStatus = await pollUntil(async () => {
+          const status = await harness.control.gateStatus('journey-5-before-stop');
+          return status.aborted ? status : null;
+        }, 'upstream model stream abort after explicit stop');
+        expect(stopGateStatus.aborted).toBe(true);
+
+        // Even after releasing the gate, post-stop text must never render.
+        await harness.control.releaseGate('journey-5-before-stop');
+        await Bun.sleep(200);
+        expect(await chatPane.getByText(blockedAfterStopChunk).count()).toBe(0);
+      } finally {
+        page.off('request', onRequest);
+        page.off('requestfailed', onRequestFailed);
       }
-
-      const cancelledRun = await pollUntil(async () => {
-        const latest = await harness.control.latestRun();
-        return latest?.status === 'cancelled' ? latest : null;
-      }, 'explicitly stopped run reaching cancelled status');
-      expect(cancelledRun.status).toBe('cancelled');
-      expect(await chatPane.getByText('不应在停止后继续输出。').count()).toBe(0);
     } finally {
       await context.close();
     }

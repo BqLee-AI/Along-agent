@@ -32,6 +32,41 @@ const E2E_PASSWORD = 'E2ePassword!2026';
 const E2E_DISPLAY_NAME = 'E2E Admin';
 const E2E_BOT_NAME = 'Along E2E 助理';
 
+export type ShutdownStep = {
+  name: string;
+  run: () => Promise<void>;
+};
+
+/**
+ * Coordinates overlapping shutdown triggers (stdin EOF, SIGINT, SIGTERM) behind a single
+ * shared Promise so secondary signals never exit early while cleanup is still running.
+ * Every step runs even if an earlier step throws; failures are preserved to the caller.
+ */
+export function createIdempotentShutdown(steps: readonly ShutdownStep[]): () => Promise<void> {
+  let shared: Promise<void> | undefined;
+  return () => {
+    shared ??= (async () => {
+      const errors: unknown[] = [];
+      for (const step of steps) {
+        try {
+          await step.run();
+        } catch (error) {
+          errors.push(
+            error instanceof Error
+              ? new Error(`${step.name}: ${error.message}`, { cause: error })
+              : new Error(`${step.name}: ${String(error)}`),
+          );
+        }
+      }
+      if (errors.length === 1) throw errors[0];
+      if (errors.length > 1) {
+        throw new AggregateError(errors, `Host shutdown failed in ${errors.length} step(s)`);
+      }
+    })();
+    return shared;
+  };
+}
+
 type ScriptedToolCall = {
   name: string;
   args: Record<string, unknown>;
@@ -43,11 +78,18 @@ type ScriptedToolCall = {
   injectLatestDocumentApproval?: boolean;
 };
 
+type ScriptedStreamStage = {
+  chunk: string;
+  gate?: string;
+};
+
 type ScriptedTurn = {
   /** Incremental content deltas flushed before any gate or tool call. */
   chunks?: string[];
   /** Named gate paused after emitting `chunks[0]` (or before chunks if no chunks). */
   gateAfterFirstChunk?: string;
+  /** Ordered multi-stage stream chunks, each optionally pausing at a named gate after flushing. */
+  stages?: ScriptedStreamStage[];
   /** Optional tool call emitted after all content chunks complete. */
   toolCall?: ScriptedToolCall;
 };
@@ -124,7 +166,10 @@ function writeSseChunk(response: ServerResponse, payload: unknown): void {
   response.write(`data: ${JSON.stringify(payload)}\n\n`);
 }
 
-async function terminateProcess(proc: ReturnType<typeof Bun.spawn> | undefined): Promise<void> {
+async function terminateProcess(
+  proc: ReturnType<typeof Bun.spawn> | undefined,
+  graceMs = 3_000,
+): Promise<void> {
   if (!proc) return;
   try {
     proc.kill('SIGTERM');
@@ -133,7 +178,7 @@ async function terminateProcess(proc: ReturnType<typeof Bun.spawn> | undefined):
   }
   const exited = await Promise.race([
     proc.exited.then(() => true),
-    Bun.sleep(5_000).then(() => false),
+    Bun.sleep(graceMs).then(() => false),
   ]);
   if (!exited) {
     try {
@@ -143,6 +188,16 @@ async function terminateProcess(proc: ReturnType<typeof Bun.spawn> | undefined):
   }
 }
 
+function closeHttpServer(server: Server | undefined): Promise<void> {
+  if (!server || !server.listening) return Promise.resolve();
+  return new Promise<void>((resolveClose, rejectClose) => {
+    server.close((error) => {
+      if (error) rejectClose(error);
+      else resolveClose();
+    });
+  });
+}
+
 async function main(): Promise<void> {
   let database: IntegrationDatabase | undefined;
   let workspaceDir: string | undefined;
@@ -150,7 +205,6 @@ async function main(): Promise<void> {
   let controlServer: Server | undefined;
   let apiProc: ReturnType<typeof Bun.spawn> | undefined;
   let webProc: ReturnType<typeof Bun.spawn> | undefined;
-  let shuttingDown = false;
 
   const scriptedTurns: ScriptedTurn[] = [];
   const gates = new Map<string, GateState>();
@@ -180,36 +234,81 @@ async function main(): Promise<void> {
     modelCallCount = 0;
   }
 
-  async function cleanup(): Promise<void> {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    resetModelState();
-    await terminateProcess(webProc);
-    await terminateProcess(apiProc);
-    await Promise.all([
-      controlServer
-        ? new Promise<void>((resolveClose) => controlServer!.close(() => resolveClose()))
-        : Promise.resolve(),
-      modelServer
-        ? new Promise<void>((resolveClose) => modelServer!.close(() => resolveClose()))
-        : Promise.resolve(),
-    ]);
-    if (workspaceDir) {
-      await rm(workspaceDir, { recursive: true, force: true });
-    }
-    await database?.close();
-  }
+  // Terminate child processes in parallel within <=3s so the parent harness's 12s wait
+  // always covers child shutdown, server teardown, workspace removal, and PG schema drop.
+  const cleanup = createIdempotentShutdown([
+    {
+      name: 'release-model-gates',
+      run: async () => {
+        resetModelState();
+      },
+    },
+    {
+      name: 'stop-child-processes',
+      run: async () => {
+        const results = await Promise.allSettled([
+          terminateProcess(webProc, 3_000),
+          terminateProcess(apiProc, 3_000),
+        ]);
+        const rejected = results.filter(
+          (item): item is PromiseRejectedResult => item.status === 'rejected',
+        );
+        if (rejected.length > 0) {
+          throw new AggregateError(
+            rejected.map((item) => item.reason),
+            'Failed terminating child process(es)',
+          );
+        }
+      },
+    },
+    {
+      name: 'close-http-servers',
+      run: async () => {
+        const results = await Promise.allSettled([
+          closeHttpServer(controlServer),
+          closeHttpServer(modelServer),
+        ]);
+        const rejected = results.filter(
+          (item): item is PromiseRejectedResult => item.status === 'rejected',
+        );
+        if (rejected.length > 0) {
+          throw new AggregateError(
+            rejected.map((item) => item.reason),
+            'Failed closing HTTP server(s)',
+          );
+        }
+      },
+    },
+    {
+      name: 'remove-workspace-dir',
+      run: async () => {
+        if (workspaceDir) {
+          await rm(workspaceDir, { recursive: true, force: true });
+        }
+      },
+    },
+    {
+      name: 'close-integration-database',
+      run: async () => {
+        await database?.close();
+      },
+    },
+  ]);
 
-  process.on('SIGINT', () => {
-    void cleanup().finally(() => process.exit(0));
-  });
-  process.on('SIGTERM', () => {
-    void cleanup().finally(() => process.exit(0));
-  });
+  const exitWithCleanup = () => {
+    void cleanup().then(
+      () => process.exit(0),
+      (error) => {
+        console.error('[web-e2e-host] cleanup failed:', error);
+        process.exit(1);
+      },
+    );
+  };
+
+  process.on('SIGINT', exitWithCleanup);
+  process.on('SIGTERM', exitWithCleanup);
   process.stdin.resume();
-  process.stdin.once('end', () => {
-    void cleanup().finally(() => process.exit(0));
-  });
+  process.stdin.once('end', exitWithCleanup);
 
   try {
     const authSecret = process.env.BETTER_AUTH_SECRET ?? 'ci-only-secret-for-web-e2e-tests';
@@ -299,14 +398,14 @@ async function main(): Promise<void> {
           }
         });
 
-        const chunks = turn.chunks ?? [];
-        if (chunks.length > 0) {
-          writeSseChunk(response, {
-            choices: [{ index: 0, delta: { content: chunks[0] }, finish_reason: null }],
-          });
-        }
+        const stages: ScriptedStreamStage[] = turn.stages?.length
+          ? turn.stages
+          : (turn.chunks ?? []).map((chunk, index) => ({
+              chunk,
+              gate: index === 0 ? turn.gateAfterFirstChunk : undefined,
+            }));
 
-        if (turn.gateAfterFirstChunk) {
+        if (!stages.length && turn.gateAfterFirstChunk) {
           activeGate = getOrCreateGate(turn.gateAfterFirstChunk);
           activeGate.enteredFlag = true;
           activeGate.entered.resolve();
@@ -314,11 +413,21 @@ async function main(): Promise<void> {
           if (aborted || response.destroyed || response.writableEnded) return;
         }
 
-        for (let i = 1; i < chunks.length; i += 1) {
-          if (aborted || response.destroyed) return;
-          writeSseChunk(response, {
-            choices: [{ index: 0, delta: { content: chunks[i] }, finish_reason: null }],
-          });
+        for (const stage of stages) {
+          if (aborted || response.destroyed || response.writableEnded) return;
+          if (stage.chunk) {
+            writeSseChunk(response, {
+              choices: [{ index: 0, delta: { content: stage.chunk }, finish_reason: null }],
+            });
+          }
+          if (stage.gate) {
+            activeGate = getOrCreateGate(stage.gate);
+            activeGate.enteredFlag = true;
+            activeGate.entered.resolve();
+            await activeGate.release.promise;
+            activeGate = undefined;
+            if (aborted || response.destroyed || response.writableEnded) return;
+          }
         }
 
         if (turn.toolCall) {
@@ -668,6 +777,19 @@ async function main(): Promise<void> {
           sendJson(response, 200, { task: row.rows[0] ?? null });
           return;
         }
+        if (request.method === 'GET' && parsedUrl.pathname.startsWith('/control/db/run/')) {
+          const runId = parsedUrl.pathname.slice('/control/db/run/'.length);
+          const row = await database!.pool.query<{
+            id: string;
+            status: string;
+            conversation_id: string;
+          }>('SELECT id, status, conversation_id FROM agent_runs WHERE owner_id = $1 AND id = $2', [
+            ownerId,
+            runId,
+          ]);
+          sendJson(response, 200, { run: row.rows[0] ?? null });
+          return;
+        }
         if (request.method === 'GET' && parsedUrl.pathname === '/control/db/latest-run') {
           const row = await database!.pool.query<{
             id: string;
@@ -697,9 +819,15 @@ async function main(): Promise<void> {
     process.stdout.write(`${JSON.stringify({ controlUrl, webUrl, apiUrl })}\n`);
   } catch (error) {
     console.error('[web-e2e-host] startup failed:', error);
-    await cleanup();
+    try {
+      await cleanup();
+    } catch (cleanupError) {
+      console.error('[web-e2e-host] cleanup after startup failure also failed:', cleanupError);
+    }
     process.exit(1);
   }
 }
 
-void main();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  void main();
+}

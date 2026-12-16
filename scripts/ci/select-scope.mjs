@@ -116,6 +116,10 @@ export function classifyChanges(changes, runtimeTests = []) {
       path.startsWith('apps/api/test/helpers/')
     ) {
       backend(true);
+      // Shared integration DB bootstrap is imported directly by scripts/ci/web-e2e-host.ts.
+      if (path === 'apps/api/test/integration/setup.ts') {
+        webE2e = true;
+      }
     } else if (/^apps\/api\/test\/contracts(?:\/|\.test\.ts$)/.test(path)) {
       checks.add('api');
       runtime ||= 'contracts';
@@ -135,7 +139,11 @@ export function classifyChanges(changes, runtimeTests = []) {
     ) {
       // The dedicated browser workflow builds and exercises this standalone service.
       continue;
-    } else if (path === 'scripts/ci/web-e2e.sh' || path === 'scripts/ci/web-e2e-host.ts') {
+    } else if (
+      path === 'scripts/ci/web-e2e.sh' ||
+      path === 'scripts/ci/web-e2e-host.ts' ||
+      path === 'scripts/ci/verify-web-e2e-report.mjs'
+    ) {
       checks.add('tooling');
       webE2e = true;
     } else if (

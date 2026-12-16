@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isSourceFirstReceiptValid, planLaneSteps } from '../ci/checks.mjs';
+import { REQUIRED_WEB_E2E_JOURNEYS, verifyWebE2eJunit } from '../ci/verify-web-e2e-report.mjs';
+import { createIdempotentShutdown } from '../ci/web-e2e-host.js';
 import {
   computeMigrationPrefixKey,
   ensureAndCloneFromPrefix,
@@ -627,5 +629,123 @@ describe('Playwright E2E and Bun unit discovery isolation', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('keeps apps/web/e2e/journeys.test.ts fail-closed without conditional describe.skip', () => {
+    const source = readFileSync(join(root, 'apps/web/e2e/journeys.test.ts'), 'utf8');
+    expect(source).not.toContain('describe.skip');
+    expect(source).not.toContain('it.skip');
+    for (const journey of REQUIRED_WEB_E2E_JOURNEYS) {
+      expect(source).toContain(`'${journey}'`);
+    }
+  });
+
+  it('verifies Web E2E JUnit reports strictly and blocks skipped, missing, duplicate, zero, or failed journeys', () => {
+    const renderJunit = (entries: Array<{ name: string; body?: string }>) =>
+      `<?xml version="1.0" encoding="UTF-8"?><testsuites tests="${entries.length}">${entries
+        .map((item) =>
+          item.body
+            ? `<testcase name="${item.name}">${item.body}</testcase>`
+            : `<testcase name="${item.name}" />`,
+        )
+        .join('')}</testsuites>`;
+
+    const complete = renderJunit(REQUIRED_WEB_E2E_JOURNEYS.map((name) => ({ name })));
+    expect(verifyWebE2eJunit(complete)).toEqual({
+      total: REQUIRED_WEB_E2E_JOURNEYS.length,
+      passed: REQUIRED_WEB_E2E_JOURNEYS.length,
+    });
+
+    const withOneSkipped = renderJunit(
+      REQUIRED_WEB_E2E_JOURNEYS.map((name, index) =>
+        index === 2 ? { name, body: '<skipped />' } : { name },
+      ),
+    );
+    expect(() => verifyWebE2eJunit(withOneSkipped)).toThrow('Web E2E journeys were skipped');
+
+    const withOneMissing = renderJunit(
+      REQUIRED_WEB_E2E_JOURNEYS.slice(0, -1).map((name) => ({ name })),
+    );
+    expect(() => verifyWebE2eJunit(withOneMissing)).toThrow('Missing required Web E2E journeys');
+
+    const withOneFailed = renderJunit(
+      REQUIRED_WEB_E2E_JOURNEYS.map((name, index) =>
+        index === 0 ? { name, body: '<failure message="boom" />' } : { name },
+      ),
+    );
+    expect(() => verifyWebE2eJunit(withOneFailed)).toThrow('Web E2E journeys failed');
+
+    const withDuplicate = renderJunit([
+      ...REQUIRED_WEB_E2E_JOURNEYS.map((name) => ({ name })),
+      { name: REQUIRED_WEB_E2E_JOURNEYS[0]! },
+    ]);
+    expect(() => verifyWebE2eJunit(withDuplicate)).toThrow('Duplicate required Web E2E journeys');
+
+    expect(() => verifyWebE2eJunit(renderJunit([]))).toThrow('recorded zero testcases');
+  });
+
+  it('shares a single cleanup promise across overlapping shutdown signals and preserves failures without skipping later steps', async () => {
+    const order: string[] = [];
+    const gate = Promise.withResolvers<void>();
+    const shutdown = createIdempotentShutdown([
+      {
+        name: 'delayed-web-stop',
+        run: async () => {
+          order.push('web-start');
+          await gate.promise;
+          order.push('web-done');
+        },
+      },
+      {
+        name: 'failing-api-stop',
+        run: async () => {
+          order.push('api-fail');
+          throw new Error('api stop timed out');
+        },
+      },
+      {
+        name: 'db-and-workspace-cleanup',
+        run: async () => {
+          order.push('db-cleaned');
+        },
+      },
+    ]);
+
+    let firstSettled = false;
+    let secondSettled = false;
+    const rawFirst = shutdown();
+    const rawSecond = shutdown();
+    expect(rawSecond).toBe(rawFirst);
+    const first = rawFirst.then(
+      () => {
+        firstSettled = true;
+        return null;
+      },
+      (error: unknown) => {
+        firstSettled = true;
+        return error;
+      },
+    );
+    const second = rawSecond.then(
+      () => {
+        secondSettled = true;
+        return null;
+      },
+      (error: unknown) => {
+        secondSettled = true;
+        return error;
+      },
+    );
+    await Bun.sleep(20);
+    // Overlapping second signal MUST NOT resolve early while step 1 is still pending.
+    expect(firstSettled).toBe(false);
+    expect(secondSettled).toBe(false);
+
+    gate.resolve();
+    const [firstError, secondError] = await Promise.all([first, second]);
+    expect(firstError).toBeInstanceOf(Error);
+    expect((firstError as Error).message).toBe('failing-api-stop: api stop timed out');
+    expect(secondError).toBe(firstError);
+    expect(order).toEqual(['web-start', 'web-done', 'api-fail', 'db-cleaned']);
   });
 });
