@@ -187,7 +187,7 @@ jobs:
           key: ${{ runner.os }}-playwright-${{ hashFiles('apps/web/package.json', 'bun.lock') }}
       - name: Install Playwright Chromium
         if: fromJSON(needs.plan.outputs.plan).webE2e
-        run: bun x --no-install playwright-core install --with-deps chromium
+        run: bun apps/web/node_modules/playwright-core/cli.js install --with-deps chromium
       - name: Verify Web E2E journeys
         if: fromJSON(needs.plan.outputs.plan).webE2e
         run: bash scripts/ci/web-e2e.sh
