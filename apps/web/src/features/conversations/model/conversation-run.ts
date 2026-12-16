@@ -203,6 +203,7 @@ export function postRunStream(
 }
 
 export function userPauseCanContinue(run: RunView | null): boolean {
+  if (run?.can_continue !== undefined) return run.can_continue;
   return (
     run?.status === 'paused' &&
     run.pause?.status === 'paused' &&

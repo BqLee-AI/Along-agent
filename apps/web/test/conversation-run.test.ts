@@ -248,6 +248,8 @@ describe('User pause actions', () => {
       false,
     );
     expect(userPauseCanContinue(null)).toBe(false);
+    expect(userPauseCanContinue({ ...run, can_continue: false })).toBe(false);
+    expect(userPauseCanContinue({ ...run, can_continue: true })).toBe(true);
   });
 });
 

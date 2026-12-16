@@ -214,7 +214,7 @@ export async function lockDocumentApprovalRun(
   binding: Pick<ToolRunBinding, 'ownerId' | 'conversationId' | 'runId'> & {
     workspaceGrant?: WorkspaceGrant;
   },
-): Promise<{ canAuthorize: boolean; readOnly: boolean }> {
+): Promise<{ canAuthorize: boolean; canConfirm: boolean; readOnly: boolean }> {
   const attemptId = await latestAttemptId(client, binding.ownerId, binding.runId);
   const { run, readOnly } = await lockRun(
     client,
@@ -228,6 +228,13 @@ export async function lockDocumentApprovalRun(
     run.execution === 'harness' &&
     (run.status === 'running' || run.status === 'suspended_approval') &&
     (await isActiveOwner(client, binding.ownerId));
+  // Retired historical profiles cannot be resumed after confirmation, so forbid
+  // newly confirming their pending approvals while preserving explicit rejection
+  // and idempotent replay of prior decisions.
+  const canConfirm =
+    canAuthorize &&
+    run.frozen_context?.authorization_revision === 'delegation/1' &&
+    run.frozen_context?.execution_profile === 'compact-memory/1';
   if (canAuthorize) validateFrozenWorkspace(binding.ownerId, run.frozen_context, binding);
-  return { canAuthorize, readOnly };
+  return { canAuthorize, canConfirm, readOnly };
 }

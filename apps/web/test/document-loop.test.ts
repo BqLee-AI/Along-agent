@@ -7,7 +7,9 @@ import {
   documentConfirmBody,
   documentEffectReadReducer,
 } from '../src/features/approvals/model/document-loop';
+import { inlineDocumentWaiting } from '../src/features/approvals/model/inline-document';
 import type { DocumentEffectRead } from '../src/features/approvals/model/document-loop';
+import type { RunView } from '@along/contracts';
 
 const id = '11111111-1111-4111-8111-111111111111';
 const runId = '22222222-2222-4222-8222-222222222222';
@@ -33,6 +35,35 @@ describe('document loop browser consumers', () => {
     );
     expect(approvalHref(id, 'task-card')).toBe(`/approvals/${id}`);
     expect(approvalHref(id, `document-approval:${runId}`)).toBe(`/approvals/${id}`);
+
+    const baseWaitingRun: RunView = {
+      run_id: runId,
+      conversation_id: id,
+      execution: 'harness',
+      model_selection: {
+        state: 'available',
+        provider_id: id,
+        provider_name: 'Model',
+        model_id: 'gpt',
+      },
+      status: 'suspended_approval',
+      attempt_id: id,
+      attempt_no: 1,
+      waiting: {
+        checkpoint_id: id,
+        invocation_id: id,
+        approval_id: id,
+        approval_kind: 'document',
+      },
+      authorization_revision: 'delegation/1',
+      can_resume: false,
+    };
+    expect(inlineDocumentWaiting({ ...baseWaitingRun, can_authorize_waiting: true }, id)).toBe(
+      true,
+    );
+    expect(inlineDocumentWaiting({ ...baseWaitingRun, can_authorize_waiting: false }, id)).toBe(
+      false,
+    );
   });
 });
 

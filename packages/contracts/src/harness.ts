@@ -1086,6 +1086,8 @@ export const RunViewSchema = z
       .nullable()
       .optional(),
     can_pause: z.boolean().optional(),
+    can_continue: z.boolean().optional(),
+    can_authorize_waiting: z.boolean().optional(),
     workspace: workspaceSummarySchema.optional(),
     workspaces: z.array(workspaceSummarySchema).optional(),
     can_resume: z.boolean(),

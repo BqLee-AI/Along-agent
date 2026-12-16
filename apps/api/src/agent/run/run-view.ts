@@ -187,6 +187,21 @@ export async function viewOf(
       run.frozen_context?.execution_profile === 'compact-memory/1' &&
       run.status === 'running' &&
       !pause,
+    can_continue:
+      !locked.readOnly &&
+      run.execution === 'harness' &&
+      run.frozen_context?.execution_profile === 'compact-memory/1' &&
+      run.status === 'paused' &&
+      pause?.state === 'paused' &&
+      pause.reason === 'user' &&
+      pause.purpose === 'none',
+    can_authorize_waiting:
+      !locked.readOnly &&
+      run.execution === 'harness' &&
+      run.frozen_context?.authorization_revision === 'delegation/1' &&
+      run.frozen_context?.execution_profile === 'compact-memory/1' &&
+      run.status === 'suspended_approval' &&
+      waiting !== null,
     attempt_no: attempt.attempt_no,
     waiting:
       waiting && (decision?.kind === 'document' || decision?.kind === 'browser')

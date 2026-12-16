@@ -8,6 +8,7 @@ import type { ContinueCompact, ConversationDeps, RunContext } from '../contracts
 import { executeAttempt } from '../../runtime/execute.js';
 import {
   commitRetiredTerminal,
+  isActiveV2Run,
   latestAttemptId,
   lockRun,
   failCompact,
@@ -61,8 +62,9 @@ async function interruptPausedCompact(
   };
   const runAuth = (
     await client.query<{ active: boolean }>(
-      `SELECT (frozen_context->>'authorization_revision' = 'delegation/1'
-               OR COALESCE((frozen_context->>'compactControl')::boolean, false)) AS active
+      `SELECT (frozen_context->>'execution_profile' = 'compact-memory/1'
+               AND (frozen_context->>'authorization_revision' = 'delegation/1'
+                    OR COALESCE((frozen_context->>'compactControl')::boolean, false))) AS active
          FROM agent_runs WHERE id=$1 AND owner_id=$2`,
       [context.runId, context.ownerId],
     )
@@ -429,10 +431,7 @@ export class RunDriver {
                   http_status: 503,
                 },
               };
-              const isActiveV2Run =
-                locked.run.frozen_context?.authorization_revision === 'delegation/1' ||
-                locked.run.frozen_context?.compactControl === true;
-              if (isActiveV2Run) {
+              if (isActiveV2Run(locked.run.frozen_context)) {
                 await commitTerminal(client, binding, 'failed', failedPayload, {
                   preserveAttemptStatus: true,
                 });

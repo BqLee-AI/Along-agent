@@ -135,6 +135,28 @@ export async function commitTerminalFacts(
 }
 
 /**
+ * Canonical active SSE v2 terminal eligibility shared by explicit cancel,
+ * orphan recovery, compact interruption, and document rejection termination.
+ * Only active compact-memory/1 delegation/1 or compactControl Runs emit v2
+ * goal_result terminals; retired historical profiles always use commitRetiredTerminal.
+ */
+export function isActiveV2Run(
+  frozen:
+    | {
+        execution_profile?: string;
+        authorization_revision?: string;
+        compactControl?: boolean;
+      }
+    | null
+    | undefined,
+): boolean {
+  return (
+    frozen?.execution_profile === 'compact-memory/1' &&
+    (frozen.authorization_revision === 'delegation/1' || frozen.compactControl === true)
+  );
+}
+
+/**
  * Atomically stop or fail a retired non-v2 historical Run (e.g. via stopReleaseWaiting,
  * cancel, or orphan recovery) without fabricating a v2 delegated goal_result or mutating
  * historical checkpoints.

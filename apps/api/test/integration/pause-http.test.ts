@@ -14,6 +14,7 @@ import { createContextPolicy } from '../../src/features/conversations/public.js'
 import { createLocalFixtureModelTransport } from '../helpers/local-fixture-model.js';
 import { createHarnessSession } from '../../src/agent/runtime/session.js';
 import { continueConversationPause } from '../../src/agent/run/pause.js';
+import { getRunView } from '../../src/agent/run/run-actions.js';
 import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import {
@@ -554,6 +555,19 @@ maybe('user pause and continue over HTTP', () => {
           randomUUID(),
         ],
       );
+      const view = await getRunView(
+        deps(),
+        f.actor.userId,
+        f.started.conversationId,
+        f.started.runId,
+      );
+      expect(view).toMatchObject({
+        status: 'paused',
+        can_pause: false,
+        can_continue: false,
+        can_resume: false,
+        pause: { pause_id: pauseId, reason: 'user', purpose: 'none', status: 'paused' },
+      });
       await expect(
         continueConversationPause(
           deps(),

@@ -63,17 +63,18 @@ async function decideDocumentApproval(
     workspaceGrant: located.workspace_grant,
   });
   const canAuthorize =
-    authority.canAuthorize &&
-    (action === 'reject' ||
-      botScopeAllows(
-        await lockRunBotScope(client, {
-          ownerId,
-          conversationId: located.conversation_id,
-          runId: located.run_id,
-        }),
-        'workspace_apply_replace',
-        located.workspace_grant.workspace_id,
-      ));
+    action === 'reject'
+      ? authority.canAuthorize
+      : authority.canConfirm &&
+        botScopeAllows(
+          await lockRunBotScope(client, {
+            ownerId,
+            conversationId: located.conversation_id,
+            runId: located.run_id,
+          }),
+          'workspace_apply_replace',
+          located.workspace_grant.workspace_id,
+        );
   const { result, conversationId, runId } = await decideDocumentApprovalWithinTransaction(
     client,
     ownerId,

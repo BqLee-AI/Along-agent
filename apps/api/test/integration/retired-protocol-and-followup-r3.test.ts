@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -16,8 +16,17 @@ import {
   getRunView,
   resumeConversationRun,
 } from '../../src/agent/run/run-actions.js';
+import {
+  confirmDocumentApproval,
+  rejectDocumentApproval,
+} from '../../src/agent/run/approvals/document-decision.js';
+import { readRunDocumentEvidence } from '../../src/agent/tools/evidence/run-evidence.js';
 import { withTransaction } from '../../src/db/transaction.js';
-import { createTaskApproval } from '../../src/features/approvals/public.js';
+import {
+  createDocumentApproval,
+  createTaskApproval,
+  readDocumentApprovalDetail,
+} from '../../src/features/approvals/public.js';
 import {
   freezeCompact,
   publishCompact,
@@ -42,8 +51,10 @@ import {
 import { loadTimeContext } from '../../src/features/time/context.js';
 import {
   configureWorkspaceRegistry,
+  getWorkspaceGrant,
   type WorkspaceRegistration,
 } from '../../src/features/workspaces/public.js';
+import { readWorkspaceFile } from '../../src/features/workspaces/read/files.js';
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { configureTestModel, controlledModelDeps } from '../helpers/model-selection.js';
 import {
@@ -1054,5 +1065,427 @@ maybe('L1-B retired protocol isolation, SSE v2 pagination, and followup R3 freez
       releaseCall1.resolve();
       await closeDriver();
     }
+  }, 30_000);
+
+  it('recovers an orphaned retired server-owned delegation/1 + pause/1 Run with retired terminal facts instead of fabricating v2 goal_result', async () => {
+    const { pool } = database;
+    const owner = await seedAdmittedSession(pool);
+    const conversationId = await createFixtureConversation(pool, owner.userId);
+    const runId = randomUUID();
+    const attemptId = randomUUID();
+    const userMessageId = await insertMessage(pool, {
+      ownerId: owner.userId,
+      conversationId,
+      role: 'user',
+      content: 'historical server-owned pause/1 followup run',
+      requestId: randomUUID(),
+    });
+    await withTransaction(pool, async (client) => {
+      await insertRun(client, {
+        runId,
+        ownerId: owner.userId,
+        conversationId,
+        agentRevision: 'retired/orphan',
+        mode: 'chat',
+        maxIterations: 8,
+        maxTokens: 8000,
+        execution: 'harness',
+        allowlist: ['workspace_read'],
+        frozenContext: {
+          execution_profile: 'pause/1',
+          execution_lifecycle: 'server-owned',
+          authorization_revision: 'delegation/1',
+        },
+        inputMessageId: userMessageId,
+      });
+      await insertAttempt(client, { ownerId: owner.userId, runId, attemptId, attemptNo: 1 });
+      await appendCheckpoint(client, {
+        ownerId: owner.userId,
+        attemptId,
+        seq: 1,
+        kind: 'thread.started',
+        payloadJson: JSON.stringify({
+          type: 'thread.started',
+          payload: {
+            conversation_id: conversationId,
+            run_id: runId,
+            stream_protocol_version: 'v1',
+            ruleset_id: timeContext.ruleset_id,
+            tzdb_version: timeContext.tzdb_version,
+          },
+          request_id: 'retired-orphan-start',
+        }),
+        protocol: 'v1',
+      });
+    });
+
+    const driver = createRunDriver(pool, { orphanScanIntervalMs: 100 });
+    try {
+      const deadline = Date.now() + 10_000;
+      let runRow: { status: string; goal_result: unknown } | undefined;
+      while (Date.now() < deadline) {
+        runRow = (
+          await pool.query<{ status: string; goal_result: unknown }>(
+            'SELECT status, goal_result FROM agent_runs WHERE id=$1',
+            [runId],
+          )
+        ).rows[0];
+        if (runRow?.status === 'failed') break;
+        await delay(30);
+      }
+      expect(runRow).toEqual({ status: 'failed', goal_result: null });
+      expect(
+        (
+          await pool.query<{ status: string }>('SELECT status FROM run_attempts WHERE id=$1', [
+            attemptId,
+          ])
+        ).rows[0],
+      ).toEqual({ status: 'fenced_out' });
+      expect(
+        (
+          await pool.query<{ kind: string; stream_protocol_version: string }>(
+            `SELECT c.kind, c.stream_protocol_version
+               FROM run_checkpoints c JOIN run_attempts a ON a.id=c.attempt_id
+              WHERE a.run_id=$1 ORDER BY c.event_seq ASC`,
+            [runId],
+          )
+        ).rows,
+      ).toEqual([
+        { kind: 'thread.started', stream_protocol_version: 'v1' },
+        { kind: 'thread.failed', stream_protocol_version: 'retired' },
+      ]);
+      expect(await listRunEvents(pool, owner.userId, runId)).toEqual([]);
+    } finally {
+      await driver.shutdown();
+    }
+  }, 30_000);
+
+  it('forbids confirming retired delegation/1 + pause-memory/1 document waiting points, terminates them atomically on rejection, and preserves already-approved replays', async () => {
+    const { pool } = database;
+    const owner = await seedAdmittedSession(pool);
+    await configureTestModel(pool, owner.userId, model);
+    const workspaceRoot = await realpath(await mkdtemp(join(root, 'retired-doc-reject-')));
+    const docPath = 'brief.md';
+    const originalBody = 'Heading\nPENDING\n';
+    await writeFile(join(workspaceRoot, docPath), originalBody, { mode: 0o600 });
+    const workspaceId = `retired-docs-${owner.userId}`;
+    workspaces.push({
+      workspace_id: workspaceId,
+      owner_id: owner.userId,
+      label: 'Retired Docs',
+      root: workspaceRoot,
+      readable_paths: [docPath],
+      writable_paths: [docPath],
+    });
+    await configureWorkspaceRegistry(workspaces);
+    const grant = getWorkspaceGrant(owner.userId, workspaceId);
+    const observed = await readWorkspaceFile(owner.userId, grant, docPath);
+    if (observed.kind !== 'read') throw new Error('expected readable fixture file');
+    const observedRead = observed;
+
+    async function seedRetiredDocumentWaitingRun(preApprovedKey?: string) {
+      const conversationId = await createFixtureConversation(pool, owner.userId);
+      const runId = randomUUID();
+      const attemptId = randomUUID();
+      const readInvocationId = randomUUID();
+      const proposeInvocationId = randomUUID();
+      const checkpointId = randomUUID();
+      const userMessageId = await insertMessage(pool, {
+        ownerId: owner.userId,
+        conversationId,
+        role: 'user',
+        content: 'Edit brief.md',
+        requestId: randomUUID(),
+      });
+      const receipt = await withTransaction(pool, async (client) => {
+        await insertRun(client, {
+          runId,
+          ownerId: owner.userId,
+          conversationId,
+          agentRevision: 'retired/doc-wait',
+          mode: 'chat',
+          maxIterations: 8,
+          maxTokens: 8000,
+          execution: 'harness',
+          allowlist: ['workspace_read', 'workspace_propose_replace', 'workspace_apply_replace'],
+          frozenContext: {
+            execution_profile: 'pause-memory/1',
+            execution_lifecycle: 'request-bound',
+            authorization_revision: 'delegation/1',
+            workspaceGrants: [grant],
+          },
+          inputMessageId: userMessageId,
+        });
+        await insertAttempt(client, { ownerId: owner.userId, runId, attemptId, attemptNo: 1 });
+        await client.query(
+          `INSERT INTO tool_invocations(invocation_id,owner_id,conversation_id,run_id,call_key,
+            first_attempt_id,first_request_id,tool_id,args_hash,args_bytes,execution_kind,
+            frozen_context,state,outcome_kind,result_version,accepted_result,
+            accepted_attempt_id,accepted_request_id,accepted_at)
+           VALUES($1,$2,$3,$4,'harness/1',$5,$6,'workspace_read',repeat('1',64),2,'read_only',
+            $7::jsonb,'completed','success',1,$8::jsonb,$5,$6,now())`,
+          [
+            readInvocationId,
+            owner.userId,
+            conversationId,
+            runId,
+            attemptId,
+            randomUUID(),
+            JSON.stringify({ workspaceGrant: grant }),
+            JSON.stringify({
+              status: 'ok',
+              result: { ...observedRead, workspace_id: workspaceId },
+            }),
+          ],
+        );
+        const created = await createDocumentApproval(client, {
+          ownerId: owner.userId,
+          conversationId,
+          runId,
+          workspaceGrant: grant,
+          relativePath: docPath,
+          baseRead: {
+            kind: 'read',
+            invocation_id: readInvocationId,
+            owner_id: owner.userId,
+            conversation_id: conversationId,
+            run_id: runId,
+            workspace_id: workspaceId,
+            registration_digest: grant.registration_digest,
+            relative_path: docPath,
+            accepted_at: new Date().toISOString(),
+            created_at: new Date().toISOString(),
+            result: observedRead,
+          },
+          change: { kind: 'literal', old_text: 'PENDING', new_text: 'DONE' },
+          evidence: { reads: [], applies: [] },
+        });
+        await client.query(
+          `INSERT INTO tool_invocations(invocation_id,owner_id,conversation_id,run_id,call_key,
+            first_attempt_id,first_request_id,tool_id,args_hash,args_bytes,execution_kind,
+            frozen_context,state,outcome_kind,result_version,approval_id,accepted_result,
+            accepted_attempt_id,accepted_request_id,accepted_at)
+           VALUES($1,$2,$3,$4,'harness/2',$5,$6,'workspace_propose_replace',repeat('2',64),2,'local',
+            $7::jsonb,'completed','approval_pending',1,$8,$9::jsonb,$5,$6,now())`,
+          [
+            proposeInvocationId,
+            owner.userId,
+            conversationId,
+            runId,
+            attemptId,
+            randomUUID(),
+            JSON.stringify({ workspaceGrant: grant }),
+            created.approval_id,
+            JSON.stringify({
+              status: 'ok',
+              result: { kind: 'document_approval', approval: created },
+            }),
+          ],
+        );
+        const legacySnapshot = {
+          version: 2,
+          message_refs: [userMessageId],
+          tool_refs: [readInvocationId, proposeInvocationId],
+          next_call_no: 3,
+          usage: { iterations: 1, tokens: 30 },
+          waiting: { invocation_id: proposeInvocationId, approval_id: created.approval_id },
+        };
+        await client.query(
+          `INSERT INTO run_checkpoints(id,owner_id,attempt_id,seq,kind,payload,stream_protocol_version)
+           VALUES($1,$2,$3,1,'harness_snapshot',$4::jsonb,'harness/v2')`,
+          [checkpointId, owner.userId, attemptId, JSON.stringify(legacySnapshot)],
+        );
+        await client.query(
+          `UPDATE agent_runs SET status='suspended_approval',waiting_checkpoint_id=$2,
+            waiting_invocation_id=$3,waiting_approval_id=$4 WHERE id=$1`,
+          [runId, checkpointId, proposeInvocationId, created.approval_id],
+        );
+        await client.query("UPDATE run_attempts SET status='done',ended_at=now() WHERE id=$1", [
+          attemptId,
+        ]);
+        if (preApprovedKey) {
+          await client.query(`UPDATE document_approvals SET state='approved' WHERE id=$1`, [
+            created.approval_id,
+          ]);
+        }
+        return created;
+      });
+      return { conversationId, runId, attemptId, checkpointId, proposeInvocationId, receipt };
+    }
+
+    const deps = baseDeps();
+    const pendingRun = await seedRetiredDocumentWaitingRun();
+
+    // P2-2: RunView hides authorization/resume; detail stays readable; newly confirming is rejected (409).
+    const view = await getRunView(deps, owner.userId, pendingRun.conversationId, pendingRun.runId);
+    expect(view.can_resume).toBe(false);
+    expect(view.can_authorize_waiting).toBe(false);
+    const detail = await withTransaction(pool, (client) =>
+      readDocumentApprovalDetail(
+        client,
+        owner.userId,
+        pendingRun.receipt.approval_id,
+        readRunDocumentEvidence,
+      ),
+    );
+    expect(detail.state).toBe('pending');
+    await expect(
+      confirmDocumentApproval(deps, owner.userId, pendingRun.receipt.approval_id, {
+        presentation_hash: detail.presentation_hash,
+        seen_content: detail.preview.body,
+        idempotency_key: randomUUID(),
+      }),
+    ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT', code: 400010 });
+    expect(
+      (
+        await pool.query<{ state: string }>('SELECT state FROM document_approvals WHERE id=$1', [
+          pendingRun.receipt.approval_id,
+        ])
+      ).rows[0]?.state,
+    ).toBe('pending');
+    expect(await readFile(join(workspaceRoot, docPath), 'utf8')).toBe(originalBody);
+
+    // P1-2: Terminal checkpoint write failure must roll back the entire rejection transaction.
+    const triggerName = `fail_retired_doc_reject_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
+    await pool.query(`
+      CREATE OR REPLACE FUNCTION ${triggerName}() RETURNS trigger AS $$
+      BEGIN
+        IF NEW.kind = 'thread.cancelled' THEN
+          RAISE EXCEPTION 'simulated terminal checkpoint failure';
+        END IF;
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql;
+      CREATE TRIGGER ${triggerName} BEFORE INSERT ON run_checkpoints
+        FOR EACH ROW EXECUTE FUNCTION ${triggerName}();
+    `);
+    try {
+      await expect(
+        rejectDocumentApproval(deps, owner.userId, pendingRun.receipt.approval_id, {
+          idempotency_key: randomUUID(),
+          reason: 'user_rejected',
+        }),
+      ).rejects.toThrow('simulated terminal checkpoint failure');
+      expect(
+        (
+          await pool.query<{ state: string }>('SELECT state FROM document_approvals WHERE id=$1', [
+            pendingRun.receipt.approval_id,
+          ])
+        ).rows[0]?.state,
+      ).toBe('pending');
+      expect(
+        (
+          await pool.query<{ status: string }>('SELECT status FROM agent_runs WHERE id=$1', [
+            pendingRun.runId,
+          ])
+        ).rows[0]?.status,
+      ).toBe('suspended_approval');
+    } finally {
+      await pool.query(
+        `DROP TRIGGER IF EXISTS ${triggerName} ON run_checkpoints; DROP FUNCTION IF EXISTS ${triggerName}();`,
+      );
+    }
+
+    // P1-2: First explicit rejection terminates the retired Run atomically with retired terminal facts.
+    const rejectKey = randomUUID();
+    const rejected = await rejectDocumentApproval(
+      deps,
+      owner.userId,
+      pendingRun.receipt.approval_id,
+      { idempotency_key: rejectKey, reason: 'user_rejected' },
+    );
+    expect(rejected).toEqual({
+      approval_id: pendingRun.receipt.approval_id,
+      status: 'rejected',
+      duplicate: false,
+    });
+    expect(
+      (
+        await pool.query(
+          `SELECT status, waiting_checkpoint_id, waiting_invocation_id, waiting_approval_id, goal_result
+             FROM agent_runs WHERE id=$1`,
+          [pendingRun.runId],
+        )
+      ).rows[0],
+    ).toEqual({
+      status: 'cancelled',
+      waiting_checkpoint_id: null,
+      waiting_invocation_id: null,
+      waiting_approval_id: null,
+      goal_result: null,
+    });
+    expect(
+      (
+        await pool.query<{ kind: string; stream_protocol_version: string }>(
+          `SELECT c.kind, c.stream_protocol_version
+             FROM run_checkpoints c JOIN run_attempts a ON a.id=c.attempt_id
+            WHERE a.run_id=$1 ORDER BY c.event_seq ASC`,
+          [pendingRun.runId],
+        )
+      ).rows,
+    ).toEqual([
+      { kind: 'harness_snapshot', stream_protocol_version: 'harness/v2' },
+      { kind: 'thread.cancelled', stream_protocol_version: 'retired' },
+    ]);
+    expect(await listRunEvents(pool, owner.userId, pendingRun.runId)).toEqual([]);
+    expect(await readFile(join(workspaceRoot, docPath), 'utf8')).toBe(originalBody);
+
+    // P1-2: Same-key idempotent replay returns duplicate without adding checkpoints or attempts.
+    const replay = await rejectDocumentApproval(
+      deps,
+      owner.userId,
+      pendingRun.receipt.approval_id,
+      { idempotency_key: rejectKey, reason: 'user_rejected' },
+    );
+    expect(replay).toEqual({
+      approval_id: pendingRun.receipt.approval_id,
+      status: 'rejected',
+      duplicate: true,
+    });
+    expect(
+      (
+        await pool.query<{ attempts: number; checkpoints: number }>(
+          `SELECT
+             (SELECT count(*)::int FROM run_attempts WHERE run_id=$1) AS attempts,
+             (SELECT count(*)::int FROM run_checkpoints c JOIN run_attempts a ON a.id=c.attempt_id WHERE a.run_id=$1) AS checkpoints`,
+          [pendingRun.runId],
+        )
+      ).rows[0],
+    ).toEqual({ attempts: 1, checkpoints: 2 });
+
+    // P1-2: Post-rejection resume returns 409 STATE_CONFLICT with zero new attempts.
+    await expect(
+      resumeConversationRun(
+        deps,
+        owner.userId,
+        pendingRun.conversationId,
+        pendingRun.runId,
+        randomUUID(),
+        { checkpoint_id: pendingRun.checkpointId, idempotency_key: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT', code: 400010 });
+
+    // P2-2: Already-approved historical approval replay still succeeds without breaking idempotency.
+    const approvedKey = randomUUID();
+    const approvedRun = await seedRetiredDocumentWaitingRun(approvedKey);
+    const approvedDetail = await withTransaction(pool, (client) =>
+      readDocumentApprovalDetail(
+        client,
+        owner.userId,
+        approvedRun.receipt.approval_id,
+        readRunDocumentEvidence,
+      ),
+    );
+    expect(
+      await confirmDocumentApproval(deps, owner.userId, approvedRun.receipt.approval_id, {
+        presentation_hash: approvedDetail.presentation_hash,
+        seen_content: approvedDetail.preview.body,
+        idempotency_key: approvedKey,
+      }),
+    ).toEqual({
+      approval_id: approvedRun.receipt.approval_id,
+      status: 'approved',
+      duplicate: true,
+    });
   }, 30_000);
 });

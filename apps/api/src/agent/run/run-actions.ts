@@ -21,6 +21,7 @@ import {
   callBrowserRunner,
   CancelRunBodySchema,
   commitRetiredCancellation,
+  isActiveV2Run,
   ResumeRunBodySchema,
   insertAttempt,
   readRunEventCursor,
@@ -303,11 +304,7 @@ export async function cancelConversationRun(
               'Browser cancellation not confirmed; the Run is not marked cancelled',
             );
         }
-        const isActiveV2Run =
-          locked.run.frozen_context?.execution_profile === 'compact-memory/1' &&
-          (locked.run.frozen_context?.authorization_revision === 'delegation/1' ||
-            locked.run.frozen_context?.compactControl === true);
-        if (isActiveV2Run) {
+        if (isActiveV2Run(locked.run.frozen_context)) {
           const terminal = await commitTerminal(
             client,
             { ownerId, conversationId, runId, attemptId: locked.attempt.id, requestId },

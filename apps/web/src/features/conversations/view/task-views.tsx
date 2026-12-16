@@ -319,7 +319,9 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
             <p className="text-secondary-foreground">
               {run.pause?.reason === 'runtime'
                 ? '运行正在等待服务端处理压缩；读取和刷新不会继续运行。'
-                : '只有明确继续才会恢复此运行；读取和刷新不会继续。'}
+                : run.can_continue === false
+                  ? '此运行所属协议已退役，无法继续执行；可只读查看或停止此运行。'
+                  : '只有明确继续才会恢复此运行；读取和刷新不会继续。'}
             </p>
           ) : null}
           <div className="flex flex-wrap gap-2">

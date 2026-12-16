@@ -71,6 +71,7 @@ export {
   commitRetiredCancellation,
   commitRetiredTerminal,
   commitTerminalFacts,
+  isActiveV2Run,
 } from './run/run-state.js';
 export type { TerminalFactOptions } from './run/run-state.js';
 export { requireHistoryRun } from './history/history-repository.js';
