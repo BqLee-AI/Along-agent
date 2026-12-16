@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { readFirstLineWithTimeout, stopChildProcess } from '../e2e/harness';
+import { readFirstLineWithTimeout, stopChildProcess } from './helpers/child-process-lifecycle';
 
 function spawnInlineBun(code: string) {
   return spawn(process.execPath, ['--no-env-file', '-e', code], {

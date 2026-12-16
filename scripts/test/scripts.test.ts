@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdtempSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+  rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -768,8 +776,12 @@ describe('Playwright E2E and Bun unit discovery isolation', () => {
       },
     ]);
 
-    const initRun = lifecycle.runInitStep(async () => {
+    let signalAbortedDuringInit = false;
+    const initRun = lifecycle.runInitStep(async (signal) => {
       events.push('db-creating');
+      signal.addEventListener('abort', () => {
+        signalAbortedDuringInit = true;
+      });
       await dbInitGate.promise;
       dbHandle = {
         close: async () => {
@@ -784,6 +796,8 @@ describe('Playwright E2E and Bun unit discovery isolation', () => {
     const shutdownRun = lifecycle.shutdown().then(() => {
       shutdownDone = true;
     });
+    expect(lifecycle.signal.aborted).toBe(true);
+    expect(signalAbortedDuringInit).toBe(true);
     await Bun.sleep(20);
     expect(shutdownDone).toBe(false);
     expect(events).toEqual(['db-creating']);
@@ -805,5 +819,36 @@ describe('Playwright E2E and Bun unit discovery isolation', () => {
       }),
     ).rejects.toThrow(StartupAbortedError);
     expect(nextStepRan).toBe(false);
+  });
+
+  it('prevents ordinary Web unit tests and source modules from importing apps/web/e2e or playwright-core', () => {
+    const collectFiles = (dir: string): string[] => {
+      const results: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          results.push(...collectFiles(full));
+        } else if (/\.(ts|tsx|js|jsx|mjs|cjs)$/.test(entry.name)) {
+          results.push(full);
+        }
+      }
+      return results;
+    };
+
+    const scanRoots = [join(root, 'apps/web/test'), join(root, 'apps/web/src')];
+    const forbiddenImport =
+      /(?:(?:from|import)\s+['"]|(?:import|require)\s*\(\s*['"])((?:[^'"]*\/)?e2e(?:\/[^'"]*)?|playwright-core(?:\/[^'"]*)?)['"]/g;
+    const violations: string[] = [];
+
+    for (const scanRoot of scanRoots) {
+      for (const file of collectFiles(scanRoot)) {
+        const content = readFileSync(file, 'utf8');
+        for (const match of content.matchAll(forbiddenImport)) {
+          violations.push(`${file.slice(root.length + 1)} -> ${match[1]}`);
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
   });
 });

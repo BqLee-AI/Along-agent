@@ -53,17 +53,19 @@ export class StartupAbortedError extends Error {
  * - Every cleanup step runs even if an earlier step throws; failures are preserved.
  */
 export function createLifecycleCoordinator(steps: readonly ShutdownStep[]): {
-  runInitStep<T>(task: () => Promise<T>): Promise<T>;
+  signal: AbortSignal;
+  runInitStep<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T>;
   isShutdownRequested(): boolean;
   shutdown(): Promise<void>;
 } {
+  const abortController = new AbortController();
   let shutdownRequested = false;
   let inFlightInit: Promise<unknown> | null = null;
   let sharedCleanup: Promise<void> | undefined;
 
-  async function runInitStep<T>(task: () => Promise<T>): Promise<T> {
+  async function runInitStep<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
     if (shutdownRequested) throw new StartupAbortedError();
-    const pending = task();
+    const pending = task(abortController.signal);
     inFlightInit = pending;
     try {
       const value = await pending;
@@ -76,6 +78,9 @@ export function createLifecycleCoordinator(steps: readonly ShutdownStep[]): {
 
   function shutdown(): Promise<void> {
     shutdownRequested = true;
+    if (!abortController.signal.aborted) {
+      abortController.abort(new StartupAbortedError());
+    }
     sharedCleanup ??= (async () => {
       if (inFlightInit) {
         await inFlightInit.catch(() => undefined);
@@ -101,6 +106,7 @@ export function createLifecycleCoordinator(steps: readonly ShutdownStep[]): {
   }
 
   return {
+    signal: abortController.signal,
     runInitStep,
     isShutdownRequested: () => shutdownRequested,
     shutdown,
@@ -190,25 +196,43 @@ async function reserveEphemeralPort(): Promise<number> {
   return port;
 }
 
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new StartupAbortedError());
+  return new Promise<void>((resolveSleep, rejectSleep) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      rejectSleep(new StartupAbortedError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolveSleep();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 async function waitForHttpOk(
   url: string,
   label: string,
   timeoutMs = 45_000,
-  isAborted?: () => boolean,
+  signal?: AbortSignal,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let lastError = 'no response';
   while (Date.now() < deadline) {
-    if (isAborted?.()) throw new StartupAbortedError();
+    if (signal?.aborted) throw new StartupAbortedError();
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(2_000) });
+      const fetchSignal = signal
+        ? AbortSignal.any([AbortSignal.timeout(2_000), signal])
+        : AbortSignal.timeout(2_000);
+      const response = await fetch(url, { signal: fetchSignal });
       if (response.ok) return;
       lastError = `HTTP ${response.status}`;
     } catch (error) {
+      if (signal?.aborted) throw new StartupAbortedError();
       lastError = error instanceof Error ? error.message : String(error);
     }
-    if (isAborted?.()) throw new StartupAbortedError();
-    await Bun.sleep(200);
+    await abortableSleep(200, signal);
   }
   throw new Error(`${label} did not become ready at ${url}: ${lastError}`);
 }
@@ -591,26 +615,37 @@ async function main(): Promise<void> {
     const { origin: modelOrigin } = await lifecycle.runInitStep(() => listenLoopback(modelServer!));
     process.env.MODEL_PROVIDER_ALLOWED_LOCAL_ORIGINS = modelOrigin;
 
-    const provider = await createProvider(activeDatabase.pool, ownerId, 'E2E Controlled Provider');
-    await updateProvider(activeDatabase.pool, ownerId, provider.id, {
-      base_url: `${modelOrigin}/v1`,
-      credential: { action: 'replace', api_key: 'e2e-fixture-key' },
-    });
-    await addModel(activeDatabase.pool, ownerId, provider.id, E2E_MODEL_ID);
-    await setDefault(activeDatabase.pool, ownerId, {
-      provider_id: provider.id,
-      model_id: E2E_MODEL_ID,
+    await lifecycle.runInitStep(async (signal) => {
+      const provider = await createProvider(
+        activeDatabase.pool,
+        ownerId,
+        'E2E Controlled Provider',
+      );
+      if (signal.aborted) throw new StartupAbortedError();
+      await updateProvider(activeDatabase.pool, ownerId, provider.id, {
+        base_url: `${modelOrigin}/v1`,
+        credential: { action: 'replace', api_key: 'e2e-fixture-key' },
+      });
+      if (signal.aborted) throw new StartupAbortedError();
+      await addModel(activeDatabase.pool, ownerId, provider.id, E2E_MODEL_ID);
+      if (signal.aborted) throw new StartupAbortedError();
+      await setDefault(activeDatabase.pool, ownerId, {
+        provider_id: provider.id,
+        model_id: E2E_MODEL_ID,
+      });
     });
 
-    const apiPort = await reserveEphemeralPort();
+    const { apiPort, webPort } = await lifecycle.runInitStep(async () => ({
+      apiPort: await reserveEphemeralPort(),
+      webPort: await reserveEphemeralPort(),
+    }));
     const apiUrl = `http://127.0.0.1:${apiPort}`;
-    const webPort = await reserveEphemeralPort();
     const webUrl = `http://127.0.0.1:${webPort}`;
     const apiEntry = existsSync(join(REPO_ROOT, 'apps/api/dist/main.js'))
       ? join(REPO_ROOT, 'apps/api/dist/main.js')
       : join(REPO_ROOT, 'apps/api/src/main.ts');
 
-    await lifecycle.runInitStep(async () => {
+    await lifecycle.runInitStep(async (signal) => {
       apiProc = Bun.spawn([process.execPath, '--no-env-file', apiEntry], {
         cwd: REPO_ROOT,
         env: {
@@ -630,67 +665,77 @@ async function main(): Promise<void> {
         stdout: 'ignore',
         stderr: 'inherit',
       });
+      await waitForHttpOk(`${apiUrl}/readyz`, 'API server', 45_000, signal);
     });
-    await waitForHttpOk(`${apiUrl}/readyz`, 'API server', 45_000, lifecycle.isShutdownRequested);
 
     // Create the default E2E bot via the real API, then clear bootstrap sessions
     // so Journey 1 begins strictly unauthenticated.
-    const signInResponse = await fetch(`${apiUrl}/api/v1/auth/sign-in`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', origin: webUrl },
-      body: JSON.stringify({ login_name: E2E_LOGIN_NAME, password: E2E_PASSWORD }),
-    });
-    if (!signInResponse.ok) {
-      throw new Error(
-        `Bootstrap sign-in failed (${signInResponse.status}): ${await signInResponse.text()}`,
-      );
-    }
-    const setCookies = signInResponse.headers.getSetCookie();
-    const cookieHeader = setCookies.map((item) => item.split(';')[0]).join('; ');
-    const meResponse = await fetch(`${apiUrl}/api/v1/me`, {
-      headers: { cookie: cookieHeader },
-    });
-    const mePayload = (await meResponse.json()) as { data?: { csrf_token?: string } };
-    const csrfToken = mePayload.data?.csrf_token;
-    if (!csrfToken) throw new Error('Bootstrap /api/v1/me did not return csrf_token');
+    const botId = await lifecycle.runInitStep(async (signal) => {
+      const requestSignal = () => AbortSignal.any([AbortSignal.timeout(10_000), signal]);
+      const signInResponse = await fetch(`${apiUrl}/api/v1/auth/sign-in`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: webUrl },
+        body: JSON.stringify({ login_name: E2E_LOGIN_NAME, password: E2E_PASSWORD }),
+        signal: requestSignal(),
+      });
+      if (!signInResponse.ok) {
+        throw new Error(
+          `Bootstrap sign-in failed (${signInResponse.status}): ${await signInResponse.text()}`,
+        );
+      }
+      if (signal.aborted) throw new StartupAbortedError();
+      const setCookies = signInResponse.headers.getSetCookie();
+      const cookieHeader = setCookies.map((item) => item.split(';')[0]).join('; ');
+      const meResponse = await fetch(`${apiUrl}/api/v1/me`, {
+        headers: { cookie: cookieHeader },
+        signal: requestSignal(),
+      });
+      const mePayload = (await meResponse.json()) as { data?: { csrf_token?: string } };
+      const csrfToken = mePayload.data?.csrf_token;
+      if (!csrfToken) throw new Error('Bootstrap /api/v1/me did not return csrf_token');
+      if (signal.aborted) throw new StartupAbortedError();
 
-    const botResponse = await fetch(`${apiUrl}/api/v1/bots`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        cookie: cookieHeader,
-        'x-csrf-token': csrfToken,
-        'idempotency-key': randomUUID(),
-      },
-      body: JSON.stringify({
-        name: E2E_BOT_NAME,
-        introduction: '用于端到端旅程验证的受控个人助理。',
-        role: 'E2E 助理',
-        instructions: '严格按已授权工具与冻结证据回复。',
-        model_selection: null,
-        tool_ids: [
-          'create_reminder',
-          'list_tasks',
-          'get_task',
-          'cancel_reminder',
-          'workspace_list',
-          'workspace_read',
-          'workspace_propose_replace',
-          'workspace_apply_replace',
-        ],
-        workspace_ids: [E2E_WORKSPACE_ID],
-      }),
-    });
-    const botPayload = (await botResponse.json()) as { data?: { id?: string } };
-    const botId = botPayload.data?.id;
-    if (!botResponse.ok || !botId) {
-      throw new Error(`Bootstrap bot creation failed: ${JSON.stringify(botPayload)}`);
-    }
+      const botResponse = await fetch(`${apiUrl}/api/v1/bots`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: cookieHeader,
+          'x-csrf-token': csrfToken,
+          'idempotency-key': randomUUID(),
+        },
+        body: JSON.stringify({
+          name: E2E_BOT_NAME,
+          introduction: '用于端到端旅程验证的受控个人助理。',
+          role: 'E2E 助理',
+          instructions: '严格按已授权工具与冻结证据回复。',
+          model_selection: null,
+          tool_ids: [
+            'create_reminder',
+            'list_tasks',
+            'get_task',
+            'cancel_reminder',
+            'workspace_list',
+            'workspace_read',
+            'workspace_propose_replace',
+            'workspace_apply_replace',
+          ],
+          workspace_ids: [E2E_WORKSPACE_ID],
+        }),
+        signal: requestSignal(),
+      });
+      const botPayload = (await botResponse.json()) as { data?: { id?: string } };
+      const createdBotId = botPayload.data?.id;
+      if (!botResponse.ok || !createdBotId) {
+        throw new Error(`Bootstrap bot creation failed: ${JSON.stringify(botPayload)}`);
+      }
+      if (signal.aborted) throw new StartupAbortedError();
 
-    await activeDatabase.pool.query('DELETE FROM sessions WHERE user_id = $1', [ownerId]);
+      await activeDatabase.pool.query('DELETE FROM sessions WHERE user_id = $1', [ownerId]);
+      return createdBotId;
+    });
 
     const nextBin = join(REPO_ROOT, 'apps/web/node_modules/next/dist/bin/next');
-    await lifecycle.runInitStep(async () => {
+    await lifecycle.runInitStep(async (signal) => {
       webProc = Bun.spawn(
         [
           process.execPath,
@@ -714,13 +759,8 @@ async function main(): Promise<void> {
           stderr: 'inherit',
         },
       );
+      await waitForHttpOk(`${webUrl}/login`, 'Next.js Web server', 60_000, signal);
     });
-    await waitForHttpOk(
-      `${webUrl}/login`,
-      'Next.js Web server',
-      60_000,
-      lifecycle.isShutdownRequested,
-    );
 
     // Loopback-only control server for Playwright tests to queue scripted model turns,
     // manage gates, revoke sessions in PG16, and inspect real DB/file state.
