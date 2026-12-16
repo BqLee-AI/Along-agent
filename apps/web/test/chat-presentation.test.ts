@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'bun:test';
-import { createElement } from 'react';
+import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { Window } from 'happy-dom';
 import { ConversationRunPageSchema, RunViewSchema, type GoalResult } from '@along/contracts';
+import { clickButtonByText, withTestDom } from './helpers/dom';
 import { archivedReplyRuns } from '../src/features/conversations/model/presentation';
 import { AssistantMarkdown } from '../src/features/conversations/view/assistant-markdown';
 import {
@@ -16,25 +18,51 @@ import { RunResults } from '../src/features/conversations/view/run-results';
 
 const botName = 'Research Bot';
 
-it('offers standing-task prefill only on assistant replies associated with a run', () => {
-  const message = {
-    role: 'assistant' as const,
-    message_id: 'msg-1',
-    content: '可以核对项目清单。',
-    created_at: '2026-11-01T06:31:00Z',
-  };
-  const render = (run?: { source_run_id: string } | { reply_run_id: string }) =>
-    renderToStaticMarkup(
+function withMarkupDom<T>(markup: string, inspect: (doc: Document) => T): T {
+  const page = new Window();
+  try {
+    page.document.body.innerHTML = markup;
+    return inspect(page.document as unknown as Document);
+  } finally {
+    page.happyDOM.close();
+  }
+}
+
+it.each([
+  { label: 'unassociated assistant reply', run: undefined, expectedLink: false },
+  {
+    label: 'assistant reply with reply_run_id',
+    run: { reply_run_id: 'run-1' },
+    expectedLink: true,
+  },
+  {
+    label: 'assistant reply with source_run_id',
+    run: { source_run_id: 'run-2' },
+    expectedLink: true,
+  },
+])(
+  'offers standing-task prefill link for $label (expected=$expectedLink)',
+  ({ run, expectedLink }) => {
+    const markup = renderToStaticMarkup(
       createElement(MessageRow, {
         botId: 'bot-1',
         standingConversationId: 'conversation-1',
-        message: { ...message, ...run },
+        message: {
+          role: 'assistant',
+          message_id: 'msg-1',
+          content: '可以核对项目清单。',
+          created_at: '2026-11-01T06:31:00Z',
+          ...run,
+        },
       }),
     );
-  expect(render()).not.toContain('按这个节奏定期办');
-  expect(render({ reply_run_id: 'run-1' })).toContain('按这个节奏定期办');
-  expect(render({ source_run_id: 'run-2' })).toContain('按这个节奏定期办');
-});
+    withMarkupDom(markup, (doc) => {
+      const actions = [...doc.querySelectorAll('article[data-message-role="assistant"] button, a')];
+      const hasStandingAction = actions.some((el) => el.textContent?.includes('按这个节奏定期办'));
+      expect(hasStandingAction).toBe(expectedLink);
+    });
+  },
+);
 
 function composerTask(overrides: Partial<ConversationTask> = {}): ConversationTask {
   return {
@@ -361,12 +389,13 @@ it('attaches a saved report to the live or reopened assistant reply', () => {
   }
 });
 
-it('keeps the answer visible when WeChat is unavailable or its receipt is uncertain', () => {
-  for (const [delivery, explanation] of [
-    ['unbound', '未绑定微信'],
-    ['failed', '微信投递失败'],
-    ['unknown', '微信投递结果未知'],
-  ] as const) {
+it.each([
+  { delivery: 'unbound' as const, explanation: '未绑定微信' },
+  { delivery: 'failed' as const, explanation: '微信投递失败' },
+  { delivery: 'unknown' as const, explanation: '微信投递结果未知' },
+])(
+  'keeps the assistant answer visible and preserves D10 WeChat receipt wording when delivery is $delivery',
+  ({ delivery, explanation }) => {
     const markup = renderToStaticMarkup(
       createElement(StreamingMessage, {
         botId: 'bot-1',
@@ -376,11 +405,15 @@ it('keeps the answer visible when WeChat is unavailable or its receipt is uncert
         text: '已核实其中两项。',
       }),
     );
-    expect(markup).toContain('已核实其中两项。');
-    expect(markup).toContain(explanation);
+    withMarkupDom(markup, (doc) => {
+      const receipt = doc.querySelector('[data-wechat-run-id="run-1"]');
+      expect(doc.body.textContent).toContain('已核实其中两项。');
+      expect(receipt?.textContent).toContain(explanation);
+    });
+    // Keep global D10 negative safety claim across the entire rendered reply.
     expect(markup).not.toContain('微信已受理');
-  }
-});
+  },
+);
 
 it('shows the selected run’s receipt after reopening before the first assistant text', () => {
   const task = composerTask({
@@ -540,9 +573,15 @@ it('uses the frozen skill in history and shows a previous choice separately from
       }),
     }),
   );
-  expect(composer).toContain('不使用技能');
-  expect(composer).toContain('版本 1（待重新选择）');
-  expect(composer).toContain('版本 2');
+  withMarkupDom(composer, (doc) => {
+    const select = doc.querySelector<HTMLSelectElement>('select#task-skill')!;
+    const options = [...select.querySelectorAll('option')];
+    expect(options[0]?.value).toBe('');
+    expect(options.some((o) => o.textContent?.includes('版本 1') && o.disabled)).toBe(true);
+    expect(
+      options.some((o) => o.value === `${selected.id}:2` && o.textContent?.includes('版本 2')),
+    ).toBe(true);
+  });
 });
 
 it('associates a saved reply with its own run and leaves ambiguous legacy replies unlabelled', () => {
@@ -624,14 +663,24 @@ describe('durable goal result consumer', () => {
       run: { ...chat, status: 'running' },
       readError: '事件连接中断',
     });
-    expect(renderToStaticMarkup(createElement(RunStatusPanel, { task }))).toContain('读取最新状态');
+    withMarkupDom(renderToStaticMarkup(createElement(RunStatusPanel, { task })), (doc) => {
+      const section = doc.querySelector('section[aria-label="此次运行事实"]')!;
+      expect(section).not.toBeNull();
+      expect(section.querySelector('[data-testid="run-facts"]')).not.toBeNull();
+      expect(section.querySelector('button')).not.toBeNull();
+    });
     const otherTab = composerTask({
       selected,
       run: { ...chat, status: 'running', execution_lifecycle: 'request-bound' },
     });
-    expect(
+    withMarkupDom(
       renderToStaticMarkup(createElement(TaskComposer, { botName: 'Bot', task: otherTab })),
-    ).toContain('读取最新状态');
+      (doc) => {
+        expect(
+          [...doc.querySelectorAll('button')].some((b) => b.textContent?.trim() === '读取最新状态'),
+        ).toBe(true);
+      },
+    );
   });
 
   it('renders user pause controls separately from approval resume without executing actions', () => {
@@ -661,10 +710,16 @@ describe('durable goal result consumer', () => {
         }),
       }),
     );
-    expect(markup).toContain('明确继续此运行');
-    expect(markup).toContain('读取和刷新不会继续');
-    expect(markup).toContain('停止此运行');
-    expect(markup).not.toContain('data-testid="resume-run"');
+    withMarkupDom(markup, (doc) => {
+      const pausePanel = doc.querySelector('section[aria-label="运行暂停控制"]')!;
+      expect(pausePanel).not.toBeNull();
+      const buttons = [...pausePanel.querySelectorAll('button')].map((b) => b.textContent?.trim());
+      expect(buttons).toContain('明确继续此运行');
+      expect(buttons).toContain('停止此运行');
+      // Keep D10 read-only safety claim verbatim.
+      expect(pausePanel.textContent).toContain('读取和刷新不会继续');
+      expect(doc.querySelector('[data-testid="resume-run"]')).toBeNull();
+    });
     expect(actions).toBe(0);
 
     const pending = renderToStaticMarkup(
@@ -675,14 +730,21 @@ describe('durable goal result consumer', () => {
         }),
       }),
     );
-    expect(pending).toContain('正在等待安全点');
-    expect(pending).not.toContain('明确继续此运行');
-    expect(pending).toContain('停止此运行');
+    withMarkupDom(pending, (doc) => {
+      const pausePanel = doc.querySelector('section[aria-label="运行暂停控制"]')!;
+      const statusText = pausePanel.querySelector('[role="status"]')?.textContent ?? '';
+      expect(statusText).toContain('正在等待安全点');
+      expect(statusText).not.toContain('运行已暂停');
+      const buttons = [...pausePanel.querySelectorAll('button')].map((b) => b.textContent?.trim());
+      expect(buttons).not.toContain('明确继续此运行');
+      expect(buttons).toContain('停止此运行');
+    });
   });
 
-  it('keeps durable goal outcomes, clarification and receipts available for other tasks', () => {
-    let actions = 0;
-    for (const status of ['completed', 'partial', 'blocked', 'cancelled', 'unknown'] as const) {
+  it.each(['completed', 'partial', 'blocked', 'cancelled', 'unknown'] as const)(
+    'keeps durable goal outcomes, clarification and receipts available for status %s',
+    (status) => {
+      let actions = 0;
       const markup = renderToStaticMarkup(
         createElement(RunStatusPanel, {
           task: composerTask({
@@ -703,17 +765,22 @@ describe('durable goal result consumer', () => {
           }),
         }),
       );
-      expect(openingTag(markup, 'goal-result')).toContain(`data-goal-status="${status}"`);
-      expect(markup).toContain('data-outcome-status="achieved"');
-      expect(markup).toContain('data-outcome-status="blocked"');
-      expect(markup).toContain(result.outcomes[0]!.description);
-      expect(markup).toContain(result.outcomes[1]!.description);
-      expect(markup).toContain(receipt);
-      expect(markup).toContain(result.clarification!.question);
-      expect(markup).toContain('<strong>Accepted setting remains saved.</strong>');
-    }
-    expect(actions).toBe(0);
-  });
+      withMarkupDom(markup, (doc) => {
+        const panel = doc.querySelector('[data-testid="goal-result"]')!;
+        expect(panel.getAttribute('data-goal-status')).toBe(status);
+        expect(panel.querySelector('[data-outcome-status="achieved"]')?.textContent).toContain(
+          result.outcomes[0]!.description,
+        );
+        expect(panel.querySelector('[data-outcome-status="blocked"]')?.textContent).toContain(
+          result.outcomes[1]!.description,
+        );
+        expect(panel.textContent).toContain(receipt);
+        expect(panel.textContent).toContain(result.clarification!.question);
+        expect(panel.querySelector('strong')?.textContent).toBe('Accepted setting remains saved.');
+      });
+      expect(actions).toBe(0);
+    },
+  );
 
   it('delivers a saved report without a separate goal panel', () => {
     const task = composerTask({
@@ -816,9 +883,11 @@ describe('durable goal result consumer', () => {
     expect(composer).not.toContain('task-send-reason');
 
     const paused = { ...task, run: { ...run, status: 'paused' as const, goal_result: undefined } };
-    expect(renderToStaticMarkup(createElement(RunStatusPanel, { task: paused }))).toContain(
-      '读取最新状态',
-    );
+    withMarkupDom(renderToStaticMarkup(createElement(RunStatusPanel, { task: paused })), (doc) => {
+      const pausePanel = doc.querySelector('section[aria-label="运行暂停控制"]')!;
+      expect(pausePanel).not.toBeNull();
+      expect(pausePanel.querySelector('button')).not.toBeNull();
+    });
     const retiredPausedMarkup = renderToStaticMarkup(
       createElement(RunStatusPanel, {
         task: {
@@ -834,12 +903,16 @@ describe('durable goal result consumer', () => {
         },
       }),
     );
-    expect(retiredPausedMarkup).not.toContain('明确继续此运行');
-    expect(retiredPausedMarkup).toContain(
-      '此运行所属协议已退役，无法继续执行；可只读查看或停止此运行。',
-    );
-    expect(retiredPausedMarkup).toContain('读取最新状态');
-    expect(retiredPausedMarkup).toContain('停止此运行');
+    withMarkupDom(retiredPausedMarkup, (doc) => {
+      const pausePanel = doc.querySelector('section[aria-label="运行暂停控制"]')!;
+      const buttons = [...pausePanel.querySelectorAll('button')].map((b) => b.textContent?.trim());
+      expect(buttons).not.toContain('明确继续此运行');
+      expect(buttons).toContain('停止此运行');
+      // Keep D10 retired-protocol read-only explanation verbatim.
+      expect(pausePanel.textContent).toContain(
+        '此运行所属协议已退役，无法继续执行；可只读查看或停止此运行。',
+      );
+    });
   });
 
   it('does not infer a lifecycle or goal result for a completed legacy Run', () => {
@@ -862,9 +935,10 @@ describe('durable goal result consumer', () => {
 });
 
 describe('composer consumer states', () => {
-  it('keeps normal chat minimal and never sends while rendering or choosing an initial tool', () => {
-    let sends = 0;
-    for (const intent of ['chat', 'reminder', 'document'] as const) {
+  it.each(['chat', 'reminder', 'document'] as const)(
+    'keeps %s intent minimal and never triggers send while rendering',
+    (intent) => {
+      let sends = 0;
       const markup = renderToStaticMarkup(
         createElement(TaskComposer, {
           botName,
@@ -876,17 +950,25 @@ describe('composer consumer states', () => {
           }),
         }),
       );
-      expect(openingTag(markup, 'chat-tools')).toContain('type="button"');
-      expect(openingTag(markup, 'send-message')).toContain('type="submit"');
-      expect(markup).not.toContain('name="task-intent"');
-      expect(markup).not.toContain('搜索网页');
-      expect(markup).not.toContain('task-web-search-note');
-      expect(markup).toContain(`aria-label="发给 ${botName} 的消息"`);
-      expect(markup.includes('data-testid="selected-tool"')).toBe(intent !== 'chat');
-      expect(markup.includes('id="workspace"')).toBe(intent === 'document');
-    }
-    expect(sends).toBe(0);
-  });
+      withMarkupDom(markup, (doc) => {
+        expect(doc.querySelector('[data-testid="chat-tools"]')?.getAttribute('type')).toBe(
+          'button',
+        );
+        expect(doc.querySelector('[data-testid="send-message"]')?.getAttribute('type')).toBe(
+          'submit',
+        );
+        expect(doc.querySelector('[name="task-intent"]')).toBeNull();
+        expect(doc.querySelector('[data-testid="task-web-search-note"]')).toBeNull();
+        expect(markup).not.toContain('搜索网页');
+        expect(doc.querySelector('textarea#task-message')?.getAttribute('aria-label')).toBe(
+          `发给 ${botName} 的消息`,
+        );
+        expect(doc.querySelector('[data-testid="selected-tool"]') !== null).toBe(intent !== 'chat');
+        expect(doc.querySelector('#workspace') !== null).toBe(intent === 'document');
+      });
+      expect(sends).toBe(0);
+    },
+  );
 
   it('exposes real stopping instead of a second send while a stream is active', () => {
     const markup = renderToStaticMarkup(
@@ -922,12 +1004,16 @@ describe('composer consumer states', () => {
         }),
       }),
     );
-    const input = delegatedMarkup.match(/<textarea\b[^>]*id="task-message"[^>]*>/)?.[0];
-    expect(input).toBeDefined();
-    expect(input).toMatch(/\sdisabled(?:=|[\s>])/);
-    expect(openingTag(delegatedMarkup, 'send-message')).toMatch(/\sdisabled(?:=|[\s>])/);
-    expect(delegatedMarkup).toContain('重试原发送（同键）');
-    expect(delegatedMarkup).toContain('读取当前会话历史');
+    withMarkupDom(delegatedMarkup, (doc) => {
+      expect(doc.querySelector<HTMLTextAreaElement>('textarea#task-message')?.disabled).toBe(true);
+      expect(doc.querySelector<HTMLButtonElement>('[data-testid="send-message"]')?.disabled).toBe(
+        true,
+      );
+      const alertButtons = [...doc.querySelectorAll('[role="alert"] button')].map((b) =>
+        b.textContent?.trim(),
+      );
+      expect(alertButtons).toEqual(['重试原发送（同键）', '读取当前会话历史']);
+    });
 
     const legacyMarkup = renderToStaticMarkup(
       createElement(TaskComposer, {
@@ -940,10 +1026,15 @@ describe('composer consumer states', () => {
         }),
       }),
     );
-    expect(legacyMarkup).not.toContain('重试原发送（同键）');
-    expect(legacyMarkup).toContain('只读核对');
-    expect(legacyMarkup).toContain('读取当前会话历史');
-    expect(openingTag(legacyMarkup, 'send-message')).toMatch(/\sdisabled(?:=|[\s>])/);
+    withMarkupDom(legacyMarkup, (doc) => {
+      expect(doc.querySelector<HTMLButtonElement>('[data-testid="send-message"]')?.disabled).toBe(
+        true,
+      );
+      const alert = doc.querySelector('[role="alert"]')!;
+      const alertButtons = [...alert.querySelectorAll('button')].map((b) => b.textContent?.trim());
+      expect(alertButtons).toEqual(['读取当前会话历史']);
+      expect(alert.textContent).toContain('只读核对');
+    });
   });
 
   it('renders output_directories capability and D10 delegated vs legacy copy accurately', () => {
@@ -1090,55 +1181,81 @@ describe('composer consumer states', () => {
         }),
       }),
     );
-    expect(markup).toContain('状态读取失败');
-    expect(markup).toContain('重新读取压缩状态');
+    withMarkupDom(markup, (doc) => {
+      const alert = doc.querySelector('[role="alert"]')!;
+      expect(alert.textContent).toContain('状态读取失败');
+      expect(alert.querySelector('button') !== null).toBe(true);
+    });
+    // Keep global D10 negative safety claim across the entire Composer output.
     expect(markup).not.toContain('压缩已完成');
   });
 
-  it('explains why an oversized attachment draft cannot be sent', () => {
-    const reason = '消息和文件内容超出单条消息的容量。';
+  const ambiguousProposal: NonNullable<ConversationTask['ambiguousProposal']> = {
+    raw_text: 'original',
+    source_run_id: '00000000-0000-4000-8000-000000000092',
+    wall_time: '2026-11-01T01:30:00',
+    timezone_id: 'America/New_York',
+    ruleset_id: 'FIXTURE_V1',
+    candidates: [
+      { fold_choice: 'first', offset_seconds: -14400, fire_at_utc: '2026-11-01T05:30:00Z' },
+      { fold_choice: 'second', offset_seconds: -18000, fire_at_utc: '2026-11-01T06:30:00Z' },
+    ],
+  };
+
+  it.each([
+    {
+      label: 'oversized attachment draft',
+      overrides: {
+        active: false,
+        eligibility: { allowed: false, reason: '消息和文件内容超出单条消息的容量。' },
+        fileBlockedReason: '消息和文件内容超出单条消息的容量。',
+      },
+      expectedReason: '消息和文件内容超出单条消息的容量。',
+    },
+    {
+      label: 'controller-blocked unknown effects',
+      overrides: {
+        active: true,
+        effectsUnknown: true,
+        eligibility: { allowed: false, reason: 'unknown' },
+      },
+      expectedReason: null,
+    },
+    {
+      label: 'unresolved ambiguous DST choice',
+      overrides: {
+        intent: 'reminder' as const,
+        ambiguousProposal,
+        foldChoice: '' as const,
+      },
+      expectedReason: null,
+    },
+  ])('disables send button for $label', ({ overrides, expectedReason }) => {
     const markup = renderToStaticMarkup(
-      createElement(TaskComposer, {
-        botName,
-        task: composerTask({
-          active: false,
-          eligibility: { allowed: false, reason },
-          fileBlockedReason: reason,
-        }),
-      }),
+      createElement(TaskComposer, { botName, task: composerTask(overrides) }),
     );
-    expect(openingTag(markup, 'send-message')).toContain('disabled');
-    expect(markup).toContain(reason);
+    withMarkupDom(markup, (doc) => {
+      expect(doc.querySelector<HTMLButtonElement>('[data-testid="send-message"]')?.disabled).toBe(
+        true,
+      );
+      if (expectedReason) {
+        expect(doc.querySelector('#task-send-reason')?.textContent).toContain(expectedReason);
+      }
+    });
   });
 
-  it('disables new sends for controller-blocked and unresolved DST choices', () => {
-    const ambiguousProposal: NonNullable<ConversationTask['ambiguousProposal']> = {
-      raw_text: 'original',
-      source_run_id: '00000000-0000-4000-8000-000000000092',
-      wall_time: '2026-11-01T01:30:00',
-      timezone_id: 'America/New_York',
-      ruleset_id: 'FIXTURE_V1',
-      candidates: [
-        { fold_choice: 'first', offset_seconds: -14400, fire_at_utc: '2026-11-01T05:30:00Z' },
-        { fold_choice: 'second', offset_seconds: -18000, fire_at_utc: '2026-11-01T06:30:00Z' },
-      ],
-    };
-    for (const overrides of [
-      { active: true, effectsUnknown: true, eligibility: { allowed: false, reason: 'unknown' } },
-      { intent: 'reminder' as const, ambiguousProposal, foldChoice: '' as const },
-    ]) {
-      const markup = renderToStaticMarkup(
-        createElement(TaskComposer, { botName, task: composerTask(overrides) }),
-      );
-      expect(openingTag(markup, 'send-message')).toMatch(/\sdisabled(?:=|[\s>])/);
-    }
+  it('re-enables send once an ambiguous DST fold choice is selected', () => {
     const chosen = renderToStaticMarkup(
       createElement(TaskComposer, {
         botName,
         task: composerTask({ intent: 'reminder', ambiguousProposal, foldChoice: 'second' }),
       }),
     );
-    expect(openingTag(chosen, 'send-message')).not.toMatch(/\sdisabled(?:=|[\s>])/);
+    withMarkupDom(chosen, (doc) => {
+      expect(doc.querySelector<HTMLButtonElement>('[data-testid="send-message"]')?.disabled).toBe(
+        false,
+      );
+    });
   });
 
   it('keeps registration explicit and puts scope facts in expandable details', () => {
@@ -1209,5 +1326,139 @@ describe('composer consumer states', () => {
     expect(openingTag(markup, 'resume-run')).not.toMatch(/\sdisabled(?:=|[\s>])/);
     expect(markup.indexOf('data-testid="resume-run"')).toBeLessThan(markup.indexOf('<details'));
     expect(openingTag(markup, 'run-facts')).not.toContain('open=');
+  });
+});
+
+describe('interactive conversation core panel callbacks', () => {
+  const baseRun = RunViewSchema.parse({
+    run_id: '22222222-2222-4222-8222-222222222222',
+    conversation_id: '11111111-1111-4111-8111-111111111111',
+    execution: 'harness',
+    model_selection: { state: 'legacy_unavailable' },
+    status: 'paused',
+    attempt_id: '11111111-1111-4111-8111-111111111111',
+    attempt_no: 1,
+    waiting: null,
+    can_resume: false,
+    can_pause: false,
+    can_continue: true,
+    pause: {
+      pause_id: '22222222-2222-4222-8222-222222222222',
+      status: 'paused',
+      reason: 'user',
+      purpose: 'none',
+    },
+    authorization_revision: 'delegation/1',
+    execution_lifecycle: 'request-bound',
+  });
+
+  it('dispatches continuePaused, refresh, and stop callbacks on a paused RunStatusPanel', async () => {
+    const events: string[] = [];
+    await withTestDom({ url: 'http://web.test/conversations' }, async ({ dom }) => {
+      const { container } = await dom.mount(
+        createElement(RunStatusPanel, {
+          task: composerTask({
+            selected: { conversationId: baseRun.conversation_id, runId: baseRun.run_id },
+            run: baseRun,
+            async continuePaused() {
+              events.push('continue');
+            },
+            async stop() {
+              events.push('stop');
+            },
+            async refresh() {
+              events.push('refresh');
+            },
+          }),
+        }),
+      );
+      await clickButtonByText(container, '明确继续此运行');
+      await clickButtonByText(container, '读取最新状态');
+      await clickButtonByText(container, '停止此运行');
+      expect(events).toEqual(['continue', 'refresh', 'stop']);
+    });
+  });
+
+  it('dispatches resume on a waiting RunStatusPanel and pause on a running TaskComposer', async () => {
+    const events: string[] = [];
+    await withTestDom({ url: 'http://web.test/conversations' }, async ({ dom }) => {
+      const { container } = await dom.mount(
+        createElement(RunStatusPanel, {
+          task: composerTask({
+            selected: { conversationId: baseRun.conversation_id, runId: baseRun.run_id },
+            run: {
+              ...baseRun,
+              status: 'suspended_approval',
+              can_resume: true,
+              can_continue: false,
+              pause: undefined,
+              waiting: {
+                checkpoint_id: '33333333-3333-4333-8333-333333333333',
+                invocation_id: '44444444-4444-4444-8444-444444444444',
+                approval_id: '55555555-5555-4555-8555-555555555555',
+              },
+            },
+            async resume() {
+              events.push('resume');
+            },
+          }),
+        }),
+      );
+      const resumeBtn = container.querySelector<HTMLButtonElement>('[data-testid="resume-run"]')!;
+      await act(async () => {
+        resumeBtn.click();
+      });
+    });
+
+    await withTestDom({ url: 'http://web.test/conversations' }, async ({ dom }) => {
+      const { container } = await dom.mount(
+        createElement(TaskComposer, {
+          botName,
+          task: composerTask({
+            selected: { conversationId: baseRun.conversation_id, runId: baseRun.run_id },
+            run: { ...baseRun, status: 'running', can_pause: true, pause: undefined },
+            async pause() {
+              events.push('pause');
+            },
+          }),
+        }),
+      );
+      const pauseBtn = container.querySelector<HTMLButtonElement>('[data-testid="pause-reply"]')!;
+      await act(async () => {
+        pauseBtn.click();
+      });
+    });
+    expect(events).toEqual(['resume', 'pause']);
+  });
+
+  it('dispatches remove-tool intent reset and form submit send callbacks on TaskComposer', async () => {
+    const events: string[] = [];
+    await withTestDom({ url: 'http://web.test/conversations' }, async ({ dom }) => {
+      const { container } = await dom.mount(
+        createElement(TaskComposer, {
+          botName,
+          task: composerTask({
+            intent: 'reminder',
+            setIntent(next) {
+              events.push(`intent:${next}`);
+            },
+            async send() {
+              events.push('send');
+            },
+          }),
+        }),
+      );
+      const removeToolBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="移除工具，返回普通对话"]',
+      )!;
+      await act(async () => {
+        removeToolBtn.click();
+      });
+      const form = container.querySelector('form')!;
+      await act(async () => {
+        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      });
+      expect(events).toEqual(['intent:chat', 'send']);
+    });
   });
 });

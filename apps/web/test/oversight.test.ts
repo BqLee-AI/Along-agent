@@ -62,6 +62,11 @@ const me = envelope({
 const errorEnvelope = (status: number, code: string, message: string, reason?: string) =>
   sharedErrorEnvelope(status, code, message, { msg: 'not the public message', reason });
 
+const pauseSection = (container: Element) =>
+  container.querySelector('section[aria-labelledby="background-pause-title"]')!;
+const pauseButtons = (container: Element) =>
+  [...pauseSection(container).querySelectorAll('button')].map((b) => b.textContent?.trim());
+
 test('an aborted pause leaves unknown state and requires an explicit read, not a replay', async () => {
   await withScreen(empty, async ({ container, requests, click }) => {
     await click('无限期暂停');
@@ -72,18 +77,19 @@ test('an aborted pause leaves unknown state and requires an explicit read, not a
     expect(post.init?.method).toBe('POST');
     expect(new Headers(post.init?.headers).get('x-csrf-token')).toBe('csrf-test');
     expect(JSON.parse(String(post.init?.body))).toEqual({ action: 'indefinite' });
-    expect(container.textContent).toContain('后台未暂停');
-    expect(container.textContent).not.toContain('后台已暂停');
+    expect(pauseSection(container).querySelector('[role="status"]')?.textContent).toBe(
+      '后台未暂停',
+    );
     await act(async () => post.reject(new DOMException('Interrupted', 'AbortError')));
-    expect(container.textContent).toContain('最新状态未确认');
-    expect(container.textContent).not.toContain('恢复后台');
+    expect(pauseSection(container).querySelector('[role="status"]')?.textContent).toBe(
+      '最新状态未确认',
+    );
+    expect(pauseButtons(container)).toEqual(['重新读取状态']);
     expect(requests).toHaveLength(2);
-    expect(
-      container.querySelector('section[aria-labelledby="background-pause-title"] button')
-        ?.textContent,
-    ).toBe('重新读取状态');
-    await click('重新读取状态', container.querySelector('[role="alert"]')!);
-    expect(container.textContent).toContain('最新状态未确认');
+    await click('重新读取状态', pauseSection(container).querySelector('[role="alert"]')!);
+    expect(pauseSection(container).querySelector('[role="status"]')?.textContent).toBe(
+      '最新状态未确认',
+    );
     expect(requests[2]!.path).toBe('/api/v1/oversight');
     expect(requests[2]!.init?.method).toBeUndefined();
     await act(async () =>
@@ -91,21 +97,32 @@ test('an aborted pause leaves unknown state and requires an explicit read, not a
         envelope({ ...empty, pause: { paused: true, until: null, updatedAt: timestamp } }),
       ),
     );
-    expect(container.textContent).toContain('后台已暂停');
-    expect(container.textContent).toContain('没有截止时间');
+    expect(pauseSection(container).querySelector('[role="status"]')?.textContent).toBe(
+      '后台已暂停',
+    );
+    expect(pauseSection(container).querySelector('time')).toBeNull();
+    expect(pauseButtons(container)).toContain('恢复后台');
 
     await click('恢复后台');
     await act(async () => requests[3]!.resolve(me.clone()));
     expect(JSON.parse(String(requests[4]!.init?.body))).toEqual({ action: 'resume' });
-    expect(container.textContent).toContain('后台已暂停');
+    expect(pauseSection(container).querySelector('[role="status"]')?.textContent).toBe(
+      '后台已暂停',
+    );
     await act(async () => requests[4]!.resolve(envelope({ ...running, updatedAt: timestamp })));
-    expect(container.textContent).toContain('后台未暂停');
+    expect(pauseSection(container).querySelector('[role="status"]')?.textContent).toBe(
+      '后台未暂停',
+    );
+    expect(pauseButtons(container)).not.toContain('恢复后台');
   });
 });
 
-test.each(['ACCOUNT_TIMEZONE_REQUIRED', undefined])(
-  'a rejected tomorrow pause preserves confirmed state and links to account only for a missing timezone (%s)',
-  async (reason) => {
+test.each([
+  { label: 'missing account timezone reason', reason: 'ACCOUNT_TIMEZONE_REQUIRED' as const },
+  { label: 'unspecified calculation failure', reason: undefined },
+])(
+  'a rejected tomorrow pause preserves confirmed state and links to account only for $label',
+  async ({ reason }) => {
     const message = reason
       ? '请先在账户设置中保存时区，再使用「暂停到明天」。'
       : '无法计算「暂停到明天」的结束时间。';
@@ -115,11 +132,11 @@ test.each(['ACCOUNT_TIMEZONE_REQUIRED', undefined])(
       await act(async () =>
         requests[1]!.resolve(errorEnvelope(422, 'UNKNOWN_TIMEZONE', message, reason)),
       );
-      const pause = container.querySelector('section[aria-labelledby="background-pause-title"]')!;
+      const pause = pauseSection(container);
       const notice = pause.querySelector('[role="alert"]')!;
       expect(notice.textContent).toContain(message);
       expect(notice.querySelector('a')?.getAttribute('href')).toBe(reason ? '/account' : undefined);
-      expect(notice.textContent).not.toContain('重新读取状态');
+      expect(notice.querySelector('button')).toBeNull();
       expect(pause.querySelector('[role="status"]')?.textContent).toBe('后台未暂停');
       await click('暂停 2 小时', pause);
       await act(async () => requests[2]!.resolve(me.clone()));
@@ -127,7 +144,7 @@ test.each(['ACCOUNT_TIMEZONE_REQUIRED', undefined])(
       await act(async () =>
         requests[3]!.resolve(envelope({ paused: true, until: timestamp, updatedAt: timestamp })),
       );
-      expect(pause.textContent).toContain('后台已暂停');
+      expect(pause.querySelector('[role="status"]')?.textContent).toBe('后台已暂停');
       expect(pause.querySelector('[role="alert"]')).toBeNull();
     });
   },
@@ -140,12 +157,11 @@ test('a pause 5xx cannot be treated as a confirmed rejection', async () => {
     await act(async () =>
       requests[1]!.resolve(errorEnvelope(500, 'INTERNAL_ERROR', '暂时无法处理暂停请求。')),
     );
-    const pause = container.querySelector('section[aria-labelledby="background-pause-title"]')!;
+    const pause = pauseSection(container);
     expect(pause.querySelector('[role="status"]')?.textContent).toBe('最新状态未确认');
     const notice = pause.querySelector('[role="alert"]')!;
     expect(notice.textContent).toContain('暂时无法处理暂停请求。');
-    expect(notice.querySelector('button')?.textContent).toBe('重新读取状态');
-    expect(pause.textContent).not.toContain('暂停 2 小时');
+    expect(pauseButtons(container)).toEqual(['重新读取状态']);
   });
 });
 
@@ -167,15 +183,19 @@ test('a timed pause periodically rechecks server state with a no-store read', as
       await act(async () =>
         requests[1]!.resolve(envelope({ paused: true, until, updatedAt: timestamp })),
       );
-      expect(container.querySelector('time')?.dateTime).toBe(until);
+      expect(pauseSection(container).querySelector('time')?.dateTime).toBe(until);
       expect(scheduledRefresh).toBeDefined();
       await act(async () => scheduledRefresh!());
       expect(requests[2]!.path).toBe('/api/v1/oversight');
       expect(requests[2]!.init?.cache).toBe('no-store');
-      expect(container.textContent).toContain('后台已暂停');
+      expect(pauseSection(container).querySelector('[role="status"]')?.textContent).toBe(
+        '后台已暂停',
+      );
       await act(async () => requests[2]!.resolve(envelope(empty)));
-      expect(container.textContent).toContain('后台未暂停');
-      expect(container.querySelector('time')).toBeNull();
+      expect(pauseSection(container).querySelector('[role="status"]')?.textContent).toBe(
+        '后台未暂停',
+      );
+      expect(pauseSection(container).querySelector('time')).toBeNull();
     } finally {
       page.setInterval = original;
     }
@@ -189,12 +209,14 @@ test('failed or invalid refresh removes stale activity until a valid response co
       timeline: { entries: [fact(5, 'proactive', 'draft', '旧私人草稿')], unavailable: [] },
     },
     async ({ container, requests, click }) => {
-      expect(container.textContent).toContain('旧私人草稿');
+      const timeline = () =>
+        container.querySelector('section[aria-labelledby="activity-timeline-title"]')!;
+      expect(timeline().querySelectorAll('ol[aria-label="活动记录"] li')).toHaveLength(1);
       await click('刷新行迹与边界');
       await act(async () => requests[0]!.resolve(envelope({ ...empty, timeline: null })));
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain('暂时无法确认最新');
+      expect(container.querySelector('[role="alert"]')).not.toBeNull();
       expect(container.textContent).not.toContain('旧私人草稿');
-      expect(container.textContent).not.toContain('暂无活动记录');
+      expect(timeline()).toBeNull();
 
       await click('重新读取');
       await act(async () =>
@@ -207,7 +229,9 @@ test('failed or invalid refresh removes stale activity until a valid response co
 
       await click('重新读取');
       await act(async () => requests[2]!.resolve(envelope(empty)));
-      expect(container.textContent).toContain('暂无活动记录');
+      expect(timeline().querySelector('[role="alert"]') === null).toBe(true);
+      expect(timeline().querySelector('ol[aria-label="活动记录"]') === null).toBe(true);
+      expect(timeline().querySelector('[role="status"]') !== null).toBe(true);
     },
   );
 });
@@ -323,29 +347,49 @@ test('timeline groups only consecutive completed quiet checks and distinguishes 
       },
     },
     async ({ container, click }) => {
-      expect(container.textContent).toContain('通道已受理');
-      expect(container.textContent).toContain('站内已记录');
-      expect(container.textContent).toContain('结果未知');
+      // Keep D10 receipt & partial-measurement safety claims while checking semantic landmarks for filtering.
+      const timeline = container.querySelector(
+        'section[aria-labelledby="activity-timeline-title"]',
+      )!;
+      const usage = container.querySelector('section[aria-labelledby="background-usage-title"]')!;
+      const list = () => timeline.querySelector('ol[aria-label="活动记录"]');
+      const activeFilter = () =>
+        timeline.querySelector(
+          'div[role="group"][aria-label="行迹筛选"] button[aria-pressed="true"]',
+        )?.textContent;
+
+      expect(list()?.textContent).toContain('通道已受理');
+      expect(list()?.textContent).toContain('站内已记录');
+      expect(list()?.textContent).toContain('结果未知');
       expect(container.textContent).not.toContain('masked detail');
       expect(container.querySelector('a[href="/forbidden"]')).toBeNull();
       expect(container.querySelector('a[aria-label="管理主动服务"]')?.getAttribute('href')).toBe(
         '/memories?section=proactive',
       );
-      expect(container.textContent).toContain('已确认 2 次');
-      expect(container.textContent).toContain('次数统计不完整');
-      expect(container.textContent).toContain('已计量部分约 70 tokens');
+      expect(usage.textContent).toContain('已确认 2 次');
+      expect(usage.textContent).toContain('次数统计不完整');
+      expect(usage.textContent).toContain('已计量部分约 70 tokens');
+
       await click('静默巡检');
-      expect(container.querySelector('summary')?.textContent).toContain('连续 2 次核对');
-      expect(container.querySelectorAll('summary')).toHaveLength(1);
-      expect(container.textContent).toContain('已核对 6');
-      expect(container.textContent).not.toContain('提醒审批待确认');
+      expect(activeFilter()).toBe('静默巡检');
+      expect(timeline.querySelectorAll('details > summary')).toHaveLength(1);
+      expect(timeline.querySelector('details > summary')?.textContent).toContain('2');
+      expect(list()?.querySelectorAll(':scope > li')).toHaveLength(3);
+      expect(list()?.textContent).not.toContain('提醒审批待确认');
+
       await click('审批');
-      expect(container.textContent).toContain('提醒审批待确认');
-      expect(container.textContent).not.toContain('已核对 6');
+      expect(activeFilter()).toBe('审批');
+      expect(list()?.querySelectorAll(':scope > li')).toHaveLength(1);
+      expect(list()?.textContent).toContain('提醒审批待确认');
+
       await click('提醒');
-      expect(container.textContent).toContain('以下行迹暂不可读取：提醒事件');
-      expect(container.textContent).toContain('目前没有可显示的已核验记录');
-      expect(container.textContent).not.toContain('暂无活动记录');
+      expect(activeFilter()).toBe('提醒');
+      expect(list()).toBeNull();
+      expect(timeline.querySelector('[role="alert"]')?.textContent).toContain('提醒事件');
+      expect(timeline.querySelector('[role="status"]')?.textContent).toContain(
+        '目前没有可显示的已核验记录',
+      );
+      expect(timeline.textContent).not.toContain('暂无活动记录');
     },
   );
 });

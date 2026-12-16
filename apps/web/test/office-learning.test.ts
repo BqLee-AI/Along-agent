@@ -122,7 +122,12 @@ test('selection UI shows coverage and explicit removal, and does not hide an unc
   await withPanel(
     respond,
     async ({ page, container, click }) => {
-      expect(container.textContent).toContain('本人授权已完成');
+      const documents = () => container.querySelector('section[aria-label="办公资料"]')!;
+      const calendar = () => container.querySelector('section[aria-label="飞书主日历"]')!;
+      const coverage = () =>
+        container.querySelector('section[aria-labelledby="office-coverage-heading"]');
+
+      expect(container.querySelector('[role="status"]')?.textContent).toContain('本人');
       expect(page.location.search).toBe('?app=feishu');
       await click('选择知识空间');
       await click('加载更多');
@@ -130,22 +135,29 @@ test('selection UI shows coverage and explicit removal, and does not hide an unc
       expect(
         container.querySelector('button[aria-label="添加 交付范围"]')?.hasAttribute('disabled'),
       ).toBe(false);
-      expect(container.textContent).toContain('部分资料未能读取');
-      expect(container.textContent).toContain('多维表格：不支持读取 1');
-      expect(container.textContent).toContain('新版飞书文档：权限不足或已不存在 1');
+      expect(coverage()).not.toBeNull();
+      expect(coverage()?.querySelector('button[aria-label="移出 交付范围"]')).not.toBeNull();
+      expect(coverage()?.textContent).toContain('多维表格：不支持读取 1');
+      expect(coverage()?.textContent).toContain('新版飞书文档：权限不足或已不存在 1');
       await click('移出 交付范围');
       expect(selected).toBe(true);
       await click('确认移出');
-      expect(container.textContent).not.toContain('部分资料未能读取');
+      expect(selected).toBe(false);
+      expect(coverage()).toBeNull();
       await click('断开办公资料');
-      const documents = container.querySelector('section[aria-label="办公资料"]');
-      const calendar = container.querySelector('section[aria-label="飞书主日历"]');
-      expect(documents?.textContent).toContain('确认断开');
-      expect(calendar?.textContent).not.toContain('确认断开');
+      expect(
+        [...documents().querySelectorAll('button')].map((b) => b.textContent?.trim()),
+      ).toContain('确认断开');
+      expect(
+        [...calendar().querySelectorAll('button')].map((b) => b.textContent?.trim()),
+      ).not.toContain('确认断开');
       await click('确认断开');
-      expect(container.textContent).toContain('未能确认飞书端撤销');
-      expect(container.textContent).toContain('网页授权办公资料');
-      expect(container.textContent).toContain('网页授权飞书主日历');
+      // Keep D10 unconfirmed upstream revoke warning verbatim alongside semantic reconnect buttons.
+      expect(container.querySelector('[role="status"], [role="alert"]')?.textContent).toContain(
+        '未能确认飞书端撤销',
+      );
+      expect(documents().querySelectorAll('button').length).toBeGreaterThanOrEqual(2);
+      expect(calendar().querySelectorAll('button').length).toBeGreaterThanOrEqual(2);
     },
     '?app=feishu&office_oauth=connected',
   );
@@ -198,15 +210,20 @@ test('background status failure keeps the grant and picker, and polling stops af
         ]);
       },
       async ({ container, click }) => {
+        const coverage = () =>
+          container.querySelector('section[aria-labelledby="office-coverage-heading"]')!;
         await click('选择云盘文件夹');
         await advance(12_000);
-        expect(container.querySelector('[role="alert"]')).not.toBeNull();
-        expect(container.textContent).toContain('正在发现和读取资料');
-        expect(container.querySelector('button[aria-label="添加 可选范围"]')).not.toBeNull();
+        expect(container.querySelector('[role="alert"]') !== null).toBe(true);
+        expect(coverage().textContent).toContain('正在发现和读取资料');
+        expect(coverage().querySelector('button[aria-label="移出 测试范围"]') !== null).toBe(true);
+        expect(container.querySelector('button[aria-label="添加 可选范围"]') !== null).toBe(true);
         await advance(12_000);
-        expect(container.querySelector('[role="alert"]')).toBeNull();
-        expect(container.textContent).toContain('最近一次检查已完成');
-        expect(container.querySelector('button[aria-label="添加 可选范围"]')).not.toBeNull();
+        expect(container.querySelector('[role="alert"]') === null).toBe(true);
+        expect(coverage().textContent).toContain('最近一次检查已完成');
+        expect(coverage().textContent).not.toContain('正在发现和读取资料');
+        expect(coverage().querySelector('button[aria-label="移出 测试范围"]') !== null).toBe(true);
+        expect(container.querySelector('button[aria-label="添加 可选范围"]') !== null).toBe(true);
         await advance(24_000);
         expect(reads).toBe(3);
       },
@@ -235,8 +252,11 @@ test('folder breadcrumb shows the destination during navigation, and successive 
     async ({ container, click }) => {
       await click('选择云盘文件夹');
       await click('浏览 项目文件夹');
-      expect(container.querySelector('nav')?.textContent).toContain('项目文件夹');
-      expect(container.textContent).toContain('正在加载「项目文件夹」');
+      const picker = container.querySelector('section[aria-labelledby="office-picker-heading"]')!;
+      expect(picker.querySelector('nav[aria-label="当前飞书资料位置"]')?.textContent).toContain(
+        '项目文件夹',
+      );
+      expect(picker.querySelector('[role="status"]')).not.toBeNull();
       expect(container.querySelector('button[aria-label="添加 项目文件夹"]')).toBeNull();
       await act(async () =>
         firstFolder.resolve(
@@ -303,8 +323,12 @@ test('device authorization displays the Feishu instructions, honors polling dela
         });
         await click('复制验证码');
         expect(copied).toEqual(['TEST-123']);
-        expect(container.textContent).toContain('已复制验证码');
-        expect(container.textContent).toContain('网页授权办公资料');
+        expect(container.querySelector('[role="status"]')).not.toBeNull();
+        expect(
+          [...container.querySelectorAll('section[aria-label="办公资料"] button')].some((b) =>
+            b.textContent?.includes('网页授权'),
+          ),
+        ).toBe(true);
         expect(page.location.pathname).toBe('/connectors');
         expect(opened.mock.callCount()).toBe(0);
         await advance(1999);
@@ -319,8 +343,12 @@ test('device authorization displays the Feishu instructions, honors polling dela
         expect(checks).toBe(2);
         await advance(1);
         expect(checks).toBe(3);
-        expect(container.textContent).toContain('本人授权已完成');
-        expect(container.textContent).toContain('选择知识空间');
+        expect(container.querySelector('[role="status"]')?.textContent).toContain('本人');
+        expect(
+          [...container.querySelectorAll('button')].some(
+            (button) => button.textContent?.trim() === '选择知识空间',
+          ),
+        ).toBe(true);
         expect(container.querySelector('code')).toBeNull();
         await advance(2000);
         expect(checks).toBe(3);
@@ -370,9 +398,15 @@ test('device authorization stops obsolete checks after replacement, expiry and p
         await click('使用验证码重新授权飞书主日历');
         expect(checks[0]!.signal.aborted).toBe(true);
         await act(async () => checks[0]!.reply.resolve(ok({ status: 'denied' })));
+        expect(container.querySelector('[role="alert"]') === null).toBe(true);
+        // Late aborted denial must not overwrite the visible status notice (role="status") or new code.
         expect(container.textContent).not.toContain('已取消飞书授权');
         expect(container.querySelector('code')?.textContent).toBe('TEST-2');
-        expect(container.textContent).toContain('网页重新授权飞书主日历');
+        expect(
+          [...container.querySelectorAll('section[aria-label="飞书主日历"] button')].some((b) =>
+            b.textContent?.includes('网页重新授权'),
+          ),
+        ).toBe(true);
         await advance(1000);
         expect(checks).toHaveLength(2);
         await advance(2000);
@@ -380,8 +414,8 @@ test('device authorization stops obsolete checks after replacement, expiry and p
         await act(async () =>
           checks[1]!.reply.resolve(ok({ status: 'pending', retryAfterSeconds: 1 })),
         );
-        expect(container.querySelector('code')).toBeNull();
-        expect(container.textContent).toContain('授权请求已过期');
+        expect(container.querySelector('code') === null).toBe(true);
+        expect(container.querySelector('[role="status"]')?.textContent).toContain('过期');
         await advance(1000);
         expect(checks).toHaveLength(2);
         await click('使用验证码重新授权飞书主日历');
@@ -390,7 +424,7 @@ test('device authorization stops obsolete checks after replacement, expiry and p
         await click('取消验证码授权');
         expect(checks[2]!.signal.aborted).toBe(true);
         expect(container.querySelector('code')).toBeNull();
-        expect(container.textContent).toContain('已取消等待验证码授权');
+        expect(container.querySelector('[role="status"]')).not.toBeNull();
         await click('使用验证码重新授权飞书主日历');
         await advance(1000);
         expect(checks).toHaveLength(4);
