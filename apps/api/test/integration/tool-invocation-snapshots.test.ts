@@ -1,3 +1,4 @@
+import { futureShanghaiWallTarget } from '../helpers/future-wall-time.js';
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { admitTestUser } from './setup.js';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
@@ -13,10 +14,13 @@ import {
 import { readRunInvocationStates } from '../../src/agent/tools/invocations/run-state.js';
 import type { ToolContext, ToolOutcome, ToolResult } from '../../src/agent/tools/contracts.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
+import { createContextPolicy } from '../../src/features/conversations/public.js';
+import { configureTestModel, controlledModelDeps } from '../helpers/model-selection.js';
 import { createIntegrationDatabase, databaseUrl, type IntegrationDatabase } from './setup.js';
 
 const maybe = databaseUrl ? describe : describe.skip;
-const tools = ['propose_task', 'get_user_prefs'];
+const tools = ['create_reminder', 'get_user_prefs'];
+const futureWallTime = futureShanghaiWallTarget(new Date(), 7, 9, 20).wallTime;
 
 maybe('read-only accepted invocation bootstrap', () => {
   let database: IntegrationDatabase;
@@ -36,13 +40,26 @@ maybe('read-only accepted invocation bootstrap', () => {
       [ownerId, `${ownerId}@fixture.test`],
     );
     await admitTestUser(pool, ownerId);
+    await configureTestModel(pool, ownerId, 'snapshot-fixture');
     const started = await startConversationRun(
-      { pool, timeContext: loadTimeContext('fixture-v1') },
+      controlledModelDeps({
+        pool,
+        timeContext: loadTimeContext('fixture-v1'),
+        harness: {
+          maxIterations: 8,
+          maxTokens: 8000,
+          contextPolicy: createContextPolicy({ completionCap: 512, model: 'snapshot-fixture' }),
+          // oxlint-disable-next-line require-yield -- Snapshot tests never invoke a model.
+          model: async function* () {
+            throw new Error('snapshot test must not invoke model');
+          },
+        },
+      }),
       ownerId,
       randomUUID(),
       {
         conversation_id: await createFixtureConversation(pool, ownerId),
-        raw_text: '2026-11-02 09:20提醒我喝水',
+        raw_text: `${futureWallTime}提醒我喝水`,
         confirmed_timezone: 'Asia/Shanghai',
       },
       randomUUID(),
@@ -67,16 +84,16 @@ maybe('read-only accepted invocation bootstrap', () => {
       : { status: outcome.status, error: outcome.error };
   }
 
-  it('returns ordered immutable accepted observations without effects or audit writes, even after approval decisions', async () => {
+  it('returns ordered immutable accepted observations without effects or audit writes, even after task state changes', async () => {
     const ctx = await fresh();
     const prefs = await accepted(ctx);
-    const proposal = await accepted(ctx, 'propose_task', {
-      raw_time_text: '2026-11-02 09:20',
+    const created = await accepted(ctx, 'create_reminder', {
+      raw_time_text: futureWallTime,
       note: '喝水',
       occurrence: 'once',
     });
-    if (proposal.outcome.status !== 'ok' || proposal.outcome.result.kind !== 'approval')
-      throw new Error('expected approval');
+    if (created.outcome.status !== 'ok' || created.outcome.result.kind !== 'task_created')
+      throw new Error('expected task_created');
     await pool.query("UPDATE users SET timezone_id='Europe/Paris' WHERE id=$1", [ctx.ownerId]);
     await pool.query("UPDATE run_attempts SET status='done' WHERE id=$1", [ctx.attemptId]);
     await pool.query("UPDATE agent_runs SET status='done' WHERE id=$1", [ctx.runId]);
@@ -89,9 +106,9 @@ maybe('read-only accepted invocation bootstrap', () => {
     ]);
     const client = await pool.connect();
     try {
-      for (const state of ['consumed', 'rejected', 'expired', 'superseded']) {
-        await pool.query('UPDATE approvals SET state=$2 WHERE id=$1', [
-          proposal.outcome.result.approval.approvalId,
+      for (const state of ['scheduled', 'cancel_pending', 'cancelled']) {
+        await pool.query('UPDATE tasks SET state=$2 WHERE id=$1', [
+          created.outcome.result.task_id,
           state,
         ]);
         await client.query('BEGIN READ ONLY');
@@ -100,13 +117,13 @@ maybe('read-only accepted invocation bootstrap', () => {
             await readInvocationSnapshots(
               client,
               { ...ctx, timeContext: loadTimeContext(undefined) },
-              [proposal.invocationId, prefs.invocationId],
+              [created.invocationId, prefs.invocationId],
             ),
           ).toEqual([
             {
-              invocation_id: proposal.invocationId,
-              tool_id: proposal.toolId,
-              result: resultOf(proposal.outcome),
+              invocation_id: created.invocationId,
+              tool_id: created.toolId,
+              result: resultOf(created.outcome),
             },
             {
               invocation_id: prefs.invocationId,
@@ -135,14 +152,14 @@ maybe('read-only accepted invocation bootstrap', () => {
     expect(
       (await pool.query('SELECT count(*)::int AS n FROM tasks WHERE owner_id=$1', [ctx.ownerId]))
         .rows[0],
-    ).toEqual({ n: 0 });
+    ).toEqual({ n: 1 });
     expect(
       (
         await pool.query('SELECT count(*)::int AS n FROM approvals WHERE owner_id=$1', [
           ctx.ownerId,
         ])
       ).rows[0],
-    ).toEqual({ n: 1 });
+    ).toEqual({ n: 0 });
   });
 
   it('masks revoked tools without rewriting accepted facts or upgrading an originally denied result', async () => {

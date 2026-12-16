@@ -6,18 +6,11 @@ import {
   type HarnessUsage,
 } from '@along/contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
-import { ApplicationError, forbidden, stateConflict } from '../../../platform/errors.js';
-import { validateDocumentApprovalsDone } from '../../../features/approvals/public.js';
-import { readRunDocumentEvidence } from '../../tools/evidence/run-evidence.js';
-import {
-  hasBlockingInvocationFailure,
-  readRunInvocationStates,
-} from '../../tools/invocations/run-state.js';
-import { approvalAuthorizesActions, type AttemptEnvironment } from '../../runtime/state.js';
+import { ApplicationError, stateConflict } from '../../../platform/errors.js';
+import type { AttemptEnvironment } from '../../runtime/state.js';
 import { persistAttemptOutput } from './private-output.js';
 import { MissingResearchEvidence, validateGoalResult } from './goal-result.js';
 import { finishFollowupGoal } from './followup-goal.js';
-import { readRunApprovalDecision } from '../load-approval-decision.js';
 import { commitTerminal } from './commit.js';
 
 export type FinishGoalReply =
@@ -29,7 +22,7 @@ export function createFinishHandlers(
   environment: AttemptEnvironment,
   send: (event: ThreadEvent, privateOutput?: boolean) => Promise<void>,
 ) {
-  const { context, initial, state: attemptState, guarded } = environment;
+  const { context, state: attemptState, guarded } = environment;
   const eventPayload = (context: AttemptEnvironment['context']) => ({
     conversation_id: context.conversationId,
     run_id: context.runId,
@@ -101,17 +94,7 @@ export function createFinishHandlers(
     usage: HarnessUsage;
     error?: { code: string; message: string };
   }): Promise<{ accepted: true }> {
-    if (
-      !context.compactControl &&
-      (context.executionProfile === 'pause/1' ||
-        context.executionProfile === 'pause-memory/1' ||
-        context.executionProfile === 'compact-memory/1') &&
-      request.outcome === 'done'
-    ) {
-      if (!attemptState.nextPermit) throw stateConflict('completion requires a safe-point permit');
-      attemptState.nextPermit = false;
-    }
-    if (context.authorizationRevision && request.outcome === 'done')
+    if (request.outcome === 'done' && !context.compactControl)
       throw stateConflict('delegated goal requires finish_goal');
     if (
       attemptState.modelStarted &&
@@ -142,39 +125,6 @@ export function createFinishHandlers(
             request.usage.tokens !== null))
       )
         throw stateConflict('terminal usage cannot move backwards');
-      if (request.outcome === 'done') {
-        if (initial.approval?.kind === 'document' && !approvalAuthorizesActions(initial.approval))
-          throw forbidden('rejected approval cannot complete the original action');
-        if (
-          request.usage.iterations > context.maxIterations ||
-          (request.usage.tokens !== null && request.usage.tokens > context.maxTokens)
-        )
-          throw new ApplicationError(429, 'BUDGET_EXCEEDED', '本轮推理预算用完，已停下。');
-        const states = await readRunInvocationStates(client, context);
-        for (const row of states) {
-          if (row.state !== 'completed' || hasBlockingInvocationFailure(row))
-            throw stateConflict('Run has unresolved tool effects');
-          if (
-            row.outcome_kind === 'approval_pending' &&
-            row.approval_id &&
-            (await readRunApprovalDecision(client, context, row.invocation_id, row.approval_id))
-              .status === 'pending'
-          )
-            throw stateConflict('Run has unresolved approval');
-          if (
-            row.outcome_kind === 'approval_pending' &&
-            !initial.snapshot?.tool_refs.includes(row.invocation_id)
-          )
-            throw stateConflict('approval requires explicit suspension and resume');
-        }
-        await validateDocumentApprovalsDone(
-          client,
-          context,
-          await readRunDocumentEvidence(client, context),
-        );
-        if (!attemptState.modelStarted && attemptState.cumulative.iterations === 0)
-          throw stateConflict('completion requires at least one accepted model step');
-      }
       const payload =
         request.outcome === 'done'
           ? {
@@ -197,7 +147,9 @@ export function createFinishHandlers(
         () =>
           commitTerminal(client, context, request.outcome, {
             ...payload,
-            ...(context.authorizationRevision ? { usage: attemptState.cumulative } : {}),
+            ...(context.authorizationRevision || context.compactControl
+              ? { usage: attemptState.cumulative }
+              : {}),
           }),
         request.outcome === 'done',
       );

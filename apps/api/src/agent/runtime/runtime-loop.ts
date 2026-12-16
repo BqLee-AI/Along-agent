@@ -43,8 +43,6 @@ function approvalOf(
 ) {
   if (result.status !== 'ok') return null;
   const payload = result.result;
-  if (payload.kind === 'approval')
-    return { kind: 'task' as const, id: payload.approval.approvalId };
   if (payload.kind === 'document_approval')
     return { kind: 'document' as const, id: payload.approval.approval_id };
   if (payload.kind === 'browser_approval')
@@ -113,16 +111,44 @@ export async function executeRuntimeLoop(
     });
   };
   const checkpoint = async () => {
-    const snapshot = state.snapshot(false);
-    if (snapshot.version === 3) protocolError('pause snapshot cannot checkpoint approval');
-    return (await ops.writeSnapshot(snapshot)).checkpoint_ref;
+    for (;;) {
+      const snapshot = state.snapshot(false);
+      if (snapshot.version === 3) protocolError('pause snapshot cannot checkpoint approval');
+      try {
+        return (await ops.writeSnapshot(snapshot)).checkpoint_ref;
+      } catch (error) {
+        // v4 snapshots carry both entries and full observations; project seen
+        // observations when needed so the restored start frame stays within 1 MiB.
+        if (
+          snapshot.version === 4 &&
+          error instanceof ApplicationError &&
+          error.errorCode === 'HARNESS_CONTEXT_LIMIT' &&
+          (await context.projectOldest())
+        )
+          continue;
+        throw error;
+      }
+    }
   };
   const pausePoint = async (automatic = false) => {
     if (state.protocol === 'harness/v6') return false;
     if (!(await ops.pauseProbe(automatic ? { auto_compact: true } : {})).pending) return false;
-    const snapshot = state.snapshot(true);
-    if (snapshot.version === 2) protocolError('pause requires native state');
-    return (await ops.pausePoint({ context: snapshot })).paused;
+    for (;;) {
+      const snapshot = state.snapshot(true);
+      if (snapshot.version === 2) protocolError('pause requires native state');
+      try {
+        return (await ops.pausePoint({ context: snapshot })).paused;
+      } catch (error) {
+        if (
+          snapshot.version === 4 &&
+          error instanceof ApplicationError &&
+          error.errorCode === 'HARNESS_CONTEXT_LIMIT' &&
+          (await context.projectOldest())
+        )
+          continue;
+        throw error;
+      }
+    }
   };
 
   if (bootstrapFailure) return finish(bootstrapFailure);
@@ -134,22 +160,19 @@ export async function executeRuntimeLoop(
     const pending = observation?.view === 'full' ? approvalOf(observation.result) : null;
     if (
       !approval ||
+      approval.kind === 'task' ||
       approval.approval_id !== state.waiting.approval_id ||
       pending?.id !== approval.approval_id ||
-      pending.kind !== approval.kind ||
-      (state.delegated && pending.kind === 'task')
+      pending.kind !== approval.kind
     )
       protocolError('approval decision does not match the frozen observation');
-    if (approval.kind === 'task' ? approval.status !== 'consumed' : approval.status !== 'approved')
-      return finish(`APPROVAL_${approval.status}`);
+    if (approval.status !== 'approved') return finish(`APPROVAL_${approval.status}`);
     state.waiting = null;
     message(
       'user',
-      (approval.kind === 'task'
-        ? 'Actual task approval decision for the original frozen observation (do not invoke it again): '
-        : approval.kind === 'browser'
-          ? 'The user approved the original held browser request. Call the release action of browser_use to dispatch that original request once; never repeat the click or submit. Inspect the receipt before claiming any outcome: '
-          : 'Actual document authorization decision for the original frozen proposal. This is authorization, not a completed write. Choose workspace_apply_replace with {approval_id} from this original approval, then obtain a new workspace_read of the target to verify the actual outcome: ') +
+      (approval.kind === 'browser'
+        ? 'The user approved the original held browser request. Call the release action of browser_use to dispatch that original request once; never repeat the click or submit. Inspect the receipt before claiming any outcome: '
+        : 'Actual document authorization decision for the original frozen proposal. This is authorization, not a completed write. Choose workspace_apply_replace with {approval_id} from this original approval, then obtain a new workspace_read of the target to verify the actual outcome: ') +
         JSON.stringify(approval),
     );
   } else if (approval) protocolError('approval has no corresponding waiting observation');
@@ -192,10 +215,6 @@ export async function executeRuntimeLoop(
     const call = tool_calls[0];
     if (!call) {
       if (!content) protocolError('model returned an empty answer');
-      if (!state.delegated) {
-        await checkpoint();
-        return finish();
-      }
       message('assistant', content);
       message(
         'system',

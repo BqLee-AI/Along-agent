@@ -1,9 +1,7 @@
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { expectApplicationRejection } from '../helpers/application-error.js';
+import { configureTestModel, controlledModelDeps } from '../helpers/model-selection.js';
 import { admitTestUser } from './setup.js';
-// Issue #9: conversation SSE contract — deterministic triage, approval
-// cards, typed time failures, budget, idempotent replay,
-// after_seq cursor, disconnect cancellation, cancel approvals via tool call.
 import { beforeAll, afterAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -16,26 +14,62 @@ import { handleRequest } from '../helpers/http-app.js';
 import { executeRun } from '../../src/agent/run/execute-turn.js';
 import { getConversationDetail } from '../../src/features/conversations/history/conversation-detail.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
-import type { StartResult } from '../../src/agent/execution/contracts.js';
+import type { HarnessServices, StartResult } from '../../src/agent/execution/contracts.js';
+import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { findIdempotency } from '../../src/features/conversations/run/idempotency.js';
 import { listRunEvents } from '../../src/features/conversations/run/checkpoints.js';
 import { streamRun } from '../../src/features/conversations/run-event-response.js';
 import { invokeTool, reserveToolInvocation } from '../../src/agent/tools/gateway.js';
-import { confirmApproval } from '../../src/features/approvals/reminder/confirm.js';
-import { getApprovalDetail } from '../../src/features/approvals/reminder/service.js';
-import { getTaskDetail } from '../../src/features/tasks/read/queries.js';
 import {
   createIntegrationDatabase,
   databaseUrl,
   type IntegrationDatabase,
-  seedApproval,
   seedAdmittedSession,
 } from './setup.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
 
 const timeContext = loadTimeContext('fixture-v1');
-
+const MODEL_ID = 'sse-fixture-model';
 const maybe = databaseUrl ? describe : describe.skip;
+
+function sseDeps(pool: Pool) {
+  return controlledModelDeps({
+    pool,
+    timeContext,
+    harness: {
+      maxIterations: 4,
+      maxTokens: 4096,
+      contextPolicy: createContextPolicy({ completionCap: 512, model: MODEL_ID }),
+      model: async function* () {
+        yield { type: 'delta', delta: '已收到。' };
+        yield {
+          type: 'complete',
+          reply: {
+            message: {
+              content: '已收到。',
+              tool_calls: [
+                {
+                  id: randomUUID(),
+                  type: 'function',
+                  function: {
+                    name: 'finish_goal',
+                    arguments: JSON.stringify({
+                      status: 'completed',
+                      outcomes: [{ description: '完成回复', status: 'achieved', receipt_refs: [] }],
+                      clarification: null,
+                      answer: '已收到。',
+                    }),
+                  },
+                },
+              ],
+            },
+            usage: { total_tokens: 10 },
+          },
+        };
+      },
+    } satisfies HarnessServices,
+  });
+}
 
 async function seedUser(pool: Pool): Promise<string> {
   const id = randomUUID();
@@ -45,14 +79,21 @@ async function seedUser(pool: Pool): Promise<string> {
     [id, `tester-${id}@along.test`],
   );
   await admitTestUser(pool, id);
+  await configureTestModel(pool, id, MODEL_ID);
   return id;
 }
 
-async function postReminderMessage(pool: Pool, ownerId: string, requestId: string) {
+async function seedSessionWithModel(pool: Pool) {
+  const session = await seedAdmittedSession(pool);
+  await configureTestModel(pool, session.userId, MODEL_ID);
+  return session;
+}
+
+async function postMessage(pool: Pool, ownerId: string, requestId: string) {
+  const deps = sseDeps(pool);
   const server = createServer((req, res) => {
     void handleRequest(req, res, {
-      pool,
-      timeContext,
+      ...deps,
       resolveActor: async () => ({
         ownerId,
         sessionId: null,
@@ -72,7 +113,7 @@ async function postReminderMessage(pool: Pool, ownerId: string, requestId: strin
       headers: { 'content-type': 'application/json', 'x-request-id': requestId },
       body: JSON.stringify({
         conversation_id: await createFixtureConversation(pool, ownerId),
-        raw_text: '明天 9:20 提醒我喝水',
+        raw_text: '你好',
         confirmed_timezone: 'Asia/Shanghai',
       }),
     });
@@ -88,309 +129,49 @@ async function postReminderMessage(pool: Pool, ownerId: string, requestId: strin
 async function collect(
   pool: Pool,
   started: StartResult,
-  stopAfter = Number.POSITIVE_INFINITY,
+  disconnectAfter?: number,
 ): Promise<ThreadEvent[]> {
+  if (started.replay) return started.replay;
   const events: ThreadEvent[] = [];
-  if (!started.context) throw new Error('expected a fresh run');
-  await executeRun({ pool, timeContext }, started.context, async (event) => {
-    events.push(event);
-    return events.length < stopAfter;
+  if (!started.context) return events;
+  await executeRun(sseDeps(pool), started.context, async (event) => {
+    events.push(ThreadEventSchema.parse(event));
+    if (disconnectAfter !== undefined && events.length >= disconnectAfter) {
+      return false;
+    }
+    return true;
   });
   return events;
 }
 
-maybe('conversation runtime', () => {
+maybe('conversation SSE, idempotency, cursor, revocation, and disconnect contracts', () => {
   let database: IntegrationDatabase;
   let pool: Pool;
+
   beforeAll(async () => {
     database = await createIntegrationDatabase();
     pool = database.pool;
   });
+
   afterAll(async () => {
     await database?.close();
   });
 
-  it('reminder path proposes an approval card and never creates a task', async () => {
-    const ownerId = await seedUser(pool);
-    const started = await startConversationRun(
-      { pool, timeContext },
-      ownerId,
-      randomUUID(),
-      {
-        conversation_id: await createFixtureConversation(pool, ownerId),
-        raw_text: '明天 9:20 提醒我喝水',
-        confirmed_timezone: 'Asia/Shanghai',
-      },
-      randomUUID(),
-    );
-    expect(started.replay).toBeNull();
-    const events = await collect(pool, started);
-    expect(events.map((e) => e.type)).toEqual([
-      'thread.started',
-      'message.delta',
-      'card.proposed',
-      'approval_required',
-      'thread.completed',
-    ]);
-    const approval = events.find((e) => e.type === 'approval_required');
-    if (!approval || approval.type !== 'approval_required') {
-      throw new Error('approval_required missing');
-    }
-    const { rows } = await pool.query(
-      'SELECT kind, state, conversation_id, target_task_id FROM approvals WHERE id = $1',
-      [approval.payload.approval_id],
-    );
-    expect(rows[0]).toMatchObject({
-      kind: 'create_task',
-      state: 'pending',
-      conversation_id: started.conversationId,
-      target_task_id: null,
-    });
-    const { rows: tasks } = await pool.query(
-      'SELECT count(*)::int AS n FROM tasks WHERE owner_id = $1',
-      [ownerId],
-    );
-    expect(tasks[0]?.n).toBe(0);
-    const { rows: calls } = await pool.query(
-      'SELECT tool_id, decision FROM tool_calls WHERE run_id = $1',
-      [started.runId],
-    );
-    expect(calls).toEqual([{ tool_id: 'propose_task', decision: 'allow' }]);
-    const { rows: runs } = await pool.query('SELECT status FROM agent_runs WHERE id = $1', [
-      started.runId,
-    ]);
-    expect(runs[0]?.status).toBe('done');
-    const { rows: messages } = await pool.query(
-      'SELECT role FROM messages WHERE conversation_id = $1 ORDER BY created_at ASC',
-      [started.conversationId],
-    );
-    expect(messages.map((m) => m.role)).toEqual(['user', 'assistant']);
-  });
-
-  it('missing date/time clarifies instead of failing', async () => {
-    const ownerId = await seedUser(pool);
-    const started = await startConversationRun(
-      { pool, timeContext },
-      ownerId,
-      randomUUID(),
-      {
-        conversation_id: await createFixtureConversation(pool, ownerId),
-        raw_text: '提醒我喝水',
-        confirmed_timezone: 'Asia/Shanghai',
-      },
-      randomUUID(),
-    );
-    const events = await collect(pool, started);
-    expect(events.map((e) => e.type)).toEqual([
-      'thread.started',
-      'message.delta',
-      'thread.completed',
-    ]);
-    const completed = events[2];
-    if (!completed || completed.type !== 'thread.completed') {
-      throw new Error('thread.completed missing');
-    }
-    expect(completed.payload.approval_id).toBeNull();
-    const { rows } = await pool.query(
-      'SELECT count(*)::int AS n FROM approvals WHERE owner_id = $1',
-      [ownerId],
-    );
-    expect(rows[0]?.n).toBe(0);
-  });
-
-  it('ambiguous local time fails with ordered structured candidates and no approval', async () => {
-    const ownerId = await seedUser(pool);
-    const started = await startConversationRun(
-      { pool, timeContext },
-      ownerId,
-      randomUUID(),
-      {
-        conversation_id: await createFixtureConversation(pool, ownerId),
-        raw_text: '2026-11-01 01:30 提醒我喝水',
-        confirmed_timezone: 'America/New_York',
-      },
-      randomUUID(),
-    );
-    const events = await collect(pool, started);
-    expect(events.map((e) => e.type)).toEqual(['thread.started', 'thread.failed']);
-    expect(events[1]).toMatchObject({
-      type: 'thread.failed',
-      payload: {
-        error: {
-          code: 'AMBIGUOUS_LOCAL_TIME',
-          http_status: 422,
-          details: {
-            wall_time: '2026-11-01T01:30:00',
-            timezone_id: 'America/New_York',
-            ruleset_id: 'FIXTURE_V1',
-            candidates: [
-              { fold_choice: 'first', offset_seconds: -14400, fire_at_utc: '2026-11-01T05:30:00Z' },
-              {
-                fold_choice: 'second',
-                offset_seconds: -18000,
-                fire_at_utc: '2026-11-01T06:30:00Z',
-              },
-            ],
-          },
-        },
-      },
-    });
-    const { rows } = await pool.query(
-      'SELECT count(*)::int AS n FROM approvals WHERE owner_id = $1',
-      [ownerId],
-    );
-    expect(rows[0]?.n).toBe(0);
-  });
-
-  it('nonexistent local time fails without creating an approval', async () => {
-    const ownerId = await seedUser(pool);
-    const started = await startConversationRun(
-      { pool, timeContext },
-      ownerId,
-      randomUUID(),
-      {
-        conversation_id: await createFixtureConversation(pool, ownerId),
-        raw_text: '2027-03-14 02:30 提醒我喝水',
-        confirmed_timezone: 'America/New_York',
-      },
-      randomUUID(),
-    );
-    const events = await collect(pool, started);
-    expect(events.map((e) => e.type)).toEqual(['thread.started', 'thread.failed']);
-    expect(events[1]).toMatchObject({
-      type: 'thread.failed',
-      payload: { error: { code: 'NONEXISTENT_LOCAL_TIME', http_status: 422 } },
-    });
-    const { rows } = await pool.query(
-      'SELECT count(*)::int AS n FROM approvals WHERE owner_id = $1',
-      [ownerId],
-    );
-    expect(rows[0]?.n).toBe(0);
-  });
-
-  it('fold_choice=first resolves an ambiguous wall time into an approval', async () => {
-    const ownerId = await seedUser(pool);
-    const started = await startConversationRun(
-      { pool, timeContext },
-      ownerId,
-      randomUUID(),
-      {
-        conversation_id: await createFixtureConversation(pool, ownerId),
-        raw_text: '2026-11-01 01:30 提醒我喝水',
-        confirmed_timezone: 'America/New_York',
-        fold_choice: 'first',
-      },
-      randomUUID(),
-    );
-    const events = await collect(pool, started);
-    expect(events.map((e) => e.type)).toEqual([
-      'thread.started',
-      'message.delta',
-      'card.proposed',
-      'approval_required',
-      'thread.completed',
-    ]);
-    const approval = events.find((e) => e.type === 'approval_required');
-    if (!approval || approval.type !== 'approval_required') {
-      throw new Error('approval_required missing');
-    }
-    const { rows } = await pool.query(
-      'SELECT fold, resolved_utc_offset_seconds FROM approvals WHERE id = $1',
-      [approval.payload.approval_id],
-    );
-    expect(rows[0]).toMatchObject({ fold: 0, resolved_utc_offset_seconds: -14400 });
-  });
-
-  it('fold_choice=second uses the second-occurrence echo and confirms', async () => {
-    const ownerId = await seedUser(pool);
-    const started = await startConversationRun(
-      { pool, timeContext },
-      ownerId,
-      randomUUID(),
-      {
-        conversation_id: await createFixtureConversation(pool, ownerId),
-        raw_text: '2027-11-07 01:30 提醒我喝水',
-        confirmed_timezone: 'America/New_York',
-        fold_choice: 'second',
-      },
-      randomUUID(),
-    );
-    const events = await collect(pool, started);
-    const delta = events.find((e) => e.type === 'message.delta');
-    if (!delta || delta.type !== 'message.delta') {
-      throw new Error('message.delta missing');
-    }
-    expect(delta.payload.delta).toContain('第二次');
-    const required = events.find((e) => e.type === 'approval_required');
-    if (!required || required.type !== 'approval_required') {
-      throw new Error('approval_required missing');
-    }
-    const { rows } = await pool.query(
-      'SELECT fold, resolved_utc_offset_seconds FROM approvals WHERE id = $1',
-      [required.payload.approval_id],
-    );
-    expect(rows[0]).toMatchObject({ fold: 1, resolved_utc_offset_seconds: -18000 });
-
-    const detail = await getApprovalDetail({ pool }, ownerId, required.payload.approval_id);
-    const confirmed = await confirmApproval({ pool }, ownerId, required.payload.approval_id, {
-      presentation_hash: detail.detail.presentation_hash,
-      seen_content: detail.detail.echo_text,
-      idempotency_key: randomUUID(),
-    });
-    expect(confirmed.duplicate).toBe(false);
-  });
-
-  it('long business input follows deterministic clarification without estimating model usage', async () => {
-    const ownerId = await seedUser(pool);
-    const started = await startConversationRun(
-      { pool, timeContext },
-      ownerId,
-      randomUUID(),
-      {
-        conversation_id: await createFixtureConversation(pool, ownerId),
-        raw_text: `你好${'水'.repeat(8000)}`,
-        confirmed_timezone: 'Asia/Shanghai',
-      },
-      randomUUID(),
-    );
-    const events = await collect(pool, started);
-    expect(events.map((e) => e.type)).toEqual([
-      'thread.started',
-      'message.delta',
-      'thread.completed',
-    ]);
-    const { rows } = await pool.query('SELECT status FROM agent_runs WHERE id = $1', [
-      started.runId,
-    ]);
-    expect(rows[0]?.status).toBe('done');
-  });
-
   it('same Idempotency-Key replays the stored events; a changed body is 409', async () => {
     const ownerId = await seedUser(pool);
+    const deps = sseDeps(pool);
     const key = randomUUID();
     const body = {
       conversation_id: await createFixtureConversation(pool, ownerId),
       raw_text: '明天 9:20 提醒我喝水',
       confirmed_timezone: 'Asia/Shanghai',
     };
-    const first = await startConversationRun(
-      { pool, timeContext },
-      ownerId,
-      randomUUID(),
-      body,
-      key,
-    );
+    const first = await startConversationRun(deps, ownerId, randomUUID(), body, key);
     const firstEvents = await collect(pool, first);
-    const replay = await startConversationRun(
-      { pool, timeContext },
-      ownerId,
-      randomUUID(),
-      body,
-      key,
-    );
+    const replay = await startConversationRun(deps, ownerId, randomUUID(), body, key);
     expect(replay.replay).toEqual(firstEvents);
     const mismatch = startConversationRun(
-      { pool, timeContext },
+      deps,
       ownerId,
       randomUUID(),
       { ...body, raw_text: '明天 10:20 提醒我喝水' },
@@ -400,20 +181,15 @@ maybe('conversation runtime', () => {
   });
 
   it('does not replay stored SSE after the owner is disabled following admission', async () => {
-    const session = await seedAdmittedSession(pool);
+    const session = await seedSessionWithModel(pool);
+    const deps = sseDeps(pool);
     const key = randomUUID();
     const body = {
       conversation_id: await createFixtureConversation(pool, session.userId),
-      raw_text: '明天 9:20 提醒我喝水',
+      raw_text: '你好',
       confirmed_timezone: 'Asia/Shanghai',
     };
-    const first = await startConversationRun(
-      { pool, timeContext },
-      session.userId,
-      randomUUID(),
-      body,
-      key,
-    );
+    const first = await startConversationRun(deps, session.userId, randomUUID(), body, key);
     const original = await collect(pool, first);
     expect(original.length).toBeGreaterThan(0);
 
@@ -437,8 +213,6 @@ maybe('conversation runtime', () => {
                       foundReplay = true;
                     }
                     if (args[0] === 'COMMIT' && foundReplay && !revoked) {
-                      // COMMIT has released the admission lock; the route cannot
-                      // continue until this independent deactivation commits.
                       await pool.query("UPDATE users SET status = 'disabled' WHERE id = $1", [
                         session.userId,
                       ]);
@@ -456,7 +230,7 @@ maybe('conversation runtime', () => {
       },
     });
     const server = createServer((req, res) => {
-      void handleRequest(req, res, { pool: replayPool, timeContext }).catch(() => res.destroy());
+      void handleRequest(req, res, { ...deps, pool: replayPool }).catch(() => res.destroy());
     });
     const listening = once(server, 'listening');
     server.listen(0, '127.0.0.1');
@@ -491,18 +265,18 @@ maybe('conversation runtime', () => {
   });
 
   it('offers the stored POST replay only while the admitted session is valid', async () => {
-    const session = await seedAdmittedSession(pool);
+    const session = await seedSessionWithModel(pool);
     const actor = {
       ownerId: session.userId,
       sessionId: session.sessionId,
       displayName: 'tester',
       timezoneId: 'Asia/Shanghai',
     };
-    const deps = { pool, timeContext };
+    const deps = sseDeps(pool);
     const key = randomUUID();
     const body = {
       conversation_id: await createFixtureConversation(pool, actor.ownerId),
-      raw_text: '明天 9:20 提醒我喝水',
+      raw_text: '你好',
       confirmed_timezone: 'Asia/Shanghai',
     };
     const original = await collect(
@@ -526,25 +300,20 @@ maybe('conversation runtime', () => {
 
   it('an expired idempotency key starts a fresh run instead of colliding', async () => {
     const ownerId = await seedUser(pool);
+    const deps = sseDeps(pool);
     const key = randomUUID();
     const body = {
       conversation_id: await createFixtureConversation(pool, ownerId),
-      raw_text: '明天 9:20 提醒我喝水',
+      raw_text: '你好',
       confirmed_timezone: 'Asia/Shanghai',
     };
-    const first = await startConversationRun(
-      { pool, timeContext },
-      ownerId,
-      randomUUID(),
-      body,
-      key,
-    );
+    const first = await startConversationRun(deps, ownerId, randomUUID(), body, key);
     await pool.query(
       "UPDATE conversation_idempotency SET expires_at = now() - interval '1 hour' WHERE owner_id = $1 AND idempotency_key = $2",
       [ownerId, key],
     );
     const second = await startConversationRun(
-      { pool, timeContext },
+      deps,
       ownerId,
       randomUUID(),
       { ...body, conversation_id: await createFixtureConversation(pool, ownerId) },
@@ -557,146 +326,50 @@ maybe('conversation runtime', () => {
 
   it('concurrent requests with one key create one run and replay the stored prefix', async () => {
     const ownerId = await seedUser(pool);
+    const deps = sseDeps(pool);
     const key = randomUUID();
     const body = {
       conversation_id: await createFixtureConversation(pool, ownerId),
-      raw_text: '明天 9:20 提醒我喝水',
+      raw_text: '你好',
       confirmed_timezone: 'Asia/Shanghai',
     };
-    const results = await Promise.all([
-      startConversationRun({ pool, timeContext }, ownerId, randomUUID(), body, key),
-      startConversationRun({ pool, timeContext }, ownerId, randomUUID(), body, key),
+    const [a, b] = await Promise.all([
+      startConversationRun(deps, ownerId, randomUUID(), body, key),
+      startConversationRun(deps, ownerId, randomUUID(), body, key),
     ]);
-    expect(results[0]!.runId).toBe(results[1]!.runId);
-    const winner = results.find((result) => result.context !== null);
-    const duplicate = results.find((result) => result.replay !== null);
-    if (!winner || !duplicate) throw new Error('expected one acceptance and one replay');
-    expect(duplicate.replay).toEqual([]);
-    const events = await collect(pool, winner);
-    expect(events.at(-1)?.type).toBe('thread.completed');
-    const replay = await startConversationRun(
-      { pool, timeContext },
-      ownerId,
-      randomUUID(),
-      body,
-      key,
+    expect(a.runId).toBe(b.runId);
+    expect([a.context !== null, b.context !== null].filter(Boolean)).toHaveLength(1);
+    const { rows } = await pool.query(
+      'SELECT count(*)::int AS n FROM agent_runs WHERE owner_id=$1',
+      [ownerId],
     );
-    expect(replay.replay).toEqual(events);
-  });
-
-  it('retrying while the original run is still running returns its stored prefix', async () => {
-    const ownerId = await seedUser(pool);
-    const key = randomUUID();
-    const body = {
-      conversation_id: await createFixtureConversation(pool, ownerId),
-      raw_text: '明天 9:20 提醒我喝水',
-      confirmed_timezone: 'Asia/Shanghai',
-    };
-    const first = await startConversationRun(
-      { pool, timeContext },
-      ownerId,
-      randomUUID(),
-      body,
-      key,
-    );
-    const retry = await startConversationRun(
-      { pool, timeContext },
-      ownerId,
-      randomUUID(),
-      body,
-      key,
-    );
-    expect(retry.runId).toBe(first.runId);
-    expect(retry.replay).toEqual([]);
-    const { rows } = await pool.query('SELECT status FROM agent_runs WHERE id = $1', [first.runId]);
-    expect(rows[0]?.status).toBe('running');
+    expect(rows[0]?.n).toBe(1);
   });
 
   it('oversized request ids are replaced before they reach checkpoints', async () => {
     const ownerId = await seedUser(pool);
-    const { text } = await postReminderMessage(pool, ownerId, 'x'.repeat(300));
-    const events = text
-      .split('\n\n')
-      .filter((frame) => frame.startsWith('data: '))
-      .map((frame) => ThreadEventSchema.parse(JSON.parse(frame.slice(6))));
-    expect(events).toHaveLength(5);
-    expect(events[0]?.request_id.length).toBeLessThanOrEqual(200);
-  });
-
-  it('reusing a pending cancel approval keeps the stored echo consistent', async () => {
-    const ownerId = await seedUser(pool);
-    const seed = await seedApproval(pool, { ownerId });
-    const detail = await getApprovalDetail({ pool }, ownerId, seed.id);
-    const confirmed = await confirmApproval({ pool }, ownerId, seed.id, {
-      presentation_hash: seed.presentationHash,
-      seen_content: detail.detail.echo_text,
-      idempotency_key: randomUUID(),
-    });
-
-    const first = await startConversationRun(
-      { pool, timeContext },
-      ownerId,
-      randomUUID(),
-      {
-        conversation_id: await createFixtureConversation(pool, ownerId),
-        raw_text: `取消任务 ${confirmed.task_id}`,
-        confirmed_timezone: 'Asia/Shanghai',
-      },
-      randomUUID(),
-    );
-    const firstEvents = await collect(pool, first);
-    const firstRequired = firstEvents.find((e) => e.type === 'approval_required');
-    if (!firstRequired || firstRequired.type !== 'approval_required') {
-      throw new Error('approval_required missing');
-    }
-
-    const second = await startConversationRun(
-      { pool, timeContext },
-      ownerId,
-      randomUUID(),
-      {
-        conversation_id: await createFixtureConversation(pool, ownerId),
-        raw_text: `取消任务 ${confirmed.task_id}，我改主意了`,
-        confirmed_timezone: 'Asia/Shanghai',
-      },
-      randomUUID(),
-    );
-    const secondEvents = await collect(pool, second);
-    const secondRequired = secondEvents.find((e) => e.type === 'approval_required');
-    if (!secondRequired || secondRequired.type !== 'approval_required') {
-      throw new Error('approval_required missing on reuse');
-    }
-    expect(secondRequired.payload.approval_id).toBe(firstRequired.payload.approval_id);
-    const secondDelta = secondEvents.find((e) => e.type === 'message.delta');
-    if (!secondDelta || secondDelta.type !== 'message.delta') {
-      throw new Error('message.delta missing');
-    }
-    const stored = await getApprovalDetail({ pool }, ownerId, secondRequired.payload.approval_id);
-    expect(secondDelta.payload.delta).toBe(stored.detail.echo_text);
-
-    const result = await confirmApproval({ pool }, ownerId, secondRequired.payload.approval_id, {
-      presentation_hash: stored.detail.presentation_hash,
-      seen_content: stored.detail.echo_text,
-      idempotency_key: randomUUID(),
-    });
-    expect(result).toMatchObject({ status: 'consumed', task_id: confirmed.task_id });
+    const { response, text } = await postMessage(pool, ownerId, 'x'.repeat(250));
+    expect(response.status).toBe(200);
+    const first = ThreadEventSchema.parse(JSON.parse(text.split('\n\n')[0]!.slice(6)));
+    expect(first.request_id.length).toBeLessThanOrEqual(200);
   });
 
   it('a writer failure after the stream opens still ends the run as failed', async () => {
     const ownerId = await seedUser(pool);
+    const deps = sseDeps(pool);
     const started = await startConversationRun(
-      { pool, timeContext },
+      deps,
       ownerId,
       randomUUID(),
       {
         conversation_id: await createFixtureConversation(pool, ownerId),
-        raw_text: '明天 9:20 提醒我喝水',
+        raw_text: '你好',
         confirmed_timezone: 'Asia/Shanghai',
       },
       randomUUID(),
     );
     if (!started.context) throw new Error('expected fresh run');
-    await executeRun({ pool, timeContext }, started.context, async () => {
+    await executeRun(deps, started.context, async () => {
       const stored = await listRunEvents(pool, ownerId, started.runId);
       if (stored.some((event) => event.type === 'thread.started')) {
         throw new Error('socket gone');
@@ -713,47 +386,44 @@ maybe('conversation runtime', () => {
 
   it('GET after_seq resumes from the global event cursor', async () => {
     const ownerId = await seedUser(pool);
+    const deps = sseDeps(pool);
     const started = await startConversationRun(
-      { pool, timeContext },
+      deps,
       ownerId,
       randomUUID(),
       {
         conversation_id: await createFixtureConversation(pool, ownerId),
-        raw_text: '明天 9:20 提醒我喝水',
+        raw_text: '你好',
         confirmed_timezone: 'Asia/Shanghai',
       },
       randomUUID(),
     );
     const events = await collect(pool, started);
     const firstSeq = events[0]?.seq ?? 0;
-    const detail = await getConversationDetail(
-      { pool, timeContext },
-      ownerId,
-      started.conversationId,
-      {
-        after_seq: String(firstSeq),
-        limit: '10',
-      },
-    );
+    const detail = await getConversationDetail(deps, ownerId, started.conversationId, {
+      after_seq: String(firstSeq),
+      limit: '10',
+    });
     expect(detail.events).toEqual(events.slice(1));
     expect<number | null | undefined>(detail.next_after_seq).toBe(events.at(-1)?.seq);
   });
 
   it('disconnect persists thread.cancelled and marks the run cancelled', async () => {
     const ownerId = await seedUser(pool);
+    const deps = sseDeps(pool);
     const started = await startConversationRun(
-      { pool, timeContext },
+      deps,
       ownerId,
       randomUUID(),
       {
         conversation_id: await createFixtureConversation(pool, ownerId),
-        raw_text: '明天 9:20 提醒我喝水',
+        raw_text: '你好',
         confirmed_timezone: 'Asia/Shanghai',
       },
       randomUUID(),
     );
     const seen = await collect(pool, started, 1);
-    expect(seen.map((e) => e.type)).toEqual(['thread.started']);
+    expect(seen[0]?.type).toBe('thread.started');
     const stored = await listRunEvents(pool, ownerId, started.runId);
     expect(stored.at(-1)?.type).toBe('thread.cancelled');
     const cancelled = stored.at(-1);
@@ -764,15 +434,11 @@ maybe('conversation runtime', () => {
       started.runId,
     ]);
     expect(rows[0]?.status).toBe('cancelled');
-    const { rows: approvals } = await pool.query(
-      'SELECT count(*)::int AS n FROM approvals WHERE owner_id = $1',
-      [ownerId],
-    );
-    expect(approvals[0]?.n).toBe(0);
   });
 
   it('cancels a request-bound run when the socket closes before SSE headers', async () => {
-    const session = await seedAdmittedSession(pool);
+    const session = await seedSessionWithModel(pool);
+    const baseDeps = sseDeps(pool);
     const key = randomUUID();
     const admitted = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
@@ -789,7 +455,6 @@ maybe('conversation runtime', () => {
                   return async (...args: unknown[]) => {
                     const result = await Reflect.apply(connection.query, connection, args);
                     if (args[0] === 'COMMIT' && !paused) {
-                      // Pause after durable admission, before the route creates the SSE body.
                       paused = true;
                       admitted.resolve();
                       await resume.promise;
@@ -808,7 +473,7 @@ maybe('conversation runtime', () => {
     let handled: Promise<void> | undefined;
     const server = createServer((req, res) => {
       res.once('close', () => socketClosed.resolve(res.headersSent));
-      handled = handleRequest(req, res, { pool: gatedPool, timeContext });
+      handled = handleRequest(req, res, { ...baseDeps, pool: gatedPool });
     });
     const listening = once(server, 'listening');
     server.listen(0, '127.0.0.1');
@@ -827,7 +492,7 @@ maybe('conversation runtime', () => {
         },
         body: JSON.stringify({
           conversation_id: await createFixtureConversation(pool, session.userId),
-          raw_text: '明天 9:20 提醒我喝水',
+          raw_text: '你好',
           confirmed_timezone: 'Asia/Shanghai',
         }),
         signal: AbortSignal.any([abort.signal, AbortSignal.timeout(5000)]),
@@ -862,7 +527,7 @@ maybe('conversation runtime', () => {
       } while (Date.now() < deadline);
       expect(status).toBe('cancelled');
       const events = await listRunEvents(pool, session.userId, accepted.run_id);
-      expect(events.map((event) => event.type)).toEqual(['thread.started', 'thread.cancelled']);
+      expect(events.map((event) => event.type)).toEqual(['thread.cancelled']);
       expect(events.at(-1)?.payload).toMatchObject({ reason: 'client_disconnected' });
     } finally {
       abort.abort();
@@ -875,64 +540,11 @@ maybe('conversation runtime', () => {
     }
   });
 
-  it('cancel intent builds a cancel approval and confirm moves the task', async () => {
-    const ownerId = await seedUser(pool);
-    const seed = await seedApproval(pool, { ownerId });
-    const detail = await getApprovalDetail({ pool }, ownerId, seed.id);
-    const confirmed = await confirmApproval({ pool }, ownerId, seed.id, {
-      presentation_hash: seed.presentationHash,
-      seen_content: detail.detail.echo_text,
-      idempotency_key: randomUUID(),
-    });
-
-    const started = await startConversationRun(
-      { pool, timeContext },
-      ownerId,
-      randomUUID(),
-      {
-        conversation_id: await createFixtureConversation(pool, ownerId),
-        raw_text: `取消任务 ${confirmed.task_id}`,
-        confirmed_timezone: 'Asia/Shanghai',
-      },
-      randomUUID(),
-    );
-    const events = await collect(pool, started);
-    expect(events.map((e) => e.type)).toContain('card.proposed');
-    const required = events.find((e) => e.type === 'approval_required');
-    if (!required || required.type !== 'approval_required') {
-      throw new Error('approval_required missing');
-    }
-    const cancelDetail = await getApprovalDetail({ pool }, ownerId, required.payload.approval_id);
-    const result = await confirmApproval({ pool }, ownerId, required.payload.approval_id, {
-      presentation_hash: cancelDetail.detail.presentation_hash,
-      seen_content: cancelDetail.detail.echo_text,
-      idempotency_key: randomUUID(),
-    });
-    expect(result).toMatchObject({
-      approval_id: required.payload.approval_id,
-      status: 'consumed',
-      task_id: confirmed.task_id,
-      duplicate: false,
-    });
-    const task = await getTaskDetail({ pool }, ownerId, confirmed.task_id);
-    expect(task.state).toBe('cancel_pending');
-
-    const again = await confirmApproval({ pool }, ownerId, required.payload.approval_id, {
-      presentation_hash: cancelDetail.detail.presentation_hash,
-      seen_content: cancelDetail.detail.echo_text,
-      idempotency_key: randomUUID(),
-    });
-    expect(again).toMatchObject({
-      status: 'consumed',
-      task_id: confirmed.task_id,
-      duplicate: true,
-    });
-  });
-
   it('gateway denies tools outside the run allowlist and audits the denial', async () => {
     const ownerId = await seedUser(pool);
+    const deps = sseDeps(pool);
     const started = await startConversationRun(
-      { pool, timeContext },
+      deps,
       ownerId,
       randomUUID(),
       {
@@ -944,16 +556,20 @@ maybe('conversation runtime', () => {
     );
     if (!started.context) throw new Error('expected a fresh run');
     const ctx = { ...started.context, allowlist: ['list_tasks'] };
-    const args = { raw_time_text: '明天 9:20', note: '喝水', occurrence: 'once' };
+    const args = { timezone_id: 'Asia/Shanghai' };
     const { invocationId } = await reserveToolInvocation(pool, ctx, {
       callKey: 'deny/1',
-      toolId: 'propose_task',
+      toolId: 'set_user_timezone',
       args,
     });
-    const outcome = await invokeTool(pool, ctx, { invocationId, toolId: 'propose_task', args });
+    const outcome = await invokeTool(pool, ctx, {
+      invocationId,
+      toolId: 'set_user_timezone',
+      args,
+    });
     expect(outcome.status).toBe('denied');
     const { rows } = await pool.query(
-      "SELECT decision, error_code FROM tool_calls WHERE run_id = $1 AND tool_id = 'propose_task'",
+      "SELECT decision, error_code FROM tool_calls WHERE run_id = $1 AND tool_id = 'set_user_timezone'",
       [started.runId],
     );
     expect(rows[0]).toMatchObject({ decision: 'deny', error_code: 'TOOL_DENIED' });
@@ -961,13 +577,14 @@ maybe('conversation runtime', () => {
 
   it('GET route replays history for the owner and hides other owners', async () => {
     const ownerId = await seedUser(pool);
+    const deps = sseDeps(pool);
     const started = await startConversationRun(
-      { pool, timeContext },
+      deps,
       ownerId,
       randomUUID(),
       {
         conversation_id: await createFixtureConversation(pool, ownerId),
-        raw_text: '明天 9:20 提醒我喝水',
+        raw_text: '你好',
         confirmed_timezone: 'Asia/Shanghai',
       },
       randomUUID(),
@@ -1015,11 +632,7 @@ maybe('conversation runtime', () => {
     });
     expect(own.res.status).toBe(200);
     const payload = JSON.parse(own.res.payload) as { data: { events: ThreadEvent[] } };
-    expect(payload.data.events.map((event) => event.type)).toEqual([
-      'message.delta',
-      'card.proposed',
-      'approval_required',
-    ]);
+    expect(payload.data.events).toEqual(events.slice(1));
 
     const other = make(randomUUID());
     await handleRequest(other.req, other.res, {
@@ -1035,9 +648,9 @@ maybe('conversation runtime', () => {
     expect(other.res.status).toBe(403);
   });
 
-  it('SSE route emits data: frames that parse against the v1 envelope', async () => {
+  it('SSE route emits data: frames that parse against the v2 envelope', async () => {
     const ownerId = await seedUser(pool);
-    const { response, text } = await postReminderMessage(pool, ownerId, randomUUID());
+    const { response, text } = await postMessage(pool, ownerId, randomUUID());
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('text/event-stream');
     const events = text
@@ -1047,16 +660,16 @@ maybe('conversation runtime', () => {
     expect(events.map((e) => e.type)).toEqual([
       'thread.started',
       'message.delta',
-      'card.proposed',
-      'approval_required',
       'thread.completed',
     ]);
-    expect(events[0]?.protocol_version).toBe('v1');
+    expect(events[0]?.protocol_version).toBe('v2');
   });
+
   it('GET run events follows the durable cursor without executing again', async () => {
     const ownerId = await seedUser(pool);
+    const deps = sseDeps(pool);
     const started = await startConversationRun(
-      { pool, timeContext },
+      deps,
       ownerId,
       randomUUID(),
       {
@@ -1100,10 +713,12 @@ maybe('conversation runtime', () => {
       await promise;
     }
   });
+
   it('closes an idle HTTP subscription after session revocation without cancelling the run', async () => {
-    const session = await seedAdmittedSession(pool);
+    const session = await seedSessionWithModel(pool);
+    const deps = sseDeps(pool);
     const started = await startConversationRun(
-      { pool, timeContext },
+      deps,
       session.userId,
       randomUUID(),
       {

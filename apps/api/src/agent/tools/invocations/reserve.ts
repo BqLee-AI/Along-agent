@@ -112,11 +112,12 @@ export async function reserveInvocation(
       (ctx.authorizationRevision !== 'delegation/1' || !!ctx.feishuDocx)
     )
       throw forbidden();
-    let selected = ctx.workspaceGrant ?? null;
+    let selected: ToolContext['workspaceGrant'] = null;
     let documentEdit: ToolContext['documentEdit'];
     let documentCreate: ToolContext['documentCreate'];
     let documentApprovalId: string | undefined;
-    if (ctx.authorizationRevision === 'delegation/1' && input.toolId.startsWith('workspace_')) {
+    if (input.toolId.startsWith('workspace_')) {
+      if (ctx.authorizationRevision !== 'delegation/1') throw forbidden();
       const grants = ctx.workspaceGrants ?? [];
       if (
         input.toolId === 'workspace_list' ||

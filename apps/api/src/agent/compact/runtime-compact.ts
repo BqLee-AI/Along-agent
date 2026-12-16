@@ -116,8 +116,6 @@ export async function requestRuntimeCompactPause(
       throw stateConflict('Run cannot compact', { status: locked.run.status });
     for (const grant of locked.run.frozen_context.workspaceGrants ?? [])
       validateWorkspaceGrant(ownerId, grant);
-    if (locked.run.frozen_context.workspaceGrant)
-      validateWorkspaceGrant(ownerId, locked.run.frozen_context.workspaceGrant);
     if (!(await resolveRunSelection(client, ownerId, runId)))
       throw stateConflict('frozen model binding unavailable');
     const live = await client.query(
@@ -245,8 +243,6 @@ export async function continueRuntimeCompact(
       const guard = async (guardClient: PoolClient) => {
         for (const grant of locked.run.frozen_context?.workspaceGrants ?? [])
           validateWorkspaceGrant(ownerId, grant);
-        if (locked.run.frozen_context?.workspaceGrant)
-          validateWorkspaceGrant(ownerId, locked.run.frozen_context.workspaceGrant);
         if (!(await resolveRunSelection(guardClient, ownerId, runId)))
           throw stateConflict('frozen model binding unavailable');
       };
@@ -383,7 +379,6 @@ async function executeRuntimeCompactWork(
   const guard = async (client: PoolClient, ids: readonly string[]) => {
     for (const grant of context.workspaceGrants ?? [])
       validateWorkspaceGrant(context.ownerId, grant);
-    if (context.workspaceGrant) validateWorkspaceGrant(context.ownerId, context.workspaceGrant);
     const selected = await resolveRunSelection(client, context.ownerId, context.runId);
     if (!selected || selected.model_id !== context.contextPolicy!.model_binding.model)
       throw stateConflict('frozen model binding unavailable');

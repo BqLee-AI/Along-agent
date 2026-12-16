@@ -1,7 +1,4 @@
-import {
-  listReminderClarifications,
-  readReminderTimeErrors,
-} from '../../src/agent/tools/reminders/reminder-source.js';
+import { readReminderTimeErrors } from '../../src/agent/tools/reminders/reminder-source.js';
 import { configureTestModel, controlledModelDeps } from '../helpers/model-selection.js';
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
@@ -412,7 +409,7 @@ for (const mode of ['local', 'http'] as const) {
             directCreation: true,
             ...changed,
           },
-          { listReminderClarifications, readReminderTimeErrors },
+          { readReminderTimeErrors },
         );
         expect(source.source.kind).toBe('unresolved');
       }

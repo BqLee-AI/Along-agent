@@ -18,7 +18,6 @@ const RunHistoryRow = memo(function RunHistoryRow({
   conversationId,
   isSelected,
   needsAction,
-  showReminderResult,
   task,
   observeEffect,
   showResearch,
@@ -29,7 +28,6 @@ const RunHistoryRow = memo(function RunHistoryRow({
   conversationId: string;
   isSelected: boolean;
   needsAction: boolean;
-  showReminderResult: boolean;
   task?: ConversationTask;
   observeEffect: ConversationTask['observeEffect'];
   showResearch: boolean;
@@ -44,7 +42,7 @@ const RunHistoryRow = memo(function RunHistoryRow({
   return (
     <details
       className="min-w-0 border-t border-separator pt-4"
-      open={Boolean(research || (isSelected && (needsAction || showReminderResult))) || undefined}
+      open={Boolean(research || (isSelected && needsAction)) || undefined}
       key={entry.runId}
     >
       <summary className="along-control min-h-8 max-lg:min-h-11 content-center text-sm font-medium [overflow-wrap:anywhere] hover:text-brand-ink">
@@ -127,7 +125,6 @@ export function RunResults({
   entries,
   researchInChat,
   needsAction,
-  showReminderResult,
   readOnly = false,
 }: {
   task: ConversationTask;
@@ -135,7 +132,6 @@ export function RunResults({
   entries: RunHistoryEntry[];
   researchInChat?: ReadonlySet<string>;
   needsAction: boolean;
-  showReminderResult: boolean;
   readOnly?: boolean;
 }) {
   const selected = task.selected;
@@ -158,7 +154,6 @@ export function RunResults({
             isSelected={isSelected}
             showResearch={!researchInChat?.has(entry.runId)}
             needsAction={!readOnly && isSelected && needsAction}
-            showReminderResult={isSelected && showReminderResult}
             task={isSelected ? task : undefined}
             observeEffect={task.observeEffect}
             readOnly={readOnly}

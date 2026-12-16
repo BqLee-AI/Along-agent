@@ -43,7 +43,10 @@ export async function seedContext(
       runId,
       ownerId,
       conversationId,
-      options.workspaceGrant ? JSON.stringify({ workspaceGrant: options.workspaceGrant }) : null,
+      JSON.stringify({
+        authorization_revision: 'delegation/1',
+        workspaceGrants: options.workspaceGrant ? [options.workspaceGrant] : [],
+      }),
     ],
   );
   await pool.query('INSERT INTO run_attempts(id,owner_id,run_id,attempt_no) VALUES($1,$2,$3,1)', [
@@ -58,11 +61,13 @@ export async function seedContext(
     attemptId,
     requestId: randomUUID(),
     allowlist: [toolId, 'internal.local-probe'],
+    authorizationRevision: 'delegation/1',
     confirmedTimezone: 'Asia/Shanghai',
     anchorReceivedAtUtc: '2026-10-17T00:00:00Z',
     receivedAtUtc: '2026-10-17T00:00:00Z',
     foldChoice: 'none',
     timeContext: loadTimeContext('fixture-v1'),
+    workspaceGrants: options.workspaceGrant ? [options.workspaceGrant] : [],
     ...(options.workspaceGrant ? { workspaceGrant: options.workspaceGrant } : {}),
   };
 }

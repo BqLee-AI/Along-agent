@@ -5,13 +5,23 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import {
   ApprovalDetailSchema,
+  DocumentApprovalActionResultSchema,
+  DocumentApprovalDetailSchema,
+  DocumentApprovalReceiptSchema,
   EnvelopeSchema,
   HarnessApprovalDecisionSchema,
   HarnessModelMessageSchema,
+  HarnessObservationSchema,
   RunViewSchema,
+  TrustedExecutionContextSchema,
+  workspaceResultSchema,
 } from '@along/contracts';
-import type { RunView } from '@along/contracts';
-import type { HarnessModelReply } from '@along/contracts';
+import type {
+  DocumentApprovalActionResult,
+  DocumentApprovalDetail,
+  HarnessModelReply,
+  RunView,
+} from '@along/contracts';
 import { ThreadEventSchema } from '@along/stream-protocol';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { handleRequest } from './http-app.js';
@@ -19,6 +29,13 @@ import { ApplicationError } from '../../src/platform/errors.js';
 import { confirmApproval, rejectApproval } from '../../src/features/approvals/reminder/confirm.js';
 import type { ConfirmResult, RejectResult } from '../../src/features/approvals/reminder/confirm.js';
 import { getApprovalDetail } from '../../src/features/approvals/reminder/service.js';
+import { getDocumentApprovalDetail } from '../../src/features/approvals/public.js';
+import { readRunDocumentEvidence } from '../../src/agent/tools/evidence/run-evidence.js';
+import {
+  confirmDocumentApproval,
+  rejectDocumentApproval,
+} from '../../src/agent/run/approvals/document-decision.js';
+import { requestCancel, type CancelResult } from '../../src/features/tasks/public.js';
 import { executeRun } from '../../src/agent/run/execute-turn.js';
 import { getConversationDetail } from '../../src/features/conversations/history/conversation-detail.js';
 import {
@@ -37,6 +54,7 @@ import type { HarnessServices } from '../../src/agent/execution/contracts.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { measureSdkContext } from '../../src/features/model-providers/public.js';
 import { configureTestModel } from './model-selection.js';
+import { futureShanghaiWallTarget } from './future-wall-time.js';
 import { createFixtureConversation } from './bot-conversation.js';
 import { seedAdmittedSession as seedSession } from '../integration/setup.js';
 import type { SeededSession } from '../../src/features/identity/session/seed.js';
@@ -52,16 +70,20 @@ export function findModelObservation<T>(
   schema: z.ZodType<T>,
 ): T | undefined {
   for (const message of messages) {
-    const offset = message.content.indexOf('{');
-    if (offset < 0) continue;
-    let value: unknown;
-    try {
-      value = JSON.parse(message.content.slice(offset));
-    } catch {
-      continue;
+    for (
+      let offset = message.content.indexOf('{');
+      offset >= 0;
+      offset = message.content.indexOf('{', offset + 1)
+    ) {
+      let value: unknown;
+      try {
+        value = JSON.parse(message.content.slice(offset));
+      } catch {
+        continue;
+      }
+      const parsed = schema.safeParse(value);
+      if (parsed.success) return parsed.data;
     }
-    const parsed = schema.safeParse(value);
-    if (parsed.success) return parsed.data;
   }
   return undefined;
 }
@@ -158,7 +180,7 @@ export async function listen(server: Server): Promise<string> {
 }
 
 export type ConsumerMode = 'local' | 'http';
-export type ModelCase = 'create' | 'hold' | 'denied';
+export type ModelCase = 'document' | 'reminder' | 'hold' | 'denied';
 export interface ConsumerStream {
   context: RunContext | null;
   events: Promise<ThreadEvent[]>;
@@ -185,10 +207,84 @@ const Rejected = z.object({
   status: z.literal('rejected'),
   duplicate: z.boolean(),
 });
+const CancelledTask = z.object({
+  task_id: z.string().uuid(),
+  state: z.enum(['cancel_pending', 'cancelled']),
+  duplicate: z.boolean(),
+});
 const Conversation = z.object({
   conversation_id: z.string().uuid(),
   events: z.array(ThreadEventSchema),
 });
+const ProposalObservation = z.object({
+  kind: z.literal('document_approval'),
+  approval: DocumentApprovalReceiptSchema,
+});
+// Short-horizon dynamic future target stays both strictly in the future and inside
+// fixture-v1 tzdb coverage (through 2028-01-01) across year boundaries (e.g. 2026-12-31 / 2027-01-01).
+export const FUTURE_REMINDER_TARGET = futureShanghaiWallTarget(new Date(), 7, 9, 20);
+export const FUTURE_REMINDER_WALL_TIME = FUTURE_REMINDER_TARGET.wallTime;
+export const FUTURE_REMINDER_UTC = FUTURE_REMINDER_TARGET.fireAtUtcSecond;
+
+const CreatedReminderObservation = z.object({
+  kind: z.literal('task_created'),
+  task_id: z.string().uuid(),
+});
+
+function parseObservations(messages: readonly HarnessModelMessage[]) {
+  const result: Array<{
+    index: number;
+    invocationId: string;
+    toolId: string;
+    status: string;
+    payload: unknown;
+  }> = [];
+  for (const [index, message] of messages.entries()) {
+    for (
+      let offset = message.content.indexOf('{');
+      offset >= 0;
+      offset = message.content.indexOf('{', offset + 1)
+    ) {
+      try {
+        const parsed = HarnessObservationSchema.safeParse(
+          JSON.parse(message.content.slice(offset)),
+        );
+        if (parsed.success && parsed.data.view === 'full') {
+          result.push({
+            index,
+            invocationId: parsed.data.invocation_id,
+            toolId: parsed.data.tool_id,
+            status: parsed.data.result.status,
+            payload:
+              parsed.data.result.status === 'ok'
+                ? parsed.data.result.result
+                : parsed.data.result.error,
+          });
+          break;
+        }
+      } catch {
+        // Prose may contain braces before the JSON observation.
+      }
+    }
+  }
+  return result;
+}
+
+function toolReply(name: string, args: unknown): HarnessModelReply {
+  return {
+    message: {
+      content: null,
+      tool_calls: [
+        {
+          id: `provider-${randomUUID()}`,
+          type: 'function',
+          function: { name, arguments: JSON.stringify(args) },
+        },
+      ],
+    },
+    usage: { total_tokens: 5 },
+  };
+}
 
 async function successful(response: Response): Promise<unknown> {
   if (!response.ok) {
@@ -250,51 +346,159 @@ export class HarnessConsumer {
           res.write(': provider waiting\n\n', () => gate.started.resolve());
           return;
         }
-        // Synchronize on the real request, even if a mutant omitted its decision data.
-        if (gate && calls.length > 1) {
-          gate.started.resolve();
-          await gate.release.promise;
-        }
-        const decision = findModelObservation(body.messages, HarnessApprovalDecisionSchema);
-        if (decision?.kind === 'task') {
-          sendModelSse(res, {
-            message: { content: `记录结果 task:${decision.task_id}`, tool_calls: [] },
-            usage: { total_tokens: 5 },
-          });
-          return;
-        }
-        // A second request after a denied result would be a product defect. Return
-        // legal final text so the assertions observe that defect, not a fixture error.
-        if (calls.length > 1) {
-          sendModelSse(res, {
-            message: { content: 'unexpected retry', tool_calls: [] },
-            usage: { total_tokens: 5 },
-          });
-          return;
-        }
-        const name = kind === 'create' ? 'propose_task' : 'get_user_prefs';
-        const args =
-          kind === 'create'
-            ? {
-                raw_time_text: '2027-11-02 09:20',
-                timezone_hint: 'Asia/Shanghai',
+        const obs = parseObservations(body.messages);
+        if (kind === 'reminder') {
+          const created = obs.find(
+            (item) =>
+              item.toolId === 'create_reminder' &&
+              item.status === 'ok' &&
+              CreatedReminderObservation.safeParse(item.payload).success,
+          );
+          if (!created) {
+            sendModelSse(
+              res,
+              toolReply('create_reminder', {
+                raw_time_text: FUTURE_REMINDER_WALL_TIME,
                 note: `native-${id}`,
                 occurrence: 'once',
-              }
-            : { owner_id: randomUUID() };
-        sendModelSse(res, {
-          message: {
-            content: null,
-            tool_calls: [
-              {
-                id: 'provider-id-is-not-invocation',
-                type: 'function',
-                function: { name, arguments: JSON.stringify(args) },
-              },
-            ],
-          },
-          usage: { total_tokens: 5 },
-        });
+              }),
+            );
+            return;
+          }
+          const task = CreatedReminderObservation.parse(created.payload);
+          sendModelSse(
+            res,
+            toolReply('finish_goal', {
+              status: 'completed',
+              outcomes: [
+                {
+                  description: `已记录提醒 task:${task.task_id}`,
+                  status: 'achieved',
+                  receipt_refs: [created.invocationId],
+                },
+              ],
+              clarification: null,
+              answer: `记录结果 task:${task.task_id}`,
+            }),
+          );
+          return;
+        }
+        if (kind === 'denied') {
+          if (calls.length === 1) {
+            sendModelSse(res, toolReply('get_user_prefs', { owner_id: randomUUID() }));
+            return;
+          }
+          if (calls.length === 2) {
+            // Attempt another business tool after hard denial; runtime must block it.
+            sendModelSse(res, toolReply('get_user_prefs', {}));
+            return;
+          }
+          sendModelSse(
+            res,
+            toolReply('finish_goal', {
+              status: 'blocked',
+              outcomes: [
+                {
+                  description: 'Tool invocation was rejected',
+                  status: 'blocked',
+                  receipt_refs: [],
+                },
+              ],
+              clarification: null,
+              answer: '工具调用被拒绝。',
+            }),
+          );
+          return;
+        }
+        if (kind === 'document') {
+          const trusted = findModelObservation(body.messages, TrustedExecutionContextSchema);
+          const workspaceId = trusted?.workspaces[0]?.workspace_id;
+          if (!workspaceId) throw new Error('missing delegated workspace in trusted context');
+          const reads = obs.filter(
+            (item) =>
+              item.toolId === 'workspace_read' &&
+              item.status === 'ok' &&
+              workspaceResultSchema.safeParse(item.payload).success &&
+              workspaceResultSchema.parse(item.payload).kind === 'read',
+          );
+          const proposal = obs.find(
+            (item) =>
+              item.toolId === 'workspace_propose_replace' &&
+              item.status === 'ok' &&
+              ProposalObservation.safeParse(item.payload).success,
+          );
+          if (!reads.length) {
+            sendModelSse(
+              res,
+              toolReply('workspace_read', { workspace_id: workspaceId, path: 'brief.md' }),
+            );
+            return;
+          }
+          if (!proposal) {
+            sendModelSse(
+              res,
+              toolReply('workspace_propose_replace', {
+                read_invocation_id: reads[0]!.invocationId,
+                change: {
+                  kind: 'literal',
+                  old_text: 'PENDING',
+                  new_text: `APPROVED-${id}`,
+                },
+              }),
+            );
+            return;
+          }
+          const decision = findModelObservation(body.messages, HarnessApprovalDecisionSchema);
+          const applied = obs.find(
+            (item) =>
+              item.toolId === 'workspace_apply_replace' &&
+              item.status === 'ok' &&
+              workspaceResultSchema.safeParse(item.payload).success &&
+              workspaceResultSchema.parse(item.payload).kind === 'applied',
+          );
+          // Synchronize on the first resumed request before applying the edit.
+          if (gate && !applied) {
+            gate.started.resolve();
+            await gate.release.promise;
+          }
+          if (!decision || decision.kind !== 'document' || decision.status !== 'approved') {
+            throw new Error('missing approved document decision');
+          }
+          if (!applied) {
+            sendModelSse(
+              res,
+              toolReply('workspace_apply_replace', { approval_id: decision.approval_id }),
+            );
+            return;
+          }
+          const freshRead = reads.find((item) => item.index > applied.index);
+          if (!freshRead) {
+            sendModelSse(
+              res,
+              toolReply('workspace_read', { workspace_id: workspaceId, path: 'brief.md' }),
+            );
+            return;
+          }
+          const parsedRead = workspaceResultSchema.parse(freshRead.payload);
+          if (parsedRead.kind !== 'read') throw new Error('expected read payload');
+          sendModelSse(
+            res,
+            toolReply('finish_goal', {
+              status: 'completed',
+              outcomes: [
+                {
+                  description: 'Updated and independently verified brief.md',
+                  status: 'achieved',
+                  receipt_refs: [applied.invocationId, freshRead.invocationId],
+                },
+              ],
+              clarification: null,
+              answer: `已更新并回读 ${parsedRead.version}`,
+            }),
+          );
+          return;
+        }
+        throw new Error(`unknown fixture kind: ${kind}`);
       })().catch((error: unknown) => {
         this.providerErrors.push(error);
         if (!res.headersSent) res.writeHead(500);
@@ -345,11 +549,13 @@ export class HarnessConsumer {
     return gate;
   }
 
-  input(id: string, kind: ModelCase) {
+  input(id: string, kind: ModelCase, workspaceIds?: string[]) {
     return {
       execution: 'harness',
-      raw_text: `nativeCase:${id}:${kind} 2027-11-02 09:20`,
+      authorization_revision: 'delegation/1',
+      raw_text: `nativeCase:${id}:${kind} ${FUTURE_REMINDER_WALL_TIME}`,
       confirmed_timezone: 'Asia/Shanghai',
+      ...(workspaceIds ? { workspace_ids: workspaceIds } : {}),
       idempotency_key: randomUUID(),
     } as const;
   }
@@ -388,6 +594,8 @@ export class HarnessConsumer {
       'tool_invocations',
       'tool_calls',
       'approvals',
+      'document_approvals',
+      'document_approval_decisions',
       'tasks',
       'task_events',
       'outbox',
@@ -540,7 +748,7 @@ export class HarnessActor {
     ).events;
   }
 
-  async confirm(approvalId: string): Promise<ConfirmResult> {
+  async confirm(approvalId: string, idempotencyKey = randomUUID()): Promise<ConfirmResult> {
     const detail = ApprovalDetailSchema.parse(
       this.mode === 'local'
         ? (await getApprovalDetail(this.fixture.deps, this.ownerId, approvalId)).detail
@@ -549,7 +757,7 @@ export class HarnessActor {
     const body = {
       presentation_hash: detail.presentation_hash,
       seen_content: detail.echo_text,
-      idempotency_key: randomUUID(),
+      idempotency_key: idempotencyKey,
     };
     if (this.mode === 'local') {
       return confirmApproval(this.fixture.deps, this.ownerId, approvalId, body);
@@ -561,14 +769,87 @@ export class HarnessActor {
     );
   }
 
-  async reject(approvalId: string): Promise<RejectResult> {
-    const body = { idempotency_key: randomUUID(), reason: 'do not create' };
+  async reject(approvalId: string, idempotencyKey = randomUUID()): Promise<RejectResult> {
+    const body = { idempotency_key: idempotencyKey, reason: 'do not create' };
     if (this.mode === 'local') {
       return rejectApproval(this.fixture.deps, this.ownerId, approvalId, body);
     }
     return Rejected.parse(
       await successful(
         await this.fixture.request(this, `/api/v1/approvals/${approvalId}/actions/reject`, body),
+      ),
+    );
+  }
+
+  async cancelTask(taskId: string, idempotencyKey = randomUUID()): Promise<CancelResult> {
+    const body = { idempotency_key: idempotencyKey };
+    if (this.mode === 'local') {
+      return requestCancel(this.fixture.deps, this.ownerId, taskId, body);
+    }
+    return CancelledTask.parse(
+      await successful(
+        await this.fixture.request(this, `/api/v1/tasks/${taskId}/actions/cancel`, body),
+      ),
+    );
+  }
+
+  async documentDetail(approvalId: string): Promise<DocumentApprovalDetail> {
+    if (this.mode === 'local') {
+      return DocumentApprovalDetailSchema.parse(
+        await getDocumentApprovalDetail(
+          this.fixture.database.pool,
+          this.ownerId,
+          approvalId,
+          readRunDocumentEvidence,
+        ),
+      );
+    }
+    return DocumentApprovalDetailSchema.parse(
+      await successful(
+        await this.fixture.request(this, `/api/v1/document-approvals/${approvalId}`),
+      ),
+    );
+  }
+
+  async confirmDocument(
+    approvalId: string,
+    idempotencyKey = randomUUID(),
+  ): Promise<DocumentApprovalActionResult> {
+    const detail = await this.documentDetail(approvalId);
+    const body = {
+      presentation_hash: detail.presentation_hash,
+      seen_content: detail.preview.body,
+      idempotency_key: idempotencyKey,
+    };
+    if (this.mode === 'local') {
+      return confirmDocumentApproval(this.fixture.deps, this.ownerId, approvalId, body);
+    }
+    return DocumentApprovalActionResultSchema.parse(
+      await successful(
+        await this.fixture.request(
+          this,
+          `/api/v1/document-approvals/${approvalId}/actions/confirm`,
+          body,
+        ),
+      ),
+    );
+  }
+
+  async rejectDocument(
+    approvalId: string,
+    idempotencyKey = randomUUID(),
+  ): Promise<DocumentApprovalActionResult> {
+    const body = { idempotency_key: idempotencyKey, reason: 'do not write' };
+    if (this.mode === 'local') {
+      return rejectDocumentApproval(this.fixture.deps, this.ownerId, approvalId, body);
+    }
+    return DocumentApprovalActionResultSchema.parse(
+      await successful(
+        await this.fixture.request(
+          this,
+          `/api/v1/document-approvals/${approvalId}/actions/reject`,
+          body,
+        ),
       ),
     );
   }

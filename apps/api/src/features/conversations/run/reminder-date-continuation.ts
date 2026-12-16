@@ -1,10 +1,6 @@
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
-import {
-  findReminderDirective,
-  reminderDateExpression,
-  reminderTimezoneReply,
-} from '@along/time-core';
+import { reminderTimezoneReply } from '@along/time-core';
 import { GoalResultSchema, type RunView } from '@along/contracts';
 import { AmbiguousTimeDetailsSchema } from '@along/stream-protocol';
 
@@ -21,13 +17,6 @@ export type ReminderDateSource = z.infer<typeof dateSourceSchema>;
 
 /** Accepted tool evidence is supplied by the orchestration caller, on this client. */
 export interface ReminderDateEvidence {
-  listReminderClarifications(
-    client: PoolClient,
-    ownerId: string,
-    conversationId: string,
-  ): Promise<
-    Array<{ runId: string; invocationId: string; kind: 'timezone' | 'fold'; timezone?: string }>
-  >;
   readReminderTimeErrors(
     client: PoolClient,
     binding: { ownerId: string; conversationId: string; runId: string },
@@ -54,7 +43,7 @@ export async function acceptReminderDate(
   originalText?: string;
   timezone?: string;
 }> {
-  const { listReminderClarifications, readReminderTimeErrors } = evidence;
+  const { readReminderTimeErrors } = evidence;
   const fresh = {
     anchor: input.receivedAtUtc,
     source: {
@@ -64,11 +53,11 @@ export async function acceptReminderDate(
     },
   };
   const unresolved = { ...fresh, source: { ...fresh.source, kind: 'unresolved' as const } };
-  // New delegation messages are independent unless the sender explicitly
-  // references a clarification. Legacy date follow-ups retain #103 behavior.
-  if (input.directCreation && !input.clarificationOfRunId) return fresh;
-  // The predecessor only scopes the search. Its input, actual single tool
-  // outcome, terminal state and versioned date source must all prove the relation.
+  // Delegation messages are independent unless the sender explicitly references a clarification.
+  if (!input.clarificationOfRunId) return fresh;
+  if (!input.directCreation) return unresolved;
+  // The predecessor only scopes the search. Its input, terminal state, structured
+  // clarification gap, and versioned date source must all prove the relation.
   const { rows } = await client.query<{
     id: string | null;
     status: string | null;
@@ -86,151 +75,76 @@ export async function acceptReminderDate(
   );
   const prior = rows.length === 1 ? rows[0] : undefined;
   const timezone = reminderTimezoneReply(input.text);
-  if (!prior?.id || !['done', 'failed'].includes(prior.status ?? ''))
-    return input.clarificationOfRunId || timezone ? unresolved : fresh;
   if (
-    !input.clarificationOfRunId &&
-    input.foldChoice === 'none' &&
-    input.text !== prior.content &&
-    reminderDateExpression(input.text) &&
-    findReminderDirective(input.text) >= 0
+    !prior?.id ||
+    !['done', 'failed'].includes(prior.status ?? '') ||
+    input.clarificationOfRunId !== prior.id ||
+    !prior.tools_allowlist.includes('create_reminder')
   )
-    return fresh;
+    return unresolved;
+  const goal = GoalResultSchema.safeParse(prior.goal_result);
+  const source = dateSourceSchema.safeParse(prior.frozen_context?.reminderDateSource);
+  const eligible = await client.query<{ id: string }>(
+    `SELECT r.id FROM agent_runs r WHERE r.owner_id=$1 AND r.conversation_id=$2
+     AND r.status='done' AND r.tools_allowlist ? 'create_reminder'
+     AND r.goal_result->>'status' IN ('blocked','partial')
+     AND r.goal_result->'clarification'->>'kind' IN ('time','timezone')
+     AND NOT EXISTS (SELECT 1 FROM agent_runs next WHERE next.owner_id=$1
+       AND next.conversation_id=$2
+       AND next.frozen_context->'reminderDateSource'->>'sourceRunId'=r.id::text)`,
+    [input.ownerId, input.conversationId],
+  );
   if (
-    input.directCreation &&
-    input.clarificationOfRunId === prior.id &&
-    prior.tools_allowlist.includes('create_reminder')
-  ) {
-    const goal = GoalResultSchema.safeParse(prior.goal_result);
-    const source = dateSourceSchema.safeParse(prior.frozen_context?.reminderDateSource);
-    const eligible = await client.query<{ id: string }>(
-      `SELECT r.id FROM agent_runs r WHERE r.owner_id=$1 AND r.conversation_id=$2
-       AND r.status='done' AND r.tools_allowlist ? 'create_reminder'
-       AND r.goal_result->>'status' IN ('blocked','partial')
-       AND r.goal_result->'clarification'->>'kind' IN ('time','timezone')
-       AND NOT EXISTS (SELECT 1 FROM agent_runs next WHERE next.owner_id=$1
-         AND next.conversation_id=$2
-         AND next.frozen_context->'reminderDateSource'->>'sourceRunId'=r.id::text)`,
-      [input.ownerId, input.conversationId],
-    );
-    if (
-      !goal.success ||
-      !goal.data.clarification ||
-      !['time', 'timezone'].includes(goal.data.clarification.kind) ||
-      !['blocked', 'partial'].includes(goal.data.status) ||
-      !source.success ||
-      source.data.kind === 'unresolved' ||
-      eligible.rows.length !== 1 ||
-      eligible.rows[0]!.id !== prior.id
-    )
-      return unresolved;
-    const original = (
-      await client.query<{ content: string }>(
-        `SELECT content FROM messages WHERE id=$1 AND owner_id=$2 AND conversation_id=$3 AND role='user'`,
-        [source.data.inputMessageId, input.ownerId, input.conversationId],
-      )
-    ).rows[0]?.content;
-    const anchor = prior.frozen_context?.anchorReceivedAtUtc;
-    if (!original || !anchor) return unresolved;
-    let sourceInvocationId: string | undefined;
-    if (input.foldChoice !== 'none') {
-      if (input.text !== prior.content) return unresolved;
-      const errors = await readReminderTimeErrors(client, {
-        ownerId: input.ownerId,
-        conversationId: input.conversationId,
-        runId: prior.id,
-      });
-      const ambiguities = errors
-        .filter((item) => item.error.code === 'AMBIGUOUS_LOCAL_TIME')
-        .map((item) => ({
-          invocationId: item.invocation_id,
-          details: AmbiguousTimeDetailsSchema.safeParse(item.error.details),
-        }));
-      const first = ambiguities[0];
-      if (
-        !first?.details.success ||
-        input.confirmedTimezone !== first.details.data.timezone_id ||
-        ambiguities.some((item) => !item.details.success) ||
-        new Set(ambiguities.map((item) => JSON.stringify(item.details))).size !== 1
-      )
-        return unresolved;
-      sourceInvocationId = first.invocationId;
-    }
-    return {
-      anchor,
-      source: {
-        version: 1,
-        kind: 'clarification',
-        inputMessageId: source.data.inputMessageId,
-        sourceRunId: prior.id,
-        ...(sourceInvocationId ? { sourceInvocationId } : {}),
-      },
-      originalText: original,
-      ...(timezone ? { timezone } : {}),
-    };
-  }
-  const parsed = dateSourceSchema.safeParse(prior.frozen_context?.reminderDateSource);
-  const candidates = await listReminderClarifications(client, input.ownerId, input.conversationId);
-  const eligible = candidates.length
-    ? (
-        await client.query<{ id: string }>(
-          `SELECT r.id FROM agent_runs r WHERE r.owner_id=$1 AND r.conversation_id=$2
-       AND r.id=ANY($3::uuid[]) AND r.status IN ('done','failed')
-       AND NOT EXISTS (SELECT 1 FROM agent_runs next WHERE next.owner_id=$1 AND next.conversation_id=$2
-         AND next.frozen_context->'reminderDateSource'->>'sourceRunId'=r.id::text)`,
-          [input.ownerId, input.conversationId, candidates.map((candidate) => candidate.runId)],
-        )
-      ).rows
-    : [];
-  const outcome =
-    eligible.length === 1 && eligible[0].id === prior.id
-      ? candidates.find((candidate) => candidate.runId === prior.id)
-      : undefined;
-  if (!parsed.success || parsed.data.kind === 'unresolved' || !outcome)
-    return input.clarificationOfRunId ||
-      timezone ||
-      (candidates.some((candidate) => candidate.runId === prior.id) &&
-        reminderDateExpression(prior.content) &&
-        reminderDateExpression(input.text))
-      ? unresolved
-      : fresh;
+    !goal.success ||
+    !goal.data.clarification ||
+    !['time', 'timezone'].includes(goal.data.clarification.kind) ||
+    !['blocked', 'partial'].includes(goal.data.status) ||
+    !source.success ||
+    source.data.kind === 'unresolved' ||
+    eligible.rows.length !== 1 ||
+    eligible.rows[0]!.id !== prior.id
+  )
+    return unresolved;
   const original = (
     await client.query<{ content: string }>(
       `SELECT content FROM messages WHERE id=$1 AND owner_id=$2 AND conversation_id=$3 AND role='user'`,
-      [parsed.data.inputMessageId, input.ownerId, input.conversationId],
+      [source.data.inputMessageId, input.ownerId, input.conversationId],
     )
   ).rows[0]?.content;
   const anchor = prior.frozen_context?.anchorReceivedAtUtc;
   if (!original || !anchor) return unresolved;
-  if (!reminderDateExpression(original))
-    return !input.clarificationOfRunId && reminderDateExpression(input.text) ? fresh : unresolved;
-  const requestedSource = input.clarificationOfRunId;
-  const sameText = input.text === original;
-  const sameRequest = requestedSource === undefined || requestedSource === prior.id;
-  const valid =
-    sameRequest &&
-    ((outcome.kind === 'timezone' && timezone !== null && input.foldChoice === 'none') ||
-      (outcome.kind === 'fold' &&
-        requestedSource === prior.id &&
-        sameText &&
-        input.foldChoice !== 'none' &&
-        input.confirmedTimezone === outcome.timezone));
-  if (!valid)
-    return requestedSource ||
-      input.foldChoice !== 'none' ||
-      timezone ||
-      sameText ||
-      reminderDateExpression(input.text)
-      ? unresolved
-      : fresh;
+  let sourceInvocationId: string | undefined;
+  if (input.foldChoice !== 'none') {
+    if (input.text !== prior.content) return unresolved;
+    const errors = await readReminderTimeErrors(client, {
+      ownerId: input.ownerId,
+      conversationId: input.conversationId,
+      runId: prior.id,
+    });
+    const ambiguities = errors
+      .filter((item) => item.error.code === 'AMBIGUOUS_LOCAL_TIME')
+      .map((item) => ({
+        invocationId: item.invocation_id,
+        details: AmbiguousTimeDetailsSchema.safeParse(item.error.details),
+      }));
+    const first = ambiguities[0];
+    if (
+      !first?.details.success ||
+      input.confirmedTimezone !== first.details.data.timezone_id ||
+      ambiguities.some((item) => !item.details.success) ||
+      new Set(ambiguities.map((item) => JSON.stringify(item.details))).size !== 1
+    )
+      return unresolved;
+    sourceInvocationId = first.invocationId;
+  }
   return {
     anchor,
     source: {
       version: 1,
       kind: 'clarification',
-      inputMessageId: parsed.data.inputMessageId,
+      inputMessageId: source.data.inputMessageId,
       sourceRunId: prior.id,
-      sourceInvocationId: outcome.invocationId,
+      ...(sourceInvocationId ? { sourceInvocationId } : {}),
     },
     originalText: original,
     ...(timezone ? { timezone } : {}),
@@ -238,7 +152,7 @@ export async function acceptReminderDate(
 }
 
 // Tool consumers and recovery read the accepted Run's source, never current
-// conversation history or the wall clock. Legacy Runs retain their old contract.
+// conversation history or the wall clock.
 export async function readReminderDateInput(
   client: PoolClient,
   binding: { ownerId: string; conversationId: string; runId: string },

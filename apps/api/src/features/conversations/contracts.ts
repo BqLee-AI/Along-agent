@@ -52,7 +52,6 @@ export interface RunContext {
     skill?: { id: string; revision: number; name: string; body: string };
   };
   autoCompactPolicy?: AutoCompactPolicy;
-  workspaceGrant?: WorkspaceGrant | null;
   workspaceGrants?: WorkspaceGrant[];
   resumeCheckpointId?: string;
   messageRefs?: readonly string[];

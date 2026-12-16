@@ -5,7 +5,6 @@ import type {
   RunView,
   CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT,
   WorkspaceGrant,
-  WorkspaceSummary,
   GoalResult,
   TrustedExecutionContext,
 } from '@along/contracts';
@@ -52,8 +51,6 @@ export interface FrozenContext {
   aliasVersion: string | null;
   reminderDateSource?: ReminderDateSource;
   messageRefs?: string[];
-  workspaceGrant?: WorkspaceGrant | null;
-  workspaceSummary?: WorkspaceSummary | null;
   workspaceGrants?: WorkspaceGrant[];
   createdArtifactReadRevision?: 'owner-created/1';
   feishuDocx?: { connectionId: string; sessionId: string; url: string } | FeishuBotDocxGrant;
@@ -68,6 +65,7 @@ export interface FrozenContext {
   authorization_revision?: 'delegation/1';
   execution_lifecycle?: 'request-bound' | 'server-owned';
   execution_profile?: 'pause/1' | 'pause-memory/1' | 'compact-memory/1';
+  compactControl?: true;
   autoCompactPolicy?: AutoCompactPolicy;
   compactCompletionCap?: number;
   trustedExecutionContext?: TrustedExecutionContext;

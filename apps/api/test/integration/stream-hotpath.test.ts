@@ -5,9 +5,13 @@
 // - Slow consumer parked on sink.ready() disconnects immediately on revocation & aborted PG COMMIT discards hooks
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { HarnessSnapshot } from '@along/contracts';
+import type { HarnessR3Snapshot } from '@along/contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
+import { configureWorkspaceRegistry } from '../../src/features/workspaces/public.js';
 import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { getRunView } from '../../src/agent/run/public.js';
@@ -218,10 +222,24 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
         isolateLocalBus: true,
         onWaitEntered: () => parked.resolve(),
       });
+      let workspaceRoot: string | undefined;
       try {
         const { userId: ownerId, sessionId } = await seedAdmittedSession(db.pool);
         const actor = { ownerId, sessionId, displayName: 'Suspend', timezoneId: 'Asia/Shanghai' };
         await configureTestModel(db.pool, ownerId, 'suspend-notify-model');
+        workspaceRoot = await mkdtemp(join(tmpdir(), 'along-stream-hotpath-'));
+        await writeFile(join(workspaceRoot, 'brief.md'), 'Heading\nPENDING\n', { mode: 0o600 });
+        const workspaceId = randomUUID();
+        await configureWorkspaceRegistry([
+          {
+            workspace_id: workspaceId,
+            label: 'Suspend Notify Doc',
+            owner_id: ownerId,
+            root: workspaceRoot,
+            readable_paths: ['brief.md'],
+            writable_paths: ['brief.md'],
+          },
+        ]);
         const conversationId = await createFixtureConversation(db.pool, ownerId);
 
         const deps = {
@@ -243,48 +261,72 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
           {
             conversation_id: conversationId,
             execution: 'harness',
-            raw_text: '2027-11-02 09:20 提醒我喝水',
+            authorization_revision: 'delegation/1',
+            workspace_ids: [workspaceId],
+            raw_text: '更新 brief.md 的待定项',
             confirmed_timezone: 'Asia/Shanghai',
             idempotency_key: randomUUID(),
           },
           null,
         );
-        if (!started.context?.userMessageId) throw new Error('fixture context missing');
+        if (!started.context?.userMessageId || !started.context.r3Context)
+          throw new Error('fixture context missing');
         const context = { ...started.context, userMessageId: started.context.userMessageId };
+        const readArgs = { workspace_id: workspaceId, path: 'brief.md' };
+        const readReserved = await gateway.reserveToolInvocation(db.pool, context, {
+          callKey: 'harness/1',
+          toolId: 'workspace_read',
+          args: readArgs,
+        });
+        const readOutcome = await gateway.invokeTool(db.pool, context, {
+          invocationId: readReserved.invocationId,
+          toolId: 'workspace_read',
+          args: readArgs,
+        });
+        expect(readOutcome.status).toBe('ok');
         const toolArgs = {
-          raw_time_text: context.inputText,
-          timezone_hint: 'Asia/Shanghai',
-          note: '喝水',
-          occurrence: 'once',
+          read_invocation_id: readReserved.invocationId,
+          change: { kind: 'literal' as const, old_text: 'PENDING', new_text: 'DONE' },
         };
         const reserved = await gateway.reserveToolInvocation(db.pool, context, {
-          callKey: 'harness/1',
-          toolId: 'propose_task',
+          callKey: 'harness/2',
+          toolId: 'workspace_propose_replace',
           args: toolArgs,
         });
         const outcome = await gateway.invokeTool(db.pool, context, {
           invocationId: reserved.invocationId,
-          toolId: 'propose_task',
+          toolId: 'workspace_propose_replace',
           args: toolArgs,
         });
         expect(outcome.status).toBe('ok');
-        if (
-          outcome.status !== 'ok' ||
-          !('approval' in outcome.result) ||
-          !('approvalId' in outcome.result.approval)
-        ) {
-          throw new Error('expected approval outcome from propose_task');
+        if (outcome.status !== 'ok' || outcome.result.kind !== 'document_approval') {
+          throw new Error('expected document_approval outcome from workspace_propose_replace');
         }
-        const approvalId = outcome.result.approval.approvalId;
+        const approvalId = outcome.result.approval.approval_id;
 
         const checkpointId = randomUUID();
-        const snapshot: HarnessSnapshot = {
-          version: 2,
-          message_refs: [context.userMessageId],
-          tool_refs: [reserved.invocationId],
-          next_call_no: 2,
-          usage: { iterations: 1, tokens: null },
+        const snapshot: HarnessR3Snapshot = {
+          version: 4,
+          original_manifest: started.context.r3Context.manifest,
+          original_summary: started.context.r3Context.summary
+            ? {
+                id: started.context.r3Context.summary.id,
+                revision: started.context.r3Context.summary.revision,
+              }
+            : null,
+          context: started.context.r3Context,
+          tool_refs: [readReserved.invocationId, reserved.invocationId],
+          next_call_no: 3,
+          usage: { iterations: 2, tokens: null },
           waiting: { invocation_id: reserved.invocationId, approval_id: approvalId },
+          native_state: {
+            protected_messages: [],
+            history_index: 0,
+            units: [],
+            hard_denied: '',
+            closing_goal: false,
+            pending_model: null,
+          },
         };
         await withTransaction(db.pool, async (client) => {
           await appendEvent(
@@ -300,7 +342,6 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
             {
               conversation_id: conversationId,
               run_id: context.runId,
-              stream_protocol_version: 'v1',
               ruleset_id: timeContext.ruleset_id,
               tzdb_version: timeContext.tzdb_version,
             },
@@ -308,7 +349,7 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
           await client.query(
             `INSERT INTO run_checkpoints(id,owner_id,attempt_id,seq,kind,payload,stream_protocol_version)
              VALUES($1,$2,$3,(SELECT COALESCE(max(seq),0)::int+1 FROM run_checkpoints WHERE attempt_id=$3),
-               'harness_snapshot',$4::jsonb,'harness/v2')`,
+               'harness_snapshot',$4::jsonb,'harness/v4')`,
             [checkpointId, ownerId, context.attemptId, JSON.stringify(snapshot)],
           );
         });
@@ -368,6 +409,8 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
           waiting: { invocation_id: reserved.invocationId, approval_id: approvalId },
         });
       } finally {
+        await configureWorkspaceRegistry([]);
+        if (workspaceRoot) await rm(workspaceRoot, { recursive: true, force: true });
         await subscriberHub.close();
       }
     }, 30_000);

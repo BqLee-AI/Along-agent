@@ -143,22 +143,61 @@ test('ordinary Runs search attempt-formed queries with frozen scopes, immutable 
     expect(ordinary.allowlist).toContain('learn_docs_search');
     expect(requests).toEqual([]);
     // A persisted legacy Run has no public-search grant; restoration must not add tools.
-    const old = await admit(first, { authorization_revision: undefined });
+    const oldSeed = await admit(first);
+    const oldRunId = randomUUID();
+    const oldAttemptId = randomUUID();
+    await db.pool.query(
+      `WITH legacy AS (
+         INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,status,
+           budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id)
+         SELECT $2,owner_id,conversation_id,agent_revision,mode,'running',
+           budget_max_iterations,budget_max_tokens,execution,
+           tools_allowlist - 'learn_docs_search',
+           frozen_context - 'authorization_revision' - 'trustedExecutionContext',
+           input_message_id
+         FROM agent_runs WHERE id=$1 RETURNING id,owner_id
+       ) INSERT INTO run_attempts(id,owner_id,run_id,attempt_no,status)
+         SELECT $3,owner_id,id,1,'running' FROM legacy`,
+      [oldSeed.runId, oldRunId, oldAttemptId],
+    );
+    await db.pool.query(
+      `INSERT INTO run_context_policies(run_id,owner_id,policy,policy_hash)
+       SELECT $2,owner_id,policy,policy_hash FROM run_context_policies WHERE run_id=$1`,
+      [oldSeed.runId, oldRunId],
+    );
+    await db.pool.query(
+      `INSERT INTO model_provider_run_bindings(run_id,owner_id,version_id,provider_id,provider_name,model_id)
+       SELECT $2,owner_id,version_id,provider_id,provider_name,model_id
+       FROM model_provider_run_bindings WHERE run_id=$1`,
+      [oldSeed.runId, oldRunId],
+    );
+    const { authorizationRevision: _legacyRev, ...oldBase } = oldSeed;
+    void _legacyRev;
+    const old = {
+      ...oldBase,
+      runId: oldRunId,
+      attemptId: oldAttemptId,
+      allowlist: oldSeed.allowlist.filter((tool) => tool !== 'learn_docs_search'),
+    };
     const restoreClient = await db.pool.connect();
     try {
-      for (const ctx of [old, fresh]) {
-        const { rows } = await restoreClient.query<RunRow>('SELECT * FROM agent_runs WHERE id=$1', [
-          ctx.runId,
-        ]);
-        const restored = await contextOf(
-          restoreClient,
-          deps,
-          rows[0]!,
-          ctx.attemptId,
-          randomUUID(),
-        );
-        expect(restored.allowlist.includes('learn_docs_search')).toBe(ctx === fresh);
-      }
+      const oldRows = (
+        await restoreClient.query<RunRow>('SELECT * FROM agent_runs WHERE id=$1', [old.runId])
+      ).rows;
+      await expect(
+        contextOf(restoreClient, deps, oldRows[0]!, old.attemptId, randomUUID()),
+      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+      const freshRows = (
+        await restoreClient.query<RunRow>('SELECT * FROM agent_runs WHERE id=$1', [fresh.runId])
+      ).rows;
+      const restored = await contextOf(
+        restoreClient,
+        deps,
+        freshRows[0]!,
+        fresh.attemptId,
+        randomUUID(),
+      );
+      expect(restored.allowlist).toContain('learn_docs_search');
     } finally {
       restoreClient.release();
     }

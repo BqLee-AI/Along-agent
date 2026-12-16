@@ -106,7 +106,8 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
       {
         conversation_id: await createFixtureConversation(pool, actor.userId),
         execution: 'harness',
-        workspace_id: 'document-test',
+        authorization_revision: 'delegation/1',
+        workspace_ids: ['document-test'],
         raw_text: 'Replace the document literal.',
         idempotency_key: randomUUID(),
       },
@@ -114,7 +115,7 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
     );
     if (!started.context) throw new Error('real harness Run context missing');
     const ctx = started.context;
-    const readArgs = { path: 'memo.txt' };
+    const readArgs = { workspace_id: 'document-test', path: 'memo.txt' };
     const reserved = await reserveInvocation(pool, ctx, {
       callKey: 'read/1',
       toolId: 'workspace_read',
@@ -127,7 +128,10 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
       { invocationId: reserved.invocationId, toolId: 'workspace_read', args: readArgs },
       async () => ({
         status: 'ok',
-        result: await readWorkspaceFile(ctx.ownerId, ctx.workspaceGrant!, 'memo.txt'),
+        result: {
+          ...(await readWorkspaceFile(ctx.ownerId, ctx.workspaceGrants![0]!, 'memo.txt')),
+          workspace_id: 'document-test',
+        },
       }),
     );
     const evidence = await withTransaction(pool, (client) => readRunDocumentEvidence(client, ctx));
@@ -149,10 +153,17 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
       failAfterCreate = false,
     ): Promise<DocumentApprovalReceipt> {
       const actual = { ...input, ...change };
+      const changeArg =
+        'change' in actual && actual.change
+          ? actual.change
+          : {
+              kind: 'literal' as const,
+              old_text: 'oldText' in actual ? (actual.oldText ?? '') : '',
+              new_text: 'newText' in actual ? (actual.newText ?? '') : '',
+            };
       const args = {
         read_invocation_id: actual.baseRead.invocation_id,
-        old_text: actual.oldText,
-        new_text: actual.newText,
+        change: changeArg,
       };
       const reservation = await reserveInvocation(pool, ctx, {
         callKey: `proposal/${randomUUID()}`,
@@ -510,10 +521,11 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
     expect(await readFile(join(f.root, 'memo.txt'), 'utf8')).toBe(content);
   });
   it('rejects preview/hash mismatch, another owner and accepted read forgery without deciding', async () => {
-    const f = await fresh();
+    const forged = await fresh();
     await expect(
-      f.propose({ baseRead: { ...f.input.baseRead, run_id: randomUUID() } }),
+      forged.propose({ baseRead: { ...forged.input.baseRead, run_id: randomUUID() } }),
     ).rejects.toThrow();
+    const f = await fresh();
     const receipt = await f.propose();
     await expectApplicationRejection(
       confirmDocumentApproval({ pool }, randomUUID(), receipt.approval_id, confirmBody(receipt)),
@@ -545,21 +557,40 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
     ).toBe(0);
   });
   it('rolls back the approval with invocation acceptance failure and rejects ambiguous, unchanged, stale and untried replacement proposals', async () => {
-    const f = await fresh();
-    await expect(f.propose({}, true)).rejects.toThrow('acceptance unavailable');
+    const rollback = await fresh();
+    await expect(rollback.propose({}, true)).rejects.toThrow('acceptance unavailable');
     expect(
       (
         await pool.query('SELECT count(*)::int AS n FROM document_approvals WHERE run_id=$1', [
-          f.ctx.runId,
+          rollback.ctx.runId,
         ])
       ).rows[0]?.n,
     ).toBe(0);
-    await expect(f.propose({ oldText: '', newText: 'new' })).rejects.toThrow();
-    await expect(f.propose({ oldText: 'old', newText: 'old' })).rejects.toThrow();
-    await expect(f.propose({ oldText: 'missing' })).rejects.toThrow();
-    await expect(f.propose({ oldText: 'i' })).rejects.toThrow();
+    const f = await fresh();
+    await expect(
+      withTransaction(pool, (client) =>
+        createDocumentApproval(client, { ...f.input, oldText: '', newText: 'new' }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      withTransaction(pool, (client) =>
+        createDocumentApproval(client, { ...f.input, oldText: 'old', newText: 'old' }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      withTransaction(pool, (client) =>
+        createDocumentApproval(client, { ...f.input, oldText: 'missing' }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      withTransaction(pool, (client) =>
+        createDocumentApproval(client, { ...f.input, oldText: 'i' }),
+      ),
+    ).rejects.toThrow();
     await writeFile(join(f.root, 'memo.txt'), 'externally changed');
-    await expect(f.propose()).rejects.toThrow('version_changed');
+    await expect(
+      withTransaction(pool, (client) => createDocumentApproval(client, f.input)),
+    ).rejects.toThrow('version_changed');
     await writeFile(join(f.root, 'memo.txt'), f.input.baseRead.result.content);
     const receipt = await f.propose();
     await confirmDocumentApproval(
@@ -568,7 +599,9 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
       receipt.approval_id,
       confirmBody(receipt),
     );
-    await expect(f.propose()).rejects.toThrow('zero-write conflict');
+    await expect(
+      withTransaction(pool, (client) => createDocumentApproval(client, f.input)),
+    ).rejects.toThrow('zero-write conflict');
   });
   it('binds one apply invocation immutably and validates the same binding at dispatch', async () => {
     const f = await fresh();
@@ -662,7 +695,7 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
     const frozenBefore = (
       await pool.query('SELECT * FROM document_approvals WHERE id=$1', [first.approval_id])
     ).rows[0];
-    const readArgs = { path: 'memo.txt' };
+    const readArgs = { workspace_id: 'document-test', path: 'memo.txt' };
     const reread = await reserveInvocation(pool, f.ctx, {
       callKey: 'read/after-conflict',
       toolId: 'workspace_read',
@@ -679,7 +712,10 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
       },
       async () => ({
         status: 'ok',
-        result: await readWorkspaceFile(f.ctx.ownerId, f.input.workspaceGrant, 'memo.txt'),
+        result: {
+          ...(await readWorkspaceFile(f.ctx.ownerId, f.input.workspaceGrant, 'memo.txt')),
+          workspace_id: 'document-test',
+        },
       }),
     );
     const evidence = await withTransaction(pool, (client) =>
@@ -687,7 +723,9 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
     );
     const baseRead = evidence.reads.find((read) => read.invocation_id === reread.invocationId);
     if (!baseRead) throw new Error('fresh conflict read missing');
-    await expect(f.propose({ evidence })).rejects.toThrow('zero-write conflict');
+    await expect(
+      withTransaction(pool, (client) => createDocumentApproval(client, { ...f.input, evidence })),
+    ).rejects.toThrow('zero-write conflict');
     const successor = await f.propose({ baseRead, evidence });
     expect(successor.replaces_approval_id).toBe(first.approval_id);
     expect(
@@ -733,7 +771,7 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
       first.approval_id,
       confirmBody(first, key),
     );
-    const readArgs = { path: 'other.txt' };
+    const readArgs = { workspace_id: 'document-test', path: 'other.txt' };
     const reserved = await reserveInvocation(pool, f.ctx, {
       callKey: 'read/other-target',
       toolId: 'workspace_read',
@@ -750,7 +788,10 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
       },
       async () => ({
         status: 'ok',
-        result: await readWorkspaceFile(f.ctx.ownerId, f.input.workspaceGrant, 'other.txt'),
+        result: {
+          ...(await readWorkspaceFile(f.ctx.ownerId, f.input.workspaceGrant, 'other.txt')),
+          workspace_id: 'document-test',
+        },
       }),
     );
     const evidence = await withTransaction(pool, (client) =>

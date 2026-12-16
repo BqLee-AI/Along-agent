@@ -24,6 +24,8 @@ const ctx = {
   attemptId: input.attemptId,
   requestId: `file-probe-${input.mode}`,
   allowlist: ['internal.file-probe'],
+  authorizationRevision: 'delegation/1' as const,
+  workspaceGrants: [],
   confirmedTimezone: 'Asia/Shanghai',
   anchorReceivedAtUtc: '2026-10-17T00:00:00Z',
   receivedAtUtc: '2026-10-17T00:00:00Z',

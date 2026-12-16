@@ -1,10 +1,7 @@
 import type { PoolClient } from 'pg';
 import type { HarnessApprovalDecision } from '@along/contracts';
 import { stateConflict } from '../../platform/errors.js';
-import {
-  readApprovalDecision,
-  readDocumentApprovalDecision,
-} from '../../features/approvals/public.js';
+import { readDocumentApprovalDecision } from '../../features/approvals/public.js';
 import { readBrowserApprovalDecision } from '../../features/conversations/public.js';
 import { readRunInvocationStates } from '../tools/invocations/run-state.js';
 
@@ -40,7 +37,5 @@ export async function readRunApprovalDecision(
     if (run_id !== binding.runId) throw stateConflict('document approval Run mismatch');
     return decision;
   }
-  if (row.tool_id !== 'propose_task' && row.tool_id !== 'request_cancel_task')
-    throw stateConflict('task approval tool mismatch');
-  return readApprovalDecision(client, binding.ownerId, approvalId);
+  throw stateConflict('retired task approval cannot resume');
 }

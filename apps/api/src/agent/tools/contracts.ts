@@ -26,20 +26,6 @@ import type {
 import type { RunOwnership } from '../execution/driver/ownership.js';
 import type { z } from 'zod';
 
-export const BUSINESS_TOOL_IDS = [
-  'propose_task',
-  'request_cancel_task',
-  'list_tasks',
-  'read_brief_cards',
-  'get_user_prefs',
-] as const;
-export const WORKSPACE_TOOL_IDS = [
-  'workspace_list',
-  'workspace_grep',
-  'workspace_read',
-  'workspace_propose_replace',
-  'workspace_apply_replace',
-] as const;
 export const DELEGATION_WORKSPACE_READ_TOOL_IDS = [
   'workspace_list',
   'workspace_grep',
@@ -54,7 +40,6 @@ export const DELEGATION_WORKSPACE_CREATE_TOOL_IDS = ['workspace_create'] as cons
 export const CONTEXT_TOOL_IDS = ['read_run_observation'] as const;
 export const R3_MEMORY_TOOL_IDS = ['remember_memory', 'recall_memories'] as const;
 export const R3_MEMORY_SOURCE_TOOL_ID = 'read_memory_source' as const;
-export const HARNESS_BASE_TOOL_IDS = [...BUSINESS_TOOL_IDS, ...CONTEXT_TOOL_IDS] as const;
 export const DELEGATION_TOOL_IDS = [
   'get_user_prefs',
   'set_user_timezone',
@@ -65,16 +50,15 @@ export const DELEGATION_TOOL_IDS = [
   'read_brief_cards',
   'read_run_observation',
 ] as const;
-export const TOOL_IDS = [...BUSINESS_TOOL_IDS, ...WORKSPACE_TOOL_IDS, ...CONTEXT_TOOL_IDS] as const;
 export const FOLLOWUP_TOOL_IDS = [
   'register_followup',
   'list_followups',
   'cancel_followup',
 ] as const;
 export type ToolId =
-  | (typeof TOOL_IDS)[number]
   | (typeof DELEGATION_TOOL_IDS)[number]
   | (typeof FOLLOWUP_TOOL_IDS)[number]
+  | (typeof DELEGATION_WORKSPACE_READ_TOOL_IDS)[number]
   | (typeof DELEGATION_WORKSPACE_WRITE_TOOL_IDS)[number]
   | (typeof DELEGATION_WORKSPACE_CREATE_TOOL_IDS)[number]
   | (typeof R3_MEMORY_TOOL_IDS)[number]
@@ -86,6 +70,11 @@ export type ToolId =
   | 'browser_use'
   | 'browser_search_public_web'
   | 'browser_research_public_web';
+
+/** Shared capability predicate for paginated `list_tasks` parameters (`after_task_id`, `future_only`). */
+export function canPaginateTaskList(allowlist: readonly string[]): boolean {
+  return allowlist.includes('get_task') && allowlist.includes('cancel_reminder');
+}
 
 export const TASK_STATES = [
   'saved',

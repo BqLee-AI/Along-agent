@@ -152,7 +152,7 @@ export async function inspectReleaseWaiting(
             modelBindingsExist: table.rows[0]!.modelBindingsExist,
           },
         );
-        await restoreSnapshotContext(client, context, snapshot);
+        await restoreSnapshotContext(client, context, snapshot, { inspectOnly: true });
         const observations = await readSnapshotObservations(client, context, snapshot, {
           inspectOnly: true,
         });
@@ -355,6 +355,7 @@ export async function resumeConversationRun(
       const run = locked.run;
       if (
         run.execution !== 'harness' ||
+        run.frozen_context?.authorization_revision !== 'delegation/1' ||
         run.status !== 'suspended_approval' ||
         run.waiting_checkpoint_id !== input.checkpoint_id ||
         !run.waiting_approval_id

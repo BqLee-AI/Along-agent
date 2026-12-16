@@ -59,8 +59,6 @@ const toolGroups = [
     title: '提醒',
     Icon: Bell,
     tools: {
-      propose_task: '提议创建提醒',
-      request_cancel_task: '提议取消提醒',
       list_tasks: '列出提醒',
       create_reminder: '创建提醒',
       cancel_reminder: '取消提醒',

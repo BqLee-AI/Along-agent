@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { ExecutionKind, PageContext, SkillSelection } from '@along/contracts';
+import type { PageContext, SkillSelection } from '@along/contracts';
 import type { SendMessageBody } from '../../../features/conversations/public.js';
 import { validationError } from '../../../platform/errors.js';
 
@@ -19,11 +19,8 @@ export function requestHashOf(input: {
   hasFiles?: boolean;
   timezone: string | null;
   fold: string;
-  execution: ExecutionKind;
-  workspaceId?: string;
   workspaceIds?: string[];
   clarificationOfRunId?: string;
-  authorizationRevision?: 'delegation/1';
   modelSelection?: { provider_id: string; model_id: string };
   newsEditionId?: string;
   skill?: SkillSelection;
@@ -47,34 +44,24 @@ export function requestHashOf(input: {
         input.pageContext.truncated,
       ],
     });
-  if (input.workspaceId !== undefined) material.push(input.workspaceId);
   if (input.workspaceIds !== undefined) material.push([...input.workspaceIds].sort());
   if (input.clarificationOfRunId !== undefined) material.push(input.clarificationOfRunId);
   if (input.newsEditionId) material.push({ news_edition_id: input.newsEditionId });
   if (input.skill) material.push({ skill: [input.skill.id, input.skill.revision] });
   if (input.browserUse) material.push({ browser_use: input.browserUse.url });
-  if (input.authorizationRevision) material.push(input.authorizationRevision);
+  material.push('delegation/1');
   if (input.modelSelection !== undefined)
     material.push({
       model_selection: [input.modelSelection.provider_id, input.modelSelection.model_id],
     });
   const canonical = JSON.stringify(material);
   return createHash('sha256')
-    .update(
-      input.workspaceIds !== undefined
-        ? 'harness/workspace-set/v1\0'
-        : input.workspaceId !== undefined
-          ? 'harness/workspace/v2\0'
-          : input.execution === 'harness'
-            ? 'harness/v1\0'
-            : '',
-    )
+    .update(input.workspaceIds !== undefined ? 'harness/workspace-set/v1\0' : 'harness/v1\0')
     .update(canonical, 'utf8')
     .digest('hex');
 }
 
 export function payloadHashOf(requestHash: string, cardRef: SendMessageBody['card_ref']): string {
-  // Card binding affects routing eligibility but was absent from the legacy ledger.
   return cardRef === undefined
     ? requestHash
     : createHash('sha256')

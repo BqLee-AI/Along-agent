@@ -69,7 +69,10 @@ maybe('immutable accepted context sources', () => {
       allowlist: ['workspace_read', 'workspace_grep', 'workspace_list', 'read_run_observation'],
     };
     async function accept(toolId: string, result: ToolPayload) {
-      const args = { path: 'memo.txt' };
+      const args =
+        toolId === 'workspace_grep'
+          ? { workspace_id: 'context-source', path: 'memo.txt', literal: 'needle' }
+          : { workspace_id: 'context-source', path: 'memo.txt' };
       const input = {
         ...(await reserveToolInvocation(database.pool, ctx, {
           callKey: randomUUID(),
@@ -79,9 +82,13 @@ maybe('immutable accepted context sources', () => {
         toolId,
         args,
       };
+      const normalizedResult =
+        result.kind === 'read' || result.kind === 'list' || result.kind === 'search'
+          ? ({ workspace_id: 'context-source', ...result } as ToolPayload)
+          : result;
       return executeReadOnlyInvocation(database.pool, ctx, input, async () => ({
         status: 'ok',
-        result,
+        result: normalizedResult,
       }));
     }
     async function page(source: string, field = 'content', offset = 0, limit = 100000) {
@@ -252,6 +259,7 @@ maybe('immutable accepted context sources', () => {
           outcome: 'ok',
           source: {
             kind: 'search',
+            workspace_id: 'context-source',
             result_version: 1,
             omitted: true,
             path: '',
@@ -285,15 +293,26 @@ maybe('immutable accepted context sources', () => {
       status: 'denied',
       error: { code: 'TOOL_FORBIDDEN' },
     });
-    expect((await f.page(source.invocationId)).outcome.status).toBe('denied');
-    f.ctx.allowlist = ['workspace_read', 'read_run_observation'];
-    expect((await f.page(randomUUID())).outcome.status).toBe('denied');
-    const reserved = await reserveToolInvocation(database.pool, f.ctx, {
+    const fRevoked = await fresh();
+    const revokedSource = await fRevoked.accept('workspace_read', {
+      kind: 'read',
+      path: 'memo.txt',
+      version,
+      byte_length: 6,
+      content: 'secret',
+    });
+    fRevoked.ctx.allowlist = ['read_run_observation'];
+    expect((await fRevoked.page(revokedSource.invocationId)).outcome.status).toBe('denied');
+    const fUnknown = await fresh();
+    expect((await fUnknown.page(randomUUID())).outcome.status).toBe('denied');
+    const fUnfinished = await fresh();
+    const reserved = await reserveToolInvocation(database.pool, fUnfinished.ctx, {
       callKey: 'unfinished',
       toolId: 'workspace_read',
-      args: { path: 'memo.txt' },
+      args: { workspace_id: 'context-source', path: 'memo.txt' },
     });
-    expect((await f.page(reserved.invocationId)).outcome.status).toBe('denied');
+    expect((await fUnfinished.page(reserved.invocationId)).outcome.status).toBe('denied');
+    f.ctx.allowlist = ['workspace_read', 'read_run_observation'];
     const aborted = new AbortController();
     aborted.abort();
     expect(
@@ -367,22 +386,22 @@ maybe('immutable accepted context sources', () => {
       path: 'memo.txt',
       reason: 'not_found',
     });
-    f.ctx.allowlist = ['workspace_read', 'propose_task'];
-    const args = { raw_time_text: '2026-11-02 09:20', note: '喝水', occurrence: 'once' };
-    const toolId = 'propose_task';
+    f.ctx.allowlist = ['workspace_read', 'set_user_timezone'];
+    const args = { timezone_id: 'Asia/Shanghai' };
+    const toolId = 'set_user_timezone';
     const input = {
-      ...(await reserveToolInvocation(database.pool, f.ctx, { callKey: 'approval', toolId, args })),
+      ...(await reserveToolInvocation(database.pool, f.ctx, { callKey: 'timezone', toolId, args })),
       toolId,
       args,
     };
-    const proposal = await invokeTool(database.pool, f.ctx, input);
-    expect(payload(proposal).kind).toBe('approval');
+    const setting = await invokeTool(database.pool, f.ctx, input);
+    expect(payload(setting).kind).toBe('timezone_setting');
     const client = await database.pool.connect();
     try {
       const views = await readRunContextObservations(
         client,
         f.ctx,
-        [read.invocationId, missing.invocationId, proposal.invocationId],
+        [read.invocationId, missing.invocationId, setting.invocationId],
         { project: true },
       );
       expect(views.map((view) => view.view)).toEqual(['full', 'full', 'full']);
@@ -392,7 +411,9 @@ maybe('immutable accepted context sources', () => {
       expect(views[1]).toMatchObject({
         result: { status: 'ok', result: { kind: 'operation_error', reason: 'not_found' } },
       });
-      expect(views[2]).toMatchObject({ result: { status: 'ok', result: { kind: 'approval' } } });
+      expect(views[2]).toMatchObject({
+        result: { status: 'ok', result: { kind: 'timezone_setting' } },
+      });
       const deniedArgs = {
         source_invocation_id: read.invocationId,
         field: 'content',
@@ -418,20 +439,20 @@ maybe('immutable accepted context sources', () => {
   });
 
   it('rejects injected and unsafe paging arguments without disclosing source bytes', async () => {
-    const f = await fresh();
-    const source = await f.accept('workspace_read', {
-      kind: 'read',
-      path: 'memo.txt',
-      version,
-      byte_length: 6,
-      content: 'secret',
-    });
     for (const extra of [
-      { owner_id: f.ctx.ownerId },
+      { owner_id: randomUUID() },
       { offset: -1 },
       { offset: Number.MAX_SAFE_INTEGER + 1 },
       { limit: 0 },
     ]) {
+      const f = await fresh();
+      const source = await f.accept('workspace_read', {
+        kind: 'read',
+        path: 'memo.txt',
+        version,
+        byte_length: 6,
+        content: 'secret',
+      });
       const args = {
         source_invocation_id: source.invocationId,
         field: 'content',
@@ -495,27 +516,28 @@ maybe('immutable accepted context sources', () => {
         },
       }),
     });
+    const readArgs = { workspace_id: 'context-source', path: 'memo.txt' };
     const failedInput = {
       ...(await reserveToolInvocation(database.pool, f.ctx, {
         callKey: 'failed',
         toolId: 'workspace_read',
-        args,
+        args: readArgs,
       })),
       toolId: 'workspace_read',
-      args,
+      args: readArgs,
     };
-    await executeReadOnlyInvocation(database.pool, f.ctx, failedInput, async () => {
-      throw new ToolExecutionError();
-    });
     const deniedInput = {
       ...(await reserveToolInvocation(database.pool, f.ctx, {
         callKey: 'denied',
         toolId: 'workspace_read',
-        args,
+        args: readArgs,
       })),
       toolId: 'workspace_read',
-      args,
+      args: readArgs,
     };
+    await executeReadOnlyInvocation(database.pool, f.ctx, failedInput, async () => {
+      throw new ToolExecutionError();
+    });
     await invokeTool(database.pool, { ...f.ctx, allowlist: [] }, deniedInput);
     const client = await database.pool.connect();
     try {

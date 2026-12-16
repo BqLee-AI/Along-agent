@@ -1,3 +1,4 @@
+import { futureShanghaiWallTarget } from '../helpers/future-wall-time.js';
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { configureTestModel } from '../helpers/model-selection.js';
 import { admitTestUser } from './setup.js';
@@ -5,7 +6,6 @@ import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import type { GoalResult } from '@along/contracts';
-import { fileURLToPath } from 'node:url';
 import type { Pool } from 'pg';
 import type { ConversationDeps } from '../../src/agent/execution/contracts.js';
 import { RunOwnership } from '../../src/agent/execution/driver/ownership.js';
@@ -14,8 +14,8 @@ import {
   validateGoalResult,
 } from '../../src/agent/execution/result/goal-result.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
-import { confirmApproval } from '../../src/features/approvals/reminder/confirm.js';
 import { invokeTool, reserveToolInvocation } from '../../src/agent/tools/gateway.js';
+import { selectDelegationToolDefinitions } from '../../src/agent/tools/catalog.js';
 import type { ToolContext, ToolOutcome } from '../../src/agent/tools/contracts.js';
 import { withTransaction } from '../../src/db/transaction.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
@@ -29,20 +29,20 @@ import {
 } from './setup.js';
 
 const maybe = databaseUrl ? describe : describe.skip;
-const tools = [
-  'propose_task',
-  'request_cancel_task',
-  'list_tasks',
-  'read_brief_cards',
-  'get_user_prefs',
-];
-const args = { raw_time_text: '2026-11-02 09:20', note: '喝水', occurrence: 'once' };
+const tools = ['create_reminder', 'list_tasks', 'read_brief_cards', 'get_user_prefs'];
+const futureMorning = futureShanghaiWallTarget(new Date(), 7, 9, 20);
+const futureAfternoon = futureShanghaiWallTarget(new Date(), 7, 15, 20);
+const args = {
+  raw_time_text: futureMorning.wallTime,
+  note: '喝水',
+  occurrence: 'once' as const,
+};
 
-function approvalOf(outcome: ToolOutcome) {
-  if (outcome.status !== 'ok' || outcome.result.kind !== 'approval') {
-    throw new Error('expected an accepted approval');
+function taskOf(outcome: ToolOutcome) {
+  if (outcome.status !== 'ok' || outcome.result.kind !== 'task_created') {
+    throw new Error('expected an accepted task_created receipt');
   }
-  return outcome.result.approval;
+  return outcome.result;
 }
 
 maybe('persistent tool invocation identity and local results', () => {
@@ -63,8 +63,23 @@ maybe('persistent tool invocation identity and local results', () => {
       [ownerId, `${ownerId}@fixture.test`, 'tester', 'Asia/Shanghai'],
     );
     await admitTestUser(pool, ownerId);
+    await configureTestModel(pool, ownerId, 'tool-invocations-test-model');
     const started = await startConversationRun(
-      { pool, timeContext: loadTimeContext('fixture-v1') },
+      {
+        pool,
+        timeContext: loadTimeContext('fixture-v1'),
+        harness: {
+          maxIterations: 8,
+          maxTokens: 8000,
+          contextPolicy: createContextPolicy({
+            completionCap: 512,
+            model: 'tool-invocations-test-model',
+          }),
+        },
+        modelTransport: async () => {
+          throw new Error('model transport unused in gateway test');
+        },
+      },
       ownerId,
       randomUUID(),
       {
@@ -81,7 +96,7 @@ maybe('persistent tool invocation identity and local results', () => {
   async function reserve(
     ctx: ToolContext,
     callKey = 'action/1',
-    toolId = 'propose_task',
+    toolId = 'create_reminder',
     input: unknown = args,
   ) {
     const { invocationId } = await reserveToolInvocation(pool, ctx, {
@@ -112,22 +127,34 @@ maybe('persistent tool invocation identity and local results', () => {
     return counts;
   }
 
-  it('the production proposal entry asks for missing fields without creating commitments', async () => {
+  it('the production reminder entry asks for missing fields without creating commitments', async () => {
     for (const [rawTime, timezone, note, reason, phraseKey] of [
       ['15:20', 'Asia/Shanghai', '喝水', 'DATE_MISSING', 'ASK_DATE'],
       ['下午三点二十分', 'Asia/Shanghai', '喝水', 'DATE_MISSING', 'ASK_DATE'],
-      ['2027年11月2日下午三点二十分', null, '喝水', 'TIMEZONE_MISSING', 'ASK_TIMEZONE'],
-      ['2027年11月2日3点20分', 'Asia/Shanghai', '喝水', 'DAYPART_MISSING', 'ASK_DAYPART'],
       [
-        '2027年11月2日下午三点二十分',
+        `${futureAfternoon.chineseDate}下午三点二十分`,
+        null,
+        '喝水',
+        'TIMEZONE_MISSING',
+        'ASK_TIMEZONE',
+      ],
+      [
+        `${futureAfternoon.chineseDate}3点20分`,
+        'Asia/Shanghai',
+        '喝水',
+        'DAYPART_MISSING',
+        'ASK_DAYPART',
+      ],
+      [
+        `${futureAfternoon.chineseDate}下午三点二十分`,
         'Asia/Shanghai',
         '   ',
         'CONTENT_MISSING',
         'ASK_REMINDER_CONTENT',
       ],
     ] as const) {
-      const ctx = { ...(await fresh()), confirmedTimezone: timezone };
-      const input = await reserve(ctx, 'missing/1', 'propose_task', {
+      const ctx = { ...(await fresh(`${rawTime} 提醒我`)), confirmedTimezone: timezone };
+      const input = await reserve(ctx, 'missing/1', 'create_reminder', {
         raw_time_text: rawTime,
         note,
         occurrence: 'once',
@@ -150,29 +177,25 @@ maybe('persistent tool invocation identity and local results', () => {
   });
 
   it('accepts a complete Chinese clock with content supplied in the separate note field', async () => {
-    const ctx = await fresh('2027年11月2日下午三点二十分提醒我买二十三瓶水');
-    const input = await reserve(ctx, 'chinese/1', 'propose_task', {
-      raw_time_text: '2027年11月2日下午三点二十分',
+    const ctx = await fresh(`${futureAfternoon.chineseDate}下午三点二十分提醒我买二十三瓶水`);
+    const input = await reserve(ctx, 'chinese/1', 'create_reminder', {
+      raw_time_text: `${futureAfternoon.chineseDate}下午三点二十分`,
       note: '买二十三瓶水',
       occurrence: 'once',
     });
-    const approval = approvalOf(await invokeTool(pool, ctx, input));
-    expect(approval.wallTime).toBe('2027-11-02 15:20');
-    expect(approval.fireAtUtc).toBe('2027-11-02T07:20:00Z');
-    expect(approval.originalText).toBe('买二十三瓶水');
+    const created = taskOf(await invokeTool(pool, ctx, input));
+    expect(created.wall_time).toBe(futureAfternoon.wallTime);
+    expect(created.fire_at_utc).toBe(futureAfternoon.fireAtUtcIso);
     expect(
-      (
-        await pool.query('SELECT original_text,wall_time FROM approvals WHERE id=$1', [
-          approval.approvalId,
-        ])
-      ).rows[0],
-    ).toEqual({ original_text: '买二十三瓶水', wall_time: '2027-11-02 15:20' });
-    expect((await effects(ctx.ownerId)).approvals).toBe(1);
-    expect((await effects(ctx.ownerId)).tasks).toBe(0);
+      (await pool.query('SELECT original_note,wall_time FROM tasks WHERE id=$1', [created.task_id]))
+        .rows[0],
+    ).toEqual({ original_note: '买二十三瓶水', wall_time: futureAfternoon.wallTime });
+    expect((await effects(ctx.ownerId)).tasks).toBe(1);
+    expect((await effects(ctx.ownerId)).approvals).toBe(0);
   });
 
   for (const target of ['audit', 'result'] as const) {
-    it(`${target} persistence fault rolls back the approval and can retry the same reservation`, async () => {
+    it(`${target} persistence fault rolls back the task and can retry the same reservation`, async () => {
       const ctx = await fresh();
       const input = await reserve(ctx);
       const table = target === 'audit' ? 'tool_calls' : 'tool_invocations';
@@ -206,8 +229,8 @@ maybe('persistent tool invocation identity and local results', () => {
       expect(first.replayed).toBe(false);
       const replay = await invokeTool(pool, { ...ctx, requestId: randomUUID() }, input);
       expect(replay).toEqual({ ...first, replayed: true });
-      expect((await effects(ctx.ownerId)).approvals).toBe(1);
-      expect((await effects(ctx.ownerId)).tasks).toBe(0);
+      expect((await effects(ctx.ownerId)).tasks).toBe(1);
+      expect((await effects(ctx.ownerId)).approvals).toBe(0);
     });
   }
 
@@ -216,7 +239,7 @@ maybe('persistent tool invocation identity and local results', () => {
     const left = database.connect();
     const right = database.connect();
     try {
-      const request = { callKey: 'concurrent/1', toolId: 'propose_task', args };
+      const request = { callKey: 'concurrent/1', toolId: 'create_reminder', args };
       const [a, b] = await Promise.all([
         reserveToolInvocation(left, ctx, request),
         reserveToolInvocation(right, { ...ctx, requestId: randomUUID() }, request),
@@ -227,15 +250,16 @@ maybe('persistent tool invocation identity and local results', () => {
         invokeTool(left, ctx, input),
         invokeTool(right, ctx, input),
       ]);
-      expect(approvalOf(first)).toEqual(approvalOf(second));
+      expect(taskOf(first)).toEqual(taskOf(second));
       expect([first.replayed, second.replayed].sort()).toEqual([false, true]);
-      expect((await effects(ctx.ownerId)).approvals).toBe(1);
-      const next = await reserve(ctx, 'concurrent/2');
+      expect((await effects(ctx.ownerId)).tasks).toBe(1);
+      const next = await reserve(ctx, 'concurrent/2', 'create_reminder', {
+        ...args,
+        note: '喝水2',
+      });
       expect(next.invocationId).not.toBe(a.invocationId);
-      expect(approvalOf(await invokeTool(pool, ctx, next)).approvalId).not.toBe(
-        approvalOf(first).approvalId,
-      );
-      expect((await effects(ctx.ownerId)).approvals).toBe(2);
+      expect(taskOf(await invokeTool(pool, ctx, next)).task_id).not.toBe(taskOf(first).task_id);
+      expect((await effects(ctx.ownerId)).tasks).toBe(2);
     } finally {
       await left.end();
       await right.end();
@@ -912,14 +936,14 @@ maybe('persistent tool invocation identity and local results', () => {
   it('canonical object order preserves identity while changed content, tool and explicit defaults conflict', async () => {
     const ctx = await fresh();
     const input = await reserve(ctx);
-    const same = await reserve(ctx, 'action/1', 'propose_task', {
+    const same = await reserve(ctx, 'action/1', 'create_reminder', {
       note: args.note,
       occurrence: args.occurrence,
       raw_time_text: args.raw_time_text,
     });
     expect(same.invocationId).toBe(input.invocationId);
     await expect(
-      reserve(ctx, 'action/1', 'propose_task', { ...args, note: '不同动作' }),
+      reserve(ctx, 'action/1', 'create_reminder', { ...args, note: '不同动作' }),
     ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
     expect(
       await invokeTool(pool, ctx, { ...input, args: { ...args, note: '不同动作' } }),
@@ -933,54 +957,12 @@ maybe('persistent tool invocation identity and local results', () => {
       status: 'denied',
       error: { code: 'STATE_CONFLICT' },
     });
-    expect((await effects(ctx.ownerId)).approvals).toBe(0);
+    expect((await effects(ctx.ownerId)).tasks).toBe(0);
   });
 
-  it('a process killed after accepting a local result loses its answer, not the result or approval', async () => {
-    const ctx = await fresh();
-    const input = await reserve(ctx);
-    const ready = Promise.withResolvers<void>();
-    const child = Bun.spawn(
-      [
-        process.execPath,
-        fileURLToPath(new URL('./fixtures/tool-local-answer-loss.ts', import.meta.url)),
-        JSON.stringify({ ctx, input }),
-      ],
-      {
-        env: { ...process.env, DATABASE_URL: database.connectionString },
-        stdout: 'ignore',
-        stderr: 'inherit',
-        ipc(message) {
-          if (message === 'accepted-without-answer') ready.resolve();
-        },
-      },
-    );
-    child.exited.then(() => ready.reject(new Error('local child exited before accepting result')));
-    try {
-      await ready.promise;
-    } finally {
-      child.kill('SIGKILL');
-      await child.exited;
-    }
-    const reopened = database.connect();
-    try {
-      const result = await invokeTool(reopened, { ...ctx, requestId: randomUUID() }, input);
-      expect(result.replayed).toBe(true);
-      const approval = approvalOf(result);
-      expect((await effects(ctx.ownerId)).approvals).toBe(1);
-      const { rows } = await pool.query(
-        'SELECT approval_id FROM tool_invocations WHERE invocation_id=$1',
-        [input.invocationId],
-      );
-      expect(rows[0]?.approval_id).toBe(approval.approvalId);
-    } finally {
-      await reopened.end();
-    }
-  }, 15000);
-
-  it('first reservation freezes temporal context; accepted results survive unavailable rules and terminal approval state', async () => {
+  it('first reservation freezes temporal context; accepted results survive unavailable rules and terminal task state', async () => {
     const ctx = await fresh('明天 9:20 提醒我喝水');
-    const input = await reserve(ctx, 'freeze/1', 'propose_task', {
+    const input = await reserve(ctx, 'freeze/1', 'create_reminder', {
       ...args,
       raw_time_text: '明天 9:20',
     });
@@ -989,14 +971,14 @@ maybe('persistent tool invocation identity and local results', () => {
       { ...ctx, receivedAtUtc: '2026-12-25T01:00:00Z', confirmedTimezone: 'Europe/Paris' },
       input,
     );
-    const approval = approvalOf(first);
-    expect(approval.timezoneId).toBe('Asia/Shanghai');
+    const created = taskOf(first);
+    expect(created.timezone_id).toBe('Asia/Shanghai');
     const nextDay = new Date(Date.parse(ctx.anchorReceivedAtUtc) + 24 * 3600_000 + 8 * 3600_000)
       .toISOString()
       .slice(0, 10);
-    expect(approval.wallTime).toBe(`${nextDay} 09:20`);
-    for (const state of ['consumed', 'rejected', 'expired', 'superseded']) {
-      await pool.query('UPDATE approvals SET state=$2 WHERE id=$1', [approval.approvalId, state]);
+    expect(created.wall_time).toBe(`${nextDay} 09:20`);
+    for (const state of ['scheduled', 'cancel_pending', 'cancelled']) {
+      await pool.query('UPDATE tasks SET state=$2 WHERE id=$1', [created.task_id, state]);
       const replay = await invokeTool(
         pool,
         { ...ctx, timeContext: loadTimeContext(undefined) },
@@ -1004,13 +986,7 @@ maybe('persistent tool invocation identity and local results', () => {
       );
       expect(replay).toEqual({ ...first, replayed: true });
     }
-    expect((await effects(ctx.ownerId)).approvals).toBe(1);
-    const { rows } = await pool.query(
-      'SELECT accepted_result,approval_id FROM tool_invocations WHERE invocation_id=$1',
-      [input.invocationId],
-    );
-    expect(rows[0]?.approval_id).toBe(approval.approvalId);
-    expect(JSON.stringify(rows[0]?.accepted_result)).not.toContain(args.note);
+    expect((await effects(ctx.ownerId)).tasks).toBe(1);
   });
 
   it('current permission can hide an accepted result without replacing it, and an original denial never upgrades', async () => {
@@ -1024,7 +1000,7 @@ maybe('persistent tool invocation identity and local results', () => {
     const denied = await invokeTool(pool, blocked, deniedInput);
     expect(denied.status).toBe('denied');
     expect(await invokeTool(pool, ctx, deniedInput)).toEqual({ ...denied, replayed: true });
-    expect((await effects(ctx.ownerId)).approvals).toBe(1);
+    expect((await effects(ctx.ownerId)).tasks).toBe(1);
   });
 
   it('owner, conversation, Run and attempt association are checked before history or effects', async () => {
@@ -1041,8 +1017,8 @@ maybe('persistent tool invocation identity and local results', () => {
     ] as const) {
       await expect(invokeTool(pool, stolen, input)).rejects.toMatchObject({ errorCode });
     }
-    expect((await effects(ctx.ownerId)).approvals).toBe(1);
-    expect((await effects(other.ownerId)).approvals).toBe(0);
+    expect((await effects(ctx.ownerId)).tasks).toBe(1);
+    expect((await effects(other.ownerId)).tasks).toBe(0);
   });
 
   it('valid later attempts retain identity, while fenced attempts and cancelled Runs cannot begin new effects', async () => {
@@ -1063,7 +1039,7 @@ maybe('persistent tool invocation identity and local results', () => {
       (
         await reserveToolInvocation(pool, current, {
           callKey: 'action/1',
-          toolId: 'propose_task',
+          toolId: 'create_reminder',
           args,
         })
       ).invocationId,
@@ -1076,7 +1052,7 @@ maybe('persistent tool invocation identity and local results', () => {
       error: { code: 'TOOL_FORBIDDEN' },
     });
     expect(await invokeTool(pool, current, input)).toEqual({ ...first, replayed: true });
-    expect((await effects(ctx.ownerId)).approvals).toBe(1);
+    expect((await effects(ctx.ownerId)).tasks).toBe(1);
   });
 
   it('read-only outputs are accepted snapshots, and a new reference sees changed source data', async () => {
@@ -1094,10 +1070,13 @@ maybe('persistent tool invocation identity and local results', () => {
       status: 'ok',
       result: { kind: 'prefs', timezone_id: 'America/New_York' },
     });
+    const invalidCtx = await fresh();
     const invalid = await invokeTool(
       pool,
-      ctx,
-      await reserve(ctx, 'prefs/invalid', 'get_user_prefs', { owner_id: ctx.ownerId }),
+      invalidCtx,
+      await reserve(invalidCtx, 'prefs/invalid', 'get_user_prefs', {
+        owner_id: invalidCtx.ownerId,
+      }),
     );
     expect(invalid.status).toBe('denied');
     const list = await reserve(ctx, 'list/1', 'list_tasks', {});
@@ -1158,56 +1137,75 @@ maybe('persistent tool invocation identity and local results', () => {
     }
   });
 
-  it('different cancellation calls retain the existing pending approval reuse rule', async () => {
-    const ctx = await fresh('2027-11-02 09:20 提醒我喝水');
-    const first = await invokeTool(
+  it('minimal-privilege list_tasks-only Bot omits and rejects pagination parameters while full cancel scope enables them', async () => {
+    const restrictedDefs = selectDelegationToolDefinitions(['list_tasks'], []);
+    const restrictedList = restrictedDefs.find((tool) => tool.name === 'list_tasks');
+    const restrictedProps = (restrictedList?.parameters as { properties?: Record<string, unknown> })
+      ?.properties;
+    expect(restrictedProps).toBeDefined();
+    expect(restrictedProps).not.toHaveProperty('after_task_id');
+    expect(restrictedProps).not.toHaveProperty('future_only');
+
+    const fullDefs = selectDelegationToolDefinitions(
+      ['list_tasks', 'get_task', 'cancel_reminder'],
+      [],
+    );
+    const fullList = fullDefs.find((tool) => tool.name === 'list_tasks');
+    const fullProps = (fullList?.parameters as { properties?: Record<string, unknown> })
+      ?.properties;
+    expect(fullProps).toHaveProperty('after_task_id');
+    expect(fullProps).toHaveProperty('future_only');
+
+    const baseCtx = await fresh();
+    const restrictedCtx: ToolContext = { ...baseCtx, allowlist: ['list_tasks'] };
+    const deniedFuture = await invokeTool(
       pool,
-      ctx,
-      await reserve(ctx, 'action/1', 'propose_task', {
-        ...args,
-        raw_time_text: '2027-11-02 09:20',
+      restrictedCtx,
+      await reserve(restrictedCtx, 'restricted/future', 'list_tasks', { future_only: true }),
+    );
+    expect(deniedFuture).toMatchObject({
+      status: 'ok',
+      result: { kind: 'clarify', reason: 'INVALID_ARGS' },
+    });
+    const deniedCursor = await invokeTool(
+      pool,
+      restrictedCtx,
+      await reserve(restrictedCtx, 'restricted/cursor', 'list_tasks', {
+        after_task_id: randomUUID(),
       }),
     );
-    if (first.status !== 'ok' || first.result.kind !== 'approval')
-      throw new Error('expected proposal');
-    const created = await confirmApproval({ pool }, ctx.ownerId, first.result.approval.approvalId, {
-      presentation_hash: first.result.approval.presentationHash,
-      seen_content: first.result.echo_text,
-      idempotency_key: randomUUID(),
+    expect(deniedCursor).toMatchObject({
+      status: 'ok',
+      result: { kind: 'clarify', reason: 'INVALID_ARGS' },
     });
-    const cancelArgs = { task_id: created.task_id, reason_text: '取消提醒' };
-    const a = await reserve(ctx, 'cancel/1', 'request_cancel_task', cancelArgs);
-    const b = await reserve(ctx, 'cancel/2', 'request_cancel_task', cancelArgs);
-    expect(a.invocationId).not.toBe(b.invocationId);
-    const firstCancel = await invokeTool(pool, ctx, a);
-    const secondCancel = await invokeTool(pool, ctx, b);
-    expect(approvalOf(secondCancel)).toEqual(approvalOf(firstCancel));
-    expect((await effects(ctx.ownerId)).approvals).toBe(2);
-    const { rows } = await pool.query(
-      'SELECT approval_id FROM tool_invocations WHERE invocation_id=ANY($1::uuid[])',
-      [[a.invocationId, b.invocationId]],
+
+    const fullCtx: ToolContext = {
+      ...baseCtx,
+      allowlist: ['list_tasks', 'get_task', 'cancel_reminder'],
+    };
+    const allowedFuture = await invokeTool(
+      pool,
+      fullCtx,
+      await reserve(fullCtx, 'full/future', 'list_tasks', { future_only: true }),
     );
-    expect(rows.map((row) => row.approval_id)).toEqual([
-      approvalOf(firstCancel).approvalId,
-      approvalOf(firstCancel).approvalId,
-    ]);
+    expect(allowedFuture).toMatchObject({ status: 'ok', result: { kind: 'list_tasks' } });
   });
 
   it('clarification and typed time failures replay their original structures rather than rerun normalization', async () => {
-    const ctx = await fresh();
-    for (const [callKey, raw_time_text, timezone_hint, kind] of [
+    const ctx = await fresh('2026-11-01 01:30 提醒我喝水');
+    for (const [callKey, raw_time_text, confirmedTimezone, kind] of [
       ['clarify/1', '11月2日 9:20', 'Asia/Shanghai', 'clarify'],
       ['typed/1', '2026-11-01 01:30', 'America/New_York', 'time_error'],
-    ]) {
-      const input = await reserve(ctx, callKey, 'propose_task', {
+    ] as const) {
+      const scopedCtx = { ...ctx, confirmedTimezone };
+      const input = await reserve(scopedCtx, callKey, 'create_reminder', {
         ...args,
         raw_time_text,
-        timezone_hint,
       });
-      const first = await invokeTool(pool, ctx, input);
+      const first = await invokeTool(pool, scopedCtx, input);
       expect(first).toMatchObject({ status: 'ok', result: { kind } });
-      expect(await invokeTool(pool, ctx, input)).toEqual({ ...first, replayed: true });
+      expect(await invokeTool(pool, scopedCtx, input)).toEqual({ ...first, replayed: true });
     }
-    expect((await effects(ctx.ownerId)).approvals).toBe(0);
+    expect((await effects(ctx.ownerId)).tasks).toBe(0);
   });
 });

@@ -22,14 +22,17 @@ export async function appendEvent(
     await client.query<{
       revision: string | null;
       lifecycle: 'request-bound' | 'server-owned' | null;
+      compact_control: boolean;
     }>(
       `SELECT frozen_context->>'authorization_revision' AS revision,
-       frozen_context->>'execution_lifecycle' AS lifecycle FROM agent_runs WHERE id=$1 AND owner_id=$2`,
+       frozen_context->>'execution_lifecycle' AS lifecycle,
+       COALESCE((frozen_context->>'compactControl')::boolean, false) AS compact_control
+       FROM agent_runs WHERE id=$1 AND owner_id=$2`,
       [context.runId, context.ownerId],
     )
   ).rows[0];
-  const delegation = authority?.revision === 'delegation/1';
-  if (delegation && type === 'thread.started')
+  const v2 = authority?.revision === 'delegation/1' || authority?.compact_control === true;
+  if (v2 && type === 'thread.started')
     payload = {
       ...(payload as Record<string, unknown>),
       stream_protocol_version: 'v2',
@@ -37,7 +40,7 @@ export async function appendEvent(
       execution_lifecycle: authority?.lifecycle ?? 'request-bound',
     };
   const event = ThreadEventSchema.parse({
-    protocol_version: delegation ? 'v2' : THREAD_PROTOCOL_VERSION,
+    protocol_version: v2 ? 'v2' : THREAD_PROTOCOL_VERSION,
     seq: 1,
     type,
     payload,

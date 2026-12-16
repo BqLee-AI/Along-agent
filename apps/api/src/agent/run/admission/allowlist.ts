@@ -1,4 +1,4 @@
-import type { ExecutionKind, WorkspaceGrant, WorkspaceSummary } from '@along/contracts';
+import type { WorkspaceGrant, WorkspaceSummary } from '@along/contracts';
 import { findReminderDirective } from '@along/time-core';
 import type { SendMessageBody } from '../../../features/conversations/public.js';
 import { botScopeAllows } from '../../../features/bots/public.js';
@@ -9,16 +9,13 @@ import {
 } from '../../tools/browser-download-grant.js';
 import { browserLinks } from '../../tools/browser-links.js';
 import {
-  BUSINESS_TOOL_IDS,
   DELEGATION_TOOL_IDS,
   DELEGATION_WORKSPACE_CREATE_TOOL_IDS,
   DELEGATION_WORKSPACE_READ_TOOL_IDS,
   DELEGATION_WORKSPACE_WRITE_TOOL_IDS,
   FOLLOWUP_TOOL_IDS,
-  HARNESS_BASE_TOOL_IDS,
   R3_MEMORY_SOURCE_TOOL_ID,
   R3_MEMORY_TOOL_IDS,
-  TOOL_IDS,
 } from '../../tools/contracts.js';
 import { webSearchBackend } from '../../tools/web-search-client.js';
 
@@ -73,8 +70,6 @@ export const EXTENSION_MINIMAL_TOOL_ALLOWLIST: ReadonlySet<string> = new Set<str
   'set_user_timezone',
   'create_reminder',
   'cancel_reminder',
-  'propose_task',
-  'request_cancel_task',
   'list_tasks',
   'get_task',
   'list_followups',
@@ -136,50 +131,31 @@ export function buildDelegationAllowlist(workspaceSet: WorkspaceGrantSet): strin
 }
 
 export function buildInitialAllowlist(options: {
-  execution: ExecutionKind;
-  workspaceGrant: WorkspaceGrant | null;
-  delegation: boolean;
   workspaceSet: WorkspaceGrantSet;
   allowedTools: ReadonlySet<string>;
 }): string[] {
-  const base: readonly string[] =
-    options.execution === 'harness'
-      ? options.workspaceGrant
-        ? TOOL_IDS
-        : options.delegation
-          ? buildDelegationAllowlist(options.workspaceSet)
-          : HARNESS_BASE_TOOL_IDS
-      : BUSINESS_TOOL_IDS;
-  return base.filter((tool) => options.allowedTools.has(tool));
+  return buildDelegationAllowlist(options.workspaceSet).filter((tool) =>
+    options.allowedTools.has(tool),
+  );
 }
 
 export function appendDelegationAndMemoryTools(
   allowlist: readonly string[],
   options: {
-    execution: ExecutionKind;
-    delegation: boolean;
     allowedTools: ReadonlySet<string>;
   },
 ): string[] {
   let next = allowlist.filter((tool) => options.allowedTools.has(tool));
-  if (options.execution === 'harness' && options.delegation) {
-    next = [
-      ...next,
-      ...FOLLOWUP_TOOL_IDS.filter(
-        (tool) =>
-          options.allowedTools.has(tool) &&
-          (tool !== 'register_followup' || next.includes('workspace_read')),
-      ),
-    ];
-  }
-  if (options.execution === 'harness')
-    next = [...next, ...R3_MEMORY_TOOL_IDS.filter((tool) => options.allowedTools.has(tool))];
-  if (
-    options.delegation &&
-    options.execution === 'harness' &&
-    options.allowedTools.has('learn_docs_search')
-  )
-    next = [...next, 'learn_docs_search'];
+  next = [
+    ...next,
+    ...FOLLOWUP_TOOL_IDS.filter(
+      (tool) =>
+        options.allowedTools.has(tool) &&
+        (tool !== 'register_followup' || next.includes('workspace_read')),
+    ),
+    ...R3_MEMORY_TOOL_IDS.filter((tool) => options.allowedTools.has(tool)),
+  ];
+  if (options.allowedTools.has('learn_docs_search')) next = [...next, 'learn_docs_search'];
   return next;
 }
 
@@ -208,8 +184,7 @@ export function resolveBrowserAndSearchAllowlist(
   options: {
     text: string;
     input: SendMessageBody;
-    useR3Context: boolean;
-    delegation: boolean;
+    serverOwned: boolean;
     fromExtension: boolean;
     explicitReminderIntent: boolean;
     suppliedFeishuUrl: string | null;
@@ -231,25 +206,19 @@ export function resolveBrowserAndSearchAllowlist(
   browserSearch: boolean;
 } {
   let allowlist = [...currentAllowlist];
-  const { input, text, useR3Context, delegation, fromExtension, allowedTools } = options;
+  const { input, text, serverOwned, fromExtension, allowedTools } = options;
   const browserUse = input.browser_use;
-  if (useR3Context && allowedTools.has(R3_MEMORY_SOURCE_TOOL_ID))
+  if (allowedTools.has(R3_MEMORY_SOURCE_TOOL_ID))
     allowlist = [...allowlist, R3_MEMORY_SOURCE_TOOL_ID];
   const hasBrowserLink =
-    !browserUse &&
-    !input.page_context &&
-    useR3Context &&
-    delegation &&
-    !browserLinks(text).next().done;
+    !browserUse && !input.page_context && serverOwned && !browserLinks(text).next().done;
   const downloadRequested =
     !fromExtension &&
-    useR3Context &&
-    delegation &&
+    serverOwned &&
     !browserUse &&
     !options.suppliedFeishuUrl &&
     !input.files &&
     !input.page_context &&
-    !input.workspace_id &&
     !input.workspace_ids &&
     !input.news_edition_id &&
     !input.card_ref &&
@@ -284,15 +253,13 @@ export function resolveBrowserAndSearchAllowlist(
   if (browserRead) allowlist = ['browser_read_public_page'];
   const searchBackend = webSearchBackend();
   const browserSearch =
-    useR3Context &&
-    delegation &&
+    serverOwned &&
     !browserUse &&
     !downloadRequested &&
     !hasBrowserLink &&
     !options.suppliedFeishuUrl &&
     !input.files &&
     !input.page_context &&
-    !input.workspace_id &&
     !input.workspace_ids &&
     options.workspaceSet.grants.length === 0 &&
     !input.news_edition_id &&

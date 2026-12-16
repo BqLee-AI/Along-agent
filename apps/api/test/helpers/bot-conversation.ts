@@ -1,8 +1,8 @@
 import type { Pool, PoolClient } from 'pg';
 import type { ModelSelection } from '@along/contracts';
 import {
-  TOOL_IDS,
   DELEGATION_TOOL_IDS,
+  DELEGATION_WORKSPACE_READ_TOOL_IDS,
   DELEGATION_WORKSPACE_WRITE_TOOL_IDS,
   DELEGATION_WORKSPACE_CREATE_TOOL_IDS,
   R3_MEMORY_TOOL_IDS,
@@ -13,8 +13,8 @@ import { resolveWorkspaceGrants } from '../../src/features/workspaces/public.js'
 
 const fixtureToolIds = [
   ...new Set([
-    ...TOOL_IDS,
     ...DELEGATION_TOOL_IDS,
+    ...DELEGATION_WORKSPACE_READ_TOOL_IDS,
     ...DELEGATION_WORKSPACE_WRITE_TOOL_IDS,
     ...DELEGATION_WORKSPACE_CREATE_TOOL_IDS,
     ...R3_MEMORY_TOOL_IDS,

@@ -73,11 +73,7 @@ export async function readRunInvocationStates(
             approval_id: row.approval_id,
           }
         : null;
-    if (
-      approvalRef?.kind === 'task' &&
-      !['propose_task', 'request_cancel_task'].includes(row.tool_id)
-    )
-      throw stateConflict('invalid task approval tool reference');
+    if (approvalRef?.kind === 'task') throw stateConflict('retired task approval tool reference');
     return runInvocationStateSchema.parse({ ...row, approval_ref: approvalRef });
   });
 }

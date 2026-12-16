@@ -37,7 +37,7 @@ export function taskIntentFromQuery(query: {
   return query.intent === 'reminder' || query.intent === 'document' ? query.intent : 'chat';
 }
 
-// All Web admission entries unify on delegation/1; backend still retains legacy compatibility.
+// All Web admission entries use unified harness + delegation/1.
 export function taskAdmission(intent: TaskIntent): {
   execution: 'harness';
   authorization_revision: 'delegation/1';

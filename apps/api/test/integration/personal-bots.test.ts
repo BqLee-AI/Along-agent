@@ -7,6 +7,11 @@ import { ConversationListPageSchema } from '@along/contracts';
 import type { PersonalBotConfig } from '../../src/features/bots/public.js';
 import { PersonalBotSchema } from '../../src/features/bots/schemas.js';
 import type { SeededSession } from '../../src/features/identity/public.js';
+import {
+  createCancelTaskApproval,
+  createTaskApproval,
+} from '../../src/features/approvals/public.js';
+import { withTransaction } from '../../src/db/transaction.js';
 import { configureWorkspaceRegistry } from '../../src/features/workspaces/public.js';
 import { createApp } from '../../src/http/app.js';
 import {
@@ -291,26 +296,92 @@ maybe('owner-scoped personal Bots over HTTP', () => {
       { key: randomUUID() },
     );
     const { conversation_id } = payload.data as { conversation_id: string };
-    async function propose(raw_text: string): Promise<string> {
-      const res = await app(
-        new Request('http://localhost/api/v1/conversations/messages', {
-          method: 'POST',
-          headers: {
-            cookie: `better-auth.session_token=${owner.token}`,
-            'x-csrf-token': owner.csrfToken,
-            'content-type': 'application/json',
-            'x-request-id': randomUUID(),
-          },
-          body: JSON.stringify({ conversation_id, raw_text, confirmed_timezone: 'Asia/Shanghai' }),
-        }),
+    async function seedHistoricalOrigin(
+      client: import('pg').PoolClient,
+      toolId: 'propose_task' | 'request_cancel_task',
+      approvalId: string,
+      rawText: string,
+    ) {
+      const msgId = randomUUID();
+      const runId = randomUUID();
+      const attemptId = randomUUID();
+      const reqId = randomUUID();
+      await client.query(
+        `INSERT INTO messages(id,owner_id,conversation_id,role,content) VALUES($1,$2,$3,'user',$4)`,
+        [msgId, owner.userId, conversation_id, rawText],
       );
-      expect(res?.status).toBe(200);
-      const frames = (await res!.text()).split('\n').filter((line) => line.startsWith('data:'));
-      for (const frame of frames) {
-        const event = JSON.parse(frame.slice(5));
-        if (event.type === 'approval_required') return event.payload.approval_id as string;
-      }
-      throw new Error('reminder proposal did not produce approval_required');
+      await client.query(
+        `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,status,
+           budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id)
+         VALUES($1,$2,$3,'legacy','chat','done',8,8000,'business',$4::jsonb,'{}'::jsonb,$5)`,
+        [runId, owner.userId, conversation_id, JSON.stringify([toolId]), msgId],
+      );
+      await client.query(
+        `INSERT INTO run_attempts(id,owner_id,run_id,attempt_no,status,ended_at)
+         VALUES($1,$2,$3,1,'done',now())`,
+        [attemptId, owner.userId, runId],
+      );
+      await client.query(
+        `INSERT INTO tool_invocations(invocation_id,owner_id,conversation_id,run_id,call_key,
+           first_attempt_id,first_request_id,tool_id,args_hash,args_bytes,execution_kind,
+           frozen_context,state,outcome_kind,result_version,approval_id,accepted_result,
+           accepted_attempt_id,accepted_request_id,accepted_at)
+         VALUES($1,$2,$3,$4,'legacy/1',$5,$6,$7,repeat('0',64),2,'local',
+           '{}'::jsonb,'completed','approval_pending',1,$8,$9::jsonb,$5,$6,now())`,
+        [
+          randomUUID(),
+          owner.userId,
+          conversation_id,
+          runId,
+          attemptId,
+          reqId,
+          toolId,
+          approvalId,
+          JSON.stringify({ status: 'ok', result: { kind: 'approval', approval: { approvalId } } }),
+        ],
+      );
+    }
+    async function proposeCreate(raw_text: string): Promise<string> {
+      return withTransaction(db.pool, async (client) => {
+        const created = await createTaskApproval(client, {
+          ownerId: owner.userId,
+          conversationId: conversation_id,
+          originalText: raw_text,
+          wallTime: '2027-11-02 09:20',
+          timezoneId: 'Asia/Shanghai',
+          fold: 0,
+          foldChoice: 'none',
+          offsetSeconds: 28800,
+          fireAtUtc: '2027-11-02T01:20:00Z',
+          tzdbVersion: 'fixture-v1',
+        });
+        await seedHistoricalOrigin(client, 'propose_task', created.approvalId, raw_text);
+        return created.approvalId;
+      });
+    }
+    async function proposeCancel(taskId: string): Promise<string> {
+      return withTransaction(db.pool, async (client) => {
+        const created = await createCancelTaskApproval(client, {
+          ownerId: owner.userId,
+          conversationId: conversation_id,
+          targetTaskId: taskId,
+          expectedStateVersion: 1,
+          originalText: `取消任务 ${taskId}`,
+          wallTime: '2027-11-02 09:20',
+          timezoneId: 'Asia/Shanghai',
+          fold: 0,
+          offsetSeconds: 28800,
+          fireAtUtc: '2027-11-02T01:20:00Z',
+          tzdbVersion: 'fixture-v1',
+        });
+        await seedHistoricalOrigin(
+          client,
+          'request_cancel_task',
+          created.approvalId,
+          `取消任务 ${taskId}`,
+        );
+        return created.approvalId;
+      });
     }
     async function confirmation(approval: string) {
       const url = `/api/v1/approvals/${approval}`;
@@ -323,13 +394,13 @@ maybe('owner-scoped personal Bots over HTTP', () => {
       };
       return () => request(app, owner, `${url}/actions/confirm`, body);
     }
-    const accepted = await confirmation(await propose('明天 9:20 提醒我喝水'));
+    const accepted = await confirmation(await proposeCreate('明天 9:20 提醒我喝水'));
     const first = await accepted();
     expect(first.status).toBe(200);
     const { task_id } = first.payload.data as { task_id: string };
-    const cancelId = await propose(`取消任务 ${task_id}`);
+    const cancelId = await proposeCancel(task_id);
     const pendingCancel = await confirmation(cancelId);
-    const pendingCreateId = await propose('明天 10:20 提醒我整理资料');
+    const pendingCreateId = await proposeCreate('明天 10:20 提醒我整理资料');
     const pendingCreate = await confirmation(pendingCreateId);
     expect(
       (

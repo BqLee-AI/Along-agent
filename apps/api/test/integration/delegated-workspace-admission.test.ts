@@ -171,6 +171,7 @@ maybe('delegated conversation workspace admission against PostgreSQL', () => {
       ...DELEGATION_TOOL_IDS,
       ...R3_MEMORY_TOOL_IDS,
       'learn_docs_search',
+      'read_memory_source',
     ]);
     expect(row.tools_allowlist).not.toContain('workspace_read');
   });

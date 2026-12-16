@@ -1,19 +1,30 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { requestHashOf } from '../../src/agent/run/admission/request-hash.js';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { z } from 'zod';
+import { TrustedExecutionContextSchema } from '@along/contracts';
 import type { ConversationDeps, HarnessServices } from '../../src/agent/execution/contracts.js';
 import { buildHarnessStart, contextOf } from '../../src/agent/runtime/context.js';
 import { createHarnessSession } from '../../src/agent/runtime/session.js';
+import { readRunContextSource } from '../../src/agent/tools/invocations/context-query.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { initializeRun, policyForSelectedModel } from '../../src/agent/run/initialize-run.js';
 import { continueConversationPause, requestConversationPause } from '../../src/agent/run/pause.js';
 import { resumeConversationRun } from '../../src/agent/run/run-actions.js';
-import { HARNESS_BASE_TOOL_IDS } from '../../src/agent/tools/contracts.js';
+import { rejectDocumentApproval } from '../../src/agent/run/approvals/document-decision.js';
+import {
+  DELEGATION_TOOL_IDS,
+  DELEGATION_WORKSPACE_READ_TOOL_IDS,
+  DELEGATION_WORKSPACE_WRITE_TOOL_IDS,
+} from '../../src/agent/tools/contracts.js';
 import { withTransaction } from '../../src/db/transaction.js';
-import { rejectApproval } from '../../src/features/approvals/public.js';
 import { lockPersonalBot } from '../../src/features/bots/public.js';
 import {
   createContextPolicy,
+  freezeR3Context,
   insertIdempotency,
   insertMessage,
   lockRun,
@@ -21,6 +32,10 @@ import {
 import { listRunEvents } from '../../src/features/conversations/run/checkpoints.js';
 import { lockOwner, resolveSelection } from '../../src/features/model-providers/public.js';
 import { loadTimeContext, utcSecondIso } from '../../src/features/time/public.js';
+import {
+  configureWorkspaceRegistry,
+  getWorkspaceGrant,
+} from '../../src/features/workspaces/public.js';
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { configureTestModel, controlledModelDeps } from '../helpers/model-selection.js';
 import {
@@ -36,15 +51,18 @@ const checkpointReply = z.object({ checkpoint_ref: z.string().uuid() });
 const proposalReply = z.object({
   status: z.literal('ok'),
   result: z.object({
-    approval: z.object({ approvalId: z.string().uuid() }),
+    kind: z.literal('document_approval'),
+    approval: z.object({ approval_id: z.string().uuid() }),
   }),
 });
 
 function harnessRequestHash(conversationId: string, text: string): string {
-  return createHash('sha256')
-    .update('harness/v1\0')
-    .update(JSON.stringify([conversationId, text, null, 'none']), 'utf8')
-    .digest('hex');
+  return requestHashOf({
+    conversationId,
+    text,
+    timezone: null,
+    fold: 'none',
+  });
 }
 
 maybe('harness trusted pre-model answer boundary and legacy routing checkpoints', () => {
@@ -80,9 +98,24 @@ maybe('harness trusted pre-model answer boundary and legacy routing checkpoints'
    * harness_routing_policy checkpoint in a single admission transaction so the
    * 0020 xmin/status/protocol trigger validates it without bypassing any DB guard.
    */
-  async function seedHistoricalRoutingRun(rawText: string) {
+  async function seedHistoricalRoutingRun(
+    rawText: string,
+    workspace?: { id: string; root: string },
+  ) {
     const actor = await seedSession(database.pool, {});
     await configureTestModel(database.pool, actor.userId, 'premodel-answer-test');
+    if (workspace) {
+      await configureWorkspaceRegistry([
+        {
+          workspace_id: workspace.id,
+          label: 'Historical Doc',
+          owner_id: actor.userId,
+          root: workspace.root,
+          readable_paths: ['brief.md'],
+          writable_paths: ['brief.md'],
+        },
+      ]);
+    }
     const conversationId = await createFixtureConversation(database.pool, actor.userId);
     const idempotencyKey = randomUUID();
     const requestId = randomUUID();
@@ -114,6 +147,28 @@ maybe('harness trusted pre-model answer boundary and legacy routing checkpoints'
         content: rawText,
         requestId,
       });
+      const grants = workspace ? [getWorkspaceGrant(actor.userId, workspace.id)] : [];
+      const trustedExecutionContext = TrustedExecutionContextSchema.parse({
+        version: 1,
+        authorization_revision: 'delegation/1',
+        execution_lifecycle: 'request-bound',
+        input_message_id: userMessageId,
+        received_at_utc: receivedAtUtc,
+        request_anchor_utc: receivedAtUtc,
+        continuation: null,
+        timezone: null,
+        time_capabilities: { elapsed_revision: 'elapsed/1', wall_rules: null },
+        workspaces: workspace
+          ? [
+              {
+                workspace_id: workspace.id,
+                label: 'Historical Doc',
+                readable_paths: ['brief.md'],
+                writable_paths: ['brief.md'],
+              },
+            ]
+          : [],
+      });
       const frozenContext = {
         personalBot: {
           id: bot.id,
@@ -121,7 +176,9 @@ maybe('harness trusted pre-model answer boundary and legacy routing checkpoints'
           role: bot.config.role,
           instructions: bot.config.instructions,
         },
-        execution_profile: 'pause-memory/1' as const,
+        authorization_revision: 'delegation/1' as const,
+        execution_lifecycle: 'request-bound' as const,
+        execution_profile: 'compact-memory/1' as const,
         confirmedTimezone: null,
         anchorReceivedAtUtc: receivedAtUtc,
         receivedAtUtc,
@@ -134,7 +191,8 @@ maybe('harness trusted pre-model answer boundary and legacy routing checkpoints'
           kind: 'new' as const,
           inputMessageId: userMessageId,
         },
-        messageRefs: [userMessageId],
+        workspaceGrants: grants,
+        trustedExecutionContext,
       };
       await initializeRun(
         client,
@@ -146,7 +204,11 @@ maybe('harness trusted pre-model answer boundary and legacy routing checkpoints'
           maxIterations: 8,
           maxTokens: 8000,
           execution: 'harness',
-          allowlist: [...HARNESS_BASE_TOOL_IDS],
+          allowlist: [
+            ...DELEGATION_TOOL_IDS,
+            ...DELEGATION_WORKSPACE_READ_TOOL_IDS,
+            ...DELEGATION_WORKSPACE_WRITE_TOOL_IDS,
+          ],
           frozenContext,
           inputMessageId: userMessageId,
         },
@@ -156,6 +218,12 @@ maybe('harness trusted pre-model answer boundary and legacy routing checkpoints'
           modelContextPolicy: policyForSelectedModel(deps.harness!.contextPolicy, selected),
         },
       );
+      await freezeR3Context(client, {
+        ownerId: actor.userId,
+        conversationId,
+        runId,
+        userMessageId,
+      });
       // Insert the real historical 0020 routing policy checkpoint in the same transaction.
       await client.query(
         `INSERT INTO run_checkpoints(id, owner_id, attempt_id, seq, kind, payload, stream_protocol_version)
@@ -290,14 +358,17 @@ maybe('harness trusted pre-model answer boundary and legacy routing checkpoints'
       expect(
         await pauseSession.operations.pausePoint({
           context: {
-            version: 3,
-            message_refs: [pauseRun.userMessageId],
+            version: 4,
+            original_manifest: pauseRun.context.r3Context!.manifest,
+            original_summary: null,
+            context: pauseRun.context.r3Context!,
             tool_refs: [],
             next_call_no: 1,
             usage: { iterations: 0, tokens: 0 },
             waiting: null,
             native_state: {
               protected_messages: [],
+              history_index: 0,
               units: [],
               hard_denied: '',
               closing_goal: false,
@@ -323,92 +394,126 @@ maybe('harness trusted pre-model answer boundary and legacy routing checkpoints'
       await pauseSession.close();
     }
 
-    // 2. Approval suspend + reject + resume on a historical Run carrying harness_routing_policy.
-    const approvalRun = await seedHistoricalRoutingRun('明天上午9点提醒我喝水');
-    const approvalSession = await createHarnessSession(
-      deps,
-      approvalRun.context,
-      async () => true,
-      new AbortController().signal,
-    );
+    // 2. Approval suspend + atomic reject on a historical Run carrying harness_routing_policy.
+    const workspaceRoot = await mkdtemp(join(tmpdir(), 'along-premodel-routing-'));
+    const workspaceId = randomUUID();
+    await writeFile(join(workspaceRoot, 'brief.md'), 'Heading\nPENDING\n', { mode: 0o600 });
     try {
-      const toolArgs = {
-        raw_time_text: '明天上午9点',
-        timezone_hint: 'Asia/Shanghai',
-        note: '喝水',
-        occurrence: 'once',
-      };
-      expect(await approvalSession.operations.pauseProbe({})).toEqual({ pending: false });
-      const reserved = idReply.parse(
-        await approvalSession.operations.reserveTool({
-          call_key: 'harness/1',
-          tool_id: 'propose_task',
-          args: toolArgs,
-        }),
-      );
-      let invoked: unknown;
-      await approvalSession.operations.invokeTool(
-        { invocation_id: reserved.invocation_id, tool_id: 'propose_task', args: toolArgs },
-        (reply) => {
-          invoked = reply;
-          return undefined;
-        },
-      );
-      const outcome = proposalReply.parse(invoked);
-      const approvalId = outcome.result.approval.approvalId;
-      const snapshot = checkpointReply.parse(
-        await approvalSession.operations.writeSnapshot({
-          version: 2,
-          message_refs: [approvalRun.userMessageId],
-          tool_refs: [reserved.invocation_id],
-          next_call_no: 2,
-          usage: { iterations: 1, tokens: null },
-          waiting: { invocation_id: reserved.invocation_id, approval_id: approvalId },
-        }),
-      );
-      await approvalSession.operations.suspend({
-        checkpoint_ref: snapshot.checkpoint_ref,
-        invocation_id: reserved.invocation_id,
-        approval_id: approvalId,
+      const approvalRun = await seedHistoricalRoutingRun('更新 brief.md', {
+        id: workspaceId,
+        root: workspaceRoot,
       });
-      await rejectApproval({ pool: database.pool }, approvalRun.actor.userId, approvalId, {
-        idempotency_key: randomUUID(),
-      });
-      const resumed = await resumeConversationRun(
+      const approvalSession = await createHarnessSession(
         deps,
-        approvalRun.actor.userId,
-        approvalRun.conversationId,
-        approvalRun.runId,
-        randomUUID(),
-        { checkpoint_id: snapshot.checkpoint_ref, idempotency_key: randomUUID() },
-      );
-      if (!resumed.context) throw new Error('expected approval resume context');
-      expect(resumed.context.attemptId).not.toBe(approvalRun.attemptId);
-      const resumedSession = await createHarnessSession(
-        deps,
-        resumed.context,
+        approvalRun.context,
         async () => true,
         new AbortController().signal,
       );
       try {
-        expect(resumedSession.start.approval).toEqual({
-          kind: 'task',
+        expect(await approvalSession.operations.pauseProbe({})).toEqual({ pending: false });
+        const readArgs = { workspace_id: workspaceId, path: 'brief.md' };
+        const readReserved = idReply.parse(
+          await approvalSession.operations.reserveTool({
+            call_key: 'harness/1',
+            tool_id: 'workspace_read',
+            args: readArgs,
+          }),
+        );
+        await approvalSession.operations.invokeTool(
+          { invocation_id: readReserved.invocation_id, tool_id: 'workspace_read', args: readArgs },
+          () => undefined,
+        );
+        expect(await approvalSession.operations.pauseProbe({})).toEqual({ pending: false });
+        const toolArgs = {
+          read_invocation_id: readReserved.invocation_id,
+          change: { kind: 'literal' as const, old_text: 'PENDING', new_text: 'DONE' },
+        };
+        const reserved = idReply.parse(
+          await approvalSession.operations.reserveTool({
+            call_key: 'harness/2',
+            tool_id: 'workspace_propose_replace',
+            args: toolArgs,
+          }),
+        );
+        let invoked: unknown;
+        await approvalSession.operations.invokeTool(
+          {
+            invocation_id: reserved.invocation_id,
+            tool_id: 'workspace_propose_replace',
+            args: toolArgs,
+          },
+          (reply) => {
+            invoked = reply;
+            return undefined;
+          },
+        );
+        const outcome = proposalReply.parse(invoked);
+        const approvalId = outcome.result.approval.approval_id;
+        const readUnit = async (invocationId: string) => {
+          const observation = await withTransaction(database.pool, (client) =>
+            readRunContextSource(client, approvalRun.context!, invocationId, 'full'),
+          );
+          return { entries: [], observation, seen: true, projected: false };
+        };
+        const units = await Promise.all([
+          readUnit(readReserved.invocation_id),
+          readUnit(reserved.invocation_id),
+        ]);
+        const snapshot = checkpointReply.parse(
+          await approvalSession.operations.writeSnapshot({
+            version: 4,
+            original_manifest: approvalRun.context.r3Context!.manifest,
+            original_summary: null,
+            context: approvalRun.context.r3Context!,
+            tool_refs: [readReserved.invocation_id, reserved.invocation_id],
+            next_call_no: 3,
+            usage: { iterations: 0, tokens: 0 },
+            waiting: { invocation_id: reserved.invocation_id, approval_id: approvalId },
+            native_state: {
+              protected_messages: [],
+              history_index: 0,
+              units,
+              hard_denied: '',
+              closing_goal: false,
+              pending_model: null,
+            },
+          }),
+        );
+        await approvalSession.operations.suspend({
+          checkpoint_ref: snapshot.checkpoint_ref,
+          invocation_id: reserved.invocation_id,
           approval_id: approvalId,
-          status: 'rejected',
-          task_id: null,
-          successor_id: null,
         });
+        await rejectDocumentApproval(
+          { pool: database.pool },
+          approvalRun.actor.userId,
+          approvalId,
+          {
+            idempotency_key: randomUUID(),
+          },
+        );
+        await expect(
+          resumeConversationRun(
+            deps,
+            approvalRun.actor.userId,
+            approvalRun.conversationId,
+            approvalRun.runId,
+            randomUUID(),
+            { checkpoint_id: snapshot.checkpoint_ref, idempotency_key: randomUUID() },
+          ),
+        ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+        const events = await listRunEvents(
+          database.pool,
+          approvalRun.actor.userId,
+          approvalRun.runId,
+        );
+        expect(events.every((event) => !event.type.startsWith('harness_routing_'))).toBe(true);
       } finally {
-        await resumedSession.close();
+        await approvalSession.close();
       }
-      const events = await listRunEvents(
-        database.pool,
-        approvalRun.actor.userId,
-        approvalRun.runId,
-      );
-      expect(events.every((event) => !event.type.startsWith('harness_routing_'))).toBe(true);
     } finally {
-      await approvalSession.close();
+      await configureWorkspaceRegistry([]);
+      await rm(workspaceRoot, { recursive: true, force: true });
     }
   }, 30_000);
 });

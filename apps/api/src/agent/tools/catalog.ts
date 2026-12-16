@@ -1,7 +1,7 @@
 // Public model-facing tool descriptors. Runtime input validators stay private
 // to the gateway in schemas.ts; shared tool IDs and enums belong to contracts.ts.
 import { WebResearchPurposeSchema } from '@along/contracts';
-import { DELEGATION_TOOL_IDS, TASK_STATES } from './contracts.js';
+import { canPaginateTaskList, TASK_STATES } from './contracts.js';
 
 const workspaceParameters = (
   properties: Record<string, unknown>,
@@ -36,62 +36,18 @@ const workspaceReplacement = workspaceParameters(
   },
   ['read_invocation_id', 'change'],
 );
-export const WORKSPACE_TOOL_DEFINITIONS = [
-  {
-    name: 'workspace_list',
-    description:
-      '仅列出已授权的真实直接子项，不是目录完整清单；未列出不代表文件不存在。根目录 path 使用空串。',
-    risk: 'low' as const,
-    parameters: workspaceParameters({ path: workspacePath }, ['path']),
-  },
-  {
-    name: 'workspace_grep',
-    description: '在授权文本内进行区分大小写的逐行字面量搜索；检查逐文件失败。',
-    risk: 'low' as const,
-    parameters: workspaceParameters(
-      { path: workspacePath, literal: { type: 'string', minLength: 1 } },
-      ['path', 'literal'],
-    ),
-  },
-  {
-    name: 'workspace_read',
-    description: '读取授权文件的精确全文和版本。修改必须引用此调用；保存后用新调用回读。',
-    risk: 'low' as const,
-    parameters: workspaceParameters({ path: workspacePath }, ['path']),
-  },
-  {
-    name: 'workspace_propose_replace',
-    description:
-      '引用本 Run 接受的全文读取结果，提议恰好一次的精确字面量替换；须给出覆盖本次修改要求的完整目标并等待用户批准，不代表已写入。literal_not_found 表示参数与原文不同，应核对字符和换行后修正，不得把半成品冒充完整提议。',
-    risk: 'medium' as const,
-    parameters: workspaceParameters(
-      {
-        read_invocation_id: { type: 'string', format: 'uuid' },
-        old_text: {
-          type: 'string',
-          minLength: 1,
-          description:
-            '逐字符复制该次全文中的原片段，包括真实换行。实际 CRLF 在 JSON 字符串中写成 \\r\\n；不能错写成 LF，也不能双重转义成文字 \\\\r\\\\n。',
-        },
-        new_text: {
-          type: 'string',
-          description:
-            '一次完成该片段中的全部所需修改，原样保留其余字符、BOM 和换行；使用与 old_text 相同的 JSON 字符串转义规则。',
-        },
-      },
-      ['read_invocation_id', 'old_text', 'new_text'],
-    ),
-  },
-  {
-    name: 'workspace_apply_replace',
-    description:
-      '执行本 Run 已批准的冻结替换；冲突未写入，未知不得重试；成功后仍须新调用全文回读。',
-    risk: 'high' as const,
-    parameters: workspaceParameters({ approval_id: { type: 'string', format: 'uuid' } }, [
-      'approval_id',
-    ]),
-  },
-];
+const LIST_TASKS_BASE_DESCRIPTION =
+  '读取当前用户提醒任务；默认只列活动任务，不是全量历史。saved/pending_schedule表示确认后等待后台调度，无需重复确认或手动排期；cancel_pending表示取消已提交、禁止后续新触发请求，等撤销回执不需重新取消，但不代表能撤回已发出通知。scheduled/cancelled只按实际回执状态报告。';
+
+export const RESTRICTED_LIST_TASKS_TOOL_DEFINITION = {
+  name: 'list_tasks',
+  description: LIST_TASKS_BASE_DESCRIPTION,
+  risk: 'low' as const,
+  parameters: workspaceParameters({
+    state: { type: ['string', 'null'], enum: [...TASK_STATES, null] },
+    limit: { type: 'integer', minimum: 1, maximum: 50 },
+  }),
+};
 
 export const R3_MEMORY_TOOL_DEFINITIONS = [
   {
@@ -140,39 +96,15 @@ export const R3_MEMORY_SOURCE_TOOL_DEFINITION = {
   ),
 };
 
-export const HARNESS_TOOL_DEFINITIONS = [
+export const DELEGATION_TOOL_DEFINITIONS = [
   {
-    name: 'propose_task',
-    description:
-      '提出提醒批准；raw_time_text必须逐字引用本轮用户原话（可信澄清时引用原提醒），不得补猜日期、时刻或换算中文钟数/相对日期。缺字段先澄清。只有用户审阅冻结预览并点击确认按钮后才能创建任务，对话内可确认并继续原运行。',
-    risk: 'medium' as const,
-    parameters: workspaceParameters(
-      {
-        raw_time_text: workspacePath,
-        timezone_hint: { type: ['string', 'null'] },
-        note: workspacePath,
-        occurrence: { const: 'once' },
-      },
-      ['raw_time_text', 'note', 'occurrence'],
-    ),
-  },
-  {
-    name: 'request_cancel_task',
-    description: '提出已有任务的取消批准，不直接取消。',
-    risk: 'medium' as const,
-    parameters: workspaceParameters(
-      { task_id: { type: 'string', format: 'uuid' }, reason_text: { type: ['string', 'null'] } },
-      ['task_id'],
-    ),
-  },
-  {
-    name: 'list_tasks',
-    description:
-      '读取当前用户提醒任务；默认只列活动任务，不是全量历史。saved/pending_schedule表示确认后等待后台调度，无需重复确认或手动排期；cancel_pending表示取消已提交、禁止后续新触发请求，等撤销回执不需重新取消，但不代表能撤回已发出通知。scheduled/cancelled只按实际回执状态报告。',
-    risk: 'low' as const,
+    ...RESTRICTED_LIST_TASKS_TOOL_DEFINITION,
+    description: `${LIST_TASKS_BASE_DESCRIPTION} 按 next_cursor 继续读取全部所需页；仅在用户明确限定未来提醒时传 future_only=true，按本轮可信接纳时间筛选。取消全部只覆盖实际读取的范围。`,
     parameters: workspaceParameters({
       state: { type: ['string', 'null'], enum: [...TASK_STATES, null] },
       limit: { type: 'integer', minimum: 1, maximum: 50 },
+      after_task_id: { type: 'string', format: 'uuid' },
+      future_only: { type: 'boolean' },
     }),
   },
   {
@@ -197,7 +129,6 @@ export const HARNESS_TOOL_DEFINITIONS = [
     risk: 'low' as const,
     parameters: workspaceParameters({}),
   },
-  ...WORKSPACE_TOOL_DEFINITIONS,
   {
     name: 'read_run_observation',
     description:
@@ -213,35 +144,40 @@ export const HARNESS_TOOL_DEFINITIONS = [
       ['source_invocation_id', 'field', 'offset', 'limit'],
     ),
   },
-];
-
-// A separate profile: the legacy catalog and its approval semantics stay intact.
-export const DELEGATION_TOOL_DEFINITIONS = [
-  ...HARNESS_TOOL_DEFINITIONS.filter((tool) =>
-    DELEGATION_TOOL_IDS.some((id) => id === tool.name),
-  ).map((tool) =>
-    tool.name === 'list_tasks'
-      ? {
-          ...tool,
-          description: `${tool.description} 按 next_cursor 继续读取全部所需页；仅在用户明确限定未来提醒时传 future_only=true，按本轮可信接纳时间筛选。取消全部只覆盖实际读取的范围。`,
-          parameters: workspaceParameters({
-            state: { type: ['string', 'null'], enum: [...TASK_STATES, null] },
-            limit: { type: 'integer', minimum: 1, maximum: 50 },
-            after_task_id: { type: 'string', format: 'uuid' },
-            future_only: { type: 'boolean' },
-          }),
-        }
-      : tool,
-  ),
-  ...WORKSPACE_TOOL_DEFINITIONS.slice(0, 3).map((tool) => ({
-    ...tool,
-    description: `${tool.description} workspace_id 必须来自本 Run 冻结的资料集合。`,
-    parameters: {
-      ...tool.parameters,
-      properties: { ...(tool.parameters.properties as object), workspace_id: { type: 'string' } },
-      required: [...(tool.parameters.required as string[]), 'workspace_id'],
-    },
-  })),
+  {
+    name: 'workspace_list',
+    description:
+      '仅列出已授权的真实直接子项，不是目录完整清单；未列出不代表文件不存在。根目录 path 使用空串。 workspace_id 必须来自本 Run 冻结的资料集合。',
+    risk: 'low' as const,
+    parameters: workspaceParameters({ path: workspacePath, workspace_id: { type: 'string' } }, [
+      'path',
+      'workspace_id',
+    ]),
+  },
+  {
+    name: 'workspace_grep',
+    description:
+      '在授权文本内进行区分大小写的逐行字面量搜索；检查逐文件失败。 workspace_id 必须来自本 Run 冻结的资料集合。',
+    risk: 'low' as const,
+    parameters: workspaceParameters(
+      {
+        path: workspacePath,
+        literal: { type: 'string', minLength: 1 },
+        workspace_id: { type: 'string' },
+      },
+      ['path', 'literal', 'workspace_id'],
+    ),
+  },
+  {
+    name: 'workspace_read',
+    description:
+      '读取授权文件的精确全文和版本。修改必须引用此调用；保存后用新调用回读。 workspace_id 必须来自本 Run 冻结的资料集合。',
+    risk: 'low' as const,
+    parameters: workspaceParameters({ path: workspacePath, workspace_id: { type: 'string' } }, [
+      'path',
+      'workspace_id',
+    ]),
+  },
   {
     name: 'workspace_create',
     description:
@@ -271,7 +207,15 @@ export const DELEGATION_TOOL_DEFINITIONS = [
     risk: 'medium' as const,
     parameters: workspaceReplacement,
   },
-  WORKSPACE_TOOL_DEFINITIONS[4]!,
+  {
+    name: 'workspace_apply_replace',
+    description:
+      '执行本 Run 已批准的冻结替换；冲突未写入，未知不得重试；成功后仍须新调用全文回读。',
+    risk: 'high' as const,
+    parameters: workspaceParameters({ approval_id: { type: 'string', format: 'uuid' } }, [
+      'approval_id',
+    ]),
+  },
   {
     name: 'get_task',
     description: '读取当前用户提醒的完整内容以定位目标。',
@@ -478,3 +422,23 @@ export const DELEGATION_TOOL_DEFINITIONS = [
     },
   },
 ];
+
+/** Select active model-facing tool descriptors matching the Run allowlist and capabilities. */
+export function selectDelegationToolDefinitions(
+  allowlist: readonly string[],
+  extraTools: ReadonlyArray<(typeof DELEGATION_TOOL_DEFINITIONS)[number]>,
+) {
+  const paginatedTasks = canPaginateTaskList(allowlist);
+  const selected: Array<(typeof DELEGATION_TOOL_DEFINITIONS)[number]> = [];
+  for (const catalog of [DELEGATION_TOOL_DEFINITIONS, extraTools]) {
+    for (const tool of catalog) {
+      if (!allowlist.includes(tool.name)) continue;
+      selected.push(
+        tool.name === 'list_tasks' && !paginatedTasks
+          ? RESTRICTED_LIST_TASKS_TOOL_DEFINITION
+          : tool,
+      );
+    }
+  }
+  return selected;
+}

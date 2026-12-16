@@ -6,7 +6,9 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { HARNESS_R3_PROTOCOL_VERSION, DocumentApprovalReceiptSchema } from '@along/contracts';
+import { HARNESS_CONTEXT_PROTOCOL_VERSION, DocumentApprovalReceiptSchema } from '@along/contracts';
+import { withTransaction } from '../../src/db/transaction.js';
+import { readRunContextSource } from '../../src/agent/tools/invocations/context-query.js';
 import { rejectDocumentApproval } from '../../src/agent/run/approvals/document-decision.js';
 import { resumeConversationRun } from '../../src/agent/run/run-actions.js';
 import { createHarnessSession } from '../../src/agent/runtime/session.js';
@@ -91,8 +93,13 @@ maybe('delegated document rejection', () => {
       async () => true,
       new AbortController().signal,
     );
-    if (session.start.protocol !== HARNESS_R3_PROTOCOL_VERSION)
-      throw new Error('v7 harness protocol expected');
+    if (session.start.protocol !== HARNESS_CONTEXT_PROTOCOL_VERSION)
+      throw new Error('v8 harness protocol expected');
+    const r3Context =
+      session.start.r3_context && 'manifest' in session.start.r3_context
+        ? session.start.r3_context
+        : null;
+    if (!r3Context) throw new Error('v8 r3_context expected');
     const probe = async () => {
       expect(await session.operations.pauseProbe({})).toEqual({ pending: false });
     };
@@ -148,14 +155,33 @@ maybe('delegated document rejection', () => {
       })
       .parse(invoked);
     const receipt = outcome.result.approval;
+    const readObs = async (invocationId: string) => {
+      const obs = await withTransaction(pool, (client) =>
+        readRunContextSource(client, context, invocationId, 'full'),
+      );
+      return { entries: [], observation: obs, seen: true, projected: false };
+    };
+    const units = await Promise.all([readObs(read.invocation_id), readObs(proposed.invocation_id)]);
     const checkpoint = z.object({ checkpoint_ref: z.string().uuid() }).parse(
       await session.operations.writeSnapshot({
-        version: 2,
-        message_refs: [context.userMessageId],
+        version: 4,
+        original_manifest: r3Context.manifest,
+        original_summary: r3Context.summary
+          ? { id: r3Context.summary.id, revision: r3Context.summary.revision }
+          : null,
+        context: r3Context,
         tool_refs: [read.invocation_id, proposed.invocation_id],
         next_call_no: 3,
-        usage: { iterations: 2, tokens: null },
+        usage: { iterations: 0, tokens: 0 },
         waiting: { invocation_id: proposed.invocation_id, approval_id: receipt.approval_id },
+        native_state: {
+          protected_messages: [],
+          history_index: 0,
+          units,
+          hard_denied: '',
+          closing_goal: false,
+          pending_model: null,
+        },
       }),
     );
     const suspendInput = {

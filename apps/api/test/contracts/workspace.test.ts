@@ -8,11 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import {
-  DocumentApprovalActionResultSchema,
-  DocumentApprovalDetailSchema,
   DocumentApprovalReceiptSchema,
-  EnvelopeSchema,
-  HarnessApprovalDecisionSchema,
   HarnessModelMessageSchema,
   workspaceResultSchema,
 } from '@along/contracts';
@@ -25,11 +21,10 @@ import {
   createHarnessConsumer,
   jsonBody,
   listen,
-  pending,
   started,
   sendModelSse,
 } from '../helpers/harness-consumer.js';
-import type { ConsumerMode, HarnessActor, HarnessConsumer } from '../helpers/harness-consumer.js';
+import type { ConsumerMode, HarnessConsumer } from '../helpers/harness-consumer.js';
 
 type ModelMessage = z.infer<typeof HarnessModelMessageSchema>;
 type Proposal = {
@@ -148,91 +143,6 @@ function tool(name: string, args: Record<string, unknown>): HarnessModelReply {
         },
       ],
     },
-    usage: { total_tokens: 5 },
-  };
-}
-
-function modelReply(messages: ModelMessage[], scenario: Scenario): HarnessModelReply {
-  const data = values(messages);
-  const accepted = observations(data);
-  if (!latest(accepted, (value) => value.result.kind === 'list')) {
-    return tool('workspace_list', { path: '' });
-  }
-  const search = latest(accepted, (value) => value.result.kind === 'search');
-  if (!search || search.result.kind !== 'search') {
-    return tool('workspace_grep', { path: 'sources', literal: 'Decision' });
-  }
-  const sourcePath = search.result.matches[0]?.path;
-  if (!sourcePath) throw new Error('real MCP search did not expose the authorized source');
-  const source = latest(
-    accepted,
-    (value) => value.result.kind === 'read' && value.result.path === sourcePath,
-  );
-  if (!source || source.result.kind !== 'read') {
-    return tool('workspace_read', { path: sourcePath });
-  }
-  const target = latest(
-    accepted,
-    (value) => value.result.kind === 'read' && value.result.path === 'brief.md',
-  );
-  if (!target || target.result.kind !== 'read') {
-    return tool('workspace_read', { path: 'brief.md' });
-  }
-  const replacement = `Summary: ${source.result.content.trim()}`;
-  const proposal = latest(accepted, (value) => value.result.kind === 'document_approval');
-  if (!proposal || proposal.result.kind !== 'document_approval') {
-    return tool('workspace_propose_replace', {
-      read_invocation_id: target.invocationId,
-      old_text: 'PENDING',
-      new_text: replacement,
-    });
-  }
-  const approval = proposal.result.approval;
-  const decision = latest(data, (value) => {
-    const parsed = HarnessApprovalDecisionSchema.safeParse(value);
-    return (
-      parsed.success &&
-      parsed.data.kind === 'document' &&
-      parsed.data.approval_id === approval.approval_id
-    );
-  });
-  if (!decision) throw new Error('native omitted the trusted document authorization decision');
-  const authorized = HarnessApprovalDecisionSchema.parse(decision);
-  if (authorized.kind !== 'document' || authorized.status !== 'approved') {
-    throw new Error('fixture did not receive approved document authorization');
-  }
-  const apply = latest(
-    accepted,
-    (value) =>
-      (value.result.kind === 'applied' || value.result.kind === 'conflict') &&
-      value.result.approval_id === approval.approval_id,
-  );
-  if (!apply) return tool('workspace_apply_replace', { approval_id: approval.approval_id });
-  if (apply.result.kind === 'conflict') {
-    if (target.index < apply.index) return tool('workspace_read', { path: 'brief.md' });
-    return tool('workspace_propose_replace', {
-      read_invocation_id: target.invocationId,
-      old_text: 'PENDING',
-      new_text: replacement,
-    });
-  }
-  if (apply.result.kind !== 'applied') throw new Error('unexpected apply observation');
-  if (scenario.omitReadBack) {
-    return {
-      message: { content: 'Finished.', tool_calls: [] },
-      usage: { total_tokens: 5 },
-    };
-  }
-  if (target.index < apply.index) return tool('workspace_read', { path: 'brief.md' });
-  if (
-    target.result.version !== apply.result.version ||
-    !target.result.content.includes(replacement)
-  ) {
-    throw new Error('independent real MCP read did not verify the applied file');
-  }
-  if (source.result.content !== scenario.source) throw new Error('MCP returned stale source bytes');
-  return {
-    message: { content: `Read back ${target.result.version}`, tool_calls: [] },
     usage: { total_tokens: 5 },
   };
 }
@@ -396,12 +306,7 @@ beforeAll(async () => {
       scenario.offeredTools ??= [];
       scenario.offeredTools.push((body.tools ?? []).map((entry) => entry.function.name));
       if (body.parallel_tool_calls === false) {
-        sendModelSse(
-          res,
-          scenario.delegated
-            ? await delegatedReply(body.messages, scenario)
-            : modelReply(body.messages, scenario),
-        );
+        sendModelSse(res, await delegatedReply(body.messages, scenario));
       } else {
         // This provider defaults to parallel proposals, as the real file task
         // endpoint did. Native must negotiate sequential calls, not discard one.
@@ -486,42 +391,13 @@ async function setup(mode: ConsumerMode, conflict: boolean) {
   const body = {
     conversation_id: await actor.createConversation(),
     execution: 'harness',
-    workspace_id: scenario.workspaceId,
-    raw_text: `workspaceCase:${scenario.id} Read project evidence and replace the PENDING section in brief.md; ask approval before saving and independently read it back.`,
+    authorization_revision: 'delegation/1',
+    raw_text: `workspaceCase:${scenario.id} Find the decision and update the existing brief, preserving other bytes; independently read it back.`,
     idempotency_key: randomUUID(),
   };
   return { actor, scenario, body };
 }
 
-async function data(response: Response): Promise<unknown> {
-  const envelope = EnvelopeSchema.parse(await response.json());
-  if (!response.ok || envelope.error || envelope.code !== 0) {
-    throw new Error(
-      `document HTTP ${response.status}:${envelope.error?.code ?? 'invalid_envelope'}`,
-    );
-  }
-  return envelope.data;
-}
-async function detail(actor: HarnessActor, id: string) {
-  return DocumentApprovalDetailSchema.parse(
-    await data(await fixture.request(actor, `/api/v1/document-approvals/${id}`)),
-  );
-}
-async function confirm(actor: HarnessActor, id: string) {
-  const frozen = await detail(actor, id);
-  const body = {
-    presentation_hash: frozen.presentation_hash,
-    seen_content: frozen.preview.body,
-    idempotency_key: randomUUID(),
-  };
-  const result = DocumentApprovalActionResultSchema.parse(
-    await data(
-      await fixture.request(actor, `/api/v1/document-approvals/${id}/actions/confirm`, body),
-    ),
-  );
-  expect(result).toMatchObject({ approval_id: id, status: 'approved', duplicate: false });
-  return frozen;
-}
 async function documentFacts(ownerId: string) {
   const facts = await fixture.facts(ownerId);
   for (const table of ['document_approvals', 'document_approval_decisions']) {
@@ -535,236 +411,10 @@ async function documentFacts(ownerId: string) {
   return facts;
 }
 
-async function savesDocument(mode: ConsumerMode, conflict: boolean) {
-  const { actor, scenario, body } = await setup(mode, conflict);
-  const initial = await (await actor.message(body)).events;
-  expect(
-    initial.filter((event) => event.type === 'thread.failed' || event.type === 'thread.completed'),
-  ).toEqual([]);
-  const run = started(initial);
-  const approvalId = pending(initial);
-  const waiting = await actor.view(run.conversation_id, run.run_id);
-  expect(waiting).toMatchObject({
-    status: 'suspended_approval',
-    attempt_no: 1,
-    can_resume: false,
-    workspace: { workspace_id: scenario.workspaceId },
-  });
-  expect(waiting.waiting).toMatchObject({ approval_id: approvalId, approval_kind: 'document' });
-  const preview = await confirm(actor, approvalId);
-  expect(preview.exact_new_content).toBe(
-    scenario.initial.replace('PENDING', `Summary: ${scenario.source.trim()}`),
-  );
-  expect(await readFile(join(scenario.root, 'brief.md'), 'utf8')).toBe(scenario.initial);
-  expect((await detail(actor, approvalId)).effect.status).toBe('not_started');
-  if (!waiting.waiting) throw new Error('missing document checkpoint');
-  let expected = scenario.initial;
-  if (conflict) {
-    expected = `External header\r\n${expected}`;
-    await writeFile(join(scenario.root, 'brief.md'), expected);
-  }
-  let events = await (
-    await actor.resume(run.conversation_id, run.run_id, {
-      checkpoint_id: waiting.waiting.checkpoint_id,
-      idempotency_key: randomUUID(),
-    })
-  ).events;
-  let leafApproval = approvalId;
-  if (conflict) {
-    const successor = pending(events);
-    expect(successor).not.toBe(approvalId);
-    const original = await detail(actor, approvalId);
-    expect(original.effect).toMatchObject({ status: 'conflict', successor_approval_id: successor });
-    const next = await detail(actor, successor);
-    expect(next.replaces_approval_id).toBe(approvalId);
-    expect(next.exact_new_content).toBe(
-      expected.replace('PENDING', `Summary: ${scenario.source.trim()}`),
-    );
-    expect(await readFile(join(scenario.root, 'brief.md'), 'utf8')).toBe(expected);
-    await confirm(actor, successor);
-    const nextWaiting = await actor.view(run.conversation_id, run.run_id);
-    if (!nextWaiting.waiting) throw new Error('missing successor checkpoint');
-    expect(nextWaiting).toMatchObject({
-      run_id: run.run_id,
-      attempt_no: 2,
-      status: 'suspended_approval',
-    });
-    events = await (
-      await actor.resume(run.conversation_id, run.run_id, {
-        checkpoint_id: nextWaiting.waiting.checkpoint_id,
-        idempotency_key: randomUUID(),
-      })
-    ).events;
-    leafApproval = successor;
-  }
-  expected = expected.replace('PENDING', `Summary: ${scenario.source.trim()}`);
-  expect(await readFile(join(scenario.root, 'brief.md'))).toEqual(Buffer.from(expected));
-  expect(await readFile(join(scenario.root, 'sources/deadline.md'), 'utf8')).toBe(scenario.source);
-  expect(events.some((event) => event.type === 'thread.failed')).toBe(false);
-  expect(events.filter((event) => event.type === 'thread.completed')).toHaveLength(1);
-  expect(await actor.view(run.conversation_id, run.run_id)).toMatchObject({
-    status: 'done',
-    attempt_no: conflict ? 3 : 2,
-    can_resume: false,
-  });
-  const verified = await detail(actor, leafApproval);
-  expect(verified.effect).toMatchObject({
-    status: 'verified',
-    apply_invocation_id: expect.any(String),
-    read_invocation_id: expect.any(String),
-  });
-  expect(verified.effect.read_invocation_id).not.toBe(verified.effect.apply_invocation_id);
-  expect(scenario.offeredTools?.every((names) => !names.includes('workspace_replace'))).toBe(true);
-  if (!conflict) expect(scenario.requests).toHaveLength(8);
-  const frozen = await documentFacts(actor.ownerId);
-  expect(frozen.tasks).toEqual([]);
-  expect(frozen.outbox).toEqual([]);
-  const requestCount = scenario.requests.length;
-  await (
-    await actor.message(body)
-  ).events;
-  expect(await documentFacts(actor.ownerId)).toEqual(frozen);
-  expect(await readFile(join(scenario.root, 'brief.md'))).toEqual(Buffer.from(expected));
-  expect(scenario.requests.length).toBe(requestCount);
-}
-
-for (const mode of ['local', 'http'] as const) {
-  test(`D8.workspace.${mode}`, () => savesDocument(mode, false), 30_000);
-  test(`D8.workspace-conflict.${mode}`, () => savesDocument(mode, true), 30_000);
-}
-
-test('D8.workspace-no-reread.http', async () => {
-  const { actor, scenario, body } = await setup('http', false);
-  scenario.omitReadBack = true;
-  const initial = await (await actor.message(body)).events;
-  expect(
-    initial.filter((event) => event.type === 'thread.failed' || event.type === 'thread.completed'),
-  ).toEqual([]);
-  const run = started(initial);
-  const approvalId = pending(initial);
-  const preview = await confirm(actor, approvalId);
-  const waiting = await actor.view(run.conversation_id, run.run_id);
-  if (!waiting.waiting) throw new Error('missing document checkpoint');
-  const events = await (
-    await actor.resume(run.conversation_id, run.run_id, {
-      checkpoint_id: waiting.waiting.checkpoint_id,
-      idempotency_key: randomUUID(),
-    })
-  ).events;
-  expect(events.filter((event) => event.type === 'thread.failed')).toHaveLength(1);
-  expect(events.filter((event) => event.type === 'thread.completed')).toHaveLength(0);
-  expect(await actor.view(run.conversation_id, run.run_id)).toMatchObject({
-    status: 'failed',
-    can_resume: false,
-  });
-  expect(await readFile(join(scenario.root, 'brief.md'))).toEqual(
-    Buffer.from(preview.exact_new_content),
-  );
-  expect(await readFile(join(scenario.root, 'sources/deadline.md'), 'utf8')).toBe(scenario.source);
-  const applied = await detail(actor, approvalId);
-  expect(applied.effect.status).toBe('applied');
-  expect(typeof applied.effect.apply_invocation_id).toBe('string');
-  expect(applied.effect.read_invocation_id).toBeNull();
-  const accepted = observations(values(scenario.requests.at(-1) ?? []));
-  const writes = accepted.filter((value) => value.result.kind === 'applied');
-  expect(writes).toHaveLength(1);
-  expect(applied.effect.apply_invocation_id).toBe(writes[0]!.invocationId);
-  expect(
-    accepted.filter(
-      (value) =>
-        value.index > writes[0]!.index &&
-        value.result.kind === 'read' &&
-        value.result.path === 'brief.md',
-    ),
-  ).toHaveLength(0);
-  const rows = (
-    await fixture.database.pool.query(
-      `SELECT state FROM tool_invocations WHERE owner_id=$1 AND tool_id='workspace_apply_replace'`,
-      [actor.ownerId],
-    )
-  ).rows;
-  expect(rows).toEqual([{ state: 'completed' }]);
-}, 30_000);
-
-test('D8.workspace-unknown.http', async () => {
-  const { actor, scenario, body } = await setup('http', false);
-  const initial = await (await actor.message(body)).events;
-  expect(
-    initial.filter((event) => event.type === 'thread.failed' || event.type === 'thread.completed'),
-  ).toEqual([]);
-  const run = started(initial);
-  const approvalId = pending(initial);
-  await confirm(actor, approvalId);
-  const waiting = await actor.view(run.conversation_id, run.run_id);
-  if (!waiting.waiting) throw new Error('missing document checkpoint');
-  const name = `r1_unknown_${randomUUID().replaceAll('-', '')}`;
-  await fixture.database.pool
-    .query(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$
-    BEGIN
-      IF NEW.owner_id='${actor.ownerId}'::uuid AND NEW.tool_id='workspace_apply_replace' AND NEW.state='completed' THEN
-        RAISE EXCEPTION 'fixture_reject_acceptance';
-      END IF;
-      RETURN NEW;
-    END; $$;
-    CREATE TRIGGER ${name} BEFORE UPDATE ON tool_invocations FOR EACH ROW EXECUTE FUNCTION ${name}()`);
-  try {
-    const events = await (
-      await actor.resume(run.conversation_id, run.run_id, {
-        checkpoint_id: waiting.waiting.checkpoint_id,
-        idempotency_key: randomUUID(),
-      })
-    ).events;
-    expect(events.find((event) => event.type === 'thread.failed')).toMatchObject({
-      payload: { error: { code: 'TOOL_EFFECT_UNKNOWN' } },
-    });
-    expect(events.some((event) => event.type === 'thread.completed')).toBe(false);
-    expect(await actor.view(run.conversation_id, run.run_id)).toMatchObject({
-      status: 'failed',
-      can_resume: false,
-    });
-    const expected = Buffer.from(
-      scenario.initial.replace('PENDING', `Summary: ${scenario.source.trim()}`),
-    );
-    expect(await readFile(join(scenario.root, 'brief.md'))).toEqual(expected);
-    expect((await detail(actor, approvalId)).effect.status).toBe('unknown');
-    const rows = (
-      await fixture.database.pool.query(
-        `SELECT invocation_id,state,accepted_result FROM tool_invocations WHERE owner_id=$1 AND tool_id='workspace_apply_replace'`,
-        [actor.ownerId],
-      )
-    ).rows;
-    expect(rows).toEqual([
-      { invocation_id: expect.any(String), state: 'unknown', accepted_result: null },
-    ]);
-    const before = await documentFacts(actor.ownerId);
-    const count = scenario.requests.length;
-    await (
-      await actor.message(body)
-    ).events;
-    expect(await documentFacts(actor.ownerId)).toEqual(before);
-    expect(scenario.requests.length).toBe(count);
-    expect(await readFile(join(scenario.root, 'brief.md'))).toEqual(expected);
-  } finally {
-    await fixture.database.pool.query(
-      `DROP TRIGGER ${name} ON tool_invocations; DROP FUNCTION ${name}()`,
-    );
-  }
-}, 30_000);
-
 async function setupDelegated(mode: ConsumerMode) {
   const { actor, scenario, body } = await setup(mode, false);
   scenario.delegated = true;
-  return {
-    actor,
-    scenario,
-    body: {
-      conversation_id: body.conversation_id,
-      execution: 'harness',
-      authorization_revision: 'delegation/1',
-      raw_text: `workspaceCase:${scenario.id} Find the decision and update the existing brief, preserving other bytes; independently read it back.`,
-      idempotency_key: randomUUID(),
-    },
-  };
+  return { actor, scenario, body };
 }
 
 for (const mode of ['local', 'http'] as const) {

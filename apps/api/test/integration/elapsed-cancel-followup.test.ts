@@ -3,9 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { confirmApproval } from '../../src/features/approvals/reminder/confirm.js';
 import { getApprovalDetail } from '../../src/features/approvals/reminder/service.js';
-import { executeRun } from '../../src/agent/run/execute-turn.js';
-import { startConversationRun } from '../../src/agent/run/admit-message.js';
-import type { ThreadEvent } from '@along/stream-protocol';
+import { createCancelTaskApproval } from '../../src/features/approvals/public.js';
+import { withTransaction } from '../../src/db/transaction.js';
 import { getTaskDetail } from '../../src/features/tasks/read/queries.js';
 import { runCancelPhase } from '../../src/features/tasks/scheduler/cancel-phase.js';
 import { runSchedulePhase } from '../../src/features/tasks/scheduler/schedule.js';
@@ -37,7 +36,7 @@ maybe('elapsed UTC cancellation follow-up', () => {
     const runId = randomUUID();
     const attemptId = randomUUID();
     const text = '三分钟后提醒我核对报告';
-    const tools = ['create_reminder', 'request_cancel_task'];
+    const tools = ['create_reminder'];
     const anchor = (
       await db.pool.query<{ anchor: string }>(
         `SELECT to_char((clock_timestamp() + interval '1 minute') AT TIME ZONE 'UTC',
@@ -130,32 +129,24 @@ maybe('elapsed UTC cancellation follow-up', () => {
       await runSchedulePhase(db.pool);
       if ((await getTaskDetail({ pool: db.pool }, ownerId, taskId)).state === 'scheduled') break;
     }
-    expect((await getTaskDetail({ pool: db.pool }, ownerId, taskId)).state).toBe('scheduled');
-
-    const started = await startConversationRun(
-      { pool: db.pool, timeContext: loadTimeContext(undefined) },
-      ownerId,
-      randomUUID(),
-      {
-        conversation_id: await createFixtureConversation(db.pool, ownerId),
-        raw_text: `取消任务 ${taskId}`,
-      },
-      randomUUID(),
+    const detailBefore = await getTaskDetail({ pool: db.pool }, ownerId, taskId);
+    expect(detailBefore.state).toBe('scheduled');
+    const cancelApproval = await withTransaction(db.pool, (client) =>
+      createCancelTaskApproval(client, {
+        ownerId,
+        conversationId,
+        targetTaskId: taskId,
+        expectedStateVersion: detailBefore.state_version,
+        originalText: `取消任务 ${taskId}`,
+        wallTime: task.wall_time,
+        timezoneId: task.timezone_id,
+        fold: 0,
+        offsetSeconds: 0,
+        fireAtUtc: task.fire_at_utc.toISOString().replace(/\.\d{3}Z$/, 'Z'),
+        tzdbVersion: task.tzdb_version,
+      }),
     );
-    if (!started.context) throw new Error('expected business run');
-    const events: ThreadEvent[] = [];
-    await executeRun(
-      { pool: db.pool, timeContext: loadTimeContext(undefined) },
-      started.context,
-      async (event) => {
-        events.push(event);
-        return true;
-      },
-    );
-    const required = events.find((event) => event.type === 'approval_required');
-    if (!required || required.type !== 'approval_required')
-      throw new Error('cancel approval missing');
-    const approvalId = required.payload.approval_id;
+    const approvalId = cancelApproval.approvalId;
     const { detail } = await getApprovalDetail({ pool: db.pool }, ownerId, approvalId);
     const pending = (
       await db.pool.query(

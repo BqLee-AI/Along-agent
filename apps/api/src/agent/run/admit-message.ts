@@ -18,12 +18,10 @@ import {
   createAutoCompactPolicy,
   deleteExpiredIdempotency,
   findIdempotency,
-  freezeConversationTimezone,
   getConversation,
   insertIdempotency,
   insertMessage,
   insertMessagePageContext,
-  listHarnessMessageRefs,
   listRunEvents,
   requirePool,
   SendMessageBodySchema,
@@ -46,12 +44,8 @@ import {
 } from '../../features/office-connectors/public.js';
 import { freezeRunWechat } from '../../features/run-result-wechat/public.js';
 import { lockAdmittedSkill } from '../../features/skills/public.js';
-import { requireTimeContext, utcSecondIso } from '../../features/time/public.js';
-import {
-  getWorkspaceGrant,
-  resolveWorkspaceGrants,
-  validateWorkspaceGrant,
-} from '../../features/workspaces/public.js';
+import { utcSecondIso } from '../../features/time/public.js';
+import { resolveWorkspaceGrants } from '../../features/workspaces/public.js';
 import { interactiveBrowserQualified } from '../../platform/browser-qualification.js';
 import {
   ApplicationError,
@@ -94,9 +88,6 @@ export {
   narrowExtensionAllowlist,
 };
 
-const BUSINESS_MAX_ITERATIONS = 10;
-const BUSINESS_MAX_TOKENS = 8000;
-
 // Runs before any SSE byte is written, so validation/idempotency failures can
 // still use the JSON envelope.
 export async function startConversationRun(
@@ -115,7 +106,6 @@ export async function startConversationRun(
   const parsed = SendMessageBodySchema.safeParse(body);
   if (!parsed.success) throw validationError('invalid message body');
   const input = parsed.data;
-  const execution = input.execution ?? 'business';
   const text = textOf(input);
   const requestContent = encodeChatMessage(text, input.files ?? []);
   const timezone = input.confirmed_timezone_id ?? input.confirmed_timezone ?? null;
@@ -126,12 +116,7 @@ export async function startConversationRun(
     ...(input.files ? { hasFiles: true } : {}),
     timezone,
     fold: input.fold_choice,
-    execution,
     ...(input.model_selection !== undefined ? { modelSelection: input.model_selection } : {}),
-    ...(input.authorization_revision
-      ? { authorizationRevision: input.authorization_revision }
-      : {}),
-    ...(input.workspace_id !== undefined ? { workspaceId: input.workspace_id } : {}),
     ...(input.workspace_ids !== undefined ? { workspaceIds: input.workspace_ids } : {}),
     ...(input.news_edition_id ? { newsEditionId: input.news_edition_id } : {}),
     ...(input.skill ? { skill: input.skill } : {}),
@@ -153,8 +138,7 @@ export async function startConversationRun(
   if (await deps.proactiveService?.isMatterConversation(ownerId, input.conversation_id))
     throw stateConflict('请在此事项会话中提交反馈。');
   const candidateRunId = randomUUID();
-  const serverOwnedEligible =
-    execution === 'harness' && input.authorization_revision === 'delegation/1' && !!deps.runDriver;
+  const serverOwnedEligible = !!deps.runDriver;
   let ownership: RunOwnership | undefined;
   if (serverOwnedEligible && !(await findIdempotency(pool, ownerId, key))) {
     try {
@@ -197,11 +181,11 @@ export async function startConversationRun(
       if (serverOwnedEligible && !ownership)
         throw stateConflict('server-owned execution capacity unavailable');
       if (ownership) await ownership.assert(client, candidateRunId);
-      if (execution === 'harness' && !deps.harness)
+      if (!deps.harness)
         throw new ApplicationError(503, 'HARNESS_UNAVAILABLE', '原生 Agent 暂不可用。');
       // Model selection and idle control admission share owner -> conversation
       // lock order; resolveSelection reuses this transaction-scoped lock.
-      if (execution === 'harness') await lockOwner(client, ownerId);
+      await lockOwner(client, ownerId);
       const bot = await lockPersonalBot(client, ownerId, conversation.bot_id);
       if (!bot) throw notFound('Bot not found');
       if (input.skill && !bot.config.skill_ids?.includes(input.skill.id))
@@ -210,22 +194,12 @@ export async function startConversationRun(
       const allowedWorkspaces = new Set(bot.config.workspace_ids);
       const allowedTools = new Set(bot.config.tool_ids);
       const requestedWorkspaces = input.workspace_ids ?? [];
-      if (
-        (input.workspace_id && !allowedWorkspaces.has(input.workspace_id)) ||
-        requestedWorkspaces.some((id) => !allowedWorkspaces.has(id))
-      )
+      if (requestedWorkspaces.some((id) => !allowedWorkspaces.has(id)))
         throw forbidden('workspace outside Bot scope');
-      const workspaceGrant =
-        input.workspace_id !== undefined ? getWorkspaceGrant(ownerId, input.workspace_id) : null;
-      const workspaceSummary = workspaceGrant
-        ? validateWorkspaceGrant(ownerId, workspaceGrant)
-        : null;
-      const delegation = input.authorization_revision === 'delegation/1';
       // Extension-originated runs never implicitly inherit or freeze Bot workspace grants.
-      let workspaceSet =
-        delegation && !fromExtension
-          ? resolveWorkspaceGrants(ownerId, input.workspace_ids)
-          : { grants: [], summaries: [] };
+      let workspaceSet = !fromExtension
+        ? resolveWorkspaceGrants(ownerId, input.workspace_ids)
+        : { grants: [], summaries: [] };
       workspaceSet = {
         grants: workspaceSet.grants.filter((grant) => allowedWorkspaces.has(grant.workspace_id)),
         summaries: workspaceSet.summaries.filter((item) =>
@@ -233,9 +207,6 @@ export async function startConversationRun(
         ),
       };
       let allowlist: readonly string[] = buildInitialAllowlist({
-        execution,
-        workspaceGrant,
-        delegation,
         workspaceSet,
         allowedTools,
       });
@@ -251,7 +222,7 @@ export async function startConversationRun(
       if (locked.rows[0]?.status !== 'open') throw stateConflict('conversation closed');
       let content = requestContent;
       if (input.news_edition_id) {
-        if (execution !== 'harness' || !delegation || input.files || input.clarification_of_run_id)
+        if (input.files || input.clarification_of_run_id)
           throw validationError('news edition requires a new standalone Agent conversation');
         const existingMessages = await client.query(
           'SELECT 1 FROM messages WHERE conversation_id=$1 LIMIT 1',
@@ -277,12 +248,7 @@ export async function startConversationRun(
          WHERE id=$1 AND anchor_received_at_utc IS NULL`,
         [conversation.id, receivedAtUtc, text.slice(0, 40)],
       );
-      const blocking = await findBlockingRun(
-        client,
-        ownerId,
-        conversation.id,
-        delegation ? 'delegated' : 'legacy-chat',
-      );
+      const blocking = await findBlockingRun(client, ownerId, conversation.id, 'delegated');
       if (blocking) throw stateConflict(`conversation has a ${blocking} Run`);
       // A reused idempotency key gets a new durable source identity after expiry.
       const sourceKey = JSON.stringify([key, candidateRunId]);
@@ -294,14 +260,8 @@ export async function startConversationRun(
         payloadHash,
       );
 
-      const preferences = delegation ? await readUserPreferences(client, ownerId) : null;
-      let confirmedTimezone = delegation
-        ? (timezone ?? preferences?.timezone_id ?? null)
-        : (timezone ?? conversation.confirmed_timezone_id);
-      if (!delegation && !conversation.confirmed_timezone_id && timezone) {
-        await freezeConversationTimezone(client, conversation.id, timezone);
-        confirmedTimezone = timezone;
-      }
+      const preferences = await readUserPreferences(client, ownerId);
+      let confirmedTimezone = timezone ?? preferences?.timezone_id ?? null;
 
       const userMessageId = await insertMessage(client, {
         ownerId,
@@ -328,8 +288,6 @@ export async function startConversationRun(
         receivedAtUtc,
         confirmedTimezone,
         input,
-        execution,
-        delegation,
         fromExtension,
         allowedWorkspaces,
         workspaceSet,
@@ -339,20 +297,14 @@ export async function startConversationRun(
       const { targetContinuation, reminderDate } = continuation;
       workspaceSet = continuation.workspaceSet;
       allowlist = appendDelegationAndMemoryTools(continuation.allowlist, {
-        execution,
-        delegation,
         allowedTools,
       });
 
       const suppliedFeishuUrl =
-        delegation && execution === 'harness' && !input.files && !input.page_context
-          ? suppliedFeishuDocxUrl(text)
-          : null;
+        !input.files && !input.page_context ? suppliedFeishuDocxUrl(text) : null;
       // Only an actual new user utterance can become learning evidence. Structured
       // inputs may contain private attachments or material supplied by the application.
       if (
-        delegation &&
-        execution === 'harness' &&
         !suppliedFeishuUrl &&
         !input.files &&
         !input.page_context &&
@@ -396,7 +348,6 @@ export async function startConversationRun(
         });
       }
       if (
-        delegation &&
         input.clarification_of_run_id &&
         !targetContinuation &&
         reminderDate.source.kind !== 'clarification'
@@ -404,40 +355,23 @@ export async function startConversationRun(
         throw validationError(
           '无法确认这条补充对应哪个未完成的问题。请说明要处理的目标及其与前一请求的关系。',
         );
-      // Resolve inherited reminders before the rules gate; a failure rolls back
-      // admission without consuming the source or reserving the retry key.
-      const reminderText = reminderDate.originalText ?? text;
-      if (
-        execution === 'business' &&
-        findReminderDirective(reminderText) >= 0 &&
-        !CANCEL_INTENT.test(reminderText)
-      )
-        requireTimeContext(deps.timeContext);
       confirmedTimezone = reminderDate.timezone ?? confirmedTimezone;
       const runId = candidateRunId;
       const attemptId = randomUUID();
-      const mode =
-        execution === 'harness'
-          ? 'chat'
-          : findReminderDirective(text) >= 0 || CANCEL_INTENT.test(text)
-            ? 'task'
-            : 'chat';
-      const maxIterations =
-        execution === 'harness' ? deps.harness!.maxIterations : BUSINESS_MAX_ITERATIONS;
-      const maxTokens = execution === 'harness' ? deps.harness!.maxTokens : BUSINESS_MAX_TOKENS;
-      const useR3Context = execution === 'harness' && !!ownership;
+      const maxIterations = deps.harness.maxIterations;
+      const maxTokens = deps.harness.maxTokens;
+      const serverOwned = !!ownership;
       const browserUse = input.browser_use;
       if (browserUse) {
         if (fromExtension)
           throw forbidden('interactive browser permission is not enabled for browser extension');
-        if (!useR3Context) throw unavailable();
+        if (!serverOwned) throw unavailable();
         if (!allowedTools.has('browser_use'))
           throw forbidden('interactive browser permission is not enabled for this Bot');
         if (!(await interactiveBrowserQualified())) throw unavailable();
       }
       const wechatTask =
-        useR3Context &&
-        delegation &&
+        serverOwned &&
         !browserUse &&
         !input.news_edition_id &&
         !input.card_ref &&
@@ -453,8 +387,7 @@ export async function startConversationRun(
       const browserAndSearch = resolveBrowserAndSearchAllowlist(allowlist, {
         text,
         input,
-        useR3Context,
-        delegation,
+        serverOwned,
         fromExtension,
         explicitReminderIntent,
         suppliedFeishuUrl,
@@ -477,86 +410,67 @@ export async function startConversationRun(
       } = browserAndSearch;
 
       const configuredModel = bot.config.model_selection;
-      const selected =
-        execution === 'harness'
-          ? await resolveSelection(client, ownerId, configuredModel ?? undefined)
-          : null;
-      const modelContextPolicy =
-        selected && deps.harness
-          ? policyForSelectedModel(deps.harness.contextPolicy, selected)
-          : undefined;
-      const compactCompletionCap = useR3Context
-        ? Math.min(
-            deps.harness!.compactCompletionCap ?? modelContextPolicy!.completion_cap,
-            selected?.max_output_tokens ?? Infinity,
-          )
-        : undefined;
+      const selected = await resolveSelection(client, ownerId, configuredModel ?? undefined);
+      const modelContextPolicy = policyForSelectedModel(deps.harness.contextPolicy, selected);
+      const compactCompletionCap = Math.min(
+        deps.harness.compactCompletionCap ?? modelContextPolicy.completion_cap,
+        selected.max_output_tokens ?? Infinity,
+      );
       if (
         input.model_selection &&
-        (input.model_selection.provider_id !== selected?.provider_id ||
-          input.model_selection.model_id !== selected?.model_id)
+        (input.model_selection.provider_id !== selected.provider_id ||
+          input.model_selection.model_id !== selected.model_id)
       )
         throw stateConflict('message model selection conflicts with Bot settings');
-      const autoCompactPolicy = useR3Context
-        ? deps.harness?.autoCompactPolicy
+      // Decouple R3 context freezing (enabled for all ordinary runs) from auto-compact
+      // execution eligibility (strictly gated on server-owned driver supervision so
+      // request-bound runs never enter an unrecoverable runtime paused state).
+      const autoCompactPolicy = serverOwned
+        ? deps.harness.autoCompactPolicy
           ? AutoCompactPolicySchema.parse(deps.harness.autoCompactPolicy)
-          : (createAutoCompactPolicy(
-              modelContextPolicy!,
-              deps.harness!.autoCompactPlanningTokens,
-            ) ?? undefined)
+          : (createAutoCompactPolicy(modelContextPolicy, deps.harness.autoCompactPlanningTokens) ??
+            undefined)
         : undefined;
-      const messageRefs =
-        execution === 'harness' && !useR3Context
-          ? await listHarnessMessageRefs(client, {
-              ownerId,
-              conversationId: conversation.id,
-              userMessageId,
-            })
-          : undefined;
-      const trustedExecutionContext = delegation
-        ? TrustedExecutionContextSchema.parse({
-            version: 1,
-            authorization_revision: 'delegation/1',
-            execution_lifecycle: ownership ? 'server-owned' : 'request-bound',
-            ...(execution === 'harness' &&
-            allowlist.includes('workspace_create') &&
-            allowlist.includes('workspace_read')
-              ? { create_resolution_revision: 'create-resolution/2' as const }
-              : {}),
-            input_message_id: userMessageId,
-            received_at_utc: receivedAtUtc,
-            request_anchor_utc: targetContinuation?.anchor ?? reminderDate.anchor,
-            continuation:
-              targetContinuation?.continuation ??
-              (reminderDate.source.kind === 'clarification'
-                ? {
-                    run_id: reminderDate.source.sourceRunId,
-                    invocation_id: reminderDate.source.sourceInvocationId ?? null,
-                  }
-                : null),
-            timezone: confirmedTimezone
-              ? {
-                  timezone_id: confirmedTimezone,
-                  source: timezone ? 'explicit' : 'preference',
-                  reference: timezone ? userMessageId : ownerId,
-                }
+      const trustedExecutionContext = TrustedExecutionContextSchema.parse({
+        version: 1,
+        authorization_revision: 'delegation/1',
+        execution_lifecycle: serverOwned ? 'server-owned' : 'request-bound',
+        ...(allowlist.includes('workspace_create') && allowlist.includes('workspace_read')
+          ? { create_resolution_revision: 'create-resolution/2' as const }
+          : {}),
+        input_message_id: userMessageId,
+        received_at_utc: receivedAtUtc,
+        request_anchor_utc: targetContinuation?.anchor ?? reminderDate.anchor,
+        continuation:
+          targetContinuation?.continuation ??
+          (reminderDate.source.kind === 'clarification'
+            ? {
+                run_id: reminderDate.source.sourceRunId,
+                invocation_id: reminderDate.source.sourceInvocationId ?? null,
+              }
+            : null),
+        timezone: confirmedTimezone
+          ? {
+              timezone_id: confirmedTimezone,
+              source: timezone ? 'explicit' : 'preference',
+              reference: timezone ? userMessageId : ownerId,
+            }
+          : null,
+        time_capabilities: {
+          elapsed_revision:
+            allowlist.includes('create_reminder') || allowlist.includes('register_followup')
+              ? 'elapsed/1'
               : null,
-            time_capabilities: {
-              elapsed_revision:
-                allowlist.includes('create_reminder') || allowlist.includes('register_followup')
-                  ? 'elapsed/1'
-                  : null,
-              wall_rules: deps.timeContext.available
-                ? {
-                    ruleset_id: deps.timeContext.ruleset_id,
-                    tzdb_version: deps.timeContext.tzdb_version,
-                    alias_version: deps.timeContext.aliases.version,
-                  }
-                : null,
-            },
-            workspaces: workspaceSet.summaries,
-          })
-        : undefined;
+          wall_rules: deps.timeContext.available
+            ? {
+                ruleset_id: deps.timeContext.ruleset_id,
+                tzdb_version: deps.timeContext.tzdb_version,
+                alias_version: deps.timeContext.aliases.version,
+              }
+            : null,
+        },
+        workspaces: workspaceSet.summaries,
+      });
       const frozenContext = {
         ...(wechatTask === null ? {} : { executionInputText }),
         personalBot: {
@@ -566,15 +480,9 @@ export async function startConversationRun(
           instructions: bot.config.instructions,
           ...(skill ? { skill } : {}),
         },
-        ...(execution === 'harness'
-          ? {
-              execution_profile: useR3Context
-                ? ('compact-memory/1' as const)
-                : ('pause-memory/1' as const),
-            }
-          : {}),
+        execution_profile: 'compact-memory/1' as const,
         ...(autoCompactPolicy ? { autoCompactPolicy } : {}),
-        ...(compactCompletionCap === undefined ? {} : { compactCompletionCap }),
+        compactCompletionCap,
         confirmedTimezone,
         anchorReceivedAtUtc: targetContinuation?.anchor ?? reminderDate.anchor,
         receivedAtUtc,
@@ -583,12 +491,10 @@ export async function startConversationRun(
         tzdbVersion: deps.timeContext.tzdb_version,
         aliasVersion: deps.timeContext.available ? deps.timeContext.aliases.version : null,
         reminderDateSource: reminderDate.source,
-        ...(delegation && allowlist.includes('cancel_reminder')
+        ...(allowlist.includes('cancel_reminder')
           ? { cancellationScopeRevision: 'scope/1' as const }
           : {}),
-        ...(messageRefs ? { messageRefs } : {}),
-        ...(workspaceGrant ? { workspaceGrant, workspaceSummary } : {}),
-        ...(delegation ? { workspaceGrants: workspaceSet.grants } : {}),
+        workspaceGrants: workspaceSet.grants,
         ...(feishuDocx ? { feishuDocx } : {}),
         ...(browserSearch ? { publicWebSearchGrant: CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT } : {}),
         ...(browserDownload
@@ -596,25 +502,16 @@ export async function startConversationRun(
           : {}),
         ...(browserDownloadBlock ? { browserDownloadBlock } : {}),
         ...(browserUse ? { browserUse } : {}),
-        ...(delegation &&
-        (!targetContinuation || targetContinuation.createdArtifactReadAllowed) &&
+        ...((!targetContinuation || targetContinuation.createdArtifactReadAllowed) &&
         workspaceSet.grants.some((grant) => (grant.output_directories?.length ?? 0) > 0)
           ? { createdArtifactReadRevision: 'owner-created/1' as const }
           : {}),
-        ...(delegation &&
-        allowlist.includes('workspace_create') &&
-        allowlist.includes('workspace_read')
+        ...(allowlist.includes('workspace_create') && allowlist.includes('workspace_read')
           ? { createResolutionRevision: 'create-resolution/2' as const }
           : {}),
-        ...(trustedExecutionContext
-          ? {
-              authorization_revision: 'delegation/1' as const,
-              execution_lifecycle: ownership
-                ? ('server-owned' as const)
-                : ('request-bound' as const),
-              trustedExecutionContext,
-            }
-          : {}),
+        authorization_revision: 'delegation/1' as const,
+        execution_lifecycle: serverOwned ? ('server-owned' as const) : ('request-bound' as const),
+        trustedExecutionContext,
       };
       const { r3Context, contextPolicy } = await initializeRun(
         client,
@@ -622,10 +519,10 @@ export async function startConversationRun(
           runId,
           ownerId,
           conversationId: conversation.id,
-          mode,
+          mode: 'chat',
           maxIterations,
           maxTokens,
-          execution,
+          execution: 'harness',
           allowlist,
           frozenContext,
           inputMessageId: userMessageId,
@@ -633,9 +530,9 @@ export async function startConversationRun(
         {
           attemptId,
           leaseToken: ownership?.token,
-          selected: selected ?? undefined,
+          selected,
           modelContextPolicy,
-          freezeChatHistory: useR3Context,
+          freezeChatHistory: true,
           ...(wechatTask === null ? {} : { executionInputText }),
         },
       );
@@ -644,9 +541,6 @@ export async function startConversationRun(
       // a compatible tool set. On a tool-capable Bot, require an advice-only
       // request. Search eligibility is a grant, not evidence of search intent.
       if (
-        execution === 'harness' &&
-        delegation &&
-        selected &&
         sessionId !== null &&
         !suppliedFeishuUrl &&
         wechatTask === null &&
@@ -657,7 +551,6 @@ export async function startConversationRun(
         !input.clarification_of_run_id &&
         !targetContinuation &&
         reminderDate.source.kind === 'new' &&
-        !input.workspace_id &&
         !input.workspace_ids &&
         !skill &&
         !browserUse &&
@@ -701,45 +594,32 @@ export async function startConversationRun(
         foldChoice: input.fold_choice,
         maxIterations,
         maxTokens,
-        execution,
-        ...(execution === 'harness'
-          ? {
-              executionProfile: useR3Context
-                ? ('compact-memory/1' as const)
-                : ('pause-memory/1' as const),
-            }
-          : {}),
+        execution: 'harness',
+        executionProfile: 'compact-memory/1',
         userMessageId,
         allowlist,
         personalBot: frozenContext.personalBot,
         ...(autoCompactPolicy ? { autoCompactPolicy } : {}),
-        ...(compactCompletionCap === undefined ? {} : { compactCompletionCap }),
-        ...(messageRefs ? { messageRefs } : {}),
-        ...(r3Context
-          ? {
-              r3Context,
-              messages: [
-                ...r3Context.messages,
-                {
-                  message_id: userMessageId,
-                  role: 'user' as const,
-                  content: executionInputText,
-                  ...(input.page_context ? { page_context: input.page_context } : {}),
-                },
-              ],
-            }
-          : {}),
-        ...(contextPolicy ? { contextPolicy } : {}),
-        ...(workspaceGrant ? { workspaceGrant } : {}),
-        ...(delegation ? { workspaceGrants: workspaceSet.grants } : {}),
+        compactCompletionCap,
+        r3Context: r3Context!,
+        messages: [
+          ...r3Context!.messages,
+          {
+            message_id: userMessageId,
+            role: 'user' as const,
+            content: executionInputText,
+            ...(input.page_context ? { page_context: input.page_context } : {}),
+          },
+        ],
+        contextPolicy,
+        workspaceGrants: workspaceSet.grants,
         ...(feishuDocx ? { feishuDocx } : {}),
         ...(browserDownloadBlock ? { browserDownloadBlock } : {}),
-        ...(trustedExecutionContext
-          ? { authorizationRevision: 'delegation/1' as const, trustedExecutionContext }
-          : {}),
+        authorizationRevision: 'delegation/1',
+        trustedExecutionContext,
         timeContext: deps.timeContext,
       };
-      if (r3Context) buildHarnessStart(runContext, null, [], null);
+      buildHarnessStart(runContext, null, [], null);
       return { conversationId: conversation.id, runId, context: runContext };
     });
   } catch (err) {

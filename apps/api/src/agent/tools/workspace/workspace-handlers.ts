@@ -14,7 +14,6 @@ import {
   publishWorkspaceCreate,
   isWorkspaceOutputDirectory,
   strictUtf8,
-  utf8Bytes,
   WorkspaceDeniedError,
 } from '../../../features/workspaces/public.js';
 import {
@@ -37,25 +36,16 @@ export async function runWorkspaceProposal(
   ctx: ToolContext,
   args: unknown,
 ): Promise<ToolResult> {
-  const parsed =
-    ctx.authorizationRevision === 'delegation/1'
-      ? DelegatedWorkspaceProposeInputSchema.safeParse(args)
-      : TOOL_INPUT_SCHEMAS.workspace_propose_replace.safeParse(args);
+  const parsed = DelegatedWorkspaceProposeInputSchema.safeParse(args);
   if (!parsed.success || !ctx.workspaceGrant) return workspaceDenied();
   let path = '';
   try {
-    if ('old_text' in parsed.data) {
-      utf8Bytes(parsed.data.old_text);
-      utf8Bytes(parsed.data.new_text);
-    }
     const evidence = await readRunDocumentEvidence(client, ctx);
     const baseRead = evidence.reads.find(
       (read) => read.invocation_id === parsed.data.read_invocation_id,
     );
     if (!baseRead) return workspaceDenied();
     path = baseRead.relative_path;
-    if ('old_text' in parsed.data && parsed.data.old_text === parsed.data.new_text)
-      return { status: 'ok', result: { kind: 'operation_error', path, reason: 'unchanged' } };
     const approval = await createDocumentApproval(client, {
       ownerId: ctx.ownerId,
       conversationId: ctx.conversationId,
@@ -63,9 +53,7 @@ export async function runWorkspaceProposal(
       workspaceGrant: ctx.workspaceGrant,
       relativePath: path,
       baseRead,
-      ...('change' in parsed.data
-        ? { change: parsed.data.change }
-        : { oldText: parsed.data.old_text, newText: parsed.data.new_text }),
+      change: parsed.data.change,
       evidence,
     });
     return { status: 'ok', result: { kind: 'document_approval', approval } };
@@ -277,10 +265,7 @@ export function invokeWorkspaceRead(
 ): Promise<ToolOutcome> {
   const toolId = input.toolId as WorkspaceReadTool;
   return executeReadOnlyInvocation(pool, ctx, input, async (frozen) => {
-    const parsed =
-      frozen.authorizationRevision === 'delegation/1'
-        ? DELEGATED_WORKSPACE_READ_SCHEMAS[toolId].safeParse(input.args)
-        : TOOL_INPUT_SCHEMAS[toolId].safeParse(input.args);
+    const parsed = DELEGATED_WORKSPACE_READ_SCHEMAS[toolId].safeParse(input.args);
     if (!parsed.success) return workspaceDenied();
     try {
       const { path } = parsed.data;
@@ -295,7 +280,7 @@ export function invokeWorkspaceRead(
         version: string;
       }> = [];
       const grant = frozen.workspaceGrant;
-      if (frozen.authorizationRevision === 'delegation/1' && grant) {
+      if (grant) {
         await withClient(pool, async (client) => {
           const { rows } = await client.query<{
             invocation_id: string;
@@ -379,10 +364,7 @@ export function invokeWorkspaceRead(
       const result = await callWorkspaceMcp(frozen, toolId, mcpArgs, authorizedCreatedPaths);
       return {
         status: 'ok',
-        result:
-          frozen.authorizationRevision === 'delegation/1'
-            ? { ...result, workspace_id: frozen.workspaceGrant!.workspace_id }
-            : result,
+        result: { ...result, workspace_id: frozen.workspaceGrant!.workspace_id },
       };
     } catch (error) {
       if (error instanceof WorkspaceDeniedError) return workspaceDenied();

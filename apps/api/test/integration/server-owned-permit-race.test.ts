@@ -36,28 +36,33 @@ maybe('server-owned one-time external dispatch permit', () => {
     const runId = randomUUID();
     const attemptId = randomUUID();
     await database.pool.query(
-      `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,
-         budget_max_iterations,budget_max_tokens,frozen_context)
-       SELECT $2,owner_id,conversation_id,agent_revision,mode,
-         budget_max_iterations,budget_max_tokens,
-         jsonb_build_object('execution_lifecycle','server-owned')
+      `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,execution,
+         tools_allowlist,budget_max_iterations,budget_max_tokens,input_message_id,frozen_context)
+       SELECT $2,owner_id,conversation_id,agent_revision,mode,'harness',
+         $3::jsonb,budget_max_iterations,budget_max_tokens,input_message_id,
+         coalesce(frozen_context,'{}'::jsonb) || jsonb_build_object('execution_profile','compact-memory/1','execution_lifecycle','server-owned','authorization_revision','delegation/1')
        FROM agent_runs WHERE id=$1`,
-      [base.runId, runId],
+      [base.runId, runId, JSON.stringify(base.allowlist)],
     );
     const owner = await RunOwnership.tryAcquire(database.pool, runId);
     if (!owner) throw new Error('fixture could not acquire Run ownership');
-    await database.pool.query(
-      'INSERT INTO run_attempts(id,owner_id,run_id,attempt_no,lease_token) VALUES($1,$2,$3,1,$4)',
-      [attemptId, base.ownerId, runId, owner.token],
-    );
-    const ctx = { ...base, runId, attemptId, ownership: owner };
-    const { invocationId } = await reserveInvocation(database.pool, ctx, {
-      callKey: 'one-external-effect',
-      toolId,
-      args,
-      executionKind: 'non_transactional',
-    });
-    return { ctx, owner, input: { invocationId, toolId, args } };
+    try {
+      await database.pool.query(
+        'INSERT INTO run_attempts(id,owner_id,run_id,attempt_no,lease_token) VALUES($1,$2,$3,1,$4)',
+        [attemptId, base.ownerId, runId, owner.token],
+      );
+      const ctx = { ...base, runId, attemptId, ownership: owner };
+      const { invocationId } = await reserveInvocation(database.pool, ctx, {
+        callKey: 'one-external-effect',
+        toolId,
+        args,
+        executionKind: 'non_transactional',
+      });
+      return { ctx, owner, input: { invocationId, toolId, args } };
+    } catch (error) {
+      await owner.close();
+      throw error;
+    }
   }
 
   async function persisted(invocationId: string) {

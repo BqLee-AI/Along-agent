@@ -2,14 +2,21 @@ import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { HARNESS_PROTOCOL_VERSION, HARNESS_R3_PROTOCOL_VERSION } from '@along/contracts';
+import {
+  HARNESS_CONTEXT_PROTOCOL_VERSION,
+  HARNESS_PROTOCOL_VERSION,
+  HARNESS_R3_PROTOCOL_VERSION,
+  type HarnessObservation,
+} from '@along/contracts';
 import { z } from 'zod';
 import { handleRequest } from '../helpers/http-app.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { createLocalFixtureModelTransport } from '../helpers/local-fixture-model.js';
-import { resumeConversationRun } from '../../src/agent/run/run-actions.js';
 import { createHarnessSession } from '../../src/agent/runtime/session.js';
 import { continueConversationPause } from '../../src/agent/run/pause.js';
 import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
@@ -18,7 +25,7 @@ import {
   executeNonTransactionalInvocation,
   reserveInvocation,
 } from '../../src/agent/tools/invocations/invocations.js';
-import { rejectApproval } from '../../src/features/approvals/reminder/confirm.js';
+import { configureWorkspaceRegistry } from '../../src/features/workspaces/public.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
 import { configureTestModel, controlledModelDeps } from '../helpers/model-selection.js';
 import { listen, sendModelSse } from '../helpers/harness-consumer.js';
@@ -431,9 +438,24 @@ maybe('user pause and continue over HTTP', () => {
     }
     await database?.close();
   });
-  async function fresh(legacy: boolean | 'pause/1' = false) {
+  async function fresh(
+    profile: 'compact-memory/1' | 'pause-memory/1' | 'pause/1' | 'v6' = 'compact-memory/1',
+    workspace?: { id: string; root: string },
+  ) {
     const actor = await seedAdmittedSession(database.pool);
     await configureTestModel(database.pool, actor.userId, 'pause-authority-model');
+    if (workspace) {
+      await configureWorkspaceRegistry([
+        {
+          workspace_id: workspace.id,
+          label: 'Pause Doc',
+          owner_id: actor.userId,
+          root: workspace.root,
+          readable_paths: ['brief.md'],
+          writable_paths: ['brief.md'],
+        },
+      ]);
+    }
     const started = await startConversationRun(
       deps(),
       actor.userId,
@@ -441,6 +463,8 @@ maybe('user pause and continue over HTTP', () => {
       {
         conversation_id: await createFixtureConversation(database.pool, actor.userId),
         execution: 'harness',
+        authorization_revision: 'delegation/1',
+        ...(workspace ? { workspace_ids: [workspace.id] } : {}),
         raw_text: '2027-11-02 09:20 提醒我喝水',
         confirmed_timezone: 'Asia/Shanghai',
       },
@@ -449,7 +473,7 @@ maybe('user pause and continue over HTTP', () => {
     if (!started.context?.userMessageId) throw new Error('missing fixture user context');
     let runId = started.runId;
     let context = { ...started.context, userMessageId: started.context.userMessageId };
-    if (legacy) {
+    if (profile !== 'compact-memory/1') {
       runId = randomUUID();
       const attemptId = randomUUID();
       // Insert historical authority as accepted, rather than mutating an immutable Run.
@@ -458,13 +482,16 @@ maybe('user pause and continue over HTTP', () => {
           INSERT INTO agent_runs (id,owner_id,conversation_id,agent_revision,mode,status,
             budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id)
           SELECT $2,owner_id,conversation_id,agent_revision,mode,'running',
-            budget_max_iterations,budget_max_tokens,execution,tools_allowlist - 'remember_memory' - 'recall_memories',
-            CASE WHEN $4::boolean THEN jsonb_set(frozen_context, '{execution_profile}', '"pause/1"'::jsonb)
-                 ELSE frozen_context - 'execution_profile' END,input_message_id
+            budget_max_iterations,budget_max_tokens,execution,
+            CASE WHEN $4 = 'pause-memory/1' THEN tools_allowlist - 'read_memory_source'
+                 ELSE tools_allowlist - 'remember_memory' - 'recall_memories' - 'read_memory_source' END,
+            CASE WHEN $4 = 'v6' THEN (frozen_context - 'execution_profile') || jsonb_build_object('messageRefs', jsonb_build_array(input_message_id))
+                 ELSE jsonb_set(frozen_context, '{execution_profile}', to_jsonb($4::text)) || jsonb_build_object('messageRefs', jsonb_build_array(input_message_id)) END,
+            input_message_id
           FROM agent_runs WHERE id=$1 RETURNING id,owner_id
         ) INSERT INTO run_attempts (id,owner_id,run_id,attempt_no,status)
           SELECT $3,owner_id,id,1,'running' FROM legacy`,
-        [started.runId, runId, attemptId, legacy === 'pause/1'],
+        [started.runId, runId, attemptId, profile],
       );
       await database.pool.query(
         `INSERT INTO run_context_policies(run_id,owner_id,policy,policy_hash)
@@ -479,14 +506,23 @@ maybe('user pause and continue over HTTP', () => {
       );
       const historicalContext = { ...context };
       delete historicalContext.executionProfile;
-      if (legacy === 'pause/1') historicalContext.executionProfile = 'pause/1';
+      delete historicalContext.r3Context;
+      historicalContext.messageRefs = [context.userMessageId];
+      if (profile === 'pause/1' || profile === 'pause-memory/1')
+        historicalContext.executionProfile = profile;
       context = {
         ...historicalContext,
         runId,
         attemptId,
-        allowlist: historicalContext.allowlist.filter(
-          (tool) => tool !== 'remember_memory' && tool !== 'recall_memories',
-        ),
+        allowlist:
+          profile === 'pause-memory/1'
+            ? historicalContext.allowlist.filter((tool) => tool !== 'read_memory_source')
+            : historicalContext.allowlist.filter(
+                (tool) =>
+                  tool !== 'remember_memory' &&
+                  tool !== 'recall_memories' &&
+                  tool !== 'read_memory_source',
+              ),
       };
     }
     const path = `${base}/api/v1/conversations/${started.conversationId}/runs/${runId}`;
@@ -569,8 +605,7 @@ maybe('user pause and continue over HTTP', () => {
       const protocol = session.start.protocol;
       const locker = await database.pool.connect();
       try {
-        expect(protocol).toBe(HARNESS_R3_PROTOCOL_VERSION);
-        expect(session.start.tools.map((tool) => tool.name)).not.toContain('read_memory_source');
+        expect(protocol).toBe(HARNESS_CONTEXT_PROTOCOL_VERSION);
         expect(await session.operations.pauseProbe({})).toEqual({ pending: false });
         await locker.query('BEGIN');
         await locker.query('SELECT id FROM run_attempts WHERE id=$1 FOR UPDATE', [
@@ -630,14 +665,17 @@ maybe('user pause and continue over HTTP', () => {
         expect(
           await session.operations.pausePoint({
             context: {
-              version: 3,
-              message_refs: [f.context.userMessageId],
+              version: 4,
+              original_manifest: f.context.r3Context!.manifest,
+              original_summary: null,
+              context: f.context.r3Context!,
               tool_refs: [],
               next_call_no: 1,
               usage: { iterations: 0, tokens: 0 },
               waiting: null,
               native_state: {
                 protected_messages: [],
+                history_index: 0,
                 units: [],
                 hard_denied: '',
                 closing_goal: false,
@@ -662,69 +700,121 @@ maybe('user pause and continue over HTTP', () => {
   }
 
   it('invalidates an outstanding pause when an accepted tool enters approval waiting', async () => {
-    const f = await fresh();
-    const session = await createHarnessSession(
-      deps(),
-      f.context,
-      async () => true,
-      new AbortController().signal,
-    );
+    const workspaceRoot = await mkdtemp(join(tmpdir(), 'along-pause-approval-'));
+    const workspaceId = randomUUID();
+    await writeFile(join(workspaceRoot, 'brief.md'), 'Heading\nPENDING\n', { mode: 0o600 });
     try {
-      const args = {
-        raw_time_text: f.context.inputText,
-        timezone_hint: 'Asia/Shanghai',
-        note: '喝水',
-        occurrence: 'once' as const,
-      };
-      expect(await session.operations.pauseProbe({})).toEqual({ pending: false });
-      const reserve = (await session.operations.reserveTool({
-        call_key: 'harness/1',
-        tool_id: 'propose_task',
-        args,
-      })) as { invocation_id: string };
-      const pause = await f.post('pause', { reason: 'user', purpose: 'none' });
-      expect(pause.status).toBe(200);
-      const { pause_id } = z
-        .object({ data: z.object({ pause_id: z.string().uuid() }) })
-        .parse(await pause.json()).data;
-      let invoked: unknown;
-      await session.operations.invokeTool(
-        { invocation_id: reserve.invocation_id, tool_id: 'propose_task', args },
-        (reply) => {
-          invoked = reply;
-          return undefined;
-        },
+      const f = await fresh('compact-memory/1', { id: workspaceId, root: workspaceRoot });
+      const session = await createHarnessSession(
+        deps(),
+        f.context,
+        async () => true,
+        new AbortController().signal,
       );
-      const outcome = invoked as { result: { approval: { approvalId: string } } };
-      const approvalId = outcome.result.approval.approvalId;
-      const checkpoint = await session.operations.writeSnapshot({
-        version: 2,
-        message_refs: [f.context.userMessageId],
-        tool_refs: [reserve.invocation_id],
-        next_call_no: 2,
-        usage: { iterations: 1, tokens: null },
-        waiting: { invocation_id: reserve.invocation_id, approval_id: approvalId },
-      });
-      await session.operations.suspend({
-        checkpoint_ref: checkpoint.checkpoint_ref,
-        invocation_id: reserve.invocation_id,
-        approval_id: approvalId,
-      });
-      expect(
-        (await database.pool.query('SELECT state FROM harness_pauses WHERE id=$1', [pause_id]))
-          .rows[0]?.state,
-      ).toBe('invalidated');
-      expect(
-        (await database.pool.query('SELECT status FROM agent_runs WHERE id=$1', [f.started.runId]))
-          .rows[0]?.status,
-      ).toBe('suspended_approval');
+      try {
+        expect(await session.operations.pauseProbe({})).toEqual({ pending: false });
+        const readArgs = { workspace_id: workspaceId, path: 'brief.md' };
+        const readReserve = (await session.operations.reserveTool({
+          call_key: 'harness/1',
+          tool_id: 'workspace_read',
+          args: readArgs,
+        })) as { invocation_id: string };
+        await session.operations.invokeTool(
+          { invocation_id: readReserve.invocation_id, tool_id: 'workspace_read', args: readArgs },
+          () => undefined,
+        );
+        expect(await session.operations.pauseProbe({})).toEqual({ pending: false });
+        const args = {
+          read_invocation_id: readReserve.invocation_id,
+          change: { kind: 'literal' as const, old_text: 'PENDING', new_text: 'DONE' },
+        };
+        const reserve = (await session.operations.reserveTool({
+          call_key: 'harness/2',
+          tool_id: 'workspace_propose_replace',
+          args,
+        })) as { invocation_id: string };
+        const pause = await f.post('pause', { reason: 'user', purpose: 'none' });
+        expect(pause.status).toBe(200);
+        const { pause_id } = z
+          .object({ data: z.object({ pause_id: z.string().uuid() }) })
+          .parse(await pause.json()).data;
+        let invoked: unknown;
+        await session.operations.invokeTool(
+          { invocation_id: reserve.invocation_id, tool_id: 'workspace_propose_replace', args },
+          (reply) => {
+            invoked = reply;
+            return undefined;
+          },
+        );
+        const outcome = invoked as { result: { approval: { approval_id: string } } };
+        const approvalId = outcome.result.approval.approval_id;
+        let readObs: HarnessObservation | undefined;
+        let proposeObs: HarnessObservation | undefined;
+        await session.operations.readContextSource(
+          { invocation_id: readReserve.invocation_id, view: 'full' },
+          (reply) => {
+            readObs = reply;
+            return undefined;
+          },
+        );
+        await session.operations.readContextSource(
+          { invocation_id: reserve.invocation_id, view: 'full' },
+          (reply) => {
+            proposeObs = reply;
+            return undefined;
+          },
+        );
+        const toUnit = (observation: HarnessObservation) => ({
+          observation,
+          entries: [{ role: 'user' as const, content: JSON.stringify(observation) }],
+          seen: false,
+          projected: false,
+        });
+        const checkpoint = await session.operations.writeSnapshot({
+          version: 4,
+          original_manifest: f.context.r3Context!.manifest,
+          original_summary: null,
+          context: f.context.r3Context!,
+          tool_refs: [readReserve.invocation_id, reserve.invocation_id],
+          next_call_no: 3,
+          usage: { iterations: 0, tokens: 0 },
+          waiting: { invocation_id: reserve.invocation_id, approval_id: approvalId },
+          native_state: {
+            protected_messages: [],
+            history_index: 0,
+            units: [toUnit(readObs!), toUnit(proposeObs!)],
+            hard_denied: '',
+            closing_goal: false,
+            pending_model: null,
+          },
+        });
+        await session.operations.suspend({
+          checkpoint_ref: checkpoint.checkpoint_ref,
+          invocation_id: reserve.invocation_id,
+          approval_id: approvalId,
+        });
+        expect(
+          (await database.pool.query('SELECT state FROM harness_pauses WHERE id=$1', [pause_id]))
+            .rows[0]?.state,
+        ).toBe('invalidated');
+        expect(
+          (
+            await database.pool.query('SELECT status FROM agent_runs WHERE id=$1', [
+              f.started.runId,
+            ])
+          ).rows[0]?.status,
+        ).toBe('suspended_approval');
+      } finally {
+        await session.close();
+      }
     } finally {
-      await session.close();
+      await configureWorkspaceRegistry([]);
+      await rm(workspaceRoot, { recursive: true, force: true });
     }
   }, 30000);
 
-  it('rejects pause for a pre-profile v6 run without bypassing its original approval', async () => {
-    const f = await fresh(true);
+  it('rejects pause for a pre-profile v6 run without mutating pause state', async () => {
+    const f = await fresh('v6');
     const legacyContext = f.context;
     const session = await createHarnessSession(
       deps(),
@@ -768,77 +858,6 @@ maybe('user pause and continue over HTTP', () => {
           ])
         ).rows[0]?.n,
       ).toBe(0);
-      const args = {
-        raw_time_text: legacyContext.inputText,
-        timezone_hint: 'Asia/Shanghai',
-        note: '喝水',
-        occurrence: 'once' as const,
-      };
-      const reserve = (await session.operations.reserveTool({
-        call_key: 'harness/1',
-        tool_id: 'propose_task',
-        args,
-      })) as { invocation_id: string };
-      let invoked: unknown;
-      await session.operations.invokeTool(
-        { invocation_id: reserve.invocation_id, tool_id: 'propose_task', args },
-        (reply) => {
-          invoked = reply;
-          return undefined;
-        },
-      );
-      const outcome = invoked as { result: { approval: { approvalId: string } } };
-      const approvalId = outcome.result.approval.approvalId;
-      const snapshot = {
-        version: 2 as const,
-        message_refs: [legacyContext.userMessageId],
-        tool_refs: [reserve.invocation_id],
-        next_call_no: 2,
-        usage: { iterations: 1, tokens: null },
-        waiting: { invocation_id: reserve.invocation_id, approval_id: approvalId },
-      };
-      const checkpoint = await session.operations.writeSnapshot(snapshot);
-      await session.operations.suspend({
-        checkpoint_ref: checkpoint.checkpoint_ref,
-        invocation_id: reserve.invocation_id,
-        approval_id: approvalId,
-      });
-      expect((await f.post('pause', { reason: 'user', purpose: 'none' })).status).toBe(409);
-      expect((await f.post('continue', { pause_id: checkpoint.checkpoint_ref })).status).toBe(409);
-      const resume = { checkpoint_id: checkpoint.checkpoint_ref, idempotency_key: randomUUID() };
-      expect((await f.post('resume', resume)).status).toBe(409);
-      expect(
-        (await database.pool.query('SELECT state FROM approvals WHERE id=$1', [approvalId])).rows[0]
-          ?.state,
-      ).toBe('pending');
-      await rejectApproval({ pool: database.pool }, f.actor.userId, approvalId, {
-        idempotency_key: randomUUID(),
-      });
-      const resumed = await resumeConversationRun(
-        deps(),
-        f.actor.userId,
-        f.started.conversationId,
-        f.started.runId,
-        randomUUID(),
-        resume,
-      );
-      expect(resumed.runId).toBe(f.started.runId);
-      expect(resumed.context?.resumeCheckpointId).toBe(checkpoint.checkpoint_ref);
-      expect(
-        (
-          await database.pool.query('SELECT payload FROM run_checkpoints WHERE id=$1', [
-            checkpoint.checkpoint_ref,
-          ])
-        ).rows[0]?.payload,
-      ).toEqual(snapshot);
-      expect(
-        (
-          await database.pool.query(
-            'SELECT count(*)::int n FROM tool_invocations WHERE run_id=$1',
-            [f.started.runId],
-          )
-        ).rows[0]?.n,
-      ).toBe(1);
     } finally {
       await session.close();
     }
@@ -882,14 +901,17 @@ maybe('user pause and continue over HTTP', () => {
       await expect(
         session.operations.pausePoint({
           context: {
-            version: 3,
-            message_refs: [f.context.userMessageId],
+            version: 4,
+            original_manifest: f.context.r3Context!.manifest,
+            original_summary: null,
+            context: f.context.r3Context!,
             tool_refs: [],
             next_call_no: 1,
             usage: { iterations: 0, tokens: 0 },
             waiting: null,
             native_state: {
               protected_messages: [],
+              history_index: 0,
               units: [],
               hard_denied: '',
               closing_goal: false,
@@ -953,7 +975,7 @@ maybe('user pause and continue over HTTP', () => {
   }, 30000);
 
   it('rejects invalid pause_point/writeSnapshot inputs and v7 auto_compact probes without mutating state', async () => {
-    const f = await fresh();
+    const f = await fresh('pause-memory/1');
     const session = await createHarnessSession(
       deps(),
       f.context,

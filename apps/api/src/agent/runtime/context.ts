@@ -18,13 +18,11 @@ import { ApplicationError, stateConflict } from '../../platform/errors.js';
 import { omitRetainedDocxObservations } from '../tools/invocations/context-source.js';
 import { readRunContextObservations } from '../tools/invocations/context-query.js';
 import {
-  HARNESS_TOOL_DEFINITIONS,
-  DELEGATION_TOOL_DEFINITIONS,
+  selectDelegationToolDefinitions,
   R3_MEMORY_TOOL_DEFINITIONS,
   R3_COMPACT_MEMORY_TOOL_DEFINITIONS,
   R3_MEMORY_SOURCE_TOOL_DEFINITION,
 } from '../tools/catalog.js';
-import { validateWorkspaceGrant } from '../../features/workspaces/public.js';
 import type { ConversationDeps, RunContext } from '../execution/contracts.js';
 import { readRunContextPolicy } from '../../features/conversations/public.js';
 import { withRunTransaction, type RunOwnership } from '../execution/driver/ownership.js';
@@ -120,7 +118,8 @@ export async function contextOf(
       (!deps.timeContext.available || deps.timeContext.aliases.version !== frozen.aliasVersion))
   )
     throw new ApplicationError(503, 'TZDB_UNAVAILABLE', '接纳时的时间规则暂不可用。');
-  if (frozen.workspaceGrant) validateWorkspaceGrant(run.owner_id, frozen.workspaceGrant);
+  if (!control && frozen.authorization_revision !== 'delegation/1')
+    throw stateConflict('retired non-delegated Run cannot resume');
   if (candidatePolicy && !candidatePolicy.modelBindingsExist)
     throw stateConflict('legacy Run model binding unavailable; cannot resume');
   const contextPolicy = candidatePolicy
@@ -222,7 +221,6 @@ export async function contextOf(
             .safe()
             .parse(frozen.compactCompletionCap),
         }),
-    ...(frozen.workspaceGrant ? { workspaceGrant: frozen.workspaceGrant } : {}),
     ...(frozen.workspaceGrants ? { workspaceGrants: frozen.workspaceGrants } : {}),
     ...(frozen.feishuDocx ? { feishuDocx: frozen.feishuDocx } : {}),
     ...(frozen.browserDownloadBlock ? { browserDownloadBlock: frozen.browserDownloadBlock } : {}),
@@ -249,9 +247,10 @@ export async function restoreSnapshotContext(
   client: PoolClient,
   context: RunContext,
   snapshot: HarnessSnapshot | HarnessPauseSnapshot | HarnessR3Snapshot,
+  options?: { inspectOnly?: true },
 ): Promise<void> {
   if (snapshot.version !== 4) return;
-  await validateR3SnapshotContext(client, context, snapshot);
+  await validateR3SnapshotContext(client, context, snapshot, options);
   context.r3Context = snapshot.context;
 }
 
@@ -286,24 +285,14 @@ export function buildHarnessStart(
     : profile === 'pause-memory/1'
       ? R3_MEMORY_TOOL_DEFINITIONS
       : [];
-  const directTaskTools = allowlist.includes('get_task') && allowlist.includes('cancel_reminder');
-  const tools: HarnessStart['tools'] = [];
-  for (const catalog of [
-    context.authorizationRevision ? DELEGATION_TOOL_DEFINITIONS : HARNESS_TOOL_DEFINITIONS,
-    extraTools,
-  ]) {
-    for (const tool of catalog) {
-      if (!allowlist.includes(tool.name)) continue;
-      tools.push(
-        context.authorizationRevision && tool.name === 'list_tasks' && !directTaskTools
-          ? HARNESS_TOOL_DEFINITIONS.find((legacy) => legacy.name === 'list_tasks')!
-          : tool,
-      );
-    }
-  }
+  const tools: HarnessStart['tools'] = context.compactControl
+    ? []
+    : selectDelegationToolDefinitions(allowlist, extraTools);
+  if (!context.compactControl && !context.trustedExecutionContext)
+    throw stateConflict('delegated trusted context required');
   const common = {
     type: 'start' as const,
-    trusted_context: context.trustedExecutionContext ?? null,
+    trusted_context: context.compactControl ? null : context.trustedExecutionContext!,
     context_policy: context.contextPolicy,
     tools,
     budget: { max_iterations: context.maxIterations, max_tokens: context.maxTokens },
@@ -364,9 +353,7 @@ export function buildHarnessStart(
       observations,
     };
   }
-  start.workspace = context.workspaceGrant
-    ? validateWorkspaceGrant(context.ownerId, context.workspaceGrant)
-    : null;
+  start.workspace = null;
   if (Buffer.byteLength(JSON.stringify(start), 'utf8') > HARNESS_MAX_FRAME_BYTES)
     throw new ApplicationError(422, 'HARNESS_CONTEXT_LIMIT', '工具上下文超过安全范围，已停下。');
   return start.protocol === HARNESS_CONTEXT_PROTOCOL_VERSION

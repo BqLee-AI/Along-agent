@@ -20,7 +20,6 @@ import {
 import {
   DELEGATION_THREAD_PROTOCOL_VERSION,
   ThreadEventSchema,
-  THREAD_PROTOCOL_VERSION,
   type ThreadEvent,
 } from '@along/stream-protocol';
 import { handleRequest } from '../helpers/http-app.js';
@@ -61,7 +60,6 @@ type Kind =
   | 'omit'
   | 'interrupt'
   | 'revoke'
-  | 'legacy'
   | 'unsupported'
   | 'control-correction'
   | 'control-exhausted';
@@ -159,13 +157,6 @@ async function serveModel(res: ServerResponse, body: ModelBody): Promise<void> {
   value.transcript.push(body);
   const observation = findModelObservation(body.messages, ObservationSchema);
   if (observation) value.observations.push(observation);
-  if (value.kind === 'legacy') {
-    sendModelSse(res, {
-      message: { content: '本次仅回答，不修改默认时区。', tool_calls: [] },
-      usage: { total_tokens: 8 },
-    });
-    return;
-  }
   if (value.kind === 'once') {
     sendModelSse(
       res,
@@ -399,7 +390,6 @@ async function input(who: Actor, value: Scenario, overrides: Record<string, unkn
     omit: '保存纽约时间为默认时区，然后报告真实结果。',
     interrupt: '先保存纽约时间为默认时区，再回答当前设置。',
     revoke: '先保存纽约默认时区，然后再改为上海时间。',
-    legacy: '请仅回答，不修改任何默认时区。',
     unsupported: '请保存 Atlantis/Mars 默认时区；不支持则保留原值并如实报告。',
     'control-correction': '请保存我指定的默认时区，不支持就保留原值并如实说明。',
     'control-exhausted': '请保存我指定的默认时区，不支持就保留原值并如实说明。',
@@ -407,7 +397,7 @@ async function input(who: Actor, value: Scenario, overrides: Record<string, unkn
   return {
     conversation_id: await createFixtureConversation(database.pool, who.session.userId),
     execution: 'harness',
-    ...(value.kind === 'legacy' ? {} : { authorization_revision: 'delegation/1' }),
+    authorization_revision: 'delegation/1',
     raw_text: `timezoneCase:${value.id} ${descriptions[value.kind]}`,
     idempotency_key: randomUUID(),
     ...overrides,
@@ -1023,42 +1013,6 @@ for (const mode of ['local', 'http'] as const) {
     }
     expect(await facts(who)).toEqual(frozen);
     expect(value.transcript).toHaveLength(2);
-    await noUnrelatedEffects(who);
-  }, 30_000);
-
-  test(`D8.timezone-${mode}-legacy-profile`, async () => {
-    const who = await actor(mode);
-    const before = await preferences(who);
-    const value = scenario('legacy');
-    const stream = await message(who, await input(who, value));
-    if (stream.context) {
-      expect(stream.context.authorizationRevision).toBeUndefined();
-      expect(stream.context.trustedExecutionContext).toBeUndefined();
-      expect(stream.context.allowlist).not.toContain('set_user_timezone');
-    }
-    const events = await stream.events;
-    const run = started(events);
-    const projection = await view(who, run.conversation_id, run.run_id);
-    expect(projection.status).toBe('done');
-    expect(projection.authorization_revision).toBeUndefined();
-    expect(projection.goal_result).toBeUndefined();
-    expect(events.every((event) => event.protocol_version === THREAD_PROTOCOL_VERSION)).toBe(true);
-    expect(
-      findModelObservation(value.transcript[0]!.messages, TrustedExecutionContextSchema),
-    ).toBeUndefined();
-    const names = value.transcript[0]!.tools.map((tool) => tool.function.name);
-    expect(names).not.toContain('set_user_timezone');
-    expect(names).not.toContain('finish_goal');
-    expect(await preferences(who)).toEqual(before);
-    expect(await invocations(run.run_id)).toEqual([]);
-    const persisted = (
-      await database.pool.query<{ frozen_context: Record<string, unknown> }>(
-        'SELECT frozen_context FROM agent_runs WHERE id=$1',
-        [run.run_id],
-      )
-    ).rows[0]!;
-    expect(persisted.frozen_context.authorization_revision).toBeUndefined();
-    expect(persisted.frozen_context.trustedExecutionContext).toBeUndefined();
     await noUnrelatedEffects(who);
   }, 30_000);
 }

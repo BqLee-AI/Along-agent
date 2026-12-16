@@ -49,8 +49,12 @@ export async function viewOf(
           approval_id: run.waiting_approval_id,
         }
       : null;
-  const decision = waiting
-    ? await readRunApprovalDecision(
+  // Retired historical task approvals remain readable in run views with can_resume: false
+  // while resumeConversationRun still rejects them with 409 STATE_CONFLICT.
+  let decision = null;
+  if (waiting) {
+    try {
+      decision = await readRunApprovalDecision(
         client,
         {
           ownerId: run.owner_id,
@@ -59,12 +63,11 @@ export async function viewOf(
         },
         waiting.invocation_id,
         waiting.approval_id,
-      )
-    : null;
-  // Historical summaries are receipt facts, not current workspace authority.
-  // Pre-summary workspace Runs remain readable/cancellable without inventing
-  // metadata from a current registration that may represent different access.
-  const workspace = run.frozen_context?.workspaceGrant ? run.frozen_context.workspaceSummary : null;
+      );
+    } catch (error) {
+      if (!(error instanceof ApplicationError) || error.errorCode !== 'STATE_CONFLICT') throw error;
+    }
+  }
   const modelSelection =
     (await getRunSelections(client, run.owner_id, [run.id])).get(run.id) ??
     (run.execution === 'business'
@@ -73,6 +76,7 @@ export async function viewOf(
   let canResume =
     !locked.readOnly &&
     run.execution === 'harness' &&
+    run.frozen_context?.authorization_revision === 'delegation/1' &&
     modelTransportAvailable &&
     modelSelection.state === 'available' &&
     run.status === 'suspended_approval' &&
@@ -82,28 +86,14 @@ export async function viewOf(
   if (canResume) {
     canResume = await isRunSelectionUsable(client, run.owner_id, run.id);
   }
-  // Eligibility reflects current authority without making historical reads
-  // depend on it. Resume itself still validates before allocating an attempt.
-  if (canResume && run.frozen_context?.workspaceGrant) {
-    try {
-      validateWorkspaceGrant(run.owner_id, run.frozen_context.workspaceGrant);
-    } catch (error) {
-      if (!(error instanceof WorkspaceDeniedError)) throw error;
-      canResume = false;
-    }
-  }
   // Delegated document approval is tied to one frozen member, not the
   // registration currently associated with the same name or another member.
-  if (
-    canResume &&
-    run.frozen_context?.authorization_revision === 'delegation/1' &&
-    decision?.kind === 'document'
-  ) {
+  if (canResume && decision?.kind === 'document') {
     canResume = decision.status === 'approved';
     if (canResume) {
       const approval = await getDocumentApproval(client, run.owner_id, decision.approval_id);
       const grant = workspaceGrantSchema.parse(approval.workspace_grant);
-      const members = run.frozen_context.workspaceGrants ?? [];
+      const members = run.frozen_context?.workspaceGrants ?? [];
       canResume =
         approval.conversation_id === run.conversation_id &&
         approval.run_id === run.id &&
@@ -204,7 +194,6 @@ export async function viewOf(
         ? { ...waiting, approval_kind: decision.kind }
         : waiting,
     ...(documentEffects ? { document_effects: documentEffects } : {}),
-    ...(workspace ? { workspace } : {}),
     ...(run.frozen_context?.workspaceGrants !== undefined &&
     run.frozen_context.trustedExecutionContext
       ? { workspaces: run.frozen_context.trustedExecutionContext.workspaces }

@@ -5,6 +5,10 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { handleRequest } from '../helpers/http-app.js';
+import { createContextPolicy } from '../../src/features/conversations/public.js';
+import { measureSdkContext } from '../../src/features/model-providers/public.js';
+import { configureTestModel } from '../helpers/model-selection.js';
+import type { HarnessServices } from '../../src/agent/execution/contracts.js';
 import { seedAdmittedSession as seedSession } from './setup.js';
 import {
   createIntegrationDatabase,
@@ -23,10 +27,45 @@ maybe('HTTP bounded bodies with real sessions and transactions', () => {
 
   beforeAll(async () => {
     database = await createIntegrationDatabase();
+    const harness: HarnessServices = {
+      maxIterations: 4,
+      maxTokens: 4096,
+      contextPolicy: createContextPolicy({ completionCap: 512, model: 'http-body-test' }),
+      model: async function* () {
+        yield { type: 'delta', delta: '已收到。' };
+        yield {
+          type: 'complete',
+          reply: {
+            message: {
+              content: '已收到。',
+              tool_calls: [
+                {
+                  id: randomUUID(),
+                  type: 'function',
+                  function: {
+                    name: 'finish_goal',
+                    arguments: JSON.stringify({
+                      status: 'completed',
+                      outcomes: [{ description: '完成回复', status: 'achieved', receipt_refs: [] }],
+                      clarification: null,
+                      answer: '已收到。',
+                    }),
+                  },
+                },
+              ],
+            },
+            usage: { total_tokens: 10 },
+          },
+        };
+      },
+    };
     server = createServer((req, res) => {
-      void handleRequest(req, res, { pool: database.pool, tzdbVersion: 'fixture-v1' }).catch(() =>
-        res.destroy(),
-      );
+      void handleRequest(req, res, {
+        pool: database.pool,
+        tzdbVersion: 'fixture-v1',
+        harness,
+        modelTransport: async () => ({ model: harness.model!, measure: measureSdkContext }),
+      }).catch(() => res.destroy());
     });
     const listening = once(server, 'listening');
     server.listen(0, '127.0.0.1');
@@ -82,6 +121,7 @@ maybe('HTTP bounded bodies with real sessions and transactions', () => {
 
   it('preserves real session CSRF, SSE, frozen confirmation, idempotency and task cancellation over reusable HTTP', async () => {
     const session = await seedSession(database.pool, {});
+    await configureTestModel(database.pool, session.userId, 'http-body-test');
     const cookie = { cookie: `better-auth.session_token=${session.token}` };
     const headers = { ...cookie, 'x-csrf-token': session.csrfToken };
     const denied = await post('/api/v1/conversations/messages', { raw_text: '你好' }, cookie);

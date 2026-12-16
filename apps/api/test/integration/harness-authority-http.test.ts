@@ -91,30 +91,34 @@ maybe('harness authority signed HTTP boundary', () => {
     }
   });
 
-  it('business/harness share inbound idempotency while omitted and explicit business replay exactly', async () => {
+  it('omitted and explicit delegation/1 harness share inbound idempotency while retired business returns 400', async () => {
     const { headers, conversationId } = await actor();
     const body = {
       conversation_id: conversationId,
       raw_text: '你好',
       idempotency_key: randomUUID(),
     };
-    const original = await post('/api/v1/conversations/messages', body, headers);
-    expect(original.status).toBe(200);
-    const events = await original.text();
-    const same = await post(
+    const retired = await post(
       '/api/v1/conversations/messages',
       { ...body, execution: 'business' },
       headers,
     );
-    expect(same.status).toBe(200);
-    expect(await same.text()).toBe(events);
-    const changed = await post(
+    expect(retired.status).toBe(400);
+    expect(await retired.json()).toMatchObject({ error: { code: 'VALIDATION_ERROR' } });
+    const retiredRevision = await post(
       '/api/v1/conversations/messages',
-      { ...body, execution: 'harness' },
+      { ...body, authorization_revision: 'legacy/1' },
       headers,
     );
-    expect(changed.status).toBe(409);
-    expect(await changed.json()).toMatchObject({ error: { code: 'STATE_CONFLICT' } });
+    expect(retiredRevision.status).toBe(400);
+    expect(await retiredRevision.json()).toMatchObject({ error: { code: 'VALIDATION_ERROR' } });
+    const retiredWorkspace = await post(
+      '/api/v1/conversations/messages',
+      { ...body, workspace_id: randomUUID() },
+      headers,
+    );
+    expect(retiredWorkspace.status).toBe(400);
+    expect(await retiredWorkspace.json()).toMatchObject({ error: { code: 'VALIDATION_ERROR' } });
     const injected = await post(
       '/api/v1/conversations/messages',
       {
@@ -128,6 +132,117 @@ maybe('harness authority signed HTTP boundary', () => {
       headers,
     );
     expect(injected.status).toBe(400);
+
+    // Full signed HTTP inbound idempotency combination on a controlled-model host:
+    // (1) omitted execution/authorization_revision -> 200 SSE completion,
+    // (2) explicit execution:'harness' + authorization_revision:'delegation/1' with same key -> 200 replay,
+    // (3) changed binding material (raw_text) with same key -> 409 STATE_CONFLICT,
+    // with zero duplicate messages, Runs, attempts, model calls, or tool invocations.
+    let modelCalls = 0;
+    const controlledDeps = controlledModelDeps({
+      pool: database.pool,
+      tzdbVersion: 'fixture-v1',
+      timeContext: loadTimeContext('fixture-v1'),
+      harness: {
+        maxIterations: 8,
+        maxTokens: 8000,
+        contextPolicy: createContextPolicy({ completionCap: 512, model: 'http-test-model' }),
+        model: async function* () {
+          modelCalls += 1;
+          yield {
+            type: 'complete',
+            reply: {
+              message: {
+                content: null,
+                tool_calls: [
+                  {
+                    id: 'call-1',
+                    type: 'function',
+                    function: {
+                      name: 'finish_goal',
+                      arguments: JSON.stringify({
+                        status: 'completed',
+                        outcomes: [
+                          { description: '完成问候', status: 'achieved', receipt_refs: [] },
+                        ],
+                        clarification: null,
+                        answer: '你好，已收到。',
+                      }),
+                    },
+                  },
+                ],
+              },
+              usage: { total_tokens: 16 },
+            },
+          };
+        },
+      } satisfies HarnessServices,
+    });
+    const controlledServer = createServer((req, res) => {
+      void handleRequest(req, res, controlledDeps).catch(() => res.destroy());
+    });
+    const listening = once(controlledServer, 'listening');
+    controlledServer.listen(0, '127.0.0.1');
+    await listening;
+    const address = controlledServer.address();
+    if (!address || typeof address === 'string') throw new Error('controlled HTTP unavailable');
+    const controlledBase = `http://127.0.0.1:${address.port}`;
+    const postControlled = (path: string, payload: unknown) =>
+      fetch(`${controlledBase}${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify(payload),
+      });
+    try {
+      const parseSse = (raw: string) =>
+        raw
+          .split('\n')
+          .filter((line) => line.startsWith('data: '))
+          .map((line) => ThreadEventSchema.parse(JSON.parse(line.slice(6))));
+      const firstRes = await postControlled('/api/v1/conversations/messages', body);
+      expect(firstRes.status).toBe(200);
+      const firstRunId = firstRes.headers.get('x-run-id');
+      expect(firstRunId).toBeTruthy();
+      const firstEvents = parseSse(await firstRes.text());
+      expect(firstEvents.at(-1)?.type).toBe('thread.completed');
+
+      const explicitReplayRes = await postControlled('/api/v1/conversations/messages', {
+        ...body,
+        execution: 'harness',
+        authorization_revision: 'delegation/1',
+      });
+      expect(explicitReplayRes.status).toBe(200);
+      expect(explicitReplayRes.headers.get('x-run-id')).toBe(firstRunId);
+      const explicitReplayEvents = parseSse(await explicitReplayRes.text());
+      expect(explicitReplayEvents).toEqual(firstEvents);
+
+      const conflictRes = await postControlled('/api/v1/conversations/messages', {
+        ...body,
+        raw_text: '改了请求正文',
+        execution: 'harness',
+        authorization_revision: 'delegation/1',
+      });
+      expect(conflictRes.status).toBe(409);
+      expect(await conflictRes.json()).toMatchObject({ error: { code: 'STATE_CONFLICT' } });
+
+      expect(modelCalls).toBe(1);
+      expect(
+        (
+          await database.pool.query(
+            `SELECT (SELECT count(*)::int FROM messages WHERE conversation_id=$1 AND role='user') AS messages,
+                    (SELECT count(*)::int FROM agent_runs WHERE conversation_id=$1) AS runs,
+                    (SELECT count(*)::int FROM run_attempts WHERE run_id=$2) AS attempts,
+                    (SELECT count(*)::int FROM tool_invocations WHERE run_id=$2) AS invocations`,
+            [conversationId, firstRunId],
+          )
+        ).rows[0],
+      ).toEqual({ messages: 1, runs: 1, attempts: 1, invocations: 0 });
+    } finally {
+      const closed = once(controlledServer, 'close');
+      controlledServer.closeAllConnections();
+      controlledServer.close();
+      await closed;
+    }
   });
 
   it('owner GET and CSRF cancel are durable and idempotent without executing a model or native process', async () => {
@@ -279,7 +394,7 @@ maybe('harness authority signed HTTP boundary', () => {
     ).toEqual([{ reason: body.reason }]);
   });
 
-  it('explicit business execution preserves successful deterministic response and freezes business Run', async () => {
+  it('retired execution=business is rejected with 400 VALIDATION_ERROR without creating a Run', async () => {
     const session = await seedSession(database.pool, {});
     const conversationId = await createFixtureConversation(database.pool, session.userId);
     const response = await fetch(`${base}/api/v1/conversations/messages`, {
@@ -296,22 +411,12 @@ maybe('harness authority signed HTTP boundary', () => {
         idempotency_key: randomUUID(),
       }),
     });
-    expect(response.status).toBe(200);
-    const events = (await response.text())
-      .split('\n')
-      .filter((line) => line.startsWith('data: '))
-      .map((line) => ThreadEventSchema.parse(JSON.parse(line.slice(6))));
-    expect(events.map((event) => event.type)).toEqual([
-      'thread.started',
-      'message.delta',
-      'thread.completed',
-    ]);
-    const started = events[0];
-    if (!started || started.type !== 'thread.started') throw new Error('thread.started missing');
-    const run = await database.pool.query(
-      'SELECT execution,mode,status FROM agent_runs WHERE id=$1 AND owner_id=$2',
-      [started.payload.run_id, session.userId],
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: 'VALIDATION_ERROR' } });
+    const runs = await database.pool.query(
+      'SELECT count(*)::int AS n FROM agent_runs WHERE owner_id=$1',
+      [session.userId],
     );
-    expect(run.rows).toEqual([{ execution: 'business', mode: 'chat', status: 'done' }]);
+    expect(runs.rows[0]?.n).toBe(0);
   });
 });
