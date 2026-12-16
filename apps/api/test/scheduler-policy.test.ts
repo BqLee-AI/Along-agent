@@ -82,7 +82,7 @@ describe('receipt and idempotency keys', () => {
   });
 });
 
-describe('evaluateGate (three checks)', () => {
+describe('scheduler firing gate checks (status, version, and cancel precedence)', () => {
   it('passes when id, version, state and receipt all line up', () => {
     expect(evaluateGate(scheduled(), claim(), FIRE_AT + 1000)).toEqual({ ok: true });
   });
