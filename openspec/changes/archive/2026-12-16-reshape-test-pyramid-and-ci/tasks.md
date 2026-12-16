@@ -31,5 +31,5 @@
 
 ## 5. 验证、量化统计与归档
 
-- [ ] 5.1 T1–T4 全部实施 PR 均通过适用 GitHub Linux CI 验证（按提交/合并树如实区分「本次实际执行」「祖先复用」「按范围未选中」，不把少跑检查计为提速；涉及 CI/跨端核心范围的批次按需在对应合并树上取得同范围真实全量实跑对比，分列 job 墙钟时间、总 runner 机时与实际执行测试集）与独立深度 Code Review（按生产代码标准审阅可读性、参数化、行为命名、行为迁移映射与覆盖无削弱，Approve 且 P0/P1 为 0），并在 PR 正文如实披露测试行数净变化、金字塔比例变化与实测耗时对比。
-- [ ] 5.2 四批均合并后，独立归档 `openspec/changes/reshape-test-pyramid-and-ci`，同步长期文档（`docs/design/13-p0-bootstrap-and-ci-rules.md`、`docs/README.md`、`CONTRIBUTING.md`）并关闭 Issue #332。
+- [x] 5.1 T1–T4 全部实施 PR 均通过适用 GitHub Linux CI 验证（按提交/合并树如实区分「本次实际执行」「祖先复用」「按范围未选中」，不把少跑检查计为提速；涉及 CI/跨端核心范围的批次按需在对应合并树上取得同范围真实全量实跑对比，分列 job 墙钟时间、总 runner 机时与实际执行测试集）与独立深度 Code Review（按生产代码标准审阅可读性、参数化、行为命名、行为迁移映射与覆盖无削弱，Approve 且 P0/P1 为 0），并在 PR 正文如实披露测试行数净变化、金字塔比例变化与实测耗时对比。
+- [x] 5.2 四批均合并后，独立归档 `openspec/changes/reshape-test-pyramid-and-ci`，同步长期文档（`docs/design/13-p0-bootstrap-and-ci-rules.md`、`docs/README.md`、`CONTRIBUTING.md`）并关闭 Issue #332。

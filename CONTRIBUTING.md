@@ -151,7 +151,7 @@
 - `bun run depcruise` 实际扫描 `apps packages`；`scripts/test/boundaries.test.ts` 使用 `bun:test` 运行真实 depcruise 的正反 fixture，属于 `bun run test:unit`，两者均由 `bun run verify` 执行。
 - API 按执行目录下 `apps/api/src/features/` 的实际子目录发现业务所有者。功能跨所有者及 agent→功能的导入（含类型和再导出）只允许目标功能根目录的 `public.ts` 及配置中逐路径声明的窄入口；同一所有者的内部导入不受此限制。保留 confirm→tasks/public→cancel，直接引用 tasks/cancel 或 tasks/cancel-repository 均失败。
 - Conversations 的 Run 所有权检查及 tasks 的通知来源读取是避免 barrel 循环的显式窄入口。仅实际 HTTP 适配器可以从功能层引用 HTTP 实现；对 agent 的适配器依赖按来源和目标路径逐一声明。业务、HTTP 和数据层均不得反向导入 bootstrap。
-- Web 不得加载 API 运行时代码（`no-web-to-api`），类型导入只允许声明的 `dist/client-type.d.ts`（`no-web-private-api-types`）。
+- Web 不得加载 API 运行时代码（`no-web-to-api`），类型导入只允许声明的 `dist/client-type.d.ts`（`no-web-private-api-types`）；普通 Web 源码与单测不得导入 `apps/web/e2e/` 或 `playwright-core`（`web-non-e2e-no-e2e-or-playwright`）。
 - 共享包与内联纯规则依赖范围：`time-core` 仅自身源码；`contracts`、`stream-protocol` 仅自身源码与 `zod`；已内联的 `apps/api/src/features/tasks/scheduler/policy.ts`（`tasks-scheduler-policy-purity`）仅自身、`@along/contracts` 与 `@along/time-core`；已内联的 `apps/api/src/features/notifications/policy.ts`（`notifications-policy-purity`）仅自身与 `@along/contracts`。未声明的 workspace、应用、外部包和 Node 内置模块均拒绝。
 - `scripts/fixtures/boundaries/` 保留扫描输入；测试复制到只读使用的临时目录并链接已安装的真实 zod/TypeScript，最多两个异步 CLI 同时运行，逐条断言 depcruise 退出码、违规规则名且无未解析依赖。绿例保留 err/JSON 两种真实扫描，清理前等待已排队及运行中的 CLI 结束；红例输出 `[red] exit=1 <规则>: <来源> → <目标>`，D1 evidence 由 `ci/gates.json` 登记。此并发仅用于边界 fixture，不改共享时钟、mock 或数据库用例的并发。
 - D1 绿色仅证明上述静态导入规则，不解析 SQL 表归属、owner 过滤或事务原子性。公共函数中直接 SQL 仍需按模块所有权人工审查及行为验证；受控确认事务包含创建和取消分支，不是跨模块存储导入豁免（design/02 §1–§2，ADR 0009）。
@@ -165,5 +165,5 @@
 
 - PR 必须附：① CI 全绿链接；② 关键测试输出（粘贴或 CI 日志链接）；③ 若触及 D1–D10，每条附变红测试链接或变异证明。
 - Reviewer 只看证据合入：无验收证据、无 Deferred 声明、无 Spec 引用的 PR 直接打回，不进入代码细节评审。
-- Required checks 为 `checks`、`database`、`integration`，三者均须成功；合入本次拆分时须将 `database` 加入分支保护。按变更范围执行，分类规则见 [design/13 §4](docs/design/13-p0-bootstrap-and-ci-rules.md#4-ci-布局required)。
-- 数据库检查使用 `bash scripts/ci/database.sh`，正式 native 合同使用 `bun run test:contracts`；分域静态检查使用 `bun scripts/ci/checks.mjs <web|api|packages|tooling|harness>`。CI 仅执行受影响检查，沿用记录须关联输入未变化的原成功运行；D8 以对应实际报告为准。
+- Required checks 为 `checks` 与 `integration`（后者统一核对 `database`、`history`、`runtime`、`browser`、`web-e2e` 与 `plan` 的预期状态），均须成功。按变更范围执行，分类规则见 [design/13 §4](docs/design/13-p0-bootstrap-and-ci-rules.md#4-ci-布局required)。
+- 数据库检查使用 `bash scripts/ci/database.sh`，正式 native 合同使用 `bun run test:contracts`，独立 Web Playwright E2E 使用 `bash scripts/ci/web-e2e.sh`；分域静态检查使用 `bun scripts/ci/checks.mjs <web|api|packages|tooling>`。CI 仅执行受影响检查，沿用记录须关联输入未变化的原成功运行（`web-e2e` 不参与祖先复用）；D8 以对应实际报告为准。
