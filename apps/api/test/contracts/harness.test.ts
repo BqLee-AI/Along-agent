@@ -16,12 +16,12 @@ import {
 } from '../../src/features/workspaces/public.js';
 import { createTaskApproval } from '../../src/features/approvals/public.js';
 import { withTransaction } from '../../src/db/transaction.js';
+import { futureShanghaiWallTarget } from '../helpers/future-wall-time.js';
 import {
   createHarnessConsumer,
   findModelObservation,
   FUTURE_REMINDER_UTC,
   FUTURE_REMINDER_WALL_TIME,
-  FUTURE_REMINDER_YEAR,
   pending,
   started,
 } from '../helpers/harness-consumer.js';
@@ -363,18 +363,19 @@ async function reminderApproval(mode: ConsumerMode) {
   ]);
 
   // Standalone /api/v1/approvals/* safety kernel #1: single-tx confirm, idempotency, cancel receipt gate, and reject.
+  const standaloneTarget = futureShanghaiWallTarget(new Date(), 8, 9, 20);
   const standalone = await withTransaction(fixture.database.pool, (client) =>
     createTaskApproval(client, {
       ownerId: actor.ownerId,
       conversationId: run.conversation_id,
-      fireAtUtc: `${FUTURE_REMINDER_YEAR}-11-03T01:20:00Z`,
-      wallTime: `${FUTURE_REMINDER_YEAR}-11-03 09:20`,
+      fireAtUtc: standaloneTarget.fireAtUtcSecond,
+      wallTime: standaloneTarget.wallTime,
       timezoneId: 'Asia/Shanghai',
       fold: 0,
       foldChoice: 'none',
       offsetSeconds: 28800,
       tzdbVersion: 'fixture-v1',
-      originalText: `${FUTURE_REMINDER_YEAR}-11-03 09:20 提醒我核对清单`,
+      originalText: `${standaloneTarget.wallTime} 提醒我核对清单`,
     }),
   );
   const confirmKey = randomUUID();
@@ -426,18 +427,19 @@ async function reminderApproval(mode: ConsumerMode) {
       .rows,
   ).toEqual([{ state: 'cancel_pending' }]);
 
+  const rejectTarget = futureShanghaiWallTarget(new Date(), 9, 9, 20);
   const toReject = await withTransaction(fixture.database.pool, (client) =>
     createTaskApproval(client, {
       ownerId: actor.ownerId,
       conversationId: run.conversation_id,
-      fireAtUtc: `${FUTURE_REMINDER_YEAR}-11-04T01:20:00Z`,
-      wallTime: `${FUTURE_REMINDER_YEAR}-11-04 09:20`,
+      fireAtUtc: rejectTarget.fireAtUtcSecond,
+      wallTime: rejectTarget.wallTime,
       timezoneId: 'Asia/Shanghai',
       fold: 0,
       foldChoice: 'none',
       offsetSeconds: 28800,
       tzdbVersion: 'fixture-v1',
-      originalText: `${FUTURE_REMINDER_YEAR}-11-04 09:20 提醒我忽略`,
+      originalText: `${rejectTarget.wallTime} 提醒我忽略`,
     }),
   );
   expect(await actor.reject(toReject.approvalId)).toMatchObject({

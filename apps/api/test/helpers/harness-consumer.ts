@@ -54,6 +54,7 @@ import type { HarnessServices } from '../../src/agent/execution/contracts.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { measureSdkContext } from '../../src/features/model-providers/public.js';
 import { configureTestModel } from './model-selection.js';
+import { futureShanghaiWallTarget } from './future-wall-time.js';
 import { createFixtureConversation } from './bot-conversation.js';
 import { seedAdmittedSession as seedSession } from '../integration/setup.js';
 import type { SeededSession } from '../../src/features/identity/session/seed.js';
@@ -219,10 +220,11 @@ const ProposalObservation = z.object({
   kind: z.literal('document_approval'),
   approval: DocumentApprovalReceiptSchema,
 });
-// Stay within fixture-v1 tzdb coverage (through 2028-01-01) while deriving the target dynamically.
-export const FUTURE_REMINDER_YEAR = new Date().getUTCFullYear() + 1;
-export const FUTURE_REMINDER_WALL_TIME = `${FUTURE_REMINDER_YEAR}-11-02 09:20`;
-export const FUTURE_REMINDER_UTC = `${FUTURE_REMINDER_YEAR}-11-02T01:20:00Z`;
+// Short-horizon dynamic future target stays both strictly in the future and inside
+// fixture-v1 tzdb coverage (through 2028-01-01) across year boundaries (e.g. 2026-12-31 / 2027-01-01).
+export const FUTURE_REMINDER_TARGET = futureShanghaiWallTarget(new Date(), 7, 9, 20);
+export const FUTURE_REMINDER_WALL_TIME = FUTURE_REMINDER_TARGET.wallTime;
+export const FUTURE_REMINDER_UTC = FUTURE_REMINDER_TARGET.fireAtUtcSecond;
 
 const CreatedReminderObservation = z.object({
   kind: z.literal('task_created'),

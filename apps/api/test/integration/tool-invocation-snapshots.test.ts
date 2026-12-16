@@ -1,3 +1,4 @@
+import { futureShanghaiWallTarget } from '../helpers/future-wall-time.js';
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { admitTestUser } from './setup.js';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
@@ -19,7 +20,7 @@ import { createIntegrationDatabase, databaseUrl, type IntegrationDatabase } from
 
 const maybe = databaseUrl ? describe : describe.skip;
 const tools = ['create_reminder', 'get_user_prefs'];
-const futureWallTime = `${new Date().getUTCFullYear() + 1}-11-02 09:20`;
+const futureWallTime = futureShanghaiWallTarget(new Date(), 7, 9, 20).wallTime;
 
 maybe('read-only accepted invocation bootstrap', () => {
   let database: IntegrationDatabase;

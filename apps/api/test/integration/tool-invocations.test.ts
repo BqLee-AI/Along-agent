@@ -1,3 +1,4 @@
+import { futureShanghaiWallTarget } from '../helpers/future-wall-time.js';
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { configureTestModel } from '../helpers/model-selection.js';
 import { admitTestUser } from './setup.js';
@@ -29,10 +30,10 @@ import {
 
 const maybe = databaseUrl ? describe : describe.skip;
 const tools = ['create_reminder', 'list_tasks', 'read_brief_cards', 'get_user_prefs'];
-const futureWallYear = new Date().getUTCFullYear() + 1;
-const futureWallDate = `${futureWallYear}-11-02`;
+const futureMorning = futureShanghaiWallTarget(new Date(), 7, 9, 20);
+const futureAfternoon = futureShanghaiWallTarget(new Date(), 7, 15, 20);
 const args = {
-  raw_time_text: `${futureWallDate} 09:20`,
+  raw_time_text: futureMorning.wallTime,
   note: '喝水',
   occurrence: 'once' as const,
 };
@@ -131,21 +132,21 @@ maybe('persistent tool invocation identity and local results', () => {
       ['15:20', 'Asia/Shanghai', '喝水', 'DATE_MISSING', 'ASK_DATE'],
       ['下午三点二十分', 'Asia/Shanghai', '喝水', 'DATE_MISSING', 'ASK_DATE'],
       [
-        `${futureWallYear}年11月2日下午三点二十分`,
+        `${futureAfternoon.chineseDate}下午三点二十分`,
         null,
         '喝水',
         'TIMEZONE_MISSING',
         'ASK_TIMEZONE',
       ],
       [
-        `${futureWallYear}年11月2日3点20分`,
+        `${futureAfternoon.chineseDate}3点20分`,
         'Asia/Shanghai',
         '喝水',
         'DAYPART_MISSING',
         'ASK_DAYPART',
       ],
       [
-        `${futureWallYear}年11月2日下午三点二十分`,
+        `${futureAfternoon.chineseDate}下午三点二十分`,
         'Asia/Shanghai',
         '   ',
         'CONTENT_MISSING',
@@ -176,19 +177,19 @@ maybe('persistent tool invocation identity and local results', () => {
   });
 
   it('accepts a complete Chinese clock with content supplied in the separate note field', async () => {
-    const ctx = await fresh(`${futureWallYear}年11月2日下午三点二十分提醒我买二十三瓶水`);
+    const ctx = await fresh(`${futureAfternoon.chineseDate}下午三点二十分提醒我买二十三瓶水`);
     const input = await reserve(ctx, 'chinese/1', 'create_reminder', {
-      raw_time_text: `${futureWallYear}年11月2日下午三点二十分`,
+      raw_time_text: `${futureAfternoon.chineseDate}下午三点二十分`,
       note: '买二十三瓶水',
       occurrence: 'once',
     });
     const created = taskOf(await invokeTool(pool, ctx, input));
-    expect(created.wall_time).toBe(`${futureWallDate} 15:20`);
-    expect(created.fire_at_utc).toBe(`${futureWallDate}T07:20:00.000Z`);
+    expect(created.wall_time).toBe(futureAfternoon.wallTime);
+    expect(created.fire_at_utc).toBe(futureAfternoon.fireAtUtcIso);
     expect(
       (await pool.query('SELECT original_note,wall_time FROM tasks WHERE id=$1', [created.task_id]))
         .rows[0],
-    ).toEqual({ original_note: '买二十三瓶水', wall_time: `${futureWallDate} 15:20` });
+    ).toEqual({ original_note: '买二十三瓶水', wall_time: futureAfternoon.wallTime });
     expect((await effects(ctx.ownerId)).tasks).toBe(1);
     expect((await effects(ctx.ownerId)).approvals).toBe(0);
   });
