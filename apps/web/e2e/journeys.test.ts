@@ -162,8 +162,9 @@ describe('Web Playwright critical user journeys', () => {
       page.on('request', onRequest);
       try {
         await page.reload();
-        await chatPane.getByText('请演示实时流式增量回复').waitFor({ state: 'visible' });
-        await chatPane.getByText(fullReply).waitFor({ state: 'visible' });
+        const messagesList = chatPane.getByTestId('chat-messages');
+        await messagesList.getByText('请演示实时流式增量回复').waitFor({ state: 'visible' });
+        await messagesList.getByText(fullReply).waitFor({ state: 'visible' });
         expect(new URL(page.url()).searchParams.get('conversation_id')).toBe(
           conversationIdBeforeReload,
         );
