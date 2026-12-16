@@ -11,6 +11,7 @@
     "test": "bun test --parallel=4 ./test",
     "test:unit": "bun test --parallel=4 ./test",
     "test:browser": "bun test ./browser-test",
+    "test:e2e": "bun test --timeout 90000 ./e2e",
     "test:contracts": "bun test --parallel=4 ./test"
   },
   "devDependencies": {

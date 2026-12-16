@@ -1,0 +1,702 @@
+#!/usr/bin/env bun
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  admitTestUser,
+  createIntegrationDatabase,
+  type IntegrationDatabase,
+} from '../../apps/api/test/integration/setup.js';
+import { createAccountService } from '../../apps/api/src/features/identity/public.js';
+import {
+  addModel,
+  createProvider,
+  setDefault,
+  updateProvider,
+} from '../../apps/api/src/features/model-providers/public.js';
+import { withTransaction } from '../../apps/api/src/db/transaction.js';
+import { setUserTimezoneWithinTransaction } from '../../apps/api/src/features/identity/public.js';
+
+const REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+const DEFAULT_MEMO_CONTENT = 'Alpha baseline\nOld paragraph\nFooter\n';
+const E2E_MODEL_ID = 'e2e-controlled-model';
+const E2E_WORKSPACE_ID = 'e2e-docs';
+const E2E_LOGIN_NAME = 'e2e_admin';
+const E2E_PASSWORD = 'E2ePassword!2026';
+const E2E_DISPLAY_NAME = 'E2E Admin';
+const E2E_BOT_NAME = 'Along E2E 助理';
+
+type ScriptedToolCall = {
+  name: string;
+  args: Record<string, unknown>;
+  /** Inject latest accepted invocation_id(s) for each listed tool into finish_goal outcomes[0].receipt_refs. */
+  injectReceiptTools?: string[];
+  /** Inject latest accepted workspace_read invocation_id into args.read_invocation_id. */
+  injectReadInvocation?: boolean;
+  /** Inject latest document approval id into args.approval_id. */
+  injectLatestDocumentApproval?: boolean;
+};
+
+type ScriptedTurn = {
+  /** Incremental content deltas flushed before any gate or tool call. */
+  chunks?: string[];
+  /** Named gate paused after emitting `chunks[0]` (or before chunks if no chunks). */
+  gateAfterFirstChunk?: string;
+  /** Optional tool call emitted after all content chunks complete. */
+  toolCall?: ScriptedToolCall;
+};
+
+type GateState = {
+  entered: PromiseWithResolvers<void>;
+  release: PromiseWithResolvers<void>;
+  enteredFlag: boolean;
+  releasedFlag: boolean;
+  aborted: boolean;
+};
+
+function readJsonBody(request: IncomingMessage): Promise<unknown> {
+  return new Promise((resolveBody, rejectBody) => {
+    const parts: Buffer[] = [];
+    request.on('data', (chunk: Buffer) => parts.push(chunk));
+    request.on('end', () => {
+      const text = Buffer.concat(parts).toString('utf8').trim();
+      if (!text) {
+        resolveBody({});
+        return;
+      }
+      try {
+        resolveBody(JSON.parse(text));
+      } catch (error) {
+        rejectBody(error);
+      }
+    });
+    request.on('error', rejectBody);
+  });
+}
+
+function sendJson(response: ServerResponse, status: number, payload: unknown): void {
+  response.writeHead(status, { 'content-type': 'application/json' });
+  response.end(JSON.stringify(payload));
+}
+
+async function listenLoopback(server: Server): Promise<{ port: number; origin: string }> {
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once('error', rejectListen);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', rejectListen);
+      resolveListen();
+    });
+  });
+  const address = server.address() as AddressInfo;
+  return { port: address.port, origin: `http://127.0.0.1:${address.port}` };
+}
+
+async function reserveEphemeralPort(): Promise<number> {
+  const probe = createServer();
+  const { port } = await listenLoopback(probe);
+  await new Promise<void>((resolveClose) => probe.close(() => resolveClose()));
+  return port;
+}
+
+async function waitForHttpOk(url: string, label: string, timeoutMs = 45_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let lastError = 'no response';
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(2_000) });
+      if (response.ok) return;
+      lastError = `HTTP ${response.status}`;
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+    }
+    await Bun.sleep(200);
+  }
+  throw new Error(`${label} did not become ready at ${url}: ${lastError}`);
+}
+
+function writeSseChunk(response: ServerResponse, payload: unknown): void {
+  response.write(`data: ${JSON.stringify(payload)}\n\n`);
+}
+
+async function terminateProcess(proc: ReturnType<typeof Bun.spawn> | undefined): Promise<void> {
+  if (!proc) return;
+  try {
+    proc.kill('SIGTERM');
+  } catch {
+    return;
+  }
+  const exited = await Promise.race([
+    proc.exited.then(() => true),
+    Bun.sleep(5_000).then(() => false),
+  ]);
+  if (!exited) {
+    try {
+      proc.kill('SIGKILL');
+    } catch {}
+    await proc.exited.catch(() => undefined);
+  }
+}
+
+async function main(): Promise<void> {
+  let database: IntegrationDatabase | undefined;
+  let workspaceDir: string | undefined;
+  let modelServer: Server | undefined;
+  let controlServer: Server | undefined;
+  let apiProc: ReturnType<typeof Bun.spawn> | undefined;
+  let webProc: ReturnType<typeof Bun.spawn> | undefined;
+  let shuttingDown = false;
+
+  const scriptedTurns: ScriptedTurn[] = [];
+  const gates = new Map<string, GateState>();
+  let modelCallCount = 0;
+
+  function getOrCreateGate(name: string): GateState {
+    let gate = gates.get(name);
+    if (!gate) {
+      gate = {
+        entered: Promise.withResolvers<void>(),
+        release: Promise.withResolvers<void>(),
+        enteredFlag: false,
+        releasedFlag: false,
+        aborted: false,
+      };
+      gates.set(name, gate);
+    }
+    return gate;
+  }
+
+  function resetModelState(): void {
+    scriptedTurns.length = 0;
+    for (const gate of gates.values()) {
+      gate.release.resolve();
+    }
+    gates.clear();
+    modelCallCount = 0;
+  }
+
+  async function cleanup(): Promise<void> {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    resetModelState();
+    await terminateProcess(webProc);
+    await terminateProcess(apiProc);
+    await Promise.all([
+      controlServer
+        ? new Promise<void>((resolveClose) => controlServer!.close(() => resolveClose()))
+        : Promise.resolve(),
+      modelServer
+        ? new Promise<void>((resolveClose) => modelServer!.close(() => resolveClose()))
+        : Promise.resolve(),
+    ]);
+    if (workspaceDir) {
+      await rm(workspaceDir, { recursive: true, force: true });
+    }
+    await database?.close();
+  }
+
+  process.on('SIGINT', () => {
+    void cleanup().finally(() => process.exit(0));
+  });
+  process.on('SIGTERM', () => {
+    void cleanup().finally(() => process.exit(0));
+  });
+  process.stdin.resume();
+  process.stdin.once('end', () => {
+    void cleanup().finally(() => process.exit(0));
+  });
+
+  try {
+    const authSecret = process.env.BETTER_AUTH_SECRET ?? 'ci-only-secret-for-web-e2e-tests';
+    const encryptionKey =
+      process.env.MODEL_PROVIDER_ENCRYPTION_KEY ?? Buffer.alloc(32, 7).toString('base64');
+    process.env.BETTER_AUTH_SECRET = authSecret;
+    process.env.MODEL_PROVIDER_ENCRYPTION_KEY = encryptionKey;
+
+    database = await createIntegrationDatabase();
+    const accountService = createAccountService(database.pool, {
+      historicalOwners: async () => [],
+      secret: authSecret,
+    });
+    await accountService.initialize({
+      login_name: E2E_LOGIN_NAME,
+      password: E2E_PASSWORD,
+      display_name: E2E_DISPLAY_NAME,
+    });
+
+    const userRow = await database.pool.query<{ id: string }>(
+      'SELECT id FROM users ORDER BY created_at ASC LIMIT 1',
+    );
+    const ownerId = userRow.rows[0]?.id;
+    if (!ownerId) throw new Error('E2E admin user was not created');
+    await admitTestUser(database.pool, ownerId);
+    await withTransaction(database.pool, (client) =>
+      setUserTimezoneWithinTransaction(client, ownerId, 'Asia/Shanghai'),
+    );
+
+    workspaceDir = await mkdtemp(join(tmpdir(), 'along-web-e2e-workspace-'));
+    const docsRoot = join(workspaceDir, 'docs');
+    await mkdir(docsRoot, { recursive: true });
+    await writeFile(join(docsRoot, 'memo.txt'), DEFAULT_MEMO_CONTENT, 'utf8');
+    const registryFile = join(workspaceDir, 'workspaces.json');
+    await writeFile(
+      registryFile,
+      JSON.stringify([
+        {
+          workspace_id: E2E_WORKSPACE_ID,
+          label: 'E2E 受管资料',
+          owner_id: ownerId,
+          root: docsRoot,
+          readable_paths: ['memo.txt'],
+          writable_paths: ['memo.txt'],
+        },
+      ]),
+      'utf8',
+    );
+
+    // Local OpenAI-compatible SSE server controlled by Playwright journeys.
+    modelServer = createServer(async (request, response) => {
+      try {
+        if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
+          sendJson(response, 404, { error: 'not found' });
+          return;
+        }
+        await readJsonBody(request);
+        modelCallCount += 1;
+        const turn: ScriptedTurn = scriptedTurns.shift() ?? {
+          toolCall: {
+            name: 'finish_goal',
+            args: {
+              status: 'completed',
+              outcomes: [{ description: '默认回复', status: 'achieved', receipt_refs: [] }],
+              clarification: null,
+              answer: '默认 E2E 回复。',
+            },
+          },
+        };
+
+        response.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-cache',
+          connection: 'keep-alive',
+        });
+
+        let aborted = false;
+        let activeGate: GateState | undefined;
+        request.on('close', () => {
+          if (!response.writableEnded) {
+            aborted = true;
+            if (activeGate) {
+              activeGate.aborted = true;
+              activeGate.release.resolve();
+            }
+          }
+        });
+
+        const chunks = turn.chunks ?? [];
+        if (chunks.length > 0) {
+          writeSseChunk(response, {
+            choices: [{ index: 0, delta: { content: chunks[0] }, finish_reason: null }],
+          });
+        }
+
+        if (turn.gateAfterFirstChunk) {
+          activeGate = getOrCreateGate(turn.gateAfterFirstChunk);
+          activeGate.enteredFlag = true;
+          activeGate.entered.resolve();
+          await activeGate.release.promise;
+          if (aborted || response.destroyed || response.writableEnded) return;
+        }
+
+        for (let i = 1; i < chunks.length; i += 1) {
+          if (aborted || response.destroyed) return;
+          writeSseChunk(response, {
+            choices: [{ index: 0, delta: { content: chunks[i] }, finish_reason: null }],
+          });
+        }
+
+        if (turn.toolCall) {
+          const resolvedArgs = structuredClone(turn.toolCall.args);
+          if (turn.toolCall.injectReadInvocation) {
+            const readRow = await database!.pool.query<{ invocation_id: string }>(
+              `SELECT i.invocation_id
+                 FROM tool_invocations i
+                 JOIN agent_runs r ON r.id = i.run_id
+                WHERE r.owner_id = $1 AND i.tool_id = 'workspace_read' AND i.state = 'completed'
+                ORDER BY i.created_at DESC
+                LIMIT 1`,
+              [ownerId],
+            );
+            const readInvocationId = readRow.rows[0]?.invocation_id;
+            if (!readInvocationId) throw new Error('No completed workspace_read invocation found');
+            resolvedArgs.read_invocation_id = readInvocationId;
+          }
+          if (turn.toolCall.injectLatestDocumentApproval) {
+            const approvalRow = await database!.pool.query<{ id: string }>(
+              `SELECT id
+                 FROM document_approvals
+                WHERE owner_id = $1
+                ORDER BY created_at DESC
+                LIMIT 1`,
+              [ownerId],
+            );
+            const approvalId = approvalRow.rows[0]?.id;
+            if (!approvalId) throw new Error('No document approval found');
+            resolvedArgs.approval_id = approvalId;
+          }
+          if (turn.toolCall.injectReceiptTools?.length && turn.toolCall.name === 'finish_goal') {
+            const refs: string[] = [];
+            for (const toolName of turn.toolCall.injectReceiptTools) {
+              const receiptRow = await database!.pool.query<{ invocation_id: string }>(
+                `SELECT i.invocation_id
+                   FROM tool_invocations i
+                   JOIN agent_runs r ON r.id = i.run_id
+                  WHERE r.owner_id = $1 AND i.tool_id = $2 AND i.state = 'completed'
+                  ORDER BY i.created_at DESC
+                  LIMIT 1`,
+                [ownerId, toolName],
+              );
+              const invocationId = receiptRow.rows[0]?.invocation_id;
+              if (!invocationId) {
+                throw new Error(`No completed invocation found for ${toolName}`);
+              }
+              if (!refs.includes(invocationId)) refs.push(invocationId);
+            }
+            const outcomes = resolvedArgs.outcomes as Array<{ receipt_refs: string[] }> | undefined;
+            if (outcomes?.[0]) outcomes[0].receipt_refs = refs;
+          }
+
+          const callId = randomUUID();
+          const serializedArgs = JSON.stringify(resolvedArgs);
+          writeSseChunk(response, {
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: callId,
+                      type: 'function',
+                      function: { name: turn.toolCall.name, arguments: serializedArgs },
+                    },
+                  ],
+                },
+                finish_reason: null,
+              },
+            ],
+          });
+        }
+
+        if (aborted || response.destroyed) return;
+        writeSseChunk(response, {
+          choices: [
+            {
+              index: 0,
+              delta: {},
+              finish_reason: turn.toolCall ? 'tool_calls' : 'stop',
+            },
+          ],
+          usage: { prompt_tokens: 16, completion_tokens: 16, total_tokens: 32 },
+        });
+        response.write('data: [DONE]\n\n');
+        response.end();
+      } catch (error) {
+        console.error('[web-e2e-host:model]', error);
+        if (response.headersSent) response.destroy();
+        else sendJson(response, 500, { error: 'model fixture error' });
+      }
+    });
+
+    const { origin: modelOrigin } = await listenLoopback(modelServer);
+    process.env.MODEL_PROVIDER_ALLOWED_LOCAL_ORIGINS = modelOrigin;
+
+    const provider = await createProvider(database.pool, ownerId, 'E2E Controlled Provider');
+    await updateProvider(database.pool, ownerId, provider.id, {
+      base_url: `${modelOrigin}/v1`,
+      credential: { action: 'replace', api_key: 'e2e-fixture-key' },
+    });
+    await addModel(database.pool, ownerId, provider.id, E2E_MODEL_ID);
+    await setDefault(database.pool, ownerId, {
+      provider_id: provider.id,
+      model_id: E2E_MODEL_ID,
+    });
+
+    const apiPort = await reserveEphemeralPort();
+    const apiUrl = `http://127.0.0.1:${apiPort}`;
+    const apiEntry = existsSync(join(REPO_ROOT, 'apps/api/dist/main.js'))
+      ? join(REPO_ROOT, 'apps/api/dist/main.js')
+      : join(REPO_ROOT, 'apps/api/src/main.ts');
+
+    apiProc = Bun.spawn([process.execPath, '--no-env-file', apiEntry], {
+      cwd: REPO_ROOT,
+      env: {
+        ...process.env,
+        ROLE: 'all',
+        PORT: String(apiPort),
+        HOST: '127.0.0.1',
+        DATABASE_URL: database.connectionString,
+        TZDB_VERSION: 'fixture-v1',
+        BETTER_AUTH_SECRET: authSecret,
+        MODEL_PROVIDER_ALLOWED_LOCAL_ORIGINS: modelOrigin,
+        MODEL_PROVIDER_ENCRYPTION_KEY: encryptionKey,
+        WORKSPACE_REGISTRY_FILE: registryFile,
+        HARNESS_COMPLETION_CAP: '1024',
+      },
+      stdout: 'ignore',
+      stderr: 'inherit',
+    });
+    await waitForHttpOk(`${apiUrl}/readyz`, 'API server');
+
+    // Create the default E2E bot via the real API, then clear bootstrap sessions
+    // so Journey 1 begins strictly unauthenticated.
+    const signInResponse = await fetch(`${apiUrl}/api/v1/auth/account/sign-in`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ login_name: E2E_LOGIN_NAME, password: E2E_PASSWORD }),
+    });
+    if (!signInResponse.ok) {
+      throw new Error(
+        `Bootstrap sign-in failed (${signInResponse.status}): ${await signInResponse.text()}`,
+      );
+    }
+    const setCookies = signInResponse.headers.getSetCookie();
+    const cookieHeader = setCookies.map((item) => item.split(';')[0]).join('; ');
+    const meResponse = await fetch(`${apiUrl}/api/v1/me`, {
+      headers: { cookie: cookieHeader },
+    });
+    const mePayload = (await meResponse.json()) as { data?: { csrf_token?: string } };
+    const csrfToken = mePayload.data?.csrf_token;
+    if (!csrfToken) throw new Error('Bootstrap /api/v1/me did not return csrf_token');
+
+    const botResponse = await fetch(`${apiUrl}/api/v1/bots`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: cookieHeader,
+        'x-csrf-token': csrfToken,
+        'idempotency-key': randomUUID(),
+      },
+      body: JSON.stringify({
+        name: E2E_BOT_NAME,
+        introduction: '用于端到端旅程验证的受控个人助理。',
+        role: 'E2E 助理',
+        instructions: '严格按已授权工具与冻结证据回复。',
+        model_selection: null,
+        tool_ids: [
+          'create_reminder',
+          'list_tasks',
+          'get_task',
+          'cancel_reminder',
+          'workspace_list',
+          'workspace_read',
+          'workspace_propose_replace',
+          'workspace_apply_replace',
+        ],
+        workspace_ids: [E2E_WORKSPACE_ID],
+      }),
+    });
+    const botPayload = (await botResponse.json()) as { data?: { id?: string } };
+    const botId = botPayload.data?.id;
+    if (!botResponse.ok || !botId) {
+      throw new Error(`Bootstrap bot creation failed: ${JSON.stringify(botPayload)}`);
+    }
+
+    await database.pool.query('DELETE FROM sessions WHERE user_id = $1', [ownerId]);
+
+    const webPort = await reserveEphemeralPort();
+    const webUrl = `http://127.0.0.1:${webPort}`;
+    const nextBin = join(REPO_ROOT, 'apps/web/node_modules/next/dist/bin/next');
+    webProc = Bun.spawn(
+      [
+        process.execPath,
+        '--no-env-file',
+        nextBin,
+        'start',
+        '-H',
+        '127.0.0.1',
+        '-p',
+        String(webPort),
+      ],
+      {
+        cwd: join(REPO_ROOT, 'apps/web'),
+        env: {
+          ...process.env,
+          NODE_ENV: 'production',
+          API_BASE: apiUrl,
+          PORT: String(webPort),
+        },
+        stdout: 'ignore',
+        stderr: 'inherit',
+      },
+    );
+    await waitForHttpOk(`${webUrl}/login`, 'Next.js Web server', 60_000);
+
+    // Loopback-only control server for Playwright tests to queue scripted model turns,
+    // manage gates, revoke sessions in PG16, and inspect real DB/file state.
+    controlServer = createServer(async (request, response) => {
+      try {
+        const parsedUrl = new URL(request.url ?? '/', 'http://127.0.0.1');
+        if (request.method === 'GET' && parsedUrl.pathname === '/control/info') {
+          sendJson(response, 200, {
+            webUrl,
+            apiUrl,
+            ownerId,
+            botId,
+            botName: E2E_BOT_NAME,
+            workspaceId: E2E_WORKSPACE_ID,
+            credentials: {
+              loginName: E2E_LOGIN_NAME,
+              password: E2E_PASSWORD,
+              displayName: E2E_DISPLAY_NAME,
+            },
+          });
+          return;
+        }
+        if (request.method === 'POST' && parsedUrl.pathname === '/control/model/reset') {
+          resetModelState();
+          sendJson(response, 200, { ok: true });
+          return;
+        }
+        if (request.method === 'GET' && parsedUrl.pathname === '/control/model/calls') {
+          sendJson(response, 200, { count: modelCallCount });
+          return;
+        }
+        if (request.method === 'POST' && parsedUrl.pathname === '/control/model/queue') {
+          const body = (await readJsonBody(request)) as { turns?: ScriptedTurn[] };
+          if (!Array.isArray(body.turns)) {
+            sendJson(response, 400, { error: 'turns array required' });
+            return;
+          }
+          scriptedTurns.push(...body.turns);
+          sendJson(response, 200, { queued: scriptedTurns.length });
+          return;
+        }
+        if (request.method === 'POST' && parsedUrl.pathname === '/control/model/gate/wait') {
+          const body = (await readJsonBody(request)) as { name?: string; timeoutMs?: number };
+          if (!body.name) {
+            sendJson(response, 400, { error: 'gate name required' });
+            return;
+          }
+          const gate = getOrCreateGate(body.name);
+          const entered = await Promise.race([
+            gate.entered.promise.then(() => true),
+            Bun.sleep(body.timeoutMs ?? 20_000).then(() => false),
+          ]);
+          sendJson(response, entered ? 200 : 504, {
+            entered,
+            aborted: gate.aborted,
+            released: gate.releasedFlag,
+          });
+          return;
+        }
+        if (request.method === 'GET' && parsedUrl.pathname === '/control/model/gate/status') {
+          const name = parsedUrl.searchParams.get('name');
+          const gate = name ? gates.get(name) : undefined;
+          sendJson(response, 200, {
+            exists: Boolean(gate),
+            entered: gate?.enteredFlag ?? false,
+            released: gate?.releasedFlag ?? false,
+            aborted: gate?.aborted ?? false,
+          });
+          return;
+        }
+        if (request.method === 'POST' && parsedUrl.pathname === '/control/model/gate/release') {
+          const body = (await readJsonBody(request)) as { name?: string };
+          if (!body.name) {
+            sendJson(response, 400, { error: 'gate name required' });
+            return;
+          }
+          const gate = getOrCreateGate(body.name);
+          gate.releasedFlag = true;
+          gate.release.resolve();
+          sendJson(response, 200, { ok: true, aborted: gate.aborted });
+          return;
+        }
+        if (request.method === 'POST' && parsedUrl.pathname === '/control/sessions/revoke-all') {
+          const updated = await database!.pool.query(
+            'UPDATE sessions SET revoked_at = clock_timestamp() WHERE user_id = $1 AND revoked_at IS NULL',
+            [ownerId],
+          );
+          sendJson(response, 200, { revoked: updated.rowCount ?? 0 });
+          return;
+        }
+        if (request.method === 'POST' && parsedUrl.pathname === '/control/workspace/reset') {
+          const body = (await readJsonBody(request)) as { content?: string };
+          await writeFile(join(docsRoot, 'memo.txt'), body.content ?? DEFAULT_MEMO_CONTENT, 'utf8');
+          sendJson(response, 200, { ok: true });
+          return;
+        }
+        if (request.method === 'GET' && parsedUrl.pathname === '/control/workspace/file') {
+          const content = await readFile(join(docsRoot, 'memo.txt'), 'utf8');
+          sendJson(response, 200, { content });
+          return;
+        }
+        if (
+          request.method === 'GET' &&
+          parsedUrl.pathname === '/control/db/latest-document-approval'
+        ) {
+          const row = await database!.pool.query<{
+            id: string;
+            state: string;
+            run_id: string;
+            conversation_id: string;
+          }>(
+            `SELECT id, state, run_id, conversation_id
+               FROM document_approvals
+              WHERE owner_id = $1
+              ORDER BY created_at DESC
+              LIMIT 1`,
+            [ownerId],
+          );
+          sendJson(response, 200, { approval: row.rows[0] ?? null });
+          return;
+        }
+        if (request.method === 'GET' && parsedUrl.pathname.startsWith('/control/db/task/')) {
+          const taskId = parsedUrl.pathname.slice('/control/db/task/'.length);
+          const row = await database!.pool.query<{ id: string; state: string; wall_time: string }>(
+            'SELECT id, state, wall_time FROM tasks WHERE owner_id = $1 AND id = $2',
+            [ownerId, taskId],
+          );
+          sendJson(response, 200, { task: row.rows[0] ?? null });
+          return;
+        }
+        if (request.method === 'GET' && parsedUrl.pathname === '/control/db/latest-run') {
+          const row = await database!.pool.query<{
+            id: string;
+            status: string;
+            conversation_id: string;
+          }>(
+            `SELECT id, status, conversation_id
+               FROM agent_runs
+              WHERE owner_id = $1
+              ORDER BY created_at DESC
+              LIMIT 1`,
+            [ownerId],
+          );
+          sendJson(response, 200, { run: row.rows[0] ?? null });
+          return;
+        }
+        sendJson(response, 404, { error: 'unknown control endpoint' });
+      } catch (error) {
+        console.error('[web-e2e-host:control]', error);
+        sendJson(response, 500, {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    });
+
+    const { origin: controlUrl } = await listenLoopback(controlServer);
+    process.stdout.write(`${JSON.stringify({ controlUrl, webUrl, apiUrl })}\n`);
+  } catch (error) {
+    console.error('[web-e2e-host] startup failed:', error);
+    await cleanup();
+    process.exit(1);
+  }
+}
+
+void main();

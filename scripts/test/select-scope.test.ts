@@ -12,7 +12,12 @@ const otherDatabaseTest = 'apps/api/test/integration/tasks-cancel.test.ts';
 const apiSource = 'apps/api/src/http/router.ts';
 const webSource = 'apps/web/src/App.tsx';
 const allChecks = ['web', 'api', 'packages', 'tooling'];
-const all = { checks: allChecks, database: { mode: 'full', tests: [] }, runtime: true };
+const all = {
+  checks: allChecks,
+  database: { mode: 'full', tests: [] },
+  runtime: true,
+  webE2e: true,
+};
 
 function select(paths: string[], status = 'M') {
   return classifyChanges(
@@ -26,8 +31,9 @@ function plan(
   mode = 'none',
   runtime: boolean | string = false,
   tests: string[] = [],
+  webE2e = false,
 ) {
-  return { checks, database: { mode, tests }, runtime };
+  return { checks, database: { mode, tests }, runtime, webE2e };
 }
 
 function git(repo: string, ...args: string[]): string {
@@ -77,8 +83,8 @@ async function fixture(run: (repo: string, base: string) => void | Promise<void>
 
 describe('affected CI selection', () => {
   it('keeps Web-only changes out of backend gates, including known deletes', () => {
-    expect(select([webSource])).toEqual(plan(['web']));
-    expect(select([webSource], 'D')).toEqual(plan(['web']));
+    expect(select([webSource])).toEqual(plan(['web'], 'none', false, [], true));
+    expect(select([webSource], 'D')).toEqual(plan(['web'], 'none', false, [], true));
     expect(
       classifyChanges(
         [
@@ -87,36 +93,33 @@ describe('affected CI selection', () => {
         ],
         [],
       ),
-    ).toEqual(plan(['web']));
+    ).toEqual(plan(['web'], 'none', false, [], true));
   });
 
   it('includes runtime for Web frozen-install inputs but not styles or tests', () => {
     for (const path of ['apps/web/package.json', 'apps/web/vendor/library/index.js']) {
-      expect(select([path])).toEqual(plan(['web'], 'none', true));
+      expect(select([path])).toEqual(plan(['web'], 'none', true, [], true));
     }
-    for (const path of [
-      'apps/web/src/styles.css',
-      'apps/web/test/component.test.ts',
-      'apps/web/vite.config.ts',
-    ]) {
-      expect(select([path])).toEqual(plan(['web']));
+    expect(select(['apps/web/test/component.test.ts'])).toEqual(plan(['web']));
+    for (const path of ['apps/web/src/styles.css', 'apps/web/vite.config.ts']) {
+      expect(select([path])).toEqual(plan(['web'], 'none', false, [], true));
     }
   });
 
   it('unions Web and API impact without enabling unrelated checks', () => {
-    expect(select([webSource, apiSource])).toEqual(plan(['web', 'api'], 'api', true));
-    expect(select([apiSource])).toEqual(plan(['web', 'api'], 'api', true));
+    expect(select([webSource, apiSource])).toEqual(plan(['web', 'api'], 'api', true, [], true));
+    expect(select([apiSource])).toEqual(plan(['web', 'api'], 'api', true, [], true));
   });
 
   it('selects package consumers without automatically including every app', () => {
     for (const name of ['contracts', 'stream-protocol']) {
       expect(select([`packages/${name}/src/index.ts`])).toEqual(
-        plan(['web', 'api', 'packages'], 'full', true),
+        plan(['web', 'api', 'packages'], 'full', true, [], true),
       );
     }
     for (const name of ['time-core', 'office-materials']) {
       expect(select([`packages/${name}/src/index.ts`])).toEqual(
-        plan(['web', 'api', 'packages'], 'full', true),
+        plan(['web', 'api', 'packages'], 'full', true, [], true),
       );
     }
   });
@@ -141,7 +144,7 @@ describe('affected CI selection', () => {
       'apps/api/src/features/conversations/run/context-policy.ts',
       'apps/api/src/features/conversations/run-event-response.ts',
     ]) {
-      expect(select([path])).toEqual(plan(['web', 'api'], 'full', true));
+      expect(select([path])).toEqual(plan(['web', 'api'], 'full', true, [], true));
     }
   });
 
@@ -152,7 +155,7 @@ describe('affected CI selection', () => {
       'apps/web/src/app/api/[...path]/route.ts',
       'apps/web/src/shared/session/identity.ts',
     ])
-      expect(select([path])).toEqual(plan(['web'], 'none', true));
+      expect(select([path])).toEqual(plan(['web'], 'none', true, [], true));
     for (const paths of [
       [apiSource, runtimeTest],
       [runtimeTest, apiSource],
@@ -182,12 +185,12 @@ describe('affected CI selection', () => {
         [],
       ),
     ).toEqual(plan([]));
-    expect(select(['docs/guide.md', webSource])).toEqual(plan(['web']));
+    expect(select(['docs/guide.md', webSource])).toEqual(plan(['web'], 'none', false, [], true));
   });
 
   it('maps infrastructure and script changes to their actual consumers', () => {
     const cases = [
-      ['infra/migrations/001.sql', plan([], 'full', true)],
+      ['infra/migrations/001.sql', plan([], 'full', true, [], true)],
       ['infra/docker/compose.yml', plan([], 'none', true)],
       ['.dockerignore', plan([], 'none', true)],
       ['apps/unknown/src/main.ts', all],
@@ -195,6 +198,8 @@ describe('affected CI selection', () => {
       ['scripts/test/local.test.ts', plan(['tooling'], 'full')],
       ['scripts/db/migrate.mjs', plan([], 'full')],
       ['scripts/test/other.test.ts', plan(['tooling'])],
+      ['scripts/ci/web-e2e.sh', plan(['tooling'], 'none', false, [], true)],
+      ['scripts/ci/web-e2e-host.ts', plan(['tooling'], 'none', false, [], true)],
       ['scripts/check-gates-executable.mjs', plan(['tooling'], 'none', true)],
       ['scripts/d8-contracts.mjs', plan(['tooling'], 'none', true)],
       ['scripts/check.mjs', all],
@@ -209,13 +214,42 @@ describe('affected CI selection', () => {
       ['scripts/test/fixtures/0024_tasks_elapsed_basis.sql', plan(['tooling'], 'full')],
       [
         'apps/api/src/features/workspaces/registry/service.ts',
-        plan(['web', 'api', 'tooling'], 'api', true),
+        plan(['web', 'api', 'tooling'], 'api', true, [], true),
       ],
-      ['apps/api/src/http/errors.ts', plan(['web', 'api', 'tooling'], 'api', true)],
+      ['apps/api/src/http/errors.ts', plan(['web', 'api', 'tooling'], 'api', true, [], true)],
       ['ci/runtime-tests.txt', plan(['api', 'tooling'], 'full', true)],
       ['ci/gates.json', plan(['tooling'], 'none', true)],
     ] as const;
     for (const [path, expected] of cases) expect(select([path])).toEqual(expected);
+  });
+
+  it.each([
+    ['Web app source triggers web-e2e', ['apps/web/src/app/login/page.tsx'], true],
+    ['Playwright E2E suite triggers web-e2e', ['apps/web/e2e/journeys.test.ts'], true],
+    ['Web package manifest triggers web-e2e', ['apps/web/package.json'], true],
+    ['Web vendor archive triggers web-e2e', ['apps/web/vendor/ui.tgz'], true],
+    ['Web E2E runner script triggers web-e2e', ['scripts/ci/web-e2e.sh'], true],
+    ['Shared contracts trigger web-e2e', ['packages/contracts/src/index.ts'], true],
+    ['Migrations trigger web-e2e', ['infra/migrations/0025_example.sql'], true],
+    ['API entrypoint triggers web-e2e', ['apps/api/src/main.ts'], true],
+    ['Core API agent runtime triggers web-e2e', ['apps/api/src/agent/run/admit-message.ts'], true],
+    ['Core API tasks feature triggers web-e2e', ['apps/api/src/features/tasks/public.ts'], true],
+    [
+      'Core API approvals feature triggers web-e2e',
+      ['apps/api/src/features/approvals/public.ts'],
+      true,
+    ],
+    [
+      'Non-core API feature skips web-e2e',
+      ['apps/api/src/features/news-briefings/service.ts'],
+      false,
+    ],
+    ['Ordinary Web unit test skips web-e2e', ['apps/web/test/news-screen.test.ts'], false],
+    ['Pure documentation skips web-e2e', ['docs/design/13-p0-bootstrap-and-ci-rules.md'], false],
+    ['browser-runner sandbox skips web-e2e', ['apps/browser-runner/render.mjs'], false],
+    ['Standalone API integration test skips web-e2e', [databaseTest], false],
+  ])('applies the deterministic web-e2e trigger matrix: %s', (_label, paths, expectedWebE2e) => {
+    expect(select([...paths]).webE2e).toBe(expectedWebE2e);
   });
 
   it('fails closed for unknown impact or status and shared CI configuration', () => {
@@ -243,11 +277,11 @@ describe('CI event entry point', () => {
       const eventPath = join(repo, 'event.json');
       const outputPath = join(repo, 'output.txt');
       const cases = [
-        { name: 'push', event: { before: base }, expected: plan(['web']) },
+        { name: 'push', event: { before: base }, expected: plan(['web'], 'none', false, [], true) },
         {
           name: 'pull_request',
           event: { number: 7, pull_request: { base: { sha: base }, head: { sha: head } } },
-          expected: plan(['web']),
+          expected: plan(['web'], 'none', false, [], true),
         },
         { name: 'push', event: {}, expected: all },
         { name: 'pull_request', event: { pull_request: { head: { sha: head } } }, expected: all },
@@ -289,11 +323,23 @@ describe('CI event entry point', () => {
             GITHUB_STEP_SUMMARY: '',
           },
         });
-        expect(
-          JSON.parse(readFileSync(outputPath, 'utf8').trim().slice('plan='.length)).browser,
-        ).toBe(true);
+        const mixed = JSON.parse(readFileSync(outputPath, 'utf8').trim().slice('plan='.length));
+        expect(mixed.browser).toBe(true);
+        expect(mixed.webE2e).toBe(true);
       }
     });
+  });
+
+  it('wires web-e2e into ci.yml and enforces strict boolean plan verification in integration', () => {
+    const workflow = readFileSync(
+      fileURLToPath(new URL('../../.github/workflows/ci.yml', import.meta.url)),
+      'utf8',
+    );
+    expect(workflow).toContain('\n  web-e2e:\n');
+    expect(workflow).toContain('needs: [plan, runtime, database, history, browser, web-e2e]');
+    expect(workflow).toContain('WEB_E2E: ${{ needs.web-e2e.result }}');
+    expect(workflow).toContain('(.webE2e | type) == "boolean"');
+    expect(workflow).toContain('$web_e2e == expected(.webE2e)');
   });
 });
 
@@ -572,6 +618,20 @@ describe('prior successful gate reuse', () => {
       expect(reused.checks).toEqual([]);
       expect(reused.database).toEqual({ mode: 'none', tests: [] });
       expect(reused.runtime).toBe(false);
+    });
+  });
+
+  it('never reuses ancestor checks or browser runs as evidence for webE2e', async () => {
+    await fixture(async (repo, base) => {
+      const prior = commit(repo, { [webSource]: 'validated Web\n' });
+      const head = commit(repo, { 'README.md': 'docs only update\n' });
+      const ctx = context(repo, base, head, prior);
+      const requested = plan(['web'], 'none', false, [], true);
+      const reused = await applyReuse(requested, [successfulRun(prior, base)], ctx);
+      expect(reused.checks).toEqual([]);
+      expect(reused.reused).toHaveProperty('web');
+      expect(reused.reused).not.toHaveProperty('webE2e');
+      expect(reused.webE2e).toBe(true);
     });
   });
 });

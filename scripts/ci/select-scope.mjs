@@ -35,8 +35,16 @@ function ensureCommit(ref, cwd) {
 }
 
 function fullPlan() {
-  return { checks: [...lanes], database: { mode: 'full', tests: [] }, runtime: true };
+  return {
+    checks: [...lanes],
+    database: { mode: 'full', tests: [] },
+    runtime: true,
+    webE2e: true,
+  };
 }
+
+const CORE_API_WEB_E2E_RE =
+  /^apps\/api\/src\/(?:main\.ts$|http\/|db\/|bootstrap\/|agent\/|features\/(?:identity|conversations|approvals|tasks|workspaces)\/)/;
 
 function documentation(path) {
   return (
@@ -53,6 +61,7 @@ export function classifyChanges(changes, runtimeTests = []) {
   const tests = new Set();
   let mode = 'none';
   let runtime = false;
+  let webE2e = false;
   const database = (next) => {
     const priority = ['none', 'api-tests', 'api', 'full'];
     if (priority.indexOf(next) > priority.indexOf(mode)) mode = next;
@@ -67,6 +76,9 @@ export function classifyChanges(changes, runtimeTests = []) {
     if (documentation(path)) continue;
     if (path.startsWith('apps/web/')) {
       checks.add('web');
+      if (!path.startsWith('apps/web/test/') && !path.startsWith('apps/web/browser-test/')) {
+        webE2e = true;
+      }
       if (
         /^apps\/web\/src\/(?:shared\/(?:http|session)|app\/api|features\/conversations\/model)\//.test(
           path,
@@ -82,6 +94,9 @@ export function classifyChanges(changes, runtimeTests = []) {
           path,
         ),
       );
+      if (CORE_API_WEB_E2E_RE.test(path)) {
+        webE2e = true;
+      }
       if (
         path.startsWith('apps/api/src/features/workspaces/') ||
         path === 'apps/api/src/http/errors.ts'
@@ -108,16 +123,21 @@ export function classifyChanges(changes, runtimeTests = []) {
     else if (path.startsWith('apps/api/')) {
       checks.add('web');
       backend(true);
+      webE2e = true;
     } else if (/^packages\/(contracts|stream-protocol|time-core|office-materials)\//.test(path)) {
       checks.add('packages');
       backend(true);
       checks.add('web');
+      webE2e = true;
     } else if (
       path.startsWith('apps/browser-runner/') ||
       path === '.github/workflows/browser-runner.yml'
     ) {
       // The dedicated browser workflow builds and exercises this standalone service.
       continue;
+    } else if (path === 'scripts/ci/web-e2e.sh' || path === 'scripts/ci/web-e2e-host.ts') {
+      checks.add('tooling');
+      webE2e = true;
     } else if (
       /^scripts\/ci\/host-[a-z-]*smoke(?:-fixtures)?\./.test(path) ||
       path.startsWith('scripts/ci/host-smoke.')
@@ -126,6 +146,7 @@ export function classifyChanges(changes, runtimeTests = []) {
     } else if (path.startsWith('infra/migrations/')) {
       database('full');
       runtime = true;
+      webE2e = true;
     } else if (/^infra\/(?:docker|compose)\//.test(path) || path === '.dockerignore')
       runtime = true;
     else if (
@@ -171,6 +192,7 @@ export function classifyChanges(changes, runtimeTests = []) {
     checks: lanes.filter((lane) => checks.has(lane)),
     database: { mode, tests: mode === 'api-tests' ? [...tests].sort() : [] },
     runtime,
+    webE2e,
   };
 }
 

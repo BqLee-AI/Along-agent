@@ -12,6 +12,8 @@ const unit = [
   '**/test/{integration,contracts}/**',
   '--path-ignore-patterns',
   '**/browser-test/**',
+  '--path-ignore-patterns',
+  '**/e2e/**',
 ];
 const workspace = (name, script) => ['run', '--bun', '--filter', `@along/${name}`, script];
 const lint = (path) => ['x', '--no-install', 'oxlint', path];

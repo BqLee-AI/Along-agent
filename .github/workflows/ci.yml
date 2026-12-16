@@ -163,9 +163,38 @@ jobs:
     if: fromJSON(needs.plan.outputs.plan).browser
     uses: ./.github/workflows/browser-runner.yml
 
+  web-e2e:
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || fromJSON(needs.plan.outputs.plan).webE2e) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - name: Require validation plan
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+        run: test "$PLAN_RESULT" = success
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: fromJSON(needs.plan.outputs.plan).webE2e
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        if: fromJSON(needs.plan.outputs.plan).webE2e
+      - name: Cache Playwright Chromium
+        if: fromJSON(needs.plan.outputs.plan).webE2e
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('apps/web/package.json', 'bun.lock') }}
+      - name: Install Playwright Chromium
+        if: fromJSON(needs.plan.outputs.plan).webE2e
+        run: bun x --no-install playwright-core install --with-deps chromium
+      - name: Verify Web E2E journeys
+        if: fromJSON(needs.plan.outputs.plan).webE2e
+        run: bash scripts/ci/web-e2e.sh
+
   # Existing branch rules require this status. Include each independent heavy lane.
   integration:
-    needs: [plan, runtime, database, history, browser]
+    needs: [plan, runtime, database, history, browser, web-e2e]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     steps:
@@ -177,13 +206,16 @@ jobs:
           HISTORY: ${{ needs.history.result }}
           RUNTIME: ${{ needs.runtime.result }}
           BROWSER: ${{ needs.browser.result }}
+          WEB_E2E: ${{ needs.web-e2e.result }}
         run: |
           test "$PLAN_RESULT" = success
-          jq -e --arg db "$DATABASE" --arg history "$HISTORY" --arg runtime "$RUNTIME" --arg browser "$BROWSER" '
+          jq -e --arg db "$DATABASE" --arg history "$HISTORY" --arg runtime "$RUNTIME" --arg browser "$BROWSER" --arg web_e2e "$WEB_E2E" '
             def expected($needed): if $needed then "success" else "skipped" end;
             $db == expected(.database.mode != "none") and
             $history == expected(.database.mode == "full") and
             (.browser | type) == "boolean" and
             $browser == expected(.browser) and
+            (.webE2e | type) == "boolean" and
+            $web_e2e == expected(.webE2e) and
             $runtime == expected(.runtime != false)
           ' <<< "$PLAN"

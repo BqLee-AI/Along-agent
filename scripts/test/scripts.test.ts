@@ -579,3 +579,53 @@ describe('history migration prefix template content-hash key and lifecycle safet
     }
   });
 });
+
+describe('Playwright E2E and Bun unit discovery isolation', () => {
+  it('excludes apps/web/e2e from root unit and Web CI unit lanes while preserving static checks', () => {
+    const unitScript = readFileSync(join(root, 'scripts/test-unit.mjs'), 'utf8');
+    expect(unitScript).toContain('--path-ignore-patterns "**/e2e/**"');
+
+    const webSteps = planLaneSteps('web', {});
+    const webUnitSteps = webSteps.filter((step) => step.kind === 'unit');
+    expect(webUnitSteps.length).toBeGreaterThanOrEqual(2);
+    for (const step of webUnitSteps) {
+      expect(step.args).toContain('**/e2e/**');
+    }
+
+    const webTsconfig = JSON.parse(readFileSync(join(root, 'apps/web/tsconfig.json'), 'utf8')) as {
+      include?: string[];
+    };
+    expect(webTsconfig.include).toContain('e2e/**/*.ts');
+
+    const oxlintConfig = JSON.parse(readFileSync(join(root, '.oxlintrc.json'), 'utf8')) as {
+      ignorePatterns?: string[];
+    };
+    expect(oxlintConfig.ignorePatterns?.some((pattern) => pattern.includes('e2e'))).toBe(false);
+  });
+
+  it('runs ordinary unit tests and skips e2e files when Bun applies the e2e ignore glob', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'along-e2e-isolation-'));
+    try {
+      mkdirSync(join(dir, 'test'), { recursive: true });
+      mkdirSync(join(dir, 'e2e'), { recursive: true });
+      writeFileSync(
+        join(dir, 'test', 'ordinary.test.ts'),
+        `import { expect, it } from 'bun:test';\nit('runs ordinary unit test', () => { expect(1 + 1).toBe(2); });\n`,
+      );
+      writeFileSync(
+        join(dir, 'e2e', 'playwright-only.test.ts'),
+        `throw new Error('e2e test must never be loaded by unit discovery');\n`,
+      );
+      const result = spawnSync(
+        process.execPath,
+        ['test', '--path-ignore-patterns', '**/e2e/**', dir],
+        { cwd: root, encoding: 'utf8' },
+      );
+      expect(result.status).toBe(0);
+      expect(`${result.stdout}${result.stderr}`).toContain('runs ordinary unit test');
+      expect(`${result.stdout}${result.stderr}`).not.toContain('playwright-only.test.ts');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
