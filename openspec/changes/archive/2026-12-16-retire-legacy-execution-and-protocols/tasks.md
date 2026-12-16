@@ -46,5 +46,8 @@
 
 ## 3. 验证、量化统计与归档
 
-- [ ] 3.1 L1-A 与 L1-B 两批实施 PR 分别完成本地与 GitHub Linux CI 全量验证（`checks`、`database`、`history`、`runtime` 含迁移后 D8 与 3 份容器冒烟全绿、`browser`、`integration`）并通过独立深度 Code Review（Approve，P0/P1 为 0），在 PR 正文如实披露生产代码与总代码量的真实前后净变化。
-- [ ] 3.2 两批实施 PR 均合并后，独立归档 `openspec/changes/retire-legacy-execution-and-protocols`，同步全部受影响的长期文档（`docs/api/conversations/conversations_routes.md`、`docs/design/01-tech-stack-and-repo-structure.md`、`docs/design/09-agent-runtime-and-checkpoint.md`、`docs/design/18-r2a-harness-context.md`、`docs/design/20-goal-scoped-delegation.md`、`docs/prd/04-acceptance-open-questions.md`、`docs/README.md`、`docs/plans/architecture-simplification-and-performance-plan.md`）并关闭 Issue #327。
+- [x] 3.1 L1-A 与 L1-B 两批实施 PR 分别完成本地与 GitHub Linux CI 全量验证（`checks`、`database`、`history`、`runtime` 含迁移后 D8 与 3 份容器冒烟全绿、`integration`；`browser` 按 CI 路径规则跳过，独立页与会话交互由 Web 回归测试覆盖）并通过独立深度 Code Review（GPT 6.3 Astra 终审 Approve，P0/P1/P2 均为 0），在 PR 正文如实披露生产代码与总代码量的真实前后净变化：
+  - L1-A（PR #329，merge `26788d03`）：生产 `src/` 净 **−1,332** 行，全仓净 **−2,511** 行；
+  - L1-B（PR #330，merge `993176a6`）：生产 `src/` 净 **−202** 行（含 `thread-stream.schema.json` 净 **−343** 行），全仓含新增专项集成与 Web 回归测试 `+1,616` 行；
+  - 两批合并累计（`c901b668..993176a6`）：生产 `src/` 净减少 **−1,534** 行（`+1,283 / −2,817`，含发布 Schema 净减少 **−1,675** 行，`+1,368 / −3,043`），全仓累计净减少 **−895** 行（`+8,121 / −9,016`）。
+- [x] 3.2 两批实施 PR 均合并后，独立归档 `openspec/changes/retire-legacy-execution-and-protocols` 至 `openspec/changes/archive/2026-12-16-retire-legacy-execution-and-protocols/`，合并 6 份增量规范至 `openspec/specs/`，同步全部 8 份受影响的长期文档（`docs/api/conversations/conversations_routes.md`、`docs/design/01-tech-stack-and-repo-structure.md`、`docs/design/09-agent-runtime-and-checkpoint.md`、`docs/design/18-r2a-harness-context.md`、`docs/design/20-goal-scoped-delegation.md`、`docs/prd/04-acceptance-open-questions.md`、`docs/README.md`、`docs/plans/architecture-simplification-and-performance-plan.md`）并关闭 Issue #327。

@@ -11,11 +11,11 @@
 
 [Observed] 代码基线为 #103 合并后的 `4571b3b`；现行工具、批准、时间、单工作区和断流语义见 design/04/05/06/09/14。规划输入为 [重构方案](../plans/agent-capability-refactor-plan.md)，其建议不是已部署权限。#91/#102、#92/#103 已交付的交互与日期来源复用，不重新实施。
 
-[Proposed] 新 Run 接纳时冻结 `authorization_revision=delegation/1` 和实际能力 profile。无该修订的旧 Run、business 提醒路径及旧 pending 均为 legacy：仍按原按钮、hash、有效期、单 grant、等待/恢复和连接合同执行。wire 版本不等于授权版本；不能让所有运行因换新 native 自动扩权。本文目标取代的仅是逐项批准策略、必选资料入口等明确列出的策略，不取消其他安全不变量。实施按完整用户切片逐步交付，未交付工具不得进入 profile；无能力时如实说明，不模拟执行。合并规范本身不接纳新 profile。
+[Required] 所有普通对话与复查 Run 统一按 `execution:'harness'`、`authorization_revision:'delegation/1'`、`execution_profile:'compact-memory/1'`、`harness/v8`、`snapshot v4` 与 `SSE v2` 接纳（HTTP 省略 `execution` 或 `authorization_revision` 时默认规范化为 `harness` + `delegation/1`；内部空闲压缩控制 Run `start-idle-compact` 同运行在 `compact-memory/1` + `harness/v8` + `SSE v2` 且保持零业务工具权限）。已退役的 `execution:'business'`、非委托用户 `harness`、`propose_task`/`request_cancel_task`、单数 `workspace_id`、`v6/v7`、`snapshot 1/2/3`、`pause/1`/`pause-memory/1`、旧 63+1 窗口与 `SSE v1` 不再接纳或恢复（退役入站参数返回 `400 VALIDATION_ERROR`，退役历史等待点恢复返回 `409 STATE_CONFLICT` 且可显式停止或可写状态下拒绝）；独立 `/api/v1/approvals/*` 单事务按钮确认/修改/拒绝接口（安全内核 #1）与 `db/legacy-history.ts` 只读保护继续保留。本文目标取代的仅是逐项批准策略、必选资料入口等明确列出的策略，不取消其他安全不变量。
 
-授权修订、实际能力和执行生命周期是独立事实：`delegation/1` 只定义目标内自主策略，不证明后台执行已交付。每个新 Run 同时冻结 `execution_lifecycle:'request-bound'|'server-owned'`，由 conversations 持有，并经可信 start、Run 只读投影和 Web 如实呈现。早期设置等完整切片可以采用 request-bound，沿现行请求绑定的断连取消语义，不承诺离开/退出后继续；仅在 §8 所有权与故障验收完成后，新接纳的相应 Run 才可冻结 server-owned。已接纳 Run（包括早期 delegation/1）不随部署升级、当前开关或批准恢复改变生命周期；缺此字段的 legacy 仍沿原合同读取，不回填。这里只增加两种具体生命周期，不建立通用 profile/权限平台。最终重构必须完成 server-owned 订阅解耦及其真实验收，不能以 request-bound 阶段替代收口。
+授权修订、实际能力和执行生命周期是独立事实：`delegation/1` 只定义目标内自主策略，不证明后台执行已交付。每个新 Run 同时冻结 `execution_lifecycle:'request-bound'|'server-owned'`，由 conversations 持有，并经可信 start、Run 只读投影和 Web 如实呈现；同时将 R3 上下文冻结资格与 `auto_compact` 执行资格解耦，仅在具备 `server-owned` 占有及 `runDriver` 驱动能力时启用 `auto_compact`。已接纳 Run 不随部署升级、当前开关或批准恢复改变生命周期。
 
-本人委托采用显式接纳：`execution:'harness'` 且 `authorization_revision:'delegation/1'` 的新请求进入该 profile，Web 全部对话入口（普通对话、提醒快捷入口、资料快捷入口、浏览器任务）统一提交此字段（资料入口使用 `workspace_ids`）。可选 `workspace_ids` 只收窄本人登记集合，与 legacy 的单 `workspace_id` 互斥；后端对省略修订的 API 调用、显式 `business`、legacy `workspace_id` 与既有 legacy 数据/历史批准仍保留兼容合同。实际工具及工作区集合随新 Run 冻结，空集合不阻断其他已有能力；旧 settings-only Run、snapshot2 和批准不因部署扩权。生命周期按接纳时实际执行资格冻结为 request-bound 或 server-owned，不从授权修订推断；wire 为 v6，legacy start 明确传 `trusted_context:null`，SSE v2 与 legacy v1 分读。提醒创建只证明保存，不证明排期、触发或通知。
+可选 `workspace_ids` 只收窄本人登记集合（浏览器扩展来源始终冻结空工作区集合）；实际工具及工作区集合随新 Run 冻结，空集合不阻断其他已有能力。既有个人 Bot 配置中若残留旧 `propose_task`/`request_cancel_task` 工具 ID，在白名单交集过滤时安全忽略，不破坏既有 Bot 行读取。提醒创建只证明保存，不证明排期、触发或通知。
 
 ## 2. 规则的唯一所有者
 
@@ -164,13 +164,11 @@ wall_time/timezone_id/fold/offset 保持非空。仅有对应 elapsed 依据且 
 
 ## 9. 协议、历史与前向迁移
 
-新 start/finish 在 TS/native/Web 同批显式升级到 v6，外部新结果为 SSE v2；旧 v1 事件保持可读，严格旧消费者不接新 shape，不在 v5 暗塞字段。现有 v5 native 对未知协议硬拒绝；不能用旧二进制作为 v6 执行器。snapshot 继续 v2，GoalResult 只在终结持久化，不造 snapshot3；legacy snapshot1 仍限原无 workspace/旧业务引用规则。
+现役协议已统一收敛至同进程 TypeScript Harness 的 `harness/v8` + `compact-memory/1` + `snapshot v4` + `SSE v2`。已退役的 `v5/v6/v7`、`snapshot 1/2/3`、`pause/1`/`pause-memory/1` 与 `SSE v1` 不再用于新 Run 接纳或等待点恢复：历史库中的 `v1` 事件行保持不可变并在查询分页前按 `stream_protocol_version = 'v2'` 过滤隔离；历史旧协议等待点恢复返回 `409 STATE_CONFLICT`（跨 owner 返回 `404 NOT_FOUND`），但保留只读查看、同键幂等重放、可写状态下的显式拒绝与升级维护显式停止（`stopReleaseWaiting` / `actions/cancel`），统一写入内部退役终态（`goal_result = NULL`、`stream_protocol_version = 'retired'`），不伪造 `v2` 委托事实、不回写历史快照、不自动消费旧 pending，也不解除 `legacy_history_bots` 只读保护。
 
-TS 对可恢复 legacy 采用显式 profile 到新 wire 的受限适配：原 allowlist、单 grant、冻结时间、原批准/结果、snapshot 引用及累计预算不变。适配只读历史，不回写快照，不向新调用方保留旧工具别名；新调用方完整迁往目标工具。不能安全适配的有效旧等待在发布前安排续完或明确停止，不升级后才遗弃；文档批准没有 task 的统一24小时 TTL，不能等一天假装全部过期。新委托不自动消费旧 pending，新 profile 不迁写旧 Run/批准/模板/hash/accepted result。
+仅新增前向 migration（已合并的 `infra/migrations/` 严格只读）：identity 偏好由原字段用例管理；tasks 来源/时间依据及约束归 tasks；Run 上下文/结果/接续/执行占有归 conversations；登记格式/输出目录与效果归 workspaces；tools 继续唯一 accepted result。
 
-仅新增前向 migration：identity 偏好由原字段用例管理；tasks 来源/时间依据及约束归 tasks；Run 上下文/结果/接续/执行占有归 conversations；登记格式/输出目录与效果归 workspaces；tools 继续唯一 accepted result。任务/今日 API、SSE/shared contracts 与 Web 同步，未实施字段不成为当前 API 保证。
-
-发布：核对旧有效运行及产品安装归属 → 停旧写者 → 前向迁移 → 配套 API/native/Web → 核验协议/能力身份 → 才接纳新 profile。新事实产生后不回退到不理解新授权/时间/直接来源的旧写者；关闭新入站、保留事实、前向修复，不承诺无损 down migration。#100 安装/资产冻结不动，#101 不运行，不新建第三套安装。
+发布：核对旧有效运行及产品安装归属 → 停旧写者 → 前向迁移 → 配套 API/Web → 核验协议/能力身份 → 才接纳新流量。新事实产生后不回退到不理解新授权/时间/直接来源的旧写者；关闭新入站、保留事实、前向修复，不承诺无损 down migration。
 
 ## 10. 交付接口和验收归属
 

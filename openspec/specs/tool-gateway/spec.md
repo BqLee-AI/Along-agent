@@ -27,39 +27,22 @@ TS工具网关 SHALL 在副作用前持久预约逻辑调用引用；身份不�
 
 ### Requirement: 本地批准与接受结果原子提交
 
-网关 SHALL 将本地领域效果、首次接受结果和审计同一事务提交；legacy批准仍适用原创建/确认边界，新profile直接设置/建任务/取消通过所属模块公共事务而非假批准。见 [design/20 §6](../../../docs/design/20-goal-scoped-delegation.md#6-领域提交稳定调用与真实结果)。
+网关 SHALL 将本地领域效果、首次接受结果和审计在同一事务提交：`delegation/1` 直接设置偏好、创建/取消提醒、登记/取消复查与新增影响文档批准均通过所属模块公共事务与接受结果/审计同事务提交，任一步失败全回滚。已退役的 `propose_task` 与 `request_cancel_task` 工具不再注册于工具网关，不再经工具调用生成旧提醒批准；既有 `/api/v1/approvals/*` 按钮确认/修改/拒绝接口保持原单事务边界不变。见 `docs/design/20-goal-scoped-delegation.md` §6。
 
-#### Scenario: 直接创建的原子性（A1/A2/D4/D8）
+#### Scenario: 直接创建与文档批准的原子性（A1/A2/D4/D8）
 
-- WHEN task、created、outbox、结果或审计任一步失败
-- THEN 整个本地事务回滚，无脱节任务/事件/命令/接受结果；预约可按原稳定身份恢复，不另造批准或调用
+- **WHEN** `create_reminder`（task/created/outbox）、`cancel_reminder`、`set_user_timezone` 或 `workspace_propose_replace`（文档批准写入）的任一步、接受结果或审计持久化失败
+- **THEN** 整个本地事务回滚，无脱节任务/事件/命令/批准/接受结果；预约保留供同稳定引用恢复
 
-#### Scenario: 批准和明确回滚失败（A2/D4/D8）
+#### Scenario: 本地执行错误已证实回滚（A2/D4/D8）
 
-- WHEN legacy本地批准插入后结果/审计失败，或工具错误已证实事务回滚
-- THEN 前者全回滚；后者只在失败结果/审计能够提交时接受真实失败，不宣称未持久化失败已有接受结果
+- **WHEN** 本地工具抛错且业务效果已在事务内回滚，结果和失败审计能够正常持久化
+- **THEN** 系统接受脱敏失败并关联原调用，重交不再执行业务；若连结果/审计也不能提交，则不宣称已有持久失败
 
 #### Scenario: 提交回答丢失（A2/D3/D8）
 
-- WHEN 本地COMMIT回答丢失后同引用跨连接重交
-- THEN 已接受则回原结果，未提交则无该事务效果并沿原引用处理，不新建task/第二批准；同键异参仍冲突
-
-以下保留原合同场景：逐项批准及旧预检属于 legacy，其他安全约束适用新旧 profile；新授权按 design/20 执行。
-
-#### Scenario: I1 批准写入后审计或结果写失败
-
-- **WHEN** 实际本地批准INSERT成功后，结果或审计持久化失败
-- **THEN** 本次业务事务全回滚，不遗留脱节批准／接受结果／审计，也无task、task_events、outbox或通知副作用；预约可保留供同引用恢复
-
-#### Scenario: I1 本地执行错误已证实回滚
-
-- **WHEN** 本地工具抛错且业务效果已在事务内回滚，结果和失败审计能够正常持久化
-- **THEN** 系统接受脱敏失败并关联原调用，重交不再执行业务；若连结果／审计也不能提交，则不宣称已有持久失败
-
-#### Scenario: I2 提交回答丢失
-
-- **WHEN** 本地事务COMMIT回答丢失，调用方用同引用通过新连接重交
-- **THEN** 以数据库事实判定：已接受则回原结果，未提交则无该事务副作用；不另造引用或第二批准
+- **WHEN** 本地事务 COMMIT 回答丢失，调用方用同引用通过新连接重交
+- **THEN** 以数据库事实判定：已接受则回原结果，未提交则无该事务副作用；不另造引用或第二份效果，同键异参仍冲突
 
 ### Requirement: 分类结果与冻结快照重放
 
@@ -82,7 +65,7 @@ TS工具网关 SHALL 在副作用前持久预约逻辑调用引用；身份不�
 
 ### Requirement: 当前访问资格与提交审计
 
-系统 SHALL 在返回结果或执行前验证真实owner、conversation、Run、attempt关联，并在未接受执行时与Run取消／终结串行裁决；重放历史事实不恢复执行资格。当前权限变化不覆写原接受结果。调用提交通过只追加审计关联正确引用和请求，不按参数摘要丢审计。见design/04 §3、design/09 §1、§5–§6。
+系统 SHALL 在返回结果或执行前验证真实 owner、conversation、Run、attempt 关联，并在未接受执行时与 Run 取消/终结串行裁决；重放历史事实不恢复执行资格。当前权限变化不覆写原接受结果。调用提交通过只追加审计关联正确引用和请求，不按参数摘要丢审计。历史库中的旧审计行与已退役 `SSE v1` checkpoint 保持原样不可变，对外事件补读仅投影 `SSE v2` 事件。见 design/04 §3、design/09 §1、§5–§6。
 
 #### Scenario: I4 权限撤销再恢复
 
@@ -96,13 +79,13 @@ TS工具网关 SHALL 在副作用前持久预约逻辑调用引用；身份不�
 
 #### Scenario: I4 取消先提交
 
-- **WHEN** Run取消或失去执行资格先提交，此后提交尚未执行的预约
-- **THEN** 不执行新的工具副作用；已发生的效果不伪称撤销，也不借重放推进Run
+- **WHEN** Run 取消或失去执行资格先提交，此后提交尚未执行的预约
+- **THEN** 不执行新的工具副作用；已发生的效果不伪称撤销，也不借重放推进 Run
 
-#### Scenario: I4 审计只追加与历史兼容
+#### Scenario: I4 审计只追加与退役 v1 事件隔离
 
-- **WHEN** 新调用接受／重放／拒绝，或读取迁移前的旧审计与SSE
-- **THEN** 新提交关联正确调用／Run／attempt／request，旧行不伪回填结果，审计仍禁UPDATE/DELETE，旧SSE可原样补读
+- **WHEN** 新调用接受/重放/拒绝，或读取含历史审计行与已退役 `v1` 事件的会话
+- **THEN** 新提交关联正确调用/Run/attempt/request，旧审计行不伪回填、仍禁 UPDATE/DELETE；历史 `v1` 事件行保持原样不可变且不进入 `v2` 对外事件解码，不影响同会话 `v2` 事件分页补读
 
 ### Requirement: 非事务效果未知不盲重发
 
@@ -130,44 +113,22 @@ TS工具网关 SHALL 在副作用前持久预约逻辑调用引用；身份不�
 
 ### Requirement: 实际使用路径与既有安全保证保持
 
-实现 SHALL 经真实身份、HTTP、native、PG和文件边界证明所属事实及结果；新profile的正常执行不以legacy五工具输出为永久上限，legacy仍保持原合同。设计见 [design/20 §6、§9–§10](../../../docs/design/20-goal-scoped-delegation.md)，不保留绕网关的旧签名或对新调用方的旧工具别名。
+实现 SHALL 经真实身份、HTTP、同进程 Harness、PostgreSQL 和受管文件边界证明所属事实及结果，统一在 `delegation/1` + `harness/v8` 工具目录与 `workspaceGrants[]` 下执行，不再保留绕网关的旧签名或已退役工具别名（`propose_task`、`request_cancel_task`）。工具目录与网关处理器 SHALL 共用同一能力判定（例如仅同时具备 `get_task` 与 `cancel_reminder` 才暴露并接受 `list_tasks` 的分页参数）。见 `docs/design/20-goal-scoped-delegation.md` §6、§9–§10。
 
-#### Scenario: 新直接与旧批准消费者（D1/D8/D10）
+#### Scenario: 统一委托消费者、受限工具目录与文档批准恢复（D1/D8/D10）
 
-- WHEN 正式新委托直接创建/取消，或legacy从批准等待恢复
-- THEN 各按冻结profile执行同一领域不变量；新路径真实直接用例，旧路径按钮/hash/决议不变，不扩大旧权能
+- **WHEN** 正式 `delegation/1` 消费者执行直接提醒创建/取消、受限 `list_tasks` 只读 Bot 查询、偏好设置、工作区直接编辑或新增影响文档批准挂起与恢复
+- **THEN** 全部沿同一领域不变量与 ToolGateway 持久预约/接受结果/只追加审计合同执行，模型可见工具参数与网关实际校验一致，不扩大冻结权限
 
-#### Scenario: 重放与GET（D6/D8）
+#### Scenario: 重放与 GET 只读（D6/D8）
 
-- WHEN 同入站键重放或GET补读事件
-- THEN 保留原running冲突/已存重放规则，零新调用/attempt/批准/业务效果；重连不补发POST
+- **WHEN** 同入站键重放或 GET 补读 `SSE v2` 事件
+- **THEN** 保留原 running 冲突/已存重放规则，零新调用/attempt/批准/业务效果；重连不补发 POST
 
 #### Scenario: 正式效果与传输失败（D4/D8/D10）
 
-- WHEN 实际TS MCP/文件和PG参与执行后结果已接受但流或checkpoint失败
-- THEN 保留原事实且不重做，缺失真实效果证据不能靠HTTP200、模型正文或历史报告补足
-
-以下保留原合同场景：逐项批准及旧预检属于 legacy，其他安全约束适用新旧 profile；新授权按 design/20 执行。
-
-#### Scenario: I6 真实提议确认与取消
-
-- **WHEN** 有效会话／CSRF经HTTP发起消息得到工具批准，再按冻结详情按钮确认或走取消提议
-- **THEN** 批准、调用结果与Run正确关联，同批准重复确认同task；未有撤销回执仍cancel_pending，冻结展示、时间类型错误、事件只追加与取消优先不变
-
-#### Scenario: I6 POST重放及GET补读
-
-- **WHEN** 原消息按同入站幂等键重交，或GET after_seq补读已存事件
-- **THEN** 沿既有运行中409／完成重放合同处理，补读不新建调用／attempt／批准，不再执行工具
-
-#### Scenario: I6 工具接受前后传输失败
-
-- **WHEN** 批准后审计写失败，或工具结果已接受后socket／checkpoint写失败
-- **THEN** 前者无脱节批准且流仅有既有失败终结，不发虚假批准成功；后者保留已接受结果、不重做工具，不声称自动继续该Run
-
-#### Scenario: R1 正式 MCP 与文件消费者（D8）
-
-- **WHEN** 本次生产构建经本地公共用例及签名 HTTP 执行 workspace 文档任务
-- **THEN** 实际 native、PG、SDK Client/TS Server 和真实文件参与；省略必要调用或结果纳入导致同消费者失败，而非以历史报告补足
+- **WHEN** 实际 TS MCP/文件和 PostgreSQL 参与执行后结果已接受但流或 checkpoint 失败
+- **THEN** 保留原事实且不重做，缺失真实效果证据不能靠 HTTP 200、模型正文或历史报告补足
 
 ### Requirement: 事务外只读 MCP 与唯一接受结果
 

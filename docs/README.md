@@ -19,7 +19,7 @@ API 将业务能力放在 `features/`，将跨功能操作、Run 执行和进程
 Microsoft Learn 公开资料搜索由普通对话的现有模型按需使用，无需连接或专用模式；固定服务、模型 query、来源和执行边界见 [Microsoft Learn 合同](api/microsoft-learn.md)，带日期的实验与验收见[验证记录](verification/remote-mcp-verification-2026-11-23.md)。
 模型接入与单次 Run 的模型选择见 [design/22](design/22-model-provider-settings.md)，模块职责与事务内资格校验见 [design/02 §2](design/02-modular-monolith-and-split-triggers.md)。
 一次性资料复查的接单、授权和通知边界见 [Harness 设计](design/09-agent-runtime-and-checkpoint.md#聊天接单与一次性跟进required245)；关页后到期、撤权和故障恢复见[验收记录](verification/agent-event-inbox-2026-12-04.md)。
-热路径有界批次流式唤醒、全事件源后台调度、受控连接隔离与 Web 代理等价直通的阶段一合同见 [架构瘦身与性能优化方案](plans/architecture-simplification-and-performance-plan.md) 与 [OpenSpec 变更提案](../openspec/changes/optimize-stream-runtime-hotpath/proposal.md)（#309，Proposed）；阶段二（R2-B 退场、微小核心包内联与源码消费提速，#314）已实施并归档至 [2026-12-15-retire-r2b-and-inline-packages](../openspec/changes/archive/2026-12-15-retire-r2b-and-inline-packages/proposal.md)；阶段三 P3-A（同进程运行态目录收敛与遗留进程间帧外壳退场，#319）已实施并归档至 [2026-12-15-consolidate-inprocess-agent-runtime](../openspec/changes/archive/2026-12-15-consolidate-inprocess-agent-runtime/proposal.md)；阶段三 P3-B（Web 全入口统一 `delegation/1` 与 `admit-message`/`invocations` 模块化拆解，#323）已实施并归档至 [2026-12-15-migrate-web-delegation-and-split-monoliths](../openspec/changes/archive/2026-12-15-migrate-web-delegation-and-split-monoliths/proposal.md)；后端旧执行路径、多版本运行协议与 `SSE v1` 彻底清退（#327，Proposed）见 [retire-legacy-execution-and-protocols](../openspec/changes/retire-legacy-execution-and-protocols/proposal.md)。
+热路径有界批次流式唤醒、全事件源后台调度、受控连接隔离与 Web 代理等价直通的阶段一合同见 [架构瘦身与性能优化方案](plans/architecture-simplification-and-performance-plan.md) 与 [OpenSpec 变更提案](../openspec/changes/optimize-stream-runtime-hotpath/proposal.md)（#309，Proposed）；阶段二（R2-B 退场、微小核心包内联与源码消费提速，#314）已实施并归档至 [2026-12-15-retire-r2b-and-inline-packages](../openspec/changes/archive/2026-12-15-retire-r2b-and-inline-packages/proposal.md)；阶段三 P3-A（同进程运行态目录收敛与遗留进程间帧外壳退场，#319）已实施并归档至 [2026-12-15-consolidate-inprocess-agent-runtime](../openspec/changes/archive/2026-12-15-consolidate-inprocess-agent-runtime/proposal.md)；阶段三 P3-B（Web 全入口统一 `delegation/1` 与 `admit-message`/`invocations` 模块化拆解，#323）已实施并归档至 [2026-12-15-migrate-web-delegation-and-split-monoliths](../openspec/changes/archive/2026-12-15-migrate-web-delegation-and-split-monoliths/proposal.md)；后端旧执行路径、多版本运行协议与 `SSE v1` 彻底清退（#327）已实施并归档至 [2026-12-16-retire-legacy-execution-and-protocols](../openspec/changes/archive/2026-12-16-retire-legacy-execution-and-protocols/proposal.md)。
 
 ## 一、PRD（产品需求，5 篇）
 
@@ -33,34 +33,34 @@ Microsoft Learn 公开资料搜索由普通对话的现有模型按需使用，�
 
 ## 二、总体设计（真源，26 篇）
 
-| 序号 | 文档                                                                     | 作用                                                                                                                            |
-| ---- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
-| 01   | [技术栈与仓库结构](design/01-tech-stack-and-repo-structure.md)           | 技术栈、Run 执行与持久事实归属、业务模块目录和 Web 职责边界                                                                     |
-| 02   | [模块化单体与拆分触发](design/02-modular-monolith-and-split-triggers.md) | 模块和运行职责、确认/工具结果的限定原子事务、拆分判据与 D1 边界                                                                 |
-| 03   | [v0 垂直切片](design/03-v0-vertical-slice.md)                            | 简报→卡片→对话→按钮确认→调度→站内通知详情投影→活动账；真实取消回执与七步证据边界                                                |
-| 04   | [五缝契约](design/04-five-seams-contract.md)                             | 稳定工具调用、原子接受结果、只追加审计与非事务未知边界；其余能力端口                                                            |
-| 05   | [time-core 时间层](design/05-time-core.md)                               | 请求接纳日期锚/可信澄清来源、本地午夜边界、完整提醒与中文时钟映射、纯函数 normalize 和 typed 时间失败                           |
-| 06   | [approvals 确认门](design/06-approvals-confirmation-gate.md)             | 版本化冻结回显、显式修改、按钮确认及工具批准/结果原子边界                                                                       |
-| 07   | [task_events 事件账](design/07-task-events-ledger.md)                    | 只追加账本、取消优先、活动页读模型                                                                                              |
-| 08   | [调度与投递](design/08-scheduler-and-delivery.md)                        | 未排期过窗终结与遗留恢复、一次性调用许可、独立本地接收、未知不重发及取消栅栏                                                    |
-| 09   | [Harness 与 checkpoint](design/09-agent-runtime-and-checkpoint.md)       | 聊天与到期复查接单、站内通知、服务端执行与中断、逐项工具决策、原子终态、有限批准恢复与只读补读                                  |
-| 10   | [API 与流式通道](design/10-api-and-stream-design.md)                     | Elysia 控制器、请求准入、响应表示与 socket 边界、128KiB JSON 限制、SSE 背压与断连                                               |
-| 11   | [仓颉 Harness 历史基线](design/11-cangjie-runtime-spike.md)              | 原架构分工、锁定源码与回退基线、分级验收范围                                                                                    |
-| 12   | [a13n 六思想落点](design/12-a13n-principles-landing.md)                  | harness/checkpoint/自托管/revision/AG-UI 投影/readyz                                                                            |
-| 13   | [P0 开工与 CI 死规矩](design/13-p0-bootstrap-and-ci-rules.md)            | D1–D10、按影响分流、未变输入的验证沿用与生产运行时证据                                                                          |
-| 14   | [R1 资料到简报任务闭环](design/14-r1-document-task-loop.md)              | 受管工作区与真实 MCP、legacy 精确批准、新委托精确编辑、一次许可及同 Run 新回读；设计不替代运行证据                              |
-| 15   | [R1 本地生命周期与配置复用](design/15-r1-local-lifecycle.md)             | #67 初始化/启停/升级目标合同、原配置与目录身份保留、数据库分流及 #68 接口；不代表运行验收                                       |
-| 16   | [R1 账户与正式登录](design/16-r1-account-access.md)                      | #68 唯一管理员、原身份转正、库适配、固定会话、401 只读恢复及本机登记收尾合同；独立实验与验收                                    |
-| 17   | [R1 会话历史与只读恢复](design/17-r1-conversation-history.md)            | 个人 Bot 与会话归属、服务端会话发现、原话和多 Run、稳定分页及零执行恢复                                                         |
-| 18   | [R2-A 单 Run 有界上下文](design/18-r2a-harness-context.md)               | #83 四种额度、可信计量与未知输入的后验超额边界、不可变策略、来源投影/分页回取及有界批准恢复；实现、受控消费者、真实模型分级取证 |
-| 19   | [R2-B 有限只读意图路由](design/19-r2b-readonly-intent-routing.md)        | #88：BGE INT8、三类只读、仓颉首轮决议、默认关闭；兼容 legacy 和本人委托，不自动接管                                             |
-| 20   | [本人目标内委托与授权](design/20-goal-scoped-delegation.md)              | 冻结实际能力与本人登记集合、资料编辑及有限创建、撞名恢复、v6/SSE v2 和执行生命周期；按事先明确的合同或预期核对真实效果          |
-| 21   | [受邀账户准入与恢复](design/21-invited-account-access.md)                | #112 显式准入/有限管理、停用后的流式披露边界、邀请/恢复/会话与前向升级；#131 本机口令重置；隔离实现证据与真实外部放行分列       |
-| 22   | [用户模型接入与运行绑定](design/22-model-provider-settings.md)           | Proposed：本人模型配置、各接入默认、加密凭据、冻结决议、SDK 受控流式出站与受限 Fake-IP 例外；真实外部验收独立                   |
-| 23   | [R3 跨会话记忆与 compact](design/23-r3-short-term-memory-and-compact.md) | 通用暂停继续、摘要压缩、来源记忆、安全边界及最小 MVP 验收                                                                       |
-| 24   | [原生会话资料处理与交付](design/24-native-office-delivery.md)            | Proposed：浏览器处理与下载、可选纪要摘要、复用站内提醒                                                                          |
-| 25   | [每日新闻订阅与微信投递](design/25-daily-news-briefing.md)               | 手选地区、当地时间触发、Bun Worker 投递及历史简报                                                                               |
-| 26   | [通用浏览器操作](design/26-general-browser-use.md)                       | 聊天显式发起、独立站点范围、隔离浏览器、人工接手、精确批准及原回复交付                                                          |
+| 序号 | 文档                                                                     | 作用                                                                                                                               |
+| ---- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| 01   | [技术栈与仓库结构](design/01-tech-stack-and-repo-structure.md)           | 技术栈、Run 执行与持久事实归属、业务模块目录和 Web 职责边界                                                                        |
+| 02   | [模块化单体与拆分触发](design/02-modular-monolith-and-split-triggers.md) | 模块和运行职责、确认/工具结果的限定原子事务、拆分判据与 D1 边界                                                                    |
+| 03   | [v0 垂直切片](design/03-v0-vertical-slice.md)                            | 简报→卡片→对话→按钮确认→调度→站内通知详情投影→活动账；真实取消回执与七步证据边界                                                   |
+| 04   | [五缝契约](design/04-five-seams-contract.md)                             | 稳定工具调用、原子接受结果、只追加审计与非事务未知边界；其余能力端口                                                               |
+| 05   | [time-core 时间层](design/05-time-core.md)                               | 请求接纳日期锚/可信澄清来源、本地午夜边界、完整提醒与中文时钟映射、纯函数 normalize 和 typed 时间失败                              |
+| 06   | [approvals 确认门](design/06-approvals-confirmation-gate.md)             | 版本化冻结回显、显式修改、按钮确认及工具批准/结果原子边界                                                                          |
+| 07   | [task_events 事件账](design/07-task-events-ledger.md)                    | 只追加账本、取消优先、活动页读模型                                                                                                 |
+| 08   | [调度与投递](design/08-scheduler-and-delivery.md)                        | 未排期过窗终结与遗留恢复、一次性调用许可、独立本地接收、未知不重发及取消栅栏                                                       |
+| 09   | [Harness 与 checkpoint](design/09-agent-runtime-and-checkpoint.md)       | 聊天与到期复查接单、站内通知、服务端执行与中断、逐项工具决策、原子终态、有限批准恢复与只读补读                                     |
+| 10   | [API 与流式通道](design/10-api-and-stream-design.md)                     | Elysia 控制器、请求准入、响应表示与 socket 边界、128KiB JSON 限制、SSE 背压与断连                                                  |
+| 11   | [仓颉 Harness 历史基线](design/11-cangjie-runtime-spike.md)              | 原架构分工、锁定源码与回退基线、分级验收范围                                                                                       |
+| 12   | [a13n 六思想落点](design/12-a13n-principles-landing.md)                  | harness/checkpoint/自托管/revision/AG-UI 投影/readyz                                                                               |
+| 13   | [P0 开工与 CI 死规矩](design/13-p0-bootstrap-and-ci-rules.md)            | D1–D10、按影响分流、未变输入的验证沿用与生产运行时证据                                                                             |
+| 14   | [R1 资料到简报任务闭环](design/14-r1-document-task-loop.md)              | 受管工作区与真实 MCP、legacy 精确批准、新委托精确编辑、一次许可及同 Run 新回读；设计不替代运行证据                                 |
+| 15   | [R1 本地生命周期与配置复用](design/15-r1-local-lifecycle.md)             | #67 初始化/启停/升级目标合同、原配置与目录身份保留、数据库分流及 #68 接口；不代表运行验收                                          |
+| 16   | [R1 账户与正式登录](design/16-r1-account-access.md)                      | #68 唯一管理员、原身份转正、库适配、固定会话、401 只读恢复及本机登记收尾合同；独立实验与验收                                       |
+| 17   | [R1 会话历史与只读恢复](design/17-r1-conversation-history.md)            | 个人 Bot 与会话归属、服务端会话发现、原话和多 Run、稳定分页及零执行恢复                                                            |
+| 18   | [R2-A 单 Run 有界上下文](design/18-r2a-harness-context.md)               | #83 四种额度、可信计量与未知输入的后验超额边界、不可变策略、来源投影/分页回取及有界批准恢复；实现、受控消费者、真实模型分级取证    |
+| 19   | [R2-B 有限只读意图路由](design/19-r2b-readonly-intent-routing.md)        | #88：BGE INT8、三类只读、仓颉首轮决议、默认关闭；兼容 legacy 和本人委托，不自动接管                                                |
+| 20   | [本人目标内委托与授权](design/20-goal-scoped-delegation.md)              | 统一 `delegation/1` + `harness/v8` + `compact-memory/1` + `SSE v2`、冻结能力与登记集合、资料编辑及有限创建、撞名恢复与执行生命周期 |
+| 21   | [受邀账户准入与恢复](design/21-invited-account-access.md)                | #112 显式准入/有限管理、停用后的流式披露边界、邀请/恢复/会话与前向升级；#131 本机口令重置；隔离实现证据与真实外部放行分列          |
+| 22   | [用户模型接入与运行绑定](design/22-model-provider-settings.md)           | Proposed：本人模型配置、各接入默认、加密凭据、冻结决议、SDK 受控流式出站与受限 Fake-IP 例外；真实外部验收独立                      |
+| 23   | [R3 跨会话记忆与 compact](design/23-r3-short-term-memory-and-compact.md) | 通用暂停继续、摘要压缩、来源记忆、安全边界及最小 MVP 验收                                                                          |
+| 24   | [原生会话资料处理与交付](design/24-native-office-delivery.md)            | Proposed：浏览器处理与下载、可选纪要摘要、复用站内提醒                                                                             |
+| 25   | [每日新闻订阅与微信投递](design/25-daily-news-briefing.md)               | 手选地区、当地时间触发、Bun Worker 投递及历史简报                                                                                  |
+| 26   | [通用浏览器操作](design/26-general-browser-use.md)                       | 聊天显式发起、独立站点范围、隔离浏览器、人工接手、精确批准及原回复交付                                                             |
 
 活动列表为空与历史创建事实、批量请求部分完成及标题序号的证据边界见[design/09 §5](design/09-agent-runtime-and-checkpoint.md#5-toolgateway-交互required)。
 
@@ -68,15 +68,15 @@ R2-B 的完整目标及多轮自主查询边界见[design/19 §4、§6](design/1
 
 ## 三、API（7 篇）
 
-| 序号 | 文档                                                    | 作用                                                                                   |
-| ---- | ------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| 1    | [API 索引与约定](api/README.md)                         | 29 业务端点合同 + 2 探针、认证匿名例外、workspace/文档批准、Web 消费边界与错误码       |
-| 2    | [auth 与 me](api/auth/auth_routes.md)                   | Better Auth、GET /me、窄账户 API、本人时区保存/NULL清除边界、固定会话与来源/CSRF       |
-| 3    | [brief 简报与卡片](api/brief/brief_routes.md)           | GET /brief、card schema_version                                                        |
-| 4    | [对话与 SSE](api/conversations/conversations_routes.md) | 显式授权修订与 legacy 分派、v6 trusted start、v2/v1 事件、RunView/GoalResult、只读恢复 |
-| 5    | [确认门](api/approvals/approvals_routes.md)             | 列表/详情/confirm\|reject\|revise、持久修改重放、重新确认                              |
-| 6    | [任务与事件](api/tasks/tasks_routes.md)                 | 列表/详情/cancel 幂等/events 只读按 recorded_at                                        |
-| 7    | [模型接入 API](api/model-providers.md)                  | Proposed：本人配置、模型发现、默认及 Run 选择；不代表路由已上线                        |
+| 序号 | 文档                                                    | 作用                                                                                                            |
+| ---- | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| 1    | [API 索引与约定](api/README.md)                         | 29 业务端点合同 + 2 探针、认证匿名例外、workspace/文档批准、Web 消费边界与错误码                                |
+| 2    | [auth 与 me](api/auth/auth_routes.md)                   | Better Auth、GET /me、窄账户 API、本人时区保存/NULL清除边界、固定会话与来源/CSRF                                |
+| 3    | [brief 简报与卡片](api/brief/brief_routes.md)           | GET /brief、card schema_version                                                                                 |
+| 4    | [对话与 SSE](api/conversations/conversations_routes.md) | 统一 `delegation/1` + `harness/v8` 入站、`SSE v2`（历史 `v1` 过滤隔离）、RunView/GoalResult、退役停止与只读恢复 |
+| 5    | [确认门](api/approvals/approvals_routes.md)             | 列表/详情/confirm\|reject\|revise、持久修改重放、重新确认                                                       |
+| 6    | [任务与事件](api/tasks/tasks_routes.md)                 | 列表/详情/cancel 幂等/events 只读按 recorded_at                                                                 |
+| 7    | [模型接入 API](api/model-providers.md)                  | Proposed：本人配置、模型发现、默认及 Run 选择；不代表路由已上线                                                 |
 
 ## 四、Schema（6 篇）
 

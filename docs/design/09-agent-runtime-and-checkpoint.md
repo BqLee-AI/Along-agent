@@ -3,11 +3,11 @@
 ## 文档状态
 
 - **状态**：Bun 进程内 Harness 与可信执行会话的设计合同
-- **范围**：确定性业务、模型与工具循环、task/document 批准等待恢复、R1 有限 workspace 与事件投影
+- **范围**：统一 `delegation/1` + `harness/v8` + `compact-memory/1` 模型与工具循环、文档/浏览器批准等待恢复、R1 受管 workspace、`SSE v2` 事件投影及退役历史 Run 显式停止边界
 - **不包含**：实际供应商选型、完整 R1 真实产物验收结论、任意崩溃无人值守恢复或通用 external exactly-once
 - **阶段标签**：受控合同、真实模型、实际生产安装分别取证。
 
-> 单 grant 与逐项批准适用于 legacy。可信上下文、目标结果和 server-owned 执行边界见 [design/20 §1、§4–§9](20-goal-scoped-delegation.md)。历史 Run 沿用冻结的权限与生命周期。
+> 现役执行栈已统一收敛至 `execution:'harness'`、`authorization_revision:'delegation/1'`、`execution_profile:'compact-memory/1'`、`harness/v8`、`snapshot v4` 与 `SSE v2`（`start-idle-compact` 控制 Run 同运行于 `compact-memory/1` + `harness/v8` + `SSE v2` 且保持零业务工具权限）。可信上下文、目标结果和 `server-owned` 执行边界见 [design/20 §1、§4–§9](20-goal-scoped-delegation.md)；旧 `business`、`v6/v7`、`snapshot 1/2/3`、`pause/1`/`pause-memory/1` 与 `SSE v1` 已退役，历史记录保持不可变与只读隔离。
 
 > R3 演进（#144，Proposed）：[design/23](23-r3-short-term-memory-and-compact.md)拟新增与批准等待分离的安全点暂停/继续及 compact；现行批准恢复、旧 Run 与取消/未知效果语义不变，设计不代表通用暂停已实现，也不承诺任意崩溃恢复。
 
@@ -17,8 +17,8 @@ Observed / Required / Proposed / Deferred 同 01；运行记录只写进对应�
 
 ## 1. Harness 与可信执行会话的职责
 
-- TypeScript Harness 与单次 attempt 可信会话收敛在 `apps/api/src/agent/runtime/`，在 Bun 进程内独占模型和工具循环、上下文、工具观察、行动选择、迭代与 usage 计数、等待及停止；Harness 直接经强类型 `session.operations` 调用模型、预约与调用工具、写快照、挂起与提交结果（已随 #319 移除原仓颉跨进程传输帧外壳与测试旁路，同时保持快照校验、协议门禁、历史 `v6/v7/v8` 恢复、`HARNESS_MAX_FRAME_BYTES` 与 D8 合同不变）。业务模块负责身份权限、ToolGateway、批准、时间、任务、调度和通知。Run、checkpoint、结果和事件以 PostgreSQL 提交事实为准。
-- `execution=business` 是确定性业务，省略时保持后端兼容；Web 全部对话入口（`chat`/`reminder`/`document`/`browser`）统一通过 `execution=harness` + `authorization_revision=delegation/1`（资料入口使用 `workspace_ids` 并前置拦截本地文件附件，提醒入口按 `create_reminder` 判定资格）接纳，不再由前端发出 `business` 或非委托请求，同时保留后端兼容接纳、历史 Run 查看、独立批准详情页与 `db/legacy-history.ts` 只读保护。`execution=harness` 明确进入 Harness，`mode=chat` 不触发隐式分派。依赖缺失时按合同失败。
+- TypeScript Harness 与单次 attempt 可信会话收敛在 `apps/api/src/agent/runtime/`，在 Bun 进程内独占模型和工具循环、上下文、工具观察、行动选择、迭代与 usage 计数、等待及停止；Harness 直接经强类型 `session.operations` 调用模型、预约与调用工具、写 `v4` 快照、挂起与提交结果（已移除跨进程传输帧外壳与已退役的 `v6/v7`、`snapshot 1/2/3`、`pause/1`/`pause-memory/1`、`SSE v1` 兼容层，保持 `HARNESS_MAX_FRAME_BYTES`、职责边界校验与 D8 合同不变）。业务模块负责身份权限、ToolGateway、批准、时间、任务、调度和通知。Run、checkpoint、结果和事件以 PostgreSQL 提交事实为准。
+- 所有普通对话入站（Web 四类入口、浏览器扩展与 HTTP API）统一按 `execution=harness` + `authorization_revision=delegation/1` + `compact-memory/1` 接纳（HTTP 省略 `execution` 或 `authorization_revision` 时默认同上）；显式提交已退役的 `execution=business`、非法修订或单数 `workspace_id` 返回 `400 VALIDATION_ERROR`。`mode=chat` 不触发隐式分派；依赖缺失时返回 `503 HARNESS_UNAVAILABLE` 且绝不回退其他执行器。独立 `/api/v1/approvals/*` 单事务按钮确认/修改/拒绝接口（安全内核 #1）与 `db/legacy-history.ts` 只读保护继续保留。
 - Run 接纳时冻结 revision、工具范围、输入与时间规则。会话绑定有效 attempt，每次动作重新核验 owner、当前权限、Run/attempt 与取消状态。用户停用或明确撤权拒绝新动作，普通 session 轮换不自行取消已接受 Run。
 
 ### 聊天接单与一次性跟进（Required，#245）
@@ -35,7 +35,7 @@ Observed / Required / Proposed / Deferred 同 01；运行记录只写进对应�
 
 - [Proposed · #309] 复查与 Bot 开场调度改由分源事件唤醒与动态休眠驱动（兜底 10–15s）：数据库状态变化（新待办入队、前序 Run 终结、待核对结果写入）在事务内发 `pg_notify` 并于提交后唤醒本地；本进程 `RunDriver` 执行槽位在实际 `finally`/获取失败释放后直接唤醒本地调度器；时间到期、租约到期与超单批上限（16）积压由本地计时或调度循环直接推进。
 
-后台复查引用原用户消息，在原会话创建新的服务端 Run。该 Run 只能在委托和当前授权的交集内读约定材料。断开聊天连接后，Worker 仍可办理委托。重复领取已交接事件时只查询原 Run。执行者丢失时按既有中断合同收尾。
+后台复查引用原用户消息，在原会话创建新的服务端 Run（统一采用 `compact-memory/1` 并经 `freezeSingleMessageR3Context` 向 `r3_context_freezes` 持久化独立单消息冻结，允许原消息已被会话后续摘要覆盖，不读取摘要也不混入后续会话消息；空历史复查 Run 的手动压缩请求返回 `409 COMPACT_NO_CONTENT`）。该 Run 只能在委托和当前授权的交集内读约定材料。断开聊天连接后，Worker 仍可办理委托。重复领取已交接事件时只查询原 Run。执行者丢失时按既有中断合同收尾。
 
 材料满足通知条件时，只有取得本次授权读取的证据才能提交站内通知。条件不成立时留下可查询结果，读取失败时记录原因。已受理的通知会出现在本人工作区的全局入口，可跳转到原会话。站内受理回执证明本地渠道已接收，用户是否阅读不在该回执中记录。
 
@@ -59,9 +59,9 @@ HTTP 消息及 Run 读、取消、恢复接口见 [conversations API](../api/con
 
 对外只使用 `packages/stream-protocol` 的七词：`thread.started/message.delta/card.proposed/approval_required/thread.completed/thread.failed/thread.cancelled`。内部快照不是新 SSE 事件，不把内部词交给 `ThreadEventSchema`。
 
-- `harness_snapshot` 复用只追加 `run_checkpoints`，内容为版本、受控消息/工具结果引用、`next_call_no`、累计 usage 与批准等待引用；不存密钥、完整推理链、原始 provider body 或工具参数副本。
+- `harness_snapshot` 复用只追加 `run_checkpoints`，现役统一采用 `snapshot v4`（`compact-memory/1`），内容为版本、受控 R3 上下文与工具结果引用、`next_call_no`、累计 usage 与批准/暂停等待引用；不存密钥、完整推理链、原始 provider body 或工具参数副本。
 - TS 核对消息属于已接受 Run 输入、工具引用属于同 owner/conversation/Run 且已有接受结果；计数与 call_no 不倒退。快照不能提升权限。
-- 历史 snapshot1 只由 TS 校验读取：Run 无 workspace grant、所有工具引用均为已完成的旧业务/task 能力且不含 document 批准，才在内存构造 snapshot2 bootstrap。历史行不重写；不允许旧记录获得 workspace 权限，不以历史读取保留 v1 执行/回退。
+- 历史 `snapshot 1/2/3` 与旧协议（`v6`/`v7`、`pause/1`/`pause-memory/1`）已退役：不重写历史行，对其发起继续/恢复统一返回 `409 STATE_CONFLICT`（跨 owner / 不存在保持 `404 NOT_FOUND`），同时经共享 `isActiveV2Run` 判定将显式停止、孤儿恢复、暂停压缩中断与退役文档等待点拒绝收敛至内部退役终态（`goal_result = NULL`、`stream_protocol_version = 'retired'`，不伪造 `v2` 委托事实、不解除 `legacy_history_bots` 只读保护）。
 - 批准当前决议另由 approvals 公共只读 DTO 取得；不能把不可变的原 `approval` 接受结果当成当前已确认状态。
 
 ## 4. Run / attempt 与原子裁决
@@ -93,9 +93,9 @@ attempt: running → done | failed | fenced_out
 
 - GET `after_seq` 与同入站幂等键只补读已存外部帧。running 同键返回 409，suspended 可读已存前缀。同 owner/key 改变 execution 会冲突。
 - Harness 接受真实批准提议后，先写有限快照，再请求挂起。会话核对同 Run 的接受调用和批准，原子保存等待引用。正常挂起结束流时没有 completed，也不触发取消。
-- 用户确认可能早于挂起。恢复按真实接受结果判定批准种类。task 的 pending 拒绝继续，consumed 交付真实 task ID，rejected/expired/superseded 停止原动作。document 的 pending 拒绝继续，rejected 停止，approved 作为授权观察交给 Harness，后续由它选择 apply 与新读取。恢复沿用原预算与计数，保留原提议回执。
-- 只允许最后有效批准等待 checkpoint 的显式恢复。同键丢回答可定位原新 attempt，同点换键不多启动；不重放旧 started/delta，不重做原 invocation。
-- 浏览器运行中真实断连请求持久取消，Next 代理转发实际 abort；Web 的显式停止更可靠。刷新仅查询/补读。当前 Harness 提醒等待点可在对话内完整审阅后明确点击“确认创建并继续”或“确认取消并继续”，同一次点击依次执行原确认和原Run继续；只有核验consumed回执后才继续，绑定原批准与checkpoint，不扩展到business快捷入口、文档批准或后继提议。继续失败只恢复原继续请求，不重新提交确认。
+- 用户确认可能早于挂起。现役批准等待覆盖 `delegation/1` 新增影响文档批准与浏览器受控动作批准：文档 `pending` 拒绝继续，`approved` 作为授权观察交给 Harness 选择唯一 apply 与独立新读取，`rejected` 在原拒绝事务内直接原子终结 Run 为 `cancelled`（零新 attempt、零文件写入），后续恢复返回 `409 STATE_CONFLICT`；浏览器批准沿用其现役决议与恢复合同；提醒独立批准由 `/api/v1/approvals/*` 单事务安全内核接口独立执行，不再经 Harness 挂起恢复。恢复沿用原预算与计数，保留原提议回执。
+- 只允许最后有效 `v8` 批准等待 checkpoint 的显式恢复。同键丢回答可定位原新 attempt，同点换键不多启动；不重放旧 started/delta，不重做原 invocation。
+- 浏览器运行中真实断连请求持久取消，Next 代理转发实际 abort；Web 的显式停止更可靠。刷新仅查询/补读；`SSE v1` 历史事件行保持不可变并在查询分页前按 `stream_protocol_version = 'v2'` 过滤隔离。
 - [Deferred] 自动重启、任意 checkpoint 和无人值守崩溃恢复仍需独立工具、授权与并发证据。design/08 的通知专属许可和回执仅覆盖对应通知路径。
 
 ## 7. 不可变 revision（Required，对标 a13n）
@@ -129,7 +129,7 @@ task/document 批准判别、有限 workspace 上下文和同 Run 文档批准�
 
 ## 11. R2-B 只读意图路由（已由 #314 退役）
 
-[Retired · #314] 原 R2-B 首步只读路由已整体下线，新 Harness Run 不再冻结路由策略、执行 `route_probe` 或写入 `harness_routing_*` 检查点；`0020_conversation_readonly_routing.sql` 历史迁移保留不变，只读查询与恢复安全忽略历史 `harness_routing_*` 行。模型路径的正文仅接受与当前 provider delta 一致的内容；`business`、省略 `execution`、GET、同入站键补读与批准 resume 保持原语义。历史设计见 [design/19](19-r2b-readonly-intent-routing.md)。
+[Retired · #314] 原 R2-B 首步只读路由已整体下线，新 Harness Run 不再冻结路由策略、执行 `route_probe` 或写入 `harness_routing_*` 检查点；`0020_conversation_readonly_routing.sql` 历史迁移保留不变，只读查询与恢复安全忽略历史 `harness_routing_*` 行。模型路径的正文仅接受与当前 provider delta 一致的内容；GET、同入站键补读与有效 `v8` 批准 resume 保持原语义。历史设计见 [design/19](19-r2b-readonly-intent-routing.md)。
 
 ## 引用
 

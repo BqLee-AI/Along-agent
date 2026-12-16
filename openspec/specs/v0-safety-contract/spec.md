@@ -142,75 +142,21 @@ Issue: #14（S0 契约冻结：v0 安全内核 5 项裁决）
 
 ### Requirement: A4 typed时间失败与唯一流终结
 
-系统 SHALL 保持普通缺信息与已判定 typed 时间错误分离；legacy 沿原零承诺写失败，新 delegation profile 按 [design/20 §4、§6.3](../../../docs/design/20-goal-scoped-delegation.md) 保留逐动作真实效果和唯一 Run 终结，不因后续时间失败抹掉先前已接受效果。
+系统 SHALL 保持普通缺信息与已判定 typed 时间错误分离；在统一 `delegation/1` 下，壁钟时间解析经纯函数 `time-core.normalize` 裁决，遇到不存在本地时刻、DST 重复未选、未知时区或规则不可用时按真实 typed 时间错误反馈并保留同 Run 已完成的独立设置事实，不回滚或重做已接受设置，也不编造规则或静默回退 UTC。见 `docs/design/20-goal-scoped-delegation.md` §4、§6.3 与 `docs/design/05-time-core.md` §9。
 
-#### Scenario: 不存在与歧义（A4/D8）
+#### Scenario: delegation 混合目标中的 typed 时间失败（A4/D8/D10）
 
-- WHEN 健康wall规则返回gap或未选fold
-- THEN 唯一失败投影保留422及服务端候选；该动作无新承诺写入，不能以解释性正文冒充成功
-
-#### Scenario: 真正缺口与纯时长（A4/D1/D10）
-
-- WHEN wall缺关键年份/时区/时段或表达模糊，或新profile收到明确三分钟后
-- THEN 前者只问实际缺口；后者用可信UTC锚加180秒，不问无关时区/上午下午，不允许模型提交定案UTC
-
-#### Scenario: 多步时间错误（D4/D8/D10）
-
-- WHEN 时区已真实保存后另一提醒因时间错误未创建
-- THEN 保留设置回执与提醒失败，目标不是全部完成，不回滚/重做已完成设置；legacy单动作零承诺写入保证不弱化
-
-以下保留原合同场景：逐项批准及旧预检属于 legacy，其他安全约束适用新旧 profile；新授权按 design/20 执行。
-
-#### Scenario: 不存在时刻不是completed澄清
-
-- WHEN 健康规则下已建立SSE的请求归一纽约2027-03-14 02:30且结果为不存在时刻
-- THEN 外层HTTP200，流内唯一thread.failed承载NONEXISTENT_LOCAL_TIME与422语义；可解释但不再completed/cancelled，不建approval/task/task_events/outbox/notification、不调用provider（映射A4、D8/D10）
-
-#### Scenario: 重复未选带结构化双候选
-
-- WHEN 请求纽约2026-11-01 01:30且fold未选择
-- THEN HTTP200流内唯一thread.failed为AMBIGUOUS_LOCAL_TIME/422，按design/05 §9.1返回明确墙上时间/时区和有序两候选，不以中文话术代替结构；无承诺写入，GET恢复与同键重放仍是同一失败序列（映射A4、D8）
-
-#### Scenario: 普通缺信息仍澄清
-
-- WHEN 用户缺年份/时区/时段或给模糊范围，且没有已判定typed时间错误
-- THEN 按既有必问/挡回规则解释，可completed但无approval，不用设备/LLM/默认时区猜决定；不得把gap/fold/UNKNOWN归入此成功路径（映射A4、D1/D10）
+- **WHEN** `delegation/1` Run 已接受合法偏好设置，随后提醒创建遇到不存在本地时刻、DST 重复未选、未知时区或 `TZDB_UNAVAILABLE`
+- **THEN** 保留已接受设置回执并如实报告提醒的时间错误或结构化候选，目标结果不标记全部完成，不回滚/重做已完成设置，也不伪造规则
 
 ### Requirement: A4应用上下文与预检零新run
 
-系统 SHALL 由应用持有同一真实不可变规则/别名上下文供wall和readyz，time-core保持纯函数；legacy/business保持身份/输入/幂等之后、SSE之前的原规则预检和零新Run保证。新自然目标接纳冻结真实时间能力，不要求TS预先语义分类；实际wall工具缺规则时零该动作效果，严格elapsed才走独立真实UTC依据，不以猜测/未知类型绕过规则门。见 [design/20 §4.2](../../../docs/design/20-goal-scoped-delegation.md#42-严格-elapsed-与墙上时间)。
+系统 SHALL 由应用持有同一真实不可变规则/别名上下文供时间解析与 `/readyz` 共用，`time-core` 保持零依赖纯函数；任何请求在认证、CSRF、owner、入站参数校验（含拒绝已退役 `execution: 'business'` / 单数 `workspace_id`）或幂等校验失败时零新 Run 创建，`/readyz` 在 `TZDB_VERSION` 缺失或规则不可用时严格返回 `503 TZDB_UNAVAILABLE` 且不降级。已退役的 `execution: 'business'` 入口不再接受新消息；既有 `/api/v1/approvals/*` 确认/修改/拒绝接口继续遵守安全内核 #1 单事务边界。见 `docs/design/05-time-core.md` §9–§10 与 `docs/design/10-api-and-stream-design.md` §6。
 
-#### Scenario: wall坏包与安全优先（A4/D7/D8）
+#### Scenario: 前置校验失败零新 Run 与 /readyz 强类型校验（A4/D1/D7/D8）
 
-- WHEN legacy/business入口遇规则故障，或任一profile同时认证/CSRF/owner/幂等已失败
-- THEN 前者在SSE/新Run前503且零承诺写；后者保留原401/403/资源或409优先，不泄漏资源；新自然目标不能用猜测的wall/elapsed预检冒充确定性语义裁判
-
-#### Scenario: 流中发现依赖坏（A4/D8/D10）
-
-- WHEN 已接纳混合目标后实际wall步骤才发现规则坏
-- THEN 未创建该提醒并唯一终结真实结果，保留早先效果；不伪造规则或报全完成，重放只读原结果
-
-#### Scenario: 规则故障不封闭既有事实（A4/D2/D9）
-
-- WHEN DB可达但规则坏时读取/确认旧冻结批准、取消/执行旧任务或提交合格UTC elapsed
-- THEN 不重归一旧对象，按原时限/资格/回执处理；elapsed按独立真实依据校验，readyz不假报健康
-
-以下保留原合同场景：逐项批准及旧预检属于 legacy，其他安全约束适用新旧 profile；新授权按 design/20 执行。
-
-#### Scenario: 坏规则在SSE与新run之前拒绝
-
-- WHEN 通过既有认证/CSRF/结构/owner/幂等边界的新归一请求遇到规则、alias、版本或声明内容不可用
-- THEN 返回HTTP503业务envelope TZDB_UNAVAILABLE，未发送SSE头、不调用normalize，新conversation/message/run/attempt/idempotency与承诺写入均为零；修复后可用未占用的新请求正常提交（映射A4、D1/D8）
-
-#### Scenario: 认证与CSRF不被503覆盖
-
-- WHEN 同一坏规则部署收到未认证请求、CSRF不符请求或已通过身份但既有资源/幂等冲突请求
-- THEN 保持既有401/403、资源错误或409优先，不创建新run、不泄漏他人资源；不以TZDB故障绕过权限或覆盖既有边界（映射A4、D8）
-
-#### Scenario: 流中发现故障与旧结果重放
-
-- WHEN 新run已建立流后才发现规则故障或所需时间范围外，或客户端重放既有终结run
-- THEN 前者以HTTP200内唯一failed503 TZDB_UNAVAILABLE结束，允许既有失败审计但零承诺写；后者只重放原序列不重归一/新建run，不因故障或断连追加第二终结（映射A4、D8）
+- **WHEN** 请求未通过认证、CSRF、owner、参数校验（包括传入已退役 `execution: 'business'` 或单数 `workspace_id`）或幂等检查，或服务在缺失 `TZDB_VERSION` 环境下收到 `/readyz`
+- **THEN** 前者零新 Run、零任务与零事件写入并返回对应 401/403/400/409；后者 `/readyz` 返回 `503` 且包含 `TZDB_UNAVAILABLE`
 
 ### Requirement: A4有限覆盖与用户未知时区分界
 
@@ -233,60 +179,12 @@ Issue: #14（S0 契约冻结：v0 安全内核 5 项裁决）
 
 ### Requirement: A4显式时区与Web候选重提议
 
-系统 SHALL 保留 #103 的请求锚、可信同目标跨Run来源及真实午夜边界。legacy 继续原完整重提议/按钮与候选展示版本；新 profile 使用 [design/20 §4–§5](../../../docs/design/20-goal-scoped-delegation.md) 的实际缺口接续、时区优先级和可信候选；Web 不算UTC或把fold选择当额外批准。
+系统 SHALL 保留请求级日期锚、可信同目标跨 Run 来源及真实本地午夜边界。在统一 `delegation/1` 下，壁钟提醒遇到 DST 重复时刻时通过结构化澄清只读提供服务端真实规则候选；用户在 Web 保留完整原文、真实候选时区、结构化 `fold_choice` 与 `clarification_of_run_id` 重提后继承可信原锚直接创建提醒，不再经已退役的 `business` / `propose_task` 路径生成旧批准。既有 `/api/v1/approvals/*` 接口仍保留冻结模板与 `presentation_hash` 校验合同。见 `docs/design/05-time-core.md` §3、§9.2 与 `docs/design/20-goal-scoped-delegation.md` §4–§5。
 
-#### Scenario: 显式时区与同委托设置（A4/D1/D8）
+#### Scenario: 统一 delegation 的 DST 候选重提与可信日期锚继承（A4/D2/D8）
 
-- WHEN 新profile明确本次时区或先保存本人时区再建提醒
-- THEN 本次明确值优先，其后才是适用的刚接受设置回执及接纳偏好；未知显式时区typed失败不吞为默认值，只这次不写偏好，旧冻结不变
-
-#### Scenario: 候选与legacy展示（A4/D2/D8）
-
-- WHEN 用户从服务端fold候选选择first/second
-- THEN 继承可信原锚与原日期/时区，TS独立归一；legacy新first仍用v2模板和hash、旧模板不换，仍按钮建task；新profile补足缺口即可创建，不再问同一授权
-
-#### Scenario: 同日等待与真实午夜（A4/D8/D10）
-
-- WHEN 同源补缺口仅同日等待120秒、真实跨本地午夜20秒，或独立新请求说从现在起
-- THEN 同日不因锚龄重问，跨日相对日期只问具体日期不静默顺延；独立新委托用新锚，过窗未建，不改旧冻结值
-
-#### Scenario: 来源不明与历史重放（D6/D8/D9）
-
-- WHEN 多候选/无关中间目标/无可信来源，或补读与批准恢复发生在午夜后
-- THEN 不从模型/最新任意Run拼日期，先问实质关系缺口；重放/旧恢复仍原事实与授权，零重复效果，不迁写旧Run
-
-以下保留原合同场景：逐项批准及旧预检属于 legacy，其他安全约束适用新旧 profile；新授权按 design/20 执行。
-
-#### Scenario: confirmed timezone不能吞未知别名
-
-- WHEN 原文给未知显式别名/规范ID，分别在无已确认值及已有Shanghai默认值下提交
-- THEN 均为UNKNOWN_TIMEZONE typed失败422，不静默忽略或排到Shanghai；多个不同有效时区则问清，不按别名表顺序选首项（映射A4、D1/D8）
-
-#### Scenario: first与second保留同一意图
-
-- WHEN 真实Web收到纽约歧义失败后用户分别选择第一次或第二次
-- THEN 显示服务端偏移并保留原输入、明确日期/纽约时区与对应结构化fold_choice，用新幂等键重提议；服务端独立归一，2026-11-01 01:30得到对应05:30Z/-14400或06:30Z/-18000，pending回显冻结数字fold与偏移，只有按钮确认才建task（映射A4、D2/D8/D10）
-- THEN 选定后的 SSE 正文与审批详情均明确第一次/第二次及对应数值 UTC 偏移；新 first 冻结 v2 并按同一版本计算 hash 和校验所见正文，不能以缺少选择语义或偏移的旧普通回显确认。既有 v1 模板不悄悄替换，有展示缺陷的旧提议作废后重来，正确的冻结新旧对象不依赖当前规则可用性（design/06 §2、§5，映射A4、D2/D8）
-
-#### Scenario: 编辑或跨午夜不沿旧候选算UTC
-
-- WHEN 用户编辑原日期/时区，或继承原请求锚的相对表达重提议已实际跨过确认时区本地午夜
-- THEN 清除不再适用的候选选择并重新校验；真实跨日要求明确具体日期，保留原请求可追溯锚而不按点击时刻重算，不复用未选fold的幂等键、不用/me覆盖明确纽约、不从自由文字猜fold或由客户端算UTC（映射A4、D1/D2/D8）
-
-#### Scenario: 同日本地澄清超过60秒不是跨日
-
-- WHEN 同一提醒的可信澄清或重提议与其原请求锚处在同一已确认时区的相同本地日期，且仅接收间隔超过60秒
-- THEN 不仅因该间隔返回DATE_CHANGED或重算相对日期，保留原明确锚并继续独立校验字段、规则覆盖和fold；缺日期使用DATE_MISSING说明缺字段，缺时区/时段/事项仍澄清且无批准（映射A4、D1/D2/D8/D10）
-
-#### Scenario: 新日期请求与原候选重提议分离
-
-- WHEN 旧会话接纳用户独立新说今天或明天的提醒，或Web在延续原未完成提醒时带回含相对词的原文及fold选择
-- THEN 前者按本轮服务端接纳锚归一，后者仅在同一提醒关系与来源可信时保留原锚；多个候选、无关中间目标、缺来源或意图不明均先澄清，不取最新任意Run或会话初始锚，原文相对词不自动授权换锚（映射A4、D1/D2/D8/D10）
-
-#### Scenario: 实际跨午夜与冻结恢复互不替代
-
-- WHEN 可信原提醒的相对表达在确认时区从23:59:50到次日00:00:10以新键重提议，或原Run的消息/工具重放、批准恢复和历史读取发生在午夜之后
-- THEN 新重提议即使仅间隔20秒仍问具体日期且无批准；重放、恢复与读取使用原冻结上下文和原结果，不因当前钟换日而重归一或改写UTC/fold/展示；重放或读取不新建Run、不重复执行已完成工具或创建批准与承诺，既有重放审计与合法批准恢复的attempt仍按各自合同记录，批准恢复继续执行原授权与有效期门（映射A4、D2/D6/D8/D9）
+- **WHEN** `delegation/1` 提醒遇到 DST 重复时刻，用户携带完整原文、服务端真实候选 `timezone_id`、`fold_choice`（`first`/`second`）与 `clarification_of_run_id` 重提，或同日延迟 120 秒 / 跨本地午夜 20 秒补充缺口
+- **THEN** 精确 fold 重提继承可信原锚并直接创建提醒；同日延迟不误报跨日，真实跨本地午夜仍要求明确日期，创建回执不冒充已排期、已触发或已通知
 
 ### Requirement: A4真实readiness与可追溯缺失证据
 
