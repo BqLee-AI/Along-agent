@@ -219,6 +219,10 @@ const ProposalObservation = z.object({
   kind: z.literal('document_approval'),
   approval: DocumentApprovalReceiptSchema,
 });
+export const FUTURE_REMINDER_YEAR = new Date().getUTCFullYear() + 2;
+export const FUTURE_REMINDER_WALL_TIME = `${FUTURE_REMINDER_YEAR}-11-02 09:20`;
+export const FUTURE_REMINDER_UTC = `${FUTURE_REMINDER_YEAR}-11-02T01:20:00Z`;
+
 const CreatedReminderObservation = z.object({
   kind: z.literal('task_created'),
   task_id: z.string().uuid(),
@@ -351,7 +355,7 @@ export class HarnessConsumer {
             sendModelSse(
               res,
               toolReply('create_reminder', {
-                raw_time_text: '2027-11-02 09:20',
+                raw_time_text: FUTURE_REMINDER_WALL_TIME,
                 note: `native-${id}`,
                 occurrence: 'once',
               }),
@@ -546,7 +550,7 @@ export class HarnessConsumer {
     return {
       execution: 'harness',
       authorization_revision: 'delegation/1',
-      raw_text: `nativeCase:${id}:${kind} 2027-11-02 09:20`,
+      raw_text: `nativeCase:${id}:${kind} ${FUTURE_REMINDER_WALL_TIME}`,
       confirmed_timezone: 'Asia/Shanghai',
       ...(workspaceIds ? { workspace_ids: workspaceIds } : {}),
       idempotency_key: randomUUID(),

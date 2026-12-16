@@ -19,6 +19,9 @@ import { withTransaction } from '../../src/db/transaction.js';
 import {
   createHarnessConsumer,
   findModelObservation,
+  FUTURE_REMINDER_UTC,
+  FUTURE_REMINDER_WALL_TIME,
+  FUTURE_REMINDER_YEAR,
   pending,
   started,
 } from '../helpers/harness-consumer.js';
@@ -352,10 +355,10 @@ async function reminderApproval(mode: ConsumerMode) {
     {
       id: expect.any(String),
       state: 'saved',
-      wall_time: '2027-11-02 09:20',
+      wall_time: FUTURE_REMINDER_WALL_TIME,
       timezone_id: 'Asia/Shanghai',
       original_note: `native-${id}`,
-      fire_at_utc: new Date('2027-11-02T01:20:00Z'),
+      fire_at_utc: new Date(FUTURE_REMINDER_UTC),
     },
   ]);
 
@@ -364,14 +367,14 @@ async function reminderApproval(mode: ConsumerMode) {
     createTaskApproval(client, {
       ownerId: actor.ownerId,
       conversationId: run.conversation_id,
-      fireAtUtc: '2027-11-03T01:20:00Z',
-      wallTime: '2027-11-03 09:20',
+      fireAtUtc: `${FUTURE_REMINDER_YEAR}-11-03T01:20:00Z`,
+      wallTime: `${FUTURE_REMINDER_YEAR}-11-03 09:20`,
       timezoneId: 'Asia/Shanghai',
       fold: 0,
       foldChoice: 'none',
       offsetSeconds: 28800,
       tzdbVersion: 'fixture-v1',
-      originalText: '2027-11-03 09:20 提醒我核对清单',
+      originalText: `${FUTURE_REMINDER_YEAR}-11-03 09:20 提醒我核对清单`,
     }),
   );
   const confirmKey = randomUUID();
@@ -427,14 +430,14 @@ async function reminderApproval(mode: ConsumerMode) {
     createTaskApproval(client, {
       ownerId: actor.ownerId,
       conversationId: run.conversation_id,
-      fireAtUtc: '2027-11-04T01:20:00Z',
-      wallTime: '2027-11-04 09:20',
+      fireAtUtc: `${FUTURE_REMINDER_YEAR}-11-04T01:20:00Z`,
+      wallTime: `${FUTURE_REMINDER_YEAR}-11-04 09:20`,
       timezoneId: 'Asia/Shanghai',
       fold: 0,
       foldChoice: 'none',
       offsetSeconds: 28800,
       tzdbVersion: 'fixture-v1',
-      originalText: '2027-11-04 09:20 提醒我忽略',
+      originalText: `${FUTURE_REMINDER_YEAR}-11-04 09:20 提醒我忽略`,
     }),
   );
   expect(await actor.reject(toReject.approvalId)).toMatchObject({

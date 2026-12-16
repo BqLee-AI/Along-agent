@@ -66,7 +66,7 @@ maybe('harness authority signed HTTP boundary', () => {
   }
 
   it('missing native services fails before SSE and writes no Run, message, invocation, or approval', async () => {
-    const { session, headers, conversationId } = await actor();
+    const { headers, conversationId } = await actor();
     const response = await post(
       '/api/v1/conversations/messages',
       {
@@ -92,7 +92,7 @@ maybe('harness authority signed HTTP boundary', () => {
   });
 
   it('omitted and explicit delegation/1 harness share inbound idempotency while retired business returns 400', async () => {
-    const { session, headers, conversationId } = await actor();
+    const { headers, conversationId } = await actor();
     const body = {
       conversation_id: conversationId,
       raw_text: '你好',
@@ -133,66 +133,120 @@ maybe('harness authority signed HTTP boundary', () => {
     );
     expect(injected.status).toBe(400);
 
-    // Omitted execution/authorization_revision and explicit delegation/1 harness share the exact
-    // same normalized idempotency key and return the same Run without duplicating messages/attempts.
-    const deps = controlledModelDeps({
+    // Full signed HTTP inbound idempotency combination on a controlled-model host:
+    // (1) omitted execution/authorization_revision -> 200 SSE completion,
+    // (2) explicit execution:'harness' + authorization_revision:'delegation/1' with same key -> 200 replay,
+    // (3) changed binding material (raw_text) with same key -> 409 STATE_CONFLICT,
+    // with zero duplicate messages, Runs, attempts, model calls, or tool invocations.
+    let modelCalls = 0;
+    const controlledDeps = controlledModelDeps({
       pool: database.pool,
+      tzdbVersion: 'fixture-v1',
       timeContext: loadTimeContext('fixture-v1'),
       harness: {
         maxIterations: 8,
         maxTokens: 8000,
         contextPolicy: createContextPolicy({ completionCap: 512, model: 'http-test-model' }),
-        // oxlint-disable-next-line require-yield -- Admission-only idempotency check.
         model: async function* () {
-          throw new Error('idempotency check must not execute model');
+          modelCalls += 1;
+          yield {
+            type: 'complete',
+            reply: {
+              message: {
+                content: null,
+                tool_calls: [
+                  {
+                    id: 'call-1',
+                    type: 'function',
+                    function: {
+                      name: 'finish_goal',
+                      arguments: JSON.stringify({
+                        status: 'completed',
+                        outcomes: [
+                          { description: '完成问候', status: 'achieved', receipt_refs: [] },
+                        ],
+                        clarification: null,
+                        answer: '你好，已收到。',
+                      }),
+                    },
+                  },
+                ],
+              },
+              usage: { total_tokens: 16 },
+            },
+          };
         },
       } satisfies HarnessServices,
     });
-    const first = await startConversationRun(deps, session.userId, randomUUID(), body, null);
-    expect(first.replay).toBeNull();
-    const replayedExplicit = await startConversationRun(
-      deps,
-      session.userId,
-      randomUUID(),
-      { ...body, execution: 'harness', authorization_revision: 'delegation/1' },
-      null,
-    );
-    expect(replayedExplicit).toMatchObject({
-      runId: first.runId,
-      conversationId,
-      context: null,
+    const controlledServer = createServer((req, res) => {
+      void handleRequest(req, res, controlledDeps).catch(() => res.destroy());
     });
-    expect(replayedExplicit.replay).not.toBeNull();
-    expect(
-      (
-        await database.pool.query(
-          `SELECT (SELECT count(*)::int FROM messages WHERE conversation_id=$1 AND role='user') AS messages,
-                  (SELECT count(*)::int FROM agent_runs WHERE conversation_id=$1) AS runs,
-                  (SELECT count(*)::int FROM run_attempts WHERE run_id=$2) AS attempts`,
-          [conversationId, first.runId],
-        )
-      ).rows[0],
-    ).toEqual({ messages: 1, runs: 1, attempts: 1 });
-    // Cancel the admitted Run cleanly and prove HTTP replay with explicit fields returns 200 for the same Run.
-    const cancelRes = await post(
-      `/api/v1/conversations/${conversationId}/runs/${first.runId}/actions/cancel`,
-      { idempotency_key: randomUUID(), reason: 'user_cancelled' },
-      headers,
-    );
-    expect(cancelRes.status).toBe(200);
-    const httpReplay = await post(
-      '/api/v1/conversations/messages',
-      { ...body, execution: 'harness', authorization_revision: 'delegation/1' },
-      headers,
-    );
-    expect(httpReplay.status).toBe(200);
-    expect(httpReplay.headers.get('x-run-id')).toBe(first.runId);
-    const replayText = await httpReplay.text();
-    expect(replayText).toContain('thread.cancelled');
+    const listening = once(controlledServer, 'listening');
+    controlledServer.listen(0, '127.0.0.1');
+    await listening;
+    const address = controlledServer.address();
+    if (!address || typeof address === 'string') throw new Error('controlled HTTP unavailable');
+    const controlledBase = `http://127.0.0.1:${address.port}`;
+    const postControlled = (path: string, payload: unknown) =>
+      fetch(`${controlledBase}${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify(payload),
+      });
+    try {
+      const parseSse = (raw: string) =>
+        raw
+          .split('\n')
+          .filter((line) => line.startsWith('data: '))
+          .map((line) => ThreadEventSchema.parse(JSON.parse(line.slice(6))));
+      const firstRes = await postControlled('/api/v1/conversations/messages', body);
+      expect(firstRes.status).toBe(200);
+      const firstRunId = firstRes.headers.get('x-run-id');
+      expect(firstRunId).toBeTruthy();
+      const firstEvents = parseSse(await firstRes.text());
+      expect(firstEvents.at(-1)?.type).toBe('thread.completed');
+
+      const explicitReplayRes = await postControlled('/api/v1/conversations/messages', {
+        ...body,
+        execution: 'harness',
+        authorization_revision: 'delegation/1',
+      });
+      expect(explicitReplayRes.status).toBe(200);
+      expect(explicitReplayRes.headers.get('x-run-id')).toBe(firstRunId);
+      const explicitReplayEvents = parseSse(await explicitReplayRes.text());
+      expect(explicitReplayEvents).toEqual(firstEvents);
+
+      const conflictRes = await postControlled('/api/v1/conversations/messages', {
+        ...body,
+        raw_text: '改了请求正文',
+        execution: 'harness',
+        authorization_revision: 'delegation/1',
+      });
+      expect(conflictRes.status).toBe(409);
+      expect(await conflictRes.json()).toMatchObject({ error: { code: 'STATE_CONFLICT' } });
+
+      expect(modelCalls).toBe(1);
+      expect(
+        (
+          await database.pool.query(
+            `SELECT (SELECT count(*)::int FROM messages WHERE conversation_id=$1 AND role='user') AS messages,
+                    (SELECT count(*)::int FROM agent_runs WHERE conversation_id=$1) AS runs,
+                    (SELECT count(*)::int FROM run_attempts WHERE run_id=$2) AS attempts,
+                    (SELECT count(*)::int FROM tool_invocations WHERE run_id=$2) AS invocations`,
+            [conversationId, firstRunId],
+          )
+        ).rows[0],
+      ).toEqual({ messages: 1, runs: 1, attempts: 1, invocations: 0 });
+    } finally {
+      const closed = once(controlledServer, 'close');
+      controlledServer.closeAllConnections();
+      controlledServer.close();
+      await closed;
+    }
   });
 
   it('owner GET and CSRF cancel are durable and idempotent without executing a model or native process', async () => {
-    const { session, headers, conversationId } = await actor();
+    const { headers, conversationId } = await actor();
     const foreign = await actor();
     let models = 0;
     const started = await startConversationRun(
@@ -263,7 +317,7 @@ maybe('harness authority signed HTTP boundary', () => {
   });
 
   it('cancel reason bounds reject before writes and preserve the longest accepted reason once', async () => {
-    const { session, headers, conversationId } = await actor();
+    const { headers, conversationId } = await actor();
     const started = await startConversationRun(
       controlledModelDeps({
         pool: database.pool,

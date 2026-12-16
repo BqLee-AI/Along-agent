@@ -28,6 +28,10 @@ const workspaceId = randomUUID();
 const docPath = 'approval-brief.md';
 const initialDoc = 'Heading\nPENDING\nFooter\n';
 const modelCalls = { approval: 0, pause: 0, compact: 0 };
+const approvalResumeGate = {
+  entered: Promise.withResolvers<void>(),
+  release: Promise.withResolvers<void>(),
+};
 const gates = new Map<
   string,
   {
@@ -94,6 +98,8 @@ const upstream = createServer(async (req, res) => {
           change: { kind: 'literal', old_text: 'PENDING', new_text: 'APPROVED' },
         };
       } else if (step === 2) {
+        approvalResumeGate.entered.resolve();
+        await approvalResumeGate.release.promise;
         const decision = payloads.find(
           (item) => item?.kind === 'document' && item?.status === 'approved',
         );
@@ -379,29 +385,32 @@ try {
       idempotency_key: randomUUID(),
     }),
   );
-  const [firstResumeRes, secondResumeRes] = await Promise.all([
-    post(`${waitingPath}/actions/resume`, resume),
-    post(`${waitingPath}/actions/resume`, resume),
-  ]);
-  assert.ok(
-    [firstResumeRes.status, secondResumeRes.status].includes(200),
-    `expected at least one 200 resume, got ${firstResumeRes.status}/${secondResumeRes.status}`,
-  );
-  let resumed: ReturnType<typeof frames> | undefined;
-  for (const reply of [firstResumeRes, secondResumeRes]) {
-    assert.ok(
-      [200, 409].includes(reply.status),
-      `unexpected concurrent resume status ${reply.status}`,
-    );
-    if (reply.status === 200) {
-      const events = await collect(reply);
-      assert.equal(events.at(-1)?.type, 'thread.completed', JSON.stringify(events));
-      resumed ??= events;
-    } else {
-      await reply.arrayBuffer();
-    }
-  }
-  assert.ok(resumed, 'missing resumed completion events');
+  const firstResumePromise = post(`${waitingPath}/actions/resume`, resume);
+  await approvalResumeGate.entered.promise;
+  // Deterministic overlap: while the first resumed attempt holds the upstream model step,
+  // both different-key and same-key competing resumes must get 409 and leave exactly 1 successor.
+  const competingDifferentKey = await post(`${waitingPath}/actions/resume`, {
+    checkpoint_id: waiting.waiting.checkpoint_id,
+    idempotency_key: randomUUID(),
+  });
+  assert.equal(competingDifferentKey.status, 409);
+  await competingDifferentKey.arrayBuffer();
+  const competingSameKey = await post(`${waitingPath}/actions/resume`, resume);
+  assert.equal(competingSameKey.status, 409);
+  await competingSameKey.arrayBuffer();
+  const countsWhileRunning = (
+    await db.pool.query<{ attempts: number; resumes: number }>(
+      `SELECT (SELECT count(*)::int FROM run_attempts WHERE run_id=$1) AS attempts,
+              (SELECT count(*)::int FROM harness_resumes WHERE run_id=$1) AS resumes`,
+      [waitingIds.run_id],
+    )
+  ).rows[0];
+  assert.deepEqual(countsWhileRunning, { attempts: 2, resumes: 1 });
+  approvalResumeGate.release.resolve();
+  const firstResumeRes = await firstResumePromise;
+  assert.equal(firstResumeRes.status, 200);
+  const resumed = await collect(firstResumeRes);
+  assert.equal(resumed.at(-1)?.type, 'thread.completed', JSON.stringify(resumed));
   assert.deepEqual(await collect(await post(`${waitingPath}/actions/resume`, resume)), resumed);
   assert.equal(modelCalls.approval, 5);
   assert.equal(
@@ -489,6 +498,7 @@ try {
     'native run smoke verified server-owned disconnect, cancel, delegated document approval, pause, and compact',
   );
 } finally {
+  approvalResumeGate.release.resolve();
   if (host && host.exitCode === null) {
     host.kill('SIGTERM');
     const deadline = setTimeout(() => host?.kill('SIGKILL'), 6000);

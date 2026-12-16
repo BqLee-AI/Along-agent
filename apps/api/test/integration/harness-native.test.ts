@@ -185,6 +185,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
   let maxIterations = 8;
   let testMaxTokens = 8000;
   let testContextPolicy: ReturnType<typeof createContextPolicy> | undefined;
+  let testMeasure: typeof measureSdkContext | undefined;
   let browserRunDriver: RunDriver | undefined;
   const modelCalls = new Map<string, number>();
   const modelRequests = new Map<string, z.infer<typeof ModelBody>[]>();
@@ -916,7 +917,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
         // Controlled HTTP protocol fixture, not SDK or outbound-policy coverage.
         modelTransport: async ({ model_id }) => ({
           model: createLocalFixtureModelTransport({ baseUrl: modelBaseUrl, model: model_id }),
-          measure: measureSdkContext,
+          measure: testMeasure ?? measureSdkContext,
         }),
       }).catch(() => res.destroy());
     });
@@ -3441,13 +3442,35 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
       modelWindowTokens: 2048,
       inputMeter: 'estimated',
       meterRevision: 'fixture-meter/1',
+      reserveTokens: 100,
     });
     const autoPolicy = createAutoCompactPolicy(eligiblePolicy);
     // Prove the policy + budget genuinely qualify for auto_compact when serverOwned is true,
     // so this test fails if the serverOwned guard in admit-message.ts is ever removed.
     expect(autoPolicy).not.toBeNull();
+    const measured: Array<{ inputTokens: number | null; meterRevision: string; quality: string }> =
+      [];
     testMaxTokens = 20000;
     testContextPolicy = eligiblePolicy;
+    testMeasure = async (...measureArgs) => {
+      const baseMeasurement = await measureSdkContext(...measureArgs);
+      const measurement = {
+        ...baseMeasurement,
+        input_meter: {
+          quality: 'estimated' as const,
+          input_tokens: 1700,
+          meter_revision: 'fixture-meter/1',
+        },
+        output_ceiling: 248,
+        limit_reason: null,
+      };
+      measured.push({
+        inputTokens: measurement.input_meter.input_tokens,
+        meterRevision: measurement.input_meter.meter_revision,
+        quality: measurement.input_meter.quality,
+      });
+      return measurement;
+    };
     try {
       await database.pool.query(
         `INSERT INTO messages(id,owner_id,conversation_id,role,content,created_at)
@@ -3465,6 +3488,17 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
       const events = frames(await response.text());
       const run = started(events);
       expect(events.at(-1)?.type).toBe('thread.completed');
+      // Verify the runtime genuinely received a valid above-threshold measurement from the meter.
+      expect(measured.length).toBeGreaterThan(0);
+      expect(
+        measured.every(
+          (item) =>
+            item.quality === 'estimated' &&
+            item.meterRevision === eligiblePolicy.meter_revision &&
+            item.inputTokens !== null &&
+            item.inputTokens / autoPolicy!.windowTokens >= autoPolicy!.triggerRatio,
+        ),
+      ).toBe(true);
       const final = await view(run.conversation_id, run.run_id, headers);
       expect(final.status).toBe('done');
       expect(final.execution_lifecycle).toBe('request-bound');
@@ -3489,6 +3523,7 @@ maybe('production native with actual signed HTTP, model HTTP and PostgreSQL', ()
     } finally {
       testMaxTokens = 8000;
       testContextPolicy = undefined;
+      testMeasure = undefined;
     }
   });
 });
