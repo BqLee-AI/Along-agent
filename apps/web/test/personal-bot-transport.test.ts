@@ -8,6 +8,7 @@ import {
 } from '../src/features/conversations/model/personal-bot';
 import { createBrowserApi } from '../src/shared/http/eden';
 import { largeJpegAvatar, smallJpegAvatar } from './personal-bot-avatar-fixture';
+import { okEnvelope } from './helpers/envelopes';
 
 const id = '11111111-1111-4111-8111-111111111111';
 const otherId = '22222222-2222-4222-8222-222222222222';
@@ -28,8 +29,7 @@ const config = {
 };
 const bot: PersonalBot = { id, config, revision: 1 };
 const me = { user: { id, display_name: 'Owner' }, csrf_token: 'csrf', confirmed_timezone: null };
-const ok = (data: unknown) =>
-  Response.json({ code: 0, data, msg: 'ok', error: null, request_id: 'bot-boundary' });
+const ok = (data: unknown) => okEnvelope(data, { requestId: 'bot-boundary' });
 
 it('returns the complete Bot list through one readBots call', async () => {
   const signal = new AbortController().signal;

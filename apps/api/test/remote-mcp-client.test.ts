@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test';
-import { searchMicrosoftLearn } from '../src/features/remote-mcp/learn-client.js';
+import {
+  REMOTE_MCP_DEADLINE_MS,
+  searchMicrosoftLearn,
+} from '../src/features/remote-mcp/learn-client.js';
 
 type Input = Parameters<typeof searchMicrosoftLearn>[0];
 type Rpc = { method: string; id?: number; params?: unknown };
@@ -435,11 +438,14 @@ test('caller cancellation denies locally and aborts the pending legacy fetch', a
   expect(requests.map(({ rpc }) => rpc.method)).toEqual(posts);
 });
 
-test('one 15-second deadline aborts the pending fetch and is distinct from caller cancellation', async () => {
+test('request deadline defaults to 15 seconds, aborts the pending fetch, and stays distinct from caller cancellation', async () => {
+  expect(REMOTE_MCP_DEADLINE_MS).toBe(15_000);
   const { request, requests, entered } = stuckSearch();
   const caller = new AbortController();
   try {
-    const result = searchMicrosoftLearn({ ...defaultInput, signal: caller.signal }, request);
+    const result = searchMicrosoftLearn({ ...defaultInput, signal: caller.signal }, request, {
+      deadlineMs: 60,
+    });
     const wireSignal = await entered;
     expect(wireSignal.aborted).toBe(false);
     expect(caller.signal.aborted).toBe(false);
@@ -449,4 +455,4 @@ test('one 15-second deadline aborts the pending fetch and is distinct from calle
   } finally {
     caller.abort();
   }
-}, 30_000);
+});

@@ -40,17 +40,33 @@ export function fixtureBotConfig(
   };
 }
 
+export async function seedPersonalBot(
+  db: Queryable,
+  ownerId: string,
+  options: {
+    id?: string;
+    config?: Partial<PersonalBotConfig>;
+    modelSelection?: ModelSelection;
+  } = {},
+): Promise<string> {
+  const config: PersonalBotConfig = {
+    ...fixtureBotConfig(ownerId, options.modelSelection),
+    ...(options.config ?? {}),
+  };
+  const { rows } = await db.query<{ id: string }>(
+    `INSERT INTO personal_bots (id, owner_id, config)
+     VALUES (coalesce($1::uuid, gen_random_uuid()), $2, $3) RETURNING id`,
+    [options.id ?? null, ownerId, config],
+  );
+  return rows[0]!.id;
+}
+
 export async function seedFixtureBot(
   db: Queryable,
   ownerId: string,
   modelSelection?: ModelSelection,
 ): Promise<string> {
-  const config = fixtureBotConfig(ownerId, modelSelection);
-  const { rows } = await db.query<{ id: string }>(
-    'INSERT INTO personal_bots (owner_id, config) VALUES ($1,$2) RETURNING id',
-    [ownerId, config],
-  );
-  return rows[0]!.id;
+  return seedPersonalBot(db, ownerId, { modelSelection });
 }
 
 export async function createFixtureConversation(

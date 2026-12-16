@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { Pool } from 'pg';
+import { createSecondaryPool } from '../helpers/pg.js';
 import { z } from 'zod';
 import { handleRequest } from '../helpers/http-app.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
@@ -175,7 +175,7 @@ suite('native server-owned compact over HTTP', () => {
     const modelBase = await listen(modelServer);
     const driver =
       mode === 'cancel' || mode === 'cancel-ignore'
-        ? new RunDriver(new Pool({ ...db.pool.options, max: 2 }), 1)
+        ? new RunDriver(createSecondaryPool(db.pool, 2), 1)
         : createRunDriver(db.pool);
     const upstream = createLocalFixtureModelTransport({
       baseUrl: `${modelBase}/v1`,

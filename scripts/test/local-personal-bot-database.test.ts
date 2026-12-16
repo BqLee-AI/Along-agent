@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
 import { deployment, sql } from './fixtures/deployment-database.js';
+import { isolatedFromMigrationPrefix } from './fixtures/history-template.js';
 import { copyMigrationsThrough } from './fixtures/migrations.js';
 
 const connectionString = process.env.DATABASE_URL;
@@ -40,21 +41,20 @@ databaseTests('0042 personal Bot cutover against isolated PG16', () => {
     }
   }
 
+  async function isolatedAt0041(use: (url: string) => Promise<void>) {
+    await isolatedFromMigrationPrefix(
+      connectionString!,
+      {
+        migrationsDirectory: directory,
+        expectedVersion: '0041',
+        databasePrefix: 'along_bot_cutover',
+      },
+      use,
+    );
+  }
+
   it('refuses untreated history, preserves retained sources and cleans only selected terminal facts', async () => {
-    const name = `along_bot_cutover_${randomUUID().replaceAll('-', '')}`;
-    const connection = new URL(connectionString!);
-    connection.pathname = `/${name}`;
-    connection.search = '';
-    const url = connection.toString();
-    await admin.query(`CREATE DATABASE "${name}"`);
-    try {
-      await deployment(
-        url,
-        async (database) => {
-          expect((await database.initialize()).version).toBe('0041');
-        },
-        directory,
-      );
+    await isolatedAt0041(async (url) => {
       const owner = randomUUID();
       const selected = randomUUID();
       const retained = randomUUID();
@@ -204,18 +204,11 @@ databaseTests('0042 personal Bot cutover against isolated PG16', () => {
       await deployment(url, async (database) => {
         expect((await database.classify()).kind).toBe('unknown');
       });
-    } finally {
-      await admin.query(`DROP DATABASE "${name}"`);
-    }
+    });
   }, 120000);
 
   it('preserves two owners and committed effects across cutover, rollback and retry', async () => {
-    await isolated(async (url) => {
-      await deployment(
-        url,
-        async (db) => expect((await db.initialize()).version).toBe('0041'),
-        directory,
-      );
+    await isolatedAt0041(async (url) => {
       const [owner, otherOwner, first, second, third, run, wait, attempt, message, approval, task] =
         Array.from({ length: 11 }, () => randomUUID());
       const facts = (client: pg.Client) =>
@@ -407,13 +400,8 @@ databaseTests('0042 personal Bot cutover against isolated PG16', () => {
 
   it('converges with no history on both a fresh install and an explicit empty 0041 upgrade', async () => {
     for (const upgrade of [false, true]) {
-      await isolated(async (url) => {
-        if (upgrade)
-          await deployment(
-            url,
-            async (db) => expect((await db.initialize()).version).toBe('0041'),
-            directory,
-          );
+      const runWith = upgrade ? isolatedAt0041 : isolated;
+      await runWith(async (url) => {
         await deployment(url, async (db) => {
           const result = upgrade
             ? await db.upgrade({ preserveLegacyHistory: true })

@@ -20,6 +20,7 @@ import {
 import type { StandingOffice } from '../../src/features/standing-tasks/authority.js';
 import type { Definition } from '../../src/features/standing-tasks/store.js';
 import type { StandingOfficeSource } from '../../src/features/office-connectors/public.js';
+import { seedPersonalBot } from '../helpers/bot-conversation.js';
 import {
   createIntegrationDatabase,
   databaseUrl,
@@ -42,20 +43,9 @@ import {
   ) {
     const { userId: ownerId, sessionId, token } = await seedAdmittedSession(db.pool);
     const actor = { ownerId, sessionId };
-    const botId = randomUUID();
-    await db.pool.query('INSERT INTO personal_bots(id,owner_id,config) VALUES($1,$2,$3)', [
-      botId,
-      ownerId,
-      {
-        name: '核对 Bot',
-        introduction: '',
-        role: '',
-        instructions: '',
-        model_selection: null,
-        tool_ids: [],
-        workspace_ids: [],
-      },
-    ]);
+    const botId = await seedPersonalBot(db.pool, ownerId, {
+      config: { name: '核对 Bot', tool_ids: [], workspace_ids: [] },
+    });
     const { id: provider_id } = await createProvider(db.pool, ownerId, 'standing model');
     const model_id = 'standing-model';
     await updateProvider(db.pool, ownerId, provider_id, {

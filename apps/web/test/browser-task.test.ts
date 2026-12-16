@@ -1,7 +1,6 @@
 import { expect, it } from 'bun:test';
 import { act, createElement, type ComponentProps, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Window } from 'happy-dom';
 import {
   browserStartUrl,
   type BrowserCommand,
@@ -9,6 +8,8 @@ import {
 } from '../src/features/conversations/model/browser-task';
 import { BrowserTaskPanel } from '../src/features/conversations/view/browser-task-panel';
 import { ConversationReplies } from '../src/features/conversations/view/conversation-messages';
+import { withTestDom } from './helpers/dom';
+import { okEnvelope } from './helpers/envelopes';
 
 const conversationId = '11111111-1111-4111-8111-111111111111';
 const runId = '22222222-2222-4222-8222-222222222222';
@@ -36,59 +37,41 @@ async function mount(
     reads: string[];
   }) => Promise<void>,
 ) {
-  const browser = new Window({ url: 'https://along.example/conversations' });
   const reads: string[] = [];
-  const globals = {
-    window: browser,
-    document: browser.document,
-    Node: browser.Node,
-    Element: browser.Element,
-    HTMLElement: browser.HTMLElement,
-    HTMLButtonElement: browser.HTMLButtonElement,
-    HTMLInputElement: browser.HTMLInputElement,
-    HTMLTextAreaElement: browser.HTMLTextAreaElement,
-    HTMLSelectElement: browser.HTMLSelectElement,
-    MutationObserver: browser.MutationObserver,
-    navigator: browser.navigator,
-    IS_REACT_ACT_ENVIRONMENT: true,
-    fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
-      reads.push(String(input));
-      expect(init?.method ?? 'GET').toBe('GET');
-      expect(init?.cache).toBe('no-store');
-      return Response.json({ code: 0, msg: 'ok', request_id: 'test', data: read() });
+  await withTestDom(
+    {
+      url: 'https://along.example/conversations',
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        reads.push(String(input));
+        expect(init?.method ?? 'GET').toBe('GET');
+        expect(init?.cache).toBe('no-store');
+        return okEnvelope(read());
+      }) as typeof fetch,
     },
-  };
-  const original = Object.keys(globals).map(
-    (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
+    async () => {
+      const container = document.createElement('div');
+      document.body.append(container);
+      const root = createRoot(container);
+      try {
+        await test({
+          container,
+          render: async (node) => {
+            await act(async () => root.render(node));
+          },
+          click: async (label) => {
+            const button = [...container.querySelectorAll('button')].find(
+              (el) => el.textContent === label,
+            );
+            expect(button?.disabled).toBe(false);
+            await act(async () => button!.click());
+          },
+          reads,
+        });
+      } finally {
+        await act(async () => root.unmount());
+      }
+    },
   );
-  for (const [key, value] of Object.entries(globals))
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  const container = document.createElement('div');
-  document.body.append(container);
-  const root = createRoot(container);
-  try {
-    await test({
-      container,
-      render: async (node) => {
-        await act(async () => root.render(node));
-      },
-      click: async (label) => {
-        const button = [...container.querySelectorAll('button')].find(
-          (el) => el.textContent === label,
-        );
-        expect(button?.disabled).toBe(false);
-        await act(async () => button!.click());
-      },
-      reads,
-    });
-  } finally {
-    await act(async () => root.unmount());
-    for (const [key, descriptor] of original) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else Reflect.deleteProperty(globalThis, key);
-    }
-    await browser.happyDOM.close();
-  }
 }
 
 type BrowserControls = ComponentProps<typeof BrowserTaskPanel>['task'];

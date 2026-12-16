@@ -1,9 +1,16 @@
 import { describe, expect, it } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isSourceFirstReceiptValid, planLaneSteps } from '../ci/checks.mjs';
+import {
+  computeMigrationPrefixKey,
+  ensureAndCloneFromPrefix,
+  type AdminSqlClient,
+  type HistoryTemplateDriver,
+} from './fixtures/history-template.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const node = process.execPath;
@@ -186,6 +193,389 @@ describe('governance scripts', () => {
       } finally {
         rmSync(target, { recursive: true, force: true });
       }
+    }
+  });
+});
+
+describe('CI checks same-job source-first deduplication', () => {
+  const workflowPath = join(root, '.github', 'workflows', 'ci.yml');
+  const validIdentity = {
+    GITHUB_SHA: 'a'.repeat(40),
+    GITHUB_JOB: 'checks',
+    GITHUB_RUN_ID: '123456789',
+    GITHUB_RUN_ATTEMPT: '1',
+  };
+  const validReceipt = {
+    sha: validIdentity.GITHUB_SHA,
+    job: validIdentity.GITHUB_JOB,
+    runId: validIdentity.GITHUB_RUN_ID,
+    runAttempt: validIdentity.GITHUB_RUN_ATTEMPT,
+    verified: true,
+  };
+
+  it('keeps full Web checks when source-first did not run (Web-only or ancestor reuse leaving Web-only)', () => {
+    const env = { ...validIdentity, CI_CHECK_INPUTS_BUILT: '1' };
+    expect(isSourceFirstReceiptValid(env)).toBe(false);
+    const webSteps = planLaneSteps('web', env);
+    expect(webSteps.map((s) => s.kind)).toEqual([
+      'lint',
+      'lint',
+      'typecheck',
+      'typecheck',
+      'unit',
+      'unit',
+      'boundaries',
+      'app-build',
+      'app-build',
+    ]);
+  });
+
+  it.each([
+    { label: 'missing receipt path', payload: null, envOverrides: {} },
+    { label: 'non-existent receipt file', payload: undefined, envOverrides: {} },
+    { label: 'malformed JSON receipt', payload: '{not-json', envOverrides: {} },
+    {
+      label: 'unverified receipt',
+      payload: JSON.stringify({ ...validReceipt, verified: false }),
+      envOverrides: {},
+    },
+    {
+      label: 'missing current GITHUB_SHA',
+      payload: JSON.stringify(validReceipt),
+      envOverrides: { GITHUB_SHA: '' },
+    },
+    {
+      label: 'wrong current GITHUB_JOB',
+      payload: JSON.stringify(validReceipt),
+      envOverrides: { GITHUB_JOB: 'database' },
+    },
+    {
+      label: 'SHA mismatch (cross-commit receipt)',
+      payload: JSON.stringify({ ...validReceipt, sha: 'b'.repeat(40) }),
+      envOverrides: {},
+    },
+    {
+      label: 'same SHA different GITHUB_RUN_ID',
+      payload: JSON.stringify({ ...validReceipt, runId: '999999999' }),
+      envOverrides: {},
+    },
+    {
+      label: 'same run different GITHUB_RUN_ATTEMPT (rerun)',
+      payload: JSON.stringify({ ...validReceipt, runAttempt: '2' }),
+      envOverrides: {},
+    },
+    {
+      label: 'missing GITHUB_RUN_ID in environment',
+      payload: JSON.stringify(validReceipt),
+      envOverrides: { GITHUB_RUN_ID: '' },
+    },
+  ])('fails closed and runs full lane on $label', ({ payload, envOverrides }) => {
+    const dir = mkdtempSync(join(tmpdir(), 'along-checks-receipt-'));
+    try {
+      const receiptPath = join(dir, 'receipt.json');
+      if (typeof payload === 'string') writeFileSync(receiptPath, payload);
+      const env = {
+        ...validIdentity,
+        ...envOverrides,
+        CI_CHECK_INPUTS_BUILT: '1',
+        ...(payload === null ? {} : { CI_SOURCE_FIRST_RECEIPT: receiptPath }),
+      };
+      expect(isSourceFirstReceiptValid(env)).toBe(false);
+      expect(planLaneSteps('api', env).map((s) => s.kind)).toEqual([
+        'lint',
+        'typecheck',
+        'unit',
+        'boundaries',
+      ]);
+      expect(planLaneSteps('tooling', env).map((s) => s.kind)).toEqual([
+        'lint',
+        'unit',
+        'governance',
+        'governance',
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('deduplicates only equivalent lint/unit/boundaries when same-job same-run receipt is valid and never empties tooling', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'along-checks-valid-receipt-'));
+    try {
+      const receiptPath = join(dir, 'along-source-first-verified.json');
+      writeFileSync(receiptPath, JSON.stringify(validReceipt));
+      const env = {
+        ...validIdentity,
+        CI_CHECK_INPUTS_BUILT: '1',
+        CI_SOURCE_FIRST_RECEIPT: receiptPath,
+      };
+      expect(isSourceFirstReceiptValid(env)).toBe(true);
+      expect(planLaneSteps('web', env).map((s) => s.kind)).toEqual([
+        'typecheck',
+        'typecheck',
+        'app-build',
+        'app-build',
+      ]);
+      expect(planLaneSteps('api', env).map((s) => s.kind)).toEqual(['typecheck']);
+      expect(planLaneSteps('packages', env).map((s) => s.kind)).toEqual(['typecheck']);
+      const toolingSteps = planLaneSteps('tooling', env);
+      expect(toolingSteps.map((s) => s.kind)).toEqual(['governance', 'governance']);
+      expect(toolingSteps.map((s) => s.args[0])).toEqual([
+        'scripts/check-gate-manifest.mjs',
+        'scripts/check-gates-executable.mjs',
+      ]);
+      expect(planLaneSteps('common', env)).toHaveLength(4);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('workflow enforces unconditional common gates, api/packages/tooling-only source-first trigger, pre/post no-dist ordering before receipt, and no duplicate third verify', () => {
+    const ciYaml = readFileSync(workflowPath, 'utf8');
+    const checksJob = ciYaml.match(/  checks:\r?\n([\s\S]*?)\r?\n  database:/)?.[1];
+    expect(checksJob).toBeDefined();
+    expect(checksJob).not.toContain('Verify full local gate chain');
+
+    const commonBlock = checksJob!.match(
+      /- name: Check common gates\r?\n([\s\S]*?)(?=\r?\n      - name:)/,
+    )?.[1];
+    expect(commonBlock).toBeDefined();
+    // Common gates must stay unconditional even when all lanes are reused (`checks: []`).
+    expect(commonBlock).not.toMatch(/^\s*if:/m);
+    expect(commonBlock).toContain('bun scripts/ci/checks.mjs common');
+
+    const sourceFirstBlock = checksJob!.match(
+      /- name: Verify source-first unit and gates without dist\r?\n([\s\S]*?)(?=\r?\n      - name:)/,
+    )?.[1];
+    expect(sourceFirstBlock).toBeDefined();
+    const ifLine = sourceFirstBlock!.match(/^\s*if:\s*(.+)$/m)?.[1] ?? '';
+    expect(ifLine).toContain("'api'");
+    expect(ifLine).toContain("'packages'");
+    expect(ifLine).toContain("'tooling'");
+    expect(ifLine).not.toContain("'web'");
+
+    const distAssertion =
+      'for dir in apps/api/dist packages/contracts/dist packages/stream-protocol/dist packages/time-core/dist packages/office-materials/dist;';
+    const firstDistIndex = sourceFirstBlock!.indexOf(distAssertion);
+    const verifyIndex = sourceFirstBlock!.indexOf('bun run verify -- --skip typecheck');
+    const secondDistIndex = sourceFirstBlock!.indexOf(distAssertion, verifyIndex);
+    const receiptWriteIndex = sourceFirstBlock!.indexOf('CI_SOURCE_FIRST_RECEIPT=');
+    expect(firstDistIndex).toBeGreaterThan(-1);
+    expect(verifyIndex).toBeGreaterThan(firstDistIndex);
+    expect(secondDistIndex).toBeGreaterThan(verifyIndex);
+    expect(receiptWriteIndex).toBeGreaterThan(secondDistIndex);
+    expect(sourceFirstBlock).toContain('test ! -d "$dir"');
+    expect(sourceFirstBlock).toContain('${{ github.sha }}');
+    expect(sourceFirstBlock).toContain('${{ github.job }}');
+    expect(sourceFirstBlock).toContain('${{ github.run_id }}');
+    expect(sourceFirstBlock).toContain('${{ github.run_attempt }}');
+  });
+});
+
+describe('history migration prefix template content-hash key and lifecycle safety', () => {
+  it('distinguishes SQL byte changes, line endings, file additions, and historical variants', async () => {
+    const baseDir = mkdtempSync(join(tmpdir(), 'along-hist-key-base-'));
+    const sameDir = mkdtempSync(join(tmpdir(), 'along-hist-key-same-'));
+    const crlfDir = mkdtempSync(join(tmpdir(), 'along-hist-key-crlf-'));
+    const editedDir = mkdtempSync(join(tmpdir(), 'along-hist-key-edit-'));
+    const extraDir = mkdtempSync(join(tmpdir(), 'along-hist-key-extra-'));
+    const emptyDir = mkdtempSync(join(tmpdir(), 'along-hist-key-empty-'));
+    try {
+      const sql0001 = 'CREATE TABLE demo (id int);\n';
+      const sql0002 = 'ALTER TABLE demo ADD COLUMN note text;\n';
+      for (const dir of [baseDir, sameDir, extraDir]) {
+        writeFileSync(join(dir, '0001_init.sql'), sql0001);
+        writeFileSync(join(dir, '0002_note.sql'), sql0002);
+      }
+      writeFileSync(join(crlfDir, '0001_init.sql'), sql0001.replaceAll('\n', '\r\n'));
+      writeFileSync(join(crlfDir, '0002_note.sql'), sql0002.replaceAll('\n', '\r\n'));
+      writeFileSync(join(editedDir, '0001_init.sql'), sql0001);
+      writeFileSync(join(editedDir, '0002_note.sql'), `${sql0002} `);
+      writeFileSync(join(extraDir, '0003_extra.sql'), 'CREATE INDEX demo_id_idx ON demo(id);\n');
+
+      const kBase = await computeMigrationPrefixKey(baseDir);
+      const kSame = await computeMigrationPrefixKey(sameDir);
+      const kCrlf = await computeMigrationPrefixKey(crlfDir);
+      const kEdit = await computeMigrationPrefixKey(editedDir);
+      const kExtra = await computeMigrationPrefixKey(extraDir);
+      const kVariant = await computeMigrationPrefixKey(baseDir, 'legacy-0024');
+
+      expect(kSame.templateName).toBe(kBase.templateName);
+      expect(kCrlf.templateName).not.toBe(kBase.templateName);
+      expect(kEdit.templateName).not.toBe(kBase.templateName);
+      expect(kExtra.templateName).not.toBe(kBase.templateName);
+      expect(kVariant.templateName).not.toBe(kBase.templateName);
+      await expect(computeMigrationPrefixKey(emptyDir)).rejects.toThrow('No .sql migration files');
+    } finally {
+      for (const dir of [baseDir, sameDir, crlfDir, editedDir, extraDir, emptyDir]) {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  function makeMigrationDir() {
+    const dir = mkdtempSync(join(tmpdir(), 'along-hist-lifecycle-'));
+    writeFileSync(join(dir, '0001_init.sql'), 'CREATE TABLE demo (id int);\n');
+    return dir;
+  }
+
+  it('seals staging with ALLOW_CONNECTIONS false strictly before atomic rename to templateName', async () => {
+    const dir = makeMigrationDir();
+    try {
+      const statements: string[] = [];
+      const driver: HistoryTemplateDriver = {
+        createAdminClient: () =>
+          ({
+            connect: async () => {},
+            query: async (sql: string) => {
+              statements.push(sql);
+              if (sql.includes('FROM pg_database')) return { rowCount: 0, rows: [] };
+              if (sql.includes('FROM pg_stat_activity'))
+                return { rowCount: 1, rows: [{ active: '0' }] };
+              return { rowCount: 0, rows: [] };
+            },
+            end: async () => {},
+          }) as AdminSqlClient,
+        initializeStaging: async () => {},
+        dropDatabase: async () => {},
+      };
+      const result = await ensureAndCloneFromPrefix(
+        'postgresql://along:along@127.0.0.1:5432/along',
+        { migrationsDirectory: dir, expectedVersion: '0001' },
+        driver,
+      );
+      const sealIndex = statements.findIndex((s) => s.includes('WITH ALLOW_CONNECTIONS false'));
+      const renameIndex = statements.findIndex((s) =>
+        s.includes(`RENAME TO "${result.templateName}"`),
+      );
+      const cloneIndex = statements.findIndex((s) =>
+        s.includes(`TEMPLATE "${result.templateName}"`),
+      );
+      expect(sealIndex).toBeGreaterThan(-1);
+      expect(renameIndex).toBeGreaterThan(sealIndex);
+      expect(cloneIndex).toBeGreaterThan(renameIndex);
+      expect(statements[sealIndex]).toContain('along_hist_stg_');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('drops staging and never publishes templateName when sealing fails', async () => {
+    const dir = makeMigrationDir();
+    try {
+      const statements: string[] = [];
+      const driver: HistoryTemplateDriver = {
+        createAdminClient: () =>
+          ({
+            connect: async () => {},
+            query: async (sql: string) => {
+              statements.push(sql);
+              if (sql.includes('FROM pg_database')) return { rowCount: 0, rows: [] };
+              if (sql.includes('FROM pg_stat_activity'))
+                return { rowCount: 1, rows: [{ active: '0' }] };
+              if (sql.includes('WITH ALLOW_CONNECTIONS false')) {
+                throw new Error('simulated seal failure');
+              }
+              return { rowCount: 0, rows: [] };
+            },
+            end: async () => {},
+          }) as AdminSqlClient,
+        initializeStaging: async () => {},
+        dropDatabase: async () => {},
+      };
+      await expect(
+        ensureAndCloneFromPrefix(
+          'postgresql://along:along@127.0.0.1:5432/along',
+          { migrationsDirectory: dir, expectedVersion: '0001' },
+          driver,
+        ),
+      ).rejects.toThrow('simulated seal failure');
+      expect(statements.some((s) => s.includes('RENAME TO'))).toBe(false);
+      expect(statements.some((s) => s.startsWith('DROP DATABASE IF EXISTS "along_hist_stg_'))).toBe(
+        true,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to reuse a residual unsealed template database (datallowconn !== false)', async () => {
+    const dir = makeMigrationDir();
+    try {
+      const statements: string[] = [];
+      const driver: HistoryTemplateDriver = {
+        createAdminClient: () =>
+          ({
+            connect: async () => {},
+            query: async (sql: string) => {
+              statements.push(sql);
+              if (sql.includes('FROM pg_database')) {
+                return { rowCount: 1, rows: [{ datallowconn: true }] };
+              }
+              return { rowCount: 0, rows: [] };
+            },
+            end: async () => {},
+          }) as AdminSqlClient,
+        initializeStaging: async () => {},
+        dropDatabase: async () => {},
+      };
+      await expect(
+        ensureAndCloneFromPrefix(
+          'postgresql://along:along@127.0.0.1:5432/along',
+          { migrationsDirectory: dir, expectedVersion: '0001' },
+          driver,
+        ),
+      ).rejects.toThrow('Refusing to reuse unsealed history template database');
+      expect(statements.some((s) => s.includes('TEMPLATE'))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('drops the cloned database and preserves errors when unlock or admin.end fails after cloning', async () => {
+    const dir = makeMigrationDir();
+    try {
+      const dropped: string[] = [];
+      const driver: HistoryTemplateDriver = {
+        createAdminClient: () =>
+          ({
+            connect: async () => {},
+            query: async (sql: string) => {
+              if (sql.includes('FROM pg_database')) {
+                return { rowCount: 1, rows: [{ datallowconn: false }] };
+              }
+              if (sql.includes('pg_advisory_unlock')) {
+                throw new Error('simulated unlock failure');
+              }
+              return { rowCount: 0, rows: [] };
+            },
+            end: async () => {
+              throw new Error('simulated admin end failure');
+            },
+          }) as AdminSqlClient,
+        initializeStaging: async () => {},
+        dropDatabase: async (_url, name) => {
+          dropped.push(name);
+        },
+      };
+      let caught: unknown;
+      try {
+        await ensureAndCloneFromPrefix(
+          'postgresql://along:along@127.0.0.1:5432/along',
+          { migrationsDirectory: dir, expectedVersion: '0001', databasePrefix: 'leak_guard' },
+          driver,
+        );
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(AggregateError);
+      expect((caught as AggregateError).errors.map((e) => (e as Error).message)).toEqual([
+        'simulated unlock failure',
+        'simulated admin end failure',
+      ]);
+      expect(dropped).toHaveLength(1);
+      expect(dropped[0]).toMatch(/^leak_guard_/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

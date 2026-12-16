@@ -1,15 +1,15 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { Window } from 'happy-dom';
 import {
   ModelCatalogProvider,
   useModelCatalog,
 } from '../src/features/model-settings/viewmodel/model-catalog-context';
 import { useModelSettings } from '../src/features/model-settings/viewmodel/use-model-settings';
+import { createDomHarness } from './helpers/dom';
+import { okEnvelope } from './helpers/envelopes';
 
 const providerId = '11111111-1111-4111-8111-111111111111';
-const originalFetch = globalThis.fetch;
 const provider = {
   id: providerId,
   name: 'Test',
@@ -21,40 +21,20 @@ const provider = {
   default_model_id: null,
   model_context_windows: {},
 };
-const envelope = (data: unknown) =>
-  Response.json({ code: 0, data, msg: 'ok', error: null, request_id: 'test' });
+const envelope = (data: unknown) => okEnvelope(data);
 let root: Root | undefined;
-let browser: Window | undefined;
-let originals = new Map<string, PropertyDescriptor | undefined>();
+const dom = createDomHarness();
 afterEach(async () => {
   if (root) await act(async () => root?.unmount());
   root = undefined;
-  await browser?.happyDOM.close();
-  browser = undefined;
-  for (const [key, descriptor] of originals) {
-    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-    else Reflect.deleteProperty(globalThis, key);
-  }
-  originals = new Map();
-  globalThis.fetch = originalFetch;
+  await dom.cleanup();
 });
 
 describe('model catalog across settings lifetimes', () => {
   it.each(['before', 'after'] as const)(
     'reconciles when the old save commits %s the new save',
     async (oldCommit) => {
-      browser = new Window({ url: 'http://web.test/' });
-      const globals = {
-        window: browser,
-        document: browser.document,
-        navigator: browser.navigator,
-        IS_REACT_ACT_ENVIRONMENT: true,
-      };
-      originals = new Map(
-        Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
-      );
-      for (const [key, value] of Object.entries(globals))
-        Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+      dom.install({ url: 'http://web.test/' });
       root = createRoot(document.createElement('div'));
       let saved = { ...provider };
       const firstResponse = Promise.withResolvers<Response>();

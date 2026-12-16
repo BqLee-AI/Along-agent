@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
 import { deployment, sql } from './fixtures/deployment-database.js';
+import { isolatedFromMigrationPrefix } from './fixtures/history-template.js';
 import { copyMigrationsThrough } from './fixtures/migrations.js';
 
 const connectionString = process.env.DATABASE_URL;
@@ -151,20 +152,15 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
   });
 
   async function from0052(use: (url: string) => Promise<void>) {
-    const name = `event_inbox_${randomUUID().replaceAll('-', '')}`;
-    const url = new URL(connectionString!);
-    url.pathname = `/${name}`;
-    await admin.query(`CREATE DATABASE "${name}"`);
-    try {
-      await deployment(
-        url.toString(),
-        async (db) => expect((await db.initialize()).version).toBe('0052'),
-        oldDirectory,
-      );
-      await use(url.toString());
-    } finally {
-      await admin.query(`DROP DATABASE "${name}"`);
-    }
+    await isolatedFromMigrationPrefix(
+      connectionString!,
+      {
+        migrationsDirectory: oldDirectory,
+        expectedVersion: '0052',
+        databasePrefix: 'event_inbox',
+      },
+      use,
+    );
   }
 
   it('upgrades existing facts with zero backfill and inventories each handoff state without writes', async () => {

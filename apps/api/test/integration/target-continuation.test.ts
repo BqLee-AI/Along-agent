@@ -1,4 +1,4 @@
-import { createFixtureConversation } from '../helpers/bot-conversation.js';
+import { createFixtureConversation, seedPersonalBot } from '../helpers/bot-conversation.js';
 import { expectApplicationRejection } from '../helpers/application-error.js';
 import { readReminderTimeErrors } from '../../src/agent/tools/reminders/reminder-source.js';
 import { configureTestModel } from '../helpers/model-selection.js';
@@ -938,23 +938,13 @@ test('startConversationRun admits a document-only Bot destination continuation w
     await configureTestModel(db.pool, ownerId, 'test');
 
     // Minimal-privilege document-only Bot: zero reminder permissions.
-    const botId = (
-      await db.pool.query<{ id: string }>(
-        'INSERT INTO personal_bots(owner_id,config) VALUES($1,$2) RETURNING id',
-        [
-          ownerId,
-          {
-            name: 'Doc Only Bot',
-            introduction: '',
-            role: '',
-            instructions: '',
-            model_selection: null,
-            tool_ids: ['workspace_read', 'workspace_create'],
-            workspace_ids: ['documents'],
-          },
-        ],
-      )
-    ).rows[0]!.id;
+    const botId = await seedPersonalBot(db.pool, ownerId, {
+      config: {
+        name: 'Doc Only Bot',
+        tool_ids: ['workspace_read', 'workspace_create'],
+        workspace_ids: ['documents'],
+      },
+    });
     const conversationId = randomUUID();
     await db.pool.query(
       `INSERT INTO conversations(id,owner_id,bot_id,title) VALUES($1,$2,$3,'docs')`,
@@ -1097,23 +1087,13 @@ test('startConversationRun admits a create_reminder-only Bot partial timezone co
   await configureTestModel(db.pool, ownerId, 'test');
 
   // Minimal-privilege create_reminder-only Bot: zero get_task/cancel_reminder/workspace tools.
-  const botId = (
-    await db.pool.query<{ id: string }>(
-      'INSERT INTO personal_bots(owner_id,config) VALUES($1,$2) RETURNING id',
-      [
-        ownerId,
-        {
-          name: 'Reminder Create Only Bot',
-          introduction: '',
-          role: '',
-          instructions: '',
-          model_selection: null,
-          tool_ids: ['create_reminder'],
-          workspace_ids: [],
-        },
-      ],
-    )
-  ).rows[0]!.id;
+  const botId = await seedPersonalBot(db.pool, ownerId, {
+    config: {
+      name: 'Reminder Create Only Bot',
+      tool_ids: ['create_reminder'],
+      workspace_ids: [],
+    },
+  });
   const conversationId = randomUUID();
   await db.pool.query(
     `INSERT INTO conversations(id,owner_id,bot_id,title) VALUES($1,$2,$3,'reminders')`,
@@ -1282,23 +1262,13 @@ test('startConversationRun rejects mixed-capability cancellation target_selectio
     await configureTestModel(db.pool, ownerId, 'test');
 
     // Start with BOTH workspace_read and reminder-cancel permissions.
-    const botId = (
-      await db.pool.query<{ id: string }>(
-        'INSERT INTO personal_bots(owner_id,config) VALUES($1,$2) RETURNING id',
-        [
-          ownerId,
-          {
-            name: 'Mixed Cap Bot',
-            introduction: '',
-            role: '',
-            instructions: '',
-            model_selection: null,
-            tool_ids: ['workspace_read', 'get_task', 'cancel_reminder'],
-            workspace_ids: ['documents'],
-          },
-        ],
-      )
-    ).rows[0]!.id;
+    const botId = await seedPersonalBot(db.pool, ownerId, {
+      config: {
+        name: 'Mixed Cap Bot',
+        tool_ids: ['workspace_read', 'get_task', 'cancel_reminder'],
+        workspace_ids: ['documents'],
+      },
+    });
     const conversationId = randomUUID();
     await db.pool.query(
       `INSERT INTO conversations(id,owner_id,bot_id,title) VALUES($1,$2,$3,'mixed')`,
@@ -1420,23 +1390,13 @@ test('startConversationRun rejects document destination continuation when origin
     await admitTestUser(db.pool, ownerId);
     await configureTestModel(db.pool, ownerId, 'test');
 
-    const botId = (
-      await db.pool.query<{ id: string }>(
-        'INSERT INTO personal_bots(owner_id,config) VALUES($1,$2) RETURNING id',
-        [
-          ownerId,
-          {
-            name: 'Doc Bot A',
-            introduction: '',
-            role: '',
-            instructions: '',
-            model_selection: null,
-            tool_ids: ['workspace_read', 'workspace_create'],
-            workspace_ids: ['workspace-a'],
-          },
-        ],
-      )
-    ).rows[0]!.id;
+    const botId = await seedPersonalBot(db.pool, ownerId, {
+      config: {
+        name: 'Doc Bot A',
+        tool_ids: ['workspace_read', 'workspace_create'],
+        workspace_ids: ['workspace-a'],
+      },
+    });
     const conversationId = randomUUID();
     await db.pool.query(
       `INSERT INTO conversations(id,owner_id,bot_id,title) VALUES($1,$2,$3,'doc-revoke')`,
@@ -1552,23 +1512,13 @@ test('startConversationRun rejects revoked cancel_reminder TARGET_SCOPE_UNCLEAR 
       );
     }
 
-    const botId = (
-      await db.pool.query<{ id: string }>(
-        'INSERT INTO personal_bots(owner_id,config) VALUES($1,$2) RETURNING id',
-        [
-          ownerId,
-          {
-            name: 'Mixed Cancel Clarify Bot',
-            introduction: '',
-            role: '',
-            instructions: '',
-            model_selection: null,
-            tool_ids: ['workspace_read', 'get_task', 'cancel_reminder'],
-            workspace_ids: ['documents'],
-          },
-        ],
-      )
-    ).rows[0]!.id;
+    const botId = await seedPersonalBot(db.pool, ownerId, {
+      config: {
+        name: 'Mixed Cancel Clarify Bot',
+        tool_ids: ['workspace_read', 'get_task', 'cancel_reminder'],
+        workspace_ids: ['documents'],
+      },
+    });
     const conversationId = randomUUID();
     await db.pool.query(
       `INSERT INTO conversations(id,owner_id,bot_id,title) VALUES($1,$2,$3,'cancel-clarify')`,
@@ -1742,23 +1692,13 @@ test('startConversationRun rejects workspace continuation on same-ID root swap o
     await admitTestUser(db.pool, ownerId);
     await configureTestModel(db.pool, ownerId, 'test');
 
-    const botId = (
-      await db.pool.query<{ id: string }>(
-        'INSERT INTO personal_bots(owner_id,config) VALUES($1,$2) RETURNING id',
-        [
-          ownerId,
-          {
-            name: 'Doc Bot Rereg',
-            introduction: '',
-            role: '',
-            instructions: '',
-            model_selection: null,
-            tool_ids: ['workspace_read', 'workspace_create'],
-            workspace_ids: ['workspace-a', 'workspace-b'],
-          },
-        ],
-      )
-    ).rows[0]!.id;
+    const botId = await seedPersonalBot(db.pool, ownerId, {
+      config: {
+        name: 'Doc Bot Rereg',
+        tool_ids: ['workspace_read', 'workspace_create'],
+        workspace_ids: ['workspace-a', 'workspace-b'],
+      },
+    });
     const deps = {
       pool: db.pool,
       timeContext,

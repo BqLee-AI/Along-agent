@@ -1,22 +1,20 @@
 import { describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deployment, sql } from './fixtures/deployment-database.js';
-import { copyMigrationsThrough } from './fixtures/migrations.js';
+import {
+  computeMigrationPrefixKey,
+  isolatedAtRepoVersion,
+  isolatedFromMigrationPrefix,
+} from './fixtures/history-template.js';
 
 const connectionString = process.env.DATABASE_URL;
 const databaseTests = connectionString ? describe : describe.skip;
 
 databaseTests('office learning device attempts against isolated PostgreSQL 16', () => {
   it('upgrades 0064 without replacing web OAuth and bounds attempts by grant and session', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'office-learning-0064-'));
-    const name = `office_learning_device_${randomUUID().replaceAll('-', '')}`;
-    const database = new URL(connectionString!);
-    database.pathname = `/${name}`;
-    database.search = '';
-    const url = database.toString();
     const owner = randomUUID();
     const firstSession = randomUUID();
     const secondSession = randomUUID();
@@ -24,15 +22,10 @@ databaseTests('office learning device attempts against isolated PostgreSQL 16', 
     const calendarAttempt = randomUUID();
     const webOAuth = `SELECT * FROM office_learning_oauth WHERE owner_id=$1`;
 
-    try {
-      await copyMigrationsThrough(directory, '0064');
-      await sql(connectionString!, (admin) => admin.query(`CREATE DATABASE "${name}"`));
-      try {
-        await deployment(
-          url,
-          async (db) => expect((await db.initialize()).version).toBe('0064'),
-          directory,
-        );
+    await isolatedAtRepoVersion(
+      connectionString!,
+      '0064',
+      async (url) => {
         const before = await sql(url, async (client) => {
           await client.query('INSERT INTO users(id,auth_email) VALUES($1,$2)', [
             owner,
@@ -116,11 +109,33 @@ databaseTests('office learning device attempts against isolated PostgreSQL 16', 
             reason: 'baseline_additional_constraints_mismatch',
           }),
         );
-      } finally {
-        await sql(connectionString!, (admin) => admin.query(`DROP DATABASE "${name}"`));
-      }
+      },
+      { databasePrefix: 'office_learning_device' },
+    );
+  }, 30_000);
+
+  it('refuses to reuse a residual unsealed PG16 template database', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'unsealed-template-'));
+    const variant = `unsealed-probe-${randomUUID()}`;
+    let templateName = '';
+    try {
+      await writeFile(join(dir, '0001_probe.sql'), 'CREATE TABLE probe_only(id int);\n');
+      templateName = (await computeMigrationPrefixKey(dir, variant)).templateName;
+      await sql(connectionString!, (admin) => admin.query(`CREATE DATABASE "${templateName}"`));
+      await expect(
+        isolatedFromMigrationPrefix(
+          connectionString!,
+          { migrationsDirectory: dir, expectedVersion: '0001', variant },
+          async () => {},
+        ),
+      ).rejects.toThrow('Refusing to reuse unsealed history template database');
     } finally {
-      await rm(directory, { recursive: true, force: true });
+      if (templateName) {
+        await sql(connectionString!, (admin) =>
+          admin.query(`DROP DATABASE IF EXISTS "${templateName}"`),
+        );
+      }
+      await rm(dir, { recursive: true, force: true });
     }
   }, 30_000);
 });

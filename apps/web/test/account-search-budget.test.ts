@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'bun:test';
-import { Window } from 'happy-dom';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { SEARCH_BUDGET_MAX_SETTING } from '@along/contracts';
 import { AccountSearchBudget } from '../src/features/account/view/AccountSearchBudget';
+import { withTestDom } from './helpers/dom';
+import { errorEnvelope, okEnvelope } from './helpers/envelopes';
 
 const personal = {
   backend: 'baidu',
@@ -26,19 +27,9 @@ const admin = {
   remaining: 15,
   estimatedPaidMilliYuan: 36,
 };
-const envelope = (data: unknown) =>
-  Response.json({ code: 0, data, msg: 'ok', error: null, request_id: 'web-search-budget' });
+const envelope = (data: unknown) => okEnvelope(data, { requestId: 'web-search-budget' });
 const rejected = (status: number) =>
-  Response.json(
-    {
-      code: status,
-      data: null,
-      msg: 'failed',
-      error: { code: 'REJECTED', message: 'failed', request_id: 'web-search-budget' },
-      request_id: 'web-search-budget',
-    },
-    { status },
-  );
+  errorEnvelope(status, 'REJECTED', 'failed', { msg: 'failed', requestId: 'web-search-budget' });
 
 async function withPanel(
   handler: (url: string, init?: RequestInit) => Response | Promise<Response>,
@@ -52,72 +43,56 @@ async function withPanel(
     storage: Storage;
   }) => Promise<void>,
 ) {
-  const browser = new Window({ url: 'http://web.test/account?section=search-budget' });
-  const navigations: string[] = [];
-  Object.defineProperty(browser.location, 'replace', {
-    value: (target: string) => navigations.push(target),
-  });
-  const globals = {
-    window: browser,
-    document: browser.document,
-    HTMLElement: browser.HTMLElement,
-    HTMLButtonElement: browser.HTMLButtonElement,
-    HTMLInputElement: browser.HTMLInputElement,
-    HTMLTextAreaElement: browser.HTMLTextAreaElement,
-    HTMLSelectElement: browser.HTMLSelectElement,
-    MutationObserver: browser.MutationObserver,
-    navigator: browser.navigator,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  };
-  const original = Object.keys(globals).map(
-    (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
+  await withTestDom(
+    {
+      url: 'http://web.test/account?section=search-budget',
+      fetch: (async (input, init) => handler(String(input), init)) as typeof fetch,
+    },
+    async ({ page: browser }) => {
+      const navigations: string[] = [];
+      Object.defineProperty(browser.location, 'replace', {
+        value: (target: string) => navigations.push(target),
+      });
+      let root: Root | undefined;
+      try {
+        const container = document.createElement('div');
+        document.body.append(container);
+        root = createRoot(container);
+        await verify({
+          open: () =>
+            act(async () =>
+              root!.render(createElement(AccountSearchBudget, { csrfToken: 'csrf' })),
+            ),
+          close: () => act(async () => root!.render(null)),
+          container,
+          navigations,
+          storage: window.sessionStorage,
+          click: (label) =>
+            act(async () => {
+              const button = Array.from(container.querySelectorAll('button')).find(
+                (element) => (element.getAttribute('aria-label') ?? element.textContent) === label,
+              );
+              if (!button) throw new Error(`Missing button: ${label}`);
+              if (button.type === 'submit' && !button.disabled) {
+                button.form!.dispatchEvent(
+                  new window.Event('submit', { bubbles: true, cancelable: true }),
+                );
+              } else {
+                button.click();
+              }
+            }),
+          edit: (field, value) =>
+            act(async () => {
+              const input = container.querySelector<HTMLInputElement>(`#search-budget-${field}`)!;
+              input.value = value;
+              input.dispatchEvent(new window.Event('input', { bubbles: true }));
+            }),
+        });
+      } finally {
+        if (root) await act(async () => root?.unmount());
+      }
+    },
   );
-  for (const [key, value] of Object.entries(globals))
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = (async (input, init) => handler(String(input), init)) as typeof fetch;
-  let root: Root | undefined;
-  try {
-    const container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
-    await verify({
-      open: () =>
-        act(async () => root!.render(createElement(AccountSearchBudget, { csrfToken: 'csrf' }))),
-      close: () => act(async () => root!.render(null)),
-      container,
-      navigations,
-      storage: window.sessionStorage,
-      click: (label) =>
-        act(async () => {
-          const button = Array.from(container.querySelectorAll('button')).find(
-            (element) => (element.getAttribute('aria-label') ?? element.textContent) === label,
-          );
-          if (!button) throw new Error(`Missing button: ${label}`);
-          if (button.type === 'submit' && !button.disabled) {
-            button.form!.dispatchEvent(
-              new window.Event('submit', { bubbles: true, cancelable: true }),
-            );
-          } else {
-            button.click();
-          }
-        }),
-      edit: (field, value) =>
-        act(async () => {
-          const input = container.querySelector<HTMLInputElement>(`#search-budget-${field}`)!;
-          input.value = value;
-          input.dispatchEvent(new window.Event('input', { bubbles: true }));
-        }),
-    });
-  } finally {
-    if (root) await act(async () => root?.unmount());
-    globalThis.fetch = originalFetch;
-    for (const [key, descriptor] of original) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else Reflect.deleteProperty(globalThis, key);
-    }
-    await browser.happyDOM.close();
-  }
 }
 
 describe('account search budget settings', () => {

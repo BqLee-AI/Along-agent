@@ -42,7 +42,7 @@ export BETTER_AUTH_SECRET=ci-only-secret-for-identity-tests
 # Match the fixture rules used by the API when tests start it without injecting time.
 export TZDB_VERSION=fixture-v1
 run_history() {
-  bun --no-env-file test --parallel=2 \
+  bun --no-env-file test --parallel=4 \
     scripts/test/local-upgrade-database.test.ts \
     scripts/test/local-event-inbox-database.test.ts \
     scripts/test/local-goal-database.test.ts \

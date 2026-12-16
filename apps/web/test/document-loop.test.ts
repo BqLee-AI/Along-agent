@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'bun:test';
 import { act, createElement } from 'react';
-import { createRoot } from 'react-dom/client';
-import { Window } from 'happy-dom';
 import { ThreadEventSchema } from '@along/stream-protocol';
 import { DocumentApprovalDetailSchema } from '@along/contracts';
 import type { DocumentApprovalDetail, DocumentApprovalEffect } from '@along/contracts';
@@ -14,6 +12,8 @@ import { inlineDocumentWaiting } from '../src/features/approvals/model/inline-do
 import DocumentApproval from '../src/features/approvals/view/DocumentApproval';
 import type { DocumentEffectRead } from '../src/features/approvals/model/document-loop';
 import type { RunView } from '@along/contracts';
+import { withTestDom } from './helpers/dom';
+import { okEnvelope } from './helpers/envelopes';
 
 const id = '11111111-1111-4111-8111-111111111111';
 const runId = '22222222-2222-4222-8222-222222222222';
@@ -200,45 +200,19 @@ describe('standalone DocumentApproval page eligibility and rejection isolation',
     onFetch: (url: string, init?: RequestInit) => Response | Promise<Response>,
     runTest: (root: HTMLElement) => Promise<void>,
   ) {
-    const browser = new Window({ url: `https://along.example/document-approvals/${id}` });
-    const globals = {
-      window: browser,
-      document: browser.document,
-      navigator: browser.navigator,
-      location: browser.location,
-      HTMLElement: browser.HTMLElement,
-      requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
-      cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
-      IS_REACT_ACT_ENVIRONMENT: true,
-    };
-    const originalGlobals = new Map(
-      Object.keys(globals).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]),
+    await withTestDom(
+      {
+        url: `https://along.example/document-approvals/${id}`,
+        fetch: ((input: string | URL | Request, init?: RequestInit) =>
+          Promise.resolve(onFetch(String(input), init))) as typeof fetch,
+      },
+      async ({ dom }) => {
+        const { container } = await dom.mount(
+          createElement(DocumentApproval, { detail, me, identityError: null }),
+        );
+        await runTest(container);
+      },
     );
-    const originalFetch = globalThis.fetch;
-    for (const [k, v] of Object.entries(globals)) {
-      Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });
-    }
-    globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) =>
-      Promise.resolve(onFetch(String(input), init))) as typeof fetch;
-    const container = browser.document.createElement('div');
-    browser.document.body.appendChild(container);
-    const root = createRoot(container as unknown as Element);
-    try {
-      await act(async () => {
-        root.render(createElement(DocumentApproval, { detail, me, identityError: null }));
-      });
-      await runTest(container as unknown as HTMLElement);
-    } finally {
-      await act(async () => {
-        root.unmount();
-      });
-      globalThis.fetch = originalFetch;
-      for (const [k, desc] of originalGlobals) {
-        if (desc) Object.defineProperty(globalThis, k, desc);
-        else delete (globalThis as Record<string, unknown>)[k];
-      }
-      await browser.happyDOM.close();
-    }
   }
 
   it('hides confirm on retired pending approvals (can_confirm: false) while keeping frozen preview and explicit reject working', async () => {
@@ -248,21 +222,15 @@ describe('standalone DocumentApproval page eligibility and rejection isolation',
       (url, init) => {
         calls.push({ url, method: init?.method ?? 'GET' });
         if (url.endsWith('/actions/reject')) {
-          return Response.json({
-            code: 0,
-            data: { approval_id: id, status: 'rejected', duplicate: false },
-            msg: 'ok',
-            error: null,
-            request_id: 'reject-retired',
-          });
+          return okEnvelope(
+            { approval_id: id, status: 'rejected', duplicate: false },
+            { requestId: 'reject-retired' },
+          );
         }
-        return Response.json({
-          code: 0,
-          data: { ...baseDetail, state: 'rejected', can_confirm: false },
-          msg: 'ok',
-          error: null,
-          request_id: 'read-effect',
-        });
+        return okEnvelope(
+          { ...baseDetail, state: 'rejected', can_confirm: false },
+          { requestId: 'read-effect' },
+        );
       },
       async (container) => {
         const text = container.textContent ?? '';

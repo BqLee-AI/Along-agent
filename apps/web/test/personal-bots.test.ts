@@ -25,6 +25,8 @@ import {
 import { createBrowserApi } from '../src/shared/http/eden';
 import { skillCatalogChanged } from '../src/features/skills/model/skill';
 import { smallJpegAvatar } from './personal-bot-avatar-fixture';
+import { createDomHarness } from './helpers/dom';
+import { errorEnvelope, okEnvelope } from './helpers/envelopes';
 
 const a = '11111111-1111-4111-8111-111111111111';
 const b = '22222222-2222-4222-8222-222222222222';
@@ -46,19 +48,9 @@ const botB: PersonalBot = { id: b, revision: 1, config: { name: 'Beta', ...scope
 const base = 'http://bots.test';
 const signal = () => new AbortController().signal;
 const legacySearch = ['browser_search_public_web', 'browser_search_public_web_on_demand'];
-const ok = (data: unknown) =>
-  Response.json({ code: 0, data, msg: 'ok', error: null, request_id: 'web-bots' });
+const ok = (data: unknown) => okEnvelope(data, { requestId: 'web-bots' });
 const rejected = (status: number, code: string, details?: unknown) =>
-  Response.json(
-    {
-      code: status,
-      data: null,
-      msg: 'failed',
-      error: { code, message: 'rejected', request_id: 'web-bots', details },
-      request_id: 'web-bots',
-    },
-    { status },
-  );
+  errorEnvelope(status, code, 'rejected', { msg: 'failed', requestId: 'web-bots', details });
 
 function listing(id: string) {
   return {
@@ -195,32 +187,8 @@ describe('Bot navigation and settings over the Web proxy', () => {
   });
 
   it('keeps both legacy search grants inactive until the contextual checkbox is enabled and saved', async () => {
-    const browser = new Window({ url: base });
-    const globals = {
-      window: browser,
-      document: browser.document,
-      navigator: browser.navigator,
-      location: browser.location,
-      Node: browser.Node,
-      Element: browser.Element,
-      HTMLElement: browser.HTMLElement,
-      HTMLButtonElement: browser.HTMLButtonElement,
-      HTMLInputElement: browser.HTMLInputElement,
-      HTMLTextAreaElement: browser.HTMLTextAreaElement,
-      HTMLSelectElement: browser.HTMLSelectElement,
-      MutationObserver: browser.MutationObserver,
-      ResizeObserver: browser.ResizeObserver,
-      getComputedStyle: browser.getComputedStyle.bind(browser),
-      requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
-      cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
-      IS_REACT_ACT_ENVIRONMENT: true,
-    };
-    const original = new Map(
-      Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
-    );
-    for (const [key, value] of Object.entries(globals))
-      Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-    const oldFetch = globalThis.fetch;
+    const dom = createDomHarness();
+    dom.install({ url: base });
     // Base UI decides whether it can mount a portal when the module is loaded.
     const { PersonalBotSettings } =
       await import('../src/features/conversations/view/personal-bot-settings');
@@ -288,11 +256,7 @@ describe('Bot navigation and settings over the Web proxy', () => {
       expect(writes.at(-1)).toEqual(['get_user_prefs', CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT]);
     } finally {
       await act(async () => root.unmount());
-      globalThis.fetch = oldFetch;
-      for (const [key, descriptor] of original)
-        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-        else Reflect.deleteProperty(globalThis, key);
-      await browser.happyDOM.close();
+      await dom.cleanup();
     }
   });
 
@@ -312,34 +276,8 @@ describe('Bot navigation and settings over the Web proxy', () => {
         [name, Object.getOwnPropertyDescriptor(browser.HTMLElement.prototype, name)] as const,
     );
     Object.assign(browser.HTMLElement.prototype, { attachEvent() {}, detachEvent() {} });
-    const globals = {
-      window: browser,
-      document: browser.document,
-      navigator: browser.navigator,
-      location: browser.location,
-      sessionStorage: browser.sessionStorage,
-      Node: browser.Node,
-      Element: browser.Element,
-      HTMLElement: browser.HTMLElement,
-      HTMLButtonElement: browser.HTMLButtonElement,
-      HTMLInputElement: browser.HTMLInputElement,
-      HTMLTextAreaElement: browser.HTMLTextAreaElement,
-      HTMLSelectElement: browser.HTMLSelectElement,
-      IntersectionObserver: browser.IntersectionObserver,
-      MutationObserver: browser.MutationObserver,
-      ResizeObserver: browser.ResizeObserver,
-      matchMedia: browser.matchMedia.bind(browser),
-      getComputedStyle: browser.getComputedStyle.bind(browser),
-      requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
-      cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
-      IS_REACT_ACT_ENVIRONMENT: true,
-    };
-    const original = new Map(
-      Object.keys(globals).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]),
-    );
-    for (const [name, value] of Object.entries(globals))
-      Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
-    const oldFetch = globalThis.fetch;
+    const dom = createDomHarness();
+    dom.installWindow(browser, { IntersectionObserver: browser.IntersectionObserver });
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
@@ -651,14 +589,10 @@ describe('Bot navigation and settings over the Web proxy', () => {
       expect(container.querySelector('#task-message')).toBeNull();
     } finally {
       await act(async () => root.unmount());
-      globalThis.fetch = oldFetch;
-      for (const [name, descriptor] of original)
-        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-        else Reflect.deleteProperty(globalThis, name);
       for (const [name, descriptor] of legacyEvents)
         if (descriptor) Object.defineProperty(browser.HTMLElement.prototype, name, descriptor);
         else Reflect.deleteProperty(browser.HTMLElement.prototype, name);
-      await browser.happyDOM.close();
+      await dom.cleanup();
     }
   });
 });
@@ -687,21 +621,8 @@ it.each([
   'uses ordinary sends and preserves draft choices (edition $newsEditionId, skill $withSkill, files $withFiles, tools $toolIds)',
   async ({ newsEditionId, withSkill, withFiles, toolIds }) => {
     const text = '今天有哪些值得关注的公开新闻？';
-    const browser = new Window({ url: `${base}${botHref(a, cid)}` });
-    const globals = {
-      window: browser,
-      document: browser.document,
-      navigator: browser.navigator,
-      location: browser.location,
-      sessionStorage: browser.sessionStorage,
-      IS_REACT_ACT_ENVIRONMENT: true,
-    };
-    const original = new Map(
-      Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
-    );
-    for (const [key, value] of Object.entries(globals))
-      Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-    const oldFetch = globalThis.fetch;
+    const dom = createDomHarness();
+    const browser = dom.install({ url: `${base}${botHref(a, cid)}` });
     const submitted: Record<string, unknown>[] = [];
     let available = {
       id: key,
@@ -875,11 +796,7 @@ it.each([
       await act(async () => {
         root.unmount();
       });
-      globalThis.fetch = oldFetch;
-      for (const [key, descriptor] of original)
-        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-        else Reflect.deleteProperty(globalThis, key);
-      await browser.happyDOM.close();
+      await dom.cleanup();
     }
   },
 );

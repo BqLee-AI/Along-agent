@@ -2,13 +2,14 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { act, createElement } from 'react';
 import type { Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { Window } from 'happy-dom';
 import type { Oversight } from '@along/contracts';
 import {
   EMAIL_PROVIDER_PRESETS,
   formatEmailFolderLabel,
 } from '../src/features/capabilities/model/email-connector';
 import { standingReasonLabel } from '../src/features/standing-tasks/viewmodel/run-reason';
+import { createDomHarness } from './helpers/dom';
+import { meEnvelope, okEnvelope } from './helpers/envelopes';
 
 const ownerId = '11111111-1111-4111-8111-111111111111';
 const connId = '22222222-2222-4222-8222-222222222222';
@@ -17,60 +18,20 @@ const rev2 = '33333333-3333-4333-8333-333333333334';
 const folderInboxId = '44444444-4444-4444-8444-444444444444';
 const folderGoneId = '55555555-5555-4555-8555-555555555555';
 
-const originalFetch = globalThis.fetch;
-const ok = (data: unknown) =>
-  Response.json({ code: 0, msg: 'ok', data, error: null, request_id: 'test' });
-const meResponse = () =>
-  ok({
-    user: { id: ownerId, display_name: 'Owner' },
-    csrf_token: 'csrf-email',
-    confirmed_timezone: null,
-  });
+const ok = (data: unknown) => okEnvelope(data);
+const meResponse = () => meEnvelope({ id: ownerId, csrfToken: 'csrf-email' });
 
 let root: Root | undefined;
-const windows: Window[] = [];
-const originalGlobals = new Map<string, PropertyDescriptor | undefined>();
+const dom = createDomHarness();
 
 afterEach(async () => {
   if (root) await act(async () => root?.unmount());
   root = undefined;
-  for (const page of windows.splice(0)) await page.happyDOM.close();
-  for (const [key, desc] of originalGlobals) {
-    if (desc) Object.defineProperty(globalThis, key, desc);
-    else Reflect.deleteProperty(globalThis, key);
-  }
-  originalGlobals.clear();
-  globalThis.fetch = originalFetch;
+  await dom.cleanup();
 });
 
 function installWindow(url = 'http://web.test/connectors?app=email') {
-  const page = new Window({ url });
-  windows.push(page);
-  for (const [key, value] of Object.entries({
-    window: page,
-    document: page.document,
-    navigator: page.navigator,
-    Node: page.Node,
-    Element: page.Element,
-    HTMLElement: page.HTMLElement,
-    HTMLInputElement: page.HTMLInputElement,
-    HTMLButtonElement: page.HTMLButtonElement,
-    HTMLTextAreaElement: page.HTMLTextAreaElement,
-    HTMLSelectElement: page.HTMLSelectElement,
-    MutationObserver: page.MutationObserver,
-    ResizeObserver: page.ResizeObserver,
-    matchMedia: page.matchMedia.bind(page),
-    getComputedStyle: page.getComputedStyle.bind(page),
-    requestAnimationFrame: page.requestAnimationFrame.bind(page),
-    cancelAnimationFrame: page.cancelAnimationFrame.bind(page),
-    Event: page.Event,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  })) {
-    if (!originalGlobals.has(key))
-      originalGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  }
-  return page;
+  return dom.install({ url });
 }
 
 describe('personal email connector web experience', () => {

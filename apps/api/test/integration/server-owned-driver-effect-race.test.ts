@@ -9,7 +9,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Pool } from 'pg';
+import { createSecondaryPool } from '../helpers/pg.js';
 import { withTransaction } from '../../src/db/transaction.js';
 import { confirmDocumentApproval } from '../../src/agent/run/approvals/document-decision.js';
 import { readDocumentApprovalReceipt } from '../../src/features/approvals/decision.js';
@@ -77,7 +77,7 @@ maybe('server-owned driver retains an in-flight workspace write', () => {
         },
       ]);
       const control = database.connect();
-      const ownership = new Pool({ connectionString: database.connectionString, max: 2 });
+      const ownership = createSecondaryPool(database.connectionString, 2);
       const driver = new RunDriver(ownership, 1);
       const blocker = await database.pool.connect();
       const modelEntered = Promise.withResolvers<void>();

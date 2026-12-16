@@ -276,4 +276,28 @@ describe('source-first unit consumers and artifact-producing verify gates', () =
     expect(existsSync(join(target, 'packages/prepared/dist/index.js'))).toBe(true);
     expectNotConsumed(target);
   }, 30_000);
+
+  it('stops source-first verify immediately on lint failure without producing dist or running unit', () => {
+    const target = fixture();
+    const pkgPath = join(target, 'package.json');
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+    pkg.scripts.lint = 'node -e "process.exit(1)"';
+    writeFileSync(pkgPath, JSON.stringify(pkg, null, 2));
+    const result = run(target, [
+      'scripts/verify.mjs',
+      '--skip',
+      'typecheck',
+      'depcruise',
+      'gate-manifest',
+      'gates-executable',
+      'frozen-names',
+      'copy-claims',
+      'openspec',
+      'format:check',
+    ]);
+    expect(result.code, result.output).not.toBe(0);
+    expect(attempts(target)).toBe(0);
+    expect(existsSync(join(target, 'packages/prepared/dist'))).toBe(false);
+    expectNotConsumed(target);
+  }, 30_000);
 });

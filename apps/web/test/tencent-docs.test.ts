@@ -7,6 +7,8 @@ import ConnectorsPage from '../src/app/connectors/page';
 import { useTencentDocs } from '../src/features/capabilities/viewmodel/use-tencent-docs';
 import { isSettingsPath } from '../src/features/capabilities/model/capabilities';
 import { workspaceHref } from '../src/shell/model/navigation';
+import { createDomHarness } from './helpers/dom';
+import { errorEnvelope, meEnvelope, okEnvelope } from './helpers/envelopes';
 
 const endpoint = '/api/v1/office/tencent-docs';
 const id = '11111111-1111-4111-8111-111111111111';
@@ -19,66 +21,27 @@ const other = { id: 'source-b', title: '项目会议跟进' };
 const receiptUrl = 'https://docs.qq.com/aio/p/doc-id?p=section';
 const createPath = `${endpoint}/create`;
 const summaryPath = '/api/v1/model-providers/actions/summarize-notes';
-const originalFetch = globalThis.fetch;
-const ok = (data: unknown) =>
-  Response.json({ code: 0, msg: 'ok', data, error: null, request_id: 'test' });
+const ok = (data: unknown) => okEnvelope(data);
 const statusFor = (connection: object, ownerId = id) => ok({ ...connection, ownerId });
 const signedIn = (ownerId = id, csrf: string | null = 'csrf') =>
-  ok({ user: { id: ownerId, display_name: 'Owner' }, csrf_token: csrf, confirmed_timezone: null });
-function failure(status: number, code: string, reason?: string) {
-  return Response.json(
-    {
-      code: status,
-      msg: 'error',
-      data: null,
-      error: {
-        code,
-        message: 'error',
-        request_id: 'test',
-        details: reason ? { reason } : undefined,
-      },
-      request_id: 'test',
-    },
-    { status },
-  );
-}
+  meEnvelope({ id: ownerId, csrfToken: csrf });
+const failure = (status: number, code: string, reason?: string) =>
+  errorEnvelope(status, code, 'error', { reason, requestId: 'test' });
 
 type Call = { path: string; body: unknown; csrf: string | null };
 let browser: Window | undefined;
-const windows: Window[] = [];
 let root: Root | undefined;
-const originalGlobals = new Map<string, PropertyDescriptor | undefined>();
+const dom = createDomHarness();
 
 afterEach(async () => {
   if (root) await act(async () => root?.unmount());
   root = undefined;
-  for (const page of windows.splice(0)) await page.happyDOM.close();
   browser = undefined;
-  for (const [key, descriptor] of originalGlobals) {
-    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-    else Reflect.deleteProperty(globalThis, key);
-  }
-  originalGlobals.clear();
-  globalThis.fetch = originalFetch;
+  await dom.cleanup();
 });
 
 function installWindow(page: Window) {
-  windows.push(page);
-  browser = page;
-  for (const [key, value] of Object.entries({
-    window: browser,
-    document: browser.document,
-    navigator: browser.navigator,
-    Node: browser.Node,
-    Element: browser.Element,
-    HTMLElement: browser.HTMLElement,
-    HTMLButtonElement: browser.HTMLButtonElement,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  })) {
-    if (!originalGlobals.has(key))
-      originalGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  }
+  browser = dom.installWindow(page);
 }
 
 async function mount(
@@ -88,7 +51,7 @@ async function mount(
   const url = 'http://web.test/connectors?app=tencent-docs';
   installWindow(new Window({ url }));
   const calls: Call[] = [];
-  globalThis.fetch = (async (input, init) => {
+  dom.setFetch((async (input, init) => {
     const path = String(input);
     if (path === '/api/v1/me') return getMe();
     const call: Call = {
@@ -98,7 +61,7 @@ async function mount(
     };
     calls.push(call);
     return handle(call, init?.signal);
-  }) as typeof fetch;
+  }) as typeof fetch);
   let vm!: ReturnType<typeof useTencentDocs>;
   function Probe() {
     vm = useTencentDocs();

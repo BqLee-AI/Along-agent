@@ -18,6 +18,7 @@ import { authorization } from '../../src/features/proactive-service/store.js';
 import { runAssessmentTick } from '../../src/features/proactive-service/tick.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
 import { ApplicationError, notReady } from '../../src/platform/errors.js';
+import { seedPersonalBot } from '../helpers/bot-conversation.js';
 import {
   createIntegrationDatabase,
   databaseUrl,
@@ -38,21 +39,12 @@ withDatabase('proactive service', () => {
   it('finds existing material once across workers, serves the real draft, and closes access after revocation', async () => {
     const owner = await seedAdmittedSession(db.pool);
     const stranger = await seedAdmittedSession(db.pool);
-    const bot = randomUUID();
-    const second = randomUUID();
-    const config = {
-      name: '协作助理',
-      introduction: '',
-      role: '校对申请书',
-      instructions: '',
-      model_selection: null,
-      tool_ids: [],
-      workspace_ids: [],
-    };
-    await db.pool.query(
-      'INSERT INTO personal_bots(id,owner_id,config) VALUES($1,$2,$3),($4,$2,$3)',
-      [bot, owner.userId, config, second],
-    );
+    const bot = await seedPersonalBot(db.pool, owner.userId, {
+      config: { name: '协作助理', role: '校对申请书', tool_ids: [], workspace_ids: [] },
+    });
+    await seedPersonalBot(db.pool, owner.userId, {
+      config: { name: '协作助理', role: '校对申请书', tool_ids: [], workspace_ids: [] },
+    });
     const a: OfficeEvidence = {
       kind: 'document',
       sourceId: 'form',
@@ -213,22 +205,10 @@ withDatabase('proactive service', () => {
   async function seedShipment(deadlineIn = 3_600_000) {
     const owner = await seedAdmittedSession(db.pool, { timezoneId: 'UTC' });
     const actor = { ownerId: owner.userId, sessionId: owner.sessionId };
-    const bot = randomUUID();
+    const bot = await seedPersonalBot(db.pool, owner.userId, {
+      config: { name: '校对助理', role: '核对发货和收件安排', tool_ids: [], workspace_ids: [] },
+    });
     const wechat = randomUUID();
-    const config = {
-      name: '校对助理',
-      introduction: '',
-      role: '核对发货和收件安排',
-      instructions: '',
-      model_selection: null,
-      tool_ids: [],
-      workspace_ids: [],
-    };
-    await db.pool.query('INSERT INTO personal_bots(id,owner_id,config) VALUES($1,$2,$3)', [
-      bot,
-      owner.userId,
-      config,
-    ]);
     await db.pool.query(
       'INSERT INTO news_wechat_bindings(id,owner_id,platform_user_id,credential_ciphertext) VALUES($1,$2,$3,$4)',
       [wechat, owner.userId, `fixture-${wechat}`, 'fixture'],

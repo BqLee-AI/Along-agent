@@ -1,28 +1,30 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { Pool } from 'pg';
+import type { Pool } from 'pg';
 import { withTransaction } from '../../src/db/transaction.js';
 import { readSearchBudget, reserveBaiduSearch } from '../../src/features/search-budget/public.js';
+import { createIsolatedSchemaDatabase, type IsolatedSchemaDatabase } from '../helpers/pg.js';
 import { setTestSearchBudget } from '../helpers/search-budget.js';
 
 const url = process.env.DATABASE_URL;
 const suite = url ? describe : describe.skip;
 
 suite('Baidu search budget in PostgreSQL', () => {
-  const schema = `search_budget_test_${randomUUID().replaceAll('-', '')}`;
-  const setup = new Pool({ connectionString: url });
-  const pool = new Pool({
-    connectionString: url,
-    options: `-c search_path=${schema} -c timezone=Pacific/Honolulu`,
-  });
+  let db: IsolatedSchemaDatabase;
+  let pool: Pool;
   const administrator = randomUUID();
   const ownerA = randomUUID();
   const ownerB = randomUUID();
   const defaults = { personalDailyLimit: 10, freeDailyCalls: 50, paidDailyBudgetFen: 0 };
 
   beforeAll(async () => {
-    await setup.query(`CREATE SCHEMA ${schema}`);
+    db = await createIsolatedSchemaDatabase(url!, {
+      prefix: 'search_budget_test',
+      extraOptions: '-c timezone=Pacific/Honolulu',
+      includePgCatalog: false,
+    });
+    pool = db.pool;
     await pool.query(
       "CREATE TABLE schema_migrations(version text PRIMARY KEY); INSERT INTO schema_migrations VALUES ('0048')",
     );
@@ -35,12 +37,7 @@ suite('Baidu search budget in PostgreSQL', () => {
   });
 
   afterAll(async () => {
-    await pool.end();
-    try {
-      await setup.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
-    } finally {
-      await setup.end();
-    }
+    await db?.close();
   });
 
   beforeEach(async () => {
