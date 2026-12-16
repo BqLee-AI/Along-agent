@@ -306,6 +306,7 @@ import {
             execution: 'harness',
             allowlist: [],
             executionProfile: 'compact-memory/1',
+            authorizationRevision: 'delegation/1',
             contextPolicy: policy,
             autoCompactPolicy: {
               evidenceId: 'test',

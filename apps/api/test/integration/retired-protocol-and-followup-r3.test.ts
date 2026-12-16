@@ -917,6 +917,12 @@ maybe('L1-B retired protocol isolation, SSE v2 pagination, and followup R3 freez
       runDriver: driver,
     };
 
+    let driverClosed = false;
+    const closeDriver = async () => {
+      if (driverClosed) return;
+      driverClosed = true;
+      await driver.shutdown();
+    };
     try {
       const admitted = await admitDueFollowup(depsWithDriver, eventRow.id);
       expect(admitted.kind).toBe('admitted');
@@ -1008,7 +1014,7 @@ maybe('L1-B retired protocol isolation, SSE v2 pagination, and followup R3 freez
       expect(runStatus).toBe('paused');
 
       // Wait for attempt 1's driver execution and advisory lock to finish cleanly before continuing.
-      await driver.shutdown();
+      await closeDriver();
 
       const driver2 = createRunDriver(pool);
       const depsWithDriver2: ConversationDeps = {
@@ -1050,7 +1056,7 @@ maybe('L1-B retired protocol isolation, SSE v2 pagination, and followup R3 freez
       }
     } finally {
       releaseCall1.resolve();
-      await driver.shutdown();
+      await closeDriver();
     }
   }, 30_000);
 });

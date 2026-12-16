@@ -239,9 +239,9 @@ import {
         effects(cancelled.runId),
       ]);
       expect(before).toEqual([
-        { attempts: 1, invocations: 0, failures: 1, messages: 1 },
-        { attempts: 1, invocations: 0, failures: 1, messages: 1 },
-        { attempts: 1, invocations: 0, failures: 0, messages: 1 },
+        { attempts: 1, invocations: 0, failures: 1, messages: 2 },
+        { attempts: 1, invocations: 0, failures: 1, messages: 2 },
+        { attempts: 1, invocations: 0, failures: 0, messages: 2 },
       ]);
       // Let a second scanner pass run: recovery must not retry a model, create
       // another successor, or append another terminal result.
@@ -333,7 +333,7 @@ import {
         ).rows[0]?.summary_text,
       ).toBe('published summary');
       const before = await effects(f.runId);
-      expect(before).toEqual({ attempts: 2, invocations: 0, failures: 1, messages: 1 });
+      expect(before).toEqual({ attempts: 2, invocations: 0, failures: 1, messages: 2 });
       await delay(2300);
       expect(await effects(f.runId)).toEqual(before);
     } finally {
