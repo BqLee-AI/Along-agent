@@ -1,10 +1,5 @@
 import { readLatestRunSnapshotPayload } from '../../../features/conversations/public.js';
-import {
-  HarnessR3SnapshotSchema,
-  HistoricalHarnessSnapshotSchema,
-  type GoalResult,
-  type HarnessUsage,
-} from '@along/contracts';
+import { HarnessR3SnapshotSchema, type GoalResult, type HarnessUsage } from '@along/contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { ApplicationError, stateConflict } from '../../../platform/errors.js';
 import type { AttemptEnvironment } from '../../runtime/state.js';
@@ -31,11 +26,9 @@ export function createFinishHandlers(
     goal_result: GoalResult;
     usage: HarnessUsage;
   }): Promise<FinishGoalReply> {
-    if (context.executionProfile === 'compact-memory/1') {
-      if (!attemptState.nextPermit)
-        throw stateConflict('goal completion requires a safe-point permit');
-      attemptState.nextPermit = false;
-    }
+    if (!attemptState.nextPermit)
+      throw stateConflict('goal completion requires a safe-point permit');
+    attemptState.nextPermit = false;
     if (!context.authorizationRevision || !attemptState.modelStarted)
       throw stateConflict('goal completion requires delegated model execution');
     if (
@@ -110,9 +103,7 @@ export function createFinishHandlers(
           ? null
           : await readLatestRunSnapshotPayload(client, context);
       const baseline = previous
-        ? context.executionProfile === 'compact-memory/1'
-          ? HarnessR3SnapshotSchema.parse(previous.payload)
-          : HistoricalHarnessSnapshotSchema.parse(previous.payload)
+        ? HarnessR3SnapshotSchema.parse(previous.payload)
         : attemptState.lastSnapshot;
       if (
         baseline &&

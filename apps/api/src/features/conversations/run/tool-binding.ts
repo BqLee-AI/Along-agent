@@ -207,6 +207,36 @@ export function lockToolEffectAcceptanceBinding(
   return lockToolBinding(client, binding, true);
 }
 
+// Read-only projection for standalone document approval views: allows active
+// compact-memory/1 delegation/1 Runs (including early approvals while still
+// running) and excludes retired historical profiles or read-only history.
+export async function canConfirmDocumentApprovalRun(
+  client: PoolClient,
+  binding: Pick<ToolRunBinding, 'ownerId' | 'conversationId' | 'runId'>,
+): Promise<boolean> {
+  const row = (
+    await client.query<{
+      execution: string;
+      frozen_context: { authorization_revision?: unknown; execution_profile?: unknown } | null;
+      read_only: boolean;
+    }>(
+      `SELECT r.execution, r.frozen_context, h.bot_id IS NOT NULL AS read_only
+         FROM agent_runs r
+         JOIN conversations c ON c.id = r.conversation_id AND c.owner_id = r.owner_id
+         LEFT JOIN legacy_history_bots h ON h.owner_id = c.owner_id AND h.bot_id = c.bot_id
+        WHERE r.id = $1 AND r.owner_id = $2 AND r.conversation_id = $3`,
+      [binding.runId, binding.ownerId, binding.conversationId],
+    )
+  ).rows[0];
+  return Boolean(
+    row &&
+    !row.read_only &&
+    row.execution === 'harness' &&
+    row.frozen_context?.authorization_revision === 'delegation/1' &&
+    row.frozen_context?.execution_profile === 'compact-memory/1',
+  );
+}
+
 // Public authorization boundary for approval buttons: all locks are acquired
 // before approvals takes its own proposal/approval locks.
 export async function lockDocumentApprovalRun(
@@ -214,7 +244,7 @@ export async function lockDocumentApprovalRun(
   binding: Pick<ToolRunBinding, 'ownerId' | 'conversationId' | 'runId'> & {
     workspaceGrant?: WorkspaceGrant;
   },
-): Promise<{ canAuthorize: boolean; readOnly: boolean }> {
+): Promise<{ canAuthorize: boolean; canConfirm: boolean; readOnly: boolean }> {
   const attemptId = await latestAttemptId(client, binding.ownerId, binding.runId);
   const { run, readOnly } = await lockRun(
     client,
@@ -228,6 +258,13 @@ export async function lockDocumentApprovalRun(
     run.execution === 'harness' &&
     (run.status === 'running' || run.status === 'suspended_approval') &&
     (await isActiveOwner(client, binding.ownerId));
+  // Retired historical profiles cannot be resumed after confirmation, so forbid
+  // newly confirming their pending approvals while preserving explicit rejection
+  // and idempotent replay of prior decisions.
+  const canConfirm =
+    canAuthorize &&
+    run.frozen_context?.authorization_revision === 'delegation/1' &&
+    run.frozen_context?.execution_profile === 'compact-memory/1';
   if (canAuthorize) validateFrozenWorkspace(binding.ownerId, run.frozen_context, binding);
-  return { canAuthorize, readOnly };
+  return { canAuthorize, canConfirm, readOnly };
 }

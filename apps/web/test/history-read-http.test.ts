@@ -28,7 +28,7 @@ describe('actual HTTP readonly history consumers', () => {
     });
   }
   const deltas = Array.from({ length: 200 }, (_, index) => ({
-    protocol_version: 'v1',
+    protocol_version: 'v2',
     seq: (index + 1) * 2,
     type: 'message.delta',
     request_id: 'history-http',

@@ -602,15 +602,6 @@ export async function startConversationRun(
         ...(autoCompactPolicy ? { autoCompactPolicy } : {}),
         compactCompletionCap,
         r3Context: r3Context!,
-        messages: [
-          ...r3Context!.messages,
-          {
-            message_id: userMessageId,
-            role: 'user' as const,
-            content: executionInputText,
-            ...(input.page_context ? { page_context: input.page_context } : {}),
-          },
-        ],
         contextPolicy,
         workspaceGrants: workspaceSet.grants,
         ...(feishuDocx ? { feishuDocx } : {}),

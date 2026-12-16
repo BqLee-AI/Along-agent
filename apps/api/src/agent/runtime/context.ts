@@ -1,17 +1,11 @@
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import {
-  HARNESS_PROTOCOL_VERSION,
-  HARNESS_R3_PROTOCOL_VERSION,
   HARNESS_CONTEXT_PROTOCOL_VERSION,
   HARNESS_MAX_FRAME_BYTES,
   HarnessR3ContextStartSchema,
-  HarnessStartSchema,
-  type HarnessSnapshot,
-  type HarnessPauseSnapshot,
   type HarnessR3ContextStart,
   type HarnessR3Snapshot,
-  type HarnessStart,
   type HarnessApprovalDecision,
 } from '@along/contracts';
 import { ApplicationError, stateConflict } from '../../platform/errors.js';
@@ -19,7 +13,6 @@ import { omitRetainedDocxObservations } from '../tools/invocations/context-sourc
 import { readRunContextObservations } from '../tools/invocations/context-query.js';
 import {
   selectDelegationToolDefinitions,
-  R3_MEMORY_TOOL_DEFINITIONS,
   R3_COMPACT_MEMORY_TOOL_DEFINITIONS,
   R3_MEMORY_SOURCE_TOOL_DEFINITION,
 } from '../tools/catalog.js';
@@ -33,7 +26,6 @@ import {
   type LockedRun,
   type RunRow,
   validateR3SnapshotContext,
-  readHarnessMessages,
   readR3Context,
   readR3ControlContext,
   AutoCompactPolicySchema,
@@ -99,7 +91,9 @@ export async function contextOf(
 ): Promise<RunContext> {
   const frozen = run.frozen_context;
   if (!frozen) throw stateConflict('Run accepted input missing');
-  const control = frozen.execution_profile === 'compact-memory/1' && run.input_message_id === null;
+  if (frozen.execution_profile !== 'compact-memory/1')
+    throw stateConflict('retired execution profile cannot run');
+  const control = run.input_message_id === null;
   if (!control && !run.input_message_id) throw stateConflict('Run accepted input missing');
   const message = control
     ? null
@@ -139,56 +133,26 @@ export async function contextOf(
     throw unavailable();
   if (!supportsFrozenTools(run)) throw stateConflict('unsupported frozen tool in historical Run');
   if (!deps.modelTransport) throw unavailable();
-  const r3Context =
-    frozen.execution_profile === 'compact-memory/1'
-      ? control
-        ? await readR3ControlContext(client, {
-            ownerId: run.owner_id,
-            conversationId: run.conversation_id,
-            runId: run.id,
-          })
-        : await readR3Context(client, {
-            ownerId: run.owner_id,
-            conversationId: run.conversation_id,
-            runId: run.id,
-            userMessageId: run.input_message_id!,
-          })
-      : undefined;
+  const r3Context = control
+    ? await readR3ControlContext(client, {
+        ownerId: run.owner_id,
+        conversationId: run.conversation_id,
+        runId: run.id,
+      })
+    : await readR3Context(client, {
+        ownerId: run.owner_id,
+        conversationId: run.conversation_id,
+        runId: run.id,
+        userMessageId: run.input_message_id!,
+      });
   if (
-    r3Context &&
-    (control
+    control
       ? r3Context.input.type !== 'compact_control'
       : r3Context.input.type !== 'user' ||
         r3Context.input.message_id !== run.input_message_id ||
-        r3Context.input.content !== inputText)
+        r3Context.input.content !== inputText
   )
     throw stateConflict('R3 context input differs from accepted message');
-  const messageRefs = frozen.messageRefs ?? (run.input_message_id ? [run.input_message_id] : []);
-  const messages = r3Context
-    ? [
-        ...r3Context.messages,
-        ...(control
-          ? []
-          : [
-              {
-                message_id: run.input_message_id!,
-                role: 'user' as const,
-                content: inputText,
-                ...(r3Context.input.type === 'user' && r3Context.input.page_context
-                  ? { page_context: r3Context.input.page_context }
-                  : {}),
-              },
-            ]),
-      ]
-    : await readHarnessMessages(
-        client,
-        {
-          ownerId: run.owner_id,
-          conversationId: run.conversation_id,
-          userMessageId: run.input_message_id!,
-        },
-        messageRefs,
-      );
   return {
     ownerId: run.owner_id,
     conversationId: run.conversation_id,
@@ -231,13 +195,8 @@ export async function contextOf(
           trustedExecutionContext: frozen.trustedExecutionContext,
         }
       : {}),
-    ...(r3Context
-      ? { executionProfile: 'compact-memory/1' as const, r3Context }
-      : {
-          messageRefs,
-          ...(frozen.execution_profile ? { executionProfile: frozen.execution_profile } : {}),
-        }),
-    messages,
+    executionProfile: 'compact-memory/1' as const,
+    r3Context,
     contextPolicy,
     ...(checkpointId ? { resumeCheckpointId: checkpointId } : {}),
   };
@@ -246,10 +205,9 @@ export async function contextOf(
 export async function restoreSnapshotContext(
   client: PoolClient,
   context: RunContext,
-  snapshot: HarnessSnapshot | HarnessPauseSnapshot | HarnessR3Snapshot,
+  snapshot: HarnessR3Snapshot,
   options?: { inspectOnly?: true },
 ): Promise<void> {
-  if (snapshot.version !== 4) return;
   await validateR3SnapshotContext(client, context, snapshot, options);
   context.r3Context = snapshot.context;
 }
@@ -257,7 +215,7 @@ export async function restoreSnapshotContext(
 export function readSnapshotObservations(
   client: PoolClient,
   context: RunContext,
-  snapshot: Pick<HarnessSnapshot, 'tool_refs'>,
+  snapshot: Pick<HarnessR3Snapshot, 'tool_refs'>,
   options?: { inspectOnly: true },
 ) {
   return readRunContextObservations(client, context, snapshot.tool_refs, {
@@ -270,93 +228,60 @@ export const AGENT_REVISION = 'assistant/r1';
 
 export function buildHarnessStart(
   context: RunContext,
-  snapshot: HarnessSnapshot | HarnessPauseSnapshot | HarnessR3Snapshot | null,
-  observations: HarnessStart['observations'],
+  snapshot: HarnessR3Snapshot | null,
+  observations: HarnessR3ContextStart['observations'],
   approval: HarnessApprovalDecision | null,
   compactPreview?: HarnessR3ContextStart['compact_preview'],
-): HarnessStart | HarnessR3ContextStart {
-  if (!context.contextPolicy || !context.messages) throw unavailable();
-  const profile = context.executionProfile;
-  const compact = profile === 'compact-memory/1';
-  const pause = profile === 'pause/1' || profile === 'pause-memory/1';
-  const { allowlist } = context;
-  const extraTools = compact
-    ? [...R3_COMPACT_MEMORY_TOOL_DEFINITIONS, R3_MEMORY_SOURCE_TOOL_DEFINITION]
-    : profile === 'pause-memory/1'
-      ? R3_MEMORY_TOOL_DEFINITIONS
-      : [];
-  const tools: HarnessStart['tools'] = context.compactControl
+): HarnessR3ContextStart {
+  if (!context.contextPolicy || !context.r3Context) throw unavailable();
+  const extraTools = [...R3_COMPACT_MEMORY_TOOL_DEFINITIONS, R3_MEMORY_SOURCE_TOOL_DEFINITION];
+  const tools: HarnessR3ContextStart['tools'] = context.compactControl
     ? []
-    : selectDelegationToolDefinitions(allowlist, extraTools);
+    : selectDelegationToolDefinitions(context.allowlist, extraTools);
   if (!context.compactControl && !context.trustedExecutionContext)
     throw stateConflict('delegated trusted context required');
-  const common = {
-    type: 'start' as const,
+  const c = context.contextPolicy;
+  const p = context.autoCompactPolicy;
+  const autoCompact =
+    !compactPreview &&
+    context.r3Context.input.type === 'user' &&
+    p &&
+    c.input_meter !== 'unavailable' &&
+    c.model_binding.model === p.model &&
+    c.model_binding.adapter_revision === p.adapterRevision &&
+    c.meter_revision === p.meterRevision &&
+    (c.model_window_tokens === p.windowTokens ||
+      (c.model_window_tokens === null && p.evidenceId === 'application-envelope-estimate/1'))
+      ? {
+          window_tokens: p.windowTokens,
+          trigger_ratio: p.triggerRatio,
+          input_reserve: p.compactInputTokens,
+          output_reserve: context.compactCompletionCap ?? c.completion_cap,
+          continuation_tokens: p.continuationTokens,
+          continuation_iterations: p.continuationIterations,
+        }
+      : null;
+  const r3Context = context.r3Context;
+  let supplied: HarnessR3ContextStart['r3_context'] = r3Context;
+  if (compactPreview || snapshot?.context === r3Context) supplied = null;
+  else if (snapshot && r3Context.summary && r3Context.summary.id !== snapshot.context.summary?.id)
+    supplied = { compact_summary: r3Context.summary };
+  const start: HarnessR3ContextStart = {
+    type: 'start',
+    protocol: HARNESS_CONTEXT_PROTOCOL_VERSION,
     trusted_context: context.compactControl ? null : context.trustedExecutionContext!,
     context_policy: context.contextPolicy,
     tools,
     budget: { max_iterations: context.maxIterations, max_tokens: context.maxTokens },
     approval,
+    r3_context: supplied,
+    ...(compactPreview && { mode: 'measure_only', compact_preview: compactPreview }),
+    ...(autoCompact && { auto_compact: autoCompact }),
+    snapshot,
+    observations: snapshot ? omitRetainedDocxObservations(snapshot, observations) : observations,
+    workspace: null,
   };
-  let start: HarnessStart | HarnessR3ContextStart;
-  if (compact) {
-    if (!context.r3Context || (snapshot && snapshot.version !== 4))
-      throw stateConflict('v8 context or snapshot unavailable');
-    const c = context.contextPolicy;
-    const p = context.autoCompactPolicy;
-    const autoCompact =
-      !compactPreview &&
-      context.r3Context.input.type === 'user' &&
-      p &&
-      c.input_meter !== 'unavailable' &&
-      c.model_binding.model === p.model &&
-      c.model_binding.adapter_revision === p.adapterRevision &&
-      c.meter_revision === p.meterRevision &&
-      (c.model_window_tokens === p.windowTokens ||
-        (c.model_window_tokens === null && p.evidenceId === 'application-envelope-estimate/1'))
-        ? {
-            window_tokens: p.windowTokens,
-            trigger_ratio: p.triggerRatio,
-            input_reserve: p.compactInputTokens,
-            output_reserve: context.compactCompletionCap ?? c.completion_cap,
-            continuation_tokens: p.continuationTokens,
-            continuation_iterations: p.continuationIterations,
-          }
-        : null;
-    const r3Context = context.r3Context;
-    let supplied: HarnessR3ContextStart['r3_context'] = r3Context;
-    if (compactPreview || snapshot?.context === r3Context) supplied = null;
-    else if (snapshot && r3Context.summary && r3Context.summary.id !== snapshot.context.summary?.id)
-      supplied = { compact_summary: r3Context.summary };
-    start = {
-      ...common,
-      protocol: HARNESS_CONTEXT_PROTOCOL_VERSION,
-      r3_context: supplied,
-      ...(compactPreview && { mode: 'measure_only', compact_preview: compactPreview }),
-      ...(autoCompact && { auto_compact: autoCompact }),
-      snapshot,
-      observations: snapshot ? omitRetainedDocxObservations(snapshot, observations) : observations,
-    };
-  } else {
-    if (snapshot?.version === 4) throw stateConflict('v8 snapshot requires v8 profile');
-    if (
-      snapshot &&
-      (snapshot.message_refs.length !== context.messages.length ||
-        snapshot.message_refs.some((id, index) => id !== context.messages![index]?.message_id))
-    )
-      throw stateConflict('snapshot message reference conflict');
-    start = {
-      ...common,
-      protocol: pause ? HARNESS_R3_PROTOCOL_VERSION : HARNESS_PROTOCOL_VERSION,
-      messages: context.messages,
-      snapshot,
-      observations,
-    };
-  }
-  start.workspace = null;
   if (Buffer.byteLength(JSON.stringify(start), 'utf8') > HARNESS_MAX_FRAME_BYTES)
     throw new ApplicationError(422, 'HARNESS_CONTEXT_LIMIT', '工具上下文超过安全范围，已停下。');
-  return start.protocol === HARNESS_CONTEXT_PROTOCOL_VERSION
-    ? HarnessR3ContextStartSchema.parse(start)
-    : HarnessStartSchema.parse(start);
+  return HarnessR3ContextStartSchema.parse(start);
 }

@@ -18,11 +18,7 @@ import {
   readMemorySource,
 } from '../../src/features/conversations/history/memory-sources.js';
 import { insertAttempt, insertRun } from '../../src/features/conversations/run/repository.js';
-import {
-  insertMessage,
-  listHarnessMessageRefs,
-  readHarnessMessages,
-} from '../../src/features/conversations/run/messages.js';
+import { insertMessage } from '../../src/features/conversations/run/messages.js';
 import { appendEvent } from '../../src/features/conversations/run/run-state.js';
 import { createIntegrationDatabase, databaseUrl, seedAdmittedSession } from './setup.js';
 
@@ -59,7 +55,10 @@ run('Feishu-derived answers stay in UI history only', async () => {
           maxTokens: 4096,
           execution: 'harness',
           allowlist: ['feishu_docx_read'],
-          frozenContext: {},
+          frozenContext: {
+            execution_profile: 'compact-memory/1',
+            authorization_revision: 'delegation/1',
+          },
         });
         await insertAttempt(client, { ...binding, attemptNo: 1 });
         await client.query(
@@ -79,7 +78,16 @@ run('Feishu-derived answers stay in UI history only', async () => {
           );
           await commitTerminal(client, binding, 'cancelled', eventScope);
         } else {
-          await commitTerminal(client, binding, 'done', { ...eventScope, approval_id: null });
+          await commitTerminal(client, binding, 'done', {
+            ...eventScope,
+            approval_id: null,
+            goal_result: {
+              status: 'completed',
+              outcomes: [{ description: '完成回答', status: 'achieved', receipt_refs: [] }],
+              clarification: null,
+              answer: delta,
+            },
+          });
         }
       });
       return binding.runId;
@@ -105,14 +113,6 @@ run('Feishu-derived answers stay in UI history only', async () => {
     });
     const binding = { ...scope, userMessageId: input, runId: randomUUID() };
     const expectedHistory = [sourceInput, ordinaryId];
-    const refs = await listHarnessMessageRefs(db.pool, binding);
-    expect(refs).toEqual([...expectedHistory, input]);
-    expect(
-      (await readHarnessMessages(db.pool, binding, refs)).map((message) => message.message_id),
-    ).toEqual(refs);
-    await expect(readHarnessMessages(db.pool, binding, [privateId, input])).rejects.toThrow(
-      'snapshot message reference conflict',
-    );
     const r3 = await tx(async (client) => {
       await insertRun(client, {
         ...binding,
@@ -169,9 +169,19 @@ run('Feishu-derived answers stay in UI history only', async () => {
     ]);
 
     const cancelledRunId = await finish('success', 'undelivered private delta', true);
+    const cancelledMessages = await db.pool.query<{
+      content: string;
+      source_run_id: string | null;
+    }>('SELECT content, source_run_id FROM messages WHERE source_run_id=$1', [cancelledRunId]);
     expect(
-      (await db.pool.query('SELECT 1 FROM messages WHERE source_run_id=$1', [cancelledRunId]))
-        .rowCount,
+      cancelledMessages.rows.some((row) => row.content.includes('undelivered private delta')),
+    ).toBe(false);
+    expect(
+      (
+        await db.pool.query('SELECT 1 FROM messages WHERE content LIKE $1', [
+          '%undelivered private delta%',
+        ])
+      ).rowCount,
     ).toBe(0);
 
     // Model a conversation whose only uncovered UI message is marked private.

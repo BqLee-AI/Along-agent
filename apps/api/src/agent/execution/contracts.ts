@@ -11,7 +11,7 @@ import type {
   ModelContextMeasurement,
   ModelStepTransport,
 } from '../../features/model-providers/public.js';
-import type { ContextPolicy, HarnessR3ContextStart, HarnessStart } from '@along/contracts';
+import type { ContextPolicy, HarnessR3ContextStart } from '@along/contracts';
 import type { RunOwnership } from './driver/ownership.js';
 import type {
   FeishuBotDocxGrant,
@@ -53,10 +53,7 @@ export interface ConversationDeps {
       })
     | null;
   /** In-process driver override for controlled executions. */
-  runHarness?: (options: {
-    start: HarnessStart | HarnessR3ContextStart;
-    signal: AbortSignal;
-  }) => Promise<void>;
+  runHarness?: (options: { start: HarnessR3ContextStart; signal: AbortSignal }) => Promise<void>;
   modelTransport?: ModelTransportFactory;
   officeLearning?: OfficeLearning | undefined;
   runDriver?: {

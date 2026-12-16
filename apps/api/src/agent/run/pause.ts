@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { HarnessPauseSnapshotSchema, HarnessR3SnapshotSchema } from '@along/contracts';
+import { HarnessR3SnapshotSchema } from '@along/contracts';
 import { assertWritableHistory } from '../../db/legacy-history.js';
 import { ApplicationError, stateConflict, validationError } from '../../platform/errors.js';
 import { validateWorkspaceGrant } from '../../features/workspaces/public.js';
@@ -62,9 +62,7 @@ export async function requestConversationPause(
     assertWritableHistory(locked.readOnly);
     if (
       locked.run.execution !== 'harness' ||
-      !['pause/1', 'pause-memory/1', 'compact-memory/1'].includes(
-        locked.run.frozen_context?.execution_profile ?? '',
-      ) ||
+      locked.run.frozen_context?.execution_profile !== 'compact-memory/1' ||
       locked.run.status !== 'running' ||
       locked.attempt.status !== 'running'
     )
@@ -115,9 +113,7 @@ export async function continueConversationPause(
       if (
         locked.run.status !== 'paused' ||
         !locked.run.frozen_context ||
-        !['pause/1', 'pause-memory/1', 'compact-memory/1'].includes(
-          locked.run.frozen_context.execution_profile ?? '',
-        ) ||
+        locked.run.frozen_context.execution_profile !== 'compact-memory/1' ||
         !pause ||
         pause.state !== 'paused' ||
         pause.attempt_id !== locked.attempt.id ||
@@ -137,13 +133,7 @@ export async function continueConversationPause(
         },
         pause.snapshot,
       );
-      const snapshot =
-        locked.run.frozen_context?.execution_profile === 'compact-memory/1'
-          ? HarnessR3SnapshotSchema.parse(payload)
-          : HarnessPauseSnapshotSchema.parse(payload);
-      const finalAnswer =
-        !locked.run.frozen_context.authorization_revision &&
-        snapshot.native_state.pending_model?.tool_calls.length === 0;
+      const snapshot = HarnessR3SnapshotSchema.parse(payload);
       const pendingCalls = snapshot.native_state.pending_model?.tool_calls;
       const finalGoal =
         !!locked.run.frozen_context.authorization_revision &&
@@ -152,7 +142,6 @@ export async function continueConversationPause(
         snapshot.usage.iterations <= locked.run.budget_max_iterations &&
         (snapshot.usage.tokens === null || snapshot.usage.tokens < locked.run.budget_max_tokens);
       if (
-        !finalAnswer &&
         !finalGoal &&
         (snapshot.usage.iterations >= locked.run.budget_max_iterations ||
           (snapshot.usage.tokens !== null && snapshot.usage.tokens >= locked.run.budget_max_tokens))

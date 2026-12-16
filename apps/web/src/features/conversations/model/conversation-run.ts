@@ -203,6 +203,7 @@ export function postRunStream(
 }
 
 export function userPauseCanContinue(run: RunView | null): boolean {
+  if (run?.can_continue !== undefined) return run.can_continue;
   return (
     run?.status === 'paused' &&
     run.pause?.status === 'paused' &&
@@ -396,20 +397,16 @@ export function collectRunTranscripts(
       transcripts.set(runId, transcript);
     }
     if (includeText && event.type === 'message.delta') transcript.text += event.payload.delta;
-    if (event.protocol_version === 'v2') {
-      if (event.type === 'thread.started') {
-        if (event.payload.authorization_revision !== undefined)
-          transcript.authorization_revision = event.payload.authorization_revision;
-        if (event.payload.execution_lifecycle !== undefined)
-          transcript.execution_lifecycle = event.payload.execution_lifecycle;
-      } else if (
-        event.type === 'thread.completed' ||
-        event.type === 'thread.failed' ||
-        event.type === 'thread.cancelled'
-      ) {
-        transcript.goal_result = event.payload.goal_result;
-        transcript.usage = event.payload.usage;
-      }
+    if (event.type === 'thread.started') {
+      transcript.authorization_revision = event.payload.authorization_revision;
+      transcript.execution_lifecycle = event.payload.execution_lifecycle;
+    } else if (
+      event.type === 'thread.completed' ||
+      event.type === 'thread.failed' ||
+      event.type === 'thread.cancelled'
+    ) {
+      transcript.goal_result = event.payload.goal_result;
+      transcript.usage = event.payload.usage;
     }
     if (event.type !== 'approval_required') continue;
     const approvalId = event.payload.approval_id;

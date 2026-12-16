@@ -85,15 +85,9 @@ export function createToolHandlers(
     tool_id: string;
     args: Record<string, unknown>;
   }): Promise<ToolReserveReply> {
-    if (
-      context.executionProfile === 'pause/1' ||
-      context.executionProfile === 'pause-memory/1' ||
-      context.executionProfile === 'compact-memory/1'
-    ) {
-      if (!attemptState.nextPermit)
-        throw stateConflict('tool reservation requires a safe-point permit');
-      attemptState.nextPermit = false;
-    }
+    if (!attemptState.nextPermit)
+      throw stateConflict('tool reservation requires a safe-point permit');
+    attemptState.nextPermit = false;
     if (attemptState.correctingGoal)
       throw stateConflict('goal correction cannot reserve business actions');
     if (!approvalAuthorizesActions(initial.approval))
@@ -127,12 +121,9 @@ export function createToolHandlers(
       args: request.args,
     };
     const toolCtx = { ...context, signal: sessionSignal };
-    const reserved =
-      context.executionProfile === 'pause/1' ||
-      context.executionProfile === 'pause-memory/1' ||
-      context.executionProfile === 'compact-memory/1'
-        ? await reserveToolInvocation(pool, toolCtx, reservation, { deferOnPause: true })
-        : await reserveToolInvocation(pool, toolCtx, reservation);
+    const reserved = await reserveToolInvocation(pool, toolCtx, reservation, {
+      deferOnPause: true,
+    });
     if ('pauseRequested' in reserved) return { pause_requested: true };
     await guarded(async () => undefined);
     return { invocation_id: reserved.invocationId };

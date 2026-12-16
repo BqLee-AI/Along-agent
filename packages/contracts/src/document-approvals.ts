@@ -56,6 +56,7 @@ export const DocumentApprovalDetailSchema = DocumentApprovalReceiptSchema.extend
   state: DocumentApprovalStateSchema,
   apply_invocation_id: Id.nullable(),
   effect: DocumentApprovalEffectSchema,
+  can_confirm: z.boolean().optional(),
 });
 export type DocumentApprovalDetail = z.infer<typeof DocumentApprovalDetailSchema>;
 

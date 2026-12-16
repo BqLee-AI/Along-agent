@@ -1,14 +1,16 @@
 import type { PoolClient } from 'pg';
-import { decodeHistoricalSnapshot, decodeCompactSnapshot } from './snapshot-codec.js';
-import type { HarnessSnapshot, HarnessR3Snapshot } from '@along/contracts';
+import type { HarnessR3Snapshot } from '@along/contracts';
 import { stateConflict } from '../../platform/errors.js';
 import { readRunSnapshotPayload, type RunRow } from '../../features/conversations/public.js';
+import { decodeCompactSnapshot } from './snapshot-codec.js';
 
 export async function readSnapshot(
   client: PoolClient,
   run: RunRow,
   checkpointId: string,
-): Promise<HarnessSnapshot | HarnessR3Snapshot> {
+): Promise<HarnessR3Snapshot> {
+  if (run.frozen_context?.execution_profile !== 'compact-memory/1')
+    throw stateConflict('retired historical snapshot cannot resume');
   const payload = await readRunSnapshotPayload(
     client,
     {
@@ -18,10 +20,7 @@ export async function readSnapshot(
     },
     checkpointId,
   );
-  if (run.frozen_context?.execution_profile === 'compact-memory/1')
-    return decodeCompactSnapshot(payload);
-  const snapshot = decodeHistoricalSnapshot(payload);
-  // Snapshot v1 only served retired legacy task-approval Runs.
-  if (snapshot.version === 1) throw stateConflict('retired historical snapshot cannot resume');
-  return snapshot;
+  if (!payload || typeof payload !== 'object' || !('version' in payload) || payload.version !== 4)
+    throw stateConflict('retired historical snapshot cannot resume');
+  return decodeCompactSnapshot(payload);
 }

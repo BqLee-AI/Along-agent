@@ -3,7 +3,6 @@ import type {
   ContextPolicy,
   ExecutionKind,
   HarnessR3Context,
-  HarnessStart,
   WorkspaceGrant,
   TrustedExecutionContext,
 } from '@along/contracts';
@@ -54,12 +53,10 @@ export interface RunContext {
   autoCompactPolicy?: AutoCompactPolicy;
   workspaceGrants?: WorkspaceGrant[];
   resumeCheckpointId?: string;
-  messageRefs?: readonly string[];
-  messages?: HarnessStart['messages'];
   contextPolicy?: ContextPolicy;
   compactCompletionCap?: number;
   authorizationRevision?: 'delegation/1';
-  executionProfile?: 'pause/1' | 'pause-memory/1' | 'compact-memory/1';
+  executionProfile?: 'compact-memory/1';
   r3Context?: HarnessR3Context;
   trustedExecutionContext?: TrustedExecutionContext;
 }

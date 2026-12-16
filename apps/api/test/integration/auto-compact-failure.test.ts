@@ -78,6 +78,7 @@ import {
           JSON.stringify({
             execution_profile: 'compact-memory/1',
             execution_lifecycle: 'request-bound',
+            authorization_revision: 'delegation/1',
           }),
         ],
       );
@@ -305,6 +306,7 @@ import {
             execution: 'harness',
             allowlist: [],
             executionProfile: 'compact-memory/1',
+            authorizationRevision: 'delegation/1',
             contextPolicy: policy,
             autoCompactPolicy: {
               evidenceId: 'test',

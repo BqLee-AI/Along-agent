@@ -82,6 +82,7 @@ suite('R3 immutable admission context', () => {
           JSON.stringify({
             execution_profile: 'compact-memory/1',
             execution_lifecycle: 'request-bound',
+            authorization_revision: 'delegation/1',
           }),
         ],
       );
@@ -348,6 +349,12 @@ suite('R3 immutable admission context', () => {
       await admission.query('BEGIN');
       const binding = await newRun(admission, f.ownerId, f.conversationId);
       const frozen = await freezeR3Context(admission, binding);
+      const goalResult = {
+        status: 'completed' as const,
+        outcomes: [{ description: '完成回答', status: 'achieved' as const, receipt_refs: [] }],
+        clarification: null,
+        answer: 'late assistant output',
+      };
       await expect(
         tx(async (c) => {
           await c.query("SET LOCAL lock_timeout='100ms'");
@@ -359,6 +366,7 @@ suite('R3 immutable admission context', () => {
               conversation_id: f.conversationId,
               run_id: f.runId,
               approval_id: null,
+              goal_result: goalResult,
             },
             { preserveAttemptStatus: true },
           );
@@ -377,6 +385,7 @@ suite('R3 immutable admission context', () => {
             conversation_id: f.conversationId,
             run_id: f.runId,
             approval_id: null,
+            goal_result: goalResult,
           },
           { preserveAttemptStatus: true },
         ),

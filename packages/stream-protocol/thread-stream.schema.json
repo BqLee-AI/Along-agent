@@ -2,16 +2,9 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://along.example/schemas/thread-stream.schema.json",
   "title": "thread-stream",
-  "description": "Explicit strict v1 legacy and v2 delegation SSE envelopes, sharing seven frozen event types. v2 adds trusted start lifecycle and structurally validated terminal goal results; domain evidence and aggregate goal validity belong to the producer.",
+  "description": "Strict SSE v2 delegation envelopes across the seven frozen event types. Start events carry trusted execution lifecycle metadata and terminal events carry structurally validated goal_result; domain evidence and aggregate goal validity belong to the producer.",
   "type": "object",
   "oneOf": [
-    { "$ref": "#/definitions/thread.started" },
-    { "$ref": "#/definitions/message.delta" },
-    { "$ref": "#/definitions/card.proposed" },
-    { "$ref": "#/definitions/approval_required" },
-    { "$ref": "#/definitions/thread.completed" },
-    { "$ref": "#/definitions/thread.failed" },
-    { "$ref": "#/definitions/thread.cancelled" },
     { "$ref": "#/definitions/v2.thread.started" },
     { "$ref": "#/definitions/v2.message.delta" },
     { "$ref": "#/definitions/v2.card.proposed" },
@@ -21,223 +14,9 @@
     { "$ref": "#/definitions/v2.thread.cancelled" }
   ],
   "definitions": {
-    "envelope": {
-      "type": "object",
-      "required": ["protocol_version", "seq", "type", "payload", "request_id"],
-      "additionalProperties": false,
-      "properties": {
-        "protocol_version": { "const": "v1" },
-        "seq": { "type": "integer", "minimum": 1 },
-        "type": {
-          "enum": [
-            "thread.started",
-            "message.delta",
-            "card.proposed",
-            "approval_required",
-            "thread.completed",
-            "thread.failed",
-            "thread.cancelled"
-          ]
-        },
-        "payload": { "type": "object" },
-        "request_id": { "type": "string", "minLength": 1, "maxLength": 200 }
-      }
-    },
     "uuid": {
       "type": "string",
       "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
-    },
-    "thread.started": {
-      "allOf": [
-        { "$ref": "#/definitions/envelope" },
-        {
-          "type": "object",
-          "required": ["payload"],
-          "properties": {
-            "type": { "const": "thread.started" },
-            "payload": {
-              "type": "object",
-              "required": [
-                "conversation_id",
-                "run_id",
-                "stream_protocol_version",
-                "ruleset_id",
-                "tzdb_version"
-              ],
-              "additionalProperties": false,
-              "properties": {
-                "conversation_id": { "$ref": "#/definitions/uuid" },
-                "run_id": { "$ref": "#/definitions/uuid" },
-                "stream_protocol_version": { "const": "v1" },
-                "ruleset_id": { "type": "string", "minLength": 1, "maxLength": 200 },
-                "tzdb_version": { "type": "string", "minLength": 1, "maxLength": 100 }
-              }
-            }
-          }
-        }
-      ]
-    },
-    "message.delta": {
-      "allOf": [
-        { "$ref": "#/definitions/envelope" },
-        {
-          "type": "object",
-          "required": ["payload"],
-          "properties": {
-            "type": { "const": "message.delta" },
-            "payload": {
-              "type": "object",
-              "required": ["conversation_id", "run_id", "delta"],
-              "additionalProperties": false,
-              "properties": {
-                "conversation_id": { "$ref": "#/definitions/uuid" },
-                "run_id": { "$ref": "#/definitions/uuid" },
-                "delta": { "type": "string", "minLength": 1, "maxLength": 4000 }
-              }
-            }
-          }
-        }
-      ]
-    },
-    "card.proposed": {
-      "allOf": [
-        { "$ref": "#/definitions/envelope" },
-        {
-          "type": "object",
-          "required": ["payload"],
-          "properties": {
-            "type": { "const": "card.proposed" },
-            "payload": {
-              "type": "object",
-              "required": [
-                "conversation_id",
-                "run_id",
-                "card_id",
-                "schema_version",
-                "wall_time",
-                "timezone_id",
-                "original_text"
-              ],
-              "additionalProperties": false,
-              "properties": {
-                "conversation_id": { "$ref": "#/definitions/uuid" },
-                "run_id": { "$ref": "#/definitions/uuid" },
-                "card_id": { "type": "string", "minLength": 1, "maxLength": 200 },
-                "schema_version": { "const": "v1" },
-                "wall_time": { "type": "string", "minLength": 1, "maxLength": 100 },
-                "timezone_id": { "type": "string", "minLength": 1, "maxLength": 100 },
-                "original_text": { "type": "string", "minLength": 1, "maxLength": 1000 }
-              }
-            }
-          }
-        }
-      ]
-    },
-    "approval_required": {
-      "allOf": [
-        { "$ref": "#/definitions/envelope" },
-        {
-          "type": "object",
-          "required": ["payload"],
-          "properties": {
-            "type": { "const": "approval_required" },
-            "payload": {
-              "type": "object",
-              "required": [
-                "conversation_id",
-                "run_id",
-                "approval_id",
-                "card_id",
-                "presentation_hash"
-              ],
-              "additionalProperties": false,
-              "properties": {
-                "conversation_id": { "$ref": "#/definitions/uuid" },
-                "run_id": { "$ref": "#/definitions/uuid" },
-                "approval_id": { "$ref": "#/definitions/uuid" },
-                "card_id": { "type": "string", "minLength": 1, "maxLength": 200 },
-                "presentation_hash": { "type": "string", "minLength": 1, "maxLength": 200 }
-              }
-            }
-          }
-        }
-      ]
-    },
-    "thread.completed": {
-      "allOf": [
-        { "$ref": "#/definitions/envelope" },
-        {
-          "type": "object",
-          "required": ["payload"],
-          "properties": {
-            "type": { "const": "thread.completed" },
-            "payload": {
-              "type": "object",
-              "required": ["conversation_id", "run_id", "approval_id"],
-              "additionalProperties": false,
-              "properties": {
-                "conversation_id": { "$ref": "#/definitions/uuid" },
-                "run_id": { "$ref": "#/definitions/uuid" },
-                "approval_id": { "anyOf": [{ "$ref": "#/definitions/uuid" }, { "type": "null" }] }
-              }
-            }
-          }
-        }
-      ]
-    },
-    "thread.failed": {
-      "allOf": [
-        { "$ref": "#/definitions/envelope" },
-        {
-          "type": "object",
-          "required": ["payload"],
-          "properties": {
-            "type": { "const": "thread.failed" },
-            "payload": {
-              "type": "object",
-              "required": ["conversation_id", "run_id", "error"],
-              "additionalProperties": false,
-              "properties": {
-                "conversation_id": { "$ref": "#/definitions/uuid" },
-                "run_id": { "$ref": "#/definitions/uuid" },
-                "error": {
-                  "type": "object",
-                  "required": ["code", "message", "http_status"],
-                  "additionalProperties": false,
-                  "properties": {
-                    "code": { "type": "string", "minLength": 1, "maxLength": 100 },
-                    "message": { "type": "string", "minLength": 1, "maxLength": 1000 },
-                    "http_status": { "type": "integer", "minimum": 400, "maximum": 599 },
-                    "details": {}
-                  }
-                }
-              }
-            }
-          }
-        }
-      ]
-    },
-    "thread.cancelled": {
-      "allOf": [
-        { "$ref": "#/definitions/envelope" },
-        {
-          "type": "object",
-          "required": ["payload"],
-          "properties": {
-            "type": { "const": "thread.cancelled" },
-            "payload": {
-              "type": "object",
-              "required": ["conversation_id", "run_id"],
-              "additionalProperties": false,
-              "properties": {
-                "conversation_id": { "$ref": "#/definitions/uuid" },
-                "run_id": { "$ref": "#/definitions/uuid" },
-                "reason": { "type": "string", "minLength": 1, "maxLength": 200 }
-              }
-            }
-          }
-        }
-      ]
     },
     "envelope.v2": {
       "type": "object",
@@ -333,6 +112,7 @@
         { "$ref": "#/definitions/envelope.v2" },
         {
           "type": "object",
+          "required": ["payload"],
           "properties": {
             "type": { "const": "thread.started" },
             "payload": {
@@ -364,19 +144,87 @@
     "v2.message.delta": {
       "allOf": [
         { "$ref": "#/definitions/envelope.v2" },
-        { "$ref": "#/definitions/message.delta/allOf/1" }
+        {
+          "type": "object",
+          "required": ["payload"],
+          "properties": {
+            "type": { "const": "message.delta" },
+            "payload": {
+              "type": "object",
+              "required": ["conversation_id", "run_id", "delta"],
+              "additionalProperties": false,
+              "properties": {
+                "conversation_id": { "$ref": "#/definitions/uuid" },
+                "run_id": { "$ref": "#/definitions/uuid" },
+                "delta": { "type": "string", "minLength": 1, "maxLength": 4000 }
+              }
+            }
+          }
+        }
       ]
     },
     "v2.card.proposed": {
       "allOf": [
         { "$ref": "#/definitions/envelope.v2" },
-        { "$ref": "#/definitions/card.proposed/allOf/1" }
+        {
+          "type": "object",
+          "required": ["payload"],
+          "properties": {
+            "type": { "const": "card.proposed" },
+            "payload": {
+              "type": "object",
+              "required": [
+                "conversation_id",
+                "run_id",
+                "card_id",
+                "schema_version",
+                "wall_time",
+                "timezone_id",
+                "original_text"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "conversation_id": { "$ref": "#/definitions/uuid" },
+                "run_id": { "$ref": "#/definitions/uuid" },
+                "card_id": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "schema_version": { "const": "v1" },
+                "wall_time": { "type": "string", "minLength": 1, "maxLength": 100 },
+                "timezone_id": { "type": "string", "minLength": 1, "maxLength": 100 },
+                "original_text": { "type": "string", "minLength": 1, "maxLength": 1000 }
+              }
+            }
+          }
+        }
       ]
     },
     "v2.approval_required": {
       "allOf": [
         { "$ref": "#/definitions/envelope.v2" },
-        { "$ref": "#/definitions/approval_required/allOf/1" }
+        {
+          "type": "object",
+          "required": ["payload"],
+          "properties": {
+            "type": { "const": "approval_required" },
+            "payload": {
+              "type": "object",
+              "required": [
+                "conversation_id",
+                "run_id",
+                "approval_id",
+                "card_id",
+                "presentation_hash"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "conversation_id": { "$ref": "#/definitions/uuid" },
+                "run_id": { "$ref": "#/definitions/uuid" },
+                "approval_id": { "$ref": "#/definitions/uuid" },
+                "card_id": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "presentation_hash": { "type": "string", "minLength": 1, "maxLength": 200 }
+              }
+            }
+          }
+        }
       ]
     },
     "v2.thread.completed": {
@@ -384,6 +232,7 @@
         { "$ref": "#/definitions/envelope.v2" },
         {
           "type": "object",
+          "required": ["payload"],
           "properties": {
             "type": { "const": "thread.completed" },
             "payload": {
@@ -406,6 +255,7 @@
         { "$ref": "#/definitions/envelope.v2" },
         {
           "type": "object",
+          "required": ["payload"],
           "properties": {
             "type": { "const": "thread.failed" },
             "payload": {
@@ -416,7 +266,15 @@
                 "conversation_id": { "$ref": "#/definitions/uuid" },
                 "run_id": { "$ref": "#/definitions/uuid" },
                 "error": {
-                  "$ref": "#/definitions/thread.failed/allOf/1/properties/payload/properties/error"
+                  "type": "object",
+                  "required": ["code", "message", "http_status"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": { "type": "string", "minLength": 1, "maxLength": 100 },
+                    "message": { "type": "string", "minLength": 1, "maxLength": 1000 },
+                    "http_status": { "type": "integer", "minimum": 400, "maximum": 599 },
+                    "details": {}
+                  }
                 },
                 "goal_result": { "$ref": "#/definitions/goalResult" }
               }
@@ -430,6 +288,7 @@
         { "$ref": "#/definitions/envelope.v2" },
         {
           "type": "object",
+          "required": ["payload"],
           "properties": {
             "type": { "const": "thread.cancelled" },
             "payload": {

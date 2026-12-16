@@ -111,12 +111,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     modelRef?: string,
   ): Promise<ModelStartReply | HarnessContextMeasurement> {
     attemptState.measuredForCompact = false;
-    if (
-      (context.executionProfile === 'pause/1' ||
-        context.executionProfile === 'pause-memory/1' ||
-        context.executionProfile === 'compact-memory/1') &&
-      request.type === 'model'
-    ) {
+    if (request.type === 'model') {
       if (!attemptState.nextPermit) throw stateConflict('model requires a safe-point permit');
       attemptState.nextPermit = false;
     }
@@ -266,14 +261,8 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     }
     const scheduled = await guarded(async (client) => {
       await assertActionAuthority(client);
-      if (
-        context.executionProfile === 'pause/1' ||
-        context.executionProfile === 'pause-memory/1' ||
-        context.executionProfile === 'compact-memory/1'
-      ) {
-        const pending = await hasPendingPauseWithinTransaction(client, context);
-        if (pending) return false;
-      }
+      const pending = await hasPendingPauseWithinTransaction(client, context);
+      if (pending) return false;
       if (measurement.limit_reason || request.max_output_tokens > measurement.output_ceiling) {
         const budget =
           measurement.limit_reason === 'budget' ||

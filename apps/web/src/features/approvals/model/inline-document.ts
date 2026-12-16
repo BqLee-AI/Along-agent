@@ -11,6 +11,7 @@ import { documentConfirmBody } from '@/features/approvals/model/document-loop';
 export function inlineDocumentWaiting(run: RunView | null, approvalId: string): boolean {
   return Boolean(
     run?.authorization_revision === 'delegation/1' &&
+    run.can_authorize_waiting !== false &&
     run.status === 'suspended_approval' &&
     run.waiting &&
     'approval_kind' in run.waiting &&

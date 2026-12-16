@@ -6,6 +6,7 @@ import type { ConversationDeps, RunContext } from '../execution/contracts.js';
 import type { RunOwnership } from '../execution/driver/ownership.js';
 import { botScopeAllows, lockPersonalBot } from '../../features/bots/public.js';
 import {
+  freezeSingleMessageR3Context,
   requirePool,
   type FollowupRunScope,
   type RunRow,
@@ -199,11 +200,10 @@ export async function admitDueFollowup(
         rulesetId: deps.timeContext.ruleset_id,
         tzdbVersion: deps.timeContext.tzdb_version,
         aliasVersion: null,
-        messageRefs: [target.inputMessageId],
         workspaceGrants: [grant],
         authorization_revision: 'delegation/1',
         execution_lifecycle: 'server-owned',
-        execution_profile: 'pause/1',
+        execution_profile: 'compact-memory/1',
         trustedExecutionContext,
       } satisfies NonNullable<RunRow['frozen_context']>;
       // Retain the inbox and plan locks while staging the Run. A late handoff
@@ -230,6 +230,12 @@ export async function admitDueFollowup(
           modelContextPolicy: policyForSelectedModel(harness.contextPolicy, selected),
         },
       );
+      await freezeSingleMessageR3Context(client, {
+        ownerId,
+        conversationId,
+        runId,
+        userMessageId: target.inputMessageId,
+      });
       const context = await contextOf(
         client,
         deps,

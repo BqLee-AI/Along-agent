@@ -7,11 +7,11 @@ import {
   processBotOpenings,
   readBotOpening,
 } from '../../src/features/bots/opening.js';
+import { withTransaction } from '../../src/db/transaction.js';
 import {
   conversationMemorySources,
   createContextPolicy,
-  listHarnessMessageRefs,
-  readHarnessMessages,
+  readR3Context,
 } from '../../src/features/conversations/public.js';
 import type { HarnessServices } from '../../src/agent/execution/contracts.js';
 import { configureTestModel } from '../helpers/model-selection.js';
@@ -234,12 +234,27 @@ const memoryFields = {
     expect(messages[0]?.content).toContain('食材');
     expect(messages[1]?.role).toBe('user');
     expect(messages[1]?.content).toBe(text);
-    const input = { ownerId: owner.userId, conversationId, userMessageId: messages[1]!.message_id };
-    const refs = await listHarnessMessageRefs(db.pool, input);
-    const prompt = await readHarnessMessages(db.pool, input, refs);
-    expect(prompt[0]?.message_id).toBe(messages[0]?.message_id);
-    expect(prompt[0]?.content).toBe(messages[0]?.content);
-    expect(prompt.at(-1)?.content).toBe(text);
+    const runRow = await db.pool.query<{ id: string }>(
+      'SELECT id FROM agent_runs WHERE conversation_id=$1 AND input_message_id=$2',
+      [conversationId, messages[1]!.message_id],
+    );
+    const runId = runRow.rows[0]?.id;
+    if (!runId) throw new Error('expected admitted run for immediate user message');
+    const frozen = await withTransaction(db.pool, (client) =>
+      readR3Context(client, {
+        ownerId: owner.userId,
+        conversationId,
+        runId,
+        userMessageId: messages[1]!.message_id,
+      }),
+    );
+    expect(frozen.messages[0]?.message_id).toBe(messages[0]?.message_id);
+    expect(frozen.messages[0]?.content).toBe(messages[0]?.content);
+    expect(frozen.input).toEqual({
+      type: 'user',
+      message_id: messages[1]!.message_id,
+      content: text,
+    });
   });
 
   test('locally personalizes from the current shared revision, but never turns it or private notes into prompt history', async () => {

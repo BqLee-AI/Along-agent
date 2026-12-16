@@ -1,5 +1,5 @@
 import { httpStatusForError } from '@along/contracts';
-import { THREAD_PROTOCOL_VERSION } from '@along/stream-protocol';
+import { DELEGATION_THREAD_PROTOCOL_VERSION } from '@along/stream-protocol';
 import { withTransaction } from '../../db/transaction.js';
 import {
   appendEvent,
@@ -106,7 +106,7 @@ export async function executeAttempt(
         return appendEvent(client, context, 'thread.started', {
           conversation_id: context.conversationId,
           run_id: context.runId,
-          stream_protocol_version: THREAD_PROTOCOL_VERSION,
+          stream_protocol_version: DELEGATION_THREAD_PROTOCOL_VERSION,
           ruleset_id: context.timeContext.ruleset_id,
           tzdb_version: context.timeContext.tzdb_version,
         });

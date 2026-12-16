@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import type { HarnessApprovalDecision, HarnessStart } from '@along/contracts';
+import type { HarnessApprovalDecision, HarnessR3ContextStart } from '@along/contracts';
 import type { ConversationDeps, RunContext } from '../execution/contracts.js';
 import type { LockedRun } from '../../features/conversations/public.js';
 import type { ModelDeltaBatcher } from './delta-batch.js';
@@ -41,10 +41,7 @@ export interface AttemptState {
   cumulative: { iterations: number; tokens: number | null };
   modelStarted: boolean;
   latestModelMessage:
-    | Extract<
-        NonNullable<LoadedAttempt['snapshot']>,
-        { version: 3 | 4 }
-      >['native_state']['pending_model']
+    | NonNullable<LoadedAttempt['snapshot']>['native_state']['pending_model']
     | null;
   modelToolCount: number;
   nextPermit: boolean;
@@ -64,7 +61,7 @@ export interface AttemptEnvironment {
   context: RunContext;
   initial: LoadedAttempt;
   state: AttemptState;
-  tools: HarnessStart['tools'];
+  tools: HarnessR3ContextStart['tools'];
   guarded: AttemptGuard;
   assertActionAuthority(client: PoolClient): Promise<void>;
   sessionSignal: AbortSignal;

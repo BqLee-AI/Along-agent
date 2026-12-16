@@ -1,11 +1,5 @@
 import type { PoolClient } from 'pg';
-import {
-  HarnessR3SnapshotSchema,
-  HistoricalHarnessSnapshotSchema,
-  type HarnessSnapshot,
-  type HarnessPauseSnapshot,
-  type HarnessR3Snapshot,
-} from '@along/contracts';
+import { HarnessR3SnapshotSchema, type HarnessR3Snapshot } from '@along/contracts';
 import { stateConflict } from '../../platform/errors.js';
 import { readLatestRunSnapshotPayload } from '../../features/conversations/public.js';
 import { readRunInvocationStates } from '../tools/invocations/run-state.js';
@@ -25,37 +19,27 @@ interface SnapshotState {
   readonly modelToolCount: number;
   readonly delivered: Set<string>;
   readonly latestModelMessage: unknown;
-  readonly lastSnapshot: HarnessSnapshot | HarnessPauseSnapshot | HarnessR3Snapshot | null;
+  readonly lastSnapshot: HarnessR3Snapshot | null;
 }
 
 export function createSnapshotValidator(context: RunContext, state: SnapshotState) {
   async function validateSnapshot(
     client: PoolClient,
-    snapshot: HarnessSnapshot | HarnessR3Snapshot,
+    snapshot: HarnessR3Snapshot,
     states?: Awaited<ReturnType<typeof readRunInvocationStates>>,
   ) {
     if (
-      (state.modelStarted || snapshot.version === 4) &&
-      (snapshot.usage.iterations !== state.cumulative.iterations ||
-        snapshot.usage.tokens !== state.cumulative.tokens)
+      snapshot.usage.iterations !== state.cumulative.iterations ||
+      snapshot.usage.tokens !== state.cumulative.tokens
     )
       throw stateConflict('snapshot usage must match accepted model steps');
-    if (snapshot.version === 4) {
-      if (
-        context.executionProfile !== 'compact-memory/1' ||
-        canonicalJson(snapshot.context, 'invalid snapshot context') !==
-          canonicalJson(context.r3Context, 'invalid snapshot context')
-      )
-        throw stateConflict('snapshot context differs from trusted execution view');
-      await validateR3SnapshotContext(client, context, snapshot);
-    } else {
-      const frozenRefs = context.messageRefs ?? [context.userMessageId];
-      if (
-        snapshot.message_refs.length !== frozenRefs.length ||
-        snapshot.message_refs.some((ref, index) => ref !== frozenRefs[index])
-      )
-        throw stateConflict('snapshot message reference conflict');
-    }
+    if (
+      context.executionProfile !== 'compact-memory/1' ||
+      canonicalJson(snapshot.context, 'invalid snapshot context') !==
+        canonicalJson(context.r3Context, 'invalid snapshot context')
+    )
+      throw stateConflict('snapshot context differs from trusted execution view');
+    await validateR3SnapshotContext(client, context, snapshot);
     if (new Set(snapshot.tool_refs).size !== snapshot.tool_refs.length)
       throw stateConflict('duplicate snapshot tool reference');
     states ??= await readRunInvocationStates(client, context);
@@ -68,33 +52,31 @@ export function createSnapshotValidator(context: RunContext, state: SnapshotStat
     const observations = await readRunContextObservations(client, context, snapshot.tool_refs, {
       project: context.allowlist.includes('read_run_observation'),
     });
-    if (snapshot.version === 4) {
-      if (snapshot.native_state.units.length !== snapshot.tool_refs.length)
-        throw stateConflict('snapshot must retain each accepted observation');
-      for (let i = 0; i < snapshot.native_state.units.length; i++) {
-        const unit = snapshot.native_state.units[i]!;
-        if (unit.observation.invocation_id !== snapshot.tool_refs[i])
-          throw stateConflict('snapshot observation order conflict');
-        const source = await readRunContextSource(
-          client,
-          context,
-          unit.observation.invocation_id,
-          unit.observation.view,
-        );
-        if (
-          canonicalJson(source, 'invalid snapshot observation') !==
-          canonicalJson(unit.observation, 'invalid snapshot observation')
-        )
-          throw stateConflict('snapshot observation differs from accepted result');
-      }
+    if (snapshot.native_state.units.length !== snapshot.tool_refs.length)
+      throw stateConflict('snapshot must retain each accepted observation');
+    for (let i = 0; i < snapshot.native_state.units.length; i++) {
+      const unit = snapshot.native_state.units[i]!;
+      if (unit.observation.invocation_id !== snapshot.tool_refs[i])
+        throw stateConflict('snapshot observation order conflict');
+      const source = await readRunContextSource(
+        client,
+        context,
+        unit.observation.invocation_id,
+        unit.observation.view,
+      );
       if (
-        snapshot.native_state.pending_model &&
-        (state.modelToolCount !== state.delivered.size ||
-          canonicalJson(snapshot.native_state.pending_model, 'invalid snapshot pending model') !==
-            canonicalJson(state.latestModelMessage, 'invalid snapshot pending model'))
+        canonicalJson(source, 'invalid snapshot observation') !==
+        canonicalJson(unit.observation, 'invalid snapshot observation')
       )
-        throw stateConflict('snapshot pending model differs from accepted response');
+        throw stateConflict('snapshot observation differs from accepted result');
     }
+    if (
+      snapshot.native_state.pending_model &&
+      (state.modelToolCount !== state.delivered.size ||
+        canonicalJson(snapshot.native_state.pending_model, 'invalid snapshot pending model') !==
+          canonicalJson(state.latestModelMessage, 'invalid snapshot pending model'))
+    )
+      throw stateConflict('snapshot pending model differs from accepted response');
     const next = accepted.reduce((max, row) => {
       const match = /^harness\/([1-9]\d*)$/.exec(row.call_key);
       if (!match) throw stateConflict('invalid harness invocation slot');
@@ -104,9 +86,7 @@ export function createSnapshotValidator(context: RunContext, state: SnapshotStat
       throw stateConflict('snapshot usage or call counter conflict');
     const previous = await readLatestRunSnapshotPayload(client, context);
     const baseline = previous
-      ? context.executionProfile === 'compact-memory/1'
-        ? HarnessR3SnapshotSchema.parse(previous.payload)
-        : HistoricalHarnessSnapshotSchema.parse(previous.payload)
+      ? HarnessR3SnapshotSchema.parse(previous.payload)
       : state.lastSnapshot;
     if (
       baseline &&

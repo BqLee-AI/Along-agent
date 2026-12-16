@@ -2,10 +2,8 @@ import { describe, expect, it } from 'bun:test';
 import {
   HarnessApprovalDecisionSchema,
   HarnessModelStepSchema,
-  HarnessSnapshotSchema,
-  HarnessPauseSnapshotSchema,
   HarnessR3ContextStartSchema,
-  HarnessStartSchema,
+  HarnessR3SnapshotSchema,
   HarnessToolPayloadSchema,
   RunViewSchema,
 } from '../src/harness.js';
@@ -14,19 +12,47 @@ const approvalId = '00000000-0000-4000-8000-000000000001';
 const taskId = '00000000-0000-4000-8000-000000000002';
 const invocationId = '00000000-0000-4000-8000-000000000003';
 const messageId = '00000000-0000-4000-8000-000000000004';
-const snapshot = {
-  version: 2,
-  message_refs: [messageId],
+const trustedContext = {
+  version: 1,
+  authorization_revision: 'delegation/1',
+  execution_lifecycle: 'request-bound',
+  input_message_id: messageId,
+  received_at_utc: '2026-11-02T12:00:00Z',
+  request_anchor_utc: '2026-11-02T12:00:00Z',
+  continuation: null,
+  timezone: null,
+  time_capabilities: { elapsed_revision: null, wall_rules: null },
+  workspaces: [],
+};
+const userR3Context = {
+  manifest: { message_ids: [] },
+  summary: null,
+  messages: [],
+  input: { type: 'user', message_id: messageId, content: 'Read the registered workspace.' },
+};
+const v4Snapshot = {
+  version: 4,
+  original_manifest: userR3Context.manifest,
+  original_summary: null,
+  context: userR3Context,
   tool_refs: [invocationId],
   next_call_no: 2,
   usage: { iterations: 1, tokens: null },
   waiting: { invocation_id: invocationId, approval_id: approvalId },
+  native_state: {
+    protected_messages: [],
+    history_index: 0,
+    units: [],
+    hard_denied: '',
+    closing_goal: false,
+    pending_model: null,
+  },
 };
 const start = {
-  protocol: 'harness/v6',
+  protocol: 'harness/v8',
   type: 'start',
-  trusted_context: null,
-  messages: [{ message_id: messageId, role: 'user', content: 'Read the registered workspace.' }],
+  trusted_context: trustedContext,
+  r3_context: userR3Context,
   tools: [],
   budget: { max_iterations: 8, max_tokens: 8000 },
   context_policy: {
@@ -51,17 +77,19 @@ const workspace = {
 
 function acceptsDecision(decision: unknown) {
   expect<unknown>(HarnessApprovalDecisionSchema.parse(decision)).toEqual(decision);
-  expect<unknown>(HarnessStartSchema.parse({ ...start, approval: decision }).approval).toEqual(
-    decision,
-  );
+  expect<unknown>(
+    HarnessR3ContextStartSchema.parse({ ...start, approval: decision }).approval,
+  ).toEqual(decision);
 }
 
 function rejectsDecision(decision: unknown) {
   expect(HarnessApprovalDecisionSchema.safeParse(decision).success).toBe(false);
-  expect(HarnessStartSchema.safeParse({ ...start, approval: decision }).success).toBe(false);
+  expect(HarnessR3ContextStartSchema.safeParse({ ...start, approval: decision }).success).toBe(
+    false,
+  );
 }
 
-describe('harness/v6 executable contract', () => {
+describe('harness/v8 executable contract', () => {
   it('retains all five typed task decision states and their real references', () => {
     for (const status of ['pending', 'consumed', 'rejected', 'expired', 'superseded'] as const) {
       acceptsDecision({
@@ -129,9 +157,9 @@ describe('harness/v6 executable contract', () => {
   });
 
   it('accepts omitted, null or strict safe workspace summaries without exposing a root', () => {
-    expect<unknown>(HarnessStartSchema.parse(start)).toEqual(start);
-    expect(HarnessStartSchema.parse({ ...start, workspace: null }).workspace).toBeNull();
-    expect(HarnessStartSchema.parse({ ...start, workspace }).workspace).toEqual(workspace);
+    expect<unknown>(HarnessR3ContextStartSchema.parse(start)).toEqual(start);
+    expect(HarnessR3ContextStartSchema.parse({ ...start, workspace: null }).workspace).toBeNull();
+    expect(HarnessR3ContextStartSchema.parse({ ...start, workspace }).workspace).toEqual(workspace);
     for (const extra of [
       { root: '/private/documents' },
       { owner_id: approvalId },
@@ -139,7 +167,8 @@ describe('harness/v6 executable contract', () => {
       { unexpected: true },
     ]) {
       expect(
-        HarnessStartSchema.safeParse({ ...start, workspace: { ...workspace, ...extra } }).success,
+        HarnessR3ContextStartSchema.safeParse({ ...start, workspace: { ...workspace, ...extra } })
+          .success,
       ).toBe(false);
     }
     for (const malformed of [
@@ -149,18 +178,36 @@ describe('harness/v6 executable contract', () => {
       { ...workspace, writable_paths: [1] },
       { workspace_id: workspace.workspace_id, label: workspace.label },
     ])
-      expect(HarnessStartSchema.safeParse({ ...start, workspace: malformed }).success).toBe(false);
+      expect(
+        HarnessR3ContextStartSchema.safeParse({ ...start, workspace: malformed }).success,
+      ).toBe(false);
   });
 
-  it('accepts snapshot2 references and rejects native-supplied approval kinds', () => {
-    expect<unknown>(HarnessSnapshotSchema.parse(snapshot)).toEqual(snapshot);
-    expect<unknown>(HarnessStartSchema.parse({ ...start, snapshot }).snapshot).toEqual(snapshot);
+  it('accepts v4 snapshots and rejects retired protocol/snapshot versions and approval kinds', () => {
+    expect<unknown>(HarnessR3SnapshotSchema.parse(v4Snapshot)).toEqual(v4Snapshot);
+    expect<unknown>(
+      HarnessR3ContextStartSchema.parse({ ...start, snapshot: v4Snapshot }).snapshot,
+    ).toEqual(v4Snapshot);
     expect(
-      HarnessSnapshotSchema.safeParse({
-        ...snapshot,
-        waiting: { ...snapshot.waiting, kind: 'document' },
+      HarnessR3SnapshotSchema.safeParse({
+        ...v4Snapshot,
+        waiting: { ...v4Snapshot.waiting, kind: 'document' },
       }).success,
     ).toBe(false);
+    for (const version of [1, 2, 3]) {
+      expect(HarnessR3SnapshotSchema.safeParse({ ...v4Snapshot, version }).success).toBe(false);
+    }
+    for (const protocol of [
+      'harness/v1',
+      'harness/v2',
+      'harness/v3',
+      'harness/v4',
+      'harness/v5',
+      'harness/v6',
+      'harness/v7',
+    ]) {
+      expect(HarnessR3ContextStartSchema.safeParse({ ...start, protocol }).success).toBe(false);
+    }
   });
 
   it('accepts bounded delta-or-complete-or-failed model steps only', () => {
@@ -190,66 +237,71 @@ describe('harness/v6 executable contract', () => {
         usage: null,
       }).success,
     ).toBe(false);
-    for (const protocol of ['harness/v2', 'harness/v3', 'harness/v4', 'harness/v5']) {
-      expect(HarnessStartSchema.safeParse({ ...start, protocol }).success).toBe(false);
-    }
   });
 
-  it('rejects v1 executable starts and v1 snapshots rather than running a fallback protocol', () => {
-    expect(HarnessStartSchema.safeParse({ ...start, protocol: 'harness/v1' }).success).toBe(false);
-    const legacy = { ...snapshot, version: 1 };
-    expect(HarnessSnapshotSchema.safeParse(legacy).success).toBe(false);
-    expect(HarnessStartSchema.safeParse({ ...start, snapshot: legacy }).success).toBe(false);
-  });
-});
-
-describe('harness/v7 user pause contract', () => {
-  const pauseSnapshot = {
-    ...snapshot,
-    version: 3,
-    waiting: null,
-    native_state: {
-      protected_messages: [{ role: 'user', content: 'Continue this task.' }],
-      units: [],
-      hard_denied: '',
-      closing_goal: false,
-      pending_model: null,
-    },
-  };
-
-  it('accepts version 3 pause restores only on v7', () => {
-    expect(HarnessPauseSnapshotSchema.safeParse(pauseSnapshot).success).toBe(true);
-    expect(HarnessStartSchema.safeParse({ ...start, snapshot: pauseSnapshot }).success).toBe(false);
+  it('allows trusted_context: null only for zero-tool compact_control across start, preview, and summary continuation', () => {
+    const controlContext = {
+      manifest: { message_ids: [] },
+      summary: null,
+      messages: [],
+      input: { type: 'compact_control' as const },
+    };
+    const controlSnapshot = {
+      ...v4Snapshot,
+      original_manifest: controlContext.manifest,
+      context: controlContext,
+      tool_refs: [],
+      next_call_no: 1,
+      waiting: null,
+    };
+    const summary = { id: invocationId, revision: '1', text: 'summary', message_ids: [] };
+    // Stage 1: initial idle compact start
+    const initialControl = {
+      ...start,
+      trusted_context: null,
+      r3_context: controlContext,
+      tools: [],
+      approval: null,
+    };
+    expect(HarnessR3ContextStartSchema.safeParse(initialControl).success).toBe(true);
+    // Stage 2: compact preview (r3_context: null, context derived from snapshot)
     expect(
-      HarnessStartSchema.safeParse({ ...start, protocol: 'harness/v7', snapshot: pauseSnapshot })
-        .success,
+      HarnessR3ContextStartSchema.safeParse({
+        ...initialControl,
+        mode: 'measure_only',
+        r3_context: null,
+        snapshot: controlSnapshot,
+        compact_preview: { summary, used_tokens: 12 },
+      }).success,
     ).toBe(true);
+    // Stage 3: summary continuation
     expect(
-      HarnessStartSchema.safeParse({
-        ...start,
-        protocol: 'harness/v7',
-        snapshot: { ...pauseSnapshot, extra: true },
+      HarnessR3ContextStartSchema.safeParse({
+        ...initialControl,
+        r3_context: { compact_summary: summary },
+        snapshot: controlSnapshot,
+      }).success,
+    ).toBe(true);
+    // User input start with trusted_context: null must be rejected
+    expect(HarnessR3ContextStartSchema.safeParse({ ...start, trusted_context: null }).success).toBe(
+      false,
+    );
+    // compact_control with tools or trusted_context must be rejected
+    expect(
+      HarnessR3ContextStartSchema.safeParse({
+        ...initialControl,
+        tools: [{ name: 'list_tasks', description: 'list', parameters: {}, risk: 'low' }],
       }).success,
     ).toBe(false);
-    for (const protocol of ['harness/v6', 'harness/v7']) {
-      expect(HarnessStartSchema.safeParse({ ...start, protocol, snapshot }).success).toBe(true);
-    }
-  });
-
-  it('requires a strict safe-point snapshot without approval waiting or v8 fields', () => {
     expect(
-      HarnessPauseSnapshotSchema.safeParse({ ...pauseSnapshot, waiting: snapshot.waiting }).success,
-    ).toBe(false);
-    expect(
-      HarnessPauseSnapshotSchema.safeParse({
-        ...pauseSnapshot,
-        native_state: { ...pauseSnapshot.native_state, history_index: 0 },
+      HarnessR3ContextStartSchema.safeParse({
+        ...initialControl,
+        trusted_context: trustedContext,
       }).success,
     ).toBe(false);
-    expect(HarnessStartSchema.safeParse({ ...start, protocol: 'harness/v8' }).success).toBe(false);
   });
 
-  it('exposes only user pause state while retaining old run views', () => {
+  it('exposes pause state on RunViewSchema while rejecting unknown fields', () => {
     const view = {
       run_id: messageId,
       conversation_id: messageId,
@@ -282,7 +334,7 @@ describe('harness/v7 user pause contract', () => {
   });
 });
 
-describe('literal memory harness contract', () => {
+describe('literal memory and v8 memory source contract', () => {
   const item = {
     memory_id: taskId,
     content: 'historical fact',
@@ -292,13 +344,31 @@ describe('literal memory harness contract', () => {
     updated_at: '2026-11-01T00:00:00Z',
   };
   const payload = { kind: 'memory_recall', items: [item], completeness: 'degraded' };
-  const observation = {
+  const source = {
+    kind: 'memory_source',
+    recall_invocation_id: invocationId,
+    memory_id: taskId,
+    conversation_id: approvalId,
+    message_id: messageId,
+    role: 'user',
+    content: 'fact',
+    offset: 0,
+    end: 4,
+    total: 4,
+    has_more: false,
+  };
+  const sourceObservation = {
     view: 'full',
     invocation_id: invocationId,
-    tool_id: 'recall_memories',
-    result: { status: 'ok', result: payload },
+    tool_id: 'read_memory_source',
+    result: { status: 'ok', result: source },
   };
-  const tool = { name: 'recall_memories', description: 'recall', parameters: {}, risk: 'low' };
+  const sourceTool = {
+    name: 'read_memory_source',
+    description: 'read',
+    parameters: {},
+    risk: 'low',
+  };
 
   it('accepts a manual memory without a conversation and rejects mixed provenance', () => {
     const manual = { ...item, conversation_id: null, message_ids: [] };
@@ -312,36 +382,6 @@ describe('literal memory harness contract', () => {
     expect(
       HarnessToolPayloadSchema.safeParse({ ...payload, items: [{ ...item, message_ids: [] }] })
         .success,
-    ).toBe(false);
-  });
-
-  it('accepts v7 memory results and rejects them on v6', () => {
-    expect(HarnessToolPayloadSchema.safeParse(payload).success).toBe(true);
-    expect(
-      HarnessToolPayloadSchema.safeParse({
-        kind: 'memory_saved',
-        memory_id: taskId,
-        content: 'fact',
-      }).success,
-    ).toBe(true);
-    expect(
-      HarnessStartSchema.safeParse({
-        ...start,
-        protocol: 'harness/v7',
-        tools: [tool],
-        observations: [observation],
-      }).success,
-    ).toBe(true);
-    expect(HarnessStartSchema.safeParse({ ...start, tools: [tool] }).success).toBe(false);
-    expect(HarnessStartSchema.safeParse({ ...start, observations: [observation] }).success).toBe(
-      false,
-    );
-    expect(
-      HarnessStartSchema.safeParse({
-        ...start,
-        protocol: 'harness/v7',
-        tools: [{ ...tool, name: 'read_memory_source' }],
-      }).success,
     ).toBe(false);
   });
 
@@ -370,84 +410,24 @@ describe('literal memory harness contract', () => {
     ).toBe(false);
     expect(HarnessToolPayloadSchema.safeParse({ kind: 'memory_source' }).success).toBe(false);
   });
-});
 
-describe('v8 memory source compatibility', () => {
-  const source = {
-    kind: 'memory_source',
-    recall_invocation_id: invocationId,
-    memory_id: taskId,
-    conversation_id: approvalId,
-    message_id: messageId,
-    role: 'user',
-    content: 'fact',
-    offset: 0,
-    end: 4,
-    total: 4,
-    has_more: false,
-  };
-  const observation = {
-    view: 'full',
-    invocation_id: invocationId,
-    tool_id: 'read_memory_source',
-    result: { status: 'ok', result: source },
-  };
-  const tool = { name: 'read_memory_source', description: 'read', parameters: {}, risk: 'low' };
-
-  it('permits source tools and observations only on the v8 start shape', () => {
-    const { messages, ...common } = start;
-    const v8 = {
-      ...common,
-      protocol: 'harness/v8',
-      r3_context: {
-        manifest: { message_ids: [] },
-        summary: null,
-        messages: [],
-        input: { type: 'user', message_id: messageId, content: messages[0].content },
-      },
-      tools: [tool],
-      observations: [observation],
-    };
-    expect(HarnessR3ContextStartSchema.safeParse(v8).success).toBe(true);
-    for (const protocol of ['harness/v6', 'harness/v7']) {
-      expect(HarnessStartSchema.safeParse({ ...start, protocol, tools: [tool] }).success).toBe(
-        false,
-      );
-      expect(
-        HarnessStartSchema.safeParse({ ...start, protocol, observations: [observation] }).success,
-      ).toBe(false);
-    }
-  });
-
-  it('derives the current user input from a v4 resume snapshot when context is not repeated', () => {
-    const { messages, ...common } = start;
-    const context = {
-      manifest: { message_ids: [] },
-      summary: null,
-      messages: [],
-      input: { type: 'user', message_id: messageId, content: messages[0].content },
-    };
+  it('permits memory source tools and derives user input from a v4 resume snapshot', () => {
+    expect(
+      HarnessR3ContextStartSchema.safeParse({
+        ...start,
+        tools: [sourceTool],
+        observations: [sourceObservation],
+      }).success,
+    ).toBe(true);
     const resume = {
-      ...common,
-      protocol: 'harness/v8',
+      ...start,
       r3_context: null,
       snapshot: {
-        version: 4,
-        context,
-        original_manifest: context.manifest,
-        original_summary: null,
+        ...v4Snapshot,
         tool_refs: [],
         next_call_no: 1,
         usage: { iterations: 1, tokens: 42 },
         waiting: null,
-        native_state: {
-          protected_messages: [],
-          units: [],
-          hard_denied: '',
-          closing_goal: false,
-          pending_model: null,
-          history_index: 0,
-        },
       },
       auto_compact: {
         window_tokens: 1024,

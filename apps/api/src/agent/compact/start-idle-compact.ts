@@ -181,7 +181,6 @@ export async function startIdleCompact(
         executionProfile: 'compact-memory/1',
         allowlist: [],
         r3Context,
-        messages: r3Context.messages,
         contextPolicy,
         compactCompletionCap,
         timeContext: deps.timeContext,

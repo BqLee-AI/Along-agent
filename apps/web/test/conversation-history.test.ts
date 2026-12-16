@@ -19,7 +19,7 @@ function event(
   requestId = 'history-read',
 ): ThreadEvent {
   return ThreadEventSchema.parse({
-    protocol_version: 'v1',
+    protocol_version: 'v2',
     seq,
     type,
     request_id: requestId,

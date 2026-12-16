@@ -79,6 +79,57 @@ export async function freezeR3ControlContext(
   return freezeContext(client, binding, null) as Promise<R3ControlContext>;
 }
 
+/**
+ * Persist an isolated single-message R3 freeze for a scheduled followup Run.
+ * Validates owner/conversation/role='user' and allows already-summarized originals,
+ * without reading conversation summaries or subsequent conversation turns.
+ */
+export async function freezeSingleMessageR3Context(
+  client: PoolClient,
+  binding: R3ContextBinding,
+): Promise<R3Context> {
+  const { ownerId, conversationId, runId, userMessageId } = binding;
+  const open = await client.query(
+    `SELECT 1 FROM conversations WHERE id=$1 AND owner_id=$2 AND status='open'`,
+    [conversationId, ownerId],
+  );
+  if (!open.rowCount) throw notFound('conversation unavailable');
+  const run = await client.query(
+    `SELECT 1 FROM agent_runs WHERE id=$1 AND owner_id=$2 AND conversation_id=$3 AND input_message_id=$4::uuid`,
+    [runId, ownerId, conversationId, userMessageId],
+  );
+  if (!run.rowCount) throw stateConflict('R3 Run binding unavailable');
+  const row = (
+    await client.query<{ message_id: string; content: string; bytes: number }>(
+      `SELECT m.id AS message_id, m.content, octet_length(m.content) AS bytes
+       FROM messages m
+       WHERE m.id=$1 AND m.owner_id=$2 AND m.conversation_id=$3
+         AND m.role='user' AND m.source_run_id IS NULL`,
+      [userMessageId, ownerId, conversationId],
+    )
+  ).rows[0];
+  if (!row) throw stateConflict('R3 message binding unavailable');
+  if (row.bytes > HARNESS_MAX_FRAME_BYTES) capacity();
+  const context: R3Context = {
+    manifest: { message_ids: [] },
+    summary: null,
+    messages: [],
+    input: { type: 'user', message_id: row.message_id, content: row.content },
+  };
+  const json = JSON.stringify(context);
+  if (Buffer.byteLength(json, 'utf8') > HARNESS_MAX_FRAME_BYTES) capacity();
+  const storedSize = (
+    await client.query<{ bytes: number }>('SELECT octet_length($1::jsonb::text) AS bytes', [json])
+  ).rows[0];
+  if (!storedSize || storedSize.bytes > HARNESS_MAX_FRAME_BYTES) capacity();
+  await client.query(
+    `INSERT INTO r3_context_freezes(run_id,owner_id,conversation_id,input_message_id,context)
+     VALUES ($1,$2,$3,$4,$5::jsonb)`,
+    [runId, ownerId, conversationId, userMessageId, json],
+  );
+  return context;
+}
+
 async function freezeContext(
   client: PoolClient,
   binding: R3ControlBinding,

@@ -325,31 +325,22 @@ test('RuntimeState.preview is v8-only and truthfully reports exhausted budget as
     pending_model: true,
   });
 
-  const v7State = new RuntimeState({
-    protocol: 'harness/v7',
+  const nonRestored = new RuntimeState({
+    protocol: 'harness/v8',
     type: 'start',
     trusted_context: null,
     context_policy: contextPolicy,
-    messages: [{ message_id: msgId, role: 'user', content: 'complete current input' }],
+    r3_context: {
+      manifest: { message_ids: [] },
+      summary: null,
+      messages: [],
+      input: { type: 'compact_control' },
+    },
     tools: [],
     budget: { max_iterations: 2, max_tokens: 100 },
-    snapshot: {
-      version: 3,
-      message_refs: [msgId],
-      tool_refs: [],
-      next_call_no: 1,
-      usage: { iterations: 1, tokens: 10 },
-      waiting: null,
-      native_state: {
-        protected_messages: [{ role: 'user', content: 'complete current input' }],
-        units: [],
-        hard_denied: '',
-        closing_goal: false,
-        pending_model: null,
-      },
-    },
+    snapshot: null,
     observations: [],
     approval: null,
   });
-  expect(() => v7State.preview()).toThrow();
+  expect(() => nonRestored.preview()).toThrow();
 });

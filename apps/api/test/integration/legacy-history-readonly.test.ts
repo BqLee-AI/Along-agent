@@ -105,7 +105,7 @@ maybe('read-only legacy conversation history', () => {
           `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,status,
                                   budget_max_iterations,budget_max_tokens,execution,frozen_context)
            VALUES($1,$2,$3,'history/test','chat','running',10,8000,'harness',
-                  '{"execution_lifecycle":"server-owned","execution_profile":"compact-memory/1"}')`,
+                  '{"execution_lifecycle":"server-owned","execution_profile":"compact-memory/1","authorization_revision":"delegation/1"}')`,
           [id, ownerId, conversationId],
         );
         await insertAttempt(pool, { attemptId: attempt, ownerId, runId: id, attemptNo: 1 });

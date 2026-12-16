@@ -16,7 +16,6 @@ import {
   type HarnessModelStep,
   type HarnessR3ContextStart,
   type HarnessR3Snapshot,
-  type HarnessSnapshot,
   type HarnessUsage,
   type WorkspaceSummary,
 } from '@along/contracts';
@@ -106,7 +105,7 @@ type SessionOp =
   | { type: 'model_next'; model_ref: string }
   | { type: 'reserve'; call_key: string; tool_id: string; args: Record<string, unknown> }
   | { type: 'invoke'; invocation_id: string; tool_id: string; args: Record<string, unknown> }
-  | { type: 'snapshot'; context: HarnessSnapshot | HarnessR3Snapshot }
+  | { type: 'snapshot'; context: HarnessR3Snapshot }
   | { type: 'suspend'; checkpoint_ref: string; invocation_id: string; approval_id: string }
   | { type: 'answer'; delta: string }
   | { type: 'finish_goal'; goal_result: GoalResult; usage: HarnessUsage }
@@ -538,7 +537,7 @@ maybe('harness durable authority against PostgreSQL', () => {
     };
   }
   async function legacyWaiting(
-    usage: HarnessSnapshot['usage'] = { iterations: 1, tokens: null },
+    usage: HarnessUsage = { iterations: 1, tokens: null },
     allowlist: readonly string[] = [...DELEGATION_TOOL_IDS, 'historical_unknown_tool'],
     invalidHistoricalReference = false,
   ) {
@@ -611,8 +610,8 @@ maybe('harness durable authority against PostgreSQL', () => {
       );
       return approval.approvalId;
     });
-    const snapshot: HarnessSnapshot = {
-      version: 2,
+    const snapshot = {
+      version: 2 as const,
       message_refs: [context.userMessageId],
       tool_refs: [invocationId],
       next_call_no: 2,
@@ -2814,11 +2813,40 @@ maybe('harness durable authority against PostgreSQL', () => {
     expect(
       approvals.rows.every((row) => row.state === 'pending' && row.consumed_task_id === null),
     ).toBe(true);
+    // Retired non-v2 Runs stopped explicitly must not fabricate v2 events or goal_result.
     expect(
-      (await listRunEvents(database.pool, selected.actor.userId, selected.context.runId)).filter(
-        (event) => event.type === 'thread.cancelled',
-      ),
-    ).toHaveLength(1);
+      await listRunEvents(database.pool, selected.actor.userId, selected.context.runId),
+    ).toEqual([]);
+    expect(
+      (
+        await database.pool.query(
+          `SELECT status, waiting_checkpoint_id, waiting_invocation_id, waiting_approval_id, goal_result
+             FROM agent_runs WHERE id=$1`,
+          [selected.context.runId],
+        )
+      ).rows[0],
+    ).toEqual({
+      status: 'cancelled',
+      waiting_checkpoint_id: null,
+      waiting_invocation_id: null,
+      waiting_approval_id: null,
+      goal_result: null,
+    });
+    expect(
+      (
+        await database.pool.query(
+          `SELECT c.kind, c.stream_protocol_version
+             FROM run_checkpoints c
+             JOIN run_attempts a ON a.id = c.attempt_id
+            WHERE a.run_id = $1
+            ORDER BY c.event_seq ASC`,
+          [selected.context.runId],
+        )
+      ).rows,
+    ).toEqual([
+      { kind: 'harness_snapshot', stream_protocol_version: 'harness/v2' },
+      { kind: 'thread.cancelled', stream_protocol_version: 'retired' },
+    ]);
     expect(
       (
         await database.pool.query(

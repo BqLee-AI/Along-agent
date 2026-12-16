@@ -1,11 +1,8 @@
 import type { Pool } from 'pg';
 import {
-  HarnessPauseSnapshotSchema,
   HarnessR3SnapshotSchema,
-  type HarnessSnapshot,
-  type HarnessPauseSnapshot,
   type HarnessR3Snapshot,
-  type HarnessStart,
+  type HarnessR3ContextStart,
   type HarnessApprovalDecision,
   type HarnessR3Context,
 } from '@along/contracts';
@@ -26,8 +23,8 @@ import { contextOf, readSnapshotObservations } from './context.js';
 
 export interface LoadedAttempt {
   context: RunContext;
-  snapshot: HarnessSnapshot | HarnessPauseSnapshot | HarnessR3Snapshot | null;
-  observations: HarnessStart['observations'];
+  snapshot: HarnessR3Snapshot | null;
+  observations: HarnessR3ContextStart['observations'];
   approval: HarnessApprovalDecision | null;
   compact: { snapshot: HarnessR3Snapshot; context: HarnessR3Context } | null;
 }
@@ -104,13 +101,11 @@ export async function loadHarnessSession(
     const snapshot =
       compact?.snapshot ??
       (pausedResume
-        ? locked.run.frozen_context?.execution_profile === 'compact-memory/1'
-          ? HarnessR3SnapshotSchema.parse(pausedPayload)
-          : HarnessPauseSnapshotSchema.parse(pausedPayload)
+        ? HarnessR3SnapshotSchema.parse(pausedPayload)
         : resume
           ? await readSnapshot(client, locked.run, resume.checkpoint_id)
           : null);
-    if (snapshot?.version === 4) {
+    if (snapshot) {
       if (!compact) await validateR3SnapshotContext(client, context, snapshot);
       context.r3Context = compact?.context ?? snapshot.context;
     }

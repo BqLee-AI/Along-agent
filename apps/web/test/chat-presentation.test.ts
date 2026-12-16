@@ -819,6 +819,27 @@ describe('durable goal result consumer', () => {
     expect(renderToStaticMarkup(createElement(RunStatusPanel, { task: paused }))).toContain(
       '读取最新状态',
     );
+    const retiredPausedMarkup = renderToStaticMarkup(
+      createElement(RunStatusPanel, {
+        task: {
+          ...task,
+          run: {
+            ...run,
+            status: 'paused',
+            can_pause: false,
+            can_continue: false,
+            pause: { pause_id: rid, reason: 'user', purpose: 'none', status: 'paused' },
+            goal_result: undefined,
+          },
+        },
+      }),
+    );
+    expect(retiredPausedMarkup).not.toContain('明确继续此运行');
+    expect(retiredPausedMarkup).toContain(
+      '此运行所属协议已退役，无法继续执行；可只读查看或停止此运行。',
+    );
+    expect(retiredPausedMarkup).toContain('读取最新状态');
+    expect(retiredPausedMarkup).toContain('停止此运行');
   });
 
   it('does not infer a lifecycle or goal result for a completed legacy Run', () => {

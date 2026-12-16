@@ -2,19 +2,25 @@
 // frozen seven-word vocabulary, and EVENT_TYPES untouched.
 import { describe, expect, it } from 'bun:test';
 import {
+  DELEGATION_THREAD_PROTOCOL_VERSION,
   EVENT_TYPES,
   THREAD_EVENT_TYPES,
-  THREAD_PROTOCOL_VERSION,
   ThreadEventSchema,
 } from '../src/index.js';
 
 const CONVERSATION_ID = '11111111-1111-4111-8111-111111111111';
 const RUN_ID = '22222222-2222-4222-8222-222222222222';
 const APPROVAL_ID = '33333333-3333-4333-8333-333333333333';
+const GOAL = {
+  status: 'completed',
+  outcomes: [{ description: 'Replied', status: 'achieved', receipt_refs: [] }],
+  clarification: null,
+  answer: 'Done',
+};
 
 function base(type: string, payload: Record<string, unknown>, extra: Record<string, unknown> = {}) {
   return {
-    protocol_version: 'v1',
+    protocol_version: 'v2',
     seq: 1,
     type,
     payload,
@@ -24,16 +30,18 @@ function base(type: string, payload: Record<string, unknown>, extra: Record<stri
 }
 
 describe('thread-events', () => {
-  it('pins protocol version to v1', () => {
-    expect(THREAD_PROTOCOL_VERSION).toBe('v1');
+  it('pins protocol version to v2 and rejects retired v1 envelopes', () => {
+    expect(DELEGATION_THREAD_PROTOCOL_VERSION).toBe('v2');
     const bad = base('thread.started', {
       conversation_id: CONVERSATION_ID,
       run_id: RUN_ID,
-      stream_protocol_version: 'v1',
+      stream_protocol_version: 'v2',
+      authorization_revision: 'delegation/1',
+      execution_lifecycle: 'request-bound',
       ruleset_id: 'rs',
       tzdb_version: '2024a',
     });
-    bad.protocol_version = 'v2';
+    bad.protocol_version = 'v1';
     expect(ThreadEventSchema.safeParse(bad).success).toBe(false);
   });
 
@@ -58,7 +66,9 @@ describe('thread-events', () => {
         {
           conversation_id: CONVERSATION_ID,
           run_id: RUN_ID,
-          stream_protocol_version: 'v1',
+          stream_protocol_version: 'v2',
+          authorization_revision: 'delegation/1',
+          execution_lifecycle: 'request-bound',
           ruleset_id: 'rs',
           tzdb_version: '2024a',
         },
@@ -88,7 +98,12 @@ describe('thread-events', () => {
       ],
       [
         'thread.completed',
-        { conversation_id: CONVERSATION_ID, run_id: RUN_ID, approval_id: APPROVAL_ID },
+        {
+          conversation_id: CONVERSATION_ID,
+          run_id: RUN_ID,
+          approval_id: APPROVAL_ID,
+          goal_result: GOAL,
+        },
       ],
     ];
     events.forEach(([type, payload], i) => {
@@ -132,7 +147,9 @@ describe('thread-events', () => {
         {
           conversation_id: CONVERSATION_ID,
           run_id: RUN_ID,
-          stream_protocol_version: 'v1',
+          stream_protocol_version: 'v2',
+          authorization_revision: 'delegation/1',
+          execution_lifecycle: 'request-bound',
           ruleset_id: 'rs',
           tzdb_version: '2024a',
           extra: 1,
@@ -165,7 +182,13 @@ describe('thread-events', () => {
       ],
       [
         'thread.completed',
-        { conversation_id: CONVERSATION_ID, run_id: RUN_ID, approval_id: null, extra: 1 },
+        {
+          conversation_id: CONVERSATION_ID,
+          run_id: RUN_ID,
+          approval_id: null,
+          goal_result: GOAL,
+          extra: 1,
+        },
       ],
       [
         'thread.failed',
@@ -173,10 +196,19 @@ describe('thread-events', () => {
           conversation_id: CONVERSATION_ID,
           run_id: RUN_ID,
           error: { code: 'X', message: 'm', http_status: 422 },
+          goal_result: { ...GOAL, status: 'blocked' },
           extra: 1,
         },
       ],
-      ['thread.cancelled', { conversation_id: CONVERSATION_ID, run_id: RUN_ID, extra: 1 }],
+      [
+        'thread.cancelled',
+        {
+          conversation_id: CONVERSATION_ID,
+          run_id: RUN_ID,
+          goal_result: { ...GOAL, status: 'cancelled' },
+          extra: 1,
+        },
+      ],
     ];
     for (const [type, payload] of payloads) {
       expect(ThreadEventSchema.safeParse(base(type, payload)).success, type).toBe(false);
@@ -184,7 +216,11 @@ describe('thread-events', () => {
   });
 
   it('rejects extra envelope fields and non-positive seq', () => {
-    const ok = base('thread.cancelled', { conversation_id: CONVERSATION_ID, run_id: RUN_ID });
+    const ok = base('thread.cancelled', {
+      conversation_id: CONVERSATION_ID,
+      run_id: RUN_ID,
+      goal_result: { ...GOAL, status: 'cancelled' },
+    });
     expect(ThreadEventSchema.safeParse({ ...ok, trailing: true }).success).toBe(false);
     expect(ThreadEventSchema.safeParse({ ...ok, seq: 0 }).success).toBe(false);
   });
@@ -195,6 +231,7 @@ describe('thread-events', () => {
         conversation_id: CONVERSATION_ID,
         run_id: RUN_ID,
         approval_id: null,
+        goal_result: GOAL,
       }),
     );
     expect(parsed.success).toBe(true);
@@ -227,6 +264,7 @@ describe('thread-events', () => {
       conversation_id: CONVERSATION_ID,
       run_id: RUN_ID,
       error: { code: 'AMBIGUOUS_LOCAL_TIME', message: '请选择', http_status: 422, details },
+      goal_result: { ...GOAL, status: 'blocked' },
     });
     expect(ThreadEventSchema.safeParse(event).success).toBe(true);
     for (const invalid of [

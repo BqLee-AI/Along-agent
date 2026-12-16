@@ -26,6 +26,12 @@ import { MeSchema } from '../src/shared/session/identity';
 
 const cid = '11111111-1111-4111-8111-111111111111';
 const rid = '22222222-2222-4222-8222-222222222222';
+const defaultGoalResult: GoalResult = {
+  status: 'completed',
+  outcomes: [{ description: '完成任务', status: 'achieved', receipt_refs: [] }],
+  clarification: null,
+  answer: '已完成',
+};
 function event(
   seq: number,
   type: ThreadEvent['type'],
@@ -33,14 +39,23 @@ function event(
 ): ThreadEvent {
   const fields =
     type === 'thread.started'
-      ? { stream_protocol_version: 'v1', ruleset_id: 'rules-v1', tzdb_version: '2026a', ...payload }
+      ? {
+          stream_protocol_version: 'v2',
+          ruleset_id: 'rules-v1',
+          tzdb_version: '2026a',
+          authorization_revision: 'delegation/1',
+          execution_lifecycle: 'request-bound',
+          ...payload,
+        }
       : type === 'approval_required'
         ? { card_id: 'card-1', presentation_hash: 'frozen-presentation', ...payload }
         : type === 'thread.completed'
-          ? { approval_id: null, ...payload }
-          : payload;
+          ? { approval_id: null, goal_result: defaultGoalResult, ...payload }
+          : type === 'thread.failed' || type === 'thread.cancelled'
+            ? { goal_result: defaultGoalResult, ...payload }
+            : payload;
   return ThreadEventSchema.parse({
-    protocol_version: 'v1',
+    protocol_version: 'v2',
     seq,
     type,
     payload: { conversation_id: cid, run_id: rid, ...fields },
@@ -233,6 +248,8 @@ describe('User pause actions', () => {
       false,
     );
     expect(userPauseCanContinue(null)).toBe(false);
+    expect(userPauseCanContinue({ ...run, can_continue: false })).toBe(false);
+    expect(userPauseCanContinue({ ...run, can_continue: true })).toBe(true);
   });
 });
 
@@ -463,7 +480,16 @@ describe('Run event consumers', () => {
     expect(
       collectRunTranscripts([event(1, 'thread.started'), event(3, 'thread.completed')]).get(rid)
         ?.goal_result,
-    ).toBeUndefined();
+    ).toEqual(defaultGoalResult);
+    expect(
+      ThreadEventSchema.safeParse({
+        protocol_version: 'v1',
+        seq: 1,
+        type: 'message.delta',
+        payload: { conversation_id: cid, run_id: rid, delta: 'retired' },
+        request_id: 'retired-v1',
+      }).success,
+    ).toBe(false);
   });
 });
 

@@ -10,7 +10,6 @@ import {
   ensureRunContextPolicy,
   readRunContextPolicy,
 } from '../../src/features/conversations/public.js';
-import { readHarnessMessages } from '../../src/features/conversations/run/messages.js';
 import { getRunView } from '../../src/agent/run/run-actions.js';
 import type { ConversationDeps } from '../../src/agent/execution/contracts.js';
 import type { HarnessServices } from '../../src/agent/execution/contracts.js';
@@ -520,29 +519,5 @@ maybe('harness frozen admission context', () => {
     await expect(
       readRunContextPolicy(database.pool, binding.ownerId, binding.runId),
     ).rejects.toMatchObject({ errorCode: 'HARNESS_PROTOCOL_ERROR' });
-  });
-
-  it('rejects duplicate, foreign-owner, missing and non-user final frozen message references', async () => {
-    const pool = database.pool,
-      binding = await legacy(),
-      other = await legacy();
-    for (const refs of [
-      [],
-      [binding.userMessageId, binding.userMessageId],
-      [other.userMessageId, binding.userMessageId],
-      [randomUUID(), binding.userMessageId],
-    ]) {
-      await expect(readHarnessMessages(pool, binding, refs)).rejects.toMatchObject({
-        errorCode: 'STATE_CONFLICT',
-      });
-    }
-    const assistant = randomUUID();
-    await pool.query(
-      `INSERT INTO messages(id,owner_id,conversation_id,role,content) VALUES($1,$2,$3,'assistant','not input')`,
-      [assistant, binding.ownerId, binding.conversationId],
-    );
-    await expect(
-      readHarnessMessages(pool, { ...binding, userMessageId: assistant }, [assistant]),
-    ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
   });
 });

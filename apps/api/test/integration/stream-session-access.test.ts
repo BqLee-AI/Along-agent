@@ -23,7 +23,7 @@ maybe('stream session access', () => {
   it('does not deliver after the original session is revoked or expired', async () => {
     const session = await seedAdmittedSession(database.pool);
     const event = ThreadEventSchema.parse({
-      protocol_version: 'v1',
+      protocol_version: 'v2',
       seq: 1,
       request_id: randomUUID(),
       type: 'message.delta',

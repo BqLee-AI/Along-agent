@@ -190,16 +190,21 @@ type ReadRunDocumentEvidence = (
   client: PoolClient,
   binding: { ownerId: string; conversationId: string; runId: string },
 ) => Promise<DocumentRunEvidence>;
+type CanConfirmDocumentRun = (
+  client: PoolClient,
+  binding: { ownerId: string; conversationId: string; runId: string },
+) => Promise<boolean>;
 
 export async function getDocumentApprovalDetail(
   pool: Pool | null,
   ownerId: string,
   approvalId: string,
   readRunDocumentEvidence: ReadRunDocumentEvidence,
+  canConfirmRun?: CanConfirmDocumentRun,
 ): Promise<DocumentApprovalDetail> {
   if (!pool) throw notReady();
   return withClient(pool, (client) =>
-    readDocumentApprovalDetail(client, ownerId, approvalId, readRunDocumentEvidence),
+    readDocumentApprovalDetail(client, ownerId, approvalId, readRunDocumentEvidence, canConfirmRun),
   );
 }
 
@@ -208,6 +213,7 @@ export async function readDocumentApprovalDetail(
   ownerId: string,
   approvalId: string,
   readRunDocumentEvidence: ReadRunDocumentEvidence,
+  canConfirmRun?: CanConfirmDocumentRun,
 ): Promise<DocumentApprovalDetail> {
   const row = await getDocumentApproval(client, ownerId, approvalId);
   // Owner-bound frozen receipts remain readable after workspace revocation;
@@ -236,6 +242,13 @@ export async function readDocumentApprovalDetail(
             : apply.state === 'completed'
               ? 'failed'
               : apply.state;
+  const canConfirm = canConfirmRun
+    ? await canConfirmRun(client, {
+        ownerId,
+        conversationId: row.conversation_id,
+        runId: row.run_id,
+      })
+    : undefined;
   return {
     ...documentReceipt(row),
     state: row.state,
@@ -246,6 +259,7 @@ export async function readDocumentApprovalDetail(
       read_invocation_id: read?.invocation_id ?? null,
       successor_approval_id: rows.find((item) => item.replaces_approval_id === row.id)?.id ?? null,
     },
+    ...(canConfirm === undefined ? {} : { can_confirm: canConfirm }),
   };
 }
 function assertApplyBinding(row: DocumentApprovalRow, binding: DocumentApplyBinding): void {

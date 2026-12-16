@@ -26,20 +26,20 @@
 
 ## 2. 批次 L1-B：升级 `event-followup` 至独立单消息 R3 冻结，下线 `harness/v6`/`v7`、`snapshot 1/2/3`、`pause/1`/`pause-memory/1`、旧 63+1 窗口与 `SSE v1`
 
-- [ ] 2.1 升级 `event-followup.ts` 至 `compact-memory/1` 并持久化独立单消息 R3 冻结：
+- [x] 2.1 升级 `event-followup.ts` 至 `compact-memory/1` 并持久化独立单消息 R3 冻结：
   - 在 `apps/api/src/features/conversations/compact/r3-context.ts` 提供专用 `freezeSingleMessageR3Context`（沿用既有 `r3_context_freezes` 表，零迁移变更）：校验原 `inputMessageId` 的 owner、conversation 与 `role = 'user'`，即使该原消息已被会话后续摘要覆盖仍允许冻结，写入 `manifest: { message_ids: [] }`、`messages: []`、`summary: null` 与 `input: { type: 'user', message_id: inputMessageId, content }`，不读取会话摘要、不纳入复查登记后的后续会话消息；
   - 在 `apps/api/src/agent/run/event-followup.ts` 接入 `freezeSingleMessageR3Context` 与 `execution_profile: 'compact-memory/1'`，使 `compact-continuation.ts` 与 `validateR3SnapshotContext` 正常校验；
   - 明确手动压缩对复查 Run（`followup` / 空历史）的资格拒绝边界（返回明确 `COMPACT_NO_CONTENT` / 不支持压缩错误且不产生副作用）。
-- [ ] 2.2 收敛运行态协议为单一 `harness/v8` + `compact-memory/1` + `snapshot v4`：
+- [x] 2.2 收敛运行态协议为单一 `harness/v8` + `compact-memory/1` + `snapshot v4`：
   - 在 `packages/contracts/src/harness.ts` 与 `packages/contracts/src/index.ts` 移除 `HARNESS_PROTOCOL_VERSION`（`v6`）、`HARNESS_R3_PROTOCOL_VERSION`（`v7`）、`HarnessStartSchema`、`HarnessSnapshotSchema`（`v2`）、`HarnessPauseSnapshotSchema`（`v3`）与 `HistoricalHarnessSnapshotSchema`（`v1/v2`），仅保留 `HARNESS_CONTEXT_PROTOCOL_VERSION`（`harness/v8`）、`HarnessR3ContextStartSchema` 与 `HarnessR3SnapshotSchema`（`version: 4`）；复用既有有效上下文解析（`const current = full ?? start.snapshot?.context`），仅当有效输入 `current?.input.type === 'compact_control'`、工具集合为空且无普通委托资格时允许 `trusted_context: null`（覆盖首次启动、压缩预览 `r3_context: null` 与摘要后继三阶段）；
   - 在 `apps/api/src/agent/{runtime,run,execution,compact}/` 与 `apps/api/src/features/conversations/run/` 中移除 `pause/1`、`pause-memory/1`、`snapshot 1/2/3` 解码、旧 63+1 `readHarnessMessages` 路径及多协议条件分支；对已退役旧协议的历史 Run 恢复/继续统一返回类型化 `409 STATE_CONFLICT`，不静默扩权或产生 500；
   - 保留升级维护显式停止路径（`apps/api/src/agent/run/maintenance/release-stop.ts` → `cancelConversationRun`）：对已退役旧协议的等待中历史 Run 执行显式停止时，原子更新 Run 为 `cancelled`、清理等待引用并写入内部停机检查点（不伪造 `v2` 委托 `goal_result`、不改写既有历史 checkpoint、不解除 `legacy_history_bots` 只读保护）；
   - 保留 `writeSnapshot`/`pausePoint` 的 `v4` schema 校验、`pauseProbe` 的 `auto_compact` 严格校验（仅允许省略或显式 `true`，非法值如 `false` 无副作用拒绝）与 1 MiB / 256 消息容量限制。
-- [ ] 2.3 收敛 SSE 为单一 `SSE v2` 并闭合历史查询边界：
+- [x] 2.3 收敛 SSE 为单一 `SSE v2` 并闭合历史查询边界：
   - 在 `packages/stream-protocol/src/thread-events.ts` 移除 `THREAD_PROTOCOL_VERSION`（`v1`）与 `LegacyThreadEventSchema`，统一 `ThreadEventSchema` 为 `v2`（保持七词封闭集不变）；
   - 在 `apps/api/src/features/conversations/run/checkpoints.ts` 的 `listRunEvents` 与 `listConversationEvents` 查询中，在排序与分页限制之前按列条件 `AND c.stream_protocol_version = 'v2'` 过滤（保留现有 owner、Run、attempt 与私有披露条件），确保纯 `v2` 历史完整读回、纯 `v1` 历史返回空 `v2` 列表、同会话 `v1/v2` 混合分页连续稳定读取现役 `v2` 事件（不漏帧、不循环、不返回 500、不改写原行）；
   - 移除 `apps/api/src/features/conversations/run/run-state.ts`、`apps/api/src/agent/runtime/execute.ts` 与 `apps/web/src/features/conversations/{model/conversation-run,viewmodel/use-conversation-task}.ts` 中的 `SSE v1` 序列化与解码双轨。
-- [ ] 2.4 删除纯测 `harness/v6`/`v7`、`snapshot 1/2/3`、`pause/1`/`pause-memory/1` 与 `SSE v1` 的旧测试；补充验收测试覆盖：
+- [x] 2.4 删除纯测 `harness/v6`/`v7`、`snapshot 1/2/3`、`pause/1`/`pause-memory/1` 与 `SSE v1` 的旧测试；补充验收测试覆盖：
   - 退役旧协议历史等待点恢复返回 `409 STATE_CONFLICT`，但经 `stopReleaseWaiting` / 取消接口可显式停止并零伪造 `v2` 事实；
   - 纯 `v2` 历史完整读回、纯 `v1` 历史返回空列表，以及同会话 `v1/v2` 混合分页连续正确读取现役事件且不返回 500；
   - `event-followup` 升级 `compact-memory/1` 后覆盖原消息已被摘要覆盖、复查登记后存在后续消息、暂停恢复与手动压缩请求拒绝四个场景。

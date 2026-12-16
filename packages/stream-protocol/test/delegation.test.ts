@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import {
-  DelegationThreadEventSchema,
-  LegacyThreadEventSchema,
-  ThreadEventSchema,
-} from '../src/index.js';
+import { DelegationThreadEventSchema, ThreadEventSchema } from '../src/index.js';
 
 const conversationId = '11111111-1111-4111-8111-111111111111';
 const runId = '22222222-2222-4222-8222-222222222222';
@@ -66,7 +62,7 @@ describe('explicit delegation stream decoding', () => {
     const wire: unknown = JSON.parse(JSON.stringify(input));
     expect<unknown>(DelegationThreadEventSchema.parse(wire)).toEqual(input);
     expect<unknown>(ThreadEventSchema.parse(wire)).toEqual(input);
-    expect(LegacyThreadEventSchema.safeParse(wire).success).toBe(false);
+    expect(ThreadEventSchema.safeParse({ ...input, protocol_version: 'v1' }).success).toBe(false);
   });
 
   it('requires the trusted start revision and an explicit known lifecycle', () => {
@@ -88,16 +84,12 @@ describe('explicit delegation stream decoding', () => {
     }
   });
 
-  it('preserves the server-owned lifecycle in v2 without accepting it in v1', () => {
+  it('preserves the server-owned lifecycle in v2 and rejects retired v1 events', () => {
     const input = {
       ...started,
       payload: { ...started.payload, execution_lifecycle: 'server-owned' },
     };
     expect<unknown>(ThreadEventSchema.parse(input)).toEqual(input);
-    expect(LegacyThreadEventSchema.safeParse(input).success).toBe(false);
-  });
-
-  it('keeps old-v1 decoding strict for new start fields, new terminal results and new versions', () => {
     const legacyStart = {
       protocol_version: 'v1',
       seq: 1,
@@ -110,26 +102,10 @@ describe('explicit delegation stream decoding', () => {
         tzdb_version: 'fixture-v1',
       },
     };
-    expect<unknown>(LegacyThreadEventSchema.parse(legacyStart)).toEqual(legacyStart);
-    expect<unknown>(ThreadEventSchema.parse(legacyStart)).toEqual(legacyStart);
-    expect(
-      LegacyThreadEventSchema.safeParse({ ...legacyStart, protocol_version: 'v2' }).success,
-    ).toBe(false);
+    expect(ThreadEventSchema.safeParse(legacyStart).success).toBe(false);
     expect(ThreadEventSchema.safeParse({ ...legacyStart, protocol_version: 'v2' }).success).toBe(
       false,
     );
-    for (const patch of [
-      { authorization_revision: 'delegation/1' },
-      { execution_lifecycle: 'request-bound' },
-      { execution_lifecycle: 'server-owned' },
-    ]) {
-      expect(
-        ThreadEventSchema.safeParse({
-          ...legacyStart,
-          payload: { ...legacyStart.payload, ...patch },
-        }).success,
-      ).toBe(false);
-    }
     for (const terminal of terminals) {
       expect(ThreadEventSchema.safeParse({ ...terminal, protocol_version: 'v1' }).success).toBe(
         false,

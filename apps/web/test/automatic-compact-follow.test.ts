@@ -174,7 +174,7 @@ async function fixture(
         return new Response('');
       }
       const event = {
-        protocol_version: 'v1',
+        protocol_version: 'v2',
         seq: 1,
         type: 'message.delta',
         request_id: 'test',
@@ -536,12 +536,25 @@ describe('WeChat receipt polling', () => {
               {
                 type: 'thread.started',
                 payload: {
-                  stream_protocol_version: 'v1',
+                  stream_protocol_version: 'v2',
                   ruleset_id: 'rules-v1',
                   tzdb_version: '2026a',
+                  authorization_revision: 'delegation/1',
+                  execution_lifecycle: 'server-owned',
                 },
               },
-              { type: 'thread.completed', payload: { approval_id: null } },
+              {
+                type: 'thread.completed',
+                payload: {
+                  approval_id: null,
+                  goal_result: {
+                    status: 'completed',
+                    outcomes: [{ description: '完成回复', status: 'achieved', receipt_refs: [] }],
+                    clarification: null,
+                    answer: '已完成',
+                  },
+                },
+              },
             ];
             const body = events
               .map(
@@ -549,7 +562,7 @@ describe('WeChat receipt polling', () => {
                   `data: ${JSON.stringify({
                     type,
                     request_id: 'test',
-                    protocol_version: 'v1',
+                    protocol_version: 'v2',
                     seq: index + 1,
                     payload: { conversation_id: cid, run_id: other, ...payload },
                   })}\n\n`,

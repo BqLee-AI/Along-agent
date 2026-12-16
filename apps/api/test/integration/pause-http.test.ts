@@ -7,18 +7,14 @@ import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import {
-  HARNESS_CONTEXT_PROTOCOL_VERSION,
-  HARNESS_PROTOCOL_VERSION,
-  HARNESS_R3_PROTOCOL_VERSION,
-  type HarnessObservation,
-} from '@along/contracts';
+import { HARNESS_CONTEXT_PROTOCOL_VERSION, type HarnessObservation } from '@along/contracts';
 import { z } from 'zod';
 import { handleRequest } from '../helpers/http-app.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { createLocalFixtureModelTransport } from '../helpers/local-fixture-model.js';
 import { createHarnessSession } from '../../src/agent/runtime/session.js';
 import { continueConversationPause } from '../../src/agent/run/pause.js';
+import { getRunView } from '../../src/agent/run/run-actions.js';
 import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import {
@@ -507,9 +503,6 @@ maybe('user pause and continue over HTTP', () => {
       const historicalContext = { ...context };
       delete historicalContext.executionProfile;
       delete historicalContext.r3Context;
-      historicalContext.messageRefs = [context.userMessageId];
-      if (profile === 'pause/1' || profile === 'pause-memory/1')
-        historicalContext.executionProfile = profile;
       context = {
         ...historicalContext,
         runId,
@@ -540,56 +533,70 @@ maybe('user pause and continue over HTTP', () => {
     return { actor, started: { ...started, runId }, context, post };
   }
 
-  it('continues a frozen pause/1 Run without granting memory tools', async () => {
-    const f = await fresh('pause/1');
-    const session = await createHarnessSession(
-      deps(),
-      f.context,
-      async () => true,
-      new AbortController().signal,
-    );
-    try {
-      expect(session.start.protocol).toBe(HARNESS_R3_PROTOCOL_VERSION);
-      expect(session.start.tools.map((tool) => tool.name)).not.toContain('remember_memory');
-      expect(session.start.tools.map((tool) => tool.name)).not.toContain('recall_memories');
-      const response = await f.post('pause', { reason: 'user', purpose: 'none' });
-      expect(response.status).toBe(200);
-      const { pause_id } = z
-        .object({ data: z.object({ pause_id: z.string().uuid() }) })
-        .parse(await response.json()).data;
-      expect(
-        await session.operations.pausePoint({
-          context: {
-            version: 3,
-            message_refs: [f.context.userMessageId],
-            tool_refs: [],
-            next_call_no: 1,
-            usage: { iterations: 0, tokens: 0 },
-            waiting: null,
-            native_state: {
-              protected_messages: [],
-              units: [],
-              hard_denied: '',
-              closing_goal: false,
-              pending_model: null,
-            },
-          },
-        }),
-      ).toEqual({ paused: true });
-      const resumed = await continueConversationPause(
+  it('rejects pause and continue on retired pause/1 and pause-memory/1 Runs with 409 while keeping 404 for foreign owners', async () => {
+    const foreign = await seedAdmittedSession(database.pool);
+    for (const profile of ['pause/1', 'pause-memory/1'] as const) {
+      const f = await fresh(profile);
+      expect((await f.post('pause', { reason: 'user', purpose: 'none' })).status).toBe(409);
+      const pauseId = randomUUID();
+      await database.pool.query(`UPDATE agent_runs SET status='paused' WHERE id=$1`, [
+        f.started.runId,
+      ]);
+      await database.pool.query(
+        `INSERT INTO harness_pauses(id,owner_id,conversation_id,run_id,attempt_id,idempotency_key,
+           reason,purpose,resume_source,state,snapshot)
+         VALUES($1,$2,$3,$4,$5,$6,'user','none','user','paused','{}'::jsonb)`,
+        [
+          pauseId,
+          f.actor.userId,
+          f.started.conversationId,
+          f.started.runId,
+          f.context.attemptId,
+          randomUUID(),
+        ],
+      );
+      const view = await getRunView(
         deps(),
         f.actor.userId,
         f.started.conversationId,
         f.started.runId,
-        randomUUID(),
-        { pause_id },
-        randomUUID(),
       );
-      expect(resumed.context?.executionProfile).toBe('pause/1');
-      expect(resumed.context?.allowlist).not.toContain('remember_memory');
-      expect(resumed.context?.allowlist).not.toContain('recall_memories');
-    } finally {
-      await session.close();
+      expect(view).toMatchObject({
+        status: 'paused',
+        can_pause: false,
+        can_continue: false,
+        can_resume: false,
+        pause: { pause_id: pauseId, reason: 'user', purpose: 'none', status: 'paused' },
+      });
+      await expect(
+        continueConversationPause(
+          deps(),
+          f.actor.userId,
+          f.started.conversationId,
+          f.started.runId,
+          randomUUID(),
+          { pause_id: pauseId },
+          randomUUID(),
+        ),
+      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT', code: 400010 });
+      await expect(
+        continueConversationPause(
+          deps(),
+          foreign.userId,
+          f.started.conversationId,
+          f.started.runId,
+          randomUUID(),
+          { pause_id: pauseId },
+          randomUUID(),
+        ),
+      ).rejects.toMatchObject({ errorCode: 'NOT_FOUND', code: 404 });
+      expect(
+        (
+          await database.pool.query('SELECT count(*)::int n FROM run_attempts WHERE run_id=$1', [
+            f.started.runId,
+          ])
+        ).rows[0]?.n,
+      ).toBe(1);
     }
   }, 30000);
 
@@ -815,52 +822,19 @@ maybe('user pause and continue over HTTP', () => {
 
   it('rejects pause for a pre-profile v6 run without mutating pause state', async () => {
     const f = await fresh('v6');
-    const legacyContext = f.context;
-    const session = await createHarnessSession(
-      deps(),
-      legacyContext,
-      async () => true,
-      new AbortController().signal,
-    );
-    try {
-      expect(session.start.protocol).toBe(HARNESS_PROTOCOL_VERSION);
-      expect((await f.post('pause', { reason: 'user', purpose: 'none' })).status).toBe(409);
-      await expect(session.operations.pauseProbe({})).rejects.toMatchObject({
-        errorCode: 'STATE_CONFLICT',
-        message: 'pause protocol not enabled for Run',
-      });
-      await expect(
-        session.operations.pausePoint({
-          context: {
-            version: 3,
-            message_refs: [legacyContext.userMessageId],
-            tool_refs: [],
-            next_call_no: 1,
-            usage: { iterations: 0, tokens: 0 },
-            waiting: null,
-            native_state: {
-              protected_messages: [],
-              units: [],
-              hard_denied: '',
-              closing_goal: false,
-              pending_model: null,
-            },
-          },
-        }),
-      ).rejects.toMatchObject({
-        errorCode: 'STATE_CONFLICT',
-        message: 'pause protocol not enabled for Run',
-      });
-      expect(
-        (
-          await database.pool.query('SELECT count(*)::int n FROM harness_pauses WHERE run_id=$1', [
-            f.started.runId,
-          ])
-        ).rows[0]?.n,
-      ).toBe(0);
-    } finally {
-      await session.close();
-    }
+    expect((await f.post('pause', { reason: 'user', purpose: 'none' })).status).toBe(409);
+    await expect(
+      createHarnessSession(deps(), f.context, async () => true, new AbortController().signal),
+    ).rejects.toMatchObject({
+      errorCode: 'STATE_CONFLICT',
+    });
+    expect(
+      (
+        await database.pool.query('SELECT count(*)::int n FROM harness_pauses WHERE run_id=$1', [
+          f.started.runId,
+        ])
+      ).rows[0]?.n,
+    ).toBe(0);
   }, 30000);
 
   it('does not confirm a pause after an in-flight nontransactional effect becomes unknown', async () => {
@@ -974,8 +948,8 @@ maybe('user pause and continue over HTTP', () => {
     }
   }, 30000);
 
-  it('rejects invalid pause_point/writeSnapshot inputs and v7 auto_compact probes without mutating state', async () => {
-    const f = await fresh('pause-memory/1');
+  it('rejects invalid pause_point/writeSnapshot inputs and invalid auto_compact probes without mutating state', async () => {
+    const f = await fresh('compact-memory/1');
     const session = await createHarnessSession(
       deps(),
       f.context,
@@ -983,12 +957,14 @@ maybe('user pause and continue over HTTP', () => {
       new AbortController().signal,
     );
     try {
-      expect(session.start.protocol).toBe(HARNESS_R3_PROTOCOL_VERSION);
-      await expect(session.operations.pauseProbe({ auto_compact: true })).rejects.toMatchObject({
-        errorCode: 'STATE_CONFLICT',
-        message: 'automatic compact proposal requires harness/v8',
+      expect(session.start.protocol).toBe(HARNESS_CONTEXT_PROTOCOL_VERSION);
+      await expect(
+        session.operations.pauseProbe({ auto_compact: false as unknown as true }),
+      ).rejects.toMatchObject({
+        errorCode: 'VALIDATION_ERROR',
+        message: 'pause probe auto_compact must be true when set',
       });
-      // Rejected auto_compact probe on v7 must not grant a safe-point permit.
+      // Rejected auto_compact probe must not grant a safe-point permit.
       await expect(
         session.operations.reserveTool({
           call_key: 'harness/1',
@@ -997,23 +973,15 @@ maybe('user pause and continue over HTTP', () => {
         }),
       ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
 
-      const v4Snapshot = {
-        version: 4 as const,
-        original_manifest: { message_ids: [] },
-        original_summary: null,
-        context: {
-          manifest: { message_ids: [] },
-          summary: null,
-          messages: [],
-          input: { type: 'user' as const, message_id: f.context.userMessageId, content: 'x' },
-        },
+      const v3Snapshot = {
+        version: 3,
+        message_refs: [f.context.userMessageId],
         tool_refs: [],
         next_call_no: 1,
         usage: { iterations: 0, tokens: 0 },
         waiting: null,
         native_state: {
           protected_messages: [],
-          history_index: 0,
           units: [],
           hard_denied: '',
           closing_goal: false,
@@ -1021,7 +989,7 @@ maybe('user pause and continue over HTTP', () => {
         },
       };
 
-      // Reject schema-invalid and protocol-mismatched writeSnapshot calls without inserting checkpoints.
+      // Reject retired v1/v2/v3 snapshots on writeSnapshot without inserting checkpoints.
       await expect(
         session.operations.writeSnapshot({
           version: 1,
@@ -1042,10 +1010,11 @@ maybe('user pause and continue over HTTP', () => {
           waiting: { invocation_id: randomUUID(), approval_id: randomUUID(), kind: 'document' },
         } as unknown as Parameters<typeof session.operations.writeSnapshot>[0]),
       ).rejects.toBeInstanceOf(z.ZodError);
-      await expect(session.operations.writeSnapshot(v4Snapshot)).rejects.toMatchObject({
-        errorCode: 'STATE_CONFLICT',
-        message: 'snapshot version does not match protocol',
-      });
+      await expect(
+        session.operations.writeSnapshot(
+          v3Snapshot as unknown as Parameters<typeof session.operations.writeSnapshot>[0],
+        ),
+      ).rejects.toBeInstanceOf(z.ZodError);
       expect(
         (
           await database.pool.query(
@@ -1059,7 +1028,7 @@ maybe('user pause and continue over HTTP', () => {
       expect(requested.status).toBe(200);
       const { pause_id } = ((await requested.json()) as { data: { pause_id: string } }).data;
 
-      // Reject v2 approval snapshot on pausePoint via decodePauseSnapshot schema validation.
+      // Reject retired v2/v3 snapshots on pausePoint via decodePauseSnapshot schema validation.
       await expect(
         session.operations.pausePoint({
           context: {
@@ -1073,11 +1042,13 @@ maybe('user pause and continue over HTTP', () => {
         }),
       ).rejects.toBeInstanceOf(z.ZodError);
 
-      // Reject v4 R3 snapshot on a v7 session specifically via assertSnapshotVersion.
-      await expect(session.operations.pausePoint({ context: v4Snapshot })).rejects.toMatchObject({
-        errorCode: 'STATE_CONFLICT',
-        message: 'snapshot version does not match protocol',
-      });
+      await expect(
+        session.operations.pausePoint({
+          context: v3Snapshot as unknown as Parameters<
+            typeof session.operations.pausePoint
+          >[0]['context'],
+        }),
+      ).rejects.toBeInstanceOf(z.ZodError);
 
       expect(
         (await database.pool.query('SELECT state FROM harness_pauses WHERE id=$1', [pause_id]))
