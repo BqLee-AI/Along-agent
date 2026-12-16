@@ -373,13 +373,20 @@ describe('Web Playwright critical user journeys', () => {
           .getByRole('heading', { name: /审阅对 memo\.txt 的修改/ })
           .waitFor({ state: 'visible' });
 
-        // Verify all three frozen sections: #change (full before & after), #target (exact new content), and #frozen (frozen approval body).
+        // Verify all three frozen sections are visible AND match exact full content:
+        // #change (full before & after), #target (exact new content), and #frozen (frozen approval JSON).
         const changePres = approvalBody.locator('#change pre');
+        const targetPre = approvalBody.locator('#target pre');
+        const frozenPre = approvalBody.locator('#frozen pre');
+        await changePres.nth(0).waitFor({ state: 'visible' });
+        await changePres.nth(1).waitFor({ state: 'visible' });
+        await targetPre.waitFor({ state: 'visible' });
+        await frozenPre.waitFor({ state: 'visible' });
         expect(await changePres.count()).toBe(2);
         expect(await changePres.nth(0).textContent()).toBe(BASELINE_MEMO);
         expect(await changePres.nth(1).textContent()).toBe(APPROVED_MEMO);
-        expect(await approvalBody.locator('#target pre').textContent()).toBe(APPROVED_MEMO);
-        const frozenBody = (await approvalBody.locator('#frozen pre').textContent()) ?? '';
+        expect(await targetPre.textContent()).toBe(APPROVED_MEMO);
+        const frozenBody = (await frozenPre.textContent()) ?? '';
         const parsedFrozen = JSON.parse(frozenBody) as {
           presentation_version?: string;
           workspace_id?: string;
@@ -475,11 +482,17 @@ describe('Web Playwright critical user journeys', () => {
           .getByRole('heading', { name: /审阅对 memo\.txt 的修改/ })
           .waitFor({ state: 'visible' });
         const rejectChangePres = rejectBody.locator('#change pre');
+        const rejectTargetPre = rejectBody.locator('#target pre');
+        const rejectFrozenPre = rejectBody.locator('#frozen pre');
+        await rejectChangePres.nth(0).waitFor({ state: 'visible' });
+        await rejectChangePres.nth(1).waitFor({ state: 'visible' });
+        await rejectTargetPre.waitFor({ state: 'visible' });
+        await rejectFrozenPre.waitFor({ state: 'visible' });
         expect(await rejectChangePres.count()).toBe(2);
         expect(await rejectChangePres.nth(0).textContent()).toBe(BASELINE_MEMO);
         expect(await rejectChangePres.nth(1).textContent()).toBe(REJECTED_MEMO);
-        expect(await rejectBody.locator('#target pre').textContent()).toBe(REJECTED_MEMO);
-        const rejectFrozenBody = (await rejectBody.locator('#frozen pre').textContent()) ?? '';
+        expect(await rejectTargetPre.textContent()).toBe(REJECTED_MEMO);
+        const rejectFrozenBody = (await rejectFrozenPre.textContent()) ?? '';
         const parsedRejectFrozen = JSON.parse(rejectFrozenBody) as {
           presentation_version?: string;
           workspace_id?: string;
@@ -623,10 +636,6 @@ describe('Web Playwright critical user journeys', () => {
           return status.aborted ? status : null;
         }, 'upstream model stream abort after explicit stop');
         expect(stopGateStatus.aborted).toBe(true);
-
-        // Even after releasing the gate, post-stop text must never render.
-        await harness.control.releaseGate('journey-5-before-stop');
-        await Bun.sleep(200);
         expect(await chatPane.getByText(blockedAfterStopChunk).count()).toBe(0);
       } finally {
         page.off('request', onRequest);

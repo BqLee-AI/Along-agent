@@ -6,7 +6,11 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isSourceFirstReceiptValid, planLaneSteps } from '../ci/checks.mjs';
 import { REQUIRED_WEB_E2E_JOURNEYS, verifyWebE2eJunit } from '../ci/verify-web-e2e-report.mjs';
-import { createIdempotentShutdown } from '../ci/web-e2e-host.js';
+import {
+  createIdempotentShutdown,
+  createLifecycleCoordinator,
+  StartupAbortedError,
+} from '../ci/web-e2e-host.js';
 import {
   computeMigrationPrefixKey,
   ensureAndCloneFromPrefix,
@@ -747,5 +751,59 @@ describe('Playwright E2E and Bun unit discovery isolation', () => {
     expect((firstError as Error).message).toBe('failing-api-stop: api stop timed out');
     expect(secondError).toBe(firstError);
     expect(order).toEqual(['web-start', 'web-done', 'api-fail', 'db-cleaned']);
+  });
+
+  it('waits for an in-flight startup init handle before cleanup and blocks subsequent startup steps', async () => {
+    const events: string[] = [];
+    const dbInitGate = Promise.withResolvers<void>();
+    let dbHandle: { close: () => Promise<void> } | undefined;
+
+    const lifecycle = createLifecycleCoordinator([
+      {
+        name: 'close-db',
+        run: async () => {
+          if (dbHandle) await dbHandle.close();
+          else events.push('db-handle-missing');
+        },
+      },
+    ]);
+
+    const initRun = lifecycle.runInitStep(async () => {
+      events.push('db-creating');
+      await dbInitGate.promise;
+      dbHandle = {
+        close: async () => {
+          events.push('db-dropped');
+        },
+      };
+      events.push('db-assigned');
+    });
+
+    // Trigger shutdown while createIntegrationDatabase-equivalent init is still running.
+    let shutdownDone = false;
+    const shutdownRun = lifecycle.shutdown().then(() => {
+      shutdownDone = true;
+    });
+    await Bun.sleep(20);
+    expect(shutdownDone).toBe(false);
+    expect(events).toEqual(['db-creating']);
+
+    dbInitGate.resolve();
+    const initError = await initRun.then(
+      () => null,
+      (error: unknown) => error,
+    );
+    await shutdownRun;
+    expect(initError).toBeInstanceOf(StartupAbortedError);
+    expect(events).toEqual(['db-creating', 'db-assigned', 'db-dropped']);
+
+    // Subsequent startup steps must abort immediately without creating new resources.
+    let nextStepRan = false;
+    await expect(
+      lifecycle.runInitStep(async () => {
+        nextStepRan = true;
+      }),
+    ).rejects.toThrow(StartupAbortedError);
+    expect(nextStepRan).toBe(false);
   });
 });

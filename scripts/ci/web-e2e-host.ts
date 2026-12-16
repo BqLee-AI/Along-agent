@@ -37,15 +37,49 @@ export type ShutdownStep = {
   run: () => Promise<void>;
 };
 
+export class StartupAbortedError extends Error {
+  constructor() {
+    super('Host startup aborted by shutdown signal');
+    this.name = 'StartupAbortedError';
+  }
+}
+
 /**
- * Coordinates overlapping shutdown triggers (stdin EOF, SIGINT, SIGTERM) behind a single
- * shared Promise so secondary signals never exit early while cleanup is still running.
- * Every step runs even if an earlier step throws; failures are preserved to the caller.
+ * Coordinates startup resource acquisition with overlapping shutdown triggers
+ * (stdin EOF, SIGINT, SIGTERM) behind a single shared cleanup Promise:
+ * - If shutdown arrives while an async init step (e.g. createIntegrationDatabase) is in flight,
+ *   shutdown waits for that step to finish assigning its handle before running cleanup steps.
+ * - No subsequent startup step begins after shutdown is requested.
+ * - Every cleanup step runs even if an earlier step throws; failures are preserved.
  */
-export function createIdempotentShutdown(steps: readonly ShutdownStep[]): () => Promise<void> {
-  let shared: Promise<void> | undefined;
-  return () => {
-    shared ??= (async () => {
+export function createLifecycleCoordinator(steps: readonly ShutdownStep[]): {
+  runInitStep<T>(task: () => Promise<T>): Promise<T>;
+  isShutdownRequested(): boolean;
+  shutdown(): Promise<void>;
+} {
+  let shutdownRequested = false;
+  let inFlightInit: Promise<unknown> | null = null;
+  let sharedCleanup: Promise<void> | undefined;
+
+  async function runInitStep<T>(task: () => Promise<T>): Promise<T> {
+    if (shutdownRequested) throw new StartupAbortedError();
+    const pending = task();
+    inFlightInit = pending;
+    try {
+      const value = await pending;
+      if (shutdownRequested) throw new StartupAbortedError();
+      return value;
+    } finally {
+      if (inFlightInit === pending) inFlightInit = null;
+    }
+  }
+
+  function shutdown(): Promise<void> {
+    shutdownRequested = true;
+    sharedCleanup ??= (async () => {
+      if (inFlightInit) {
+        await inFlightInit.catch(() => undefined);
+      }
       const errors: unknown[] = [];
       for (const step of steps) {
         try {
@@ -63,8 +97,18 @@ export function createIdempotentShutdown(steps: readonly ShutdownStep[]): () => 
         throw new AggregateError(errors, `Host shutdown failed in ${errors.length} step(s)`);
       }
     })();
-    return shared;
+    return sharedCleanup;
+  }
+
+  return {
+    runInitStep,
+    isShutdownRequested: () => shutdownRequested,
+    shutdown,
   };
+}
+
+export function createIdempotentShutdown(steps: readonly ShutdownStep[]): () => Promise<void> {
+  return createLifecycleCoordinator(steps).shutdown;
 }
 
 type ScriptedToolCall = {
@@ -146,10 +190,16 @@ async function reserveEphemeralPort(): Promise<number> {
   return port;
 }
 
-async function waitForHttpOk(url: string, label: string, timeoutMs = 45_000): Promise<void> {
+async function waitForHttpOk(
+  url: string,
+  label: string,
+  timeoutMs = 45_000,
+  isAborted?: () => boolean,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let lastError = 'no response';
   while (Date.now() < deadline) {
+    if (isAborted?.()) throw new StartupAbortedError();
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(2_000) });
       if (response.ok) return;
@@ -157,6 +207,7 @@ async function waitForHttpOk(url: string, label: string, timeoutMs = 45_000): Pr
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error);
     }
+    if (isAborted?.()) throw new StartupAbortedError();
     await Bun.sleep(200);
   }
   throw new Error(`${label} did not become ready at ${url}: ${lastError}`);
@@ -236,7 +287,7 @@ async function main(): Promise<void> {
 
   // Terminate child processes in parallel within <=3s so the parent harness's 12s wait
   // always covers child shutdown, server teardown, workspace removal, and PG schema drop.
-  const cleanup = createIdempotentShutdown([
+  const lifecycle = createLifecycleCoordinator([
     {
       name: 'release-model-gates',
       run: async () => {
@@ -294,10 +345,11 @@ async function main(): Promise<void> {
       },
     },
   ]);
+  let startupReady = false;
 
   const exitWithCleanup = () => {
-    void cleanup().then(
-      () => process.exit(0),
+    void lifecycle.shutdown().then(
+      () => process.exit(startupReady ? 0 : 1),
       (error) => {
         console.error('[web-e2e-host] cleanup failed:', error);
         process.exit(1);
@@ -317,47 +369,58 @@ async function main(): Promise<void> {
     process.env.BETTER_AUTH_SECRET = authSecret;
     process.env.MODEL_PROVIDER_ENCRYPTION_KEY = encryptionKey;
 
-    database = await createIntegrationDatabase();
-    const accountService = createAccountService(database.pool, {
-      historicalOwners: async () => [],
-      secret: authSecret,
+    // Assign `database` inside runInitStep so if shutdown arrives mid-init and runInitStep
+    // throws StartupAbortedError, the shutdown step still sees the handle and drops the DB.
+    const activeDatabase = await lifecycle.runInitStep(async () => {
+      const created = await createIntegrationDatabase();
+      database = created;
+      return created;
     });
-    await accountService.initialize({
-      login_name: E2E_LOGIN_NAME,
-      password: E2E_PASSWORD,
-      display_name: E2E_DISPLAY_NAME,
+    const ownerId = await lifecycle.runInitStep(async () => {
+      const accountService = createAccountService(activeDatabase.pool, {
+        historicalOwners: async () => [],
+        secret: authSecret,
+      });
+      await accountService.initialize({
+        login_name: E2E_LOGIN_NAME,
+        password: E2E_PASSWORD,
+        display_name: E2E_DISPLAY_NAME,
+      });
+      const userRow = await activeDatabase.pool.query<{ id: string }>(
+        'SELECT id FROM users ORDER BY created_at ASC LIMIT 1',
+      );
+      const id = userRow.rows[0]?.id;
+      if (!id) throw new Error('E2E admin user was not created');
+      await admitTestUser(activeDatabase.pool, id);
+      const timeContext = loadTimeContext('fixture-v1');
+      await withTransaction(activeDatabase.pool, (client) =>
+        setUserTimezoneWithinTransaction(client, id, 'Asia/Shanghai', timeContext),
+      );
+      return id;
     });
 
-    const userRow = await database.pool.query<{ id: string }>(
-      'SELECT id FROM users ORDER BY created_at ASC LIMIT 1',
-    );
-    const ownerId = userRow.rows[0]?.id;
-    if (!ownerId) throw new Error('E2E admin user was not created');
-    await admitTestUser(database.pool, ownerId);
-    const timeContext = loadTimeContext('fixture-v1');
-    await withTransaction(database.pool, (client) =>
-      setUserTimezoneWithinTransaction(client, ownerId, 'Asia/Shanghai', timeContext),
-    );
-
-    workspaceDir = await mkdtemp(join(tmpdir(), 'along-web-e2e-workspace-'));
-    const docsRoot = join(workspaceDir, 'docs');
-    await mkdir(docsRoot, { recursive: true });
-    await writeFile(join(docsRoot, 'memo.txt'), DEFAULT_MEMO_CONTENT, 'utf8');
-    const registryFile = join(workspaceDir, 'workspaces.json');
-    await writeFile(
-      registryFile,
-      JSON.stringify([
-        {
-          workspace_id: E2E_WORKSPACE_ID,
-          label: 'E2E 受管资料',
-          owner_id: ownerId,
-          root: docsRoot,
-          readable_paths: ['memo.txt'],
-          writable_paths: ['memo.txt'],
-        },
-      ]),
-      'utf8',
-    );
+    const { docsRoot, registryFile } = await lifecycle.runInitStep(async () => {
+      workspaceDir = await mkdtemp(join(tmpdir(), 'along-web-e2e-workspace-'));
+      const rootDir = join(workspaceDir, 'docs');
+      await mkdir(rootDir, { recursive: true });
+      await writeFile(join(rootDir, 'memo.txt'), DEFAULT_MEMO_CONTENT, 'utf8');
+      const regFile = join(workspaceDir, 'workspaces.json');
+      await writeFile(
+        regFile,
+        JSON.stringify([
+          {
+            workspace_id: E2E_WORKSPACE_ID,
+            label: 'E2E 受管资料',
+            owner_id: ownerId,
+            root: rootDir,
+            readable_paths: ['memo.txt'],
+            writable_paths: ['memo.txt'],
+          },
+        ]),
+        'utf8',
+      );
+      return { docsRoot: rootDir, registryFile: regFile };
+    });
 
     // Local OpenAI-compatible SSE server controlled by Playwright journeys.
     modelServer = createServer(async (request, response) => {
@@ -525,16 +588,16 @@ async function main(): Promise<void> {
       }
     });
 
-    const { origin: modelOrigin } = await listenLoopback(modelServer);
+    const { origin: modelOrigin } = await lifecycle.runInitStep(() => listenLoopback(modelServer!));
     process.env.MODEL_PROVIDER_ALLOWED_LOCAL_ORIGINS = modelOrigin;
 
-    const provider = await createProvider(database.pool, ownerId, 'E2E Controlled Provider');
-    await updateProvider(database.pool, ownerId, provider.id, {
+    const provider = await createProvider(activeDatabase.pool, ownerId, 'E2E Controlled Provider');
+    await updateProvider(activeDatabase.pool, ownerId, provider.id, {
       base_url: `${modelOrigin}/v1`,
       credential: { action: 'replace', api_key: 'e2e-fixture-key' },
     });
-    await addModel(database.pool, ownerId, provider.id, E2E_MODEL_ID);
-    await setDefault(database.pool, ownerId, {
+    await addModel(activeDatabase.pool, ownerId, provider.id, E2E_MODEL_ID);
+    await setDefault(activeDatabase.pool, ownerId, {
       provider_id: provider.id,
       model_id: E2E_MODEL_ID,
     });
@@ -547,26 +610,28 @@ async function main(): Promise<void> {
       ? join(REPO_ROOT, 'apps/api/dist/main.js')
       : join(REPO_ROOT, 'apps/api/src/main.ts');
 
-    apiProc = Bun.spawn([process.execPath, '--no-env-file', apiEntry], {
-      cwd: REPO_ROOT,
-      env: {
-        ...process.env,
-        ROLE: 'all',
-        PORT: String(apiPort),
-        HOST: '127.0.0.1',
-        APP_ORIGIN: webUrl,
-        DATABASE_URL: database.connectionString,
-        TZDB_VERSION: 'fixture-v1',
-        BETTER_AUTH_SECRET: authSecret,
-        MODEL_PROVIDER_ALLOWED_LOCAL_ORIGINS: modelOrigin,
-        MODEL_PROVIDER_ENCRYPTION_KEY: encryptionKey,
-        WORKSPACE_REGISTRY_FILE: registryFile,
-        HARNESS_COMPLETION_CAP: '1024',
-      },
-      stdout: 'ignore',
-      stderr: 'inherit',
+    await lifecycle.runInitStep(async () => {
+      apiProc = Bun.spawn([process.execPath, '--no-env-file', apiEntry], {
+        cwd: REPO_ROOT,
+        env: {
+          ...process.env,
+          ROLE: 'all',
+          PORT: String(apiPort),
+          HOST: '127.0.0.1',
+          APP_ORIGIN: webUrl,
+          DATABASE_URL: activeDatabase.connectionString,
+          TZDB_VERSION: 'fixture-v1',
+          BETTER_AUTH_SECRET: authSecret,
+          MODEL_PROVIDER_ALLOWED_LOCAL_ORIGINS: modelOrigin,
+          MODEL_PROVIDER_ENCRYPTION_KEY: encryptionKey,
+          WORKSPACE_REGISTRY_FILE: registryFile,
+          HARNESS_COMPLETION_CAP: '1024',
+        },
+        stdout: 'ignore',
+        stderr: 'inherit',
+      });
     });
-    await waitForHttpOk(`${apiUrl}/readyz`, 'API server');
+    await waitForHttpOk(`${apiUrl}/readyz`, 'API server', 45_000, lifecycle.isShutdownRequested);
 
     // Create the default E2E bot via the real API, then clear bootstrap sessions
     // so Journey 1 begins strictly unauthenticated.
@@ -622,33 +687,40 @@ async function main(): Promise<void> {
       throw new Error(`Bootstrap bot creation failed: ${JSON.stringify(botPayload)}`);
     }
 
-    await database.pool.query('DELETE FROM sessions WHERE user_id = $1', [ownerId]);
+    await activeDatabase.pool.query('DELETE FROM sessions WHERE user_id = $1', [ownerId]);
 
     const nextBin = join(REPO_ROOT, 'apps/web/node_modules/next/dist/bin/next');
-    webProc = Bun.spawn(
-      [
-        process.execPath,
-        '--no-env-file',
-        nextBin,
-        'start',
-        '-H',
-        '127.0.0.1',
-        '-p',
-        String(webPort),
-      ],
-      {
-        cwd: join(REPO_ROOT, 'apps/web'),
-        env: {
-          ...process.env,
-          NODE_ENV: 'production',
-          API_BASE: apiUrl,
-          PORT: String(webPort),
+    await lifecycle.runInitStep(async () => {
+      webProc = Bun.spawn(
+        [
+          process.execPath,
+          '--no-env-file',
+          nextBin,
+          'start',
+          '-H',
+          '127.0.0.1',
+          '-p',
+          String(webPort),
+        ],
+        {
+          cwd: join(REPO_ROOT, 'apps/web'),
+          env: {
+            ...process.env,
+            NODE_ENV: 'production',
+            API_BASE: apiUrl,
+            PORT: String(webPort),
+          },
+          stdout: 'ignore',
+          stderr: 'inherit',
         },
-        stdout: 'ignore',
-        stderr: 'inherit',
-      },
+      );
+    });
+    await waitForHttpOk(
+      `${webUrl}/login`,
+      'Next.js Web server',
+      60_000,
+      lifecycle.isShutdownRequested,
     );
-    await waitForHttpOk(`${webUrl}/login`, 'Next.js Web server', 60_000);
 
     // Loopback-only control server for Playwright tests to queue scripted model turns,
     // manage gates, revoke sessions in PG16, and inspect real DB/file state.
@@ -817,12 +889,18 @@ async function main(): Promise<void> {
       }
     });
 
-    const { origin: controlUrl } = await listenLoopback(controlServer);
+    const { origin: controlUrl } = await lifecycle.runInitStep(() =>
+      listenLoopback(controlServer!),
+    );
+    if (lifecycle.isShutdownRequested()) throw new StartupAbortedError();
+    startupReady = true;
     process.stdout.write(`${JSON.stringify({ controlUrl, webUrl, apiUrl })}\n`);
   } catch (error) {
-    console.error('[web-e2e-host] startup failed:', error);
+    if (!(error instanceof StartupAbortedError)) {
+      console.error('[web-e2e-host] startup failed:', error);
+    }
     try {
-      await cleanup();
+      await lifecycle.shutdown();
     } catch (cleanupError) {
       console.error('[web-e2e-host] cleanup after startup failure also failed:', cleanupError);
     }
