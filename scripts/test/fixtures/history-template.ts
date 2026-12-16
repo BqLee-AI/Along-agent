@@ -32,6 +32,30 @@ export interface MigrationPrefixOptions {
   variant?: string;
 }
 
+export interface AdminSqlClient {
+  connect(): Promise<void>;
+  query<T extends pg.QueryResultRow = pg.QueryResultRow>(
+    sql: string,
+    values?: unknown[],
+  ): Promise<{ rowCount: number | null; rows: T[] }>;
+  end(): Promise<void>;
+}
+
+export interface HistoryTemplateDriver {
+  createAdminClient(connectionString: string): AdminSqlClient;
+  initializeStaging(
+    stagingUrl: string,
+    migrationsDirectory: string,
+    expectedVersion: string,
+  ): Promise<void>;
+  dropDatabase(connectionString: string, databaseName: string): Promise<void>;
+}
+
+function combineErrors(errors: unknown[], message: string): unknown {
+  if (errors.length === 1) return errors[0];
+  return new AggregateError(errors, message);
+}
+
 /**
  * Computes a content-addressed template database identity from every sorted `.sql`
  * filename, its exact raw bytes (preserving LF vs CRLF), and the historical variant tag.
@@ -68,7 +92,7 @@ function databaseUrlFor(baseConnectionString: string, databaseName: string): str
   return url.toString();
 }
 
-async function waitForZeroConnections(admin: pg.Client, databaseName: string): Promise<void> {
+async function waitForZeroConnections(admin: AdminSqlClient, databaseName: string): Promise<void> {
   const deadline = Date.now() + BACKEND_DRAIN_TIMEOUT_MS;
   for (;;) {
     const { rows } = await admin.query<{ active: string }>(
@@ -80,57 +104,92 @@ async function waitForZeroConnections(admin: pg.Client, databaseName: string): P
     if (Number(rows[0]?.active ?? '0') === 0) return;
     if (Date.now() >= deadline) {
       throw new Error(
-        `Staging template database "${databaseName}" still has ${rows[0]?.active} open connection(s) before rename`,
+        `Staging template database "${databaseName}" still has ${rows[0]?.active} open connection(s) before seal/rename`,
       );
     }
     await new Promise((resolve) => setTimeout(resolve, BACKEND_DRAIN_POLL_MS));
   }
 }
 
-async function ensureAndCloneFromPrefix(
+async function defaultDropDatabase(connectionString: string, databaseName: string): Promise<void> {
+  const admin = new pg.Client({ connectionString });
+  await admin.connect();
+  try {
+    await admin.query(`DROP DATABASE "${databaseName}"`);
+  } finally {
+    await admin.end();
+  }
+}
+
+const defaultDriver: HistoryTemplateDriver = {
+  createAdminClient: (connectionString) => new pg.Client({ connectionString }),
+  initializeStaging: async (stagingUrl, migrationsDirectory, expectedVersion) => {
+    await deployment(
+      stagingUrl,
+      async (database) => {
+        const initialized = await database.initialize();
+        if (initialized.version !== expectedVersion) {
+          throw new Error(
+            `History prefix template expected version ${expectedVersion}, got ${initialized.version}`,
+          );
+        }
+      },
+      migrationsDirectory,
+    );
+  },
+  dropDatabase: defaultDropDatabase,
+};
+
+export async function ensureAndCloneFromPrefix(
   connectionString: string,
   options: MigrationPrefixOptions,
+  driver: HistoryTemplateDriver = defaultDriver,
 ): Promise<{ isolatedName: string; isolatedUrl: string; templateName: string }> {
   const { templateName } = await computeMigrationPrefixKey(
     options.migrationsDirectory,
     options.variant ?? 'default',
   );
   const isolatedName = `${options.databasePrefix ?? 'history'}_${randomUUID().replaceAll('-', '')}`;
-  const admin = new pg.Client({ connectionString });
+  const admin = driver.createAdminClient(connectionString);
   await admin.connect();
+
   let lockAcquired = false;
+  let isolatedCreated = false;
+  const errors: unknown[] = [];
+
   try {
     // Serialize creation + cloning per template key across parallel workers so
     // `CREATE DATABASE ... TEMPLATE` never races with staging initialization (PG 55006).
     await admin.query('SELECT pg_advisory_lock(hashtext($1))', [templateName]);
     lockAcquired = true;
 
-    const existing = await admin.query('SELECT 1 FROM pg_database WHERE datname = $1', [
-      templateName,
-    ]);
-    if (existing.rowCount === 0) {
+    const existing = await admin.query<{ datallowconn: boolean }>(
+      'SELECT datallowconn FROM pg_database WHERE datname = $1',
+      [templateName],
+    );
+    if ((existing.rowCount ?? 0) > 0) {
+      if (existing.rows[0]?.datallowconn !== false) {
+        throw new Error(
+          `Refusing to reuse unsealed history template database "${templateName}" (datallowconn is not false)`,
+        );
+      }
+    } else {
       const stagingName = `along_hist_stg_${randomUUID().replaceAll('-', '')}`;
       let stagingCreated = false;
       try {
         await admin.query(`CREATE DATABASE "${stagingName}"`);
         stagingCreated = true;
         const stagingUrl = databaseUrlFor(connectionString, stagingName);
-        await deployment(
+        await driver.initializeStaging(
           stagingUrl,
-          async (database) => {
-            const initialized = await database.initialize();
-            if (initialized.version !== options.expectedVersion) {
-              throw new Error(
-                `History prefix template expected version ${options.expectedVersion}, got ${initialized.version}`,
-              );
-            }
-          },
           options.migrationsDirectory,
+          options.expectedVersion,
         );
         await waitForZeroConnections(admin, stagingName);
+        // Seal staging BEFORE atomic rename so `templateName` can never exist in an
+        // unsealed/connectable state even if sealing fails or the process crashes mid-way.
+        await admin.query(`ALTER DATABASE "${stagingName}" WITH ALLOW_CONNECTIONS false`);
         await admin.query(`ALTER DATABASE "${stagingName}" RENAME TO "${templateName}"`);
-        // Seal the prefix template so no test can ever connect to or mutate it directly.
-        await admin.query(`ALTER DATABASE "${templateName}" WITH ALLOW_CONNECTIONS false`);
         stagingCreated = false;
       } catch (error) {
         if (stagingCreated) {
@@ -148,35 +207,48 @@ async function ensureAndCloneFromPrefix(
     }
 
     await admin.query(`CREATE DATABASE "${isolatedName}" TEMPLATE "${templateName}"`);
-    return {
-      isolatedName,
-      isolatedUrl: databaseUrlFor(connectionString, isolatedName),
-      templateName,
-    };
-  } finally {
+    isolatedCreated = true;
+  } catch (error) {
+    errors.push(error);
+  }
+
+  if (lockAcquired) {
     try {
-      if (lockAcquired) {
-        await admin.query('SELECT pg_advisory_unlock(hashtext($1))', [templateName]);
-      }
-    } finally {
-      await admin.end();
+      await admin.query('SELECT pg_advisory_unlock(hashtext($1))', [templateName]);
+    } catch (unlockError) {
+      errors.push(unlockError);
     }
   }
-}
 
-async function dropIsolatedDatabase(connectionString: string, databaseName: string): Promise<void> {
-  const admin = new pg.Client({ connectionString });
-  await admin.connect();
   try {
-    await admin.query(`DROP DATABASE "${databaseName}"`);
-  } finally {
     await admin.end();
+  } catch (endError) {
+    errors.push(endError);
   }
+
+  if (errors.length > 0) {
+    // If cloning succeeded before unlock/admin.end() threw, drop the cloned DB before
+    // propagating so ownership is never dropped on the floor.
+    if (isolatedCreated) {
+      try {
+        await driver.dropDatabase(connectionString, isolatedName);
+      } catch (cleanupError) {
+        errors.push(cleanupError);
+      }
+    }
+    throw combineErrors(errors, `History template preparation/clone failed for "${templateName}"`);
+  }
+
+  return {
+    isolatedName,
+    isolatedUrl: databaseUrlFor(connectionString, isolatedName),
+    templateName,
+  };
 }
 
 /**
  * Provides an isolated writable PG16 database cloned from a read-only, content-addressed
- * unmodified historical migration prefix template, and drops the cloned database in `finally`.
+ * unmodified historical migration prefix template, and drops the cloned database after `action`.
  *
  * Only use this for unmodified common migration prefixes prior to test-specific mutations
  * or upgrades. Never cache post-upgrade, post-branch, rollback, or read-only restart states,
@@ -186,8 +258,13 @@ export async function isolatedFromMigrationPrefix<T>(
   connectionString: string,
   options: MigrationPrefixOptions,
   action: (url: string) => Promise<T>,
+  driver: HistoryTemplateDriver = defaultDriver,
 ): Promise<T> {
-  const { isolatedName, isolatedUrl } = await ensureAndCloneFromPrefix(connectionString, options);
+  const { isolatedName, isolatedUrl } = await ensureAndCloneFromPrefix(
+    connectionString,
+    options,
+    driver,
+  );
   let result!: T;
   let testError: unknown;
   let hasTestError = false;
@@ -200,7 +277,7 @@ export async function isolatedFromMigrationPrefix<T>(
   let cleanupError: unknown;
   let hasCleanupError = false;
   try {
-    await dropIsolatedDatabase(connectionString, isolatedName);
+    await driver.dropDatabase(connectionString, isolatedName);
   } catch (error) {
     cleanupError = error;
     hasCleanupError = true;
@@ -218,7 +295,7 @@ export async function isolatedFromMigrationPrefix<T>(
 
 /**
  * Convenience wrapper that materializes unmodified repository migrations through `version`
- * (or uses `infra/migrations/` directly when `migrationsDirectory` is omitted and `useLatest` is true),
+ * (or uses `infra/migrations/` directly when `useLatestDirectory` is true),
  * clones an isolated writable database from the content-addressed prefix template, and cleans up.
  */
 export async function isolatedAtRepoVersion<T>(

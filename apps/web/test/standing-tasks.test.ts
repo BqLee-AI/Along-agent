@@ -185,6 +185,7 @@ test('reply prefill is editable, review is read-only, and retry keeps only the u
           if (submissions.length === 1) throw new TypeError('response lost');
           if (submissions.length === 2)
             return errorEnvelope(400, 'AMBIGUOUS_LOCAL_TIME', '请选择第一次或第二次。', {
+              businessCode: 400005,
               msg: '时刻重复',
               requestId: 'fold',
               details: { candidates: foldCandidates },

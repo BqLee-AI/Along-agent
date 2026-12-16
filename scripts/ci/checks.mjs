@@ -76,18 +76,28 @@ export const lanes = {
 const SOURCE_FIRST_COVERED_KINDS = new Set(['lint', 'unit', 'boundaries']);
 
 /**
- * Verifies a same-job receipt written by `Verify source-first unit and gates without dist`.
- * Fails closed whenever the path is absent, unreadable, malformed, or belongs to another SHA.
+ * Verifies a same-job, same-run, same-attempt receipt written by
+ * `Verify source-first unit and gates without dist`.
+ * Fails closed whenever the path, any required CI identity env var
+ * (`GITHUB_SHA`, `GITHUB_JOB`, `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`),
+ * or any matching receipt field is absent, malformed, or mismatched.
  */
 export function isSourceFirstReceiptValid(env = process.env) {
   const receiptPath = env.CI_SOURCE_FIRST_RECEIPT;
-  if (!receiptPath) return false;
+  const sha = env.GITHUB_SHA;
+  const job = env.GITHUB_JOB;
+  const runId = env.GITHUB_RUN_ID;
+  const runAttempt = env.GITHUB_RUN_ATTEMPT;
+  if (!receiptPath || !sha || !job || !runId || !runAttempt) return false;
   try {
     const parsed = JSON.parse(readFileSync(receiptPath, 'utf8'));
-    if (!parsed || parsed.verified !== true || parsed.job !== 'checks') return false;
-    if (typeof parsed.sha !== 'string' || !parsed.sha.length) return false;
-    if (env.GITHUB_SHA && parsed.sha !== env.GITHUB_SHA) return false;
-    return true;
+    if (!parsed || parsed.verified !== true) return false;
+    return (
+      parsed.sha === sha &&
+      parsed.job === job &&
+      parsed.runId === runId &&
+      parsed.runAttempt === runAttempt
+    );
   } catch {
     return false;
   }

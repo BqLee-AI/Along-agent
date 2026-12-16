@@ -1,4 +1,6 @@
 export interface ErrorEnvelopeOptions {
+  /** Application error code in the top-level `code` field (defaults to HTTP `status`). */
+  businessCode?: number;
   details?: unknown;
   reason?: string;
   msg?: string;
@@ -48,7 +50,7 @@ export function errorEnvelope(
         : undefined;
   return Response.json(
     {
-      code: status,
+      code: options.businessCode ?? status,
       msg: options.msg ?? 'error',
       data: null,
       error: {

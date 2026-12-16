@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { deployment, sql } from './fixtures/deployment-database.js';
-import { isolatedAtRepoVersion } from './fixtures/history-template.js';
+import {
+  computeMigrationPrefixKey,
+  isolatedAtRepoVersion,
+  isolatedFromMigrationPrefix,
+} from './fixtures/history-template.js';
 
 const connectionString = process.env.DATABASE_URL;
 const databaseTests = connectionString ? describe : describe.skip;
@@ -105,5 +112,30 @@ databaseTests('office learning device attempts against isolated PostgreSQL 16', 
       },
       { databasePrefix: 'office_learning_device' },
     );
+  }, 30_000);
+
+  it('refuses to reuse a residual unsealed PG16 template database', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'unsealed-template-'));
+    const variant = `unsealed-probe-${randomUUID()}`;
+    let templateName = '';
+    try {
+      await writeFile(join(dir, '0001_probe.sql'), 'CREATE TABLE probe_only(id int);\n');
+      templateName = (await computeMigrationPrefixKey(dir, variant)).templateName;
+      await sql(connectionString!, (admin) => admin.query(`CREATE DATABASE "${templateName}"`));
+      await expect(
+        isolatedFromMigrationPrefix(
+          connectionString!,
+          { migrationsDirectory: dir, expectedVersion: '0001', variant },
+          async () => {},
+        ),
+      ).rejects.toThrow('Refusing to reuse unsealed history template database');
+    } finally {
+      if (templateName) {
+        await sql(connectionString!, (admin) =>
+          admin.query(`DROP DATABASE IF EXISTS "${templateName}"`),
+        );
+      }
+      await rm(dir, { recursive: true, force: true });
+    }
   }, 30_000);
 });

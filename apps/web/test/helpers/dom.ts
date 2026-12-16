@@ -132,11 +132,17 @@ export function createDomHarness(): TestDomHarness {
   }
 
   async function unmountAll() {
+    let firstError: unknown;
     for (const root of roots.splice(0).reverse()) {
-      await act(async () => {
-        root.unmount();
-      });
+      try {
+        await act(async () => {
+          root.unmount();
+        });
+      } catch (error) {
+        if (firstError === undefined) firstError = error;
+      }
     }
+    if (firstError !== undefined) throw firstError;
   }
 
   async function cleanup() {
@@ -182,8 +188,8 @@ export async function withTestDom<T>(
   run: (ctx: { page: Window; dom: TestDomHarness }) => Promise<T>,
 ): Promise<T> {
   const dom = createDomHarness();
-  const page = dom.install(options);
   try {
+    const page = dom.install(options);
     return await run({ page, dom });
   } finally {
     await dom.cleanup();

@@ -60,7 +60,8 @@ jobs:
             test ! -d "$dir"
           done
           receipt="${{ runner.temp }}/along-source-first-verified.json"
-          printf '{"sha":"%s","job":"checks","verified":true}\n' "${{ github.sha }}" > "$receipt"
+          printf '{"sha":"%s","job":"%s","runId":"%s","runAttempt":"%s","verified":true}\n' \
+            "${{ github.sha }}" "${{ github.job }}" "${{ github.run_id }}" "${{ github.run_attempt }}" > "$receipt"
           echo "CI_SOURCE_FIRST_RECEIPT=$receipt" >> "$GITHUB_ENV"
       - name: Build shared check inputs once
         if: fromJSON(needs.plan.outputs.plan).checks[0] != null
