@@ -59,6 +59,7 @@ export type { IdempotencyRow } from './run/idempotency.js';
 export type { FollowupRunScope, LockedRun, RunRow } from './run/repository.js';
 export type { ConversationRow } from './run/messages.js';
 export {
+  canConfirmDocumentApprovalRun,
   lockDocumentApprovalRun,
   assertToolRunBinding,
   lockToolRunBinding,

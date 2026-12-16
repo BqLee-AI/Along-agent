@@ -13,10 +13,12 @@ import type { RunView } from '@along/contracts';
 type Decision = 'confirm' | 'reject';
 export function useDocumentApproval(initial: DocumentApprovalDetail, me: Me | null) {
   const [decision, setDecision] = useState(initial.state);
+  const [canConfirm, setCanConfirm] = useState(initial.can_confirm !== false);
   const [busy, setBusy] = useState<Decision | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [blocked, setBlocked] = useState(false);
+  const [confirmBlocked, setConfirmBlocked] = useState(false);
+  const [rejectBlocked, setRejectBlocked] = useState(false);
   const [uncertain, setUncertain] = useState<Decision | null>(null);
   const [decisionReading, setDecisionReading] = useState(false);
   const [decisionError, setDecisionError] = useState<string | null>(null);
@@ -77,10 +79,14 @@ export function useDocumentApproval(initial: DocumentApprovalDetail, me: Me | nu
           next.workspace_id !== initial.workspace_id ||
           next.relative_path !== initial.relative_path
         ) {
-          if (!controller.signal.aborted) setBlocked(true);
+          if (!controller.signal.aborted) {
+            setConfirmBlocked(true);
+            setRejectBlocked(true);
+          }
           throw new Error('读取的冻结版本与原批准不一致，原全文仍保留，不能提交决议。');
         }
         if (controller.signal.aborted) return;
+        if (next.can_confirm !== undefined) setCanConfirm(next.can_confirm);
         if (resource === 'effect') dispatchEffect({ type: 'success', value: next.effect });
         else {
           if (next.state !== decision) dispatchEffect({ type: 'invalidate' });
@@ -106,12 +112,13 @@ export function useDocumentApproval(initial: DocumentApprovalDetail, me: Me | nu
   }
 
   async function decide(action: Decision, retry = false) {
+    const actionBlocked = action === 'confirm' ? !canConfirm || confirmBlocked : rejectBlocked;
     if (
       controllers.current.post ||
       controllers.current.decision ||
       decision !== 'pending' ||
       !me ||
-      blocked
+      actionBlocked
     )
       return;
     if (uncertain && (!retry || uncertain !== action || !decisionChecked)) return;
@@ -154,14 +161,16 @@ export function useDocumentApproval(initial: DocumentApprovalDetail, me: Me | nu
         if (
           failure.status === 401 ||
           failure.status === 403 ||
-          [
-            'PRESENTATION_MISMATCH',
-            'STATE_CONFLICT',
-            'APPROVAL_EXPIRED',
-            'APPROVAL_SUPERSEDED',
-          ].includes(failure.code ?? '')
-        )
-          setBlocked(true);
+          ['APPROVAL_EXPIRED', 'APPROVAL_SUPERSEDED'].includes(failure.code ?? '')
+        ) {
+          setConfirmBlocked(true);
+          setRejectBlocked(true);
+        } else if (['PRESENTATION_MISMATCH', 'STATE_CONFLICT'].includes(failure.code ?? '')) {
+          // A rejected/conflicting confirmation must never lock out an explicit rejection
+          // of the still-pending approval (e.g. retired historical protocol waiting point).
+          if (action === 'confirm') setConfirmBlocked(true);
+          else setRejectBlocked(true);
+        }
       } else {
         setUncertain(action);
         setDecisionChecked(false);
@@ -173,10 +182,13 @@ export function useDocumentApproval(initial: DocumentApprovalDetail, me: Me | nu
   }
   return {
     decision,
+    canConfirm,
     busy,
     error,
     notice,
-    blocked,
+    blocked: confirmBlocked && rejectBlocked,
+    confirmBlocked,
+    rejectBlocked,
     uncertain,
     decisionReading,
     decisionError,

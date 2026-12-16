@@ -60,16 +60,19 @@ async function interruptPausedCompact(
     run_id: context.runId,
     error: { code, message: '服务端 compact 执行中断。', http_status: 503 },
   };
-  const runAuth = (
-    await client.query<{ active: boolean }>(
-      `SELECT (frozen_context->>'execution_profile' = 'compact-memory/1'
-               AND (frozen_context->>'authorization_revision' = 'delegation/1'
-                    OR COALESCE((frozen_context->>'compactControl')::boolean, false))) AS active
-         FROM agent_runs WHERE id=$1 AND owner_id=$2`,
-      [context.runId, context.ownerId],
-    )
-  ).rows[0]?.active;
-  if (runAuth) {
+  const runFrozen = (
+    await client.query<{
+      frozen_context: {
+        execution_profile?: string;
+        authorization_revision?: string;
+        compactControl?: boolean;
+      } | null;
+    }>(`SELECT frozen_context FROM agent_runs WHERE id=$1 AND owner_id=$2`, [
+      context.runId,
+      context.ownerId,
+    ])
+  ).rows[0]?.frozen_context;
+  if (isActiveV2Run(runFrozen)) {
     await commitTerminal(client, context, 'failed', failedPayload, {
       preserveAttemptStatus: true,
     });

@@ -8,6 +8,7 @@ import { responses } from '../../http/model.js';
 import { literalUuidAt } from '../../http/request/path.js';
 import { forbidden } from '../../platform/errors.js';
 import { WorkspaceDeniedError } from '../workspaces/public.js';
+import { canConfirmDocumentApprovalRun } from '../conversations/public.js';
 import { confirmDocumentApproval, rejectDocumentApproval } from '../../agent/run/public.js';
 import { readRunDocumentEvidence } from '../../agent/tools/evidence/run-evidence.js';
 import {
@@ -105,6 +106,7 @@ export function createApprovalController(
               actor.ownerId,
               approvalId(path, true),
               readRunDocumentEvidence,
+              canConfirmDocumentApprovalRun,
             ),
           ),
           requestId,

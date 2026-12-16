@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -32,6 +32,7 @@ import {
   publishCompact,
 } from '../../src/features/conversations/compact/compact-store.js';
 import {
+  canConfirmDocumentApprovalRun,
   createContextPolicy,
   freezeR3Context,
   readR3Context,
@@ -1307,6 +1308,23 @@ maybe('L1-B retired protocol isolation, SSE v2 pagination, and followup R3 freez
           await client.query(`UPDATE document_approvals SET state='approved' WHERE id=$1`, [
             created.approval_id,
           ]);
+          const requestHash = createHash('sha256')
+            .update(
+              JSON.stringify({
+                action: 'confirm',
+                approval_id: created.approval_id,
+                presentation_hash: created.presentation_hash,
+                seen_content: created.preview.body,
+              }),
+              'utf8',
+            )
+            .digest('hex');
+          await client.query(
+            `INSERT INTO document_approval_decisions
+              (owner_id,idempotency_key,target_approval_id,action,request_hash,decision)
+             VALUES($1,$2,$3,'confirm',$4,'approved')`,
+            [owner.userId, preApprovedKey, created.approval_id, requestHash],
+          );
         }
         return created;
       });
@@ -1326,9 +1344,48 @@ maybe('L1-B retired protocol isolation, SSE v2 pagination, and followup R3 freez
         owner.userId,
         pendingRun.receipt.approval_id,
         readRunDocumentEvidence,
+        canConfirmDocumentApprovalRun,
       ),
     );
     expect(detail.state).toBe('pending');
+    expect(detail.can_confirm).toBe(false);
+
+    // Active compact-memory/1 Run (even while still running for early approval) stays confirmable.
+    const activeEarlyConv = await createFixtureConversation(pool, owner.userId);
+    const activeEarlyRunId = randomUUID();
+    const activeEarlyInputId = await insertMessage(pool, {
+      ownerId: owner.userId,
+      conversationId: activeEarlyConv,
+      role: 'user',
+      content: 'active early approval',
+      requestId: randomUUID(),
+    });
+    const activeCanConfirm = await withTransaction(pool, async (client) => {
+      await insertRun(client, {
+        runId: activeEarlyRunId,
+        ownerId: owner.userId,
+        conversationId: activeEarlyConv,
+        agentRevision: 'active/early',
+        mode: 'chat',
+        maxIterations: 8,
+        maxTokens: 8000,
+        execution: 'harness',
+        allowlist: ['workspace_read', 'workspace_propose_replace', 'workspace_apply_replace'],
+        frozenContext: {
+          execution_profile: 'compact-memory/1',
+          execution_lifecycle: 'request-bound',
+          authorization_revision: 'delegation/1',
+          workspaceGrants: [grant],
+        },
+        inputMessageId: activeEarlyInputId,
+      });
+      return canConfirmDocumentApprovalRun(client, {
+        ownerId: owner.userId,
+        conversationId: activeEarlyConv,
+        runId: activeEarlyRunId,
+      });
+    });
+    expect(activeCanConfirm).toBe(true);
     await expect(
       confirmDocumentApproval(deps, owner.userId, pendingRun.receipt.approval_id, {
         presentation_hash: detail.presentation_hash,
@@ -1474,8 +1531,10 @@ maybe('L1-B retired protocol isolation, SSE v2 pagination, and followup R3 freez
         owner.userId,
         approvedRun.receipt.approval_id,
         readRunDocumentEvidence,
+        canConfirmDocumentApprovalRun,
       ),
     );
+    expect(approvedDetail.can_confirm).toBe(false);
     expect(
       await confirmDocumentApproval(deps, owner.userId, approvedRun.receipt.approval_id, {
         presentation_hash: approvedDetail.presentation_hash,

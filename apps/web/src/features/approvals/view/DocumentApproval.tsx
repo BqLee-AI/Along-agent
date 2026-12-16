@@ -38,12 +38,10 @@ export default function DocumentApproval({
     if (state.error) errorSummary.current?.focus();
   }, [state.error]);
   const effect = state.effect.value;
-  const disabled =
-    !me ||
-    state.busy !== null ||
-    state.decisionReading ||
-    state.blocked ||
-    state.uncertain !== null;
+  const commonDisabled =
+    !me || state.busy !== null || state.decisionReading || state.uncertain !== null;
+  const confirmDisabled = commonDisabled || !state.canConfirm || state.confirmBlocked;
+  const rejectDisabled = commonDisabled || state.rejectBlocked;
   const originalHref = conversationHref(detail.conversation_id, detail.run_id);
   return (
     <div className="min-w-0 space-y-6 text-sm leading-6 [overflow-wrap:anywhere]">
@@ -387,22 +385,34 @@ export default function DocumentApproval({
           </p>
           {state.decision === 'pending' ? (
             <div className="flex flex-wrap gap-4">
-              <Button disabled={disabled} onClick={() => void state.decide('confirm')}>
-                {state.busy === 'confirm' ? '正在批准此版本…' : '批准此版本（仅授权）'}
-              </Button>
+              {state.canConfirm ? (
+                <Button disabled={confirmDisabled} onClick={() => void state.decide('confirm')}>
+                  {state.busy === 'confirm' ? '正在批准此版本…' : '批准此版本（仅授权）'}
+                </Button>
+              ) : null}
               <Button
                 variant="glass"
                 color="default"
-                disabled={disabled}
+                disabled={rejectDisabled}
                 onClick={() => void state.decide('reject')}
               >
                 {state.busy === 'reject' ? '正在拒绝…' : '拒绝本次修改'}
               </Button>
             </div>
           ) : null}
+          {state.decision === 'pending' && !state.canConfirm ? (
+            <p className="text-sm leading-[22px] text-muted-foreground">
+              原运行所属协议已退役，无法新授予确认；可只读核对冻结预览、拒绝本次修改或返回原运行停止。
+            </p>
+          ) : null}
           {!me && state.decision === 'pending' ? (
             <p className="text-sm leading-[22px] text-muted-foreground">
               当前身份未核验，批准与拒绝禁用；重新登录后只读取原事实，不补发 POST。
+            </p>
+          ) : null}
+          {state.confirmBlocked && !state.rejectBlocked && state.decision === 'pending' ? (
+            <p className="text-sm leading-[22px] text-muted-foreground">
+              当前确认动作无效或不具备权限；仍可拒绝本次修改或重新读取原运行状态。
             </p>
           ) : null}
           {state.blocked ? (
