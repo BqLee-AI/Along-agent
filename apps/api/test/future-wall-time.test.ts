@@ -3,7 +3,7 @@ import { normalize } from '@along/time-core';
 import { loadTimeContext } from '../src/features/time/context.js';
 import { futureShanghaiWallTarget } from './helpers/future-wall-time.js';
 
-describe('futureShanghaiWallTarget year-boundary coverage', () => {
+describe('derived future Asia/Shanghai wall-clock reminder targets across year boundaries', () => {
   const timeContext = loadTimeContext('fixture-v1');
   if (!timeContext.available) throw new Error('fixture-v1 timeContext unavailable');
 

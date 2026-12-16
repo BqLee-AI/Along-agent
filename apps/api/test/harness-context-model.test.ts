@@ -294,7 +294,7 @@ test('SDK preflight meters the exact body later sent without contacting the prov
   expect(measurement.http_bytes).toBe(Buffer.byteLength(sent, 'utf8'));
 });
 
-test('measureSdkContext enforces independent 1 MiB logical and HTTP byte caps and 256-message limit', async () => {
+test('SDK context measurement enforces independent 1 MiB logical and HTTP byte caps and the 256-message limit', async () => {
   const policy = createContextPolicy({
     completionCap: 37,
     model: 'm',

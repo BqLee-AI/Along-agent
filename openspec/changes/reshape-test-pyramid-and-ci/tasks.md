@@ -10,9 +10,9 @@
 
 ## 2. 批次 T2：重塑后端测试金字塔底层（规则下沉 + 参数化 + 行为命名 + 补齐薄弱域）
 
-- [ ] 2.1 拆解并参数化巨型集成测试：对 `harness-native.test.ts`、`harness-authority.test.ts`、`target-continuation.test.ts`、`proactive-service.test.ts` 等超千行集成测试进行分层梳理——纯策略/校验/权限矩阵下沉至快速 `test.each` 单元测试，PG16 集成测试仅保留真实数据库事务、并发锁、回滚、跨进程 `NOTIFY` 与 IO 边界并按内聚业务域拆分为易维护文件；保持 `ci/gates.json` 声明的 D1–D10 与 D8 正式消费者集合、唯一通过/不可跳过/缺失即红与有效行为覆盖零削弱，并在 PR 正文附高风险测试迁移映射（原保护行为 → 新测试位置/参数行 → 保留的真实边界 → 验证证据）。
-- [ ] 2.2 统一行为导向测试命名：治理绑定内部函数名、内部表/列名或纯实现细节的测试描述，改为表达用户/协议可观察行为与边界条件。
-- [ ] 2.3 补齐后端与扩展薄弱入口快速单测：为 `apps/extension/src/background.ts`（当前 0% 触达）、`apps/api/src/features/skills/`、`apps/api/src/features/standing-tasks/` 纯规则与 `apps/api/src/bin/*` 参数解析及边界校验补充快速单元测试。
+- [x] 2.1 拆解并参数化巨型集成测试：对 `harness-native.test.ts`、`harness-authority.test.ts`、`target-continuation.test.ts`、`proactive-service.test.ts` 等超千行集成测试进行分层梳理——纯策略/校验/权限矩阵下沉至快速 `test.each` 单元测试，PG16 集成测试仅保留真实数据库事务、并发锁、回滚、跨进程 `NOTIFY` 与 IO 边界并按内聚业务域拆分为易维护文件；保持 `ci/gates.json` 声明的 D1–D10 与 D8 正式消费者集合、唯一通过/不可跳过/缺失即红与有效行为覆盖零削弱，并在 PR 正文附高风险测试迁移映射（原保护行为 → 新测试位置/参数行 → 保留的真实边界 → 验证证据）。
+- [x] 2.2 统一行为导向测试命名：治理绑定内部函数名、内部表/列名或纯实现细节的测试描述，改为表达用户/协议可观察行为与边界条件。
+- [x] 2.3 补齐后端与扩展薄弱入口快速单测：为 `apps/extension/src/background.ts`（当前 0% 触达）、`apps/api/src/features/skills/`、`apps/api/src/features/standing-tasks/` 纯规则与 `apps/api/src/bin/*` 参数解析及边界校验补充快速单元测试。
 
 ## 3. 批次 T3：前端去脆弱文案断言 + 补齐核心页面单元/组件覆盖
 
