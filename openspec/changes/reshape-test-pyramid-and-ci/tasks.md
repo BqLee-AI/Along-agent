@@ -1,12 +1,12 @@
 ## 1. 批次 T1：立规范 + 抽公共测试夹具 + 消除 CI 冗余与耗时瓶颈
 
-- [ ] 1.1 确立测试工程规范与归属：更新 `CONTRIBUTING.md` 明确测试金字塔分层、表驱动参数化（`test.each`）、行为命名、公共夹具复用及按生产代码标准 CR；新增 `.github/CODEOWNERS` 明确各业务与测试目录的归属责任。
-- [ ] 1.2 抽离并推广 Web 公共测试夹具：新建 `apps/web/test/helpers/{dom,envelopes}.ts`，统一 `happy-dom` `Window` 创建/清理、`globalThis` DOM/fetch 隔离恢复与标准 envelope/SSE 响应构造；迁移 `apps/web/test/` 中手工复制 `new Window` / `Object.defineProperty(globalThis, ...)` / `envelope` / `ok` 样板的文件（目标覆盖 16–22 份测试文件，保持文件级隔离不共享可变状态）。
-- [ ] 1.3 收编 API 公共测试夹具：扩展 `apps/api/test/helpers/` 统一 PG16 `Pool` 创建与安全回收、`seedFixtureBot` 与受控模型夹具辅助，消除 24 份重复 `new Pool` 与 19 份重复建 Bot 样板，保持文件级隔离。
-- [ ] 1.4 消除 `checks` 作业同次重复执行与 15 秒真等待：
+- [x] 1.1 确立测试工程规范与归属：更新 `CONTRIBUTING.md` 明确测试金字塔分层、表驱动参数化（`test.each`）、行为命名、公共夹具复用及按生产代码标准 CR；新增 `.github/CODEOWNERS` 明确各业务与测试目录的归属责任。
+- [x] 1.2 抽离并推广 Web 公共测试夹具：新建 `apps/web/test/helpers/{dom,envelopes}.ts`，统一 `happy-dom` `Window` 创建/清理、`globalThis` DOM/fetch 隔离恢复与标准 envelope/SSE 响应构造；迁移 `apps/web/test/` 中手工复制 `new Window` / `Object.defineProperty(globalThis, ...)` / `envelope` / `ok` 样板的文件（目标覆盖 16–22 份测试文件，保持文件级隔离不共享可变状态）。
+- [x] 1.3 收编 API 公共测试夹具：扩展 `apps/api/test/helpers/` 统一 PG16 `Pool` 创建与安全回收、`seedFixtureBot` 与受控模型夹具辅助，消除 24 份重复 `new Pool` 与 19 份重复建 Bot 样板，保持文件级隔离。
+- [x] 1.4 消除 `checks` 作业同次重复执行与 15 秒真等待：
   - 更新 `.github/workflows/ci.yml` 与 `scripts/ci/checks.mjs`：保留源码态验证（`verify -- --skip typecheck`）执行前后均断言目标 `dist/` 不存在；仅当同一 `checks` job 内前置源码态验证实际成功时，后续分域步骤跳过已被等价覆盖的子检查（`lint`、`depcruise`、治理脚本、`unit`）并继续执行独有的构建、`typecheck` 与应用 `build`（`Check tooling` 须核对前置步真实成功，禁止空步骤作为独立成功证据）；未执行源码态验证时（如 Web-only、祖先复用后仅剩 Web）保留完整分域检查；移除重复的第三次全量 `verify` 步骤，且绝不跨 job 共享状态；同步补齐 `scripts/test/verify.test.ts`、`scripts/test/scripts.test.ts` 与 `scripts/test/select-scope.test.ts` 覆盖 Web-only、祖先复用后仅剩 Web、源码态失败、完整范围与全部复用五类场景；
   - 改造 `apps/api/test/remote-mcp-client.test.ts` 的 15 秒真实超时等待（支持可注入 `deadlineMs` 测试短超时，并显式断言生产默认值为 15,000ms）。
-- [ ] 1.5 优化 `history` 数据库升级测试耗时并保证历史基线等价性：更新 `scripts/ci/database.sh` 与现有全部 **8 个**历史升级测试入口（显式含 `scripts/test/local-116-convergence.test.ts` 与 7 个 `scripts/test/local-*-database.test.ts`），仅对与被测行为无关、按实际 SQL 内容哈希与历史变体区分等价性的迁移公共前缀建立只读模板库（禁止仅按版本号缓存，禁止复用被测初始化、升级、分叉、失败回滚或只读重启之后的状态），模板准备并关闭全部源连接后再并行 `CREATE DATABASE ... TEMPLATE` 克隆至独立可写库；模板/克隆/worker/清理失败均显式报错；并行度（如 `--parallel=4`）以隔离实测为准，保持全部历史变体与 `database.sh` 内无 `dist/` 调度（D9）及工作区 MCP 验证零缩减。
+- [x] 1.5 优化 `history` 数据库升级测试耗时并保证历史基线等价性：更新 `scripts/ci/database.sh` 与现有全部 **8 个**历史升级测试入口（显式含 `scripts/test/local-116-convergence.test.ts` 与 7 个 `scripts/test/local-*-database.test.ts`），仅对与被测行为无关、按实际 SQL 内容哈希与历史变体区分等价性的迁移公共前缀建立只读模板库（禁止仅按版本号缓存，禁止复用被测初始化、升级、分叉、失败回滚或只读重启之后的状态），模板准备并关闭全部源连接后再并行 `CREATE DATABASE ... TEMPLATE` 克隆至独立可写库；模板/克隆/worker/清理失败均显式报错；并行度（如 `--parallel=4`）以隔离实测为准，保持全部历史变体与 `database.sh` 内无 `dist/` 调度（D9）及工作区 MCP 验证零缩减。
 
 ## 2. 批次 T2：重塑后端测试金字塔底层（规则下沉 + 参数化 + 行为命名 + 补齐薄弱域）
 

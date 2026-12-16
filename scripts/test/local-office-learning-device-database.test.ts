@@ -1,22 +1,13 @@
 import { describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { deployment, sql } from './fixtures/deployment-database.js';
-import { copyMigrationsThrough } from './fixtures/migrations.js';
+import { isolatedAtRepoVersion } from './fixtures/history-template.js';
 
 const connectionString = process.env.DATABASE_URL;
 const databaseTests = connectionString ? describe : describe.skip;
 
 databaseTests('office learning device attempts against isolated PostgreSQL 16', () => {
   it('upgrades 0064 without replacing web OAuth and bounds attempts by grant and session', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'office-learning-0064-'));
-    const name = `office_learning_device_${randomUUID().replaceAll('-', '')}`;
-    const database = new URL(connectionString!);
-    database.pathname = `/${name}`;
-    database.search = '';
-    const url = database.toString();
     const owner = randomUUID();
     const firstSession = randomUUID();
     const secondSession = randomUUID();
@@ -24,15 +15,10 @@ databaseTests('office learning device attempts against isolated PostgreSQL 16', 
     const calendarAttempt = randomUUID();
     const webOAuth = `SELECT * FROM office_learning_oauth WHERE owner_id=$1`;
 
-    try {
-      await copyMigrationsThrough(directory, '0064');
-      await sql(connectionString!, (admin) => admin.query(`CREATE DATABASE "${name}"`));
-      try {
-        await deployment(
-          url,
-          async (db) => expect((await db.initialize()).version).toBe('0064'),
-          directory,
-        );
+    await isolatedAtRepoVersion(
+      connectionString!,
+      '0064',
+      async (url) => {
         const before = await sql(url, async (client) => {
           await client.query('INSERT INTO users(id,auth_email) VALUES($1,$2)', [
             owner,
@@ -116,11 +102,8 @@ databaseTests('office learning device attempts against isolated PostgreSQL 16', 
             reason: 'baseline_additional_constraints_mismatch',
           }),
         );
-      } finally {
-        await sql(connectionString!, (admin) => admin.query(`DROP DATABASE "${name}"`));
-      }
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+      },
+      { databasePrefix: 'office_learning_device' },
+    );
   }, 30_000);
 });

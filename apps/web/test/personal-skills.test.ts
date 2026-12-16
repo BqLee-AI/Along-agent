@@ -12,6 +12,7 @@ import {
   updateSkill,
 } from '../src/features/skills/model/skill';
 import { createBrowserApi } from '../src/shared/http/eden';
+import { errorEnvelope, okEnvelope } from './helpers/envelopes';
 
 const id = '11111111-1111-4111-8111-111111111111';
 const key = '22222222-2222-4222-8222-222222222222';
@@ -29,17 +30,9 @@ const metadata = {
 };
 const detail = { ...metadata, body: input.body };
 const me = { user: { id, display_name: 'Owner' }, csrf_token: 'csrf', confirmed_timezone: null };
-const ok = (data: unknown) => Response.json({ code: 0, data, msg: 'ok', request_id: 'web-skill' });
+const ok = (data: unknown) => okEnvelope(data, { requestId: 'web-skill' });
 const failure = (status: number, code: string, details: unknown) =>
-  Response.json(
-    {
-      code: status,
-      msg: 'rejected',
-      request_id: 'web-skill',
-      error: { code, message: 'rejected', request_id: 'web-skill', details },
-    },
-    { status },
-  );
+  errorEnvelope(status, code, 'rejected', { msg: 'rejected', requestId: 'web-skill', details });
 
 it('offers a manual refresh of the skill catalog alongside the editing actions', () => {
   const html = renderToStaticMarkup(createElement(SkillsScreen));

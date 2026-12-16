@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
-import { Pool } from 'pg';
+import { readFile } from 'node:fs/promises';
+import type { Pool } from 'pg';
+import { createIsolatedSchemaDatabase } from '../helpers/pg.js';
 import { databaseUrl, createIntegrationDatabase } from './setup.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
 import type { ToolContext } from '../../src/agent/tools/contracts.js';
@@ -15,49 +16,9 @@ const maybe = databaseUrl ? describe : describe.skip;
 const migrations = new URL('../../../../infra/migrations/', import.meta.url);
 const migration = new URL('0014_conversation_tool_invocations.sql', migrations);
 
-async function legacyDatabase(): Promise<{ pool: Pool; close(): Promise<void> }> {
+async function legacyDatabase() {
   if (!databaseUrl) throw new Error('DATABASE_URL required');
-  const schema = `integration_${randomUUID().replaceAll('-', '')}`;
-  const management = new Pool({ connectionString: databaseUrl, max: 1 });
-  const url = new URL(databaseUrl);
-  const options = url.searchParams.getAll('options').join(' ');
-  url.searchParams.set(
-    'options',
-    `${options ? `${options} ` : ''}-csearch_path=${schema},pg_catalog`,
-  );
-  const pool = new Pool({ connectionString: url.toString(), max: 3 });
-  try {
-    await management.query(`CREATE SCHEMA "${schema}"`);
-    const client = await pool.connect();
-    try {
-      for (const filename of (await readdir(migrations))
-        .filter((file) => file.endsWith('.sql') && file < '0014')
-        .sort()) {
-        await client.query(await readFile(new URL(filename, migrations), 'utf8'));
-      }
-    } finally {
-      client.release();
-    }
-  } catch (error) {
-    try {
-      await pool.end();
-      await management.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
-    } finally {
-      await management.end();
-    }
-    throw error;
-  }
-  return {
-    pool,
-    close: async () => {
-      try {
-        await pool.end();
-        await management.query(`DROP SCHEMA "${schema}" CASCADE`);
-      } finally {
-        await management.end();
-      }
-    },
-  };
+  return createIsolatedSchemaDatabase(databaseUrl, { beforeMigration: '0014' });
 }
 async function seedLegacy(pool: Pool): Promise<{ ctx: ToolContext; auditId: string }> {
   const ownerId = randomUUID(),

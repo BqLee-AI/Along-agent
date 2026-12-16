@@ -1,9 +1,10 @@
 import { expect, test } from 'bun:test';
 import type { ActivityEntry, BackgroundPauseState, Oversight } from '@along/contracts';
-import { Window } from 'happy-dom';
+import type { Window } from 'happy-dom';
 import { act, createElement } from 'react';
-import { createRoot } from 'react-dom/client';
 import { OversightScreen } from '../src/features/oversight/view/oversight-screen';
+import { clickButtonByText, withTestDom } from './helpers/dom';
+import { errorEnvelope as sharedErrorEnvelope, okEnvelope } from './helpers/envelopes';
 
 const running: BackgroundPauseState = { paused: false, until: null, updatedAt: null };
 const empty: Oversight = {
@@ -11,8 +12,7 @@ const empty: Oversight = {
   timeline: { entries: [], unavailable: [] },
   boundaries: { items: [], unavailable: [], usage: null },
 };
-const envelope = (data: unknown) =>
-  Response.json({ code: 0, data, msg: 'ok', error: null, request_id: 'test' });
+const envelope = (data: unknown) => okEnvelope(data);
 
 async function withScreen(
   data: Oversight,
@@ -28,54 +28,28 @@ async function withScreen(
     click: (label: string, scope?: Element) => Promise<void>;
   }) => Promise<void>,
 ) {
-  const page = new Window({ url: 'http://web.test/activity' });
-  const saved = Object.getOwnPropertyDescriptors(globalThis);
   const requests: Parameters<typeof run>[0]['requests'] = [];
-  const globals = {
-    window: page,
-    document: page.document,
-    HTMLElement: page.HTMLElement,
-    HTMLButtonElement: page.HTMLButtonElement,
-    MutationObserver: page.MutationObserver,
-    requestAnimationFrame: page.requestAnimationFrame.bind(page),
-    cancelAnimationFrame: page.cancelAnimationFrame.bind(page),
-    IS_REACT_ACT_ENVIRONMENT: true,
-    fetch: (input: RequestInfo | URL, init?: RequestInit) => {
-      const { promise, resolve, reject } = Promise.withResolvers<Response>();
-      requests.push({ path: String(input), init, resolve, reject });
-      return promise;
+  await withTestDom(
+    {
+      url: 'http://web.test/activity',
+      fetch: ((input: RequestInfo | URL, init?: RequestInit) => {
+        const { promise, resolve, reject } = Promise.withResolvers<Response>();
+        requests.push({ path: String(input), init, resolve, reject });
+        return promise;
+      }) as typeof fetch,
     },
-  };
-  for (const [key, value] of Object.entries(globals)) {
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  }
-  const container = document.createElement('div');
-  document.body.append(container);
-  const root = createRoot(container);
-  try {
-    await act(async () =>
-      root.render(createElement(OversightScreen, { initial: { ok: true, data } })),
-    );
-    await run({
-      container,
-      page,
-      requests,
-      async click(label, scope = container) {
-        const button = [...scope.querySelectorAll<HTMLButtonElement>('button')].find(
-          (item) => item.textContent?.trim() === label,
-        );
-        if (!button) throw new Error(`Missing button: ${label}`);
-        await act(async () => button.click());
-      },
-    });
-  } finally {
-    await act(async () => root.unmount());
-    await page.happyDOM.close();
-    for (const key of Object.keys(globals)) {
-      if (saved[key]) Object.defineProperty(globalThis, key, saved[key]);
-      else Reflect.deleteProperty(globalThis, key);
-    }
-  }
+    async ({ page, dom }) => {
+      const { container } = await dom.mount(
+        createElement(OversightScreen, { initial: { ok: true, data } }),
+      );
+      await run({
+        container,
+        page,
+        requests,
+        click: (label, scope = container) => clickButtonByText(scope, label),
+      });
+    },
+  );
 }
 
 const timestamp = '2026-12-13T08:00:00.000Z';
@@ -86,16 +60,7 @@ const me = envelope({
 });
 
 const errorEnvelope = (status: number, code: string, message: string, reason?: string) =>
-  Response.json(
-    {
-      code: status,
-      msg: 'not the public message',
-      data: null,
-      error: { code, message, request_id: 'test-error', details: reason ? { reason } : undefined },
-      request_id: 'test-error',
-    },
-    { status },
-  );
+  sharedErrorEnvelope(status, code, message, { msg: 'not the public message', reason });
 
 test('an aborted pause leaves unknown state and requires an explicit read, not a replay', async () => {
   await withScreen(empty, async ({ container, requests, click }) => {

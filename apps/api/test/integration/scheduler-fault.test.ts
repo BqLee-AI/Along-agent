@@ -3,7 +3,8 @@
 // fixtures exercise behavior; these tests are not process-kill evidence.
 import { beforeAll, afterAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { Pool } from 'pg';
+import type { Pool } from 'pg';
+import { createSecondaryPool } from '../helpers/pg.js';
 import { confirmApproval } from '../../src/features/approvals/reminder/confirm.js';
 import { getApprovalDetail } from '../../src/features/approvals/reminder/service.js';
 import { getTaskDetail } from '../../src/features/tasks/read/queries.js';
@@ -73,7 +74,7 @@ maybe('scheduler fault injection (F1/F2, D9)', () => {
   beforeAll(async () => {
     database = await createIntegrationDatabase();
     pool = database.pool;
-    receivePool = new Pool({ ...pool.options, max: 1 });
+    receivePool = createSecondaryPool(pool, 1);
     provider = createLocalInAppProvider(receivePool);
   });
   afterAll(async () => {

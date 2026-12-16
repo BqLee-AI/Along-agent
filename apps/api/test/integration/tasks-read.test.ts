@@ -1,7 +1,8 @@
 import { expectApplicationRejection } from '../helpers/application-error.js';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { Pool, type PoolClient } from 'pg';
+import type { Pool, PoolClient } from 'pg';
+import { createSecondaryPool } from '../helpers/pg.js';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { sendKeyFor } from '../../src/features/tasks/scheduler/policy.js';
@@ -73,7 +74,7 @@ maybe('tasks read routes', () => {
   beforeAll(async () => {
     database = await createIntegrationDatabase();
     pool = database.pool;
-    receivePool = new Pool({ ...pool.options, max: 1 });
+    receivePool = createSecondaryPool(pool, 1);
     provider = createLocalInAppProvider(receivePool);
   });
   afterAll(async () => {

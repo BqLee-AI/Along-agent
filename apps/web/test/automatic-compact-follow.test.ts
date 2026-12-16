@@ -1,18 +1,19 @@
 import { describe, expect, it } from 'bun:test';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Window } from 'happy-dom';
 import type { MessageHistoryItem, RunView } from '@along/contracts';
 import {
   useConversationTask,
   type ConversationTask,
 } from '../src/features/conversations/viewmodel/use-conversation-task';
+import { createDomHarness } from './helpers/dom';
+import { okEnvelope } from './helpers/envelopes';
 
 const cid = '11111111-1111-4111-8111-111111111111';
 const rid = '22222222-2222-4222-8222-222222222222';
 const pid = '33333333-3333-4333-8333-333333333333';
 const other = '44444444-4444-4444-8444-444444444444';
-const envelope = (data: unknown) => Response.json({ code: 0, msg: 'ok', request_id: 'test', data });
+const envelope = (data: unknown) => okEnvelope(data);
 const paused = (
   reason: 'user' | 'runtime',
   purpose: 'none' | 'manual_compact' | 'automatic_compact',
@@ -119,27 +120,14 @@ async function fixture(
     intercept?: (url: URL, init?: RequestInit) => Response | Promise<Response> | undefined;
   } = {},
 ) {
-  const originalFetch = globalThis.fetch;
   const originalClearTimeout = globalThis.clearTimeout;
   timers.clear();
+  const dom = createDomHarness();
+  const browser = dom.install({ url: 'http://web.test/conversations' });
   globalThis.clearTimeout = ((id: number | string | NodeJS.Timeout | undefined) => {
     if (typeof id === 'number' && id < 0) timers.delete(id);
     else originalClearTimeout(id);
   }) as typeof clearTimeout;
-  const browser = new Window({ url: 'http://web.test/conversations' });
-  const globals = {
-    window: browser,
-    document: browser.document,
-    navigator: browser.navigator,
-    location: browser.location,
-    sessionStorage: browser.sessionStorage,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  };
-  const originals = new Map(
-    Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
-  );
-  for (const [key, value] of Object.entries(globals))
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
   Object.defineProperty(browser, 'setTimeout', {
     configurable: true,
     value: (callback: () => void) => {
@@ -223,13 +211,9 @@ async function fixture(
   } finally {
     if (task) await task.unmount();
     complete();
-    globalThis.fetch = originalFetch;
     globalThis.clearTimeout = originalClearTimeout;
     timers.clear();
-    for (const [key, original] of originals) {
-      if (original) Object.defineProperty(globalThis, key, original);
-      else Reflect.deleteProperty(globalThis, key);
-    }
+    await dom.cleanup();
   }
 }
 

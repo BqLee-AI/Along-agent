@@ -5,12 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
 import { DeploymentDatabase } from '../local/database.mjs';
+import { isolatedAtRepoVersion, isolatedFromMigrationPrefix } from './fixtures/history-template.js';
 
 const connectionString = process.env.DATABASE_URL;
 const databaseTests = connectionString ? describe : describe.skip;
 
 databaseTests('historical schema upgrade admission against PG16', () => {
-  const admin = new pg.Pool({ connectionString, max: 1 });
   let baseline0020Directory: string;
   beforeAll(async () => {
     baseline0020Directory = await mkdtemp(join(tmpdir(), 'upgrade-0020-'));
@@ -22,25 +22,8 @@ databaseTests('historical schema upgrade admission against PG16', () => {
     }
   });
   afterAll(async () => {
-    try {
-      await admin.end();
-    } finally {
-      if (baseline0020Directory) await rm(baseline0020Directory, { recursive: true, force: true });
-    }
+    if (baseline0020Directory) await rm(baseline0020Directory, { recursive: true, force: true });
   });
-
-  async function isolated(action: (url: string) => Promise<void>) {
-    const name = `upgrade_lifecycle_${randomUUID().replaceAll('-', '')}`;
-    await admin.query(`CREATE DATABASE "${name}"`);
-    const url = new URL(connectionString!);
-    url.pathname = `/${name}`;
-    url.search = '';
-    try {
-      await action(url.toString());
-    } finally {
-      await admin.query(`DROP DATABASE "${name}"`);
-    }
-  }
   async function deployment(
     url: string,
     action: (database: DeploymentDatabase) => Promise<void>,
@@ -69,22 +52,10 @@ databaseTests('historical schema upgrade admission against PG16', () => {
   }
 
   it('accepts the original 0019 schema, requires explicit upgrade and preserves facts across read-only 0020 restarts', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'upgrade-0019-'));
-    const migrations = new URL('../../infra/migrations/', import.meta.url);
-    try {
-      for (const name of (await readdir(migrations)).filter(
-        (name) => name.endsWith('.sql') && name.slice(0, 4) <= '0019',
-      )) {
-        await copyFile(new URL(name, migrations), join(directory, name));
-      }
-      await isolated(async (url) => {
-        await deployment(
-          url,
-          async (database) => {
-            expect((await database.initialize()).version).toBe('0019');
-          },
-          directory,
-        );
+    await isolatedAtRepoVersion(
+      connectionString!,
+      '0019',
+      async (url) => {
         const user = randomUUID();
         let before: unknown;
         await sql(url, async (client) => {
@@ -119,34 +90,38 @@ databaseTests('historical schema upgrade admission against PG16', () => {
             expect((await database.upgrade()).version).toBe('0020');
           });
         }
-      });
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+      },
+      { databasePrefix: 'upgrade_lifecycle' },
+    );
   }, 90_000);
 
   it('refuses a damaged closed kind constraint without repair', async () => {
-    await isolated(async (url) => {
-      await deployment(url, async (database) => {
-        expect((await database.initialize()).version).toBe('0020');
-      });
-      await sql(url, async (client) => {
-        await client.query(
-          'ALTER TABLE run_checkpoints DROP CONSTRAINT run_checkpoints_kind_check',
-        );
-      });
-      await deployment(url, async (database) => {
-        const state = await database.classify();
-        expect(state.kind).toBe('unknown');
-        await expect(database.initialize()).rejects.toMatchObject({
-          code: 'unknown_database_refused',
+    await isolatedFromMigrationPrefix(
+      connectionString!,
+      {
+        migrationsDirectory: baseline0020Directory,
+        expectedVersion: '0020',
+        databasePrefix: 'upgrade_lifecycle',
+      },
+      async (url) => {
+        await sql(url, async (client) => {
+          await client.query(
+            'ALTER TABLE run_checkpoints DROP CONSTRAINT run_checkpoints_kind_check',
+          );
         });
-        await expect(database.upgrade()).rejects.toMatchObject({
-          code: 'unsupported_upgrade_source',
+        await deployment(url, async (database) => {
+          const state = await database.classify();
+          expect(state.kind).toBe('unknown');
+          await expect(database.initialize()).rejects.toMatchObject({
+            code: 'unknown_database_refused',
+          });
+          await expect(database.upgrade()).rejects.toMatchObject({
+            code: 'unsupported_upgrade_source',
+          });
+          expect(await database.classify()).toEqual(state);
         });
-        expect(await database.classify()).toEqual(state);
-      });
-    });
+      },
+    );
   }, 90_000);
 
   it('upgrades 0028 to the pause schema and rejects a damaged live-pause index', async () => {
@@ -157,36 +132,43 @@ databaseTests('historical schema upgrade admission against PG16', () => {
       for (const name of names.filter((item) => item.slice(0, 4) <= '0028')) {
         await copyFile(new URL(name, migrations), join(directory, name));
       }
-      await isolated(async (url) => {
-        await deployment(
-          url,
-          async (database) => {
-            expect((await database.initialize()).version).toBe('0028');
-          },
-          directory,
-        );
-        const pauseMigration = names.find((name) => name.startsWith('0029_'))!;
-        await copyFile(new URL(pauseMigration, migrations), join(directory, pauseMigration));
-        await deployment(
-          url,
-          async (database) => {
-            expect(await database.classify()).toMatchObject({ kind: 'supported', version: '0028' });
-            expect((await database.upgrade()).version).toBe('0029');
-            expect(await database.classify()).toMatchObject({ kind: 'supported', version: '0029' });
-          },
-          directory,
-        );
-        await sql(url, async (client) => {
-          await client.query('DROP INDEX harness_pauses_one_live_run');
-        });
-        await deployment(
-          url,
-          async (database) => {
-            expect((await database.classify()).kind).toBe('unknown');
-          },
-          directory,
-        );
-      });
+      await isolatedFromMigrationPrefix(
+        connectionString!,
+        {
+          migrationsDirectory: directory,
+          expectedVersion: '0028',
+          databasePrefix: 'upgrade_lifecycle',
+        },
+        async (url) => {
+          const pauseMigration = names.find((name) => name.startsWith('0029_'))!;
+          await copyFile(new URL(pauseMigration, migrations), join(directory, pauseMigration));
+          await deployment(
+            url,
+            async (database) => {
+              expect(await database.classify()).toMatchObject({
+                kind: 'supported',
+                version: '0028',
+              });
+              expect((await database.upgrade()).version).toBe('0029');
+              expect(await database.classify()).toMatchObject({
+                kind: 'supported',
+                version: '0029',
+              });
+            },
+            directory,
+          );
+          await sql(url, async (client) => {
+            await client.query('DROP INDEX harness_pauses_one_live_run');
+          });
+          await deployment(
+            url,
+            async (database) => {
+              expect((await database.classify()).kind).toBe('unknown');
+            },
+            directory,
+          );
+        },
+      );
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -200,69 +182,70 @@ databaseTests('historical schema upgrade admission against PG16', () => {
       for (const name of names.filter((item) => item.slice(0, 4) <= '0029')) {
         await copyFile(new URL(name, migrations), join(directory, name));
       }
-      await isolated(async (url) => {
-        await deployment(
-          url,
-          async (database) => {
-            expect((await database.initialize()).version).toBe('0029');
-          },
-          directory,
-        );
-        const owner = randomUUID();
-        const memory = randomUUID();
-        const conversation = randomUUID();
-        const message = randomUUID();
-        for (const version of ['0030', '0031', '0032']) {
-          const name = names.find((item) => item.startsWith(`${version}_`))!;
-          await copyFile(new URL(name, migrations), join(directory, name));
-          await deployment(
-            url,
-            async (database) => {
-              expect((await database.upgrade()).version).toBe(version);
-              expect(await database.classify()).toMatchObject({ kind: 'supported', version });
-              expect(await database.classify()).toMatchObject({ kind: 'supported', version });
-            },
-            directory,
-          );
-          if (version === '0030') {
-            await sql(url, async (client) => {
-              await client.query('BEGIN');
-              await client.query(
-                `INSERT INTO r3_memories(id,owner_id,current_revision,status) VALUES ($1,$2,1,'active')`,
-                [memory, owner],
-              );
-              await client.query(
-                `INSERT INTO r3_memory_revisions(owner_id,memory_id,revision,conversation_id,message_ids,content,source_kind)
+      await isolatedFromMigrationPrefix(
+        connectionString!,
+        {
+          migrationsDirectory: directory,
+          expectedVersion: '0029',
+          databasePrefix: 'upgrade_lifecycle',
+        },
+        async (url) => {
+          const owner = randomUUID();
+          const memory = randomUUID();
+          const conversation = randomUUID();
+          const message = randomUUID();
+          for (const version of ['0030', '0031', '0032']) {
+            const name = names.find((item) => item.startsWith(`${version}_`))!;
+            await copyFile(new URL(name, migrations), join(directory, name));
+            await deployment(
+              url,
+              async (database) => {
+                expect((await database.upgrade()).version).toBe(version);
+                expect(await database.classify()).toMatchObject({ kind: 'supported', version });
+                expect(await database.classify()).toMatchObject({ kind: 'supported', version });
+              },
+              directory,
+            );
+            if (version === '0030') {
+              await sql(url, async (client) => {
+                await client.query('BEGIN');
+                await client.query(
+                  `INSERT INTO r3_memories(id,owner_id,current_revision,status) VALUES ($1,$2,1,'active')`,
+                  [memory, owner],
+                );
+                await client.query(
+                  `INSERT INTO r3_memory_revisions(owner_id,memory_id,revision,conversation_id,message_ids,content,source_kind)
                  VALUES ($1,$2,1,$3,ARRAY[$4::uuid],'保留的来源事实','explicit')`,
-                [owner, memory, conversation, message],
+                  [owner, memory, conversation, message],
+                );
+                await client.query('COMMIT');
+              });
+            }
+            await sql(url, async (client) => {
+              const result = await client.query(
+                'SELECT content,message_ids FROM r3_memory_revisions WHERE owner_id=$1 AND memory_id=$2',
+                [owner, memory],
               );
-              await client.query('COMMIT');
+              expect(result.rows).toEqual([{ content: '保留的来源事实', message_ids: [message] }]);
             });
           }
           await sql(url, async (client) => {
-            const result = await client.query(
-              'SELECT content,message_ids FROM r3_memory_revisions WHERE owner_id=$1 AND memory_id=$2',
-              [owner, memory],
+            await client.query(
+              'ALTER TABLE r3_memory_revisions DISABLE TRIGGER r3_memory_revision_no_mutation',
             );
-            expect(result.rows).toEqual([{ content: '保留的来源事实', message_ids: [message] }]);
           });
-        }
-        await sql(url, async (client) => {
-          await client.query(
-            'ALTER TABLE r3_memory_revisions DISABLE TRIGGER r3_memory_revision_no_mutation',
+          await deployment(
+            url,
+            async (database) => {
+              expect((await database.classify()).kind).toBe('unknown');
+              await expect(database.initialize()).rejects.toMatchObject({
+                code: 'unknown_database_refused',
+              });
+            },
+            directory,
           );
-        });
-        await deployment(
-          url,
-          async (database) => {
-            expect((await database.classify()).kind).toBe('unknown');
-            await expect(database.initialize()).rejects.toMatchObject({
-              code: 'unknown_database_refused',
-            });
-          },
-          directory,
-        );
-      });
+        },
+      );
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -275,155 +258,156 @@ databaseTests('historical schema upgrade admission against PG16', () => {
     try {
       for (const name of names.filter((item) => item.slice(0, 4) <= '0032'))
         await copyFile(new URL(name, migrations), join(directory, name));
-      await isolated(async (url) => {
-        await deployment(
-          url,
-          async (database) => {
-            expect((await database.initialize()).version).toBe('0032');
-          },
-          directory,
-        );
-        const [owner, conversation, message, run, attempt, pause, key] = Array.from(
-          { length: 7 },
-          () => randomUUID(),
-        );
-        let original: unknown;
-        await sql(url, async (client) => {
-          await client.query('INSERT INTO conversations(id,owner_id) VALUES($1,$2)', [
-            conversation,
-            owner,
-          ]);
-          await client.query(
-            "INSERT INTO messages(id,owner_id,conversation_id,role,content) VALUES($1,$2,$3,'user','original')",
-            [message, owner, conversation],
+      await isolatedFromMigrationPrefix(
+        connectionString!,
+        {
+          migrationsDirectory: directory,
+          expectedVersion: '0032',
+          databasePrefix: 'upgrade_lifecycle',
+        },
+        async (url) => {
+          const [owner, conversation, message, run, attempt, pause, key] = Array.from(
+            { length: 7 },
+            () => randomUUID(),
           );
-          await client.query(
-            `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,status,budget_max_iterations,budget_max_tokens)
-            VALUES($1,$2,$3,'historical','chat','paused',2,100)`,
-            [run, owner, conversation],
-          );
-          await client.query(
-            "INSERT INTO run_attempts(id,owner_id,run_id,attempt_no,status) VALUES($1,$2,$3,1,'done')",
-            [attempt, owner, run],
-          );
-          await client.query(
-            `INSERT INTO harness_pauses(id,owner_id,conversation_id,run_id,attempt_id,idempotency_key,reason,purpose,resume_source,state,snapshot)
-            VALUES($1,$2,$3,$4,$5,$6,'user','none','user','paused','{"original":true}')`,
-            [pause, owner, conversation, run, attempt, key],
-          );
-          original = (
-            await client.query('SELECT to_jsonb(p) AS value FROM harness_pauses p WHERE id=$1', [
-              pause,
-            ])
-          ).rows[0].value;
-        });
-        for (const name of names.filter(
-          (item) => item.slice(0, 4) >= '0033' && item.slice(0, 4) <= '0036',
-        )) {
-          const version = name.slice(0, 4);
-          await copyFile(new URL(name, migrations), join(directory, name));
-          await deployment(
-            url,
-            async (database) => {
-              expect(await database.classify()).toMatchObject({
-                kind: 'supported',
-                version: String(Number(version) - 1).padStart(4, '0'),
-              });
-              expect((await database.upgrade()).version).toBe(version);
-              expect(await database.classify()).toMatchObject({ kind: 'supported', version });
-            },
-            directory,
-          );
+          let original: unknown;
           await sql(url, async (client) => {
-            expect(
-              (
-                await client.query(
-                  'SELECT to_jsonb(p) AS value FROM harness_pauses p WHERE id=$1',
-                  [pause],
-                )
-              ).rows[0].value,
-            ).toEqual(original);
-            if (version === '0033') {
-              expect(
-                (await client.query('SELECT count(*)::int AS n FROM compact_freezes')).rows[0].n,
-              ).toBe(0);
-              await expect(
-                client.query(
-                  `INSERT INTO harness_pauses(id,owner_id,conversation_id,run_id,attempt_id,idempotency_key,reason,purpose,resume_source,state)
-                VALUES($1,$2,$3,$4,$5,$6,'user','manual_compact','user','invalidated')`,
-                  [randomUUID(), owner, conversation, run, attempt, randomUUID()],
-                ),
-              ).rejects.toMatchObject({ code: '23514' });
-              await client.query(
-                `INSERT INTO harness_pauses(id,owner_id,conversation_id,run_id,attempt_id,idempotency_key,reason,purpose,resume_source,state)
-                VALUES($1,$2,$3,$4,$5,$6,'runtime','automatic_compact','runtime','invalidated')`,
-                [randomUUID(), owner, conversation, run, attempt, randomUUID()],
-              );
-            }
-            if (version === '0035') {
-              await client.query(
-                `INSERT INTO r3_context_freezes(run_id,owner_id,conversation_id,input_message_id,context)
-                VALUES($1,$2,$3,$4,$5::jsonb)`,
-                [
-                  run,
-                  owner,
-                  conversation,
-                  message,
-                  JSON.stringify({ input: { type: 'user', message_id: message } }),
-                ],
-              );
-              await expect(
-                client.query('DELETE FROM r3_context_freezes WHERE run_id=$1', [run]),
-              ).rejects.toBeDefined();
-            }
-            if (version === '0036') {
+            await client.query('INSERT INTO conversations(id,owner_id) VALUES($1,$2)', [
+              conversation,
+              owner,
+            ]);
+            await client.query(
+              "INSERT INTO messages(id,owner_id,conversation_id,role,content) VALUES($1,$2,$3,'user','original')",
+              [message, owner, conversation],
+            );
+            await client.query(
+              `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,status,budget_max_iterations,budget_max_tokens)
+            VALUES($1,$2,$3,'historical','chat','paused',2,100)`,
+              [run, owner, conversation],
+            );
+            await client.query(
+              "INSERT INTO run_attempts(id,owner_id,run_id,attempt_no,status) VALUES($1,$2,$3,1,'done')",
+              [attempt, owner, run],
+            );
+            await client.query(
+              `INSERT INTO harness_pauses(id,owner_id,conversation_id,run_id,attempt_id,idempotency_key,reason,purpose,resume_source,state,snapshot)
+            VALUES($1,$2,$3,$4,$5,$6,'user','none','user','paused','{"original":true}')`,
+              [pause, owner, conversation, run, attempt, key],
+            );
+            original = (
+              await client.query('SELECT to_jsonb(p) AS value FROM harness_pauses p WHERE id=$1', [
+                pause,
+              ])
+            ).rows[0].value;
+          });
+          for (const name of names.filter(
+            (item) => item.slice(0, 4) >= '0033' && item.slice(0, 4) <= '0036',
+          )) {
+            const version = name.slice(0, 4);
+            await copyFile(new URL(name, migrations), join(directory, name));
+            await deployment(
+              url,
+              async (database) => {
+                expect(await database.classify()).toMatchObject({
+                  kind: 'supported',
+                  version: String(Number(version) - 1).padStart(4, '0'),
+                });
+                expect((await database.upgrade()).version).toBe(version);
+                expect(await database.classify()).toMatchObject({ kind: 'supported', version });
+              },
+              directory,
+            );
+            await sql(url, async (client) => {
               expect(
                 (
-                  await client.query('SELECT context FROM r3_context_freezes WHERE run_id=$1', [
+                  await client.query(
+                    'SELECT to_jsonb(p) AS value FROM harness_pauses p WHERE id=$1',
+                    [pause],
+                  )
+                ).rows[0].value,
+              ).toEqual(original);
+              if (version === '0033') {
+                expect(
+                  (await client.query('SELECT count(*)::int AS n FROM compact_freezes')).rows[0].n,
+                ).toBe(0);
+                await expect(
+                  client.query(
+                    `INSERT INTO harness_pauses(id,owner_id,conversation_id,run_id,attempt_id,idempotency_key,reason,purpose,resume_source,state)
+                VALUES($1,$2,$3,$4,$5,$6,'user','manual_compact','user','invalidated')`,
+                    [randomUUID(), owner, conversation, run, attempt, randomUUID()],
+                  ),
+                ).rejects.toMatchObject({ code: '23514' });
+                await client.query(
+                  `INSERT INTO harness_pauses(id,owner_id,conversation_id,run_id,attempt_id,idempotency_key,reason,purpose,resume_source,state)
+                VALUES($1,$2,$3,$4,$5,$6,'runtime','automatic_compact','runtime','invalidated')`,
+                  [randomUUID(), owner, conversation, run, attempt, randomUUID()],
+                );
+              }
+              if (version === '0035') {
+                await client.query(
+                  `INSERT INTO r3_context_freezes(run_id,owner_id,conversation_id,input_message_id,context)
+                VALUES($1,$2,$3,$4,$5::jsonb)`,
+                  [
                     run,
-                  ])
-                ).rows[0].context,
-              ).toEqual({ input: { type: 'user', message_id: message } });
-            }
-          });
-          const mutation =
-            version === '0033'
-              ? [
-                  'ALTER TABLE harness_pauses DROP CONSTRAINT harness_pauses_check',
-                  `ALTER TABLE harness_pauses ADD CONSTRAINT harness_pauses_check CHECK ((reason='user' AND purpose='none' AND resume_source='user') OR (reason='runtime' AND purpose IN ('manual_compact','automatic_compact') AND resume_source='runtime'))`,
-                ]
-              : version === '0034'
+                    owner,
+                    conversation,
+                    message,
+                    JSON.stringify({ input: { type: 'user', message_id: message } }),
+                  ],
+                );
+                await expect(
+                  client.query('DELETE FROM r3_context_freezes WHERE run_id=$1', [run]),
+                ).rejects.toBeDefined();
+              }
+              if (version === '0036') {
+                expect(
+                  (
+                    await client.query('SELECT context FROM r3_context_freezes WHERE run_id=$1', [
+                      run,
+                    ])
+                  ).rows[0].context,
+                ).toEqual({ input: { type: 'user', message_id: message } });
+              }
+            });
+            const mutation =
+              version === '0033'
                 ? [
-                    'ALTER TABLE compact_continuations DISABLE TRIGGER compact_continuations_immutable',
-                    'ALTER TABLE compact_continuations ENABLE TRIGGER compact_continuations_immutable',
+                    'ALTER TABLE harness_pauses DROP CONSTRAINT harness_pauses_check',
+                    `ALTER TABLE harness_pauses ADD CONSTRAINT harness_pauses_check CHECK ((reason='user' AND purpose='none' AND resume_source='user') OR (reason='runtime' AND purpose IN ('manual_compact','automatic_compact') AND resume_source='runtime'))`,
                   ]
-                : version === '0035'
+                : version === '0034'
                   ? [
-                      'ALTER TABLE r3_context_freezes ALTER COLUMN input_message_id DROP NOT NULL',
-                      'ALTER TABLE r3_context_freezes ALTER COLUMN input_message_id SET NOT NULL',
+                      'ALTER TABLE compact_continuations DISABLE TRIGGER compact_continuations_immutable',
+                      'ALTER TABLE compact_continuations ENABLE TRIGGER compact_continuations_immutable',
                     ]
-                  : [
-                      'ALTER TABLE idle_compact_requests DISABLE TRIGGER idle_compact_requests_immutable',
-                      'ALTER TABLE idle_compact_requests ENABLE TRIGGER idle_compact_requests_immutable',
-                    ];
-          await sql(url, async (client) => {
-            await client.query(mutation[0]);
-          });
-          await deployment(
-            url,
-            async (database) => {
-              expect((await database.classify()).kind).toBe('unknown');
-              await expect(database.upgrade()).rejects.toMatchObject({
-                code: 'unsupported_upgrade_source',
-              });
-            },
-            directory,
-          );
-          await sql(url, async (client) => {
-            await client.query(mutation[1]);
-          });
-        }
-      });
+                  : version === '0035'
+                    ? [
+                        'ALTER TABLE r3_context_freezes ALTER COLUMN input_message_id DROP NOT NULL',
+                        'ALTER TABLE r3_context_freezes ALTER COLUMN input_message_id SET NOT NULL',
+                      ]
+                    : [
+                        'ALTER TABLE idle_compact_requests DISABLE TRIGGER idle_compact_requests_immutable',
+                        'ALTER TABLE idle_compact_requests ENABLE TRIGGER idle_compact_requests_immutable',
+                      ];
+            await sql(url, async (client) => {
+              await client.query(mutation[0]);
+            });
+            await deployment(
+              url,
+              async (database) => {
+                expect((await database.classify()).kind).toBe('unknown');
+                await expect(database.upgrade()).rejects.toMatchObject({
+                  code: 'unsupported_upgrade_source',
+                });
+              },
+              directory,
+            );
+            await sql(url, async (client) => {
+              await client.query(mutation[1]);
+            });
+          }
+        },
+      );
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

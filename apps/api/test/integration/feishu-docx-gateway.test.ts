@@ -2,7 +2,7 @@ import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
-import { Pool } from 'pg';
+import { createSecondaryPool } from '../helpers/pg.js';
 import { cancelConversationRun, getRunView } from '../../src/agent/run/run-actions.js';
 import { createHarnessSession } from '../../src/agent/runtime/session.js';
 import { loadHarnessSession } from '../../src/agent/runtime/load.js';
@@ -441,7 +441,7 @@ run(
                 const { conversationId, runId } = context;
                 const base = `http://localhost:3000/api/v1/conversations/${conversationId}`;
                 const eventsUrl = `${base}/runs/${runId}/events`;
-                const pool = new Pool({ connectionString: db.connectionString, max: 1 });
+                const pool = createSecondaryPool(db.connectionString, 1);
                 const listed = Promise.withResolvers<void>();
                 const observedPool = new Proxy(pool, {
                   get(target, property) {

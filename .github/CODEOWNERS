@@ -1,0 +1,34 @@
+# Default repository ownership and explicit domain/test ownership.
+# Test directories follow the same domain ownership and review bar as production code.
+
+* @BqLee-AI
+
+# Shared packages & contracts
+/packages/contracts/ @BqLee-AI
+/packages/stream-protocol/ @BqLee-AI
+/packages/time-core/ @BqLee-AI
+/packages/office-materials/ @BqLee-AI
+
+# Backend runtime, features & tests
+/apps/api/src/agent/ @BqLee-AI
+/apps/api/src/features/ @BqLee-AI
+/apps/api/src/http/ @BqLee-AI
+/apps/api/src/db/ @BqLee-AI
+/apps/api/test/ @BqLee-AI
+/apps/api/test/helpers/ @BqLee-AI
+/apps/api/test/contracts/ @BqLee-AI
+/apps/api/test/integration/ @BqLee-AI
+
+# Web frontend, extension, browser-runner & tests
+/apps/web/src/ @BqLee-AI
+/apps/web/test/ @BqLee-AI
+/apps/web/test/helpers/ @BqLee-AI
+/apps/extension/ @BqLee-AI
+/apps/browser-runner/ @BqLee-AI
+
+# CI, governance gates & migration upgrade tests
+/.github/ @BqLee-AI
+/ci/ @BqLee-AI
+/scripts/ci/ @BqLee-AI
+/scripts/test/ @BqLee-AI
+/openspec/ @BqLee-AI

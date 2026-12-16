@@ -543,4 +543,35 @@ describe('prior successful gate reuse', () => {
       expect(calls).toBe(1);
     });
   });
+
+  it('leaves only Web selected when ancestor reuse covers API/packages/tooling so source-first stays skipped and Web runs in full', async () => {
+    await fixture(async (repo, base) => {
+      const prior = commit(repo, {
+        [apiSource]: 'validated API\n',
+        [webSource]: 'validated Web\n',
+      });
+      const head = commit(repo, { [webSource]: 'updated Web only\n' });
+      const ctx = context(repo, base, head, prior);
+      const requested = plan(['web', 'api'], 'api', true);
+      const reused = await applyReuse(requested, [successfulRun(prior, base)], ctx);
+      expect(reused.checks).toEqual(['web']);
+      expect(reused.reused).toHaveProperty('api');
+      expect(
+        reused.checks.some((lane: string) => ['api', 'packages', 'tooling'].includes(lane)),
+      ).toBe(false);
+    });
+  });
+
+  it('selects zero checks when every lane is reused from a matching ancestor run', async () => {
+    await fixture(async (repo, base) => {
+      const prior = commit(repo, { [apiSource]: 'validated API\n' });
+      const head = commit(repo, { 'README.md': 'docs only update\n' });
+      const ctx = context(repo, base, head, prior);
+      const requested = plan(['web', 'api'], 'api', true);
+      const reused = await applyReuse(requested, [successfulRun(prior, base)], ctx);
+      expect(reused.checks).toEqual([]);
+      expect(reused.database).toEqual({ mode: 'none', tests: [] });
+      expect(reused.runtime).toBe(false);
+    });
+  });
 });

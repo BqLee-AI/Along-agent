@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import pg from 'pg';
 import { createAuth } from '../../apps/api/src/features/identity/session/better-auth.js';
 import { deployment, sql } from './fixtures/deployment-database.js';
+import { isolatedAtRepoVersion, isolatedFromMigrationPrefix } from './fixtures/history-template.js';
 import { copyMigrationsThrough } from './fixtures/migrations.js';
 
 const connectionString = process.env.DATABASE_URL;
@@ -35,26 +36,22 @@ databaseTests('invited account schema explicit local upgrade against isolated PG
     if (preBotDirectory) await rm(preBotDirectory, { recursive: true, force: true });
   });
 
-  async function isolated(action: (url: string) => Promise<void>) {
-    const name = `identity_lifecycle_${randomUUID().replaceAll('-', '')}`;
-    await admin.query(`CREATE DATABASE "${name}"`);
-    const url = new URL(connectionString!);
-    url.pathname = `/${name}`;
-    url.search = '';
-    try {
-      await action(url.toString());
-    } finally {
-      await admin.query(`DROP DATABASE "${name}"`);
-    }
-  }
-  async function oldDatabase(url: string) {
-    await deployment(
-      url,
-      async (database) => {
-        expect((await database.initialize()).version).toBe('0023');
+  async function isolatedAt0023(action: (url: string) => Promise<void>) {
+    await isolatedFromMigrationPrefix(
+      connectionString!,
+      {
+        migrationsDirectory: oldDirectory,
+        expectedVersion: '0023',
+        databasePrefix: 'identity_lifecycle',
       },
-      oldDirectory,
+      action,
     );
+  }
+  async function isolatedAtLatest(action: (url: string) => Promise<void>) {
+    await isolatedAtRepoVersion(connectionString!, '0071', action, {
+      databasePrefix: 'identity_lifecycle',
+      useLatestDirectory: true,
+    });
   }
   const originalFacts = `SELECT jsonb_build_object(
     'users',(SELECT coalesce(jsonb_agg(to_jsonb(u) ORDER BY id),'[]') FROM users u),
@@ -65,8 +62,7 @@ databaseTests('invited account schema explicit local upgrade against isolated PG
     'ledger',(SELECT coalesce(jsonb_agg(to_jsonb(m) ORDER BY version),'[]') FROM schema_migrations m WHERE version<='0023')) AS value`;
 
   it('preserves original users, credentials, secret-derived session hashes and business owners; admits only the bound administrator; reconnects twice with zero DDL', async () => {
-    await isolated(async (url) => {
-      await oldDatabase(url);
+    await isolatedAt0023(async (url) => {
       const administrator = randomUUID(),
         ordinary = randomUUID(),
         seed = randomUUID();
@@ -158,8 +154,7 @@ databaseTests('invited account schema explicit local upgrade against isolated PG
   }, 90_000);
 
   it('does not auto-admit any historical active account when no administrator was explicitly bound', async () => {
-    await isolated(async (url) => {
-      await oldDatabase(url);
+    await isolatedAt0023(async (url) => {
       await sql(url, async (client) => {
         const id = randomUUID();
         await client.query('INSERT INTO users(id,auth_email) VALUES($1,$2)', [
@@ -190,8 +185,7 @@ databaseTests('invited account schema explicit local upgrade against isolated PG
     'bound_without_credential',
   ] as const) {
     it(`refuses original ${anomaly} without rewriting identity facts or stamping the new ledger`, async () => {
-      await isolated(async (url) => {
-        await oldDatabase(url);
+      await isolatedAt0023(async (url) => {
         let original: unknown;
         await sql(url, async (client) => {
           const id = randomUUID();
@@ -241,8 +235,7 @@ databaseTests('invited account schema explicit local upgrade against isolated PG
   }
 
   it('rolls back a real DDL failure, retains the old copy, and permits only explicit forward repair', async () => {
-    await isolated(async (url) => {
-      await oldDatabase(url);
+    await isolatedAt0023(async (url) => {
       let original: unknown;
       await sql(url, async (client) => {
         original = (await client.query(originalFacts)).rows[0].value;
@@ -292,10 +285,7 @@ databaseTests('invited account schema explicit local upgrade against isolated PG
     ['unstamped schema', "DELETE FROM schema_migrations WHERE version='0024'"],
   ]) {
     it(`read-only classification refuses ${name} and does not repair or rewrite the catalog`, async () => {
-      await isolated(async (url) => {
-        await deployment(url, async (database) => {
-          await database.initialize();
-        });
+      await isolatedAtLatest(async (url) => {
         const snapshot = `SELECT jsonb_build_object('constraints',(SELECT jsonb_agg(to_jsonb(c) ORDER BY oid) FROM pg_constraint c WHERE connamespace='public'::regnamespace),'indexes',(SELECT jsonb_agg(to_jsonb(i) ORDER BY indexrelid) FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid WHERE c.relnamespace='public'::regnamespace),'ledger',(SELECT jsonb_agg(to_jsonb(m) ORDER BY version) FROM schema_migrations m)) AS value`;
         let original: unknown;
         await sql(url, async (client) => {

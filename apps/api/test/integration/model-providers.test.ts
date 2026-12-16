@@ -4,7 +4,8 @@ import { beforeAll, afterAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { Pool } from 'pg';
+import type { Pool } from 'pg';
+import { createIsolatedSchemaDatabase, type IsolatedSchemaDatabase } from '../helpers/pg.js';
 import { ProviderViewSchema } from '@along/contracts';
 import { handleRequest } from '../helpers/http-app.js';
 import { csrfTokenFor } from '../../src/http/auth.js';
@@ -27,20 +28,20 @@ import {
   getRunSelections,
 } from '../../src/features/model-providers/public.js';
 
-const schema = `provider_test_${randomUUID().replaceAll('-', '')}`;
 const url = process.env.MODEL_PROVIDER_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 const suite = url ? describe : describe.skip;
-const admin = new Pool({ connectionString: url ?? 'postgresql://invalid' });
-const pool = new Pool({
-  connectionString: url ?? 'postgresql://invalid',
-  options: `-c search_path=${schema}`,
-});
+let isolated: IsolatedSchemaDatabase;
+let pool: Pool;
 const owner = randomUUID();
 const other = randomUUID();
 suite('provider settings', () => {
   beforeAll(async () => {
     process.env.MODEL_PROVIDER_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
-    await admin.query(`CREATE SCHEMA ${schema}`);
+    isolated = await createIsolatedSchemaDatabase(url!, {
+      prefix: 'provider_test',
+      includePgCatalog: false,
+    });
+    pool = isolated.pool;
     await pool.query(
       "CREATE TABLE schema_migrations(version text PRIMARY KEY); INSERT INTO schema_migrations(version) VALUES ('0027')",
     );
@@ -134,9 +135,7 @@ suite('provider settings', () => {
   });
   afterAll(async () => {
     delete process.env.MODEL_PROVIDER_ENCRYPTION_KEY;
-    await pool.end();
-    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
-    await admin.end();
+    await isolated?.close();
   });
   test('HTTP model settings support create, edit, clearing and owner isolation', async () => {
     const provider = await createProvider(pool, owner, 'HTTP windows');

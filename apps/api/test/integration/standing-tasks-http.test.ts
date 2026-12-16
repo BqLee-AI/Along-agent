@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { createApp } from '../../src/http/app.js';
+import { seedPersonalBot } from '../helpers/bot-conversation.js';
 import { createIntegrationDatabase, databaseUrl, seedAdmittedSession } from './setup.js';
 
 const run = databaseUrl ? test : test.skip;
@@ -77,19 +78,10 @@ run('a signed viewer can read the empty standing tasks page without scheduling w
       expect(invalid.status).toBe(400);
       expect(await invalid.json()).toMatchObject({ error: { message: '请选择时区。' } });
     }
-    await db.pool.query('INSERT INTO personal_bots(id,owner_id,config) VALUES($1,$2,$3)', [
-      botId,
-      session.userId,
-      {
-        name: '核对 Bot',
-        introduction: '',
-        role: '',
-        instructions: '',
-        model_selection: null,
-        tool_ids: [],
-        workspace_ids: [],
-      },
-    ]);
+    await seedPersonalBot(db.pool, session.userId, {
+      id: botId,
+      config: { name: '核对 Bot', tool_ids: [], workspace_ids: [] },
+    });
     await db.pool.query('INSERT INTO conversations(id,owner_id,bot_id) VALUES($1,$2,$3)', [
       reference.conversationId,
       session.userId,

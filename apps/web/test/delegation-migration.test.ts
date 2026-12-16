@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'bun:test';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Window } from 'happy-dom';
 import {
   useConversationTask,
   type ConversationTask,
 } from '../src/features/conversations/viewmodel/use-conversation-task';
 import type { TaskIntent } from '../src/features/conversations/model/task';
+import { withTestDom } from './helpers/dom';
+import { okEnvelope, sseResponse } from './helpers/envelopes';
 
 const base = 'https://along.example';
 const botId = '11111111-1111-4111-8111-111111111111';
@@ -16,8 +17,7 @@ const runId = '44444444-4444-4444-8444-444444444444';
 const secondRunId = '55555555-5555-4555-8555-555555555555';
 const skillId = '66666666-6666-4666-8666-666666666666';
 
-const ok = (data: unknown) =>
-  Response.json({ code: 0, data, msg: 'ok', error: null, request_id: 'web-delegation' });
+const ok = (data: unknown) => okEnvelope(data, { requestId: 'web-delegation' });
 
 function sseComplete(targetRunId: string) {
   const frames = [
@@ -43,19 +43,17 @@ function sseComplete(targetRunId: string) {
         },
       },
     },
-  ]
-    .map(
-      ({ type, payload }, index) =>
-        `data: ${JSON.stringify({
-          protocol_version: 'v2',
-          seq: index + 1,
-          type,
-          payload: { conversation_id: conversationId, run_id: targetRunId, ...payload },
-          request_id: 'web-delegation',
-        })}\n\n`,
-    )
-    .join('');
-  return new Response(frames, { headers: { 'content-type': 'text/event-stream' } });
+  ].map(
+    ({ type, payload }, index) =>
+      `data: ${JSON.stringify({
+        protocol_version: 'v2',
+        seq: index + 1,
+        type,
+        payload: { conversation_id: conversationId, run_id: targetRunId, ...payload },
+        request_id: 'web-delegation',
+      })}\n\n`,
+  );
+  return sseResponse(frames);
 }
 
 interface HarnessOptions {
@@ -79,133 +77,118 @@ async function withTaskHarness(
     sessionStorage: Storage;
   }) => Promise<void>,
 ) {
-  const browser = new Window({ url: `${base}/bots/${botId}/conversations/${conversationId}` });
-  const globals = {
-    window: browser,
-    document: browser.document,
-    navigator: browser.navigator,
-    location: browser.location,
-    sessionStorage: browser.sessionStorage,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  };
-  const original = new Map(
-    Object.keys(globals).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]),
-  );
-  for (const [k, v] of Object.entries(globals))
-    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value: v });
-  if (options.pendingSendRecord !== undefined) {
-    browser.sessionStorage.setItem(
-      `conversation-send:${conversationId}`,
-      JSON.stringify(options.pendingSendRecord),
-    );
-  }
-  const oldFetch = globalThis.fetch;
   const submitted: Record<string, unknown>[] = [];
-  globalThis.fetch = (async (input, init) => {
-    const url = new URL(String(input), base);
-    if (init?.method === 'POST' && url.pathname === '/api/v1/conversations/messages') {
-      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
-      submitted.push(body);
-      if (options.onPostMessage) return options.onPostMessage(body, submitted.length);
-      return sseComplete(secondRunId);
-    }
-    if (url.pathname === '/api/v1/me') {
-      return ok({
-        user: { id: userId, display_name: 'Owner' },
-        csrf_token: 'csrf',
-        confirmed_timezone: options.confirmedTimezone ?? 'Asia/Shanghai',
-      });
-    }
-    if (url.pathname === '/api/v1/workspaces') {
-      return ok({ items: options.workspaces ?? [] });
-    }
-    if (url.pathname === `/api/v1/bots/${botId}/skills`) {
-      return ok({
-        items: [
-          {
-            id: skillId,
-            name: 'weekly-report',
-            description: 'Organize notes',
-            revision: 1,
-            disabled_at: null,
-          },
-        ],
-      });
-    }
-    if (url.pathname === `/api/v1/conversations/${conversationId}/runs`) {
-      return ok({ items: options.runs ?? [], next_cursor: null });
-    }
-    if (url.pathname === `/api/v1/conversations/${conversationId}/messages`) {
-      return ok({ items: [], next_cursor: null });
-    }
-    const runMatch = url.pathname.match(
-      new RegExp(`^/api/v1/conversations/${conversationId}/runs/([^/]+)$`),
-    );
-    if (runMatch) {
-      const targetId = runMatch[1]!;
-      const detail = options.runDetails?.[targetId] ?? {
-        run_id: targetId,
-        conversation_id: conversationId,
-        execution: 'harness',
-        authorization_revision: 'delegation/1',
-        model_selection: { state: 'legacy_unavailable' },
-        status: 'done',
-        attempt_id: userId,
-        attempt_no: 1,
-        waiting: null,
-        can_resume: false,
-      };
-      return ok(detail);
-    }
-    if (
-      url.pathname === `/api/v1/conversations/${conversationId}` &&
-      url.searchParams.has('run_id')
-    ) {
-      return ok({
-        conversation_id: conversationId,
-        status: 'open',
-        confirmed_timezone_id: null,
-        anchor_received_at_utc: null,
-        events: [],
-        next_after_seq: null,
-      });
-    }
-    throw new Error(`unexpected fetch: ${url.pathname}`);
-  }) as typeof fetch;
-
-  const root = createRoot(document.createElement('div'));
-  let task!: ConversationTask;
-  function Consumer() {
-    task = useConversationTask({
-      botId,
-      conversationId,
-      initialIntent: options.initialIntent ?? 'chat',
-      toolIds: options.toolIds ?? [],
-      workspaceIds: options.workspaceIds ?? [],
-      skillIds: options.skillIds ?? [],
-    });
-    return null;
-  }
-  try {
-    await act(async () => {
-      root.render(createElement(Consumer));
-    });
-    await fn({
-      getTask: () => task,
-      submitted,
-      sessionStorage: browser.sessionStorage,
-    });
-  } finally {
-    await act(async () => {
-      root.unmount();
-    });
-    globalThis.fetch = oldFetch;
-    for (const [k, desc] of original) {
-      if (desc) Object.defineProperty(globalThis, k, desc);
-      else delete (globalThis as Record<string, unknown>)[k];
-    }
-    await browser.happyDOM.close();
-  }
+  await withTestDom(
+    {
+      url: `${base}/bots/${botId}/conversations/${conversationId}`,
+      fetch: (async (input, init) => {
+        const url = new URL(String(input), base);
+        if (init?.method === 'POST' && url.pathname === '/api/v1/conversations/messages') {
+          const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+          submitted.push(body);
+          if (options.onPostMessage) return options.onPostMessage(body, submitted.length);
+          return sseComplete(secondRunId);
+        }
+        if (url.pathname === '/api/v1/me') {
+          return ok({
+            user: { id: userId, display_name: 'Owner' },
+            csrf_token: 'csrf',
+            confirmed_timezone: options.confirmedTimezone ?? 'Asia/Shanghai',
+          });
+        }
+        if (url.pathname === '/api/v1/workspaces') {
+          return ok({ items: options.workspaces ?? [] });
+        }
+        if (url.pathname === `/api/v1/bots/${botId}/skills`) {
+          return ok({
+            items: [
+              {
+                id: skillId,
+                name: 'weekly-report',
+                description: 'Organize notes',
+                revision: 1,
+                disabled_at: null,
+              },
+            ],
+          });
+        }
+        if (url.pathname === `/api/v1/conversations/${conversationId}/runs`) {
+          return ok({ items: options.runs ?? [], next_cursor: null });
+        }
+        if (url.pathname === `/api/v1/conversations/${conversationId}/messages`) {
+          return ok({ items: [], next_cursor: null });
+        }
+        const runMatch = url.pathname.match(
+          new RegExp(`^/api/v1/conversations/${conversationId}/runs/([^/]+)$`),
+        );
+        if (runMatch) {
+          const targetId = runMatch[1]!;
+          const detail = options.runDetails?.[targetId] ?? {
+            run_id: targetId,
+            conversation_id: conversationId,
+            execution: 'harness',
+            authorization_revision: 'delegation/1',
+            model_selection: { state: 'legacy_unavailable' },
+            status: 'done',
+            attempt_id: userId,
+            attempt_no: 1,
+            waiting: null,
+            can_resume: false,
+          };
+          return ok(detail);
+        }
+        if (
+          url.pathname === `/api/v1/conversations/${conversationId}` &&
+          url.searchParams.has('run_id')
+        ) {
+          return ok({
+            conversation_id: conversationId,
+            status: 'open',
+            confirmed_timezone_id: null,
+            anchor_received_at_utc: null,
+            events: [],
+            next_after_seq: null,
+          });
+        }
+        throw new Error(`unexpected fetch: ${url.pathname}`);
+      }) as typeof fetch,
+    },
+    async ({ page: browser }) => {
+      if (options.pendingSendRecord !== undefined) {
+        browser.sessionStorage.setItem(
+          `conversation-send:${conversationId}`,
+          JSON.stringify(options.pendingSendRecord),
+        );
+      }
+      const root = createRoot(document.createElement('div'));
+      let task!: ConversationTask;
+      function Consumer() {
+        task = useConversationTask({
+          botId,
+          conversationId,
+          initialIntent: options.initialIntent ?? 'chat',
+          toolIds: options.toolIds ?? [],
+          workspaceIds: options.workspaceIds ?? [],
+          skillIds: options.skillIds ?? [],
+        });
+        return null;
+      }
+      try {
+        await act(async () => {
+          root.render(createElement(Consumer));
+        });
+        await fn({
+          getTask: () => task,
+          submitted,
+          sessionStorage: browser.sessionStorage,
+        });
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+      }
+    },
+  );
 }
 
 describe('Web delegation/1 admission migration', () => {

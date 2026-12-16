@@ -3,7 +3,8 @@
 import { beforeAll, afterAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
-import { Pool } from 'pg';
+import type { Pool } from 'pg';
+import { createSecondaryPool } from '../helpers/pg.js';
 import { sendKeyFor } from '../../src/features/tasks/scheduler/policy.js';
 import { confirmApproval } from '../../src/features/approvals/reminder/confirm.js';
 import { getApprovalDetail } from '../../src/features/approvals/reminder/service.js';
@@ -51,7 +52,7 @@ maybe('scheduler one-shot recovery with independent PostgreSQL intake', () => {
     pool = database.pool;
     // Same isolated schema/options, different pool: reception cannot borrow
     // the task-lock-holding transaction's connection.
-    receivePool = new Pool({ ...pool.options, max: 1 });
+    receivePool = createSecondaryPool(pool, 1);
     localProvider = createLocalInAppProvider(receivePool);
   });
   afterAll(async () => {
@@ -579,7 +580,7 @@ maybe('scheduler one-shot recovery with independent PostgreSQL intake', () => {
   it('drains a real active tick before stop closes its independent receive pool', async () => {
     const task = await arm();
     const workerId = `drain-${randomUUID()}`;
-    const workerPool = new Pool({ ...pool.options, max: 1 });
+    const workerPool = createSecondaryPool(pool, 1);
     const blocker = await pool.connect();
     const providerCalls = channel('along.notifications.provider-call');
     const ticks = channel('along.scheduler.tick');

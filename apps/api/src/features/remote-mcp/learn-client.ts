@@ -4,7 +4,9 @@ import type { z } from 'zod';
 
 const ENDPOINT = 'https://learn.microsoft.com/api/mcp';
 const TOOL = 'microsoft_docs_search';
-const DEADLINE_MS = 15_000;
+// Production ceiling for one Microsoft Learn MCP search; tests may inject a shorter deadline
+// to verify timeout abort behavior without blocking the unit suite for 15 seconds.
+export const REMOTE_MCP_DEADLINE_MS = 15_000;
 const RESPONSE_BYTES = 131_072;
 const RPC_SEQUENCE = ['initialize', 'notifications/initialized', 'tools/list', 'tools/call'];
 
@@ -13,6 +15,9 @@ type Input = {
   query: string;
   signal?: AbortSignal;
   authorized: (enqueue: () => void) => Promise<boolean>;
+};
+type Config = {
+  deadlineMs?: number;
 };
 type FailureCode =
   | 'REMOTE_MCP_TIMEOUT'
@@ -139,7 +144,11 @@ async function boundedResponse(response: Response, signal: AbortSignal, overflow
   );
 }
 
-export async function searchMicrosoftLearn(input: Input, request: Fetch = fetch): Promise<Outcome> {
+export async function searchMicrosoftLearn(
+  input: Input,
+  request: Fetch = fetch,
+  config?: Config,
+): Promise<Outcome> {
   if (
     !input ||
     !Object.hasOwn(input, 'query') ||
@@ -164,7 +173,14 @@ export async function searchMicrosoftLearn(input: Input, request: Fetch = fetch)
     stop(reason);
     throw signal.reason;
   };
-  const timer = setTimeout(() => stop(failure('REMOTE_MCP_TIMEOUT')), DEADLINE_MS);
+  const deadlineMs =
+    config?.deadlineMs !== undefined &&
+    Number.isSafeInteger(config.deadlineMs) &&
+    config.deadlineMs > 0 &&
+    config.deadlineMs < REMOTE_MCP_DEADLINE_MS
+      ? config.deadlineMs
+      : REMOTE_MCP_DEADLINE_MS;
+  const timer = setTimeout(() => stop(failure('REMOTE_MCP_TIMEOUT')), deadlineMs);
   let authorizationFailure: { error: unknown } | undefined;
   let nextRpc = 0;
   const client = new Client(

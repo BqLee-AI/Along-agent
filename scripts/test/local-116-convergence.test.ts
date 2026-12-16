@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
 import { deployment, sql } from './fixtures/deployment-database.js';
+import { isolatedAtRepoVersion, isolatedFromMigrationPrefix } from './fixtures/history-template.js';
 import { copyMigrationsThrough } from './fixtures/migrations.js';
 
 const connectionString = process.env.DATABASE_URL;
@@ -50,13 +51,20 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
     }
   }
 
+  async function isolatedAt0023(action: (url: string) => Promise<void>) {
+    await isolatedFromMigrationPrefix(
+      connectionString!,
+      {
+        migrationsDirectory: baseDirectory,
+        expectedVersion: '0023',
+        databasePrefix: 'convergence',
+      },
+      action,
+    );
+  }
+
   type History = 'main' | 'legacy';
   async function historical(url: string, history: History, ending: '\n' | '\r\n' = '\n') {
-    await deployment(
-      url,
-      async (db) => expect((await db.initialize()).version).toBe('0023'),
-      baseDirectory,
-    );
     const administrator = randomUUID();
     const ordinary = randomUUID();
     const approval = randomUUID();
@@ -237,21 +245,10 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
   }, 90_000);
 
   it('upgrades 0028 to the current version and rejects a weakened window constraint', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'model-window-0028-'));
-    try {
-      for (const name of (await readdir(migrations)).filter(
-        (name) => name.endsWith('.sql') && name.slice(0, 4) <= '0028',
-      )) {
-        await copyFile(new URL(name, migrations), join(directory, name));
-      }
-      await isolated(async (url) => {
-        await deployment(
-          url,
-          async (db) => {
-            expect((await db.initialize()).version).toBe('0028');
-          },
-          directory,
-        );
+    await isolatedAtRepoVersion(
+      connectionString!,
+      '0028',
+      async (url) => {
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0028' });
           expect((await db.upgrade()).version).toBe('0071');
@@ -265,10 +262,9 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({ kind: 'unknown' });
         });
-      });
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+      },
+      { databasePrefix: 'convergence' },
+    );
   }, 90_000);
 
   it('upgrades provider defaults without losing facts and recognizes schema drift', async () => {
@@ -279,117 +275,119 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
       )) {
         await copyFile(new URL(name, migrations), join(directory, name));
       }
-      await isolated(async (url) => {
-        await deployment(
-          url,
-          async (db) => {
-            expect((await db.initialize()).version).toBe('0037');
-          },
-          directory,
-        );
-        const owner = randomUUID();
-        const selected = randomUUID();
-        const other = randomUUID();
-        const selectedVersion = randomUUID();
-        const otherVersion = randomUUID();
-        const before = await sql(url, async (client) => {
-          await client.query('BEGIN');
-          await client.query(
-            `INSERT INTO model_providers(id, owner_id, name, current_version_id)
+      await isolatedFromMigrationPrefix(
+        connectionString!,
+        {
+          migrationsDirectory: directory,
+          expectedVersion: '0037',
+          databasePrefix: 'convergence',
+        },
+        async (url) => {
+          const owner = randomUUID();
+          const selected = randomUUID();
+          const other = randomUUID();
+          const selectedVersion = randomUUID();
+          const otherVersion = randomUUID();
+          const before = await sql(url, async (client) => {
+            await client.query('BEGIN');
+            await client.query(
+              `INSERT INTO model_providers(id, owner_id, name, current_version_id)
              VALUES ($1, $3, 'selected', $4), ($2, $3, 'other', $5)`,
-            [selected, other, owner, selectedVersion, otherVersion],
-          );
-          await client.query(
-            `INSERT INTO model_provider_versions(id, owner_id, provider_id)
+              [selected, other, owner, selectedVersion, otherVersion],
+            );
+            await client.query(
+              `INSERT INTO model_provider_versions(id, owner_id, provider_id)
              VALUES ($1, $3, $4), ($2, $3, $5)`,
-            [selectedVersion, otherVersion, owner, selected, other],
-          );
-          await client.query(
-            `INSERT INTO model_provider_models(provider_id, model_id)
+              [selectedVersion, otherVersion, owner, selected, other],
+            );
+            await client.query(
+              `INSERT INTO model_provider_models(provider_id, model_id)
              VALUES ($1, 'chosen'), ($1, 'alternate'), ($2, 'other-only')`,
-            [selected, other],
-          );
-          await client.query(
-            'INSERT INTO model_provider_defaults(owner_id, provider_id, model_id) VALUES ($1, $2, $3)',
-            [owner, selected, 'chosen'],
-          );
-          await client.query('COMMIT');
-          return (await client.query('SELECT * FROM model_provider_defaults')).rows;
-        });
-        await deployment(url, async (db) => {
-          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0037' });
-          expect((await db.upgrade()).version).toBe('0071');
-          expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0071' });
-        });
-        await sql(url, async (client) => {
-          expect((await client.query('SELECT * FROM model_provider_defaults')).rows).toEqual(
-            before,
-          );
-          expect(
-            (
-              await client.query(
-                'SELECT id, default_model_id FROM model_providers WHERE owner_id=$1 ORDER BY name',
-                [owner],
-              )
-            ).rows,
-          ).toEqual([
-            { id: other, default_model_id: null },
-            { id: selected, default_model_id: 'chosen' },
-          ]);
-          await expect(
-            client.query("UPDATE model_providers SET default_model_id='other-only' WHERE id=$1", [
-              selected,
-            ]),
-          ).rejects.toMatchObject({ code: '23503' });
-          await expect(
-            client.query(
-              "DELETE FROM model_provider_models WHERE provider_id=$1 AND model_id='chosen'",
-              [selected],
-            ),
-          ).rejects.toMatchObject({ code: '23503' });
-          await client.query(
-            "UPDATE model_providers SET default_model_id='alternate' WHERE id=$1",
-            [selected],
-          );
-          await client.query(
-            await readFile(new URL('0038_model_provider_defaults.sql', migrations), 'utf8'),
-          );
-          expect(
-            (
-              await client.query('SELECT default_model_id FROM model_providers WHERE id=$1', [
+              [selected, other],
+            );
+            await client.query(
+              'INSERT INTO model_provider_defaults(owner_id, provider_id, model_id) VALUES ($1, $2, $3)',
+              [owner, selected, 'chosen'],
+            );
+            await client.query('COMMIT');
+            return (await client.query('SELECT * FROM model_provider_defaults')).rows;
+          });
+          await deployment(url, async (db) => {
+            expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0037' });
+            expect((await db.upgrade()).version).toBe('0071');
+            expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0071' });
+          });
+          await sql(url, async (client) => {
+            expect((await client.query('SELECT * FROM model_provider_defaults')).rows).toEqual(
+              before,
+            );
+            expect(
+              (
+                await client.query(
+                  'SELECT id, default_model_id FROM model_providers WHERE owner_id=$1 ORDER BY name',
+                  [owner],
+                )
+              ).rows,
+            ).toEqual([
+              { id: other, default_model_id: null },
+              { id: selected, default_model_id: 'chosen' },
+            ]);
+            await expect(
+              client.query("UPDATE model_providers SET default_model_id='other-only' WHERE id=$1", [
                 selected,
-              ])
-            ).rows[0].default_model_id,
-          ).toBe('alternate');
-          await client.query(
-            'ALTER TABLE model_providers DROP CONSTRAINT model_providers_default_model_fk',
+              ]),
+            ).rejects.toMatchObject({ code: '23503' });
+            await expect(
+              client.query(
+                "DELETE FROM model_provider_models WHERE provider_id=$1 AND model_id='chosen'",
+                [selected],
+              ),
+            ).rejects.toMatchObject({ code: '23503' });
+            await client.query(
+              "UPDATE model_providers SET default_model_id='alternate' WHERE id=$1",
+              [selected],
+            );
+            await client.query(
+              await readFile(new URL('0038_model_provider_defaults.sql', migrations), 'utf8'),
+            );
+            expect(
+              (
+                await client.query('SELECT default_model_id FROM model_providers WHERE id=$1', [
+                  selected,
+                ])
+              ).rows[0].default_model_id,
+            ).toBe('alternate');
+            await client.query(
+              'ALTER TABLE model_providers DROP CONSTRAINT model_providers_default_model_fk',
+            );
+          });
+          await deployment(url, async (db) => {
+            expect(await db.classify()).toMatchObject({
+              kind: 'unknown',
+              reason: 'baseline_additional_constraints_mismatch',
+            });
+          });
+        },
+      );
+      await isolatedFromMigrationPrefix(
+        connectionString!,
+        {
+          migrationsDirectory: directory,
+          expectedVersion: '0037',
+          databasePrefix: 'convergence',
+        },
+        async (url) => {
+          await sql(url, (client) =>
+            client.query('ALTER TABLE model_providers ADD COLUMN default_model_id text'),
           );
-        });
-        await deployment(url, async (db) => {
-          expect(await db.classify()).toMatchObject({
-            kind: 'unknown',
-            reason: 'baseline_additional_constraints_mismatch',
+          await deployment(url, async (db) => {
+            expect(await db.classify()).toMatchObject({
+              kind: 'unknown',
+              reason: 'baseline_unstamped_migration_objects',
+            });
           });
-        });
-      });
-      await isolated(async (url) => {
-        await deployment(
-          url,
-          async (db) => {
-            expect((await db.initialize()).version).toBe('0037');
-          },
-          directory,
-        );
-        await sql(url, (client) =>
-          client.query('ALTER TABLE model_providers ADD COLUMN default_model_id text'),
-        );
-        await deployment(url, async (db) => {
-          expect(await db.classify()).toMatchObject({
-            kind: 'unknown',
-            reason: 'baseline_unstamped_migration_objects',
-          });
-        });
-      });
+        },
+      );
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -1172,7 +1170,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
   for (const history of ['main', 'legacy'] as const) {
     const target = history === 'legacy' ? '0041' : '0071';
     it(`upgrades the actual ${history} migration history without rewriting facts or granting ordinary accounts admission`, async () => {
-      await isolated(async (url) => {
+      await isolatedAt0023(async (url) => {
         const ids = await historical(url, history);
         const before = await sql(url, (client) => facts(client, history));
         await deployment(
@@ -1289,7 +1287,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
     ['\r\n', '\n'],
   ] as const) {
     it(`upgrades legacy functions from ${JSON.stringify(historyEnding)} to ${JSON.stringify(nextEnding)} checkout`, async () => {
-      await isolated(async (url) => {
+      await isolatedAt0023(async (url) => {
         await historical(url, 'legacy', historyEnding);
         const before = await sql(url, async (client) => {
           const bodies = (
@@ -1333,7 +1331,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
   }
 
   it('recognizes an installation that already applied the original 0026 without rerunning it', async () => {
-    await isolated(async (url) => {
+    await isolatedAt0023(async (url) => {
       await historical(url, 'legacy');
       const before = await sql(url, async (client) => {
         // historical() above installs LF bodies; reconstruct the original migration with the same bytes.
@@ -1392,7 +1390,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
   for (const object of ['elapsed', 'approval'] as const) {
     for (const drift of ['body', 'trigger'] as const) {
       it(`refuses ${object} ${drift} drift even with equivalent line endings`, async () => {
-        await isolated(async (url) => {
+        await isolatedAt0023(async (url) => {
           await historical(url, 'legacy', '\r\n');
           const before = await sql(url, async (client) => {
             const name =
@@ -1440,7 +1438,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
   }
 
   it('rolls back an interrupted 0026 after DDL and retries without changing historical facts', async () => {
-    await isolated(async (url) => {
+    await isolatedAt0023(async (url) => {
       await historical(url, 'legacy');
       const before = await sql(url, (client) => facts(client, 'legacy'));
       const directory = await mkdtemp(join(tmpdir(), 'convergence-interrupted-'));
@@ -1498,7 +1496,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
 
   for (const anomaly of ['missing_elapsed_guard', 'mixed_identity'] as const) {
     it(`refuses ${anomaly} without changing the historical ledger or activating privileges`, async () => {
-      await isolated(async (url) => {
+      await isolatedAt0023(async (url) => {
         await historical(url, 'legacy');
         const before = await sql(url, async (client) => {
           if (anomaly === 'missing_elapsed_guard')

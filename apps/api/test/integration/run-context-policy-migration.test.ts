@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
-import { Pool } from 'pg';
+import { readFile } from 'node:fs/promises';
+import type { Pool } from 'pg';
+import { createIsolatedSchemaDatabase } from '../helpers/pg.js';
 import { databaseUrl } from './setup.js';
 
 const maybe = databaseUrl ? describe : describe.skip;
@@ -10,35 +11,7 @@ const target = new URL('0019_conversation_context_policies.sql', migrations);
 
 async function legacyDatabase() {
   if (!databaseUrl) throw new Error('DATABASE_URL required');
-  const schema = `integration_${randomUUID().replaceAll('-', '')}`;
-  const management = new Pool({ connectionString: databaseUrl, max: 1 });
-  const url = new URL(databaseUrl),
-    options = url.searchParams.getAll('options').join(' ');
-  url.searchParams.set(
-    'options',
-    `${options ? `${options} ` : ''}-csearch_path=${schema},pg_catalog`,
-  );
-  const pool = new Pool({ connectionString: url.toString(), max: 2 });
-  const close = async () => {
-    await pool.end();
-    try {
-      await management.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
-    } finally {
-      await management.end();
-    }
-  };
-  try {
-    await management.query(`CREATE SCHEMA "${schema}"`);
-    for (const name of (await readdir(migrations))
-      .filter((name) => name.endsWith('.sql') && name < '0019')
-      .sort()) {
-      await pool.query(await readFile(new URL(name, migrations), 'utf8'));
-    }
-    return { pool, close };
-  } catch (error) {
-    await close();
-    throw error;
-  }
+  return createIsolatedSchemaDatabase(databaseUrl, { beforeMigration: '0019', max: 2 });
 }
 
 async function seed(pool: Pool) {

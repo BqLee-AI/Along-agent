@@ -1,16 +1,16 @@
 import { expect, test } from 'bun:test';
 import { mock } from 'node:test';
-import { Window } from 'happy-dom';
+import type { Window } from 'happy-dom';
 import { act, createElement } from 'react';
-import { createRoot } from 'react-dom/client';
 import type { OfficeStatus } from '../src/features/office-learning/model/office-learning';
 import { OfficeLearningPanel } from '../src/features/office-learning/view/office-learning-panel';
+import { withTestDom } from './helpers/dom';
+import { meEnvelope, okEnvelope } from './helpers/envelopes';
 
 const endpoint = '/api/v1/office/learning';
 const owner = '11111111-1111-4111-8111-111111111111';
 const rootId = '22222222-2222-4222-8222-222222222222';
-const ok = (data: unknown) =>
-  Response.json({ code: 0, data, msg: 'ok', error: null, request_id: 'office-learning-test' });
+const ok = (data: unknown) => okEnvelope(data, { requestId: 'office-learning-test' });
 
 async function withPanel(
   respond: (url: URL, init?: RequestInit) => Response | Promise<Response>,
@@ -21,59 +21,36 @@ async function withPanel(
   }) => Promise<void>,
   query = '?app=feishu',
 ) {
-  const page = new Window({ url: `http://office.test/connectors${query}` });
-  const saved = Object.getOwnPropertyDescriptors(globalThis);
-  const globals = {
-    window: page,
-    document: page.document,
-    navigator: page.navigator,
-    Node: page.Node,
-    Element: page.Element,
-    HTMLElement: page.HTMLElement,
-    HTMLButtonElement: page.HTMLButtonElement,
-    requestAnimationFrame: page.requestAnimationFrame.bind(page),
-    cancelAnimationFrame: page.cancelAnimationFrame.bind(page),
-    IS_REACT_ACT_ENVIRONMENT: true,
-    fetch: globalThis.fetch,
-  };
-  for (const [key, value] of Object.entries(globals))
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  const container = document.createElement('div');
-  document.body.append(container);
-  const react = createRoot(container);
-  globalThis.fetch = (async (input, init) => {
-    const url = new URL(String(input), page.location.href);
-    if (url.pathname === '/api/v1/me')
-      return ok({
-        user: { id: owner, display_name: '本人' },
-        csrf_token: 'csrf',
-        confirmed_timezone: null,
-      });
-    if (init?.method === 'POST') {
-      expect(new Headers(init.headers).get('x-csrf-token')).toBe('csrf');
-    }
-    return respond(url, init);
-  }) as typeof fetch;
-
-  async function click(name: string) {
-    const button = [...container.querySelectorAll('button')].find(
-      (item) => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === name,
-    );
-    if (!button) throw new Error(`missing button: ${name}`);
-    await act(async () => button.click());
-  }
-
-  try {
-    await act(async () => react.render(createElement(OfficeLearningPanel)));
-    await run({ page, container, click });
-  } finally {
-    await act(async () => react.unmount());
-    await page.happyDOM.close();
-    for (const key of Object.keys(globals)) {
-      if (saved[key]) Object.defineProperty(globalThis, key, saved[key]);
-      else Reflect.deleteProperty(globalThis, key);
-    }
-  }
+  await withTestDom(
+    {
+      url: `http://office.test/connectors${query}`,
+      fetch: (async (input, init) => {
+        const url = new URL(String(input), window.location.href);
+        if (url.pathname === '/api/v1/me')
+          return meEnvelope({
+            id: owner,
+            displayName: '本人',
+            csrfToken: 'csrf',
+            requestId: 'office-learning-test',
+          });
+        if (init?.method === 'POST') {
+          expect(new Headers(init.headers).get('x-csrf-token')).toBe('csrf');
+        }
+        return respond(url, init);
+      }) as typeof fetch,
+    },
+    async ({ page, dom }) => {
+      const { container } = await dom.mount(createElement(OfficeLearningPanel));
+      async function click(name: string) {
+        const button = [...container.querySelectorAll('button')].find(
+          (item) => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === name,
+        );
+        if (!button) throw new Error(`missing button: ${name}`);
+        await act(async () => button.click());
+      }
+      await run({ page, container, click });
+    },
+  );
 }
 
 test('selection UI shows coverage and explicit removal, and does not hide an unconfirmed Feishu revoke', async () => {

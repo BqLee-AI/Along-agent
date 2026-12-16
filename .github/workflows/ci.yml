@@ -59,6 +59,9 @@ jobs:
           for dir in apps/api/dist packages/contracts/dist packages/stream-protocol/dist packages/time-core/dist packages/office-materials/dist; do
             test ! -d "$dir"
           done
+          receipt="${{ runner.temp }}/along-source-first-verified.json"
+          printf '{"sha":"%s","job":"checks","verified":true}\n' "${{ github.sha }}" > "$receipt"
+          echo "CI_SOURCE_FIRST_RECEIPT=$receipt" >> "$GITHUB_ENV"
       - name: Build shared check inputs once
         if: fromJSON(needs.plan.outputs.plan).checks[0] != null
         env:
@@ -78,9 +81,6 @@ jobs:
       - name: Check tooling
         if: contains(fromJSON(needs.plan.outputs.plan).checks, 'tooling')
         run: bun scripts/ci/checks.mjs tooling
-      - name: Verify full local gate chain
-        if: contains(fromJSON(needs.plan.outputs.plan).checks, 'web') && contains(fromJSON(needs.plan.outputs.plan).checks, 'api') && contains(fromJSON(needs.plan.outputs.plan).checks, 'packages') && contains(fromJSON(needs.plan.outputs.plan).checks, 'tooling')
-        run: bun run verify
 
   database:
     needs: plan

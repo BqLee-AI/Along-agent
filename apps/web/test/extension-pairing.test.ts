@@ -1,27 +1,20 @@
 import { expect, test } from 'bun:test';
 import type { MessageHistoryItem, Oversight } from '@along/contracts';
-import { Window } from 'happy-dom';
 import { act, createElement } from 'react';
+import { clickButtonByText, withTestDom } from './helpers/dom';
+import { errorEnvelope as sharedErrorEnvelope, meEnvelope, okEnvelope } from './helpers/envelopes';
 
 const envelope = (data: unknown, status = 200) =>
-  Response.json({ code: 0, data, msg: 'ok', error: null, request_id: 'req-web-1' }, { status });
+  okEnvelope(data, { requestId: 'req-web-1', status });
 
 const errorEnvelope = (status: number, code: string, message: string) =>
-  Response.json(
-    {
-      code: status,
-      data: null,
-      msg: message,
-      error: { code, message, request_id: 'req-web-err' },
-      request_id: 'req-web-err',
-    },
-    { status },
-  );
+  sharedErrorEnvelope(status, code, message, { msg: message, requestId: 'req-web-err' });
 
-const me = envelope({
-  user: { id: '11111111-1111-4111-8111-111111111111', display_name: 'Tester' },
-  csrf_token: 'csrf-token-web',
-  confirmed_timezone: 'Asia/Shanghai',
+const me = meEnvelope({
+  displayName: 'Tester',
+  csrfToken: 'csrf-token-web',
+  confirmedTimezone: 'Asia/Shanghai',
+  requestId: 'req-web-1',
 });
 
 async function withDom(
@@ -37,8 +30,6 @@ async function withDom(
     click: (label: string) => Promise<void>;
   }) => Promise<void>,
 ) {
-  const page = new Window({ url: 'http://web.test/connectors?app=extension' });
-  const saved = Object.getOwnPropertyDescriptors(globalThis);
   const requests: Parameters<typeof run>[0]['requests'] = [];
   const ResizeObserverStub = class {
     observe() {}
@@ -51,63 +42,31 @@ async function withDom(
     addEventListener() {},
     removeEventListener() {},
   });
-  Object.defineProperty(page, 'matchMedia', {
-    configurable: true,
-    writable: true,
-    value: matchMedia,
-  });
-  const globals = {
-    window: page,
-    document: page.document,
-    navigator: page.navigator,
-    Node: page.Node,
-    Element: page.Element,
-    Event: page.Event,
-    HTMLElement: page.HTMLElement,
-    HTMLButtonElement: page.HTMLButtonElement,
-    HTMLInputElement: page.HTMLInputElement,
-    MutationObserver: page.MutationObserver,
-    ResizeObserver: ResizeObserverStub,
-    getComputedStyle: page.getComputedStyle.bind(page),
-    matchMedia,
-    requestAnimationFrame: page.requestAnimationFrame.bind(page),
-    cancelAnimationFrame: page.cancelAnimationFrame.bind(page),
-    IS_REACT_ACT_ENVIRONMENT: true,
-    fetch: (input: RequestInfo | URL, init?: RequestInit) => {
-      const { promise, resolve, reject } = Promise.withResolvers<Response>();
-      requests.push({ path: String(input), init, resolve, reject });
-      return promise;
+  await withTestDom(
+    {
+      url: 'http://web.test/connectors?app=extension',
+      globals: { ResizeObserver: ResizeObserverStub, matchMedia },
+      fetch: ((input: RequestInfo | URL, init?: RequestInit) => {
+        const { promise, resolve, reject } = Promise.withResolvers<Response>();
+        requests.push({ path: String(input), init, resolve, reject });
+        return promise;
+      }) as typeof fetch,
     },
-  };
-  for (const [key, value] of Object.entries(globals)) {
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  }
-  const { createRoot } = await import('react-dom/client');
-  const node = typeof nodeOrFactory === 'function' ? await nodeOrFactory() : nodeOrFactory;
-  const container = document.createElement('div');
-  document.body.append(container);
-  const root = createRoot(container);
-  try {
-    await act(async () => root.render(node));
-    await run({
-      container,
-      requests,
-      async click(label) {
-        const button = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(
-          (item) => item.textContent?.trim() === label,
-        );
-        if (!button) throw new Error(`Missing button: ${label}`);
-        await act(async () => button.click());
-      },
-    });
-  } finally {
-    await act(async () => root.unmount());
-    await page.happyDOM.close();
-    for (const key of Object.keys(globals)) {
-      if (saved[key]) Object.defineProperty(globalThis, key, saved[key]);
-      else Reflect.deleteProperty(globalThis, key);
-    }
-  }
+    async ({ page, dom }) => {
+      Object.defineProperty(page, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: matchMedia,
+      });
+      const node = typeof nodeOrFactory === 'function' ? await nodeOrFactory() : nodeOrFactory;
+      const { container } = await dom.mount(node);
+      await run({
+        container,
+        requests,
+        click: (label) => clickButtonByText(document.body, label),
+      });
+    },
+  );
 }
 
 test('ExtensionPairingPanel guides pairing in a 3-step contract modal, shows one-time token, and handles revoke failure truthfully', async () => {

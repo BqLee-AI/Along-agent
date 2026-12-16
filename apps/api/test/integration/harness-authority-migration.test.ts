@@ -1,60 +1,17 @@
 import { describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
-import { Pool } from 'pg';
+import { readFile } from 'node:fs/promises';
+import type { Pool } from 'pg';
+import { createIsolatedSchemaDatabase } from '../helpers/pg.js';
 import { databaseUrl } from './setup.js';
 
 const maybe = databaseUrl ? describe : describe.skip;
 const migrations = new URL('../../../../infra/migrations/', import.meta.url);
 const authorityMigration = new URL('0015_cangjie_harness_authority.sql', migrations);
-interface LegacyDatabase {
-  pool: Pool;
-  close(): Promise<void>;
-}
 
-async function legacyDatabase(): Promise<LegacyDatabase> {
+async function legacyDatabase() {
   if (!databaseUrl) throw new Error('DATABASE_URL required');
-  const schema = `integration_${randomUUID().replaceAll('-', '')}`;
-  const management = new Pool({ connectionString: databaseUrl, max: 1 });
-  const url = new URL(databaseUrl);
-  const options = url.searchParams.getAll('options').join(' ');
-  url.searchParams.set(
-    'options',
-    `${options ? `${options} ` : ''}-csearch_path=${schema},pg_catalog`,
-  );
-  const pool = new Pool({ connectionString: url.toString(), max: 3 });
-  try {
-    await management.query(`CREATE SCHEMA "${schema}"`);
-    const client = await pool.connect();
-    try {
-      for (const filename of (await readdir(migrations))
-        .filter((name) => name.endsWith('.sql') && name < '0015')
-        .sort()) {
-        await client.query(await readFile(new URL(filename, migrations), 'utf8'));
-      }
-    } finally {
-      client.release();
-    }
-  } catch (error) {
-    await pool.end();
-    try {
-      await management.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
-    } finally {
-      await management.end();
-    }
-    throw error;
-  }
-  return {
-    pool,
-    close: async () => {
-      await pool.end();
-      try {
-        await management.query(`DROP SCHEMA "${schema}" CASCADE`);
-      } finally {
-        await management.end();
-      }
-    },
-  };
+  return createIsolatedSchemaDatabase(databaseUrl, { beforeMigration: '0015' });
 }
 
 async function seedLegacy(pool: Pool) {

@@ -2,7 +2,7 @@ import { admitTestUser } from './setup.js';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { Pool } from 'pg';
+import type { Pool } from 'pg';
 import {
   ConversationListPageSchema,
   ConversationMessagePageSchema,
@@ -13,6 +13,8 @@ import type {
   MessageHistoryItem,
   ConversationRunHistoryItem,
 } from '@along/contracts';
+import { seedPersonalBot } from '../helpers/bot-conversation.js';
+import { createSecondaryPool } from '../helpers/pg.js';
 import { handleRequest } from '../helpers/http-app.js';
 import { withTransaction } from '../../src/db/transaction.js';
 import { listRunResearchReceipts } from '../../src/features/conversations/public.js';
@@ -73,18 +75,10 @@ async function user(pool: Pool): Promise<string> {
     `${id}@history.test`,
   ]);
   await admitTestUser(pool, id);
-  await pool.query('INSERT INTO personal_bots(id,owner_id,config) VALUES ($1,$1,$2)', [
+  await seedPersonalBot(pool, id, {
     id,
-    {
-      name: 'History',
-      introduction: '',
-      role: '',
-      instructions: '',
-      model_selection: null,
-      tool_ids: [],
-      workspace_ids: [],
-    },
-  ]);
+    config: { name: 'History', tool_ids: [], workspace_ids: [] },
+  });
   return id;
 }
 async function conversation(
@@ -830,7 +824,7 @@ maybe('owner-scoped read-only conversation history HTTP', () => {
       'options',
       `${readOnlyUrl.searchParams.get('options') ?? ''} -cdefault_transaction_read_only=on`,
     );
-    const readPool = new Pool({ connectionString: readOnlyUrl.toString() });
+    const readPool = createSecondaryPool(readOnlyUrl.toString(), 4);
     const sessionId = randomUUID();
     await pool.query(
       `INSERT INTO sessions (id,user_id,token_hash,expires_at)
