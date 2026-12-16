@@ -4,10 +4,7 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import {
-  executeRuntimeCompact,
-  requestRuntimeCompactPause,
-} from '../../src/agent/compact/runtime-compact.js';
+import { requestRuntimeCompactPause } from '../../src/agent/compact/runtime-compact.js';
 import type { ConversationDeps, HarnessServices } from '../../src/agent/execution/contracts.js';
 import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
@@ -1022,7 +1019,7 @@ maybe('L1-B retired protocol isolation, SSE v2 pagination, and followup R3 freez
         runDriver: driver2,
       };
       try {
-        // Continue the paused followup Run via real continueConversationPause + RunDriver.
+        // Continue the paused server-owned followup Run; resumeRun hands off directly to driver2.
         const continued = await continueConversationPause(
           depsWithDriver2,
           owner.userId,
@@ -1032,9 +1029,8 @@ maybe('L1-B retired protocol isolation, SSE v2 pagination, and followup R3 freez
           { pause_id: paused.pause_id },
           randomUUID(),
         );
-        if (!continued.context) throw new Error('expected continued followup RunContext');
-        expect(continued.context.executionProfile).toBe('compact-memory/1');
-        driver2.start(depsWithDriver2, continued.context, executeRuntimeCompact);
+        expect(continued.serverOwned).toBe(true);
+        expect(continued.runId).toBe(admitted.runId);
 
         const doneDeadline = Date.now() + 10_000;
         let finalRow: { status: string; attempts: number } | undefined;
