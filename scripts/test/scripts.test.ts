@@ -1,14 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import {
-  copyFileSync,
-  mkdtempSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  writeFileSync,
-  rmSync,
-} from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -821,34 +813,39 @@ describe('Playwright E2E and Bun unit discovery isolation', () => {
     expect(nextStepRan).toBe(false);
   });
 
-  it('prevents ordinary Web unit tests and source modules from importing apps/web/e2e or playwright-core', () => {
-    const collectFiles = (dir: string): string[] => {
-      const results: string[] = [];
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        const full = join(dir, entry.name);
-        if (entry.isDirectory()) {
-          results.push(...collectFiles(full));
-        } else if (/\.(ts|tsx|js|jsx|mjs|cjs)$/.test(entry.name)) {
-          results.push(full);
-        }
-      }
-      return results;
-    };
+  it('enters resource cleanup cleanly when an in-flight startup operation fails after a bounded timeout during shutdown', async () => {
+    const events: string[] = [];
+    const lifecycle = createLifecycleCoordinator([
+      {
+        name: 'stop-api',
+        run: async () => {
+          events.push('api-stopped');
+        },
+      },
+      {
+        name: 'close-db',
+        run: async () => {
+          events.push('db-closed');
+        },
+      },
+    ]);
 
-    const scanRoots = [join(root, 'apps/web/test'), join(root, 'apps/web/src')];
-    const forbiddenImport =
-      /(?:(?:from|import)\s+['"]|(?:import|require)\s*\(\s*['"])((?:[^'"]*\/)?e2e(?:\/[^'"]*)?|playwright-core(?:\/[^'"]*)?)['"]/g;
-    const violations: string[] = [];
+    // Simulate a DB query that ignores AbortSignal directly and fails when PostgreSQL statement_timeout expires.
+    const slowDbStep = lifecycle.runInitStep(async () => {
+      events.push('db-query-start');
+      await Bun.sleep(40);
+      events.push('db-query-timed-out');
+      throw new Error('canceling statement due to statement timeout');
+    });
 
-    for (const scanRoot of scanRoots) {
-      for (const file of collectFiles(scanRoot)) {
-        const content = readFileSync(file, 'utf8');
-        for (const match of content.matchAll(forbiddenImport)) {
-          violations.push(`${file.slice(root.length + 1)} -> ${match[1]}`);
-        }
-      }
-    }
-
-    expect(violations).toEqual([]);
+    const shutdownRun = lifecycle.shutdown();
+    const stepError = await slowDbStep.then(
+      () => null,
+      (error: unknown) => error,
+    );
+    await shutdownRun;
+    expect(stepError).toBeInstanceOf(Error);
+    expect((stepError as Error).message).toContain('statement timeout');
+    expect(events).toEqual(['db-query-start', 'db-query-timed-out', 'api-stopped', 'db-closed']);
   });
 });

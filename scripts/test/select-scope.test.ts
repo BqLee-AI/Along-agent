@@ -228,6 +228,17 @@ describe('affected CI selection', () => {
   it.each([
     ['Web app source triggers web-e2e', ['apps/web/src/app/login/page.tsx'], true],
     ['Playwright E2E suite triggers web-e2e', ['apps/web/e2e/journeys.test.ts'], true],
+    [
+      'Shared Web E2E child-process lifecycle helper triggers web-e2e',
+      ['apps/web/test/helpers/child-process-lifecycle.ts'],
+      true,
+    ],
+    [
+      'Web E2E lifecycle unit test skips web-e2e',
+      ['apps/web/test/e2e-harness-lifecycle.test.ts'],
+      false,
+    ],
+    ['Ordinary Web DOM test helper skips web-e2e', ['apps/web/test/helpers/dom.ts'], false],
     ['Web package manifest triggers web-e2e', ['apps/web/package.json'], true],
     ['Web vendor archive triggers web-e2e', ['apps/web/vendor/ui.tgz'], true],
     ['Web E2E runner script triggers web-e2e', ['scripts/ci/web-e2e.sh'], true],

@@ -76,7 +76,11 @@ export function classifyChanges(changes, runtimeTests = []) {
     if (documentation(path)) continue;
     if (path.startsWith('apps/web/')) {
       checks.add('web');
-      if (!path.startsWith('apps/web/test/') && !path.startsWith('apps/web/browser-test/')) {
+      // Shared child-process lifecycle helper is imported directly by apps/web/e2e/harness.ts.
+      if (
+        path === 'apps/web/test/helpers/child-process-lifecycle.ts' ||
+        (!path.startsWith('apps/web/test/') && !path.startsWith('apps/web/browser-test/'))
+      ) {
         webE2e = true;
       }
       if (

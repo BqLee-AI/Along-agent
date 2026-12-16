@@ -193,6 +193,14 @@ module.exports = {
       to: { path: '^(apps/web/src/lib|@/lib)(/|$)' },
     },
     {
+      name: 'web-non-e2e-no-e2e-or-playwright',
+      comment:
+        'Ordinary Web source and unit tests MUST NOT import apps/web/e2e/ or playwright-core (zero-loading E2E isolation).',
+      severity: 'error',
+      from: { path: '^apps/web/(?!(?:e2e|browser-test)/)' },
+      to: { path: '(^apps/web/e2e/|(?:^|/)node_modules/playwright-core(?:/|$))' },
+    },
+    {
       name: 'tasks-scheduler-policy-purity',
       comment: 'D1: inlined scheduler policy may depend only on itself, contracts and time-core.',
       severity: 'error',

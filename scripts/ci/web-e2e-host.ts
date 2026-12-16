@@ -19,6 +19,7 @@ import {
   setDefault,
   updateProvider,
 } from '../../apps/api/src/features/model-providers/public.js';
+import { createPool, type Pool } from '../../apps/api/src/db/pool.js';
 import { withTransaction } from '../../apps/api/src/db/transaction.js';
 import { setUserTimezoneWithinTransaction } from '../../apps/api/src/features/identity/public.js';
 import { loadTimeContext } from '../../apps/api/src/features/time/context.js';
@@ -275,6 +276,7 @@ function closeHttpServer(server: Server | undefined): Promise<void> {
 
 async function main(): Promise<void> {
   let database: IntegrationDatabase | undefined;
+  let startupPool: Pool | undefined;
   let workspaceDir: string | undefined;
   let modelServer: Server | undefined;
   let controlServer: Server | undefined;
@@ -365,7 +367,21 @@ async function main(): Promise<void> {
     {
       name: 'close-integration-database',
       run: async () => {
-        await database?.close();
+        const errors: unknown[] = [];
+        try {
+          await startupPool?.end();
+        } catch (error) {
+          errors.push(error);
+        }
+        try {
+          await database?.close();
+        } catch (error) {
+          errors.push(error);
+        }
+        if (errors.length === 1) throw errors[0];
+        if (errors.length > 1) {
+          throw new AggregateError(errors, 'Failed closing E2E database handles');
+        }
       },
     },
   ]);
@@ -393,15 +409,25 @@ async function main(): Promise<void> {
     process.env.BETTER_AUTH_SECRET = authSecret;
     process.env.MODEL_PROVIDER_ENCRYPTION_KEY = encryptionKey;
 
-    // Assign `database` inside runInitStep so if shutdown arrives mid-init and runInitStep
-    // throws StartupAbortedError, the shutdown step still sees the handle and drops the DB.
-    const activeDatabase = await lifecycle.runInitStep(async () => {
+    // Assign `database` and bounded `startupPool` inside runInitStep so if shutdown arrives
+    // mid-init, cleanup still closes both handles and no startup SQL can block shutdown beyond
+    // the parent's 12s grace window (statement_timeout 5s / lock_timeout 3s / query_timeout 6s).
+    const { activeDatabase, boundedDb } = await lifecycle.runInitStep(async () => {
       const created = await createIntegrationDatabase();
       database = created;
-      return created;
+      const createdStartupPool = createPool({
+        connectionString: created.connectionString,
+        max: 2,
+        statement_timeout: 5_000,
+        lock_timeout: 3_000,
+        query_timeout: 6_000,
+      });
+      if (!createdStartupPool) throw new Error('Failed creating bounded E2E startup DB pool');
+      startupPool = createdStartupPool;
+      return { activeDatabase: created, boundedDb: createdStartupPool };
     });
-    const ownerId = await lifecycle.runInitStep(async () => {
-      const accountService = createAccountService(activeDatabase.pool, {
+    const ownerId = await lifecycle.runInitStep(async (signal) => {
+      const accountService = createAccountService(boundedDb, {
         historicalOwners: async () => [],
         secret: authSecret,
       });
@@ -410,14 +436,17 @@ async function main(): Promise<void> {
         password: E2E_PASSWORD,
         display_name: E2E_DISPLAY_NAME,
       });
-      const userRow = await activeDatabase.pool.query<{ id: string }>(
+      if (signal.aborted) throw new StartupAbortedError();
+      const userRow = await boundedDb.query<{ id: string }>(
         'SELECT id FROM users ORDER BY created_at ASC LIMIT 1',
       );
       const id = userRow.rows[0]?.id;
       if (!id) throw new Error('E2E admin user was not created');
-      await admitTestUser(activeDatabase.pool, id);
+      if (signal.aborted) throw new StartupAbortedError();
+      await admitTestUser(boundedDb, id);
+      if (signal.aborted) throw new StartupAbortedError();
       const timeContext = loadTimeContext('fixture-v1');
-      await withTransaction(activeDatabase.pool, (client) =>
+      await withTransaction(boundedDb, (client) =>
         setUserTimezoneWithinTransaction(client, id, 'Asia/Shanghai', timeContext),
       );
       return id;
@@ -616,29 +645,27 @@ async function main(): Promise<void> {
     process.env.MODEL_PROVIDER_ALLOWED_LOCAL_ORIGINS = modelOrigin;
 
     await lifecycle.runInitStep(async (signal) => {
-      const provider = await createProvider(
-        activeDatabase.pool,
-        ownerId,
-        'E2E Controlled Provider',
-      );
+      const provider = await createProvider(boundedDb, ownerId, 'E2E Controlled Provider');
       if (signal.aborted) throw new StartupAbortedError();
-      await updateProvider(activeDatabase.pool, ownerId, provider.id, {
+      await updateProvider(boundedDb, ownerId, provider.id, {
         base_url: `${modelOrigin}/v1`,
         credential: { action: 'replace', api_key: 'e2e-fixture-key' },
       });
       if (signal.aborted) throw new StartupAbortedError();
-      await addModel(activeDatabase.pool, ownerId, provider.id, E2E_MODEL_ID);
+      await addModel(boundedDb, ownerId, provider.id, E2E_MODEL_ID);
       if (signal.aborted) throw new StartupAbortedError();
-      await setDefault(activeDatabase.pool, ownerId, {
+      await setDefault(boundedDb, ownerId, {
         provider_id: provider.id,
         model_id: E2E_MODEL_ID,
       });
     });
 
-    const { apiPort, webPort } = await lifecycle.runInitStep(async () => ({
-      apiPort: await reserveEphemeralPort(),
-      webPort: await reserveEphemeralPort(),
-    }));
+    const { apiPort, webPort } = await lifecycle.runInitStep(async (signal) => {
+      const reservedApiPort = await reserveEphemeralPort();
+      if (signal.aborted) throw new StartupAbortedError();
+      const reservedWebPort = await reserveEphemeralPort();
+      return { apiPort: reservedApiPort, webPort: reservedWebPort };
+    });
     const apiUrl = `http://127.0.0.1:${apiPort}`;
     const webUrl = `http://127.0.0.1:${webPort}`;
     const apiEntry = existsSync(join(REPO_ROOT, 'apps/api/dist/main.js'))
@@ -730,7 +757,7 @@ async function main(): Promise<void> {
       }
       if (signal.aborted) throw new StartupAbortedError();
 
-      await activeDatabase.pool.query('DELETE FROM sessions WHERE user_id = $1', [ownerId]);
+      await boundedDb.query('DELETE FROM sessions WHERE user_id = $1', [ownerId]);
       return createdBotId;
     });
 
