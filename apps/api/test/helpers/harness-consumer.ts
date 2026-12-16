@@ -69,16 +69,20 @@ export function findModelObservation<T>(
   schema: z.ZodType<T>,
 ): T | undefined {
   for (const message of messages) {
-    const offset = message.content.indexOf('{');
-    if (offset < 0) continue;
-    let value: unknown;
-    try {
-      value = JSON.parse(message.content.slice(offset));
-    } catch {
-      continue;
+    for (
+      let offset = message.content.indexOf('{');
+      offset >= 0;
+      offset = message.content.indexOf('{', offset + 1)
+    ) {
+      let value: unknown;
+      try {
+        value = JSON.parse(message.content.slice(offset));
+      } catch {
+        continue;
+      }
+      const parsed = schema.safeParse(value);
+      if (parsed.success) return parsed.data;
     }
-    const parsed = schema.safeParse(value);
-    if (parsed.success) return parsed.data;
   }
   return undefined;
 }
@@ -350,7 +354,6 @@ export class HarnessConsumer {
                 raw_time_text: '2027-11-02 09:20',
                 note: `native-${id}`,
                 occurrence: 'once',
-                time_kind: 'wall',
               }),
             );
             return;

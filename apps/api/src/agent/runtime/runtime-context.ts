@@ -275,7 +275,7 @@ export class RuntimeContext {
     }
   }
 
-  private async projectOldest(): Promise<boolean> {
+  async projectOldest(): Promise<boolean> {
     if (!this.options.toolNames.has('read_run_observation')) return false;
     for (const unit of this.units) {
       const original = unit.observation;

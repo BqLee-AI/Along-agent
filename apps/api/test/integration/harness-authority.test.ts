@@ -592,7 +592,7 @@ maybe('harness durable authority against PostgreSQL', () => {
         `INSERT INTO tool_invocations(invocation_id,owner_id,conversation_id,run_id,call_key,
           first_attempt_id,first_request_id,tool_id,args_hash,args_bytes,execution_kind,
           frozen_context,state,outcome_kind,approval_id,accepted_result)
-         VALUES($1,$2,$3,$4,'harness/1',$5,$6,'propose_task','legacy-hash',2,'local_tx',
+         VALUES($1,$2,$3,$4,'harness/1',$5,$6,'propose_task',repeat('0',64),2,'local',
           '{}'::jsonb,'completed','approval_pending',$7,$8::jsonb)`,
         [
           invocationId,

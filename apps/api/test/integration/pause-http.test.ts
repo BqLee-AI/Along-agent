@@ -482,8 +482,8 @@ maybe('user pause and continue over HTTP', () => {
             budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id)
           SELECT $2,owner_id,conversation_id,agent_revision,mode,'running',
             budget_max_iterations,budget_max_tokens,execution,
-            CASE WHEN $4 = 'pause-memory/1' THEN tools_allowlist
-                 ELSE tools_allowlist - 'remember_memory' - 'recall_memories' END,
+            CASE WHEN $4 = 'pause-memory/1' THEN tools_allowlist - 'read_memory_source'
+                 ELSE tools_allowlist - 'remember_memory' - 'recall_memories' - 'read_memory_source' END,
             CASE WHEN $4 = 'v6' THEN (frozen_context - 'execution_profile') || jsonb_build_object('messageRefs', jsonb_build_array(input_message_id))
                  ELSE jsonb_set(frozen_context, '{execution_profile}', to_jsonb($4::text)) || jsonb_build_object('messageRefs', jsonb_build_array(input_message_id)) END,
             input_message_id
@@ -515,9 +515,12 @@ maybe('user pause and continue over HTTP', () => {
         attemptId,
         allowlist:
           profile === 'pause-memory/1'
-            ? historicalContext.allowlist
+            ? historicalContext.allowlist.filter((tool) => tool !== 'read_memory_source')
             : historicalContext.allowlist.filter(
-                (tool) => tool !== 'remember_memory' && tool !== 'recall_memories',
+                (tool) =>
+                  tool !== 'remember_memory' &&
+                  tool !== 'recall_memories' &&
+                  tool !== 'read_memory_source',
               ),
       };
     }
@@ -751,7 +754,7 @@ maybe('user pause and continue over HTTP', () => {
           context: f.context.r3Context!,
           tool_refs: [readReserve.invocation_id, reserve.invocation_id],
           next_call_no: 3,
-          usage: { iterations: 2, tokens: null },
+          usage: { iterations: 0, tokens: null },
           waiting: { invocation_id: reserve.invocation_id, approval_id: approvalId },
           native_state: {
             protected_messages: [],

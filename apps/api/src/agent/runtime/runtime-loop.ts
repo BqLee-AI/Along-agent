@@ -111,16 +111,44 @@ export async function executeRuntimeLoop(
     });
   };
   const checkpoint = async () => {
-    const snapshot = state.snapshot(false);
-    if (snapshot.version === 3) protocolError('pause snapshot cannot checkpoint approval');
-    return (await ops.writeSnapshot(snapshot)).checkpoint_ref;
+    for (;;) {
+      const snapshot = state.snapshot(false);
+      if (snapshot.version === 3) protocolError('pause snapshot cannot checkpoint approval');
+      try {
+        return (await ops.writeSnapshot(snapshot)).checkpoint_ref;
+      } catch (error) {
+        // v4 snapshots carry both entries and full observations; project seen
+        // observations when needed so the restored start frame stays within 1 MiB.
+        if (
+          snapshot.version === 4 &&
+          error instanceof ApplicationError &&
+          error.errorCode === 'HARNESS_CONTEXT_LIMIT' &&
+          (await context.projectOldest())
+        )
+          continue;
+        throw error;
+      }
+    }
   };
   const pausePoint = async (automatic = false) => {
     if (state.protocol === 'harness/v6') return false;
     if (!(await ops.pauseProbe(automatic ? { auto_compact: true } : {})).pending) return false;
-    const snapshot = state.snapshot(true);
-    if (snapshot.version === 2) protocolError('pause requires native state');
-    return (await ops.pausePoint({ context: snapshot })).paused;
+    for (;;) {
+      const snapshot = state.snapshot(true);
+      if (snapshot.version === 2) protocolError('pause requires native state');
+      try {
+        return (await ops.pausePoint({ context: snapshot })).paused;
+      } catch (error) {
+        if (
+          snapshot.version === 4 &&
+          error instanceof ApplicationError &&
+          error.errorCode === 'HARNESS_CONTEXT_LIMIT' &&
+          (await context.projectOldest())
+        )
+          continue;
+        throw error;
+      }
+    }
   };
 
   if (bootstrapFailure) return finish(bootstrapFailure);

@@ -64,7 +64,9 @@ export async function commitTerminal(
     }
   }
   const excludeAssistantFromHistory = await hasPrivateOutput(client, context);
-  return commitTerminalFacts(client, context, status, payload, goal, {
+  // Migration 0021 constrains agent_runs.goal_result to delegation/1 Runs; keep
+  // compactControl's column NULL while retaining goal_result in the SSE v2 event payload.
+  return commitTerminalFacts(client, context, status, payload, run?.compact_control ? null : goal, {
     ...options,
     excludeAssistantFromHistory,
     ...(run?.followup || run?.compact_control ? { suppressAssistantMessage: true } : {}),

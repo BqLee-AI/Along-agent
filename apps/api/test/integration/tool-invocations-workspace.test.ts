@@ -282,21 +282,23 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
   });
 
   it('strict scope denies traversal and extra fields; proposal literal failures remain accepted observations', async () => {
-    const f = await fresh();
+    const f1 = await fresh();
     expect(
-      await f.call('workspace_read', { workspace_id: 'gateway-test', path: '../outside.txt' }),
+      await f1.call('workspace_read', { workspace_id: 'gateway-test', path: '../outside.txt' }),
     ).toMatchObject({
       status: 'denied',
     });
+    const f2 = await fresh();
     expect(
-      await f.call('workspace_read', {
+      await f2.call('workspace_read', {
         workspace_id: 'gateway-test',
         path: 'memo.txt',
-        root: f.root,
+        root: f2.root,
       }),
     ).toMatchObject({
       status: 'denied',
     });
+    const f = await fresh();
     const read = await f.call('workspace_read', { workspace_id: 'gateway-test', path: 'memo.txt' });
     expect(
       await f.call('workspace_propose_replace', {
@@ -411,7 +413,9 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
     await expect(
       f.reserve('workspace_apply_replace', { approval_id: receipt.approval_id }),
     ).rejects.toThrow();
-    await f.call('workspace_read', { workspace_id: 'gateway-test', path: 'memo.txt' });
+    await expect(
+      f.call('workspace_read', { workspace_id: 'gateway-test', path: 'memo.txt' }),
+    ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
     await expect(f.done()).rejects.toThrow();
     await expect(f.propose('new', 'again')).rejects.toThrow();
     expect((await stat(join(f.root, 'memo.txt'))).ino).toBe(inode);

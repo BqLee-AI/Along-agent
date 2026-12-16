@@ -29,9 +29,13 @@ const ModelBody = z.object({
   tools: z.array(z.object({ function: z.object({ name: z.string() }) })),
 });
 const Observation = z.object({
-  invocationId: z.string().uuid(),
-  status: z.literal('ok'),
-  result: z.object({ kind: z.literal('prefs'), timezone_id: z.literal('Europe/London') }),
+  view: z.literal('full'),
+  invocation_id: z.string().uuid(),
+  tool_id: z.literal('get_user_prefs'),
+  result: z.object({
+    status: z.literal('ok'),
+    result: z.object({ kind: z.literal('prefs'), timezone_id: z.literal('Europe/London') }),
+  }),
 });
 
 let fixture: HarnessConsumer | undefined;
@@ -83,15 +87,47 @@ beforeAll(async () => {
       if (requests.length !== 2) throw new Error('unexpected additional model request');
       const observation = findModelObservation(body.messages, Observation);
       expect(observation).toMatchObject({
-        status: 'ok',
-        result: { kind: 'prefs', timezone_id: 'Europe/London' },
+        tool_id: 'get_user_prefs',
+        result: { status: 'ok', result: { kind: 'prefs', timezone_id: 'Europe/London' } },
       });
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const chunk = (value: unknown) => res.write(`data: ${JSON.stringify(value)}\n\n`);
       chunk({ choices: [{ index: 0, delta: { content: prefix }, finish_reason: null }] });
       await release.promise;
       chunk({ choices: [{ index: 0, delta: { content: suffix }, finish_reason: null }] });
-      chunk({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] });
+      chunk({
+        choices: [
+          {
+            index: 0,
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'finish-sdk-stream',
+                  type: 'function',
+                  function: {
+                    name: 'finish_goal',
+                    arguments: JSON.stringify({
+                      status: 'completed',
+                      outcomes: [
+                        {
+                          description: 'Reported frozen timezone preference',
+                          status: 'achieved',
+                          receipt_refs: [],
+                        },
+                      ],
+                      clarification: null,
+                      answer: prefix + suffix,
+                    }),
+                  },
+                },
+              ],
+            },
+            finish_reason: null,
+          },
+        ],
+      });
+      chunk({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] });
       chunk({ choices: [], usage: { prompt_tokens: 6, completion_tokens: 2, total_tokens: 8 } });
       res.end('data: [DONE]\n\n');
     })().catch((error: unknown) => {
@@ -203,7 +239,7 @@ test('SDK stream crosses the runtime loop, executes one authorized tool, and sen
   );
   expect(rows.rows).toHaveLength(1);
   expect(rows.rows[0]).toMatchObject({
-    invocation_id: observation!.invocationId,
+    invocation_id: observation!.invocation_id,
     tool_id: 'get_user_prefs',
     state: 'completed',
     outcome_kind: 'success',
