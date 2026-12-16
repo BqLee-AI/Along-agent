@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { act, createElement } from 'react';
-import type { Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Oversight } from '@along/contracts';
 import {
@@ -21,12 +20,9 @@ const folderGoneId = '55555555-5555-4555-8555-555555555555';
 const ok = (data: unknown) => okEnvelope(data);
 const meResponse = () => meEnvelope({ id: ownerId, csrfToken: 'csrf-email' });
 
-let root: Root | undefined;
 const dom = createDomHarness();
 
 afterEach(async () => {
-  if (root) await act(async () => root?.unmount());
-  root = undefined;
   await dom.cleanup();
 });
 
@@ -47,16 +43,25 @@ describe('personal email connector web experience', () => {
     });
 
     // Base UI must first evaluate with a document so subsequent portal tests mount cleanly.
-    installWindow();
+    const page = installWindow();
     const { default: ConnectorsPage } = await import('../src/app/connectors/page');
     const element = await ConnectorsPage({ searchParams: Promise.resolve({ app: 'email' }) });
     const markup = renderToStaticMarkup(element);
-    expect(markup).toContain('个人邮箱');
+    page.document.body.innerHTML = markup;
+    const presetLabels = [...page.document.querySelectorAll('button')].map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(EMAIL_PROVIDER_PRESETS.map((p) => p.label)).toEqual([
+      'QQ 邮箱',
+      '网易邮箱',
+      'Gmail',
+      '其他邮箱',
+    ]);
+    for (const label of ['QQ 邮箱', '网易邮箱', 'Gmail', '其他邮箱']) {
+      expect(presetLabels.some((text) => text?.includes(label))).toBe(true);
+    }
+    expect(page.document.querySelector('[aria-label="只读安全边界说明"]')).not.toBeNull();
     expect(markup).toContain('严格只读');
-    expect(markup).toContain('QQ 邮箱');
-    expect(markup).toContain('网易邮箱');
-    expect(markup).toContain('Gmail');
-    expect(markup).toContain('其他邮箱');
     expect(markup).toContain('OAuth2');
     expect(markup).not.toContain('imap-mail.outlook.com');
   });
@@ -111,42 +116,42 @@ describe('personal email connector web experience', () => {
       throw new Error(`Unexpected request: ${method} ${url}`);
     }) as typeof fetch;
 
-    const { createRoot } = await import('react-dom/client');
     const { EmailConnectionScreen } =
       await import('../src/features/capabilities/view/email-connection-screen');
-    const container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
-    await act(async () => {
-      root!.render(createElement(EmailConnectionScreen));
-    });
+    const { container } = await dom.mount(createElement(EmailConnectionScreen));
 
     const findButton = (label: string, scope: ParentNode = document) =>
       [...scope.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
         b.textContent?.includes(label),
       );
 
-    // Open QQ Mail onboarding modal -> Step 1 (Along Will / Never boundary contract)
+    // Open QQ Mail onboarding modal -> Step 1 (Along Will / Never D10 boundary contract)
     await act(async () => {
       findButton('QQ 邮箱', container)!.click();
     });
     const dialog = () => document.querySelector('[data-testid="email-onboarding-dialog"]')!;
-    expect(dialog().textContent).toContain('Along 会做');
-    expect(dialog().textContent).toContain('Along 绝不做');
-    expect(dialog().textContent).toContain('绝不改动邮件的未读状态');
+    const boundary = dialog().querySelector('[data-testid="email-boundary-contract"]')!;
+    expect(boundary.textContent).toContain('Along 会做');
+    expect(boundary.textContent).toContain('Along 绝不做');
+    expect(boundary.textContent).toContain('绝不改动邮件的未读状态');
 
     // Step 1 -> Step 2 (Along labeled credentials + inline collapsible guide)
     await act(async () => {
       findButton('同意边界并继续', dialog())!.click();
     });
-    expect(dialog().textContent).toContain('验证 QQ 邮箱');
+    expect(
+      dialog()
+        .querySelector('[role="group"][aria-label="选择邮箱服务商"] button[aria-pressed="true"]')
+        ?.textContent?.trim(),
+    ).toBe('QQ 邮箱');
+    expect(dialog().querySelector('input[type="email"]')).not.toBeNull();
+    expect(dialog().querySelector('input[type="password"]')).not.toBeNull();
     // Inline IMAP guide expands on click with QQ settings link
     expect(document.querySelector('[data-testid="imap-onboarding-guide"]')).toBeNull();
     await act(async () => {
       findButton('在哪找', dialog())!.click();
     });
     const guide = document.querySelector('[data-testid="imap-onboarding-guide"]')!;
-    expect(guide.textContent).toContain('16 位授权码');
     expect(guide.querySelector('a')?.getAttribute('href')).toBe('https://mail.qq.com/');
 
     const setInput = async (selector: string, value: string) => {
@@ -169,14 +174,19 @@ describe('personal email connector web experience', () => {
     const togglePwdBtn = dialog().querySelector<HTMLButtonElement>(
       'button[aria-label="显示授权码"]',
     )!;
+    expect(togglePwdBtn.getAttribute('aria-pressed')).toBe('false');
     await act(async () => {
       togglePwdBtn.click();
     });
     expect(dialog().querySelector<HTMLInputElement>('input[type="text"]')?.value).toBe(
       'qq-auth-code-16',
     );
+    const hidePwdBtn = dialog().querySelector<HTMLButtonElement>(
+      'button[aria-label="隐藏授权码"]',
+    )!;
+    expect(hidePwdBtn.getAttribute('aria-pressed')).toBe('true');
     await act(async () => {
-      dialog().querySelector<HTMLButtonElement>('button[aria-label="隐藏授权码"]')!.click();
+      hidePwdBtn.click();
     });
 
     // Step 2: Probe
@@ -189,7 +199,7 @@ describe('personal email connector web experience', () => {
       calls.some((c) => c.url === '/api/v1/connectors/email/probe' && c.csrf === 'csrf-email'),
     ).toBe(true);
     // Step 3: Scope confirmation with friendly folder names (no raw Modified UTF-7)
-    expect(dialog().textContent).toContain('圈定只读目录与范围');
+    expect(dialog().querySelectorAll('input[type="checkbox"]')).toHaveLength(2);
     expect(dialog().textContent).toContain('收件箱');
     expect(dialog().textContent).toContain('已发送');
     expect(dialog().textContent).not.toContain('&XfJT0ZAB-');
@@ -201,22 +211,23 @@ describe('personal email connector web experience', () => {
     expect(calls.some((c) => c.url === '/api/v1/connectors/email' && c.method === 'POST')).toBe(
       true,
     );
-    // Step 4: Completion state offers Standing Task + Activity entries and closes cleanly
-    expect(dialog().textContent).toContain('已接入 QQ 邮箱');
-    expect(dialog().textContent).toContain('去「常事」开启定时邮件巡检');
-    expect(dialog().textContent).toContain('查看「行迹与边界」');
+    // Step 4: Completion state offers Standing Task + Activity links and closes cleanly
+    expect(dialog().querySelector('a[href="/tasks?tab=standing"]')).not.toBeNull();
+    expect(dialog().querySelector('a[href="/activity"]')).not.toBeNull();
     await act(async () => {
       findButton('完成', dialog())!.click();
     });
 
-    expect(container.textContent).toContain('alice@qq.com');
+    expect(container.querySelector('[aria-label="个人邮箱 alice@qq.com"]')).not.toBeNull();
     expect(container.textContent).not.toContain('qq-auth-code-16');
 
     // Two-step disconnect confirmation
     await act(async () => {
       findButton('断开连接', container)!.click();
     });
-    expect(container.textContent).toContain('确认断开并撤销授权');
+    expect(
+      container.querySelector('[role="alertdialog"][aria-label="确认断开个人邮箱"]'),
+    ).not.toBeNull();
     expect(calls.some((c) => c.url.endsWith('/disconnect'))).toBe(false);
 
     await act(async () => {
@@ -275,15 +286,9 @@ describe('personal email connector web experience', () => {
       throw new Error(`Unexpected request: ${method} ${url}`);
     }) as typeof fetch;
 
-    const { createRoot } = await import('react-dom/client');
     const { EmailConnectionScreen } =
       await import('../src/features/capabilities/view/email-connection-screen');
-    const container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
-    await act(async () => {
-      root!.render(createElement(EmailConnectionScreen));
-    });
+    const { container } = await dom.mount(createElement(EmailConnectionScreen));
 
     const findButton = (label: string, scope: ParentNode = document) =>
       [...scope.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
@@ -375,17 +380,18 @@ describe('personal email connector web experience', () => {
       probeForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
     const backBtn = dialog().querySelector<HTMLButtonElement>('button[aria-label="返回上一步"]')!;
+    const submitBtn = dialog().querySelector<HTMLButtonElement>('button[type="submit"]')!;
     expect(backBtn.disabled).toBe(true);
-    expect(dialog().textContent).toContain('正在验证并读取目录');
+    expect(submitBtn.disabled).toBe(true);
 
     await act(async () => {
       window.dispatchEvent(new Event('pagehide'));
     });
     expect(probeAborted).toBe(true);
     expect(pwdInput().value).toBe('');
-    // Pending lock MUST be released immediately (not stuck on 'probe')
+    // Pending lock MUST be released immediately (not stuck on 'probe'); submit stays disabled only because password was cleared.
     expect(backBtn.disabled).toBe(false);
-    expect(dialog().textContent).not.toContain('正在验证并读取目录');
+    expect(submitBtn.disabled).toBe(true);
 
     await act(async () => {
       setter.call(pwdInput(), 'fresh-secret-after-pagehide');
@@ -414,29 +420,22 @@ describe('personal email connector web experience', () => {
       throw new Error(`Unexpected: ${url}`);
     }) as typeof fetch;
 
-    const { createRoot } = await import('react-dom/client');
     const { ConnectorListScreen } =
       await import('../src/features/capabilities/view/connector-list-screen');
-    const container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
-    await act(async () => {
-      root!.render(createElement(ConnectorListScreen));
-    });
+    const { container } = await dom.mount(createElement(ConnectorListScreen));
 
-    expect(container.textContent).toContain('QQ 邮箱');
-    expect(container.textContent).toContain('网易邮箱');
-    expect(container.textContent).toContain('Gmail');
-    expect(container.textContent).toContain('其他邮箱');
+    for (const preset of ['QQ 邮箱', '网易邮箱', 'Gmail', '其他邮箱']) {
+      expect(container.querySelector(`button[aria-label="连接${preset}"]`)).not.toBeNull();
+    }
 
     const qqBtn = container.querySelector<HTMLButtonElement>('button[aria-label="连接QQ 邮箱"]')!;
     await act(async () => {
       qqBtn.click();
     });
     const dialog = document.querySelector('[data-testid="email-onboarding-dialog"]')!;
-    expect(dialog.textContent).toContain('QQ 邮箱');
-    expect(dialog.textContent).toContain('Along 会做');
-    expect(dialog.textContent).toContain('Along 绝不做');
+    const boundary = dialog.querySelector('[data-testid="email-boundary-contract"]')!;
+    expect(boundary.textContent).toContain('Along 会做');
+    expect(boundary.textContent).toContain('Along 绝不做');
   });
 
   it('guards load failures, closes dialog on session reset, keeps edit/create exclusive, and recovers scope pagehide', async () => {
@@ -462,32 +461,26 @@ describe('personal email connector web experience', () => {
       throw new Error(`Unexpected: ${url}`);
     }) as typeof fetch;
 
-    const { createRoot } = await import('react-dom/client');
     const { ConnectorListScreen } =
       await import('../src/features/capabilities/view/connector-list-screen');
     const { EmailConnectionScreen } =
       await import('../src/features/capabilities/view/email-connection-screen');
 
-    const container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
-    await act(async () => {
-      root!.render(createElement(ConnectorListScreen));
-    });
+    const { container, root } = await dom.mount(createElement(ConnectorListScreen));
 
     // P1-3: When list fails, '+' button is disabled, retry button and manage link remain available
     const qqAdd = container.querySelector<HTMLButtonElement>('button[aria-label="连接QQ 邮箱"]')!;
     expect(qqAdd.disabled).toBe(true);
-    expect(container.textContent).toContain('重新读取邮箱状态');
+    const retryBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.textContent?.includes('重新读取邮箱状态'),
+    );
+    expect(retryBtn).toBeDefined();
     expect(container.querySelector('a[href="/connectors?app=email"]')).not.toBeNull();
 
     // Retry succeeds -> '+' becomes enabled
     failList = false;
-    const retryBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
-      b.textContent?.includes('重新读取邮箱状态'),
-    )!;
     await act(async () => {
-      retryBtn.click();
+      retryBtn!.click();
     });
     expect(
       container.querySelector<HTMLButtonElement>('button[aria-label="连接QQ 邮箱"]')!.disabled,
@@ -532,7 +525,7 @@ describe('personal email connector web experience', () => {
     }) as typeof fetch;
 
     await act(async () => {
-      root!.render(createElement(EmailConnectionScreen));
+      root.render(createElement(EmailConnectionScreen));
     });
 
     const findButton = (label: string, scope: ParentNode = document) =>
@@ -570,7 +563,7 @@ describe('personal email connector web experience', () => {
       });
     };
 
-    // P2-5: Reach Step 3 (scope) then dispatch pagehide -> returns cleanly to Step 2 with notice
+    // P2-5: Reach Step 3 (scope) then dispatch pagehide -> returns cleanly to Step 2 with alert notice
     await setDialogInput('input[type="email"]', 'alice@gmail.com');
     await setDialogInput('input[type="password"]', 'gmail-app-pwd-16');
     await act(async () => {
@@ -578,12 +571,12 @@ describe('personal email connector web experience', () => {
         .querySelector('form')!
         .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
-    expect(dialog()!.textContent).toContain('圈定只读目录与范围');
+    expect(dialog()!.querySelectorAll('input[type="checkbox"]')).toHaveLength(1);
     await act(async () => {
       window.dispatchEvent(new Event('pagehide'));
     });
-    expect(dialog()!.textContent).toContain('验证 Gmail');
-    expect(dialog()!.textContent).toContain('页面曾离开');
+    expect(dialog()!.querySelector('input[type="password"]')).not.toBeNull();
+    expect(dialog()!.querySelector('[role="status"], [role="alert"]')).not.toBeNull();
 
     // P1-1: Session invalidation (401) during Gmail probe closes dialog and wipes cached items
     probeUnauthorized = true;
@@ -594,8 +587,9 @@ describe('personal email connector web experience', () => {
         .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
     expect(dialog()).toBeNull();
-    expect(container.textContent).not.toContain('alice@qq.com');
-    expect(container.textContent).toContain('重新查看连接状态');
+    expect(container.querySelector('[aria-label="个人邮箱 alice@qq.com"]')).toBeNull();
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    expect(findButton('重新查看连接状态', container)).toBeDefined();
   });
 
   it('displays authorized personal email sources in StandingTaskEditor and boundaries in /activity', async () => {
@@ -636,14 +630,24 @@ describe('personal email connector web experience', () => {
       unavailable: [],
       usage: null,
     };
-    const boundaryMarkup = renderToStaticMarkup(createElement(OversightBoundaries, { boundaries }));
-    expect(boundaryMarkup).toContain('个人邮箱');
-    expect(boundaryMarkup).toContain('已连接（只读）· 已确认只读范围：INBOX');
-    expect(boundaryMarkup).toContain('/connectors?app=email');
-
-    expect(standingReasonLabel('email_auth_failed', 'run')).toContain('认证失败');
-    expect(standingReasonLabel('email_timeout', 'run')).toContain('超时');
-    expect(standingReasonLabel('email_tls_failed', 'run')).toContain('TLS');
-    expect(standingReasonLabel('email_folder_unavailable', 'run')).toContain('文件夹');
+    const page = installWindow();
+    page.document.body.innerHTML = renderToStaticMarkup(
+      createElement(OversightBoundaries, { boundaries }),
+    );
+    const manageLink = page.document.querySelector('a[aria-label="管理个人邮箱"]');
+    expect(manageLink?.getAttribute('href')).toBe('/connectors?app=email');
+    expect(page.document.body.textContent).toContain('已连接（只读）· 已确认只读范围：INBOX');
   });
+
+  it.each([
+    { reason: 'email_auth_failed', expectedKeyword: '认证失败' },
+    { reason: 'email_timeout', expectedKeyword: '超时' },
+    { reason: 'email_tls_failed', expectedKeyword: 'TLS' },
+    { reason: 'email_folder_unavailable', expectedKeyword: '文件夹' },
+  ])(
+    'maps standing task failure reason $reason to a readable diagnosis',
+    ({ reason, expectedKeyword }) => {
+      expect(standingReasonLabel(reason, 'run')).toContain(expectedKeyword);
+    },
+  );
 });

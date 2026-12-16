@@ -206,3 +206,24 @@ export async function clickButtonByText(scope: ParentNode, label: string): Promi
     button.click();
   });
 }
+
+/** Sets a controlled input/textarea/select value through the happy-dom prototype setter and fires input+change inside React `act`. */
+export async function setControlValue(
+  page: Window,
+  element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+  value: string,
+): Promise<void> {
+  const proto =
+    element instanceof page.HTMLSelectElement
+      ? page.HTMLSelectElement.prototype
+      : element instanceof page.HTMLTextAreaElement
+        ? page.HTMLTextAreaElement.prototype
+        : page.HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+  await act(async () => {
+    if (setter) setter.call(element, value);
+    else element.value = value;
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}

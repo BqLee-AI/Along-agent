@@ -16,8 +16,8 @@
 
 ## 3. 批次 T3：前端去脆弱文案断言 + 补齐核心页面单元/组件覆盖
 
-- [ ] 3.1 替换高频脆弱中文文案断言并参数化合并：重构 `apps/web/test/{chat-presentation,email-connector,oversight,office-learning,tencent-docs}.test.ts` 等测试，将脆弱中文 UI 提示语 `.toContain(...)` 替换为语义角色（role/ARIA）、禁用/可操作状态、实际请求载荷与关键结构数据断言（保留 D10 安全口径红线与关键业务回执事实断言），并用 `test.each` 合并同类状态渲染用例；在 PR 正文附被替换高风险断言的行为迁移映射（原保护行为 → 新断言位置 → 保留的真实边界 → 验证证据）。
-- [ ] 3.2 补齐核心前端页面/视图行为单测：复用 T1 公共 DOM 夹具，为 `web/features/news`（当前 0 覆盖）、`web/features/account`、`web/features/approvals`、`web/features/reminders`、`web/features/conversations` 核心面板及 `web/shell` 补充快速组件/状态行为测试。
+- [x] 3.1 替换高频脆弱中文文案断言并参数化合并：重构 `apps/web/test/{chat-presentation,email-connector,oversight,office-learning,tencent-docs}.test.ts` 等测试，将脆弱中文 UI 提示语 `.toContain(...)` 替换为语义角色（role/ARIA）、禁用/可操作状态、实际请求载荷与关键结构数据断言（保留 D10 安全口径红线与关键业务回执事实断言），并用 `test.each` 合并同类状态渲染用例；在 PR 正文附被替换高风险断言的行为迁移映射（原保护行为 → 新断言位置 → 保留的真实边界 → 验证证据）。
+- [x] 3.2 补齐核心前端页面/视图行为单测：复用 T1 公共 DOM 夹具，为 `web/features/news`（当前 0 覆盖）、`web/features/account`、`web/features/approvals`、`web/features/reminders`、`web/features/conversations` 核心面板及 `web/shell` 补充快速组件/状态行为测试。
 
 ## 4. 批次 T4：建立少量高价值真实 Web Playwright E2E（封顶测试金字塔）
 
