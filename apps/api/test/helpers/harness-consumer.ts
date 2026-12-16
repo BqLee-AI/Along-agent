@@ -219,7 +219,8 @@ const ProposalObservation = z.object({
   kind: z.literal('document_approval'),
   approval: DocumentApprovalReceiptSchema,
 });
-export const FUTURE_REMINDER_YEAR = new Date().getUTCFullYear() + 2;
+// Stay within fixture-v1 tzdb coverage (through 2028-01-01) while deriving the target dynamically.
+export const FUTURE_REMINDER_YEAR = new Date().getUTCFullYear() + 1;
 export const FUTURE_REMINDER_WALL_TIME = `${FUTURE_REMINDER_YEAR}-11-02 09:20`;
 export const FUTURE_REMINDER_UTC = `${FUTURE_REMINDER_YEAR}-11-02T01:20:00Z`;
 
