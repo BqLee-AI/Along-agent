@@ -135,6 +135,7 @@ describe('CancelAction safety contract, two-step confirmation, and idempotent un
     const { default: CancelAction } = await import('../src/features/reminders/view/CancelAction');
     const cancelKeys: string[] = [];
     const csrfHeaders: Array<string | null> = [];
+    const taskReadPaths: string[] = [];
     let attempt = 0;
 
     await withTestDom(
@@ -146,6 +147,7 @@ describe('CancelAction safety contract, two-step confirmation, and idempotent un
             return meEnvelope({ id: ownerId, csrfToken: 'csrf-recovered' });
           }
           if (url === `/api/v1/tasks/${taskId}` && (!init?.method || init.method === 'GET')) {
+            taskReadPaths.push(url);
             return okEnvelope({
               task_id: taskId,
               kind: 'reminder',
@@ -212,14 +214,19 @@ describe('CancelAction safety contract, two-step confirmation, and idempotent un
         expect(cancelBtn().disabled).toBe(true);
         expect(container.textContent).toContain('不会自动补发取消');
 
-        // Explicit GET state read confirms still scheduled, re-enables cancel, and retry reuses exact same idempotency key
+        // Explicit GET state read confirms still scheduled, re-enables cancel, and retry reuses exact same UUID idempotency key
         await clickButtonByText(container, '读取取消状态');
+        expect(taskReadPaths).toEqual([`/api/v1/tasks/${taskId}`]);
+        expect(cancelKeys).toHaveLength(1);
         expect(cancelBtn().disabled).toBe(false);
         await clickButtonByText(container, '取消这条提醒');
         await clickButtonByText(container, '确认取消此提醒');
 
         expect(cancelKeys).toHaveLength(2);
-        expect(cancelKeys[0]).toBe(cancelKeys[1]);
+        expect(cancelKeys[0]).toMatch(
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+        );
+        expect(cancelKeys[1]).toBe(cancelKeys[0]);
         // Keep D10 cancel_pending safety wording: accepted cancel_pending != cancelled
         expect(container.textContent).toContain('不能视作已取消');
         expect(cancelBtn().disabled).toBe(true);

@@ -409,8 +409,9 @@ it.each([
       const receipt = doc.querySelector('[data-wechat-run-id="run-1"]');
       expect(doc.body.textContent).toContain('已核实其中两项。');
       expect(receipt?.textContent).toContain(explanation);
-      expect(receipt?.textContent).not.toContain('微信已受理');
     });
+    // Keep global D10 negative safety claim across the entire rendered reply.
+    expect(markup).not.toContain('微信已受理');
   },
 );
 
@@ -731,7 +732,9 @@ describe('durable goal result consumer', () => {
     );
     withMarkupDom(pending, (doc) => {
       const pausePanel = doc.querySelector('section[aria-label="运行暂停控制"]')!;
-      expect(pausePanel.querySelector('[role="status"]')).not.toBeNull();
+      const statusText = pausePanel.querySelector('[role="status"]')?.textContent ?? '';
+      expect(statusText).toContain('正在等待安全点');
+      expect(statusText).not.toContain('运行已暂停');
       const buttons = [...pausePanel.querySelectorAll('button')].map((b) => b.textContent?.trim());
       expect(buttons).not.toContain('明确继续此运行');
       expect(buttons).toContain('停止此运行');
@@ -956,6 +959,7 @@ describe('composer consumer states', () => {
         );
         expect(doc.querySelector('[name="task-intent"]')).toBeNull();
         expect(doc.querySelector('[data-testid="task-web-search-note"]')).toBeNull();
+        expect(markup).not.toContain('搜索网页');
         expect(doc.querySelector('textarea#task-message')?.getAttribute('aria-label')).toBe(
           `发给 ${botName} 的消息`,
         );
@@ -1180,9 +1184,10 @@ describe('composer consumer states', () => {
     withMarkupDom(markup, (doc) => {
       const alert = doc.querySelector('[role="alert"]')!;
       expect(alert.textContent).toContain('状态读取失败');
-      expect(alert.querySelector('button')).not.toBeNull();
-      expect(alert.textContent).not.toContain('压缩已完成');
+      expect(alert.querySelector('button') !== null).toBe(true);
     });
+    // Keep global D10 negative safety claim across the entire Composer output.
+    expect(markup).not.toContain('压缩已完成');
   });
 
   const ambiguousProposal: NonNullable<ConversationTask['ambiguousProposal']> = {
@@ -1325,30 +1330,30 @@ describe('composer consumer states', () => {
 });
 
 describe('interactive conversation core panel callbacks', () => {
-  it('dispatches pause, stop, resume, and refresh callbacks through real DOM clicks without cross-firing', async () => {
-    const events: string[] = [];
-    const baseRun = RunViewSchema.parse({
-      run_id: '22222222-2222-4222-8222-222222222222',
-      conversation_id: '11111111-1111-4111-8111-111111111111',
-      execution: 'harness',
-      model_selection: { state: 'legacy_unavailable' },
+  const baseRun = RunViewSchema.parse({
+    run_id: '22222222-2222-4222-8222-222222222222',
+    conversation_id: '11111111-1111-4111-8111-111111111111',
+    execution: 'harness',
+    model_selection: { state: 'legacy_unavailable' },
+    status: 'paused',
+    attempt_id: '11111111-1111-4111-8111-111111111111',
+    attempt_no: 1,
+    waiting: null,
+    can_resume: false,
+    can_pause: false,
+    can_continue: true,
+    pause: {
+      pause_id: '22222222-2222-4222-8222-222222222222',
       status: 'paused',
-      attempt_id: '11111111-1111-4111-8111-111111111111',
-      attempt_no: 1,
-      waiting: null,
-      can_resume: false,
-      can_pause: false,
-      can_continue: true,
-      pause: {
-        pause_id: '22222222-2222-4222-8222-222222222222',
-        status: 'paused',
-        reason: 'user',
-        purpose: 'none',
-      },
-      authorization_revision: 'delegation/1',
-      execution_lifecycle: 'request-bound',
-    });
+      reason: 'user',
+      purpose: 'none',
+    },
+    authorization_revision: 'delegation/1',
+    execution_lifecycle: 'request-bound',
+  });
 
+  it('dispatches continuePaused, refresh, and stop callbacks on a paused RunStatusPanel', async () => {
+    const events: string[] = [];
     await withTestDom({ url: 'http://web.test/conversations' }, async ({ dom }) => {
       const { container } = await dom.mount(
         createElement(RunStatusPanel, {
@@ -1372,8 +1377,62 @@ describe('interactive conversation core panel callbacks', () => {
       await clickButtonByText(container, '停止此运行');
       expect(events).toEqual(['continue', 'refresh', 'stop']);
     });
+  });
 
-    events.length = 0;
+  it('dispatches resume on a waiting RunStatusPanel and pause on a running TaskComposer', async () => {
+    const events: string[] = [];
+    await withTestDom({ url: 'http://web.test/conversations' }, async ({ dom }) => {
+      const { container } = await dom.mount(
+        createElement(RunStatusPanel, {
+          task: composerTask({
+            selected: { conversationId: baseRun.conversation_id, runId: baseRun.run_id },
+            run: {
+              ...baseRun,
+              status: 'suspended_approval',
+              can_resume: true,
+              can_continue: false,
+              pause: undefined,
+              waiting: {
+                checkpoint_id: '33333333-3333-4333-8333-333333333333',
+                invocation_id: '44444444-4444-4444-8444-444444444444',
+                approval_id: '55555555-5555-4555-8555-555555555555',
+              },
+            },
+            async resume() {
+              events.push('resume');
+            },
+          }),
+        }),
+      );
+      const resumeBtn = container.querySelector<HTMLButtonElement>('[data-testid="resume-run"]')!;
+      await act(async () => {
+        resumeBtn.click();
+      });
+    });
+
+    await withTestDom({ url: 'http://web.test/conversations' }, async ({ dom }) => {
+      const { container } = await dom.mount(
+        createElement(TaskComposer, {
+          botName,
+          task: composerTask({
+            selected: { conversationId: baseRun.conversation_id, runId: baseRun.run_id },
+            run: { ...baseRun, status: 'running', can_pause: true, pause: undefined },
+            async pause() {
+              events.push('pause');
+            },
+          }),
+        }),
+      );
+      const pauseBtn = container.querySelector<HTMLButtonElement>('[data-testid="pause-reply"]')!;
+      await act(async () => {
+        pauseBtn.click();
+      });
+    });
+    expect(events).toEqual(['resume', 'pause']);
+  });
+
+  it('dispatches remove-tool intent reset and form submit send callbacks on TaskComposer', async () => {
+    const events: string[] = [];
     await withTestDom({ url: 'http://web.test/conversations' }, async ({ dom }) => {
       const { container } = await dom.mount(
         createElement(TaskComposer, {

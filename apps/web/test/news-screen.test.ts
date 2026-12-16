@@ -244,32 +244,43 @@ describe('NewsScreen subscription form and history recovery', () => {
       label: 'enabled subscription without WeChat binding',
       subscription: { ...baseSubscription, binding_id: null },
       binding: null,
+      expectedAlert: '微信',
     },
     {
       label: 'enabled subscription without account timezone',
       subscription: { ...baseSubscription, timezone_id: null },
       binding: bindingId,
+      expectedAlert: '时区',
     },
     {
       label: 'enabled subscription with neither topics nor region',
       subscription: { ...baseSubscription, topics: [], region: null },
       binding: bindingId,
+      expectedAlert: '主题',
     },
   ])(
-    'blocks client submission with role="alert" for $label without issuing PUT',
-    async ({ subscription, binding }) => {
-      let puts = 0;
+    'blocks client submission inside subscription form without calling /me or PUT for $label',
+    async ({ subscription, binding, expectedAlert }) => {
+      let meCalls = 0;
+      let putCalls = 0;
       await withTestDom(
         {
           url: 'http://web.test/news',
           fetch: (async (input, init) => {
             const url = String(input);
+            if (url === '/api/v1/me') {
+              meCalls += 1;
+              return meEnvelope({ id: ownerId, csrfToken: 'csrf-guard' });
+            }
             if (url === '/api/v1/news/subscription' && (!init?.method || init.method === 'GET')) {
               return okEnvelope(subscription);
             }
             if (url === '/api/v1/channels/wechat') return okEnvelope({ binding_id: binding });
             if (url === '/api/v1/news/editions') return okEnvelope({ items: [] });
-            if (init?.method === 'PUT') puts += 1;
+            if (init?.method === 'PUT') {
+              putCalls += 1;
+              return okEnvelope(subscription);
+            }
             throw new Error(`unexpected request: ${init?.method ?? 'GET'} ${url}`);
           }) as typeof fetch,
         },
@@ -279,8 +290,11 @@ describe('NewsScreen subscription form and history recovery', () => {
           await act(async () => {
             form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
           });
-          expect(container.querySelector('[role="alert"]') !== null).toBe(true);
-          expect(puts).toBe(0);
+          const formAlert = form.querySelector('[role="alert"]');
+          expect(formAlert !== null).toBe(true);
+          expect(formAlert?.textContent).toContain(expectedAlert);
+          expect(meCalls).toBe(0);
+          expect(putCalls).toBe(0);
         },
       );
     },
@@ -373,10 +387,10 @@ describe('EditionScreen detail rendering and Bot discussion flow', () => {
     );
   });
 
-  it('renders grouped topic/local sections with safe external links and reuses idempotency key on Bot discussion retry', async () => {
+  it('renders grouped topic/local sections with safe external links and reuses Idempotency-Key header on Bot discussion retry', async () => {
     const { EditionScreen } = await import('../src/features/news/view/edition-screen');
     pushed.length = 0;
-    const createKeys: string[] = [];
+    const createHeaders: Array<{ key: string | null; csrf: string | null }> = [];
     let createAttempt = 0;
 
     await withTestDom(
@@ -408,8 +422,11 @@ describe('EditionScreen detail rendering and Bot discussion flow', () => {
           }
           if (url.startsWith(`/api/v1/bots/${botId}/conversations`) && init?.method === 'POST') {
             createAttempt += 1;
-            const body = JSON.parse(String(init.body)) as { idempotency_key: string };
-            createKeys.push(body.idempotency_key);
+            const headers = new Headers(init.headers);
+            createHeaders.push({
+              key: headers.get('idempotency-key'),
+              csrf: headers.get('x-csrf-token'),
+            });
             if (createAttempt === 1) {
               return errorEnvelope(503, 'NOT_READY', '创建对话暂时失败');
             }
@@ -454,12 +471,17 @@ describe('EditionScreen detail rendering and Bot discussion flow', () => {
         expect(container.querySelector('[role="alert"]') !== null).toBe(true);
         expect(pushed).toHaveLength(0);
 
-        // Retry reuses the exact same idempotency_key for the same botId and navigates with news_edition_id
+        // Retry reuses the exact same non-empty UUID Idempotency-Key header for the same botId
         await act(async () => {
           form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
         });
-        expect(createKeys).toHaveLength(2);
-        expect(createKeys[0]).toBe(createKeys[1]);
+        expect(createHeaders).toHaveLength(2);
+        expect(createHeaders[0]?.key).toMatch(
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+        );
+        expect(createHeaders[1]?.key).toBe(createHeaders[0]?.key);
+        expect(createHeaders[0]?.csrf).toBe('csrf-discuss');
+        expect(createHeaders[1]?.csrf).toBe('csrf-discuss');
         expect(pushed).toHaveLength(1);
         expect(pushed[0]).toContain(`conversation_id=${conversationId}`);
         expect(pushed[0]).toContain(`news_edition_id=${editionId}`);

@@ -211,9 +211,11 @@ describe('personal email connector web experience', () => {
     expect(calls.some((c) => c.url === '/api/v1/connectors/email' && c.method === 'POST')).toBe(
       true,
     );
-    // Step 4: Completion state offers Standing Task + Activity links and closes cleanly
-    expect(dialog().querySelector('a[href="/tasks?tab=standing"]')).not.toBeNull();
-    expect(dialog().querySelector('a[href="/activity"]')).not.toBeNull();
+    // Step 4: Completion state confirms saved provider/email receipt alongside Standing Task + Activity links
+    expect(dialog().textContent).toContain('QQ 邮箱');
+    expect(dialog().textContent).toContain('alice@qq.com');
+    expect(dialog().querySelector('a[href="/tasks?tab=standing"]') !== null).toBe(true);
+    expect(dialog().querySelector('a[href="/activity"]') !== null).toBe(true);
     await act(async () => {
       findButton('完成', dialog())!.click();
     });
@@ -587,8 +589,9 @@ describe('personal email connector web experience', () => {
         .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
     expect(dialog()).toBeNull();
-    expect(container.querySelector('[aria-label="个人邮箱 alice@qq.com"]')).toBeNull();
-    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="个人邮箱 alice@qq.com"]') === null).toBe(true);
+    expect(container.textContent).not.toContain('alice@qq.com');
+    expect(container.querySelector('[role="alert"]') !== null).toBe(true);
     expect(findButton('重新查看连接状态', container)).toBeDefined();
   });
 

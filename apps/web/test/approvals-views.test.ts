@@ -67,23 +67,26 @@ describe('ApprovalList pagination, error retention, and empty states', () => {
           }),
         );
 
-        expect(container.querySelectorAll('ul > li')).toHaveLength(1);
-        expect(container.querySelector(`a[href="/approvals/${approval1}"]`) !== null).toBe(true);
+        const renderedHrefs = () =>
+          [...container.querySelectorAll('ul > li h3 a')].map((a) => a.getAttribute('href'));
+        expect(renderedHrefs()).toEqual([`/approvals/${approval1}`]);
         expect(container.querySelector('time')?.getAttribute('datetime')).toBe(item1.expires_at);
 
-        // Next page fails -> preserves item1 and shows retry alert using GET only
+        // Next page fails -> preserves exact item1 identity and shows retry alert using GET only
         await clickButtonByText(container, '继续读取提醒确认');
         expect(calls[0]!.method).toBe('GET');
+        expect(calls[0]!.url).toContain('status=pending');
         expect(calls[0]!.url).toContain('cursor=cursor-page-2');
-        expect(container.querySelectorAll('ul > li')).toHaveLength(1);
+        expect(renderedHrefs()).toEqual([`/approvals/${approval1}`]);
         expect(container.querySelector('[role="alert"]') !== null).toBe(true);
 
-        // Retry succeeds -> appends item2, removes next-page button, clears alert
+        // Retry succeeds -> preserves item1 and appends item2 in order without duplicates, clears alert
         failNextPage = false;
         await clickButtonByText(container, '重试后续页');
         expect(calls[1]!.method).toBe('GET');
+        expect(calls[1]!.url).toContain('status=pending');
         expect(calls[1]!.url).toContain('cursor=cursor-page-2');
-        expect(container.querySelectorAll('ul > li')).toHaveLength(2);
+        expect(renderedHrefs()).toEqual([`/approvals/${approval1}`, `/approvals/${approval2}`]);
         expect(container.querySelector('[role="alert"]') === null).toBe(true);
         expect(
           [...container.querySelectorAll('button')].some((b) =>

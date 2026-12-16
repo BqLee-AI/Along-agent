@@ -214,13 +214,16 @@ test('background status failure keeps the grant and picker, and polling stops af
           container.querySelector('section[aria-labelledby="office-coverage-heading"]')!;
         await click('选择云盘文件夹');
         await advance(12_000);
-        expect(container.querySelector('[role="alert"]')).not.toBeNull();
-        expect(coverage().querySelector('button[aria-label="移出 测试范围"]')).not.toBeNull();
-        expect(container.querySelector('button[aria-label="添加 可选范围"]')).not.toBeNull();
+        expect(container.querySelector('[role="alert"]') !== null).toBe(true);
+        expect(coverage().textContent).toContain('正在发现和读取资料');
+        expect(coverage().querySelector('button[aria-label="移出 测试范围"]') !== null).toBe(true);
+        expect(container.querySelector('button[aria-label="添加 可选范围"]') !== null).toBe(true);
         await advance(12_000);
-        expect(container.querySelector('[role="alert"]')).toBeNull();
-        expect(coverage().querySelector('button[aria-label="移出 测试范围"]')).not.toBeNull();
-        expect(container.querySelector('button[aria-label="添加 可选范围"]')).not.toBeNull();
+        expect(container.querySelector('[role="alert"]') === null).toBe(true);
+        expect(coverage().textContent).toContain('最近一次检查已完成');
+        expect(coverage().textContent).not.toContain('正在发现和读取资料');
+        expect(coverage().querySelector('button[aria-label="移出 测试范围"]') !== null).toBe(true);
+        expect(container.querySelector('button[aria-label="添加 可选范围"]') !== null).toBe(true);
         await advance(24_000);
         expect(reads).toBe(3);
       },
@@ -395,7 +398,9 @@ test('device authorization stops obsolete checks after replacement, expiry and p
         await click('使用验证码重新授权飞书主日历');
         expect(checks[0]!.signal.aborted).toBe(true);
         await act(async () => checks[0]!.reply.resolve(ok({ status: 'denied' })));
-        expect(container.querySelector('[role="alert"]')).toBeNull();
+        expect(container.querySelector('[role="alert"]') === null).toBe(true);
+        // Late aborted denial must not overwrite the visible status notice (role="status") or new code.
+        expect(container.textContent).not.toContain('已取消飞书授权');
         expect(container.querySelector('code')?.textContent).toBe('TEST-2');
         expect(
           [...container.querySelectorAll('section[aria-label="飞书主日历"] button')].some((b) =>
