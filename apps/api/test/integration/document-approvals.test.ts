@@ -567,10 +567,26 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
       ).rows[0]?.n,
     ).toBe(0);
     const f = await fresh();
-    await expect(f.propose({ oldText: '', newText: 'new' })).rejects.toThrow();
-    await expect(f.propose({ oldText: 'old', newText: 'old' })).rejects.toThrow();
-    await expect(f.propose({ oldText: 'missing' })).rejects.toThrow();
-    await expect(f.propose({ oldText: 'i' })).rejects.toThrow();
+    await expect(
+      withTransaction(pool, (client) =>
+        createDocumentApproval(client, { ...f.input, oldText: '', newText: 'new' }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      withTransaction(pool, (client) =>
+        createDocumentApproval(client, { ...f.input, oldText: 'old', newText: 'old' }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      withTransaction(pool, (client) =>
+        createDocumentApproval(client, { ...f.input, oldText: 'missing' }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      withTransaction(pool, (client) =>
+        createDocumentApproval(client, { ...f.input, oldText: 'i' }),
+      ),
+    ).rejects.toThrow();
     await writeFile(join(f.root, 'memo.txt'), 'externally changed');
     await expect(
       withTransaction(pool, (client) => createDocumentApproval(client, f.input)),

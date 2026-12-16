@@ -247,9 +247,10 @@ export async function restoreSnapshotContext(
   client: PoolClient,
   context: RunContext,
   snapshot: HarnessSnapshot | HarnessPauseSnapshot | HarnessR3Snapshot,
+  options?: { inspectOnly?: true },
 ): Promise<void> {
   if (snapshot.version !== 4) return;
-  await validateR3SnapshotContext(client, context, snapshot);
+  await validateR3SnapshotContext(client, context, snapshot, options);
   context.r3Context = snapshot.context;
 }
 

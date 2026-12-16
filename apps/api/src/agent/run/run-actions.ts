@@ -152,7 +152,7 @@ export async function inspectReleaseWaiting(
             modelBindingsExist: table.rows[0]!.modelBindingsExist,
           },
         );
-        await restoreSnapshotContext(client, context, snapshot);
+        await restoreSnapshotContext(client, context, snapshot, { inspectOnly: true });
         const observations = await readSnapshotObservations(client, context, snapshot, {
           inspectOnly: true,
         });

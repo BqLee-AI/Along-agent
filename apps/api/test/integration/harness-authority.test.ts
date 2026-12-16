@@ -82,6 +82,7 @@ import {
   configureWorkspaceRegistry,
   getWorkspaceGrant,
 } from '../../src/features/workspaces/public.js';
+import { freezeR3Context } from '../../src/features/conversations/compact/r3-context.js';
 import { readRunContextSource } from '../../src/agent/tools/invocations/context-query.js';
 import { readWorkspaceFile } from '../../src/features/workspaces/read/files.js';
 import { assertToolRunBinding } from '../../src/features/conversations/run/tool-binding.js';
@@ -879,19 +880,26 @@ maybe('harness durable authority against PostgreSQL', () => {
 
   it('resumes a bound Run with only its frozen input even after later visible turns', async () => {
     const fixture = await waiting();
-    const later = await startConversationRun(
-      deps,
-      fixture.actor.userId,
-      randomUUID(),
-      {
-        execution: 'harness',
-        conversation_id: fixture.context.conversationId,
-        raw_text: 'A later turn must not join the old approval context.',
-        idempotency_key: randomUUID(),
-      },
-      null,
+    const laterText = 'A later turn must not join the old approval context.';
+    await expect(
+      startConversationRun(
+        deps,
+        fixture.actor.userId,
+        randomUUID(),
+        {
+          execution: 'harness',
+          conversation_id: fixture.context.conversationId,
+          raw_text: laterText,
+          idempotency_key: randomUUID(),
+        },
+        null,
+      ),
+    ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+    await database.pool.query(
+      `INSERT INTO messages(id,owner_id,conversation_id,role,content)
+       VALUES (gen_random_uuid(),$1,$2,'user',$3)`,
+      [fixture.actor.userId, fixture.context.conversationId, laterText],
     );
-    if (!later.context) throw new Error('later context missing');
     await confirmDocumentApproval(deps, fixture.actor.userId, fixture.approvalId, {
       presentation_hash: fixture.receipt.presentation_hash,
       seen_content: fixture.receipt.preview.body,
@@ -1373,7 +1381,14 @@ maybe('harness durable authority against PostgreSQL', () => {
     expect(
       await session.call(
         request('finish_goal', {
-          goal_result: doneGoal('answer'),
+          goal_result: {
+            status: 'blocked',
+            outcomes: [
+              { description: '文档已批准但尚未应用', status: 'blocked', receipt_refs: [] },
+            ],
+            clarification: null,
+            answer: 'answer',
+          },
           usage: { iterations: 1, tokens: null },
         }),
       ),
@@ -1616,7 +1631,7 @@ maybe('harness durable authority against PostgreSQL', () => {
       expect(await rejected).toBeInstanceOf(ApplicationError);
       const facts = await database.pool.query(
         `SELECT i.state,i.outcome_kind,a.state AS approval_state
-        FROM tool_invocations i JOIN document_approvals a ON a.id=i.document_approval_id WHERE i.invocation_id=$1`,
+        FROM tool_invocations i JOIN document_approvals a ON a.id=i.approval_id WHERE i.invocation_id=$1`,
         [reserved.invocation_id],
       );
       expect(facts.rows).toEqual([
@@ -1680,28 +1695,59 @@ maybe('harness durable authority against PostgreSQL', () => {
     }
   });
 
+  async function seedConcurrentSecondRun(first: Fixture, rawText: string) {
+    const runId = randomUUID();
+    const attemptId = randomUUID();
+    const userMessageId = randomUUID();
+    const r3Context = await withTransaction(database.pool, async (client) => {
+      await client.query(
+        `INSERT INTO messages(id,owner_id,conversation_id,role,content) VALUES($1,$2,$3,'user',$4)`,
+        [userMessageId, first.actor.userId, first.context.conversationId, rawText],
+      );
+      await client.query(
+        `WITH next_run AS (
+           INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,status,
+             budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id)
+           SELECT $2,owner_id,conversation_id,agent_revision,mode,'running',
+             budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,$3
+           FROM agent_runs WHERE id=$1 RETURNING id,owner_id
+         ) INSERT INTO run_attempts(id,owner_id,run_id,attempt_no,status)
+           SELECT $4,owner_id,id,1,'running' FROM next_run`,
+        [first.context.runId, runId, userMessageId, attemptId],
+      );
+      await client.query(
+        `INSERT INTO run_context_policies(run_id,owner_id,policy,policy_hash)
+         SELECT $2,owner_id,policy,policy_hash FROM run_context_policies WHERE run_id=$1`,
+        [first.context.runId, runId],
+      );
+      await client.query(
+        `INSERT INTO model_provider_run_bindings(run_id,owner_id,version_id,provider_id,provider_name,model_id)
+         SELECT $2,owner_id,version_id,provider_id,provider_name,model_id
+         FROM model_provider_run_bindings WHERE run_id=$1`,
+        [first.context.runId, runId],
+      );
+      return freezeR3Context(client, {
+        ownerId: first.actor.userId,
+        conversationId: first.context.conversationId,
+        runId,
+        userMessageId,
+      });
+    });
+    return {
+      ...first.context,
+      runId,
+      attemptId,
+      requestId: randomUUID(),
+      userMessageId,
+      inputText: rawText,
+      r3Context,
+    };
+  }
+
   it('two terminal writers finish after both assistant inserts hold conversation foreign-key locks', async () => {
     const first = await fresh('first assistant');
-    await database.pool.query("UPDATE agent_runs SET status='done' WHERE id=$1", [
-      first.context.runId,
-    ]);
-    const second = await startConversationRun(
-      deps,
-      first.actor.userId,
-      randomUUID(),
-      {
-        execution: 'harness',
-        conversation_id: first.context.conversationId,
-        raw_text: 'second terminal writer',
-        idempotency_key: randomUUID(),
-      },
-      null,
-    );
-    await database.pool.query("UPDATE agent_runs SET status='running' WHERE id=$1", [
-      first.context.runId,
-    ]);
-    if (!second.context?.userMessageId) throw new Error('second user context missing');
-    const secondContext = { ...second.context, userMessageId: second.context.userMessageId };
+    const secondContext = await seedConcurrentSecondRun(first, 'second terminal writer');
+    const second = { context: secondContext };
     const secondSession = await createHarnessSession(
       modelDeps('second assistant'),
       second.context,
@@ -1848,25 +1894,7 @@ maybe('harness durable authority against PostgreSQL', () => {
 
   it('conversation cursor assignment cannot overtake an uncommitted earlier event', async () => {
     const first = await fresh();
-    await database.pool.query("UPDATE agent_runs SET status='done' WHERE id=$1", [
-      first.context.runId,
-    ]);
-    const second = await startConversationRun(
-      deps,
-      first.actor.userId,
-      randomUUID(),
-      {
-        execution: 'harness',
-        conversation_id: first.context.conversationId,
-        raw_text: 'second',
-        idempotency_key: randomUUID(),
-      },
-      null,
-    );
-    await database.pool.query("UPDATE agent_runs SET status='running' WHERE id=$1", [
-      first.context.runId,
-    ]);
-    if (!second.context) throw new Error('second context missing');
+    const second = { context: await seedConcurrentSecondRun(first, 'second') };
     const session = await createHarnessSession(
       modelDeps('second'),
       second.context,

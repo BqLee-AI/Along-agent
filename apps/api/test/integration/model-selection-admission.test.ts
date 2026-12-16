@@ -131,11 +131,14 @@ suite('model selection admission and historical projection', () => {
     // Historical persisted business Run rows still project model_selection as not_applicable.
     const legacyBusinessRunId = randomUUID();
     await db.pool.query(
-      `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,status,
-         budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id)
-       SELECT $2,owner_id,conversation_id,agent_revision,mode,'done',
-         budget_max_iterations,budget_max_tokens,'business','[]'::jsonb,'{}'::jsonb,input_message_id
-       FROM agent_runs WHERE id=$1`,
+      `WITH legacy AS (
+         INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,status,
+           budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id)
+         SELECT $2,owner_id,conversation_id,agent_revision,mode,'done',
+           budget_max_iterations,budget_max_tokens,'business','[]'::jsonb,'{}'::jsonb,input_message_id
+         FROM agent_runs WHERE id=$1 RETURNING id,owner_id
+       ) INSERT INTO run_attempts(id,owner_id,run_id,attempt_no,status,ended_at)
+         SELECT gen_random_uuid(),owner_id,id,1,'done',now() FROM legacy`,
       [a.runId, legacyBusinessRunId],
     );
     expect(
