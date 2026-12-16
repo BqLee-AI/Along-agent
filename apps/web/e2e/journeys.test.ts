@@ -46,7 +46,7 @@ maybe('Web Playwright critical user journeys', () => {
         const meResponse = await fetch('/api/v1/me', { cache: 'no-store' });
         const meJson = (await meResponse.json()) as { data?: { csrf_token?: string } };
         const missingCsrf = await fetch('/api/v1/auth/account/profile', {
-          method: 'PATCH',
+          method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ display_name: 'Blocked Without CSRF' }),
         });

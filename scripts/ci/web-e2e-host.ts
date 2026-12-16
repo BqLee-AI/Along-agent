@@ -430,6 +430,8 @@ async function main(): Promise<void> {
 
     const apiPort = await reserveEphemeralPort();
     const apiUrl = `http://127.0.0.1:${apiPort}`;
+    const webPort = await reserveEphemeralPort();
+    const webUrl = `http://127.0.0.1:${webPort}`;
     const apiEntry = existsSync(join(REPO_ROOT, 'apps/api/dist/main.js'))
       ? join(REPO_ROOT, 'apps/api/dist/main.js')
       : join(REPO_ROOT, 'apps/api/src/main.ts');
@@ -441,6 +443,7 @@ async function main(): Promise<void> {
         ROLE: 'all',
         PORT: String(apiPort),
         HOST: '127.0.0.1',
+        APP_ORIGIN: webUrl,
         DATABASE_URL: database.connectionString,
         TZDB_VERSION: 'fixture-v1',
         BETTER_AUTH_SECRET: authSecret,
@@ -456,9 +459,9 @@ async function main(): Promise<void> {
 
     // Create the default E2E bot via the real API, then clear bootstrap sessions
     // so Journey 1 begins strictly unauthenticated.
-    const signInResponse = await fetch(`${apiUrl}/api/v1/auth/account/sign-in`, {
+    const signInResponse = await fetch(`${apiUrl}/api/v1/auth/sign-in`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: webUrl },
       body: JSON.stringify({ login_name: E2E_LOGIN_NAME, password: E2E_PASSWORD }),
     });
     if (!signInResponse.ok) {
@@ -510,8 +513,6 @@ async function main(): Promise<void> {
 
     await database.pool.query('DELETE FROM sessions WHERE user_id = $1', [ownerId]);
 
-    const webPort = await reserveEphemeralPort();
-    const webUrl = `http://127.0.0.1:${webPort}`;
     const nextBin = join(REPO_ROOT, 'apps/web/node_modules/next/dist/bin/next');
     webProc = Bun.spawn(
       [
