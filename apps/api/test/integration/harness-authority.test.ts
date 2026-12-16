@@ -1424,7 +1424,7 @@ maybe('harness durable authority against PostgreSQL', () => {
     expect(rejectedView).toMatchObject({ status: 'cancelled', attempt_no: 1, can_resume: false });
     await expect(resume(rejected)).rejects.toMatchObject({
       errorCode: 'STATE_CONFLICT',
-      status: 409,
+      code: 400010,
     });
     expect(
       (
@@ -1709,7 +1709,9 @@ maybe('harness durable authority against PostgreSQL', () => {
            INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,status,
              budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id)
            SELECT $2,owner_id,conversation_id,agent_revision,mode,'running',
-             budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,$3
+             budget_max_iterations,budget_max_tokens,execution,tools_allowlist,
+             jsonb_set(frozen_context, '{trustedExecutionContext,input_message_id}', to_jsonb($3::text)),
+             $3
            FROM agent_runs WHERE id=$1 RETURNING id,owner_id
          ) INSERT INTO run_attempts(id,owner_id,run_id,attempt_no,status)
            SELECT $4,owner_id,id,1,'running' FROM next_run`,
@@ -1741,6 +1743,14 @@ maybe('harness durable authority against PostgreSQL', () => {
       userMessageId,
       inputText: rawText,
       r3Context,
+      ...(first.context.trustedExecutionContext
+        ? {
+            trustedExecutionContext: {
+              ...first.context.trustedExecutionContext,
+              input_message_id: userMessageId,
+            },
+          }
+        : {}),
     };
   }
 

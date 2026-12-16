@@ -40,7 +40,7 @@ maybe('server-owned one-time external dispatch permit', () => {
          budget_max_iterations,budget_max_tokens,input_message_id,frozen_context)
        SELECT $2,owner_id,conversation_id,agent_revision,mode,'harness',
          budget_max_iterations,budget_max_tokens,input_message_id,
-         coalesce(frozen_context,'{}'::jsonb) || jsonb_build_object('execution_lifecycle','server-owned','authorization_revision','delegation/1')
+         coalesce(frozen_context,'{}'::jsonb) || jsonb_build_object('execution_profile','compact-memory/1','execution_lifecycle','server-owned','authorization_revision','delegation/1')
        FROM agent_runs WHERE id=$1`,
       [base.runId, runId],
     );
