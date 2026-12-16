@@ -7,7 +7,7 @@
 - **不包含**：模块拆分判据（见 02）、API 路由表（见 10）、表字段（见 schema 组）、Spike 细节（见 11）、CI 死规矩实现（见 13）
 - **运行时**：Bun 运行 TypeScript HTTP、SSE、Worker 和 Harness。
 
-> 授权作用域：§6逐项批准/资料先选描述现行/legacy；断流策略也适用于早期request-bound。新目标授权、实际能力和冻结生命周期分别生效，见 [design/20 §1、§3、§7–§9](20-goal-scoped-delegation.md)（Proposed）；仅server-owned承诺离开继续，页面分层、明确发送、真实状态和只读恢复不变，不因规范启用能力。
+> 授权作用域：所有新对话与后台复查 Run 统一运行在 `execution:'harness'`、`authorization_revision:'delegation/1'`、`compact-memory/1`、`harness/v8`、`snapshot v4` 与 `SSE v2` 之上（内部空闲压缩控制 Run `start-idle-compact` 同运行在 `compact-memory/1` + `harness/v8` + `SSE v2` 且保持零业务工具权限）；已退役的 `execution:'business'`、非委托用户 `harness`、`propose_task`/`request_cancel_task`、单数 `workspace_id`、`v6/v7`、`snapshot 1/2/3`、`pause/1`/`pause-memory/1`、旧 63+1 窗口与 `SSE v1` 不再作为现役路径，详见 [design/20](20-goal-scoped-delegation.md)。独立 `/api/v1/approvals/*` 按钮确认/修改/拒绝接口（安全内核 #1）与 `db/legacy-history.ts` 只读历史保护继续保留。
 
 ## 标记约定
 
@@ -85,7 +85,7 @@ Along-agent/
 
 [Required] API 按功能组织 MVC：Elysia 控制器直接声明路由与 Zod 输入输出契约，并调用具体用例；Service 接收明确参数，持有业务判断、事务与锁，不接收框架 Context；Model 是请求与响应契约，不是数据库实体。JSON、Cookie 和 SSE 编码留在 HTTP 边界。不为目录对称增加空壳层。
 
-`agent/run/` 编排消息接纳、暂停、继续、取消和批准恢复（接纳逻辑按职责拆分出 `agent/run/admission/{request-hash,allowlist,continuation}.ts`，并复用 `agent/run/continuation/target.ts`；工具调用按生命周期拆分出 `agent/tools/invocations/{binding,reserve,accept,execute}.ts` 与薄重导出入口 `invocations.ts`）。`agent/compact/` 编排压缩及其后继执行。`agent/execution/driver/` 持有跨请求执行权，`agent/execution/result/` 负责目标证据、披露和终态组装，`agent/execution/contracts.ts` 保留跨模块运行态契约出口。`agent/runtime/` 统一组织进程内模型/工具循环与单次 attempt 可信执行会话（已随 #319 合并原 `agent/harness/` 与 `agent/execution/attempt/` 并移除遗留进程间传输帧外壳，保持历史 `v6/v7/v8` 快照恢复不变）。`features/conversations/` 保存会话历史，按 Run 状态、消息、checkpoint 和幂等账本提供事务内操作。
+`agent/run/` 编排统一 `delegation/1` 消息接纳、暂停、继续、取消和批准恢复（接纳逻辑按职责拆分出 `agent/run/admission/{request-hash,allowlist,continuation}.ts`，并复用 `agent/run/continuation/target.ts`；工具调用按生命周期拆分出 `agent/tools/invocations/{binding,reserve,accept,execute}.ts` 与薄重导出入口 `invocations.ts`）。`agent/compact/` 编排压缩及其后继执行。`agent/execution/driver/` 持有跨请求执行权，`agent/execution/result/` 负责目标证据、披露和终态组装，`agent/execution/contracts.ts` 保留跨模块运行态契约出口。`agent/runtime/` 统一组织进程内模型/工具循环与单次 attempt 可信执行会话（已收敛原 `agent/harness/` 与 `agent/execution/attempt/`，移除跨进程传输帧外壳以及已退役的 `business` / `v6/v7` / `snapshot 1/2/3` / `pause/1` / `pause-memory/1` / `SSE v1` 多协议栈，统一至单一 `harness/v8` + `compact-memory/1` + `snapshot v4` + `SSE v2`；同时保留退役历史 Run 显式停止、`v1` 历史查询隔离过滤与 `db/legacy-history.ts` 只读保护）。`features/conversations/` 保存会话历史，按 Run 状态、消息、checkpoint 和幂等账本提供事务内操作。
 
 其他 API 功能按能力和生命周期组织：
 
@@ -181,7 +181,7 @@ packages/contracts ──depends──▶ zod（仅此）
 
 选中身份由 `conversation_id` 与可选 `run_id` 表达。`shell/model/navigation.ts` 的 `shellLocation` 解析身份及表面，`isWorkspacePath`/`workspaceHref` 配合 `WorkspaceLink` 只为工作区目的地继承当前身份；显式新对话、历史身份深链和认证目的地保留自己的 URL 语义。`surface=chat` 保留工作区路径与身份，但只显示聊天；重新展开恢复对应路径，不新建会话。刷新、直接深链与返回依 URL 恢复身份/表面，无效身份不读取或执行其中的操作。
 
-对话默认使用无 workspace 的 `delegation/1` `harness`；消息区独立滚动，输入常驻聊天区底部。同一会话可以明确发送下一轮；提醒/资料工具位于「＋」菜单并可移除，与普通对话和浏览器任务一样统一通过 `execution:'harness', authorization_revision:'delegation/1'` 接纳。其中提醒快捷入口按 `create_reminder` 能力判定可见性与发送资格，支持普通时间/时区澄清显式关联 `clarification_of_run_id` 与完整 DST 重提；`intent=reminder|document` 只预选新消息表单，身份 query 优先，选择、填写、切换目标不发送。资料必须显式选择读取成功的登记并以 `workspace_ids:[workspaceId]` 提交（前置拦截与本地文件附件组合），不默选首项、不接受任意宿主 root；完整可读/可写/`output_directories` 相对范围与受管副本说明按需展开，空登记与读取失败分开，无写范围仍可执行只读资料任务。历史 legacy Run、独立批准详情页与跨版本遗留待确认记录只保留只读核对，不自动重发或改写授权范围。
+对话统一使用 `execution:'harness', authorization_revision:'delegation/1'` 与 `SSE v2`；消息区独立滚动，输入常驻聊天区底部。同一会话可以明确发送下一轮；提醒/资料工具位于「＋」菜单并可移除。其中提醒快捷入口按 `create_reminder` 能力判定可见性与发送资格，支持普通时间/时区澄清显式关联 `clarification_of_run_id` 与完整 DST 重提；`intent=reminder|document` 只预选新消息表单，身份 query 优先，选择、填写、切换目标不发送。资料必须显式选择读取成功的登记并以 `workspace_ids:[workspaceId]` 提交（前置拦截与本地文件附件组合），不默选首项、不接受任意宿主 root；完整可读/可写/`output_directories` 相对范围与受管副本说明按需展开，空登记与读取失败分开，无写范围仍可执行只读资料任务。历史退役等待点在会话与独立文档审批页均依据服务端资格投影（`can_continue`、`can_authorize_waiting`、`can_confirm`）隐藏无效继续或新确认按钮，保留只读冻结预览、明确拒绝（在可写历史下）与显式停止入口；跨版本遗留待确认记录只保留只读核对，不自动重发或改写授权范围。
 
 执行中仍可编辑草稿，但发送资格继续受原 Run、批准挂起、未知发送及未知效果限制；不得用新消息绕过原运行。成功结束仅在输入仍等于本次提交文本时清空，不清除 SSE 期间新编辑的草稿。消息档案不猜与某 Run 的对应，不重复拼接同一回复的流式与最终存储文本。会话、消息、事件、提醒确认、任务和活动分页沿各自服务端游标 GET，保留既有内容、局部错误和未推进游标；打开、展开、刷新、回退与重登恢复均不自动业务 POST，不把首批/已加载范围称为全量。
 

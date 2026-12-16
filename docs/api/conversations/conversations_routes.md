@@ -6,7 +6,7 @@
 >
 > 时间失败、有限真实规则与 Web 候选选择按 #30 合同；安全 spec Scenario 1.2 的 typed failed 不得改成 completed。合同与实际验收记录分开。
 
-> 本人委托：Web 普通 Agent 显式请求 `authorization_revision:'delegation/1'` 的 `harness`；合格新 Run 冻结本人登记集合，允许可选子集，具体工具由实际冻结 profile 决定。可信上下文、GoalResult、`harness/v6` 与 SSE `v2` 配套；省略授权修订仍为 legacy。合格新 Run 冻结 `server-owned`，历史 `request-bound` 不迁写；有限新文件创建须冻结输出目录资格，见 [design/20](../../design/20-goal-scoped-delegation.md)。
+> 本人委托：所有普通对话入站（Web 全部四类入口、浏览器扩展与 HTTP API）统一按 `execution:'harness'`、`authorization_revision:'delegation/1'`、`execution_profile:'compact-memory/1'`、`harness/v8`、`snapshot v4` 与 `SSE v2` 接纳（HTTP 省略 `execution` 或 `authorization_revision` 时默认规范为上述值）；已退役的 `execution:'business'`、非 `delegation/1` 修订与单数 `workspace_id` 返回 `400 VALIDATION_ERROR`。合格新 Run 冻结本人登记集合与实际能力，允许可选 `workspace_ids` 子集；有限新文件创建须冻结输出目录资格；历史已退役 `v1` 事件与旧协议等待点保持只读隔离与显式停止边界，见 [design/20](../../design/20-goal-scoped-delegation.md)。
 
 > 用户模型选择、请求意图幂等和 Run 历史 `model_selection` 投影见 [模型接入 API](../model-providers.md) 与 [design/22](../../design/22-model-provider-settings.md)；模型运行使用本人冻结的选择，不回退部署固定模型。
 
@@ -47,7 +47,7 @@ Bot 配置字段为 `name`、`introduction`、`role`、`instructions`、`model_s
 
 | 方法 | 路径                                                  | 鉴权 | CSRF | 幂等键      | 说明                                         |
 | ---- | ----------------------------------------------------- | ---- | ---- | ----------- | -------------------------------------------- |
-| POST | `/conversations/messages`                             | 是   | 是   | body 或头部 | 默认 business，显式 harness；SSE             |
+| POST | `/conversations/messages`                             | 是   | 是   | body 或头部 | 统一 `harness` + `delegation/1`；SSE v2      |
 | GET  | `/conversations/{id}`                                 | 是   | 否   | —           | 只读已存外部事件                             |
 | GET  | `/conversations/{cid}/runs/{rid}`                     | 是   | 否   | —           | 当前 Run/attempt/等待引用                    |
 | GET  | `/conversations/{cid}/runs/{rid}/events`              | 是   | 否   | —           | 按游标只读跟随已持久事件                     |
@@ -69,7 +69,8 @@ Bot 配置字段为 `name`、`introduction`、`role`、`instructions`、`model_s
 {
   "conversation_id": "cnv_01J…",
   "card_ref": "card_01J…",
-  "execution": "business",
+  "execution": "harness",
+  "authorization_revision": "delegation/1",
   "raw_text": "明天 9:20 提醒我喝水",
   "confirmed_timezone": "Asia/Shanghai",
   "fold_choice": "none",
@@ -85,15 +86,13 @@ Bot 配置字段为 `name`、`introduction`、`role`、`instructions`、`model_s
 - `files` 可选。普通 `delegation/1` Harness 消息可随指令提交 1–5 项 `{name,text}`。文件正文作为分析数据随消息保存并参与幂等校验，序列化后的完整消息上限为 20,000 字符。带文件的 Run 使用只读工具范围，不接纳目录绑定、运行澄清引用、飞书读取或 Microsoft Learn 搜索。
 - 公开搜索不需要消息字段。`delegation/1` 普通聊天在 Bot 授权和部署配置有效时，模型可提交 `{query}`：1–128 字符的公开搜索词，允许承接用户谈及的主题和必要时间。旧的逐条或本轮原文授权不能开放此能力。附件、显式工作区、技能、新闻简报、卡片和澄清续接不开放搜索；含完整 HTTPS 链接仍走独立的直读路径。
 - 搜索与其他业务工具互斥；重复发送只回放原 Run。可信搜索端点可以聚合多个来源，有可用来源则继续；无可用结果的上游验证、限流或故障返回 `WEB_SEARCH_UNAVAILABLE` 而不是成功空列表。部署缺配置时仍可聊天。详见[网页搜索指南](../../guides/browser-runner.md#按主题搜索网页)。
-- `execution` 可选 `business | harness`，省略时使用确定性业务。`harness` 选择 Bun 进程内的 TypeScript Harness，`mode=chat` 保持独立。缺实际依赖在新写入和 SSE 前返回 `503 HARNESS_UNAVAILABLE`。
-- Web 全部对话发送入口（普通对话、提醒快捷入口、资料快捷入口、浏览器任务）统一显式传 `execution:'harness',authorization_revision:'delegation/1'`：提醒快捷入口按 `create_reminder` 能力判定可见性与发送资格，支持普通 `time`/`timezone` 澄清显式关联 `clarification_of_run_id` 及完整 DST 重提；资料快捷入口传 `workspace_ids:[workspaceId]` 并前置拦截与本地文件附件的非法组合，展示受管登记的 `output_directories`。后端 HTTP 仍保留省略 `execution` 默认 `business` 及显式 `business`、legacy `workspace_id`/非委托 `harness`、`v1` SSE 与历史批准只读恢复的兼容接纳合同。
-- `authorization_revision`：可选，唯一值 `delegation/1`；必须显式 `execution:'harness'` 且省略单数 `workspace_id`，否则400。省略按 legacy 合同执行，不能从部署、wire 或历史推断升级。实际工具以该 Run 冻结 allowlist 和资源为准。
+- `execution` 与 `authorization_revision`：省略时统一规范为 `execution:'harness'` 与 `authorization_revision:'delegation/1'`；显式提交已退役的 `execution:'business'`、非 `'delegation/1'` 修订或单数 `workspace_id` 一律返回 `400 VALIDATION_ERROR` 且零 Run 创建。所有普通对话走 Bun 进程内 TypeScript Harness，`mode=chat` 保持独立；缺实际依赖在新写入和 SSE 前返回 `503 HARNESS_UNAVAILABLE`，绝不回退其他执行器。
+- Web 全部对话发送入口（普通对话、提醒快捷入口、资料快捷入口、浏览器任务）统一发送 `execution:'harness',authorization_revision:'delegation/1'`：提醒快捷入口按 `create_reminder` 能力判定可见性与发送资格，支持普通 `time`/`timezone` 澄清显式关联 `clarification_of_run_id` 及完整 DST 重提；资料快捷入口传 `workspace_ids:[workspaceId]` 并前置拦截与本地文件附件的非法组合，展示受管登记的 `output_directories`。浏览器扩展来源即使省略 `workspace_ids` 仍冻结空工作区集合与扩展最小工具白名单；独立 `/approvals` 页面与 `/api/v1/approvals/*` 单事务确认/修改/拒绝接口、历史只读查看及 `db/legacy-history.ts` 只读保护继续保留。
 - 严格 elapsed 的有效时区按工具显式提示、同 Run 已接受设置、接纳时冻结时区的顺序选择。有效时区来自本人明确指定时，规则不可用或无法转换须返回时间错误，不能静默换成 UTC；只有默认偏好或无时区且无明确本地要求时可采用真实 UTC 展示。
-- 新 Harness Run 在接纳事务内冻结同 owner、同 conversation 最新63条可见 user/assistant 消息引用并按 `created_at/id` 排序，随后追加本轮完整用户输入一次，总计最多64条。执行和批准恢复按冻结引用读原文，不混入后来消息、其他会话或 system 消息，不把旧 tool_calls 作为待执行动作。该窗口不是永久记忆；完整窗口、工具定义与观察超1MiB时明确失败 `HARNESS_CONTEXT_LIMIT`，不截断当前输入。缺跨轮引用的旧 Run 保持仅原输入的上下文。
-- 入站幂等为同 owner/key：legacy 的原 hash 域及材料保持不变；显式 `workspace_ids` 规范排序后绑定新请求材料，顺序变化不扩大权限。同键异绑定输入为409；已存同键先补读原 Run，不随当前登记变化重新解析或扩权。实际冻结集合不是客户端自报的身份或路径。
-- `workspace_id`：可选非空字符串，仅 legacy 显式 `execution=harness` 可携带，选择一个本人有效登记；business、缺省 execution 或与 delegation 共用均为400。
-- `workspace_ids`：可选非空且去重的 ID 数组，仅显式 delegation harness 可携带，与 `workspace_id` 互斥。省略时使用 Bot 范围内仍有效的本人登记。显式值只能收窄。未知、他人、撤销或超出 Bot 范围的登记不得获得授权。集合超出上下文容量时明确失败。
-- `confirmed_timezone` / `confirmed_timezone_id`：schema 均已有、可空，取 `confirmed_timezone_id ?? confirmed_timezone`。legacy 保留原文明确时区 > 本轮确认值 > 会话先前明确值的归一/澄清合同，详见 design/05 §9.2。新 delegation 的本轮明确提示优先，否则接纳时读取 identity 已保存偏好，不回退会话旧时区；Web 不把缓存 `/me` 偏好自动作为本轮明确提示。保存/清除偏好仅经真实工具用例，单次时区提示不自动保存。
+- 所有新用户 Run（含 `request-bound` 与 `server-owned`）与 `event-followup` 复查 Run 统一在接纳事务内冻结 `compact-memory/1` R3 上下文（普通消息冻结会话摘要、未覆盖可见消息与完整本轮输入；`event-followup` 持久化独立单消息冻结，不读摘要也不混入后续会话消息；`auto_compact` 执行资格独立于 R3 冻结资格，仅具备 `server-owned` 占有与 `runDriver` 时启用）；旧 63+1 窗口已退役。执行和批准恢复按冻结引用读原文，不混入后来消息、其他会话或 system 消息，不把旧 tool_calls 作为待执行动作；完整窗口、工具定义与观察超 1MiB 时明确失败 `HARNESS_CONTEXT_LIMIT`，不截断当前输入。
+- 入站幂等为同 owner/key：显式 `workspace_ids` 规范排序后绑定统一规范请求材料，顺序变化不扩大权限。同键异绑定输入为 409；已存同键先补读原 Run，不随当前登记变化重新解析或扩权。实际冻结集合不是客户端自报的身份或路径。
+- `workspace_ids`：可选非空且去重的 ID 数组。省略时使用 Bot 范围内仍有效的本人登记（扩展来源始终冻结空集合）。显式值只能收窄；未知、他人、撤销或超出 Bot 范围的登记不得获得授权；集合超出上下文容量时明确失败。已退役单数 `workspace_id` 返回 `400 VALIDATION_ERROR`。
+- `confirmed_timezone` / `confirmed_timezone_id`：schema 均已有、可空，取 `confirmed_timezone_id ?? confirmed_timezone`。本轮明确提示优先，否则接纳时读取 identity 已保存偏好，不回退会话旧时区；Web 不把缓存 `/me` 偏好自动作为本轮明确提示。保存/清除偏好仅经真实工具用例，单次时区提示不自动保存。
 - `fold_choice`：`first | second | none`，默认 `none`；只有结构化字段决定选择，原话“第一次/第二次”不自动覆盖。歧义未选为 `AMBIGUOUS_LOCAL_TIME`；候选字段仍是 fold_choice，成功的现有归一结果与快照 `fold` 为 `0 | 1`，不混为字符串列。
 - `clarification_of_run_id`：可选 UUID，精确 fold 候选重提议必填，指向原 `AMBIGUOUS_LOCAL_TIME` 失败 Run。必须同 owner/conversation、全会话唯一尚未完成候选、紧邻上一 user 消息且有实际已接受失败及冻结来源；原文完全相同、请求所选时区等于实际候选并带结构化 first/second 才可继承原锚。它不是批准、resume、任意 Run 复制或客户端时钟授权；无效/关系不明只要求完整重述，不任挑锚。
 - 只补时区支持整条明确别名/规范 ID 回复；仅可接续上述同归属、唯一、紧邻、终态 done/failed 且实际 `TIMEZONE_MISSING` 的原请求。多个候选、无关中间 user 目标、旧数据缺来源及其他不明补充要求完整重述日期、时刻、时区和事项；不能只按“前一 Run”或模型历史猜关系。
@@ -104,11 +103,11 @@ Bot 配置字段为 `name`、`introduction`、`role`、`instructions`、`model_s
 
 Harness 正文来自真实 provider SSE：原生逐次提交增量，TS 持久接受后才投影 `message.delta`，不等完整响应再拆分模拟。最终模型响应保留工具调用和用量，不重复提交正文；工具参数必须组装完整且校验后才执行。部分正文不等于运行成功，生成中错误/取消沿既有终态合同。Web 对实时与历史回复共用安全 Markdown，默认中文由原生系统上下文约束、明确语言要求优先，不由前端伪造。
 
-新委托的 v6 `start.trusted_context` 由服务端冻结身份关联、请求锚、偏好及真实能力后进入模型 system 层，不从用户文本或工具观察取得权威；legacy 在同一 v6 wire 显式传 `trusted_context:null`，继续原工具、预算、快照和批准语义。旧 v5 执行器不能消费 v6；snapshot 仍为2，不回写旧快照。新委托通过 `finish_goal` 提交 `GoalResult={status,outcomes,clarification,answer}`：状态为 completed/partial/blocked/cancelled/unknown，逐项状态为 achieved/not_done/blocked/unknown，`receipt_refs` 指向真实已接受调用 UUID，clarification 为空或 typed 缺口。TS 校验归属、接受结果和真实设置事实，将目标结果、最终 answer 消息、终结事件与 Run/attempt 终态原子保存；模型正文、工具完成或 Run done 均不独立证明目标完成。
+现役 `harness/v8` start 的 `trusted_context` 由服务端冻结身份关联、请求锚、偏好及真实能力后进入模型 system 层，不从用户文本或工具观察取得权威（仅零业务工具权限的内部空闲压缩控制 Run `compact_control` 允许 `trusted_context: null`）；快照统一为 `snapshot v4`（旧 `v6/v7` 与 `snapshot 1/2/3` 已退役）。委托 Run 通过 `finish_goal` 提交 `GoalResult={status,outcomes,clarification,answer}`：状态为 completed/partial/blocked/cancelled/unknown，逐项状态为 achieved/not_done/blocked/unknown，`receipt_refs` 指向真实已接受调用 UUID，clarification 为空或 typed 缺口。TS 校验归属、接受结果和真实设置事实，将目标结果、最终 answer 消息、终结事件与 Run/attempt 终态原子保存；模型正文、工具完成或 Run done 均不独立证明目标完成。
 
 名称未固定时，目标结果可附带创建撞名恢复声明，引用真实用户消息、零写冲突、后续创建和独立全文回读。服务端验证来源和效果事实；声明反映模型对委托的理解，不能单凭引用或相同内容独立证明语义授权。原冲突不会改写为成功。
 
-新委托事件显式 `protocol_version:'v2'`：`thread.started` 带 `stream_protocol_version:'v2'`、`authorization_revision` 和 `execution_lifecycle`，三个终结事件均带持久 `goal_result`；legacy 和历史 `v1` 保持原 strict shape 可读，不能往 v1 暗塞字段。事件词和游标语义不变。
+对外事件统一采用单一 `protocol_version:'v2'`（`SSE v1` 已退役）：`thread.started` 带 `stream_protocol_version:'v2'`、`authorization_revision` 和 `execution_lifecycle`，三个终结事件均带持久 `goal_result`（内部空闲压缩控制 Run 采用受控终态且不插入伪助手消息）。历史库中已退役的 `v1` 事件行保持原样不可变，在 `listRunEvents` 与 `listConversationEvents` 查询中于排序分页前按 `stream_protocol_version = 'v2'` 过滤隔离，确保纯 `v1` 历史返回空现役列表、`v1/v2` 混合会话连续稳定分页而不返回 500。事件七词与游标语义不变。
 
 原生委托终结事件可带 `usage:{iterations,tokens}`，取自本次运行已记录的累计模型用量。`tokens:null` 表示累计 Token 未知，缺少 `usage` 表示事件未记录用量。协议不包含实扣费用。
 
@@ -127,7 +126,7 @@ GET/同入站键是只读补读，既不分配 attempt 也不启动 native/工�
 `approval_required` 示例（单行 `data`）：
 
 ```
-data: {"protocol_version":"v1","seq":12,"type":"approval_required","payload":{"conversation_id":"…","run_id":"…","approval_id":"apr_01J…","card_id":"card_01K…","presentation_hash":"ph_…"},"request_id":"…"}
+data: {"protocol_version":"v2","seq":12,"type":"approval_required","payload":{"conversation_id":"…","run_id":"…","approval_id":"apr_01J…","card_id":"card_01K…","presentation_hash":"ph_…"},"request_id":"…"}
 ```
 
 ## 3. 只读补读、Run 状态、取消与有限恢复 [Required]
@@ -146,7 +145,7 @@ data: {"protocol_version":"v1","seq":12,"type":"approval_required","payload":{"c
 `GET /conversations/{cid}/runs/{rid}` 返回通用 envelope `data`，由共享 `RunViewSchema` 校验：
 
 - `run_id/conversation_id/execution/status/attempt_id/attempt_no`；
-- `waiting=null | {checkpoint_id,invocation_id,approval_id}`；文档等待额外带 `approval_kind:"document"`，旧 task 等待不加此字段。`can_resume` 表示当前是否可显式继续，不泄漏凭据/内部推理；缺少模型绑定的旧 Harness Run 为 `false`，即使其批准已决议，也不能用当前默认模型补绑定；
+- `waiting=null | {checkpoint_id,invocation_id,approval_id}`；文档等待额外带 `approval_kind:"document"`。`can_resume`、`can_continue`、`can_authorize_waiting` 表示当前是否可显式继续或新授予等待点确认，不泄漏凭据/内部推理；已退役旧协议历史 Run 与缺少模型绑定的旧 Run 均为 `false`（独立文档审批详情 `GET /api/v1/document-approvals/:id` 同步投影 `can_confirm`），不能用当前默认模型补绑定或绕过退役限制；
 - 可选 `workspace={workspace_id,label,readable_paths,writable_paths}` 为接纳 Run 时冻结的安全摘要，不是当前登记的动态替代，也不返回 root/物理 identity/登记摘要。历史缺摘要不从当前登记补造；
 - 新 delegation 可投影 `workspaces:[{workspace_id,label,readable_paths,writable_paths}]`、`authorization_revision:'delegation/1'`、冻结的 `execution_lifecycle:'request-bound'|'server-owned'` 和 `goal_result:GoalResult|null`；均来自原 Run 冻结事实，不公开 owner、root、digest 或 root identity，不按当前登记补造。legacy 的 `workspace` 和历史 shape 不变。
 - `document_effects` 可选只读数组：每项含 `workspace_id,path,invocation_id,read_invocation_id,version,status` 和可选 `operation`，其中 `read_invocation_id` 和 `version` 可空；状态为 `applied|verified|conflict|failed|unknown`。applied 不是 verified；后者须同目标的独立新全文读取证据。此投影不是动作入口，Run done 也不等于目标完成。
@@ -160,14 +159,14 @@ strict body `{idempotency_key,reason?}`，可选 reason 长度1–200个 UTF-16 
 
 ### 有限批准恢复
 
-strict body `{checkpoint_id,idempotency_key}`，仅 harness Run 的最后有效批准等待点；business、他人、旧点、普通 checkpoint、取消或其他终态不可新启动。pending 决议409；确认可以早于 suspend，继续时读取原批准真实当前决议，不依赖通知。
+strict body `{checkpoint_id,idempotency_key}`，仅现役 `delegation/1` + `compact-memory/1` + `harness/v8` Run 的最后有效批准等待点（文档批准或浏览器受控动作批准）；他人或不存在返回 `404 NOT_FOUND`，旧点、普通 checkpoint、取消或其他终态以及已退役旧协议（`v6`/`v7`、`pause/1`/`pause-memory/1`、非委托用户 Run）均返回 `409 STATE_CONFLICT`。pending 决议返回 409；确认可以早于 suspend，继续时读取原批准真实当前决议，不依赖通知。对已退役旧协议等待点仍保留只读查看、同键幂等重放、显式拒绝（在原拒绝事务内原子终结为内部退役终态）与升级维护显式停止（`stopReleaseWaiting` / `actions/cancel`），不伪造 `v2` `goal_result` 或解除 `legacy_history_bots` 只读保护。
 恢复只使用原冻结工具集合；若目标构件不支持其中任一工具，返回状态冲突，不静默删除该工具后继续。快照引用不匹配、已用尽的累计预算或已经使用的等待点不能继续；历史事实仍供读取。`can_resume` 是只读时点的资格提示，不代替接纳事务中对时间规则、模型绑定、登记和并发状态的重新核验。
 
-- consumed：同 Run 新递增 attempt，将原 invocation/批准和真实 task ID 交给 native，原接受结果不改写、不重执行；
-- rejected/expired/superseded：将决议交给 native 停止原动作，不追 successor/同义绕拒绝；
-- 同等待点唯一有效恢复。并发、同键回答丢失重交或换键不得分配第二进程；已恢复且仍运行时409，已结束同键只补读原恢复 attempt 的帧。
+- 文档 `approved`：同 Run 新递增 attempt，仅授权原冻结目标的唯一 `workspace_apply_replace` 并随后执行独立新 `workspace_read`，不等于保存；
+- 文档 `rejected`：在原拒绝事务内直接原子终结 Run 为 `cancelled`（零新 attempt、零文件写入），后续继续/恢复请求返回 `409 STATE_CONFLICT`；早到拒绝持久保存真实决议并阻断挂起与后续执行；
+- 浏览器受控动作批准沿用其现役决议与恢复合同；提醒独立批准由 `/api/v1/approvals/*` 单事务安全内核接口独立执行，不再经 Harness 挂起恢复；
+- 同等待点唯一有效恢复。并发、同键回答丢失重交或换键不得分配第二进程；已恢复且仍运行时 409，已结束同键只补读原恢复 attempt 的帧。
 - 容量不足等未接纳请求后，若读取仍确认同一等待点可继续，用户可主动重交同一 checkpoint 和幂等键；读取、刷新或重登本身不提交。资格不明或不可继续时不以新键自动重放。
-- 恢复决议按可信提议结果区分 `kind=task|document`，不是客户端指定查表。document 的 approved 仅授权原冻结目标的唯一 apply，不等于保存；新 delegation 的 rejected 不得开启后续业务动作或绕拒绝，legacy 按原恢复合同处理。
 
 新 delegation 对真实新增影响提供完整冻结预览及一次明确“授权并继续”；只有原 Run 的有效等待点、当前资格、预算和决议均满足才继续。早于挂起的确认可保存决议，但没有有效等待点时不得排队自动继续；停止、撤权、终态或 unknown 不得复活。legacy 独立文档页仍需返回原 Run 显式继续；GET、刷新和重登都不授权或恢复。
 
@@ -226,7 +225,7 @@ strict body `{checkpoint_id,idempotency_key}`，仅 harness Run 的最后有效�
 ## 8. R2-B 只读路由的公开边界（已由 #314 退役）
 
 - [Retired · #314] 原 R2-B 首步只读路由已整体下线，不再作为活跃运行时合同。新接纳的 Harness Run 统一沿正式 Harness 模型与工具网关执行，不再冻结或写入 `harness_routing_*` 检查点，也不再暴露路由直达路径。
-- 历史兼容边界：`0020_conversation_readonly_routing.sql` 历史迁移及库内既有 `harness_routing_*` 行保留不变；GET、历史补读、同入站键重放、批准恢复与用户安全点继续均安全忽略这些历史行。`business`、省略 `execution`、R2-A 上下文策略及现有取消/批准语义保持不变。
+- 历史兼容边界：`0020_conversation_readonly_routing.sql` 历史迁移及库内既有 `harness_routing_*` 行保留不变；GET、历史补读、同入站键重放、批准恢复与用户安全点继续均安全忽略这些历史行。`delegation/1`、R2-A 上下文策略及现有取消/批准语义保持不变。
 - 原 R2-B 历史设计留档见 [design/19](../../design/19-r2b-readonly-intent-routing.md)。
 
 ## 9. 用户安全点暂停和继续

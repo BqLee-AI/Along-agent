@@ -2,7 +2,7 @@
 
 > 范围：v0、R1、R2-A 验收与默认关闭的 R2-B 路由合同、Deferred 清单和重开门槛；不包含测试实现或原始运行证据。实现、受控实验、真实用户路径和自然流量的验收分别记录。
 
-> 授权作用域：下列v0/R1逐项按钮和单工作区保留为现行/legacy验收；连接按冻结生命周期解释，早期新委托也可request-bound。新合同见“本人目标内委托”一节，规范不证明后台或其他未交付能力已实现。
+> 授权作用域：所有新对话与后台复查 Run 统一按 `execution:'harness'`、`authorization_revision:'delegation/1'`、`compact-memory/1`、`harness/v8`、`snapshot v4` 与 `SSE v2` 接纳（`execution:'business'`、非委托用户 `harness`、`propose_task`/`request_cancel_task`、单数 `workspace_id`、`v6/v7`、`snapshot 1/2/3`、`pause/1`/`pause-memory/1`、旧 63+1 窗口与 `SSE v1` 已退役）；独立 `/api/v1/approvals/*` 单事务按钮确认/修改/拒绝接口（安全内核 #1）与 `db/legacy-history.ts` 只读历史保护继续保留。连接按冻结生命周期解释，规范不证明未交付能力已实现。
 
 ## 本人模型接入（Proposed）
 
@@ -43,7 +43,7 @@
 - [Required] 同次 verify 仅复用成功 typecheck 构建的共享 packages；失败构建不消费，独立单元入口与跳过 typecheck 的 verify 仍真实准备包，不依赖旧 dist 或跨 job 产物。Compose 宿主不安装没有宿主消费者的依赖，镜像内仍真实执行 Bun 冻结安装、构建与运行；缺/有 `TZDB_VERSION` 两轮全新卷的就绪场景均须保留，格式错误不能作为警告放行。验收结果记在对应 change tasks / PR，不把未执行检查写成完成。
 - [Required · #43] HTTP入口在业务POST收集前复用身份与适用CSRF头门禁；原始JSON字节累计不超过131072（含分块/UTF8），超限413 PAYLOAD_TOO_LARGE，空/畸形JSON400 VALIDATION_ERROR，响应头/envelope/error的request_id一致。认证/CSRF、未知路径及超限拒绝未结束上传时须完整发送有限错误并及时关闭，不等end或主动无界drain；允许运行时已缓冲数据及触发超限的最后chunk有限越界，不要求零读取。合法小JSON与keep-alive、冻结确认/取消事务不回归；不以此声明DoS、代理缓冲、内存/吞吐等通用防护已验证（design/10 §1.1）。
   - HTTP 路由实现的更换不改变此验收：生产handler须通过真实明文及TLS连接，分别用慢速和持续上传验证上述拒绝、完整错误和及时关闭；合法连接复用、账户和业务写的错误先后，以及 SSE 断连/撤权也须通过真实连接分别验证。框架内部请求不能替代实际socket证据。详见 design/10 §1.1。
-- [Required · 职责基线] Bun 接收 HTTP/SSE、编排 Run 并推进 Worker。进程内 TypeScript Harness 与单次 attempt 可信会话收敛在 `apps/api/src/agent/runtime/`，经强类型 `session.operations` 组织模型与工具循环（已随 #319 移除遗留跨进程帧外壳与测试旁路）；Web 全部对话入口统一走 `delegation/1` 接纳（提醒入口按 `create_reminder` 判定资格、资料入口显式选择登记并通过 `workspace_ids` 提交且前置拦截文件附件组合、文案如实区分委托直接执行与精确授权边界），后端接纳与工具调用分别按 `agent/run/admission/` 与 `agent/tools/invocations/` 模块化拆解（已随 #323 落地）；后端兼容接纳、补读不执行、checkpoint 与执行权栅栏、历史 `v6/v7/v8` 快照恢复、`db/legacy-history.ts` 只读保护、私有披露边界、安全内核及 D1–D10 正式消费者合同保持不变。
+- [Required · 职责基线] Bun 接收 HTTP/SSE、编排 Run 并推进 Worker。进程内 TypeScript Harness 与单次 attempt 可信会话收敛在 `apps/api/src/agent/runtime/`，经强类型 `session.operations` 组织模型与工具循环；所有普通对话与复查入站统一收敛至单一现役栈（`execution:'harness'` + `authorization_revision:'delegation/1'` + `compact-memory/1` + `harness/v8` + `snapshot v4` + `SSE v2`），`start-idle-compact` 控制 Run 同运行在 `compact-memory/1` + `harness/v8` + `SSE v2` 且保持零业务工具权限，`event-followup` 持久化独立单消息 R3 冻结；已退役的 `execution:'business'`、非委托用户 `harness`、`propose_task`/`request_cancel_task`、单数 `workspace_id`、`v6/v7`、`snapshot 1/2/3`、`pause/1`/`pause-memory/1`、旧 63+1 窗口与 `SSE v1` 不再接纳或恢复（退役入站返回 `400 VALIDATION_ERROR`，退役等待点恢复返回 `409 STATE_CONFLICT` 且可显式停止/可写状态拒绝，历史 `v1` 事件按 `stream_protocol_version='v2'` 过滤隔离）；后端接纳与工具调用分别按 `agent/run/admission/` 与 `agent/tools/invocations/` 模块化拆解；独立 `/api/v1/approvals/*` 单事务按钮确认/修改/拒绝接口、补读不执行、checkpoint 与执行权栅栏、`db/legacy-history.ts` 只读保护、私有披露边界、安全内核及迁移后的 D1–D10 正式消费者合同（文档批准恢复、文档拒绝当场终结、提醒直接创建与独立批准事务）保持不变。
 - [Required · API 功能职责] API 按功能及实际业务生命周期就近组织控制器、用例、契约与持久化；分工见 design/01 §2。Elysia 是已注册端点的唯一分发器，未命中不重跑业务控制器。公共入口分开请求准入、响应表示和连接处理；目录及适配调整不得改变认证、请求拒绝、流式披露、事务或运行角色行为（design/10 §1）。
 - [Required · #144] 用户可请求运行在安全点暂停，并在原 Run 显式继续；在途效果如实裁决，预算和授权不重置。刷新和只读跟随不继续，取消先提交使资格失效；不将用户暂停等同批准或通用崩溃恢复（design/23 §3、conversations API §9）。
 - [Required · #144 记忆] 本人可要求记住并在其他会话召回，也可查看来源、按修订更正或停止召回；owner 隔离和当前来源资格适用于读取及重放。字面无命中或降级不证明不存在，记忆不是授权，也不能保证模型准确理解本人意图（design/23 §6、API §12）。
@@ -157,8 +157,8 @@
 
 合同真源为 [design/20 §1–§10](../design/20-goal-scoped-delegation.md) 及相应 OpenSpec 主规范，[归档记录](../../openspec/changes/archive/2026-11-12-refactor-assistant-capability-authorization/)保留变更与验收，总范围为 #104。时区、提醒、资料编辑及有限创建各以实际冻结 profile 为准；授权修订、实际能力和执行生命周期独立，合格新 Run 可冻结 server-owned。实现、受控消费者与真实用户路径分别取证。
 
-- 接纳边界：Web 全部对话发送入口（普通对话、提醒快捷入口、资料快捷入口、浏览器任务）统一显式发送 `execution:'harness'` 与 `authorization_revision:'delegation/1'`；可选 `workspace_ids` 收窄本人有效登记集合，省略则冻结全部，不能与 legacy `workspace_id` 同用。后端对省略修订或显式 `business` 的 API 调用及历史 legacy 记录仍保持兼容合同，不从部署或 wire 自动升级权限。本人时区写入经 identity 窄用例，不开放任意账户 patch。
-- 配套合同：v6 start 的真实 trusted context 进入 system 层，legacy 显式 null；新委托 SSE v2 与旧 v1 历史严格分读。RunView 展示冻结生命周期与持久 GoalResult；旧数据 NULL 不回填。最终 answer、目标结果和 Run/attempt/事件终结原子保存，收据须符合真实接受结果/设置事实，Run done 不能代替目标完成。
+- 接纳边界：Web 全部对话发送入口（普通对话、提醒快捷入口、资料快捷入口、浏览器任务）、浏览器扩展与 HTTP API 统一按 `execution:'harness'` 与 `authorization_revision:'delegation/1'` 接纳（HTTP 省略时默认规范为上述值）；可选 `workspace_ids` 收窄本人有效登记集合，省略则冻结全部（扩展来源始终冻结空工作区集合）；已退役的 `execution:'business'`、非 `'delegation/1'` 修订与单数 `workspace_id` 返回 `400 VALIDATION_ERROR`。本人时区写入经 identity 窄用例，不开放任意账户 patch。
+- 配套合同：现役统一为 `compact-memory/1` + `harness/v8` + `snapshot v4` + `SSE v2`，`trusted_context` 进入 system 层（仅零业务工具权限的内部空闲压缩控制 Run `compact_control` 允许 `trusted_context: null`）；历史 `SSE v1` 事件保持不可变并在查询分页前按 `stream_protocol_version='v2'` 过滤隔离，已退役旧协议等待点恢复返回 `409 STATE_CONFLICT` 且允许显式停止与可写拒绝。RunView 展示冻结生命周期、持久 GoalResult 及 `can_continue` / `can_authorize_waiting`（独立文档审批详情同步投影 `can_confirm`）；旧数据 NULL 不回填。最终 answer、目标结果和 Run/attempt/事件终结原子保存，收据须符合真实接受结果/设置事实，Run done 不能代替目标完成。
 - 连接验收遵守 Run 冻结的生命周期：request-bound 断连后停止剩余动作，server-owned 在断订阅后继续；已接受设置和提醒仍可见，未完成或未知项不掩盖。GET、刷新、重连、重登只有只读恢复，不自动发消息/批准/继续/取消或重做已接受效果。新 profile 可用 `create_reminder` 直接创建明确的单次墙上时间或严格经过时长提醒，缺口仅补实际信息；旧 settings-only 和 legacy 不扩权。
 - 资料编辑与创建验收要求：同 owner 多工作区与显式子集、当前 grant/路径复验和真实 MCP 全文读取；正常修改及明确全文重写不生成虚假批准。精确写入绑定同 Run 完整基线与一次许可，创建在冻结输出目录内独占发布、不覆盖已有对象；只有写后独立新全文读取支持 verified，冲突、部分效果和 unknown 分别呈现。新增影响须完整预览、有效原等待点及一次明确授权并继续，拒绝、停止、撤权或未知效果不得绕路推进。旧 pending、旧 Run 和 legacy 单 grant 不迁写。实现、受控消费者及真实 Web→provider→native→TS→MCP→文件/PG 证据分开记录，不能由合同或模型回答代替验收。
 - 撞名恢复验收分别覆盖：未固定名称的零写冲突后改名并新全文回读；固定的同内容双目标不按字节自动归并；unknown、调用重放和独立回读不能被恢复声明绕过。模型理解固定性及目标关系，来源和执行事实的独立校验不证明自然语言语义不会误判；真实模型及 Web 路径另行取证。

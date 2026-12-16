@@ -5,9 +5,7 @@
 > 不包含：R2-B 路由、R3 跨窗口记忆、R4 长期记忆、LLM 摘要、任意崩溃恢复、多 Agent 或安装升级。
 > 阶段标签：R2-A；行为真源见 [agent-runtime](../../openspec/specs/agent-runtime/spec.md)、[tool-gateway](../../openspec/specs/tool-gateway/spec.md)、[workspaces](../../openspec/specs/workspaces/spec.md)，分级证据见 [归档清单](../../openspec/changes/archive/2026-10-30-manage-harness-context/tasks.md)，运行职责沿用 [09](09-agent-runtime-and-checkpoint.md)。
 
-> 演进作用域：四种额度、完整 snapshot2 与来源事实保留。本文现行批准等待/单 grant/v5 的授权策略不限制新委托的正常步骤；新 profile 与可信接续见 [design/20 §4–§9](20-goal-scoped-delegation.md)（Proposed）。不新增 suspended_input、输入长等待、snapshot3 或系统自建 Run 绕预算；旧事实回取不是新执行/新回读，本次不改运行权限。
-
-> R3 演进（#144，Proposed）：[design/23](23-r3-short-term-memory-and-compact.md) 与[行为增量](../../openspec/changes/define-r3-short-term-memory/proposal.md)拟为新合同引入通用安全点暂停/继续、摘要压缩及新上下文引用，取代该新合同的固定 63＋1；本文 R2-A 原策略和旧 Run 保持原样。设计未启用，不表示 snapshot、预算、权限或批准保护可绕过。
+> 演进作用域：四种额度、1 MiB / 256 消息 / 64 refs 容量门、确定性来源投影、原接受观察回取与不可变 per-Run 策略保持为现役合同。现役运行时已统一收敛至同进程 TypeScript Harness、`delegation/1`、`compact-memory/1`、`harness/v8` 与 `snapshot v4`（原仓颉跨进程帧外壳、`business`、旧 63+1 窗口及 `v5/v6/v7` / `snapshot 1/2/3` 已退役；已退役历史等待点恢复返回 `409 STATE_CONFLICT` 并支持显式停止）。下文 §1、§4、§6 保留 R2-A 演进时的原始设计脉络与口径参考，现役协议与恢复边界以 [design/09](09-agent-runtime-and-checkpoint.md) 与 [agent-runtime 规格](../../openspec/specs/agent-runtime/spec.md) 为准。
 
 ## 1. 决定、事实与驱动力
 

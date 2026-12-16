@@ -8,49 +8,27 @@
 
 ### Requirement: 可信工作区选择与有限文件授权
 
-系统 SHALL 由服务端登记并冻结本人资源资格；legacy继续用户显式单选，delegation profile按 [design/20 §7](../../../docs/design/20-goal-scoped-delegation.md#7-工作区资格有限创建与精确写入) 冻结可用集合或用户明确收窄子集，模型在其中自主选择。不因缺少手动“资料模式”阻断合法委托，不接受模型自报root/owner。
+系统 SHALL 由服务端登记并统一以 `workspace_ids` / `workspaceGrants[]` 集合冻结本人资源资格，不再接受消息入站上的已退役单数 `workspace_id` 或保留 `frozen_context.workspaceGrant` 单工作区双轨。省略 `workspace_ids` 时的默认冻结集合 SHALL 严格取当前身份、入口来源、Bot 授权、本人有效登记与原目标授权的交集：浏览器扩展来源（`fromExtension`）不隐式继承任何工作区（默认冻结为空集合），澄清接续不扩大原授权范围，一次性复查仅保留原登记与精确路径，显式传入 `workspace_ids` 仅允许收窄该集合。工具目标按操作性质绑定：`workspace_list`、`workspace_grep`、`workspace_read`、`workspace_create` 显式传入 `workspace_id`；`workspace_replace` 与 `workspace_propose_replace` 经同 Run 完整读取 `read_invocation_id` 解析目标工作区；`workspace_apply_replace` 经精确冻结批准 `approval_id` 解析目标工作区。不因缺少手动“资料模式”阻断合法委托，不接受模型自报 root/owner。见 `docs/design/20-goal-scoped-delegation.md` §7。
 
-#### Scenario: 自主选择和真实歧义（D1/D8）
+#### Scenario: 自主选择、入口交集收窄与单数入站拒绝（D1/D8）
 
-- WHEN 新委托的资料对象在冻结集合内唯一，或有两个确实合理的位置
-- THEN 前者可检索执行不先问工具/登记，后者只问位置缺口；不默选首项，legacy选择及历史刷新不变
+- **WHEN** 普通委托请求省略 `workspace_ids` 或显式传入 `workspace_ids` 子集，或浏览器扩展省略 `workspace_ids` 向含工作区权限的 Bot 发消息，或调用方提交已退役的单数 `workspace_id`
+- **THEN** 普通委托按有效交集检索与执行（真正多义时只问位置缺口且不默选首项）；浏览器扩展冻结空工作区集合且不继承工作区工具与授权；单数 `workspace_id` 被直接以 `400 VALIDATION_ERROR` 拒绝
 
 #### Scenario: 越界与链接（D1/D6/D8）
 
-- WHEN 请求登记外路径/owner，或symlink/硬链接/目录身份替换破坏边界
-- THEN 拒绝读取/写入，不披露范围外字节，不因前缀相同或确认按钮放行
+- **WHEN** 请求登记外路径/owner，或 symlink/硬链接/目录身份替换破坏边界
+- **THEN** 拒绝读取/写入，不披露范围外字节，不因前缀相同或确认按钮放行
 
 #### Scenario: 登记变化与容量（D8/D9/D10）
 
-- WHEN 登记撤销/digest或root变化、新登记加入，或集合不能在预算内完整表达
-- THEN 原Run不静默扩权，新动作重验当前资格；超界明确限制不悄悄截成权限事实，原接受事实按历史资格读取
+- **WHEN** 登记撤销、digest 或 root 变化、新登记加入，或集合不能在预算内完整表达
+- **THEN** 原 Run 不静默扩权，新动作重验当前资格；超界明确限制不悄悄截成权限事实，原接受事实按历史资格读取
 
 #### Scenario: 重叠登记（D1/D8）
 
-- WHEN 不同登记指向同root或祖先/后代
-- THEN 冲突登记不启用，不借两个workspace锁覆盖同一目标；无工作区业务仍可用
-
-以下保留原合同场景：逐项批准及旧预检属于 legacy，其他安全约束适用新旧 profile；新授权按 design/20 执行。
-
-#### Scenario: 本人选择与刷新（D1/D8）
-
-- **WHEN** 用户在现有 Web 的 Agent 模式选择本人工作区并提交任务，随后刷新/补读
-- **THEN** 同一 Run 可见原选择及安全相对范围，补读不启动执行，也不暴露宿主 root/他人登记项
-
-#### Scenario: 越界及链接目标（D1/D8）
-
-- **WHEN** 请求伪造工作区/owner/路径、访问未登记文件，或 symlink/硬链接/目录替换使目标不满足受管边界
-- **THEN** 系统拒绝读取/写入，不披露范围外字节，不因字符串前缀相似或模型指令而放行
-
-#### Scenario: 登记变化或撤销（D8）
-
-- **WHEN** 等待或运行期间 root/登记摘要不再匹配，或当前权限被撤销
-- **THEN** 新动作被拒绝，不借恢复静默扩大授权；原接受事实按当前访问资格读取
-
-#### Scenario: 重复或重叠工作区登记（D8）
-
-- **WHEN** 不同登记指向相同 root 身份、相同规范目录或祖先/后代目录
-- **THEN** 冲突登记不启用，不允许同一物理目标借不同 workspace 锁并发覆盖；无工作区的原业务仍可用
+- **WHEN** 不同登记指向同 root 或祖先/后代
+- **THEN** 冲突登记不启用，不借两个 workspace 锁覆盖同一目标；无工作区业务仍可用
 
 ### Requirement: 真实有限检索及可恢复读取观察
 
@@ -73,80 +51,31 @@ TS 工具 SHALL 对授权文件实际列目录、搜索和全文读取，提供�
 
 ### Requirement: 文档批准绑定精确基线与完整目标
 
-文档修改 SHALL 绑定本Run真实完整读取、精确基线及完整目标。legacy和新增影响仍需精确冻结审阅；新profile新增影响按 [design/20 §3](../../../docs/design/20-goal-scoped-delegation.md#3-自主澄清授权升级与硬拒绝) 允许一次明确授权并继续，不机械追加继续按钮，决议自身零文件写。正常步骤直接绑定invocation，不创建自动批准；用户明确整篇重写不再次索权，效果边界见design/20 §7。
+文档修改 SHALL 绑定本 Run 真实完整读取、精确基线及完整目标。`delegation/1` 正常编辑、明确整篇重写与输出目录有限创建直接绑定 invocation 执行，不创建虚假批准；真实新增影响使用统一的 `workspace_propose_replace`（`{ read_invocation_id, change: { kind: 'literal', old_text, new_text } | { kind: 'full', new_content } }`）提出冻结预览并允许一次精确授权并继续或显式同 Run 恢复，决议自身零文件写入，单次调用上下文仍保留解析出的唯一目标授权证据。已退役的旧版顶层 `{ read_invocation_id, old_text, new_text }` 提议参数格式不再接受。见 `docs/design/20-goal-scoped-delegation.md` §3、§7。
 
 #### Scenario: 正常精确修改或明确重写（D2/D6/D8）
 
-- WHEN 新profile收到登记内明确编辑/整篇重写且对象/影响唯一
-- THEN 编译并绑定全文基线和确切目标直接执行，不逐文件批准；局部编辑保留无关字节，全文重写只改变获委托内容
+- **WHEN** `delegation/1` Run 收到登记内明确编辑/整篇重写且对象与影响唯一
+- **THEN** 编译并绑定全文基线和确切目标直接执行，不逐文件批准；局部编辑保留无关字节，全文重写只改变获委托内容
 
-#### Scenario: legacy预览和新增影响（D6/D8/D10）
+#### Scenario: 新增影响精确预览、批准恢复与非法引用拒绝（D6/D8/D10）
 
-- WHEN 旧profile提出修改，或新动作需要未获委托的破坏性影响
-- THEN 只授完整冻结的精确动作；legacy沿原显式继续合同，新profile可一次授权并继续且仍验当前Run/等待点/停止/预算和冻结资源；决议本身不是写入/保存，拒绝不能同义重提绕过，unknown/迟到失效不推进
-
-#### Scenario: 错误引用或目标（D1/D8）
-
-- WHEN 基线非全文/不属本Run、唯一替换无匹配/多匹配，或预览hash不符
-- THEN 不写入，不自动replace-all/rebase或改原批准；直接路径不因免按钮取消对象/版本绑定
-
-以下保留原合同场景：逐项批准及旧预检属于 legacy，其他安全约束适用新旧 profile；新授权按 design/20 执行。
-
-#### Scenario: 正常精确预览与按钮（D6/D8）
-
-- **WHEN** 模型基于真实读取提出唯一匹配的替换，用户核对冻结预览并确认
-- **THEN** 批准绑定原目标、版本和完整内容；此时没有文件写入或 task 创建，后续只能执行该冻结动作
-
-#### Scenario: 所见不一致或模糊替换（D8/D10）
-
-- **WHEN** 提交预览/hash 不一致，old_text 无匹配/多匹配，或引用不属当前 Run
-- **THEN** 不授权、不写文件、不自动 replace-all/rebase，也不修改原批准的冻结内容
-
-#### Scenario: 批准状态与真正效果分离（D8/D10）
-
-- **WHEN** 批准已通过但尚未执行、被拒绝，或实际执行结果未知
-- **THEN** Web/Run 分别呈现真实授权和效果状态，不把 approved 当文件成功，不绕过拒绝重提同义动作
+- **WHEN** 动作引入未获委托的新增影响而提出精确替换批准，或提交旧顶层 `old_text`/`new_text` 形态、非全文基线、不属本 Run 引用、无匹配/多匹配或预览 hash 不符
+- **THEN** 合法批准仅授完整冻结的精确动作，决议本身零文件写入，拒绝在原拒绝事务内直接终结 Run（零新 attempt、零文件写入，后续恢复返回 `409`），unknown/迟到失效不推进；旧顶层参数形态、非法引用或 hash 不符一律拒绝且零写入
 
 ### Requirement: 版本冲突与无关内容保留
 
-实际编辑 SHALL 验证当前基线版本并只写冻结目标字节；冲突需真实零写证据，不能以unknown/未尝试替代。legacy变更目标仍需新批准；新委托内已确定零写冲突可自主新读重算。见 [design/20 §7](../../../docs/design/20-goal-scoped-delegation.md#7-工作区资格有限创建与精确写入)。
+实际编辑 SHALL 验证当前基线版本并只写冻结目标字节；冲突需真实零写证据，不能以 unknown/未尝试替代。`delegation/1` 内已确定零写冲突可在原目标内重新读取、重算并绑定新调用，不沿旧精确许可写新版本；新增影响批准后的版本冲突须返回明确冲突且零替换，重新读取后的不同目标须重新批准。见 `docs/design/20-goal-scoped-delegation.md` §7。
 
-#### Scenario: 可信零写冲突自主修正（D6/D8）
+#### Scenario: 可信零写冲突自主修正与精确回读（D2/D6/D8/D10）
 
-- WHEN 新profile编辑因当前版本不同已接受零写conflict
-- THEN 可在原目标内新读、编译并绑定新调用，不沿旧精确许可写新版本；legacy新目标仍须新批准，原冲突事实保留
+- **WHEN** 直接编辑因当前版本变化返回零写 conflict，或在合法版本完成写入
+- **THEN** 零写冲突可在原目标内新读并绑定新调用修正，原冲突事实保留；成功写入字节等于冻结目标且无关内容与换行不变，须经后续真实独立新读取核验
 
-#### Scenario: 精确字节和真实回读（D2/D8/D10）
+#### Scenario: 批准后内容变化与未知/拒绝阻断（D8/D9/D10）
 
-- WHEN 编辑在合法版本成功
-- THEN 字节等于冻结目标，局部未修改BOM/换行/空格不变；后续真实新读取核对，不回显参数冒充结果
-
-#### Scenario: 未知与拒绝不能作后继（D8/D9/D10）
-
-- WHEN 原动作unknown/未尝试/被拒，或后继仍pending/未执行
-- THEN 不借冲突修正绕过、不报告完成；只有真实写入及独立新回读成功才可验证相应产物
-
-以下保留原合同场景：逐项批准及旧预检属于 legacy，其他安全约束适用新旧 profile；新授权按 design/20 执行。
-
-#### Scenario: 读取后或批准后内容改变（D8）
-
-- **WHEN** 其他受控写者在读取/批准之后改变目标，使实际版本不等于冻结基线
-- **THEN** 当前 apply 返回明确冲突且零替换；重新读取后的不同目标必须重新批准，不能沿原批准重新匹配写入
-
-#### Scenario: 保存内容精确（D8/D10）
-
-- **WHEN** 合法版本上的替换成功
-- **THEN** 保存字节精确等于批准目标，BOM/换行/空格及未命中前后区段保持；真正后续读取能核对目标而非回显参数
-
-#### Scenario: 确定冲突后新批准完成（D6/D8）
-
-- **WHEN** 批准 A 的原 apply 已接受明确零写冲突，随后新读、新批准 B、原绑定 apply B 和独立回读均完成
-- **THEN** 同目标唯一后继可以完成任务，A 的授权/冲突事实不变；最终展示区分原未写和新修改成功，不要求旧冲突伪装 applied
-
-#### Scenario: 不确定或未完成不能被覆盖（D8/D10）
-
-- **WHEN** 原动作 unknown/未尝试，或冲突后继仍 pending、被拒绝、未执行或未知
-- **THEN** 不允许借新提议绕过原动作或报告完成；只有同目标可信零写前驱到真实批准/写入/回读的成功链可被接受
+- **WHEN** 文档批准后目标文件版本发生变化，或原动作处于 unknown/未尝试/被拒状态
+- **THEN** `workspace_apply_replace` 返回明确冲突且零替换，不同目标须重新批准；unknown 或被拒动作绝不借冲突修正绕过或报告完成
 
 ### Requirement: 非事务写入唯一许可与诚实未知
 
