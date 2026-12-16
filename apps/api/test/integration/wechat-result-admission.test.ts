@@ -112,8 +112,9 @@ suite('WeChat result admission', () => {
       );
       expect(requestBoundRun.context?.inputText).toBe(raw_text);
       await cancel(requestBoundRun.runId);
-      const business = await send({ conversation_id, execution: 'business', raw_text });
-      expect(business.context?.inputText).toBe(raw_text);
+      await expect(
+        send({ conversation_id, execution: 'business', raw_text }),
+      ).rejects.toMatchObject({ errorCode: 'VALIDATION_ERROR' });
       const deliveries = await db.pool.query<{ run_id: string; status: string }>(
         'SELECT run_id,status FROM bot_run_wechat_deliveries WHERE owner_id=$1',
         [userId],

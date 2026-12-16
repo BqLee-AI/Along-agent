@@ -37,7 +37,7 @@ const config = {
   introduction: '',
   instructions: '',
   model_selection: null,
-  tool_ids: ['propose_task'],
+  tool_ids: ['create_reminder'],
   workspace_ids: [],
 };
 const memoryFields = {

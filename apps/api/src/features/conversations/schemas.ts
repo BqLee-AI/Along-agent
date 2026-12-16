@@ -14,10 +14,9 @@ import {
 export const SendMessageBodySchema = z
   .object({
     conversation_id: z.string().uuid(),
-    execution: z.enum(['business', 'harness']).optional(),
+    execution: z.literal('harness').default('harness'),
     model_selection: ModelSelectionSchema.optional(),
-    authorization_revision: z.literal('delegation/1').optional(),
-    workspace_id: workspaceSummarySchema.shape.workspace_id.optional(),
+    authorization_revision: z.literal('delegation/1').default('delegation/1'),
     workspace_ids: z
       .array(workspaceSummarySchema.shape.workspace_id)
       .min(1)
@@ -44,11 +43,8 @@ export const SendMessageBodySchema = z
   .refine(
     (input) =>
       !input.browser_use ||
-      (input.execution === 'harness' &&
-        input.authorization_revision === 'delegation/1' &&
-        !input.skill &&
+      (!input.skill &&
         !input.files &&
-        !input.workspace_id &&
         !input.workspace_ids &&
         !input.card_ref &&
         !input.news_edition_id &&
@@ -58,17 +54,10 @@ export const SendMessageBodySchema = z
       path: ['browser_use'],
     },
   )
-  .refine((input) => !input.skill || input.execution === 'harness', {
-    message: 'skill requires harness execution',
-    path: ['skill'],
-  })
   .refine(
     (input) =>
       !input.files ||
-      (input.execution === 'harness' &&
-        input.authorization_revision === 'delegation/1' &&
-        !input.workspace_id &&
-        !input.workspace_ids &&
+      (!input.workspace_ids &&
         !input.clarification_of_run_id &&
         Boolean(input.raw_text.trim()) &&
         encodeChatMessage(input.raw_text, input.files).length <= chatMessageLimit),
@@ -77,45 +66,15 @@ export const SendMessageBodySchema = z
       path: ['files'],
     },
   )
-  .refine((input) => input.model_selection === undefined || input.execution === 'harness', {
-    message: 'model_selection requires harness execution',
-    path: ['model_selection'],
-  })
-  .refine((input) => input.workspace_id === undefined || input.execution === 'harness', {
-    message: 'workspace_id requires harness execution',
-    path: ['workspace_id'],
-  })
-  .refine(
-    (input) =>
-      input.authorization_revision === undefined ||
-      (input.execution === 'harness' && input.workspace_id === undefined),
-    {
-      message: 'delegation/1 currently requires non-workspace harness execution',
-      path: ['authorization_revision'],
-    },
-  )
   .refine(
     (input) =>
       !input.page_context ||
-      (input.execution === 'harness' &&
-        !input.browser_use &&
-        !input.files &&
-        !input.news_edition_id &&
-        !input.workspace_id &&
-        !input.workspace_ids),
+      (!input.browser_use && !input.files && !input.news_edition_id && !input.workspace_ids),
     {
       message:
-        'page_context requires harness execution and cannot be combined with files, workspaces, news editions, or browser_use',
+        'page_context cannot be combined with files, workspaces, news editions, or browser_use',
       path: ['page_context'],
     },
-  )
-  .refine(
-    (input) =>
-      input.workspace_ids === undefined ||
-      (input.execution === 'harness' &&
-        input.authorization_revision === 'delegation/1' &&
-        input.workspace_id === undefined),
-    { message: 'workspace_ids requires delegation harness execution', path: ['workspace_ids'] },
   );
 
 export type SendMessageBody = z.infer<typeof SendMessageBodySchema>;

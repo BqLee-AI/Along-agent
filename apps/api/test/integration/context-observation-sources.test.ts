@@ -367,22 +367,22 @@ maybe('immutable accepted context sources', () => {
       path: 'memo.txt',
       reason: 'not_found',
     });
-    f.ctx.allowlist = ['workspace_read', 'propose_task'];
-    const args = { raw_time_text: '2026-11-02 09:20', note: '喝水', occurrence: 'once' };
-    const toolId = 'propose_task';
+    f.ctx.allowlist = ['workspace_read', 'set_user_timezone'];
+    const args = { timezone_id: 'Asia/Shanghai' };
+    const toolId = 'set_user_timezone';
     const input = {
-      ...(await reserveToolInvocation(database.pool, f.ctx, { callKey: 'approval', toolId, args })),
+      ...(await reserveToolInvocation(database.pool, f.ctx, { callKey: 'timezone', toolId, args })),
       toolId,
       args,
     };
-    const proposal = await invokeTool(database.pool, f.ctx, input);
-    expect(payload(proposal).kind).toBe('approval');
+    const setting = await invokeTool(database.pool, f.ctx, input);
+    expect(payload(setting).kind).toBe('timezone_setting');
     const client = await database.pool.connect();
     try {
       const views = await readRunContextObservations(
         client,
         f.ctx,
-        [read.invocationId, missing.invocationId, proposal.invocationId],
+        [read.invocationId, missing.invocationId, setting.invocationId],
         { project: true },
       );
       expect(views.map((view) => view.view)).toEqual(['full', 'full', 'full']);
@@ -392,7 +392,9 @@ maybe('immutable accepted context sources', () => {
       expect(views[1]).toMatchObject({
         result: { status: 'ok', result: { kind: 'operation_error', reason: 'not_found' } },
       });
-      expect(views[2]).toMatchObject({ result: { status: 'ok', result: { kind: 'approval' } } });
+      expect(views[2]).toMatchObject({
+        result: { status: 'ok', result: { kind: 'timezone_setting' } },
+      });
       const deniedArgs = {
         source_invocation_id: read.invocationId,
         field: 'content',

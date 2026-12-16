@@ -28,7 +28,6 @@ type ToolScope = {
 function validateFrozenWorkspace(
   ownerId: string,
   frozenContext: {
-    workspaceGrant?: unknown;
     workspaceGrants?: unknown;
     authorization_revision?: unknown;
   } | null,
@@ -40,47 +39,24 @@ function validateFrozenWorkspace(
     binding.authorizationRevision !== frozenContext?.authorization_revision
   )
     throw forbidden('authorization revision differs from frozen Run');
-  const frozen =
-    frozenContext?.workspaceGrant == null
-      ? null
-      : workspaceGrantSchema.parse(frozenContext.workspaceGrant);
   const grants =
     frozenContext?.workspaceGrants == null
-      ? null
+      ? []
       : workspaceGrantSchema.array().parse(frozenContext.workspaceGrants);
-  if (grants !== null) {
-    if ('allowlist' in binding || 'workspaceGrants' in binding) {
-      const supplied = workspaceGrantSchema.array().parse(binding.workspaceGrants ?? []);
-      if (JSON.stringify(supplied) !== JSON.stringify(grants))
-        throw forbidden('workspace scope differs from frozen Run grants');
-    }
-    const selected =
-      binding.workspaceGrant == null ? null : workspaceGrantSchema.parse(binding.workspaceGrant);
-    if (selected && !grants.some((grant) => JSON.stringify(grant) === JSON.stringify(selected)))
-      throw forbidden('workspace grant is not a frozen Run member');
-    try {
-      if (selected) validateWorkspaceGrant(ownerId, selected);
-    } catch (error) {
-      if (acceptRevokedFact && error instanceof WorkspaceDeniedError) return false;
-      throw error;
-    }
-    return true;
+  if ('allowlist' in binding || 'workspaceGrants' in binding) {
+    const supplied = workspaceGrantSchema.array().parse(binding.workspaceGrants ?? []);
+    if (JSON.stringify(supplied) !== JSON.stringify(grants))
+      throw forbidden('workspace scope differs from frozen Run grants');
   }
-  // This boundary is for execution scopes. History-only projections authorize
-  // the owner/Run relationship without resolving current workspace authority.
-  if ('allowlist' in binding || 'workspaceGrant' in binding) {
-    const supplied =
-      binding.workspaceGrant == null ? null : workspaceGrantSchema.parse(binding.workspaceGrant);
-    if (JSON.stringify(supplied) !== JSON.stringify(frozen))
-      throw forbidden('workspace scope differs from frozen Run grant');
-  }
-  if (frozen) {
-    try {
-      validateWorkspaceGrant(ownerId, frozen);
-    } catch (error) {
-      if (acceptRevokedFact && error instanceof WorkspaceDeniedError) return false;
-      throw error;
-    }
+  const selected =
+    binding.workspaceGrant == null ? null : workspaceGrantSchema.parse(binding.workspaceGrant);
+  if (selected && !grants.some((grant) => JSON.stringify(grant) === JSON.stringify(selected)))
+    throw forbidden('workspace grant is not a frozen Run member');
+  try {
+    if (selected) validateWorkspaceGrant(ownerId, selected);
+  } catch (error) {
+    if (acceptRevokedFact && error instanceof WorkspaceDeniedError) return false;
+    throw error;
   }
   return true;
 }
@@ -94,7 +70,6 @@ export async function assertToolRunBinding(
       execution: string;
       tools_allowlist: string[];
       frozen_context: {
-        workspaceGrant?: unknown;
         workspaceGrants?: unknown;
         authorization_revision?: unknown;
         feishuDocx?: unknown;
@@ -161,7 +136,6 @@ async function lockToolBinding(
     execution: string;
     tools_allowlist: string[];
     frozen_context: {
-      workspaceGrant?: unknown;
       workspaceGrants?: unknown;
       authorization_revision?: unknown;
       feishuDocx?: unknown;

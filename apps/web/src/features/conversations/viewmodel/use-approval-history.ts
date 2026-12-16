@@ -8,7 +8,6 @@ import type { TaskDetail } from '@/features/reminders/model/types';
 import { readEnvelope } from '@/shared/http/client';
 import { api } from '@/shared/http/eden';
 import type { HistoryApprovalReference } from '../model/conversation-run';
-import { inlineReminderWaiting } from '@/features/approvals/model/inline-reminder';
 import { inlineDocumentWaiting } from '@/features/approvals/model/inline-document';
 import type { ConversationTask } from './use-conversation-task';
 import { useHistoryPage } from '@/shared/http/use-page';
@@ -82,23 +81,14 @@ export function useApprovalHistory({
   );
   const { state, read } = useHistoryPage<ApprovalHistoryDetail>(`${kind}:${approvalId}`, loader);
   const loaded = state.items[0];
-  const confirmed = task?.reminderResults[approvalId];
   const confirmedDocument = task?.documentResults[approvalId];
   const item =
-    loaded?.kind === 'task' && confirmed
-      ? { kind: 'task' as const, detail: confirmed }
-      : loaded?.kind === 'document' && confirmedDocument
-        ? {
-            kind: 'document' as const,
-            detail: { ...loaded.detail, state: confirmedDocument.state },
-          }
-        : loaded;
-  const currentReminder = Boolean(
-    task &&
-    task.selected?.conversationId === conversationId &&
-    task.selected.runId === runId &&
-    inlineReminderWaiting(task.run, approvalId),
-  );
+    loaded?.kind === 'document' && confirmedDocument
+      ? {
+          kind: 'document' as const,
+          detail: { ...loaded.detail, state: confirmedDocument.state },
+        }
+      : loaded;
   const currentDocument = Boolean(
     task &&
     task.selected?.conversationId === conversationId &&
@@ -107,8 +97,6 @@ export function useApprovalHistory({
   );
   const documentError =
     task?.documentError?.approvalId === approvalId ? task.documentError.message : null;
-  const confirmationError =
-    task?.reminderError?.approvalId === approvalId ? task.reminderError.message : null;
   useEffect(() => {
     if (item?.kind === 'document')
       onUnknownEffect?.(approvalId, item.detail.effect.status === 'unknown');
@@ -121,9 +109,7 @@ export function useApprovalHistory({
     state,
     read,
     item,
-    currentReminder,
     currentDocument,
-    confirmationError,
     documentError,
   };
 }

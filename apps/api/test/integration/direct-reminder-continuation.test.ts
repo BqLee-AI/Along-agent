@@ -1,8 +1,5 @@
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
-import {
-  listReminderClarifications,
-  readReminderTimeErrors,
-} from '../../src/agent/tools/reminders/reminder-source.js';
+import { readReminderTimeErrors } from '../../src/agent/tools/reminders/reminder-source.js';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { acceptReminderDate } from '../../src/features/conversations/run/reminder-date-continuation.js';
@@ -77,7 +74,7 @@ test('explicit same-goal time clarification inherits only the accepted unresolve
         confirmedTimezone: null,
         directCreation: true,
       },
-      { listReminderClarifications, readReminderTimeErrors },
+      { readReminderTimeErrors },
     );
     expect(accepted).toMatchObject({
       anchor: '2027-11-03T01:00:00Z',
@@ -113,7 +110,7 @@ test('explicit same-goal time clarification inherits only the accepted unresolve
             confirmedTimezone: null,
             directCreation: true,
           },
-          { listReminderClarifications, readReminderTimeErrors },
+          { readReminderTimeErrors },
         )
       ).source.kind,
     ).toBe('unresolved');
@@ -273,7 +270,7 @@ test('timezone-only clarification preserves each selected reminder time and its 
         confirmedTimezone: null,
         directCreation: true,
       },
-      { listReminderClarifications, readReminderTimeErrors },
+      { readReminderTimeErrors },
     );
     expect(accepted).toMatchObject({
       anchor: ctx.anchorReceivedAtUtc,

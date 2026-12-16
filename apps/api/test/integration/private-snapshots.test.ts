@@ -340,17 +340,26 @@ suite('private Harness snapshots', () => {
             { reason: 'user', purpose: 'none' },
             randomUUID(),
           );
+          if (!context.r3Context) throw new Error('expected compact-memory/1 r3Context');
           expect(
             await session.operations.pausePoint({
               context: {
-                version: 3,
-                message_refs: [context.userMessageId],
+                version: 4,
+                original_manifest: context.r3Context.manifest,
+                original_summary: context.r3Context.summary
+                  ? {
+                      id: context.r3Context.summary.id,
+                      revision: context.r3Context.summary.revision,
+                    }
+                  : null,
+                context: context.r3Context,
                 tool_refs: [],
                 next_call_no: 1,
                 usage: { iterations: 1, tokens: null },
                 waiting: null,
                 native_state: {
                   protected_messages: [],
+                  history_index: 0,
                   units: [],
                   hard_denied: '',
                   closing_goal: false,
@@ -375,14 +384,27 @@ suite('private Harness snapshots', () => {
         new AbortController().signal,
       );
       try {
-        const usage = { iterations: 0, tokens: 0 };
+        if (!active.r3Context) throw new Error('expected compact-memory/1 active r3Context');
+        const usage = { iterations: 0, tokens: null };
         await activeSession.operations.writeSnapshot({
-          version: 2,
-          message_refs: [active.userMessageId],
+          version: 4,
+          original_manifest: active.r3Context.manifest,
+          original_summary: active.r3Context.summary
+            ? { id: active.r3Context.summary.id, revision: active.r3Context.summary.revision }
+            : null,
+          context: active.r3Context,
           tool_refs: [],
           next_call_no: 1,
           usage,
           waiting: null,
+          native_state: {
+            protected_messages: [],
+            history_index: 0,
+            units: [],
+            hard_denied: '',
+            closing_goal: false,
+            pending_model: null,
+          },
         });
         delete process.env[observationKeyEnv];
         expect(

@@ -3,7 +3,6 @@ import {
   DelegatedWorkspaceReadInputSchema,
   WorkspaceCreateInputSchema,
   WorkspaceReplaceInputSchema,
-  WorkspaceReadInputSchema,
 } from '../src/agent/tools/schemas.js';
 
 it('accepts only the exact delegated create arguments', () => {
@@ -14,15 +13,12 @@ it('accepts only the exact delegated create arguments', () => {
 });
 
 describe('delegated workspace gateway contracts', () => {
-  it('requires an explicit workspace on delegated reads while preserving legacy shape', () => {
+  it('requires an explicit workspace on delegated reads', () => {
     expect(DelegatedWorkspaceReadInputSchema.safeParse({ path: 'memo.txt' }).success).toBe(false);
     expect(
       DelegatedWorkspaceReadInputSchema.safeParse({ workspace_id: 'one', path: 'memo.txt' })
         .success,
     ).toBe(true);
-    expect(
-      WorkspaceReadInputSchema.safeParse({ workspace_id: 'one', path: 'memo.txt' }).success,
-    ).toBe(false);
   });
 
   it('binds direct edits to a full-read invocation without model-selected targets', () => {

@@ -77,8 +77,7 @@ function OrdinaryConversation({
     workspaceIds: bot.config.workspace_ids,
     skillIds: bot.config.skill_ids,
   });
-  const { entries, blockedRuns, needsAction, showReminderResult } =
-    useConversationPresentation(task);
+  const { entries, blockedRuns, needsAction } = useConversationPresentation(task);
   const selected = task.selected;
   const selectedRun =
     task.run?.run_id === selected?.runId
@@ -240,7 +239,6 @@ function OrdinaryConversation({
               entries={entries}
               researchInChat={researchInChat}
               needsAction={needsAction}
-              showReminderResult={showReminderResult}
             />
           </div>
         </div>

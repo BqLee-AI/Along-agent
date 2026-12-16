@@ -7,6 +7,11 @@ import { ConversationListPageSchema } from '@along/contracts';
 import type { PersonalBotConfig } from '../../src/features/bots/public.js';
 import { PersonalBotSchema } from '../../src/features/bots/schemas.js';
 import type { SeededSession } from '../../src/features/identity/public.js';
+import {
+  createCancelTaskApproval,
+  createTaskApproval,
+} from '../../src/features/approvals/public.js';
+import { withTransaction } from '../../src/db/transaction.js';
 import { configureWorkspaceRegistry } from '../../src/features/workspaces/public.js';
 import { createApp } from '../../src/http/app.js';
 import {
@@ -291,26 +296,40 @@ maybe('owner-scoped personal Bots over HTTP', () => {
       { key: randomUUID() },
     );
     const { conversation_id } = payload.data as { conversation_id: string };
-    async function propose(raw_text: string): Promise<string> {
-      const res = await app(
-        new Request('http://localhost/api/v1/conversations/messages', {
-          method: 'POST',
-          headers: {
-            cookie: `better-auth.session_token=${owner.token}`,
-            'x-csrf-token': owner.csrfToken,
-            'content-type': 'application/json',
-            'x-request-id': randomUUID(),
-          },
-          body: JSON.stringify({ conversation_id, raw_text, confirmed_timezone: 'Asia/Shanghai' }),
+    async function proposeCreate(raw_text: string): Promise<string> {
+      const created = await withTransaction(db.pool, (client) =>
+        createTaskApproval(client, {
+          ownerId: owner.userId,
+          conversationId: conversation_id,
+          originalText: raw_text,
+          wallTime: '2027-11-02 09:20',
+          timezoneId: 'Asia/Shanghai',
+          fold: 0,
+          foldChoice: 'none',
+          offsetSeconds: 28800,
+          fireAtUtc: '2027-11-02T01:20:00Z',
+          tzdbVersion: 'fixture-v1',
         }),
       );
-      expect(res?.status).toBe(200);
-      const frames = (await res!.text()).split('\n').filter((line) => line.startsWith('data:'));
-      for (const frame of frames) {
-        const event = JSON.parse(frame.slice(5));
-        if (event.type === 'approval_required') return event.payload.approval_id as string;
-      }
-      throw new Error('reminder proposal did not produce approval_required');
+      return created.approvalId;
+    }
+    async function proposeCancel(taskId: string): Promise<string> {
+      const created = await withTransaction(db.pool, (client) =>
+        createCancelTaskApproval(client, {
+          ownerId: owner.userId,
+          conversationId: conversation_id,
+          targetTaskId: taskId,
+          expectedStateVersion: 1,
+          originalText: `取消任务 ${taskId}`,
+          wallTime: '2027-11-02 09:20',
+          timezoneId: 'Asia/Shanghai',
+          fold: 0,
+          offsetSeconds: 28800,
+          fireAtUtc: '2027-11-02T01:20:00Z',
+          tzdbVersion: 'fixture-v1',
+        }),
+      );
+      return created.approvalId;
     }
     async function confirmation(approval: string) {
       const url = `/api/v1/approvals/${approval}`;
@@ -323,13 +342,13 @@ maybe('owner-scoped personal Bots over HTTP', () => {
       };
       return () => request(app, owner, `${url}/actions/confirm`, body);
     }
-    const accepted = await confirmation(await propose('明天 9:20 提醒我喝水'));
+    const accepted = await confirmation(await proposeCreate('明天 9:20 提醒我喝水'));
     const first = await accepted();
     expect(first.status).toBe(200);
     const { task_id } = first.payload.data as { task_id: string };
-    const cancelId = await propose(`取消任务 ${task_id}`);
+    const cancelId = await proposeCancel(task_id);
     const pendingCancel = await confirmation(cancelId);
-    const pendingCreateId = await propose('明天 10:20 提醒我整理资料');
+    const pendingCreateId = await proposeCreate('明天 10:20 提醒我整理资料');
     const pendingCreate = await confirmation(pendingCreateId);
     expect(
       (

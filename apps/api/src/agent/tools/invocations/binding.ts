@@ -165,12 +165,7 @@ export function freezeContext(ctx: ToolContext): z.infer<typeof frozenSchema> {
 export function workspaceAuthorized(ctx: ToolContext, row: Invocation): boolean {
   if (!row.tool_id.startsWith('workspace_')) return true;
   const grant = row.frozen_context.workspaceGrant;
-  if (
-    !grant ||
-    (ctx.authorizationRevision === 'delegation/1'
-      ? !ctx.workspaceGrants?.some((item) => canonicalJson(item) === canonicalJson(grant))
-      : canonicalJson(grant) !== canonicalJson(ctx.workspaceGrant ?? null))
-  )
+  if (!grant || !ctx.workspaceGrants?.some((item) => canonicalJson(item) === canonicalJson(grant)))
     return false;
   try {
     validateWorkspaceGrant(ctx.ownerId, grant);
@@ -205,11 +200,9 @@ export function executionContext(ctx: ToolContext, row: Invocation): ToolContext
     throw forbidden('Feishu grant differs from frozen invocation');
   if (
     frozen.workspaceGrant &&
-    (ctx.authorizationRevision === 'delegation/1'
-      ? !ctx.workspaceGrants?.some(
-          (item) => canonicalJson(item) === canonicalJson(frozen.workspaceGrant),
-        )
-      : canonicalJson(frozen.workspaceGrant) !== canonicalJson(ctx.workspaceGrant ?? null))
+    !ctx.workspaceGrants?.some(
+      (item) => canonicalJson(item) === canonicalJson(frozen.workspaceGrant),
+    )
   )
     throw forbidden('workspace grant differs from frozen invocation');
   if (frozen.workspaceGrant) validateWorkspaceGrant(ctx.ownerId, frozen.workspaceGrant);

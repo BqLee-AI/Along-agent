@@ -106,7 +106,8 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
       {
         conversation_id: await createFixtureConversation(pool, actor.userId),
         execution: 'harness',
-        workspace_id: 'document-test',
+        authorization_revision: 'delegation/1',
+        workspace_ids: ['document-test'],
         raw_text: 'Replace the document literal.',
         idempotency_key: randomUUID(),
       },
@@ -114,7 +115,7 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
     );
     if (!started.context) throw new Error('real harness Run context missing');
     const ctx = started.context;
-    const readArgs = { path: 'memo.txt' };
+    const readArgs = { workspace_id: 'document-test', path: 'memo.txt' };
     const reserved = await reserveInvocation(pool, ctx, {
       callKey: 'read/1',
       toolId: 'workspace_read',
@@ -127,7 +128,7 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
       { invocationId: reserved.invocationId, toolId: 'workspace_read', args: readArgs },
       async () => ({
         status: 'ok',
-        result: await readWorkspaceFile(ctx.ownerId, ctx.workspaceGrant!, 'memo.txt'),
+        result: await readWorkspaceFile(ctx.ownerId, ctx.workspaceGrants![0]!, 'memo.txt'),
       }),
     );
     const evidence = await withTransaction(pool, (client) => readRunDocumentEvidence(client, ctx));

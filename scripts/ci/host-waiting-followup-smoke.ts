@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +8,6 @@ import { FollowupPageSchema, FollowupViewSchema } from '@along/contracts';
 import type { Subprocess } from 'bun';
 import { createRunDriver } from '../../apps/api/src/agent/execution/driver/driver.js';
 import { loadHarnessServices } from '../../apps/api/src/bootstrap/harness-services.js';
-import { getApprovalDetail } from '../../apps/api/src/features/approvals/reminder/service.js';
 import { createUserModelTransport } from '../../apps/api/src/features/model-providers/public.js';
 import { loadTimeContext } from '../../apps/api/src/features/time/public.js';
 import { loadWorkspaceRegistry } from '../../apps/api/src/features/workspaces/public.js';
@@ -34,19 +33,30 @@ import {
 const db = await createIntegrationDatabase();
 const workspaceId = randomUUID();
 const path = 'waiting-approval.txt';
+const approvalPath = 'approval-doc.txt';
+const initialApprovalDoc = 'Header\nPENDING\nFooter\n';
 const condition = '验收签名缺失';
 const rawTime = '8秒后';
 const registrationText = `请在${rawTime}复查${path}，只在${condition}时通知我。`;
-const reminderTime = new Date(Date.now() + 48 * 60 * 60 * 1000)
-  .toISOString()
-  .slice(0, 16)
-  .replace('T', ' ');
-const approvalText = `${reminderTime} 提醒我检查报告`;
+const approvalText = `更新 ${approvalPath} 中的待定状态，并在批准后保存和回读。`;
 let workspace: string | undefined;
 let host: Subprocess | undefined;
 let registrationCalls = 0;
 let approvalCalls = 0;
 const modelErrors: unknown[] = [];
+
+function parsePayloads(messages: Array<{ role: string; content: string | null }>) {
+  return messages.flatMap(({ content }) => {
+    const start = content?.indexOf('{') ?? -1;
+    if (content == null || start < 0) return [];
+    try {
+      return [JSON.parse(content.slice(start))];
+    } catch {
+      return [];
+    }
+  });
+}
+
 const upstream = createServer(async (req, res) => {
   try {
     const { messages } = (await jsonBody(req)) as {
@@ -64,29 +74,20 @@ const upstream = createServer(async (req, res) => {
       ({ role, content }) =>
         role === 'user' && (content === registrationText || content === approvalText),
     )?.content;
+    const payloads = parsePayloads(messages);
     let name = '';
     let args: unknown;
-    let content: string | null = null;
+    const content: string | null = null;
     if (user === registrationText) {
       if (++registrationCalls === 1) {
         name = 'register_followup';
         args = { workspace_id: workspaceId, path, condition, raw_time_text: rawTime };
       } else {
         assert.equal(registrationCalls, 2);
-        const receipt = messages
-          .flatMap(({ content }) => {
-            const start = content?.indexOf('{') ?? -1;
-            if (content == null || start < 0) return [];
-            try {
-              return [JSON.parse(content.slice(start))];
-            } catch {
-              return [];
-            }
-          })
-          .find(
-            ({ tool_id, result }) =>
-              tool_id === 'register_followup' && result?.result?.kind === 'followup_registered',
-          );
+        const receipt = payloads.find(
+          ({ tool_id, result }) =>
+            tool_id === 'register_followup' && result?.result?.kind === 'followup_registered',
+        );
         assert.ok(receipt, 'registration receipt is missing');
         name = 'finish_goal';
         args = {
@@ -100,17 +101,58 @@ const upstream = createServer(async (req, res) => {
       }
     } else {
       assert.equal(user, approvalText);
-      if (++approvalCalls === 1) {
-        name = 'propose_task';
+      const step = ++approvalCalls;
+      if (step === 1) {
+        name = 'workspace_read';
+        args = { workspace_id: workspaceId, path: approvalPath };
+      } else if (step === 2) {
+        const readObs = payloads.find(
+          (item) => item?.tool_id === 'workspace_read' && item?.result?.status === 'ok',
+        );
+        assert.ok(readObs?.invocation_id, 'missing initial workspace_read receipt');
+        name = 'workspace_propose_replace';
         args = {
-          raw_time_text: reminderTime,
-          timezone_hint: 'Asia/Shanghai',
-          note: '检查报告',
-          occurrence: 'once',
+          read_invocation_id: readObs.invocation_id,
+          change: { kind: 'literal', old_text: 'PENDING', new_text: 'APPROVED' },
         };
+      } else if (step === 3) {
+        const decision = payloads.find(
+          (item) => item?.kind === 'document' && item?.status === 'approved',
+        );
+        assert.ok(decision?.approval_id, 'missing approved document decision');
+        name = 'workspace_apply_replace';
+        args = { approval_id: decision.approval_id };
+      } else if (step === 4) {
+        name = 'workspace_read';
+        args = { workspace_id: workspaceId, path: approvalPath };
       } else {
-        assert.equal(approvalCalls, 2);
-        content = 'Reminder decision observed';
+        assert.equal(step, 5);
+        const applyObs = payloads.find(
+          (item) => item?.tool_id === 'workspace_apply_replace' && item?.result?.status === 'ok',
+        );
+        const freshReadObs = payloads.findLast(
+          (item) =>
+            item?.tool_id === 'workspace_read' &&
+            item?.result?.status === 'ok' &&
+            item?.result?.result?.content?.includes('APPROVED'),
+        );
+        assert.ok(
+          applyObs?.invocation_id && freshReadObs?.invocation_id,
+          'missing apply/fresh read',
+        );
+        name = 'finish_goal';
+        args = {
+          status: 'completed',
+          outcomes: [
+            {
+              description: 'Document updated and verified',
+              status: 'achieved',
+              receipt_refs: [applyObs.invocation_id, freshReadObs.invocation_id],
+            },
+          ],
+          clarification: null,
+          answer: 'Document decision observed',
+        };
       }
     }
     sendNativeSmokeReply(res, { content, name, args, totalTokens: 12 });
@@ -124,6 +166,7 @@ try {
   const session = await seedAdmittedSession(db.pool);
   workspace = await mkdtemp(join(tmpdir(), 'along-waiting-followup-'));
   await writeFile(join(workspace, path), '验收签名缺失\n');
+  await writeFile(join(workspace, approvalPath), initialApprovalDoc, { mode: 0o600 });
   const registry = join(workspace, 'registry.json');
   await writeFile(
     registry,
@@ -133,8 +176,8 @@ try {
         workspace_id: workspaceId,
         label: '验收资料',
         root: workspace,
-        readable_paths: [path],
-        writable_paths: [],
+        readable_paths: [path, approvalPath],
+        writable_paths: [approvalPath],
       },
     ]),
   );
@@ -199,17 +242,16 @@ try {
   });
   const { conversation_id: conversationId } = await json(`/api/v1/bots/${botId}/conversations`, {});
   const root = '/api/v1/conversations';
-  const send = (text: string, delegated = false) =>
+  const send = (text: string) =>
     stream(`${root}/messages`, {
       raw_text: text,
       execution: 'harness',
+      authorization_revision: 'delegation/1',
       confirmed_timezone: 'Asia/Shanghai',
       conversation_id: conversationId,
-      ...(delegated
-        ? { authorization_revision: 'delegation/1', workspace_ids: [workspaceId] }
-        : {}),
+      workspace_ids: [workspaceId],
     });
-  const source = await send(registrationText, true);
+  const source = await send(registrationText);
   assert.equal(source.at(-1)?.type, 'thread.completed', JSON.stringify(source));
   const sourceRunId = started(source).run_id;
   const followups = `${root}/${conversationId}/followups`;
@@ -268,16 +310,20 @@ try {
   assert.deepEqual(await getPlan(), cancelled);
   await assertStillWaiting();
   assert.equal((await post(`${runUrl}/actions/resume`, resume)).status, 409);
-  const { detail } = await getApprovalDetail(db, session.userId, approvalId);
-  await json(`/api/v1/approvals/${approvalId}/actions/confirm`, {
+  const detail = await json(`/api/v1/document-approvals/${approvalId}`);
+  await json(`/api/v1/document-approvals/${approvalId}/actions/confirm`, {
     presentation_hash: detail.presentation_hash,
-    seen_content: detail.echo_text,
+    seen_content: detail.preview.body,
     idempotency_key: randomUUID(),
   });
   const resumed = await stream(`${runUrl}/actions/resume`, resume);
   assert.equal(resumed.at(-1)?.type, 'thread.completed', JSON.stringify(resumed));
   assert.equal((await json(runUrl)).status, 'done');
-  assert.equal(approvalCalls, 2);
+  assert.equal(
+    await readFile(join(workspace, approvalPath), 'utf8'),
+    initialApprovalDoc.replace('PENDING', 'APPROVED'),
+  );
+  assert.equal(approvalCalls, 5);
 
   await runFollowupTick(deps);
   assert.deepEqual(modelErrors, []);
@@ -286,13 +332,14 @@ try {
     `SELECT
        ARRAY(SELECT id FROM agent_runs WHERE conversation_id=$1 ORDER BY id) AS runs,
        (SELECT count(*)::int FROM tool_invocations t JOIN agent_runs r ON r.id=t.run_id
-         WHERE r.conversation_id=$1 AND t.tool_id='workspace_read') AS reads,
+         WHERE r.conversation_id=$1 AND t.tool_id='workspace_read'
+           AND t.accepted_result->'result'->>'path'=$3) AS followup_target_reads,
        ARRAY(SELECT run_id FROM agent_event_inbox WHERE conversation_id=$1
          AND source='followup' AND source_key=$2) AS handoffs`,
-    [conversationId, queued.followup_id],
+    [conversationId, queued.followup_id, path],
   );
   assert.deepEqual(facts.rows, [
-    { runs: [sourceRunId, waitingRunId].sort(), reads: 0, handoffs: [null] },
+    { runs: [sourceRunId, waitingRunId].sort(), followup_target_reads: 0, handoffs: [null] },
   ]);
   console.log(
     'native approval wait verified queued follow-up listing and cancellation, original checkpoint resume, and no follow-up Run or read',

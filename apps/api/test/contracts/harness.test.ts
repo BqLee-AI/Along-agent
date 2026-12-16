@@ -1,12 +1,21 @@
 import { httpStatusForError } from '@along/contracts';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { z } from 'zod';
 import { EnvelopeSchema, HarnessApprovalDecisionSchema } from '@along/contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { ApplicationError } from '../../src/platform/errors.js';
 import { executeRun } from '../../src/agent/run/execute-turn.js';
 import { parseResult, resultSchema } from '../../src/agent/tools/result-schema.js';
+import {
+  configureWorkspaceRegistry,
+  type WorkspaceRegistration,
+} from '../../src/features/workspaces/public.js';
+import { createTaskApproval } from '../../src/features/approvals/public.js';
+import { withTransaction } from '../../src/db/transaction.js';
 import {
   createHarnessConsumer,
   findModelObservation,
@@ -21,11 +30,19 @@ import type {
 } from '../helpers/harness-consumer.js';
 
 let fixture: HarnessConsumer;
+const registrations: WorkspaceRegistration[] = [];
+const workspaceRoots: string[] = [];
+
 beforeAll(async () => {
   fixture = await createHarnessConsumer();
 }, 30_000);
 afterAll(async () => {
-  await fixture?.close();
+  try {
+    await fixture?.close();
+  } finally {
+    await configureWorkspaceRegistry([]);
+    await Promise.all(workspaceRoots.map((root) => rm(root, { recursive: true, force: true })));
+  }
   expect(fixture?.providerErrors ?? []).toEqual([]);
 }, 30_000);
 
@@ -42,27 +59,50 @@ async function typedFailure(work: Promise<unknown>, status: number, code: string
   throw new Error(`expected ${status} ${code} before execution`);
 }
 
+async function seedDocumentWorkspace(actor: HarnessActor) {
+  const root = await mkdtemp(join(tmpdir(), 'along-d8-harness-'));
+  workspaceRoots.push(root);
+  const initial = 'Heading\nPENDING\nFooter\n';
+  await writeFile(join(root, 'brief.md'), initial, { mode: 0o600 });
+  const workspaceId = randomUUID();
+  registrations.push({
+    workspace_id: workspaceId,
+    label: 'D8 Harness Doc',
+    owner_id: actor.ownerId,
+    root,
+    readable_paths: ['brief.md'],
+    writable_paths: ['brief.md'],
+  });
+  await configureWorkspaceRegistry(registrations);
+  return { root, workspaceId, initial };
+}
+
 async function approval(mode: ConsumerMode) {
   const actor = await fixture.actor(mode);
+  const { root, workspaceId, initial } = await seedDocumentWorkspace(actor);
   const id = randomUUID();
-  const body = await actor.createMessage(fixture.input(id, 'create'));
+  const body = await actor.createMessage(fixture.input(id, 'document', [workspaceId]));
   const stream = await actor.message(body);
-  const initial = await stream.events;
-  const run = started(initial);
-  const approvalId = pending(initial);
-  expect(initial.some((event) => event.type === 'thread.completed')).toBe(false);
-  expect(initial.some((event) => event.type === 'thread.failed')).toBe(false);
+  const initialEvents = await stream.events;
+  const run = started(initialEvents);
+  const approvalId = pending(initialEvents);
+  expect(initialEvents.some((event) => event.type === 'thread.completed')).toBe(false);
+  expect(initialEvents.some((event) => event.type === 'thread.failed')).toBe(false);
   const waiting = await actor.view(run.conversation_id, run.run_id);
   expect(waiting).toMatchObject({
     run_id: run.run_id,
     execution: 'harness',
+    authorization_revision: 'delegation/1',
     status: 'suspended_approval',
     attempt_no: 1,
     can_resume: false,
   });
   if (!waiting.waiting) throw new Error('missing persisted native waiting checkpoint');
-  expect(waiting.waiting.approval_id).toBe(approvalId);
-  expect((await fixture.facts(actor.ownerId)).tasks).toEqual([]);
+  expect(waiting.waiting).toMatchObject({
+    approval_id: approvalId,
+    approval_kind: 'document',
+  });
+  expect(await readFile(join(root, 'brief.md'), 'utf8')).toBe(initial);
   const resume = { checkpoint_id: waiting.waiting.checkpoint_id, idempotency_key: randomUUID() };
   const frozen = await fixture.facts(actor.ownerId);
   await typedFailure(actor.resume(run.conversation_id, run.run_id, resume), 409, 'STATE_CONFLICT');
@@ -76,14 +116,15 @@ async function approval(mode: ConsumerMode) {
     'STATE_CONFLICT',
   );
   expect(await fixture.facts(actor.ownerId)).toEqual(frozen);
-  expect(fixture.transcripts.get(id)).toHaveLength(1);
+  expect(fixture.transcripts.get(id)).toHaveLength(2);
 
-  const confirmed = await actor.confirm(approvalId);
+  const confirmed = await actor.confirmDocument(approvalId);
   expect(confirmed).toMatchObject({
     approval_id: approvalId,
-    status: 'consumed',
+    status: 'approved',
     duplicate: false,
   });
+  expect(await readFile(join(root, 'brief.md'), 'utf8')).toBe(initial);
   expect((await actor.view(run.conversation_id, run.run_id)).can_resume).toBe(true);
   const gate = fixture.gate(id);
   let resumed: ThreadEvent[];
@@ -125,7 +166,6 @@ async function approval(mode: ConsumerMode) {
       'STATE_CONFLICT',
     );
     // The old real local execution context cannot re-enter the successor.
-    // HTTP has no caller-supplied attempt authority; DTO tests cover that boundary.
     if (stream.context) {
       const stale = await typedFailure(
         executeRun(fixture.deps, stream.context, async () => {
@@ -145,12 +185,8 @@ async function approval(mode: ConsumerMode) {
   expect(resumed.some((event) => event.type === 'thread.started')).toBe(false);
   expect(resumed.filter((event) => event.type === 'thread.completed')).toHaveLength(1);
   expect(resumed.some((event) => event.type === 'thread.failed')).toBe(false);
-  expect(
-    resumed
-      .filter((event) => event.type === 'message.delta')
-      .map((event) => event.payload.delta)
-      .join(''),
-  ).toBe(`记录结果 task:${confirmed.task_id}`);
+  const expectedContent = initial.replace('PENDING', `APPROVED-${id}`);
+  expect(await readFile(join(root, 'brief.md'), 'utf8')).toBe(expectedContent);
   const finalView = await actor.view(run.conversation_id, run.run_id);
   expect(finalView).toMatchObject({
     run_id: run.run_id,
@@ -158,91 +194,34 @@ async function approval(mode: ConsumerMode) {
     attempt_no: 2,
     waiting: null,
     can_resume: false,
+    goal_result: { status: 'completed' },
   });
+  const detail = await actor.documentDetail(approvalId);
+  expect(detail.effect).toMatchObject({
+    status: 'verified',
+    apply_invocation_id: expect.any(String),
+    read_invocation_id: expect.any(String),
+  });
+  expect(detail.effect.read_invocation_id).not.toBe(detail.effect.apply_invocation_id);
 
   const transcript = structuredClone(fixture.transcripts.get(id));
-  expect(transcript).toHaveLength(2);
-  expect(findModelObservation(transcript![1]!, HarnessApprovalDecisionSchema)).toEqual({
-    kind: 'task',
+  expect(transcript).toHaveLength(5);
+  expect(findModelObservation(transcript![2]!, HarnessApprovalDecisionSchema)).toEqual({
+    kind: 'document',
     approval_id: approvalId,
-    status: 'consumed',
-    task_id: confirmed.task_id,
-    successor_id: null,
+    status: 'approved',
+    apply_invocation_id: null,
   });
   const observation = findModelObservation(
-    transcript![1]!,
+    transcript![2]!,
     z.object({
       invocation_id: z.string().uuid(),
-      tool_id: z.string(),
+      tool_id: z.literal('workspace_propose_replace'),
       result: resultSchema,
     }),
   );
   if (!observation) throw new Error('native omitted accepted original tool observation');
   expect(observation.invocation_id).toBe(waiting.waiting.invocation_id);
-  expect(observation.tool_id).toBe('propose_task');
-  expect(observation.result).toMatchObject({
-    status: 'ok',
-    result: { kind: 'approval', approval: { approvalId } },
-  });
-  expect(
-    (
-      await fixture.database.pool.query(
-        `SELECT id,source_approval_id,state,state_version,wall_time,timezone_id,original_note,
-      fire_at_utc FROM tasks WHERE owner_id=$1`,
-        [actor.ownerId],
-      )
-    ).rows,
-  ).toEqual([
-    {
-      id: confirmed.task_id,
-      source_approval_id: approvalId,
-      state: 'saved',
-      state_version: 1,
-      wall_time: '2027-11-02 09:20',
-      timezone_id: 'Asia/Shanghai',
-      original_note: `native-${id}`,
-      fire_at_utc: new Date('2027-11-02T01:20:00Z'),
-    },
-  ]);
-  expect(
-    (
-      await fixture.database.pool.query(
-        'SELECT id,state,consumed_task_id FROM approvals WHERE owner_id=$1',
-        [actor.ownerId],
-      )
-    ).rows,
-  ).toEqual([{ id: approvalId, state: 'consumed', consumed_task_id: confirmed.task_id }]);
-  expect(
-    (
-      await fixture.database.pool.query(
-        'SELECT task_id,type,state_version FROM task_events WHERE owner_id=$1',
-        [actor.ownerId],
-      )
-    ).rows,
-  ).toEqual([{ task_id: confirmed.task_id, type: 'created', state_version: 1 }]);
-  expect(
-    (
-      await fixture.database.pool.query(
-        'SELECT task_id,status,expected_state_version FROM outbox WHERE owner_id=$1',
-        [actor.ownerId],
-      )
-    ).rows,
-  ).toEqual([{ task_id: confirmed.task_id, status: 'pending', expected_state_version: 1 }]);
-  expect(
-    (
-      await fixture.database.pool.query(
-        'SELECT invocation_id,call_key,state,approval_id FROM tool_invocations WHERE run_id=$1',
-        [run.run_id],
-      )
-    ).rows,
-  ).toEqual([
-    {
-      invocation_id: waiting.waiting.invocation_id,
-      call_key: 'harness/1',
-      state: 'completed',
-      approval_id: approvalId,
-    },
-  ]);
   expect(
     (
       await fixture.database.pool.query(
@@ -254,13 +233,6 @@ async function approval(mode: ConsumerMode) {
     { attempt_no: 1, status: 'done' },
     { attempt_no: 2, status: 'done' },
   ]);
-  expect(
-    (
-      await fixture.database.pool.query('SELECT id,status FROM agent_runs WHERE owner_id=$1', [
-        actor.ownerId,
-      ])
-    ).rows,
-  ).toEqual([{ id: run.run_id, status: 'done' }]);
   expect(
     (
       await fixture.database.pool.query(
@@ -293,77 +265,191 @@ async function approval(mode: ConsumerMode) {
 
 async function rejected(mode: ConsumerMode) {
   const actor = await fixture.actor(mode);
+  const { root, workspaceId, initial } = await seedDocumentWorkspace(actor);
   const id = randomUUID();
-  const body = await actor.createMessage(fixture.input(id, 'create'));
-  const initial = await (await actor.message(body)).events;
-  const run = started(initial);
-  const approvalId = pending(initial);
+  const body = await actor.createMessage(fixture.input(id, 'document', [workspaceId]));
+  const initialEvents = await (await actor.message(body)).events;
+  const run = started(initialEvents);
+  const approvalId = pending(initialEvents);
   const waiting = await actor.view(run.conversation_id, run.run_id);
   if (!waiting.waiting) throw new Error('missing native wait');
-  expect(await actor.reject(approvalId)).toMatchObject({
+
+  // Delegated document rejection terminates the Run atomically inside the rejection transaction.
+  expect(await actor.rejectDocument(approvalId)).toMatchObject({
     approval_id: approvalId,
     status: 'rejected',
     duplicate: false,
   });
-  const resumed = await (
-    await actor.resume(run.conversation_id, run.run_id, {
-      checkpoint_id: waiting.waiting.checkpoint_id,
-      idempotency_key: randomUUID(),
-    })
-  ).events;
-  expect(resumed).toHaveLength(1);
-  expect(resumed[0]).toMatchObject({
-    type: 'thread.failed',
-    payload: { error: { code: 'APPROVAL_rejected' } },
-  });
   expect(await actor.view(run.conversation_id, run.run_id)).toMatchObject({
-    status: 'failed',
-    attempt_no: 2,
+    status: 'cancelled',
+    attempt_no: 1,
     waiting: null,
+    can_resume: false,
+    goal_result: { status: 'cancelled' },
   });
-  expect(fixture.transcripts.get(id)).toHaveLength(1);
+  expect(await readFile(join(root, 'brief.md'), 'utf8')).toBe(initial);
+  expect(fixture.transcripts.get(id)).toHaveLength(2);
   expect(
     (
       await fixture.database.pool.query(
-        'SELECT id,state,consumed_task_id FROM approvals WHERE owner_id=$1',
-        [actor.ownerId],
-      )
-    ).rows,
-  ).toEqual([{ id: approvalId, state: 'rejected', consumed_task_id: null }]);
-  expect(
-    (
-      await fixture.database.pool.query(
-        'SELECT invocation_id,call_key,approval_id FROM tool_invocations WHERE run_id=$1',
+        'SELECT attempt_no,status FROM run_attempts WHERE run_id=$1 ORDER BY attempt_no',
         [run.run_id],
       )
     ).rows,
-  ).toEqual([
-    {
-      invocation_id: waiting.waiting.invocation_id,
-      call_key: 'harness/1',
-      approval_id: approvalId,
-    },
-  ]);
-  const facts = await fixture.facts(actor.ownerId);
-  expect(facts.tasks).toEqual([]);
-  expect(facts.task_events).toEqual([]);
-  expect(facts.outbox).toEqual([]);
+  ).toEqual([{ attempt_no: 1, status: 'done' }]);
   expect(
     (
       await fixture.database.pool.query(
-        "SELECT content FROM messages WHERE owner_id=$1 AND role='assistant'",
+        'SELECT id,state FROM document_approvals WHERE owner_id=$1',
         [actor.ownerId],
       )
     ).rows,
-  ).toEqual([]);
-  expect(resumed).toEqual(
-    (await actor.history(run.conversation_id)).filter(
-      (event) =>
-        event.type === 'thread.failed' ||
-        event.type === 'thread.completed' ||
-        event.type === 'thread.cancelled',
-    ),
+  ).toEqual([{ id: approvalId, state: 'rejected' }]);
+  const facts = await fixture.facts(actor.ownerId);
+  expect(facts.harness_resumes).toEqual([]);
+  await typedFailure(
+    actor.resume(run.conversation_id, run.run_id, {
+      checkpoint_id: waiting.waiting.checkpoint_id,
+      idempotency_key: randomUUID(),
+    }),
+    409,
+    'STATE_CONFLICT',
   );
+  expect(await fixture.facts(actor.ownerId)).toEqual(facts);
+  expect(
+    (await actor.history(run.conversation_id)).some((event) => event.type === 'thread.cancelled'),
+  ).toBe(true);
+}
+
+async function reminderApproval(mode: ConsumerMode) {
+  const actor = await fixture.actor(mode);
+  const id = randomUUID();
+  const body = await actor.createMessage(fixture.input(id, 'reminder'));
+  const events = await (await actor.message(body)).events;
+  const run = started(events);
+  expect(events.filter((event) => event.type === 'thread.completed')).toHaveLength(1);
+  expect(events.some((event) => event.type === 'thread.failed')).toBe(false);
+  expect(await actor.view(run.conversation_id, run.run_id)).toMatchObject({
+    status: 'done',
+    attempt_no: 1,
+    goal_result: { status: 'completed' },
+  });
+  const directTasks = (
+    await fixture.database.pool.query<{
+      id: string;
+      state: string;
+      wall_time: string;
+      timezone_id: string;
+      original_note: string;
+      fire_at_utc: Date;
+    }>(
+      `SELECT id,state,wall_time,timezone_id,original_note,fire_at_utc
+         FROM tasks WHERE owner_id=$1`,
+      [actor.ownerId],
+    )
+  ).rows;
+  expect(directTasks).toEqual([
+    {
+      id: expect.any(String),
+      state: 'saved',
+      wall_time: '2027-11-02 09:20',
+      timezone_id: 'Asia/Shanghai',
+      original_note: `native-${id}`,
+      fire_at_utc: new Date('2027-11-02T01:20:00Z'),
+    },
+  ]);
+
+  // Standalone /api/v1/approvals/* safety kernel #1: single-tx confirm, idempotency, cancel receipt gate, and reject.
+  const standalone = await withTransaction(fixture.database.pool, (client) =>
+    createTaskApproval(client, {
+      ownerId: actor.ownerId,
+      conversationId: run.conversation_id,
+      fireAtUtc: '2027-11-03T01:20:00Z',
+      wallTime: '2027-11-03 09:20',
+      timezoneId: 'Asia/Shanghai',
+      fold: 0,
+      foldChoice: 'none',
+      offsetSeconds: 28800,
+      tzdbVersion: 'fixture-v1',
+      originalText: '2027-11-03 09:20 提醒我核对清单',
+    }),
+  );
+  const confirmKey = randomUUID();
+  const confirmed = await actor.confirm(standalone.approvalId, confirmKey);
+  expect(confirmed).toMatchObject({
+    approval_id: standalone.approvalId,
+    status: 'consumed',
+    duplicate: false,
+  });
+  expect(await actor.confirm(standalone.approvalId, confirmKey)).toEqual({
+    ...confirmed,
+    duplicate: true,
+  });
+  expect(
+    (
+      await fixture.database.pool.query(
+        'SELECT id,state,consumed_task_id FROM approvals WHERE id=$1',
+        [standalone.approvalId],
+      )
+    ).rows,
+  ).toEqual([
+    { id: standalone.approvalId, state: 'consumed', consumed_task_id: confirmed.task_id },
+  ]);
+  expect(
+    (
+      await fixture.database.pool.query(
+        'SELECT task_id,type,state_version FROM task_events WHERE task_id=$1',
+        [confirmed.task_id],
+      )
+    ).rows,
+  ).toEqual([{ task_id: confirmed.task_id, type: 'created', state_version: 1 }]);
+  expect(
+    (
+      await fixture.database.pool.query(
+        'SELECT task_id,status,expected_state_version FROM outbox WHERE task_id=$1',
+        [confirmed.task_id],
+      )
+    ).rows,
+  ).toEqual([{ task_id: confirmed.task_id, status: 'pending', expected_state_version: 1 }]);
+  const cancelKey = randomUUID();
+  const cancelled = await actor.cancelTask(confirmed.task_id, cancelKey);
+  expect(cancelled).toMatchObject({
+    task_id: confirmed.task_id,
+    state: 'cancel_pending',
+    duplicate: false,
+  });
+  expect(
+    (await fixture.database.pool.query('SELECT state FROM tasks WHERE id=$1', [confirmed.task_id]))
+      .rows,
+  ).toEqual([{ state: 'cancel_pending' }]);
+
+  const toReject = await withTransaction(fixture.database.pool, (client) =>
+    createTaskApproval(client, {
+      ownerId: actor.ownerId,
+      conversationId: run.conversation_id,
+      fireAtUtc: '2027-11-04T01:20:00Z',
+      wallTime: '2027-11-04 09:20',
+      timezoneId: 'Asia/Shanghai',
+      fold: 0,
+      foldChoice: 'none',
+      offsetSeconds: 28800,
+      tzdbVersion: 'fixture-v1',
+      originalText: '2027-11-04 09:20 提醒我忽略',
+    }),
+  );
+  expect(await actor.reject(toReject.approvalId)).toMatchObject({
+    approval_id: toReject.approvalId,
+    status: 'rejected',
+    duplicate: false,
+  });
+  expect(
+    (
+      await fixture.database.pool.query(
+        'SELECT id,state,consumed_task_id FROM approvals WHERE id=$1',
+        [toReject.approvalId],
+      )
+    ).rows,
+  ).toEqual([{ id: toReject.approvalId, state: 'rejected', consumed_task_id: null }]);
 }
 
 async function cancelHeld(actor: HarnessActor) {
@@ -440,13 +526,14 @@ async function cancelled(mode: ConsumerMode) {
 
 async function replay(mode: ConsumerMode) {
   const actor = await fixture.actor(mode);
+  const { workspaceId } = await seedDocumentWorkspace(actor);
   const id = randomUUID();
-  const body = await actor.createMessage(fixture.input(id, 'create'));
+  const body = await actor.createMessage(fixture.input(id, 'document', [workspaceId]));
   const initial = await (await actor.message(body)).events;
   const run = started(initial);
   const waiting = await actor.view(run.conversation_id, run.run_id);
   if (!waiting.waiting) throw new Error('missing replay waiting point');
-  await actor.confirm(pending(initial));
+  await actor.confirmDocument(pending(initial));
   const resume = { checkpoint_id: waiting.waiting.checkpoint_id, idempotency_key: randomUUID() };
   const resumed = await (await actor.resume(run.conversation_id, run.run_id, resume)).events;
   const completed = await actor.view(run.conversation_id, run.run_id);
@@ -477,7 +564,7 @@ async function replay(mode: ConsumerMode) {
 
 async function dto(mode: ConsumerMode) {
   const actor = await fixture.actor(mode);
-  const withoutConversation = fixture.input(randomUUID(), 'create');
+  const withoutConversation = fixture.input(randomUUID(), 'reminder');
   const body = await actor.createMessage(withoutConversation);
   const original = await fixture.facts(actor.ownerId);
   const transcript = structuredClone([...fixture.transcripts]);
@@ -498,8 +585,11 @@ async function dto(mode: ConsumerMode) {
   }
   for (const invalid of [
     withoutConversation,
+    { ...body, execution: 'business' },
     { ...body, execution: 'native' },
     { ...body, execution: null },
+    { ...body, authorization_revision: 'legacy/1' },
+    { ...body, workspace_id: randomUUID() },
     { ...body, conversation_id: 'not-a-uuid' },
     { ...body, idempotency_key: 'not-a-uuid' },
   ])
@@ -547,23 +637,13 @@ async function toolDenied(mode: ConsumerMode) {
   const body = await actor.createMessage(fixture.input(id, 'denied'));
   const events = await (await actor.message(body)).events;
   const run = started(events);
-  expect(events.filter((event) => event.type === 'thread.failed')).toHaveLength(1);
-  expect(events.at(-1)).toMatchObject({
-    type: 'thread.failed',
-    payload: { error: { code: 'TOOL_FORBIDDEN' } },
-  });
-  expect(
-    events.some(
-      (event) =>
-        event.type === 'message.delta' ||
-        event.type === 'thread.completed' ||
-        event.type === 'approval_required',
-    ),
-  ).toBe(false);
+  expect(events.filter((event) => event.type === 'thread.completed')).toHaveLength(1);
+  expect(events.some((event) => event.type === 'approval_required')).toBe(false);
   expect(await actor.view(run.conversation_id, run.run_id)).toMatchObject({
-    status: 'failed',
+    status: 'done',
     attempt_no: 1,
     waiting: null,
+    goal_result: { status: 'blocked' },
   });
   const invocations = await fixture.database.pool.query<{
     invocation_id: string;
@@ -576,6 +656,7 @@ async function toolDenied(mode: ConsumerMode) {
     'SELECT invocation_id,tool_id,call_key,state,outcome_kind,accepted_result FROM tool_invocations WHERE run_id=$1',
     [run.run_id],
   );
+  // Only the first denied invocation is persisted; the subsequent business call after TOOL_FORBIDDEN is blocked.
   expect(invocations.rows).toHaveLength(1);
   expect(invocations.rows[0]).toMatchObject({
     tool_id: 'get_user_prefs',
@@ -608,7 +689,7 @@ async function toolDenied(mode: ConsumerMode) {
   expect(facts.tasks).toEqual([]);
   expect(facts.task_events).toEqual([]);
   expect(facts.outbox).toEqual([]);
-  expect(fixture.transcripts.get(id)).toHaveLength(1);
+  expect(fixture.transcripts.get(id)).toHaveLength(3);
 }
 
 // Exact top-level IDs are consumed from this execution's Bun JUnit report.
@@ -616,6 +697,8 @@ test('D8.approval.local', () => approval('local'), 30_000);
 test('D8.approval.http', () => approval('http'), 30_000);
 test('D8.rejected.local', () => rejected('local'), 30_000);
 test('D8.rejected.http', () => rejected('http'), 30_000);
+test('D8.reminder-approval.local', () => reminderApproval('local'), 30_000);
+test('D8.reminder-approval.http', () => reminderApproval('http'), 30_000);
 test('D8.cancel.local', () => cancelled('local'), 30_000);
 test('D8.cancel.http', () => cancelled('http'), 30_000);
 test('D8.replay.local', () => replay('local'), 30_000);

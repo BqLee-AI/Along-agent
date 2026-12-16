@@ -565,14 +565,14 @@ const EVIL_ORIGIN = 'https://evil.example';
       tokenA.token,
       'POST',
       '/api/v1/conversations/messages',
-      { conversation_id: botB.conversationId, execution: 'business', raw_text: 'probe' },
+      { conversation_id: botB.conversationId, raw_text: 'probe' },
       { idempotencyKey: randomUUID() },
     );
     const missingSend = await extReq(
       tokenA.token,
       'POST',
       '/api/v1/conversations/messages',
-      { conversation_id: missingConvId, execution: 'business', raw_text: 'probe' },
+      { conversation_id: missingConvId, raw_text: 'probe' },
       { idempotencyKey: randomUUID() },
     );
     expect(foreignSend.status).toBe(404);

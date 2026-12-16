@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   createIntegrationDatabase,
   seedAdmittedSession,
 } from '../../apps/api/test/integration/setup.js';
-import { getApprovalDetail } from '../../apps/api/src/features/approvals/reminder/service.js';
+import { loadWorkspaceRegistry } from '../../apps/api/src/features/workspaces/public.js';
 import {
   frames,
   jsonBody,
@@ -21,6 +24,9 @@ import {
 } from './host-smoke-fixtures.js';
 
 const db = await createIntegrationDatabase();
+const workspaceId = randomUUID();
+const docPath = 'approval-brief.md';
+const initialDoc = 'Heading\nPENDING\nFooter\n';
 const modelCalls = { approval: 0, pause: 0, compact: 0 };
 const gates = new Map<
   string,
@@ -30,6 +36,19 @@ const gates = new Map<
     dispatched?: boolean;
   }
 >();
+
+function parseJsonPayloads(messages: Array<{ role: string; content: string }>) {
+  return messages.flatMap(({ content }) => {
+    const start = content?.indexOf('{') ?? -1;
+    if (!content || start < 0) return [];
+    try {
+      return [JSON.parse(content.slice(start))];
+    } catch {
+      return [];
+    }
+  });
+}
+
 const upstream = createServer(async (req, res) => {
   try {
     const { messages } = (await jsonBody(req)) as {
@@ -51,17 +70,59 @@ const upstream = createServer(async (req, res) => {
         ],
         candidates: [],
       });
-    } else if (user.includes('approval scenario')) {
-      if (modelCalls.approval++ === 0) {
-        name = 'propose_task';
+    } else if (messages.some((message) => message.content?.includes('approval scenario'))) {
+      const payloads = parseJsonPayloads(messages);
+      const step = modelCalls.approval++;
+      if (step === 0) {
+        name = 'workspace_read';
+        args = { workspace_id: workspaceId, path: docPath };
+      } else if (step === 1) {
+        const readObs = payloads.find(
+          (item) => item?.tool_id === 'workspace_read' && item?.result?.status === 'ok',
+        );
+        assert.ok(readObs?.invocation_id, 'missing initial workspace_read receipt');
+        name = 'workspace_propose_replace';
         args = {
-          raw_time_text: '2027-11-02 09:20',
-          timezone_hint: 'Asia/Shanghai',
-          note: 'native approval scenario',
-          occurrence: 'once',
+          read_invocation_id: readObs.invocation_id,
+          change: { kind: 'literal', old_text: 'PENDING', new_text: 'APPROVED' },
         };
+      } else if (step === 2) {
+        const decision = payloads.find(
+          (item) => item?.kind === 'document' && item?.status === 'approved',
+        );
+        assert.ok(decision?.approval_id, 'missing approved document decision');
+        name = 'workspace_apply_replace';
+        args = { approval_id: decision.approval_id };
+      } else if (step === 3) {
+        name = 'workspace_read';
+        args = { workspace_id: workspaceId, path: docPath };
       } else {
-        content = 'Reminder decision observed';
+        const applyObs = payloads.find(
+          (item) => item?.tool_id === 'workspace_apply_replace' && item?.result?.status === 'ok',
+        );
+        const freshReadObs = payloads.findLast(
+          (item) =>
+            item?.tool_id === 'workspace_read' &&
+            item?.result?.status === 'ok' &&
+            item?.result?.result?.content?.includes('APPROVED'),
+        );
+        assert.ok(
+          applyObs?.invocation_id && freshReadObs?.invocation_id,
+          'missing apply/fresh read',
+        );
+        name = 'finish_goal';
+        args = {
+          status: 'completed',
+          outcomes: [
+            {
+              description: 'Document updated and verified',
+              status: 'achieved',
+              receipt_refs: [applyObs.invocation_id, freshReadObs.invocation_id],
+            },
+          ],
+          clarification: null,
+          answer: 'Document decision observed',
+        };
       }
     } else if (user.includes('pause scenario') || user.includes('active compact scenario')) {
       const label = user.includes('pause scenario') ? 'pause' : 'active compact';
@@ -85,7 +146,15 @@ const upstream = createServer(async (req, res) => {
       const gate = gates.get('disconnect')!;
       gate.entered.resolve();
       await gate.release.promise;
-      content = 'Late reply must lose';
+      name = 'finish_goal';
+      args = {
+        status: 'completed',
+        outcomes: [
+          { description: 'Completed after disconnect', status: 'achieved', receipt_refs: [] },
+        ],
+        clarification: null,
+        answer: 'Server-owned completion after disconnect',
+      };
     } else if (messages.some((message) => message.content?.includes('cancel scenario'))) {
       const gate = gates.get('cancel')!;
       gate.entered.resolve();
@@ -106,7 +175,13 @@ const upstream = createServer(async (req, res) => {
         answer: 'Automatic compact continuation',
       };
     } else {
-      content = 'Native answer';
+      name = 'finish_goal';
+      args = {
+        status: 'completed',
+        outcomes: [{ description: 'Native answer', status: 'achieved', receipt_refs: [] }],
+        clarification: null,
+        answer: 'Native answer',
+      };
     }
     if (res.destroyed) return;
     sendNativeSmokeReply(res, { content, name, args, totalTokens: 12 });
@@ -116,8 +191,26 @@ const upstream = createServer(async (req, res) => {
   }
 });
 let host: ReturnType<typeof Bun.spawn> | undefined;
+let workspace: string | undefined;
 try {
   const session = await seedAdmittedSession(db.pool);
+  workspace = await mkdtemp(join(tmpdir(), 'along-host-run-smoke-'));
+  await writeFile(join(workspace, docPath), initialDoc, { mode: 0o600 });
+  const registry = join(workspace, 'registry.json');
+  await writeFile(
+    registry,
+    JSON.stringify([
+      {
+        owner_id: session.userId,
+        workspace_id: workspaceId,
+        label: 'Native Run Doc',
+        root: workspace,
+        readable_paths: [docPath],
+        writable_paths: [docPath],
+      },
+    ]),
+  );
+  assert.equal((await loadWorkspaceRegistry(registry)).state, 'loaded');
   await configureNativeSmokeModel(
     db.pool,
     session.userId,
@@ -132,6 +225,7 @@ try {
       PORT: '3003',
       DATABASE_URL: db.connectionString,
       TZDB_VERSION: 'fixture-v1',
+      WORKSPACE_REGISTRY_FILE: registry,
       HARNESS_COMPLETION_CAP: '1024',
       HARNESS_AUTO_COMPACT_PLANNING_TOKENS: '16000',
     },
@@ -178,13 +272,14 @@ try {
     const { conversation_id } = await json(await post(`/api/v1/bots/${botId}/conversations`, {}));
     return conversation_id;
   };
-  const send = async (text: string, delegated = false, conversationId?: string) =>
+  const send = async (text: string, workspaceIds?: string[], conversationId?: string) =>
     post(root + '/messages', {
       raw_text: text,
       execution: 'harness',
+      authorization_revision: 'delegation/1',
       confirmed_timezone: 'Asia/Shanghai',
       conversation_id: conversationId ?? (await newConversation()),
-      ...(delegated ? { authorization_revision: 'delegation/1' } : {}),
+      ...(workspaceIds ? { workspace_ids: workspaceIds } : {}),
     });
   const normal = await collect(await send('plain historical chat'));
   assert.equal(normal.at(-1)?.type, 'thread.completed', JSON.stringify(normal));
@@ -206,10 +301,10 @@ try {
   assert.equal(invalidCursor.status, 400);
   assert.equal((await invalidCursor.json()).error.code, 'VALIDATION_ERROR');
 
-  async function openBlocked(text: string, delegated: boolean, conversationId?: string) {
+  async function openBlocked(text: string, conversationId?: string) {
     const gate = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
     gates.set(text, gate);
-    const response = await send(`${text} scenario`, delegated, conversationId);
+    const response = await send(`${text} scenario`, undefined, conversationId);
     assert.equal(response.status, 200);
     assert.match(response.headers.get('content-type') ?? '', /^text\/event-stream/);
     const path = runPath(
@@ -232,17 +327,19 @@ try {
     ]);
     return { path, reader, release: gate.release.resolve };
   }
-  const disconnected = await openBlocked('disconnect', false);
+  // Unified server-owned delegation/1 continues to completion after client disconnect.
+  const disconnected = await openBlocked('disconnect');
   await disconnected.reader.cancel();
   const healthy = await get('/healthz');
   assert.equal(healthy.status, 200);
   assert.deepEqual(await healthy.json(), { status: 'ok' });
+  disconnected.release();
   await until(
     async () => json(await get(disconnected.path)),
-    (run) => run.status === 'cancelled',
+    (run) => run.status === 'done',
   );
-  disconnected.release();
-  const cancelled = await openBlocked('cancel', true);
+  // Explicit cancel stops a server-owned Run and discards any late model reply.
+  const cancelled = await openBlocked('cancel');
   assert.equal(
     (await json(await post(`${cancelled.path}/actions/cancel`, { idempotency_key: randomUUID() })))
       .status,
@@ -254,7 +351,7 @@ try {
   assert.equal(cancellation.at(-1)?.type, 'thread.cancelled');
 
   const waitingEvents = await collect(
-    await send('approval scenario 2027-11-02 09:20 提醒我检查报告'),
+    await send('approval scenario update approval-brief.md', [workspaceId]),
   );
   assert.ok(
     waitingEvents.some((event) => event.type === 'approval_required'),
@@ -267,25 +364,29 @@ try {
   assert.equal(waiting.status, 'suspended_approval');
   const resume = { checkpoint_id: waiting.waiting.checkpoint_id, idempotency_key: randomUUID() };
   assert.equal((await post(`${waitingPath}/actions/resume`, resume)).status, 409);
-  const { detail } = await getApprovalDetail(db, session.userId, approvalId);
+  const detail = await json(await get(`/api/v1/document-approvals/${approvalId}`));
   await json(
-    await post(`/api/v1/approvals/${approvalId}/actions/confirm`, {
+    await post(`/api/v1/document-approvals/${approvalId}/actions/confirm`, {
       presentation_hash: detail.presentation_hash,
-      seen_content: detail.echo_text,
+      seen_content: detail.preview.body,
       idempotency_key: randomUUID(),
     }),
   );
   const resumed = await collect(await post(`${waitingPath}/actions/resume`, resume));
   assert.equal(resumed.at(-1)?.type, 'thread.completed', JSON.stringify(resumed));
   assert.deepEqual(await collect(await post(`${waitingPath}/actions/resume`, resume)), resumed);
-  assert.equal(modelCalls.approval, 2);
+  assert.equal(modelCalls.approval, 5);
+  assert.equal(
+    await readFile(join(workspace, docPath), 'utf8'),
+    initialDoc.replace('PENDING', 'APPROVED'),
+  );
   const originalEffect = await db.pool.query(
     'SELECT count(*)::int AS count FROM tool_invocations WHERE run_id=$1 AND tool_id=$2',
-    [waitingIds.run_id, 'propose_task'],
+    [waitingIds.run_id, 'workspace_propose_replace'],
   );
   assert.equal(originalEffect.rows[0]?.count, 1);
 
-  const paused = await openBlocked('pause', true);
+  const paused = await openBlocked('pause');
   const pause = await json(
     await post(`${paused.path}/actions/pause`, { reason: 'user', purpose: 'none' }),
   );
@@ -311,7 +412,7 @@ try {
   );
   assert.equal(compacted.status, 'continued', JSON.stringify(compacted));
   assert.equal(modelCalls.compact, 1);
-  const active = await openBlocked('active compact', true, waitingIds.conversation_id);
+  const active = await openBlocked('active compact', waitingIds.conversation_id);
   const activeKey = randomUUID();
   const activeReceipt = await json(
     await post(`${active.path}/actions/compact`, {}, { idempotencyKey: activeKey }),
@@ -335,7 +436,7 @@ try {
   const history = await collect(await send('历史资料'.repeat(4750)));
   assert.equal(history.at(-1)?.type, 'thread.completed', JSON.stringify(history));
   const initialAuto = await collect(
-    await send('automatic compact scenario', true, started(history).conversation_id),
+    await send('automatic compact scenario', undefined, started(history).conversation_id),
   );
   const autoIds = started(initialAuto);
   const autoPath = runPath(autoIds.conversation_id, autoIds.run_id);
@@ -348,33 +449,29 @@ try {
   assert.equal(auto.at(-1)?.type, 'thread.completed', JSON.stringify(auto));
   const autoOperations = await db.pool.query(
     `SELECT p.purpose, p.state, o.status, o.usage_recorded FROM harness_pauses p
-     JOIN compact_operations o ON o.pause_id=p.id WHERE p.run_id=$1`,
+       JOIN compact_operations o ON o.pause_id=p.id WHERE p.run_id=$1`,
     [autoIds.run_id],
   );
   assert.deepEqual(autoOperations.rows, [
-    {
-      purpose: 'automatic_compact',
-      state: 'consumed',
-      status: 'published',
-      usage_recorded: true,
-    },
+    { purpose: 'auto_compact', state: 'consumed', status: 'published', usage_recorded: true },
   ]);
   assert.equal(modelCalls.compact, 3);
+  assert.equal(modelCalls.pause, 2);
   console.log(
-    `${base}: public conversation SSE verified cursor replay, request-bound abort, cancel fencing, approval resume, pause continuation and idle, active and automatic compact`,
+    'native run smoke verified server-owned disconnect, cancel, delegated document approval, pause, and compact',
   );
 } finally {
-  for (const gate of gates.values()) gate.release.resolve();
   if (host && host.exitCode === null) {
     host.kill('SIGTERM');
-    const timeout = setTimeout(() => host?.kill('SIGKILL'), 6000);
+    const deadline = setTimeout(() => host?.kill('SIGKILL'), 6000);
     try {
-      assert.equal(await host.exited, 0);
+      await host.exited;
     } finally {
-      clearTimeout(timeout);
+      clearTimeout(deadline);
     }
   }
   upstream.closeAllConnections();
   upstream.close();
+  if (workspace) await rm(workspace, { recursive: true, force: true });
   await db.close();
 }

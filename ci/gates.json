@@ -99,8 +99,8 @@
     },
     "D8": {
       "status": "enforced",
-      "scope": "controlled-model current-tree production Bun/MCP; local/signed-HTTP Run, task/document approval, bounded six-large-document context, original-observation retrieval, actual replacement and independent readback; delegated workspace direct edit, independent readback, zero-write conflict, empty scope and unknown effects; bounded readonly routing, rejection, cancellation, replay and strict public DTOs",
-      "owner": "#47, #62, #83, #88, #121",
+      "scope": "controlled-model current-tree production Bun/MCP; unified delegation/1 + harness/v8 local/signed-HTTP Run, document approval resume and atomic rejection, direct reminder creation and standalone reminder approval transaction/cancel receipt gate, bounded six-large-document context, original-observation retrieval, delegated workspace direct edit, independent readback, zero-write conflict, empty scope, unknown effects, cancellation, replay and strict public DTOs",
+      "owner": "#47, #62, #83, #121, #327",
       "remaining": {
         "status": "partial",
         "scope": "other external tool/connector seams; real-provider task quality, arbitrary crash recovery and generic external exactly-once"
@@ -125,6 +125,8 @@
           "D8.approval.http",
           "D8.rejected.local",
           "D8.rejected.http",
+          "D8.reminder-approval.local",
+          "D8.reminder-approval.http",
           "D8.cancel.local",
           "D8.cancel.http",
           "D8.replay.local",
@@ -133,12 +135,6 @@
           "D8.dto.http",
           "D8.tool-denied.local",
           "D8.tool-denied.http",
-          "D8.workspace.local",
-          "D8.workspace.http",
-          "D8.workspace-conflict.local",
-          "D8.workspace-conflict.http",
-          "D8.workspace-unknown.http",
-          "D8.workspace-no-reread.http",
           "D8.delegated-workspace.local",
           "D8.delegated-workspace.http",
           "D8.delegated-workspace-conflict.local",
@@ -161,8 +157,6 @@
           "D8.timezone-http-forged-receipt",
           "D8.timezone-local-cancel-accepted",
           "D8.timezone-http-cancel-accepted",
-          "D8.timezone-local-legacy-profile",
-          "D8.timezone-http-legacy-profile",
           "D8.timezone-local-unsupported",
           "D8.timezone-http-unsupported"
         ]

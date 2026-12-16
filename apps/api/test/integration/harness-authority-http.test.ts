@@ -91,30 +91,34 @@ maybe('harness authority signed HTTP boundary', () => {
     }
   });
 
-  it('business/harness share inbound idempotency while omitted and explicit business replay exactly', async () => {
+  it('omitted and explicit delegation/1 harness share inbound idempotency while retired business returns 400', async () => {
     const { headers, conversationId } = await actor();
     const body = {
       conversation_id: conversationId,
       raw_text: '你好',
       idempotency_key: randomUUID(),
     };
-    const original = await post('/api/v1/conversations/messages', body, headers);
-    expect(original.status).toBe(200);
-    const events = await original.text();
-    const same = await post(
+    const retired = await post(
       '/api/v1/conversations/messages',
       { ...body, execution: 'business' },
       headers,
     );
-    expect(same.status).toBe(200);
-    expect(await same.text()).toBe(events);
-    const changed = await post(
+    expect(retired.status).toBe(400);
+    expect(await retired.json()).toMatchObject({ error: { code: 'VALIDATION_ERROR' } });
+    const retiredRevision = await post(
       '/api/v1/conversations/messages',
-      { ...body, execution: 'harness' },
+      { ...body, authorization_revision: 'legacy/1' },
       headers,
     );
-    expect(changed.status).toBe(409);
-    expect(await changed.json()).toMatchObject({ error: { code: 'STATE_CONFLICT' } });
+    expect(retiredRevision.status).toBe(400);
+    expect(await retiredRevision.json()).toMatchObject({ error: { code: 'VALIDATION_ERROR' } });
+    const retiredWorkspace = await post(
+      '/api/v1/conversations/messages',
+      { ...body, workspace_id: randomUUID() },
+      headers,
+    );
+    expect(retiredWorkspace.status).toBe(400);
+    expect(await retiredWorkspace.json()).toMatchObject({ error: { code: 'VALIDATION_ERROR' } });
     const injected = await post(
       '/api/v1/conversations/messages',
       {
@@ -279,7 +283,7 @@ maybe('harness authority signed HTTP boundary', () => {
     ).toEqual([{ reason: body.reason }]);
   });
 
-  it('explicit business execution preserves successful deterministic response and freezes business Run', async () => {
+  it('retired execution=business is rejected with 400 VALIDATION_ERROR without creating a Run', async () => {
     const session = await seedSession(database.pool, {});
     const conversationId = await createFixtureConversation(database.pool, session.userId);
     const response = await fetch(`${base}/api/v1/conversations/messages`, {
@@ -296,22 +300,12 @@ maybe('harness authority signed HTTP boundary', () => {
         idempotency_key: randomUUID(),
       }),
     });
-    expect(response.status).toBe(200);
-    const events = (await response.text())
-      .split('\n')
-      .filter((line) => line.startsWith('data: '))
-      .map((line) => ThreadEventSchema.parse(JSON.parse(line.slice(6))));
-    expect(events.map((event) => event.type)).toEqual([
-      'thread.started',
-      'message.delta',
-      'thread.completed',
-    ]);
-    const started = events[0];
-    if (!started || started.type !== 'thread.started') throw new Error('thread.started missing');
-    const run = await database.pool.query(
-      'SELECT execution,mode,status FROM agent_runs WHERE id=$1 AND owner_id=$2',
-      [started.payload.run_id, session.userId],
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: 'VALIDATION_ERROR' } });
+    const runs = await database.pool.query(
+      'SELECT count(*)::int AS n FROM agent_runs WHERE owner_id=$1',
+      [session.userId],
     );
-    expect(run.rows).toEqual([{ execution: 'business', mode: 'chat', status: 'done' }]);
+    expect(runs.rows[0]?.n).toBe(0);
   });
 });

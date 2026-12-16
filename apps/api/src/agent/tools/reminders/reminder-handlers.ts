@@ -3,14 +3,6 @@ import { normalizeTime } from '../../../features/time/public.js';
 import { addElapsed, classifyEntry, reminderDateExpression, utcToLocal } from '@along/time-core';
 import { readReminderDateInput } from '../../../features/conversations/public.js';
 import {
-  createCancelTaskApproval,
-  createTaskApproval,
-  renderEchoCancelV1,
-  renderCreateTaskEcho,
-  shortNoOf,
-  type PresentationSnapshot,
-} from '../../../features/approvals/public.js';
-import {
   readActiveSameNoteTasks,
   readCancelTaskCandidate,
   readToolTaskList,
@@ -28,7 +20,7 @@ import {
 import { PaginatedListTasksInputSchema, TOOL_INPUT_SCHEMAS } from '../schemas.js';
 import { readRunTimezoneSettings } from '../evidence/run-evidence.js';
 import { ApplicationError } from '../../../platform/errors.js';
-import type { ToolContext, ToolResult } from '../contracts.js';
+import { canPaginateTaskList, type ToolContext, type ToolResult } from '../contracts.js';
 import type { ToolExecution } from '../handler-common.js';
 
 const CLARIFY_TEXT: Record<string, string> = {
@@ -44,133 +36,6 @@ const CLARIFY_TEXT: Record<string, string> = {
   NO_CALENDAR: 'v0 不读日历不监测空闲，这次不保存；请给明确日期时间时区。',
   ASK_EXACT_TIME: '请给准确的日期和时间；v0 不支持“尽快/晚点”。',
 };
-
-function approvalSnapshot(input: {
-  originalText: string;
-  wallTime: string;
-  timezoneId: string;
-  fold: 0 | 1;
-  offsetSeconds: number;
-  presentationVersion: string;
-}): PresentationSnapshot {
-  return {
-    originalText: input.originalText,
-    localDatetime: input.wallTime,
-    timezoneId: input.timezoneId,
-    fold: input.fold,
-    offsetSeconds: input.offsetSeconds,
-    occurrence: 'single',
-    presentationVersion: input.presentationVersion,
-  };
-}
-
-export async function runProposeTask(
-  client: PoolClient,
-  ctx: ToolContext,
-  args: unknown,
-): Promise<ToolExecution> {
-  const parsed = TOOL_INPUT_SCHEMAS.propose_task.safeParse(args);
-  if (!parsed.success) {
-    return {
-      payload: {
-        kind: 'clarify',
-        reason: 'INVALID_ARGS',
-        phrase_key: 'INVALID_ARGS',
-        text: '工具参数不合法，已拒绝；请重述提醒内容与时间。',
-      },
-      errorCode: 'TOOL_FORBIDDEN',
-    };
-  }
-  const input = parsed.data;
-  const result = normalizeTime(ctx.timeContext, {
-    raw_text: input.raw_time_text,
-    anchorReceivedAtUtc: ctx.anchorReceivedAtUtc,
-    confirmedTimezone: input.timezone_hint ?? ctx.confirmedTimezone,
-    receivedAtUtc: ctx.receivedAtUtc,
-    foldChoice: ctx.foldChoice,
-    requireCompleteReminder: true,
-    reminderContent: input.note,
-  });
-  if (result.kind === 'error') {
-    return {
-      payload: { kind: 'time_error', error: result.error },
-      errorCode: result.error.code,
-    };
-  }
-  if (result.kind === 'clarify') {
-    const classified = result.classified;
-    const phrase = classified.phrase_key ?? 'ASK_EXACT_TIME';
-    return {
-      payload: {
-        kind: 'clarify',
-        reason: classified.reason ?? 'UNCLASSIFIED',
-        phrase_key: phrase,
-        text: CLARIFY_TEXT[phrase] ?? CLARIFY_TEXT.ASK_EXACT_TIME,
-      },
-      errorCode: null,
-    };
-  }
-  const authority = await readReminderDateInput(client, ctx);
-  if (authority) {
-    const originalDate = reminderDateExpression(authority.originalText);
-    const proposedDate = reminderDateExpression(input.raw_time_text);
-    const unresolved = authority.source.kind === 'unresolved';
-    if (
-      unresolved ||
-      !originalDate ||
-      originalDate !== proposedDate ||
-      !authority.originalText.includes(input.raw_time_text) ||
-      (authority.source.kind === 'clarification' && !authority.originalText.includes(input.note))
-    ) {
-      return {
-        payload: {
-          kind: 'clarify',
-          reason: !unresolved && !originalDate ? 'DATE_MISSING' : 'DATE_SOURCE_UNCLEAR',
-          phrase_key: !unresolved && !originalDate ? 'ASK_DATE' : 'ASK_EXACT_TIME',
-          text:
-            !unresolved && !originalDate
-              ? CLARIFY_TEXT.ASK_DATE
-              : '请完整重述这条提醒的具体日期、时间、时区和事项；不能确定它与原请求的关系。',
-        },
-        errorCode: null,
-      };
-    }
-  }
-  const normalized = result.normalized;
-  const wallTime = `${result.wall_time.slice(0, 10)} ${result.wall_time.slice(11, 16)}`;
-  const fold: 0 | 1 = normalized.fold;
-  const approval = await createTaskApproval(client, {
-    ownerId: ctx.ownerId,
-    conversationId: ctx.conversationId,
-    originalText: input.note,
-    wallTime,
-    timezoneId: result.timezone_id,
-    fold,
-    foldChoice: ctx.foldChoice,
-    offsetSeconds: normalized.offset_seconds,
-    fireAtUtc: normalized.fire_at_utc,
-    tzdbVersion: result.tzdb_version,
-  });
-  const snapshot = approvalSnapshot({
-    originalText: approval.originalText,
-    wallTime: approval.wallTime,
-    timezoneId: approval.timezoneId,
-    fold: approval.fold,
-    offsetSeconds: approval.offsetSeconds,
-    presentationVersion: approval.presentationVersion,
-  });
-  const echo = renderCreateTaskEcho(snapshot, shortNoOf(approval.approvalId));
-  return {
-    payload: {
-      kind: 'approval',
-      approval,
-      echo_text: echo,
-      card_id: `card:${approval.approvalId}`,
-      original_text: approval.originalText,
-    },
-    errorCode: null,
-  };
-}
 
 export async function runCreateReminder(
   client: PoolClient,
@@ -422,94 +287,12 @@ export async function runCreateReminder(
   return { status: 'ok', result: { kind: 'task_created', ...receipt } };
 }
 
-export async function runRequestCancelTask(
-  client: PoolClient,
-  ctx: ToolContext,
-  args: unknown,
-): Promise<ToolExecution> {
-  const parsed = TOOL_INPUT_SCHEMAS.request_cancel_task.safeParse(args);
-  if (!parsed.success) {
-    return {
-      payload: {
-        kind: 'clarify',
-        reason: 'INVALID_ARGS',
-        phrase_key: 'INVALID_ARGS',
-        text: '工具参数不合法，已拒绝；请给出要取消的任务 id。',
-      },
-      errorCode: 'TOOL_FORBIDDEN',
-    };
-  }
-  const input = parsed.data;
-  const task = await readCancelTaskCandidate(client, ctx.ownerId, input.task_id);
-  if (!task) {
-    return {
-      payload: {
-        kind: 'clarify',
-        reason: 'TOOL_FORBIDDEN',
-        phrase_key: 'TOOL_FORBIDDEN',
-        text: '没有找到可取消的任务；请确认任务 id。',
-      },
-      errorCode: 'TOOL_FORBIDDEN',
-    };
-  }
-  if (task.state === 'fired' || task.state === 'missed' || task.state === 'cancelled') {
-    return {
-      payload: {
-        kind: 'clarify',
-        reason: 'STATE_CONFLICT',
-        phrase_key: 'STATE_CONFLICT',
-        text: '这条提醒已经结束或已取消，不需要再取消。',
-      },
-      errorCode: 'STATE_CONFLICT',
-    };
-  }
-  const originalText = input.reason_text ?? task.original_note ?? '取消提醒';
-  const fold: 0 | 1 = task.fold === 1 ? 1 : 0;
-  const approval = await createCancelTaskApproval(client, {
-    ownerId: ctx.ownerId,
-    conversationId: ctx.conversationId,
-    originalText,
-    targetTaskId: task.id,
-    expectedStateVersion: task.state_version,
-    wallTime: task.wall_time,
-    timezoneId: task.timezone_id,
-    fold,
-    offsetSeconds: task.resolved_utc_offset_seconds,
-    fireAtUtc: task.fire_at_utc.toISOString(),
-    tzdbVersion: task.tzdb_version,
-  });
-  const echo = renderEchoCancelV1(
-    approvalSnapshot({
-      originalText: approval.originalText,
-      wallTime: approval.wallTime,
-      timezoneId: approval.timezoneId,
-      fold: approval.fold,
-      offsetSeconds: approval.offsetSeconds,
-      presentationVersion: approval.presentationVersion,
-    }),
-    shortNoOf(approval.approvalId),
-  );
-  return {
-    payload: {
-      kind: 'approval',
-      approval,
-      echo_text: echo,
-      card_id: `card:${approval.approvalId}`,
-      original_text: approval.originalText,
-    },
-    errorCode: null,
-  };
-}
-
 export async function runListTasks(
   client: PoolClient,
   ctx: ToolContext,
   args: unknown,
 ): Promise<ToolExecution> {
-  const paginate =
-    ctx.authorizationRevision === 'delegation/1' &&
-    ctx.allowlist.includes('get_task') &&
-    ctx.allowlist.includes('cancel_reminder');
+  const paginate = canPaginateTaskList(ctx.allowlist);
   const parsed = (
     paginate ? PaginatedListTasksInputSchema : TOOL_INPUT_SCHEMAS.list_tasks
   ).safeParse(args ?? {});

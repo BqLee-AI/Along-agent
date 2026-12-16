@@ -33,7 +33,8 @@ import { readRunInvocationStates } from '../../src/agent/tools/invocations/run-s
 import { callWorkspaceMcp } from '../../src/agent/tools/workspace/mcp-workspace.js';
 import { readRunDocumentEvidence } from '../../src/agent/tools/evidence/run-evidence.js';
 import {
-  WORKSPACE_TOOL_IDS,
+  DELEGATION_WORKSPACE_READ_TOOL_IDS,
+  DELEGATION_WORKSPACE_WRITE_TOOL_IDS,
   type ToolContext,
   type ToolOutcome,
 } from '../../src/agent/tools/contracts.js';
@@ -85,7 +86,7 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
         ownerId,
         workspaceGrant: getWorkspaceGrant(ownerId, 'gateway-test'),
       })),
-      allowlist: WORKSPACE_TOOL_IDS,
+      allowlist: [...DELEGATION_WORKSPACE_READ_TOOL_IDS, ...DELEGATION_WORKSPACE_WRITE_TOOL_IDS],
     };
     let slot = 0;
     async function reserve(toolId: string, args: unknown) {
@@ -100,12 +101,11 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
       return invokeTool(database.pool, ctx, await reserve(toolId, args));
     }
     async function propose(oldText = 'old', newText = 'new') {
-      const read = await call('workspace_read', { path: 'memo.txt' });
+      const read = await call('workspace_read', { workspace_id: 'gateway-test', path: 'memo.txt' });
       expect(read).toMatchObject({ status: 'ok', result: { kind: 'read' } });
       const proposal = await call('workspace_propose_replace', {
         read_invocation_id: read.invocationId,
-        old_text: oldText,
-        new_text: newText,
+        change: { kind: 'literal', old_text: oldText, new_text: newText },
       });
       return receiptOf(proposal);
     }
@@ -128,7 +128,9 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
 
   it('actual list/search/read observe files, missing is recoverable, completed reads replay immutable bytes', async () => {
     const f = await fresh();
-    expect(await f.call('workspace_list', { path: '' })).toMatchObject({
+    expect(
+      await f.call('workspace_list', { workspace_id: 'gateway-test', path: '' }),
+    ).toMatchObject({
       status: 'ok',
       result: {
         kind: 'list',
@@ -136,19 +138,28 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
         failures: [{ path: 'missing.txt', reason: 'not_found' }],
       },
     });
-    expect(await f.call('workspace_grep', { path: '', literal: '中文' })).toMatchObject({
+    expect(
+      await f.call('workspace_grep', { workspace_id: 'gateway-test', path: '', literal: '中文' }),
+    ).toMatchObject({
       status: 'ok',
       result: { kind: 'search', matches: [{ path: 'memo.txt', line: 2, text: 'old 中文' }] },
     });
-    expect(await f.call('workspace_read', { path: 'missing.txt' })).toMatchObject({
+    expect(
+      await f.call('workspace_read', { workspace_id: 'gateway-test', path: 'missing.txt' }),
+    ).toMatchObject({
       status: 'ok',
       result: { kind: 'operation_error', reason: 'not_found' },
     });
-    const input = await f.reserve('workspace_read', { path: 'memo.txt' });
+    const input = await f.reserve('workspace_read', {
+      workspace_id: 'gateway-test',
+      path: 'memo.txt',
+    });
     const first = await invokeTool(database.pool, f.ctx, input);
     await writeFile(join(f.root, 'memo.txt'), 'changed source');
     expect(await invokeTool(database.pool, f.ctx, input)).toEqual({ ...first, replayed: true });
-    expect(await f.call('workspace_read', { path: 'memo.txt' })).toMatchObject({
+    expect(
+      await f.call('workspace_read', { workspace_id: 'gateway-test', path: 'memo.txt' }),
+    ).toMatchObject({
       status: 'ok',
       result: { kind: 'read', content: 'changed source' },
     });
@@ -156,7 +167,10 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
 
   it('two real MCP observations accept one first snapshot; completed replay performs zero MCP', async () => {
     const f = await fresh();
-    const input = await f.reserve('workspace_read', { path: 'memo.txt' });
+    const input = await f.reserve('workspace_read', {
+      workspace_id: 'gateway-test',
+      path: 'memo.txt',
+    });
     const observed = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const slow = executeReadOnlyInvocation(database.pool, f.ctx, input, async (ctx) => {
@@ -190,7 +204,10 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
     const f = await fresh();
     const controller = new AbortController();
     const ctx = { ...f.ctx, signal: controller.signal };
-    const input = await f.reserve('workspace_read', { path: 'memo.txt' });
+    const input = await f.reserve('workspace_read', {
+      workspace_id: 'gateway-test',
+      path: 'memo.txt',
+    });
     const waiting = Promise.withResolvers<void>();
     const send = StdioClientTransport.prototype.send;
     let serverPid: number | null = null;
@@ -266,18 +283,25 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
 
   it('strict scope denies traversal and extra fields; proposal literal failures remain accepted observations', async () => {
     const f = await fresh();
-    expect(await f.call('workspace_read', { path: '../outside.txt' })).toMatchObject({
+    expect(
+      await f.call('workspace_read', { workspace_id: 'gateway-test', path: '../outside.txt' }),
+    ).toMatchObject({
       status: 'denied',
     });
-    expect(await f.call('workspace_read', { path: 'memo.txt', root: f.root })).toMatchObject({
+    expect(
+      await f.call('workspace_read', {
+        workspace_id: 'gateway-test',
+        path: 'memo.txt',
+        root: f.root,
+      }),
+    ).toMatchObject({
       status: 'denied',
     });
-    const read = await f.call('workspace_read', { path: 'memo.txt' });
+    const read = await f.call('workspace_read', { workspace_id: 'gateway-test', path: 'memo.txt' });
     expect(
       await f.call('workspace_propose_replace', {
         read_invocation_id: read.invocationId,
-        old_text: 'absent',
-        new_text: 'new',
+        change: { kind: 'literal', old_text: 'absent', new_text: 'new' },
       }),
     ).toMatchObject({
       status: 'ok',
@@ -316,7 +340,7 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
     expect(await readFile(join(f.root, 'memo.txt'), 'utf8')).toBe(initial.replace('old', 'new'));
     expect(await invokeTool(database.pool, f.ctx, input)).toEqual({ ...applied, replayed: true });
     await expect(f.done()).rejects.toThrow();
-    await f.call('workspace_read', { path: 'memo.txt' });
+    await f.call('workspace_read', { workspace_id: 'gateway-test', path: 'memo.txt' });
     await f.done();
     const state = await withTransaction(database.pool, (client) =>
       readRunInvocationStates(client, f.ctx),
@@ -354,7 +378,7 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
       result: { kind: 'applied' },
     });
     await expect(f.done()).rejects.toThrow();
-    await f.call('workspace_read', { path: 'memo.txt' });
+    await f.call('workspace_read', { workspace_id: 'gateway-test', path: 'memo.txt' });
     await f.done();
     expect(await readFile(join(f.root, 'memo.txt'), 'utf8')).toBe(
       (initial + 'external\r\n').replace('old', 'new'),
@@ -387,7 +411,7 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
     await expect(
       f.reserve('workspace_apply_replace', { approval_id: receipt.approval_id }),
     ).rejects.toThrow();
-    await f.call('workspace_read', { path: 'memo.txt' });
+    await f.call('workspace_read', { workspace_id: 'gateway-test', path: 'memo.txt' });
     await expect(f.done()).rejects.toThrow();
     await expect(f.propose('new', 'again')).rejects.toThrow();
     expect((await stat(join(f.root, 'memo.txt'))).ino).toBe(inode);
@@ -403,7 +427,10 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
 
   it('real MCP data waits outside locks; cancellation commits first and no late content is accepted', async () => {
     const f = await fresh();
-    const input = await f.reserve('workspace_read', { path: 'memo.txt' });
+    const input = await f.reserve('workspace_read', {
+      workspace_id: 'gateway-test',
+      path: 'memo.txt',
+    });
     const arrived = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const pending = executeReadOnlyInvocation(database.pool, f.ctx, input, async (ctx) => {
@@ -444,7 +471,10 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
 
   it('registry revocation before read acceptance hides actual MCP content and records no accepted source bytes', async () => {
     const f = await fresh();
-    const input = await f.reserve('workspace_read', { path: 'memo.txt' });
+    const input = await f.reserve('workspace_read', {
+      workspace_id: 'gateway-test',
+      path: 'memo.txt',
+    });
     const outcome = await executeReadOnlyInvocation(database.pool, f.ctx, input, async (ctx) => {
       const result = await callWorkspaceMcp(ctx, 'workspace_read', { path: 'memo.txt' });
       await configureWorkspaceRegistry([]);
@@ -565,7 +595,10 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
                 {
                   id: 'source-api-list-1',
                   type: 'function',
-                  function: { name: 'workspace_list', arguments: JSON.stringify({ path: '' }) },
+                  function: {
+                    name: 'workspace_list',
+                    arguments: JSON.stringify({ workspace_id: workspaceId, path: '' }),
+                  },
                 },
               ],
             },
@@ -584,7 +617,7 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
                   type: 'function',
                   function: {
                     name: 'workspace_read',
-                    arguments: JSON.stringify({ path: 'memo.txt' }),
+                    arguments: JSON.stringify({ workspace_id: workspaceId, path: 'memo.txt' }),
                   },
                 },
               ],
@@ -595,7 +628,26 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
         }
         if (transcript.includes('old 中文')) sawReadResult = true;
         sendModelSse(res, {
-          message: { content: '已通过源码启动的 API 服务完成工作区读取：old 中文', tool_calls: [] },
+          message: {
+            content: null,
+            tool_calls: [
+              {
+                id: 'source-api-finish-1',
+                type: 'function',
+                function: {
+                  name: 'finish_goal',
+                  arguments: JSON.stringify({
+                    status: 'completed',
+                    outcomes: [
+                      { description: '读取 memo.txt', status: 'achieved', receipt_refs: [] },
+                    ],
+                    clarification: null,
+                    answer: '已通过源码启动的 API 服务完成工作区读取：old 中文',
+                  }),
+                },
+              },
+            ],
+          },
           usage: { total_tokens: 15 },
         });
       })().catch(() => {
@@ -712,7 +764,8 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
         body: JSON.stringify({
           conversation_id: conversationId,
           execution: 'harness',
-          workspace_id: workspaceId,
+          authorization_revision: 'delegation/1',
+          workspace_ids: [workspaceId],
           raw_text: '请列出工作区并读取 memo.txt',
         }),
         signal: AbortSignal.timeout(20_000),

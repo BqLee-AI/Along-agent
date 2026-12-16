@@ -13,7 +13,7 @@ import {
 
 import { TASK_STATES } from './contracts.js';
 
-export const ProposeTaskInputSchema = z
+const WallReminderInputSchema = z
   .object({
     raw_time_text: z.string().min(1).max(1000),
     timezone_hint: z.string().min(1).max(100).nullable().optional(),
@@ -23,7 +23,7 @@ export const ProposeTaskInputSchema = z
   .strict();
 
 export const CreateReminderInputSchema = z.union([
-  ProposeTaskInputSchema,
+  WallReminderInputSchema,
   z
     .object({
       raw_time_text: z.string().min(1).max(1000),
@@ -35,13 +35,6 @@ export const CreateReminderInputSchema = z.union([
     })
     .strict(),
 ]);
-
-export const RequestCancelTaskInputSchema = z
-  .object({
-    task_id: z.string().uuid(),
-    reason_text: z.string().max(1000).nullable().optional(),
-  })
-  .strict();
 
 export const ListTasksInputSchema = z
   .object({
@@ -86,30 +79,18 @@ export const SetUserTimezoneInputSchema = z
   .object({ timezone_id: z.string().min(1).max(100).nullable() })
   .strict();
 
-export const WorkspaceListInputSchema = z.object({ path: z.string() }).strict();
-export const WorkspaceGrepInputSchema = z
-  .object({ path: z.string(), literal: z.string().min(1) })
-  .strict();
-export const WorkspaceReadInputSchema = z.object({ path: z.string().min(1) }).strict();
-export const WorkspaceProposeReplaceInputSchema = z
-  .object({
-    read_invocation_id: z.string().uuid(),
-    old_text: z.string().min(1),
-    new_text: z.string(),
-  })
-  .strict();
 export const WorkspaceApplyReplaceInputSchema = z
   .object({ approval_id: z.string().uuid() })
   .strict();
-export const DelegatedWorkspaceListInputSchema = WorkspaceListInputSchema.extend({
-  workspace_id: z.string().min(1),
-});
-export const DelegatedWorkspaceGrepInputSchema = WorkspaceGrepInputSchema.extend({
-  workspace_id: z.string().min(1),
-});
-export const DelegatedWorkspaceReadInputSchema = WorkspaceReadInputSchema.extend({
-  workspace_id: z.string().min(1),
-});
+export const DelegatedWorkspaceListInputSchema = z
+  .object({ path: z.string(), workspace_id: z.string().min(1) })
+  .strict();
+export const DelegatedWorkspaceGrepInputSchema = z
+  .object({ path: z.string(), literal: z.string().min(1), workspace_id: z.string().min(1) })
+  .strict();
+export const DelegatedWorkspaceReadInputSchema = z
+  .object({ path: z.string().min(1), workspace_id: z.string().min(1) })
+  .strict();
 export const WorkspaceChangeSchema = z.discriminatedUnion('kind', [
   z
     .object({ kind: z.literal('literal'), old_text: z.string().min(1), new_text: z.string() })
@@ -154,9 +135,7 @@ export const RecallMemoriesInputSchema = z
   .strict();
 
 export const TOOL_INPUT_SCHEMAS = {
-  propose_task: ProposeTaskInputSchema,
   create_reminder: CreateReminderInputSchema,
-  request_cancel_task: RequestCancelTaskInputSchema,
   list_tasks: ListTasksInputSchema,
   get_task: TaskIdInputSchema,
   cancel_reminder: CancelReminderInputSchema,
@@ -166,9 +145,9 @@ export const TOOL_INPUT_SCHEMAS = {
   read_brief_cards: ReadBriefCardsInputSchema,
   get_user_prefs: GetUserPrefsInputSchema,
   set_user_timezone: SetUserTimezoneInputSchema,
-  workspace_list: WorkspaceListInputSchema,
-  workspace_grep: WorkspaceGrepInputSchema,
-  workspace_read: WorkspaceReadInputSchema,
+  workspace_list: DelegatedWorkspaceListInputSchema,
+  workspace_grep: DelegatedWorkspaceGrepInputSchema,
+  workspace_read: DelegatedWorkspaceReadInputSchema,
   feishu_docx_read: z.object({}).strict(),
   learn_docs_search: z.object({}).strict(),
   browser_read_public_page: z.object({ url: z.string().startsWith('https://').max(2048) }).strict(),
@@ -189,7 +168,7 @@ export const TOOL_INPUT_SCHEMAS = {
       })
       .strict(),
   ]),
-  workspace_propose_replace: WorkspaceProposeReplaceInputSchema,
+  workspace_propose_replace: DelegatedWorkspaceProposeInputSchema,
   workspace_replace: WorkspaceReplaceInputSchema,
   workspace_create: WorkspaceCreateInputSchema,
   workspace_apply_replace: WorkspaceApplyReplaceInputSchema,

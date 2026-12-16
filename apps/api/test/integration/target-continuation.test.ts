@@ -1,9 +1,6 @@
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { expectApplicationRejection } from '../helpers/application-error.js';
-import {
-  listReminderClarifications,
-  readReminderTimeErrors,
-} from '../../src/agent/tools/reminders/reminder-source.js';
+import { readReminderTimeErrors } from '../../src/agent/tools/reminders/reminder-source.js';
 import { configureTestModel } from '../helpers/model-selection.js';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -621,7 +618,7 @@ test('an independent same-text delegation is a new input without a source refere
         confirmedTimezone: null,
         directCreation: true,
       },
-      { listReminderClarifications, readReminderTimeErrors },
+      { readReminderTimeErrors },
     );
     expect(source.source).toEqual({ version: 1, kind: 'new', inputMessageId });
   } finally {

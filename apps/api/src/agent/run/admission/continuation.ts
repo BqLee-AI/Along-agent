@@ -1,5 +1,4 @@
 import type { PoolClient } from 'pg';
-import type { ExecutionKind } from '@along/contracts';
 import {
   acceptReminderDate,
   type SendMessageBody,
@@ -10,10 +9,7 @@ import {
 } from '../../../features/workspaces/public.js';
 import { validationError } from '../../../platform/errors.js';
 import type { ConversationDeps } from '../../execution/contracts.js';
-import {
-  listReminderClarifications,
-  readReminderTimeErrors,
-} from '../../tools/reminders/reminder-source.js';
+import { readReminderTimeErrors } from '../../tools/reminders/reminder-source.js';
 import { acceptTargetContinuation } from '../continuation/target.js';
 import { buildDelegationAllowlist, type WorkspaceGrantSet } from './allowlist.js';
 
@@ -32,8 +28,6 @@ export async function resolveAdmissionContinuation(
     receivedAtUtc: string;
     confirmedTimezone: string | null;
     input: SendMessageBody;
-    execution: ExecutionKind;
-    delegation: boolean;
     fromExtension: boolean;
     allowedWorkspaces: ReadonlySet<string>;
     workspaceSet: WorkspaceGrantSet;
@@ -49,8 +43,6 @@ export async function resolveAdmissionContinuation(
     receivedAtUtc,
     confirmedTimezone,
     input,
-    execution,
-    delegation,
     fromExtension,
     allowedWorkspaces,
     timeContext,
@@ -74,30 +66,29 @@ export async function resolveAdmissionContinuation(
     allowedWorkspaceIds: currentWorkspaceIds,
   };
 
-  let targetContinuation =
-    delegation && execution === 'harness' && input.clarification_of_run_id
-      ? ((canContinueReminderCancel || canContinueWorkspace
-          ? await acceptTargetContinuation(client, {
-              ownerId,
-              conversationId,
-              inputMessageId: userMessageId,
-              sourceRunId: input.clarification_of_run_id,
-              timeContext,
-              capabilities: continuationCapabilities,
-            })
-          : null) ??
-        (canContinueWorkspace
-          ? await acceptTargetContinuation(client, {
-              ownerId,
-              conversationId,
-              inputMessageId: userMessageId,
-              sourceRunId: input.clarification_of_run_id,
-              timeContext,
-              kind: 'destination',
-              capabilities: continuationCapabilities,
-            })
-          : null))
-      : null;
+  let targetContinuation = input.clarification_of_run_id
+    ? ((canContinueReminderCancel || canContinueWorkspace
+        ? await acceptTargetContinuation(client, {
+            ownerId,
+            conversationId,
+            inputMessageId: userMessageId,
+            sourceRunId: input.clarification_of_run_id,
+            timeContext,
+            capabilities: continuationCapabilities,
+          })
+        : null) ??
+      (canContinueWorkspace
+        ? await acceptTargetContinuation(client, {
+            ownerId,
+            conversationId,
+            inputMessageId: userMessageId,
+            sourceRunId: input.clarification_of_run_id,
+            timeContext,
+            kind: 'destination',
+            capabilities: continuationCapabilities,
+          })
+        : null))
+    : null;
 
   const reminderDate = await acceptReminderDate(
     client,
@@ -109,18 +100,16 @@ export async function resolveAdmissionContinuation(
       receivedAtUtc,
       foldChoice: input.fold_choice,
       confirmedTimezone,
-      directCreation: delegation && canContinueReminderCreate,
+      directCreation: canContinueReminderCreate,
       ...(input.clarification_of_run_id
         ? { clarificationOfRunId: input.clarification_of_run_id }
         : {}),
     },
-    { listReminderClarifications, readReminderTimeErrors },
+    { readReminderTimeErrors },
   );
 
   if (
     !targetContinuation &&
-    delegation &&
-    execution === 'harness' &&
     reminderDate.source.kind === 'clarification' &&
     reminderDate.source.sourceRunId &&
     (canContinueReminderCancel || canContinueReminderCreate)

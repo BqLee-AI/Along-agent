@@ -16,7 +16,7 @@ import { loadTimeContext } from '../../src/features/time/context.js';
 import { createIntegrationDatabase, databaseUrl, type IntegrationDatabase } from './setup.js';
 
 const maybe = databaseUrl ? describe : describe.skip;
-const tools = ['propose_task', 'get_user_prefs'];
+const tools = ['create_reminder', 'get_user_prefs'];
 
 maybe('read-only accepted invocation bootstrap', () => {
   let database: IntegrationDatabase;
@@ -67,16 +67,17 @@ maybe('read-only accepted invocation bootstrap', () => {
       : { status: outcome.status, error: outcome.error };
   }
 
-  it('returns ordered immutable accepted observations without effects or audit writes, even after approval decisions', async () => {
+  it('returns ordered immutable accepted observations without effects or audit writes, even after task state changes', async () => {
     const ctx = await fresh();
     const prefs = await accepted(ctx);
-    const proposal = await accepted(ctx, 'propose_task', {
+    const created = await accepted(ctx, 'create_reminder', {
       raw_time_text: '2026-11-02 09:20',
       note: '喝水',
       occurrence: 'once',
+      time_kind: 'wall',
     });
-    if (proposal.outcome.status !== 'ok' || proposal.outcome.result.kind !== 'approval')
-      throw new Error('expected approval');
+    if (created.outcome.status !== 'ok' || created.outcome.result.kind !== 'task_created')
+      throw new Error('expected task_created');
     await pool.query("UPDATE users SET timezone_id='Europe/Paris' WHERE id=$1", [ctx.ownerId]);
     await pool.query("UPDATE run_attempts SET status='done' WHERE id=$1", [ctx.attemptId]);
     await pool.query("UPDATE agent_runs SET status='done' WHERE id=$1", [ctx.runId]);
@@ -89,9 +90,9 @@ maybe('read-only accepted invocation bootstrap', () => {
     ]);
     const client = await pool.connect();
     try {
-      for (const state of ['consumed', 'rejected', 'expired', 'superseded']) {
-        await pool.query('UPDATE approvals SET state=$2 WHERE id=$1', [
-          proposal.outcome.result.approval.approvalId,
+      for (const state of ['scheduled', 'cancel_pending', 'cancelled']) {
+        await pool.query('UPDATE tasks SET state=$2 WHERE id=$1', [
+          created.outcome.result.task_id,
           state,
         ]);
         await client.query('BEGIN READ ONLY');
@@ -100,13 +101,13 @@ maybe('read-only accepted invocation bootstrap', () => {
             await readInvocationSnapshots(
               client,
               { ...ctx, timeContext: loadTimeContext(undefined) },
-              [proposal.invocationId, prefs.invocationId],
+              [created.invocationId, prefs.invocationId],
             ),
           ).toEqual([
             {
-              invocation_id: proposal.invocationId,
-              tool_id: proposal.toolId,
-              result: resultOf(proposal.outcome),
+              invocation_id: created.invocationId,
+              tool_id: created.toolId,
+              result: resultOf(created.outcome),
             },
             {
               invocation_id: prefs.invocationId,

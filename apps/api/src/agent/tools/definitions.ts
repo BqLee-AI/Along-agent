@@ -10,9 +10,7 @@ import type {
 import { executeLocalInvocation } from './invocations/invocations.js';
 import type { ToolExecution } from './handler-common.js';
 import {
-  runProposeTask,
   runCreateReminder,
-  runRequestCancelTask,
   runListTasks,
   runGetTask,
   runCancelReminder,
@@ -63,16 +61,6 @@ async function project(executed: Promise<ToolExecution>): Promise<ToolResult> {
 
 /** The one static binding of execution category and handler. No runtime registration. */
 const definitions: Record<ToolId, ToolDefinition> = {
-  propose_task: {
-    executionKind: 'local',
-    invoke: local((_pool, client, ctx, input) => project(runProposeTask(client, ctx, input.args))),
-  },
-  request_cancel_task: {
-    executionKind: 'local',
-    invoke: local((_pool, client, ctx, input) =>
-      project(runRequestCancelTask(client, ctx, input.args)),
-    ),
-  },
   create_reminder: {
     executionKind: 'local',
     invoke: local((_pool, client, ctx, input) =>

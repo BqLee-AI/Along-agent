@@ -105,9 +105,6 @@ function composerTask(overrides: Partial<ConversationTask> = {}): ConversationTa
     observeEffect() {},
     transcript: new Map(),
     async send() {},
-    reminderResults: {},
-    reminderError: null,
-    async confirmReminder() {},
     documentResults: {},
     documentError: null,
     async confirmDocument() {},
@@ -295,7 +292,6 @@ it('renders durable research in current and reopened chat without confusing a su
     entries: [{ runId, history }],
     conversationId,
     needsAction: false,
-    showReminderResult: false,
   };
   const unmatched = renderToStaticMarkup(createElement(RunResults, resultProps));
   expect(unmatched).toContain('data-testid="public-web-research"');
@@ -610,7 +606,6 @@ describe('durable goal result consumer', () => {
         conversationId: cid,
         entries: [],
         needsAction: false,
-        showReminderResult: false,
       }),
     );
     expect(markup).toBe('');

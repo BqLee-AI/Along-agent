@@ -5,6 +5,8 @@ import {
   seedAdmittedSession,
 } from '../../apps/api/test/integration/setup.js';
 import { getApprovalDetail } from '../../apps/api/src/features/approvals/reminder/service.js';
+import { createTaskApproval } from '../../apps/api/src/features/approvals/public.js';
+import { withTransaction } from '../../apps/api/src/db/transaction.js';
 import { createServer } from 'node:http';
 import {
   addModel,
@@ -13,9 +15,7 @@ import {
   updateProvider,
 } from '../../apps/api/src/features/model-providers/public.js';
 import { jsonBody, listen, sendModelSse } from '../../apps/api/test/helpers/harness-consumer.js';
-import { consumeThreadStream } from '../../apps/web/src/features/conversations/model/conversation-run.js';
 import { taskAdmission } from '../../apps/web/src/features/conversations/model/task.js';
-import type { ThreadEvent } from '@along/stream-protocol';
 import { hostSmokeCommand } from './host-smoke-fixtures.js';
 
 const database = await createIntegrationDatabase();
@@ -49,7 +49,24 @@ try {
         revocationEntered.resolve();
         await releaseRevocation.promise;
         sendModelSse(response, {
-          message: { content: 'revoked-session-content', tool_calls: [] },
+          message: {
+            content: null,
+            tool_calls: [
+              {
+                id: randomUUID(),
+                type: 'function',
+                function: {
+                  name: 'finish_goal',
+                  arguments: JSON.stringify({
+                    status: 'completed',
+                    outcomes: [{ description: '回答问题', status: 'achieved', receipt_refs: [] }],
+                    clarification: null,
+                    answer: 'revoked-session-content',
+                  }),
+                },
+              },
+            ],
+          },
           usage: { total_tokens: 25 },
         });
         return;
@@ -161,7 +178,7 @@ try {
       role: '',
       instructions: initialInstructions,
       model_selection: null,
-      tool_ids: ['propose_task', 'create_reminder', 'list_tasks'],
+      tool_ids: ['create_reminder', 'list_tasks'],
       workspace_ids: [],
     }),
   });
@@ -178,40 +195,36 @@ try {
     return payload.data.conversation_id;
   }
   const firstConversation = await newConversation();
-  const raw_text = '明天 9:20 提醒我喝水';
-  const init = {
+  // Retired execution='business' must be rejected with 400 VALIDATION_ERROR.
+  const retiredBusiness = await fetch(base + '/api/v1/conversations/messages', {
     method: 'POST',
     headers,
     body: JSON.stringify({
       conversation_id: firstConversation,
-      raw_text,
-      // Phase 1 exercises backend legacy business approval, idempotent replay, and cancel compatibility.
+      raw_text: '明天 9:20 提醒我喝水',
       execution: 'business',
       confirmed_timezone: 'Asia/Shanghai',
     }),
     signal: AbortSignal.timeout(10_000),
-  };
-  const send = () => fetch(base + '/api/v1/conversations/messages', init);
-  const response = await send();
-  const webResponse = response.clone();
-  const text = await response.text();
-  assert.equal(response.status, 200, text);
-  assert.match(response.headers.get('content-type'), /^text\/event-stream/);
-  assert.equal(response.headers.get('x-request-id'), 'native-chat-test');
-  const events: ThreadEvent[] = [];
-  await consumeThreadStream(webResponse, (event) => events.push(event));
-  assert.deepEqual(
-    events.map((event) => event.type),
-    ['thread.started', 'message.delta', 'card.proposed', 'approval_required', 'thread.completed'],
+  });
+  assert.equal(retiredBusiness.status, 400);
+  assert.equal((await retiredBusiness.json()).error.code, 'VALIDATION_ERROR');
+  // Phase 1 exercises standalone /api/v1/approvals/* confirm, idempotent replay, and cancel receipt gate.
+  const standalone = await withTransaction(database.pool, (client) =>
+    createTaskApproval(client, {
+      ownerId: session.userId,
+      conversationId: firstConversation,
+      fireAtUtc: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+      wallTime: '2027-11-02 09:20',
+      timezoneId: 'Asia/Shanghai',
+      fold: 0,
+      foldChoice: 'none',
+      offsetSeconds: 28800,
+      tzdbVersion: 'fixture-v1',
+      originalText: '明天 9:20 提醒我喝水',
+    }),
   );
-  const again = await send();
-  assert.equal(await again.text(), text);
-  const { rows } = await database.pool.query(
-    'SELECT count(*)::int AS count FROM approvals WHERE owner_id = $1',
-    [session.userId],
-  );
-  assert.equal(rows[0].count, 1);
-  const approvalId = events.find((event) => event.type === 'approval_required').payload.approval_id;
+  const approvalId = standalone.approvalId;
   const { detail } = await getApprovalDetail(database, session.userId, approvalId);
   const post = (path, data) =>
     fetch(base + path, {

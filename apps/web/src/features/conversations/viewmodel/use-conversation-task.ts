@@ -12,7 +12,6 @@ import {
   SkillSelectionSchema,
 } from '@along/contracts';
 import type {
-  ApprovalDetail,
   ChatFile,
   DocumentApprovalDetail,
   ConversationRunHistoryItem,
@@ -71,10 +70,6 @@ import {
 } from '@/features/conversations/model/task';
 import type { TaskIntent } from '@/features/conversations/model/task';
 import type { RunTranscript } from '@/features/conversations/model/conversation-run';
-import {
-  confirmInlineReminder,
-  inlineReminderWaiting,
-} from '@/features/approvals/model/inline-reminder';
 import { readBotOpening } from '../model/personal-bot';
 import {
   confirmInlineDocument,
@@ -173,9 +168,6 @@ export interface ConversationTask {
   observeEffect: (approvalId: string, unknown: boolean) => void;
   transcript: Map<string, RunTranscript>;
   send: (retry?: boolean) => Promise<void>;
-  reminderResults: Record<string, ApprovalDetail>;
-  reminderError: { approvalId: string; message: string } | null;
-  confirmReminder: (detail: ApprovalDetail) => Promise<void>;
   documentResults: Record<string, DocumentApprovalDetail>;
   documentError: { approvalId: string; message: string } | null;
   confirmDocument: (detail: DocumentApprovalDetail) => Promise<void>;
@@ -353,10 +345,6 @@ export function useConversationTask({
   const [foldChoice, setFoldChoice] = useState<'first' | 'second' | ''>('');
   const [leaving, setLeaving] = useState(false);
   const {
-    reminderResults,
-    setReminderResults,
-    reminderError,
-    setReminderError,
     documentResults,
     setDocumentResults,
     documentError,
@@ -1141,7 +1129,7 @@ export function useConversationTask({
     target: Identity;
     checkpointId: string;
     approvalId: string;
-    kind?: 'document' | 'browser';
+    kind: 'document' | 'browser';
   }) {
     const target = selectedRef.current;
     if (!target || busyRef.current || stopRef.current || unknownRef.current) return;
@@ -1180,16 +1168,14 @@ export function useConversationTask({
             'approval_kind' in current.waiting &&
             current.waiting.approval_kind === 'browser' &&
             current.waiting.approval_id === expected.approvalId
-          : expected.kind === 'document'
-            ? inlineDocumentWaiting(current, expected.approvalId)
-            : inlineReminderWaiting(current, expected.approvalId)) ||
+          : inlineDocumentWaiting(current, expected.approvalId)) ||
           current.waiting?.checkpoint_id !== expected.checkpointId)
       ) {
-        if (expected.kind) setError('授权已记录，但原等待点已变化；本次未继续，请读取最新状态。');
+        setError('授权已记录，但原等待点已变化；本次未继续，请读取最新状态。');
         await refresh(false);
         return;
       }
-      if (expected?.kind && !current.can_resume) {
+      if (expected && !current.can_resume) {
         setError('授权已记录，但当前等待点不可继续；本次未继续。');
         return;
       }
@@ -1216,73 +1202,6 @@ export function useConversationTask({
       busyRef.current = false;
       if (mounted.current && version === selectionVersion.current) setBusy(false);
     }
-  }
-
-  async function confirmReminder(detail: ApprovalDetail) {
-    const target = selectedRef.current;
-    const waiting = run?.waiting;
-    if (
-      !target ||
-      !waiting ||
-      !inlineReminderWaiting(run, detail.approval_id) ||
-      busyRef.current ||
-      stopRef.current ||
-      unknownRef.current ||
-      streamRef.current
-    )
-      return;
-    const version = selectionVersion.current;
-    const controller = new AbortController();
-    reminderController.current = controller;
-    busyRef.current = true;
-    setBusy(true);
-    setReminderError(null);
-    let confirmed = false;
-    const valid = () =>
-      mounted.current &&
-      !controller.signal.aborted &&
-      version === selectionVersion.current &&
-      !stopRef.current;
-    try {
-      const current = await readRun(target.conversationId, target.runId, controller.signal);
-      if (!valid()) return;
-      if (
-        current.conversation_id !== target.conversationId ||
-        current.run_id !== target.runId ||
-        !inlineReminderWaiting(current, detail.approval_id) ||
-        current.waiting?.checkpoint_id !== waiting.checkpoint_id
-      )
-        throw new Error('原提醒等待点已改变；未提交确认，请读取最新状态。');
-      const me = await loadMe(controller.signal);
-      if (!valid()) return;
-      const approved = await confirmInlineReminder({
-        initial: detail,
-        run: current,
-        csrf: me.csrf_token,
-        signal: controller.signal,
-      });
-      if (!valid()) return;
-      setReminderResults((previous) => ({ ...previous, [detail.approval_id]: approved }));
-      confirmed = true;
-    } catch (failure) {
-      if (valid())
-        setReminderError({
-          approvalId: detail.approval_id,
-          message: `${failure instanceof Error ? failure.message : '确认结果尚未核验。'} 先读取原提议；重试只核对原请求，不换键、不重新创建。`,
-        });
-    } finally {
-      if (reminderController.current === controller) reminderController.current = null;
-      busyRef.current = false;
-      if (mounted.current && version === selectionVersion.current) setBusy(false);
-    }
-    // Only this still-active click can continue this exact reminder checkpoint.
-    // The existing resume path persists/reuses its own idempotency key.
-    if (confirmed && valid())
-      await resume({
-        target,
-        checkpointId: waiting.checkpoint_id,
-        approvalId: detail.approval_id,
-      });
   }
 
   async function confirmDocument(detail: DocumentApprovalDetail) {
@@ -1974,9 +1893,6 @@ export function useConversationTask({
     observeEffect,
     transcript,
     send,
-    reminderResults,
-    reminderError,
-    confirmReminder,
     documentResults,
     documentError,
     confirmDocument,

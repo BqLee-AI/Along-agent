@@ -2,21 +2,22 @@ import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { expectApplicationRejection } from '../helpers/application-error.js';
 import { configureTestModel, controlledModelDeps } from '../helpers/model-selection.js';
 import { afterAll, beforeAll, describe, expect, it, spyOn } from 'bun:test';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { Pool } from 'pg';
 import {
-  HARNESS_PROTOCOL_VERSION,
-  HARNESS_R3_PROTOCOL_VERSION,
+  HARNESS_CONTEXT_PROTOCOL_VERSION,
   DocumentApprovalReceiptSchema,
+  type GoalResult,
   type HarnessModelInput,
   type HarnessModelStep,
+  type HarnessObservation,
+  type HarnessR3ContextStart,
   type HarnessR3Snapshot,
   type HarnessSnapshot,
-  type HarnessStart,
   type HarnessUsage,
   type WorkspaceSummary,
 } from '@along/contracts';
@@ -51,11 +52,13 @@ import {
   listConversationEvents,
 } from '../../src/features/conversations/run/checkpoints.js';
 import { lockRun } from '../../src/features/conversations/run/repository.js';
-import { confirmApproval, rejectApproval } from '../../src/features/approvals/reminder/confirm.js';
-import { reviseApproval } from '../../src/features/approvals/reminder/revise.js';
-import { getApprovalDetail } from '../../src/features/approvals/reminder/service.js';
+import { rejectApproval } from '../../src/features/approvals/reminder/confirm.js';
+import { createTaskApproval } from '../../src/features/approvals/public.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
-import { confirmDocumentApproval } from '../../src/agent/run/approvals/document-decision.js';
+import {
+  confirmDocumentApproval,
+  rejectDocumentApproval,
+} from '../../src/agent/run/approvals/document-decision.js';
 import { readDocumentApprovalDetail } from '../../src/features/approvals/document/document-service.js';
 import { readRunDocumentEvidence } from '../../src/agent/tools/evidence/run-evidence.js';
 import { seedAdmittedSession as seedSession } from './setup.js';
@@ -81,25 +84,17 @@ import {
   getWorkspaceGrant,
 } from '../../src/features/workspaces/public.js';
 import { readWorkspaceFile } from '../../src/features/workspaces/read/files.js';
-import {
-  assertToolRunBinding,
-  lockToolEffectAcceptanceBinding,
-  lockToolRunBinding,
-} from '../../src/features/conversations/run/tool-binding.js';
-import {
-  BUSINESS_TOOL_IDS,
-  HARNESS_BASE_TOOL_IDS,
-  TOOL_IDS,
-} from '../../src/agent/tools/contracts.js';
+import { assertToolRunBinding } from '../../src/features/conversations/run/tool-binding.js';
+import { DELEGATION_TOOL_IDS } from '../../src/agent/tools/contracts.js';
 
 const maybe = databaseUrl ? describe : describe.skip;
 const idReply = z.object({ invocation_id: z.string().uuid() });
 const checkpointReply = z.object({ checkpoint_ref: z.string().uuid() });
-const proposalReply = z.object({
+const documentProposalReply = z.object({
   status: z.literal('ok'),
   result: z.object({
-    kind: z.literal('approval'),
-    approval: z.object({ approvalId: z.string().uuid() }),
+    kind: z.literal('document_approval'),
+    approval: DocumentApprovalReceiptSchema,
   }),
 });
 const timeContext = loadTimeContext('fixture-v1');
@@ -113,12 +108,64 @@ type SessionOp =
   | { type: 'snapshot'; context: HarnessSnapshot | HarnessR3Snapshot }
   | { type: 'suspend'; checkpoint_ref: string; invocation_id: string; approval_id: string }
   | { type: 'answer'; delta: string }
+  | { type: 'finish_goal'; goal_result: GoalResult; usage: HarnessUsage }
   | {
       type: 'finish';
       outcome: 'done' | 'failed' | 'cancelled';
       usage: HarnessUsage;
       error?: { code: string; message: string };
     };
+
+function doneGoal(answer: string, receipt_refs: string[] = []): GoalResult {
+  return {
+    status: 'completed',
+    outcomes: [{ description: '完成回复', status: 'achieved', receipt_refs }],
+    clarification: null,
+    answer,
+  };
+}
+
+function startR3Context(start: HarnessR3ContextStart) {
+  if (start.r3_context && 'manifest' in start.r3_context) return start.r3_context;
+  if (start.snapshot) return start.snapshot.context;
+  throw new Error('harness/v8 start context missing');
+}
+
+function startMessages(start: HarnessR3ContextStart) {
+  const ctx = startR3Context(start);
+  return [
+    ...ctx.messages,
+    ...(ctx.input.type === 'user'
+      ? [{ message_id: ctx.input.message_id, role: 'user' as const, content: ctx.input.content }]
+      : []),
+  ];
+}
+
+function makeV4Snapshot(
+  start: HarnessR3ContextStart,
+  overrides: Partial<HarnessR3Snapshot> = {},
+): HarnessR3Snapshot {
+  const ctx = startR3Context(start);
+  return {
+    version: 4,
+    original_manifest: ctx.manifest,
+    original_summary: ctx.summary ? { id: ctx.summary.id, revision: ctx.summary.revision } : null,
+    context: ctx,
+    tool_refs: [],
+    next_call_no: 1,
+    usage: { iterations: 0, tokens: null },
+    waiting: null,
+    native_state: {
+      protected_messages: [],
+      history_index: 0,
+      units: [],
+      hard_denied: '',
+      closing_goal: false,
+      pending_model: null,
+    },
+    ...overrides,
+  };
+}
 
 async function captureReply<T>(
   run: (accept: (reply: T) => undefined) => Promise<void>,
@@ -176,6 +223,11 @@ async function dispatchOperation(authority: HarnessSession, op: SessionOp): Prom
       });
     case 'answer':
       return authority.operations.emitDelta(op.delta);
+    case 'finish_goal':
+      return authority.operations.finishGoal({
+        goal_result: op.goal_result,
+        usage: op.usage,
+      });
     case 'finish':
       return authority.operations.finish({
         outcome: op.outcome,
@@ -190,19 +242,22 @@ interface Fixture {
   started: StartResult;
   context: RunContext & { userMessageId: string };
   events: ThreadEvent[];
-  session: LegacyHarnessSession;
+  session: V8HarnessSession;
   frame(request: SessionOp): Promise<unknown>;
 }
 interface WaitingFixture extends Fixture {
+  root: string;
+  summary: WorkspaceSummary;
+  readInvocationId: string;
   invocationId: string;
-  outcome: unknown;
+  receipt: z.infer<typeof DocumentApprovalReceiptSchema>;
   approvalId: string;
-  snapshot: HarnessSnapshot;
+  snapshot: HarnessR3Snapshot;
   checkpointId: string;
 }
 
-type LegacyHarnessSession = Omit<HarnessSession, 'start'> & {
-  start: HarnessStart;
+type V8HarnessSession = Omit<HarnessSession, 'start'> & {
+  start: HarnessR3ContextStart;
   call(request: SessionOp): Promise<unknown>;
 };
 
@@ -211,22 +266,19 @@ type LegacyHarnessSession = Omit<HarnessSession, 'start'> & {
 const authoritySessions = new WeakMap<HarnessSession, HarnessSession>();
 async function createHarnessSession(
   ...args: Parameters<typeof createAuthoritySession>
-): Promise<LegacyHarnessSession> {
+): Promise<V8HarnessSession> {
   const authority = await createAuthoritySession(...args);
-  if (
-    authority.start.protocol !== HARNESS_PROTOCOL_VERSION &&
-    authority.start.protocol !== HARNESS_R3_PROTOCOL_VERSION
-  )
-    throw new Error('legacy harness protocol expected');
-  const session: LegacyHarnessSession = {
+  if (authority.start.protocol !== HARNESS_CONTEXT_PROTOCOL_VERSION)
+    throw new Error('harness/v8 protocol expected');
+  const session: V8HarnessSession = {
     ...authority,
     start: authority.start,
     async call(request) {
       if (
-        authority.start.protocol === HARNESS_R3_PROTOCOL_VERSION &&
-        (request.type === 'model' ||
-          request.type === 'reserve' ||
-          (request.type === 'finish' && request.outcome === 'done'))
+        request.type === 'model' ||
+        request.type === 'reserve' ||
+        request.type === 'finish_goal' ||
+        (request.type === 'finish' && request.outcome === 'done')
       ) {
         await probe(authority);
       }
@@ -235,6 +287,18 @@ async function createHarnessSession(
   };
   authoritySessions.set(session, authority);
   return session;
+}
+
+async function readUnit(
+  session: V8HarnessSession,
+  invocationId: string,
+): Promise<HarnessR3Snapshot['native_state']['units'][number]> {
+  const observation = await captureReply<HarnessObservation>((accept) =>
+    authoritySessions
+      .get(session)!
+      .operations.readContextSource({ invocation_id: invocationId, view: 'full' }, accept),
+  );
+  return { entries: [], observation, seen: true, projected: false };
 }
 
 async function probe(session: HarnessSession): Promise<void> {
@@ -263,7 +327,10 @@ maybe('harness durable authority against PostgreSQL', () => {
       } satisfies HarnessServices,
     });
   });
+  const createdDirs: string[] = [];
   afterAll(async () => {
+    await configureWorkspaceRegistry([]);
+    await Promise.all(createdDirs.map((dir) => rm(dir, { recursive: true, force: true })));
     await database?.close();
   });
 
@@ -324,13 +391,13 @@ maybe('harness durable authority against PostgreSQL', () => {
       : { type, ...value }) as unknown as Extract<SessionOp, { type: T }>;
   }
   async function beginModelAnswer(
-    session: LegacyHarnessSession,
+    session: V8HarnessSession,
     context: RunContext,
     delta: string,
   ): Promise<string> {
     const previousTokens = session.start.snapshot?.usage.tokens;
     const model = request('model', {
-      messages: session.start.messages.map(({ role, content }) => ({ role, content })),
+      messages: startMessages(session.start).map(({ role, content }) => ({ role, content })),
       remaining_tokens: previousTokens === null ? null : context.maxTokens - (previousTokens ?? 0),
       max_output_tokens: context.contextPolicy!.completion_cap,
     });
@@ -352,9 +419,10 @@ maybe('harness durable authority against PostgreSQL', () => {
     fixture: Fixture,
     toolId = 'list_tasks',
     args: Record<string, unknown> = {},
+    callKey = 'harness/1',
   ) {
     const reserved = idReply.parse(
-      await fixture.frame(request('reserve', { call_key: 'harness/1', tool_id: toolId, args })),
+      await fixture.frame(request('reserve', { call_key: callKey, tool_id: toolId, args })),
     );
     const outcome = await fixture.frame(
       request('invoke', { invocation_id: reserved.invocation_id, tool_id: toolId, args }),
@@ -362,26 +430,92 @@ maybe('harness durable authority against PostgreSQL', () => {
     return { invocationId: reserved.invocation_id, outcome };
   }
   async function waiting(): Promise<WaitingFixture> {
-    const fixture = await fresh();
-    const invoked = await invoke(fixture, 'propose_task', {
-      raw_time_text: fixture.context.inputText,
-      timezone_hint: 'Asia/Shanghai',
-      note: '喝水',
-      occurrence: 'once',
-    });
-    const approvalId = proposalReply.parse(invoked.outcome).result.approval.approvalId;
-    const snapshot: HarnessSnapshot = {
-      version: 2,
-      message_refs: [fixture.context.userMessageId],
-      tool_refs: [invoked.invocationId],
-      next_call_no: 2,
-      usage: { iterations: 1, tokens: null },
-      waiting: { invocation_id: invoked.invocationId, approval_id: approvalId },
+    const root = await mkdtemp(join(tmpdir(), 'along-run-waiting-'));
+    createdDirs.push(root);
+    const actor = await seedSession(database.pool, {});
+    await configureTestModel(database.pool, actor.userId, 'authority-test-model');
+    const summary: WorkspaceSummary = {
+      workspace_id: 'history',
+      label: 'Original managed project',
+      readable_paths: ['brief.txt'],
+      writable_paths: ['brief.txt'],
     };
-    const checkpoint = checkpointReply.parse(
-      await fixture.frame(request('snapshot', { context: snapshot })),
+    await writeFile(join(root, 'brief.txt'), 'Original brief.\n');
+    await configureWorkspaceRegistry([{ ...summary, owner_id: actor.userId, root }]);
+    const started = await startConversationRun(
+      deps,
+      actor.userId,
+      randomUUID(),
+      {
+        conversation_id: await createFixtureConversation(database.pool, actor.userId),
+        execution: 'harness',
+        workspace_ids: [summary.workspace_id],
+        raw_text: 'Replace Original with Updated in the brief.',
+        idempotency_key: randomUUID(),
+      },
+      null,
     );
-    await fixture.frame(
+    if (!started.context?.userMessageId) throw new Error('waiting user context missing');
+    const context = { ...started.context, userMessageId: started.context.userMessageId };
+    const events: ThreadEvent[] = [];
+    const session = await createHarnessSession(
+      deps,
+      context,
+      async (event) => {
+        events.push(event);
+        return true;
+      },
+      new AbortController().signal,
+    );
+    function frame(op: SessionOp): Promise<unknown> {
+      return session.call(op);
+    }
+    const fixture: Fixture = { actor, started, context, events, session, frame };
+    const readArgs = { workspace_id: summary.workspace_id, path: 'brief.txt' };
+    const read = idReply.parse(
+      await frame(
+        request('reserve', { call_key: 'harness/1', tool_id: 'workspace_read', args: readArgs }),
+      ),
+    );
+    const grant = context.workspaceGrants![0]!;
+    await executeReadOnlyInvocation(
+      database.pool,
+      { ...context, workspaceGrant: grant },
+      { invocationId: read.invocation_id, toolId: 'workspace_read', args: readArgs },
+      async () => ({
+        status: 'ok',
+        result: await readWorkspaceFile(actor.userId, grant, 'brief.txt'),
+      }),
+    );
+    const proposeArgs = {
+      read_invocation_id: read.invocation_id,
+      change: { kind: 'literal', old_text: 'Original', new_text: 'Updated' },
+    };
+    const invoked = await invoke(fixture, 'workspace_propose_replace', proposeArgs, 'harness/2');
+    const receipt = documentProposalReply.parse(invoked.outcome).result.approval;
+    const approvalId = receipt.approval_id;
+    const units = await Promise.all([
+      readUnit(session, read.invocation_id),
+      readUnit(session, invoked.invocationId),
+    ]);
+    const snapshot = makeV4Snapshot(session.start, {
+      tool_refs: [read.invocation_id, invoked.invocationId],
+      next_call_no: 3,
+      usage: { iterations: 0, tokens: null },
+      waiting: { invocation_id: invoked.invocationId, approval_id: approvalId },
+      native_state: {
+        protected_messages: [],
+        history_index: 0,
+        units,
+        hard_denied: '',
+        closing_goal: false,
+        pending_model: null,
+      },
+    });
+    const checkpoint = checkpointReply.parse(
+      await frame(request('snapshot', { context: snapshot })),
+    );
+    await frame(
       request('suspend', {
         checkpoint_ref: checkpoint.checkpoint_ref,
         invocation_id: invoked.invocationId,
@@ -390,7 +524,11 @@ maybe('harness durable authority against PostgreSQL', () => {
     );
     return {
       ...fixture,
-      ...invoked,
+      root,
+      summary,
+      readInvocationId: read.invocation_id,
+      invocationId: invoked.invocationId,
+      receipt,
       approvalId,
       snapshot,
       checkpointId: checkpoint.checkpoint_ref,
@@ -398,7 +536,7 @@ maybe('harness durable authority against PostgreSQL', () => {
   }
   async function legacyWaiting(
     usage: HarnessSnapshot['usage'] = { iterations: 1, tokens: null },
-    allowlist: readonly string[] = BUSINESS_TOOL_IDS,
+    allowlist: readonly string[] = [...DELEGATION_TOOL_IDS, 'historical_unknown_tool'],
     invalidHistoricalReference = false,
   ) {
     const source = await fresh();
@@ -410,14 +548,19 @@ maybe('harness durable authority against PostgreSQL', () => {
         INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,status,
           budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id)
         SELECT $2,owner_id,conversation_id,agent_revision,mode,'running',
-          budget_max_iterations,budget_max_tokens,execution,$4::jsonb,frozen_context-'execution_profile',input_message_id
+          budget_max_iterations,budget_max_tokens,execution,$4::jsonb,frozen_context-'execution_profile'-'authorization_revision'-'trustedExecutionContext',input_message_id
         FROM agent_runs WHERE id=$1 RETURNING id,owner_id
       ) INSERT INTO run_attempts(id,owner_id,run_id,attempt_no,status)
         SELECT $3,owner_id,id,1,'running' FROM legacy`,
       [source.context.runId, runId, attemptId, JSON.stringify(allowlist)],
     );
-    const { executionProfile: _executionProfile, ...legacyContext } = source.context;
+    const {
+      executionProfile: _executionProfile,
+      authorizationRevision: _authorizationRevision,
+      ...legacyContext
+    } = source.context;
     void _executionProfile;
+    void _authorizationRevision;
     const context = { ...legacyContext, runId, attemptId, allowlist: [...allowlist] };
     const inboundKey = randomUUID();
     await database.pool.query(
@@ -427,30 +570,50 @@ maybe('harness durable authority against PostgreSQL', () => {
        FROM conversation_idempotency WHERE run_id=$1`,
       [source.context.runId, inboundKey, runId],
     );
-    const args = {
-      raw_time_text: context.inputText,
-      timezone_hint: 'Asia/Shanghai',
-      note: '喝水',
-      occurrence: 'once',
-    };
-    const reserved = await gateway.reserveToolInvocation(database.pool, context, {
-      callKey: 'harness/1',
-      toolId: 'propose_task',
-      args,
+    const invocationId = randomUUID();
+    const approvalId = await withTransaction(database.pool, async (client) => {
+      const approval = await createTaskApproval(client, {
+        ownerId: context.ownerId,
+        conversationId: context.conversationId,
+        originalText: context.inputText,
+        wallTime: '2027-11-02T09:20:00',
+        timezoneId: 'Asia/Shanghai',
+        fold: 0,
+        foldChoice: 'none',
+        offsetSeconds: 28800,
+        fireAtUtc: '2027-11-02T01:20:00Z',
+        tzdbVersion: timeContext.tzdb_version,
+      });
+      const acceptedResult = {
+        status: 'ok',
+        result: { kind: 'approval', approval: { approvalId: approval.approvalId } },
+      };
+      await client.query(
+        `INSERT INTO tool_invocations(invocation_id,owner_id,conversation_id,run_id,call_key,
+          first_attempt_id,first_request_id,tool_id,args_hash,args_bytes,execution_kind,
+          frozen_context,state,outcome_kind,approval_id,accepted_result)
+         VALUES($1,$2,$3,$4,'harness/1',$5,$6,'propose_task','legacy-hash',2,'local_tx',
+          '{}'::jsonb,'completed','approval_pending',$7,$8::jsonb)`,
+        [
+          invocationId,
+          context.ownerId,
+          context.conversationId,
+          runId,
+          attemptId,
+          context.requestId,
+          approval.approvalId,
+          JSON.stringify(acceptedResult),
+        ],
+      );
+      return approval.approvalId;
     });
-    const outcome = await gateway.invokeTool(database.pool, context, {
-      invocationId: reserved.invocationId,
-      toolId: 'propose_task',
-      args,
-    });
-    const approvalId = proposalReply.parse(outcome).result.approval.approvalId;
     const snapshot: HarnessSnapshot = {
       version: 2,
       message_refs: [context.userMessageId],
-      tool_refs: [reserved.invocationId],
+      tool_refs: [invocationId],
       next_call_no: 2,
       usage,
-      waiting: { invocation_id: reserved.invocationId, approval_id: approvalId },
+      waiting: { invocation_id: invocationId, approval_id: approvalId },
     };
     const checkpointId = randomUUID();
     await database.pool.query(
@@ -470,7 +633,7 @@ maybe('harness durable authority against PostgreSQL', () => {
     await database.pool.query(
       `UPDATE agent_runs SET status='suspended_approval',waiting_checkpoint_id=$2,
        waiting_invocation_id=$3,waiting_approval_id=$4 WHERE id=$1`,
-      [runId, checkpointId, reserved.invocationId, approvalId],
+      [runId, checkpointId, invocationId, approvalId],
     );
     await database.pool.query("UPDATE run_attempts SET status='done',ended_at=now() WHERE id=$1", [
       attemptId,
@@ -506,118 +669,21 @@ maybe('harness durable authority against PostgreSQL', () => {
         remaining_tokens,
         max_output_tokens: 512,
       });
-    const snapshot = (iterations: number, tokens: number | null): HarnessSnapshot => ({
-      version: 2,
-      message_refs: [fixture.context.userMessageId],
-      tool_refs: [],
-      next_call_no: 1,
-      usage: { iterations, tokens },
-      waiting: null,
-    });
+    const snapshot = (iterations: number, tokens: number | null): HarnessR3Snapshot =>
+      makeV4Snapshot(session.start, { usage: { iterations, tokens } });
     return { ...fixture, session, frame, snapshot, calls: () => calls };
   }
   async function workspaceWaiting() {
-    const root = await mkdtemp(join(tmpdir(), 'along-run-history-'));
-    const actor = await seedSession(database.pool, {});
-    await configureTestModel(database.pool, actor.userId, 'authority-test-model');
-    const summary = {
-      workspace_id: 'history',
-      label: 'Original managed project',
-      readable_paths: ['brief.txt'],
-      writable_paths: ['brief.txt'],
+    const f = await waiting();
+    return {
+      actor: f.actor,
+      root: f.root,
+      summary: f.summary,
+      context: f.context,
+      session: f.session,
+      receipt: f.receipt,
+      checkpoint: { checkpoint_ref: f.checkpointId },
     };
-    await writeFile(join(root, 'brief.txt'), 'Original brief.\n');
-    await configureWorkspaceRegistry([{ ...summary, owner_id: actor.userId, root }]);
-    const started = await startConversationRun(
-      deps,
-      actor.userId,
-      randomUUID(),
-      {
-        conversation_id: await createFixtureConversation(database.pool, actor.userId),
-        execution: 'harness',
-        workspace_id: summary.workspace_id,
-        raw_text: 'Replace Original with Updated in the brief.',
-        idempotency_key: randomUUID(),
-      },
-      null,
-    );
-    if (!started.context?.userMessageId) throw new Error('workspace history user context missing');
-    const context = { ...started.context, userMessageId: started.context.userMessageId };
-    const session = await createHarnessSession(
-      deps,
-      context,
-      async () => true,
-      new AbortController().signal,
-    );
-    const readArgs = { path: 'brief.txt' };
-    const read = idReply.parse(
-      await session.call(
-        request('reserve', { call_key: 'harness/1', tool_id: 'workspace_read', args: readArgs }),
-      ),
-    );
-    await executeReadOnlyInvocation(
-      database.pool,
-      context,
-      { invocationId: read.invocation_id, toolId: 'workspace_read', args: readArgs },
-      async () => ({
-        status: 'ok',
-        result: await readWorkspaceFile(actor.userId, context.workspaceGrant!, 'brief.txt'),
-      }),
-    );
-    const args = {
-      read_invocation_id: read.invocation_id,
-      old_text: 'Original',
-      new_text: 'Updated',
-    };
-    const proposed = idReply.parse(
-      await session.call(
-        request('reserve', {
-          call_key: 'harness/2',
-          tool_id: 'workspace_propose_replace',
-          args,
-        }),
-      ),
-    );
-    const outcome = z
-      .object({
-        status: z.literal('ok'),
-        result: z.object({
-          kind: z.literal('document_approval'),
-          approval: DocumentApprovalReceiptSchema,
-        }),
-      })
-      .parse(
-        await session.call(
-          request('invoke', {
-            invocation_id: proposed.invocation_id,
-            tool_id: 'workspace_propose_replace',
-            args,
-          }),
-        ),
-      );
-    const receipt = outcome.result.approval;
-    const checkpoint = checkpointReply.parse(
-      await session.call(
-        request('snapshot', {
-          context: {
-            version: 2,
-            message_refs: [context.userMessageId],
-            tool_refs: [read.invocation_id, proposed.invocation_id],
-            next_call_no: 3,
-            usage: { iterations: 2, tokens: null },
-            waiting: { invocation_id: proposed.invocation_id, approval_id: receipt.approval_id },
-          },
-        }),
-      ),
-    );
-    await session.call(
-      request('suspend', {
-        checkpoint_ref: checkpoint.checkpoint_ref,
-        invocation_id: proposed.invocation_id,
-        approval_id: receipt.approval_id,
-      }),
-    );
-    return { actor, root, summary, context, session, receipt, checkpoint };
   }
   async function revokeWorkspace(
     fixture: { actor: SeededSession; root: string; summary: WorkspaceSummary },
@@ -680,7 +746,7 @@ maybe('harness durable authority against PostgreSQL', () => {
       async () => true,
       new AbortController().signal,
     );
-    expect(forged.start.messages[0]?.content).toBe(first.context.inputText);
+    expect(startMessages(forged.start)[0]?.content).toBe(first.context.inputText);
     expect(forged.start.tools.map((tool) => tool.name)).not.toContain('arbitrary_effect');
     expect(forged.start.budget.max_tokens).toBe(8000);
     await expect(
@@ -729,12 +795,14 @@ maybe('harness durable authority against PostgreSQL', () => {
   it('freezes visible message references when a new Run is accepted, before execution or later backdated messages', async () => {
     const first = await fresh('accepted first answer');
     await acceptModelAnswer(first, 'accepted first answer');
-    await first.frame(
-      request('finish', {
-        outcome: 'done',
-        usage: { iterations: 1, tokens: null },
-      }),
-    );
+    expect(
+      await first.frame(
+        request('finish_goal', {
+          goal_result: doneGoal('accepted first answer'),
+          usage: { iterations: 1, tokens: null },
+        }),
+      ),
+    ).toEqual({ accepted: true });
     const second = await startConversationRun(
       deps,
       first.actor.userId,
@@ -760,30 +828,47 @@ maybe('harness durable authority against PostgreSQL', () => {
       async () => true,
       new AbortController().signal,
     );
-    expect(session.start.messages.map(({ role, content }) => ({ role, content }))).toEqual([
+    expect(startMessages(session.start).map(({ role, content }) => ({ role, content }))).toEqual([
       { role: 'user', content: first.context.inputText },
       { role: 'assistant', content: 'accepted first answer' },
       { role: 'user', content: second.context.inputText },
     ]);
-    const snapshot: HarnessSnapshot = {
-      version: 2,
-      message_refs: session.start.messages.map((message) => message.message_id),
-      tool_refs: [],
-      next_call_no: 1,
-      usage: { iterations: 0, tokens: 0 },
-      waiting: null,
-    };
+    const snapshot = makeV4Snapshot(session.start);
     await session.call(request('snapshot', { context: snapshot }));
-    for (const refs of [
-      [second.context.userMessageId],
-      [lateId, ...snapshot.message_refs],
-      [...snapshot.message_refs.slice(0, -1).reverse(), second.context.userMessageId],
-      [...snapshot.message_refs, second.context.userMessageId],
+    const baseCtx = snapshot.context;
+    const historyIds = baseCtx.manifest.message_ids;
+    for (const tampered of [
+      {
+        ...snapshot,
+        original_manifest: { message_ids: [] },
+        context: { ...baseCtx, manifest: { message_ids: [] }, messages: [] },
+      },
+      {
+        ...snapshot,
+        original_manifest: { message_ids: [lateId, ...historyIds] },
+        context: {
+          ...baseCtx,
+          manifest: { message_ids: [lateId, ...historyIds] },
+          messages: [
+            { message_id: lateId, role: 'assistant' as const, content: 'late visible content' },
+            ...baseCtx.messages,
+          ],
+        },
+      },
+      {
+        ...snapshot,
+        original_manifest: { message_ids: [...historyIds].reverse() },
+        context: {
+          ...baseCtx,
+          manifest: { message_ids: [...historyIds].reverse() },
+          messages: [...baseCtx.messages].reverse(),
+        },
+      },
     ])
       await expect(
         session.call(
           request('snapshot', {
-            context: { ...snapshot, message_refs: refs },
+            context: tampered,
           }),
         ),
       ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
@@ -804,27 +889,35 @@ maybe('harness durable authority against PostgreSQL', () => {
       null,
     );
     if (!later.context) throw new Error('later context missing');
-    await rejectApproval({ pool: database.pool }, fixture.actor.userId, fixture.approvalId, {
+    await confirmDocumentApproval(deps, fixture.actor.userId, fixture.approvalId, {
+      presentation_hash: fixture.receipt.presentation_hash,
+      seen_content: fixture.receipt.preview.body,
       idempotency_key: randomUUID(),
     });
     const resumed = await resume(fixture);
-    if (!resumed.context) throw new Error('resumed legacy context missing');
+    if (!resumed.context) throw new Error('resumed context missing');
     const session = await createHarnessSession(
       deps,
       resumed.context,
       async () => true,
       new AbortController().signal,
     );
-    expect(session.start.messages).toEqual([
+    expect(startMessages(session.start)).toEqual([
       {
         message_id: fixture.context.userMessageId,
         role: 'user',
         content: fixture.context.inputText,
       },
     ]);
-    expect(session.start.snapshot?.message_refs).toEqual([fixture.context.userMessageId]);
-    expect(session.start.approval).toMatchObject({ kind: 'task', status: 'rejected' });
+    expect(session.start.snapshot?.original_manifest.message_ids).toEqual([]);
+    expect(session.start.approval).toMatchObject({
+      kind: 'document',
+      approval_id: fixture.approvalId,
+      status: 'approved',
+      apply_invocation_id: null,
+    });
     expect(session.start.observations.map((observation) => observation.invocation_id)).toEqual([
+      fixture.readInvocationId,
       fixture.invocationId,
     ]);
   });
@@ -837,18 +930,105 @@ maybe('harness durable authority against PostgreSQL', () => {
     await expect(
       fixture.frame(request('finish', { outcome: 'done', usage: { iterations: 1, tokens: null } })),
     ).rejects.toBeInstanceOf(ApplicationError);
-    const pending = await fresh();
-    await invoke(pending, 'propose_task', {
-      raw_time_text: pending.context.inputText,
-      timezone_hint: 'Asia/Shanghai',
-      note: '喝水',
-      occurrence: 'once',
-    });
-    await expect(
-      pending.frame(request('finish', { outcome: 'done', usage: { iterations: 1, tokens: null } })),
-    ).rejects.toMatchObject({
-      errorCode: 'STATE_CONFLICT',
-      message: 'Run has unresolved approval',
+    await acceptModelAnswer(fixture, 'answer');
+    expect(
+      await fixture.frame(
+        request('finish_goal', {
+          goal_result: doneGoal('answer'),
+          usage: { iterations: 1, tokens: null },
+        }),
+      ),
+    ).toMatchObject({ accepted: false, code: 'INVALID_GOAL_RESULT' });
+    const pendingRoot = await mkdtemp(join(tmpdir(), 'along-pending-doc-'));
+    createdDirs.push(pendingRoot);
+    await writeFile(join(pendingRoot, 'brief.txt'), 'Original brief.\n');
+    const pendingActor = await seedSession(database.pool, {});
+    await configureTestModel(database.pool, pendingActor.userId, 'authority-test-model');
+    await configureWorkspaceRegistry([
+      {
+        workspace_id: 'pending-doc',
+        label: 'Pending Doc',
+        owner_id: pendingActor.userId,
+        root: pendingRoot,
+        readable_paths: ['brief.txt'],
+        writable_paths: ['brief.txt'],
+      },
+    ]);
+    const pendingStarted = await startConversationRun(
+      deps,
+      pendingActor.userId,
+      randomUUID(),
+      {
+        conversation_id: await createFixtureConversation(database.pool, pendingActor.userId),
+        execution: 'harness',
+        workspace_ids: ['pending-doc'],
+        raw_text: 'Replace Original with Updated.',
+        idempotency_key: randomUUID(),
+      },
+      null,
+    );
+    if (!pendingStarted.context?.userMessageId) throw new Error('pending context missing');
+    const pendingContext = {
+      ...pendingStarted.context,
+      userMessageId: pendingStarted.context.userMessageId,
+    };
+    const pendingSession = await createHarnessSession(
+      deps,
+      pendingContext,
+      async () => true,
+      new AbortController().signal,
+    );
+    const pendingFixture: Fixture = {
+      actor: pendingActor,
+      started: pendingStarted,
+      context: pendingContext,
+      events: [],
+      session: pendingSession,
+      frame: (op) => pendingSession.call(op),
+    };
+    const pendingReadArgs = { workspace_id: 'pending-doc', path: 'brief.txt' };
+    const pendingRead = idReply.parse(
+      await pendingFixture.frame(
+        request('reserve', {
+          call_key: 'harness/1',
+          tool_id: 'workspace_read',
+          args: pendingReadArgs,
+        }),
+      ),
+    );
+    await executeReadOnlyInvocation(
+      database.pool,
+      { ...pendingContext, workspaceGrant: pendingContext.workspaceGrants![0]! },
+      { invocationId: pendingRead.invocation_id, toolId: 'workspace_read', args: pendingReadArgs },
+      async () => ({
+        status: 'ok',
+        result: await readWorkspaceFile(
+          pendingActor.userId,
+          pendingContext.workspaceGrants![0]!,
+          'brief.txt',
+        ),
+      }),
+    );
+    await invoke(
+      pendingFixture,
+      'workspace_propose_replace',
+      {
+        read_invocation_id: pendingRead.invocation_id,
+        change: { kind: 'literal', old_text: 'Original', new_text: 'Updated' },
+      },
+      'harness/2',
+    );
+    await acceptModelAnswer(pendingFixture, 'answer');
+    expect(
+      await pendingFixture.frame(
+        request('finish_goal', {
+          goal_result: doneGoal('answer'),
+          usage: { iterations: 1, tokens: null },
+        }),
+      ),
+    ).toMatchObject({
+      accepted: false,
+      code: 'INVALID_GOAL_RESULT',
     });
     const clean = await fresh('accepted visible delta');
     await acceptModelAnswer(clean, 'accepted visible delta');
@@ -859,7 +1039,12 @@ maybe('harness durable authority against PostgreSQL', () => {
       WHEN (NEW.owner_id='${clean.actor.userId}'::uuid AND NEW.kind='thread.completed') EXECUTE FUNCTION ${name}()`);
     try {
       await expect(
-        clean.frame(request('finish', { outcome: 'done', usage: { iterations: 1, tokens: null } })),
+        clean.frame(
+          request('finish_goal', {
+            goal_result: doneGoal('accepted visible delta'),
+            usage: { iterations: 1, tokens: null },
+          }),
+        ),
       ).rejects.toBeDefined();
       const state = await database.pool.query(
         `SELECT r.status,a.status AS attempt_status,
@@ -874,9 +1059,14 @@ maybe('harness durable authority against PostgreSQL', () => {
     } finally {
       await database.pool.query(`DROP TRIGGER ${name} ON run_checkpoints; DROP FUNCTION ${name}()`);
     }
-    await clean.frame(
-      request('finish', { outcome: 'done', usage: { iterations: 1, tokens: null } }),
-    );
+    expect(
+      await clean.frame(
+        request('finish_goal', {
+          goal_result: doneGoal('accepted visible delta'),
+          usage: { iterations: 1, tokens: null },
+        }),
+      ),
+    ).toEqual({ accepted: true });
     expect(
       (
         await database.pool.query(
@@ -890,21 +1080,26 @@ maybe('harness durable authority against PostgreSQL', () => {
   it('validates actual snapshot references/counters/monotone usage and filters internal snapshots from both event consumers', async () => {
     const fixture = await fresh('read result accepted');
     const invocation = await invoke(fixture);
-    const snapshot: HarnessSnapshot = {
-      version: 2,
-      message_refs: [fixture.context.userMessageId],
+    const unit = await readUnit(fixture.session, invocation.invocationId);
+    const snapshot = makeV4Snapshot(fixture.session.start, {
       tool_refs: [invocation.invocationId],
       next_call_no: 2,
-      usage: { iterations: 2, tokens: 10 },
+      usage: { iterations: 0, tokens: null },
       waiting: null,
-    };
+      native_state: {
+        protected_messages: [],
+        history_index: 0,
+        units: [unit],
+        hard_denied: '',
+        closing_goal: false,
+        pending_model: null,
+      },
+    });
     await fixture.frame(request('snapshot', { context: snapshot }));
     for (const bad of [
-      { ...snapshot, message_refs: [randomUUID()] },
       { ...snapshot, tool_refs: [randomUUID()] },
       { ...snapshot, next_call_no: 1 },
       { ...snapshot, usage: { iterations: 1, tokens: 10 } },
-      { ...snapshot, usage: { iterations: 2, tokens: 9 } },
       {
         ...snapshot,
         waiting: { invocation_id: invocation.invocationId, approval_id: randomUUID() },
@@ -936,97 +1131,42 @@ maybe('harness durable authority against PostgreSQL', () => {
     expect(stored.rows[0]?.n).toBe(1);
   });
 
-  it('reads a historical task-only snapshot1 as snapshot2 without rewriting history or exposing it as an event', async () => {
-    const fixture = await fresh();
-    const invoked = await invoke(fixture, 'propose_task', {
-      raw_time_text: fixture.context.inputText,
-      timezone_hint: 'Asia/Shanghai',
-      note: '喝水',
-      occurrence: 'once',
-    });
-    const approvalId = proposalReply.parse(invoked.outcome).result.approval.approvalId;
-    // Persisted v1 history is a read-only compatibility input, never a v2 wire writer.
-    const legacy = {
-      version: 1,
-      message_refs: [fixture.context.userMessageId],
-      tool_refs: [invoked.invocationId],
-      next_call_no: 2,
-      usage: { iterations: 1, tokens: null },
-      waiting: { invocation_id: invoked.invocationId, approval_id: approvalId },
-    };
-    const checkpointId = randomUUID();
-    await database.pool.query(
-      `INSERT INTO run_checkpoints(id,owner_id,attempt_id,seq,kind,payload,stream_protocol_version)
-      SELECT $1,$2,$3,COALESCE(max(seq),0)::int+1,'harness_snapshot',$4::jsonb,'harness/v1'
-      FROM run_checkpoints WHERE attempt_id=$3`,
-      [checkpointId, fixture.actor.userId, fixture.context.attemptId, JSON.stringify(legacy)],
-    );
+  it('rejects historical snapshot v1 with 409 STATE_CONFLICT without rewriting history or exposing it as an event', async () => {
+    const fixture = await legacyWaiting(undefined, DELEGATION_TOOL_IDS, true);
     const client = await database.pool.connect();
     try {
       await client.query('BEGIN');
       const locked = await lockRun(client, fixture.context);
-      expect(await readSnapshot(client, locked.run, checkpointId)).toEqual({
-        ...legacy,
-        version: 2,
+      await expect(readSnapshot(client, locked.run, fixture.checkpointId)).rejects.toMatchObject({
+        errorCode: 'STATE_CONFLICT',
+        status: 409,
       });
       await client.query('COMMIT');
     } finally {
       await client.query('ROLLBACK');
       client.release();
     }
-    await fixture.frame(
-      request('suspend', {
-        checkpoint_ref: checkpointId,
-        invocation_id: invoked.invocationId,
-        approval_id: approvalId,
-      }),
-    );
     expect(await listRunEvents(database.pool, fixture.actor.userId, fixture.context.runId)).toEqual(
-      fixture.events,
+      [],
     );
-    expect(
-      await listConversationEvents(database.pool, {
-        ownerId: fixture.actor.userId,
-        conversationId: fixture.context.conversationId,
-        afterSeq: null,
-        limit: 100,
-      }),
-    ).toEqual(fixture.events);
-    await rejectApproval({ pool: database.pool }, fixture.actor.userId, approvalId, {
+    await rejectApproval({ pool: database.pool }, fixture.actor.userId, fixture.approvalId, {
       idempotency_key: randomUUID(),
     });
-    const resumed = await resumeConversationRun(
+    const view = await getRunView(
       deps,
       fixture.actor.userId,
       fixture.context.conversationId,
       fixture.context.runId,
-      randomUUID(),
-      { checkpoint_id: checkpointId, idempotency_key: randomUUID() },
     );
-    if (!resumed.context) throw new Error('historical task resume context missing');
-    const session = await createHarnessSession(
-      deps,
-      resumed.context,
-      async () => true,
-      new AbortController().signal,
-    );
-    expect(session.start.protocol).toBe(HARNESS_R3_PROTOCOL_VERSION);
-    expect(session.start.snapshot).toEqual({ ...legacy, version: 2 });
-    expect(session.start.approval).toEqual({
-      kind: 'task',
-      approval_id: approvalId,
-      status: 'rejected',
-      task_id: null,
-      successor_id: null,
+    expect(view).toMatchObject({
+      status: 'suspended_approval',
+      can_resume: false,
+      waiting: { checkpoint_id: fixture.checkpointId },
     });
-    expect(
-      (
-        await database.pool.query(
-          'SELECT payload,stream_protocol_version FROM run_checkpoints WHERE id=$1',
-          [checkpointId],
-        )
-      ).rows,
-    ).toEqual([{ payload: legacy, stream_protocol_version: 'harness/v1' }]);
+    await expect(resume(fixture)).rejects.toMatchObject({
+      errorCode: 'STATE_CONFLICT',
+      status: 409,
+    });
   });
 
   it('persists suspension without completed, pending resume rejects, GET and same inbound key do not execute or allocate attempts', async () => {
@@ -1045,12 +1185,10 @@ maybe('harness durable authority against PostgreSQL', () => {
         checkpoint_id: fixture.checkpointId,
         invocation_id: fixture.invocationId,
         approval_id: fixture.approvalId,
+        approval_kind: 'document',
       },
     });
-    expect(fixture.events.map((event) => event.type)).toEqual([
-      'card.proposed',
-      'approval_required',
-    ]);
+    expect(fixture.events.map((event) => event.type)).toEqual(['approval_required']);
     const inbound = (
       await database.pool.query<{ idempotency_key: string }>(
         'SELECT idempotency_key FROM conversation_idempotency WHERE run_id=$1',
@@ -1064,8 +1202,8 @@ maybe('harness durable authority against PostgreSQL', () => {
       {
         conversation_id: fixture.context.conversationId,
         execution: 'harness',
+        workspace_ids: [fixture.summary.workspace_id],
         raw_text: fixture.context.inputText,
-        confirmed_timezone: 'Asia/Shanghai',
         idempotency_key: inbound.idempotency_key,
       },
       null,
@@ -1099,7 +1237,9 @@ maybe('harness durable authority against PostgreSQL', () => {
   for (const action of ['clear', 'delete'] as const) {
     it(`${action} revokes resume eligibility without changing historical model selection`, async () => {
       const fixture = await waiting();
-      await rejectApproval({ pool: database.pool }, fixture.actor.userId, fixture.approvalId, {
+      await confirmDocumentApproval(deps, fixture.actor.userId, fixture.approvalId, {
+        presentation_hash: fixture.receipt.presentation_hash,
+        seen_content: fixture.receipt.preview.body,
         idempotency_key: randomUUID(),
       });
       const binding = (
@@ -1165,156 +1305,115 @@ maybe('harness durable authority against PostgreSQL', () => {
     });
   }
 
-  for (const status of ['consumed', 'rejected', 'expired', 'superseded'] as const) {
-    it(`${status} resumes once with original decision truth, retaining Run/invocation and rejecting old attempt`, async () => {
-      const fixture = await waiting();
-      let taskId: string | null = null;
-      if (status === 'consumed') {
-        const detail = await getApprovalDetail(
-          { pool: database.pool },
-          fixture.actor.userId,
-          fixture.approvalId,
-        );
-        const consumed = await confirmApproval(
-          { pool: database.pool },
-          fixture.actor.userId,
-          fixture.approvalId,
-          {
-            presentation_hash: detail.detail.presentation_hash,
-            seen_content: detail.detail.echo_text,
-            idempotency_key: randomUUID(),
-          },
-        );
-        taskId = consumed.task_id;
-      } else if (status === 'rejected') {
-        await rejectApproval({ pool: database.pool }, fixture.actor.userId, fixture.approvalId, {
-          idempotency_key: randomUUID(),
-        });
-      } else if (status === 'expired') {
-        await database.pool.query(
-          "UPDATE approvals SET expires_at=now()-interval '1 second' WHERE id=$1",
-          [fixture.approvalId],
-        );
-      } else {
-        await reviseApproval(
-          { pool: database.pool, timeContext },
-          fixture.actor.userId,
-          fixture.approvalId,
-          {
-            raw_text: '2027-11-03 10:20 提醒我喝水',
-            confirmed_timezone: 'Asia/Shanghai',
-            idempotency_key: randomUUID(),
-          },
-        );
-      }
-      const view = await getRunView(
-        deps,
-        fixture.actor.userId,
-        fixture.context.conversationId,
-        fixture.context.runId,
-      );
-      expect(view.can_resume).toBe(true);
-      const key = randomUUID();
-      const resumed = await resume(fixture, key);
-      if (!resumed.context?.userMessageId) throw new Error('resume user context missing');
-      const resumedContext = { ...resumed.context, userMessageId: resumed.context.userMessageId };
-      const resumedEvents: ThreadEvent[] = [];
-      const session = await createHarnessSession(
-        deps,
-        resumed.context,
-        async (event) => {
-          resumedEvents.push(event);
-          return true;
-        },
-        new AbortController().signal,
-      );
-      expect(session.start.approval).toMatchObject({
-        kind: 'task',
-        approval_id: fixture.approvalId,
-        status,
-        task_id: taskId,
-      });
-      expect(session.start.observations[0]).toMatchObject({
-        view: 'full',
-        invocation_id: fixture.invocationId,
-        tool_id: 'propose_task',
-        result: {
-          status: 'ok',
-          result: { kind: 'approval', approval: { approvalId: fixture.approvalId } },
-        },
-      });
-      expect(session.start.snapshot?.next_call_no).toBe(2);
-      await expect(resume(fixture, key)).rejects.toMatchObject({
-        errorCode: 'STATE_CONFLICT',
-        details: { status: 'running' },
-      });
-      await expect(resume(fixture, randomUUID())).rejects.toBeInstanceOf(ApplicationError);
-      await expect(
-        createHarnessSession(deps, fixture.context, async () => true, new AbortController().signal),
-      ).rejects.toBeInstanceOf(ApplicationError);
-      await expect(
-        session.call(
-          request('invoke', {
-            invocation_id: fixture.invocationId,
-            tool_id: 'propose_task',
-            args: {},
-          }),
-        ),
-      ).rejects.toBeInstanceOf(ApplicationError);
-      if (status !== 'consumed')
-        await expect(
-          session.call(
-            request('reserve', {
-              call_key: 'harness/2',
-              tool_id: 'propose_task',
-              args: {},
-            }),
-          ),
-        ).rejects.toBeInstanceOf(ApplicationError);
-      if (status === 'consumed') {
-        await acceptModelAnswer(
-          { session, context: resumedContext, frame: (frame) => session.call(frame) },
-          'answer',
-        );
-        await session.call(
-          request('finish', { outcome: 'done', usage: { iterations: 2, tokens: null } }),
-        );
-      } else {
-        await session.call(
-          request('finish', {
-            outcome: 'failed',
-            usage: { iterations: 1, tokens: null },
-            error: { code: `APPROVAL_${status}`, message: 'Original approval refused execution' },
-          }),
-        );
-      }
-      const replay = await resume(fixture, key);
-      expect(replay.context).toBeNull();
-      expect(replay.replay).toEqual(resumedEvents);
-      expect(
-        (
-          await database.pool.query('SELECT count(*)::int n FROM run_attempts WHERE run_id=$1', [
-            fixture.context.runId,
-          ])
-        ).rows[0]?.n,
-      ).toBe(2);
-      expect(
-        (
-          await database.pool.query(
-            'SELECT count(*)::int n FROM tool_invocations WHERE run_id=$1',
-            [fixture.context.runId],
-          )
-        ).rows[0]?.n,
-      ).toBe(1);
-      expect(
-        (
-          await database.pool.query('SELECT count(*)::int n FROM tasks WHERE owner_id=$1', [
-            fixture.actor.userId,
-          ])
-        ).rows[0]?.n,
-      ).toBe(status === 'consumed' ? 1 : 0);
+  it('approved document resumes once with original decision truth, retaining Run/invocation and rejecting old attempt; rejected cancels atomically', async () => {
+    const approved = await waiting();
+    await confirmDocumentApproval(deps, approved.actor.userId, approved.approvalId, {
+      presentation_hash: approved.receipt.presentation_hash,
+      seen_content: approved.receipt.preview.body,
+      idempotency_key: randomUUID(),
     });
-  }
+    const view = await getRunView(
+      deps,
+      approved.actor.userId,
+      approved.context.conversationId,
+      approved.context.runId,
+    );
+    expect(view.can_resume).toBe(true);
+    const key = randomUUID();
+    const resumed = await resume(approved, key);
+    if (!resumed.context?.userMessageId) throw new Error('resume user context missing');
+    const resumedContext = { ...resumed.context, userMessageId: resumed.context.userMessageId };
+    const resumedEvents: ThreadEvent[] = [];
+    const session = await createHarnessSession(
+      deps,
+      resumed.context,
+      async (event) => {
+        resumedEvents.push(event);
+        return true;
+      },
+      new AbortController().signal,
+    );
+    expect(session.start.approval).toMatchObject({
+      kind: 'document',
+      approval_id: approved.approvalId,
+      status: 'approved',
+      apply_invocation_id: null,
+    });
+    expect(session.start.observations.map((o) => o.invocation_id)).toEqual([
+      approved.readInvocationId,
+      approved.invocationId,
+    ]);
+    expect(session.start.snapshot?.next_call_no).toBe(3);
+    await expect(resume(approved, key)).rejects.toMatchObject({
+      errorCode: 'STATE_CONFLICT',
+      details: { status: 'running' },
+    });
+    await expect(resume(approved, randomUUID())).rejects.toBeInstanceOf(ApplicationError);
+    await expect(
+      createHarnessSession(deps, approved.context, async () => true, new AbortController().signal),
+    ).rejects.toBeInstanceOf(ApplicationError);
+    await expect(
+      session.call(
+        request('invoke', {
+          invocation_id: approved.invocationId,
+          tool_id: 'workspace_propose_replace',
+          args: {},
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ApplicationError);
+    await acceptModelAnswer(
+      { session, context: resumedContext, frame: (frame) => session.call(frame) },
+      'answer',
+    );
+    expect(
+      await session.call(
+        request('finish_goal', {
+          goal_result: doneGoal('answer'),
+          usage: { iterations: 1, tokens: null },
+        }),
+      ),
+    ).toEqual({ accepted: true });
+    const replay = await resume(approved, key);
+    expect(replay.context).toBeNull();
+    expect(replay.replay).toEqual(resumedEvents);
+    expect(
+      (
+        await database.pool.query('SELECT count(*)::int n FROM run_attempts WHERE run_id=$1', [
+          approved.context.runId,
+        ])
+      ).rows[0]?.n,
+    ).toBe(2);
+    expect(
+      (
+        await database.pool.query('SELECT count(*)::int n FROM tool_invocations WHERE run_id=$1', [
+          approved.context.runId,
+        ])
+      ).rows[0]?.n,
+    ).toBe(2);
+
+    const rejected = await waiting();
+    await rejectDocumentApproval(deps, rejected.actor.userId, rejected.approvalId, {
+      idempotency_key: randomUUID(),
+    });
+    const rejectedView = await getRunView(
+      deps,
+      rejected.actor.userId,
+      rejected.context.conversationId,
+      rejected.context.runId,
+    );
+    expect(rejectedView).toMatchObject({ status: 'cancelled', attempt_no: 1, can_resume: false });
+    await expect(resume(rejected)).rejects.toMatchObject({
+      errorCode: 'STATE_CONFLICT',
+      status: 409,
+    });
+    expect(
+      (
+        await database.pool.query('SELECT count(*)::int n FROM run_attempts WHERE run_id=$1', [
+          rejected.context.runId,
+        ])
+      ).rows[0]?.n,
+    ).toBe(1);
+  });
 
   for (const kind of ['failed', 'unknown'] as const) {
     it(`accepted ${kind} tool state cannot become a done Run or be retried in a new slot`, async () => {
@@ -1359,6 +1458,15 @@ maybe('harness durable authority against PostgreSQL', () => {
           request('reserve', { call_key: 'harness/2', tool_id: 'list_tasks', args: {} }),
         ),
       ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+      await acceptModelAnswer(fixture, 'answer');
+      expect(
+        await fixture.frame(
+          request('finish_goal', {
+            goal_result: doneGoal('answer'),
+            usage: { iterations: 1, tokens: null },
+          }),
+        ),
+      ).toMatchObject({ accepted: false, code: 'INVALID_GOAL_RESULT' });
       expect(
         (
           await database.pool.query('SELECT status FROM agent_runs WHERE id=$1', [
@@ -1378,16 +1486,72 @@ maybe('harness durable authority against PostgreSQL', () => {
   }
 
   it('tool commits before cancel through a real audit barrier; its approval survives while late native action is rejected', async () => {
-    const fixture = await fresh();
+    const root = await mkdtemp(join(tmpdir(), 'along-audit-barrier-'));
+    createdDirs.push(root);
+    await writeFile(join(root, 'brief.txt'), 'Original brief.\n');
+    const actor = await seedSession(database.pool, {});
+    await configureTestModel(database.pool, actor.userId, 'authority-test-model');
+    await configureWorkspaceRegistry([
+      {
+        workspace_id: 'barrier-doc',
+        label: 'Barrier Doc',
+        owner_id: actor.userId,
+        root,
+        readable_paths: ['brief.txt'],
+        writable_paths: ['brief.txt'],
+      },
+    ]);
+    const started = await startConversationRun(
+      deps,
+      actor.userId,
+      randomUUID(),
+      {
+        conversation_id: await createFixtureConversation(database.pool, actor.userId),
+        execution: 'harness',
+        workspace_ids: ['barrier-doc'],
+        raw_text: 'Replace Original with Updated.',
+        idempotency_key: randomUUID(),
+      },
+      null,
+    );
+    if (!started.context?.userMessageId) throw new Error('barrier context missing');
+    const context = { ...started.context, userMessageId: started.context.userMessageId };
+    const session = await createHarnessSession(
+      deps,
+      context,
+      async () => true,
+      new AbortController().signal,
+    );
+    const fixture: Fixture = {
+      actor,
+      started,
+      context,
+      events: [],
+      session,
+      frame: (op) => session.call(op),
+    };
+    const readArgs = { workspace_id: 'barrier-doc', path: 'brief.txt' };
+    const read = idReply.parse(
+      await fixture.frame(
+        request('reserve', { call_key: 'harness/1', tool_id: 'workspace_read', args: readArgs }),
+      ),
+    );
+    await executeReadOnlyInvocation(
+      database.pool,
+      { ...context, workspaceGrant: context.workspaceGrants![0]! },
+      { invocationId: read.invocation_id, toolId: 'workspace_read', args: readArgs },
+      async () => ({
+        status: 'ok',
+        result: await readWorkspaceFile(actor.userId, context.workspaceGrants![0]!, 'brief.txt'),
+      }),
+    );
     const args = {
-      raw_time_text: fixture.context.inputText,
-      timezone_hint: 'Asia/Shanghai',
-      note: '喝水',
-      occurrence: 'once',
+      read_invocation_id: read.invocation_id,
+      change: { kind: 'literal', old_text: 'Original', new_text: 'Updated' },
     };
     const reserved = idReply.parse(
       await fixture.frame(
-        request('reserve', { call_key: 'harness/1', tool_id: 'propose_task', args }),
+        request('reserve', { call_key: 'harness/2', tool_id: 'workspace_propose_replace', args }),
       ),
     );
     const blocker = await database.pool.connect();
@@ -1410,7 +1574,11 @@ maybe('harness durable authority against PostgreSQL', () => {
     });
     try {
       const invoking = fixture.frame(
-        request('invoke', { invocation_id: reserved.invocation_id, tool_id: 'propose_task', args }),
+        request('invoke', {
+          invocation_id: reserved.invocation_id,
+          tool_id: 'workspace_propose_replace',
+          args,
+        }),
       );
       const rejected = invoking.then(
         () => null,
@@ -1438,7 +1606,7 @@ maybe('harness durable authority against PostgreSQL', () => {
       expect(await rejected).toBeInstanceOf(ApplicationError);
       const facts = await database.pool.query(
         `SELECT i.state,i.outcome_kind,a.state AS approval_state
-        FROM tool_invocations i JOIN approvals a ON a.id=i.approval_id WHERE i.invocation_id=$1`,
+        FROM tool_invocations i JOIN document_approvals a ON a.id=i.document_approval_id WHERE i.invocation_id=$1`,
         [reserved.invocation_id],
       );
       expect(facts.rows).toEqual([
@@ -1460,7 +1628,9 @@ maybe('harness durable authority against PostgreSQL', () => {
 
   it('cancel relocates to the latest attempt when resume wins the old-attempt lock', async () => {
     const fixture = await waiting();
-    await rejectApproval({ pool: database.pool }, fixture.actor.userId, fixture.approvalId, {
+    await confirmDocumentApproval(deps, fixture.actor.userId, fixture.approvalId, {
+      presentation_hash: fixture.receipt.presentation_hash,
+      seen_content: fixture.receipt.preview.body,
       idempotency_key: randomUUID(),
     });
     const blocker = await database.pool.connect();
@@ -1546,9 +1716,17 @@ maybe('harness durable authority against PostgreSQL', () => {
     let terminals: Promise<PromiseSettledResult<unknown>[]> | undefined;
     try {
       terminals = Promise.allSettled([
-        first.frame(request('finish', { outcome: 'done', usage: { iterations: 1, tokens: null } })),
+        first.frame(
+          request('finish_goal', {
+            goal_result: doneGoal('first assistant'),
+            usage: { iterations: 1, tokens: null },
+          }),
+        ),
         secondSession.call(
-          request('finish', { outcome: 'done', usage: { iterations: 1, tokens: null } }),
+          request('finish_goal', {
+            goal_result: doneGoal('second assistant'),
+            usage: { iterations: 1, tokens: null },
+          }),
         ),
       ]);
       await blocked(database.pool, pid, 2);
@@ -1744,23 +1922,16 @@ maybe('harness durable authority against PostgreSQL', () => {
       await blocked(database.pool, pid);
       const reserve = reserveSession.operations.reserveTool({
         call_key: 'harness/1',
-        tool_id: 'propose_task',
+        tool_id: 'list_tasks',
         args: {},
       });
       const finishing = finishSession.operations.finish({
-        outcome: 'done',
+        outcome: 'failed',
         usage: { iterations: 0, tokens: null },
       });
       const snapshotting = fixture.frame(
         request('snapshot', {
-          context: {
-            version: 2,
-            message_refs: [fixture.context.userMessageId],
-            tool_refs: [],
-            next_call_no: 1,
-            usage: { iterations: 0, tokens: null },
-            waiting: null,
-          },
+          context: makeV4Snapshot(fixture.session.start),
         }),
       );
       const actions = Promise.allSettled([reserve, finishing, snapshotting]);
@@ -1784,20 +1955,13 @@ maybe('harness durable authority against PostgreSQL', () => {
       await expect(
         fixture.frame(
           request('snapshot', {
-            context: {
-              version: 2,
-              message_refs: [fixture.context.userMessageId],
-              tool_refs: [],
-              next_call_no: 1,
-              usage: { iterations: 0, tokens: null },
-              waiting: null,
-            },
+            context: makeV4Snapshot(fixture.session.start),
           }),
         ),
       ).rejects.toBeInstanceOf(ApplicationError);
       await expect(
         fixture.frame(
-          request('finish', { outcome: 'done', usage: { iterations: 0, tokens: null } }),
+          request('finish', { outcome: 'failed', usage: { iterations: 0, tokens: null } }),
         ),
       ).rejects.toBeInstanceOf(ApplicationError);
       expect(
@@ -1929,7 +2093,9 @@ maybe('harness durable authority against PostgreSQL', () => {
 
   it('two concurrent resume keys behind a real lock allocate only one attempt for the waiting point', async () => {
     const fixture = await waiting();
-    await rejectApproval({ pool: database.pool }, fixture.actor.userId, fixture.approvalId, {
+    await confirmDocumentApproval(deps, fixture.actor.userId, fixture.approvalId, {
+      presentation_hash: fixture.receipt.presentation_hash,
+      seen_content: fixture.receipt.preview.body,
       idempotency_key: randomUUID(),
     });
     const client = await database.pool.connect();
@@ -1979,7 +2145,7 @@ maybe('harness durable authority against PostgreSQL', () => {
         });
         expect(
           await getRunView(deps, f.actor.userId, f.context.conversationId, f.context.runId),
-        ).toMatchObject({ can_resume: true, workspace: f.summary });
+        ).toMatchObject({ can_resume: true, workspaces: [f.summary] });
         await revokeWorkspace(f, mode);
         const view = await getRunView(
           deps,
@@ -1989,7 +2155,7 @@ maybe('harness durable authority against PostgreSQL', () => {
         );
         expect(view).toMatchObject({
           status: 'suspended_approval',
-          workspace: f.summary,
+          workspaces: [f.summary],
           can_resume: false,
           waiting: { approval_id: f.receipt.approval_id, approval_kind: 'document' },
         });
@@ -2064,10 +2230,10 @@ maybe('harness durable authority against PostgreSQL', () => {
           );
         expect(await cancel()).toMatchObject({
           status: 'cancelled',
-          workspace: f.summary,
+          workspaces: [f.summary],
           waiting: null,
         });
-        expect(await cancel()).toMatchObject({ status: 'cancelled', workspace: f.summary });
+        expect(await cancel()).toMatchObject({ status: 'cancelled', workspaces: [f.summary] });
         expect(
           (
             await database.pool.query(
@@ -2151,55 +2317,6 @@ maybe('harness durable authority against PostgreSQL', () => {
       }
     });
   }
-  it('keeps legacy workspace Runs without a frozen summary readable and cancellable without substituting current metadata', async () => {
-    const f = await workspaceWaiting();
-    const runId = randomUUID();
-    const attemptId = randomUUID();
-    try {
-      await database.pool.query(
-        `WITH legacy AS (
-          INSERT INTO agent_runs (id,owner_id,conversation_id,agent_revision,mode,status,
-            budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id)
-          SELECT $2,owner_id,conversation_id,agent_revision,mode,'running',
-            budget_max_iterations,budget_max_tokens,execution,tools_allowlist - 'remember_memory' - 'recall_memories',
-            frozen_context-'workspaceSummary'-'execution_profile',input_message_id FROM agent_runs WHERE id=$1
-          RETURNING id,owner_id
-        ) INSERT INTO run_attempts (id,owner_id,run_id,attempt_no,status)
-          SELECT $3,owner_id,id,1,'running' FROM legacy`,
-        [f.context.runId, runId, attemptId],
-      );
-      const { executionProfile: _executionProfile, ...legacyContext } = f.context;
-      void _executionProfile;
-      await expect(
-        createHarnessSession(
-          deps,
-          { ...legacyContext, runId, attemptId },
-          async () => true,
-          new AbortController().signal,
-        ),
-      ).rejects.toMatchObject({
-        errorCode: 'STATE_CONFLICT',
-        message: 'legacy Run model binding unavailable; cannot resume',
-      });
-      await revokeWorkspace(f, 'changed');
-      const view = await getRunView(deps, f.actor.userId, f.context.conversationId, runId);
-      expect(view.status).toBe('running');
-      expect(view.workspace).toBeUndefined();
-      const cancelled = await cancelConversationRun(
-        deps,
-        f.actor.userId,
-        f.context.conversationId,
-        runId,
-        randomUUID(),
-        { idempotency_key: randomUUID() },
-      );
-      expect(cancelled.status).toBe('cancelled');
-      expect(cancelled.workspace).toBeUndefined();
-    } finally {
-      await configureWorkspaceRegistry([]);
-      await rm(f.root, { recursive: true, force: true });
-    }
-  });
   it('binds delegated invocation grants to the complete frozen collection and current registration', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'along-delegated-scope-'));
     const roots = await Promise.all(
@@ -2277,224 +2394,6 @@ maybe('harness durable authority against PostgreSQL', () => {
       } finally {
         client.release();
       }
-    } finally {
-      await configureWorkspaceRegistry([]);
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
-  it('freezes the owner registry grant, exposes only its safe summary, and binds new workspace hashes without changing old requests', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'along-run-workspace-'));
-    const firstRoot = await mkdtemp(join(directory, 'first-'));
-    const secondRoot = await mkdtemp(join(directory, 'second-'));
-    const actor = await seedSession(database.pool, {});
-    await configureTestModel(database.pool, actor.userId, 'authority-test-model');
-    const outsider = await seedSession(database.pool, {});
-    const summary = {
-      workspace_id: 'first',
-      label: 'Managed project',
-      readable_paths: ['brief.txt'],
-      writable_paths: ['brief.txt'],
-    };
-    try {
-      await configureWorkspaceRegistry([
-        { ...summary, owner_id: actor.userId, root: firstRoot },
-        { ...summary, workspace_id: 'second', owner_id: actor.userId, root: secondRoot },
-      ]);
-      const conversationId = await createFixtureConversation(database.pool, actor.userId);
-      for (const invalid of [
-        { execution: 'business', workspace_id: 'first' },
-        { workspace_id: 'first' },
-        { execution: 'harness', workspace_id: 'missing' },
-        { execution: 'harness', workspace_id: 'first', root: firstRoot },
-      ]) {
-        await expect(
-          startConversationRun(
-            deps,
-            actor.userId,
-            randomUUID(),
-            {
-              conversation_id: conversationId,
-              raw_text: 'Read the project.',
-              ...invalid,
-            },
-            null,
-          ),
-        ).rejects.toBeInstanceOf(ApplicationError);
-      }
-      await expectApplicationRejection(
-        startConversationRun(
-          deps,
-          outsider.userId,
-          randomUUID(),
-          {
-            conversation_id: await createFixtureConversation(database.pool, outsider.userId),
-            execution: 'harness',
-            workspace_id: 'first',
-            raw_text: 'Read the project.',
-          },
-          null,
-        ),
-        { status: 403 },
-      );
-      expect(
-        (
-          await database.pool.query('SELECT count(*)::int n FROM agent_runs WHERE owner_id=$1', [
-            actor.userId,
-          ])
-        ).rows[0]?.n,
-      ).toBe(0);
-      const key = randomUUID();
-      const body = {
-        conversation_id: conversationId,
-        execution: 'harness',
-        workspace_id: 'first',
-        raw_text: 'Read the project.',
-        idempotency_key: key,
-      };
-      const started = await startConversationRun(deps, actor.userId, randomUUID(), body, null);
-      const context = started.context!;
-      expect(context.workspaceGrant).toEqual(getWorkspaceGrant(actor.userId, 'first'));
-      expect(context.allowlist).toEqual([...TOOL_IDS, 'remember_memory', 'recall_memories']);
-      const stored = (
-        await database.pool.query(
-          'SELECT frozen_context,tools_allowlist FROM agent_runs WHERE id=$1',
-          [context.runId],
-        )
-      ).rows[0];
-      expect(stored.frozen_context.workspaceGrant).toEqual(context.workspaceGrant);
-      expect(stored.tools_allowlist).toEqual([...TOOL_IDS, 'remember_memory', 'recall_memories']);
-      const session = await createHarnessSession(
-        deps,
-        { ...context, workspaceGrant: getWorkspaceGrant(actor.userId, 'second') },
-        async () => true,
-        new AbortController().signal,
-      );
-      expect(session.start.workspace).toEqual(summary);
-      expect<readonly string[]>(session.start.tools.map((tool) => tool.name)).toEqual([
-        ...TOOL_IDS,
-        'remember_memory',
-        'recall_memories',
-      ]);
-      const view = await getRunView(deps, actor.userId, context.conversationId, context.runId);
-      expect(view.workspace).toEqual(summary);
-      expect(JSON.stringify({ start: session.start, view })).not.toContain(firstRoot);
-      expect(JSON.stringify({ start: session.start, view })).not.toContain('registration_digest');
-      const client = await database.pool.connect();
-      try {
-        await expectApplicationRejection(
-          assertToolRunBinding(client, {
-            ...context,
-            workspaceGrant: getWorkspaceGrant(actor.userId, 'second'),
-          }),
-          { status: 403 },
-        );
-        await expectApplicationRejection(
-          assertToolRunBinding(client, { ...context, workspaceGrant: null }),
-          { status: 403 },
-        );
-      } finally {
-        client.release();
-      }
-      const requestHash = (
-        await database.pool.query(
-          'SELECT request_hash FROM conversation_idempotency WHERE owner_id=$1 AND idempotency_key=$2',
-          [actor.userId, key],
-        )
-      ).rows[0]?.request_hash;
-      expect(requestHash).toBe(
-        createHash('sha256')
-          .update('harness/workspace/v2\0')
-          .update(JSON.stringify([conversationId, body.raw_text, null, 'none', 'first']))
-          .digest('hex'),
-      );
-      await expectApplicationRejection(
-        startConversationRun(
-          deps,
-          actor.userId,
-          randomUUID(),
-          { ...body, workspace_id: 'second' },
-          null,
-        ),
-        { status: 409 },
-      );
-      const legacyKey = randomUUID();
-      const legacyConversationId = await createFixtureConversation(database.pool, actor.userId);
-      const legacy = await startConversationRun(
-        deps,
-        actor.userId,
-        randomUUID(),
-        {
-          conversation_id: legacyConversationId,
-          execution: 'harness',
-          raw_text: 'Original five tools.',
-          idempotency_key: legacyKey,
-        },
-        null,
-      );
-      expect(legacy.context?.allowlist).toEqual([
-        ...HARNESS_BASE_TOOL_IDS,
-        'remember_memory',
-        'recall_memories',
-      ]);
-      expect(
-        (
-          await database.pool.query(
-            'SELECT request_hash FROM conversation_idempotency WHERE owner_id=$1 AND idempotency_key=$2',
-            [actor.userId, legacyKey],
-          )
-        ).rows[0]?.request_hash,
-      ).toBe(
-        createHash('sha256')
-          .update('harness/v1\0')
-          .update(JSON.stringify([legacyConversationId, 'Original five tools.', null, 'none']))
-          .digest('hex'),
-      );
-      await configureWorkspaceRegistry([]);
-      const acceptance = await database.pool.connect();
-      await acceptance.query('BEGIN');
-      try {
-        await expectApplicationRejection(lockToolRunBinding(acceptance, context), {
-          status: 403,
-        });
-        await expect(lockToolEffectAcceptanceBinding(acceptance, context)).resolves.toEqual({
-          canExecute: false,
-        });
-        await expectApplicationRejection(
-          lockToolEffectAcceptanceBinding(acceptance, { ...context, workspaceGrant: null }),
-          { status: 403 },
-        );
-      } finally {
-        await acceptance.query('ROLLBACK');
-        acceptance.release();
-      }
-      await expectApplicationRejection(
-        session.call(
-          request('model', {
-            messages: [{ role: 'user', content: 'Read now.' }],
-            remaining_tokens: 8000,
-            max_output_tokens: 512,
-          }),
-        ),
-        { status: 403 },
-      );
-      expect(
-        (
-          await database.pool.query(
-            'SELECT count(*)::int n FROM tool_invocations WHERE run_id=$1',
-            [context.runId],
-          )
-        ).rows[0]?.n,
-      ).toBe(0);
-      expect<readonly string[]>(
-        (
-          await createHarnessSession(
-            deps,
-            legacy.context!,
-            async () => true,
-            new AbortController().signal,
-          )
-        ).start.tools.map((tool) => tool.name),
-      ).toEqual([...HARNESS_BASE_TOOL_IDS, 'remember_memory', 'recall_memories']);
     } finally {
       await configureWorkspaceRegistry([]);
       await rm(directory, { recursive: true, force: true });
@@ -2625,12 +2524,20 @@ maybe('harness durable authority against PostgreSQL', () => {
     ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
     await expect(
       fixture.session.call(
-        request('finish', { outcome: 'done', usage: { iterations: 3, tokens: 120 } }),
+        request('finish_goal', {
+          goal_result: doneGoal('known step only'),
+          usage: { iterations: 3, tokens: 120 },
+        }),
       ),
     ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
-    await fixture.session.call(
-      request('finish', { outcome: 'done', usage: { iterations: 3, tokens: null } }),
-    );
+    expect(
+      await fixture.session.call(
+        request('finish_goal', {
+          goal_result: doneGoal('known step only'),
+          usage: { iterations: 3, tokens: null },
+        }),
+      ),
+    ).toEqual({ accepted: true });
     expect(fixture.calls()).toBe(3);
     expect(fixture.events.at(-1)?.type).toBe('thread.completed');
   });
@@ -2693,7 +2600,9 @@ maybe('harness durable authority against PostgreSQL', () => {
   for (const binding of ['model', 'adapter_revision'] as const) {
     it(`${binding === 'model' ? 'retains the selected model despite deployment changes' : 'rejects a changed adapter before allocating a resumed attempt'}`, async () => {
       const fixture = await waiting();
-      await rejectApproval({ pool: database.pool }, fixture.actor.userId, fixture.approvalId, {
+      await confirmDocumentApproval(deps, fixture.actor.userId, fixture.approvalId, {
+        presentation_hash: fixture.receipt.presentation_hash,
+        seen_content: fixture.receipt.preview.body,
         idempotency_key: randomUUID(),
       });
       const frozen = await readRunContextPolicy(
@@ -2756,7 +2665,7 @@ maybe('harness durable authority against PostgreSQL', () => {
 
   it('does not resume a historical waiting point by silently dropping an unsupported frozen tool', async () => {
     const fixture = await legacyWaiting(undefined, [
-      ...BUSINESS_TOOL_IDS,
+      ...DELEGATION_TOOL_IDS,
       'historical_unknown_tool',
     ]);
     await rejectApproval({ pool: database.pool }, fixture.actor.userId, fixture.approvalId, {
@@ -2793,11 +2702,11 @@ maybe('harness durable authority against PostgreSQL', () => {
 
   it('explicitly stops only the selected incompatible historical wait and preserves its approval', async () => {
     const selected = await legacyWaiting(undefined, [
-      ...BUSINESS_TOOL_IDS,
+      ...DELEGATION_TOOL_IDS,
       'historical_unknown_tool',
     ]);
     const untouched = await legacyWaiting(undefined, [
-      ...BUSINESS_TOOL_IDS,
+      ...DELEGATION_TOOL_IDS,
       'historical_unknown_tool',
     ]);
     const key = randomUUID();
@@ -2870,7 +2779,7 @@ maybe('harness durable authority against PostgreSQL', () => {
   it('inspects pending historical waits without authorizing or changing them', async () => {
     const compatible = await waiting();
     const incompatible = await legacyWaiting(undefined, [
-      ...BUSINESS_TOOL_IDS,
+      ...DELEGATION_TOOL_IDS,
       'historical_unknown_tool',
     ]);
     const policies = await Promise.all(
@@ -2949,7 +2858,7 @@ maybe('harness durable authority against PostgreSQL', () => {
   });
 
   it('keeps a historical waiting point readable when its snapshot cannot be adapted', async () => {
-    const fixture = await legacyWaiting(undefined, BUSINESS_TOOL_IDS, true);
+    const fixture = await legacyWaiting(undefined, DELEGATION_TOOL_IDS, true);
     await rejectApproval({ pool: database.pool }, fixture.actor.userId, fixture.approvalId, {
       idempotency_key: randomUUID(),
     });
@@ -2967,166 +2876,37 @@ maybe('harness durable authority against PostgreSQL', () => {
     await expect(resume(fixture)).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
   });
 
-  it('rejects resuming an unbound legacy Run without backfilling policy or changing frozen authority', async () => {
-    const fixture = await legacyWaiting();
-    async function assertNoRoutingPolicy(): Promise<void> {
-      const recorded = await database.pool.query(
-        `SELECT count(*)::int n FROM run_checkpoints c JOIN run_attempts a ON a.id=c.attempt_id
-         WHERE a.run_id=$1 AND c.kind='harness_routing_policy'`,
-        [fixture.context.runId],
-      );
-      expect(recorded.rows[0]?.n).toBe(0);
-    }
-    await assertNoRoutingPolicy();
-    await withTransaction(database.pool, (client) =>
-      appendEvent(client, fixture.context, 'message.delta', {
-        conversation_id: fixture.context.conversationId,
-        run_id: fixture.context.runId,
-        delta: 'legacy retained reply',
-      }),
+  it('safely ignores retired propose_task/request_cancel_task stored on an existing Bot row during admission', async () => {
+    const actor = await seedSession(database.pool, {});
+    await configureTestModel(database.pool, actor.userId, 'authority-test-model');
+    const conversationId = await createFixtureConversation(database.pool, actor.userId);
+    await database.pool.query(
+      `UPDATE personal_bots b
+          SET config = jsonb_set(
+                b.config,
+                '{tool_ids}',
+                '["list_tasks","create_reminder","propose_task","request_cancel_task"]'::jsonb
+              )
+         FROM conversations c
+        WHERE c.id = $1 AND c.bot_id = b.id`,
+      [conversationId],
     );
-    const before = (
-      await database.pool.query(
-        'SELECT frozen_context,tools_allowlist,budget_max_iterations,budget_max_tokens,agent_revision FROM agent_runs WHERE id=$1',
-        [fixture.context.runId],
-      )
-    ).rows[0];
-    expect(
-      await readRunContextPolicy(database.pool, fixture.actor.userId, fixture.context.runId),
-    ).toBeNull();
-    expect(
-      (
-        await getRunView(
-          deps,
-          fixture.actor.userId,
-          fixture.context.conversationId,
-          fixture.context.runId,
-        )
-      ).can_resume,
-    ).toBe(false);
-    const replay = await startConversationRun(
+    const started = await startConversationRun(
       deps,
-      fixture.actor.userId,
+      actor.userId,
       randomUUID(),
       {
-        conversation_id: fixture.context.conversationId,
-        execution: 'harness',
-        raw_text: fixture.context.inputText,
-        confirmed_timezone: 'Asia/Shanghai',
-        idempotency_key: fixture.inboundKey,
+        conversation_id: conversationId,
+        raw_text: '查看提醒',
+        idempotency_key: randomUUID(),
       },
       null,
     );
-    expect(replay.context).toBeNull();
-    await expect(resume(fixture)).rejects.toMatchObject({
-      errorCode: 'STATE_CONFLICT',
-      details: { status: 'pending' },
-    });
-    expect(
-      await readRunContextPolicy(database.pool, fixture.actor.userId, fixture.context.runId),
-    ).toBeNull();
-    await assertNoRoutingPolicy();
-    const detail = await getApprovalDetail(
-      { pool: database.pool },
-      fixture.actor.userId,
-      fixture.approvalId,
-    );
-    await confirmApproval({ pool: database.pool }, fixture.actor.userId, fixture.approvalId, {
-      presentation_hash: detail.detail.presentation_hash,
-      seen_content: detail.detail.echo_text,
-      idempotency_key: randomUUID(),
-    });
-    expect(
-      (
-        await getRunView(
-          deps,
-          fixture.actor.userId,
-          fixture.context.conversationId,
-          fixture.context.runId,
-        )
-      ).can_resume,
-    ).toBe(false);
-    expect(
-      await readRunContextPolicy(database.pool, fixture.actor.userId, fixture.context.runId),
-    ).toBeNull();
-    await expect(resume(fixture)).rejects.toMatchObject({
-      errorCode: 'STATE_CONFLICT',
-      message: 'legacy Run model binding unavailable; cannot resume',
-    });
-    expect(
-      await readRunContextPolicy(database.pool, fixture.actor.userId, fixture.context.runId),
-    ).toBeNull();
-    await assertNoRoutingPolicy();
-    expect(
-      (
-        await database.pool.query(
-          'SELECT count(*)::int n FROM model_provider_run_bindings WHERE run_id=$1',
-          [fixture.context.runId],
-        )
-      ).rows[0]?.n,
-    ).toBe(0);
-    expect(
-      (
-        await database.pool.query('SELECT count(*)::int n FROM harness_resumes WHERE run_id=$1', [
-          fixture.context.runId,
-        ])
-      ).rows[0]?.n,
-    ).toBe(0);
-    expect(
-      (
-        await database.pool.query(
-          'SELECT frozen_context,tools_allowlist,budget_max_iterations,budget_max_tokens,agent_revision FROM agent_runs WHERE id=$1',
-          [fixture.context.runId],
-        )
-      ).rows[0],
-    ).toEqual(before);
-    expect(
-      (
-        await database.pool.query('SELECT count(*)::int n FROM run_attempts WHERE run_id=$1', [
-          fixture.context.runId,
-        ])
-      ).rows[0]?.n,
-    ).toBe(1);
+    expect(started.context?.allowlist).toContain('list_tasks');
+    expect(started.context?.allowlist).toContain('create_reminder');
+    expect(started.context?.allowlist).not.toContain('propose_task');
+    expect(started.context?.allowlist).not.toContain('request_cancel_task');
   });
-  for (const usage of [
-    { iterations: 8, tokens: null },
-    { iterations: 1, tokens: 8000 },
-  ]) {
-    it(`does not backfill policy or allocate an attempt when legacy ${usage.tokens === null ? 'iterations' : 'tokens'} are exhausted`, async () => {
-      const fixture = await legacyWaiting(usage);
-      await rejectApproval({ pool: database.pool }, fixture.actor.userId, fixture.approvalId, {
-        idempotency_key: randomUUID(),
-      });
-      expect(
-        (
-          await getRunView(
-            deps,
-            fixture.actor.userId,
-            fixture.context.conversationId,
-            fixture.context.runId,
-          )
-        ).can_resume,
-      ).toBe(false);
-      await expect(resume(fixture)).rejects.toMatchObject({ errorCode: 'BUDGET_EXCEEDED' });
-      expect(
-        await readRunContextPolicy(database.pool, fixture.actor.userId, fixture.context.runId),
-      ).toBeNull();
-      expect(
-        (
-          await database.pool.query('SELECT count(*)::int n FROM run_attempts WHERE run_id=$1', [
-            fixture.context.runId,
-          ])
-        ).rows[0]?.n,
-      ).toBe(1);
-      expect(
-        (
-          await database.pool.query('SELECT count(*)::int n FROM harness_resumes WHERE run_id=$1', [
-            fixture.context.runId,
-          ])
-        ).rows[0]?.n,
-      ).toBe(0);
-    });
-  }
 
   it('permits terminal unknown usage after a known checkpoint when a later actual request has no usage', async () => {
     const fixture = await scriptedModel([
@@ -3142,9 +2922,14 @@ maybe('harness durable authority against PostgreSQL', () => {
     await fixture.session.call(fixture.frame(8000));
     await fixture.session.call(request('snapshot', { context: fixture.snapshot(1, 100) }));
     await fixture.session.call(fixture.frame(7900));
-    await fixture.session.call(
-      request('finish', { outcome: 'done', usage: { iterations: 2, tokens: null } }),
-    );
+    expect(
+      await fixture.session.call(
+        request('finish_goal', {
+          goal_result: doneGoal('missing usage'),
+          usage: { iterations: 2, tokens: null },
+        }),
+      ),
+    ).toEqual({ accepted: true });
     expect(fixture.events.at(-1)?.type).toBe('thread.completed');
     expect(fixture.calls()).toBe(2);
   });

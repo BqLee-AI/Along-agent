@@ -40,7 +40,6 @@ import { hasRejectedDocumentApproval } from '../../features/approvals/public.js'
 import { readRunContextSource } from '../tools/invocations/context-query.js';
 import { assertContextSourcesAuthorized } from '../tools/invocations/context-source.js';
 import { GOAL_CONTROL_TOOL } from '../tools/goal-control.js';
-import { validateWorkspaceGrant } from '../../features/workspaces/public.js';
 import type { ConversationDeps, EventWriter, RunContext } from '../execution/contracts.js';
 import { withRunTransaction } from '../execution/driver/ownership.js';
 import { readSnapshot } from './restore-snapshot.js';
@@ -149,7 +148,7 @@ export async function createHarnessSession(
     initial.observations,
     initial.approval,
   );
-  const tools = context.authorizationRevision ? [...start.tools, GOAL_CONTROL_TOOL] : start.tools;
+  const tools = context.compactControl ? [] : [...start.tools, GOAL_CONTROL_TOOL];
   const attemptState: AttemptState = {
     stopped: false,
     correctingGoal:
@@ -187,7 +186,6 @@ export async function createHarnessSession(
       const locked = await lockRun(client, context);
       if (attemptState.stopped || sessionSignal.aborted)
         throw stateConflict('harness attempt stopped');
-      if (context.workspaceGrant) validateWorkspaceGrant(context.ownerId, context.workspaceGrant);
       return action(client, locked);
     });
   }

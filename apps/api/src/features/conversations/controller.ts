@@ -71,9 +71,7 @@ export function createConversationController(deps: ConversationDeps, access: Htt
       async ({ actor, request, body, requestId }) => {
         if (
           actor.authKind === 'extension_token' &&
-          (body.workspace_id !== undefined ||
-            body.workspace_ids !== undefined ||
-            body.browser_use !== undefined)
+          (body.workspace_ids !== undefined || body.browser_use !== undefined)
         ) {
           throw new ApplicationError(
             403,

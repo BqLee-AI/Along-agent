@@ -24,6 +24,5 @@ export function useConversationPresentation(task: ConversationTask) {
     entries,
     blockedRuns,
     needsAction: conversationNeedsAction(run, effectsUnknown),
-    showReminderResult: Object.keys(task.reminderResults).length > 0,
   };
 }

@@ -36,19 +36,8 @@ function TaskHistoryResult({ taskId }: { taskId: string }) {
 
 export default function ApprovalHistory(props: ApprovalHistoryOptions) {
   const { reference, runId, task } = props;
-  const {
-    kind,
-    approvalId,
-    path,
-    query,
-    state,
-    read,
-    item,
-    currentReminder,
-    currentDocument,
-    confirmationError,
-    documentError,
-  } = useApprovalHistory(props);
+  const { kind, approvalId, path, query, state, read, item, currentDocument, documentError } =
+    useApprovalHistory(props);
   return (
     <li className="min-w-0 py-3 [overflow-wrap:anywhere]">
       <Card material="panel" size="sm" className="space-y-4 px-5 py-5">
@@ -73,11 +62,9 @@ export default function ApprovalHistory(props: ApprovalHistoryOptions) {
           完整预览与批准结果 ↗ 新标签页
         </a>
         <p className="text-sm text-muted-foreground">
-          {currentReminder
-            ? '本次确认仅授权这条冻结提醒，并继续同一运行；文档修改与后继提议仍需单独批准。'
-            : currentDocument
-              ? '本次授权仅针对以下冻结内容，并在原等待点有效时继续同一运行。'
-              : '本处只读。'}
+          {currentDocument
+            ? '本次授权仅针对以下冻结内容，并在原等待点有效时继续同一运行。'
+            : '本处只读。'}
           {state.error
             ? '最新结果读取失败；下方仅保留上次获取的事实，当前效果尚未确认。'
             : '决议、工具效果与运行终态分别读取，不是原子快照。'}
@@ -110,35 +97,6 @@ export default function ApprovalHistory(props: ApprovalHistoryOptions) {
             <p className="text-sm text-muted-foreground">
               到点在调度器运行时尝试通知，不保证准时响；取消不代表已送通知可以撤回。
             </p>
-            {currentReminder && item.detail.status === 'pending' && task ? (
-              <Button
-                disabled={
-                  task.busy ||
-                  task.reading ||
-                  task.stopping ||
-                  task.streaming ||
-                  task.effectsUnknown ||
-                  Boolean(task.readError) ||
-                  state.reading ||
-                  Boolean(state.error)
-                }
-                data-testid="confirm-reminder-inline"
-                onClick={() => void task.confirmReminder(item.detail)}
-              >
-                {task.busy
-                  ? '正在确认并继续…'
-                  : confirmationError
-                    ? '核对原确认并继续（同键）'
-                    : item.detail.kind === 'cancel_task'
-                      ? '确认取消并继续'
-                      : '确认创建并继续'}
-              </Button>
-            ) : null}
-            {confirmationError ? (
-              <p role="alert" className="text-sm">
-                {confirmationError}
-              </p>
-            ) : null}
             {item.detail.result.task_id ? (
               <TaskHistoryResult
                 key={`${item.detail.result.task_id}:${task?.run?.run_id === runId ? task.run.status : 'history'}`}
