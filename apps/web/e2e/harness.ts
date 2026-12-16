@@ -278,9 +278,11 @@ export async function signInViaLoginForm(
   info: E2eHostInfo,
   expectedPathPrefix = '/',
 ): Promise<void> {
-  await page.getByRole('textbox', { name: '用户名' }).fill(info.credentials.loginName);
-  await page.locator('input[name="password"]').fill(info.credentials.password);
-  await page.getByRole('button', { name: '登录', exact: true }).click();
+  // Scope inside `#main-content` so Next.js streaming `<div hidden>` templates never collide.
+  const form = page.locator('#main-content form');
+  await form.getByRole('textbox', { name: '用户名' }).fill(info.credentials.loginName);
+  await form.locator('input[name="password"]').fill(info.credentials.password);
+  await form.getByRole('button', { name: '登录', exact: true }).click();
   await page.waitForURL(
     (url) => url.pathname !== '/login' && url.pathname.startsWith(expectedPathPrefix),
   );

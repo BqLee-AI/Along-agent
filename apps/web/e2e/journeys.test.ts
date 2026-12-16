@@ -203,7 +203,13 @@ maybe('Web Playwright critical user journeys', () => {
       // Navigate to the task detail page, inspect frozen reminder details, and cancel explicitly.
       await taskListLink.click();
       await page.waitForURL((url) => new URL(url).pathname === `/tasks/${taskId}`);
-      await workspaceBody.getByText('核对 E2E 周报').waitFor({ state: 'visible' });
+      await workspaceBody
+        .getByRole('heading', { name: '冻结提醒时间' })
+        .waitFor({ state: 'visible' });
+      await workspaceBody
+        .getByText('Asia/Shanghai · 创建时冻结的本地时间，不在 Web 换算')
+        .waitFor({ state: 'visible' });
+      await workspaceBody.getByText('本人委托直接创建 · 来源调用').waitFor({ state: 'visible' });
 
       await workspaceBody.getByRole('button', { name: '取消这条提醒', exact: true }).click();
       await workspaceBody.getByRole('button', { name: '确认取消此提醒', exact: true }).click();
@@ -309,26 +315,27 @@ maybe('Web Playwright critical user journeys', () => {
         await approvalPage.goto(
           `${harness.info.webUrl}/document-approvals/${encodeURIComponent(firstApproval.id)}`,
         );
-        await approvalPage
+        const approvalBody = approvalPage.getByTestId('workspace-body');
+        await approvalBody
           .getByRole('heading', { name: /审阅对 memo\.txt 的修改/ })
           .waitFor({ state: 'visible' });
-        await approvalPage
+        await approvalBody
           .locator('#change')
           .getByText('Old paragraph')
           .waitFor({ state: 'visible' });
-        await approvalPage
+        await approvalBody
           .locator('#change')
           .getByText('Approved E2E paragraph')
           .waitFor({ state: 'visible' });
-        await approvalPage
+        await approvalBody
           .locator('#target')
           .getByText('Approved E2E paragraph')
           .waitFor({ state: 'visible' });
 
-        await approvalPage
+        await approvalBody
           .getByRole('button', { name: '批准此版本（仅授权）', exact: true })
           .click();
-        await approvalPage.getByText('已授权，不代表已保存').waitFor({ state: 'visible' });
+        await approvalBody.getByText('已授权，不代表已保存').waitFor({ state: 'visible' });
 
         // Standalone approval page MUST NOT write to disk before explicit resume.
         expect(await harness.control.readWorkspaceFile()).toContain('Old paragraph');
@@ -402,12 +409,13 @@ maybe('Web Playwright critical user journeys', () => {
         await rejectPage.goto(
           `${harness.info.webUrl}/document-approvals/${encodeURIComponent(secondApproval.id)}`,
         );
-        await rejectPage
+        const rejectBody = rejectPage.getByTestId('workspace-body');
+        await rejectBody
           .locator('#change')
           .getByText('Rejected E2E paragraph')
           .waitFor({ state: 'visible' });
-        await rejectPage.getByRole('button', { name: '拒绝本次修改', exact: true }).click();
-        await rejectPage.getByRole('status').filter({ hasText: '已拒绝' }).first().waitFor();
+        await rejectBody.getByRole('button', { name: '拒绝本次修改', exact: true }).click();
+        await rejectBody.getByRole('status').filter({ hasText: '已拒绝' }).first().waitFor();
       } finally {
         await rejectPage.close();
       }
