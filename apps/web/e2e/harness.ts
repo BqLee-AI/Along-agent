@@ -279,7 +279,7 @@ export async function signInViaLoginForm(
   expectedPathPrefix = '/',
 ): Promise<void> {
   await page.getByRole('textbox', { name: '用户名' }).fill(info.credentials.loginName);
-  await page.locator('#password').fill(info.credentials.password);
+  await page.locator('input[name="password"]').fill(info.credentials.password);
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await page.waitForURL(
     (url) => url.pathname !== '/login' && url.pathname.startsWith(expectedPathPrefix),
