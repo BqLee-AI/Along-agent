@@ -6,8 +6,6 @@ export type { Envelope, ErrorBody } from './envelope.js';
 export { HealthSchema } from './health.js';
 export type { Health } from './health.js';
 export {
-  HARNESS_PROTOCOL_VERSION,
-  HARNESS_R3_PROTOCOL_VERSION,
   HARNESS_CONTEXT_PROTOCOL_VERSION,
   HARNESS_MAX_FRAME_BYTES,
   ExecutionKindSchema,
@@ -32,14 +30,11 @@ export {
   HarnessToolResultSchema,
   FollowupViewSchema,
   FollowupPageSchema,
-  HarnessSnapshotSchema,
   HarnessR3ContextSchema,
   HarnessR3SnapshotSchema,
   HarnessR3ContextStartSchema,
   ReadMemorySourceInputSchema,
   HarnessMemorySourceSchema,
-  HarnessPauseSnapshotSchema,
-  HistoricalHarnessSnapshotSchema,
   HarnessTaskApprovalDecisionSchema,
   HarnessDocumentApprovalDecisionSchema,
   HarnessToolSchema,
@@ -47,7 +42,6 @@ export {
   HarnessModelInputSchema,
   HarnessModelReplySchema,
   HarnessApprovalDecisionSchema,
-  HarnessStartSchema,
   RunModelSelectionSchema,
   RunViewSchema,
 } from './harness.js';
@@ -67,8 +61,6 @@ export type {
   FollowupRegisteredPayload,
   FollowupListedPayload,
   FollowupCancelledPayload,
-  HarnessSnapshot,
-  HarnessPauseSnapshot,
   HarnessR3Context,
   HarnessR3Snapshot,
   HarnessR3ContextStart,
@@ -77,7 +69,6 @@ export type {
   HarnessModelMessage,
   HarnessModelInput,
   HarnessModelReply,
-  HarnessStart,
   HarnessApprovalDecision,
   RunView,
 } from './harness.js';

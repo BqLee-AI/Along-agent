@@ -15,7 +15,7 @@ const runId = '22222222-2222-4222-8222-222222222222';
 describe('document loop browser consumers', () => {
   it('routes the existing approval event to the document page without changing task approvals', () => {
     const event = ThreadEventSchema.parse({
-      protocol_version: 'v1',
+      protocol_version: 'v2',
       seq: 4,
       type: 'approval_required',
       request_id: 'document-consumer',

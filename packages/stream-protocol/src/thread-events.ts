@@ -1,10 +1,9 @@
-// Thread-event envelope contract (issue #9): docs/design/09 AgentEvent -> SSE
+// Thread-event envelope contract (issue #9, #327): docs/design/09 AgentEvent -> SSE
 // projection, docs/design/10 §1 (S0 #14 frozen, seven words).
 // Every event object is .strict(): unknown fields are rejected, so the wire
-// shape can never silently widen. protocol_version is frozen at "v1".
+// shape can never silently widen. Active stream protocol is unified on "v2".
 import { z } from 'zod';
 
-export const THREAD_PROTOCOL_VERSION = 'v1' as const;
 export const DELEGATION_THREAD_PROTOCOL_VERSION = 'v2' as const;
 
 // Frozen SSE vocabulary: exactly these seven words, no more.
@@ -27,7 +26,9 @@ export const ThreadStartedPayloadSchema = z
   .object({
     conversation_id: uuidSchema,
     run_id: uuidSchema,
-    stream_protocol_version: z.literal('v1'),
+    stream_protocol_version: z.literal('v2'),
+    authorization_revision: z.literal('delegation/1'),
+    execution_lifecycle: z.enum(['request-bound', 'server-owned']),
     ruleset_id: z.string().min(1).max(200),
     tzdb_version: z.string().min(1).max(100),
   })
@@ -153,31 +154,6 @@ export const ThreadCancelledPayloadSchema = z
   })
   .strict();
 
-function envelopeOf<TType extends ThreadEventType, TPayload extends z.ZodTypeAny>(
-  type: TType,
-  payload: TPayload,
-) {
-  return z
-    .object({
-      protocol_version: z.literal(THREAD_PROTOCOL_VERSION),
-      seq: z.number().int().positive(),
-      type: z.literal(type),
-      payload,
-      request_id: requestIdSchema,
-    })
-    .strict();
-}
-
-export const LegacyThreadEventSchema = z.discriminatedUnion('type', [
-  envelopeOf('thread.started', ThreadStartedPayloadSchema),
-  envelopeOf('message.delta', MessageDeltaPayloadSchema),
-  envelopeOf('card.proposed', CardProposedPayloadSchema),
-  envelopeOf('approval_required', ApprovalRequiredPayloadSchema),
-  envelopeOf('thread.completed', ThreadCompletedPayloadSchema),
-  envelopeOf('thread.failed', ThreadFailedPayloadSchema),
-  envelopeOf('thread.cancelled', ThreadCancelledPayloadSchema),
-]);
-
 // Independent SSE consumer validates the goal wire shape without importing
 // application/domain code. Domain evidence is verified before publication.
 const goalText = z.string().min(1).max(8192);
@@ -250,14 +226,7 @@ const delegationTerminalFields = {
 };
 
 export const DelegationThreadEventSchema = z.discriminatedUnion('type', [
-  delegationEnvelope(
-    z.literal('thread.started'),
-    ThreadStartedPayloadSchema.extend({
-      stream_protocol_version: z.literal('v2'),
-      authorization_revision: z.literal('delegation/1'),
-      execution_lifecycle: z.enum(['request-bound', 'server-owned']),
-    }),
-  ),
+  delegationEnvelope(z.literal('thread.started'), ThreadStartedPayloadSchema),
   delegationEnvelope(z.literal('message.delta'), MessageDeltaPayloadSchema),
   delegationEnvelope(z.literal('card.proposed'), CardProposedPayloadSchema),
   delegationEnvelope(z.literal('approval_required'), ApprovalRequiredPayloadSchema),
@@ -274,7 +243,7 @@ export const DelegationThreadEventSchema = z.discriminatedUnion('type', [
     ThreadCancelledPayloadSchema.extend(delegationTerminalFields),
   ),
 ]);
-export const ThreadEventSchema = z.union([LegacyThreadEventSchema, DelegationThreadEventSchema]);
+export const ThreadEventSchema = DelegationThreadEventSchema;
 
 export type ThreadEvent = z.infer<typeof ThreadEventSchema>;
 export type ThreadStartedEvent = Extract<ThreadEvent, { type: 'thread.started' }>;

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import type { HarnessSnapshot, HarnessPauseSnapshot, HarnessR3Snapshot } from '@along/contracts';
+import type { HarnessR3Snapshot } from '@along/contracts';
 import { notifyRunChanged } from '../../../db/signal-hub.js';
 import { stateConflict } from '../../../platform/errors.js';
 import type { RunContext } from '../contracts.js';
@@ -72,7 +72,7 @@ export async function readLatestAttemptSnapshotId(
 export async function writeHarnessSnapshotWithinTransaction(
   client: PoolClient,
   binding: AttemptBinding,
-  snapshot: HarnessSnapshot | HarnessPauseSnapshot | HarnessR3Snapshot,
+  snapshot: HarnessR3Snapshot,
   protocol: string,
 ): Promise<string> {
   const id = randomUUID();

@@ -187,7 +187,7 @@ describe('actual protected response consumers at the re-login boundary', () => {
   it('never mistakes an established stream business failure for HTTP401', async () => {
     const browser = browserLocation();
     const event = {
-      protocol_version: 'v1',
+      protocol_version: 'v2',
       seq: 1,
       type: 'thread.failed',
       request_id: 'request-auth',
@@ -195,6 +195,12 @@ describe('actual protected response consumers at the re-login boundary', () => {
         conversation_id: '11111111-1111-4111-8111-111111111111',
         run_id: '22222222-2222-4222-8222-222222222222',
         error: { code: 'UNAUTHENTICATED', message: 'business failure', http_status: 401 },
+        goal_result: {
+          status: 'blocked',
+          outcomes: [{ description: 'business failure', status: 'blocked', receipt_refs: [] }],
+          clarification: null,
+          answer: 'business failure',
+        },
       },
     };
     const events: ThreadEvent[] = [];

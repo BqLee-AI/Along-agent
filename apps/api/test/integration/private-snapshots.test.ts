@@ -1,7 +1,7 @@
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomBytes, randomUUID } from 'node:crypto';
-import type { HarnessSnapshot } from '@along/contracts';
+import type { HarnessR3Snapshot } from '@along/contracts';
 import { continueConversationPause, requestConversationPause } from '../../src/agent/run/pause.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { createHarnessSession } from '../../src/agent/runtime/session.js';
@@ -62,13 +62,28 @@ suite('private Harness snapshots', () => {
     };
     const frozen = { execution_profile: 'compact-memory/1', execution_lifecycle: 'request-bound' };
     const legacy = { ...binding, runId: legacyRunId, attemptId: legacyAttemptId };
-    const snapshot: HarnessSnapshot = {
-      version: 2,
-      message_refs: [messageId],
+    const snapshot: HarnessR3Snapshot = {
+      version: 4,
+      original_manifest: { message_ids: [] },
+      original_summary: null,
+      context: {
+        manifest: { message_ids: [] },
+        summary: null,
+        messages: [],
+        input: { type: 'user', message_id: messageId, content: 'synthetic' },
+      },
       tool_refs: [],
       next_call_no: 1,
       usage: { iterations: 0, tokens: 0 },
       waiting: null,
+      native_state: {
+        protected_messages: [],
+        history_index: 0,
+        units: [],
+        hard_denied: '',
+        closing_goal: false,
+        pending_model: null,
+      },
     };
     const pause = { ...binding, kind: 'pause' as const, id: pauseId };
     const continuation = { ...pause, kind: 'compact-snapshot' as const };
@@ -118,13 +133,13 @@ suite('private Harness snapshots', () => {
           client,
           binding,
           snapshot,
-          'harness/v2',
+          'harness/v4',
         );
         const legacyId = await writeHarnessSnapshotWithinTransaction(
           client,
           legacy,
           snapshot,
-          'harness/v2',
+          'harness/v4',
         );
         const raw = await client.query<{ id: string; payload: unknown }>(
           'SELECT id,payload FROM run_checkpoints WHERE id IN ($1,$2)',

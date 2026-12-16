@@ -1,17 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import {
-  HarnessR3SnapshotSchema,
-  type HarnessPauseSnapshot,
-  type HarnessR3Snapshot,
-} from '@along/contracts';
+import { HarnessR3SnapshotSchema, type HarnessR3Snapshot } from '@along/contracts';
 import { notifyRunChanged } from '../../db/signal-hub.js';
 import { stateConflict } from '../../platform/errors.js';
 import {
   hasBlockingInvocationFailure,
   readRunInvocationStates,
 } from '../tools/invocations/run-state.js';
-import { readRunContextSource } from '../tools/invocations/context-query.js';
 import type { RunContext } from '../execution/contracts.js';
 import {
   decodeRunSnapshot,
@@ -19,7 +14,6 @@ import {
   insertCompactPause,
   type LockedRun,
 } from '../../features/conversations/public.js';
-import { buildHarnessStart } from './context.js';
 import { canonicalJson } from '../../platform/canonical-json.js';
 import type { createSnapshotValidator } from './snapshot.js';
 
@@ -119,7 +113,7 @@ export function createPauseHandlers(
     });
   }
 
-  async function pausePoint(request: { context: HarnessPauseSnapshot | HarnessR3Snapshot }) {
+  async function pausePoint(request: { context: HarnessR3Snapshot }) {
     const paused = await guarded(async (client) => {
       const pending = (
         await client.query<{ id: string }>(
@@ -134,8 +128,7 @@ export function createPauseHandlers(
       }
       await assertActionAuthority(client);
       const snapshot = request.context;
-      if (snapshot.version === 4 && snapshot.waiting)
-        throw stateConflict('pause cannot consume approval waiting');
+      if (snapshot.waiting) throw stateConflict('pause cannot consume approval waiting');
       if (
         snapshot.native_state.pending_model &&
         (state.modelToolCount !== state.delivered.size ||
@@ -151,41 +144,7 @@ export function createPauseHandlers(
       const states = await readRunInvocationStates(client, context);
       if (states.some((row) => row.state !== 'completed' || hasBlockingInvocationFailure(row)))
         throw stateConflict('pause requires all tool effects to be resolved');
-      const { observations } = await validateSnapshot(
-        client,
-        snapshot.version === 4
-          ? snapshot
-          : {
-              version: 2,
-              message_refs: snapshot.message_refs,
-              tool_refs: snapshot.tool_refs,
-              next_call_no: snapshot.next_call_no,
-              usage: snapshot.usage,
-              waiting: null,
-            },
-        states,
-      );
-      if (snapshot.version === 3) {
-        if (snapshot.native_state.units.length !== snapshot.tool_refs.length)
-          throw stateConflict('pause must retain each accepted observation');
-        for (let i = 0; i < snapshot.native_state.units.length; i++) {
-          const unit = snapshot.native_state.units[i]!;
-          if (unit.observation.invocation_id !== snapshot.tool_refs[i])
-            throw stateConflict('pause observation order differs from accepted tools');
-          const authoritative = await readRunContextSource(
-            client,
-            context,
-            unit.observation.invocation_id,
-            unit.observation.view,
-          );
-          if (
-            canonicalJson(authoritative, 'invalid pause observation') !==
-            canonicalJson(unit.observation, 'invalid pause observation')
-          )
-            throw stateConflict('pause observation differs from accepted result');
-        }
-        buildHarnessStart(context, snapshot, observations, null);
-      }
+      await validateSnapshot(client, snapshot, states);
       const storedSnapshot = await encodeRunSnapshot(
         client,
         {

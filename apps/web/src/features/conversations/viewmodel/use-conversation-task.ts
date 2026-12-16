@@ -463,7 +463,6 @@ export function useConversationTask({
     eventsRef.current = mergeThreadEvents(eventsRef.current, [event]);
     setEvents(eventsRef.current);
     if (
-      event.protocol_version === 'v2' &&
       (event.type === 'thread.completed' ||
         event.type === 'thread.failed' ||
         event.type === 'thread.cancelled') &&

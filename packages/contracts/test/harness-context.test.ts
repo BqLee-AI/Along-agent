@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { z } from 'zod';
-import { HarnessModelInputSchema, HarnessStartSchema } from '../src/harness.js';
+import { HarnessModelInputSchema, HarnessR3ContextStartSchema } from '../src/harness.js';
 
 const input = {
   messages: [{ role: 'user', content: 'Full frozen input' }],
@@ -28,9 +28,20 @@ test('R2-A start retains all typed provenance and full immutable input', () => {
     content_total: 100000,
   } as const;
   const start = {
-    protocol: 'harness/v6',
+    protocol: 'harness/v8',
     type: 'start',
-    trusted_context: null,
+    trusted_context: {
+      version: 1,
+      authorization_revision: 'delegation/1',
+      execution_lifecycle: 'request-bound',
+      input_message_id: id,
+      received_at_utc: '2026-11-02T12:00:00Z',
+      request_anchor_utc: '2026-11-02T12:00:00Z',
+      continuation: null,
+      timezone: null,
+      time_capabilities: { elapsed_revision: null, wall_rules: null },
+      workspaces: [],
+    },
     context_policy: {
       revision: 'r2a/1',
       completion_cap: 37,
@@ -40,7 +51,12 @@ test('R2-A start retains all typed provenance and full immutable input', () => {
       reserve_tokens: 0,
       model_binding: { model: 'fixture', adapter_revision: 'openai-chat/v1' },
     },
-    messages: [{ message_id: id, role: 'user', content: 'Do not truncate this frozen input.' }],
+    r3_context: {
+      manifest: { message_ids: [] },
+      summary: null,
+      messages: [],
+      input: { type: 'user', message_id: id, content: 'Do not truncate this frozen input.' },
+    },
     tools: [],
     budget: { max_iterations: 4, max_tokens: 1000 },
     snapshot: null,
@@ -48,10 +64,10 @@ test('R2-A start retains all typed provenance and full immutable input', () => {
       { view: 'projected', invocation_id: id, tool_id: 'workspace_read', outcome: 'ok', source },
     ],
     approval: null,
-  } satisfies z.input<typeof HarnessStartSchema>;
-  expect(HarnessStartSchema.parse(start)).toEqual(start);
+  } satisfies z.input<typeof HarnessR3ContextStartSchema>;
+  expect(HarnessR3ContextStartSchema.parse(start)).toEqual(start);
   expect(
-    HarnessStartSchema.safeParse({
+    HarnessR3ContextStartSchema.safeParse({
       ...start,
       observations: [{ ...start.observations[0], source: { ...source, omitted: false } }],
     }).success,

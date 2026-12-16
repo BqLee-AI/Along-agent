@@ -24,17 +24,30 @@ function sseComplete(targetRunId: string) {
     {
       type: 'thread.started',
       payload: {
-        stream_protocol_version: 'v1',
+        stream_protocol_version: 'v2',
         ruleset_id: 'rules-v1',
         tzdb_version: '2026a',
+        authorization_revision: 'delegation/1',
+        execution_lifecycle: 'server-owned',
       },
     },
-    { type: 'thread.completed', payload: { approval_id: null } },
+    {
+      type: 'thread.completed',
+      payload: {
+        approval_id: null,
+        goal_result: {
+          status: 'completed',
+          outcomes: [{ description: '完成任务', status: 'achieved', receipt_refs: [] }],
+          clarification: null,
+          answer: '已完成',
+        },
+      },
+    },
   ]
     .map(
       ({ type, payload }, index) =>
         `data: ${JSON.stringify({
-          protocol_version: 'v1',
+          protocol_version: 'v2',
           seq: index + 1,
           type,
           payload: { conversation_id: conversationId, run_id: targetRunId, ...payload },

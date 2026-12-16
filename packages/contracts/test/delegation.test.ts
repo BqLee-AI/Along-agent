@@ -1,6 +1,10 @@
 import { expect, test } from 'bun:test';
 import { GoalResultSchema } from '../src/goals.js';
-import { HarnessStartSchema, HarnessToolPayloadSchema, RunViewSchema } from '../src/harness.js';
+import {
+  HarnessR3ContextStartSchema,
+  HarnessToolPayloadSchema,
+  RunViewSchema,
+} from '../src/harness.js';
 import {
   workspaceGrantSchema,
   workspaceResultSchema,
@@ -20,10 +24,15 @@ const trusted = {
   workspaces: [],
 };
 const start = {
-  protocol: 'harness/v6',
+  protocol: 'harness/v8',
   type: 'start',
   trusted_context: trusted,
-  messages: [{ message_id: id, role: 'user', content: '记住上海时区' }],
+  r3_context: {
+    manifest: { message_ids: [] },
+    summary: null,
+    messages: [],
+    input: { type: 'user', message_id: id, content: '记住上海时区' },
+  },
   tools: [],
   context_policy: {
     revision: 'r2a/1',
@@ -39,11 +48,13 @@ const start = {
   observations: [],
   approval: null,
 };
-test('v6 accepts trusted request-bound facts but rejects v5, invented elapsed and resources', () => {
-  expect(HarnessStartSchema.safeParse(start).success).toBe(true);
-  expect(HarnessStartSchema.safeParse({ ...start, protocol: 'harness/v5' }).success).toBe(false);
+test('v8 accepts trusted request-bound facts and rejects retired protocols, invented elapsed and resources', () => {
+  expect(HarnessR3ContextStartSchema.safeParse(start).success).toBe(true);
+  for (const protocol of ['harness/v5', 'harness/v6', 'harness/v7']) {
+    expect(HarnessR3ContextStartSchema.safeParse({ ...start, protocol }).success).toBe(false);
+  }
   expect(
-    HarnessStartSchema.safeParse({
+    HarnessR3ContextStartSchema.safeParse({
       ...start,
       trusted_context: {
         ...trusted,
@@ -52,7 +63,7 @@ test('v6 accepts trusted request-bound facts but rejects v5, invented elapsed an
     }).success,
   ).toBe(false);
   expect(
-    HarnessStartSchema.safeParse({
+    HarnessR3ContextStartSchema.safeParse({
       ...start,
       trusted_context: { ...trusted, workspaces: [{ root: '/' }] },
     }).success,
@@ -73,7 +84,7 @@ test('trusted starts and run views preserve both lifecycle values and reject unk
   };
   for (const lifecycle of ['request-bound', 'server-owned'] as const) {
     expect(
-      HarnessStartSchema.parse({
+      HarnessR3ContextStartSchema.parse({
         ...start,
         trusted_context: { ...trusted, execution_lifecycle: lifecycle },
       }).trusted_context?.execution_lifecycle,
@@ -83,7 +94,7 @@ test('trusted starts and run views preserve both lifecycle values and reject unk
     ).toBe(lifecycle);
   }
   expect(
-    HarnessStartSchema.safeParse({
+    HarnessR3ContextStartSchema.safeParse({
       ...start,
       trusted_context: { ...trusted, execution_lifecycle: 'unknown' },
     }).success,
@@ -91,9 +102,9 @@ test('trusted starts and run views preserve both lifecycle values and reject unk
   expect(RunViewSchema.safeParse({ ...view, execution_lifecycle: 'unknown' }).success).toBe(false);
   expect(RunViewSchema.safeParse(view).success).toBe(true);
 });
-test('v6 accepts the delivered elapsed revision without granting unknown revisions', () => {
+test('v8 accepts the delivered elapsed revision without granting unknown revisions', () => {
   expect(
-    HarnessStartSchema.safeParse({
+    HarnessR3ContextStartSchema.safeParse({
       ...start,
       trusted_context: {
         ...trusted,
@@ -155,13 +166,13 @@ test('creation resolution is optional, strict and requires unique nonempty colli
     expect(GoalResultSchema.safeParse({ ...goalResult, outcomes: [outcome] }).success).toBe(false);
   }
   expect(
-    HarnessStartSchema.safeParse({
+    HarnessR3ContextStartSchema.safeParse({
       ...start,
       trusted_context: { ...trusted, create_resolution_revision: 'create-resolution/1' },
     }).success,
   ).toBe(true);
   expect(
-    HarnessStartSchema.safeParse({
+    HarnessR3ContextStartSchema.safeParse({
       ...start,
       trusted_context: { ...trusted, create_resolution_revision: 'future/1' },
     }).success,
@@ -223,13 +234,13 @@ test('trusted continuation retains a structured unresolved goal without fabricat
     source_result: null,
   };
   expect(
-    HarnessStartSchema.safeParse({
+    HarnessR3ContextStartSchema.safeParse({
       ...start,
       trusted_context: { ...trusted, continuation },
     }).success,
   ).toBe(true);
   expect(
-    HarnessStartSchema.safeParse({
+    HarnessR3ContextStartSchema.safeParse({
       ...start,
       trusted_context: {
         ...trusted,
@@ -251,7 +262,7 @@ test('trusted continuation retains a structured unresolved goal without fabricat
     }).success,
   ).toBe(true);
   expect(
-    HarnessStartSchema.safeParse({
+    HarnessR3ContextStartSchema.safeParse({
       ...start,
       trusted_context: { ...trusted, continuation: { ...continuation, original_text: undefined } },
     }).success,

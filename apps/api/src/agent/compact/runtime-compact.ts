@@ -105,11 +105,15 @@ export async function requestRuntimeCompactPause(
     const replay = await readReplay();
     if (replay) return replay;
     assertWritableHistory(locked.readOnly);
+    // Scheduled followups freeze only a single isolated user message with empty history
+    // (manifest.message_ids: []); reject manual compact cleanly with zero DB side effects.
+    if (locked.run.frozen_context?.followup)
+      throw new ApplicationError(409, 'COMPACT_NO_CONTENT', '复查运行不包含可压缩的会话历史。');
     if (
       !deps.runDriver ||
       locked.run.execution !== 'harness' ||
       locked.run.frozen_context?.execution_lifecycle !== 'server-owned' ||
-      (locked.run.frozen_context?.execution_profile as string | undefined) !== 'compact-memory/1' ||
+      locked.run.frozen_context?.execution_profile !== 'compact-memory/1' ||
       locked.run.status !== 'running' ||
       locked.attempt.status !== 'running'
     )

@@ -53,8 +53,6 @@ export {
   freezeConversationTimezone,
   insertMessage,
   insertMessagePageContext,
-  listHarnessMessageRefs,
-  readHarnessMessages,
 } from './run/messages.js';
 export { deleteExpiredIdempotency, findIdempotency, insertIdempotency } from './run/idempotency.js';
 export type { IdempotencyRow } from './run/idempotency.js';
@@ -68,7 +66,7 @@ export {
   assertToolRunInterruptionBinding,
 } from './run/tool-binding.js';
 export { CANCEL_INTENT, requirePool } from './run/run-input.js';
-export { appendEvent, commitTerminalFacts } from './run/run-state.js';
+export { appendEvent, commitRetiredCancellation, commitTerminalFacts } from './run/run-state.js';
 export type { TerminalFactOptions } from './run/run-state.js';
 export { requireHistoryRun } from './history/history-repository.js';
 export { writeAuthorizedEvent } from './run/stream-authorization.js';
@@ -83,6 +81,7 @@ export {
 export {
   freezeR3Context,
   freezeR3ControlContext,
+  freezeSingleMessageR3Context,
   readR3Context,
   readR3ControlContext,
 } from './compact/r3-context.js';

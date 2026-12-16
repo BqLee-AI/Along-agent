@@ -2,7 +2,6 @@ import {
   GoalResultSchema,
   HarnessObservationSchema,
   type HarnessR3ContextStart,
-  type HarnessStart,
 } from '@along/contracts';
 import { ApplicationError } from '../../platform/errors.js';
 import type { HarnessSessionOperations } from './session.js';
@@ -13,7 +12,7 @@ import { captureRuntimeReply, readRuntimeModel } from './runtime-model.js';
 import { RuntimeState } from './runtime-state.js';
 import { RuntimeResearch } from './runtime-research.js';
 
-type Start = HarnessStart | HarnessR3ContextStart;
+type Start = HarnessR3ContextStart;
 const invalidGoal = {
   accepted: false as const,
   code: 'INVALID_GOAL_RESULT' as const,
@@ -55,11 +54,10 @@ function recoverableFailure(state: RuntimeState, tool: string, status: string): 
     state.delegated &&
     status === 'failed' &&
     (tool === 'learn_docs_search' ||
-      (state.protocol === 'harness/v8' &&
-        (tool === 'browser_read_public_page' ||
-          tool === 'browser_download_public_csv' ||
-          tool === 'browser_search_public_web' ||
-          tool === 'browser_research_public_web')))
+      tool === 'browser_read_public_page' ||
+      tool === 'browser_download_public_csv' ||
+      tool === 'browser_search_public_web' ||
+      tool === 'browser_research_public_web')
   );
 }
 
@@ -112,15 +110,13 @@ export async function executeRuntimeLoop(
   };
   const checkpoint = async () => {
     for (;;) {
-      const snapshot = state.snapshot(false);
-      if (snapshot.version === 3) protocolError('pause snapshot cannot checkpoint approval');
+      const snapshot = state.snapshot();
       try {
         return (await ops.writeSnapshot(snapshot)).checkpoint_ref;
       } catch (error) {
         // v4 snapshots carry both entries and full observations; project seen
         // observations when needed so the restored start frame stays within 1 MiB.
         if (
-          snapshot.version === 4 &&
           error instanceof ApplicationError &&
           error.errorCode === 'HARNESS_CONTEXT_LIMIT' &&
           (await context.projectOldest())
@@ -131,16 +127,13 @@ export async function executeRuntimeLoop(
     }
   };
   const pausePoint = async (automatic = false) => {
-    if (state.protocol === 'harness/v6') return false;
     if (!(await ops.pauseProbe(automatic ? { auto_compact: true } : {})).pending) return false;
     for (;;) {
-      const snapshot = state.snapshot(true);
-      if (snapshot.version === 2) protocolError('pause requires native state');
+      const snapshot = state.snapshot();
       try {
         return (await ops.pausePoint({ context: snapshot })).paused;
       } catch (error) {
         if (
-          snapshot.version === 4 &&
           error instanceof ApplicationError &&
           error.errorCode === 'HARNESS_CONTEXT_LIMIT' &&
           (await context.projectOldest())

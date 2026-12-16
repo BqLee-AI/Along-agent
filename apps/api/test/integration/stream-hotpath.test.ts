@@ -342,8 +342,11 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
             {
               conversation_id: conversationId,
               run_id: context.runId,
+              stream_protocol_version: 'v2',
               ruleset_id: timeContext.ruleset_id,
               tzdb_version: timeContext.tzdb_version,
+              authorization_revision: 'delegation/1',
+              execution_lifecycle: 'server-owned',
             },
           );
           await client.query(
@@ -490,9 +493,11 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
             {
               conversation_id: conversationId,
               run_id: runId,
-              stream_protocol_version: 'v1',
+              stream_protocol_version: 'v2',
               ruleset_id: timeContext.ruleset_id,
               tzdb_version: timeContext.tzdb_version,
+              authorization_revision: 'delegation/1',
+              execution_lifecycle: 'server-owned',
             },
           );
           deltaEvent = await appendEvent(
@@ -616,9 +621,11 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
             {
               conversation_id: conversationId,
               run_id: runId,
-              stream_protocol_version: 'v1',
+              stream_protocol_version: 'v2',
               ruleset_id: timeContext.ruleset_id,
               tzdb_version: timeContext.tzdb_version,
+              authorization_revision: 'delegation/1',
+              execution_lifecycle: 'server-owned',
             },
           );
           await appendEvent(
@@ -728,9 +735,11 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
             {
               conversation_id: conversationId,
               run_id: runId,
-              stream_protocol_version: 'v1',
+              stream_protocol_version: 'v2',
               ruleset_id: timeContext.ruleset_id,
               tzdb_version: timeContext.tzdb_version,
+              authorization_revision: 'delegation/1',
+              execution_lifecycle: 'server-owned',
             },
           );
           await appendEvent(

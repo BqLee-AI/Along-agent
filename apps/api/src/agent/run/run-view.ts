@@ -77,6 +77,7 @@ export async function viewOf(
     !locked.readOnly &&
     run.execution === 'harness' &&
     run.frozen_context?.authorization_revision === 'delegation/1' &&
+    run.frozen_context?.execution_profile === 'compact-memory/1' &&
     modelTransportAvailable &&
     modelSelection.state === 'available' &&
     run.status === 'suspended_approval' &&
@@ -183,9 +184,7 @@ export async function viewOf(
     can_pause:
       !locked.readOnly &&
       run.execution === 'harness' &&
-      (run.frozen_context?.execution_profile === 'pause/1' ||
-        run.frozen_context?.execution_profile === 'pause-memory/1' ||
-        run.frozen_context?.execution_profile === 'compact-memory/1') &&
+      run.frozen_context?.execution_profile === 'compact-memory/1' &&
       run.status === 'running' &&
       !pause,
     attempt_no: attempt.attempt_no,

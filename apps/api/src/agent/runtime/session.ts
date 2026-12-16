@@ -19,19 +19,14 @@ import type { AttemptState } from './state.js';
 import type { PoolClient } from 'pg';
 import { lockViewerAccess, type ViewerAuthKind } from '../../features/identity/public.js';
 import {
-  HARNESS_R3_PROTOCOL_VERSION,
-  HARNESS_CONTEXT_PROTOCOL_VERSION,
   HarnessModelInputSchema,
   type GoalResult,
   type HarnessContextMeasurement,
   type HarnessModelInput,
   type HarnessModelStep,
   type HarnessObservation,
-  type HarnessPauseSnapshot,
   type HarnessR3ContextStart,
   type HarnessR3Snapshot,
-  type HarnessSnapshot,
-  type HarnessStart,
   type HarnessUsage,
 } from '@along/contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
@@ -100,10 +95,8 @@ export interface HarnessSessionOperations {
     accept: AcceptReply<HarnessObservation>,
   ): Promise<void>;
   pauseProbe(input: { auto_compact?: true }): Promise<{ pending: boolean }>;
-  pausePoint(input: {
-    context: HarnessPauseSnapshot | HarnessR3Snapshot;
-  }): Promise<{ paused: boolean }>;
-  writeSnapshot(snapshot: HarnessSnapshot | HarnessR3Snapshot): Promise<{ checkpoint_ref: string }>;
+  pausePoint(input: { context: HarnessR3Snapshot }): Promise<{ paused: boolean }>;
+  writeSnapshot(snapshot: HarnessR3Snapshot): Promise<{ checkpoint_ref: string }>;
   suspend(input: {
     checkpoint_ref: string;
     invocation_id: string;
@@ -118,8 +111,8 @@ export interface HarnessSessionOperations {
 }
 
 export interface HarnessSession {
-  start: HarnessStart | HarnessR3ContextStart;
-  guardStart(accept: AcceptReply<HarnessStart | HarnessR3ContextStart>): Promise<void>;
+  start: HarnessR3ContextStart;
+  guardStart(accept: AcceptReply<HarnessR3ContextStart>): Promise<void>;
   operations: HarnessSessionOperations;
   close(): Promise<void>;
 }
@@ -151,19 +144,12 @@ export async function createHarnessSession(
   const tools = context.compactControl ? [] : [...start.tools, GOAL_CONTROL_TOOL];
   const attemptState: AttemptState = {
     stopped: false,
-    correctingGoal:
-      (initial.snapshot?.version === 3 || initial.snapshot?.version === 4) &&
-      initial.snapshot.native_state.closing_goal,
+    correctingGoal: initial.snapshot?.native_state.closing_goal ?? false,
     lastSnapshot: initial.snapshot,
     delivered: new Set(initial.snapshot?.tool_refs ?? []),
     cumulative: { ...(initial.snapshot?.usage ?? { iterations: 0, tokens: 0 }) },
-    modelStarted:
-      (initial.snapshot?.version === 3 || initial.snapshot?.version === 4) &&
-      initial.snapshot.usage.iterations > 0,
-    latestModelMessage:
-      initial.snapshot?.version === 3 || initial.snapshot?.version === 4
-        ? initial.snapshot.native_state.pending_model
-        : null,
+    modelStarted: (initial.snapshot?.usage.iterations ?? 0) > 0,
+    latestModelMessage: initial.snapshot?.native_state.pending_model ?? null,
     modelToolCount: initial.snapshot?.tool_refs.length ?? 0,
     nextPermit: false,
     lastModelInputTokens: null,
@@ -314,17 +300,6 @@ export async function createHarnessSession(
       await modelHandlers.close();
     if (attemptState.modelStream && request.type !== 'model_next' && request.type !== 'answer')
       throw stateConflict('model stream must complete before another action');
-    if (
-      (request.type === 'pause_probe' || request.type === 'pause_point') &&
-      !(
-        ((context.executionProfile === 'pause/1' ||
-          context.executionProfile === 'pause-memory/1') &&
-          start.protocol === HARNESS_R3_PROTOCOL_VERSION) ||
-        (context.executionProfile === 'compact-memory/1' &&
-          start.protocol === HARNESS_CONTEXT_PROTOCOL_VERSION)
-      )
-    )
-      throw stateConflict('pause protocol not enabled for Run');
   }
 
   async function readContextSource({
@@ -343,7 +318,7 @@ export async function createHarnessSession(
     return observation;
   }
 
-  async function writeSnapshot(snapshot: HarnessSnapshot | HarnessR3Snapshot) {
+  async function writeSnapshot(snapshot: HarnessR3Snapshot) {
     const id = await guarded(async (client) => {
       await validateSnapshot(client, snapshot);
       return writeHarnessSnapshotWithinTransaction(client, context, snapshot, start.protocol);
@@ -423,11 +398,6 @@ export async function createHarnessSession(
     });
   }
 
-  function assertSnapshotVersion(snapshot: { version: number }): void {
-    if ((start.protocol === HARNESS_CONTEXT_PROTOCOL_VERSION) !== (snapshot.version === 4))
-      throw stateConflict('snapshot version does not match protocol');
-  }
-
   const validateModelInput = (input: HarnessModelInput) =>
     HarnessModelInputSchema.parse({
       messages: input.messages,
@@ -467,22 +437,16 @@ export async function createHarnessSession(
       // Reject non-true auto_compact values before touching nextPermit or DB state.
       if (input.auto_compact !== undefined && input.auto_compact !== true)
         return Promise.reject(validationError('pause probe auto_compact must be true when set'));
-      return runDirect({ type: 'pause_probe' }, () => {
-        if (input.auto_compact && start.protocol !== HARNESS_CONTEXT_PROTOCOL_VERSION)
-          throw stateConflict('automatic compact proposal requires harness/v8');
-        return pauseHandlers.pauseProbe(input);
-      });
+      return runDirect({ type: 'pause_probe' }, () => pauseHandlers.pauseProbe(input));
     },
     pausePoint: (input) =>
       runDirect({ type: 'pause_point' }, () => {
         const snapshot = decodePauseSnapshot(input.context);
-        assertSnapshotVersion(snapshot);
         return pauseHandlers.pausePoint({ context: snapshot });
       }),
     writeSnapshot: (snapshot) =>
       runDirect({ type: 'snapshot' }, () => {
         const parsed = decodeCurrentSnapshot(snapshot);
-        assertSnapshotVersion(parsed);
         return writeSnapshot(parsed);
       }),
     suspend: (input) => runDirect({ type: 'suspend' }, () => suspend(input)),

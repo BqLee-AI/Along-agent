@@ -20,8 +20,6 @@ maybe('memory tools and receipts', () => {
     await database?.close();
   });
   for (const [change, profile] of [
-    ['correct', 'pause-memory/1'],
-    ['stop', 'pause-memory/1'],
     ['correct', 'compact-memory/1'],
     ['stop', 'compact-memory/1'],
   ] as const) {
@@ -168,7 +166,7 @@ maybe('memory tools and receipts', () => {
         message,
         JSON.stringify(allowlist),
         JSON.stringify({
-          execution_profile: 'pause-memory/1',
+          execution_profile: 'compact-memory/1',
           execution_lifecycle: 'request-bound',
           authorization_revision: 'delegation/1',
         }),
@@ -224,7 +222,7 @@ maybe('memory tools and receipts', () => {
         message,
         JSON.stringify(allowlist),
         JSON.stringify({
-          execution_profile: 'pause-memory/1',
+          execution_profile: 'compact-memory/1',
           execution_lifecycle: 'request-bound',
           authorization_revision: 'delegation/1',
         }),

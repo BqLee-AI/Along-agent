@@ -724,7 +724,7 @@ maybe('owner-scoped read-only conversation history HTTP', () => {
               payload: { conversation_id: cid, run_id: runId, delta: `${n}:${i}` },
               request_id: 'history',
             }),
-            protocol: 'v1',
+            protocol: 'v2',
           });
         }
         await appendCheckpoint(client, {
@@ -737,7 +737,7 @@ maybe('owner-scoped read-only conversation history HTTP', () => {
             payload: { private: 'snapshot' },
             request_id: 'history',
           }),
-          protocol: 'v1',
+          protocol: 'v2',
         });
       }
     });

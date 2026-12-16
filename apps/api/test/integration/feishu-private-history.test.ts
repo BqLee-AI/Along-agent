@@ -18,11 +18,7 @@ import {
   readMemorySource,
 } from '../../src/features/conversations/history/memory-sources.js';
 import { insertAttempt, insertRun } from '../../src/features/conversations/run/repository.js';
-import {
-  insertMessage,
-  listHarnessMessageRefs,
-  readHarnessMessages,
-} from '../../src/features/conversations/run/messages.js';
+import { insertMessage } from '../../src/features/conversations/run/messages.js';
 import { appendEvent } from '../../src/features/conversations/run/run-state.js';
 import { createIntegrationDatabase, databaseUrl, seedAdmittedSession } from './setup.js';
 
@@ -59,7 +55,10 @@ run('Feishu-derived answers stay in UI history only', async () => {
           maxTokens: 4096,
           execution: 'harness',
           allowlist: ['feishu_docx_read'],
-          frozenContext: {},
+          frozenContext: {
+            execution_profile: 'compact-memory/1',
+            authorization_revision: 'delegation/1',
+          },
         });
         await insertAttempt(client, { ...binding, attemptNo: 1 });
         await client.query(
@@ -77,9 +76,26 @@ run('Feishu-derived answers stay in UI history only', async () => {
             "INSERT INTO feishu_pending_disclosures(run_id,event_seq,is_terminal,source_kind) VALUES($1,$2,false,'feishu_docx')",
             [binding.runId, event.seq],
           );
-          await commitTerminal(client, binding, 'cancelled', eventScope);
+          await commitTerminal(client, binding, 'cancelled', {
+            ...eventScope,
+            goal_result: {
+              status: 'cancelled',
+              outcomes: [{ description: '已取消', status: 'not_done', receipt_refs: [] }],
+              clarification: null,
+              answer: '已取消',
+            },
+          });
         } else {
-          await commitTerminal(client, binding, 'done', { ...eventScope, approval_id: null });
+          await commitTerminal(client, binding, 'done', {
+            ...eventScope,
+            approval_id: null,
+            goal_result: {
+              status: 'completed',
+              outcomes: [{ description: '完成回答', status: 'achieved', receipt_refs: [] }],
+              clarification: null,
+              answer: delta,
+            },
+          });
         }
       });
       return binding.runId;
@@ -105,14 +121,6 @@ run('Feishu-derived answers stay in UI history only', async () => {
     });
     const binding = { ...scope, userMessageId: input, runId: randomUUID() };
     const expectedHistory = [sourceInput, ordinaryId];
-    const refs = await listHarnessMessageRefs(db.pool, binding);
-    expect(refs).toEqual([...expectedHistory, input]);
-    expect(
-      (await readHarnessMessages(db.pool, binding, refs)).map((message) => message.message_id),
-    ).toEqual(refs);
-    await expect(readHarnessMessages(db.pool, binding, [privateId, input])).rejects.toThrow(
-      'snapshot message reference conflict',
-    );
     const r3 = await tx(async (client) => {
       await insertRun(client, {
         ...binding,

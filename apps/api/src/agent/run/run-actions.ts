@@ -20,6 +20,7 @@ import type { ConversationDeps, StartResult } from '../execution/contracts.js';
 import {
   callBrowserRunner,
   CancelRunBodySchema,
+  commitRetiredCancellation,
   ResumeRunBodySchema,
   insertAttempt,
   readRunEventCursor,
@@ -302,19 +303,33 @@ export async function cancelConversationRun(
               'Browser cancellation not confirmed; the Run is not marked cancelled',
             );
         }
-        const terminal = await commitTerminal(
-          client,
-          { ownerId, conversationId, runId, attemptId: locked.attempt.id, requestId },
-          'cancelled',
-          {
-            conversation_id: conversationId,
-            run_id: runId,
+        const isActiveV2Run =
+          locked.run.frozen_context?.execution_profile === 'compact-memory/1' &&
+          (locked.run.frozen_context?.authorization_revision === 'delegation/1' ||
+            locked.run.frozen_context?.compactControl === true);
+        if (isActiveV2Run) {
+          const terminal = await commitTerminal(
+            client,
+            { ownerId, conversationId, runId, attemptId: locked.attempt.id, requestId },
+            'cancelled',
+            {
+              conversation_id: conversationId,
+              run_id: runId,
+              reason,
+            },
+          );
+          if (terminal.type === 'thread.cancelled')
+            locked.run.goal_result = terminal.payload.goal_result;
+        } else {
+          // Stop retired non-v2 historical Runs atomically without fabricating a v2 goal_result.
+          await commitRetiredCancellation(
+            client,
+            { ownerId, conversationId, runId, attemptId: locked.attempt.id, requestId },
             reason,
-          },
-        );
+          );
+          locked.run.goal_result = null;
+        }
         await notifyRunCancelled(client, runId);
-        if (terminal.protocol_version === 'v2' && terminal.type === 'thread.cancelled')
-          locked.run.goal_result = terminal.payload.goal_result;
         locked.run.status = 'cancelled';
         locked.run.waiting_checkpoint_id = null;
         locked.run.waiting_invocation_id = null;
@@ -356,6 +371,7 @@ export async function resumeConversationRun(
       if (
         run.execution !== 'harness' ||
         run.frozen_context?.authorization_revision !== 'delegation/1' ||
+        run.frozen_context?.execution_profile !== 'compact-memory/1' ||
         run.status !== 'suspended_approval' ||
         run.waiting_checkpoint_id !== input.checkpoint_id ||
         !run.waiting_approval_id
