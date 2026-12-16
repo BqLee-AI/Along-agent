@@ -21,6 +21,7 @@ import {
 } from '../../apps/api/src/features/model-providers/public.js';
 import { withTransaction } from '../../apps/api/src/db/transaction.js';
 import { setUserTimezoneWithinTransaction } from '../../apps/api/src/features/identity/public.js';
+import { loadTimeContext } from '../../apps/api/src/features/time/context.js';
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const DEFAULT_MEMO_CONTENT = 'Alpha baseline\nOld paragraph\nFooter\n';
@@ -234,8 +235,9 @@ async function main(): Promise<void> {
     const ownerId = userRow.rows[0]?.id;
     if (!ownerId) throw new Error('E2E admin user was not created');
     await admitTestUser(database.pool, ownerId);
+    const timeContext = loadTimeContext('fixture-v1');
     await withTransaction(database.pool, (client) =>
-      setUserTimezoneWithinTransaction(client, ownerId, 'Asia/Shanghai'),
+      setUserTimezoneWithinTransaction(client, ownerId, 'Asia/Shanghai', timeContext),
     );
 
     workspaceDir = await mkdtemp(join(tmpdir(), 'along-web-e2e-workspace-'));
