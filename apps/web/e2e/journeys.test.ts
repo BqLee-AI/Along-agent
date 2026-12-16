@@ -187,16 +187,21 @@ maybe('Web Playwright critical user journeys', () => {
       const taskLink = reminderList.locator('a[href^="/tasks/"]').first();
       await taskLink.waitFor({ state: 'visible' });
       const taskHref = await taskLink.getAttribute('href');
-      expect(taskHref).toMatch(/^\/tasks\/[0-9a-f-]{36}$/i);
-      const taskId = taskHref!.slice('/tasks/'.length);
+      expect(taskHref).not.toBeNull();
+      const taskPathname = new URL(taskHref!, harness.info.webUrl).pathname;
+      expect(taskPathname).toMatch(/^\/tasks\/[0-9a-f-]{36}$/i);
+      const taskId = taskPathname.slice('/tasks/'.length);
 
       // Verify the task appears in /tasks list first.
       await page.goto(`${harness.info.webUrl}/tasks`);
       const workspaceBody = page.getByTestId('workspace-body');
-      await workspaceBody.locator(`a[href="/tasks/${taskId}"]`).waitFor({ state: 'visible' });
+      const taskListLink = workspaceBody
+        .locator(`a[href="/tasks/${taskId}"], a[href^="/tasks/${taskId}?"]`)
+        .first();
+      await taskListLink.waitFor({ state: 'visible' });
 
       // Navigate to the task detail page, inspect frozen reminder details, and cancel explicitly.
-      await workspaceBody.locator(`a[href="/tasks/${taskId}"]`).click();
+      await taskListLink.click();
       await page.waitForURL((url) => new URL(url).pathname === `/tasks/${taskId}`);
       await workspaceBody.getByText('核对 E2E 周报').waitFor({ state: 'visible' });
 
