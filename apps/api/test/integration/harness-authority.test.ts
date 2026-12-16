@@ -1711,7 +1711,7 @@ maybe('harness durable authority against PostgreSQL', () => {
            SELECT $2,owner_id,conversation_id,agent_revision,mode,'running',
              budget_max_iterations,budget_max_tokens,execution,tools_allowlist,
              jsonb_set(frozen_context, '{trustedExecutionContext,input_message_id}', to_jsonb($3::text)),
-             $3
+             $3::uuid
            FROM agent_runs WHERE id=$1 RETURNING id,owner_id
          ) INSERT INTO run_attempts(id,owner_id,run_id,attempt_no,status)
            SELECT $4,owner_id,id,1,'running' FROM next_run`,
