@@ -54,6 +54,7 @@ Observed / Required / Proposed / Deferred 同 01。
 ## 4. CI 布局（Required）
 
 - 分支规则要求 `checks` 和 `integration`。后者核对 runtime、database 和 history 的实际结果与 plan，任一选中检查失败都阻止合并。
+- [Proposed · #332] 计划推进测试金字塔重塑与 CI 提速（见 [reshape-test-pyramid-and-ci](../../openspec/changes/reshape-test-pyramid-and-ci/proposal.md)）：在保持无 `dist/` 源码验证与 D1–D10/D8 覆盖不缩水的前提下，消除同一 `checks` job 内单测/lint/depcruise 重复执行、为 `history` 升级测试引入同实例 PG 模板库复用与安全并发，并在 `apps/web/e2e/` 建立 5–6 条核心真实浏览器 Playwright E2E（独立 `web-e2e` 作业，区别于 `browser` 沙箱服务）。
 - `plan` 按 PR 累计 diff 或 main push 的 `before` diff 计算各检查的并集。Web 源码和样式只运行 Web 检查。API、共享包、数据库和镜像的改动按消费者展开。删除和重命名检查涉及的路径。未知输入、无效 base 和空 diff 回退完整验证。具体路径由 `scripts/ci/select-scope.mjs` 及其行为测试维护。
 - `checks` 经 `scripts/ci/checks.mjs` 独立执行 Web、API、共享包和工具脚本的静态检查。`common` 中的冻结名扫描与文档检查每次执行。本地整仓 `bun run verify` 保留。`database` 经 `scripts/ci/database.sh` 执行适用的真实 PG16 检查。`runtime` 经 `scripts/ci/runtime.sh` 运行生产镜像合同，完整模式同时执行 host 和 Compose 冒烟。
   完整数据库范围在独立 runner 和 PostgreSQL 实例上并行执行 history（2 个文件 worker）和 API 数据库验证（4 个文件 worker）。
