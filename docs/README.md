@@ -19,7 +19,7 @@ API 将业务能力放在 `features/`，将跨功能操作、Run 执行和进程
 Microsoft Learn 公开资料搜索由普通对话的现有模型按需使用，无需连接或专用模式；固定服务、模型 query、来源和执行边界见 [Microsoft Learn 合同](api/microsoft-learn.md)，带日期的实验与验收见[验证记录](verification/remote-mcp-verification-2026-11-23.md)。
 模型接入与单次 Run 的模型选择见 [design/22](design/22-model-provider-settings.md)，模块职责与事务内资格校验见 [design/02 §2](design/02-modular-monolith-and-split-triggers.md)。
 一次性资料复查的接单、授权和通知边界见 [Harness 设计](design/09-agent-runtime-and-checkpoint.md#聊天接单与一次性跟进required245)；关页后到期、撤权和故障恢复见[验收记录](verification/agent-event-inbox-2026-12-04.md)。
-热路径有界批次流式唤醒、全事件源后台调度、受控连接隔离与 Web 代理等价直通的阶段一合同见 [架构瘦身与性能优化方案](plans/architecture-simplification-and-performance-plan.md) 与 [OpenSpec 变更提案](../openspec/changes/optimize-stream-runtime-hotpath/proposal.md)（#309，Proposed）；阶段二（R2-B 退场、微小核心包内联与源码消费提速，#314）已实施并归档至 [2026-12-15-retire-r2b-and-inline-packages](../openspec/changes/archive/2026-12-15-retire-r2b-and-inline-packages/proposal.md)；阶段三 P3-A（同进程运行态目录收敛与遗留进程间帧外壳退场，#319）已实施并归档至 [2026-12-15-consolidate-inprocess-agent-runtime](../openspec/changes/archive/2026-12-15-consolidate-inprocess-agent-runtime/proposal.md)；阶段三 P3-B（Web 全入口统一 `delegation/1` 与 `admit-message`/`invocations` 模块化拆解，#323）已实施并归档至 [2026-12-15-migrate-web-delegation-and-split-monoliths](../openspec/changes/archive/2026-12-15-migrate-web-delegation-and-split-monoliths/proposal.md)；后端旧执行路径、多版本运行协议与 `SSE v1` 彻底清退（#327）已实施并归档至 [2026-12-16-retire-legacy-execution-and-protocols](../openspec/changes/archive/2026-12-16-retire-legacy-execution-and-protocols/proposal.md)；测试金字塔重塑、公共夹具收编、CI 去重提速与关键 Web Playwright E2E（#332）已实施并归档至 [2026-12-16-reshape-test-pyramid-and-ci](../openspec/changes/archive/2026-12-16-reshape-test-pyramid-and-ci/proposal.md)。
+热路径有界批次流式唤醒、全事件源后台调度、受控连接隔离与 Web 代理等价直通的阶段一（#309）已实施并归档至 [2026-12-17-optimize-stream-runtime-hotpath](../openspec/changes/archive/2026-12-17-optimize-stream-runtime-hotpath/proposal.md)（演进总览见 [架构瘦身与性能优化方案](plans/architecture-simplification-and-performance-plan.md)）；阶段二（R2-B 退场、微小核心包内联与源码消费提速，#314）已实施并归档至 [2026-12-15-retire-r2b-and-inline-packages](../openspec/changes/archive/2026-12-15-retire-r2b-and-inline-packages/proposal.md)；阶段三 P3-A（同进程运行态目录收敛与遗留进程间帧外壳退场，#319）已实施并归档至 [2026-12-15-consolidate-inprocess-agent-runtime](../openspec/changes/archive/2026-12-15-consolidate-inprocess-agent-runtime/proposal.md)；阶段三 P3-B（Web 全入口统一 `delegation/1` 与 `admit-message`/`invocations` 模块化拆解，#323）已实施并归档至 [2026-12-15-migrate-web-delegation-and-split-monoliths](../openspec/changes/archive/2026-12-15-migrate-web-delegation-and-split-monoliths/proposal.md)；后端旧执行路径、多版本运行协议与 `SSE v1` 彻底清退（#327）已实施并归档至 [2026-12-16-retire-legacy-execution-and-protocols](../openspec/changes/archive/2026-12-16-retire-legacy-execution-and-protocols/proposal.md)；测试金字塔重塑、公共夹具收编、CI 去重提速与关键 Web Playwright E2E（#332）已实施并归档至 [2026-12-16-reshape-test-pyramid-and-ci](../openspec/changes/archive/2026-12-16-reshape-test-pyramid-and-ci/proposal.md)。
 
 ## 一、PRD（产品需求，5 篇）
 
@@ -105,21 +105,21 @@ R2-B 的完整目标及多轮自主查询边界见[design/19 §4、§6](design/1
 
 规划保留各自基线、状态与取舍；历史计划或 Proposed 建议不代表能力已经上线。
 
-| 序号 | 文档                                                                                      | 作用                                                                                                             |
-| ---- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| 1    | [R2-A 上下文工程合同入口](plans/r2a-context-engineering-plan.md)                          | 已收敛草案的正式设计、行为合同与分级验收导航，不维护第二套合同                                                   |
-| 2    | [v0 七步 smoke 收口计划](plans/v0-smoke-closeout-plan.md)                                 | 真实链路缺口、最小实施顺序、七步证据与完整 v0 验收边界                                                           |
-| 3    | [v0 完整收口计划](plans/v0-closeout-plan.md)                                              | A2 原子替代、A3 崩溃恢复与不确定窗口、A4 时间合同、镜像部署及完整验收门槛                                        |
-| 4    | [#91 对话内提醒确认收口计划](plans/inline-reminder-closeout-plan.md)                      | 已有证据的版本边界、真实文档/后继补验、隔离范围与独立归档 PR 要求                                                |
-| 5    | [助理能力与授权模型重构方案](plans/agent-capability-refactor-plan.md)                     | Proposed：委托内自主执行、可信上下文、真实工具/产物、必要澄清、停止与兼容迁移；不启用新权限                      |
-| 6    | [账户产品化与首个办公只读连接](plans/account-and-office-connectors-plan.md)               | Proposed：邀请入驻、真实邮件恢复、双用户隔离与无损迁移；飞书用户授权和单 Docx 只读，不接管 #104 执行重构         |
-| 7    | [R3 跨窗口短期记忆规划](plans/r3-short-term-memory-plan.md)                               | Proposed 演进背景；MVP 合并与安全门槛以 design/23、OpenSpec 和 PRD 为准                                          |
-| 8    | [持续对话与工作区](plans/desktop-experience-plan.md)                                      | 全应用双栏工作台、聊天与工作区切换、功能分层与验收范围                                                           |
-| 9    | [Hono API 与后端职责重构计划](plans/hono-backend-migration-plan.md)                       | Hono 路线的历史设计依据；目标框架与实施路线由 Elysia 全 API 模块化方案取代                                       |
-| 10   | [Elysia API 与全后端模块化重构方案](plans/elysia-api-modular-refactor-plan.md)            | Proposed：替换 Hono，重划全 API 功能、执行与事务边界，接入 Eden，并保全 HTTP/SSE、角色与历史合同                 |
-| 11   | [API 内部结构重构计划](plans/api-internal-refactoring-plan.md)                            | 拟议。全 API 目标目录、业务链路实施顺序、文件归属、行为验收与仓颉迁移。                                          |
-| 12   | [主动助理：从新 Bot 的第一句话到关页后交付结果](plans/proactive-assistant-plan.md)        | 新 Bot 主动开场、账号记忆、后台发现与执行、适时触达和反馈的完整体验及联合验收。                                  |
-| 13   | [架构瘦身与热路径性能优化方案](plans/architecture-simplification-and-performance-plan.md) | Proposed：有界批次 SSE 唤醒与事务内 NOTIFY、全事件源调度与连接隔离、删 R2-B 与仓颉同进程壳、清 legacy 及前端减负 |
+| 序号 | 文档                                                                                      | 作用                                                                                                                            |
+| ---- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | [R2-A 上下文工程合同入口](plans/r2a-context-engineering-plan.md)                          | 已收敛草案的正式设计、行为合同与分级验收导航，不维护第二套合同                                                                  |
+| 2    | [v0 七步 smoke 收口计划](plans/v0-smoke-closeout-plan.md)                                 | 真实链路缺口、最小实施顺序、七步证据与完整 v0 验收边界                                                                          |
+| 3    | [v0 完整收口计划](plans/v0-closeout-plan.md)                                              | A2 原子替代、A3 崩溃恢复与不确定窗口、A4 时间合同、镜像部署及完整验收门槛                                                       |
+| 4    | [#91 对话内提醒确认收口计划](plans/inline-reminder-closeout-plan.md)                      | 已有证据的版本边界、真实文档/后继补验、隔离范围与独立归档 PR 要求                                                               |
+| 5    | [助理能力与授权模型重构方案](plans/agent-capability-refactor-plan.md)                     | Proposed：委托内自主执行、可信上下文、真实工具/产物、必要澄清、停止与兼容迁移；不启用新权限                                     |
+| 6    | [账户产品化与首个办公只读连接](plans/account-and-office-connectors-plan.md)               | Proposed：邀请入驻、真实邮件恢复、双用户隔离与无损迁移；飞书用户授权和单 Docx 只读，不接管 #104 执行重构                        |
+| 7    | [R3 跨窗口短期记忆规划](plans/r3-short-term-memory-plan.md)                               | Proposed 演进背景；MVP 合并与安全门槛以 design/23、OpenSpec 和 PRD 为准                                                         |
+| 8    | [持续对话与工作区](plans/desktop-experience-plan.md)                                      | 全应用双栏工作台、聊天与工作区切换、功能分层与验收范围                                                                          |
+| 9    | [Hono API 与后端职责重构计划](plans/hono-backend-migration-plan.md)                       | Hono 路线的历史设计依据；目标框架与实施路线由 Elysia 全 API 模块化方案取代                                                      |
+| 10   | [Elysia API 与全后端模块化重构方案](plans/elysia-api-modular-refactor-plan.md)            | Proposed：替换 Hono，重划全 API 功能、执行与事务边界，接入 Eden，并保全 HTTP/SSE、角色与历史合同                                |
+| 11   | [API 内部结构重构计划](plans/api-internal-refactoring-plan.md)                            | 拟议。全 API 目标目录、业务链路实施顺序、文件归属、行为验收与仓颉迁移。                                                         |
+| 12   | [主动助理：从新 Bot 的第一句话到关页后交付结果](plans/proactive-assistant-plan.md)        | 新 Bot 主动开场、账号记忆、后台发现与执行、适时触达和反馈的完整体验及联合验收。                                                 |
+| 13   | [架构瘦身与热路径性能优化方案](plans/architecture-simplification-and-performance-plan.md) | 阶段一～三与清退已归档（#309/#314/#319/#323/#327），阶段四待立项：有界批次 SSE、全事件源调度、R2-B/仓颉壳/legacy 清退及前端减负 |
 
 ## 七、操作指南（1 篇）
 
