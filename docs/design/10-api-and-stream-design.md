@@ -25,7 +25,7 @@ Observed / Required / Proposed / Deferred 同 01。
 
 HTTP 入口保留原生连接以读取可信 peer、限制未结束上传和控制连接收尾。Elysia 以真实方法和 URL 匹配端点，经准入检查后按需读取 body，产生 JSON 或 SSE `Response`；业务用例不依赖框架 Context。已持久化事件的订阅通过有界流桥接到原生响应，写入发生背压时在授权事务之外等待；客户端断开取消订阅流。流头建立后的错误不能再改写为 JSON，server-owned Run 的执行所有权独立于订阅连接。
 
-- [Proposed · #309] API 在 Bun 1.4 下显式保留 `node:http` / `node:https` 生产监听器与 `http/transport/` 轻量桥接（因原生 `Bun.serve` 在底层 parser 阶段自动回复 `100 Continue` 且不暴露单连接 `localAddress`，保留现行监听器可完整守住 `Expect: 100-continue` 鉴权门禁、`modelConnection()` 双端 loopback/TLS/令牌校验、128 KiB `401/CSRF > 413` 提前关连及长静默 SSE 不断流）。Web 端同源代理（`apps/web/src/app/api/[...path]/route.ts`）直接透传 `upstream.body` 与 `req.signal`，消除常规 SSE 的手工 `ReadableStream` 二次拷贝与冗余 `AbortController` 包装，同时逐条保留真实 `Origin`、防浏览器伪造代理头、多 `Set-Cookie` 透传、`no-store`、OAuth 回调 `no-referrer` 与受限 `303` 跳转、各类 SSE 断连取消传播及精确路由 `ALONG_LOCAL_MODEL_PROXY_TOKEN` 注入边界。
+- [Required · #309] API 在 Bun 1.4 下显式保留 `node:http` / `node:https` 生产监听器与 `http/transport/` 轻量桥接（因原生 `Bun.serve` 在底层 parser 阶段自动回复 `100 Continue` 且不暴露单连接 `localAddress`，保留现行监听器可完整守住 `Expect: 100-continue` 鉴权门禁、`modelConnection()` 双端 loopback/TLS/令牌校验、128 KiB `401/CSRF > 413` 提前关连及长静默 SSE 不断流）。Web 端同源代理（`apps/web/src/app/api/[...path]/route.ts`）直接透传 `upstream.body` 与 `req.signal`，消除常规 SSE 的手工 `ReadableStream` 二次拷贝与冗余 `AbortController` 包装，同时逐条保留真实 `Origin`、防浏览器伪造代理头、多 `Set-Cookie` 透传、`no-store`、OAuth 回调 `no-referrer` 与受限 `303` 跳转、各类 SSE 断连取消传播及精确路由 `ALONG_LOCAL_MODEL_PROXY_TOKEN` 注入边界。
 
 ### 1.1 JSON 请求体边界（Required · #43）
 
@@ -69,7 +69,7 @@ HTTP 入口保留原生连接以读取可信 peer、限制未结束上传和控�
 
 - `POST /conversations/messages` 响应 `text/event-stream`；每行 `data: {protocol_version, seq, type, payload, request_id}`，`type` 即 09 AgentEvent 词汇（zod 版本化，`packages/stream-protocol`）。
 - `Last-Event-ID`：客户端断线重连带 `seq`，服务端经 `GET /conversations/{id}?after_seq=` 补全（REST 恢复，Required）；SSE 本身不做消息可靠投递。
-- [Proposed · #309] 活跃 Run 的 `message.delta` 按有界批次聚合落盘 `run_checkpoints` 后，经进程内 `RunEventHub` 立即唤醒在线 SSE 订阅者，消除 500ms 数据库轮询并继续以唯一持久 `event_seq` 作为去重与 `after_seq` 重连游标（单帧 ≤ 4000 UTF-16 code units 且不拆代理对）。订阅建立采用「先注册唤醒句柄 → 再追平持久游标 → 等待唤醒」；待交付事件按有界批次在单次授权事务内完成主体/会话有效性（含自然到期）与私有来源核验后同步交接，账户停用、会话撤销与扩展 Token 吊销在事务内发出 `pg_notify` 作为加速断流机制。
+- [Required · #309] 活跃 Run 的 `message.delta` 按有界批次聚合落盘 `run_checkpoints` 后，经进程内信号中心与事务内 `pg_notify` 立即唤醒在线 SSE 订阅者，消除 500ms 数据库轮询并继续以唯一持久 `event_seq` 作为去重与 `after_seq` 重连游标（单帧 ≤ 4000 UTF-16 code units 且不拆代理对）。订阅建立采用「先注册唤醒句柄 → 再追平持久游标 → 等待唤醒」；待交付事件按有界批次在单次授权事务内完成主体/会话有效性（含自然到期）与私有来源核验后同步交接，账户停用、会话撤销与扩展 Token 吊销在事务内发出 `pg_notify` 作为加速断流机制。
 - AG-UI 对照（Proposed→Required）：事件名开工前对照 `thread-stream.schema.json`（AF§7）；对照结论写入 `stream-protocol/README`（对照前本条为 Proposed）。
 - [Required] 时间错误依安全 spec Scenario 1.2 终结为 `thread.failed`，不是成功澄清。缺信息/模糊表达仍可 `message.delta + thread.completed`，但不创建 approval。
 - [Required · #30] 已建立 SSE 外层 HTTP200 不变；时间失败的 `payload.error={code,message,http_status,details?}` 用符号码及422/503语义。每 run 仅一个终结（completed/failed/cancelled 互斥），错误解释 delta 不替代失败，恢复重放相同失败事件；结构化两候选形状及 Web first/second 新键重提议见 design/05 §9.1/§9.2、conversations §4。
