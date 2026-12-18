@@ -6,7 +6,7 @@ COPY test/ ./test/
 USER 10002:10002
 CMD ["node", "egress.mjs"]
 
-FROM mcr.microsoft.com/playwright:v1.64.1-noble@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f AS runner
+FROM mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199 AS runner
 WORKDIR /app
 COPY runtime-manifest/package.json runtime-manifest/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
