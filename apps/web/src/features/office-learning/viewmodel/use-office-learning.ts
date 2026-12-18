@@ -19,7 +19,13 @@ type Confirmation =
   | { type: 'remove'; id: string; title: string };
 
 export function useOfficeLearning() {
-  const { status, error: statusError, refresh } = useOfficeLearningStatus(true);
+  const {
+    status,
+    error: statusError,
+    loading: statusLoading,
+    statusEpoch,
+    refresh,
+  } = useOfficeLearningStatus(true);
   const [operationError, setOperationError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -142,6 +148,8 @@ export function useOfficeLearning() {
   return {
     status,
     statusError,
+    statusLoading,
+    statusEpoch,
     refresh,
     operationError,
     notice,

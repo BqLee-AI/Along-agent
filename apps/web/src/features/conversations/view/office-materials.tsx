@@ -87,7 +87,9 @@ function FileDropCard({
 
   return (
     <div className="min-w-0 space-y-1.5">
-      <span className="type-label-md block text-foreground">{label}</span>
+      <label htmlFor={id} className="type-label-md block text-foreground">
+        {label}
+      </label>
       <div
         onDragOver={(event) => {
           event.preventDefault();
@@ -95,7 +97,7 @@ function FileDropCard({
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={handleDrop}
-        className={`along-control relative flex min-h-[104px] flex-col justify-center rounded-2xl border p-3.5 transition-colors ${
+        className={`along-control relative flex min-h-[104px] flex-col justify-center rounded-2xl border p-3.5 transition-colors has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2 has-[input:focus-visible]:outline-ring ${
           dragging
             ? 'border-brand bg-(--along-selection)/55'
             : file
@@ -107,6 +109,7 @@ function FileDropCard({
           ref={inputRef}
           id={id}
           type="file"
+          aria-label={label}
           accept={accept}
           disabled={disabled}
           className="sr-only"

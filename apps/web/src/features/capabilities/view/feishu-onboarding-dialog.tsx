@@ -97,11 +97,14 @@ function UnifiedFeishuFlow({
   const [botBusy, setBotBusy] = useState(false);
   const [botRevision, setBotRevision] = useState(0);
   const [confirmUpgrade, setConfirmUpgrade] = useState(false);
+  const [minOfficeEpoch, setMinOfficeEpoch] = useState(0);
   const refreshedAfterBotRef = useRef(false);
   const onBotConnectedRef = useRef(onBotConnected);
   onBotConnectedRef.current = onBotConnected;
   const officeRefreshRef = useRef(officeVm.refresh);
   officeRefreshRef.current = officeVm.refresh;
+  const officeEpochRef = useRef(officeVm.statusEpoch);
+  officeEpochRef.current = officeVm.statusEpoch;
 
   // Poll Feishu bot pairing status while dialog is open; stop immediately once connected
   // and keep callbacks in refs so parent rerenders never trigger an unbounded request loop.
@@ -118,6 +121,7 @@ function UnifiedFeishuFlow({
           onBotConnectedRef.current?.(data);
           if (!refreshedAfterBotRef.current) {
             refreshedAfterBotRef.current = true;
+            setMinOfficeEpoch(officeEpochRef.current + 1);
             officeRefreshRef.current();
           }
           return;
@@ -146,6 +150,7 @@ function UnifiedFeishuFlow({
       if (next.state === 'connected') {
         onBotConnected?.(next);
         refreshedAfterBotRef.current = true;
+        setMinOfficeEpoch(officeEpochRef.current + 1);
         officeVm.refresh();
       }
     } catch (cause) {
@@ -179,6 +184,19 @@ function UnifiedFeishuFlow({
   }
 
   const officeConfigured = Boolean(officeStatus?.configured);
+  // Only classify a connected bot as needing destructive legacy upgrade after a fresh,
+  // successful office-status read explicitly confirms configured === false.
+  const officeVerifiedUnconfigured =
+    officeStatus !== undefined &&
+    !officeVm.statusError &&
+    !officeVm.statusLoading &&
+    officeVm.statusEpoch >= minOfficeEpoch &&
+    !officeStatus.configured;
+  const officeVerificationPending =
+    bot?.state === 'connected' &&
+    !officeConfigured &&
+    !officeVm.statusError &&
+    !officeVerifiedUnconfigured;
   const documentsConnected =
     officeConfigured && officeStatus?.connections.documents.state === 'connected';
   const calendarConnected =
@@ -360,7 +378,38 @@ function UnifiedFeishuFlow({
             </div>
           )}
 
-          {bot?.state === 'connected' && (
+          {bot?.state === 'connected' && officeVerificationPending && (
+            <div
+              role="status"
+              className="flex items-center gap-2 rounded-2xl border border-separator bg-muted/25 p-4 text-xs text-muted-foreground"
+            >
+              <LoaderCircle
+                className="along-spinner size-4 shrink-0 text-brand-ink"
+                aria-hidden="true"
+              />
+              正在核验飞书云盘与知识库凭据状态…
+            </div>
+          )}
+
+          {bot?.state === 'connected' && officeVm.statusError && !officeConfigured && (
+            <div className="space-y-2.5 rounded-2xl border border-separator bg-muted/25 p-4">
+              <p className="text-xs leading-5 text-secondary-foreground">
+                暂时无法确认当前飞书「{bot.name}」的资料授权凭据状态，已暂停变更操作，请先重新核验。
+              </p>
+              <Button
+                type="button"
+                variant="glass"
+                size="sm"
+                disabled={officeVm.statusLoading}
+                onClick={officeVm.refresh}
+              >
+                <RefreshCw className="size-3.5" aria-hidden="true" />
+                重新核验状态
+              </Button>
+            </div>
+          )}
+
+          {bot?.state === 'connected' && officeVerifiedUnconfigured && (
             <div className="space-y-3 rounded-2xl border border-separator bg-muted/25 p-4">
               <p className="text-xs leading-5 text-secondary-foreground">
                 你之前已连接飞书「{bot.name}

@@ -190,13 +190,14 @@ export function TencentDocsOnboardingDialog({
     return () => window.removeEventListener('pagehide', clearTokenInput);
   }, []);
 
-  // Automatically advance to space picker once token verification succeeds and lists spaces.
+  // Automatically advance to space picker only after token verification succeeds and
+  // the first spaces response has populated vm.spaces (never while verification is pending).
   useEffect(() => {
-    if (step === 'token' && vm.listingSpaces && !vm.error) {
+    if (step === 'token' && vm.spaces !== null && !vm.error) {
       setStepDirection(1);
       setStep('space');
     }
-  }, [step, vm.error, vm.listingSpaces]);
+  }, [step, vm.error, vm.spaces]);
 
   // Automatically advance to completion screen once connection succeeds.
   useEffect(() => {

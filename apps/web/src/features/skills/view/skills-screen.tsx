@@ -360,14 +360,17 @@ export default function SkillsScreen() {
         <div
           key={notice.id}
           role="status"
-          onFocusCapture={() => setNoticeFocused(true)}
+          onFocusCapture={() => {
+            setNoticeFocused(true);
+            setNoticeFading(false);
+          }}
           onBlurCapture={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
               setNoticeFocused(false);
             }
           }}
           className={`along-toast-enter flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-brand/20 bg-(--along-selection)/65 px-3.5 py-2 text-xs font-medium text-brand-ink transition-all duration-300 ease-out ${
-            noticeFading
+            noticeFading && !noticeFocused
               ? 'pointer-events-none -translate-y-1.5 scale-[0.985] opacity-0'
               : 'translate-y-0 scale-100 opacity-100'
           }`}

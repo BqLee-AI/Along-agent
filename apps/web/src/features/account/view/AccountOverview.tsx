@@ -277,24 +277,13 @@ function WorkspacePanelContent({ workspaces }: { workspaces: readonly WorkspaceS
 
 function SignOutPanelContent({
   displayName,
-  csrfToken,
-  onBusyChange,
+  state,
   onCancel,
 }: {
   displayName: string;
-  csrfToken: string;
-  onBusyChange: (busy: boolean) => void;
+  state: ReturnType<typeof useAccountOperation>;
   onCancel: () => void;
 }) {
-  const state = useAccountOperation({
-    operation: 'sign-out',
-    csrfToken,
-    returnTo: '/',
-  });
-  useEffect(() => {
-    onBusyChange(state.busy);
-    return () => onBusyChange(false);
-  }, [onBusyChange, state.busy]);
   const disabled = state.busy || state.blocked || state.rereadRequired;
 
   return (
@@ -302,10 +291,36 @@ function SignOutPanelContent({
       {state.failure ? (
         <Alert color="danger" role="alert" variant="glass" className="along-feedback rounded-xl">
           <Alert.Content className="space-y-2">
-            <Alert.Title>退出未完成</Alert.Title>
+            <Alert.Title>{state.rereadRequired ? '请先核对账户状态' : '退出未完成'}</Alert.Title>
             <Alert.Description className="space-y-2 text-xs leading-5">
               <p>{state.failure.message}</p>
               <AccountDiagnostics failure={state.failure} />
+              {state.rereadRequired ? (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <Button
+                    variant="glass"
+                    color="default"
+                    size="sm"
+                    role="link"
+                    nativeButton={false}
+                    render={<WorkspaceLink href="/account" />}
+                  >
+                    只读核对账户状态
+                  </Button>
+                  {state.failure.status === 401 ? (
+                    <Button
+                      variant="clear"
+                      color="default"
+                      size="sm"
+                      role="link"
+                      nativeButton={false}
+                      render={<WorkspaceLink href={loginHref('/account')} />}
+                    >
+                      前往正式登录
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
             </Alert.Description>
           </Alert.Content>
         </Alert>
@@ -455,7 +470,19 @@ function SecurityRow({
   );
 }
 
-export function AccountOverview({
+export function AccountOverview(props: {
+  actor: Me;
+  account: AccountProfile | null;
+  workspaces: readonly WorkspaceSummary[] | null;
+  canSignOut: boolean;
+  initialSection: string | null;
+}) {
+  // Key by authenticated user ID so switching identity resets all panel & sign-out guards,
+  // while opening/closing the sign-out dialog preserves uncertain-result rereadRequired state.
+  return <AccountOverviewContent key={props.actor.user.id} {...props} />;
+}
+
+function AccountOverviewContent({
   actor,
   account,
   workspaces,
@@ -474,14 +501,13 @@ export function AccountOverview({
   // Open deep-linked sections after mount so the outer SettingsPanel dialog registers first.
   const [activeSection, setActiveSection] = useState<AccountPanelSection | null>(null);
 
-  const [signOutBusy, setSignOutBusy] = useState(false);
-
-  // Reset open panels whenever the authenticated identity changes so security forms
-  // can never carry a previous user's state into a new session.
-  useEffect(() => {
-    setActiveSection(null);
-    setSignOutBusy(false);
-  }, [actor.user.id]);
+  // Retain sign-out operation state outside the disposable dialog body so closing and
+  // reopening after an uncertain POST never clears the rereadRequired guard.
+  const signOutOp = useAccountOperation({
+    operation: 'sign-out',
+    csrfToken,
+    returnTo: '/',
+  });
 
   // Sync if user navigates via an in-app deep link like /account?section=workspace.
   useEffect(() => {
@@ -751,7 +777,7 @@ export function AccountOverview({
         open={activeSection !== null}
         onOpenChange={(open) => {
           if (!open) {
-            if (activeSection === 'sign-out' && signOutBusy) return;
+            if (activeSection === 'sign-out' && signOutOp.busy) return;
             closeSection();
           }
         }}
@@ -792,7 +818,7 @@ export function AccountOverview({
                   render={
                     <button
                       type="button"
-                      disabled={activeSection === 'sign-out' && signOutBusy}
+                      disabled={activeSection === 'sign-out' && signOutOp.busy}
                       aria-label={`关闭${activeMeta.title}`}
                       className="along-control inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40"
                     />
@@ -858,10 +884,8 @@ export function AccountOverview({
 
                 {activeSection === 'sign-out' && canSignOut && csrfToken ? (
                   <SignOutPanelContent
-                    key={actor.user.id}
                     displayName={name}
-                    csrfToken={csrfToken}
-                    onBusyChange={setSignOutBusy}
+                    state={signOutOp}
                     onCancel={closeSection}
                   />
                 ) : null}

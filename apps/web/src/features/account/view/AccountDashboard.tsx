@@ -411,6 +411,7 @@ function AdminTabs({
 
 function SessionsPanel({ csrfToken }: { csrfToken: string }) {
   const [scope, setScope] = useState<'others' | 'all'>('others');
+  const [revoking, setRevoking] = useState(false);
   const isAll = scope === 'all';
 
   return (
@@ -421,8 +422,11 @@ function SessionsPanel({ csrfToken }: { csrfToken: string }) {
           type="button"
           role="radio"
           aria-checked={!isAll}
-          onClick={() => setScope('others')}
-          className={`along-control flex cursor-pointer items-start gap-3 rounded-2xl border p-4 text-left focus-visible:outline-2 focus-visible:outline-ring ${
+          disabled={revoking}
+          onClick={() => {
+            if (!revoking) setScope('others');
+          }}
+          className={`along-control flex cursor-pointer items-start gap-3 rounded-2xl border p-4 text-left focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-55 ${
             !isAll
               ? 'border-brand/50 bg-(--along-selection)/45 shadow-xs'
               : 'border-separator/80 bg-muted/25 hover:border-border'
@@ -460,8 +464,11 @@ function SessionsPanel({ csrfToken }: { csrfToken: string }) {
           type="button"
           role="radio"
           aria-checked={isAll}
-          onClick={() => setScope('all')}
-          className={`along-control flex cursor-pointer items-start gap-3 rounded-2xl border p-4 text-left focus-visible:outline-2 focus-visible:outline-ring ${
+          disabled={revoking}
+          onClick={() => {
+            if (!revoking) setScope('all');
+          }}
+          className={`along-control flex cursor-pointer items-start gap-3 rounded-2xl border p-4 text-left focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-55 ${
             isAll
               ? 'border-destructive/50 bg-destructive/6 shadow-xs'
               : 'border-separator/80 bg-muted/25 hover:border-border'
@@ -512,6 +519,7 @@ function SessionsPanel({ csrfToken }: { csrfToken: string }) {
           inputSchema={auth.authSessionsRevokeSchema}
           resultSchema={auth.authSessionRevokedSchema}
           csrfToken={csrfToken}
+          onBusyChange={setRevoking}
           footerNote={isAll ? '提交后当前页面将立即失效。' : '当前浏览器会话将继续保持登录。'}
           success={isAll ? '全部会话已撤销，请重新登录。' : '其他会话已撤销，当前会话保留。'}
         />

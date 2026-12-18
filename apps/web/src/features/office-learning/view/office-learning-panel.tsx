@@ -75,44 +75,56 @@ export function OfficeLearningPanel() {
               );
             })}
           </div>
-          {status.configured && status.connections.documents.state === 'connected' && (
-            <section aria-labelledby="office-picker-heading" className="space-y-2">
-              <h3 id="office-picker-heading" className="type-body-sm font-medium">
-                补充或调整学习范围
-              </h3>
-              <p className="type-body-sm text-muted-foreground">
-                连接后已默认同步你的云盘与可见知识空间；如需单独补充指定目录，可在此添加。
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="glass"
-                  disabled={vm.busy}
-                  onClick={() => vm.browse({ kind: 'wiki', path: [] })}
-                >
-                  选择知识空间
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="glass"
-                  disabled={vm.busy}
-                  onClick={() => vm.browse({ kind: 'drive', path: [] })}
-                >
-                  选择云盘文件夹
-                </Button>
-              </div>
-              <OfficeRootPicker
-                picker={vm.picker}
-                target={vm.browseTarget}
-                busy={vm.busy}
-                browse={vm.browse}
-                add={vm.add}
-                close={vm.closePicker}
-              />
-            </section>
-          )}
+          {status.configured &&
+            status.connections.documents.state === 'connected' &&
+            (() => {
+              const docRoots = status.roots.filter((root) => root.kind !== 'calendar');
+              const scanningRoots = docRoots.filter(
+                (root) => root.status === 'pending' || root.status === 'scanning',
+              ).length;
+              const summaryText =
+                docRoots.length === 0
+                  ? '当前尚未选择云盘文件夹或知识空间；如需同步资料，可在此手动添加范围。'
+                  : scanningRoots > 0
+                    ? `当前已选择 ${docRoots.length} 个资料范围（其中 ${scanningRoots} 个待扫描或扫描中）；如需补充指定目录，可在此添加。`
+                    : `当前已选择 ${docRoots.length} 个资料范围，可在下方核对各范围状态，或在此补充指定目录。`;
+              return (
+                <section aria-labelledby="office-picker-heading" className="space-y-2">
+                  <h3 id="office-picker-heading" className="type-body-sm font-medium">
+                    补充或调整学习范围
+                  </h3>
+                  <p className="type-body-sm text-muted-foreground">{summaryText}</p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="glass"
+                      disabled={vm.busy}
+                      onClick={() => vm.browse({ kind: 'wiki', path: [] })}
+                    >
+                      选择知识空间
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="glass"
+                      disabled={vm.busy}
+                      onClick={() => vm.browse({ kind: 'drive', path: [] })}
+                    >
+                      选择云盘文件夹
+                    </Button>
+                  </div>
+                  <OfficeRootPicker
+                    picker={vm.picker}
+                    target={vm.browseTarget}
+                    busy={vm.busy}
+                    browse={vm.browse}
+                    add={vm.add}
+                    close={vm.closePicker}
+                  />
+                </section>
+              );
+            })()}
           <OfficeLearningCoverage
             status={status}
             busy={vm.busy}

@@ -35,6 +35,7 @@ export type AccountActionFormProps = {
   success: string;
   footerNote?: string;
   onCancel?: () => void;
+  onBusyChange?: (busy: boolean) => void;
 };
 
 const SIGN_IN_AFTER = /(?:password\/(?:reset|change)|deletion-request|invitations\/accept)/;
@@ -71,6 +72,7 @@ export default function AccountActionForm({
   success,
   footerNote,
   onCancel,
+  onBusyChange,
 }: AccountActionFormProps) {
   const { state, errors, blocked, submit } = useAccountAction({
     path,
@@ -85,6 +87,11 @@ export default function AccountActionForm({
   const [confirmPasswordDraft, setConfirmPasswordDraft] = useState('');
   const feedback = useRef<HTMLDivElement>(null);
   const id = useId();
+  const submitting = state.kind === 'submitting';
+  useEffect(() => {
+    onBusyChange?.(submitting);
+    return () => onBusyChange?.(false);
+  }, [onBusyChange, submitting]);
   useEffect(() => {
     if (state.kind === 'failure' || state.kind === 'success') feedback.current?.focus();
   }, [state]);
@@ -99,7 +106,6 @@ export default function AccountActionForm({
         state.data !== null &&
         'signed_out' in state.data &&
         state.data.signed_out === true));
-  const submitting = state.kind === 'submitting';
   const lengthValid = newPasswordDraft.length >= 8 && newPasswordDraft.length <= 128;
   const confirmMatches =
     newPasswordDraft.length > 0 &&

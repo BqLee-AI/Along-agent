@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { officeLearningApi, type DeviceAttempt, type Purpose } from '../model/office-learning';
 
 const oauthNotices = {
-  connected: '本人飞书已连接，正在自动扫描你的云盘与知识库并生成记忆。',
+  connected: '本人飞书授权已完成，请查看下方已选范围的实际同步状态。',
   denied: '已取消飞书授权，已有连接不变。',
   expired: '授权请求已过期，或当前 Along 登录会话已改变。请回到这里重新连接。',
   wrong_identity:
