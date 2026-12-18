@@ -33,15 +33,15 @@ it.each([
   {
     label: 'assistant reply with reply_run_id',
     run: { reply_run_id: 'run-1' },
-    expectedLink: true,
+    expectedLink: false,
   },
   {
     label: 'assistant reply with source_run_id',
     run: { source_run_id: 'run-2' },
-    expectedLink: true,
+    expectedLink: false,
   },
 ])(
-  'offers standing-task prefill link for $label (expected=$expectedLink)',
+  'keeps assistant reply actions clean without standing-task clutter for $label (expected=$expectedLink)',
   ({ run, expectedLink }) => {
     const markup = renderToStaticMarkup(
       createElement(MessageRow, {

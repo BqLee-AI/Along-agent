@@ -12,6 +12,7 @@ import {
 import { api, writeOptions } from '@/shared/http/eden';
 import { readEnvelope } from '@/shared/http/client';
 import { MeSchema } from '@/shared/session/identity';
+import { HintTooltip } from '@/shared/ui/hint-tooltip';
 
 type Item = FollowupListedPayload['followups'][number];
 
@@ -116,10 +117,16 @@ export function ConversationFollowups({
         }
       }}
     >
-      <Dialog.Trigger className={triggerClass} aria-label="本会话的复查">
-        <ListChecks className="size-4" aria-hidden="true" />
-        <span className="hidden sm:inline">复查</span>
-      </Dialog.Trigger>
+      <HintTooltip
+        title="本会话的资料复查"
+        description="查看你在这段对话里安排的一次性到期资料检查与触发状态，也可随时撤销。"
+        side="bottom"
+      >
+        <Dialog.Trigger className={triggerClass} aria-label="本会话的复查">
+          <ListChecks className="size-4" aria-hidden="true" />
+          <span className="hidden sm:inline">复查</span>
+        </Dialog.Trigger>
+      </HintTooltip>
       <Dialog.Content className="flex max-h-[85dvh] max-w-xl flex-col">
         <Dialog.Header>
           <Dialog.Title>本会话的复查</Dialog.Title>

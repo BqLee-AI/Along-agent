@@ -46,9 +46,9 @@ export function AssistantScreen() {
           <EmptyState title="还没有 Bot" description="新建一个 Bot，即可设置它的角色并开始对话。" />
         </div>
       ) : (
-        <ul aria-label="我的 Bot" className="along-record-list">
+        <ul aria-label="我的 Bot" className="along-record-list along-stagger">
           {state.items.map((bot) => (
-            <li key={bot.id} className="flex min-w-0 items-center gap-1 px-2">
+            <li key={bot.id} className="group flex min-w-0 items-center gap-1 px-2">
               <Link
                 href={botHref(bot.id)}
                 className="along-control my-1 flex min-h-14 min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-2 hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
@@ -64,7 +64,7 @@ export function AssistantScreen() {
                 </span>
                 <ChevronRight
                   aria-hidden="true"
-                  className="size-4 shrink-0 text-muted-foreground"
+                  className="size-4 shrink-0 text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5"
                 />
               </Link>
               <Button

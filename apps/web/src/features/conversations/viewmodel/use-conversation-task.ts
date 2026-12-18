@@ -208,6 +208,7 @@ export function useConversationTask({
   toolIds,
   workspaceIds,
   skillIds,
+  onMessageAdmitted,
 }: {
   botId: string;
   conversationId: string;
@@ -218,6 +219,7 @@ export function useConversationTask({
   toolIds: readonly string[];
   workspaceIds: readonly string[];
   skillIds?: readonly string[];
+  onMessageAdmitted?: () => void;
 }): ConversationTask {
   const { input, setInput, intent, setIntent, workspaceId, setWorkspaceId } =
     useConversationComposer(initialIntent);
@@ -1108,6 +1110,7 @@ export function useConversationTask({
           }
           setClarificationReplyTo(null);
           setAdmitting(false);
+          onMessageAdmitted?.();
         },
       );
     } catch (failure) {

@@ -25,6 +25,7 @@ import { Dialog } from '@lorelum/lumen-ui/components/dialog';
 import { Select } from '@lorelum/lumen-ui/components/select';
 import { Radio } from '@lorelum/lumen-ui/components/radio';
 import { ErrorNotice } from '@/shared/ui/page';
+import { HintTooltip } from '@/shared/ui/hint-tooltip';
 import {
   runStatusLabel,
   userPauseCanContinue,
@@ -203,7 +204,7 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
     effectsUnknown ||
     run?.status === 'failed' ||
     run?.status === 'cancelled' ||
-    Boolean(run?.workspace || run?.workspaces?.length || task.readError || task.error);
+    Boolean(task.readError || task.error);
   if (
     !showDetails &&
     (!goalResult || reportSaved) &&
@@ -278,10 +279,7 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
         <>
           {/* A saved report is delivered in the assistant reply, including when reopened. */}
           {!reportSaved &&
-          (!answerVisible ||
-            goalResult.clarification ||
-            goalResult.outcomes.some((outcome) => outcome.receipt_refs.length > 0) ||
-            goalResult.status === 'unknown') ? (
+          (!answerVisible || goalResult.clarification || goalResult.status === 'unknown') ? (
             <div className="py-2 text-sm">
               <GoalResultPanel result={goalResult} showAnswer={!answerVisible} />
             </div>
@@ -688,7 +686,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
       <PromptInput
         variant="glass"
         submitDisabled={!allowed}
-        className="chat-composer flex min-h-0 min-w-0 flex-col p-2 sm:p-3"
+        className="chat-composer flex min-h-0 min-w-0 flex-col gap-1.5 px-3 py-2.5 sm:px-3.5 sm:py-3"
         onSubmit={(event) => {
           event.preventDefault();
           if (allowed) void task.send();
@@ -697,25 +695,25 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
         {task.files.length ? (
           <ul
             aria-label="待发送文件"
-            className="flex max-h-28 flex-wrap gap-1.5 overflow-auto px-1 pb-1"
+            className="flex max-h-28 flex-wrap gap-1.5 overflow-auto px-0.5 pb-1"
           >
             {task.files.map((file, index) => (
               <li
                 key={index}
-                className="flex min-w-0 max-w-full items-center gap-1 rounded-control bg-muted pl-2 text-xs"
+                className="along-pop-in flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-separator/80 bg-muted/70 pl-2.5 pr-1 text-xs"
               >
-                <Files aria-hidden="true" className="size-3.5 shrink-0" />
+                <Files aria-hidden="true" className="size-3.5 shrink-0 text-brand-ink" />
                 <span className="truncate" title={file.name}>
                   {file.name}
                 </span>
                 <button
                   type="button"
-                  className="along-control grid size-8 shrink-0 place-items-center rounded-control hover:bg-background focus-visible:outline-2 focus-visible:outline-ring max-lg:size-11"
+                  className="along-control grid size-6 shrink-0 cursor-pointer place-items-center rounded-full hover:bg-background focus-visible:outline-2 focus-visible:outline-ring max-lg:size-9"
                   disabled={task.active}
                   aria-label={`移除 ${file.name}`}
                   onClick={() => task.removeFile(index)}
                 >
-                  <X aria-hidden="true" className="size-3.5" />
+                  <X aria-hidden="true" className="size-3" />
                 </button>
               </li>
             ))}
@@ -793,17 +791,17 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
             </div>
           ) : null}
           {task.intent !== 'chat' ? (
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 px-0.5">
               <span
-                className="along-feedback inline-flex min-w-0 items-center gap-2 text-sm font-medium text-brand-ink"
+                className="along-pop-in inline-flex min-w-0 items-center gap-1.5 rounded-full border border-brand/35 bg-(--along-selection)/75 py-0.5 pl-2.5 pr-1 text-xs font-medium text-brand-ink"
                 data-testid="selected-tool"
               >
                 {task.intent === 'reminder' ? (
-                  <Bell className="size-4" aria-hidden="true" />
+                  <Bell className="size-3.5" aria-hidden="true" />
                 ) : task.intent === 'browser' ? (
-                  <Globe className="size-4" aria-hidden="true" />
+                  <Globe className="size-3.5" aria-hidden="true" />
                 ) : (
-                  <Files className="size-4" aria-hidden="true" />
+                  <Files className="size-3.5" aria-hidden="true" />
                 )}
                 {task.intent === 'reminder'
                   ? '创建提醒'
@@ -815,11 +813,12 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
                   variant="clear"
                   color="default"
                   size="icon"
+                  className="size-6 rounded-full"
                   disabled={task.active}
                   aria-label="移除工具，返回普通对话"
                   onClick={() => task.setIntent('chat')}
                 >
-                  <X aria-hidden="true" />
+                  <X className="size-3" aria-hidden="true" />
                 </Button>
               </span>
             </div>
@@ -987,157 +986,184 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
         <Label htmlFor="task-message" className="sr-only">
           发给 {botName} 的消息
         </Label>
-        <div className="flex min-w-0 shrink-0 items-end gap-1.5">
-          <Dropdown>
-            <Dropdown.Trigger
-              render={
+        <PromptInput.Textarea
+          ref={textarea}
+          id="task-message"
+          aria-label={`发给 ${botName} 的消息`}
+          rows={1}
+          autoSize={false}
+          submitOnEnter={false}
+          className="max-h-44 min-h-10 min-w-0 w-full resize-none border-0 bg-transparent! px-1.5 py-1 text-[15px] leading-6 shadow-none! outline-none ring-0! placeholder:text-muted-foreground/85 focus-visible:ring-0"
+          placeholder={
+            task.files.length
+              ? `告诉 ${botName} 怎样处理这些文件`
+              : task.intent === 'document'
+                ? '你希望如何处理这些资料？'
+                : task.intent === 'reminder'
+                  ? '你希望什么时候提醒什么？'
+                  : task.intent === 'browser'
+                    ? '你希望浏览器完成什么任务？'
+                    : `问问 ${botName}，或输入任何想法…`
+          }
+          value={task.input}
+          disabled={task.sendUncertain || task.admitting}
+          aria-describedby={`task-ai-note${blockedReason ? ' task-send-reason' : ''}${task.intent === 'reminder' && task.reminderAllowed ? ' task-help' : ''}${task.error ? ' task-form-error' : ''}`}
+          onChange={(event) => task.setInput(event.target.value)}
+          onCompositionStart={() => {
+            composing.current = true;
+          }}
+          onCompositionEnd={() => {
+            composing.current = false;
+          }}
+          onKeyDown={(event) => {
+            if (
+              shouldSubmitMessage({
+                key: event.key,
+                shiftKey: event.shiftKey,
+                isComposing: composing.current || event.nativeEvent.isComposing,
+                keyCode: event.nativeEvent.keyCode,
+              })
+            ) {
+              event.preventDefault();
+              if (allowed) event.currentTarget.form?.requestSubmit();
+            }
+          }}
+        />
+        <div className="flex min-w-0 shrink-0 items-center justify-between gap-2 pt-1">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Dropdown>
+              <HintTooltip
+                title="添加文件或切换工具"
+                description={
+                  task.pendingNewsEditionId
+                    ? '发送简报后可添加文件或切换工具模式。'
+                    : '上传本地文件，或切换到创建提醒、使用登记资料和浏览器任务模式。'
+                }
+                side="top"
+                align="start"
+              >
+                <Dropdown.Trigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="clear"
+                      color="default"
+                      size="icon"
+                      className="chat-composer-tool size-8 shrink-0 rounded-full border-0 bg-none! shadow-none!"
+                    />
+                  }
+                  disabled={task.active || Boolean(task.pendingNewsEditionId)}
+                  aria-label="添加文件或工具"
+                  data-testid="chat-tools"
+                >
+                  <Plus className="size-4" aria-hidden="true" />
+                </Dropdown.Trigger>
+              </HintTooltip>
+              <Dropdown.Content
+                align="start"
+                side="top"
+                sideOffset={10}
+                className="min-w-52 max-w-[calc(100vw-24px)]"
+                aria-label="对话工具"
+              >
+                <Dropdown.Item
+                  className="min-h-8 max-lg:min-h-11 gap-3"
+                  disabled={task.intent === 'browser' || task.intent === 'document'}
+                  onClick={() => fileInput.current?.click()}
+                >
+                  <Files className="size-4" aria-hidden="true" />
+                  添加本地文件
+                </Dropdown.Item>
+                {(
+                  [
+                    { value: 'reminder', label: '创建提醒', icon: Bell },
+                    { value: 'document', label: '使用已登记目录', icon: Files },
+                    { value: 'browser', label: '开启浏览器任务', icon: Globe },
+                    { value: 'chat', label: '普通对话', icon: MessageSquare },
+                  ] as const
+                )
+                  .filter(
+                    ({ value }) =>
+                      value === 'chat' ||
+                      (value === 'reminder'
+                        ? task.reminderAllowed
+                        : value === 'browser'
+                          ? task.browserAllowed
+                          : task.documentAllowed),
+                  )
+                  .map(({ value, label, icon: Icon }) => (
+                    <Dropdown.Item
+                      key={value}
+                      className="min-h-8 max-lg:min-h-11 gap-3"
+                      onClick={() => task.setIntent(value)}
+                      disabled={
+                        (value === 'browser' && Boolean(task.files.length || task.skill)) ||
+                        (value === 'document' && Boolean(task.files.length))
+                      }
+                    >
+                      <Icon className="size-4" aria-hidden="true" />
+                      {label}
+                    </Dropdown.Item>
+                  ))}
+                <Dropdown.Separator />
+                <p className="max-w-52 px-3 py-2 text-xs leading-5 text-muted-foreground">
+                  搜索公开文档可能使用从问题提取的搜索词，请勿输入敏感信息。
+                </p>
+              </Dropdown.Content>
+            </Dropdown>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {showInterrupt ? (
+              <HintTooltip
+                title={usePause ? (pausePending ? '正在暂停' : '在安全点暂停') : '停止当前回复'}
+                description={
+                  usePause
+                    ? '在下一个安全点暂停任务，稍后可从断点继续执行。'
+                    : '立即终止本次生成；已经产生的操作结果不会回滚。'
+                }
+                side="top"
+              >
                 <Button
                   type="button"
-                  variant="clear"
-                  color="default"
                   size="icon"
-                  className="chat-composer-tool shrink-0 rounded-full border-0 bg-none! shadow-none!"
-                />
-              }
-              disabled={task.active || Boolean(task.pendingNewsEditionId)}
-              title={task.pendingNewsEditionId ? '发送简报后可添加文件或工具' : undefined}
-              aria-label="添加文件或工具"
-              data-testid="chat-tools"
-            >
-              <Plus className="size-4" aria-hidden="true" />
-            </Dropdown.Trigger>
-            <Dropdown.Content
-              align="start"
-              side="top"
-              sideOffset={8}
-              className="min-w-52 max-w-[calc(100vw-24px)]"
-              aria-label="对话工具"
-            >
-              <Dropdown.Item
-                className="min-h-8 max-lg:min-h-11 gap-3"
-                disabled={task.intent === 'browser' || task.intent === 'document'}
-                onClick={() => fileInput.current?.click()}
-              >
-                <Files className="size-4" aria-hidden="true" />
-                添加本地文件
-              </Dropdown.Item>
-              {(
-                [
-                  { value: 'reminder', label: '创建提醒', icon: Bell },
-                  { value: 'document', label: '使用已登记目录', icon: Files },
-                  { value: 'browser', label: '开启浏览器任务', icon: Globe },
-                  { value: 'chat', label: '普通对话', icon: MessageSquare },
-                ] as const
-              )
-                .filter(
-                  ({ value }) =>
-                    value === 'chat' ||
-                    (value === 'reminder'
-                      ? task.reminderAllowed
-                      : value === 'browser'
-                        ? task.browserAllowed
-                        : task.documentAllowed),
-                )
-                .map(({ value, label, icon: Icon }) => (
-                  <Dropdown.Item
-                    key={value}
-                    className="min-h-8 max-lg:min-h-11 gap-3"
-                    onClick={() => task.setIntent(value)}
-                    disabled={
-                      (value === 'browser' && Boolean(task.files.length || task.skill)) ||
-                      (value === 'document' && Boolean(task.files.length))
-                    }
-                  >
-                    <Icon className="size-4" aria-hidden="true" />
-                    {label}
-                  </Dropdown.Item>
-                ))}
-              <Dropdown.Separator />
-              <p className="max-w-52 px-3 py-2 text-xs leading-5 text-muted-foreground">
-                搜索公开文档可能使用从问题提取的搜索词，请勿输入敏感信息。
-              </p>
-            </Dropdown.Content>
-          </Dropdown>
-          <PromptInput.Textarea
-            ref={textarea}
-            id="task-message"
-            aria-label={`发给 ${botName} 的消息`}
-            rows={1}
-            autoSize={false}
-            submitOnEnter={false}
-            className="max-h-40 min-h-8 min-w-0 flex-1 resize-none border-0 bg-transparent! px-2 py-1 text-base leading-6 shadow-none! outline-none ring-0! placeholder:text-muted-foreground focus-visible:ring-0"
-            placeholder={
-              task.files.length
-                ? `告诉 ${botName} 怎样处理这些文件`
-                : task.intent === 'document'
-                  ? '你希望如何处理这些资料？'
-                  : task.intent === 'reminder'
-                    ? '你希望什么时候提醒什么？'
+                  variant="glass"
+                  color="default"
+                  className="size-8 shrink-0 rounded-full"
+                  disabled={
+                    !task.selected || task.stopping || (usePause && (pausePending || task.reading))
+                  }
+                  aria-label={interruptLabel}
+                  onClick={() => void (usePause ? task.pause() : task.stop())}
+                  data-testid={usePause ? 'pause-reply' : 'stop-reply'}
+                >
+                  {usePause ? (
+                    <Pause className="size-3.5" aria-hidden="true" />
+                  ) : (
+                    <Square className="along-feedback size-3 fill-current" aria-hidden="true" />
+                  )}
+                </Button>
+              </HintTooltip>
+            ) : null}
+            {!showInterrupt || command ? (
+              <Button
+                type="submit"
+                size="icon"
+                color="primary"
+                className="chat-composer-send size-8 shrink-0 rounded-full bg-none! shadow-none!"
+                disabled={!allowed}
+                aria-label={
+                  command
+                    ? '执行压缩命令'
                     : task.intent === 'browser'
-                      ? '你希望浏览器完成什么任务？'
-                      : '有什么想聊的？'
-            }
-            value={task.input}
-            disabled={task.sendUncertain || task.admitting}
-            aria-describedby={`task-ai-note${blockedReason ? ' task-send-reason' : ''}${task.intent === 'reminder' && task.reminderAllowed ? ' task-help' : ''}${task.error ? ' task-form-error' : ''}`}
-            onChange={(event) => task.setInput(event.target.value)}
-            onCompositionStart={() => {
-              composing.current = true;
-            }}
-            onCompositionEnd={() => {
-              composing.current = false;
-            }}
-            onKeyDown={(event) => {
-              if (
-                shouldSubmitMessage({
-                  key: event.key,
-                  shiftKey: event.shiftKey,
-                  isComposing: composing.current || event.nativeEvent.isComposing,
-                  keyCode: event.nativeEvent.keyCode,
-                })
-              ) {
-                event.preventDefault();
-                if (allowed) event.currentTarget.form?.requestSubmit();
-              }
-            }}
-          />
-          {showInterrupt ? (
-            <Button
-              type="button"
-              size="icon"
-              variant="glass"
-              color="default"
-              className="shrink-0 rounded-full"
-              disabled={
-                !task.selected || task.stopping || (usePause && (pausePending || task.reading))
-              }
-              aria-label={interruptLabel}
-              title={usePause ? (pausePending ? '正在暂停' : '在安全点暂停，可继续') : '停止'}
-              onClick={() => void (usePause ? task.pause() : task.stop())}
-              data-testid={usePause ? 'pause-reply' : 'stop-reply'}
-            >
-              {usePause ? (
-                <Pause className="size-4" aria-hidden="true" />
-              ) : (
-                <Square className="along-feedback size-3.5 fill-current" aria-hidden="true" />
-              )}
-            </Button>
-          ) : null}
-          {!showInterrupt || command ? (
-            <Button
-              type="submit"
-              size="icon"
-              color="primary"
-              className="chat-composer-send shrink-0 rounded-full bg-none! shadow-none!"
-              disabled={!allowed}
-              aria-label={
-                command ? '执行压缩命令' : task.intent === 'browser' ? '启动浏览器任务' : '发送消息'
-              }
-              data-testid="send-message"
-            >
-              <ArrowUp className="along-feedback size-4" aria-hidden="true" />
-            </Button>
-          ) : null}
+                      ? '启动浏览器任务'
+                      : '发送消息'
+                }
+                data-testid="send-message"
+              >
+                <ArrowUp className="along-feedback size-4" aria-hidden="true" />
+              </Button>
+            ) : null}
+          </div>
         </div>
       </PromptInput>
       {showReadRun || showStopFallback ? (

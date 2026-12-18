@@ -18,13 +18,12 @@ import { archivedReceiptMessages } from '../model/presentation';
 import type { ConversationTask } from '../viewmodel/use-conversation-task';
 import { AssistantMarkdown } from './assistant-markdown';
 import { CopyReplyButton } from './copy-reply-button';
-import { ReplyStandingTaskAction } from '@/features/standing-tasks/view/standing-task-editor-loader';
 import { BrowserReplyFiles } from './browser-reply-files';
 
-const messageLayoutClass = 'flex-row items-start gap-2 sm:gap-3';
+const messageLayoutClass = 'flex-row items-start gap-2.5 sm:gap-3.5';
 const avatarClass = 'size-7 sm:size-8';
 const bubbleClass = 'type-body-md min-w-0 [overflow-wrap:anywhere] sm:type-body-lg';
-const userBubbleClass = `${bubbleClass} self-start! rounded-xl! bg-(--along-user-bubble)!`;
+const userBubbleClass = `${bubbleClass} self-start! rounded-2xl! rounded-br-md! bg-(--along-user-bubble)! px-4! py-2.5!`;
 const assistantBubbleClass = `${bubbleClass} bg-transparent! px-0!`;
 
 function UserMessage({
@@ -240,7 +239,9 @@ function ReplyActions({
   const tokens = usage?.tokens;
   const completed = goal?.outcomes.filter((outcome) => outcome.status === 'achieved').length;
   return (
-    <div className={`flex flex-wrap items-center gap-1${feedback ? ' along-feedback' : ''}`}>
+    <div
+      className={`along-hover-actions flex flex-wrap items-center gap-1${feedback ? ' along-feedback' : ''}`}
+    >
       <CopyReplyButton text={text} />
       {run ? (
         <Tooltip>
@@ -324,7 +325,7 @@ function UserBubble({
   return (
     <Message
       from="user"
-      className={`${messageLayoutClass} justify-end${reveal ? ' along-reveal' : ''}`}
+      className={`${messageLayoutClass} justify-end${reveal ? ' along-msg-enter' : ''}`}
       data-message-role="user"
     >
       <Message.Content variant="bubble" className={userBubbleClass}>
@@ -353,11 +354,13 @@ function AssistantReply({
   return (
     <Message
       from="assistant"
-      className={messageLayoutClass}
+      className={`group/reply ${messageLayoutClass}`}
       data-message-role="assistant"
       aria-busy={busy}
     >
-      <BotAvatar id={botId} avatar={avatar} className={avatarClass} />
+      <div className={busy ? 'along-avatar-live shrink-0' : 'shrink-0'}>
+        <BotAvatar id={botId} avatar={avatar} className={avatarClass} />
+      </div>
       <div className="min-w-0 flex-1 space-y-2">
         <Message.Content variant="bubble" className={assistantBubbleClass}>
           {children}
@@ -371,7 +374,6 @@ function AssistantReply({
 
 export const MessageRow = memo(function MessageRow({
   message,
-  standingConversationId,
   botId,
   botAvatar,
   userAvatar,
@@ -411,18 +413,7 @@ export const MessageRow = memo(function MessageRow({
           botId={botId}
           avatar={botAvatar}
           receipt={receipt}
-          actions={
-            <ReplyActions text={message.content} run={run} facts={facts}>
-              {standingConversationId &&
-              (message.reply_run_id || message.source_run_id) &&
-              message.content.trim() ? (
-                <ReplyStandingTaskAction
-                  conversationId={standingConversationId}
-                  messageId={message.message_id}
-                />
-              ) : null}
-            </ReplyActions>
-          }
+          actions={<ReplyActions text={message.content} run={run} facts={facts} />}
         >
           <AssistantMarkdown text={message.content} />
           {reportRunId ? <BrowserReportLink runId={reportRunId} /> : null}
@@ -473,38 +464,53 @@ export function StreamingMessage({
       {original !== null ? (
         <UserBubble content={original} skill={skill} avatar={userAvatar} reveal />
       ) : null}
-      <AssistantReply
-        botId={botId}
-        avatar={botAvatar}
-        busy={streaming}
-        receipt={receipt}
-        actions={
-          !streaming && text ? (
-            <ReplyActions text={text} run={run} facts={facts} feedback={original !== null} />
-          ) : null
-        }
-      >
-        {text ? <AssistantMarkdown text={text} streaming={streaming && !answerFinal} /> : null}
-        {reportRunId ? <BrowserReportLink runId={reportRunId} /> : null}
-        {browserFileRunId ? (
-          <BrowserReplyFiles key={browserFileRunId} runId={browserFileRunId} />
-        ) : null}
-        {streaming ? (
-          <p
-            role="status"
-            className={`along-feedback flex items-center gap-2 ${text ? 'mt-2' : ''} text-[13px] text-muted-foreground`}
-            data-testid="reply-waiting"
-          >
-            <span className="along-pulse size-2 rounded-full bg-foreground" aria-hidden="true" />
-            {text ? <span className="sr-only">正在回复…</span> : '正在思考…'}
-          </p>
-        ) : !text && !reportRunId && !browserFileRunId ? (
-          <p className="text-sm leading-[22px] text-secondary-foreground">
-            尚未收到回复，请核对运行状态。
-          </p>
-        ) : null}
-        {!streaming && research ? <PublicWebResearch receipt={research} /> : null}
-      </AssistantReply>
+      <div className="along-msg-enter">
+        <AssistantReply
+          botId={botId}
+          avatar={botAvatar}
+          busy={streaming}
+          receipt={receipt}
+          actions={
+            !streaming && text ? (
+              <ReplyActions text={text} run={run} facts={facts} feedback={original !== null} />
+            ) : null
+          }
+        >
+          {text ? <AssistantMarkdown text={text} streaming={streaming && !answerFinal} /> : null}
+          {reportRunId ? <BrowserReportLink runId={reportRunId} /> : null}
+          {browserFileRunId ? (
+            <BrowserReplyFiles key={browserFileRunId} runId={browserFileRunId} />
+          ) : null}
+          {streaming ? (
+            <p
+              role="status"
+              className={`along-feedback flex items-center gap-2.5 ${text ? 'mt-2' : 'py-1'} text-[13px] text-muted-foreground`}
+              data-testid="reply-waiting"
+            >
+              {text ? (
+                <>
+                  <span className="along-stream-caret" aria-hidden="true" />
+                  <span className="sr-only">正在回复…</span>
+                </>
+              ) : (
+                <>
+                  <span className="along-thinking-bars" aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                  </span>
+                  <span className="along-shimmer-text font-medium">正在思考…</span>
+                </>
+              )}
+            </p>
+          ) : !text && !reportRunId && !browserFileRunId ? (
+            <p className="text-sm leading-[22px] text-secondary-foreground">
+              尚未收到回复，请核对运行状态。
+            </p>
+          ) : null}
+          {!streaming && research ? <PublicWebResearch receipt={research} /> : null}
+        </AssistantReply>
+      </div>
     </section>
   );
 }
