@@ -10,7 +10,7 @@ import type { ToolInvokeReply } from './tools.js';
 import type { ToolResult } from '../tools/contracts.js';
 import {
   hasMemoryWriteDirective,
-  isAccountMemoryAdvice,
+  isDirectMemoryProfileQuestion,
   permitsMemoryContextTool,
 } from './memory-tool-scope.js';
 import { modelObservationView, RuntimeContext } from './runtime-context.js';
@@ -88,7 +88,9 @@ export function isDirectAnswerEligible(
   if (!text) return false;
   if (findReminderDirective(text) !== -1 || hasMemoryWriteDirective(text)) return false;
   const tools = Array.isArray(start.tools) ? start.tools : [];
-  return isAccountMemoryAdvice(text) && tools.every(({ name }) => permitsMemoryContextTool(name));
+  return (
+    isDirectMemoryProfileQuestion(text) && tools.every(({ name }) => permitsMemoryContextTool(name))
+  );
 }
 
 export async function executeRuntimeLoop(

@@ -58,8 +58,9 @@ describe('isDirectAnswerEligible', () => {
       isDirectAnswerEligible(fakeStart('结合我的共享记忆，帮我梳理一下今天最重要的三件事')),
     ).toBe(true);
     expect(isDirectAnswerEligible(fakeStart('What do you remember about me?'))).toBe(true);
-    // Unavailable write requests on a read-only Bot must NOT auto-complete as achieved.
+    // Unavailable write/external-action requests on a read-only Bot must NOT auto-complete as achieved.
     expect(isDirectAnswerEligible(fakeStart('帮我把周报写到 weekly.md'))).toBe(false);
+    expect(isDirectAnswerEligible(fakeStart('请给客户发邮件征求意见'))).toBe(false);
     expect(isDirectAnswerEligible(fakeStart('解释一下 Raft 共识算法'))).toBe(false);
     expect(isDirectAnswerEligible(fakeStart('帮我把周报写到 weekly.md', withWriteTools))).toBe(
       false,

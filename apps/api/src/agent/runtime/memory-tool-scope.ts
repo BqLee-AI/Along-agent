@@ -37,6 +37,17 @@ export function hasMemoryWriteDirective(question: string): boolean {
   return memoryMutationVerb.test(normalized);
 }
 
+export function isDirectMemoryProfileQuestion(text: string): boolean {
+  const question = text.normalize('NFKC').trim();
+  if (
+    question.length > 160 ||
+    actionOrToolKeywords.test(question) ||
+    hasMemoryWriteDirective(question)
+  )
+    return false;
+  return memoryProfileQuestion.test(question);
+}
+
 export function isAccountMemoryAdvice(text: string): boolean {
   const question = text.normalize('NFKC').trim();
   if (
