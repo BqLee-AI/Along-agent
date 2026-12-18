@@ -29,7 +29,12 @@ bun run --filter @along/web dev
 - [`src/app/`](src/app/) 保留路由与服务端组装；[`src/shell/`](src/shell/) 管理工作区 URL、表面及持续挂载的对话；[`src/features/`](src/features/) 按领域划分 model、viewmodel、view；[`src/shared/`](src/shared/) 负责传输、会话和基础 UI。view 不直接 fetch。
 - 对话生命周期由同一所有者协调；刷新、历史、重连与重登只读取原事实，不自动重复业务 POST。取消不撤销已接受的效果，批准不等同文件已保存。
 - 提醒只展示服务端冻结的时间文案，不在客户端推导触发时间；Run 和批准效果均以明确的服务端回执为准。
-- 视觉规范见 [DESIGN.md](DESIGN.md)。固定版本 `@lorelum/lumen-ui` 从 `file:vendor/...` 安装，随根锁文件构建；不得直接修改归档。该包声明 `UNLICENSED`，不自动继承本仓 Apache-2.0 许可，详见 [第三方声明](../../THIRD_PARTY_NOTICES.md) 与 [许可决策 #342](https://github.com/BqLee-AI/Along-agent/issues/342)。
+
+## 组件库与主题
+
+视觉规范见 [DESIGN.md](DESIGN.md)。Web 从 npm 安装固定版本 `@lorelum/lumen-ui@1.1.0`，由根 [bun.lock](../../bun.lock) 锁定完整性。上游 [v1.1.0](https://github.com/lorelum/lumen-ui/tree/v1.1.0) 采用 MIT 许可，归属与许可原文见[第三方声明](../../THIRD_PARTY_NOTICES.md)。
+
+升级时核对组件和 Pro 子路径、[主题入口](src/shared/ui/app-theme.tsx)与[样式入口](src/app/globals.css)中的 Tailwind 扫描路径，再检查浅色和深色模式下的键盘焦点、链接及对话框。
 
 ## 验证
 

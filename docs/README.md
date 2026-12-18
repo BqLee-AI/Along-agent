@@ -9,7 +9,7 @@
 
 ## 平台与服务边界
 
-- [技术栈和目录](design/01-tech-stack-and-repo-structure.md)、[模块所有权与拆分判据](design/02-modular-monolith-and-split-triggers.md)：从功能定位公共入口、事务与依赖方向。
+- [技术栈和目录](design/01-tech-stack-and-repo-structure.md)、[模块所有权与拆分判据](design/02-modular-monolith-and-split-triggers.md)：从功能定位公共入口、事务与依赖方向。Web 组件来源与许可见[第三方声明](../THIRD_PARTY_NOTICES.md)。
 - [本机生命周期](design/15-r1-local-lifecycle.md)、[管理员与正式登录](design/16-r1-account-access.md)、[受邀账户与恢复](design/21-invited-account-access.md)：区分部署身份、登录身份和资料权限。
 - [HTTP 与 SSE](design/10-api-and-stream-design.md)、[CI 与 D1–D10](design/13-p0-bootstrap-and-ci-rules.md)：核对外部契约、错误语义和合并证据。文档改动可在仓库根目录运行 `bun scripts/check-docs-links.mjs` 检查相对链接。
 

@@ -106,4 +106,4 @@ docs/              使用指南、设计、API、数据与决策
 
 ## 许可
 
-项目采用 [Apache-2.0](LICENSE)，归属见 [NOTICE](NOTICE)。**Web 随附的 `@lorelum/lumen-ui` 声明 `UNLICENSED`**，不自动获得本仓库的 Apache-2.0 授权。再分发前请核对[第三方声明](THIRD_PARTY_NOTICES.md)和[许可决策 #342](https://github.com/BqLee-AI/Along-agent/issues/342)。
+项目采用 [Apache-2.0](LICENSE)，归属见 [NOTICE](NOTICE)。Web 使用来自 npm 的 `@lorelum/lumen-ui@1.1.0`（MIT）。再分发时请保留[第三方声明](THIRD_PARTY_NOTICES.md)中的适用许可与版权信息。

@@ -2,11 +2,33 @@
 
 [Apache-2.0](LICENSE) 适用于本项目授权的内容，不改变第三方许可。通过包管理器安装的依赖另见各包的许可证与 [bun.lock](bun.lock)。
 
-## Web 组件包：授权待确认
+## Web 组件包：@lorelum/lumen-ui 1.1.0
 
-[Web 依赖清单](apps/web/package.json) 引用了 [vendor 目录](apps/web/vendor/) 下的 `lorelum-lumen-ui-*.tgz`。其中 `@lorelum/lumen-ui` 版本 `0.0.1-alpha.0` 的 `package/package.json` 声明 `"license": "UNLICENSED"`。包内 `package/THIRD_PARTY_NOTICES.md` 记录其上游组件，不授予该包本身的再分发权。
+[Web](apps/web/package.json) 从 [npm](https://www.npmjs.com/package/@lorelum/lumen-ui/v/1.1.0) 安装 [lorelum/lumen-ui v1.1.0](https://github.com/lorelum/lumen-ui/tree/v1.1.0)（commit `4c828c9d301f6def6d959841897bc326dc74a42a`）。分发包含该组件库的构建产物时，请保留下列 [MIT 许可](https://github.com/lorelum/lumen-ui/blob/4c828c9d301f6def6d959841897bc326dc74a42a/LICENSE)及适用的[上游第三方声明](https://github.com/lorelum/lumen-ui/blob/v1.1.0/packages/ui/THIRD_PARTY_NOTICES.md)。
 
-该包不自动适用本仓库的 Apache-2.0 许可。复制、再分发此包或包含它的构建产物前，请单独核实授权；维护者在 [#342](https://github.com/BqLee-AI/Along-agent/issues/342) 处理授权、替换或独立分发的选择。
+```text
+MIT License
+
+Copyright (c) 2026 Lorelum
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## 配置、图标与字体
 
