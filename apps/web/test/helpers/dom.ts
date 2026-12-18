@@ -61,6 +61,8 @@ function windowGlobals(page: Window): Record<string, unknown> {
     KeyboardEvent: page.KeyboardEvent,
     MutationObserver: page.MutationObserver,
     ResizeObserver: page.ResizeObserver,
+    // LumenProvider probes scrollbar support through the browser global CSS.supports.
+    CSS: page.CSS,
     matchMedia: page.matchMedia.bind(page),
     getComputedStyle: page.getComputedStyle.bind(page),
     requestAnimationFrame: page.requestAnimationFrame.bind(page),

@@ -5,7 +5,6 @@ COPY package.json bun.lock ./
 COPY apps/api/package.json apps/api/
 COPY apps/extension/package.json apps/extension/
 COPY apps/web/package.json apps/web/
-COPY apps/web/vendor apps/web/vendor
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/stream-protocol/package.json packages/stream-protocol/
 COPY packages/time-core/package.json packages/time-core/
