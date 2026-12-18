@@ -4,6 +4,7 @@
 - Date: 2026-11-26
 - Deciders: #189、#190
 - Supersedes: ADR 0009 中生产 API、Run 宿主编排和 Worker 的语言归属，按迁移切片生效
+- Superseded by: [0011](0011-inprocess-typescript-runtime.md)
 
 ## Context
 

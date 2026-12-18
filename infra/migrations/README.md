@@ -1,8 +1,8 @@
-# infra/migrations
+# PostgreSQL 迁移与升级
 
-编号为`<seq>_<group>_*.sql`，已合并SQL冻结；修复新增迁移，不修改旧文件。`scripts/check-migrations.mjs`校验领域编号范围、重复编号与只追加禁写规则；实际物理布局以迁移为准。
+`<seq>_<group>_*.sql` 是 DDL 真源。已合并迁移冻结，修复只加前向迁移。按功能查表见[数据地图](../../docs/schema/README.md)。[迁移检查](../../scripts/check-migrations.mjs)校验编号、重复与只追加规则，不能替代真实升级测试。
 
-`scripts/db/apply.sh`使用显式DATABASE_URL按序通过psql应用；验收使用新隔离库，不用清空用户数据库替代升级。0012起有`schema_migrations`版本账；0014在同事务锁账、校验0013前置，已应用0014则跳过。
+首次部署空开发库时显式指定 `DATABASE_URL`，用 `bash scripts/db/apply.sh` 按序调用 `psql`。已有安装按[升级指南](../../docs/guides/local-lifecycle.md)停写、备份、显式升级并核验。不能清空原数据库代替升级。0012 起使用 `schema_migrations` 版本账。下面按迁移发生时的版本说明兼容条件，不把旧版执行器或当时的升级目标作为新安装入口。
 
 ## 0014：工具调用身份与结果
 
@@ -35,7 +35,7 @@
 - 不新增表、原话关联或历史副本，不修改 owner、消息、Run 或旧 baseline 对象。四个索引与 `0018` 版本账同事务提交；要求已存在 `0017`，已记账的迁移不重复应用。`0001`–`0017` 保持不变。
 - 使用原显式 `bun --no-env-file run local:upgrade` 停旧写者、备份并升级至 `0018`，同批部署 API/Web/contracts。普通启动只核验，不从 `0017` 自动迁移；失败保持停写，按原版本分类与显式修复流程处理，不删卷/账本或降版。
 - `scripts/check-migrations.mjs` 仅放行 `0018_conversation_history.sql`，不扩大 conversation 领域编号范围。`scripts/local/baselines/0018.sql` 使用现有 SQL verifier 扩展，在只读事务内验证版本账和 `pg_catalog` 中四个实际索引的表/列顺序、非唯一性、方向与 NULL 排序、普通 B-tree 属性、谓词、有效/就绪/存活状态、默认 operator class 与 collation；保留原 `0016`、`0017` 核验。
-- 确定性扫描回归位于 `scripts/test/scripts.test.ts`；真实 PG16 升级烟测沿用 `scripts/local/database-smoke.mjs`，通过 stdin JSON 的 `connectionString` 显式注入一次性管理连接，不放入 argv、环境或仓库。该入口保留原 `0016`/`0017` 场景，覆盖 `0017→0018`、事实保留、重复升级、两次零 DDL 重启、缺失/错序/错误谓词/无效索引及伪版本拒绝，并保留连接失败不当空库；新增 run_id 索引缺失、错键、错误唯一性、错表、无效和未就绪拒绝，比较索引 catalog/定义及非空历史事实不变，不只确认返回拒绝。无效索引夹具仅在本次新建随机数据库内修改 `pg_index`，管理账号需具备相应 catalog 更新权限。三索引与四索引状态的运行结果分别取证，四索引 EXPLAIN 与生命周期验证见[2026-10-28 验证记录](../../docs/verification/conversation-history-verification-2026-10-28.md)。
+- `scripts/local/database-smoke.mjs` 通过 stdin JSON 的 `connectionString` 接收一次性管理连接，不放入 argv、环境或仓库。真实 PG16 升级烟测覆盖旧库事实保留、重复升级、两次零 DDL 重启、索引损坏和伪版本拒绝。无效索引夹具只在新建的随机数据库内修改 `pg_index`，需要相应 catalog 权限。四索引 EXPLAIN 与生命周期记录见[归档验证](../../docs/archive/verification/conversation-history-verification-2026-10-28.md)。
 
 ## 0019：R2-A 不可变 Run 上下文策略
 
@@ -43,7 +43,7 @@
 - 新 harness Run 在原接纳事务插入策略；旧 Run 仅在有效显式批准恢复与唯一新 attempt 的同一事务 `ensure` 一次。并发只保留首个已提交值，恢复或接纳失败不留下策略。business、GET、历史补读与同入站重放不补录、不授新工具。63＋1 历史引用在接纳时冻结，完整消息按原引用读取，后续消息不混入。
 - `policy_hash` 为 `SHA-256(UTF8("harness/context-policy/v1\\0" + canonical_json))` 的64位小写十六进制；域末尾为实际 NUL。规范 JSON 对所有 policy 字段及嵌套 `model_binding` 使用字典序键、无格式空格，字符串不做 Unicode/空白归一化。应用 strict 解析并核验摘要，DB 固定摘要格式与行不可变性；不能用部署新值覆盖原策略。
 - 停旧写者、备份后通过原显式 `local:upgrade` 升级至0019，再同批发布 harness/v4 TS/native 消费者。事务失败保持0018原事实，修复后重试；接纳新事实后停写并前滚，不删策略或接受结果兼容旧二进制。
-- `scripts/local/baselines/0019-checks.json` 延续原增量只读核验，检查真实列、PK/FK/check、函数原文/属性、owner与禁改trigger；无版本对象、伪版本、禁用/缺失trigger、弱化validator或错误FK均拒绝，不自动修复。扫描只放行精确文件名 `0019_conversation_context_policies.sql`。生命周期烟测保留0016/0017/0018固定目录，新增0018→0019事实保留、零策略回填、两次零DDL重启及损坏拒绝场景；集成测试覆盖并发唯一、回滚、只读零写与63＋1完整冻结。新增检查尚须主线程统一执行，不将测试存在视为已通过。
+- `scripts/local/baselines/0019-checks.json` 校验列、约束、函数和不可变触发器。缺失或损坏只读拒绝，不自动修复。升级测试覆盖原事实保留、零策略回填、两次零 DDL 重启与损坏拒绝；集成测试覆盖并发唯一、回滚与只读零写。
 
 ## 0021/0022：可信委托目标结果
 
@@ -66,7 +66,7 @@
 - 新增 `auth_accounts_user_id_key UNIQUE(user_id)` 前持原identity表锁，拒绝旧重复credential、错误provider/account_id、空/损坏哈希、带密码seed及缺可用credential的管理员绑定。非空哈希格式按锁定Better Auth的32位hex盐与128位hex scrypt结果预检；不以格式检查替代本人密码验证。异常整笔回滚DDL和版本账，原user/credential/session/业务owner/secret不改，不自动删行、合并或修复。
 - 只从原明确 `installation_admin` 插入一条准入；普通active历史用户不自动获准，disabled/deleted_requested状态不变。普通旧owner须经 `local:account --admit` 明确选择并验证本人原口令（非空哈希不覆盖），或在合法无密码原身份上显式设密；工作区另经 `--workspace` 维护。迁移不发邮件、不生成生产密钥、不改宿主配置。
 - 停旧API/worker/Web写者、核实备份后走原显式 `local:upgrade`；普通 `start` 仅核验，不隐式升级。DDL/预检失败保持停写并保留原事实，修复来源后显式前滚。新准入/邮件事实写入后禁止降回不理解它们的旧写者，不删版本账/准入/邮件记录恢复旧版。
-- `0024-checks.json` 合并主线0023结构事实与账户新表的列/类型/默认值、PK/FK/UNIQUE/CHECK及索引；原0016–0023核验继续有效。账户事实源于此前隔离PG16 catalog，合并后的基线尚须统一验证。核验包含新credential唯一索引、partial谓词、索引方向/null顺序、valid/ready/live；损坏只读拒绝，不自动修复。`local-invited-database.test.ts` 覆盖旧0023隔离副本升级、准入数量/原事实保持、预检/真实DDL故障回滚、损坏拒绝及两次零DDL数据库重连；数据库重连不冒充正式Docker/API/Web两次实际启停，生产邮件/HTTPS和真实旧用户安装复制也不由该测试证明。
+- `0024-checks.json` 在原基线上核验账户表的列、约束和索引，包括 credential 唯一性、部分索引谓词、排序及有效状态。损坏时只读拒绝。`local-invited-database.test.ts` 覆盖隔离副本升级、事实保留、故障回滚、损坏拒绝及两次零 DDL 重连。正式启停、生产邮件与 HTTPS 的放行条件见[受邀账户](../../docs/design/21-invited-account-access.md)。
 
 ## 0025：严格 UTC 提醒的取消批准
 
@@ -198,3 +198,9 @@
 ## 0059：通用浏览器操作
 
 新增逐调用派发许可、浏览器效果批准与下载产物。批准仅保存原请求摘要及等待点，不保留人工操作或请求正文；下载字节与工具回执原子入库。不会回填旧 Run 或重新打开浏览器。`0059-checks.json` 校验新增结构；从 `0058` 的安装先停写并备份，再显式运行 `local:upgrade`。
+
+## 0060–0071：资料授权、后台工作与侧边栏
+
+- 0060 记录浏览器私密内容放行；0061、0065、0067 分别涉及办公学习授权、设备授权尝试和授权修订。0062 引入账户记忆及来源记录，0063 保存 Bot 开场。
+- 0064、0066、0068 涉及主动事项、反馈尝试、后台暂停与评估；0069 将常事定义、各次运行、交接、结果和投递分开记录。
+- 0070 保存邮箱连接与文件夹范围；0071 区分扩展令牌、消息页面上下文与常事预填。预填不是创建常事的回执。

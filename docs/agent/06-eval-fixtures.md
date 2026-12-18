@@ -1,12 +1,10 @@
-# 06 评测集
+# 时间表达与执行回归夹具
 
-| 状态     | 范围                                        | 不包含                                                     | 阶段标签                                     |
-| -------- | ------------------------------------------- | ---------------------------------------------------------- | -------------------------------------------- |
-| Proposed | 50 条时间表达集、200 卡片集版本化、指标口径 | 具体 250 条全文（fixture 文件，P0 落）、自动化评测管线实现 | v0：先通 4 基准+喝水验收；本集为 P1 起回归门 |
+[表达式测试](../../packages/time-core/test/expressions.test.ts)逐条读取[固定输入](../../packages/time-core/test/fixtures/time-expressions-v1.ts)。在仓库根目录运行 `bun test packages/time-core/test/expressions.test.ts`。
 
 ## 50 条时间表达集（time-expressions-v1）
 
-[Required] 覆盖 B06 §3 全部分类；每条字段：`{ expr_id, text, anchor_received_at_utc, confirmed_tz, expect }`，`expect ∈ { normalize_ok, clarify, reject }`：
+以 `expr_id` 标识原文、可信时间锚和已确认时区。`expect` 区分 `normalize_ok`、`clarify`、`reject` 和 `error`；`expect_detail` 提供预期墙上时间、时区、fold、UTC 或原因。分类完成后再验证归一结果。
 
 | 类别       | 条数 | 示例                                                                       | 期望                                                |
 | ---------- | ---- | -------------------------------------------------------------------------- | --------------------------------------------------- |
@@ -19,50 +17,10 @@
 | 夏令时两天 | 4    | 不存在 02:30；重复 01:30 未选/选 second                                    | NONEXISTENT / AMBIGUOUS 带两候选 / fold=1 快照      |
 | 别名       | 4    | "北京时间 9:20"；"纽约时间"                                                | 别名表版本化查完再递规范值；查不到→UNKNOWN_TIMEZONE |
 
-- [Required] 基准 4 测例为子集（B06 §4：顺的/不存在/没选/选了的），先让路通再钉墙；fixture 冻 `ruleset` 内容（`ruleset_id=FIXTURE_V1`）。
-- [Required] 指标：解析正确率 = `normalize_ok` 中 `fire_at_utc` 全对 / 50；追问率 = clarify+reject 条中一次问准率（v0 只问一次，问偏即错）；目标起步值待校准，P1 定基线。
+22 条进入归一分支，其中 19 条核对确定的 UTC 值，另 3 条核对错误分支。固定规则与夏令时示例见[黄金用例](../demo/time-core-golden-cases.md)。输入时区和时间锚由夹具提供，不从执行机器读取。
 
-## 200 卡片集版本化（brief-cards-v1）
+## 简报与执行合同
 
-[Required] 覆盖 03 三种 `kind` × 正常/降级/边界；每条字段：`{ card_id, kind, input_snapshot_ref, presentation_version, expect }`，`expect ∈ { pass, drop_card, degraded_brief }`：
-
-| 类别                                 | 条数 | 期望                                               |
-| ------------------------------------ | ---- | -------------------------------------------------- |
-| reminder_summary 正常（已排期复述）  | 60   | pass（只陈述已记录步骤）                           |
-| overdue_followup（含重约口）         | 40   | pass（"已错过+重约口"，不补发）                    |
-| day_preview（含 notify_only 喝水卡） | 40   | pass                                               |
-| 编造事项/引用快照外 id               | 20   | drop_card（剔除该卡记 `CARD_DROPPED_UNKNOWN_REF`） |
-| 超字数/超 10 卡                      | 20   | 截断+`truncated=true`                              |
-| 承诺性措辞（"一定响/已送达/已读"）   | 20   | pass→改写为诚实口径才算过（口径检查器，见下）      |
-
-- [Required] 版本化：集版本 `brief-cards-v1` + 每卡 `presentation_version` 双冻；模板升级出 v2，旧 C/旧卡用旧模板直到过期（B06 §5）。
-- [Required] 卡片 zod 通过率 = pass / 200；目标：≥ TS 基线−2pt（与 Spike S3 对照：MCP 经网关+zod 通过率口径一致）。
-- [Required] 口径检查器（规则版，无 LLM 裁判）：禁词表（"一定响/保证送达/已读/已看见"）出现即 fail；"已记录/未观察到/原因不明"为诚实词，不扣分。
-
-## 正式 Harness 的接入夹具与证明边界
-
-- 模型 transport 的受控响应只能在服务端依赖注入；不得通过公网字段/default env 启用，不自行执行工具、分配 slot 或编排 Run 状态。
-- 正式仓颉生产源仍消费输入/模型提议、构造本次上下文、纳入真实 TS 工具/批准观察、累计预算并等待/停止。真实 HTTP/PG/签名会话与 Web 不能用 mock 代替。
-- 夹具随真实输入/工具结果/批准当前决议变化，不固定回放调用序列。未知/拒绝/过期/替代、旧 attempt、取消、非法引用、回答丢失与故障回滚按实际消费结果/效果验证，不断言源码文案。
-- 接入证明、根 `test:contracts` 的限定 D8 证明与真实 provider/模型质量/完整 R1 分别记录；native 单独 pipe smoke 或文件存在不等于完整链路通过。边界见 design/11 §4。
-
-## 指标口径（一级指标+回归门）
-
-[Required]
-
-| 指标                       | 口径                                                                                            | 门                                             |
-| -------------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| 取消后触发数               | 取消已提交后仍发出的触发请求数（数调接口那一下；分不清先后按违规计，但明说≠认定确在取消后发出） | =0（一级指标，破 0 记 `security_events` 一年） |
-| 时间解析正确率             | 50 条集中 normalize_ok 全对率                                                                   | P1 定基线（起步值待校准）                      |
-| 一次问准率                 | clarify/reject 条中一次问准 / 应问条数                                                          | 同上                                           |
-| 卡片 zod 通过率            | 200 卡集中 pass / 200                                                                           | ≥ TS 基线−2pt                                  |
-| 首 token / 内存 / 取消收敛 | 按真实负载记录，不沿用旧 S1 竞赛阈值决定语言边界                                                | Proposed，随 Harness 实施校准                  |
-| 执行恢复与未知效果         | 区分事件补读、已接受结果与未知调用；不盲重放                                                    | 按工具/故障窗口举证，不承诺通用 exactly-once   |
-
-- [Required] 所有指标以自家可测为准；B06 的 24h/15min/1min/30s/3退避/06:30 均为待校准实验起步值，不当验收硬门（除取消=0 与 missed 不补发）。
-- [Deferred] LLM 裁判评分、线上 A/B、用户满意度均不在 v0–P1 评测集内。
-
-## 与 design/04/09 的一致性
-
-- 时间集断言对象是 time-core 纯函数输出（design/09），不是 LLM 文本相似度。
-- 卡片集断言对象是 zod+口径检查器（design/04 网关/运行时校验），LLM 只产候选，不当裁判。
+- [简报集成测试](../../apps/api/test/integration/brief.test.ts)核对本人当日任务与有效批准的投影。异常卡片降级为安全标题；卡片引用不能替代资源归属校验。
+- [正式消费者](../../apps/api/test/contracts/harness.test.ts)在模型传输层提供受控响应。生产 Harness 仍处理模型提议、真实工具观察、授权、预算、等待和停止。检查可见结果与数据库事实，不比较模型措辞。
+- [故障演练](../demo/fault-injection-smoke.md)按实际发送调用计数。取消提交后调用数必须为零，无法确定先后按违规排查。事件补读、已接受结果和未知效果分开记录，不用重放副作用验证恢复。

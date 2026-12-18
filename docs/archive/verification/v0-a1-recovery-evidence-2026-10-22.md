@@ -3,7 +3,7 @@
 > 状态：Observed，截至 2026-10-22；原始 A1 失败，新一轮在本记录时间内完成创建、确认与登记。
 > 范围：原任务只读核实、恢复后的截止行为、容器重启策略与独立的新字面 A1。
 > 不包含：把新任务冒充原任务通过、设备必达、尚未观察的新到点结果或完整 v0 收口。
-> 阶段：真实验收；[原始脱敏 JSON](v0-a1-recovery-evidence-2026-10-22.json)，追踪 [#38](https://github.com/BqLee-AI/Along-agent/issues/38)。
+> 阶段：真实验收；`v0-a1-recovery-evidence-2026-10-22.json`（脱敏原件已移出工作树，可从 [Git 历史](../README.md)回溯），追踪 [#38](https://github.com/BqLee-AI/Along-agent/issues/38)。
 
 新一轮任务后续自然到点及真实页面结果见 [2026-10-23 完整验收记录](v0-closeout-evidence-2026-10-23.md)；本记录保留原失败和恢复时的证据范围，不以新任务通过覆盖原失败。
 

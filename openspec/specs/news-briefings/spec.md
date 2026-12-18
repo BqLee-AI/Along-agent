@@ -8,7 +8,7 @@ TBD - created by archiving change add-daily-news-briefing. Update Purpose after 
 
 ### Requirement: 本人可绑定微信接收简报
 
-Along SHALL 在聊天工具中提供本人微信绑定、测试发送、连接状态和解绑。系统 SHALL 使用已确认的本人绑定投递，并在新发送取得许可前检查该绑定。见 [design/25 §2](../../../../../docs/design/25-daily-news-briefing.md#2-微信绑定和发送资格)。
+Along SHALL 在聊天工具中提供本人微信绑定、测试发送、连接状态和解绑。系统 SHALL 使用已确认的本人绑定投递，并在新发送取得许可前检查该绑定。见 [design/25 §2](../../../docs/design/25-daily-news-briefing.md#2-微信绑定和发送资格)。
 
 #### Scenario: 扫码后激活微信投递
 
@@ -32,7 +32,7 @@ Along SHALL 在聊天工具中提供本人微信绑定、测试发送、连接�
 
 ### Requirement: 每日新闻订阅按账户当地固定时刻触发
 
-Along SHALL 允许本人配置关注主题和可选新闻地区，并暂停或关闭订阅。订阅启用后，Along 服务端 SHALL 每天在账户当地 08:00 自动触发，识别符合订阅偏好的新闻事件，并在同一订阅的同一本地日期只保留一期简报。发送时刻由 Along 统一管理，订阅页面仅展示该时刻。见 [design/25 §3](../../../../../docs/design/25-daily-news-briefing.md#3-订阅与每日触发)。
+Along SHALL 允许本人配置关注主题和可选新闻地区，并暂停或关闭订阅。订阅启用后，Along 服务端 SHALL 每天在账户当地 08:00 自动触发，识别符合订阅偏好的新闻事件，并在同一订阅的同一本地日期只保留一期简报。发送时刻由 Along 统一管理，订阅页面仅展示该时刻。见 [design/25 §3](../../../docs/design/25-daily-news-briefing.md#3-订阅与每日触发)。
 
 #### Scenario: 关注地区与账户时区不同
 
@@ -51,7 +51,7 @@ Along SHALL 允许本人配置关注主题和可选新闻地区，并暂停或�
 
 ### Requirement: 每期简报可追溯且可独立阅读
 
-Along SHALL 从配置的新闻来源采集、筛选和去重，并在发送前保存该期简报。微信消息 SHALL 包含可直接阅读的要点和原文链接，订阅页 SHALL 保留当期内容及投递结果。见 [design/25 §4–§5](../../../../../docs/design/25-daily-news-briefing.md#4-采集生成与历史)。
+Along SHALL 从配置的新闻来源采集、筛选和去重，并在发送前保存该期简报。微信消息 SHALL 包含可直接阅读的要点和原文链接，订阅页 SHALL 保留当期内容及投递结果。见 [design/25 §4–§5](../../../docs/design/25-daily-news-briefing.md#4-采集生成与历史)。
 
 #### Scenario: 同一新闻出现多家报道
 

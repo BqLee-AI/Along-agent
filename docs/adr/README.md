@@ -1,6 +1,6 @@
 # ADR（架构决策记录）
 
-> 位置：`docs/adr/`。记录已冻结决策的 **why**；字段 / 路由 / 状态机细节仍在 `docs/design/`，可验收行为在 `openspec/specs/`。本目录不碰业务代码、路由、schema 与 D1–D10 语义。
+这里记录架构取舍的原因。查行为验收请读 [OpenSpec](../../openspec/specs/)，查接口与数据请读 [API](../api/README.md) 和 [schema](../schema/README.md)。被取代的记录按原决策时点阅读。
 
 ## 机制
 
@@ -13,16 +13,17 @@
 
 ## 清单
 
-| 编号                                            | 标题                               | 状态                         | 依据                                                                                |
-| ----------------------------------------------- | ---------------------------------- | ---------------------------- | ----------------------------------------------------------------------------------- |
-| 0000                                            | 模板（不决策）                     | —                            | 本 README                                                                           |
-| 0001                                            | 为什么用 ADR                       | Accepted                     | 本 README                                                                           |
-| [0002](0002-pnpm-turbo.md)                      | 包管理与构建：pnpm + Turbo（历史） | Superseded                   | 被 [0006](0006-bun-ox-toolchain.md) 取代，正文保留                                  |
-| [0003](0003-pg-source-of-truth-outbox.md)       | 唯一事实源 PG + outbox             | Accepted（局部由 0009 修订） | PG/可靠异步投递保留；所有调用/outbox 与仅创建事务的绝对范围以 0009 为准，旧正文冻结 |
-| 0004                                            | spec / design 权威关系             | Accepted                     | docs/README.md；openspec/config.yaml；design/13                                     |
-| 0005                                            | S0 冻结                            | Accepted                     | AGENTS.md S0 条款；design/07、10、06、03；design/13 D10                             |
-| [0006](0006-bun-ox-toolchain.md)                | Bun + Ox 工具链                    | Accepted                     | design/01 §1、§5；design/13 §3–§4；#13                                              |
-| [0007](0007-ci-critical-path.md)                | CI 关键路径局部修订                | 历史编排                     | Bun/Ox 选型及构建复用保留；当前 CI 调度见 design/13 §4；#21                         |
-| [0008](0008-static-scheduling.md)               | static 内部调度                    | Accepted（编排已修订）       | 内部并发边界和构建拓扑保留；当前 CI 分类见 design/13 §4；#24                        |
-| [0009](0009-cangjie-harness-ts-capabilities.md) | 仓颉唯一 Harness / TS 长期能力     | Accepted                     | 局部修订 0003 的调用/事务范围；design/02/04/09/11；不改业务、安全 spec 或 CI        |
-| [0010](0010-cangjie-backend-host.md)            | 仓颉生产服务宿主                   | Accepted                     | #189、#190，按迁移切片接管 0009 的服务入口和运行编排                                |
+| 编号                                            | 标题                               | 状态                                                            | 依据                                                                                |
+| ----------------------------------------------- | ---------------------------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| 0000                                            | 模板（不决策）                     | —                                                               | 本 README                                                                           |
+| 0001                                            | 为什么用 ADR                       | Accepted                                                        | 本 README                                                                           |
+| [0002](0002-pnpm-turbo.md)                      | 包管理与构建：pnpm + Turbo（历史） | Superseded                                                      | 被 [0006](0006-bun-ox-toolchain.md) 取代，正文保留                                  |
+| [0003](0003-pg-source-of-truth-outbox.md)       | 唯一事实源 PG + outbox             | Accepted（局部由 0009 修订）                                    | PG/可靠异步投递保留；所有调用/outbox 与仅创建事务的绝对范围以 0009 为准，旧正文冻结 |
+| 0004                                            | spec / design 权威关系             | Accepted                                                        | docs/README.md；openspec/config.yaml；design/13                                     |
+| 0005                                            | S0 冻结                            | Accepted                                                        | AGENTS.md S0 条款；design/07、10、06、03；design/13 D10                             |
+| [0006](0006-bun-ox-toolchain.md)                | Bun + Ox 工具链                    | Accepted                                                        | design/01 §1、§5；design/13 §3–§4；#13                                              |
+| [0007](0007-ci-critical-path.md)                | CI 关键路径局部修订                | 历史编排                                                        | Bun/Ox 选型及构建复用保留；当前 CI 调度见 design/13 §4；#21                         |
+| [0008](0008-static-scheduling.md)               | static 内部调度                    | Accepted（编排已修订）                                          | 内部并发边界和构建拓扑保留；当前 CI 分类见 design/13 §4；#24                        |
+| [0009](0009-cangjie-harness-ts-capabilities.md) | Harness 与能力层分工               | 部分 Superseded by [0011](0011-inprocess-typescript-runtime.md) | 语言分工被替代，对 0003 调用与事务范围的修订保留                                    |
+| [0010](0010-cangjie-backend-host.md)            | 生产服务宿主迁移                   | Superseded by [0011](0011-inprocess-typescript-runtime.md)      | HTTP、SSE、Run 与 Worker 的宿主选择                                                 |
+| [0011](0011-inprocess-typescript-runtime.md)    | Bun 进程内 TypeScript 运行时       | Accepted                                                        | 宿主与 Harness 共用执行核心，领域用例与持久化资格保持独立                           |

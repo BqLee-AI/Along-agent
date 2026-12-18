@@ -2,7 +2,7 @@
 
 ## 结论与适用范围
 
-本记录归档 A2 的真实 Web 修改链、响应丢失后的同键重放、旧确认拒绝、新材料确认及原生双击单次创建证据。**已接受的运行证据审查是 `ReviewA2RuntimeEvidence31`：`correct`、confidence `0.96`、findings `[]`；只适用于它实际审阅的旧版本分层证据，不是对后来 first-v2 补充的新审查。** 完整审查原文和未经删节的领域原始记录见[同名 JSON](v0-approval-revision-evidence-2026-10-21.json)。
+本记录归档 A2 的真实 Web 修改链、响应丢失后的同键重放、旧确认拒绝、新材料确认及原生双击单次创建证据。**已接受的运行证据审查是 `ReviewA2RuntimeEvidence31`：`correct`、confidence `0.96`、findings `[]`；只适用于它实际审阅的旧版本分层证据，不是对后来 first-v2 补充的新审查。** 完整审查原文和未经删节的领域原始记录见`v0-approval-revision-evidence-2026-10-21.json`（脱敏原件已移出工作树，可从 [Git 历史](../README.md)回溯）。
 
 新增 first-v2 定向只读审查来自 `local://v0-first-v2-independent-review.json`：`correct`、confidence `0.97`、findings `[]`，仅关闭 first/offset 回显误读 P2。它不替代上述 A2 `.96` 运行证据审查或原子性审查，不代表独立执行、人工批准或完整 v0 完成；完整原文见下文及 JSON `reviews.first_v2_new_review`。
 

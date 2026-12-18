@@ -1,10 +1,10 @@
 # 故障注入冒烟
 
-> 状态：验收规程，不是执行证据。范围：真实 worker 强杀/恢复、取消竞争、规则缺失；保证边界以 design/08 §7–§9、design/05 和安全 spec 为准。不包含：混沌工程全矩阵、外部推送、网络分区、多可用区。阶段：v0。
+使用隔离环境验证 Worker 强制中断、取消竞争和规则缺失。先读[调度与投递](../design/08-scheduler-and-delivery.md)、[时间归一](../design/05-time-core.md)和[安全契约](../../openspec/specs/v0-safety-contract/spec.md)。
 
 ## 前置与证据边界
 
-- 独占 PostgreSQL 16、真实服务端镜像，先经真实 Web/session/CSRF/SSE/按钮走通登记回执；每个故障项使用自己的 approval/task，不复用已终态任务冒充新路径。
+- 独占 PostgreSQL 16、真实服务端镜像，先经真实 Web/session/CSRF/SSE走通登记回执；每个故障项使用独立任务，不复用已终态任务冒充新路径。
 - 保存 source/image、角色、规则标识、原始输入、请求/approval/task/send key、receipt、数据库时间及事件。凭据不进记录。
 - **实际 provider 入口调用、独立接收、通知、fired 分开计数**，跨重启累计，有正常调用正控制；不能用零通知、唯一行、心跳或无日志推断零调用。
 - 实际演练 SQL 只读，不改 fire_at、lease、outbox、receipt、通知或事件。测试夹具中的改钟/填状态仅为隔离回归，不能当真实故障证据。
@@ -37,7 +37,7 @@
 4. 调用已持task锁：取消等待；fired先提交则取消409。worker在结果前死亡时，历史接收是否存在分别核对，不能授权取消后再次调用。
 5. 从cancel_pending COMMIT连续观察到原fire+15min后至少两个**实际worker tick**；只读观察任务/receipt/outbox/lease/通知/事件，取消后实际调用0，观察器同期正常任务调用1。中间断档或只测心跳必须声明不足。
 
-fired行数及cancel_breach仅作补充，不能替代调用时间证据。#26旧证据仅复用仍未变范围；发送/核对协议改变后，此取消边界需新证据。
+`fired` 行数和 `cancel_breach` 仅作补充。发送或核对协议改变后，重新获取调用时序证据。
 
 ## F3 实际规则缺失（A4）
 
@@ -50,4 +50,4 @@ fired行数及cancel_breach仅作补充，不能替代调用时间证据。#26�
 
 ## 交付证据
 
-记录每个窗口的到达证据、强杀/重启、调用累计、持久接收、API/Web/只读SQL、时间窗、正控制及未覆盖项。每项指定一个验证负责人，不为了身份重复演练。独立代码/证据审查、OpenSpec archive、精确最终head五门SUCCESS与CLEAN后才收口；规程、回归测试或规划本身不能标记A3/A4通过。
+在 PR 或 CI 日志中记录每个故障窗口的到达证据、强制终止与重启、累计调用、持久接收、只读核对结果、时间窗、正控制和未覆盖项。

@@ -1,325 +1,124 @@
-# Commitments Schema 设计
+# Commitments Schema
 
-> 状态：既有 task 与 R1 独立文档批准 schema 合同。范围：`approvals`、`approval_revision_requests`、`document_approvals`、`document_approval_decisions`、`tasks`、`task_events`、`outbox`、`notifications`；合同不表示迁移演练或真实模型/用户材料验收已通过。不包含：重复提醒、日历授权、投递对账网关（v1 盒子）。
-
-> 直接创建：tasks 的 `source_invocation_id` 与旧 `source_approval_id` 分别受约束，新写必须恰有一项；0023 保留历史双空来源。经过时长依据和展示版本允许严格 UTC 的 elapsed 任务保留空 tzdb；0025 允许其取消批准保留相同空版本。两条 0024 历史路径由 0026 收敛，不迁写历史行。事务、append-only 与调度回执门不变。
-
-## 设计依据
-
-- B06 §5 确认/C 草稿、`pending_confirmation` 一行定义；§6 R 正式表与状态机；§9 取消优先与安全指标 [B06]。
-- Contract 状态机及 UNIQUE/只追加不变；批准消费与创建任务或取消请求保持受控单事务，范围见 design/02 §1–§2、design/06 §6，不强制公共读取/同步用例入 outbox。
-- v0 切片：06 喝水提醒降级为调度子用例（`task.kind = notify_only`，不走 LLM 先验调度 + time-core）。
-
-## 旧称映射
-
-B06 旧称 → 本体系新称：`C`（确认草稿/回显）→ `Approval`；`R`（正式提醒）→ `Task`。下文一律用新称，旧称仅本节出现。
-
-## 表关系
-
-```text
-approvals 1 ── 0..1 tasks   (tasks.source_approval_id，同事务创建)
-tasks 1 ── 0..n task_events (append-only)
-tasks 1 ── 0..n outbox
-tasks 1 ── 0..n notifications
-tasks 1 ── 0..1 tasks       (recreated_from_task_id 自引用)
-```
-
-- 受控跨模块事务：确认批准消费与 tasks 创建/created/outbox，或与 tasks 公共取消用例的状态/事件/取消命令/旧工作失效同事务；冻结确认门、全回滚与回执语义不变。
-- 可靠异步命令走 outbox；同步公共用例/DTO/只读投影合法，不开启任意跨模块或分布式事务（design/02 §1–§2）。
+提醒批准、任务状态与事件、调度和通知由不同模块拥有；跟进、主动事项、常事有独立生命周期，不复用固定提醒的状态机。DDL 见[数据地图](README.md)对应迁移；行为见 [确认门](../design/06-approvals-confirmation-gate.md)、[事件账](../design/07-task-events-ledger.md)、[调度与投递](../design/08-scheduler-and-delivery.md)、[委托授权](../design/20-goal-scoped-delegation.md)。
 
 ## `approvals`
 
-### 用途
+0003、0011、0013、0025、0068：`approvals` 归 approvals，冻结 `owner_id/conversation_id`、原话、触发与展示快照、`presentation_hash/presentation_version`、有效期及批准目标。`kind` 分 `create_task` / `cancel_task`，后者必须指向 `target_task_id` 并保存提议时的 `expected_state_version`；确认按当前状态机判定，不能以提议时版本拒绝所有后续调度变化。`consumed_task_id` 非空唯一，取消批准不填写创建任务 ID。`decided_at` 是实际新决定的时间，未知旧决定保留 NULL。
 
-[Required] 确认门一等公民。回显绑定此行；v0 只有点确认按钮才消费（S0 #14）。
+- 状态仅 `pending → consumed | rejected | expired | superseded`；已消费不可改。旧批准仅本人明确确认可消费，禁止由模型、调度员或重放事件自动确认。确认门锁内验 owner、有效期、冻结 `presentation_hash`，消费与创建任务、`created` 事件及 schedule outbox 同一事务；取消分支调用 tasks 公共取消事务，同样原子提交。即使收到重复确认也不创建第二条任务。
+- 批准有效期 24h，GET 只读投影过期；确认、拒绝、修改检查真实 DB 时钟。表允许空原话，但没有凭空删除批准及幂等链的清理流程。冻结 wall 时间的偏移、fold、时区及规则版本一并保存，严格 UTC elapsed 目标的取消快照可在 0025 约束内保留空 `tzdb_version`，不伪造规则。
+- `PRESENTATION_MISMATCH` 停在核对门，显示不重算冻结时间或修改原话。`(owner_id,state)`、`expires_at`、`(owner_id,kind)` 支持读取与有效期检查。
 
-### 字段
+## 审批修改持久化
 
-| 字段                          | 类型          | 约束                              | 说明                                                           |
-| ----------------------------- | ------------- | --------------------------------- | -------------------------------------------------------------- |
-| `id`                          | `uuid`        | primary key                       | approval ID（对外短号映射只定位不授权，映射表 Deferred）       |
-| `owner_id`                    | `uuid`        | not null                          | 所属用户，查询必带                                             |
-| `conversation_id`             | `uuid`        | nullable                          | 所属会话（逻辑引用）                                           |
-| `original_text`               | `text`        | nullable                          | 用户原话（过期墓碑后置空，30 天留号）                          |
-| `fire_at_utc`                 | `timestamptz` | not null                          | 触发依据（归一输出）                                           |
-| `wall_time`                   | `text`        | not null                          | 墙上时间（精确到秒，如 `2026-10-17 09:20:00`），展示用         |
-| `timezone_id`                 | `text`        | not null                          | IANA 时区                                                      |
-| `fold`                        | `smallint`    | not null, default `0`             | 歧义时刻选择（`0` 非歧义，`1` 第二次出现）                     |
-| `resolved_utc_offset_seconds` | `integer`     | not null                          | 归一偏移（秒，如 `+08:00` → `28800`）                          |
-| `tzdb_version`                | `text`        | nullable                          | 规则版本；仅严格 UTC 取消批准允许 null，创建批准必须保留版本   |
-| `occurrence`                  | `text`        | not null, default `'single'`      | 按 `single` 约束（v0 仅单次）                                  |
-| `presentation_hash`           | `text`        | not null                          | 回显规范编码哈希（排版空格不算，原话空格算，时间先归一再编码） |
-| `presentation_version`        | `text`        | not null                          | 回显模板版本（冻结，旧 approval 用旧模板）                     |
-| `state`                       | `text`        | not null, default `'pending'`     | 按 `pending/consumed/rejected/expired/superseded` 约束         |
-| `created_at`                  | `timestamptz` | not null, default `now()`         | 创建时间                                                       |
-| `expires_at`                  | `timestamptz` | not null                          | 回显有效 24h（`created_at + 24h`）                             |
-| `consumed_task_id`            | `uuid`        | nullable                          | 消费后创建的 task ID（逻辑引用）                               |
-| `supersedes_approval_id`      | `uuid`        | nullable                          | 被替代链（改字段重回显，旧键作废，新行指旧行）                 |
-| `kind`                        | `text`        | not null, default `'create_task'` | `create_task` / `cancel_task`（迁移 0011）                     |
-| `target_task_id`              | `uuid`        | nullable                          | 取消目标；`cancel_task` 必填，`create_task` 必为 NULL          |
-| `expected_state_version`      | `integer`     | nullable                          | 取消提案校验时的 task 版本，仅审计；确认以当前状态机为准       |
+0013 建立 `approvals_supersedes_approval_id_uniq`（非空前驱唯一），修改仅替换本人的有效 pending 创建批准。新批准指旧批准，旧项原子转 `superseded`，不得循环、自指或从会话猜前驱。不写 task、事件、通知或 outbox。
 
-### 约束与索引
+`approval_revision_requests` 属于 approvals：
 
-- `index(owner_id, state)`，待确认列表。
-- `index(expires_at)`，过期顺路清。
-- `unique(consumed_task_id)`（非 NULL 唯一），一个 approval 只产一个 task。
+| 冻结身份或结果               | 约束与作用                                       |
+| ---------------------------- | ------------------------------------------------ |
+| `(owner_id,idempotency_key)` | 复合主键，目标不在主键内，同键异目标或异请求冲突 |
+| `target_approval_id`         | RESTRICT FK，原修改目标                          |
+| `request_hash`               | 64 位小写 hex SHA-256，规范请求摘要，不复制正文  |
+| `anchor_received_at_utc`     | 首次短事务预约的 DB 时刻，重试不重新解析相对日期 |
+| `successor_approval_id`      | 可空、唯一、RESTRICT FK；非空即原提交结果        |
 
-### 写入规则
-
-- [Required] 状态流 `pending → consumed | rejected | expired | superseded`；消费与建 task 同事务。
-- [Required] 消费后冻结全行；重复确认回原 task（“这是重复确认，没有新建第二条”）。
-- [Required] 服务端按快照重建预期比对 `presentation_hash`，对不上停在待核对（`PRESENTATION_MISMATCH`）。
-- [Required] GET 只读投影过期，不落库；确认/拒绝顺路持久化过期，不另养后台进程。过期清内容留号 30 天为既有设计提议，不代表已实现清理。
-- 快照自检（墙上+时区+偏移推不出 UTC）→ 待修复，不怪用户，修好换新 approval 重来。
-
-## 审批修改持久化增量 [Required，#31]
-
-只新增迁移，不修改已合并迁移；合同与迁移执行证据分开。行为真源见 `docs/design/06-approvals-confirmation-gate.md` §9，API见 `docs/api/approvals/approvals_routes.md` §6。
-
-### `approvals` 最小增量
-
-- 继续使用 0003 已有 `supersedes_approval_id`（新行→旧行），不增 `superseded_by`、版本链表、task字段或其他模块存储。
-- 新增唯一索引 `approvals_supersedes_approval_id_uniq`：`UNIQUE (supersedes_approval_id) WHERE supersedes_approval_id IS NOT NULL`，每个前驱最多一个直接后继，不以 `findSuccessorId LIMIT 1` 代替数据库唯一性。独立会话新建的该列仍 NULL，不受影响。
-- revise新行 `kind=create_task`、`target_task_id=NULL`、`expected_state_version=NULL`、`consumed_task_id=NULL`；同owner、可继承旧conversation_id、旧项为有效pending，新项指旧项且旧项原子superseded。后继可再改形成单链，不能自指/循环或从同会话猜前驱。
-- 新快照按现有列与hash算法冻结；runtime `ruleset_id` 不是当前 approvals 持久列，不在本次顺便新增。旧行仅改state，插入新行与填写预约结果同事务；修改本身零task/事件/outbox/通知。
-
-### `approval_revision_requests`（approvals所有）
-
-固定只表示 revise；操作已由表名限定，不增加通用operation/status/request_json/response_json框架。UUID键复用范围为owner+revise，不把target放进主键；body约束/默认值与规范摘要见API §6.1及design/06 §9.3。
-
-| 字段                     | 类型          | 约束                                                          | 说明                                     |
-| ------------------------ | ------------- | ------------------------------------------------------------- | ---------------------------------------- |
-| `owner_id`               | `uuid`        | not null，复合主键第1列                                       | 当前actor；不得跨owner重放               |
-| `idempotency_key`        | `uuid`        | not null，复合主键第2列                                       | body必填UUID，数据库值天然规范化         |
-| `target_approval_id`     | `uuid`        | not null，references approvals(id) on delete restrict         | 路径旧目标；不进主键，同键跨目标冲突     |
-| `request_hash`           | `text`        | not null，check为64位小写hex                                  | SHA-256规范请求摘要，无正文副本          |
-| `anchor_received_at_utc` | `timestamptz` | not null，首次INSERT取DB clock_timestamp()                    | 首次持久接收线性化时间；预约提交后不可变 |
-| `successor_approval_id`  | `uuid`        | nullable，unique，references approvals(id) on delete restrict | NULL=仅预约未完成；非NULL=已提交结果     |
-
-`PRIMARY KEY(owner_id,idempotency_key)`；增加check `successor_approval_id IS NULL OR successor_approval_id <> target_approval_id`。FK限同模块审批，不引用users/conversations/outbox；同owner、目标kind/状态、successor.supersedes关联由approvals用例在同事务行锁内检验（不是声称单列FK能保证owner）。unique successor防一项结果被两个预约冒领。除首次由NULL填successor外，映射各列不可改写；不增时间TTL/后台清理/缓存。
-
-先验actor/CSRF/body/UUID及目标owner，短事务插入/匹配预约并提交；这一步不改变审批状态。随后事务按预约→目标的顺序锁定；完成结果直接重放。未完成则锁后校验、共享A4归一、重查实时有效期，再原子INSERT新审批/UPDATE旧state/填successor。故障全回滚这三项但不删除已提交预约，重启同键沿原anchor恢复；无内存状态作为事实源。详情仍只读，不在GET写表。目标锁后发现到期时正常提交expired再向外返回410，不用抛错回滚掉expired。
-
-预约与审批标识在v0服务数据生命周期内保留，不自动清除；未来正文墓碑清理不能删除映射或它引用的标识，不保留正文副本。任何未来删除/账号清理须先修订幂等保留合同及FK处理，不以定时删除释放键。
-
-### 新迁移与版本失败
-
-新增迁移编号按合入顺序分配，不改0003/0011，不预占A3/A4编号。受控停写、备份及只读预检先于迁移：
-
-1. 检测非NULL前驱重复、前驱缺失/自指/跨owner、前驱非superseded、链循环或不合法create_task关联；发现即中止发布，保留行与检查证据。无自动删行、随机取后继或改owner/state的数据修复。
-2. 干净库在同一迁移事务建立唯一索引/预约表；任一失败全回滚，不出现仅半套schema。新库按完整迁移序列建立，同样验证索引与检查生效。
-3. schema成功后才发布新API/Web，不混跑旧新修改写者；schema失败则不暴露revise。版本发布失败保留additive表/索引及已有结果，不执行删表回滚或把修改降级为独立新建。
-4. 恢复旧版本前核对锁后到期与owner修正仍满足新合同；不能满足则停写前滚修复，不允许旧confirm在到期窗口消费。恢复后用持久映射重放，不重建后继。
-
-对应待验收：design/06 §9.6 R4/R5（持久幂等）、R6/R7（串行/时钟）、R9（回滚/唯一）、R10（干净/脏库及发布失败）。本契约PR不创建SQL迁移文件、不运行迁移演练。
+先验身份、请求和 owner，短事务预约后再按预约→目标的锁序处理；完成项直接重放，未完成项归一并重验有效期，插入新批准、更新旧状态和填写后继同事务。失败只回滚后续事务，已预约的同键锚保留。发现已到期的目标提交过期收尾再返回错误。GET 不补预约，后继映射不因重启或另一次修改而改变。
 
 ## `tasks`
 
-### 用途
+0004、0023、0026：正式单次提醒归 tasks，`kind=notify_only`、`occurrence=once`。`owner_id` 与批准为逻辑关联；`source_invocation_id` 是 UNIQUE、RESTRICT FK。新建或显式更新来源时要求 `source_approval_id` 与 `source_invocation_id` 恰有一个非空，历史双空行不回填来源，仍可正常更新状态。直接调用在授权充足时与批准分支共用 `createTaskWithinTransaction`，写同一组 saved task、created 事件及 schedule outbox；直接工具的接受结果/审计或批准消费也须随调用方事务提交。
 
-[Required] 正式调度对象（旧称 R）。legacy 确认或具有直接创建能力的本人委托创建；两者共用 tasks 公共事务用例。触发门禁三查（对得上 + `scheduled` + 登记凭据绑同一 task）。
+| 关键字段/约束                                                                                    | 作用                                                                                                    |
+| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `fire_at_utc`、`wall_time`、`timezone_id`、`fold`、`resolved_utc_offset_seconds`、`tzdb_version` | 触发瞬间与独立展示快照建后冻结，墙上时间改动必须新建任务                                                |
+| `time_basis`、`display_version`                                                                  | elapsed 记录可信 UTC 锚、秒数、来源消息及 `elapsed/1` 版本；严格 UTC elapsed 允许空 tzdb；wall 两列为空 |
+| `recreated_from_task_id`                                                                         | 非空唯一、单向原任务引用；重约不继承授权，不修改旧触发点                                                |
+| `state/state_version/schedule_receipt`                                                           | 当前状态、递增版本、实际登记回执；状态与事件同事务                                                      |
+| `UNIQUE(id,fire_at_utc)`                                                                         | 落实 `UNIQUE(task_id,fire_at)` 合同                                                                     |
 
-### 字段
-
-| 字段                          | 类型          | 约束                              | 说明                                                                             |
-| ----------------------------- | ------------- | --------------------------------- | -------------------------------------------------------------------------------- |
-| `id`                          | `uuid`        | primary key                       | task ID，永不复用                                                                |
-| `owner_id`                    | `uuid`        | not null                          | 所属用户，查询必带                                                               |
-| `kind`                        | `text`        | not null, default `'notify_only'` | 按 `notify_only` 约束（v0 仅此值；06 喝水=调度子用例，不走 LLM 先验调度）        |
-| `source_approval_id`          | `uuid`        | nullable                          | 来源 approval（逻辑引用，同事务创建）                                            |
-| `source_invocation_id`        | `uuid`        | nullable, unique, FK restrict     | 直接创建的真实工具 invocation；与批准来源互斥                                    |
-| `recreated_from_task_id`      | `uuid`        | nullable                          | 重约来源（自引用，唯一；只保证找得回去，不继承授权）                             |
-| `fire_at_utc`                 | `timestamptz` | not null                          | 触发瞬间（归一输出，出差不改）                                                   |
-| `wall_time`                   | `text`        | not null                          | 墙上时间（精确到秒）                                                             |
-| `timezone_id`                 | `text`        | not null                          | IANA 时区                                                                        |
-| `fold`                        | `smallint`    | not null, default `0`             | 歧义选择冻结                                                                     |
-| `resolved_utc_offset_seconds` | `integer`     | not null                          | 归一偏移（秒）                                                                   |
-| `tzdb_version`                | `text`        | nullable                          | 规则版本；仅严格 UTC elapsed 可为 null，历史 wall 原值保留                       |
-| `time_basis`                  | `jsonb`       | nullable                          | elapsed 的可信锚、秒数、来源消息与修订；wall 为 null                             |
-| `display_version`             | `text`        | nullable                          | elapsed 展示合同版本 `elapsed/1`；wall 为 null                                   |
-| `occurrence`                  | `text`        | not null, default `'once'`        | 按 `once` 约束（v0 仅单次）                                                      |
-| `state`                       | `text`        | not null, default `'saved'`       | 按 `saved/pending_schedule/scheduled/fired/missed/cancel_pending/cancelled` 约束 |
-| `state_version`               | `integer`     | not null, default `1`             | 本机发，提交时原子递增（outbox 验版本依据）                                      |
-| `schedule_receipt`            | `text`        | nullable                          | 登记回执凭据（有回执才标 `scheduled`）                                           |
-| `original_note`               | `text`        | nullable                          | 原话备注（接口不读，仅展示候选）                                                 |
-| `created_at`                  | `timestamptz` | not null, default `now()`         | 创建时间                                                                         |
-
-### 约束与索引
-
-- `unique(recreated_from_task_id)`（非 NULL 唯一），同一旧号只有一个后继。
-- 新 INSERT 和显式更新来源字段时，`source_approval_id` / `source_invocation_id` 必须恰有一个非空。CHECK 禁止双来源，触发器要求新写来源完整；0023 不回填历史双空行，普通状态更新不触发来源要求。直接来源的唯一约束阻止同 invocation 创建第二条 task。
-- Contract `UNIQUE(task_id, fire_at)` 落为 `unique(id, fire_at_utc)`（防同一 task 双触发点分叉；以本行为准）。
-- `index(owner_id, state)`，调度/列表查询。
-- `index(fire_at_utc)`，到点扫描（claim lease 用）。
-- `index(owner_id, fire_at_utc)`，用户时间线。
-
-### 写入规则
-
-- [Required] 除 `state` / `state_version` 外建后冻结；改时间必须走新 task（先断旧再立新）。
-- [Required] 状态与事件同一事务写（写 `tasks` + 追加 `task_events` 原子）。
-- [Required] `scheduled` 必须有登记回执；无回执不得标为 `scheduled`。未排期 `saved/pending_schedule` 超窗也转 `missed`，不伪造回执。
-- [Required] 超 15min 标 `missed` 不补发；状态、唯一对应事件及队列终结同事务，恢复包括 schedule 命令已终结的未排期遗留任务（design/08 §5）。取消后触发数 = 0 为一级指标（`security_events` v0 落表，一年留存、不跟 task 走，S0 #14 冻结）。
-- [Required] 取消赢过一切：取消提交（`cancel_pending` 提交即算，S0 #14 冻结）后排队重试全作废；触发门禁照拦。
+`tasks` 状态：`saved → pending_schedule → scheduled → fired | missed`；未排期任务过窗也可 `missed`。活跃分支允许 `cancel_pending → cancelled`。必须有登记回执才可 scheduled、有撤销回执才可 cancelled；取消提交即作废排队重试，不等外部撤销完成。超过 15min 不补发，按真实回执及窗口收尾；查询对账不制造回执。`(owner_id,state)`、`fire_at_utc`、`(owner_id,fire_at_utc)` 为扫描索引。冻结时间不因旅行、时区配置或规则更新而重算。
 
 ## `task_events`
 
-### 用途
+0005 的只追加任务事实账，含 `owner_id`、`task_id`（RESTRICT FK）、`state_version`、`recorded_at_utc`、`evidence_ref`。`task_events_no_update_delete` 拒绝普通 UPDATE/DELETE。持久状态与对应事件同事务；`(task_id,state_version)`、`(owner_id,recorded_at_utc DESC)` 支持回放。
 
-[Required] 只追加事件账。可解释主动行为的证据链。
-
-### 字段
-
-| 字段              | 类型          | 约束                                                | 说明                                                                                                                                                                                            |
-| ----------------- | ------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`              | `uuid`        | primary key                                         | 事件 ID                                                                                                                                                                                         |
-| `owner_id`        | `uuid`        | not null                                            | 所属用户，查询必带                                                                                                                                                                              |
-| `task_id`         | `uuid`        | not null, references `tasks(id)` on delete restrict | 所属 task                                                                                                                                                                                       |
-| `state_version`   | `integer`     | not null                                            | 对应 task 版本（事件与状态同一事务）                                                                                                                                                            |
-| `type`            | `text`        | not null                                            | 按 `created/scheduled/fired/missed/cancel_requested/cancelled/reconciliation_run` 约束（S0 #14 冻结，以 design/07 §1 为准；`ACK_UNKNOWN/FAILED_DEADLINE_WINDOW/SUPERSEDED` 只进 outbox.status） |
-| `recorded_at_utc` | `timestamptz` | not null, default `now()`                           | 记录时间（服务端钟）                                                                                                                                                                            |
-| `evidence_ref`    | `text`        | not null, default `'local'`                         | 凭据号；无凭据写 `local`（本机记录），有则写回执号                                                                                                                                              |
-
-### 约束与索引
-
-- `index(task_id, state_version)`，按 task 回放。
-- `index(owner_id, recorded_at_utc desc)`，用户事件流。
-
-### 写入规则
-
-- [Required] 只追加：DB 禁 `UPDATE`/`DELETE`。
-- [Required] 与 `tasks` 状态同一事务写，要么全成要么全不成。
-- 对外口径只说已记录步骤，不承诺必达。
+事件词封闭：`created/scheduled/fired/missed/cancel_requested/cancelled/reconciliation_run`。ACK_UNKNOWN 等派发结果只属 outbox，不新增任务事件词。无外部凭据时证据引用为本机记录，不冒充渠道回执。
 
 ## `outbox`
 
-### 用途
+0006、0010、0012：任务异步命令可靠持久化。`task_id` 为 RESTRICT FK，`idempotency_key` 唯一；冻结 `command/expected_state_version/owner_id/task_id`。`status` 限 `pending/dispatched/acked_unknown/superseded/failed_deadline`；调度器维护 `attempt_no`、`updated_at`、`last_attempt_at`、`ack_check_no`（0..3）、`provider_receipt_id`、`last_error` 与 status。
 
-[Required] 跨边界垫单。Scheduler 30 秒扫一次；验版本 → 发请求 → 记结果。
-
-### 字段
-
-| 字段                     | 类型          | 约束                                                | 说明                                                                  |
-| ------------------------ | ------------- | --------------------------------------------------- | --------------------------------------------------------------------- |
-| `id`                     | `uuid`        | primary key                                         | outbox 行 ID                                                          |
-| `owner_id`               | `uuid`        | not null                                            | 所属用户                                                              |
-| `task_id`                | `uuid`        | not null, references `tasks(id)` on delete restrict | 目标 task                                                             |
-| `expected_state_version` | `integer`     | not null                                            | 发送时期望版本；版本变标 `superseded` 不发                            |
-| `command`                | `jsonb`       | not null                                            | 命令（含幂等键；不含敏感原文）                                        |
-| `idempotency_key`        | `text`        | not null                                            | 幂等键（重试同一键，不再问用户）                                      |
-| `attempt_no`             | `integer`     | not null, default `1`                               | 第几次发送                                                            |
-| `status`                 | `text`        | not null, default `'pending'`                       | 按 `pending/dispatched/acked_unknown/superseded/failed_deadline` 约束 |
-| `created_at`             | `timestamptz` | not null, default `now()`                           | 创建时间                                                              |
-| `last_attempt_at`        | `timestamptz` | nullable                                            | 上次发送/核对尝试（调度器退避依据，DB 钟）                            |
-| `ack_check_no`           | `integer`     | not null, default `0`                               | ACK_UNKNOWN 已核对次数，按 `0..3` 约束（30s/2min/5min 各一次）        |
-| `provider_receipt_id`    | `text`        | nullable                                            | 发送方回执号（只证明接口收了，不证明用户看见）                        |
-| `last_error`             | `text`        | nullable                                            | 上次失败原因（短串，不含敏感原文）                                    |
-
-### 约束与索引
-
-- `unique(idempotency_key)`，幂等键唯一。
-- `index(status, created_at)`，调度扫描。
-- `index(status, last_attempt_at)`（`outbox_dispatch_idx`，0010），调度/退避扫描。
-
-### 写入规则
-
-- [Required] 最多 3 次重试（首次后 1min、再 5min），同一幂等键。
-- [Required] 本地 inapp 在调用前持久化 `acked_unknown` 作为一次性许可；它表示可能已调用，不等于已接收。只核对不盲重发（30s/2min/5min，次数至 3 后保持并递延），超窗无接收事实为不确定未完成，见 design/08 §7–§9。
-- [Required] Mutable 列规则（0010 调度运维列）：`command` / `idempotency_key` / `task_id` / `expected_state_version` 建后冻结，调度器只改 `status` / `attempt_no` / `ack_check_no` / `last_attempt_at` / `provider_receipt_id` / `last_error`；`ack_check_no` 只增不减（0→3）；`last_error` 只写短原因，不进原文、不进 token 明文。
+- 派发先核对 task 当前 version 与资格；版本改变的旧命令失效。可重试的明确失败复用同一幂等键，不为不确定结果分配新身份。
+- 本地 inapp 发送前持久化 `acked_unknown` 一次许可；可能已调用不等于已接收。30s/2min/5min 核对、最多三次核对计数，之后保留不确定并递延，不盲重发；按超窗和真实接收事实收尾。退避与实际触发条件以 [scheduler policy](../../apps/api/src/features/tasks/scheduler/policy.ts) 为准。
+- 按 `(status,created_at)`、`(status,last_attempt_at)`、`task_id` 检索。业务命令不随失败改写，错误摘要不含秘密及私密原文。
 
 ## `notifications`
 
-### 用途
+0007、0012：通知模块独立保存 `inapp` 接收、标题正文、唯一幂等键、`pending/sent/failed` 与创建/发送时间；`task_id` RESTRICT FK。新协议接收绑定 `fire_at_utc` 与 `expected_state_version`（同空或同非空、版本为正）；旧记录不回填绑定。
 
-[Required] 应用内通知（到点私密触发一次）。v0 仅站内；Web Push 仅兜底（Deferred）。
+接收在 notifications 自有连接/事务保存真实 sent 及接收绑定，回执 `inapp:<id>`；核验 owner、task、send key、fire/version、status、sent_at。旧无绑定记录不能证明新协议的接收。worker 持 task 的 `FOR NO KEY UPDATE` 与接收 FK `KEY SHARE` 兼容，但仍能阻止取消状态写；task/fired/outbox 另作原子收尾。通知只表示系统实际记录的步骤，不承诺必达、不声称用户已读。
 
-### 字段
+## `task_leases`
 
-| 字段                     | 类型          | 约束                                                | 说明                                   |
-| ------------------------ | ------------- | --------------------------------------------------- | -------------------------------------- |
-| `id`                     | `uuid`        | primary key                                         | 通知 ID                                |
-| `owner_id`               | `uuid`        | not null                                            | 所属用户，查询必带                     |
-| `task_id`                | `uuid`        | not null, references `tasks(id)` on delete restrict | 来源 task                              |
-| `channel`                | `text`        | not null, default `'inapp'`                         | 按 `inapp` 约束（v0 仅站内）           |
-| `title`                  | `text`        | not null                                            | 标题（由冻结快照生成，不重算时间）     |
-| `body`                   | `text`        | not null                                            | 正文                                   |
-| `idempotency_key`        | `text`        | not null                                            | 幂等键（Notifier send 回执 + 幂等）    |
-| `status`                 | `text`        | not null, default `'pending'`                       | 按 `pending/sent/failed` 约束          |
-| `created_at`             | `timestamptz` | not null, default `now()`                           | 创建时间                               |
-| `sent_at`                | `timestamptz` | nullable                                            | 发送时间                               |
-| `fire_at_utc`            | `timestamptz` | nullable，和 expected_state_version 同空/同非空     | 新协议接收绑定的冻结时刻；旧记录不回填 |
-| `expected_state_version` | `integer`     | nullable，非空时正整数                              | 新协议调用许可版本，不属于对外通知 DTO |
+0008：`task_id` 主键并 RESTRICT FK，`owner_id`、`expected_state_version`、`lease_owner`、`lease_expires_at` 为认领围栏。认领与 task 行锁同事务，派发时验 scheduled、当前版本及有效 lease；取消不能因旧租约仍在而绕过。
 
-### 约束与索引
+## `security_events`
 
-- `unique(idempotency_key)`，幂等。
-- `index(owner_id, created_at desc)`，通知列表。
-- `index(task_id)`，按 task 核对。
+0009：取消后触发数破零的独立安全证据，`type=cancel_breach`，记录 owner、可选 task 逻辑引用、时间与证据号。不随 task 删除，不保存内容原文；一年保留是安全内核的治理要求，不等于数据库自动清理。
 
-### 写入规则
+## R1 文档批准与决议
 
-- [Required] 发送只认回执；无回执不标 `sent`。
-- [Required] 口径天花板：只说“已记录的步骤可核对”，不承诺必达、不声称用户已读。
-- [Required] payload 不得输出敏感值原文。
-- [Required] 新协议本地 provider 用专用独立连接/事务写 `sent` 及完整接收绑定，回执 `inapp:<id>`；查询验证 owner/task/send key/fire/version/status/sent_at。旧两列为空的记录不是接收证明，冲突记录不覆盖或假称匹配。
-- [Required] worker task 锁使用与 FK KEY SHARE 兼容的 FOR NO KEY UPDATE，仍阻止取消状态写；接收只经 notifications 自有事务，task/fired/outbox 另行原子收尾，不新增跨模块写事务。见 design/08 §7–§9。
+0016 的 `document_approvals`、`document_approval_decisions` 属 approvals；与提醒批准分开，无 task 消费、有效期、调度字段。
 
-## `task_leases`（S0 #14 冻结新增）
+- 批准冻结 owner/conversation/Run、精确 `workspace_grant`、相对路径、基线全文读 invocation 和 SHA-256、完整新内容及新 SHA-256、`document_replace.v1` 预览、展示哈希。BOM、CRLF、空格都属于原文，不偷偷归一。
+- 状态 `pending → approved | rejected`，禁止反转。`apply_invocation_id` 唯一，一旦绑定不可换；`replaces_approval_id` 唯一且自引用 RESTRICT，必须是同 owner/会话/Run/工作区/grant/目标的已批准且已绑定前驱。除决定及一次绑定外全部不可变，禁止删除。
+- 后继还须经公共用例核验真实 accepted conflict、`zero_write=true` 及之后新建并接受的全文读；unknown 不允许靠新批准绕过。
+- 决议 `(owner_id,idempotency_key)` 主键，固定 `target_approval_id` FK、`action=confirm|reject`、规范请求 SHA-256、`decision=approved|rejected` 与创建时间；只追加。摘要按固定字段的 UTF-8 JSON，不 trim 或 Unicode 归一，同键不同目标/动作/body 冲突；同请求可重放已完成决定但不能授予新执行资格。
+- 绑定在调用预约事务建立，非事务文件写入前再次核验授权、持久化未知许可。`effect` 是 `not_started/reserved/unknown/failed/conflict/applied/verified` 公共证据投影，不另建效果账；verified 需要真实 accepted apply 和之后独立全文 read 的精确目标、版本、内容及字节数一致。409/unknown 或缺回执不能冒充实际效果。
+- 完整普通工具结果应用上限 240000 UTF-8 字节；确认 JSON 须满足 HTTP 131072 原始字节上限，不能截断预览生成无法确认的批准。相关字段见 [0016](../../infra/migrations/0016_document_approvals.sql)、[工具结果账](conversation-and-runs-schema.md#tool_invocations)。
 
-| 字段                     | 类型          | 约束                                                   | 说明                          |
-| ------------------------ | ------------- | ------------------------------------------------------ | ----------------------------- |
-| `task_id`                | `uuid`        | primary key, references `tasks(id)` on delete restrict | 认领目标，一 task 一 lease 行 |
-| `owner_id`               | `uuid`        | not null                                               | 所属用户，查询必带            |
-| `expected_state_version` | `integer`     | not null                                               | 认领时期望版本；fencing 依据  |
-| `lease_owner`            | `text`        | not null                                               | worker 认领者                 |
-| `lease_expires_at`       | `timestamptz` | not null                                               | 租约到期                      |
+## 到期跟进
 
-- [Required] 认领与 `tasks` 行锁同事务：验 `state=scheduled` + 验 version + 写 lease 同原子；`expected_state_version` 对不上不发。
+0054–0055 的 followups 数据不是固定提醒：
 
-## `security_events`（S0 #14 冻结新增，v0 落表）
+- `agent_followups` 保存原 Run（唯一）、同 owner/会话/Bot、原消息、冻结工作区 grant、相对资料目标、判定条件、到期与过期时间、payload hash。状态 `scheduled/queued/cancelled/expired`。到期按唯一来源入站，不因队列重试复制计划。
+- `agent_followup_results` 按 followup 唯一，绑定唯一交接 Run 和可选实际读取 invocation；`condition_met/condition_not_met/needs_input/failed` 与通知受理状态分开。`agent_followup_notices` 通过唯一 followup FK 保存真实站内受理回执。缺回执不补报成功。
 
-| 字段              | 类型          | 约束                        | 说明                                                   |
-| ----------------- | ------------- | --------------------------- | ------------------------------------------------------ |
-| `id`              | `uuid`        | primary key                 | 事件 ID                                                |
-| `owner_id`        | `uuid`        | not null                    | 所属用户                                               |
-| `task_id`         | `uuid`        | nullable                    | 关联 task（逻辑引用，不级联删）                        |
-| `type`            | `text`        | not null                    | 按 `cancel_breach` 约束（v0 仅此值；取消后触发数破 0） |
-| `recorded_at_utc` | `timestamptz` | not null, default `now()`   | 记录时间                                               |
-| `evidence_ref`    | `text`        | not null, default `'local'` | 证据引用，不留内容原文                                 |
+## 主动事项与行迹
 
-- [Required] 一年留存，不跟 task 走，不留内容原文；破 0 即记，人复核放行。
+`proactive-service` 的 0064、0066、0068 数据：
 
-## R1 文档批准与决议 [Required]
+| 表                           | 事实                                                                                                                   |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `proactive_service_settings` | 本人开关、设置 revision/consent、模型绑定、微信绑定与扫描进度                                                          |
+| `proactive_matters`          | `(owner_id,id)`、唯一来源/事项键、同 owner Bot 和独立会话，事项状态、期限、可见级别与版本                              |
+| `proactive_drafts`           | `(owner_id,matter_id,revision)`，独立版本的私密草稿字节（1..65536）与 SHA-256，生成后下载不能串换版本                  |
+| `proactive_feedback`         | 同事项反馈 ID/授权代次与处理结果，命令和回复去重；三次模型校验未通过取消该条回复处理，本人可另提交                     |
+| `proactive_deliveries`       | 同事项版本唯一、绑定当前设置 revision/渠道、许可与重试时间、`pending/sending/accepted/failed/unknown/skipped` 独立记录 |
+| `proactive_assessments`      | `quiet/revoked/unverifiable/failed/skipped` 静默核对或拦截事实及记录时间                                               |
 
-`0016_document_approvals.sql` 新增两表，均归 approvals；规范行为见 [design/14 §5–§7](../design/14-r1-document-task-loop.md)，发布/版本边界见 [Schema 索引](README.md#r1-文档批准)，路由/DTO 见 [API 索引 §8](../api/README.md#8-r1-工作区与文档批准-required)。不修改旧 task 批准表，不为文档伪造非空时间字段、task、调度事件或 outbox。
+`oversight` 的 `account_background_pauses` 按账户保存开始、到期、显式恢复及更新时间；不是前台 Run 的暂停。行迹组合各业务已有投影、真实收据和时间，不建立一份可覆盖原账的活动状态。0068 保留原批准及后台调用，仅记录可靠的历史时间或发出事实；缺失表示未知。
 
-### `document_approvals`
+## 常事
 
-| 字段                                                 | 类型/约束                                        | 所有权与语义                                                                                   |
-| ---------------------------------------------------- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
-| `id / owner_id`                                      | uuid PK / uuid not null                          | 原批准身份与owner                                                                              |
-| `conversation_id / run_id`                           | uuid not null，跨模块逻辑引用                    | 原会话/Run，不能以新Run继承授权                                                                |
-| `workspace_id / workspace_grant / relative_path`     | 非空text / jsonb object / 非空text               | 冻结精确grant（workspace/owner/registration_digest/root_identity）及规范相对目标，不存宿主root |
-| `base_read_invocation_id / base_version`             | uuid not null逻辑引用 / 64位小写hex              | 同Run已接受全文读与原字节SHA-256                                                               |
-| `exact_new_content / new_version`                    | text not null / 64位小写hex                      | 完整目标内容与SHA-256，base/new版本必须不同                                                    |
-| `presentation_version / presentation_hash / preview` | document_replace.v1 / 64位小写hex / jsonb object | 完整before/after/body冻结，原文BOM、CRLF和空白不归一                                           |
-| `state`                                              | pending / approved / rejected                    | 只允许pending到approved或rejected，不可反转；无task的consumed/expired                          |
-| `apply_invocation_id`                                | nullable uuid UNIQUE，跨模块逻辑引用             | 仅approved可绑定，一次从NULL绑定后不可换                                                       |
-| `replaces_approval_id`                               | nullable uuid UNIQUE FK本表，不能自指            | 同目标冲突链前驱，建后不可改；每个前驱最多一个直接后继                                         |
-| `created_at`                                         | timestamptz not null                             | 默认DB clock_timestamp()                                                                       |
+0069 的 `standing-tasks` 不把重复工作伪装成一组固定提醒。
 
-会话、Run、基线读和apply只保存跨模块ID，归属、资格及接受结果由公共用例验证，不建立跨模块强FK；前驱与决议保留 approvals 模块内FK。表禁止DELETE，除state和一次apply绑定外全部不可变。INSERT trigger要求新行pending/unbound；前驱须已approved、已绑定，且owner/conversation/Run/workspace/grant/path完全相同。DB并不单独证明冲突：公共用例还核验已接受 `conflict` 的绑定和 `zero_write=true`，以及冲突接受之后新创建且新接受的全文读，才可生成后继；unknown、未尝试和拒绝不能用新批准绕开。
+| 表                                    | 键及不变量                                                                                                                                               |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `standing_tasks`                      | `(owner_id,id)`，固定节律定义与冻结委托、revision/generation、`active/paused/stopped`；active 只允许下一触发时间或调度错误之一，其他状态均无下一触发时间 |
+| `standing_task_receipts`              | `(owner_id,request_id)`，32 字节请求摘要及原响应，与用户请求效果原子提交，包括受限试跑                                                                   |
+| `standing_task_runs`                  | `(owner_id,id)`，冻结任务 revision/generation、计划槽位或独立 trial；`(standing_task_id,slot_at)` 唯一                                                   |
+| `standing_task_handoffs`              | 每次 Run 一次 durable handoff，lease 到期仅可收尾而非再次接单                                                                                            |
+| `standing_task_results`               | 每次 Run 一个终结事实（silent/draft/blocked/budget/failed/interrupted/missed）及可选依据 SHA-256                                                         |
+| `standing_task_drafts`                | 与结果同 owner/Run 绑定，私密字节（1..65536）、32 字节摘要、授权及证据                                                                                   |
+| `standing_task_deliveries`            | 每次有草稿的 Run 至多一个投递，channel 为 conversation/brief/wechat，分别记录应投、发出许可、最近状态与时间；不以投递成功替代 Run 结果                   |
+| `extension_standing_prefills`（0071） | 本人、Bot、唯一 SHA-256 引用、标题/URL/目标输出、15min 到期；仅供预填，不代表创建或授权常事                                                              |
 
-### `document_approval_decisions`
+常事定义可更新；收据、Run、handoff、结果、草稿由 0069 触发器禁止更新和直接删除，任务禁止直接删除，声明的账号级联保留例外。投递状态单独维护。暂停、更新、停止、授权代次改变等均须由领域用例裁决后续执行与披露资格；旧 Run 和草稿不能因此恢复授权。模型移除重加由 `grant_revision` 区分，邮箱连接及各文件夹也有独立代次。
 
-固定 `(owner_id,idempotency_key uuid)` 主键；`target_approval_id` 为本模块FK，`action=confirm|reject`、`request_hash` 为64位小写hex、`decision=approved|rejected`、`created_at` 默认DB clock_timestamp()。check约束动作与决定一致；全表只追加、禁止UPDATE/DELETE，不增TTL或第二份执行账。
+## 代码与测试入口
 
-摘要对固定字段序JSON `{action,approval_id,...确认hash/seen_content或可选reason}` 的UTF-8做SHA-256；不trim、不Unicode归一。同owner/key跨目标、跨动作或异body返回409，同请求持久重放原决定。新决议先锁原Run再锁批准，验当前可授权Run及精确登记；已完成决定可在Run终态或登记撤销后按owner重放，不能据此取得新动作资格。
-
-### 授权、效果与限额
-
-批准详情冻结receipt可在登记撤销后读取，但 `state=approved` 不是效果证明。`apply_invocation_id` 在调用预约事务原子绑定，在reserved→unknown的一次许可事务内再验原批准；文件替换和PG接受非原子，unknown不重写，也不以相同文件hash补报成功。
-
-`effect` 是公共证据投影，不是新增存储列/状态机：`not_started/reserved/unknown/failed/conflict/applied/verified`，并带apply/read/successor引用。tools通过 `readRunDocumentEvidence` 提供真实结果；verified要求绑定applied之后新创建且新接受的独立全文read，目标、登记摘要、完整内容、版本和字节数一致。冲突链只有最终后继获新批准并完成applied+新read，才可支撑Run完成。
-
-提议须同时保证完整工具结果序列化不超过240000 UTF-8字节，以及完整确认JSON（含再次转义的preview.body、hash、UUID键）不超过131072字节；超界返回 `range_too_large`，不截断预览生成无法完整确认的批准。HTTP131072是原始JSON累计限额，既有task的有效期/修改/创建取消事务及事件合同保持不变。
+- [`features/approvals`](../../apps/api/src/features/approvals/)、[`features/tasks`](../../apps/api/src/features/tasks/)、[`features/notifications`](../../apps/api/src/features/notifications/)；[创建来源测试](../../apps/api/test/integration/task-creation.test.ts)、[审批修改测试](../../apps/api/test/integration/approvals-revise.test.ts)、[调度恢复测试](../../apps/api/test/integration/scheduler-recovery.test.ts)、[文档批准测试](../../apps/api/test/integration/document-approvals.test.ts)。
+- [`features/followups`](../../apps/api/src/features/followups/)、[`features/proactive-service`](../../apps/api/src/features/proactive-service/)、[`features/oversight`](../../apps/api/src/features/oversight/)、[`features/standing-tasks`](../../apps/api/src/features/standing-tasks/)；[跟进](../../apps/api/test/integration/followups.test.ts)、[主动事项](../../apps/api/test/integration/proactive-service.test.ts)、[行迹](../../apps/api/test/integration/assistant-oversight.test.ts)、[常事](../../apps/api/test/integration/standing-tasks.test.ts)、[常事授权](../../apps/api/test/integration/standing-authority.test.ts)测试覆盖相关业务边界。

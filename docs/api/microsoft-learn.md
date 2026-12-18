@@ -26,6 +26,4 @@ Web 对话工具菜单说明公开检索可能使用从本轮问题提取的搜�
 
 旧 Run 的持久化工具名单不因目录或部署增加能力；继续/恢复仅读取原名单和公开接受事实，查看历史不执行搜索。公开事实不复制飞书私有正文的加密/披露/撤回机制。
 
-公开搜索无独立连接路由、连接卡、generation、入站查询字段或专用状态，不新增数据库表；未发布的连接表与 manifest 移除，已合并迁移不修改。旧实验安装不升级、降级或清理；新版本验收从全新隔离正式安装空库开始。
-
-行为依据见 [会话规范](../../openspec/specs/conversations/spec.md) 和 [工具网关规范](../../openspec/specs/tool-gateway/spec.md)。协议实验、受控模型验证及真实模型预检见 [验证记录](../verification/remote-mcp-verification-2026-11-23.md)。
+公开搜索没有独立连接路由、连接卡、generation、入站查询字段、专用状态或独立数据库表。行为依据见 [会话规范](../../openspec/specs/conversations/spec.md)、[工具网关规范](../../openspec/specs/tool-gateway/spec.md)，实现归 [remote-mcp](../../apps/api/src/features/remote-mcp) 与 Run 工具网关。
