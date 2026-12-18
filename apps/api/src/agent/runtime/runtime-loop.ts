@@ -8,7 +8,11 @@ import { ApplicationError } from '../../platform/errors.js';
 import type { HarnessSessionOperations } from './session.js';
 import type { ToolInvokeReply } from './tools.js';
 import type { ToolResult } from '../tools/contracts.js';
-import { hasMemoryWriteDirective, permitsMemoryContextTool } from './memory-tool-scope.js';
+import {
+  hasMemoryWriteDirective,
+  isAccountMemoryAdvice,
+  permitsMemoryContextTool,
+} from './memory-tool-scope.js';
 import { modelObservationView, RuntimeContext } from './runtime-context.js';
 import { captureRuntimeReply, readRuntimeModel } from './runtime-model.js';
 import { RuntimeState } from './runtime-state.js';
@@ -63,11 +67,11 @@ function recoverableFailure(state: RuntimeState, tool: string, status: string): 
   );
 }
 
-// Direct-stream auto-completion is gated strictly on actual Run tool capabilities:
-// only turns whose tool surface is strictly local read-only (zero write, reminder,
-// search, browser, or delegation tools) may auto-complete without an explicit finish_goal
-// call. Never rely on textual classification to bypass finish_goal when side-effect tools
-// are present in the Run.
+// Direct-stream auto-completion requires BOTH positive proof that the user prompt is a
+// pure read-only personal advice/profile question AND a strictly local read-only Run tool
+// surface. Any unavailable write request (e.g. "帮我把周报写到 weekly.md" on a read-only Bot)
+// or arbitrary prompt must go through explicit finish_goal so refusals/blocked outcomes are
+// never promoted to completed/achieved.
 export function isDirectAnswerEligible(
   start: Start,
   flags: { browserDownloadBlock?: boolean; followup?: boolean } = {},
@@ -82,10 +86,9 @@ export function isDirectAnswerEligible(
   if (!input || input.type !== 'user') return false;
   const text = input.content.normalize('NFKC').trim();
   if (!text) return false;
-  // Unconditionally exclude canonical reminder directives and explicit memory-write commands.
   if (findReminderDirective(text) !== -1 || hasMemoryWriteDirective(text)) return false;
   const tools = Array.isArray(start.tools) ? start.tools : [];
-  return tools.every(({ name }) => permitsMemoryContextTool(name));
+  return isAccountMemoryAdvice(text) && tools.every(({ name }) => permitsMemoryContextTool(name));
 }
 
 export async function executeRuntimeLoop(

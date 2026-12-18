@@ -51,10 +51,16 @@ describe('isAccountMemoryAdvice', () => {
 });
 
 describe('isDirectAnswerEligible', () => {
-  test('allows strictly read-only runs and rejects any run with side-effect tools', () => {
+  test('requires both a positively vetted read-only advice prompt and a read-only tool surface', () => {
     const withWriteTools = [{ name: 'finish_goal' }, { name: 'write_workspace_file' }];
-    expect(isDirectAnswerEligible(fakeStart('解释一下 Raft 共识算法'))).toBe(true);
     expect(isDirectAnswerEligible(fakeStart('你对我有哪些认识'))).toBe(true);
+    expect(
+      isDirectAnswerEligible(fakeStart('结合我的共享记忆，帮我梳理一下今天最重要的三件事')),
+    ).toBe(true);
+    expect(isDirectAnswerEligible(fakeStart('What do you remember about me?'))).toBe(true);
+    // Unavailable write requests on a read-only Bot must NOT auto-complete as achieved.
+    expect(isDirectAnswerEligible(fakeStart('帮我把周报写到 weekly.md'))).toBe(false);
+    expect(isDirectAnswerEligible(fakeStart('解释一下 Raft 共识算法'))).toBe(false);
     expect(isDirectAnswerEligible(fakeStart('帮我把周报写到 weekly.md', withWriteTools))).toBe(
       false,
     );
