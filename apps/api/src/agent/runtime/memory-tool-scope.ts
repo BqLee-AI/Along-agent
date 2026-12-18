@@ -20,25 +20,24 @@ const actionOrToolKeywords =
 const memoryWriteDirective =
   /^(?:(?:另外|还有|顺带|同时|并且|请|帮我|替我|给我|麻烦|先|你)*(?:记住|记下|记一下|记录|忘掉|忘记|删掉|删除|清除)(?!.*(?:什么|哪些|吗|了吗|\?|？)$)|(?:please\s+)?(?:remember\s+(?:that|my|i|this|to)\b|store\b|note down\b|forget\b|delete\b))/iu;
 
+// Match explicit imperative memory-write/forget commands anywhere in the text (even
+// when separated only by whitespace after a question) so mixed prompts never drop writes.
 const explicitImperativeMemoryWrite =
-  /^(?:另外|还有|顺带|同时|并且|请|帮我|替我|给我|麻烦|先|你)*(?:请|帮我|替我|给我|麻烦|先)(?:请|帮我|替我|给我|麻烦|先|你)*(?:记住|记下|记一下|记录|忘掉|忘记|删掉|删除|清除)/u;
+  /(?:请|帮我|替我|给我|麻烦|先)(?:请|帮我|替我|给我|麻烦|先|你)*(?:记住|记下|记一下|记录|忘掉|忘记|删掉|删除|清除)|\b(?:please\s+)?(?:remember\s+(?:that|my|i|this|to)|note\s+down|forget\s+(?:that|my|this))\b/iu;
 
-// Anchor profile/priority matching to a single question clause (allowing at most one leading
-// memory-context clause and never crossing clause separators) so compound prompts like
-// "你对我有哪些认识？另外请记住我不吃辣" can never match the read-only advice shortcut.
+// Anchor profile/priority matching tightly to known read-only question shapes (allowing at
+// most one leading memory-context clause and no free-form trailing instructions).
 const memoryProfileQuestion =
-  /^(?:(?:(?:根据|结合|基于)(?:我的|个人|账号)?(?:共享|长期)?记忆[,，]\s*)?(?:(?:请)?(?:你|你们)?(?:对我|了解我|认识我|记得我|记住我(?:什么|哪些)|知道我)[^,，。！？?!;；\n\r]{0,24}|(?:请)?(?:帮我|给我)?(?:梳理|总结|规划|安排|理一下|排一下)(?:一下)?(?:今天|今日|本周|近期|手头)[^,，。！？?!;；\n\r]{0,24}(?:最重要|重点|优先级|事项|计划|三件事)[^,，。！？?!;；\n\r]{0,8})|(?:based on (?:my )?(?:shared )?memor(?:y|ies),?\s*)?what do you (?:know|remember) about me)[?？。.!！]?$/iu;
+  /^(?:(?:(?:根据|结合|基于)(?:我的|个人|账号)?(?:共享|长期)?记忆[,，]\s*)?(?:(?:请)?(?:问)?(?:你|你们)?(?:对我|了解我|认识我|记得我|记住我|知道我)(?:都有|还有|有)?(?:什么|哪些)?(?:认识|了解|印象|记忆|信息|偏好|习惯|背景)?(?:吗|呢)?|(?:请)?(?:帮我|给我)?(?:梳理|总结|规划|安排|理一下|排一下)(?:一下)?(?:今天|今日|本周|近期|手头)(?:的)?(?:最重要的?|最关键的?|核心的?)?(?:三件事|几件事|重点|优先级|事项|计划|安排))|(?:based on (?:my )?(?:shared )?memor(?:y|ies),?\s*)?what do you (?:know|remember) about me)[?？。.!！]?$/iu;
 
 export function hasMemoryWriteDirective(question: string): boolean {
-  // Evaluate write/forget imperatives per clause independently of interrogative words in the
-  // payload (e.g. "请记住我不怎么吃辣") or trailing questions in another clause.
-  return question
-    .normalize('NFKC')
+  // Evaluate embedded explicit imperatives anywhere in the prompt and clause-initial
+  // directives per clause independently of trailing questions.
+  const normalized = question.normalize('NFKC');
+  if (explicitImperativeMemoryWrite.test(normalized)) return true;
+  return normalized
     .split(/[,，。！？?!;；\n\r]+/u)
-    .some((raw) => {
-      const clause = raw.trim();
-      return explicitImperativeMemoryWrite.test(clause) || memoryWriteDirective.test(clause);
-    });
+    .some((raw) => memoryWriteDirective.test(raw.trim()));
 }
 
 export function isAccountMemoryAdvice(text: string): boolean {
