@@ -1,0 +1,40 @@
+name: 缺陷报告
+description: 描述可以复现的问题与受影响环境
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: 请按 type(area) 加冒号填写标题。不要公开密钥、DSN、个人资料或漏洞细节；安全问题请按 [安全政策](https://github.com/BqLee-AI/Along-agent/blob/main/SECURITY.md) 私下报告。
+  - type: textarea
+    id: symptom
+    attributes:
+      label: 现象
+      description: 实际发生了什么？影响哪些操作？
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 从初始状态开始，列出触发问题的最少步骤。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+      description: 希望看到什么结果？
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 环境
+      description: 项目版本或提交、操作系统、Bun、Docker 与浏览器版本。
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志或截图
+      description: 请先移除密钥、DSN、会话标识、截图中的用户数据。

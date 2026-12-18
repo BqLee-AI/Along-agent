@@ -1,71 +1,42 @@
 ## 关联
 
-<!-- Refs #N 或 Closes #N（只有带 archive 的收口 PR 写 Closes，其余一律 Refs） -->
+<!-- Refs #N；仅收口 PR 用 Closes #N。叠栈 PR 在正文顶部注明依赖、基线和合并顺序。 -->
 
 ## Before / After
-
-<!-- 行为变化一句话 + 前后对比：改了什么行为，调用方/用户可见什么差异 -->
 
 - Before:
 - After:
 
-## Spec
-
-<!-- 路径 §章节，必填，如 docs/design/03-v0-vertical-slice.md §2；有行为契约再加 openspec 路径 -->
-
-Spec:（可填 openspec/changes/<name>/proposal.md 或 docs/design 路径 §章节）
-
-## Compatibility & Migration
-
-<!-- 坏了什么、不兼容点、迁移/回滚路径；无则写"无" -->
-
 ## Verification
 
-<!-- 按 CONTRIBUTING.md §6.1 说明策略和保护的行为：测试先行 / 复用覆盖 / 先探索 / 不适用，由实现者自主选择。 -->
-<!-- 测试先行须给出 Red 命令及目标失败原因、Green 命令与结果；其他策略给对应覆盖/实验/检查依据，不强填 Red。 -->
-<!-- 以下记录实际命令、结果和适用版本；环境失败、事后补测或变异证据不冒充 TDD，不要求红色 commit。 -->
+<!-- 所有 PR 必填。按 CONTRIBUTING §6.1 记录策略和所保护的行为，先行测试写实际 Red 原因与 Green；其他策略说明替代依据。 -->
 
 - 测试策略与证据：
-- 真实路径验证：（实际用户/API/数据库/跨语言/工具产物；不适用说明原因与替代检查）
-
-- [ ] `bun run verify` 通过（含 typecheck、lint、unit 与阻塞式 format:check）
-- [ ] `bun run test:contracts` 通过（API 进程内/HTTP 双跑及契约包）
-- [ ] 相关真实 PostgreSQL 16 检查通过（`bash scripts/ci/database.sh`；D9 已包含在 API 集成集，不适用须说明）
-- [ ] `openspec validate <name> --strict` 通过（如有 change）
-
-<!-- 没跑什么 + 原因，未跑项必填 -->
-
-未跑项：
-
-## 验收证据
-
-<!-- CI 链接 / 测试输出 / 变红 PR 链接 -->
-
-<!-- Required checks：checks、integration；integration 核对选中的 runtime、database 和 history。 -->
-
-## Reviewer focus
-
-<!-- 请 reviewer 重点看哪里：风险点、不确定处、需拍板处 -->
-
-## 未触碰的 Deferred 声明
-
-<!-- 本 PR 明确没动哪些 Deferred，如鉴权/LLM/市场/推送/计费 -->
+- 实际命令与结果（含真实路径）：
+- 未跑项及原因：
 
 ## AI assistance
 
-<!-- 是否用 AI 辅助；用则写工具名 + 人工复核了什么；没用写"无" -->
+<!-- 工具、参与范围、人工已复核与待核对项；未使用写无。 -->
 
-## OpenSpec change
+## Reviewer focus
 
-<!-- 路径 openspec/changes/<name> 或 无：原因（纯文档/脚手架/CI 类按 config.yaml 可不建 change） -->
+<!-- 请重点检查哪些风险或决策？ -->
 
-- [ ] tasks.md 已勾选对应项
-- [ ] 收口 PR 已 archive（非收口 PR 不勾）
+## 核心架构与行为变更
+
+<!-- 涉及业务行为、迁移、安全内核或 OpenSpec 时逐项填写；纯文档和不涉及这些边界的小修可写不适用，仍注明不建 change 的原因。 -->
+
+- Spec（路径与章节）：
+- Compatibility & Migration（兼容性、迁移与回滚）：
+- OpenSpec change（路径或无及原因）：
+- 未触碰的 Deferred 声明：
+- 验收证据（CI、关键输出、受影响门禁的变红证据）：
 
 ## Checklist
 
-<!-- 提交前自查 -->
-
-- [ ] 一个 PR 只做一件事；提交信息英文 `type(area): description`
-- [ ] 改 `docs/design/` 已同步 `docs/prd/` 与 `docs/README.md`
-- [ ] 未引入 S0 冻结别名；未猜 Deferred 字段
+- [ ] 单一职责，英文标题符合 `type(area): description (#N)`
+- [ ] 未引入 S0 冻结别名，未猜待决字段，未提交敏感信息
+- [ ] 调整文档结构时已同步 `docs/README.md` 并通过 `docs-links`
+- [ ] 涉及 change 时已勾选对应 `tasks.md` 项
+- [ ] 收口的 change 已 archive（非收口不勾）

@@ -49,8 +49,14 @@ const CORE_API_WEB_E2E_RE =
 function documentation(path) {
   return (
     /^(?:docs|openspec)\/[\s\S]+\.(?:md|mdx)$/.test(path) ||
-    /^(?:README|CONTRIBUTING|SECURITY|CODE_OF_CONDUCT)\.md$/.test(path) ||
-    /^\.github\/(?:PULL_REQUEST_TEMPLATE\.md|ISSUE_TEMPLATE\/[\s\S]+\.md)$/.test(path)
+    /^(?:README|CONTRIBUTING|SECURITY|CODE_OF_CONDUCT|AGENTS|THIRD_PARTY_NOTICES)\.md$/.test(
+      path,
+    ) ||
+    /^(?:LICENSE|NOTICE|apps\/web\/DESIGN\.md|infra\/migrations\/README\.md)$/.test(path) ||
+    /^(?:apps|packages)\/[^/]+\/README\.md$/.test(path) ||
+    /^\.github\/(?:PULL_REQUEST_TEMPLATE\.md|CODEOWNERS|release\.yml|ISSUE_TEMPLATE\/[^/]+\.(?:md|ya?ml))$/.test(
+      path,
+    )
   );
 }
 
