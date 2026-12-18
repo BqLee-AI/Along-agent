@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useHistoryPage } from '@/shared/http/use-page';
 import {
   accountCategories,
@@ -17,7 +17,20 @@ export function useAccountMemory() {
   const [error, setError] = useState<string | null>(null);
   const pending = useRef<{ fingerprint: string; requestId: string } | null>(null);
   const request = useRef<AbortController | null>(null);
-  const { state, read } = useHistoryPage<AccountMemoryTopic>('account-memory', readAccountTopics);
+  const { state, read: rawRead } = useHistoryPage<AccountMemoryTopic>(
+    'account-memory',
+    readAccountTopics,
+  );
+  // Track explicit pagination rather than guessing from item count (API page size may vary).
+  const paginatedRef = useRef(false);
+  const read = useCallback(
+    (reset: boolean) => {
+      paginatedRef.current = !reset;
+      return rawRead(reset);
+    },
+    [rawRead],
+  );
+  const isPaginated = useCallback(() => paginatedRef.current, []);
   useEffect(() => () => request.current?.abort(), []);
 
   function toggleEditor() {
@@ -61,5 +74,5 @@ export function useAccountMemory() {
     else groups.set(label, [item]);
   }
 
-  return { adding, busy, saved, error, state, read, groups, toggleEditor, create };
+  return { adding, busy, saved, error, state, read, isPaginated, groups, toggleEditor, create };
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from '@/shell/view/workspace-link';
 import {
   AlertTriangle,
@@ -87,11 +87,15 @@ export function TaskCollection({
     tab: ReminderDialogTab;
   } | null>(() => (initialTaskId ? { taskId: initialTaskId, tab: initialDialogTab } : null));
 
-  // Sync dialog selection when URL deep-link query params change (e.g. clicking recreated_from).
+  // Sync dialog selection when URL deep-link query params change (including navigating back to /tasks).
+  const prevInitialTaskIdRef = useRef<string | null>(initialTaskId);
   useEffect(() => {
     if (initialTaskId) {
       setDialogState({ taskId: initialTaskId, tab: initialDialogTab });
+    } else if (prevInitialTaskIdRef.current !== null) {
+      setDialogState(null);
     }
+    prevInitialTaskIdRef.current = initialTaskId;
   }, [initialTaskId, initialDialogTab]);
 
   const activePreview =

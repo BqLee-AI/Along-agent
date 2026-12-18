@@ -16,7 +16,18 @@ import {
 } from '../model/data';
 import type { ResourceFailure } from '../model/data';
 
-export function useCancelReminder(taskId: string, initialState: string, initialMe: ApiResult<Me>) {
+export interface CancelSyncVersion {
+  state?: number;
+  me?: number;
+}
+
+export function useCancelReminder(
+  taskId: string,
+  initialState: string,
+  initialMe: ApiResult<Me>,
+  syncVersion?: CancelSyncVersion,
+  onStateChange?: (state: string) => void,
+) {
   const [identity, setIdentity] = useState(initialMe);
   const [state, setState] = useState(initialState);
   const [error, setError] = useState<ResourceFailure | null>(null);
@@ -25,7 +36,42 @@ export function useCancelReminder(taskId: string, initialState: string, initialM
   const [busy, setBusy] = useState<'cancel' | 'read' | null>(null);
   const key = useRef<string | null>(null);
   const request = useRef<AbortController | null>(null);
+  const onStateChangeRef = useRef(onStateChange);
+  onStateChangeRef.current = onStateChange;
+  const prevSyncRef = useRef({
+    state: initialState,
+    me: initialMe,
+    stateVersion: syncVersion?.state,
+    meVersion: syncVersion?.me,
+  });
+
   useEffect(() => () => request.current?.abort(), []);
+
+  // Reconcile parent-driven refreshes (e.g. dialog reload) without resetting an in-flight cancel
+  // or losing the idempotency key; a fresh server read resolves prior uncertainty just like recover().
+  useEffect(() => {
+    const prev = prevSyncRef.current;
+    const stateRefreshed =
+      (syncVersion?.state !== undefined && syncVersion.state !== prev.stateVersion) ||
+      initialState !== prev.state;
+    const meRefreshed =
+      (syncVersion?.me !== undefined && syncVersion.me !== prev.meVersion) || initialMe !== prev.me;
+    prevSyncRef.current = {
+      state: initialState,
+      me: initialMe,
+      stateVersion: syncVersion?.state,
+      meVersion: syncVersion?.me,
+    };
+    if (request.current) return;
+    if (stateRefreshed) {
+      setState(initialState);
+      setUncertain(false);
+      setError(null);
+    }
+    if (meRefreshed) {
+      setIdentity(initialMe);
+    }
+  }, [initialState, initialMe, syncVersion?.state, syncVersion?.me]);
   const canCancel =
     identity.ok &&
     Boolean(identity.data.csrf_token) &&
@@ -50,6 +96,7 @@ export function useCancelReminder(taskId: string, initialState: string, initialM
         if (!controller.signal.aborted) {
           if (task.ok) {
             setState(task.data.state);
+            onStateChangeRef.current?.(task.data.state);
             setUncertain(false);
             setError(null);
           } else setError(task);
@@ -84,6 +131,7 @@ export function useCancelReminder(taskId: string, initialState: string, initialM
         const receipt = cancelReceipt(envelope.data.data, taskId);
         if (receipt) {
           setState(receipt.state);
+          onStateChangeRef.current?.(receipt.state);
           setAccepted(true);
           setUncertain(false);
         } else {

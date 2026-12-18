@@ -57,6 +57,16 @@ export function ReminderDetailDialog({
   const [loaded, setLoaded] = useState<
     (LoadedReminder & { taskId: string; generation: number }) | null
   >(null);
+  // Retain the last verified TaskDetail for the active taskId so a failed manual refresh
+  // surfaces an inline error without unmounting TaskContent / CancelAction (preserving
+  // cancellation uncertainty state and idempotency keys).
+  const [verifiedDetail, setVerifiedDetail] = useState<{
+    taskId: string;
+    detail: TaskDetail;
+    me: ApiResult<Me>;
+    stateVersion: number;
+    meVersion: number;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -82,7 +92,17 @@ export function ReminderDetailDialog({
       ]);
       if (!signal.aborted) {
         committedGenRef.current += 1;
-        setLoaded({ taskId: id, generation: committedGenRef.current, detail, events, me });
+        const gen = committedGenRef.current;
+        setLoaded({ taskId: id, generation: gen, detail, events, me });
+        setVerifiedDetail((prev) => {
+          if (detail.ok) {
+            return { taskId: id, detail: detail.data, me, stateVersion: gen, meVersion: gen };
+          }
+          if (prev?.taskId === id) {
+            return { ...prev, me, meVersion: gen };
+          }
+          return null;
+        });
       }
     } catch (cause) {
       if (!signal.aborted) throw cause;
@@ -95,6 +115,7 @@ export function ReminderDetailDialog({
     abortRef.current?.abort();
     if (!taskId) {
       setLoaded(null);
+      setVerifiedDetail(null);
       setLoading(false);
       return;
     }
@@ -107,12 +128,25 @@ export function ReminderDetailDialog({
   }, [taskId, reloadNonce, fetchAll]);
 
   const currentLoaded = loaded?.taskId === taskId ? loaded : null;
-  const detail = currentLoaded?.detail.ok ? currentLoaded.detail.data : null;
+  const activeVerified = verifiedDetail?.taskId === taskId ? verifiedDetail : null;
+  const detail = activeVerified?.detail ?? null;
   const detailFailure: ResourceFailure | null =
     currentLoaded && !currentLoaded.detail.ok ? currentLoaded.detail : null;
   const titleTime = detail?.fire_at_local ?? preview?.fire_at_local ?? '提醒详情';
   const subtitleTz = detail?.timezone_id ?? preview?.timezone_id ?? null;
   const currentState = detail?.state ?? preview?.state ?? null;
+
+  const handleLocalStateChange = useCallback(
+    (nextState: string) => {
+      if (!taskId) return;
+      setVerifiedDetail((prev) =>
+        prev && prev.taskId === taskId
+          ? { ...prev, detail: { ...prev.detail, state: nextState } }
+          : prev,
+      );
+    },
+    [taskId],
+  );
 
   return (
     <Dialog
@@ -252,15 +286,8 @@ export function ReminderDetailDialog({
             </div>
           ) : (
             <>
-              <div className={tab === 'overview' ? 'along-panel-switch' : 'hidden'}>
-                {detail && currentLoaded ? (
-                  <TaskContent
-                    key={detail.task_id}
-                    task={detail}
-                    meResult={currentLoaded.me}
-                    compact
-                  />
-                ) : detailFailure ? (
+              <div className={tab === 'overview' ? 'along-panel-switch space-y-4' : 'hidden'}>
+                {detailFailure ? (
                   <ResourceError error={detailFailure} returnTo={returnTo}>
                     <Button
                       type="button"
@@ -272,6 +299,19 @@ export function ReminderDetailDialog({
                       重新读取提醒
                     </Button>
                   </ResourceError>
+                ) : null}
+                {activeVerified ? (
+                  <TaskContent
+                    key={activeVerified.detail.task_id}
+                    task={activeVerified.detail}
+                    meResult={activeVerified.me}
+                    syncVersion={{
+                      state: activeVerified.stateVersion,
+                      me: activeVerified.meVersion,
+                    }}
+                    onStateChange={handleLocalStateChange}
+                    compact
+                  />
                 ) : null}
               </div>
               {tab === 'events' ? (

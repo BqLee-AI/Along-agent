@@ -4,6 +4,7 @@ import { Button } from '@lorelum/lumen-ui/components/button';
 import type { ApiResult } from '@/shared/http/result';
 import type { Me } from '@/shared/session/identity';
 import type { TaskDetail } from '../model/types';
+import type { CancelSyncVersion } from '../viewmodel/use-cancel-reminder';
 import CancelAction from './CancelAction';
 import { TaskState } from './resource-ui';
 import { ElapsedBasis } from './elapsed-basis';
@@ -79,10 +80,14 @@ export function TaskContent({
   task,
   meResult,
   compact = false,
+  syncVersion,
+  onStateChange,
 }: {
   task: TaskDetail;
   meResult: ApiResult<Me>;
   compact?: boolean;
+  syncVersion?: CancelSyncVersion;
+  onStateChange?: (state: string) => void;
 }) {
   return (
     <div className="along-stagger min-w-0 space-y-5">
@@ -152,6 +157,8 @@ export function TaskContent({
           taskId={task.task_id}
           state={task.state}
           meResult={meResult}
+          syncVersion={syncVersion}
+          onStateChange={onStateChange}
         />
         <div className="min-w-0 border-t border-separator/70 pt-3">
           <details className="along-disclosure text-xs [overflow-wrap:anywhere]">

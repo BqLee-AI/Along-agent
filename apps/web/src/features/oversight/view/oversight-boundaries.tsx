@@ -53,7 +53,7 @@ function classifyBoundary(item: BoundaryItem): BoundaryCategoryKey {
   return 'other';
 }
 
-function boundaryTone(state: string): 'active' | 'warn' | 'idle' {
+function boundaryTone(state: string, category?: BoundaryCategoryKey): 'active' | 'warn' | 'idle' {
   const text = state.trim();
   // Explicitly match warning/revoked/unavailable states first; avoid false-positive warnings
   // on aggregate summaries containing "0 项已暂停".
@@ -72,6 +72,10 @@ function boundaryTone(state: string): 'active' | 'warn' | 'idle' {
     )
   ) {
     return 'idle';
+  }
+  // Authorized model egress destinations are formatted by the API as "provider · model · origin".
+  if (category === 'models' && text.includes(' · ')) {
+    return 'active';
   }
   // Only classify as active when positive authorization/connection/enabled phrasing is present;
   // unknown status strings default to idle rather than over-counting enabled boundaries.
@@ -136,7 +140,7 @@ export function OversightBoundaries({ boundaries }: { boundaries: Oversight['bou
               const Icon = group.icon;
               const active = selectedCategory === group.key;
               const activeCount = group.items.filter(
-                (item) => boundaryTone(item.state) === 'active',
+                (item) => boundaryTone(item.state, group.key) === 'active',
               ).length;
               const ratio =
                 group.items.length > 0 ? Math.round((activeCount / group.items.length) * 100) : 0;
@@ -196,7 +200,7 @@ export function OversightBoundaries({ boundaries }: { boundaries: Oversight['bou
             {visibleGroups.map((group) => {
               const Icon = group.icon;
               const activeCount = group.items.filter(
-                (item) => boundaryTone(item.state) === 'active',
+                (item) => boundaryTone(item.state, group.key) === 'active',
               ).length;
               return (
                 <details
@@ -234,7 +238,7 @@ export function OversightBoundaries({ boundaries }: { boundaries: Oversight['bou
                   <ul className="divide-y divide-separator/65 border-t border-separator/70">
                     {group.items.map(({ id, label, state, href }) => {
                       const rawDestination = safeReturnTo(href);
-                      const tone = boundaryTone(state);
+                      const tone = boundaryTone(state, group.key);
                       // Unconnected Feishu / Tencent Docs jump straight into the 3-step onboarding modal
                       // on /connectors instead of the legacy subpages.
                       const destination =

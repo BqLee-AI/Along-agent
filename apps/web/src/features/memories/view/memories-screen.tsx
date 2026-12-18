@@ -93,8 +93,6 @@ export default function MemoriesScreen() {
   const [stoppedLegacyIds, setStoppedLegacyIds] = useState<string[]>([]);
   const accountReadingRef = useRef(false);
   accountReadingRef.current = accountVm.state.reading;
-  const accountItemCountRef = useRef(0);
-  accountItemCountRef.current = accountVm.state.items.length;
   const memoryAuth = useMemoryAuthorization(() => {
     void accountVm.read(true);
   });
@@ -133,7 +131,7 @@ export default function MemoriesScreen() {
       const schedule = () => {
         timer = window.setTimeout(() => {
           if (cancelled) return;
-          if (!accountReadingRef.current && accountItemCountRef.current <= 20) {
+          if (!accountReadingRef.current && !accountVm.isPaginated()) {
             void Promise.resolve(accountVm.read(true)).finally(() => {
               if (!cancelled) schedule();
             });
@@ -150,11 +148,11 @@ export default function MemoriesScreen() {
     }
     if (wasScanningRef.current) {
       wasScanningRef.current = false;
-      if (!accountReadingRef.current && accountItemCountRef.current <= 20) {
+      if (!accountReadingRef.current && !accountVm.isPaginated()) {
         void accountVm.read(true);
       }
     }
-  }, [feishuScanning, accountVm.read]);
+  }, [feishuScanning, accountVm.read, accountVm.isPaginated]);
 
   const showToast = useCallback((text: string) => {
     if (fadeTimer.current !== null) window.clearTimeout(fadeTimer.current);

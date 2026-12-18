@@ -485,9 +485,13 @@ function AccountDetailBody({
               <EvidenceItem key={idx} source={source} />
             ))}
           </ul>
-        ) : (
+        ) : current.fields && current.status === 'available' ? (
           <p className="rounded-xl border border-dashed border-separator bg-muted/20 px-3.5 py-2.5 text-xs text-muted-foreground">
             由你直接添加或手动纠正
+          </p>
+        ) : (
+          <p className="rounded-xl border border-dashed border-separator bg-muted/20 px-3.5 py-2.5 text-xs text-muted-foreground">
+            来源已撤回或暂无法核验，出处不予展示。
           </p>
         )}
       </div>
@@ -497,16 +501,54 @@ function AccountDetailBody({
         <summary className="cursor-pointer py-1 font-medium text-secondary-foreground">
           修订记录与技术信息 · 共 {detail.revisions.length} 版
         </summary>
-        <div className="mt-2 space-y-2 border-t border-separator/65 pt-2.5">
+        <div className="mt-2 space-y-2.5 border-t border-separator/65 pt-2.5">
           <p className="font-mono text-[11px]">ID: {detail.id}</p>
-          <ol className="space-y-1.5">
+          <ol className="space-y-2.5">
             {detail.revisions.map((entry, idx) => (
-              <li key={entry.revision} className="text-[11px]">
-                修订 v{entry.revision}
-                {idx === 0 ? '（当前）' : ''} · {statusLabels[entry.status]} ·{' '}
-                <time dateTime={entry.createdAt} className="tabular-nums">
-                  {formatLocalTime(entry.createdAt) ?? entry.createdAt}
-                </time>
+              <li
+                key={entry.revision}
+                className="space-y-1.5 rounded-xl border border-separator/60 bg-muted/15 p-2.5 text-[11px]"
+              >
+                <div className="font-medium text-secondary-foreground">
+                  修订 v{entry.revision}
+                  {idx === 0 ? '（当前）' : ''} · {statusLabels[entry.status]} ·{' '}
+                  <time dateTime={entry.createdAt} className="tabular-nums">
+                    {formatLocalTime(entry.createdAt) ?? entry.createdAt}
+                  </time>
+                </div>
+                {idx > 0 ? (
+                  entry.fields ? (
+                    <div className="space-y-1.5 text-foreground/90">
+                      <p className="font-medium">{entry.fields.title}</p>
+                      <p className="whitespace-pre-wrap text-muted-foreground">
+                        {entry.fields.summary}
+                      </p>
+                      {entry.fields.scope ? (
+                        <p className="text-muted-foreground">适用范围：{entry.fields.scope}</p>
+                      ) : null}
+                      {entry.evidence.length > 0 ? (
+                        <ul
+                          aria-label={`修订 v${entry.revision} 依据`}
+                          className="space-y-1.5 pt-0.5"
+                        >
+                          {entry.evidence.map((source, sourceIdx) => (
+                            <EvidenceItem key={sourceIdx} source={source} />
+                          ))}
+                        </ul>
+                      ) : entry.status === 'available' ? (
+                        <p className="text-muted-foreground">由你直接添加或手动纠正</p>
+                      ) : (
+                        <p className="text-muted-foreground">
+                          来源已撤回或暂无法核验，出处不予展示。
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-muted-foreground">
+                      来源已撤回或暂无法核验，原判断与出处不予展示。
+                    </p>
+                  )
+                ) : null}
               </li>
             ))}
           </ol>
@@ -942,16 +984,27 @@ export function MemoryDetailDialog({
   onClose: () => void;
 }) {
   const popupRef = useRef<HTMLDivElement>(null);
-  const [liveAccountDetail, setLiveAccountDetail] = useState<AccountMemoryDetail | null>(null);
-  const targetIdentity = target ? `${target.kind}:${target.item.id}` : null;
+  const [liveAccountDetail, setLiveAccountDetail] = useState<{
+    key: string;
+    detail: AccountMemoryDetail;
+  } | null>(null);
+  // Include status and topic visibility so a same-revision source withdrawal
+  // immediately invalidates cached verified detail instead of leaking stale content.
+  const accountFreshnessKey =
+    target?.kind === 'account'
+      ? `${target.item.id}:${target.item.revision}:${target.item.status}:${target.item.topic ? 'visible' : 'hidden'}`
+      : null;
 
   useEffect(() => {
     setLiveAccountDetail(null);
-  }, [targetIdentity]);
+  }, [accountFreshnessKey]);
 
   const currentAccountRevision =
-    target?.kind === 'account' && liveAccountDetail?.id === target.item.id
-      ? liveAccountDetail.revisions[0]
+    target?.kind === 'account' &&
+    accountFreshnessKey !== null &&
+    liveAccountDetail?.key === accountFreshnessKey &&
+    liveAccountDetail.detail.id === target.item.id
+      ? liveAccountDetail.detail.revisions[0]
       : null;
 
   // Prefer the freshly verified detail revision over the list snapshot so withdrawn
@@ -1034,11 +1087,13 @@ export function MemoryDetailDialog({
         </header>
 
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-5 sm:px-6">
-          {target?.kind === 'account' ? (
+          {target?.kind === 'account' && accountFreshnessKey ? (
             <AccountDetailBody
-              key={`${target.item.id}:${target.item.revision}`}
+              key={accountFreshnessKey}
               item={target.item}
-              onDetailLoaded={setLiveAccountDetail}
+              onDetailLoaded={(detail) =>
+                setLiveAccountDetail({ key: accountFreshnessKey, detail })
+              }
               onChanged={(msg) => onChanged(msg)}
               onClose={onClose}
             />
