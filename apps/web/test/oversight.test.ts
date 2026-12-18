@@ -208,11 +208,13 @@ test('failed or invalid refresh removes stale activity until a valid response co
       ...empty,
       timeline: { entries: [fact(5, 'proactive', 'draft', '旧私人草稿')], unavailable: [] },
     },
-    async ({ container, requests, click }) => {
+    async ({ container, page, requests, click }) => {
       const timeline = () =>
         container.querySelector('section[aria-labelledby="activity-timeline-title"]')!;
       expect(timeline().querySelectorAll('ol[aria-label="活动记录"] li')).toHaveLength(1);
-      await click('刷新行迹与边界');
+      await act(async () => {
+        page.document.dispatchEvent(new page.Event('visibilitychange'));
+      });
       await act(async () => requests[0]!.resolve(envelope({ ...empty, timeline: null })));
       expect(container.querySelector('[role="alert"]')).not.toBeNull();
       expect(container.textContent).not.toContain('旧私人草稿');
@@ -291,14 +293,17 @@ test('only canonical proactive draft paths become downloads, while other permitt
   );
 });
 
-test('unavailable boundaries are announced without hiding other unavailable sources', async () => {
+test('unavailable boundaries are announced without hiding other boundary state', async () => {
   await withScreen(
-    { ...empty, boundaries: { ...empty.boundaries, unavailable: ['后台用量', '工作区登记'] } },
+    { ...empty, boundaries: { ...empty.boundaries, unavailable: ['工作区登记'] } },
     async ({ container }) => {
       const messages = [...container.querySelectorAll('[role="alert"]')].map(
         (alert) => alert.textContent,
       );
       expect(messages.some((message) => message?.includes('工作区登记'))).toBe(true);
+      expect(
+        container.querySelector('section[aria-labelledby="background-usage-title"]'),
+      ).toBeNull();
     },
   );
 });
@@ -355,6 +360,9 @@ test('timeline groups only consecutive completed quiet checks and distinguishes 
       expect(container.querySelector('a[aria-label="管理主动服务"]')?.getAttribute('href')).toBe(
         '/memories?section=proactive',
       );
+      expect(
+        container.querySelector('section[aria-labelledby="background-usage-title"]'),
+      ).toBeNull();
 
       await click('静默巡检');
       expect(activeFilter()).toBe('静默巡检');

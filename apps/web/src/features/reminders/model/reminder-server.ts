@@ -48,7 +48,7 @@ export async function loadReminderDetail(id: string, query: PageQuery) {
 
 export async function loadReminderActivity(query: PageQuery) {
   const selectedId = Array.isArray(query.task_id) ? query.task_id[0] : query.task_id;
-  const returnTo = pageReturnTo('/activity', query);
+  const returnTo = pageReturnTo('/tasks', { ...query, tab: 'events' });
   // Read a deep-linked task directly, even outside the loaded index. Never fan out event reads.
   const [taskResponse, detailResponse] = await Promise.all([
     apiGet((api) => api.api.v1.tasks.get({ query: { status: 'all', limit: '50' } }), returnTo),

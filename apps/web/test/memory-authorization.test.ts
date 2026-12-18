@@ -1,88 +1,78 @@
 import { expect, test } from 'bun:test';
 import { act, createElement } from 'react';
-import MemoriesScreen from '../src/features/memories/view/memories-screen';
 import { ModelCatalogProvider } from '../src/features/model-settings/viewmodel/model-catalog-context';
 import { withTestDom } from './helpers/dom';
 import { okEnvelope } from './helpers/envelopes';
 
-const providerId = '11111111-1111-4111-8111-111111111111';
-const destination = { provider_id: providerId, model_id: 'new-model', version_id: 'current' };
-const policy = {
-  enabled: false,
-  document: true,
-  calendar: false,
-  memory: false,
-  draft: false,
-  channel: 'along',
-  ordinary: 'timely',
-};
+const ownerId = '11111111-1111-4111-8111-111111111111';
+const accountItemId = '22222222-2222-4222-8222-222222222222';
+const legacyItemId = '33333333-3333-4333-8333-333333333333';
 
 const envelope = (data: unknown) => okEnvelope(data);
 
-test('saving current model authorization unlocks the existing proactive draft without a page reload', async () => {
-  let catalogReads = 0;
-  let approved = false;
+test('unified memory view groups account and legacy memories by semantic dimension without manual authorization clutter', async () => {
   await withTestDom(
     {
       url: 'http://web.test/memories',
-      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      fetch: (async (input: RequestInfo | URL) => {
         switch (new URL(String(input), window.location.href).pathname) {
           case '/api/v1/me':
             return envelope({
-              user: { id: providerId, display_name: 'Tester' },
+              user: { id: ownerId, display_name: 'Tester' },
               csrf_token: 'test',
               confirmed_timezone: null,
             });
           case '/api/v1/memories':
+            return envelope({
+              items: [
+                {
+                  id: legacyItemId,
+                  ownerId,
+                  sourceKind: 'manual',
+                  category: 'preference',
+                  content: '周报尽量先写结论再附细节',
+                  revision: 1,
+                  status: 'active',
+                  expiresAt: null,
+                  conversationId: null,
+                  messageIds: [],
+                  summaryId: null,
+                  createdAt: '2026-12-16T00:00:00Z',
+                  updatedAt: '2026-12-16T00:00:00Z',
+                },
+              ],
+              nextCursor: null,
+            });
           case '/api/v1/memories/account':
-            return envelope({ items: [], nextCursor: null });
-          case '/api/v1/model-providers':
-            ++catalogReads;
             return envelope({
-              items:
-                catalogReads === 1
-                  ? []
-                  : [
-                      {
-                        id: providerId,
-                        name: 'Test',
-                        enabled: true,
-                        base_url: 'https://model.example',
-                        has_api_key: true,
-                        key_hint: null,
-                        models: [destination.model_id],
-                        default_model_id: null,
-                        model_context_windows: {},
-                      },
-                    ],
-              default_selection: null,
+              items: [
+                {
+                  id: accountItemId,
+                  revision: 1,
+                  status: 'available',
+                  topic: { category: 'project', title: 'Q4 客户端体验改版' },
+                },
+              ],
+              nextCursor: null,
             });
-          case '/api/v1/memories/account/settings':
-            if (init?.method === 'POST') {
-              expect(JSON.parse(String(init.body))).toEqual({
-                expectedRevision: 1,
-                chat: false,
-                office: false,
-                model: { provider_id: providerId, model_id: destination.model_id },
-              });
-              approved = true;
-            }
+          case '/api/v1/office/learning':
             return envelope({
-              revision: approved ? 2 : 1,
-              chat: false,
-              office: false,
-              binding: {
-                ...destination,
-                version_id: approved ? destination.version_id : 'previous',
+              configured: true,
+              connections: {
+                documents: { state: 'connected', name: 'Tester' },
+                calendar: { state: 'disconnected', name: null },
               },
-            });
-          case '/api/v1/proactive-service':
-            return envelope({
-              policy,
-              destination: null,
-              availableDestination: approved ? destination : null,
-              wechatAvailable: false,
-              status: 'off',
+              roots: [
+                {
+                  id: '44444444-4444-4444-8444-444444444444',
+                  kind: 'drive',
+                  title: '我的云盘',
+                  status: 'ready',
+                  checkedAt: '2026-12-16T00:00:00Z',
+                  coverage: [{ format: 'docx', state: 'read', count: 4 }],
+                },
+              ],
+              formats: { supported: ['docx_plain_text'], unsupported: [] },
             });
           default:
             throw new Error(`Unexpected request: ${input}`);
@@ -90,32 +80,36 @@ test('saving current model authorization unlocks the existing proactive draft wi
       }) as typeof fetch,
     },
     async ({ dom }) => {
+      // Dynamic import after installWindow so Base UI Dialog portals bind cleanly in Happy DOM.
+      const { default: MemoriesScreen } =
+        await import('../src/features/memories/view/memories-screen');
       const { container } = await dom.mount(
-        createElement(
-          ModelCatalogProvider,
-          null,
-          createElement(MemoriesScreen, { initialSection: 'proactive' }),
-        ),
+        createElement(ModelCatalogProvider, null, createElement(MemoriesScreen)),
       );
-      function button(label: string) {
-        const selected = [...container.querySelectorAll('button')].find(
-          (item) => item.textContent?.trim() === label,
-        );
-        if (!selected) throw new Error(`Missing button: ${label}`);
-        return selected;
-      }
-      expect(button('主动服务').getAttribute('aria-pressed')).toBe('true');
-      const proactive = container.querySelector('#memory-section-proactive')!;
-      const enable = proactive.querySelector<HTMLInputElement>('label input[type="checkbox"]')!;
-      await act(async () => enable.click());
-      expect(button('保存提醒设置').disabled).toBe(true);
-      await act(async () => button('共享记忆').click());
-      await act(async () => button('学习与模型授权').click());
-      expect(container.querySelector('#memory-learning-model')?.textContent).toContain('new-model');
-      await act(async () => button('保存并确认授权').click());
-      await act(async () => button('主动服务').click());
-      expect(proactive.textContent).toContain('new-model');
-      expect(button('保存提醒设置').disabled).toBe(false);
+
+      expect(container.textContent).toContain('2 条长期认识');
+      expect(container.textContent).toContain('Q4 客户端体验改版');
+      expect(container.textContent).toContain('周报尽量先写结论再附细节');
+      expect(container.textContent).not.toContain('原有记忆');
+      expect(container.textContent).not.toContain('账号共享记忆');
+      expect(container.textContent).not.toContain('学习与模型授权');
+
+      // Dimension tile filters cleanly to 项目 only.
+      const projectTile = [...container.querySelectorAll('button')].find((item) =>
+        item.textContent?.includes('推进中的事项与背景'),
+      );
+      expect(projectTile).toBeDefined();
+      await act(async () => projectTile!.click());
+      expect(container.textContent).toContain('Q4 客户端体验改版');
+      expect(container.textContent).not.toContain('周报尽量先写结论再附细节');
+
+      // Clicking 新建记忆 opens the floating creation dialog cleanly.
+      const createButton = [...container.querySelectorAll('button')].find(
+        (item) => item.textContent?.trim() === '新建记忆',
+      );
+      expect(createButton).toBeDefined();
+      await act(async () => createButton!.click());
+      expect(document.body.querySelector('[data-testid="memory-create-dialog"]')).not.toBeNull();
     },
   );
 });

@@ -1,7 +1,6 @@
 import Link from '@/shell/view/workspace-link';
 import { Clock3, Link2 } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
-import { EmptyState } from '@/shared/ui/page';
 import type { ApiResult } from '@/shared/http/result';
 import type { Me } from '@/shared/session/identity';
 import type { TaskDetail } from '../model/types';
@@ -9,109 +8,143 @@ import CancelAction from './CancelAction';
 import { TaskState } from './resource-ui';
 import { ElapsedBasis } from './elapsed-basis';
 
-export function TaskSummary({ task }: { task: TaskDetail }) {
+export function TaskSummary({ task, compact = false }: { task: TaskDetail; compact?: boolean }) {
   return (
-    <section className="min-w-0 space-y-5 [overflow-wrap:anywhere]" aria-label="提醒时间与状态">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0 space-y-3">
-          <h2 className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
-            <Clock3 className="size-4" aria-hidden="true" />
-            冻结提醒时间
-          </h2>
-          <p className="text-xl font-semibold leading-7 tabular-nums">{task.fire_at_local}</p>
-          <p className="text-sm leading-[22px] text-muted-foreground">
-            {task.timezone_id} · 创建时冻结的本地时间，不在 Web 换算
-          </p>
-          <ElapsedBasis basis={task.time_basis} />
+    <section className="min-w-0 space-y-4 [overflow-wrap:anywhere]" aria-label="提醒时间与状态">
+      {!compact ? (
+        <div className="along-account-hero flex flex-wrap items-start justify-between gap-4 rounded-[20px] border border-border/75 p-4.5">
+          <div className="min-w-0 space-y-1.5">
+            <h2 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              <Clock3 className="size-3.5 text-brand-ink" aria-hidden="true" />
+              冻结提醒时间
+            </h2>
+            <p className="font-mono text-xl font-semibold leading-7 tabular-nums">
+              {task.fire_at_local}
+            </p>
+            <p className="text-xs leading-5 text-muted-foreground">
+              {task.timezone_id} · 创建时冻结的本地时间，不在 Web 换算
+            </p>
+            <ElapsedBasis basis={task.time_basis} />
+          </div>
+          <TaskState state={task.state} />
         </div>
-        <TaskState state={task.state} />
+      ) : (
+        <ElapsedBasis basis={task.time_basis} />
+      )}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="min-w-0 rounded-2xl border border-separator/85 bg-muted/25 p-3.5">
+          <h3 className="text-xs font-medium text-muted-foreground">调度登记回执</h3>
+          <p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-foreground">
+            {task.schedule_receipt ?? '无回执；尚不能确认调度登记成功'}
+          </p>
+        </div>
+        <div className="min-w-0 rounded-2xl border border-separator/85 bg-muted/25 p-3.5">
+          <h3 className="text-xs font-medium text-muted-foreground">创建来源</h3>
+          <div className="mt-1.5">
+            {task.source_approval_id ? (
+              <Button
+                variant="glass"
+                color="default"
+                size="sm"
+                role="link"
+                nativeButton={false}
+                render={<Link href={`/approvals/${encodeURIComponent(task.source_approval_id)}`} />}
+              >
+                <Link2 className="size-3.5" aria-hidden="true" />
+                查看来源提醒确认
+              </Button>
+            ) : task.source_invocation_id ? (
+              <details className="along-disclosure text-xs text-muted-foreground">
+                <summary className="cursor-pointer py-0.5 text-foreground">
+                  本人委托直接创建
+                </summary>
+                <p className="mt-1 select-text font-mono text-[11px]">
+                  {task.source_invocation_id}
+                </p>
+              </details>
+            ) : (
+              <p className="text-xs text-muted-foreground">无来源批准引用</p>
+            )}
+          </div>
+        </div>
       </div>
-      <div className="min-w-0 space-y-2 border-l-2 border-separator pl-4">
-        <h3 className="text-sm font-medium">调度登记回执</h3>
-        <p className="whitespace-pre-wrap text-sm leading-6">
-          {task.schedule_receipt ?? '无回执；尚不能确认调度登记成功'}
-        </p>
-      </div>
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <p className="max-w-2xl text-sm leading-[22px] text-muted-foreground">
-          状态与回执为本次读取结果，不保证通知必达；通知记录不表示用户已收到或看过。
-        </p>
-        {task.source_approval_id ? (
-          <Button
-            variant="glass"
-            color="default"
-            role="link"
-            nativeButton={false}
-            render={<Link href={`/approvals/${encodeURIComponent(task.source_approval_id)}`} />}
-          >
-            <Link2 className="size-4" aria-hidden="true" />
-            查看来源提醒确认
-          </Button>
-        ) : task.source_invocation_id ? (
-          <details className="along-disclosure text-sm text-muted-foreground">
-            <summary className="cursor-pointer py-2">本人委托直接创建 · 来源调用</summary>
-            <p className="select-text font-mono">{task.source_invocation_id}</p>
-          </details>
-        ) : (
-          <p className="text-sm text-muted-foreground">无来源批准引用，不推测关联会话。</p>
-        )}
-      </div>
+      <p className="text-[11px] leading-4.5 text-muted-foreground">
+        状态与回执为本次读取结果，不保证通知必达；通知记录不表示用户已收到或看过。
+      </p>
     </section>
   );
 }
 
-export function TaskContent({ task, meResult }: { task: TaskDetail; meResult: ApiResult<Me> }) {
+export function TaskContent({
+  task,
+  meResult,
+  compact = false,
+}: {
+  task: TaskDetail;
+  meResult: ApiResult<Me>;
+  compact?: boolean;
+}) {
   return (
-    <div className="min-w-0 space-y-6">
-      <div className="min-w-0 space-y-6">
-        <TaskSummary task={task} />
-        <div className="min-w-0 border-t border-separator pt-6">
-          <section className="space-y-6" aria-labelledby="notifications-heading">
-            <div className="space-y-2">
-              <h2 id="notifications-heading" className="text-base font-semibold">
-                站内通知
-              </h2>
-              <p className="text-sm leading-[22px] text-muted-foreground">
-                以下是此任务实际保存的通知全文，不代表用户看过或外部送达。
-              </p>
-            </div>
-            {task.notifications.length === 0 ? (
-              <EmptyState title="暂无站内通知记录" description="这不改变任务的真实状态。" />
-            ) : (
-              <ul className="space-y-4">
-                {task.notifications.map((notice) => (
-                  <li key={notice.id} className="min-w-0 [overflow-wrap:anywhere]">
-                    <article className="min-w-0 space-y-4 border-b border-separator py-4">
-                      <h3 className="whitespace-pre-wrap font-semibold leading-6">
-                        {notice.title}
-                      </h3>
-                      <p className="max-w-4xl whitespace-pre-wrap leading-6">{notice.body}</p>
-                      <dl className="grid gap-x-5 gap-y-2 text-sm leading-[22px] sm:grid-cols-[140px_minmax(0,1fr)]">
-                        <dt className="text-muted-foreground">通知记录状态</dt>
-                        <dd>{notice.status}</dd>
-                        <dt className="text-muted-foreground">发送时间（UTC）</dt>
-                        <dd>
-                          {notice.sent_at ? (
-                            <time dateTime={notice.sent_at}>{notice.sent_at}</time>
-                          ) : (
-                            '未记录'
-                          )}
-                        </dd>
-                      </dl>
-                      <details className="along-disclosure text-sm text-muted-foreground">
-                        <summary className="cursor-pointer py-2">通知技术信息</summary>
-                        <p className="select-text font-mono">{notice.id}</p>
-                      </details>
-                    </article>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-        </div>
-      </div>
+    <div className="along-stagger min-w-0 space-y-5">
+      <TaskSummary task={task} compact={compact} />
+
       <section
-        className="min-w-0 space-y-5 border-t border-separator pt-6"
+        className="min-w-0 space-y-3 border-t border-separator/80 pt-5"
+        aria-labelledby="notifications-heading"
+      >
+        <div className="flex items-baseline justify-between gap-2">
+          <h2 id="notifications-heading" className="text-xs font-semibold text-foreground">
+            站内通知
+          </h2>
+          <span className="text-[11px] text-muted-foreground">
+            {task.notifications.length} 条记录
+          </span>
+        </div>
+        {task.notifications.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-separator bg-muted/20 px-4 py-5 text-center text-xs text-muted-foreground">
+            暂无站内通知记录
+          </div>
+        ) : (
+          <ul className="along-stagger space-y-2.5">
+            {task.notifications.map((notice) => (
+              <li key={notice.id} className="min-w-0 [overflow-wrap:anywhere]">
+                <article className="min-w-0 space-y-2.5 rounded-2xl border border-separator/85 bg-surface p-4 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="whitespace-pre-wrap text-sm font-semibold leading-5 text-foreground">
+                      {notice.title}
+                    </h3>
+                    <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-secondary-foreground">
+                      {notice.status}
+                    </span>
+                  </div>
+                  <p className="max-w-4xl whitespace-pre-wrap text-xs leading-5 text-secondary-foreground">
+                    {notice.body}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-separator/65 pt-2 text-[11px] text-muted-foreground">
+                    <span>
+                      发送（UTC）：
+                      {notice.sent_at ? (
+                        <time dateTime={notice.sent_at} className="tabular-nums">
+                          {notice.sent_at}
+                        </time>
+                      ) : (
+                        '未记录'
+                      )}
+                    </span>
+                    <details className="along-disclosure">
+                      <summary className="cursor-pointer">通知 ID</summary>
+                      <p className="mt-1 select-text font-mono">{notice.id}</p>
+                    </details>
+                  </div>
+                </article>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section
+        className="min-w-0 space-y-4 border-t border-separator/80 pt-5"
         aria-label="提醒操作与技术信息"
       >
         <CancelAction
@@ -120,32 +153,44 @@ export function TaskContent({ task, meResult }: { task: TaskDetail; meResult: Ap
           state={task.state}
           meResult={meResult}
         />
-        <div className="min-w-0 border-t border-separator pt-4">
-          <details className="along-disclosure text-sm [overflow-wrap:anywhere]">
-            <summary className="cursor-pointer py-2 font-medium">任务技术信息</summary>
-            <dl className="mt-4 space-y-2 font-mono">
-              <dt className="text-muted-foreground">task_id</dt>
-              <dd className="select-text">{task.task_id}</dd>
-              <dt className="pt-2 text-muted-foreground">kind</dt>
-              <dd>{task.kind}</dd>
-              <dt className="pt-2 text-muted-foreground">状态版本</dt>
-              <dd>{task.state_version}</dd>
-              <dt className="pt-2 text-muted-foreground">冻结时间（UTC）</dt>
-              <dd>{task.fire_at_utc}</dd>
-              <dt className="pt-2 text-muted-foreground">创建时间</dt>
-              <dd>{task.created_at}</dd>
+        <div className="min-w-0 border-t border-separator/70 pt-3">
+          <details className="along-disclosure text-xs [overflow-wrap:anywhere]">
+            <summary className="cursor-pointer py-1.5 font-medium text-muted-foreground hover:text-foreground">
+              任务技术信息
+            </summary>
+            <dl className="mt-2.5 grid gap-y-1.5 rounded-xl border border-separator/75 bg-muted/25 p-3 font-mono text-[11px]">
+              <div>
+                <dt className="inline text-muted-foreground">task_id: </dt>
+                <dd className="inline select-text">{task.task_id}</dd>
+              </div>
+              <div>
+                <dt className="inline text-muted-foreground">kind: </dt>
+                <dd className="inline">{task.kind}</dd>
+              </div>
+              <div>
+                <dt className="inline text-muted-foreground">state_version: </dt>
+                <dd className="inline">{task.state_version}</dd>
+              </div>
+              <div>
+                <dt className="inline text-muted-foreground">fire_at_utc: </dt>
+                <dd className="inline">{task.fire_at_utc}</dd>
+              </div>
+              <div>
+                <dt className="inline text-muted-foreground">created_at: </dt>
+                <dd className="inline">{task.created_at}</dd>
+              </div>
               {task.recreated_from ? (
-                <>
-                  <dt className="pt-2 text-muted-foreground">重约自</dt>
-                  <dd>
+                <div>
+                  <dt className="inline text-muted-foreground">recreated_from: </dt>
+                  <dd className="inline">
                     <Link
                       className="text-primary underline underline-offset-4"
-                      href={`/tasks/${encodeURIComponent(task.recreated_from)}`}
+                      href={`/tasks?task_id=${encodeURIComponent(task.recreated_from)}`}
                     >
                       {task.recreated_from}
                     </Link>
                   </dd>
-                </>
+                </div>
               ) : null}
             </dl>
           </details>

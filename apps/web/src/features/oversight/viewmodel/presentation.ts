@@ -11,7 +11,16 @@ export const categories = {
 } satisfies Record<'all' | ActivityEntry['category'], string>;
 
 export type ActivityFilter = keyof typeof categories;
-export type TimelineItem = ActivityEntry | { quiet: ActivityEntry[] };
+export type TimelineItem = ActivityEntry | { quiet: ActivityEntry[] } | { repeat: ActivityEntry[] };
+
+function isCollapsibleRepeat(entry: ActivityEntry): boolean {
+  return (
+    entry.category === 'proactive' &&
+    (entry.status === 'failed' || entry.status === 'unverifiable' || entry.status === 'skipped') &&
+    !entry.href &&
+    !entry.detail
+  );
+}
 
 const statuses: Record<ActivityStatus, string> = {
   recorded: '已记录',
@@ -53,23 +62,39 @@ export function activityBadge(entry: ActivityEntry) {
 
 export function timelineItems(entries: ActivityEntry[], filter: ActivityFilter): TimelineItem[] {
   const items: TimelineItem[] = [];
-  let group: ActivityEntry[] | undefined;
+  let quietGroup: ActivityEntry[] | undefined;
+  let repeatGroup: ActivityEntry[] | undefined;
   for (const entry of entries) {
     if (
       (filter === 'all' || filter === 'quiet') &&
       entry.category === 'quiet' &&
       entry.status === 'checked'
     ) {
-      if (group) group.push(entry);
+      repeatGroup = undefined;
+      if (quietGroup) quietGroup.push(entry);
       else {
-        group = [entry];
-        items.push({ quiet: group });
+        quietGroup = [entry];
+        items.push({ quiet: quietGroup });
       }
       continue;
     }
     // A filtered-out record still breaks consecutiveness in the original timeline.
-    group = undefined;
-    if (filter === 'all' || filter === entry.category) items.push(entry);
+    quietGroup = undefined;
+    if (filter !== 'all' && filter !== entry.category) {
+      repeatGroup = undefined;
+      continue;
+    }
+    if (isCollapsibleRepeat(entry)) {
+      if (repeatGroup) {
+        repeatGroup.push(entry);
+      } else {
+        repeatGroup = [entry];
+        items.push({ repeat: repeatGroup });
+      }
+      continue;
+    }
+    repeatGroup = undefined;
+    items.push(entry);
   }
   return items;
 }

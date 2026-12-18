@@ -1,10 +1,12 @@
 import { EXTENSION_PREFILL_REF_PATTERN } from '@along/contracts';
+import { ClipboardCheck } from 'lucide-react';
 import type { PageQuery } from '@/shared/session/navigation';
 import { RemindersScreen } from '@/features/reminders/view/reminders-screen';
+import { TaskSegmentNav } from '@/features/reminders/view/task-segment-nav';
 import { StandingTasksScreen } from '@/features/standing-tasks/view/standing-tasks-screen';
 import { standingHref, type ReplyReference } from '@/features/standing-tasks/model/standing-task';
-import Link from '@/shell/view/workspace-link';
 import { PageHeading } from '@/shared/ui/page';
+import Link from '@/shell/view/workspace-link';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,52 +34,54 @@ function parseStandingPrefillParams(query: PageQuery): {
 
 export default async function TasksPage({ searchParams }: { searchParams: Promise<PageQuery> }) {
   const query = await searchParams;
-  const standing = first(query.tab) === 'standing';
+  const tab = first(query.tab);
+  const activeTab = tab === 'standing' ? 'standing' : 'reminders';
   const status = first(query.status);
-  const { prefillReference, prefillRef } = standing ? parseStandingPrefillParams(query) : {};
+  const { prefillReference, prefillRef } =
+    activeTab === 'standing' ? parseStandingPrefillParams(query) : {};
   const segments = [
     {
-      label: '提醒（一次性）',
+      id: 'reminders' as const,
+      label: '提醒',
       href: status ? `/tasks?${new URLSearchParams({ status })}` : '/tasks',
     },
-    { label: '常事（按固定节律）', href: standingHref(undefined, undefined, status) },
+    {
+      id: 'standing' as const,
+      label: '常事',
+      href: standingHref(undefined, undefined, status),
+    },
   ];
   return (
     <div className="min-w-0">
-      <PageHeading title="任务" />
-      <nav
-        aria-label="任务类型"
-        className="mb-4 flex flex-wrap gap-2 border-b border-separator pb-2"
-      >
-        {segments.map(({ label, href }, index) => {
-          const current = standing === (index === 1);
-          return (
+      <PageHeading title="提醒" />
+      <TaskSegmentNav
+        segments={segments}
+        activeTab={activeTab}
+        trailing={
+          activeTab === 'reminders' ? (
             <Link
-              key={label}
-              href={href}
-              aria-current={current ? 'page' : undefined}
-              className={`along-control inline-flex min-h-8 items-center rounded-control px-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring max-lg:min-h-11 ${
-                current
-                  ? 'bg-muted text-foreground'
-                  : 'text-secondary-foreground hover:bg-muted hover:text-foreground'
-              }`}
+              href="/approvals"
+              className="along-control inline-flex h-8 items-center gap-1.5 rounded-full border border-separator/85 bg-surface px-3 text-xs font-medium text-secondary-foreground hover:border-brand/40 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
-              {label}
+              <ClipboardCheck className="size-3.5 text-brand-ink" aria-hidden="true" />
+              待确认
             </Link>
-          );
-        })}
-      </nav>
-      {standing ? (
-        <StandingTasksScreen
-          taskId={first(query.taskId)}
-          runId={first(query.runId)}
-          reminderStatus={status}
-          prefillReference={prefillReference}
-          prefillRef={prefillRef}
-        />
-      ) : (
-        <RemindersScreen query={query} />
-      )}
+          ) : null
+        }
+      />
+      <div key={activeTab} className="along-panel-switch">
+        {activeTab === 'standing' ? (
+          <StandingTasksScreen
+            taskId={first(query.taskId)}
+            runId={first(query.runId)}
+            reminderStatus={status}
+            prefillReference={prefillReference}
+            prefillRef={prefillRef}
+          />
+        ) : (
+          <RemindersScreen query={query} />
+        )}
+      </div>
     </div>
   );
 }

@@ -10,6 +10,7 @@ type PauseFailure =
   | { kind: 'rejected'; accountTimezoneRequired: boolean; message: string }
   | { kind: 'unknown'; message: string };
 type OversightRequest = 'read' | 'write' | null;
+const liveMonitorRefreshMs = 15_000;
 const timedPauseRefreshMs = 15_000;
 
 export interface OversightViewModel {
@@ -107,15 +108,19 @@ export function useOversight(initial: ApiResult<Oversight>): OversightViewModel 
     }
   }
 
+  // Continuously live-poll /api/v1/oversight while visible so the timeline acts as a real-time
+  // monitor; slow down to 15s while a timed pause deadline is being watched.
   const timedPause = result.ok && result.data.pause.paused && result.data.pause.until !== null;
+  const paused = result.ok && result.data.pause.paused;
   useEffect(() => {
-    if (!timedPause || request || failure?.kind === 'unknown') return;
-    // The API alone determines whether the recorded deadline has passed.
+    if (!result.ok || request || failure?.kind === 'unknown') return;
+    if (paused && !timedPause) return;
+    const intervalMs = timedPause ? timedPauseRefreshMs : liveMonitorRefreshMs;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void refresh();
-    }, timedPauseRefreshMs);
+    }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [timedPause, refresh, request, failure]);
+  }, [result.ok, paused, timedPause, refresh, request, failure]);
 
   useEffect(() => {
     function onVisible() {
@@ -125,9 +130,11 @@ export function useOversight(initial: ApiResult<Oversight>): OversightViewModel 
       if (event.persisted) void refresh();
     }
     document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
     window.addEventListener('pageshow', onPageShow);
     return () => {
       document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
       window.removeEventListener('pageshow', onPageShow);
     };
   }, [refresh]);

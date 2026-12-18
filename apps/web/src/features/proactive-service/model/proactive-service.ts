@@ -110,7 +110,8 @@ export const proactiveApi = {
   ) => post('/settings', { policy, destination: selectedDestination }, settings),
   matter: (id: string, signal?: AbortSignal) =>
     get(`/conversations/${encodeURIComponent(id)}`, matter.nullable(), signal),
-  brief: (signal?: AbortSignal) => get('/brief', brief, signal),
+  brief: (signal?: AbortSignal, options?: { live?: boolean }) =>
+    get(options?.live ? '/brief?live=1' : '/brief', brief, signal),
   feedback: (id: string, value: ProactiveFeedback) =>
     post(
       `/conversations/${encodeURIComponent(id)}/feedback`,

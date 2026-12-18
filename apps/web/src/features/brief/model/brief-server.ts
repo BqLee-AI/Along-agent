@@ -29,16 +29,8 @@ export interface TodayWorkspace {
 function assembleBrief(brief: Brief): BriefWorkspace {
   const groups = [
     {
-      id: 'approvals',
-      title: '待你确认',
-      description: '审阅完整方案，再决定是否确认。',
-      href: '/approvals',
-      empty: '本次简报没有待确认事项',
-      cards: brief.cards.filter((card) => card.kind === 'approval'),
-    },
-    {
       id: 'reminders',
-      title: '提醒',
+      title: '今日提醒',
       description: '只展示已记录的步骤，不承诺通知必达。',
       href: '/tasks',
       empty: '本次简报没有提醒',
