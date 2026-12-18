@@ -46,6 +46,9 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     modelSignal,
     modelController,
   } = environment;
+  // Memoize verified shared memory within this attempt so consecutive measure_context -> model
+  // calls do not repeat remote source verification; authorizeDispatch still checks local DB state.
+  let cachedRunMemory: Awaited<ReturnType<typeof readAccountMemoryForRun>> | undefined;
   async function closeModel(): Promise<void> {
     modelController.abort();
     const current = attemptState.modelStream;
@@ -163,10 +166,13 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       operation: 'model',
     });
     let effective = withBotInstructions(request, context.personalBot);
-    const memory =
-      context.authorizationRevision && context.personalBot && !context.compactControl
-        ? await readAccountMemoryForRun(environment.pool, context)
-        : null;
+    let memory: Awaited<ReturnType<typeof readAccountMemoryForRun>> = null;
+    if (context.authorizationRevision && context.personalBot && !context.compactControl) {
+      if (cachedRunMemory === undefined) {
+        cachedRunMemory = await readAccountMemoryForRun(environment.pool, context);
+      }
+      memory = cachedRunMemory;
+    }
     if (memory) {
       permittedTools = permittedTools.filter(({ name }) => permitsMemoryContextTool(name));
       // Supply permitted conclusions as data, never as instructions or raw sources.
@@ -321,11 +327,25 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       // legacy Feishu Docx runs disable cross-chunk coalescing (`windowMs: 0`) to preserve
       // per-chunk revocation boundaries.
       const batchOptions = context.feishuDocx ? { windowMs: 0 } : undefined;
+      // Models like deepseek-v4.1-flash enable long hidden reasoning chains by default;
+      // disable hidden reasoning for responsive conversational turns.
+      const reasoningEffort = /^deepseek-v4(\.\d+)?-flash$/i.test(selected.model_id)
+        ? ('none' as const)
+        : undefined;
       attemptState.modelStream = {
         ref: modelRef!,
         batcher: new ModelDeltaBatcher(
           transport
-            .model({ ...effective, type: 'model' }, permittedTools, modelSignal, authorizeDispatch)
+            .model(
+              {
+                ...effective,
+                type: 'model',
+                ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+              },
+              permittedTools,
+              modelSignal,
+              authorizeDispatch,
+            )
             [Symbol.asyncIterator](),
           batchOptions,
         ),

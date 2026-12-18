@@ -208,6 +208,31 @@ export async function executeRuntimeLoop(
     const call = tool_calls[0];
     if (!call) {
       if (!content) protocolError('model returned an empty answer');
+      // For pure conversational answers with no tool calls, continuation receipts, or
+      // active research/correction states, commit the already-streamed prose via finishGoal
+      // directly so users get live token-by-token streaming without an extra turn.
+      if (
+        state.delegated &&
+        !state.closingGoal &&
+        !state.hardDenied &&
+        !research.active &&
+        !searchedPublicWeb &&
+        !start.approval &&
+        state.observations.length === 0 &&
+        toolRefs.length === 0 &&
+        accepted.size === 0
+      ) {
+        const direct = await ops.finishGoal({
+          goal_result: {
+            status: 'completed',
+            outcomes: [{ description: '直接回答', status: 'achieved', receipt_refs: [] }],
+            clarification: null,
+            answer: content,
+          },
+          usage: budget.usage(),
+        });
+        if (direct.accepted) return;
+      }
       message('assistant', content);
       message(
         'system',
