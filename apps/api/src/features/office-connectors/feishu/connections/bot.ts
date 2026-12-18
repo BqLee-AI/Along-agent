@@ -13,6 +13,7 @@ import {
   scopes as learningScopes,
   type FeishuConfig,
 } from '../../learning/feishu.js';
+import { lockIdentity } from '../../learning/grant-store.js';
 import { issueFeishuTenantToken } from './tenant-token.js';
 
 const botSecretPurpose = (appId: string) => `feishu-bot/${appId}/secret/1`;
@@ -233,28 +234,38 @@ export function createFeishuBotConnections(pool: Pool, register = registerApp, r
       const {
         rows: [row],
       } = await signed(viewer, async (client) => {
+        // Serialize connected bot removal against OAuth/device admission, root population,
+        // and evidence commits using the same identity fence and deterministic grant locks.
+        if (kind === 'connected') {
+          await lockIdentity(client, viewer.ownerId);
+          await client.query(
+            `SELECT purpose FROM office_learning_grants
+             WHERE owner_id=$1 ORDER BY purpose ASC FOR UPDATE`,
+            [viewer.ownerId],
+          );
+        }
         const removed = await client.query<{ attempt_id: string; app_id: string | null }>(
           `DELETE FROM feishu_bot_connections WHERE owner_id=$1 AND (app_id IS NULL)=$2
          RETURNING attempt_id, app_id`,
           [viewer.ownerId, kind === 'pending'],
         );
         const appId = removed.rows[0]?.app_id;
-        // Atomically revoke per-owner learning grants, roots, and pending OAuth/device attempts
-        // tied to this removed user-owned app so in-flight scans or polls cannot continue using
-        // its credentials after disconnect. Never disturb unrelated deployment-configured grants.
+        // Atomically revoke only learning grants, roots, and in-flight OAuth/device
+        // reservations belonging to this removed user-owned app. Never disturb unrelated
+        // deployment-configured grants or attempts.
         if (kind === 'connected' && appId && appId !== deploymentAppId) {
           await client.query(
             `DELETE FROM office_learning_oauth o
              USING office_learning_grants g
              WHERE o.owner_id=$1 AND g.owner_id=$1 AND o.purpose=g.purpose
-               AND (g.app_id=$2 OR g.app_id IS NULL)`,
+               AND (g.authorization_app_id=$2 OR g.app_id=$2)`,
             [viewer.ownerId, appId],
           );
           await client.query(
             `DELETE FROM office_learning_device_attempts d
              USING office_learning_grants g
              WHERE d.owner_id=$1 AND g.owner_id=$1 AND d.purpose=g.purpose
-               AND (g.app_id=$2 OR g.app_id IS NULL)`,
+               AND (g.authorization_app_id=$2 OR g.app_id=$2)`,
             [viewer.ownerId, appId],
           );
           await client.query(
@@ -263,9 +274,19 @@ export function createFeishuBotConnections(pool: Pool, register = registerApp, r
              WHERE r.owner_id=$1 AND g.owner_id=$1 AND r.purpose=g.purpose AND g.app_id=$2`,
             [viewer.ownerId, appId],
           );
+          // Rotate authorization_revision on any in-flight first-time reservation for this
+          // removed app so a returning startDevice HTTP call cannot insert an attempt later.
           await client.query(
             `UPDATE office_learning_grants
-             SET status='disconnected', revision=gen_random_uuid(), app_id=NULL, open_id=NULL,
+             SET authorization_revision=gen_random_uuid(), authorization_app_id=NULL
+             WHERE owner_id=$1 AND authorization_app_id=$2 AND app_id IS DISTINCT FROM $2`,
+            [viewer.ownerId, appId],
+          );
+          await client.query(
+            `UPDATE office_learning_grants
+             SET status='disconnected', revision=gen_random_uuid(),
+                 authorization_revision=gen_random_uuid(), authorization_app_id=NULL,
+                 source_stamp=gen_random_uuid(), app_id=NULL, open_id=NULL,
                  display_name=NULL, scopes='{}', access_ciphertext=NULL, refresh_ciphertext=NULL,
                  access_expires_at=NULL, refresh_expires_at=NULL
              WHERE owner_id=$1 AND app_id=$2`,

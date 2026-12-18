@@ -28,6 +28,7 @@ import {
   requireViewer,
   settingsView,
   syncDefaultProactiveService,
+  syncDefaultProactiveServiceInTx,
   type ReadBinding,
   type ServiceActor,
   type ServiceOffice,
@@ -40,7 +41,7 @@ export {
   readProactiveBoundary,
   type ProactiveBoundary,
 } from './activity.js';
-export { syncDefaultProactiveService };
+export { syncDefaultProactiveService, syncDefaultProactiveServiceInTx };
 
 type ReplyView = {
   id: string;

@@ -2,7 +2,7 @@ import type { Pool } from 'pg';
 import { z } from 'zod';
 import { withTransaction } from '../../../db/transaction.js';
 import { forbidden, notReady, validationError } from '../../../platform/errors.js';
-import { lockViewerAccess, readViewerAccess } from '../../identity/public.js';
+import { activeOwnerIds, lockViewerAccess, readViewerAccess } from '../../identity/public.js';
 import { decryptCredential, encryptCredential } from '../../model-providers/public.js';
 import type { FeishuConfig, Purpose } from './feishu.js';
 import {
@@ -99,22 +99,34 @@ export function roots(
       const app = config;
       if (!app || !bindings || !remote) throw notReady('Feishu learning is not configured');
       return bindings.use(viewer.ownerId, 'documents', undefined, async ({ token, revision }) => {
+        // Recheck active owner, viewer session, and exact connected grant revision immediately
+        // before every HTTP attempt (including rate-limit retries) so revocation aborts reads.
+        const guard = async () => {
+          const { rowCount } = await pool.query(
+            `SELECT 1 FROM office_learning_grants WHERE owner_id=$1 AND purpose='documents'
+            AND status='connected' AND revision=$2 AND app_id=$3
+            AND refresh_expires_at>clock_timestamp() AND owner_id IN (${activeOwnerIds})`,
+            [viewer.ownerId, revision, app.appId],
+          );
+          if (
+            rowCount !== 1 ||
+            !(await withTransaction(pool, (client) =>
+              readViewerAccess(client, viewer.ownerId, viewer.sessionId),
+            ))
+          )
+            throw new LocalAccessChanged();
+        };
+        const guardedRemote = remote.withGuard(guard);
         const result =
           kind === 'wiki'
-            ? await remote.wikiPicker(token, page)
-            : await remote.drivePicker(token, parent ?? '', page);
-        const { rowCount } = await pool.query(
-          `SELECT 1 FROM office_learning_grants WHERE owner_id=$1 AND purpose='documents'
-          AND status='connected' AND revision=$2 AND app_id=$3 AND refresh_expires_at>clock_timestamp()`,
-          [viewer.ownerId, revision, app.appId],
-        );
-        if (
-          rowCount !== 1 ||
-          !(await withTransaction(pool, (client) =>
-            readViewerAccess(client, viewer.ownerId, viewer.sessionId),
-          ))
-        )
-          throw forbidden();
+            ? await guardedRemote.wikiPicker(token, page)
+            : await guardedRemote.drivePicker(token, parent ?? '', page);
+        try {
+          await guard();
+        } catch (error) {
+          if (error instanceof LocalAccessChanged) throw forbidden();
+          throw error;
+        }
         const expires = Date.now() + 15 * 60_000;
         return {
           next: result.next,
@@ -151,7 +163,22 @@ export function roots(
       }
       if (selected.expires <= Date.now()) throw validationError('选择已过期，请重新打开范围选择。');
       await bindings.use(viewer.ownerId, 'documents', selected.revision, async ({ token }) => {
-        await remote.page(token, selected.kind, selected.id, undefined);
+        const guardedRemote = remote.withGuard(async () => {
+          const { rowCount } = await pool.query(
+            `SELECT 1 FROM office_learning_grants WHERE owner_id=$1 AND purpose='documents'
+            AND status='connected' AND revision=$2 AND app_id=$3
+            AND refresh_expires_at>clock_timestamp() AND owner_id IN (${activeOwnerIds})`,
+            [viewer.ownerId, selected.revision, app.appId],
+          );
+          if (
+            rowCount !== 1 ||
+            !(await withTransaction(pool, (client) =>
+              readViewerAccess(client, viewer.ownerId, viewer.sessionId),
+            ))
+          )
+            throw new LocalAccessChanged();
+        });
+        await guardedRemote.page(token, selected.kind, selected.id, undefined);
       });
       await withTransaction(pool, async (client) => {
         if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId))) throw forbidden();

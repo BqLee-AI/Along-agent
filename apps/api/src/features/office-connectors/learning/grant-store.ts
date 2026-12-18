@@ -15,7 +15,9 @@ export type Viewer = { ownerId: string; sessionId: string };
 export type GrantState = 'disconnected' | 'connected' | 'reconnect' | 'permission_denied';
 export type Grant = {
   revision: string;
+  source_stamp: string;
   authorization_revision: string | null;
+  authorization_app_id: string | null;
   app_id: string | null;
   status: GrantState;
   access_ciphertext: string | null;
@@ -23,7 +25,7 @@ export type Grant = {
   refresh_valid: boolean;
   access_valid: boolean;
 };
-type AccessToken = { token: string; revision: string; ciphertext: string };
+type AccessToken = { token: string; revision: string; sourceStamp?: string; ciphertext: string };
 export interface LearningGrants {
   use<T>(
     owner: string,
@@ -45,7 +47,7 @@ export class LocalAccessChanged extends Error {
 
 export const grantKey = (app: FeishuConfig, purpose: Purpose, name: string) =>
   `office-learning/${app.appId}/${purpose}/${name}/1`;
-const grantProjection = `revision,authorization_revision,app_id,status,access_ciphertext,refresh_ciphertext,
+const grantProjection = `revision,source_stamp,authorization_revision,authorization_app_id,app_id,status,access_ciphertext,refresh_ciphertext,
     access_expires_at>clock_timestamp()+interval '60 seconds' AS access_valid,
     refresh_expires_at>clock_timestamp() AS refresh_valid`;
 
@@ -66,15 +68,19 @@ export async function reserveAuthorization(
   viewer: Viewer,
   purpose: Purpose,
   id: string,
+  appId: string,
 ) {
   if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId))) throw forbidden();
   const {
     rows: [reservation],
   } = await client.query<{ revision: string; started_at: Date }>(
-    `INSERT INTO office_learning_grants(owner_id,purpose,authorization_revision) VALUES ($1,$2,$3)
-     ON CONFLICT (owner_id,purpose) DO UPDATE SET authorization_revision=EXCLUDED.authorization_revision
+    `INSERT INTO office_learning_grants(owner_id,purpose,authorization_revision,authorization_app_id)
+     VALUES ($1,$2,$3,$4)
+     ON CONFLICT (owner_id,purpose) DO UPDATE
+       SET authorization_revision=EXCLUDED.authorization_revision,
+           authorization_app_id=EXCLUDED.authorization_app_id
      RETURNING revision,clock_timestamp() AS started_at`,
-    [viewer.ownerId, purpose, id],
+    [viewer.ownerId, purpose, id, appId],
   );
   return reservation!;
 }
@@ -110,16 +116,17 @@ export async function saveGrant(
   );
   const {
     rows: [saved],
-  } = await db.query<{ revision: string }>(
+  } = await db.query<{ revision: string; source_stamp: string }>(
     `UPDATE office_learning_grants SET
      access_ciphertext=$3,refresh_ciphertext=$4,access_expires_at=clock_timestamp()+$5*interval '1 second',
      refresh_expires_at=clock_timestamp()+$6*interval '1 second',scopes=$7,status='connected',app_id=$8,
      open_id=coalesce($9,open_id),display_name=coalesce($10,display_name),
-     revision=CASE WHEN $9::text IS NOT NULL THEN gen_random_uuid() ELSE revision END
+     revision=CASE WHEN $9::text IS NOT NULL THEN gen_random_uuid() ELSE revision END,
+     authorization_app_id=CASE WHEN $9::text IS NOT NULL THEN NULL ELSE authorization_app_id END
      WHERE owner_id=$1 AND purpose=$2 AND revision=$11
        AND ($9::text IS NOT NULL OR (status='connected' AND app_id=$8 AND access_ciphertext=$12
          AND owner_id IN (${activeOwnerIds})))
-     RETURNING revision`,
+     RETURNING revision, source_stamp`,
     [
       owner,
       purpose,
@@ -135,7 +142,14 @@ export async function saveGrant(
       row.access_ciphertext,
     ],
   );
-  return saved && { revision: saved.revision, token: grant.access_token, ciphertext: access };
+  return (
+    saved && {
+      revision: saved.revision,
+      sourceStamp: saved.source_stamp,
+      token: grant.access_token,
+      ciphertext: access,
+    }
+  );
 }
 
 async function invalidateCurrent(
@@ -329,6 +343,7 @@ export function grantStore(pool: Pool, config: FeishuConfig, feishu: FeishuClien
         ]);
         await client.query(
           `UPDATE office_learning_grants SET status='disconnected', revision=gen_random_uuid(),
+          authorization_revision=gen_random_uuid(), authorization_app_id=NULL,
           app_id=NULL, open_id=NULL, display_name=NULL, scopes='{}', access_ciphertext=NULL, refresh_ciphertext=NULL,
           access_expires_at=NULL, refresh_expires_at=NULL WHERE owner_id=$1 AND purpose=$2`,
           [viewer.ownerId, purpose],

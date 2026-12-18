@@ -8,6 +8,7 @@ import { isActiveOwner, readUserPreferences, lockViewerAccess } from '../identit
 import {
   assertSharedMemory,
   readAccountMemoryBinding,
+  resolveDefaultBinding,
   verifySharedMemory,
 } from '../memory/public.js';
 import { lockOwner, type AccountInferenceBinding } from '../model-providers/public.js';
@@ -71,6 +72,96 @@ const defaultEnabledPolicy = (options?: {
 });
 
 /**
+ * Reconciles an owner's auto-managed proactive service grant inside an already owner-locked
+ * transaction (`lockOwner(client, ownerId)` held by caller). Automatic enablement requires
+ * an active global default model that also matches the effective memory authorization; an
+ * explicitly configured memory destination alone never authorizes or retains an inherited
+ * proactive grant when the global default is absent. Explicit proactive settings
+ * (`auto_managed = false`) are always preserved.
+ */
+export async function syncDefaultProactiveServiceInTx(
+  client: PoolClient,
+  ownerId: string,
+  readBinding: ReadBinding = readAccountMemoryBinding,
+  options?: { enableDocument?: boolean; enableCalendar?: boolean },
+): Promise<void> {
+  const active = await client.query(`SELECT 1 FROM users WHERE id=$1 AND status='active'`, [
+    ownerId,
+  ]);
+  if (active.rowCount !== 1) return;
+  const globalDefault = (await resolveDefaultBinding(client, ownerId))?.binding ?? null;
+  const memoryBinding = await readBinding(client, ownerId);
+  const binding = globalDefault && sameBinding(globalDefault, memoryBinding) ? globalDefault : null;
+  const {
+    rows: [previous],
+  } = await client.query<ServiceSettings>(`${currentSettingsSql} FOR UPDATE`, [ownerId]);
+  // Never overwrite explicit user-configured policy, destination, or source opt-outs.
+  if (previous && !previous.auto_managed) return;
+  if (!binding) {
+    if (!previous || !previous.enabled) return;
+    await client.query(
+      `UPDATE proactive_service_settings
+       SET enabled=false,
+           binding=NULL,
+           policy=$2,
+           revision=revision+1,
+           changed_at=clock_timestamp(),
+           consent_id=gen_random_uuid(),
+           source_stamp=NULL,
+           scan_stamp=NULL,
+           scan_offset=0,
+           scan_opportunity_at=NULL,
+           calendar_at=NULL,
+           last_failure_at=NULL,
+           lease_token=NULL,
+           lease_until=NULL
+       WHERE owner_id=$1 AND auto_managed=true`,
+      [ownerId, { ...previous.policy, enabled: false }],
+    );
+    return;
+  }
+  if (!previous) {
+    await client.query(
+      `INSERT INTO proactive_service_settings(owner_id,enabled,policy,binding,wechat_binding_id,auto_managed)
+       VALUES($1,true,$2,$3,NULL,true) ON CONFLICT(owner_id) DO NOTHING`,
+      [ownerId, defaultEnabledPolicy(options), binding],
+    );
+    return;
+  }
+  const nextPolicy: Policy = {
+    ...previous.policy,
+    enabled: true,
+    document: previous.policy.document || Boolean(options?.enableDocument),
+    calendar: previous.policy.calendar || Boolean(options?.enableCalendar),
+  };
+  const policyChanged =
+    !previous.enabled ||
+    nextPolicy.document !== previous.policy.document ||
+    nextPolicy.calendar !== previous.policy.calendar;
+  if (sameBinding(previous.binding, binding) && !policyChanged) return;
+  await client.query(
+    `UPDATE proactive_service_settings
+     SET enabled=true,
+         binding=$2,
+         policy=$3,
+         revision=revision+1,
+         changed_at=clock_timestamp(),
+         probe_at=clock_timestamp(),
+         consent_id=gen_random_uuid(),
+         source_stamp=NULL,
+         scan_stamp=NULL,
+         scan_offset=0,
+         scan_opportunity_at=NULL,
+         calendar_at=NULL,
+         last_failure_at=NULL,
+         lease_token=NULL,
+         lease_until=NULL
+     WHERE owner_id=$1 AND auto_managed=true`,
+    [ownerId, binding, nextPolicy],
+  );
+}
+
+/**
  * Automatically enables/refreshes proactive service on the owner's active default model
  * whenever a global default model is configured or rotated, while strictly preserving
  * explicit user choices/source opt-outs (`auto_managed = false`), and disabling inherited
@@ -85,74 +176,7 @@ export async function syncDefaultProactiveService(
   await withTransaction(pool, async (client) => {
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) return;
     await lockOwner(client, ownerId);
-    const binding = await readBinding(client, ownerId);
-    const {
-      rows: [previous],
-    } = await client.query<ServiceSettings>(`${currentSettingsSql} FOR UPDATE`, [ownerId]);
-    // Never overwrite explicit user-configured policy, destination, or source opt-outs.
-    if (previous && !previous.auto_managed) return;
-    if (!binding) {
-      if (!previous || !previous.enabled) return;
-      await client.query(
-        `UPDATE proactive_service_settings
-         SET enabled=false,
-             binding=NULL,
-             policy=$2,
-             revision=revision+1,
-             changed_at=clock_timestamp(),
-             consent_id=gen_random_uuid(),
-             source_stamp=NULL,
-             scan_stamp=NULL,
-             scan_offset=0,
-             scan_opportunity_at=NULL,
-             calendar_at=NULL,
-             last_failure_at=NULL,
-             lease_token=NULL,
-             lease_until=NULL
-         WHERE owner_id=$1 AND auto_managed=true`,
-        [ownerId, { ...previous.policy, enabled: false }],
-      );
-      return;
-    }
-    if (!previous) {
-      await client.query(
-        `INSERT INTO proactive_service_settings(owner_id,enabled,policy,binding,wechat_binding_id,auto_managed)
-         VALUES($1,true,$2,$3,NULL,true) ON CONFLICT(owner_id) DO NOTHING`,
-        [ownerId, defaultEnabledPolicy(options), binding],
-      );
-      return;
-    }
-    const nextPolicy: Policy = {
-      ...previous.policy,
-      enabled: true,
-      document: previous.policy.document || Boolean(options?.enableDocument),
-      calendar: previous.policy.calendar || Boolean(options?.enableCalendar),
-    };
-    const policyChanged =
-      !previous.enabled ||
-      nextPolicy.document !== previous.policy.document ||
-      nextPolicy.calendar !== previous.policy.calendar;
-    if (sameBinding(previous.binding, binding) && !policyChanged) return;
-    await client.query(
-      `UPDATE proactive_service_settings
-       SET enabled=true,
-           binding=$2,
-           policy=$3,
-           revision=revision+1,
-           changed_at=clock_timestamp(),
-           probe_at=clock_timestamp(),
-           consent_id=gen_random_uuid(),
-           source_stamp=NULL,
-           scan_stamp=NULL,
-           scan_offset=0,
-           scan_opportunity_at=NULL,
-           calendar_at=NULL,
-           last_failure_at=NULL,
-           lease_token=NULL,
-           lease_until=NULL
-       WHERE owner_id=$1 AND auto_managed=true`,
-      [ownerId, binding, nextPolicy],
-    );
+    await syncDefaultProactiveServiceInTx(client, ownerId, readBinding, options);
   });
 }
 
@@ -222,6 +246,12 @@ export async function settingsView(
         status: !next.enabled ? 'off' : saved?.source_stamp ? 'ready' : 'waiting',
       };
     }
+    const globalDefault = previous?.auto_managed
+      ? ((await resolveDefaultBinding(client, actor.ownerId))?.binding ?? null)
+      : null;
+    const bindingValid =
+      sameBinding(current, previous?.binding ?? null) &&
+      (!previous?.auto_managed || sameBinding(globalDefault, previous.binding));
     return {
       policy: previous?.policy ?? defaultPolicy,
       destination: previous?.binding ?? null,
@@ -229,7 +259,7 @@ export async function settingsView(
       wechatAvailable: wechat !== null,
       status: !previous?.enabled
         ? 'off'
-        : !sameBinding(current, previous.binding)
+        : !bindingValid
           ? 'reapprove'
           : previous.last_failure_at
             ? 'retrying'
@@ -326,11 +356,15 @@ export function authorization(
       const {
         rows: [row],
       } = await client.query<ServiceSettings>(`${currentSettingsSql} FOR SHARE`, [ownerId]);
+      const globalDefault = row?.auto_managed
+        ? ((await resolveDefaultBinding(client, ownerId))?.binding ?? null)
+        : null;
       if (
         !row?.enabled ||
         row.consent_id !== consentId ||
         !sameBinding(binding, snapshot.binding) ||
         !sameBinding(row.binding, snapshot.binding) ||
+        (row.auto_managed && !sameBinding(globalDefault, snapshot.binding)) ||
         (expected && (row.revision !== expected.revision || row.lease_token !== expected.token)) ||
         snapshot.refs.some((ref) => !row.policy[ref.kind]) ||
         (snapshot.memory && !row.policy.memory)

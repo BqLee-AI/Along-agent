@@ -91,10 +91,35 @@ export function destinationOf(binding: AccountInferenceBinding): AccountInferenc
   return { provider_id, model_id, version_id };
 }
 
-export async function readSettings(client: PoolClient, ownerId: string): Promise<Settings | null> {
+/**
+ * Deterministic UUIDv5-shaped epoch shared between fallback default-grant reads (when no
+ * `account_memory_settings` row exists yet) and the first automatic/lazy materialization
+ * for that exact binding, so standing-task authorization snapshots remain valid across
+ * first materialization and rotate cleanly on any actual model change or revocation.
+ */
+function defaultBindingEpoch(ownerId: string, binding: AccountInferenceBinding): string {
+  const hex = createHash('sha256')
+    .update(
+      JSON.stringify([
+        'account-memory-default-binding/1',
+        ownerId,
+        binding.provider_id,
+        binding.model_id,
+        binding.version_id,
+      ]),
+    )
+    .digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+export async function readSettings(
+  client: PoolClient,
+  ownerId: string,
+  lock: 'share' | 'update' = 'share',
+): Promise<Settings | null> {
   const { rows } = await client.query<Settings>(
     `SELECT revision,chat_epoch,office_epoch,binding,binding_epoch,office_stamp,auto_managed FROM account_memory_settings
-     WHERE owner_id=$1 FOR SHARE`,
+     WHERE owner_id=$1 ${lock === 'update' ? 'FOR UPDATE' : 'FOR SHARE'}`,
     [ownerId],
   );
   return rows[0] ?? null;
@@ -124,9 +149,16 @@ export async function readAccountInferenceGrant(client: PoolClient, ownerId: str
   // Owners who have not explicitly restricted memory settings default to their active default model.
   if (!settings) {
     const fallback = await resolveDefaultBinding(client, ownerId);
-    return fallback && { ...fallback, epoch: 'default' };
+    return fallback && { ...fallback, epoch: defaultBindingEpoch(ownerId, fallback.binding) };
   }
   if (!settings.binding_epoch) return null;
+  // Auto-managed inherited grants must always match the live global default so clearing or
+  // removing the default model revokes authorization immediately even before reconciliation.
+  if (settings.auto_managed) {
+    const liveDefault = await resolveDefaultBinding(client, ownerId);
+    if (!liveDefault || !sameBinding(liveDefault.binding, settings.binding)) return null;
+    return { ...liveDefault, epoch: settings.binding_epoch };
+  }
   const selected = await validMemorySelection(client, ownerId, settings.binding);
   return selected && { ...selected, epoch: settings.binding_epoch };
 }
@@ -177,10 +209,86 @@ export async function readMemoryBoundary(
     }
     const chat = !!settings.chat_epoch;
     const office = !!settings.office_epoch;
+    if (settings.auto_managed) {
+      const liveDefault = await resolveDefaultBinding(client, ownerId);
+      if (!liveDefault || !sameBinding(liveDefault.binding, settings.binding))
+        return { binding: null, learningEnabled: false, chat: false, office: false };
+      return { binding: liveDefault.binding, learningEnabled: chat || office, chat, office };
+    }
     const selected = await validMemorySelection(client, ownerId, settings.binding);
     const binding = selected?.binding ?? null;
     return { binding, learningEnabled: chat || office, chat, office };
   });
+}
+
+/**
+ * Reconcile an owner's auto-managed account memory grant inside an already owner-locked
+ * transaction (`lockOwner(client, ownerId)` held by caller). Preserves explicit user
+ * settings (`auto_managed = false`) and revokes inherited grants atomically when the
+ * global default model is cleared or disabled.
+ */
+export async function syncDefaultAccountMemoryGrantInTx(
+  client: PoolClient,
+  ownerId: string,
+  options?: { wakeOffice?: boolean },
+): Promise<void> {
+  const active = await client.query(`SELECT 1 FROM users WHERE id=$1 AND status='active'`, [
+    ownerId,
+  ]);
+  if (active.rowCount !== 1) return;
+  const fallback = await resolveDefaultBinding(client, ownerId);
+  const current = await readSettings(client, ownerId, 'update');
+  // Never overwrite an explicitly user-saved destination or explicit opt-out.
+  if (current && !current.auto_managed) return;
+  if (!fallback) {
+    if (!current || (!current.chat_epoch && !current.office_epoch && !current.binding)) return;
+    // Global default was cleared: revoke the auto-inherited grant and invalidate its epochs.
+    await client.query(
+      `UPDATE account_memory_settings
+       SET revision=revision+1, chat_epoch=NULL, office_epoch=NULL,
+           binding=NULL, binding_epoch=NULL, office_stamp=NULL
+       WHERE owner_id=$1 AND auto_managed=true`,
+      [ownerId],
+    );
+    return;
+  }
+  const unchanged = sameBinding(fallback.binding, current?.binding ?? null);
+  const chatEpoch = current?.chat_epoch ?? randomUUID();
+  const officeEpoch = current?.office_epoch ?? randomUUID();
+  if (
+    current &&
+    unchanged &&
+    chatEpoch === current.chat_epoch &&
+    officeEpoch === current.office_epoch
+  ) {
+    if (options?.wakeOffice && current.office_epoch) {
+      await client.query(
+        'UPDATE account_memory_settings SET office_due_at=now() WHERE owner_id=$1',
+        [ownerId],
+      );
+    }
+    return;
+  }
+  const nextBindingEpoch = !current
+    ? defaultBindingEpoch(ownerId, fallback.binding)
+    : unchanged
+      ? current.binding_epoch
+      : randomUUID();
+  await client.query(
+    `INSERT INTO account_memory_settings(owner_id,chat_epoch,office_epoch,binding,binding_epoch,auto_managed)
+     VALUES($1,$2,$3,$4,$5,true)
+     ON CONFLICT(owner_id) DO UPDATE SET
+       revision=account_memory_settings.revision+1,
+       chat_epoch=EXCLUDED.chat_epoch,
+       office_epoch=EXCLUDED.office_epoch,
+       binding=EXCLUDED.binding,
+       binding_epoch=EXCLUDED.binding_epoch,
+       auto_managed=true,
+       office_stamp=CASE WHEN account_memory_settings.office_epoch=EXCLUDED.office_epoch
+                         THEN account_memory_settings.office_stamp END,
+       office_due_at=now()`,
+    [ownerId, chatEpoch, officeEpoch, fallback.binding, nextBindingEpoch],
+  );
 }
 
 /**
@@ -197,60 +305,7 @@ export async function syncDefaultAccountMemoryGrant(
   await withTransaction(pool, async (client) => {
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) return;
     await lockOwner(client, ownerId);
-    const fallback = await resolveDefaultBinding(client, ownerId);
-    const current = await readSettings(client, ownerId);
-    // Never overwrite an explicitly user-saved destination or explicit opt-out.
-    if (current && !current.auto_managed) return;
-    if (!fallback) {
-      if (!current || (!current.chat_epoch && !current.office_epoch && !current.binding)) return;
-      // Global default was cleared: revoke the auto-inherited grant and invalidate its epochs.
-      await client.query(
-        `UPDATE account_memory_settings
-         SET revision=revision+1, chat_epoch=NULL, office_epoch=NULL,
-             binding=NULL, binding_epoch=NULL, office_stamp=NULL
-         WHERE owner_id=$1 AND auto_managed=true`,
-        [ownerId],
-      );
-      return;
-    }
-    const unchanged = sameBinding(fallback.binding, current?.binding ?? null);
-    const chatEpoch = current?.chat_epoch ?? randomUUID();
-    const officeEpoch = current?.office_epoch ?? randomUUID();
-    if (
-      current &&
-      unchanged &&
-      chatEpoch === current.chat_epoch &&
-      officeEpoch === current.office_epoch
-    ) {
-      if (options?.wakeOffice && current.office_epoch) {
-        await client.query(
-          'UPDATE account_memory_settings SET office_due_at=now() WHERE owner_id=$1',
-          [ownerId],
-        );
-      }
-      return;
-    }
-    await client.query(
-      `INSERT INTO account_memory_settings(owner_id,chat_epoch,office_epoch,binding,binding_epoch,auto_managed)
-       VALUES($1,$2,$3,$4,$5,true)
-       ON CONFLICT(owner_id) DO UPDATE SET
-         revision=account_memory_settings.revision+1,
-         chat_epoch=EXCLUDED.chat_epoch,
-         office_epoch=EXCLUDED.office_epoch,
-         binding=EXCLUDED.binding,
-         binding_epoch=EXCLUDED.binding_epoch,
-         auto_managed=true,
-         office_stamp=CASE WHEN account_memory_settings.office_epoch=EXCLUDED.office_epoch
-                           THEN account_memory_settings.office_stamp END,
-         office_due_at=now()`,
-      [
-        ownerId,
-        chatEpoch,
-        officeEpoch,
-        fallback.binding,
-        unchanged ? current!.binding_epoch : randomUUID(),
-      ],
-    );
+    await syncDefaultAccountMemoryGrantInTx(client, ownerId, options);
   });
 }
 
@@ -354,18 +409,30 @@ export async function enqueueLearningMessage(
   if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) return;
   await lockOwner(client, ownerId);
   let settings = await readSettings(client, ownerId);
-  // Lazily materialize default memory settings when an owner has a global default model configured.
+  // Lazily materialize default memory settings when an owner has a global default model configured,
+  // preserving the exact deterministic binding_epoch used by fallback reads so standing-task
+  // snapshots created before first materialization remain valid.
   if (!settings) {
     const fallback = await resolveDefaultBinding(client, ownerId);
     if (!fallback) return;
     await client.query(
       `INSERT INTO account_memory_settings(owner_id,chat_epoch,office_epoch,binding,binding_epoch,auto_managed)
        VALUES($1,$2,$3,$4,$5,true) ON CONFLICT(owner_id) DO NOTHING`,
-      [ownerId, randomUUID(), randomUUID(), fallback.binding, randomUUID()],
+      [
+        ownerId,
+        randomUUID(),
+        randomUUID(),
+        fallback.binding,
+        defaultBindingEpoch(ownerId, fallback.binding),
+      ],
     );
     settings = await readSettings(client, ownerId);
   }
   if (!settings?.chat_epoch || !settings.binding) return;
+  if (settings.auto_managed) {
+    const liveDefault = await resolveDefaultBinding(client, ownerId);
+    if (!liveDefault || !sameBinding(liveDefault.binding, settings.binding)) return;
+  }
   const source = { kind: 'chat' as const, conversationId, messageId };
   try {
     if (!sameBinding(await resolveSelection(client, ownerId, settings.binding), settings.binding))

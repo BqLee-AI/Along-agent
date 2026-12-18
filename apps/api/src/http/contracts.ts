@@ -1,4 +1,4 @@
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import type { ActorResolver } from './auth.js';
 import type { TimeContext } from '../features/time/public.js';
 import type { RunDriver } from '../agent/execution/driver/driver.js';
@@ -28,5 +28,5 @@ export interface AppDeps {
   proactiveService?: ProactiveService | undefined;
   standingTasks?: StandingTasksService | undefined;
   activityProjections?: readonly ActivityProjection[];
-  onDefaultModelChanged?: (ownerId: string) => Promise<void>;
+  onDefaultModelChanged?: (client: PoolClient, ownerId: string) => Promise<void>;
 }

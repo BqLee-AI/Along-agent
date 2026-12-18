@@ -1,3 +1,4 @@
+import type { PoolClient } from 'pg';
 import { Elysia } from 'elysia';
 import { z } from 'zod';
 import * as model from './model.js';
@@ -41,7 +42,7 @@ function providerId(id: string) {
 }
 export function createModelProviderController(
   deps: Pick<AppDeps, 'pool' | 'modelTransport'> & {
-    onDefaultModelChanged?: (ownerId: string) => Promise<void>;
+    onDefaultModelChanged?: (client: PoolClient, ownerId: string) => Promise<void>;
   },
   access: HttpAccess,
 ) {
@@ -86,8 +87,7 @@ export function createModelProviderController(
     .post(
       modelSelectionWritePath,
       async ({ pool, owner, requestId, body }) => {
-        await setDefault(pool, owner, body.selection);
-        await deps.onDefaultModelChanged?.(owner);
+        await setDefault(pool, owner, body.selection, deps.onDefaultModelChanged);
         return okEnvelope({ selection: body.selection }, requestId);
       },
       {
@@ -99,8 +99,13 @@ export function createModelProviderController(
     .post(
       '/api/v1/model-providers/:id/actions/update',
       async ({ pool, owner, params, body, requestId }) => {
-        const updated = await updateProvider(pool, owner, providerId(params.id), body);
-        if (updated.enabled && updated.base_url) await deps.onDefaultModelChanged?.(owner);
+        const updated = await updateProvider(
+          pool,
+          owner,
+          providerId(params.id),
+          body,
+          deps.onDefaultModelChanged,
+        );
         return okEnvelope(updated, requestId);
       },
       { parse, body: model.ProviderUpdateSchema, response: responses(model.ProviderViewSchema) },
@@ -108,8 +113,7 @@ export function createModelProviderController(
     .post(
       '/api/v1/model-providers/:id/actions/delete',
       async ({ pool, owner, params, requestId }) => {
-        await deleteProvider(pool, owner, providerId(params.id));
-        await deps.onDefaultModelChanged?.(owner);
+        await deleteProvider(pool, owner, providerId(params.id), deps.onDefaultModelChanged);
         return okEnvelope({ deleted: true as const }, requestId);
       },
       {
@@ -121,8 +125,13 @@ export function createModelProviderController(
     .post(
       '/api/v1/model-providers/:id/actions/default-model',
       async ({ pool, owner, params, body, requestId }) => {
-        const updated = await setProviderDefault(pool, owner, providerId(params.id), body.model_id);
-        await deps.onDefaultModelChanged?.(owner);
+        const updated = await setProviderDefault(
+          pool,
+          owner,
+          providerId(params.id),
+          body.model_id,
+          deps.onDefaultModelChanged,
+        );
         return okEnvelope(updated, requestId);
       },
       {
@@ -207,7 +216,16 @@ export function createModelProviderController(
     .post(
       '/api/v1/model-providers/:id/models/actions/remove',
       async ({ pool, owner, params, body, requestId }) =>
-        okEnvelope(await removeModel(pool, owner, providerId(params.id), body.model_id), requestId),
+        okEnvelope(
+          await removeModel(
+            pool,
+            owner,
+            providerId(params.id),
+            body.model_id,
+            deps.onDefaultModelChanged,
+          ),
+          requestId,
+        ),
       { parse, body: model.ProviderModelSchema, response: responses(model.ProviderViewSchema) },
     )
     .post(

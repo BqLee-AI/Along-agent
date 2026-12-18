@@ -52,6 +52,7 @@ export function deviceAuth(
   feishu: FeishuClient,
   admissionFlow: ReturnType<typeof oauth>,
   onConnected?: (ownerId: string, purpose: Purpose) => Promise<void>,
+  requireOwnerBotApp = false,
 ) {
   const { admit, loadAdmission, populateInitialDocumentRoots } = admissionFlow;
   async function claimDevice(viewer: Viewer, attemptId: string) {
@@ -101,7 +102,24 @@ export function deviceAuth(
     async startDevice(viewer: Viewer, purpose: Purpose): Promise<DeviceStart> {
       const attemptId = randomUUID();
       const { revision, started_at } = await withTransaction(pool, async (client) => {
-        const reservation = await reserveAuthorization(client, viewer, purpose, attemptId);
+        if (requireOwnerBotApp) {
+          if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId)))
+            throw forbidden();
+          await lockIdentity(client, viewer.ownerId);
+          const paired = await client.query(
+            `SELECT 1 FROM feishu_bot_connections
+             WHERE owner_id=$1 AND app_id=$2 AND secret_ciphertext IS NOT NULL`,
+            [viewer.ownerId, config.appId],
+          );
+          if (paired.rowCount !== 1) throw forbidden();
+        }
+        const reservation = await reserveAuthorization(
+          client,
+          viewer,
+          purpose,
+          attemptId,
+          config.appId,
+        );
         await client.query('DELETE FROM office_learning_oauth WHERE owner_id=$1 AND purpose=$2', [
           viewer.ownerId,
           purpose,
@@ -163,6 +181,7 @@ export function deviceAuth(
     },
 
     async checkDevice(viewer: Viewer, attemptId: string): Promise<DeviceCheck> {
+      const claimStartedAt = Date.now();
       const claim = await claimDevice(viewer, attemptId);
       if (!claim) return { status: 'expired' };
       if ('wait' in claim) return { status: 'pending', retryAfterSeconds: claim.wait };
@@ -182,7 +201,15 @@ export function deviceAuth(
         );
         const result = await feishu.pollDevice(purpose, code);
         if (result.status === 'granted') {
-          admission = { grant: result.grant, verified: await loadAdmission(purpose, result.grant) };
+          // Bound pre-commit identity & primary-calendar HTTP retries strictly inside the
+          // remaining 35-second device poll lease so slow rate-limit backoffs cannot outlive
+          // the lease and discard an already-issued single-use token.
+          const remainingMs = pollLeaseSeconds * 1_000 - (Date.now() - claimStartedAt) - 2_000;
+          if (remainingMs <= 500) throw new FeishuError('temporary_failure');
+          admission = {
+            grant: result.grant,
+            verified: await loadAdmission(purpose, result.grant, AbortSignal.timeout(remainingMs)),
+          };
           status = 'connected';
         } else {
           status = result.status === 'slow_down' ? 'pending' : result.status;
@@ -235,11 +262,16 @@ export function deviceAuth(
           'committedRevision' in outcome && typeof outcome.committedRevision === 'string'
             ? outcome.committedRevision
             : undefined;
+        const committedSourceStamp =
+          'committedSourceStamp' in outcome && typeof outcome.committedSourceStamp === 'string'
+            ? outcome.committedSourceStamp
+            : undefined;
         const initialDocuments = 'initialDocuments' in outcome && outcome.initialDocuments === true;
-        if (initialDocuments && committedRevision && admission) {
+        if (initialDocuments && committedRevision && committedSourceStamp && admission) {
           await populateInitialDocumentRoots(
             viewer.ownerId,
             committedRevision,
+            committedSourceStamp,
             admission.grant.access_token,
           ).catch(() => undefined);
         }

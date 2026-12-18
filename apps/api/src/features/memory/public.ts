@@ -19,6 +19,7 @@ export {
   readMemoryBoundary,
   resolveDefaultBinding,
   syncDefaultAccountMemoryGrant,
+  syncDefaultAccountMemoryGrantInTx,
   type AccountMemoryRef,
 } from './account-store.js';
 export { runAccountMemoryLearning } from './account-learning.js';

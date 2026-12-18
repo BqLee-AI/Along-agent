@@ -227,7 +227,7 @@ export interface FeishuClient {
   startDevice(purpose: Purpose): Promise<DeviceAuthorization>;
   pollDevice(purpose: Purpose, deviceCode: string): Promise<DevicePoll>;
   refresh(purpose: Purpose, token: string): Promise<TokenGrant>;
-  identity(token: string): Promise<{ open_id: string; name: string }>;
+  identity(token: string, signal?: AbortSignal): Promise<{ open_id: string; name: string }>;
   revoke(token: string): Promise<void>;
 }
 
@@ -473,8 +473,15 @@ export function feishuClient(config: FeishuConfig, request: Transport = fetch): 
       }),
     refresh: (purpose: Purpose, token: string) =>
       tokens(purpose, { grant_type: 'refresh_token', refresh_token: token }),
-    identity: (token: string) =>
-      api(token, 'authen/v1/user_info', z.object({ open_id: z.string().min(1), name: z.string() })),
+    identity: (token: string, signal?: AbortSignal) =>
+      api(
+        token,
+        'authen/v1/user_info',
+        z.object({ open_id: z.string().min(1), name: z.string() }),
+        undefined,
+        undefined,
+        signal,
+      ),
     async revoke(token: string) {
       const response = await oauthForm('/oauth/v1/revoke', { token });
       if (response.ok && response.body === undefined) return;

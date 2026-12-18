@@ -3,7 +3,7 @@ import { withTransaction } from '../../db/transaction.js';
 import { ApplicationError, forbidden, notReady } from '../../platform/errors.js';
 import { getConversation } from '../conversations/public.js';
 import { isActiveOwner } from '../identity/public.js';
-import { readAccountMemoryBinding } from '../memory/public.js';
+import { readAccountMemoryBinding, resolveDefaultBinding } from '../memory/public.js';
 import { lockOwner, type AccountInferenceBinding } from '../model-providers/public.js';
 import { readActiveWechatBindingId } from '../news-briefings/public.js';
 import {
@@ -43,13 +43,19 @@ export async function readProactiveBoundary(
     const {
       rows: [settings],
     } = await client.query<
-      Pick<ServiceSettings, 'enabled' | 'binding' | 'policy' | 'wechat_binding_id'>
+      Pick<ServiceSettings, 'enabled' | 'auto_managed' | 'binding' | 'policy' | 'wechat_binding_id'>
     >(
-      'SELECT enabled,binding,policy,wechat_binding_id FROM proactive_service_settings WHERE owner_id=$1',
+      'SELECT enabled,auto_managed,binding,policy,wechat_binding_id FROM proactive_service_settings WHERE owner_id=$1',
       [ownerId],
     );
     if (!settings || !settings.enabled) return { enabled: false, binding: null, channel: null };
     const binding = await readAccountMemoryBinding(client, ownerId);
+    const globalDefault = settings.auto_managed
+      ? ((await resolveDefaultBinding(client, ownerId))?.binding ?? null)
+      : null;
+    const bindingMatches =
+      sameBinding(binding, settings.binding) &&
+      (!settings.auto_managed || sameBinding(globalDefault, settings.binding));
     const configuredWechat = settings.policy.channel === 'wechat';
     const hasCurrentWechat =
       configuredWechat &&
@@ -57,7 +63,7 @@ export async function readProactiveBoundary(
       (await readActiveWechatBindingId(client, ownerId)) === settings.wechat_binding_id;
     return {
       enabled: true,
-      binding: sameBinding(binding, settings.binding) ? binding : null,
+      binding: bindingMatches ? binding : null,
       channel:
         configuredWechat && !hasCurrentWechat ? 'wechat-unavailable' : settings.policy.channel,
     };

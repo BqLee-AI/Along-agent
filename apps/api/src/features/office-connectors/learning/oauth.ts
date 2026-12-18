@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../../../db/transaction.js';
-import { lockViewerAccess } from '../../identity/public.js';
+import { activeOwnerIds, lockViewerAccess } from '../../identity/public.js';
+import { forbidden } from '../../../platform/errors.js';
 import {
   authorizationUrl,
   digest,
@@ -12,6 +13,7 @@ import {
   type TokenGrant,
 } from './feishu.js';
 import {
+  LocalAccessChanged,
   lockIdentity,
   readGrant,
   reserveAuthorization,
@@ -36,6 +38,7 @@ type Admission = {
 export type AdmitOutcome = {
   status: OAuthResult;
   committedRevision?: string;
+  committedSourceStamp?: string;
   initialDocuments?: boolean;
 };
 const maxAutoWikiPages = 5;
@@ -60,7 +63,8 @@ async function discoverDocumentRoots(
   try {
     await remote.drivePicker(token, '');
     discovered.push({ kind: 'drive', id: '', title: '我的云盘' });
-  } catch {
+  } catch (error) {
+    if (error instanceof LocalAccessChanged) throw error;
     // Drive root may be unavailable on restricted tenants or minimal test fixtures; continue with Wiki spaces.
   }
   try {
@@ -79,7 +83,8 @@ async function discoverDocumentRoots(
       if (!result.next || result.next === page) break;
       page = result.next;
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof LocalAccessChanged) throw error;
     // Keep any already-discovered roots rather than failing the OAuth connection.
   }
   return discovered;
@@ -91,25 +96,58 @@ export function oauth(
   feishu: FeishuClient,
   remote: LearningSources,
   onConnected?: (ownerId: string, purpose: Purpose) => Promise<void>,
+  requireOwnerBotApp = false,
 ) {
-  async function loadAdmission(purpose: Purpose, grant: TokenGrant): Promise<Admission> {
-    const identity = await feishu.identity(grant.access_token);
-    const calendar = purpose === 'calendar' ? await remote.primary(grant.access_token) : null;
+  async function loadAdmission(
+    purpose: Purpose,
+    grant: TokenGrant,
+    signal?: AbortSignal,
+  ): Promise<Admission> {
+    const identity = await feishu.identity(grant.access_token, signal);
+    const boundedRemote = signal ? remote.withGuard(async () => {}, signal) : remote;
+    const calendar =
+      purpose === 'calendar' ? await boundedRemote.primary(grant.access_token) : null;
     return { identity, calendar };
   }
 
   async function populateInitialDocumentRoots(
     owner: string,
     committedRevision: string,
+    committedSourceStamp: string,
     accessToken: string,
   ): Promise<void> {
+    // Guard every discovery HTTP call & retry against local revocation or explicit scope edits
+    // so disconnecting the bot or modifying roots stops remote reads immediately.
+    const guardedRemote = remote.withGuard(async () => {
+      const check = await pool.query(
+        `SELECT 1 FROM office_learning_grants
+         WHERE owner_id=$1 AND purpose='documents' AND status='connected'
+           AND app_id=$2 AND revision=$3 AND source_stamp=$4
+           AND refresh_expires_at>clock_timestamp()
+           AND owner_id IN (${activeOwnerIds})`,
+        [owner, config.appId, committedRevision, committedSourceStamp],
+      );
+      if (check.rowCount !== 1) throw new LocalAccessChanged();
+    });
     // Run root discovery AFTER committing the validated grant so slow Wiki pagination can
     // never exceed the 35s device-auth polling lease and discard an already-issued token.
-    const discovered = await discoverDocumentRoots(remote, accessToken);
+    let discovered: DiscoveredRoot[];
+    try {
+      discovered = await discoverDocumentRoots(guardedRemote, accessToken);
+    } catch (error) {
+      if (error instanceof LocalAccessChanged) return;
+      throw error;
+    }
     if (!discovered.length) return;
     await withTransaction(pool, async (client) => {
       const current = await readGrant(client, owner, 'documents');
-      if (current?.status !== 'connected' || current.revision !== committedRevision) return;
+      if (
+        current?.status !== 'connected' ||
+        current.app_id !== config.appId ||
+        current.revision !== committedRevision ||
+        current.source_stamp !== committedSourceStamp
+      )
+        return;
       const existing = await client.query(
         `SELECT 1 FROM office_learning_roots WHERE owner_id=$1 AND purpose='documents' LIMIT 1`,
         [owner],
@@ -123,6 +161,11 @@ export function oauth(
           [owner, root.kind, root.id, root.title],
         );
       }
+      await client.query(
+        `UPDATE office_learning_grants SET source_stamp=gen_random_uuid()
+         WHERE owner_id=$1 AND purpose='documents' AND revision=$2 AND source_stamp=$3`,
+        [owner, committedRevision, committedSourceStamp],
+      );
     });
   }
 
@@ -134,6 +177,16 @@ export function oauth(
     grant: TokenGrant,
     { identity, calendar }: Admission,
   ): Promise<AdmitOutcome> {
+    if (requireOwnerBotApp) {
+      // Revalidate the owner's paired bot under lockIdentity so concurrent bot removal
+      // can never allow stale credentials from a removed app to be published.
+      const paired = await client.query(
+        `SELECT 1 FROM feishu_bot_connections
+         WHERE owner_id=$1 AND app_id=$2 AND secret_ciphertext IS NOT NULL`,
+        [owner, config.appId],
+      );
+      if (paired.rowCount !== 1) return { status: 'expired' };
+    }
     const mismatch = await client.query(
       `SELECT 1 FROM office_learning_grants WHERE owner_id=$1
        AND app_id=$2 AND open_id IS NOT NULL AND open_id<>$3 LIMIT 1`,
@@ -171,6 +224,7 @@ export function oauth(
     return {
       status: 'connected',
       committedRevision: saved?.revision,
+      committedSourceStamp: saved?.sourceStamp,
       // Auto-populate accessible Drive & Wiki roots only on first connection to this app so
       // zero-click learning starts immediately, while an explicit empty-root selection is
       // preserved if the user reconnects the same app later.
@@ -186,7 +240,24 @@ export function oauth(
       const state = randomBytes(32).toString('base64url');
       const verifier = randomBytes(32).toString('base64url');
       await withTransaction(pool, async (client) => {
-        const { revision } = await reserveAuthorization(client, viewer, purpose, randomUUID());
+        if (requireOwnerBotApp) {
+          if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId)))
+            throw forbidden();
+          await lockIdentity(client, viewer.ownerId);
+          const paired = await client.query(
+            `SELECT 1 FROM feishu_bot_connections
+             WHERE owner_id=$1 AND app_id=$2 AND secret_ciphertext IS NOT NULL`,
+            [viewer.ownerId, config.appId],
+          );
+          if (paired.rowCount !== 1) throw forbidden();
+        }
+        const { revision } = await reserveAuthorization(
+          client,
+          viewer,
+          purpose,
+          randomUUID(),
+          config.appId,
+        );
         await client.query(
           `DELETE FROM office_learning_device_attempts WHERE owner_id=$1 AND purpose=$2`,
           [viewer.ownerId, purpose],
@@ -242,10 +313,15 @@ export function oauth(
           return admit(client, viewer.ownerId, purpose, row, grant, admission);
         });
         if (outcome.status === 'connected') {
-          if (outcome.initialDocuments && outcome.committedRevision) {
+          if (
+            outcome.initialDocuments &&
+            outcome.committedRevision &&
+            outcome.committedSourceStamp
+          ) {
             await populateInitialDocumentRoots(
               viewer.ownerId,
               outcome.committedRevision,
+              outcome.committedSourceStamp,
               grant.access_token,
             ).catch(() => undefined);
           }

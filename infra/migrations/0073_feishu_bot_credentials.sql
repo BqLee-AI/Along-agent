@@ -22,6 +22,11 @@ BEGIN
   ALTER TABLE proactive_service_settings
     ADD COLUMN IF NOT EXISTS auto_managed boolean NOT NULL DEFAULT false;
 
+  -- Bind in-flight OAuth/device reservations to the initiating app so removing a paired
+  -- user bot revokes only its own reservations and never unrelated deployment attempts.
+  ALTER TABLE office_learning_grants
+    ADD COLUMN IF NOT EXISTS authorization_app_id text;
+
   INSERT INTO schema_migrations(version) VALUES ('0073');
 END;
 $migration$;

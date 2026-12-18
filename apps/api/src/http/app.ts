@@ -28,7 +28,7 @@ import { createFollowupNoticeController } from '../features/followups/controller
 import { botWriteScopes, createBotController } from '../features/bots/controller.js';
 import { createTaskController, taskWriteScopes } from '../features/tasks/controller.js';
 import { createMemoryController, memoryWriteScopes } from '../features/memory/controller.js';
-import { syncDefaultAccountMemoryGrant } from '../features/memory/public.js';
+import { syncDefaultAccountMemoryGrantInTx } from '../features/memory/public.js';
 import { createNewsController } from '../features/news-briefings/controller.js';
 import { createWechatController } from '../features/news-briefings/wechat-controller.js';
 import { adminSearchBudgetPath, createSearchBudgetController } from './search-budget-controller.js';
@@ -40,7 +40,7 @@ import {
 } from '../features/email-connectors/controller.js';
 import { createEmailConnectorService } from '../features/email-connectors/public.js';
 import { createProactiveServiceController } from '../features/proactive-service/controller.js';
-import { syncDefaultProactiveService } from '../features/proactive-service/public.js';
+import { syncDefaultProactiveServiceInTx } from '../features/proactive-service/public.js';
 import {
   createStandingTasksController,
   standingTaskWriteScope,
@@ -214,9 +214,11 @@ export function createApp(deps: AppDeps) {
             onDefaultModelChanged:
               deps.onDefaultModelChanged ??
               (deps.pool && deps.proactiveService
-                ? async (ownerId) => {
-                    await syncDefaultAccountMemoryGrant(deps.pool!, ownerId);
-                    await syncDefaultProactiveService(deps.pool!, ownerId);
+                ? async (client, ownerId) => {
+                    // Reconcile inherited memory & proactive grants atomically inside the
+                    // same owner-locked transaction as the default-model change.
+                    await syncDefaultAccountMemoryGrantInTx(client, ownerId);
+                    await syncDefaultProactiveServiceInTx(client, ownerId);
                   }
                 : undefined),
           },

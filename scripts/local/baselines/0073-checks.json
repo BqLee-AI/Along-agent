@@ -12,16 +12,23 @@
     {
       "table": "account_memory_settings",
       "name": "auto_managed",
-      "type": "boolean",
+      "type": "bool",
       "required": true,
       "default": "false"
     },
     {
       "table": "proactive_service_settings",
       "name": "auto_managed",
-      "type": "boolean",
+      "type": "bool",
       "required": true,
       "default": "false"
+    },
+    {
+      "table": "office_learning_grants",
+      "name": "authorization_app_id",
+      "type": "text",
+      "required": false,
+      "default": ""
     }
   ],
   "constraints": []
