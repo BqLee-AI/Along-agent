@@ -284,10 +284,10 @@ export function oauth(
         if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId))) return null;
         const {
           rows: [row],
-        } = await client.query<{ purpose: Purpose; verifier: string; grant_revision: string }>(
+        } = await client.query<{ purpose: Purpose; verifier: string }>(
           `UPDATE office_learning_oauth
           SET consumed=true WHERE owner_id=$1 AND session_id=$2 AND state_hash=$3 AND NOT consumed
-          AND expires_at>clock_timestamp() RETURNING purpose, verifier, grant_revision`,
+          AND expires_at>clock_timestamp() RETURNING purpose, verifier`,
           [viewer.ownerId, viewer.sessionId, hash],
         );
         return row ?? null;
@@ -303,12 +303,20 @@ export function oauth(
             return { status: 'expired' };
           await lockIdentity(client, viewer.ownerId);
           const row = await readGrant(client, viewer.ownerId, purpose);
-          const current = await client.query(
+          const current = await client.query<{ grant_revision: string }>(
             `DELETE FROM office_learning_oauth WHERE owner_id=$1 AND purpose=$2
-             AND session_id=$3 AND state_hash=$4 AND consumed AND expires_at>clock_timestamp()`,
+             AND session_id=$3 AND state_hash=$4 AND consumed AND expires_at>clock_timestamp()
+             RETURNING grant_revision`,
             [viewer.ownerId, purpose, viewer.sessionId, hash],
           );
-          if (current.rowCount !== 1 || row?.revision !== attempt.grant_revision)
+          const persisted = current.rows[0];
+          if (
+            current.rowCount !== 1 ||
+            !persisted ||
+            !row ||
+            row.revision !== persisted.grant_revision ||
+            row.authorization_app_id !== config.appId
+          )
             return { status: 'expired' };
           return admit(client, viewer.ownerId, purpose, row, grant, admission);
         });

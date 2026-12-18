@@ -5,6 +5,7 @@ import { decryptCredential, encryptCredential } from '../../model-providers/publ
 import { forbidden } from '../../../platform/errors.js';
 import {
   FeishuError,
+  loadConfig,
   type FeishuClient,
   type FeishuConfig,
   type Purpose,
@@ -405,7 +406,9 @@ export async function readConnectedOfficePurposes(
   client: PoolClient,
   ownerId: string,
 ): Promise<ReadonlySet<Purpose>> {
-  const deploymentAppId = process.env.FEISHU_APP_ID?.trim() || null;
+  // Use the exact same effective deployment config resolution as createOfficeLearning()
+  // so installations with only legacy FEISHU_APP_ID still recognize paired-bot learning.
+  const deploymentAppId = loadConfig()?.appId ?? null;
   const { rows } = await client.query<{ purpose: Purpose }>(
     `SELECT g.purpose FROM office_learning_grants g
      WHERE g.owner_id=$1 AND g.status='connected' AND g.refresh_expires_at>clock_timestamp()

@@ -8,6 +8,7 @@ import { ApplicationError, unauthorized } from '../../../../platform/errors.js';
 import { lockViewerAccess } from '../../../identity/public.js';
 import { decryptCredential, encryptCredential } from '../../../model-providers/public.js';
 import {
+  loadConfig,
   loadCredentialKey,
   loadOrigin,
   scopes as learningScopes,
@@ -230,7 +231,7 @@ export function createFeishuBotConnections(pool: Pool, register = registerApp, r
       return { status: { state: 'preparing' }, completion: enroll(viewer, id, entry) };
     },
     async remove(viewer: Viewer, kind: 'pending' | 'connected') {
-      const deploymentAppId = process.env.FEISHU_APP_ID?.trim() || null;
+      const deploymentAppId = loadConfig()?.appId ?? null;
       const {
         rows: [row],
       } = await signed(viewer, async (client) => {

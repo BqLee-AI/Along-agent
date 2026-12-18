@@ -24,6 +24,7 @@ import type {
 import {
   authorization,
   currentSettingsSql,
+  localDayStart,
   nextBrief,
   requireViewer,
   settingsView,
@@ -266,11 +267,18 @@ export function createProactiveService(
         },
         readBinding,
       );
-      // In live Overview mode, show active timely & brief matters immediately as soon as
-      // they are discovered instead of hiding them behind the next morning/evening slot.
+      // In live Overview mode, show today's active timely/brief matters immediately within
+      // the owner's account-local calendar day while preserving explicitly carried-over
+      // `todo` items and active upcoming-deadline matters.
       const availabilityExpr = live ? 'm.changed_at' : 'coalesce(m.brief_at,m.changed_at)';
+      const dayStart = live
+        ? await withTransaction(pool, async (client) => {
+            await requireViewer(client, actor);
+            return localDayStart(client, actor.ownerId, time);
+          })
+        : null;
       const visibilityFilter = live
-        ? `AND (m.status='todo' OR m.visibility IN ('timely','brief'))`
+        ? `AND (m.status='todo' OR (m.visibility IN ('timely','brief') AND (m.changed_at>=$5::timestamptz OR (m.deadline_at IS NOT NULL AND m.deadline_at>clock_timestamp()))))`
         : `AND (m.status='todo' OR (m.visibility='brief' AND m.brief_at<=clock_timestamp()))`;
       // Authorization can remove entries from any page. Limit the visible list,
       // and keep the database's full timestamp precision in the scan cursor.
@@ -278,6 +286,9 @@ export function createProactiveService(
         const pageSize = limit - briefs.length;
         const candidates = await withTransaction(pool, async (client) => {
           await requireViewer(client, actor);
+          const params = live
+            ? [actor.ownerId, cursor?.at ?? null, cursor?.id ?? null, pageSize, dayStart]
+            : [actor.ownerId, cursor?.at ?? null, cursor?.id ?? null, pageSize];
           return (
             await client.query<Matter & { available_cursor: string }>(
               `SELECT m.*,${availabilityExpr}::text AS available_cursor
@@ -290,7 +301,7 @@ export function createProactiveService(
               AND ($2::timestamptz IS NULL OR ${availabilityExpr}<$2
                 OR (${availabilityExpr}=$2 AND m.id>$3::uuid))
               ORDER BY ${availabilityExpr} DESC,m.id LIMIT $4`,
-              [actor.ownerId, cursor?.at ?? null, cursor?.id ?? null, pageSize],
+              params,
             )
           ).rows;
         });

@@ -417,6 +417,35 @@ function localDayAt(now: Date, timezone: string, time: TimeContext | undefined) 
   return local.kind === 'ok' ? local.wall_time.slice(0, 10) : null;
 }
 
+/**
+ * Resolve the UTC start of the owner's current account-local calendar day (00:00:00 in
+ * the confirmed timezone via `@along/time-core`, falling back to UTC midnight when no
+ * timezone is configured or ruleset is unavailable) so live Overview briefs apply a true
+ * current-day boundary without surfacing stale historical open/waiting matters.
+ */
+export async function localDayStart(
+  client: PoolClient,
+  ownerId: string,
+  time?: TimeContext,
+): Promise<Date> {
+  const {
+    rows: [clockRow],
+  } = await client.query<{ now: Date }>('SELECT clock_timestamp() AS now');
+  const now = clockRow?.now ?? new Date();
+  const zone = (await readUserPreferences(client, ownerId)).timezone_id;
+  if (zone) {
+    const day = localDayAt(now, zone, time);
+    if (day) {
+      if (zone === 'UTC') return new Date(`${day}T00:00:00Z`);
+      if (time?.available) {
+        const parsed = normalize(`${day}T00:00:00`, zone, 'first', time.ruleset);
+        if (parsed.kind === 'ok') return new Date(parsed.fire_at_utc);
+      }
+    }
+  }
+  return new Date(`${utcSecondIso(now).slice(0, 10)}T00:00:00Z`);
+}
+
 export async function nextBrief(
   client: PoolClient,
   ownerId: string,

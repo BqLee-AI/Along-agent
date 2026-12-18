@@ -236,29 +236,33 @@ export function deviceAuth(
           return { status: 'expired' as const };
         if (admission) await lockIdentity(client, viewer.ownerId);
         const grant = await readGrant(client, viewer.ownerId, purpose);
-        if (grant?.revision !== attempt.grant_revision) return { status: 'expired' as const };
+        if (!grant || grant.authorization_app_id !== config.appId)
+          return { status: 'expired' as const };
         const key = [viewer.ownerId, viewer.sessionId, attemptId, lease];
         if (retry !== undefined) {
-          const { rowCount } = await client.query(
+          const {
+            rows: [updated],
+          } = await client.query<{ grant_revision: string }>(
             `UPDATE office_learning_device_attempts SET interval_seconds=$5,
              next_poll_at=clock_timestamp()+$5::int*interval '1 second'
              WHERE owner_id=$1 AND session_id=$2 AND attempt_id=$3
-               AND next_poll_at=$4::timestamptz AND expires_at>clock_timestamp()`,
-            [...key, retry],
+               AND next_poll_at=$4::timestamptz AND expires_at>clock_timestamp()
+               AND grant_revision=$6::uuid
+             RETURNING grant_revision`,
+            [...key, retry, grant.revision],
           );
-          return rowCount === 1
-            ? { status, retryAfterSeconds: retry }
-            : { status: 'expired' as const };
+          return updated ? { status, retryAfterSeconds: retry } : { status: 'expired' as const };
         }
         const {
           rows: [removed],
-        } = await client.query<{ live: boolean }>(
+        } = await client.query<{ live: boolean; grant_revision: string }>(
           `DELETE FROM office_learning_device_attempts
            WHERE owner_id=$1 AND session_id=$2 AND attempt_id=$3 AND next_poll_at=$4::timestamptz
-           RETURNING expires_at>clock_timestamp() AS live`,
+           RETURNING expires_at>clock_timestamp() AS live, grant_revision`,
           key,
         );
-        if (!removed?.live) return { status: 'expired' as const };
+        if (!removed?.live || removed.grant_revision !== grant.revision)
+          return { status: 'expired' as const };
         const admitted = admission
           ? await admit(client, viewer.ownerId, purpose, grant, admission.grant, admission.verified)
           : { status };
