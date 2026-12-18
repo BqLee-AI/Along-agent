@@ -10,7 +10,7 @@ import {
   requirePool,
 } from '../../features/conversations/public.js';
 import { ApplicationError } from '../../platform/errors.js';
-import { executeRuntimeLoop } from './runtime-loop.js';
+import { executeRuntimeLoop, isDirectAnswerEligible } from './runtime-loop.js';
 import { RuntimeState } from './runtime-state.js';
 import { captureRuntimeReply } from './runtime-model.js';
 import { commitTerminal } from '../execution/result/commit.js';
@@ -121,10 +121,18 @@ export async function executeAttempt(
       const start = await captureRuntimeReply<typeof session.start>(session.guardStart);
       await beforeOperation();
       if (deps.runHarness) await deps.runHarness({ start, signal: controller.signal });
-      else
-        await executeRuntimeLoop(new RuntimeState(start), start, session.operations, {
-          directAnswerEligible: !context.browserDownloadBlock && !context.followup,
+      else {
+        const directAnswerEligible = isDirectAnswerEligible(start, {
+          browserDownloadBlock: Boolean(context.browserDownloadBlock),
+          followup: Boolean(context.followup),
         });
+        await executeRuntimeLoop(
+          new RuntimeState(start, { directAnswerEligible }),
+          start,
+          session.operations,
+          { directAnswerEligible },
+        );
+      }
     })();
     if (context.ownership) {
       running = run;

@@ -23,12 +23,19 @@ const memoryWriteDirective =
 const memoryProfileQuestion =
   /(?:共享记忆|长期记忆|记忆|记得|了解|认识).{0,24}(?:我|本人|哪些|什么|吗|重点|事项|任务|工作|安排|计划)|(?:你|你们).{0,12}(?:对我|了解我|认识我|记得我|记住我(?:什么|哪些)|知道我)|(?:帮我|给我).{0,12}(?:梳理|总结|规划|安排|理一下|排一下).{0,20}(?:今天|今日|本周|近期|手头|最重要|重点|优先级|事项|计划)|what do you (?:know|remember) about me|based on (?:my |shared )?memor(?:y|ies)/iu;
 
+function hasMemoryWriteDirective(question: string): boolean {
+  // Evaluate write/forget imperatives per clause so a trailing question cannot mask an earlier save command.
+  return question
+    .split(/[,，。！？?!;；\n\r]+/u)
+    .some((clause) => memoryWriteDirective.test(clause.trim()));
+}
+
 export function isAccountMemoryAdvice(text: string): boolean {
   const question = text.normalize('NFKC').trim();
   if (
     question.length > 160 ||
     actionOrToolKeywords.test(question) ||
-    memoryWriteDirective.test(question)
+    hasMemoryWriteDirective(question)
   )
     return false;
   if (memoryProfileQuestion.test(question)) return true;

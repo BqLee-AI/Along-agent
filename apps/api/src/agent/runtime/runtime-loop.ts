@@ -1,3 +1,4 @@
+import { findReminderDirective } from '@along/time-core';
 import {
   GoalResultSchema,
   HarnessObservationSchema,
@@ -7,6 +8,7 @@ import { ApplicationError } from '../../platform/errors.js';
 import type { HarnessSessionOperations } from './session.js';
 import type { ToolInvokeReply } from './tools.js';
 import type { ToolResult } from '../tools/contracts.js';
+import { isAccountMemoryAdvice } from './memory-tool-scope.js';
 import { modelObservationView, RuntimeContext } from './runtime-context.js';
 import { captureRuntimeReply, readRuntimeModel } from './runtime-model.js';
 import { RuntimeState } from './runtime-state.js';
@@ -66,17 +68,26 @@ function recoverableFailure(state: RuntimeState, tool: string, status: string): 
 // clarification-bearing turn must go through structured finish_goal so blocked/clarification
 // states are never silently promoted to achieved.
 const actionableDelegationPattern =
-  /https?:\/\/|提醒|待办|取消|日程|时区|工作区|文件|文档|表格|下载|上传|创建|新建|写入|修改|改成|改为|保存|删除|删掉|记住|记下|忘掉|忘记|定期|每周|每天|定时|核对|复查|发送|转发|联网|搜索|检索|查一下|帮我查|\b(?:remind|reminder|cancel|timer|schedule|timezone|workspace|file|document|csv|download|upload|create|write|edit|save|delete|remember|forget|send|search|browse|lookup|follow[- ]?up)\b/iu;
+  /https?:\/\/|提醒|待办|取消|日程|时区|闹钟|倒计时|工作区|文件|文档|表格|下载|上传|创建|新建|写入|修改|改成|改为|保存|删除|删掉|记住|记下|忘掉|忘记|定期|每周|每天|定时|核对|复查|发送|转发|联网|搜索|检索|查一下|帮我查|\b(?:remind|reminder|cancel|timer|alarm|countdown|schedule|timezone|workspace|file|document|csv|download|upload|create|write|edit|save|delete|remember|forget|send|search|browse|lookup|follow[- ]?up)\b/iu;
 
-function isPlainDirectAnswerInput(start: Start): boolean {
-  if (start.trusted_context?.continuation) return false;
+export function isDirectAnswerEligible(
+  start: Start,
+  flags: { browserDownloadBlock?: boolean; followup?: boolean } = {},
+): boolean {
+  if (flags.browserDownloadBlock || flags.followup || start.trusted_context?.continuation) {
+    return false;
+  }
   const input =
     start.r3_context && 'input' in start.r3_context
       ? start.r3_context.input
       : (start.snapshot?.context.input ?? null);
   if (!input || input.type !== 'user') return false;
   const text = input.content.normalize('NFKC').trim();
-  return text.length > 0 && !actionableDelegationPattern.test(text);
+  if (!text) return false;
+  // Already vetted read-only personal memory advice (e.g. "What do you remember about me?")
+  // is explicitly eligible for direct streaming without conflicting with write-keyword filters.
+  if (isAccountMemoryAdvice(text)) return true;
+  return findReminderDirective(text) === -1 && !actionableDelegationPattern.test(text);
 }
 
 export async function executeRuntimeLoop(
@@ -85,8 +96,7 @@ export async function executeRuntimeLoop(
   ops: HarnessSessionOperations,
   options?: { directAnswerEligible?: boolean },
 ): Promise<void> {
-  const directAnswerEligible =
-    options?.directAnswerEligible === true && isPlainDirectAnswerInput(start);
+  const directAnswerEligible = options?.directAnswerEligible === true;
   const { budget, toolRefs, toolNames } = state;
   const context = new RuntimeContext(ops, state.context);
   const accepted = new Set<string>();
