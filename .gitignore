@@ -1,5 +1,7 @@
 node_modules/
 dist/
+coverage/
+.bun/
 *.log
 .DS_Store
 Thumbs.db

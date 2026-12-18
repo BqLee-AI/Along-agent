@@ -8,7 +8,7 @@
     "test:unit": "bun test --parallel=4 ./test"
   },
   "dependencies": {
-    "pg": "8.23.1",
-    "zod": "3.25.76"
+    "pg": "catalog:",
+    "zod": "catalog:"
   }
 }

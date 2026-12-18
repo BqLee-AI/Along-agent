@@ -19,6 +19,6 @@
     "test:contracts": "bun test --parallel=4 ./test"
   },
   "devDependencies": {
-    "typescript": "5.9.3"
+    "typescript": "catalog:"
   }
 }
