@@ -65,11 +65,13 @@ function Collection<T extends { id: string }>({
   path,
   schema,
   emptyText,
+  actionBusy = false,
   render,
 }: {
   path: AccountCollection;
   schema: z.ZodType<{ items: T[]; next_cursor: string | null }>;
   emptyText: string;
+  actionBusy?: boolean;
   render: (item: T) => ReactNode;
 }) {
   const { items, cursor, busy, error, load } = useAccountCollection(path, schema);
@@ -81,9 +83,11 @@ function Collection<T extends { id: string }>({
         </span>
         <button
           type="button"
-          disabled={busy}
-          onClick={() => void load()}
-          className="along-control inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium text-secondary-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+          disabled={busy || actionBusy}
+          onClick={() => {
+            if (!actionBusy) void load();
+          }}
+          className="along-control inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium text-secondary-foreground hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
         >
           <RefreshCw className={busy ? 'along-spinner size-3.5' : 'size-3.5'} aria-hidden="true" />
           刷新
@@ -126,8 +130,10 @@ function Collection<T extends { id: string }>({
           <Button
             variant="clear"
             color="default"
-            disabled={busy}
-            onClick={() => void load(cursor)}
+            disabled={busy || actionBusy}
+            onClick={() => {
+              if (!actionBusy) void load(cursor);
+            }}
             className="rounded-full"
           >
             加载更多
@@ -450,6 +456,7 @@ function AdminTabs({
           path="invitations"
           schema={auth.authInvitationsSchema}
           emptyText="暂无邀请记录"
+          actionBusy={busy}
           render={(invitation) => (
             <InvitationCard
               invitation={invitation}
@@ -465,6 +472,7 @@ function AdminTabs({
           path="users"
           schema={auth.authUsersSchema}
           emptyText="暂无账户记录"
+          actionBusy={busy}
           render={(user) => (
             <ManagedUserCard
               user={user}

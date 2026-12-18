@@ -85,9 +85,11 @@ function UnifiedStepHeader({ step }: { step: 1 | 2 | 3 }) {
 
 function UnifiedFeishuFlow({
   onBotConnected,
+  onBusyChange,
   onClose,
 }: {
   onBotConnected?: (bot: FeishuBotStatus) => void;
+  onBusyChange?: (busy: boolean) => void;
   onClose: () => void;
 }) {
   const officeVm = useOfficeLearning();
@@ -96,6 +98,11 @@ function UnifiedFeishuFlow({
   const [botError, setBotError] = useState('');
   const [botBusy, setBotBusy] = useState(false);
   const [botRevision, setBotRevision] = useState(0);
+  const flowBusy = botBusy || officeVm.busy;
+  useEffect(() => {
+    onBusyChange?.(flowBusy);
+    return () => onBusyChange?.(false);
+  }, [flowBusy, onBusyChange]);
   const [confirmUpgrade, setConfirmUpgrade] = useState(false);
   const [minOfficeEpoch, setMinOfficeEpoch] = useState(0);
   const refreshedAfterBotRef = useRef(false);
@@ -651,11 +658,19 @@ export function FeishuOnboardingDialog({
   onOpenChange: (open: boolean) => void;
   onBotConnected?: (bot: FeishuBotStatus) => void;
 }) {
+  const [dialogBusy, setDialogBusy] = useState(false);
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && dialogBusy) return;
+        onOpenChange(next);
+      }}
+    >
       <Dialog.Content
         data-testid="feishu-onboarding-dialog"
         finalFocus={finalFocus}
+        showCloseButton={!dialogBusy}
         className="max-h-[88dvh] max-w-[468px] overflow-x-hidden overflow-y-auto rounded-2xl border border-separator bg-surface p-5 shadow-xl sm:p-6"
       >
         <div className="space-y-4">
@@ -679,7 +694,10 @@ export function FeishuOnboardingDialog({
           {open && (
             <UnifiedFeishuFlow
               onBotConnected={onBotConnected}
-              onClose={() => onOpenChange(false)}
+              onBusyChange={setDialogBusy}
+              onClose={() => {
+                if (!dialogBusy) onOpenChange(false);
+              }}
             />
           )}
         </div>
