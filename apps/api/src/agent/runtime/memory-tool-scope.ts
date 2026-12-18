@@ -17,13 +17,11 @@ export const permitsMemoryContextTool = (name: string) => Object.hasOwn(localRea
 const actionOrToolKeywords =
   /[\n\r;；:"“”「」『』`/]|并且|同时|顺便|然后|提醒|待办|取消|日程|时区|查询|查找|搜索|联网|资料|文档|文件|工作区|读取|发送|新建|创建|写入|写到|存到|放到|保存|修改|改成|改为|下载|上传|\b(?:and|then|remind|reminder|cancel|timer|schedule|timezone|search|browse|lookup|look up|file|document|workspace|send|save|write|edit|download|upload)\b/iu;
 
-const memoryWriteDirective =
-  /^(?:(?:另外|还有|顺带|同时|并且|请|帮我|替我|给我|麻烦|先|你)*(?:记住|记下|记一下|记录|忘掉|忘记|删掉|删除|清除)(?!.*(?:什么|哪些|吗|了吗|\?|？)$)|(?:please\s+)?(?:remember\s+(?:that|my|i|this|to)\b|store\b|note down\b|forget\b|delete\b))/iu;
-
-// Match explicit imperative memory-write/forget commands anywhere in the text (even
-// when separated only by whitespace after a question) so mixed prompts never drop writes.
-const explicitImperativeMemoryWrite =
-  /(?:请|帮我|替我|给我|麻烦|先)(?:请|帮我|替我|给我|麻烦|先|你)*(?:记住|记下|记一下|记录|忘掉|忘记|删掉|删除|清除)|\b(?:please\s+)?(?:remember\s+(?:that|my|i|this|to)|note\s+down|forget\s+(?:that|my|this))\b/iu;
+// Detect any memory-mutation verb anywhere in the prompt regardless of prefix or
+// whitespace/clause separator; only bare recall questions like "你记住我什么" or
+// "What do you remember about me?" are excluded.
+const memoryMutationVerb =
+  /(?:记下|记一下|记录|忘掉|删掉|删除|清除|(?:记住|忘记)(?!我?(?:什么|哪些|吗|了吗))|\b(?:remember\s+(?:that|my|i|this|to)|store|note\s+down|forget|delete)\b)/iu;
 
 // Anchor profile/priority matching tightly to known read-only question shapes (allowing at
 // most one leading memory-context clause and no free-form trailing instructions).
@@ -31,13 +29,7 @@ const memoryProfileQuestion =
   /^(?:(?:(?:根据|结合|基于)(?:我的|个人|账号)?(?:共享|长期)?记忆[,，]\s*)?(?:(?:请)?(?:问)?(?:你|你们)?(?:对我|了解我|认识我|记得我|记住我|知道我)(?:都有|还有|有)?(?:什么|哪些)?(?:认识|了解|印象|记忆|信息|偏好|习惯|背景)?(?:吗|呢)?|(?:请)?(?:帮我|给我)?(?:梳理|总结|规划|安排|理一下|排一下)(?:一下)?(?:今天|今日|本周|近期|手头)(?:的)?(?:最重要的?|最关键的?|核心的?)?(?:三件事|几件事|重点|优先级|事项|计划|安排))|(?:based on (?:my )?(?:shared )?memor(?:y|ies),?\s*)?what do you (?:know|remember) about me)[?？。.!！]?$/iu;
 
 export function hasMemoryWriteDirective(question: string): boolean {
-  // Evaluate embedded explicit imperatives anywhere in the prompt and clause-initial
-  // directives per clause independently of trailing questions.
-  const normalized = question.normalize('NFKC');
-  if (explicitImperativeMemoryWrite.test(normalized)) return true;
-  return normalized
-    .split(/[,，。！？?!;；\n\r]+/u)
-    .some((raw) => memoryWriteDirective.test(raw.trim()));
+  return memoryMutationVerb.test(question.normalize('NFKC'));
 }
 
 export function isAccountMemoryAdvice(text: string): boolean {
