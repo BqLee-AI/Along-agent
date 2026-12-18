@@ -5,8 +5,8 @@
 TypeScript + Next.js（App Router）+ PostgreSQL 16 的云端个人助理；包管理与运行用 Bun 1.4.2 workspaces（单一 bun.lock），根 scripts 显式编排依赖，不使用 Turbo；校验用 zod；实时对话走 SSE。
 
 - 服务端：TS 模块化单体，一个镜像三种角色 `api|worker|all`；Postgres 唯一事实源，Redis 延后不引入。
-- 认证：Better Auth 自建 credential（#1 已定，单租户；v0 端点只暴露 `GET /me`）。
-- 布局：`apps/api`（服务端入口）、`apps/web`（Next.js）；`packages/time-core|stream-protocol|contracts|office-materials`（原 `scheduler-core`/`notifier-core` 已内联至 `apps/api/src/features/{tasks/scheduler,notifications}/policy.ts` 并保留 D1 纯度门禁）；详见 `docs/design/01-tech-stack-and-repo-structure.md §2`。
+- 认证：Better Auth 自建 credential，首次建号创建管理员，其他账户通过邀请准入；数据和操作按账户隔离。
+- 布局：`apps/api`（服务端入口）、`apps/web`（Next.js）、`apps/browser-runner`（隔离浏览器与出口）、`apps/extension`（Chrome MV3 侧边栏）；`packages/time-core|stream-protocol|contracts|office-materials`（调度与通知策略位于 `apps/api/src/features/{tasks/scheduler,notifications}/policy.ts` 并保留 D1 纯度门禁）；详见 `docs/design/01-tech-stack-and-repo-structure.md §2`。
 - 待定不猜：目标市场、LLM 供应商、推送通道、计费（见 `docs/prd/04-acceptance-open-questions.md`）。生产 Harness 与单次 attempt 可信会话在 Bun 进程内运行，代码收敛在 `apps/api/src/agent/runtime/`，执行资格、工具调用和持久化由可信会话控制，见 design/09。R1 受管工作区与文档批准合同见 design/14，实现、受控合同和真实材料验收分别取证。
 
 ## 常用命令
@@ -48,8 +48,8 @@ TypeScript + Next.js（App Router）+ PostgreSQL 16 的云端个人助理；包�
 ## 文档索引
 
 - 先读 [文档中心](docs/README.md)，再读 [v0 垂直切片](docs/design/03-v0-vertical-slice.md)、[CI 死规矩](docs/design/13-p0-bootstrap-and-ci-rules.md)、[验收与待决](docs/prd/04-acceptance-open-questions.md)、[Schema 索引](docs/schema/README.md)、[API 索引](docs/api/README.md)。
-- 冲突矩阵：行为/验收以 spec 为准，字段/路由以 design/api/schema 为准，why 以 ADR 为准。
-- 改 `docs/design/` 的 PR 同步 `docs/prd/` 与 `docs/README.md` 索引。
+- 行为验收以 `openspec/specs/` 为准，架构、接口和数据边界见 design/api/schema，字段与 DDL 查契约、控制器和迁移，决策原因见 ADR。
+- 改 `docs/design/` 同步 `docs/README.md` 对应索引。新设计按领域用英文 kebab-case 命名，原地更新正文，不堆顶部补丁；仅待决事项或重开条件变化时更新 `docs/prd/04-acceptance-open-questions.md`。验收证据留在 PR、CI 或 Release。
 - 流程细节见 [CONTRIBUTING](CONTRIBUTING.md)，本文件只保留机器约束。
 
 ## 不要碰
