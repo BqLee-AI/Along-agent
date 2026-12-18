@@ -22,6 +22,8 @@ describe('isAccountMemoryAdvice', () => {
   test('does not hijack explicit memory-save, forget, or mixed directives', () => {
     expect(isAccountMemoryAdvice('请记住我喜欢简洁的回答')).toBe(false);
     expect(isAccountMemoryAdvice('请记住我喜欢简洁的回答，你对我还有哪些认识？')).toBe(false);
+    expect(isAccountMemoryAdvice('请记住我不怎么吃辣，你对我还有哪些认识？')).toBe(false);
+    expect(isAccountMemoryAdvice('请记一下我喜欢简洁的回答')).toBe(false);
     expect(isAccountMemoryAdvice('帮我记住我的时区偏好')).toBe(false);
     expect(isAccountMemoryAdvice('Remember I prefer concise answers')).toBe(false);
     expect(isAccountMemoryAdvice('请忘掉我之前的项目安排')).toBe(false);
@@ -37,8 +39,13 @@ describe('isDirectAnswerEligible', () => {
 
   test('rejects reminder directives, blocked downloads, followups, and explicit saves', () => {
     expect(isDirectAnswerEligible(fakeStart('明天叫我起床'))).toBe(false);
+    expect(isDirectAnswerEligible(fakeStart('明天记得叫我起床'))).toBe(false);
     expect(isDirectAnswerEligible(fakeStart('后天别忘了通知我交报告'))).toBe(false);
     expect(isDirectAnswerEligible(fakeStart('请记住我喜欢简洁的回答'))).toBe(false);
+    expect(isDirectAnswerEligible(fakeStart('请记一下我喜欢简洁的回答'))).toBe(false);
+    expect(isDirectAnswerEligible(fakeStart('请记住我不怎么吃辣，你对我还有哪些认识？'))).toBe(
+      false,
+    );
     expect(isDirectAnswerEligible(fakeStart('你好'), { browserDownloadBlock: true })).toBe(false);
     expect(isDirectAnswerEligible(fakeStart('你好'), { followup: true })).toBe(false);
   });

@@ -46,9 +46,9 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     modelSignal,
     modelController,
   } = environment;
-  // Single-round consume-once cache bridging measure_context -> immediate model dispatch so
-  // one round does not verify remote memory sources twice, while any subsequent round after
-  // tool execution always re-runs live remote verification.
+  // Cache verified shared memory only across repeated measure_context probes within a round;
+  // actual model dispatch always performs live readAccountMemoryForRun before enqueue so remote
+  // source revocation between measurement and dispatch can never be bypassed.
   let measuredRunMemory: { value: Awaited<ReturnType<typeof readAccountMemoryForRun>> } | undefined;
   async function closeModel(): Promise<void> {
     modelController.abort();
@@ -177,11 +177,8 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         }
         memory = measuredRunMemory.value;
       } else {
-        const consumed = measuredRunMemory;
         measuredRunMemory = undefined;
-        memory = consumed
-          ? consumed.value
-          : await readAccountMemoryForRun(environment.pool, context);
+        memory = await readAccountMemoryForRun(environment.pool, context);
       }
     }
     if (memory) {

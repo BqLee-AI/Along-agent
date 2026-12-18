@@ -8,7 +8,7 @@ import { ApplicationError } from '../../platform/errors.js';
 import type { HarnessSessionOperations } from './session.js';
 import type { ToolInvokeReply } from './tools.js';
 import type { ToolResult } from '../tools/contracts.js';
-import { isAccountMemoryAdvice } from './memory-tool-scope.js';
+import { hasMemoryWriteDirective, isAccountMemoryAdvice } from './memory-tool-scope.js';
 import { modelObservationView, RuntimeContext } from './runtime-context.js';
 import { captureRuntimeReply, readRuntimeModel } from './runtime-model.js';
 import { RuntimeState } from './runtime-state.js';
@@ -84,10 +84,11 @@ export function isDirectAnswerEligible(
   if (!input || input.type !== 'user') return false;
   const text = input.content.normalize('NFKC').trim();
   if (!text) return false;
-  // Already vetted read-only personal memory advice (e.g. "What do you remember about me?")
-  // is explicitly eligible for direct streaming without conflicting with write-keyword filters.
+  // Unconditionally exclude canonical reminder directives and explicit memory-write commands
+  // before checking vetted read-only memory advice shortcuts (e.g. "明天记得叫我起床").
+  if (findReminderDirective(text) !== -1 || hasMemoryWriteDirective(text)) return false;
   if (isAccountMemoryAdvice(text)) return true;
-  return findReminderDirective(text) === -1 && !actionableDelegationPattern.test(text);
+  return !actionableDelegationPattern.test(text);
 }
 
 export async function executeRuntimeLoop(
