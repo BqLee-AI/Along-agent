@@ -1,4 +1,4 @@
-FROM node:24-bookworm-slim AS egress
+FROM node:25-bookworm-slim AS egress
 WORKDIR /app
 RUN install -d -m 0755 -o 10002 -g 10002 /run/along-egress
 COPY http.mjs public-page.mjs interactive-egress.mjs egress.mjs ./
