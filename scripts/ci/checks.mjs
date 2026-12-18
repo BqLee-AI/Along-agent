@@ -34,6 +34,7 @@ export const lanes = {
   common: [
     step('common', ['scripts/check-frozen-names.mjs']),
     step('common', ['scripts/scan-copy-claims.mjs']),
+    step('common', ['scripts/check-docs-links.mjs']),
     step('common', ['x', '--bun', '--no-install', 'openspec', 'validate', '--all', '--strict']),
     step('common', ['run', 'format:check']),
   ],

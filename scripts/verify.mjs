@@ -29,6 +29,7 @@ const STEPS = [
   { name: 'gates-executable', run: 'bun scripts/check-gates-executable.mjs' },
   { name: 'frozen-names', run: 'bun scripts/check-frozen-names.mjs' },
   { name: 'copy-claims', run: 'bun scripts/scan-copy-claims.mjs' },
+  { name: 'docs-links', run: 'bun scripts/check-docs-links.mjs' },
   { name: 'unit', run: 'bun run test:unit' },
   { name: 'openspec', run: 'bunx --bun --no-install openspec validate --all --strict' },
   { name: 'format:check', run: 'bun run format:check' },
@@ -61,7 +62,12 @@ for (const step of STEPS) {
   const res =
     step.name === 'unit'
       ? runUnit()
-      : spawnSync(step.run, { cwd: ROOT, stdio: 'inherit', shell: true });
+      : spawnSync(step.run, {
+          cwd: ROOT,
+          stdio: 'inherit',
+          shell: true,
+          env: step.name === 'openspec' ? { ...process.env, OPENSPEC_TELEMETRY: '0' } : process.env,
+        });
   if (res.status !== 0) {
     failed = { name: step.name, code: res.status ?? 1 };
     break;

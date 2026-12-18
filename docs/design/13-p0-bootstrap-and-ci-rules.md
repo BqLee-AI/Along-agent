@@ -8,7 +8,7 @@
 
 ## 2. 本地验证与依赖隔离
 
-`bun run verify` 依次执行 lint、类型检查、依赖边界、门禁声明、可执行证据、冻结名、文案、单元测试、OpenSpec 严格校验和格式检查。任一步失败即停止。显式跳过的步骤不计为通过。数据库、镜像和浏览器验收有独立入口，见[贡献指南](../../CONTRIBUTING.md)。
+`bun run verify` 依次执行 lint、类型检查、依赖边界、门禁声明、可执行证据、冻结名、文案、文档链接、单元测试、OpenSpec 严格校验和格式检查。任一步失败即停止。显式跳过的步骤不计为通过。数据库、镜像和浏览器验收有独立入口，见[贡献指南](../../CONTRIBUTING.md)。
 
 D1 使用 [dependency-cruiser 配置](../../.dependency-cruiser.cjs)动态识别业务所有者。跨功能与 agent 到功能的导入仅允许 `public.ts` 和明确列出的窄入口，含类型和再导出。业务代码不得依赖 HTTP 实现或反向导入装配层。Web 不加载 API 运行时，只消费允许的客户端声明；普通 Web 代码与单测不得依赖 E2E 或 Playwright。
 
@@ -30,6 +30,8 @@ D1 使用 [dependency-cruiser 配置](../../.dependency-cruiser.cjs)动态识别
 | D10 | 文案只说明已记录的事实，不声称保证投递或阅读   | [文案扫描](../../scripts/scan-copy-claims.mjs)覆盖应用、共享包和基础设施，包括 Markdown                                          |
 
 ## 4. CI 布局（Required）
+
+公共门禁包含[文档链接检查](../../scripts/check-docs-links.mjs)，纯文档改动也执行。在根目录运行 `bun scripts/check-docs-links.mjs` 可按来源文件和行号定位失效目标。检查现役文档里的相对文件和目录，不核验外站和标题锚点。历史归档与变更草案不作为扫描源。
 
 [范围选择](../../scripts/ci/select-scope.mjs)计算 PR 累计差异或 push 前后差异。新增、删除和重命名涉及的路径取并集。输入未知、基线无效或空差异时完整验证。文档白名单只省略重型作业，运行时读取的回滚 SQL 不享受文档豁免。
 
