@@ -1,0 +1,61 @@
+name: 架构或合规决策
+description: 比较候选方案并记录决策依据
+labels: [decision]
+body:
+  - type: markdown
+    attributes:
+      value: 请按 type(area) 加冒号填写标题。不要公开密钥、DSN、个人资料或漏洞细节；安全问题请按 [安全政策](https://github.com/BqLee-AI/Along-agent/blob/main/SECURITY.md) 私下报告。
+  - type: textarea
+    id: context
+    attributes:
+      label: 背景
+      description: 为什么需要决策？阻塞什么工作？
+    validations:
+      required: true
+  - type: textarea
+    id: spec
+    attributes:
+      label: Spec
+      description: 填写设计文档路径和章节号，涉及行为时附规范路径。
+    validations:
+      required: true
+  - type: textarea
+    id: options
+    attributes:
+      label: 选项
+      description: 至少列出两种选择及其代价。
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 验证证据
+      description: 附代码、规范、实验或授权依据；缺失处明确标注。
+    validations:
+      required: true
+  - type: textarea
+    id: recommendation
+    attributes:
+      label: 推荐与理由
+      description: 哪项更适合当前约束？
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 结论
+      description: 由决策人确认后填写。
+  - type: textarea
+    id: reopen
+    attributes:
+      label: Reopen 条件
+      description: 什么新证据会改变结论？
+    validations:
+      required: true
+  - type: textarea
+    id: updates
+    attributes:
+      label: 需同步文档
+      description: 列出受影响的规范和文档。
+    validations:
+      required: true

@@ -1,0 +1,28 @@
+name: 功能建议
+description: 说明使用场景与期望的改进
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: 请按 type(area) 加冒号填写标题。不要公开密钥、DSN、个人资料或漏洞细节；安全问题请按 [安全政策](https://github.com/BqLee-AI/Along-agent/blob/main/SECURITY.md) 私下报告。
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 使用场景
+      description: 谁在完成什么任务，遇到了什么障碍？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议方案
+      description: 希望如何操作？如何判断问题已解决？
+    validations:
+      required: true
+  - type: textarea
+    id: limits
+    attributes:
+      label: 非目标与边界
+      description: 哪些场景不应改变？有哪些授权或兼容限制？
+    validations:
+      required: true

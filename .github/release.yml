@@ -1,0 +1,18 @@
+changelog:
+  exclude:
+    labels: [dependencies]
+  categories:
+    - title: Breaking Changes
+      labels: [breaking-change, breaking]
+    - title: Features
+      labels: [enhancement]
+    - title: Bug Fixes
+      labels: [bug]
+    - title: Refactoring
+      labels: [refactor]
+    - title: Documentation
+      labels: [documentation]
+    - title: CI & Tooling
+      labels: ['area:ci']
+    - title: Other Changes
+      labels: ['*']

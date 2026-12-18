@@ -32,3 +32,5 @@
 /scripts/ci/ @AzMilabo
 /scripts/test/ @AzMilabo
 /openspec/ @AzMilabo
+/docs/ @AzMilabo
+/infra/migrations/ @AzMilabo

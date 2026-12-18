@@ -175,7 +175,21 @@ describe('affected CI selection', () => {
       'SECURITY.md',
       'CODE_OF_CONDUCT.md',
       '.github/ISSUE_TEMPLATE/bug.md',
+      '.github/ISSUE_TEMPLATE/bug_report.yml',
+      '.github/ISSUE_TEMPLATE/internal_task.yaml',
+      '.github/ISSUE_TEMPLATE/config.yml',
       '.github/PULL_REQUEST_TEMPLATE.md',
+      '.github/CODEOWNERS',
+      '.github/release.yml',
+      'LICENSE',
+      'NOTICE',
+      'THIRD_PARTY_NOTICES.md',
+      'AGENTS.md',
+      'apps/api/README.md',
+      'apps/extension/README.md',
+      'packages/contracts/README.md',
+      'infra/migrations/README.md',
+      'apps/web/DESIGN.md',
     ];
     expect(select(docs)).toEqual(plan([]));
     expect(
@@ -188,6 +202,14 @@ describe('affected CI selection', () => {
       ),
     ).toEqual(plan([]));
     expect(select(['docs/guide.md', webSource])).toEqual(plan(['web'], 'none', false, [], true));
+  });
+
+  it.each([
+    'docs/api/conversations/bot-avatar-rollback-prepare.sql',
+    'docs/api/conversations/bot-avatar-rollback-restore.sql',
+    '.github/dependabot.yml',
+  ])('keeps full checks for %s even alongside documentation', (path) => {
+    expect(select(['README.md', path])).toEqual(all);
   });
 
   it('maps infrastructure and script changes to their actual consumers', () => {

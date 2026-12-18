@@ -3,3 +3,6 @@ contact_links:
   - name: 安全漏洞报告
     url: https://github.com/BqLee-AI/Along-agent/blob/main/SECURITY.md
     about: 安全问题不要开公开 issue，按 SECURITY.md 私下报告。
+  - name: 文档与快速开始
+    url: https://github.com/BqLee-AI/Along-agent/blob/main/docs/README.md
+    about: 查找安装、运行、架构参考与贡献指南。

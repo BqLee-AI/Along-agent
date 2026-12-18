@@ -1,0 +1,61 @@
+name: 工程任务
+description: 拆分有明确范围和验收条件的工作
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: 请按 type(area) 加冒号填写标题。不要公开密钥、DSN、个人资料或漏洞细节；安全问题请按 [安全政策](https://github.com/BqLee-AI/Along-agent/blob/main/SECURITY.md) 私下报告。
+  - type: textarea
+    id: context
+    attributes:
+      label: 背景
+      description: 说明要解决的问题。
+    validations:
+      required: true
+  - type: textarea
+    id: spec
+    attributes:
+      label: Spec
+      description: 填写设计文档路径和章节号，涉及行为时附规范路径。
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: OpenSpec change
+      description: 填写 change 路径，或无及原因。
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: 范围
+      description: 本任务交付什么？
+    validations:
+      required: true
+  - type: textarea
+    id: excluded
+    attributes:
+      label: 不做
+      description: 说明相关待决项与范围外工作。
+    validations:
+      required: true
+  - type: textarea
+    id: depends
+    attributes:
+      label: 依赖
+      description: 前置 Issue 或 PR，无则写无。
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收
+      description: 列出可观察结果与验证方法，适用时映射 D1–D10 或 A1–A4。
+    validations:
+      required: true
+  - type: textarea
+    id: priority
+    attributes:
+      label: 优先级与里程碑
+      description: 按需注明优先级和目标里程碑。
