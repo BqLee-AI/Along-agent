@@ -60,37 +60,33 @@ export function OfficeDailyDigest() {
     const abort = new AbortController();
     requestRef.current = abort;
     setReading(true);
+    // Fire optional connector/edition refreshes with independent bounded timeouts so a slow
+    // or hung connector endpoint can never block or delay the primary live brief.
+    const optionalSignal = AbortSignal.any([abort.signal, AbortSignal.timeout(8_000)]);
+    void readFeishuBotStatus(optionalSignal)
+      .then((data) => {
+        if (!abort.signal.aborted) setFeishuBot(data);
+      })
+      .catch(() => {});
+    void tencentDocs
+      .status(optionalSignal)
+      .then((data) => {
+        if (!abort.signal.aborted) setTencent(data.connection);
+      })
+      .catch(() => {});
+    void readEditions(optionalSignal)
+      .then((data) => {
+        if (!abort.signal.aborted) setEditions(data.items.slice(0, 3));
+      })
+      .catch(() => {});
     try {
-      const [briefResult] = await Promise.allSettled([
-        proactiveApi.brief(abort.signal, { live: true }),
-        readFeishuBotStatus(abort.signal)
-          .then((data) => {
-            if (!abort.signal.aborted) setFeishuBot(data);
-          })
-          .catch(() => {}),
-        tencentDocs
-          .status(abort.signal)
-          .then((data) => {
-            if (!abort.signal.aborted) setTencent(data.connection);
-          })
-          .catch(() => {}),
-        readEditions(abort.signal)
-          .then((data) => {
-            if (!abort.signal.aborted) setEditions(data.items.slice(0, 3));
-          })
-          .catch(() => {}),
-      ]);
+      const entries = await proactiveApi.brief(abort.signal, { live: true });
       if (abort.signal.aborted) return;
-      if (briefResult.status === 'fulfilled') {
-        setMatters(briefResult.value);
-        setProactiveError('');
-      } else {
-        setProactiveError(
-          briefResult.reason instanceof Error
-            ? briefResult.reason.message
-            : '暂时无法读取今日办公简报。',
-        );
-      }
+      setMatters(entries);
+      setProactiveError('');
+    } catch (reason) {
+      if (abort.signal.aborted) return;
+      setProactiveError(reason instanceof Error ? reason.message : '暂时无法读取今日办公简报。');
     } finally {
       if (!abort.signal.aborted) {
         requestRef.current = null;
@@ -375,7 +371,7 @@ export function OfficeDailyDigest() {
                 {editions.map((edition) => (
                   <Link
                     key={edition.id}
-                    href={`/news?edition=${edition.id}`}
+                    href={`/news/editions/${encodeURIComponent(edition.id)}`}
                     className="along-control inline-flex items-center gap-1 rounded-full border border-separator bg-surface px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-foreground hover:border-brand/40 hover:text-brand-ink"
                   >
                     {edition.local_date}

@@ -55,16 +55,34 @@ function classifyBoundary(item: BoundaryItem): BoundaryCategoryKey {
 
 function boundaryTone(state: string): 'active' | 'warn' | 'idle' {
   const text = state.trim();
-  if (/已失效|不足|失败|暂停|暂不可|异常|待重连|过期/.test(text)) return 'warn';
+  // Explicitly match warning/revoked/unavailable states first; avoid false-positive warnings
+  // on aggregate summaries containing "0 项已暂停".
+  const withoutZeroPaused = text.replace(/0\s*项已暂停/g, '');
   if (
-    /^(?:未|暂未|无|暂无|不|0\s*个)/.test(text) ||
+    /已吊销|需要重新授权|授权不可用|原出站授权已不可用|已失效|不足|失败|暂停|暂不可|不可用|异常|待重连|过期/.test(
+      withoutZeroPaused,
+    )
+  ) {
+    return 'warn';
+  }
+  if (
+    /^(?:未|暂未|无|暂无|不|0\s*[个项])/.test(text) ||
     /未连接|未启用|未配置|未登记|未绑定|未开启|未授权|未委托|未配对|未选择|未设置|0 个|暂无/.test(
       text,
     )
   ) {
     return 'idle';
   }
-  return 'active';
+  // Only classify as active when positive authorization/connection/enabled phrasing is present;
+  // unknown status strings default to idle rather than over-counting enabled boundaries.
+  if (
+    /已连接|已启用|已配置|已登记|已绑定|已开启|已授权|已配对|可用|正常|进行中|运行中|\d+\s*[个项]/.test(
+      text,
+    )
+  ) {
+    return 'active';
+  }
+  return 'idle';
 }
 
 export function OversightBoundaries({ boundaries }: { boundaries: Oversight['boundaries'] }) {

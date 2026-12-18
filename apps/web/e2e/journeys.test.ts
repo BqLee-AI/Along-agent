@@ -91,7 +91,7 @@ describe('Web Playwright critical user journeys', () => {
 
         // Re-login restores read-only access with sign-in as the sole mutating API request.
         await signInViaLoginForm(page, harness.info, '/tasks');
-        await page.getByRole('heading', { name: '任务', exact: true }).waitFor();
+        await page.getByRole('heading', { name: '提醒', exact: true }).waitFor();
         expect(recoveryMutations).toEqual(['POST /api/v1/auth/sign-in']);
         expect(await harness.control.modelCallCount()).toBe(0);
       } finally {

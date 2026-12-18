@@ -13,6 +13,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Target,
   Users,
@@ -31,9 +32,11 @@ import {
 } from '../model/account-memory';
 import { readMemories, type Memory } from '../model/memory';
 import { useAccountMemory } from '../viewmodel/use-account-memory';
+import { useMemoryAuthorization } from '../viewmodel/use-memory-authorization';
 import {
   MemoryCreateDialog,
   MemoryDetailDialog,
+  MemoryLearningDialog,
   type SelectedMemoryTarget,
 } from './memory-dialogs';
 
@@ -84,8 +87,17 @@ export default function MemoriesScreen() {
   const wasScanningRef = useRef(false);
   const [selectedDimension, setSelectedDimension] = useState<'all' | MemoryDimensionKey>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [detailTarget, setDetailTarget] = useState<SelectedMemoryTarget | null>(null);
+  const [detailKey, setDetailKey] = useState<{ kind: 'account' | 'legacy'; id: string } | null>(
+    null,
+  );
   const [stoppedLegacyIds, setStoppedLegacyIds] = useState<string[]>([]);
+  const accountReadingRef = useRef(false);
+  accountReadingRef.current = accountVm.state.reading;
+  const accountItemCountRef = useRef(0);
+  accountItemCountRef.current = accountVm.state.items.length;
+  const memoryAuth = useMemoryAuthorization(() => {
+    void accountVm.read(true);
+  });
 
   const feishuDocsConnected =
     Boolean(officeStatus.status?.configured) &&
@@ -110,19 +122,37 @@ export default function MemoriesScreen() {
     [feishuDocRoots],
   );
 
-  // While Feishu documents are actively scanning, refresh account memories automatically so
-  // newly extracted semantic memories appear without manual reload.
+  // While Feishu documents are actively scanning, refresh the first page sequentially after
+  // each read settles so newly extracted memories appear without overlapping requests or
+  // collapsing extra pages the user has already loaded.
   useEffect(() => {
     if (feishuScanning) {
       wasScanningRef.current = true;
-      const timer = window.setInterval(() => {
-        void accountVm.read(true);
-      }, 6_000);
-      return () => window.clearInterval(timer);
+      let cancelled = false;
+      let timer: number | null = null;
+      const schedule = () => {
+        timer = window.setTimeout(() => {
+          if (cancelled) return;
+          if (!accountReadingRef.current && accountItemCountRef.current <= 20) {
+            void Promise.resolve(accountVm.read(true)).finally(() => {
+              if (!cancelled) schedule();
+            });
+          } else {
+            schedule();
+          }
+        }, 6_000);
+      };
+      schedule();
+      return () => {
+        cancelled = true;
+        if (timer !== null) window.clearTimeout(timer);
+      };
     }
     if (wasScanningRef.current) {
       wasScanningRef.current = false;
-      void accountVm.read(true);
+      if (!accountReadingRef.current && accountItemCountRef.current <= 20) {
+        void accountVm.read(true);
+      }
     }
   }, [feishuScanning, accountVm.read]);
 
@@ -249,6 +279,19 @@ export default function MemoriesScreen() {
     return groups;
   }, [visibleEntries]);
 
+  const detailTarget = useMemo<SelectedMemoryTarget | null>(() => {
+    if (!detailKey) return null;
+    if (detailKey.kind === 'account') {
+      const item = accountVm.state.items.find((entry) => entry.id === detailKey.id);
+      return item ? { kind: 'account', item } : null;
+    }
+    if (stoppedLegacyIds.includes(detailKey.id)) return null;
+    const item = legacy.state.items.find(
+      (entry) => entry.id === detailKey.id && entry.status !== 'stopped',
+    );
+    return item ? { kind: 'legacy', item } : null;
+  }, [detailKey, accountVm.state.items, legacy.state.items, stoppedLegacyIds]);
+
   const reading = accountVm.state.reading || legacy.state.reading;
   const loaded = accountVm.state.loaded || legacy.state.loaded;
 
@@ -263,15 +306,27 @@ export default function MemoriesScreen() {
       <PageHeading
         title="记忆"
         actions={
-          <button
-            type="button"
-            disabled={accountVm.busy}
-            onClick={accountVm.toggleEditor}
-            className="along-control inline-flex h-8 cursor-pointer items-center gap-1 rounded-full bg-brand px-3.5 text-xs font-medium text-primary-foreground shadow-xs hover:opacity-92 disabled:opacity-50"
-          >
-            <Plus className="size-3.5" aria-hidden="true" />
-            新建记忆
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              aria-label="学习与主动服务设置"
+              title="学习与主动服务设置"
+              disabled={memoryAuth.busy}
+              onClick={memoryAuth.toggle}
+              className="along-control inline-flex size-8 cursor-pointer items-center justify-center rounded-full border border-separator/85 bg-surface text-muted-foreground shadow-2xs hover:border-brand/40 hover:text-foreground disabled:opacity-50"
+            >
+              <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              disabled={accountVm.busy}
+              onClick={accountVm.toggleEditor}
+              className="along-control inline-flex h-8 cursor-pointer items-center gap-1 rounded-full bg-brand px-3.5 text-xs font-medium text-primary-foreground shadow-xs hover:opacity-92 disabled:opacity-50"
+            >
+              <Plus className="size-3.5" aria-hidden="true" />
+              新建记忆
+            </button>
+          </div>
         }
       />
 
@@ -485,7 +540,9 @@ export default function MemoriesScreen() {
                     <li key={entry.key}>
                       <button
                         type="button"
-                        onClick={() => setDetailTarget(entry.target)}
+                        onClick={() =>
+                          setDetailKey({ kind: entry.target.kind, id: entry.target.item.id })
+                        }
                         className="along-card-interactive group flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border border-separator/90 bg-surface px-4 py-3 text-left shadow-2xs focus-visible:outline-2 focus-visible:outline-ring"
                       >
                         <div className="min-w-0 flex-1">
@@ -607,7 +664,19 @@ export default function MemoriesScreen() {
           }
           showToast(msg);
         }}
-        onClose={() => setDetailTarget(null)}
+        onClose={() => setDetailKey(null)}
+      />
+
+      <MemoryLearningDialog
+        open={memoryAuth.open}
+        settings={memoryAuth.settings}
+        readError={memoryAuth.readError}
+        saveError={memoryAuth.saveError}
+        busy={memoryAuth.busy}
+        saved={memoryAuth.saved}
+        onRetry={memoryAuth.retry}
+        onSave={(input) => void memoryAuth.save(input)}
+        onClose={memoryAuth.toggle}
       />
     </div>
   );

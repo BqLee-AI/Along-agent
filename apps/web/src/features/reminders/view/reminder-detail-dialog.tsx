@@ -54,10 +54,13 @@ export function ReminderDetailDialog({
   const reduced = useReducedContentMotion();
   const popupRef = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<ReminderDialogTab>(initialTab);
-  const [loaded, setLoaded] = useState<LoadedReminder | null>(null);
+  const [loaded, setLoaded] = useState<
+    (LoadedReminder & { taskId: string; generation: number }) | null
+  >(null);
   const [loading, setLoading] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const committedGenRef = useRef(0);
 
   useEffect(() => {
     setTab(initialTab);
@@ -78,7 +81,8 @@ export function ReminderDetailDialog({
         readReminder((api) => api.api.v1.me.get({ fetch: { signal } }), MeSchema, signal),
       ]);
       if (!signal.aborted) {
-        setLoaded({ detail, events, me });
+        committedGenRef.current += 1;
+        setLoaded({ taskId: id, generation: committedGenRef.current, detail, events, me });
       }
     } catch (cause) {
       if (!signal.aborted) throw cause;
@@ -102,8 +106,10 @@ export function ReminderDetailDialog({
     };
   }, [taskId, reloadNonce, fetchAll]);
 
-  const detail = loaded?.detail.ok ? loaded.detail.data : null;
-  const detailFailure: ResourceFailure | null = loaded && !loaded.detail.ok ? loaded.detail : null;
+  const currentLoaded = loaded?.taskId === taskId ? loaded : null;
+  const detail = currentLoaded?.detail.ok ? currentLoaded.detail.data : null;
+  const detailFailure: ResourceFailure | null =
+    currentLoaded && !currentLoaded.detail.ok ? currentLoaded.detail : null;
   const titleTime = detail?.fire_at_local ?? preview?.fire_at_local ?? '提醒详情';
   const subtitleTz = detail?.timezone_id ?? preview?.timezone_id ?? null;
   const currentState = detail?.state ?? preview?.state ?? null;
@@ -233,9 +239,10 @@ export function ReminderDetailDialog({
           </div>
         </div>
 
-        {/* Scrollable Panel Body */}
+        {/* Scrollable Panel Body — keep TaskContent mounted while switching to events tab
+            so in-flight cancellation POSTs, uncertainty state, and idempotency keys survive. */}
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-5 sm:px-6">
-          {!loaded && loading ? (
+          {!currentLoaded && loading ? (
             <div
               role="status"
               className="flex flex-col items-center justify-center gap-2.5 py-14 text-xs text-muted-foreground"
@@ -243,36 +250,44 @@ export function ReminderDetailDialog({
               <LoaderCircle className="along-spinner size-5 text-brand-ink" aria-hidden="true" />
               <span>正在读取提醒详情与事件记录…</span>
             </div>
-          ) : tab === 'overview' ? (
-            <div key="overview" className="along-panel-switch">
-              {detail && loaded ? (
-                <TaskContent task={detail} meResult={loaded.me} compact />
-              ) : detailFailure ? (
-                <ResourceError error={detailFailure} returnTo={returnTo}>
-                  <Button
-                    type="button"
-                    variant="glass"
-                    color="default"
-                    disabled={loading}
-                    onClick={() => setReloadNonce((n) => n + 1)}
-                  >
-                    重新读取提醒
-                  </Button>
-                </ResourceError>
-              ) : null}
-            </div>
           ) : (
-            <div key="events" className="along-panel-switch">
-              {taskId && loaded ? (
-                <TaskEvents
-                  key={`${taskId}-${reloadNonce}`}
-                  taskId={taskId}
-                  initial={loaded.events}
-                  returnTo={returnTo}
-                  embedded
-                />
+            <>
+              <div className={tab === 'overview' ? 'along-panel-switch' : 'hidden'}>
+                {detail && currentLoaded ? (
+                  <TaskContent
+                    key={detail.task_id}
+                    task={detail}
+                    meResult={currentLoaded.me}
+                    compact
+                  />
+                ) : detailFailure ? (
+                  <ResourceError error={detailFailure} returnTo={returnTo}>
+                    <Button
+                      type="button"
+                      variant="glass"
+                      color="default"
+                      disabled={loading}
+                      onClick={() => setReloadNonce((n) => n + 1)}
+                    >
+                      重新读取提醒
+                    </Button>
+                  </ResourceError>
+                ) : null}
+              </div>
+              {tab === 'events' ? (
+                <div key="events" className="along-panel-switch">
+                  {taskId && currentLoaded ? (
+                    <TaskEvents
+                      key={`${taskId}-${currentLoaded.generation}`}
+                      taskId={taskId}
+                      initial={currentLoaded.events}
+                      returnTo={returnTo}
+                      embedded
+                    />
+                  ) : null}
+                </div>
               ) : null}
-            </div>
+            </>
           )}
         </div>
       </Dialog.Content>

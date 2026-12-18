@@ -195,6 +195,7 @@ export function OversightScreen({ initial }: { initial: ApiResult<Oversight> }) 
   const model = useOversight(initial);
   const { result, request, refresh } = model;
   const paused = result.ok && result.data.pause.paused;
+  const pauseUnknown = model.failure?.kind === 'unknown';
 
   useEffect(() => {
     // Fragments are invisible to the server. Forward old hash-only reminder links
@@ -217,16 +218,16 @@ export function OversightScreen({ initial }: { initial: ApiResult<Oversight> }) 
           result.ok ? (
             <span className="inline-flex h-7 items-center gap-1.5 rounded-full border border-separator/80 bg-surface px-2.5 text-[11px] font-medium text-secondary-foreground">
               <span className="relative flex size-2" aria-hidden="true">
-                {!paused && (
+                {!paused && !pauseUnknown && (
                   <span className="absolute inline-flex size-full rounded-full bg-brand opacity-55 motion-safe:animate-ping" />
                 )}
                 <span
                   className={`relative inline-flex size-2 rounded-full ${
-                    paused ? 'bg-amber-500' : 'bg-brand'
+                    pauseUnknown ? 'bg-muted-foreground' : paused ? 'bg-amber-500' : 'bg-brand'
                   }`}
                 />
               </span>
-              {paused ? '已暂停' : '实时监控'}
+              {pauseUnknown ? '状态未确认' : paused ? '已暂停' : '实时监控'}
             </span>
           ) : (
             <RetryButton request={request} refresh={refresh} label="重新读取" />
