@@ -121,7 +121,10 @@ export async function executeAttempt(
       const start = await captureRuntimeReply<typeof session.start>(session.guardStart);
       await beforeOperation();
       if (deps.runHarness) await deps.runHarness({ start, signal: controller.signal });
-      else await executeRuntimeLoop(new RuntimeState(start), start, session.operations);
+      else
+        await executeRuntimeLoop(new RuntimeState(start), start, session.operations, {
+          directAnswerEligible: !context.browserDownloadBlock && !context.followup,
+        });
     })();
     if (context.ownership) {
       running = run;

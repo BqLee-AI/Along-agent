@@ -46,9 +46,10 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     modelSignal,
     modelController,
   } = environment;
-  // Memoize verified shared memory within this attempt so consecutive measure_context -> model
-  // calls do not repeat remote source verification; authorizeDispatch still checks local DB state.
-  let cachedRunMemory: Awaited<ReturnType<typeof readAccountMemoryForRun>> | undefined;
+  // Single-round consume-once cache bridging measure_context -> immediate model dispatch so
+  // one round does not verify remote memory sources twice, while any subsequent round after
+  // tool execution always re-runs live remote verification.
+  let measuredRunMemory: { value: Awaited<ReturnType<typeof readAccountMemoryForRun>> } | undefined;
   async function closeModel(): Promise<void> {
     modelController.abort();
     const current = attemptState.modelStream;
@@ -168,10 +169,20 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     let effective = withBotInstructions(request, context.personalBot);
     let memory: Awaited<ReturnType<typeof readAccountMemoryForRun>> = null;
     if (context.authorizationRevision && context.personalBot && !context.compactControl) {
-      if (cachedRunMemory === undefined) {
-        cachedRunMemory = await readAccountMemoryForRun(environment.pool, context);
+      if (request.type === 'measure_context') {
+        if (!measuredRunMemory) {
+          measuredRunMemory = {
+            value: await readAccountMemoryForRun(environment.pool, context),
+          };
+        }
+        memory = measuredRunMemory.value;
+      } else {
+        const consumed = measuredRunMemory;
+        measuredRunMemory = undefined;
+        memory = consumed
+          ? consumed.value
+          : await readAccountMemoryForRun(environment.pool, context);
       }
-      memory = cachedRunMemory;
     }
     if (memory) {
       permittedTools = permittedTools.filter(({ name }) => permitsMemoryContextTool(name));
@@ -221,8 +232,14 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         ],
       };
     }
+    // Models like deepseek-v4.1-flash enable long hidden reasoning chains by default;
+    // resolve once before measurement so measured and dispatched HTTP bodies match exactly.
+    const reasoningEffort = /^deepseek-v4(\.\d+)?-flash$/i.test(selected.model_id)
+      ? ('none' as const)
+      : undefined;
+    const reasoningOption = reasoningEffort ? { reasoning_effort: reasoningEffort } : {};
     let measurement = await transport.measure(
-      { ...effective, type: 'measure_context' },
+      { ...effective, type: 'measure_context', ...reasoningOption },
       permittedTools,
       context.contextPolicy,
     );
@@ -251,7 +268,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         ],
       };
       measurement = await transport.measure(
-        { ...effective, type: 'measure_context' },
+        { ...effective, type: 'measure_context', ...reasoningOption },
         permittedTools,
         context.contextPolicy,
       );
@@ -327,11 +344,6 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       // legacy Feishu Docx runs disable cross-chunk coalescing (`windowMs: 0`) to preserve
       // per-chunk revocation boundaries.
       const batchOptions = context.feishuDocx ? { windowMs: 0 } : undefined;
-      // Models like deepseek-v4.1-flash enable long hidden reasoning chains by default;
-      // disable hidden reasoning for responsive conversational turns.
-      const reasoningEffort = /^deepseek-v4(\.\d+)?-flash$/i.test(selected.model_id)
-        ? ('none' as const)
-        : undefined;
       attemptState.modelStream = {
         ref: modelRef!,
         batcher: new ModelDeltaBatcher(
@@ -340,7 +352,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
               {
                 ...effective,
                 type: 'model',
-                ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+                ...reasoningOption,
               },
               permittedTools,
               modelSignal,

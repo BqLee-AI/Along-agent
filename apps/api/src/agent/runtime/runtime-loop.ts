@@ -61,11 +61,32 @@ function recoverableFailure(state: RuntimeState, tool: string, status: string): 
   );
 }
 
+// Direct-stream auto-completion is reserved strictly for plain conversational Q&A; any
+// actionable delegation, reminder/timezone/file/download/search/memory-write request, or
+// clarification-bearing turn must go through structured finish_goal so blocked/clarification
+// states are never silently promoted to achieved.
+const actionableDelegationPattern =
+  /https?:\/\/|提醒|待办|取消|日程|时区|工作区|文件|文档|表格|下载|上传|创建|新建|写入|修改|改成|改为|保存|删除|删掉|记住|记下|忘掉|忘记|定期|每周|每天|定时|核对|复查|发送|转发|联网|搜索|检索|查一下|帮我查|\b(?:remind|reminder|cancel|timer|schedule|timezone|workspace|file|document|csv|download|upload|create|write|edit|save|delete|remember|forget|send|search|browse|lookup|follow[- ]?up)\b/iu;
+
+function isPlainDirectAnswerInput(start: Start): boolean {
+  if (start.trusted_context?.continuation) return false;
+  const input =
+    start.r3_context && 'input' in start.r3_context
+      ? start.r3_context.input
+      : (start.snapshot?.context.input ?? null);
+  if (!input || input.type !== 'user') return false;
+  const text = input.content.normalize('NFKC').trim();
+  return text.length > 0 && !actionableDelegationPattern.test(text);
+}
+
 export async function executeRuntimeLoop(
   state: RuntimeState,
   start: Start,
   ops: HarnessSessionOperations,
+  options?: { directAnswerEligible?: boolean },
 ): Promise<void> {
+  const directAnswerEligible =
+    options?.directAnswerEligible === true && isPlainDirectAnswerInput(start);
   const { budget, toolRefs, toolNames } = state;
   const context = new RuntimeContext(ops, state.context);
   const accepted = new Set<string>();
@@ -208,10 +229,11 @@ export async function executeRuntimeLoop(
     const call = tool_calls[0];
     if (!call) {
       if (!content) protocolError('model returned an empty answer');
-      // For pure conversational answers with no tool calls, continuation receipts, or
-      // active research/correction states, commit the already-streamed prose via finishGoal
-      // directly so users get live token-by-token streaming without an extra turn.
+      // For explicitly eligible pure conversational answers with no tool calls, continuation
+      // receipts, blocked flags, or active research/correction states, commit the already-streamed
+      // prose via finishGoal directly so users get live token-by-token streaming without an extra turn.
       if (
+        directAnswerEligible &&
         state.delegated &&
         !state.closingGoal &&
         !state.hardDenied &&

@@ -17,12 +17,20 @@ export const permitsMemoryContextTool = (name: string) => Object.hasOwn(localRea
 const actionOrToolKeywords =
   /[\n\r;；:"“”「」『』`/]|并且|同时|顺便|然后|提醒|待办|取消|日程|时区|查询|查找|搜索|联网|资料|文档|文件|工作区|读取|发送|新建|创建|写入|保存|修改|改成|改为|下载|上传|\b(?:and|then|remind|reminder|cancel|timer|schedule|timezone|search|browse|lookup|look up|file|document|workspace|send|save|write|edit|download|upload)\b/iu;
 
+const memoryWriteDirective =
+  /(?:请|帮我|替我|给我|麻烦|先)?(?:记住|记下|记一下|记录|忘掉|忘记|删掉|删除|清除)(?!.*(?:什么|哪些|吗|么|了吗|\?|？))|\b(?:remember\s+(?:that|my|i|this|to)\b|store\b|note down\b|forget\b|delete\b)/iu;
+
 const memoryProfileQuestion =
-  /(?:共享记忆|长期记忆|记忆|记得|记住|了解|认识).{0,24}(?:我|本人|哪些|什么|吗|重点|事项|任务|工作|安排|计划)|(?:你|你们).{0,12}(?:对我|了解我|认识我|记得我|知道我)|(?:帮我|给我).{0,12}(?:梳理|总结|规划|安排|理一下|排一下).{0,20}(?:今天|今日|本周|近期|手头|最重要|重点|优先级|事项|计划)|what do you (?:know|remember) about me|based on (?:my |shared )?memor(?:y|ies)/iu;
+  /(?:共享记忆|长期记忆|记忆|记得|了解|认识).{0,24}(?:我|本人|哪些|什么|吗|重点|事项|任务|工作|安排|计划)|(?:你|你们).{0,12}(?:对我|了解我|认识我|记得我|记住我(?:什么|哪些)|知道我)|(?:帮我|给我).{0,12}(?:梳理|总结|规划|安排|理一下|排一下).{0,20}(?:今天|今日|本周|近期|手头|最重要|重点|优先级|事项|计划)|what do you (?:know|remember) about me|based on (?:my |shared )?memor(?:y|ies)/iu;
 
 export function isAccountMemoryAdvice(text: string): boolean {
   const question = text.normalize('NFKC').trim();
-  if (question.length > 160 || actionOrToolKeywords.test(question)) return false;
+  if (
+    question.length > 160 ||
+    actionOrToolKeywords.test(question) ||
+    memoryWriteDirective.test(question)
+  )
+    return false;
   if (memoryProfileQuestion.test(question)) return true;
   // A composite, quoted, or tool-oriented request is not an advice-only route.
   // This is an availability decision, not an authority check: even a match

@@ -116,7 +116,7 @@ export function sdkCallOptions(
   return {
     prompt,
     maxOutputTokens: request.max_output_tokens,
-    ...(request.type === 'model' && request.reasoning_effort
+    ...(request.reasoning_effort
       ? { providerOptions: { 'openai-compatible': { reasoningEffort: request.reasoning_effort } } }
       : {}),
     tools: tools.map((tool) => ({
