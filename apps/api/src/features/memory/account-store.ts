@@ -241,7 +241,18 @@ export async function syncDefaultAccountMemoryGrantInTx(
   // Never overwrite an explicitly user-saved destination or explicit opt-out.
   if (current && !current.auto_managed) return;
   if (!fallback) {
-    if (!current || (!current.chat_epoch && !current.office_epoch && !current.binding)) return;
+    // Persist a revoked auto_managed row even when no row existed yet so clearing an
+    // unmaterialized default grant prevents re-selecting the same model later from
+    // recreating the deterministic fallback epoch and resurrecting old standing tasks.
+    if (!current) {
+      await client.query(
+        `INSERT INTO account_memory_settings(owner_id,chat_epoch,office_epoch,binding,binding_epoch,auto_managed)
+         VALUES($1,NULL,NULL,NULL,NULL,true) ON CONFLICT(owner_id) DO NOTHING`,
+        [ownerId],
+      );
+      return;
+    }
+    if (!current.chat_epoch && !current.office_epoch && !current.binding) return;
     // Global default was cleared: revoke the auto-inherited grant and invalidate its epochs.
     await client.query(
       `UPDATE account_memory_settings

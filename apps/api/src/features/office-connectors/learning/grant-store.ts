@@ -395,3 +395,28 @@ export async function deleteUnconfiguredGrant(pool: Pool, viewer: Viewer, purpos
     return { upstreamRevoked: removed.rowCount ? false : null };
   });
 }
+
+/**
+ * Read currently connected Feishu learning purposes for an owner (valid against either the
+ * deployment app ID or the owner's paired bot app) so automatic proactive source enablement
+ * produces identical coverage regardless of whether Feishu or the default model was set first.
+ */
+export async function readConnectedOfficePurposes(
+  client: PoolClient,
+  ownerId: string,
+): Promise<ReadonlySet<Purpose>> {
+  const deploymentAppId = process.env.FEISHU_APP_ID?.trim() || null;
+  const { rows } = await client.query<{ purpose: Purpose }>(
+    `SELECT g.purpose FROM office_learning_grants g
+     WHERE g.owner_id=$1 AND g.status='connected' AND g.refresh_expires_at>clock_timestamp()
+       AND (
+         ($2::text IS NOT NULL AND g.app_id=$2)
+         OR ($2::text IS NULL AND EXISTS (
+           SELECT 1 FROM feishu_bot_connections c
+           WHERE c.owner_id=$1 AND c.app_id=g.app_id AND c.secret_ciphertext IS NOT NULL
+         ))
+       )`,
+    [ownerId, deploymentAppId],
+  );
+  return new Set(rows.map((row) => row.purpose));
+}

@@ -251,21 +251,21 @@ export function createFeishuBotConnections(pool: Pool, register = registerApp, r
         );
         const appId = removed.rows[0]?.app_id;
         // Atomically revoke only learning grants, roots, and in-flight OAuth/device
-        // reservations belonging to this removed user-owned app. Never disturb unrelated
-        // deployment-configured grants or attempts.
+        // reservations belonging to this removed user-owned app. Never delete or invalidate
+        // another app's replacement authorization attempt (e.g. deployment app B replacing A).
         if (kind === 'connected' && appId && appId !== deploymentAppId) {
           await client.query(
             `DELETE FROM office_learning_oauth o
              USING office_learning_grants g
              WHERE o.owner_id=$1 AND g.owner_id=$1 AND o.purpose=g.purpose
-               AND (g.authorization_app_id=$2 OR g.app_id=$2)`,
+               AND g.authorization_app_id=$2`,
             [viewer.ownerId, appId],
           );
           await client.query(
             `DELETE FROM office_learning_device_attempts d
              USING office_learning_grants g
              WHERE d.owner_id=$1 AND g.owner_id=$1 AND d.purpose=g.purpose
-               AND (g.authorization_app_id=$2 OR g.app_id=$2)`,
+               AND g.authorization_app_id=$2`,
             [viewer.ownerId, appId],
           );
           await client.query(
@@ -282,16 +282,39 @@ export function createFeishuBotConnections(pool: Pool, register = registerApp, r
              WHERE owner_id=$1 AND authorization_app_id=$2 AND app_id IS DISTINCT FROM $2`,
             [viewer.ownerId, appId],
           );
-          await client.query(
+          // Disconnect committed grants belonging to the removed app while preserving any
+          // replacement reservation belonging to a different app (syncing its pending attempt
+          // grant_revision so the replacement flow can still complete cleanly).
+          const disconnected = await client.query<{
+            purpose: string;
+            revision: string;
+            authorization_app_id: string | null;
+          }>(
             `UPDATE office_learning_grants
              SET status='disconnected', revision=gen_random_uuid(),
-                 authorization_revision=gen_random_uuid(), authorization_app_id=NULL,
+                 authorization_revision=CASE WHEN authorization_app_id=$2 THEN gen_random_uuid() ELSE authorization_revision END,
+                 authorization_app_id=CASE WHEN authorization_app_id=$2 THEN NULL ELSE authorization_app_id END,
                  source_stamp=gen_random_uuid(), app_id=NULL, open_id=NULL,
                  display_name=NULL, scopes='{}', access_ciphertext=NULL, refresh_ciphertext=NULL,
                  access_expires_at=NULL, refresh_expires_at=NULL
-             WHERE owner_id=$1 AND app_id=$2`,
+             WHERE owner_id=$1 AND app_id=$2
+             RETURNING purpose, revision, authorization_app_id`,
             [viewer.ownerId, appId],
           );
+          for (const updated of disconnected.rows) {
+            if (updated.authorization_app_id && updated.authorization_app_id !== appId) {
+              await client.query(
+                `UPDATE office_learning_oauth SET grant_revision=$3
+                 WHERE owner_id=$1 AND purpose=$2`,
+                [viewer.ownerId, updated.purpose, updated.revision],
+              );
+              await client.query(
+                `UPDATE office_learning_device_attempts SET grant_revision=$3
+                 WHERE owner_id=$1 AND purpose=$2`,
+                [viewer.ownerId, updated.purpose, updated.revision],
+              );
+            }
+          }
         }
         return removed;
       });

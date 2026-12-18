@@ -239,13 +239,29 @@ let liveFeishuQueue: Promise<void> = Promise.resolve();
 let nextLiveFeishuSlot = 0;
 
 async function waitLiveFeishuSlot(signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
   let release!: () => void;
   const prev = liveFeishuQueue;
   liveFeishuQueue = new Promise<void>((resolve) => {
     release = resolve;
   });
+  let acquired = false;
   try {
-    await prev;
+    // Allow queued callers to abort immediately while chaining release after `prev`
+    // so downstream callers still observe strict FIFO pacing order.
+    await new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      const onAbort = () => reject(signal?.reason);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      void prev.then(() => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      });
+    });
+    acquired = true;
     signal?.throwIfAborted();
     const waitMs = nextLiveFeishuSlot - Date.now();
     if (waitMs > 0) {
@@ -267,7 +283,8 @@ async function waitLiveFeishuSlot(signal?: AbortSignal): Promise<void> {
     }
     nextLiveFeishuSlot = Date.now() + LIVE_FEISHU_MIN_INTERVAL_MS;
   } finally {
-    release();
+    if (acquired) release();
+    else void prev.finally(() => release());
   }
 }
 

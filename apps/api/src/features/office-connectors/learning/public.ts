@@ -10,7 +10,12 @@ import {
   type Purpose,
   type Transport,
 } from './feishu.js';
-import { grantStore, deleteUnconfiguredGrant, type Viewer } from './grant-store.js';
+import {
+  grantStore,
+  deleteUnconfiguredGrant,
+  readConnectedOfficePurposes,
+  type Viewer,
+} from './grant-store.js';
 import { oauth, type OAuthResult } from './oauth.js';
 import { roots, type LearningRootAccess } from './roots.js';
 import { sources } from './sources.js';
@@ -19,6 +24,7 @@ import { standingReads, type StandingOfficeAccess } from './standing-read.js';
 import { evidence, type LearningEvidenceAccess } from './verify.js';
 
 export { eligibleLocalOfficeEvidence, verifyLocalOfficeEvidence } from './verify.js';
+export { readConnectedOfficePurposes };
 export type { EvidenceEligibility, EvidenceRef, OfficeEvidence, OfficeKind } from './sources.js';
 export type { OfficeLearningStatus, RootPage } from './roots.js';
 export type OfficeLearningConfig = FeishuConfig;

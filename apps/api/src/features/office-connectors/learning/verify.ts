@@ -277,10 +277,11 @@ export function evidence(
     const scoped = effectiveRemote.withGuard(check, signal);
     try {
       await check();
-      // Cache only the remote Feishu HTTP round-trips (inside bindings.use) so local DB
-      // grant/root/access_valid/viewer checks still execute on every call, including readOnly.
+      // Scope the 30s remote verification cache strictly to unguarded read-only views
+      // (e.g. Oversight activity/detail timelines); live inference, memory learning,
+      // proactive publication/delivery, and standing-task execution always re-verify live.
       const cacheKey =
-        enableLiveCache && config && purpose !== 'standing'
+        enableLiveCache && readOnly && !beforeRequest && config && purpose !== 'standing'
           ? liveVerifyKey(ownerId, config.appId, row)
           : null;
       let cacheHit = false;

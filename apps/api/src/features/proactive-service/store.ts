@@ -12,7 +12,7 @@ import {
   verifySharedMemory,
 } from '../memory/public.js';
 import { lockOwner, type AccountInferenceBinding } from '../model-providers/public.js';
-import type { OfficeLearning } from '../office-connectors/public.js';
+import { readConnectedOfficePurposes, type OfficeLearning } from '../office-connectors/public.js';
 import { lockActiveWechatBinding, readActiveWechatBindingId } from '../news-briefings/public.js';
 import { utcSecondIso, type TimeContext } from '../time/public.js';
 import {
@@ -120,19 +120,24 @@ export async function syncDefaultProactiveServiceInTx(
     );
     return;
   }
+  // Reconcile against already-connected Feishu sources so setup order (Feishu-first vs
+  // default-model-first) produces identical auto-managed proactive source coverage.
+  const connectedPurposes = await readConnectedOfficePurposes(client, ownerId);
+  const enableDocument = Boolean(options?.enableDocument) || connectedPurposes.has('documents');
+  const enableCalendar = Boolean(options?.enableCalendar) || connectedPurposes.has('calendar');
   if (!previous) {
     await client.query(
       `INSERT INTO proactive_service_settings(owner_id,enabled,policy,binding,wechat_binding_id,auto_managed)
        VALUES($1,true,$2,$3,NULL,true) ON CONFLICT(owner_id) DO NOTHING`,
-      [ownerId, defaultEnabledPolicy(options), binding],
+      [ownerId, defaultEnabledPolicy({ enableDocument, enableCalendar }), binding],
     );
     return;
   }
   const nextPolicy: Policy = {
     ...previous.policy,
     enabled: true,
-    document: previous.policy.document || Boolean(options?.enableDocument),
-    calendar: previous.policy.calendar || Boolean(options?.enableCalendar),
+    document: previous.policy.document || enableDocument,
+    calendar: previous.policy.calendar || enableCalendar,
   };
   const policyChanged =
     !previous.enabled ||

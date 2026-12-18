@@ -23,6 +23,7 @@ export {
 export {
   createOfficeLearning,
   eligibleLocalOfficeEvidence,
+  readConnectedOfficePurposes,
   verifyLocalOfficeEvidence,
 } from './learning/public.js';
 export type {

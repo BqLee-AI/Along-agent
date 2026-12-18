@@ -101,7 +101,7 @@ export function deviceAuth(
   return {
     async startDevice(viewer: Viewer, purpose: Purpose): Promise<DeviceStart> {
       const attemptId = randomUUID();
-      const { revision, started_at } = await withTransaction(pool, async (client) => {
+      const { started_at } = await withTransaction(pool, async (client) => {
         if (requireOwnerBotApp) {
           if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId)))
             throw forbidden();
@@ -142,7 +142,14 @@ export function deviceAuth(
       return withTransaction(pool, async (client) => {
         if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId))) throw forbidden();
         const grant = await readGrant(client, viewer.ownerId, purpose);
-        if (grant?.revision !== revision || grant.authorization_revision !== attemptId)
+        // Fence on the exact authorization reservation owned by this app; if another app's
+        // prior committed grant was disconnected in the meantime, grant.revision rotated while
+        // this app's authorization_revision & authorization_app_id remain valid.
+        if (
+          !grant ||
+          grant.authorization_revision !== attemptId ||
+          grant.authorization_app_id !== config.appId
+        )
           throw new LocalAccessChanged();
         const {
           rows: [attempt],
@@ -160,7 +167,7 @@ export function deviceAuth(
             purpose,
             attemptId,
             viewer.sessionId,
-            revision,
+            grant.revision,
             ciphertext,
             started_at,
             intervalSeconds,
