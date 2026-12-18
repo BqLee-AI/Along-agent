@@ -229,9 +229,14 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         ],
       };
     }
-    // Models like deepseek-v4.1-flash enable long hidden reasoning chains by default;
-    // resolve once before measurement so measured and dispatched HTTP bodies match exactly.
-    const reasoningEffort = /^deepseek-v4(\.\d+)?-flash$/i.test(selected.model_id)
+    // Only send optional reasoning_effort: 'none' for explicitly opted-in model IDs
+    // (ALONG_REASONING_EFFORT_NONE_MODELS=model-a,model-b) so providers that reject
+    // unknown optional fields are never broken, while measurement and dispatch stay identical.
+    const optedInNoneModels = (process.env.ALONG_REASONING_EFFORT_NONE_MODELS ?? '')
+      .split(',')
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean);
+    const reasoningEffort = optedInNoneModels.includes(selected.model_id.trim().toLowerCase())
       ? ('none' as const)
       : undefined;
     const reasoningOption = reasoningEffort ? { reasoning_effort: reasoningEffort } : {};

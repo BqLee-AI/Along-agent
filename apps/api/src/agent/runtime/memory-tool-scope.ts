@@ -15,16 +15,19 @@ export const permitsMemoryContextTool = (name: string) => Object.hasOwn(localRea
 // A topic match (including a match from the Bot's role) ranks recall candidates;
 // it is not evidence that the turn can be answered without business tools.
 const actionOrToolKeywords =
-  /[\n\r;；:"“”「」『』`/]|并且|同时|顺便|然后|提醒|待办|取消|日程|时区|查询|查找|搜索|联网|资料|文档|文件|工作区|读取|发送|新建|创建|写入|保存|修改|改成|改为|下载|上传|\b(?:and|then|remind|reminder|cancel|timer|schedule|timezone|search|browse|lookup|look up|file|document|workspace|send|save|write|edit|download|upload)\b/iu;
+  /[\n\r;；:"“”「」『』`/]|并且|同时|顺便|然后|提醒|待办|取消|日程|时区|查询|查找|搜索|联网|资料|文档|文件|工作区|读取|发送|新建|创建|写入|写到|存到|放到|保存|修改|改成|改为|下载|上传|\b(?:and|then|remind|reminder|cancel|timer|schedule|timezone|search|browse|lookup|look up|file|document|workspace|send|save|write|edit|download|upload)\b/iu;
 
 const memoryWriteDirective =
-  /^(?:(?:(?:请|帮我|替我|给我|麻烦|先|你){1,3})?(?:记住|记下|记一下|记录|忘掉|忘记|删掉|删除|清除)(?!.*(?:什么|哪些|吗|了吗|\?|？)$)|(?:please\s+)?(?:remember\s+(?:that|my|i|this|to)\b|store\b|note down\b|forget\b|delete\b))/iu;
+  /^(?:(?:请|帮我|替我|给我|麻烦|先|你)*(?:记住|记下|记一下|记录|忘掉|忘记|删掉|删除|清除)(?!.*(?:什么|哪些|吗|了吗|\?|？)$)|(?:please\s+)?(?:remember\s+(?:that|my|i|this|to)\b|store\b|note down\b|forget\b|delete\b))/iu;
 
 const explicitImperativeMemoryWrite =
-  /^(?:请|帮我|替我|给我|麻烦|先)(?:请|帮我|替我|给我|麻烦|先|你){0,2}(?:记住|记下|记一下|记录|忘掉|忘记|删掉|删除|清除)/u;
+  /^(?:请|帮我|替我|给我|麻烦|先|你)*(?:请|帮我|替我|给我|麻烦|先)(?:请|帮我|替我|给我|麻烦|先|你)*(?:记住|记下|记一下|记录|忘掉|忘记|删掉|删除|清除)/u;
 
+// Anchor profile/priority matching to the entire request (allowing at most one leading
+// memory-context clause) so compound prompts like "把周报写到 weekly.md，你对我有哪些认识？"
+// can never match the read-only advice shortcut.
 const memoryProfileQuestion =
-  /(?:共享记忆|长期记忆|记忆|记得|了解|认识).{0,24}(?:我|本人|哪些|什么|吗|重点|事项|任务|工作|安排|计划)|(?:你|你们).{0,12}(?:对我|了解我|认识我|记得我|记住我(?:什么|哪些)|知道我)|(?:帮我|给我).{0,12}(?:梳理|总结|规划|安排|理一下|排一下).{0,20}(?:今天|今日|本周|近期|手头|最重要|重点|优先级|事项|计划)|what do you (?:know|remember) about me|based on (?:my |shared )?memor(?:y|ies)/iu;
+  /^(?:(?:(?:根据|结合|基于)(?:我的|个人|账号)?(?:共享|长期)?记忆[,，]\s*)?(?:(?:请)?(?:你|你们)?(?:对我|了解我|认识我|记得我|记住我(?:什么|哪些)|知道我).{0,24}|(?:请)?(?:帮我|给我)?(?:梳理|总结|规划|安排|理一下|排一下)(?:一下)?(?:今天|今日|本周|近期|手头).{0,24}(?:最重要|重点|优先级|事项|计划|三件事).{0,8})|(?:based on (?:my )?(?:shared )?memor(?:y|ies),?\s*)?what do you (?:know|remember) about me)[?？。.!！]?$/iu;
 
 export function hasMemoryWriteDirective(question: string): boolean {
   // Evaluate write/forget imperatives per clause independently of interrogative words in the

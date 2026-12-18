@@ -19,8 +19,13 @@ function fakeStart(
 describe('isAccountMemoryAdvice', () => {
   test('routes personal profile and daily priority questions to account memory advice', () => {
     expect(isAccountMemoryAdvice('你对我有哪些认识')).toBe(true);
+    expect(isAccountMemoryAdvice('根据共享记忆，你对我有哪些认识？')).toBe(true);
     expect(isAccountMemoryAdvice('帮我梳理今天最重要的三件事')).toBe(true);
+    expect(isAccountMemoryAdvice('结合我的共享记忆，帮我梳理一下今天最重要的三件事')).toBe(true);
     expect(isAccountMemoryAdvice('What do you remember about me?')).toBe(true);
+    expect(isAccountMemoryAdvice('Based on my shared memory, what do you know about me?')).toBe(
+      true,
+    );
   });
 
   test('does not hijack explicit memory-save, forget, or mixed directives', () => {
@@ -28,7 +33,9 @@ describe('isAccountMemoryAdvice', () => {
     expect(isAccountMemoryAdvice('请记住我喜欢简洁的回答，你对我还有哪些认识？')).toBe(false);
     expect(isAccountMemoryAdvice('请记住我不怎么吃辣，你对我还有哪些认识？')).toBe(false);
     expect(isAccountMemoryAdvice('请帮我记住我不怎么吃辣，你对我还有哪些认识？')).toBe(false);
+    expect(isAccountMemoryAdvice('麻烦你先帮我记住我不怎么吃辣，你对我还有哪些认识？')).toBe(false);
     expect(isAccountMemoryAdvice('麻烦你帮我记一下我喜欢简洁的回答')).toBe(false);
+    expect(isAccountMemoryAdvice('帮我把周报写到 weekly.md，你对我有哪些认识？')).toBe(false);
     expect(isAccountMemoryAdvice('请记一下我喜欢简洁的回答')).toBe(false);
     expect(isAccountMemoryAdvice('帮我记住我的时区偏好')).toBe(false);
     expect(isAccountMemoryAdvice('Remember I prefer concise answers')).toBe(false);
@@ -37,16 +44,21 @@ describe('isAccountMemoryAdvice', () => {
 });
 
 describe('isDirectAnswerEligible', () => {
-  test('allows read-only runs and vetted memory advice turns, but rejects runs with side-effect tools on arbitrary prompts', () => {
+  test('allows strictly read-only runs and rejects any run with side-effect tools', () => {
     const withWriteTools = [{ name: 'finish_goal' }, { name: 'write_workspace_file' }];
     expect(isDirectAnswerEligible(fakeStart('解释一下 Raft 共识算法'))).toBe(true);
+    expect(isDirectAnswerEligible(fakeStart('你对我有哪些认识'))).toBe(true);
     expect(isDirectAnswerEligible(fakeStart('帮我把周报写到 weekly.md', withWriteTools))).toBe(
       false,
     );
     expect(
+      isDirectAnswerEligible(
+        fakeStart('帮我把周报写到 weekly.md，你对我有哪些认识？', withWriteTools),
+      ),
+    ).toBe(false);
+    expect(
       isDirectAnswerEligible(fakeStart('What do you remember about me?', withWriteTools)),
-    ).toBe(true);
-    expect(isDirectAnswerEligible(fakeStart('你对我有哪些认识', withWriteTools))).toBe(true);
+    ).toBe(false);
   });
 
   test('rejects reminder directives, blocked downloads, followups, and explicit saves', () => {
@@ -61,6 +73,9 @@ describe('isDirectAnswerEligible', () => {
     expect(isDirectAnswerEligible(fakeStart('请帮我记住我不怎么吃辣，你对我还有哪些认识？'))).toBe(
       false,
     );
+    expect(
+      isDirectAnswerEligible(fakeStart('麻烦你先帮我记住我不怎么吃辣，你对我还有哪些认识？')),
+    ).toBe(false);
     expect(isDirectAnswerEligible(fakeStart('你好'), { browserDownloadBlock: true })).toBe(false);
     expect(isDirectAnswerEligible(fakeStart('你好'), { followup: true })).toBe(false);
   });
