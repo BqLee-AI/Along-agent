@@ -564,7 +564,19 @@ function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm })
           </form>
         </div>
       ) : (
-        <div key="models" className="along-panel-switch">
+        <div key="models" className="along-panel-switch space-y-4">
+          {vm.notice ? (
+            <div aria-live="polite">
+              {vm.notice.kind === 'failed' ? (
+                <ErrorNotice message={`没有完成：${vm.notice.message}`} />
+              ) : (
+                <p className="along-feedback inline-flex items-center gap-1.5 text-xs font-medium text-brand-ink">
+                  <CheckCircle2 className="size-4" aria-hidden="true" />
+                  {vm.notice.message}
+                </p>
+              )}
+            </div>
+          ) : null}
           <ModelListSection key={provider.id} provider={provider} vm={vm} />
         </div>
       )}

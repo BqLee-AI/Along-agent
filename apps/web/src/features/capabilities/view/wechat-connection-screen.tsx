@@ -250,6 +250,10 @@ export function WechatConnectionScreen() {
         setPairStatus(result.status);
         if (result.status === 'activation_required') {
           goToStep('activate');
+        } else if (result.status === 'expired') {
+          setPairing(null);
+          setPin('');
+          goToStep('scan');
         }
       }
     },
@@ -736,7 +740,9 @@ export function WechatConnectionScreen() {
                         </button>
 
                         <div className="space-y-1 text-center">
-                          <h3 className="type-title-sm text-foreground">微信扫码确认绑定</h3>
+                          <Dialog.Title className="type-title-sm text-foreground">
+                            微信扫码确认绑定
+                          </Dialog.Title>
                           <p role="status" className="type-body-sm text-muted-foreground">
                             {busy
                               ? pairing
@@ -839,7 +845,9 @@ export function WechatConnectionScreen() {
                           <MessageSquareText className="size-6" />
                         </span>
                         <div className="space-y-1">
-                          <h3 className="type-title-sm text-foreground">最后一步：发送「绑定」</h3>
+                          <Dialog.Title className="type-title-sm text-foreground">
+                            最后一步：发送「绑定」
+                          </Dialog.Title>
                           <p role="status" className="type-body-sm text-muted-foreground">
                             请在刚连接的微信助手会话里发送一次「绑定」，系统会自动确认完成。
                           </p>

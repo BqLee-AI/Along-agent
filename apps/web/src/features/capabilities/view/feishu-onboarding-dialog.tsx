@@ -96,11 +96,15 @@ function UnifiedFeishuFlow({
   const [botError, setBotError] = useState('');
   const [botBusy, setBotBusy] = useState(false);
   const [botRevision, setBotRevision] = useState(0);
-  const autoBotScanRef = useRef(false);
-  const autoDocScanRef = useRef(false);
+  const [confirmUpgrade, setConfirmUpgrade] = useState(false);
   const refreshedAfterBotRef = useRef(false);
+  const onBotConnectedRef = useRef(onBotConnected);
+  onBotConnectedRef.current = onBotConnected;
+  const officeRefreshRef = useRef(officeVm.refresh);
+  officeRefreshRef.current = officeVm.refresh;
 
-  // Poll Feishu bot pairing status while dialog is open.
+  // Poll Feishu bot pairing status while dialog is open; stop immediately once connected
+  // and keep callbacks in refs so parent rerenders never trigger an unbounded request loop.
   useEffect(() => {
     if (botBusy) return;
     const abort = new AbortController();
@@ -111,11 +115,12 @@ function UnifiedFeishuFlow({
         if (abort.signal.aborted) return;
         setBot(data);
         if (data.state === 'connected') {
-          onBotConnected?.(data);
+          onBotConnectedRef.current?.(data);
           if (!refreshedAfterBotRef.current) {
             refreshedAfterBotRef.current = true;
-            officeVm.refresh();
+            officeRefreshRef.current();
           }
+          return;
         }
         if (data.state === 'preparing' || data.state === 'waiting') next = setTimeout(load, 2_000);
       } catch {
@@ -130,8 +135,7 @@ function UnifiedFeishuFlow({
       abort.abort();
       clearTimeout(next);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [botBusy, botRevision, onBotConnected]);
+  }, [botBusy, botRevision]);
 
   async function actBot(action: FeishuBotAction) {
     setBotBusy(true);
@@ -156,6 +160,7 @@ function UnifiedFeishuFlow({
   async function upgradeLegacyBot() {
     setBotBusy(true);
     setBotError('');
+    setConfirmUpgrade(false);
     try {
       await changeFeishuBotConnection('disconnect');
       refreshedAfterBotRef.current = false;
@@ -167,6 +172,7 @@ function UnifiedFeishuFlow({
           ? cause.message
           : '重新扫码失败，请重试。',
       );
+      setBotRevision((n) => n + 1);
     } finally {
       setBotBusy(false);
     }
@@ -181,6 +187,13 @@ function UnifiedFeishuFlow({
   const scanningCount = docRoots.filter(
     (root) => root.status === 'pending' || root.status === 'scanning',
   ).length;
+  const syncedCount = docRoots.filter((root) => root.status === 'ready').length;
+  const partialOrFailedCount = docRoots.filter(
+    (root) =>
+      root.status === 'partial' ||
+      root.status === 'permission_denied' ||
+      root.status === 'temporary_failure',
+  ).length;
   const readDocCount = docRoots.reduce(
     (total, root) =>
       total +
@@ -190,36 +203,8 @@ function UnifiedFeishuFlow({
     0,
   );
 
-  // Stage 1 auto-start: when personal learning isn't ready yet and bot isn't paired,
-  // immediately generate the Feishu pairing QR code on dialog open.
-  useEffect(() => {
-    if (
-      !autoBotScanRef.current &&
-      officeStatus &&
-      !officeStatus.configured &&
-      bot?.state === 'idle' &&
-      !botBusy
-    ) {
-      autoBotScanRef.current = true;
-      void actBot('scan');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [officeStatus, bot?.state, botBusy]);
-
-  // Stage 2 auto-start: once the Feishu app is paired (or configured), automatically
-  // generate the personal document authorization QR code so the user only scans and confirms.
-  useEffect(() => {
-    if (
-      !autoDocScanRef.current &&
-      officeConfigured &&
-      !documentsConnected &&
-      !officeVm.device &&
-      !officeVm.busy
-    ) {
-      autoDocScanRef.current = true;
-      officeVm.startDevice('documents');
-    }
-  }, [officeConfigured, documentsConnected, officeVm]);
+  // Never auto-start mutating bot scans or device-auth attempts on dialog open/deep-link:
+  // starting a new attempt invalidates any concurrent authorization in another tab.
 
   const currentStep: 1 | 2 | 3 = documentsConnected ? 3 : officeConfigured ? 2 : 1;
   const docDevice = officeVm.device?.purpose === 'documents' ? officeVm.device : undefined;
@@ -379,18 +364,47 @@ function UnifiedFeishuFlow({
             <div className="space-y-3 rounded-2xl border border-separator bg-muted/25 p-4">
               <p className="text-xs leading-5 text-secondary-foreground">
                 你之前已连接飞书「{bot.name}
-                」，但尚未保存云盘与知识库读取凭据。重新扫一次码升级连接后，即可自动同步资料并生成记忆。
+                」，但尚未保存云盘与知识库读取凭据。升级需要断开当前机器人连接并重新扫码创建绑定。
               </p>
-              <Button
-                type="button"
-                variant="solid"
-                className={brandCta}
-                disabled={botBusy}
-                onClick={() => void upgradeLegacyBot()}
-              >
-                <RefreshCw className="size-4" aria-hidden="true" />
-                重新扫码启用自动记忆
-              </Button>
+              {confirmUpgrade ? (
+                <div className="space-y-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3">
+                  <p className="text-xs leading-5 text-foreground">
+                    确认立即断开现有飞书连接并重新生成扫码二维码？若中途放弃扫码，需重新完成连接。
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="solid"
+                      color="danger"
+                      size="sm"
+                      disabled={botBusy}
+                      onClick={() => void upgradeLegacyBot()}
+                    >
+                      确认断开并重新扫码
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="glass"
+                      size="sm"
+                      disabled={botBusy}
+                      onClick={() => setConfirmUpgrade(false)}
+                    >
+                      取消
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <Button
+                  type="button"
+                  variant="solid"
+                  className={brandCta}
+                  disabled={botBusy}
+                  onClick={() => setConfirmUpgrade(true)}
+                >
+                  <RefreshCw className="size-4" aria-hidden="true" />
+                  重新扫码启用自动记忆
+                </Button>
+              )}
             </div>
           )}
 
@@ -500,10 +514,12 @@ function UnifiedFeishuFlow({
                 </p>
                 <p className="text-xs leading-5 text-secondary-foreground">
                   {scanningCount > 0
-                    ? `已自动发现 ${docRoots.length} 个资料空间，正在后台扫描并提炼关于你的记忆…`
-                    : docRoots.length > 0
-                      ? `已同步 ${docRoots.length} 个资料空间${readDocCount > 0 ? `（覆盖 ${readDocCount} 篇文档）` : ''}，记忆会持续自动更新。`
-                      : '已建立连接，随时可在飞书管理页查看或调整同步范围。'}
+                    ? `已发现 ${docRoots.length} 个资料空间，正在后台扫描并提炼记忆…`
+                    : syncedCount > 0 && partialOrFailedCount === 0
+                      ? `已完成同步 ${syncedCount} 个资料空间${readDocCount > 0 ? `（覆盖 ${readDocCount} 篇文档）` : ''}，记忆会持续自动更新。`
+                      : partialOrFailedCount > 0
+                        ? `已发现 ${docRoots.length} 个资料空间：${syncedCount} 个已完成，${partialOrFailedCount} 个部分完成或暂时受限，可在飞书管理页查看详情。`
+                        : '已建立连接，随时可在飞书管理页查看或调整同步范围。'}
                 </p>
               </div>
             </div>

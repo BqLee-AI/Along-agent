@@ -278,10 +278,12 @@ function WorkspacePanelContent({ workspaces }: { workspaces: readonly WorkspaceS
 function SignOutPanelContent({
   displayName,
   csrfToken,
+  onBusyChange,
   onCancel,
 }: {
   displayName: string;
   csrfToken: string;
+  onBusyChange: (busy: boolean) => void;
   onCancel: () => void;
 }) {
   const state = useAccountOperation({
@@ -289,6 +291,10 @@ function SignOutPanelContent({
     csrfToken,
     returnTo: '/',
   });
+  useEffect(() => {
+    onBusyChange(state.busy);
+    return () => onBusyChange(false);
+  }, [onBusyChange, state.busy]);
   const disabled = state.busy || state.blocked || state.rereadRequired;
 
   return (
@@ -468,11 +474,20 @@ export function AccountOverview({
   // Open deep-linked sections after mount so the outer SettingsPanel dialog registers first.
   const [activeSection, setActiveSection] = useState<AccountPanelSection | null>(null);
 
+  const [signOutBusy, setSignOutBusy] = useState(false);
+
+  // Reset open panels whenever the authenticated identity changes so security forms
+  // can never carry a previous user's state into a new session.
+  useEffect(() => {
+    setActiveSection(null);
+    setSignOutBusy(false);
+  }, [actor.user.id]);
+
   // Sync if user navigates via an in-app deep link like /account?section=workspace.
   useEffect(() => {
     const resolved = resolveInitialSection(initialSection, signed, isAdmin);
     if (resolved) setActiveSection(resolved);
-  }, [initialSection, signed, isAdmin]);
+  }, [initialSection, signed, isAdmin, actor.user.id]);
 
   function openSection(section: AccountPanelSection) {
     setActiveSection(section);
@@ -735,7 +750,10 @@ export function AccountOverview({
       <Dialog
         open={activeSection !== null}
         onOpenChange={(open) => {
-          if (!open) closeSection();
+          if (!open) {
+            if (activeSection === 'sign-out' && signOutBusy) return;
+            closeSection();
+          }
         }}
       >
         <Dialog.Content
@@ -774,8 +792,9 @@ export function AccountOverview({
                   render={
                     <button
                       type="button"
+                      disabled={activeSection === 'sign-out' && signOutBusy}
                       aria-label={`关闭${activeMeta.title}`}
-                      className="along-control inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                      className="along-control inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40"
                     />
                   }
                 >
@@ -829,7 +848,7 @@ export function AccountOverview({
                   activeSection === 'admin' ||
                   activeSection === 'deletion') ? (
                   <AccountDashboard
-                    key={activeSection}
+                    key={`${actor.user.id}:${activeSection}`}
                     account={account}
                     csrfToken={csrfToken}
                     section={activeSection}
@@ -839,8 +858,10 @@ export function AccountOverview({
 
                 {activeSection === 'sign-out' && canSignOut && csrfToken ? (
                   <SignOutPanelContent
+                    key={actor.user.id}
                     displayName={name}
                     csrfToken={csrfToken}
+                    onBusyChange={setSignOutBusy}
                     onCancel={closeSection}
                   />
                 ) : null}

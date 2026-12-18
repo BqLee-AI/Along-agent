@@ -173,9 +173,13 @@ export function TencentDocsOnboardingDialog({
       setStep('intro');
       setStepDirection(1);
       setShowToken(false);
-    } else if (tokenInput.current) {
-      tokenInput.current.value = '';
+    } else {
+      if (tokenInput.current) tokenInput.current.value = '';
+      // Clear cached in-memory personal token and listed spaces when the dialog closes so
+      // reopening always requires a fresh token rather than resuming a prior credential.
+      vm.editToken();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   useEffect(() => {
@@ -353,7 +357,9 @@ export function TencentDocsOnboardingDialog({
                   </button>
 
                   <div className="space-y-1">
-                    <h3 className="type-title-sm text-foreground">输入腾讯文档个人令牌</h3>
+                    <Dialog.Title className="type-title-sm text-foreground">
+                      输入腾讯文档个人令牌
+                    </Dialog.Title>
                     <p className="type-body-sm text-muted-foreground" id={`${id}-token-help`}>
                       验证通过后将列出你有权访问的文档空间供挑选。
                       <a
@@ -449,7 +455,9 @@ export function TencentDocsOnboardingDialog({
                   </button>
 
                   <div className="space-y-1">
-                    <h3 className="type-title-sm text-foreground">选择要绑定的腾讯文档空间</h3>
+                    <Dialog.Title className="type-title-sm text-foreground">
+                      选择要绑定的腾讯文档空间
+                    </Dialog.Title>
                     <p className="type-body-sm text-muted-foreground">
                       每次绑定限定单个空间，避免越界读取其他文档。
                     </p>

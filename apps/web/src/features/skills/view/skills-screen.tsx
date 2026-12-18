@@ -107,13 +107,16 @@ export default function SkillsScreen() {
   const addingRef = useRef(false);
   const pendingKeys = useRef(new Map<string, string>());
 
+  const [noticeFocused, setNoticeFocused] = useState(false);
+
   function showNotice(text: string, jumpToMine = false) {
     setNoticeFading(false);
+    setNoticeFocused(false);
     setNotice({ id: ++noticeSeq.current, text, jumpToMine });
   }
 
   useEffect(() => {
-    if (!notice) return;
+    if (!notice || noticeFocused) return;
     setNoticeFading(false);
     const fadeTimer = window.setTimeout(() => setNoticeFading(true), 3200);
     const clearTimer = window.setTimeout(() => {
@@ -124,7 +127,7 @@ export default function SkillsScreen() {
       window.clearTimeout(fadeTimer);
       window.clearTimeout(clearTimer);
     };
-  }, [notice]);
+  }, [notice, noticeFocused]);
 
   const activeNames = useMemo(
     () => new Set(skills.state.items.filter((item) => !item.disabled_at).map((item) => item.name)),
@@ -357,6 +360,12 @@ export default function SkillsScreen() {
         <div
           key={notice.id}
           role="status"
+          onFocusCapture={() => setNoticeFocused(true)}
+          onBlurCapture={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              setNoticeFocused(false);
+            }
+          }}
           className={`along-toast-enter flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-brand/20 bg-(--along-selection)/65 px-3.5 py-2 text-xs font-medium text-brand-ink transition-all duration-300 ease-out ${
             noticeFading
               ? 'pointer-events-none -translate-y-1.5 scale-[0.985] opacity-0'

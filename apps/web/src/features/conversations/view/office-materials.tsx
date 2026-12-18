@@ -112,6 +112,8 @@ function FileDropCard({
           className="sr-only"
           onChange={(event) => {
             onChange(event.currentTarget.files?.[0] ?? null);
+            // Reset native input immediately so re-selecting the same file after Reset still fires change.
+            event.currentTarget.value = '';
           }}
         />
         {file ? (
