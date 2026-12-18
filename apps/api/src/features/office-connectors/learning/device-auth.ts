@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
+import QRCode from 'qrcode';
 import { withTransaction } from '../../../db/transaction.js';
 import { forbidden } from '../../../platform/errors.js';
 import { lockViewerAccess } from '../../identity/public.js';
@@ -24,6 +25,7 @@ import { authorizationFailure, type oauth, type OAuthResult } from './oauth.js';
 export type DeviceStart = {
   attemptId: string;
   verificationUrl: string;
+  qrDataUrl: string;
   userCode: string;
   expiresAt: string;
   remainingMs: number;
@@ -49,6 +51,7 @@ export function deviceAuth(
   config: FeishuConfig,
   feishu: FeishuClient,
   admissionFlow: ReturnType<typeof oauth>,
+  onConnected?: (ownerId: string, purpose: Purpose) => Promise<void>,
 ) {
   const { admit, loadAdmission } = admissionFlow;
   async function claimDevice(viewer: Viewer, attemptId: string) {
@@ -111,6 +114,7 @@ export function deviceAuth(
       });
       const { deviceCode, userCode, verificationUrl, expiresIn, intervalSeconds } =
         await feishu.startDevice(purpose);
+      const qrDataUrl = await QRCode.toDataURL(verificationUrl, { width: 224, margin: 1 });
       const ciphertext = encryptCredential(
         config.key,
         viewer.ownerId,
@@ -149,6 +153,7 @@ export function deviceAuth(
         return {
           attemptId,
           verificationUrl,
+          qrDataUrl,
           userCode,
           expiresAt: attempt.expires_at.toISOString(),
           remainingMs: attempt.remaining_ms,
@@ -192,12 +197,12 @@ export function deviceAuth(
         // including when live identity or calendar lookup failed.
         status = authorizationFailure(error);
       }
-      return withTransaction(pool, async (client) => {
+      const outcome = await withTransaction(pool, async (client) => {
         if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId)))
-          return { status: 'expired' };
+          return { status: 'expired' as const };
         if (admission) await lockIdentity(client, viewer.ownerId);
         const grant = await readGrant(client, viewer.ownerId, purpose);
-        if (grant?.revision !== attempt.grant_revision) return { status: 'expired' };
+        if (grant?.revision !== attempt.grant_revision) return { status: 'expired' as const };
         const key = [viewer.ownerId, viewer.sessionId, attemptId, lease];
         if (retry !== undefined) {
           const { rowCount } = await client.query(
@@ -207,7 +212,9 @@ export function deviceAuth(
                AND next_poll_at=$4::timestamptz AND expires_at>clock_timestamp()`,
             [...key, retry],
           );
-          return rowCount === 1 ? { status, retryAfterSeconds: retry } : { status: 'expired' };
+          return rowCount === 1
+            ? { status, retryAfterSeconds: retry }
+            : { status: 'expired' as const };
         }
         const {
           rows: [removed],
@@ -217,7 +224,7 @@ export function deviceAuth(
            RETURNING expires_at>clock_timestamp() AS live`,
           key,
         );
-        if (!removed?.live) return { status: 'expired' };
+        if (!removed?.live) return { status: 'expired' as const };
         return {
           status: admission
             ? await admit(
@@ -231,6 +238,10 @@ export function deviceAuth(
             : status,
         };
       });
+      if (outcome.status === 'connected') {
+        await onConnected?.(viewer.ownerId, purpose).catch(() => undefined);
+      }
+      return outcome;
     },
   };
 }

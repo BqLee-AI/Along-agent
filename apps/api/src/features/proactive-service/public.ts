@@ -4,7 +4,11 @@ import { withTransaction } from '../../db/transaction.js';
 import { ApplicationError, forbidden, notFound, stateConflict } from '../../platform/errors.js';
 import { readAccountMemoryBinding } from '../memory/public.js';
 import { lockOwner, requestAccountInference } from '../model-providers/public.js';
-import { createOfficeLearning } from '../office-connectors/public.js';
+import {
+  createOfficeLearning,
+  type EvidenceEligibility,
+  type EvidenceRef,
+} from '../office-connectors/public.js';
 import { sendWechat } from '../news-briefings/public.js';
 import { loadTimeContext, type TimeContext } from '../time/public.js';
 import { runDeliveryTick } from './delivery.js';
@@ -23,6 +27,7 @@ import {
   nextBrief,
   requireViewer,
   settingsView,
+  syncDefaultProactiveService,
   type ReadBinding,
   type ServiceActor,
   type ServiceOffice,
@@ -35,6 +40,7 @@ export {
   readProactiveBoundary,
   type ProactiveBoundary,
 } from './activity.js';
+export { syncDefaultProactiveService };
 
 type ReplyView = {
   id: string;
@@ -85,7 +91,7 @@ export interface ProactiveService {
   saveSettings(actor: ServiceActor, update: SettingsUpdate): Promise<SettingsView>;
   isMatterConversation(ownerId: string, conversationId: string): Promise<boolean>;
   readConversation(actor: ServiceActor, conversationId: string): Promise<MatterView | null>;
-  listBrief(actor: ServiceActor): Promise<BriefMatter[]>;
+  listBrief(actor: ServiceActor, options?: { live?: boolean }): Promise<BriefMatter[]>;
   download(actor: ServiceActor, matterId: string, revision: number): Promise<string>;
   feedback(actor: ServiceActor, conversationId: string, input: Feedback): Promise<void>;
 }
@@ -158,20 +164,21 @@ export function createProactiveService(
     actor: ServiceActor,
     matter: Matter,
     read: (client: PoolClient, settings: ServiceSettings) => Promise<T>,
+    authOverride = auth,
   ): Promise<T> {
     const scope = async (client: PoolClient) => {
       await requireViewer(client, actor);
-      const settings = await auth.local(
+      const settings = await authOverride.local(
         client,
         actor.ownerId,
         matter.consent_id,
         matter.result.snapshot,
       );
-      await auth.localSources(client, actor.ownerId, matter.result.snapshot);
+      await authOverride.localSources(client, actor.ownerId, matter.result.snapshot);
       return settings;
     };
     await withTransaction(pool, scope);
-    await auth.live(actor.ownerId, matter.result.snapshot);
+    await authOverride.live(actor.ownerId, matter.result.snapshot);
     return withTransaction(pool, async (client) => {
       const settings = await scope(client);
       const { rowCount } = await client.query(
@@ -224,10 +231,46 @@ export function createProactiveService(
         return { ...head, availability: 'unavailable' };
       }
     },
-    async listBrief(actor) {
+    async listBrief(actor, options) {
+      const live = Boolean(options?.live);
       const limit = 12;
       const briefs: BriefMatter[] = [];
       let cursor: { at: string; id: string } | null = null;
+      // Share one verification session and exact-ref dedup cache across every candidate
+      // matter in this brief read so overlapping Feishu docs are never re-verified per item.
+      const verifySession = office.createVerificationSession
+        ? office.createVerificationSession()
+        : office;
+      const refCache = new Map<string, Promise<EvidenceEligibility>>();
+      const briefAuth = authorization(
+        pool,
+        {
+          ...office,
+          createVerificationSession: undefined,
+          verifyEvidence(ownerId, ref: EvidenceRef, signal, beforeRequest, purpose) {
+            const key = JSON.stringify([
+              ownerId,
+              ref.sourceId,
+              ref.version,
+              ref.permissionVersion,
+              purpose ?? null,
+            ]);
+            let inflight = refCache.get(key);
+            if (!inflight) {
+              inflight = verifySession.verifyEvidence(ownerId, ref, signal, beforeRequest, purpose);
+              refCache.set(key, inflight);
+            }
+            return inflight;
+          },
+        },
+        readBinding,
+      );
+      // In live Overview mode, show active timely & brief matters immediately as soon as
+      // they are discovered instead of hiding them behind the next morning/evening slot.
+      const availabilityExpr = live ? 'm.changed_at' : 'coalesce(m.brief_at,m.changed_at)';
+      const visibilityFilter = live
+        ? `AND (m.status='todo' OR m.visibility IN ('timely','brief'))`
+        : `AND (m.status='todo' OR (m.visibility='brief' AND m.brief_at<=clock_timestamp()))`;
       // Authorization can remove entries from any page. Limit the visible list,
       // and keep the database's full timestamp precision in the scan cursor.
       while (briefs.length < limit) {
@@ -236,16 +279,16 @@ export function createProactiveService(
           await requireViewer(client, actor);
           return (
             await client.query<Matter & { available_cursor: string }>(
-              `SELECT m.*,coalesce(m.brief_at,m.changed_at)::text AS available_cursor
+              `SELECT m.*,${availabilityExpr}::text AS available_cursor
               FROM proactive_matters m JOIN proactive_service_settings s USING (owner_id)
               WHERE m.owner_id=$1 AND s.enabled AND m.consent_id=s.consent_id AND m.conversation_id IS NOT NULL
               AND (m.snooze_until IS NULL OR m.snooze_until<=clock_timestamp())
               AND m.status IN ('open','waiting','todo')
-              AND (m.status='todo' OR (m.visibility='brief' AND m.brief_at<=clock_timestamp()))
+              ${visibilityFilter}
               AND (m.status='todo' OR m.deadline_at IS NULL OR m.deadline_at>clock_timestamp())
-              AND ($2::timestamptz IS NULL OR coalesce(m.brief_at,m.changed_at)<$2
-                OR (coalesce(m.brief_at,m.changed_at)=$2 AND m.id>$3::uuid))
-              ORDER BY coalesce(m.brief_at,m.changed_at) DESC,m.id LIMIT $4`,
+              AND ($2::timestamptz IS NULL OR ${availabilityExpr}<$2
+                OR (${availabilityExpr}=$2 AND m.id>$3::uuid))
+              ORDER BY ${availabilityExpr} DESC,m.id LIMIT $4`,
               [actor.ownerId, cursor?.at ?? null, cursor?.id ?? null, pageSize],
             )
           ).rows;
@@ -253,16 +296,24 @@ export function createProactiveService(
         const visible = await Promise.all(
           candidates.map(async (matter): Promise<BriefMatter | null> => {
             try {
-              return await authorizeRead(actor, matter, async () => ({
-                id: matter.id,
-                botId: matter.bot_id,
-                conversationId: matter.conversation_id!,
-                title: matter.result.title,
-                summary: matter.result.summary,
-                waitingFor: matter.result.waitingFor,
-                status: matter.status,
-                availableAt: (matter.brief_at ?? matter.changed_at).toISOString(),
-              }));
+              return await authorizeRead(
+                actor,
+                matter,
+                async () => ({
+                  id: matter.id,
+                  botId: matter.bot_id,
+                  conversationId: matter.conversation_id!,
+                  title: matter.result.title,
+                  summary: matter.result.summary,
+                  waitingFor: matter.result.waitingFor,
+                  status: matter.status,
+                  availableAt: (live
+                    ? matter.changed_at
+                    : (matter.brief_at ?? matter.changed_at)
+                  ).toISOString(),
+                }),
+                briefAuth,
+              );
             } catch (error) {
               if (!unavailable(error)) throw error;
               return null;

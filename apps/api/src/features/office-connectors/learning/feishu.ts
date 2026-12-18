@@ -32,17 +32,29 @@ export class FeishuError extends Error {
   }
 }
 
-export function loadConfig(): FeishuConfig | null {
-  const {
-    FEISHU_APP_ID: appId,
-    FEISHU_LEARNING_APP_SECRET: secret,
-    FEISHU_CREDENTIAL_KEY,
-  } = process.env;
+function parseKey32(raw: string | undefined): Buffer | null {
+  if (!raw) return null;
+  const key = Buffer.from(raw, 'base64');
+  if (key.length !== 32 || key.toString('base64') !== raw) return null;
+  return key;
+}
+
+/**
+ * Resolve the 32-byte AES-256-GCM key for Feishu credentials.
+ * Uses FEISHU_CREDENTIAL_KEY when explicitly set; otherwise derives a domain-separated
+ * 32-byte key from MODEL_PROVIDER_ENCRYPTION_KEY so users never need to configure a separate key.
+ */
+export function loadCredentialKey(): Buffer | null {
+  const explicit = parseKey32(process.env.FEISHU_CREDENTIAL_KEY);
+  if (explicit) return explicit;
+  const baseKey = parseKey32(process.env.MODEL_PROVIDER_ENCRYPTION_KEY);
+  if (!baseKey) return null;
+  return createHash('sha256').update('along:feishu-credential-key:v1:').update(baseKey).digest();
+}
+
+export function loadOrigin(): string | null {
   const origin = URL.parse(process.env.APP_ORIGIN ?? 'http://localhost:3000');
   if (
-    !appId ||
-    !secret ||
-    !FEISHU_CREDENTIAL_KEY ||
     !origin ||
     origin.href !== `${origin.origin}/` ||
     (origin.protocol !== 'https:' &&
@@ -51,9 +63,15 @@ export function loadConfig(): FeishuConfig | null {
       ))
   )
     return null;
-  const key = Buffer.from(FEISHU_CREDENTIAL_KEY, 'base64');
-  if (key.length !== 32 || key.toString('base64') !== FEISHU_CREDENTIAL_KEY) return null;
-  return { appId, secret, key, origin: origin.origin };
+  return origin.origin;
+}
+
+export function loadConfig(): FeishuConfig | null {
+  const { FEISHU_APP_ID: appId, FEISHU_LEARNING_APP_SECRET: secret } = process.env;
+  const origin = loadOrigin();
+  const key = loadCredentialKey();
+  if (!appId || !secret || !key || !origin) return null;
+  return { appId, secret, key, origin };
 }
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('base64url');
@@ -212,6 +230,46 @@ export interface FeishuClient {
   revoke(token: string): Promise<void>;
 }
 
+// Live Feishu OpenAPI enforces strict per-app QPS caps (e.g. 5 req/s on docx/v1/documents,
+// returning HTTP 400 with code 99991400 "request trigger frequency limit"). Pace real live
+// calls across concurrent readers/workers so bursts stay comfortably inside Feishu's window.
+const LIVE_FEISHU_MIN_INTERVAL_MS = 230;
+let liveFeishuQueue: Promise<void> = Promise.resolve();
+let nextLiveFeishuSlot = 0;
+
+async function waitLiveFeishuSlot(signal?: AbortSignal): Promise<void> {
+  let release!: () => void;
+  const prev = liveFeishuQueue;
+  liveFeishuQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await prev;
+    signal?.throwIfAborted();
+    const waitMs = nextLiveFeishuSlot - Date.now();
+    if (waitMs > 0) {
+      await new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, waitMs);
+        function onAbort() {
+          clearTimeout(timer);
+          reject(signal?.reason);
+        }
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    }
+    nextLiveFeishuSlot = Date.now() + LIVE_FEISHU_MIN_INTERVAL_MS;
+  } finally {
+    release();
+  }
+}
+
 export function feishuClient(config: FeishuConfig, request: Transport = fetch): FeishuClient {
   async function send(url: URL, init: RequestInit): Promise<FeishuResponse> {
     const timeout = AbortSignal.timeout(10_000);
@@ -264,14 +322,46 @@ export function feishuClient(config: FeishuConfig, request: Transport = fetch): 
     if (params) url.search = new URLSearchParams(params).toString();
     const headers = new Headers({ authorization: `Bearer ${token}` });
     if (data) headers.set('content-type', 'application/json');
-    const response = await send(url, {
-      method: data ? 'POST' : 'GET',
-      headers,
-      body: data ? JSON.stringify(data) : undefined,
-      signal,
-    });
-    if (!response.ok || response.error || response.code !== 0)
-      throw new FeishuError(responseFailure(response));
+    const body = data ? JSON.stringify(data) : undefined;
+    const method = data ? 'POST' : 'GET';
+    // Real Feishu OpenAPI enforces strict per-app QPS caps (HTTP 429 / code 99991400).
+    // Retry briefly only on the live fetch transport so transient QPS bursts do not fail
+    // background proactive scans or mask valid items in Activity as unverifiable.
+    const liveTransport = request === fetch;
+    const maxAttempts = liveTransport ? 4 : 1;
+    let response: FeishuResponse | undefined;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (liveTransport) {
+        try {
+          await waitLiveFeishuSlot(signal);
+        } catch {
+          throw new FeishuError('temporary_failure');
+        }
+      }
+      response = await send(url, { method, headers, body, signal });
+      const rateLimited = response.status === 429 || response.code === 99991400;
+      if (!rateLimited || attempt === maxAttempts - 1) break;
+      const delayMs = 450 * (attempt + 1);
+      await new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, delayMs);
+        function onAbort() {
+          clearTimeout(timer);
+          reject(signal?.reason);
+        }
+        signal?.addEventListener('abort', onAbort, { once: true });
+      }).catch(() => {
+        throw new FeishuError('temporary_failure');
+      });
+    }
+    if (!response || !response.ok || response.error || response.code !== 0)
+      throw new FeishuError(response ? responseFailure(response) : 'temporary_failure');
     const parsed = schema.safeParse(response.data);
     if (!parsed.success) throw new FeishuError('temporary_failure');
     return parsed.data;

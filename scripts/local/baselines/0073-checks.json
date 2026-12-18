@@ -1,0 +1,14 @@
+{
+  "version": "0073",
+  "tables": [],
+  "columns": [
+    {
+      "table": "feishu_bot_connections",
+      "name": "secret_ciphertext",
+      "type": "text",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "constraints": []
+}

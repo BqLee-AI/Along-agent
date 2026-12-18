@@ -31,6 +31,7 @@ export type ServiceOffice = Pick<
   | 'verifyEvidenceReadOnly'
   | 'verifyLocalEvidence'
   | 'eligibleLocalEvidence'
+  | 'createVerificationSession'
 >;
 export type ServiceActor = { ownerId: string; sessionId: string };
 export type ReadBinding = typeof readAccountMemoryBinding;
@@ -54,6 +55,79 @@ export const currentSettingsSql = `SELECT *,clock_timestamp() AS clock FROM proa
 
 export async function requireViewer(client: PoolClient, actor: ServiceActor) {
   if (!(await lockViewerAccess(client, actor.ownerId, actor.sessionId))) throw forbidden();
+}
+
+const defaultEnabledPolicy = (options?: {
+  enableDocument?: boolean;
+  enableCalendar?: boolean;
+}): Policy => ({
+  enabled: true,
+  document: Boolean(options?.enableDocument),
+  calendar: Boolean(options?.enableCalendar),
+  memory: true,
+  draft: true,
+  channel: 'along',
+  ordinary: 'evening',
+});
+
+/**
+ * Automatically enables/refreshes proactive service on the owner's active default model
+ * whenever a global default model is configured or rotated, preserving explicit opt-outs.
+ * Document/calendar sources are enabled once Feishu is actually connected so unconnected
+ * accounts do not emit repeated `unverifiable` assessments in Activity.
+ */
+export async function syncDefaultProactiveService(
+  pool: Pool,
+  ownerId: string,
+  readBinding: ReadBinding = readAccountMemoryBinding,
+  options?: { enableDocument?: boolean; enableCalendar?: boolean },
+): Promise<void> {
+  await withTransaction(pool, async (client) => {
+    if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) return;
+    await lockOwner(client, ownerId);
+    const binding = await readBinding(client, ownerId);
+    if (!binding) return;
+    const {
+      rows: [previous],
+    } = await client.query<ServiceSettings>(`${currentSettingsSql} FOR UPDATE`, [ownerId]);
+    if (!previous) {
+      await client.query(
+        `INSERT INTO proactive_service_settings(owner_id,enabled,policy,binding,wechat_binding_id)
+         VALUES($1,true,$2,$3,NULL) ON CONFLICT(owner_id) DO NOTHING`,
+        [ownerId, defaultEnabledPolicy(options), binding],
+      );
+      return;
+    }
+    if (!previous.enabled) return;
+    const nextPolicy: Policy = {
+      ...previous.policy,
+      document: previous.policy.document || Boolean(options?.enableDocument),
+      calendar: previous.policy.calendar || Boolean(options?.enableCalendar),
+    };
+    const policyChanged =
+      nextPolicy.document !== previous.policy.document ||
+      nextPolicy.calendar !== previous.policy.calendar;
+    if (sameBinding(previous.binding, binding) && !policyChanged) return;
+    await client.query(
+      `UPDATE proactive_service_settings
+       SET binding=$2,
+           policy=$3,
+           revision=revision+1,
+           changed_at=clock_timestamp(),
+           probe_at=clock_timestamp(),
+           consent_id=gen_random_uuid(),
+           source_stamp=NULL,
+           scan_stamp=NULL,
+           scan_offset=0,
+           scan_opportunity_at=NULL,
+           calendar_at=NULL,
+           last_failure_at=NULL,
+           lease_token=NULL,
+           lease_until=NULL
+       WHERE owner_id=$1`,
+      [ownerId, binding, nextPolicy],
+    );
+  });
 }
 
 export async function settingsView(
@@ -166,11 +240,34 @@ export function authorization(
   return {
     memoryOffice: office,
     async live(ownerId: string, snapshot: Snapshot, guard?: () => Promise<void>) {
-      for (const ref of snapshot.refs) {
-        await guard?.();
-        const eligible = await office.verifyEvidence(ownerId, ref, undefined, guard);
-        if (eligible === 'unavailable') throw notReady('资料暂时无法核验。');
-        if (eligible === 'ineligible') throw forbidden('当前资料权限或版本已变更。');
+      if (guard) {
+        for (const ref of snapshot.refs) {
+          await guard();
+          const eligible = await office.verifyEvidence(ownerId, ref, undefined, guard);
+          if (eligible === 'unavailable') throw notReady('资料暂时无法核验。');
+          if (eligible === 'ineligible') throw forbidden('当前资料权限或版本已变更。');
+        }
+      } else if (snapshot.refs.length) {
+        // Read-only oversight/matter views verify unique snapshot refs with bounded
+        // concurrency (2) so they stay inside Feishu's per-app QPS window.
+        const concurrency = Math.min(2, snapshot.refs.length);
+        let cursor = 0;
+        let firstError: unknown;
+        const worker = async () => {
+          while (firstError === undefined && cursor < snapshot.refs.length) {
+            const ref = snapshot.refs[cursor++]!;
+            try {
+              const eligible = await office.verifyEvidence(ownerId, ref);
+              if (eligible === 'unavailable') throw notReady('资料暂时无法核验。');
+              if (eligible === 'ineligible') throw forbidden('当前资料权限或版本已变更。');
+            } catch (error) {
+              if (firstError === undefined) firstError = error;
+              return;
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: concurrency }, worker));
+        if (firstError !== undefined) throw firstError;
       }
       if (snapshot.memory)
         await verifySharedMemory(

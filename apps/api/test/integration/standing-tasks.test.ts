@@ -319,7 +319,7 @@ import {
     expect([state.reads, state.calls]).toEqual([0, 0]);
   });
 
-  test('pause and shared budget gate private reads and dispatch', async () => {
+  test('pause gates private reads and dispatch while user-configured providers have no fixed daily call cap', async () => {
     const { service, state, task, actor, trial, run, definition } = await fixture();
     state.now = new Date(task.next!.fireAt);
     state.paused = true;
@@ -340,10 +340,10 @@ import {
     const ids = [await trial(), await trial()];
     await Promise.all([service.tick(), service.tick()]);
     expect((await Promise.all(ids.map(run))).map((item) => item?.status).sort()).toEqual([
-      'budget',
       'draft',
+      'silent',
     ]);
-    expect([state.reads, state.calls]).toEqual([1, 1]);
+    expect([state.reads, state.calls]).toEqual([2, 2]);
     await service.act(actor, task.id, 'pause', randomUUID());
     expect((await service.get(actor, task.id)).next).toBeNull();
     state.now = new Date('2026-06-07T02:00:00Z');

@@ -3,10 +3,14 @@ import { withTransaction } from '../../db/transaction.js';
 import { ApplicationError, forbidden, notReady } from '../../platform/errors.js';
 import { getConversation } from '../conversations/public.js';
 import { isActiveOwner } from '../identity/public.js';
-import { readAccountMemoryBinding } from '../memory/public.js';
+import { readAccountMemoryBinding, resolveDefaultBinding } from '../memory/public.js';
 import { lockOwner, type AccountInferenceBinding } from '../model-providers/public.js';
 import { readActiveWechatBindingId } from '../news-briefings/public.js';
-import { createOfficeLearning } from '../office-connectors/public.js';
+import {
+  createOfficeLearning,
+  type EvidenceEligibility,
+  type EvidenceRef,
+} from '../office-connectors/public.js';
 import type { ActivityEntry, ActivityQuery, ActivityStatus } from '../oversight/public.js';
 import {
   proactiveServicePath,
@@ -44,7 +48,15 @@ export async function readProactiveBoundary(
       'SELECT enabled,binding,policy,wechat_binding_id FROM proactive_service_settings WHERE owner_id=$1',
       [ownerId],
     );
-    if (!settings?.enabled) return { enabled: false, binding: null, channel: null };
+    if (!settings) {
+      // Auto-report proactive service enabled only when the owner has a global default model
+      // configured and has not explicitly revoked account memory authorization.
+      const fallback = await resolveDefaultBinding(client, ownerId);
+      const memoryBinding = fallback ? await readAccountMemoryBinding(client, ownerId) : null;
+      if (!fallback || !memoryBinding) return { enabled: false, binding: null, channel: null };
+      return { enabled: true, binding: memoryBinding, channel: 'along' };
+    }
+    if (!settings.enabled) return { enabled: false, binding: null, channel: null };
     const binding = await readAccountMemoryBinding(client, ownerId);
     const configuredWechat = settings.policy.channel === 'wechat';
     const hasCurrentWechat =
@@ -108,13 +120,31 @@ export async function readProactiveActivity(
   office: ServiceOffice = createOfficeLearning(pool),
   readBinding: ReadBinding = readAccountMemoryBinding,
 ): Promise<ActivityEntry[]> {
+  // Share one read-only verification session and exact-ref dedup cache across every matter
+  // and shared-memory check in this oversight read so identical Feishu docs are never
+  // re-verified dozens of times in one page load or live-monitor poll.
+  const readOnlySession = office.createVerificationSession
+    ? office.createVerificationSession({ readOnly: true })
+    : {
+        verifyEvidence: (ownerId: string, ref: EvidenceRef, signal?: AbortSignal) =>
+          office.verifyEvidenceReadOnly?.(ownerId, ref, signal) ??
+          Promise.resolve<EvidenceEligibility>('unavailable'),
+      };
+  const refCache = new Map<string, Promise<EvidenceEligibility>>();
   const auth = authorization(
     pool,
     {
       ...office,
-      async verifyEvidence(ownerId, ref, signal) {
+      createVerificationSession: undefined,
+      verifyEvidence(ownerId, ref, signal) {
         // Reading an activity never refreshes OAuth tokens or starts a scan.
-        return office.verifyEvidenceReadOnly?.(ownerId, ref, signal) ?? 'unavailable';
+        const key = JSON.stringify([ownerId, ref.sourceId, ref.version, ref.permissionVersion]);
+        let inflight = refCache.get(key);
+        if (!inflight) {
+          inflight = readOnlySession.verifyEvidence(ownerId, ref, signal);
+          refCache.set(key, inflight);
+        }
+        return inflight;
       },
     },
     readBinding,

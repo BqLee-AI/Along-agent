@@ -57,10 +57,14 @@ export function createProactiveServiceController(
       },
       { parse: 'none' },
     )
-    .get(`${proactiveServicePath}/brief`, async ({ request, set }) => {
+    .get(`${proactiveServicePath}/brief`, async ({ request, query, set }) => {
       set.headers['cache-control'] = 'no-store';
       const context = await signed(request);
-      return okEnvelope(await context.service.listBrief(context.actor), access.requestId(request));
+      const live = query.live === '1' || query.live === 'true';
+      return okEnvelope(
+        await context.service.listBrief(context.actor, { live }),
+        access.requestId(request),
+      );
     })
     .get(`${proactiveServicePath}/conversations/:id`, async ({ request, params, set }) => {
       set.headers['cache-control'] = 'no-store';

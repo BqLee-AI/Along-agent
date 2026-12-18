@@ -11,8 +11,15 @@ import { loadHarnessServices } from './harness-services.js';
 import { processBotOpenings } from '../features/bots/opening.js';
 import { conversationMemorySources } from '../features/conversations/public.js';
 import { createInvitedAccountService } from '../features/identity/public.js';
-import { createMemoryService, runAccountMemoryLearning } from '../features/memory/public.js';
-import { createProactiveService } from '../features/proactive-service/public.js';
+import {
+  createMemoryService,
+  runAccountMemoryLearning,
+  syncDefaultAccountMemoryGrant,
+} from '../features/memory/public.js';
+import {
+  createProactiveService,
+  syncDefaultProactiveService,
+} from '../features/proactive-service/public.js';
 import { createStandingTasksService } from '../features/standing-tasks/public.js';
 import { createOfficeLearning } from '../features/office-connectors/public.js';
 import { createEmailConnectorService } from '../features/email-connectors/public.js';
@@ -66,7 +73,28 @@ export async function startApplication(): Promise<Application> {
   try {
     const registry = await loadWorkspaceRegistry();
     const timeContext = loadTimeContext(process.env.TZDB_VERSION);
-    const officeLearning = pool ? createOfficeLearning(pool) : undefined;
+    const officeLearning = pool
+      ? createOfficeLearning(pool, undefined, undefined, async (ownerId, purpose) => {
+          await syncDefaultAccountMemoryGrant(pool, ownerId, { wakeOffice: true });
+          await syncDefaultProactiveService(pool, ownerId, undefined, {
+            enableDocument: purpose === 'documents',
+            enableCalendar: purpose === 'calendar',
+          });
+          // Immediately kick off document scanning & memory extraction after Feishu QR connect
+          // so the user sees memories populate without waiting for the 15s/45s polling intervals.
+          if ((role === 'worker' || role === 'all') && officeLearning) {
+            const learning = officeLearning;
+            void learning
+              .runDue(8)
+              .then(() => runAccountMemoryLearning(pool, { office: learning }))
+              .catch((error: unknown) =>
+                console.error('[worker] immediate feishu memory sync failed', {
+                  kind: error instanceof Error ? error.name : 'UNKNOWN',
+                }),
+              );
+          }
+        })
+      : undefined;
     const emailConnector = pool ? createEmailConnectorService(pool) : undefined;
     const proactiveService = pool
       ? createProactiveService(pool, officeLearning, { time: timeContext })

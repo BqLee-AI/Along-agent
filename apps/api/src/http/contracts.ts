@@ -28,4 +28,5 @@ export interface AppDeps {
   proactiveService?: ProactiveService | undefined;
   standingTasks?: StandingTasksService | undefined;
   activityProjections?: readonly ActivityProjection[];
+  onDefaultModelChanged?: (ownerId: string) => Promise<void>;
 }

@@ -19,7 +19,7 @@ import {
   type Grant,
   type Viewer,
 } from './grant-store.js';
-import type { Candidate } from './sources.js';
+import type { Candidate, LearningSources } from './sources.js';
 
 export type OAuthResult =
   | 'connected'
@@ -28,10 +28,14 @@ export type OAuthResult =
   | 'wrong_identity'
   | 'permission_denied'
   | 'temporary_failure';
+export type DiscoveredRoot = { kind: 'wiki' | 'drive'; id: string; title: string };
 type Admission = {
   identity: { open_id: string; name: string };
   calendar: Candidate | null;
+  documents: DiscoveredRoot[];
 };
+const maxAutoWikiPages = 5;
+const maxAutoWikiSpaces = 100;
 export const authorizationFailure = (error: unknown): OAuthResult =>
   error instanceof FeishuError
     ? error.reason === 'permission_denied' || error.reason === 'missing_scope'
@@ -41,16 +45,55 @@ export const authorizationFailure = (error: unknown): OAuthResult =>
         : 'temporary_failure'
     : 'temporary_failure';
 
+async function discoverDocumentRoots(
+  remote: LearningSources,
+  token: string,
+): Promise<DiscoveredRoot[]> {
+  const discovered: DiscoveredRoot[] = [];
+  const seenWiki = new Set<string>();
+  // Auto-mount personal My Space root when Drive metadata access is granted so scanning starts immediately.
+  // Use drivePicker (page_size=200) because real Feishu drive/v1/files rejects/ignores page_size=1.
+  try {
+    await remote.drivePicker(token, '');
+    discovered.push({ kind: 'drive', id: '', title: '我的云盘' });
+  } catch {
+    // Drive root may be unavailable on restricted tenants or minimal test fixtures; continue with Wiki spaces.
+  }
+  try {
+    let page: string | undefined;
+    for (
+      let index = 0;
+      index < maxAutoWikiPages && discovered.length < maxAutoWikiSpaces;
+      index++
+    ) {
+      const result = await remote.wikiPicker(token, page);
+      for (const space of result.items) {
+        if (seenWiki.has(space.id) || discovered.length >= maxAutoWikiSpaces) continue;
+        seenWiki.add(space.id);
+        discovered.push({ kind: 'wiki', id: space.id, title: space.title.trim() || '飞书知识库' });
+      }
+      if (!result.next || result.next === page) break;
+      page = result.next;
+    }
+  } catch {
+    // Keep any already-discovered roots rather than failing the OAuth connection.
+  }
+  return discovered;
+}
+
 export function oauth(
   pool: Pool,
   config: FeishuConfig,
   feishu: FeishuClient,
-  primary: (token: string) => Promise<Candidate>,
+  remote: LearningSources,
+  onConnected?: (ownerId: string, purpose: Purpose) => Promise<void>,
 ) {
   async function loadAdmission(purpose: Purpose, grant: TokenGrant): Promise<Admission> {
     const identity = await feishu.identity(grant.access_token);
-    const calendar = purpose === 'calendar' ? await primary(grant.access_token) : null;
-    return { identity, calendar };
+    const calendar = purpose === 'calendar' ? await remote.primary(grant.access_token) : null;
+    const documents =
+      purpose === 'documents' ? await discoverDocumentRoots(remote, grant.access_token) : [];
+    return { identity, calendar, documents };
   }
 
   async function admit(
@@ -59,7 +102,7 @@ export function oauth(
     purpose: Purpose,
     row: Grant,
     grant: TokenGrant,
-    { identity, calendar }: Admission,
+    { identity, calendar, documents }: Admission,
   ): Promise<OAuthResult> {
     const mismatch = await client.query(
       `SELECT 1 FROM office_learning_grants WHERE owner_id=$1
@@ -82,6 +125,25 @@ export function oauth(
         ON CONFLICT (owner_id,kind,remote_id) DO UPDATE SET title=excluded.title`,
         [owner, calendar.id, calendar.title],
       );
+    }
+    if (purpose === 'documents' && documents.length > 0) {
+      // Auto-populate accessible Drive & Wiki roots on initial connection so memory learning
+      // starts immediately without requiring manual range selection, while preserving explicit
+      // exclusions if the user later reconnects after removing noisy roots.
+      const existing = await client.query(
+        `SELECT 1 FROM office_learning_roots WHERE owner_id=$1 AND purpose='documents' LIMIT 1`,
+        [owner],
+      );
+      if (existing.rowCount === 0) {
+        for (const root of documents) {
+          await client.query(
+            `INSERT INTO office_learning_roots(owner_id,purpose,kind,remote_id,title)
+             VALUES ($1,'documents',$2,$3,$4)
+             ON CONFLICT (owner_id,kind,remote_id) DO UPDATE SET title=excluded.title`,
+            [owner, root.kind, root.id, root.title],
+          );
+        }
+      }
     }
     await saveGrant(client, config, owner, purpose, row, grant, identity);
     await client.query(
@@ -145,7 +207,7 @@ export function oauth(
         const { purpose } = attempt;
         const grant = await feishu.exchange(purpose, code, attempt.verifier);
         const admission = await loadAdmission(purpose, grant);
-        return await withTransaction(pool, async (client) => {
+        const result = await withTransaction(pool, async (client) => {
           if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId))) return 'expired';
           await lockIdentity(client, viewer.ownerId);
           const row = await readGrant(client, viewer.ownerId, purpose);
@@ -157,6 +219,10 @@ export function oauth(
           if (current.rowCount !== 1 || row?.revision !== attempt.grant_revision) return 'expired';
           return admit(client, viewer.ownerId, purpose, row, grant, admission);
         });
+        if (result === 'connected') {
+          await onConnected?.(viewer.ownerId, purpose).catch(() => undefined);
+        }
+        return result;
       } catch (error) {
         return authorizationFailure(error);
       }

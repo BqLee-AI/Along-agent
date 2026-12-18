@@ -19,6 +19,7 @@ import {
   currentRevision,
   qualifiedBot,
   readSettings,
+  resolveDefaultBinding,
   revisionProjection,
   sameBinding,
   type AccountMemoryRef,
@@ -59,12 +60,13 @@ async function botScope(client: PoolClient, input: SharedMemoryScope) {
   }
   const bot = await qualifiedBot(client, input.ownerId, input.botId);
   const settings = await readSettings(client, input.ownerId);
+  const effectiveBinding = settings
+    ? settings.binding
+    : ((await resolveDefaultBinding(client, input.ownerId))?.binding ?? null);
   return {
     bot,
     settings,
-    allowed:
-      destinationAllowed &&
-      (!input.binding || sameBinding(input.binding, settings?.binding ?? null)),
+    allowed: destinationAllowed && (!input.binding || sameBinding(input.binding, effectiveBinding)),
   };
 }
 
@@ -135,7 +137,7 @@ export async function memoryCandidates(
       const evidence = row.evidence.filter((source) => eligible.has(source));
       return evidence.length ? [{ ...row, evidence }] : [];
     }),
-    bindingEpoch: settings?.binding_epoch ?? null,
+    bindingEpoch: settings?.binding_epoch ?? (allowed && input.binding ? 'default' : null),
   };
 }
 

@@ -7,12 +7,7 @@ import {
   isBackgroundOpportunitySkipped,
   requireBackgroundRunning,
 } from '../oversight/public.js';
-import {
-  ApplicationError,
-  forbidden,
-  stateConflict,
-  validationError,
-} from '../../platform/errors.js';
+import { forbidden, stateConflict, validationError } from '../../platform/errors.js';
 import { credentialKey, decryptCredential } from './configuration/crypto.js';
 import type { ModelTransportFactory } from './inference/model-contract.js';
 import { createUserModelTransport } from './inference/model-transport.js';
@@ -39,10 +34,8 @@ type DeferredAccountInferenceInput = Omit<AccountInferenceInput, 'material'> & {
   prepare: () => Promise<string>;
 };
 
-// Shared by all background features, independent of any chat Run. Unknown usage retains
-// the full reservation so a crash or a stream that loses its last frame cannot buy free retries.
-export const DAILY_TOKENS = 120_000;
-export const DAILY_CALLS = 64;
+// Users configure their own model providers, so background inference records usage in
+// account_inference_calls without enforcing a hardcoded daily call or token cap.
 const OUTPUT_LIMIT = 2048;
 // A service assessment may return a cited draft as well as the decisions about it.
 const SERVICE_OUTPUT_LIMIT = 4096;
@@ -150,17 +143,6 @@ async function runAccountInference(
     );
     const version = rows[0];
     if (!version) throw stateConflict('model destination unavailable');
-    const usage = await client.query<{ tokens: number; calls: number }>(
-      `SELECT coalesce(sum(charged_tokens),0)::float8 AS tokens,count(*)::int AS calls
-       FROM account_inference_calls WHERE owner_id=$1 AND started_at>=date_trunc('day',now(),'UTC')`,
-      [ownerId],
-    );
-    if (usage.rows[0]!.tokens + reserve > DAILY_TOKENS || usage.rows[0]!.calls >= DAILY_CALLS)
-      throw new ApplicationError(
-        429,
-        'BUDGET_EXCEEDED',
-        'account background inference budget exhausted',
-      );
     const {
       rows: [reservation],
     } = await client.query<{ started_at: Date }>(

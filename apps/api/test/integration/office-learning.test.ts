@@ -207,14 +207,30 @@ run(
         'office_oauth=expired',
       );
       expect(exchanges).toBe(1);
-      expect(await worker.runDue()).toBe(0);
       const boundary = await readOfficeBoundary(pool, owner.userId, config.appId);
       expect(boundary.connections).toContainEqual({
         label: '飞书文档',
         state: 'connected',
         href: '/connectors?app=feishu',
       });
+      // OAuth auto-discovers accessible Wiki spaces so learning is immediately enabled without manual picking.
       expect(boundary.learning).toContainEqual({
+        label: '飞书文档',
+        state: 'enabled',
+        href: '/connectors?app=feishu',
+      });
+      const initialRoots = (await service.status(viewer)).roots;
+      expect(initialRoots.map((root) => root.title)).toEqual(
+        expect.arrayContaining(['Outside', 'Team']),
+      );
+      // Users can still remove any auto-discovered space; remove both here to exercise explicit scoping & add-root checks.
+      for (const root of initialRoots) {
+        expect((await app.handle(request('/remove-root', owner, { id: root.id }))).status).toBe(
+          200,
+        );
+      }
+      expect(await worker.runDue()).toBe(0);
+      expect((await readOfficeBoundary(pool, owner.userId, config.appId)).learning).toContainEqual({
         label: '飞书文档',
         state: 'disabled',
         href: '/connectors?app=feishu',
@@ -270,6 +286,9 @@ run(
       expect(
         (await app.handle(request(await authorize(other), other))).headers.get('location'),
       ).toEndWith('office_oauth=connected');
+      for (const root of (await service.status(otherViewer)).roots) {
+        if (root.title === 'Outside') await service.removeRoot(otherViewer, root.id);
+      }
       const otherPage = await service.browse(otherViewer, 'wiki', undefined, 'spaces-2');
       await service.addRoot(otherViewer, otherPage.items[0]!.selection);
       await pause();
@@ -645,6 +664,12 @@ run(
       expect(await service.finish(viewer, await authorize('documents'), 'documents', false)).toBe(
         'connected',
       );
+      // Personal Drive root is auto-mounted on initial connect; remove it to test narrow subfolder isolation below.
+      const autoDriveRoots = (await service.status(viewer)).roots;
+      expect(autoDriveRoots).toContainEqual(
+        expect.objectContaining({ kind: 'drive', title: '我的云盘' }),
+      );
+      for (const root of autoDriveRoots) await service.removeRoot(viewer, root.id);
       const rootPicker = await service.browse(viewer, 'drive');
       const parent = rootPicker.items[0]!.id;
       const firstPage = await service.browse(viewer, 'drive', parent);

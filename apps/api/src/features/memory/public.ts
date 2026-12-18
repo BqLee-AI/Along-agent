@@ -17,6 +17,8 @@ export {
   readAccountInferenceGrant,
   readAccountMemoryBinding,
   readMemoryBoundary,
+  resolveDefaultBinding,
+  syncDefaultAccountMemoryGrant,
   type AccountMemoryRef,
 } from './account-store.js';
 export { runAccountMemoryLearning } from './account-learning.js';

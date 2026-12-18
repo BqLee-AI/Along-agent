@@ -28,6 +28,7 @@ import { createFollowupNoticeController } from '../features/followups/controller
 import { botWriteScopes, createBotController } from '../features/bots/controller.js';
 import { createTaskController, taskWriteScopes } from '../features/tasks/controller.js';
 import { createMemoryController, memoryWriteScopes } from '../features/memory/controller.js';
+import { syncDefaultAccountMemoryGrant } from '../features/memory/public.js';
 import { createNewsController } from '../features/news-briefings/controller.js';
 import { createWechatController } from '../features/news-briefings/wechat-controller.js';
 import { adminSearchBudgetPath, createSearchBudgetController } from './search-budget-controller.js';
@@ -39,6 +40,7 @@ import {
 } from '../features/email-connectors/controller.js';
 import { createEmailConnectorService } from '../features/email-connectors/public.js';
 import { createProactiveServiceController } from '../features/proactive-service/controller.js';
+import { syncDefaultProactiveService } from '../features/proactive-service/public.js';
 import {
   createStandingTasksController,
   standingTaskWriteScope,
@@ -204,7 +206,20 @@ export function createApp(deps: AppDeps) {
       .use(createWorkspaceController(access))
       .use(
         createModelProviderController(
-          { pool: deps.pool, modelTransport: deps.modelTransport },
+          {
+            pool: deps.pool,
+            modelTransport: deps.modelTransport,
+            // Only sync cross-feature grants when proactiveService is mounted (full runtime/schema),
+            // keeping isolated model-provider schema tests decoupled from identity/memory tables.
+            onDefaultModelChanged:
+              deps.onDefaultModelChanged ??
+              (deps.pool && deps.proactiveService
+                ? async (ownerId) => {
+                    await syncDefaultAccountMemoryGrant(deps.pool!, ownerId);
+                    await syncDefaultProactiveService(deps.pool!, ownerId);
+                  }
+                : undefined),
+          },
           access,
         ),
       )

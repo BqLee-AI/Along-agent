@@ -6,7 +6,6 @@ import { readEmailBoundary } from '../email-connectors/public.js';
 import { readProactiveBoundary } from '../proactive-service/public.js';
 import {
   readBackgroundModelDestination,
-  readBackgroundUsage,
   type AccountInferenceBinding,
 } from '../model-providers/public.js';
 import { readActiveWechatBindingId } from '../news-briefings/public.js';
@@ -16,7 +15,7 @@ import { readWorkspaceBoundary } from '../workspaces/public.js';
 import { readAvailable } from './timeline.js';
 
 const memoryEntry = '/memories';
-const proactiveEntry = '/memories?section=proactive';
+const proactiveEntry = '/memories';
 const officeStates: Readonly<Record<string, string>> = {
   connected: '已连接',
   disconnected: '未连接',
@@ -49,7 +48,7 @@ export async function readBoundaries(
   pool: Pool,
   ownerId: string,
 ): Promise<Oversight['boundaries']> {
-  const [office, email, memory, proactive, workspace, wechat, usage, standing, extensions] =
+  const [office, email, memory, proactive, workspace, wechat, standing, extensions] =
     await Promise.all([
       readAvailable('办公连接与范围', () => readOfficeBoundary(pool, ownerId)),
       readAvailable('个人邮箱', () => readEmailBoundary(pool, ownerId)),
@@ -57,7 +56,6 @@ export async function readBoundaries(
       readAvailable('主动服务', () => readProactiveBoundary(pool, ownerId)),
       readAvailable('工作区登记', () => readWorkspaceBoundary(ownerId)),
       readAvailable('微信连接', () => readActiveWechatBindingId(pool, ownerId)),
-      readAvailable('后台用量', () => readBackgroundUsage(pool, ownerId)),
       readAvailable('常事委托', () => readStandingTaskBoundary(pool, ownerId)),
       readAvailable('浏览器扩展配对', () => readBrowserExtensionBoundary(pool, ownerId)),
     ]);
@@ -241,6 +239,5 @@ export async function readBoundaries(
   else unavailable.push('记忆学习模型出站');
   if (proactiveModel) items.push(proactiveModel);
   else unavailable.push('主动服务模型出站');
-  if (!usage) unavailable.push('后台用量');
-  return { items, unavailable, usage: usage ?? null };
+  return { items, unavailable };
 }

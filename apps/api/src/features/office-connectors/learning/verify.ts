@@ -5,6 +5,7 @@ import { activeOwnerIds, lockViewerAccess, readViewerAccess } from '../../identi
 import { ApplicationError } from '../../../platform/errors.js';
 import { BackgroundPausedError } from '../../oversight/public.js';
 import { documentAtPath } from './document-path.js';
+import { readOwnerFeishuAppId } from '../feishu/connections/bot.js';
 import { digest, FeishuError, loadConfig, type FeishuConfig, type Purpose } from './feishu.js';
 import { LocalAccessChanged, type LearningGrants } from './grant-store.js';
 import { retireDocumentPermission } from './retire-permission.js';
@@ -46,6 +47,10 @@ export interface LearningEvidenceAccess {
     beforeRequest?: () => Promise<void>,
     purpose?: 'standing',
   ): Promise<EvidenceEligibility>;
+  /** Create an operation-scoped verifier that coalesces duplicate directory listings within one read. */
+  createVerificationSession?(options?: {
+    readOnly?: boolean;
+  }): Pick<LearningEvidenceAccess, 'verifyEvidence'>;
   /** Verifies live permissions without rotating or mutating the grant. */
   verifyEvidenceReadOnly?(
     ownerId: string,
@@ -89,25 +94,24 @@ function toEvidence(row: StoredEvidence): OfficeEvidence {
 }
 
 /** Rechecks exact references inside an existing transaction; never calls Feishu. */
-export function verifyLocalOfficeEvidence(
+export async function verifyLocalOfficeEvidence(
   client: PoolClient,
   ownerId: string,
   refs: readonly EvidenceRef[],
 ): Promise<boolean> {
-  return refs.length
-    ? verifyLocalWithApp(client, ownerId, refs, loadConfig()?.appId).then(
-        (eligible) => eligible.length === refs.length,
-      )
-    : Promise.resolve(true);
+  if (!refs.length) return true;
+  const appId = loadConfig()?.appId ?? (await readOwnerFeishuAppId(client, ownerId)) ?? undefined;
+  return (await verifyLocalWithApp(client, ownerId, refs, appId)).length === refs.length;
 }
 
 /** Returns only locally eligible exact references, preserving the input objects. */
-export function eligibleLocalOfficeEvidence<T extends EvidenceRef>(
+export async function eligibleLocalOfficeEvidence<T extends EvidenceRef>(
   client: PoolClient,
   ownerId: string,
   refs: readonly T[],
 ) {
-  return verifyLocalWithApp(client, ownerId, refs, loadConfig()?.appId);
+  const appId = loadConfig()?.appId ?? (await readOwnerFeishuAppId(client, ownerId)) ?? undefined;
+  return verifyLocalWithApp(client, ownerId, refs, appId);
 }
 
 export async function lockLocalGrants(client: PoolClient, ownerId: string): Promise<boolean> {
@@ -167,11 +171,42 @@ async function verifyLocalWithApp<T extends EvidenceRef>(
   });
 }
 
+// Short-TTL cache for live Feishu remote verification results so chat turns, /activity
+// refreshes, and periodic proactive scans do not repeat remote directory/revision walks
+// for the same unchanged evidence version. Local DB grant/root/access_valid/viewer
+// revocation checks still run on every call; custom test transports bypass this cache.
+const LIVE_VERIFY_CACHE_TTL_MS = 5 * 60_000;
+const LIVE_VERIFY_CACHE_MAX = 512;
+const liveVerifyCache = new Map<string, number>();
+
+function liveVerifyKey(ownerId: string, appId: string, row: StoredEvidence): string {
+  return `${ownerId}|${appId}|${row.root_id}|${row.grant_revision}|${row.source_id}|${row.version}|${row.permission_version}`;
+}
+
+function readLiveVerifyCache(key: string): boolean {
+  const expiresAt = liveVerifyCache.get(key);
+  if (expiresAt === undefined) return false;
+  if (expiresAt <= Date.now()) {
+    liveVerifyCache.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function writeLiveVerifyCache(key: string): void {
+  if (liveVerifyCache.size >= LIVE_VERIFY_CACHE_MAX) {
+    const oldest = liveVerifyCache.keys().next().value;
+    if (oldest !== undefined) liveVerifyCache.delete(oldest);
+  }
+  liveVerifyCache.set(key, Date.now() + LIVE_VERIFY_CACHE_TTL_MS);
+}
+
 export function evidence(
   pool: Pool,
   config: FeishuConfig | null,
   bindings: LearningGrants | null,
   remote: LearningSources | null,
+  enableLiveCache = false,
 ): LearningEvidenceAccess {
   async function findEvidence(
     ownerId: string,
@@ -203,15 +238,18 @@ export function evidence(
       beforeRequest,
       readOnly,
       purpose,
+      sourceOverride,
     }: {
       signal?: AbortSignal;
       beforeRequest?: () => Promise<void>;
       readOnly?: boolean;
       purpose?: 'standing';
+      sourceOverride?: LearningSources;
     } = {},
   ): Promise<EvidenceEligibility> {
     signal?.throwIfAborted();
-    if (!bindings || !remote) return 'unavailable';
+    const effectiveRemote = sourceOverride ?? remote;
+    if (!bindings || !effectiveRemote) return 'unavailable';
     if (row.path.length > maxDirectoryDepth + 1 || !paragraphsFit(row.paragraphs))
       return 'ineligible';
     const ref = {
@@ -235,14 +273,21 @@ export function evidence(
       await permit();
       signal?.throwIfAborted();
     };
-    const scoped = remote.withGuard(check, signal);
+    const scoped = effectiveRemote.withGuard(check, signal);
     try {
       await check();
+      // Cache only the remote Feishu HTTP round-trips (inside bindings.use) so local DB
+      // grant/root/access_valid/viewer checks still execute on every call, including readOnly.
+      const cacheKey =
+        enableLiveCache && config && purpose !== 'standing'
+          ? liveVerifyKey(ownerId, config.appId, row)
+          : null;
       const allowed = await bindings.use(
         ownerId,
         row.kind === 'calendar' ? 'calendar' : 'documents',
         row.grant_revision,
         async ({ token }) => {
+          if (cacheKey && readLiveVerifyCache(cacheKey)) return true;
           if (row.kind === 'calendar') {
             if (!row.event || (await scoped.primary(token)).id !== row.root_remote_id) return false;
             const { start, end } = calendarWindow(Date.now());
@@ -282,9 +327,11 @@ export function evidence(
       await permit();
       if (!allowed || !(await stillCurrent(ownerId, ref, row.root_id))) return 'ineligible';
       // Account deactivation can commit during the remote checks as well.
-      return await withTransaction(pool, async (client) =>
+      const finalStatus = await withTransaction(pool, async (client) =>
         (await readViewerAccess(client, ownerId, null)) ? 'eligible' : 'ineligible',
       );
+      if (finalStatus === 'eligible' && cacheKey) writeLiveVerifyCache(cacheKey);
+      return finalStatus;
     } catch (failure) {
       let error = failure;
       // A guard change during an in-flight request takes precedence over its outcome.
@@ -332,6 +379,26 @@ export function evidence(
     }
   }
 
+  const verifyEvidence: LearningEvidenceAccess['verifyEvidence'] = async (
+    ownerId,
+    ref,
+    signal,
+    beforeRequest,
+    purpose,
+  ) => {
+    signal?.throwIfAborted();
+    const row = await findEvidence(ownerId, ref);
+    return row ? verify(ownerId, row, { signal, beforeRequest, purpose }) : 'ineligible';
+  };
+
+  const verifyEvidenceReadOnly: NonNullable<
+    LearningEvidenceAccess['verifyEvidenceReadOnly']
+  > = async (ownerId, ref, signal) => {
+    signal?.throwIfAborted();
+    const row = await findEvidence(ownerId, ref);
+    return row ? verify(ownerId, row, { signal, readOnly: true }) : 'ineligible';
+  };
+
   return {
     async readEvidence(ownerId, ref, beforeRequest) {
       const row = await findEvidence(ownerId, ref);
@@ -359,33 +426,115 @@ export function evidence(
       );
     },
     async listEvidence(ownerId, kind, beforeRequest) {
-      if (!bindings) return [];
+      if (!bindings || !remote) return [];
       const { rows } = await pool.query<StoredEvidence>(
         `SELECT ${projection} ${eligible}
         AND ($2::text IS NULL OR (r.kind='calendar')=($2='calendar')) AND g.app_id=$3
         ORDER BY e.observed_at DESC,e.source_id,e.permission_version`,
         [ownerId, kind ?? null, config?.appId],
       );
+      // Memoize directory page listings within this single listEvidence pass so verifying
+      // dozens of sibling documents in the same Drive/Wiki folder does not re-fetch the same
+      // folder listing N times and trip Feishu OpenAPI rate limits. Guards still run on every read.
+      const pageCache = new Map<string, Awaited<ReturnType<LearningSources['page']>>>();
+      const cachedSource = (base: LearningSources): LearningSources => ({
+        ...base,
+        withGuard(guard, sig) {
+          const guarded = base.withGuard(guard, sig);
+          return {
+            ...guarded,
+            async page(token, pageKind, root, parent, pageToken, pageSize) {
+              await guard();
+              const key = JSON.stringify([
+                pageKind,
+                root,
+                parent ?? null,
+                pageToken ?? null,
+                pageSize ?? null,
+              ]);
+              const hit = pageCache.get(key);
+              if (hit) return hit;
+              const fresh = await guarded.page(token, pageKind, root, parent, pageToken, pageSize);
+              pageCache.set(key, fresh);
+              return fresh;
+            },
+          };
+        },
+      });
+      const sourceOverride = cachedSource(remote);
       const results = new Map<string, OfficeEvidence>();
       for (const row of rows) {
         if (results.has(row.source_id)) continue;
-        const eligibility = await verify(ownerId, row, { beforeRequest });
+        const eligibility = await verify(ownerId, row, { beforeRequest, sourceOverride });
         if (eligibility === 'unavailable') throw new FeishuError('temporary_failure');
         if (eligibility !== 'eligible') continue;
         results.set(row.source_id, toEvidence(row));
       }
       return [...results.values()];
     },
-    async verifyEvidence(ownerId, ref, signal, beforeRequest, purpose) {
-      signal?.throwIfAborted();
-      const row = await findEvidence(ownerId, ref);
-      return row ? verify(ownerId, row, { signal, beforeRequest, purpose }) : 'ineligible';
+    createVerificationSession(options) {
+      const readOnly = Boolean(options?.readOnly);
+      // Respect test/caller overrides such as `{ ...office, verifyEvidence: stub }`.
+      if (readOnly) {
+        if (this.verifyEvidenceReadOnly !== verifyEvidenceReadOnly) {
+          return {
+            verifyEvidence: (ownerId, ref, signal) =>
+              this.verifyEvidenceReadOnly?.(ownerId, ref, signal) ?? Promise.resolve('unavailable'),
+          };
+        }
+      } else if (this.verifyEvidence !== verifyEvidence) {
+        return this;
+      }
+      if (!remote) {
+        return {
+          verifyEvidence: async () => 'unavailable' as const,
+        };
+      }
+      // Coalesce concurrent & repeated directory page listings within this single operation
+      // so inspecting a page of sibling Drive/Wiki memories does not trip Feishu QPS limits.
+      const pageCache = new Map<string, Promise<Awaited<ReturnType<LearningSources['page']>>>>();
+      const sourceOverride: LearningSources = {
+        ...remote,
+        withGuard(guard, sig) {
+          const guarded = remote.withGuard(guard, sig);
+          return {
+            ...guarded,
+            async page(token, pageKind, root, parent, pageToken, pageSize) {
+              await guard();
+              const key = JSON.stringify([
+                pageKind,
+                root,
+                parent ?? null,
+                pageToken ?? null,
+                pageSize ?? null,
+              ]);
+              let inflight = pageCache.get(key);
+              if (!inflight) {
+                inflight = guarded
+                  .page(token, pageKind, root, parent, pageToken, pageSize)
+                  .catch((error: unknown) => {
+                    pageCache.delete(key);
+                    throw error;
+                  });
+                pageCache.set(key, inflight);
+              }
+              return inflight;
+            },
+          };
+        },
+      };
+      return {
+        async verifyEvidence(ownerId, ref, signal, beforeRequest, purpose) {
+          signal?.throwIfAborted();
+          const row = await findEvidence(ownerId, ref);
+          return row
+            ? verify(ownerId, row, { signal, beforeRequest, purpose, readOnly, sourceOverride })
+            : 'ineligible';
+        },
+      };
     },
-    async verifyEvidenceReadOnly(ownerId, ref, signal) {
-      signal?.throwIfAborted();
-      const row = await findEvidence(ownerId, ref);
-      return row ? verify(ownerId, row, { signal, readOnly: true }) : 'ineligible';
-    },
+    verifyEvidence,
+    verifyEvidenceReadOnly,
     async verifyLocalEvidence(client, ownerId, refs) {
       return (
         (await verifyLocalWithApp(client, ownerId, refs, config?.appId)).length === refs.length

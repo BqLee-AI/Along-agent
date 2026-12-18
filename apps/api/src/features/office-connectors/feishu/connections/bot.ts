@@ -6,7 +6,64 @@ import { z } from 'zod';
 import { withTransaction } from '../../../../db/transaction.js';
 import { ApplicationError, unauthorized } from '../../../../platform/errors.js';
 import { lockViewerAccess } from '../../../identity/public.js';
+import { decryptCredential, encryptCredential } from '../../../model-providers/public.js';
+import {
+  loadCredentialKey,
+  loadOrigin,
+  scopes as learningScopes,
+  type FeishuConfig,
+} from '../../learning/feishu.js';
 import { issueFeishuTenantToken } from './tenant-token.js';
+
+const botSecretPurpose = (appId: string) => `feishu-bot/${appId}/secret/1`;
+const unifiedUserScopes = Array.from(
+  new Set([...learningScopes.documents, ...learningScopes.calendar]),
+);
+
+/**
+ * Resolve a per-owner FeishuConfig from the user's own paired Feishu bot app so personal
+ * document & calendar learning reuses the exact app_id/app_secret created via QR pairing.
+ */
+export async function readOwnerFeishuBotConfig(
+  db: Pool | PoolClient,
+  ownerId: string,
+): Promise<FeishuConfig | null> {
+  const key = loadCredentialKey();
+  const origin = loadOrigin();
+  if (!key || !origin) return null;
+  const {
+    rows: [row],
+  } = await db.query<{ app_id: string; secret_ciphertext: string }>(
+    `SELECT app_id, secret_ciphertext FROM feishu_bot_connections
+     WHERE owner_id=$1 AND app_id IS NOT NULL AND secret_ciphertext IS NOT NULL`,
+    [ownerId],
+  );
+  if (!row) return null;
+  try {
+    const secret = decryptCredential(
+      key,
+      ownerId,
+      botSecretPurpose(row.app_id),
+      row.secret_ciphertext,
+    );
+    return { appId: row.app_id, secret, key, origin };
+  } catch {
+    return null;
+  }
+}
+
+export async function readOwnerFeishuAppId(
+  db: Pool | PoolClient,
+  ownerId: string,
+): Promise<string | null> {
+  const {
+    rows: [row],
+  } = await db.query<{ app_id: string }>(
+    `SELECT app_id FROM feishu_bot_connections WHERE owner_id=$1 AND app_id IS NOT NULL`,
+    [ownerId],
+  );
+  return row?.app_id ?? null;
+}
 
 type Viewer = { ownerId: string; sessionId: string };
 type Row = {
@@ -52,7 +109,12 @@ export function createFeishuBotConnections(pool: Pool, register = registerApp, r
       const credentials = await register({
         source: 'along',
         signal: abort.signal,
-        addons: { preset: false },
+        // Pre-request the read-only personal Wiki/Docx/Drive/Calendar user scopes on the
+        // paired Feishu app so the same app powers personal memory learning right after pairing.
+        addons: {
+          preset: false,
+          scopes: { user: unifiedUserScopes },
+        },
         onQRCodeReady({ url }) {
           const target = URL.parse(url);
           if (
@@ -96,11 +158,15 @@ export function createFeishuBotConnections(pool: Pool, register = registerApp, r
       if (!botResponse.ok) return;
       const bot = botSchema.safeParse(await botResponse.json());
       if (!bot.success || abort.signal.aborted) return;
+      const key = loadCredentialKey();
+      const secretCiphertext = key
+        ? encryptCredential(key, viewer.ownerId, botSecretPurpose(appId), credentials.client_secret)
+        : null;
       await signed(viewer, (client) =>
         client.query(
-          `UPDATE feishu_bot_connections SET app_id=$4, bot_name=$5, session_id=NULL
+          `UPDATE feishu_bot_connections SET app_id=$4, bot_name=$5, secret_ciphertext=$6, session_id=NULL
          WHERE owner_id=$1 AND session_id=$2 AND attempt_id=$3 AND expires_at > clock_timestamp()`,
-          [viewer.ownerId, viewer.sessionId, id, appId, bot.data.bot.app_name],
+          [viewer.ownerId, viewer.sessionId, id, appId, bot.data.bot.app_name, secretCiphertext],
         ),
       );
     } catch {

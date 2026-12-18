@@ -10,7 +10,7 @@ const running: BackgroundPauseState = { paused: false, until: null, updatedAt: n
 const empty: Oversight = {
   pause: running,
   timeline: { entries: [], unavailable: [] },
-  boundaries: { items: [], unavailable: [], usage: null },
+  boundaries: { items: [], unavailable: [] },
 };
 const envelope = (data: unknown) => okEnvelope(data);
 
@@ -291,14 +291,13 @@ test('only canonical proactive draft paths become downloads, while other permitt
   );
 });
 
-test('unavailable usage is announced once without hiding other unavailable boundaries', async () => {
+test('unavailable boundaries are announced without hiding other unavailable sources', async () => {
   await withScreen(
     { ...empty, boundaries: { ...empty.boundaries, unavailable: ['后台用量', '工作区登记'] } },
     async ({ container }) => {
       const messages = [...container.querySelectorAll('[role="alert"]')].map(
         (alert) => alert.textContent,
       );
-      expect(messages.filter((message) => message?.includes('后台用量'))).toHaveLength(1);
       expect(messages.some((message) => message?.includes('工作区登记'))).toBe(true);
     },
   );
@@ -335,23 +334,13 @@ test('timeline groups only consecutive completed quiet checks and distinguishes 
           },
         ],
         unavailable: [],
-        usage: {
-          timezone: 'UTC',
-          calls: 2,
-          callsComplete: false,
-          callLimit: 10,
-          tokenLimit: 20_000,
-          estimatedTokens: 70,
-          measurement: 'partial',
-        },
       },
     },
     async ({ container, click }) => {
-      // Keep D10 receipt & partial-measurement safety claims while checking semantic landmarks for filtering.
+      // Keep D10 receipt safety claims while checking semantic landmarks for filtering.
       const timeline = container.querySelector(
         'section[aria-labelledby="activity-timeline-title"]',
       )!;
-      const usage = container.querySelector('section[aria-labelledby="background-usage-title"]')!;
       const list = () => timeline.querySelector('ol[aria-label="活动记录"]');
       const activeFilter = () =>
         timeline.querySelector(
@@ -366,9 +355,6 @@ test('timeline groups only consecutive completed quiet checks and distinguishes 
       expect(container.querySelector('a[aria-label="管理主动服务"]')?.getAttribute('href')).toBe(
         '/memories?section=proactive',
       );
-      expect(usage.textContent).toContain('已确认 2 次');
-      expect(usage.textContent).toContain('次数统计不完整');
-      expect(usage.textContent).toContain('已计量部分约 70 tokens');
 
       await click('静默巡检');
       expect(activeFilter()).toBe('静默巡检');

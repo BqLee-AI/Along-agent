@@ -40,7 +40,9 @@ function providerId(id: string) {
   return id;
 }
 export function createModelProviderController(
-  deps: Pick<AppDeps, 'pool' | 'modelTransport'>,
+  deps: Pick<AppDeps, 'pool' | 'modelTransport'> & {
+    onDefaultModelChanged?: (ownerId: string) => Promise<void>;
+  },
   access: HttpAccess,
 ) {
   const parse = access.parser({
@@ -85,6 +87,7 @@ export function createModelProviderController(
       modelSelectionWritePath,
       async ({ pool, owner, requestId, body }) => {
         await setDefault(pool, owner, body.selection);
+        if (body.selection) await deps.onDefaultModelChanged?.(owner);
         return okEnvelope({ selection: body.selection }, requestId);
       },
       {
@@ -95,8 +98,11 @@ export function createModelProviderController(
     )
     .post(
       '/api/v1/model-providers/:id/actions/update',
-      async ({ pool, owner, params, body, requestId }) =>
-        okEnvelope(await updateProvider(pool, owner, providerId(params.id), body), requestId),
+      async ({ pool, owner, params, body, requestId }) => {
+        const updated = await updateProvider(pool, owner, providerId(params.id), body);
+        if (updated.enabled && updated.base_url) await deps.onDefaultModelChanged?.(owner);
+        return okEnvelope(updated, requestId);
+      },
       { parse, body: model.ProviderUpdateSchema, response: responses(model.ProviderViewSchema) },
     )
     .post(
@@ -113,11 +119,11 @@ export function createModelProviderController(
     )
     .post(
       '/api/v1/model-providers/:id/actions/default-model',
-      async ({ pool, owner, params, body, requestId }) =>
-        okEnvelope(
-          await setProviderDefault(pool, owner, providerId(params.id), body.model_id),
-          requestId,
-        ),
+      async ({ pool, owner, params, body, requestId }) => {
+        const updated = await setProviderDefault(pool, owner, providerId(params.id), body.model_id);
+        if (body.model_id !== null) await deps.onDefaultModelChanged?.(owner);
+        return okEnvelope(updated, requestId);
+      },
       {
         parse,
         body: model.ProviderModelDefaultSchema,
