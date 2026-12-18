@@ -409,7 +409,7 @@ export function SkillEditor({
                   }}
                   onDragLeave={() => setDraggingFile(false)}
                   onDrop={handleDrop}
-                  className={`along-control relative rounded-2xl border p-4 transition-colors ${
+                  className={`along-control relative rounded-2xl border p-4 transition-colors has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2 has-[input:focus-visible]:outline-ring ${
                     draggingFile
                       ? 'border-brand bg-(--along-selection)/55'
                       : imported
@@ -420,6 +420,7 @@ export function SkillEditor({
                   <input
                     id={`${formId}-file`}
                     type="file"
+                    aria-label="选择本地 SKILL.md 文件"
                     accept=".md,text/markdown"
                     disabled={locked}
                     className="sr-only"

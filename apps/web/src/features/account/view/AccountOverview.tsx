@@ -297,13 +297,15 @@ function SignOutPanelContent({
               <AccountDiagnostics failure={state.failure} />
               {state.rereadRequired ? (
                 <div className="flex flex-wrap gap-2 pt-1">
+                  {/* Use a full-page GET navigation rather than client-side routing so
+                      re-reading /account verifies live session state and resets this guard. */}
                   <Button
                     variant="glass"
                     color="default"
                     size="sm"
                     role="link"
                     nativeButton={false}
-                    render={<WorkspaceLink href="/account" />}
+                    render={<a href="/account" />}
                   >
                     只读核对账户状态
                   </Button>
@@ -314,7 +316,7 @@ function SignOutPanelContent({
                       size="sm"
                       role="link"
                       nativeButton={false}
-                      render={<WorkspaceLink href={loginHref('/account')} />}
+                      render={<a href={loginHref('/account')} />}
                     >
                       前往正式登录
                     </Button>
@@ -500,6 +502,7 @@ function AccountOverviewContent({
   const isAdmin = Boolean(account?.installation_admin);
   // Open deep-linked sections after mount so the outer SettingsPanel dialog registers first.
   const [activeSection, setActiveSection] = useState<AccountPanelSection | null>(null);
+  const [dashboardBusy, setDashboardBusy] = useState(false);
 
   // Retain sign-out operation state outside the disposable dialog body so closing and
   // reopening after an uncertain POST never clears the rereadRequired guard.
@@ -508,6 +511,7 @@ function AccountOverviewContent({
     csrfToken,
     returnTo: '/',
   });
+  const dialogBusy = (activeSection === 'sign-out' && signOutOp.busy) || dashboardBusy;
 
   // Sync if user navigates via an in-app deep link like /account?section=workspace.
   useEffect(() => {
@@ -516,10 +520,13 @@ function AccountOverviewContent({
   }, [initialSection, signed, isAdmin, actor.user.id]);
 
   function openSection(section: AccountPanelSection) {
+    if (dialogBusy) return;
     setActiveSection(section);
   }
 
   function closeSection() {
+    if (dialogBusy) return;
+    setDashboardBusy(false);
     setActiveSection(null);
     if (typeof window !== 'undefined' && window.location.search.includes('section=')) {
       const next = new URL(window.location.href);
@@ -777,7 +784,7 @@ function AccountOverviewContent({
         open={activeSection !== null}
         onOpenChange={(open) => {
           if (!open) {
-            if (activeSection === 'sign-out' && signOutOp.busy) return;
+            if (dialogBusy) return;
             closeSection();
           }
         }}
@@ -818,7 +825,7 @@ function AccountOverviewContent({
                   render={
                     <button
                       type="button"
-                      disabled={activeSection === 'sign-out' && signOutOp.busy}
+                      disabled={dialogBusy}
                       aria-label={`关闭${activeMeta.title}`}
                       className="along-control inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40"
                     />
@@ -878,6 +885,7 @@ function AccountOverviewContent({
                     account={account}
                     csrfToken={csrfToken}
                     section={activeSection}
+                    onBusyChange={setDashboardBusy}
                     onSwitchSection={(target) => openSection(target)}
                   />
                 ) : null}

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import { useCallback, useRef, useState, type ReactNode } from 'react';
 import * as auth from '@along/contracts';
 import {
   ArrowRight,
@@ -141,11 +141,21 @@ function Collection<T extends { id: string }>({
 function InvitationCard({
   invitation,
   csrfToken,
+  onBusyChange,
 }: {
   invitation: auth.InvitationView;
   csrfToken: string;
+  onBusyChange?: (busy: boolean) => void;
 }) {
   const [action, setAction] = useState<'resend' | 'revoke' | null>(null);
+  const [busy, setBusy] = useState(false);
+  const handleBusy = useCallback(
+    (next: boolean) => {
+      setBusy(next);
+      onBusyChange?.(next);
+    },
+    [onBusyChange],
+  );
   const canManage = invitation.state === 'pending' || invitation.state === 'expired';
 
   return (
@@ -165,8 +175,11 @@ function InvitationCard({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setAction((cur) => (cur === 'resend' ? null : 'resend'))}
-              className={`along-control inline-flex h-8 cursor-pointer items-center rounded-full border px-3 text-xs font-medium ${
+              disabled={busy}
+              onClick={() => {
+                if (!busy) setAction((cur) => (cur === 'resend' ? null : 'resend'));
+              }}
+              className={`along-control inline-flex h-8 cursor-pointer items-center rounded-full border px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 ${
                 action === 'resend'
                   ? 'border-brand/40 bg-(--along-selection) text-brand-ink'
                   : 'border-separator bg-surface text-foreground hover:border-brand/35'
@@ -176,8 +189,11 @@ function InvitationCard({
             </button>
             <button
               type="button"
-              onClick={() => setAction((cur) => (cur === 'revoke' ? null : 'revoke'))}
-              className={`along-control inline-flex h-8 cursor-pointer items-center rounded-full px-3 text-xs font-medium ${
+              disabled={busy}
+              onClick={() => {
+                if (!busy) setAction((cur) => (cur === 'revoke' ? null : 'revoke'));
+              }}
+              className={`along-control inline-flex h-8 cursor-pointer items-center rounded-full px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 ${
                 action === 'revoke'
                   ? 'bg-destructive/12 text-destructive'
                   : 'text-muted-foreground hover:bg-destructive/8 hover:text-destructive'
@@ -196,7 +212,10 @@ function InvitationCard({
                 inputSchema={auth.authInvitationResendSchema}
                 resultSchema={auth.authInvitationCreatedSchema}
                 csrfToken={csrfToken}
-                onCancel={() => setAction(null)}
+                onBusyChange={handleBusy}
+                onCancel={() => {
+                  if (!busy) setAction(null);
+                }}
                 success="新一代邀请已接受，旧链接失效。请刷新核对邮件状态。"
               />
             </div>
@@ -211,7 +230,10 @@ function InvitationCard({
                 inputSchema={auth.authInvitationRevokeSchema}
                 resultSchema={auth.authInvitationRevokedSchema}
                 csrfToken={csrfToken}
-                onCancel={() => setAction(null)}
+                onBusyChange={handleBusy}
+                onCancel={() => {
+                  if (!busy) setAction(null);
+                }}
                 success="邀请已撤销。"
               />
             </div>
@@ -225,11 +247,21 @@ function InvitationCard({
 function ManagedUserCard({
   user,
   csrfToken,
+  onBusyChange,
 }: {
   user: auth.ManagedAccountView;
   csrfToken: string;
+  onBusyChange?: (busy: boolean) => void;
 }) {
   const [confirmDisable, setConfirmDisable] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const handleBusy = useCallback(
+    (next: boolean) => {
+      setBusy(next);
+      onBusyChange?.(next);
+    },
+    [onBusyChange],
+  );
 
   return (
     <>
@@ -253,8 +285,11 @@ function ManagedUserCard({
           {!user.installation_admin && user.status === 'active' ? (
             <button
               type="button"
-              onClick={() => setConfirmDisable((open) => !open)}
-              className="along-control inline-flex h-7 cursor-pointer items-center rounded-full px-2.5 text-xs font-medium text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+              disabled={busy}
+              onClick={() => {
+                if (!busy) setConfirmDisable((open) => !open);
+              }}
+              className="along-control inline-flex h-7 cursor-pointer items-center rounded-full px-2.5 text-xs font-medium text-muted-foreground hover:bg-destructive/10 hover:text-destructive disabled:cursor-not-allowed disabled:opacity-50"
             >
               {confirmDisable ? '收起' : '停用'}
             </button>
@@ -273,7 +308,10 @@ function ManagedUserCard({
             inputSchema={auth.authDisableUserSchema}
             resultSchema={auth.authUserDisabledSchema}
             csrfToken={csrfToken}
-            onCancel={() => setConfirmDisable(false)}
+            onBusyChange={handleBusy}
+            onCancel={() => {
+              if (!busy) setConfirmDisable(false);
+            }}
             success="账户已停用，其访问资格已撤销。"
           />
         </div>
@@ -288,13 +326,28 @@ function AdminTabs({
   account,
   csrfToken,
   onGoToContact,
+  onBusyChange,
 }: {
   account: auth.AccountView;
   csrfToken: string;
   onGoToContact?: () => void;
+  onBusyChange?: (busy: boolean) => void;
 }) {
   const [tab, setTab] = useState<AdminTab>('invite');
+  const [busy, setBusy] = useState(false);
+  const busyKeys = useRef(new Set<string>());
   const reduced = useReducedContentMotion();
+
+  const setKeyBusy = useCallback(
+    (key: string, next: boolean) => {
+      if (next) busyKeys.current.add(key);
+      else busyKeys.current.delete(key);
+      const anyBusy = busyKeys.current.size > 0;
+      setBusy(anyBusy);
+      onBusyChange?.(anyBusy);
+    },
+    [onBusyChange],
+  );
 
   const tabs: ReadonlyArray<{ id: AdminTab; label: string; icon: typeof UserPlus }> = [
     { id: 'invite', label: '邀请成员', icon: UserPlus },
@@ -318,8 +371,11 @@ function AdminTabs({
               type="button"
               role="tab"
               aria-selected={active}
-              onClick={() => setTab(item.id)}
-              className={`relative flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring sm:text-sm ${
+              disabled={busy}
+              onClick={() => {
+                if (!busy) setTab(item.id);
+              }}
+              className={`relative flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm ${
                 active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
@@ -353,6 +409,7 @@ function AdminTabs({
               inputSchema={auth.authInvitationCreateSchema}
               resultSchema={auth.authInvitationCreatedSchema}
               csrfToken={csrfToken}
+              onBusyChange={(next) => setKeyBusy('invite', next)}
               success="邀请已创建。请切换到「邀请记录」查看邮件状态，不代表已送达。"
             />
           </div>
@@ -393,7 +450,13 @@ function AdminTabs({
           path="invitations"
           schema={auth.authInvitationsSchema}
           emptyText="暂无邀请记录"
-          render={(invitation) => <InvitationCard invitation={invitation} csrfToken={csrfToken} />}
+          render={(invitation) => (
+            <InvitationCard
+              invitation={invitation}
+              csrfToken={csrfToken}
+              onBusyChange={(next) => setKeyBusy(`inv:${invitation.id}`, next)}
+            />
+          )}
         />
       ) : null}
 
@@ -402,16 +465,35 @@ function AdminTabs({
           path="users"
           schema={auth.authUsersSchema}
           emptyText="暂无账户记录"
-          render={(user) => <ManagedUserCard user={user} csrfToken={csrfToken} />}
+          render={(user) => (
+            <ManagedUserCard
+              user={user}
+              csrfToken={csrfToken}
+              onBusyChange={(next) => setKeyBusy(`user:${user.id}`, next)}
+            />
+          )}
         />
       ) : null}
     </div>
   );
 }
 
-function SessionsPanel({ csrfToken }: { csrfToken: string }) {
+function SessionsPanel({
+  csrfToken,
+  onBusyChange,
+}: {
+  csrfToken: string;
+  onBusyChange?: (busy: boolean) => void;
+}) {
   const [scope, setScope] = useState<'others' | 'all'>('others');
   const [revoking, setRevoking] = useState(false);
+  const handleRevoking = useCallback(
+    (next: boolean) => {
+      setRevoking(next);
+      onBusyChange?.(next);
+    },
+    [onBusyChange],
+  );
   const isAll = scope === 'all';
 
   return (
@@ -519,7 +601,7 @@ function SessionsPanel({ csrfToken }: { csrfToken: string }) {
           inputSchema={auth.authSessionsRevokeSchema}
           resultSchema={auth.authSessionRevokedSchema}
           csrfToken={csrfToken}
-          onBusyChange={setRevoking}
+          onBusyChange={handleRevoking}
           footerNote={isAll ? '提交后当前页面将立即失效。' : '当前浏览器会话将继续保持登录。'}
           success={isAll ? '全部会话已撤销，请重新登录。' : '其他会话已撤销，当前会话保留。'}
         />
@@ -534,11 +616,13 @@ export default function AccountDashboard({
   csrfToken,
   section,
   onSwitchSection,
+  onBusyChange,
 }: {
   account: auth.AccountView;
   csrfToken: string;
   section: 'contact' | 'password' | 'sessions' | 'admin' | 'deletion';
   onSwitchSection?: (target: 'contact') => void;
+  onBusyChange?: (busy: boolean) => void;
 }) {
   if (section === 'contact') {
     const verified = account.contact.state === 'verified';
@@ -624,6 +708,7 @@ export default function AccountDashboard({
             inputSchema={auth.authContactRequestSchema}
             resultSchema={auth.authContactRequestedSchema}
             csrfToken={csrfToken}
+            onBusyChange={onBusyChange}
             success="验证请求已接受。请检查邮件；目前无法确认是否送达。"
           />
         </div>
@@ -658,6 +743,7 @@ export default function AccountDashboard({
             inputSchema={auth.authPasswordChangeSchema}
             resultSchema={auth.authPasswordChangedSchema}
             csrfToken={csrfToken}
+            onBusyChange={onBusyChange}
             success="密码已更新，所有会话已撤销。请重新登录。"
           />
         </div>
@@ -666,7 +752,7 @@ export default function AccountDashboard({
   }
 
   if (section === 'sessions') {
-    return <SessionsPanel csrfToken={csrfToken} />;
+    return <SessionsPanel csrfToken={csrfToken} onBusyChange={onBusyChange} />;
   }
 
   if (section === 'admin') {
@@ -674,6 +760,7 @@ export default function AccountDashboard({
       <AdminTabs
         account={account}
         csrfToken={csrfToken}
+        onBusyChange={onBusyChange}
         onGoToContact={onSwitchSection ? () => onSwitchSection('contact') : undefined}
       />
     ) : null;
@@ -706,6 +793,7 @@ export default function AccountDashboard({
               inputSchema={auth.authDeletionRequestSchema}
               resultSchema={auth.authDeletionRequestedSchema}
               csrfToken={csrfToken}
+              onBusyChange={onBusyChange}
               success="删除申请已记录，所有会话已撤销。此回执不是物理删除完成证明。"
             />
           </div>

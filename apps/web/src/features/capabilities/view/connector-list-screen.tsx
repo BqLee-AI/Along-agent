@@ -52,7 +52,8 @@ export function ConnectorListScreen({
 }: {
   initialOpen?: 'feishu' | 'tencent-docs' | 'extension';
 } = {}) {
-  const { status, error: officeError } = useOfficeLearningStatus();
+  const { status, error: officeError, refresh: refreshOffice } = useOfficeLearningStatus();
+  const [feishuBotRefreshSeq, setFeishuBotRefreshSeq] = useState(0);
   const emailVm = useEmailConnector();
   const [filter, setFilter] = useState<DirectoryFilter>('all');
   const [dialogMounted, setDialogMounted] = useState(false);
@@ -102,6 +103,11 @@ export function ConnectorListScreen({
         if (!controller.signal.aborted) setFeishuBot(data);
       })
       .catch(() => {});
+    return () => controller.abort();
+  }, [feishuBotRefreshSeq]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     tencentDocs
       .status(controller.signal)
       .then((data) => {
@@ -519,7 +525,15 @@ export function ConnectorListScreen({
           personalConnected={personalConnected}
           botConnected={feishuBotConnected}
           finalFocus={() => feishuTriggerRef.current ?? undefined}
-          onOpenChange={setFeishuDialogOpen}
+          onOpenChange={(next) => {
+            setFeishuDialogOpen(next);
+            // Re-sync both personal office-learning and bot pairing status on close so
+            // completed personal auth or abandoned legacy upgrades never leave stale state.
+            if (!next) {
+              refreshOffice();
+              setFeishuBotRefreshSeq((seq) => seq + 1);
+            }
+          }}
           onBotConnected={(bot) => setFeishuBot(bot)}
         />
       )}
