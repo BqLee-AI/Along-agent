@@ -1,107 +1,109 @@
 # Along-agent
 
-Along-agent 是一个自托管 Web 个人助理。你可以在对话里安排提醒、查询今天的安排，或让助理整理你明确开放的项目资料。回到原会话或活动页可以核对实际结果。
+Along-agent 是自托管的个人 AI 助理。你可以在 Web 工作台或 Chrome 侧边栏里发起对话，让助理安排提醒、整理获准的资料，或通过隔离浏览器查阅网页。
 
-例如，在对话里发「10 分钟后提醒我检查构建结果」。指令明确且在授权范围内时，助理可以创建提醒；如果时间有歧义，它会先澄清。**已创建、已排期、已触发和已生成站内通知是不同的状态**，助理不会把一句回复当成投递回执。
+试试「10 分钟后提醒我检查构建结果」。明确的本人委托可以直接执行，时间有歧义时先澄清。回到「提醒」或「行迹」核对结果：**创建、排期、触发和生成通知是四件不同的事**。
+
+[本机使用指南](docs/guides/local-lifecycle.md) · [文档中心](docs/README.md) · [参与贡献](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [第三方许可](THIRD_PARTY_NOTICES.md)
+
+## 可以做什么
+
+- **对话**：通过 SSE 查看进展，按会话查阅消息和运行记录；配置个人 Bot、文本技能、本人记忆和模型服务。可选默认模型，也可为本次运行选模。
+- **提醒与后台事项**：查看今日安排、创建或取消提醒；管理常事、主动事项与后台暂停，在行迹里核对操作。订阅每日新闻简报，绑定微信后可按配置投递。
+- **资料与连接**：在登记的工作区检索、校样和回读文件；处理纪要与任务表。按需连接飞书、腾讯文档空间或只读 IMAP 邮箱。授权一种来源不会自动开放其他资料。
+- **网页**：在侧边栏附上当前页面或选区；按授权搜索公开资料、读取网页、下载任务表或进行浏览器操作。服务端浏览器与本机标签页分离，见[隔离部署](docs/guides/browser-runner.md)。
+- **账户**：首次建号创建管理员，其他用户受邀加入。各账户独立管理模型、资料授权和历史。对外开放注册与恢复前请核对[部署条件](docs/design/21-invited-account-access.md)。
 
 ## 快速开始
 
-### 环境要求
+安装 Git 和 **Bun 1.4.2**，在终端执行：
 
-- 仓库访问权限、Git、Bun **1.4.2**。
-- 正式本机安装：Windows、Docker Desktop 的 **Linux x64** 引擎、Docker Compose **2.24.4+**。首次安装需要联网下载依赖、镜像和构建工具。
-
-### 首次安装与体验
-
-在 PowerShell 中克隆仓库并安装依赖：
-
-```powershell
+```sh
 git clone https://github.com/BqLee-AI/Along-agent.git
 cd Along-agent
 bun install --frozen-lockfile
 ```
 
-只有确认没有需要保留的原安装时，才在交互终端运行：
+### A. Windows 本机安装
+
+准备 Docker Desktop（Linux x64 引擎）和 Docker Compose 2.24.4+。首次构建需要联网。**只有没有旧安装需要保留时才使用 `--new`**：
 
 ```powershell
 bun --no-env-file run local:init --new
 bun --no-env-file run local:start
 ```
 
-1. 打开启动命令输出的 Web 地址（默认端口 `3100`），按「首次建号」创建管理员。使用输出的地址，不要自行互换 `localhost` 与 `127.0.0.1`。
-2. 登录后，在「设置 → 模型服务」添加接入并保存，设置默认模型，或在发送时显式选模。能够登录不代表模型已经可用。
-3. 打开「对话」，发送上面的十分钟提醒示例。去「提醒」看任务，在活动页核对已记录的状态。试用普通对话或提醒不需要先登记资料；要处理文件，再按[本机使用指南](docs/guides/local-lifecycle.md)登记受管工作区。
+1. 打开命令输出的 Web 地址（默认端口 3100），不要混用 `localhost` 和 `127.0.0.1`。选择「首次建号」，创建管理员并登录。
+2. 到「设置 → 模型服务」添加接入，配置默认模型或发送时选模。登录成功不等于模型调用成功。
+3. 发送上面的提醒，再到任务页核对。处理本机文件前，请先按[使用指南](docs/guides/local-lifecycle.md)登记工作区。
 
-**已有安装不要用 `--new`。** 按[本机使用指南](docs/guides/local-lifecycle.md)接入原部署，保留原身份、配置与数据。日常仍用 `bun --no-env-file run local:start` 启动，用 `bun --no-env-file run local:stop` 停止；升级时用同一份私有配置执行 `bun --no-env-file run local:upgrade`。
+私有配置默认在 `%LOCALAPPDATA%\Along-agent\local.json`，不读仓库 `.env`。已有安装先备份，再按指南接管；启停、账户维护与升级使用同一份配置。使用 `bun --no-env-file run local:stop` 停止，显式运行 `bun --no-env-file run local:upgrade` 升级，启动不代替迁移。
 
-## 配置与环境变量
+### B. 开发进程
 
-正式本机安装从仓库外的私有 JSON 读取配置，默认是 `%LOCALAPPDATA%\Along-agent\local.json`，不依赖仓库 `.env`。若用 `--config` 指定路径，初始化、启停、账户维护和升级都要使用同一个文件。模型接入由登录用户在 Web 中设置；资料范围由本机维护登记。不要提交私有配置、真实凭据、备份或用户资料。
+准备 PostgreSQL 16、`psql` 和 Bash。按[变量示例](.env.example)设置进程环境：显式指定空的独立开发库 `DATABASE_URL`、`TZDB_VERSION=fixture-v1`、开发认证密钥、Web 来源 `APP_ORIGIN` 与服务端 `API_BASE`。保存模型凭据还需要独立的加密密钥。不要把真实值提交到仓库。
 
-直接运行开发进程时，按需在进程环境中设置以下变量；正式本机安装不需要照着这份清单手填。
-
-- `DATABASE_URL`：API 的 PostgreSQL 16 连接串，开发时请指向专用开发库。
-- `TZDB_VERSION`：必须匹配[随仓库提供的时间资源](apps/api/resources/time/fixture-v1.json)中的 `tzdb_version`（`fixture-v1`）。缺失、版本不匹配或资源不可用时，`/readyz` 返回 `503 TZDB_UNAVAILABLE`。
-- `BETTER_AUTH_SECRET`、`APP_ORIGIN`：登录使用的认证密钥和 Web 来源。用开发专用密钥，来源要与浏览器访问地址一致。
-- `API_BASE`：Web 服务端连接 API 的地址，默认 `http://127.0.0.1:3000`。浏览器通过 Web 同源代理访问 API。
-- `MODEL_PROVIDER_ENCRYPTION_KEY`、`WORKSPACE_REGISTRY_FILE`：分别用于加密模型凭据和加载受管资料登记。正式本机安装由私有配置管理。
-
-## 核心功能与边界
-
-- **对话与历史**：流式对话，支持在同一会话追问、查看原消息和各次运行的结果。刷新或重登只读取记录，不会重新发送、批准或继续。
-- **今日与提醒**：查看今日简报，用自然语言创建一次性提醒，在提醒与活动页追踪状态、取消任务。时间由服务端归一，通知走站内，不承诺必达，也不是系统推送。
-- **受管项目资料**：在本人已登记范围内检索、修改或创建获准的文件，不访问任意宿主路径。需要校样批准时，批准只授予权限，不保存文件；回原会话明确继续后，再核对实际写入和回读结果。
-- **本人偏好与记忆**：保存或清除默认时区，查看、更正或停止使用本人的记忆。能查看旧会话，不代表所有历史都会提供给模型。
-- **可选连接**：部署者启用并授权后，飞书机器人可读取单篇获准的 Docx，不支持搜索、修改或发送消息。[对话附件与私有产物](docs/design/24-native-office-delivery.md)另行受控，不是默认安装功能。
-
-普通对话可在本人委托范围内执行明确动作，无需逐项点批准；信息不足或影响超出授权时才停下来询问。保留原审批流程的提醒、资料快捷入口仍按该流程操作。无论走哪条路径，**运行结束不等于任务已完成**：以任务记录、文件效果或其他实际回执为准；结果未知时先查原记录，不要盲目重做。
-
-## 技术栈与项目结构
-
-**TypeScript / Bun** 运行 HTTP、SSE、后台 Worker 和对话 Harness。Harness 组织模型上下文，处理工具调用，控制执行预算，并在安全点暂停和恢复。**PostgreSQL 16** 保存任务、回执和运行状态。Web 工作台使用 **Next.js / React**。
-
-```text
-apps/
-  web/              Web 工作台、会话与提醒页面
-  api/              HTTP API、业务模块、调度和后台投递
-  embedding/        可选的只读意图路由编码服务
-packages/
-  contracts/        API 与执行协议的共享定义
-  stream-protocol/  SSE 事件协议
-  time-core/        确定性的时间归一
-  scheduler-core/   调度规则
-  notifier-core/    通知与回执规则
-infra/              PostgreSQL 迁移、Docker 与 Compose
-scripts/            本机安装、构建和验证入口
-openspec/           行为规范与变更
-docs/               设计、使用指南与验收记录
-```
-
-## 开发指南
-
-**日常使用走 `local:start`，改代码走 `dev`。** 开发启动不会初始化数据库。先确认 `psql` 可用，准备独立的 PostgreSQL 16 开发库，并在终端进程环境中设置 `DATABASE_URL` 和 `TZDB_VERSION`。确认 `DATABASE_URL` 指向空的开发库后，应用迁移并启动 Web 和 API：
-
-```bash
+```sh
 bash scripts/db/apply.sh
 bun run dev
 ```
 
-默认 Web 在 `http://localhost:3100`，API 在 `http://127.0.0.1:3000`。`/healthz` 用于确认进程可响应，`/readyz` 用于检查服务依赖是否就绪。模型连通性在模型设置中单独验证。分进程调试见 [Web 说明](apps/web/README.md)。
+确认迁移成功后再启动。`dev` 构建共享包并启动 API（3000，`ROLE=all`）和 Web（3100）。访问与 `APP_ORIGIN` 一致的地址；时间资源缺失或版本不匹配时 `/readyz` 返回 `503 TZDB_UNAVAILABLE`。扩展配对与浏览器服务需要单独配置。
 
-- **构建**：`bun run build`；只构建 API 与依赖用 `bun run build:api`。
-- **本地检查**：`bun run verify`；也可单独运行 `bun run typecheck`、`bun run lint`、`bun run format:check`。
-- **单元测试**：`bun run test:unit`。
-- **正式契约测试**：`bun run test:contracts`，需 Linux x64 / WSL 与 Docker，从源码构建正式 Harness 并使用隔离数据库。
-- **数据库与调度测试**：`bun run test:integration` 或 `bun run test:scheduler`，使用明确指定的测试数据库。
+## 数据和执行边界
 
-修改业务前（包括 AI 辅助修改），先读 [OpenSpec 行为规范](openspec/README.md) 和对应的 [设计、API 与 Schema](docs/README.md)。提醒时间由 `time-core` 归一，Web 只展示服务端冻结结果；确认、取消和文件写入的成功状态必须来自真实回执，不能由界面或模型补造。跨模块通过公开用例或只读投影协作，不直接读取对方私有表。
+```mermaid
+flowchart LR
+  W[Web 工作台] -->|同源代理| A[Bun API 与进程内 Harness]
+  X[Chrome 侧边栏] -->|配对令牌| A
+  A --> P[(PostgreSQL 16)]
+  K[Worker] <--> P
+  A -->|获准工具| M[工作区和连接器]
+  A -->|Unix socket| R[无网络 Chromium]
+  R -->|Unix socket| E[受控公网出口]
+```
 
-## 贡献
+1. 提醒批准核对本人、有效期和冻结内容；消费批准与创建或取消在同一事务中提交。
+2. 时间由 `time-core` 归一，以可信锚点计算相对时间；展示层不重新解释时间。
+3. 任务事件只追加，数据库约束阻止重复触发记录。
+4. 取消请求优先；没有排期或撤销回执，不宣称相应操作已经完成。
+5. 展示冻结内容和已记录的步骤。运行结束不等于外部效果成功，未知结果先核对，不盲目重试。
 
-从 [Issue](https://github.com/BqLee-AI/Along-agent/issues) 开始，写明对应规范章节；改变行为时先提交 OpenSpec-only PR，再提交实现。一个 PR 只做一件事，不直推 `main`。提交信息与 PR 标题统一用英文，格式 type(area): description（如 docs(governance): add repo AGENTS (#16)）；issue/PR 正文用中文并套用 .github/ 模板。
+## 从哪里读代码
 
-分支命名、验证要求和 PR 模板见 [贡献指南](CONTRIBUTING.md)；安全问题按 [安全报告流程](SECURITY.md) 处理。
+```text
+apps/
+  api/             HTTP、SSE、Agent、业务功能与 Worker
+  web/             Next.js 工作台
+  extension/       Chrome MV3 侧边栏
+  browser-runner/  Chromium 沙箱与独立出口
+packages/
+  contracts/       共享数据契约
+  stream-protocol/ SSE 事件协议
+  time-core/       确定性时间归一
+  office-materials/ 纪要与任务表处理
+infra/             compose、docker、migrations
+scripts/           本机生命周期、数据库、测试与 CI
+openspec/          行为规范与变更提案
+docs/              使用指南、设计、API、数据与决策
+```
 
-## 许可证
+从 [API](apps/api/README.md)、[Web](apps/web/README.md)、[扩展](apps/extension/README.md)或[浏览器](apps/browser-runner/README.md)进入；跨模块协作先读[架构边界](docs/design/02-modular-monolith-and-split-triggers.md)。
 
-项目采用 [Apache License 2.0](LICENSE)。第三方组件及随附分发物按各自的许可声明使用。
+## 验证速查
+
+| 目标                       | 根目录命令                                                                     |
+| -------------------------- | ------------------------------------------------------------------------------ |
+| 构建共享包、API 或全部应用 | `bun run build:packages`、`bun run build:api`、`bun run build`                 |
+| 静态检查                   | `bun run lint`、`bun run typecheck`、`bun run depcruise`                       |
+| 格式修复与检查             | `bun run format`、`bun run format:check`                                       |
+| 单元与统一门禁             | `bun run test:unit`、`bun run verify`                                          |
+| 真实契约与数据库           | `bun run test:contracts`、`bun run test:integration`、`bun run test:scheduler` |
+| Web 端到端                 | `bun run test:e2e`                                                             |
+| 行为规范                   | `bunx --bun --no-install openspec validate --all --strict`                     |
+
+环境前提、证据和提交规范见[贡献指南](CONTRIBUTING.md)。进度与建议请查 [Issues](https://github.com/BqLee-AI/Along-agent/issues)，待决边界见[产品清单](docs/prd/04-acceptance-open-questions.md)。
+
+## 许可
+
+项目采用 [Apache-2.0](LICENSE)，归属见 [NOTICE](NOTICE)。**Web 随附的 `@lorelum/lumen-ui` 声明 `UNLICENSED`**，不自动获得本仓库的 Apache-2.0 授权。再分发前请核对[第三方声明](THIRD_PARTY_NOTICES.md)和[许可决策 #342](https://github.com/BqLee-AI/Along-agent/issues/342)。
