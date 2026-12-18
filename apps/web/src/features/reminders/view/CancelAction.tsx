@@ -21,7 +21,7 @@ export default function CancelAction({
   state: string;
   meResult: ApiResult<Me>;
   syncVersion?: CancelSyncVersion;
-  onStateChange?: (state: string) => void;
+  onStateChange?: (state: string, scheduleReceipt?: string | null) => void;
   onMutationBusyChange?: (busy: boolean) => void;
 }) {
   const controller = useCancelReminder(

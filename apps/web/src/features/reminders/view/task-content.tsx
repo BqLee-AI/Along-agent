@@ -88,7 +88,7 @@ export function TaskContent({
   meResult: ApiResult<Me>;
   compact?: boolean;
   syncVersion?: CancelSyncVersion;
-  onStateChange?: (state: string) => void;
+  onStateChange?: (state: string, scheduleReceipt?: string | null) => void;
   onMutationBusyChange?: (busy: boolean) => void;
 }) {
   return (

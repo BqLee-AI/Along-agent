@@ -170,14 +170,25 @@ export function ReminderDetailDialog({
   const currentState = detail?.state ?? preview?.state ?? null;
 
   const handleLocalStateChange = useCallback(
-    (nextState: string) => {
+    (nextState: string, scheduleReceipt?: string | null) => {
       if (!taskId) return;
       setVerifiedDetail((prev) =>
         prev && prev.taskId === taskId
-          ? { ...prev, detail: { ...prev.detail, state: nextState } }
+          ? {
+              ...prev,
+              detail: {
+                ...prev.detail,
+                state: nextState,
+                ...(scheduleReceipt !== undefined ? { schedule_receipt: scheduleReceipt } : {}),
+              },
+            }
           : prev,
       );
-      onTaskObservedRef.current?.({ taskId, state: nextState });
+      onTaskObservedRef.current?.({
+        taskId,
+        state: nextState,
+        ...(scheduleReceipt !== undefined ? { scheduleReceipt } : {}),
+      });
     },
     [taskId],
   );

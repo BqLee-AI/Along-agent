@@ -26,7 +26,7 @@ export function useCancelReminder(
   initialState: string,
   initialMe: ApiResult<Me>,
   syncVersion?: CancelSyncVersion,
-  onStateChange?: (state: string) => void,
+  onStateChange?: (state: string, scheduleReceipt?: string | null) => void,
   onMutationBusyChange?: (busy: boolean) => void,
 ) {
   const [identity, setIdentity] = useState(initialMe);
@@ -126,7 +126,7 @@ export function useCancelReminder(
           if (task.ok) {
             prevSyncRef.current = { ...latestPropsRef.current };
             setState(task.data.state);
-            onStateChangeRef.current?.(task.data.state);
+            onStateChangeRef.current?.(task.data.state, task.data.schedule_receipt);
             setUncertain(false);
             setError(null);
           } else setError(task);
