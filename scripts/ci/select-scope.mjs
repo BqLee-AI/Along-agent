@@ -189,6 +189,7 @@ export function classifyChanges(changes, runtimeTests = []) {
         'scripts/check-gate-manifest.mjs',
         'scripts/check-frozen-names.mjs',
         'scripts/scan-copy-claims.mjs',
+        'scripts/check-docs-links.mjs',
         'scripts/verify.mjs',
         'scripts/test-unit.mjs',
       ].includes(path)

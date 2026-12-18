@@ -46,6 +46,7 @@ const otherSteps = [
   'gates-executable',
   'frozen-names',
   'copy-claims',
+  'docs-links',
   'openspec',
   'format:check',
 ];
@@ -207,6 +208,24 @@ function expectNotConsumed(target: string) {
 }
 
 describe('source-first unit consumers and artifact-producing verify gates', () => {
+  it('fails verify on a broken documentation link before running unit consumers', () => {
+    const target = fixture();
+    cpSync(
+      join(root, 'scripts/check-docs-links.mjs'),
+      join(target, 'scripts/check-docs-links.mjs'),
+    );
+    writeFileSync(join(target, 'README.md'), '[guide](docs/missing.md)');
+    const result = run(target, [
+      'scripts/verify.mjs',
+      '--skip',
+      'typecheck',
+      ...otherSteps.filter((step) => step !== 'docs-links'),
+    ]);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain('docs/missing.md');
+    expectNotConsumed(target);
+  });
+
   it('runs standalone unit across all three discovery roots without building workspace dist', () => {
     const target = fixture();
     expect(existsSync(join(target, 'packages/prepared/dist'))).toBe(false);
@@ -292,6 +311,7 @@ describe('source-first unit consumers and artifact-producing verify gates', () =
       'gates-executable',
       'frozen-names',
       'copy-claims',
+      'docs-links',
       'openspec',
       'format:check',
     ]);

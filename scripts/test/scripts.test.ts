@@ -43,6 +43,72 @@ describe('governance scripts', () => {
     expect(run('check-gate-manifest.mjs', target).code).toBe(1);
   });
 
+  it('resolves active Markdown targets in the repository', () => {
+    const result = run('check-docs-links.mjs', root);
+    expect(result.code, result.output).toBe(0);
+  });
+
+  it('checks local files and directories without following examples, archives or draft links', () => {
+    const target = mkdtempSync(join(tmpdir(), 'along-doc-links-'));
+    try {
+      for (const path of ['docs/archive/old.md', 'openspec/changes/draft/proposal.md']) {
+        mkdirSync(dirname(join(target, path)), { recursive: true });
+        writeFileSync(join(target, path), '[old](missing.md)');
+      }
+      writeFileSync(join(target, 'docs', 'real file.md'), '# Target');
+      writeFileSync(
+        join(target, 'README.md'),
+        [
+          '[file](docs/real%20file.md#heading) [dir](docs/) [anchor](#section)',
+          '[web](https://example.org) [contact](mailto:example@example.org)',
+          '````md',
+          '```',
+          '[example](missing.md)',
+          '````',
+          '  ~~~text',
+          '[example](missing.md)',
+          '  ~~~',
+          '`[sample](missing.md)`',
+        ].join('\n'),
+      );
+      const result = run('check-docs-links.mjs', target);
+      expect(result.code, result.output).toBe(0);
+    } finally {
+      rmSync(target, { recursive: true, force: true });
+    }
+  });
+
+  it('reports every broken target with its source, including links after code fences', () => {
+    const target = mkdtempSync(join(tmpdir(), 'along-broken-links-'));
+    try {
+      const files = [
+        'SECURITY.md',
+        'docs/nested/guide.md',
+        'openspec/README.md',
+        'openspec/specs/example/spec.md',
+        'apps/example/README.md',
+        'packages/example/README.md',
+        'infra/migrations/README.md',
+      ];
+      for (const [index, path] of files.entries()) {
+        mkdirSync(dirname(join(target, path)), { recursive: true });
+        writeFileSync(
+          join(target, path),
+          `~~~\n~~~\n[one](missing-${index}.md#part) [two](absent/)`,
+        );
+      }
+      const result = run('check-docs-links.mjs', target);
+      expect(result.code).toBe(1);
+      for (const [index, path] of files.entries()) {
+        expect(result.output.replaceAll('\\', '/')).toContain(path);
+        expect(result.output).toContain(`missing-${index}.md`);
+      }
+      expect(result.output).toContain('absent/');
+    } finally {
+      rmSync(target, { recursive: true, force: true });
+    }
+  });
+
   it('frozen names pass on repo root', () => {
     expect(run('check-frozen-names.mjs', root).code).toBe(0);
   });
@@ -329,7 +395,9 @@ describe('CI checks same-job source-first deduplication', () => {
         'scripts/check-gate-manifest.mjs',
         'scripts/check-gates-executable.mjs',
       ]);
-      expect(planLaneSteps('common', env)).toHaveLength(4);
+      const common = planLaneSteps('common', env);
+      expect(common).toHaveLength(5);
+      expect(common.map((s) => s.args[0])).toContain('scripts/check-docs-links.mjs');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

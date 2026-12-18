@@ -231,6 +231,7 @@ describe('affected CI selection', () => {
       ['scripts/check-gate-manifest.mjs', plan(['tooling'])],
       ['scripts/check-frozen-names.mjs', plan(['tooling'])],
       ['scripts/scan-copy-claims.mjs', plan(['tooling'])],
+      ['scripts/check-docs-links.mjs', plan(['tooling'])],
       ['scripts/verify.mjs', plan(['tooling'])],
       ['scripts/test-unit.mjs', plan(['tooling'])],
       ['scripts/lint-rules.mjs', plan(['web', 'tooling'])],
