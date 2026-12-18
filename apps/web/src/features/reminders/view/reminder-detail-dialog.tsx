@@ -37,19 +37,25 @@ const TABS: ReadonlyArray<{ id: ReminderDialogTab; label: string; icon: typeof F
   { id: 'events', label: '事件记录', icon: History },
 ];
 
+export interface ObservedTaskUpdate {
+  taskId: string;
+  state: string;
+  scheduleReceipt?: string | null;
+}
+
 export function ReminderDetailDialog({
   taskId,
   preview,
   initialTab = 'overview',
   returnTo,
-  onTaskStateObserved,
+  onTaskObserved,
   onClose,
 }: {
   taskId: string | null;
   preview?: TaskListItem | null;
   initialTab?: ReminderDialogTab;
   returnTo: string;
-  onTaskStateObserved?: (taskId: string, state: string) => void;
+  onTaskObserved?: (update: ObservedTaskUpdate) => void;
   onClose: () => void;
 }) {
   const open = taskId !== null;
@@ -77,8 +83,8 @@ export function ReminderDetailDialog({
   // Monotonic epoch incremented whenever a local cancel/recover starts so any refresh
   // started earlier is aborted and cannot commit stale pre-mutation state later.
   const mutationEpochRef = useRef(0);
-  const onTaskStateObservedRef = useRef(onTaskStateObserved);
-  onTaskStateObservedRef.current = onTaskStateObserved;
+  const onTaskObservedRef = useRef(onTaskObserved);
+  onTaskObservedRef.current = onTaskObserved;
 
   useEffect(() => {
     setTab(initialTab);
@@ -113,7 +119,11 @@ export function ReminderDetailDialog({
           return null;
         });
         if (detail.ok) {
-          onTaskStateObservedRef.current?.(id, detail.data.state);
+          onTaskObservedRef.current?.({
+            taskId: id,
+            state: detail.data.state,
+            scheduleReceipt: detail.data.schedule_receipt,
+          });
         }
       }
     } catch (cause) {
@@ -167,7 +177,7 @@ export function ReminderDetailDialog({
           ? { ...prev, detail: { ...prev.detail, state: nextState } }
           : prev,
       );
-      onTaskStateObservedRef.current?.(taskId, nextState);
+      onTaskObservedRef.current?.({ taskId, state: nextState });
     },
     [taskId],
   );

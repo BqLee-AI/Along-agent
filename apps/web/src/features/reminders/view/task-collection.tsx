@@ -21,7 +21,11 @@ import { TaskListPageSchema, taskListRequest, taskStateLabel } from '../model/da
 import type { PageSnapshot, TaskFilter } from '../model/data';
 import { PageControls, ResourceError, TaskState } from './resource-ui';
 import { ElapsedBasis } from './elapsed-basis';
-import { ReminderDetailDialog, type ReminderDialogTab } from './reminder-detail-dialog';
+import {
+  ReminderDetailDialog,
+  type ObservedTaskUpdate,
+  type ReminderDialogTab,
+} from './reminder-detail-dialog';
 import { useReminderPages } from '../viewmodel/use-reminder-pages';
 
 const taskIdentity = (task: TaskListItem) => task.task_id;
@@ -86,17 +90,37 @@ export function TaskCollection({
     taskId: string;
     tab: ReminderDialogTab;
   } | null>(() => (initialTaskId ? { taskId: initialTaskId, tab: initialDialogTab } : null));
-  // Propagate verified states observed inside ReminderDetailDialog (e.g. after cancellation)
-  // so closing the dialog never leaves a stale "scheduled" badge in the list, and preserve
-  // those overrides across pagination appends (only reset if the initial server snapshot changes).
-  const [stateOverrides, setStateOverrides] = useState<Record<string, string>>({});
+  // Propagate verified states and schedule receipts observed inside ReminderDetailDialog
+  // so closing the dialog never leaves a stale badge or contradictory receipt in the list,
+  // and reset in lockstep with useReminderPages when a fresh server `initial` snapshot arrives.
+  const [taskOverrides, setTaskOverrides] = useState<
+    Record<string, { state: string; schedule_receipt?: string | null }>
+  >({});
 
   useEffect(() => {
-    setStateOverrides({});
+    setTaskOverrides({});
   }, [initial]);
 
-  const handleTaskStateObserved = useCallback((taskId: string, state: string) => {
-    setStateOverrides((prev) => (prev[taskId] === state ? prev : { ...prev, [taskId]: state }));
+  const handleTaskObserved = useCallback((update: ObservedTaskUpdate) => {
+    setTaskOverrides((prev) => {
+      const existing = prev[update.taskId];
+      const nextReceipt =
+        update.scheduleReceipt !== undefined ? update.scheduleReceipt : existing?.schedule_receipt;
+      if (
+        existing &&
+        existing.state === update.state &&
+        existing.schedule_receipt === nextReceipt
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        [update.taskId]: {
+          state: update.state,
+          ...(nextReceipt !== undefined ? { schedule_receipt: nextReceipt } : {}),
+        },
+      };
+    });
   }, []);
 
   // Sync dialog selection when URL deep-link query params change (including navigating back to /tasks).
@@ -115,8 +139,16 @@ export function TaskCollection({
       ? (() => {
           const found = page.items.find((item) => item.task_id === dialogState.taskId);
           if (!found) return null;
-          const overridden = stateOverrides[found.task_id];
-          return overridden ? { ...found, state: overridden } : found;
+          const override = taskOverrides[found.task_id];
+          if (!override) return found;
+          return {
+            ...found,
+            state: override.state,
+            schedule_receipt:
+              override.schedule_receipt !== undefined
+                ? override.schedule_receipt
+                : found.schedule_receipt,
+          };
         })()
       : null;
 
@@ -155,7 +187,12 @@ export function TaskCollection({
       {page && page.items.length > 0 && !index ? (
         <ul className="along-stagger space-y-2.5">
           {page.items.map((task) => {
-            const effectiveState = stateOverrides[task.task_id] ?? task.state;
+            const override = taskOverrides[task.task_id];
+            const effectiveState = override?.state ?? task.state;
+            const effectiveReceipt =
+              override?.schedule_receipt !== undefined
+                ? override.schedule_receipt
+                : task.schedule_receipt;
             const visual = reminderVisual(effectiveState);
             const Icon = visual.icon;
             return (
@@ -196,7 +233,7 @@ export function TaskCollection({
 
                       <div className="mt-3 flex items-center justify-between gap-2 border-t border-separator/65 pt-2.5">
                         <span className="text-[11px] text-muted-foreground">
-                          {task.schedule_receipt ? '已登记调度回执' : '无调度回执'}
+                          {effectiveReceipt ? '已登记调度回执' : '无调度回执'}
                         </span>
                         <div className="relative z-10 flex items-center gap-1.5">
                           <button
@@ -312,7 +349,7 @@ export function TaskCollection({
           preview={activePreview}
           initialTab={dialogState?.tab ?? 'overview'}
           returnTo={returnTo}
-          onTaskStateObserved={handleTaskStateObserved}
+          onTaskObserved={handleTaskObserved}
           onClose={() => setDialogState(null)}
         />
       ) : null}
