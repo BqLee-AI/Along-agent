@@ -1,0 +1,9 @@
+Along-agent
+Copyright 2026 Along-agent Contributors
+
+This distribution includes a Chromium seccomp profile (Apache License 2.0),
+provider icons (Copyright (c) 2023 LobeHub, MIT License), and Noto Sans SC
+font software (Copyright 2014-2021 Adobe, SIL Open Font License 1.1).
+
+See THIRD_PARTY_NOTICES.md for the accompanying licenses, service marks,
+and the separate licensing status of @lorelum/lumen-ui.
