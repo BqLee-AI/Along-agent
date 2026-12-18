@@ -140,7 +140,7 @@ JSON 之外有探针、SSE、OAuth 回调 303 及授权的文件附件下载。�
 
 ## 14. 本人技能
 
-`GET /skills` 分页读取，`GET /skills/{id}` 返回正文及版本；`POST /skills/actions/preview-import` 校验 Markdown 导入，`POST /skills` 带 `Idempotency-Key` 创建。`PATCH /skills/{id}` 或 `POST .../actions/disable` 带 `expected_revision`。停用保留已接纳历史。Bot 绑定 `skill_ids`，`GET /bots/{id}/skills` 返回可用元数据；消息可用 `skill:{id,revision}` 冻结一次 Run 的选择。
+`GET /skills` 分页读取，`GET /skills/{id}` 返回正文及版本；`POST /skills/actions/preview-import` 校验 Markdown 导入，`POST /skills` 带 `Idempotency-Key` 创建。`PATCH /skills/{id}`、`POST .../actions/disable`、`POST .../actions/enable` 与 `POST .../actions/delete` 均带 `expected_revision`；停用可重新启用，软删除从列表与 Bot 可选范围移除，同时保留已接纳历史的不可变版本。Bot 绑定 `skill_ids`，`GET /bots/{id}/skills` 返回可用元数据；消息可用 `skill:{id,revision}` 冻结一次 Run 的选择。
 
 ## 15. 腾讯文档空间
 

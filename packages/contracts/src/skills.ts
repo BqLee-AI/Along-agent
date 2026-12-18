@@ -37,6 +37,11 @@ export const SkillMetadataSchema = SkillSelectionSchema.extend({
 export const SkillDetailSchema = SkillMetadataSchema.extend({ body });
 export const SkillUpdateSchema = SkillInputSchema.extend({ expected_revision: revision });
 export const SkillDisableSchema = z.object({ expected_revision: revision }).strict();
+export const SkillEnableSchema = z.object({ expected_revision: revision }).strict();
+export const SkillDeleteSchema = z.object({ expected_revision: revision }).strict();
+export const SkillDeleteResultSchema = z
+  .object({ id: z.string().uuid(), deleted: z.literal(true) })
+  .strict();
 export const SkillListPageSchema = z
   .object({ items: z.array(SkillMetadataSchema), next_cursor: z.string().nullable() })
   .strict();
@@ -58,3 +63,4 @@ export type SkillSelection = z.infer<typeof SkillSelectionSchema>;
 export type SkillMetadata = z.infer<typeof SkillMetadataSchema>;
 export type SkillDetail = z.infer<typeof SkillDetailSchema>;
 export type SkillImportPreview = z.infer<typeof SkillImportPreviewSchema>;
+export type SkillDeleteResult = z.infer<typeof SkillDeleteResultSchema>;

@@ -756,7 +756,7 @@ export class DeploymentDatabase {
               constraint,
             ),
           );
-          await this.#verifyAdditional({ ...migration.verify, columns, constraints }, later);
+          await this.#verifyAdditional({ ...migration.verify, columns, constraints }, later, last);
           if (migration.version === LEGACY_HISTORY_CONVERGENCE) await this.#verifyLegacyHistory();
         }
       } catch (error) {
@@ -814,7 +814,7 @@ export class DeploymentDatabase {
     );
     return present.rows[0].present;
   }
-  async #verifyAdditional(manifest, later = []) {
+  async #verifyAdditional(manifest, later = [], appliedUpTo = this.targetVersion) {
     if (typeof manifest === 'string') return this.#query(manifest);
     const tables = [...new Set([...manifest.tables, ...manifest.columns.map((c) => c.table)])];
     const columns = tables.length
@@ -907,9 +907,13 @@ export class DeploymentDatabase {
         fail('baseline_additional_constraints_mismatch');
     }
     // Incremental immutable-policy guards use the same source-body comparison
-    // as the fixed baseline triggers. Classification remains entirely read-only.
+    // as the fixed baseline triggers. Match the latest applied definition up to appliedUpTo
+    // so forward CREATE OR REPLACE FUNCTION migrations remain verifiable at every version.
     const source = manifest.functions?.length
-      ? this.#migrations.map((migration) => migration.sql).join('\n')
+      ? this.#migrations
+          .filter((migration) => migration.version <= appliedUpTo)
+          .map((migration) => migration.sql)
+          .join('\n')
       : '';
     for (const expected of manifest.functions ?? []) {
       const actual = (
@@ -923,12 +927,14 @@ export class DeploymentDatabase {
         )
       ).rows[0];
       const escaped = expected.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const body = source.match(
-        new RegExp(
-          `CREATE FUNCTION ${escaped}\\s*\\([^)]*\\)[\\s\\S]*?AS \\$([a-z_]*)\\$([\\s\\S]*?)\\$\\1\\$;`,
-          'i',
+      const body = Array.from(
+        source.matchAll(
+          new RegExp(
+            `CREATE(?:\\s+OR\\s+REPLACE)?\\s+FUNCTION\\s+${escaped}\\s*\\([^)]*\\)[\\s\\S]*?AS\\s+\\$([a-z_]*)\\$([\\s\\S]*?)\\$\\1\\$;`,
+            'gi',
+          ),
         ),
-      )?.[2];
+      ).at(-1)?.[2];
       if (
         !actual ||
         !body ||

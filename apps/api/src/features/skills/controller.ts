@@ -1,6 +1,9 @@
 import {
+  SkillDeleteResultSchema,
+  SkillDeleteSchema,
   SkillDetailSchema,
   SkillDisableSchema,
+  SkillEnableSchema,
   SkillImportPreviewSchema,
   SkillInputSchema,
   SkillListPageSchema,
@@ -16,7 +19,9 @@ import { notReady, validationError } from '../../platform/errors.js';
 import { invalidSkill, parseSkillFields, parseSkillFile, readSkillFile } from './import.js';
 import {
   createPersonalSkill,
+  deletePersonalSkill,
   disablePersonalSkill,
+  enablePersonalSkill,
   getPersonalSkill,
   listPersonalSkills,
   updatePersonalSkill,
@@ -116,5 +121,23 @@ export function createSkillController(pool: Pool | null, access: HttpAccess) {
         );
       },
       { parse: json, response: responses(SkillDetailSchema) },
+    )
+    .post(
+      `${root}/:id/actions/enable`,
+      async ({ actor, body, path, requestId }) => {
+        const id = skillId(path);
+        const { expected_revision } = parseSkillFields(SkillEnableSchema, body);
+        return okEnvelope(await enablePersonalSkill(db(), actor, id, expected_revision), requestId);
+      },
+      { parse: json, response: responses(SkillDetailSchema) },
+    )
+    .post(
+      `${root}/:id/actions/delete`,
+      async ({ actor, body, path, requestId }) => {
+        const id = skillId(path);
+        const { expected_revision } = parseSkillFields(SkillDeleteSchema, body);
+        return okEnvelope(await deletePersonalSkill(db(), actor, id, expected_revision), requestId);
+      },
+      { parse: json, response: responses(SkillDeleteResultSchema) },
     );
 }

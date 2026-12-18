@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import {
   SKILL_FILE_MAX_BYTES,
+  SkillDeleteResultSchema,
   SkillDetailSchema,
   SkillImportPreviewSchema,
   SkillListPageSchema,
@@ -103,6 +104,8 @@ maybe('personal text skills over HTTP', () => {
       ['POST', `${root}/actions/preview-import`],
       ['PATCH', `${root}/${randomUUID()}`],
       ['POST', `${root}/${randomUUID()}/actions/disable`],
+      ['POST', `${root}/${randomUUID()}/actions/enable`],
+      ['POST', `${root}/${randomUUID()}/actions/delete`],
     ] as const) {
       const invalid = new Uint8Array([0xff]);
       expect((await send(app, path, { method, file: invalid, session: null })).status).toBe(401);
@@ -190,6 +193,8 @@ maybe('personal text skills over HTTP', () => {
     const skill = SkillDetailSchema.parse(first.data);
     const detail = `${root}/${skill.id}`;
     const disable = `${detail}/actions/disable`;
+    const enable = `${detail}/actions/enable`;
+    const remove = `${detail}/actions/delete`;
     const foreign = SkillDetailSchema.parse(
       (await send(app, root, { ...create, session: other })).data,
     );
@@ -204,6 +209,8 @@ maybe('personal text skills over HTTP', () => {
       [detail, {}],
       [detail, patch],
       [disable, stop],
+      [enable, stop],
+      [remove, stop],
     ] as const) {
       const foreignResult = await send(app, path, { ...options, session: other });
       expect(foreignResult.status).toBe(404);
@@ -218,6 +225,7 @@ maybe('personal text skills over HTTP', () => {
     const updated = SkillDetailSchema.parse(versions.find(({ status }) => status === 200)?.data);
     expect(updated.revision).toBe(2);
     expect((await send(app, disable, stop)).status).toBe(409);
+    expect((await send(app, enable, { ...stop, body: { expected_revision: 2 } })).status).toBe(409);
     const disabled = SkillDetailSchema.parse(
       (await send(app, disable, { ...stop, body: { expected_revision: 2 } })).data,
     );
@@ -226,6 +234,38 @@ maybe('personal text skills over HTTP', () => {
     expect(
       (await send(app, detail, { ...patch, body: { ...patch.body, expected_revision: 2 } })).status,
     ).toBe(409);
+
+    // Re-enable restores editability at the same revision without mutating immutable revisions.
+    expect((await send(app, enable, stop)).status).toBe(409);
+    const reenabled = SkillDetailSchema.parse(
+      (await send(app, enable, { ...stop, body: { expected_revision: 2 } })).data,
+    );
+    expect(reenabled).toEqual({ ...updated, disabled_at: null });
+    const editedAfterEnable = SkillDetailSchema.parse(
+      (
+        await send(app, detail, {
+          ...patch,
+          body: { ...fields, body: 'Third edit', expected_revision: 2 },
+        })
+      ).data,
+    );
+    expect(editedAfterEnable.revision).toBe(3);
+
+    // Soft-delete hides the skill from reads and further writes while retaining immutable revisions.
+    expect((await send(app, remove, { ...stop, body: { expected_revision: 2 } })).status).toBe(409);
+    const deleted = SkillDeleteResultSchema.parse(
+      (await send(app, remove, { ...stop, body: { expected_revision: 3 } })).data,
+    );
+    expect(deleted).toEqual({ id: skill.id, deleted: true });
+    expect((await send(app, detail)).status).toBe(404);
+    expect((await send(app, enable, { ...stop, body: { expected_revision: 3 } })).status).toBe(404);
+    expect((await send(app, remove, { ...stop, body: { expected_revision: 3 } })).status).toBe(404);
+    const afterDeleteList = SkillListPageSchema.parse((await send(app, root)).data);
+    expect(afterDeleteList.items.some((item) => item.id === skill.id)).toBe(false);
+    await expect(
+      db.pool.query('UPDATE personal_skills SET disabled_at=NULL WHERE id=$1', [skill.id]),
+    ).rejects.toThrow('invalid personal skill transition');
+
     expect((await send(app, root, create)).data).toEqual(skill);
     expect(
       (
@@ -237,6 +277,7 @@ maybe('personal text skills over HTTP', () => {
     ).toEqual([
       { revision: 1, body: fields.body },
       { revision: 2, body: updated.body },
+      { revision: 3, body: editedAfterEnable.body },
     ]);
     await expect(
       db.pool.query('UPDATE personal_skill_revisions SET body=$2 WHERE skill_id=$1', [
@@ -313,6 +354,31 @@ maybe('personal text skills over HTTP', () => {
         code: 400010,
       });
       await expect(assertSkillActive(client, owner.userId, id)).rejects.toMatchObject({
+        code: 400010,
+      });
+      expect(await listAssignedSkills(client, owner.userId, [id])).toEqual([]);
+    });
+
+    // Soft-deleting a disabled skill still keeps existing Bot configs savable while blocking new assignments and Runs.
+    expect(
+      (
+        await send(app, `${root}/${id}/actions/delete`, {
+          method: 'POST',
+          body: { expected_revision: 2 },
+        })
+      ).status,
+    ).toBe(200);
+    await withTransaction(db.pool, async (client) => {
+      await validateAssignedSkills(client, owner.userId, [id], [id]);
+      await expect(validateAssignedSkills(client, owner.userId, [id])).rejects.toMatchObject({
+        code: 404,
+      });
+      await expect(assertSkillActive(client, owner.userId, id)).rejects.toMatchObject({
+        code: 400010,
+      });
+      await expect(
+        lockAdmittedSkill(client, owner.userId, { id, revision: 2 }),
+      ).rejects.toMatchObject({
         code: 400010,
       });
       expect(await listAssignedSkills(client, owner.userId, [id])).toEqual([]);
