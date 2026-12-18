@@ -221,6 +221,8 @@ export function useConversationTask({
   skillIds?: readonly string[];
   onMessageAdmitted?: () => void;
 }): ConversationTask {
+  const onMessageAdmittedRef = useRef(onMessageAdmitted);
+  onMessageAdmittedRef.current = onMessageAdmitted;
   const { input, setInput, intent, setIntent, workspaceId, setWorkspaceId } =
     useConversationComposer(initialIntent);
   const [skill, setSkill] = useState<ChosenSkill | null>(null);
@@ -1110,7 +1112,7 @@ export function useConversationTask({
           }
           setClarificationReplyTo(null);
           setAdmitting(false);
-          onMessageAdmitted?.();
+          onMessageAdmittedRef.current?.();
         },
       );
     } catch (failure) {

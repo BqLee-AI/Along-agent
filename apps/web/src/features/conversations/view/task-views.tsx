@@ -205,9 +205,18 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
     run?.status === 'failed' ||
     run?.status === 'cancelled' ||
     Boolean(task.readError || task.error);
+  // Non-completed goals (including when a browser report was saved before cancellation) and
+  // clarification prompts always render inline; completed ordinary replies expose outcomes,
+  // receipts, and frozen workspace permissions inside the reply info popover.
+  const showInlineGoal = Boolean(
+    goalResult &&
+    (goalResult.status !== 'completed' ||
+      Boolean(goalResult.clarification) ||
+      (!reportSaved && !answerVisible)),
+  );
   if (
     !showDetails &&
-    (!goalResult || reportSaved) &&
+    !showInlineGoal &&
     !run?.document_effects?.length &&
     !run?.created_reminders?.length
   )
@@ -277,13 +286,9 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
       ) : null}
       {goalResult ? (
         <>
-          {/* A saved report is delivered in the assistant reply, including when reopened.
-              Non-completed goal outcomes stay visible inline; completed ordinary replies expose
-              outcome details and receipt references via the reply info popover to avoid clutter. */}
-          {!reportSaved &&
-          (!answerVisible || goalResult.clarification || goalResult.status !== 'completed') ? (
+          {showInlineGoal ? (
             <div className="py-2 text-sm">
-              <GoalResultPanel result={goalResult} showAnswer={!answerVisible} />
+              <GoalResultPanel result={goalResult} showAnswer={!answerVisible && !reportSaved} />
             </div>
           ) : null}
           <ul className="space-y-3" aria-label="此次已创建的提醒">

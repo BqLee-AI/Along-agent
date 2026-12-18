@@ -9,7 +9,7 @@ import {
   type RunView,
 } from '@along/contracts';
 import { Message } from '@lorelum/lumen-ui/pro/message';
-import { Tooltip } from '@lorelum/lumen-ui/components/tooltip';
+import { Popup } from '@lorelum/lumen-ui/components/popup';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { Info } from 'lucide-react';
 import { BotAvatar, UserAvatar } from '@/shared/ui/workspace-icons';
@@ -94,9 +94,30 @@ function UserMessage({
   );
 }
 
-type ReplyRun = Pick<RunView, 'status' | 'model_selection'>;
+type ReplyRun = Pick<RunView, 'status' | 'model_selection'> &
+  Partial<Pick<RunView, 'workspace' | 'workspaces'>>;
 type WechatDelivery = NonNullable<RunView['wechat_delivery']>;
 type ReplyFacts = Pick<RunTranscript, 'goal_result' | 'usage'>;
+
+function FrozenScopePaths({ title, paths }: { title: string; paths: readonly string[] }) {
+  return (
+    <div className="space-y-0.5">
+      <p className="font-medium text-foreground">
+        {title}
+        <span className="font-normal text-muted-foreground">（{paths.length} 项）</span>
+      </p>
+      {paths.length ? (
+        <ul className="space-y-0.5 font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
+          {paths.map((path) => (
+            <li key={path}>{path || '工作区根目录'}</li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-[11px] text-muted-foreground">无</p>
+      )}
+    </div>
+  );
+}
 
 const wechatDeliveryLabels = {
   pending: '已接收本次微信委托，可以关闭网页。',
@@ -244,23 +265,24 @@ function ReplyActions({
     >
       <CopyReplyButton text={text} />
       {run ? (
-        <Tooltip>
-          <Tooltip.Trigger
+        <Popup>
+          <Popup.Trigger
             type="button"
             aria-label="本次运行信息"
-            className="along-control inline-flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring max-lg:size-11"
+            className="along-control inline-flex size-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring max-lg:size-11"
           >
             <Info className="size-4" aria-hidden="true" />
-          </Tooltip.Trigger>
-          <Tooltip.Content
-            className="w-72 max-w-[calc(100vw-2rem)] wrap-anywhere"
+          </Popup.Trigger>
+          <Popup.Content
+            material="panel"
+            className="w-80 max-w-[calc(100vw-2rem)] max-h-[min(70dvh,420px)] overflow-y-auto wrap-anywhere text-xs"
             side="bottom"
             align="start"
           >
-            <div className="space-y-2 text-left">
+            <div className="space-y-2.5 text-left">
               <div className="flex items-center justify-between gap-3">
-                <span className="font-medium">任务结果</span>
-                <span>
+                <span className="font-medium text-foreground">任务结果</span>
+                <span className="text-foreground">
                   {goal
                     ? goalLabels[goal.status]
                     : run.status === 'done'
@@ -269,10 +291,10 @@ function ReplyActions({
                 </span>
               </div>
               {goal ? (
-                <ul className="max-h-60 space-y-1.5 overflow-y-auto border-b border-separator pb-2">
+                <ul className="space-y-1.5 border-b border-separator pb-2">
                   {goal.outcomes.map((outcome, index) => (
                     <li key={index} className="space-y-0.5">
-                      <p className="break-words">
+                      <p className="break-words text-foreground">
                         <span className="text-muted-foreground">
                           {outcomeLabels[outcome.status]} ·{' '}
                         </span>
@@ -292,24 +314,66 @@ function ReplyActions({
                   ) : null}
                 </ul>
               ) : null}
+              {run.workspace || run.workspaces?.length ? (
+                <details className="along-disclosure border-b border-separator pb-2">
+                  <summary className="cursor-pointer font-medium text-foreground">
+                    冻结资料范围
+                  </summary>
+                  <div className="mt-2 space-y-2.5">
+                    {run.workspace ? (
+                      <div className="space-y-1.5">
+                        <p className="font-medium text-foreground">{run.workspace.label}</p>
+                        <FrozenScopePaths title="可读取" paths={run.workspace.readable_paths} />
+                        <FrozenScopePaths title="可修改" paths={run.workspace.writable_paths} />
+                        <p className="text-[11px] text-muted-foreground">
+                          仅操作登记的受管文件；若为副本，不直接修改未登记原件。此摘要不会重新授权或扩大原运行范围。
+                        </p>
+                      </div>
+                    ) : null}
+                    {run.workspaces?.map((workspace) => (
+                      <div className="space-y-1.5" key={workspace.workspace_id}>
+                        <p className="font-medium text-foreground">
+                          {workspace.label} · {workspace.workspace_id}
+                        </p>
+                        <FrozenScopePaths title="可读取" paths={workspace.readable_paths} />
+                        <FrozenScopePaths title="可修改" paths={workspace.writable_paths} />
+                        {workspace.output_directories?.length ? (
+                          <>
+                            <FrozenScopePaths
+                              title="可创建文件的目录"
+                              paths={workspace.output_directories}
+                            />
+                            <p className="text-[11px] text-muted-foreground">
+                              仅可创建新文件，不可覆盖已有名称或创建目录。
+                            </p>
+                          </>
+                        ) : null}
+                        <p className="text-[11px] text-muted-foreground">
+                          此摘要是本次运行冻结的范围，不会重新授权或扩大权限。
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              ) : null}
               <dl className="space-y-1">
                 <div className="flex justify-between gap-3">
                   <dt className="text-muted-foreground">Token 用量</dt>
-                  <dd className="tabular-nums">
+                  <dd className="tabular-nums text-foreground">
                     {tokens == null ? '未记录' : tokenFormat.format(tokens)}
                   </dd>
                 </div>
                 <div className="flex justify-between gap-3">
                   <dt className="text-muted-foreground">模型费用</dt>
-                  <dd>未提供</dd>
+                  <dd className="text-foreground">未提供</dd>
                 </div>
               </dl>
               <p className="border-t border-separator pt-2 text-muted-foreground">
                 {modelSelectionLabel(run.model_selection)}
               </p>
             </div>
-          </Tooltip.Content>
-        </Tooltip>
+          </Popup.Content>
+        </Popup>
       ) : null}
       {children}
     </div>

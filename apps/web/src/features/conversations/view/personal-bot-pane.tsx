@@ -668,12 +668,9 @@ function BotConversations({
           creatingConversation={creating}
           header={header}
           onMessageAdmitted={() => {
-            const current = history.state.items.find(
-              (item) => item.conversation_id === conversationId,
-            );
-            // Refresh page 1 only when this conversation still needs its initial title
-            // and the user has not loaded deeper history pages that a reset would discard.
-            if (!current?.title && !history.paginated) {
+            // Check live refs at admission time (not send-start closure state) so loading
+            // deeper history pages while a message is in flight is never discarded by a reset.
+            if (!history.hasTitle(conversationId) && !history.isPaginated()) {
               void history.read(true);
             }
           }}
