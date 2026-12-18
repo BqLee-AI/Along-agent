@@ -321,7 +321,7 @@ export async function deletePersonalSkill(
     if (row.current_revision !== expectedRevision) throw revisionChanged(row);
     await client.query(
       `UPDATE personal_skills
-       SET deleted_at=clock_timestamp(), disabled_at=COALESCE(disabled_at, clock_timestamp())
+       SET deleted_at=now(), disabled_at=COALESCE(disabled_at, now())
        WHERE id=$1 AND current_revision=$2 AND deleted_at IS NULL`,
       [id, expectedRevision],
     );
