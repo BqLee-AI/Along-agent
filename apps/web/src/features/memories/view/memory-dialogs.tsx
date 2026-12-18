@@ -350,6 +350,12 @@ function EvidenceItem({
         ) : (
           <p className="mt-1 font-mono [overflow-wrap:anywhere]">
             资料：{source.sourceId} · 版本：{source.version}
+            {source.paragraphIds.length > 0 ? (
+              <>
+                <br />
+                段落：{source.paragraphIds.join('、')}
+              </>
+            ) : null}
           </p>
         )}
       </details>
@@ -388,6 +394,11 @@ function AccountDetailBody({
       (data) => {
         if (!abort.signal.aborted) {
           setDetail(data);
+          // Discard any open correction draft if a reloaded revision became withdrawn/redacted.
+          const latestRevision = data.revisions[0];
+          if (!latestRevision?.fields || latestRevision.status !== 'available') {
+            setAction((currentAction) => (currentAction === 'correct' ? null : currentAction));
+          }
           onDetailLoadedRef.current?.(data);
           setLoading(false);
         }
@@ -559,7 +570,7 @@ function AccountDetailBody({
       {action === 'correct' ? (
         <div className="along-panel-switch rounded-2xl border border-separator bg-muted/20 p-4">
           <AccountMemoryFieldsForm
-            key={`${detail.id}:${detail.revision}`}
+            key={`${detail.id}:${detail.revision}:${current.status}:${current.fields ? 'visible' : 'hidden'}`}
             initial={current.fields ?? undefined}
             busy={busy}
             onSave={(fields) => void save(fields)}
@@ -707,10 +718,12 @@ function ConversationCorrectionPicker({
 function LegacyManualForm({
   initial,
   busy,
+  saveDisabled = false,
   onSave,
 }: {
   initial: ManualMemory;
   busy: boolean;
+  saveDisabled?: boolean;
   onSave: (input: ManualMemoryInput) => Promise<void>;
 }) {
   const id = useId();
@@ -718,6 +731,7 @@ function LegacyManualForm({
   const [content, setContent] = useState(initial.content);
   const canSave =
     !busy &&
+    !saveDisabled &&
     content.trim() !== '' &&
     (category !== initial.category || content !== initial.content);
 
@@ -776,11 +790,20 @@ function LegacyDetailBody({
   onChanged: (notice: string, stoppedId?: string) => void;
   onClose: () => void;
 }) {
-  const [memory, setMemory] = useState<Memory>(item);
+  const [readback, setReadback] = useState<Memory | null>(null);
+  const memory = readback && readback.revision >= item.revision ? readback : item;
   const [action, setAction] = useState<'correct' | 'stop' | null>(null);
+  const [editingRevision, setEditingRevision] = useState<number | null>(null);
+  const [needsRead, setNeedsRead] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
+
+  const staleManualDraft =
+    memory.sourceKind === 'manual' &&
+    action === 'correct' &&
+    editingRevision !== null &&
+    editingRevision !== memory.revision;
 
   useEffect(() => () => request.current?.abort(), []);
 
@@ -792,7 +815,10 @@ function LegacyDetailBody({
     setError(null);
     try {
       const latest = await readMemory(memory.id, controller.signal);
-      if (!controller.signal.aborted) setMemory(latest);
+      if (!controller.signal.aborted) {
+        setReadback(latest);
+        setNeedsRead(false);
+      }
     } catch (failure) {
       if (!controller.signal.aborted) {
         setError(failure instanceof Error ? failure.message : '读取记忆失败。');
@@ -804,7 +830,7 @@ function LegacyDetailBody({
   }
 
   async function handleStop() {
-    if (request.current) return;
+    if (request.current || needsRead) return;
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);
@@ -817,7 +843,9 @@ function LegacyDetailBody({
       }
     } catch (failure) {
       if (!controller.signal.aborted) {
-        setError(failure instanceof Error ? failure.message : '操作失败，请重试。');
+        setNeedsRead(true);
+        const message = failure instanceof Error ? failure.message : '操作失败。';
+        setError(`${message} 请先重新读取，再决定是否重试。`);
       }
     } finally {
       request.current = null;
@@ -826,7 +854,7 @@ function LegacyDetailBody({
   }
 
   async function handleManualCorrect(input: ManualMemoryInput) {
-    if (request.current || memory.sourceKind !== 'manual') return;
+    if (request.current || memory.sourceKind !== 'manual' || needsRead || staleManualDraft) return;
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);
@@ -834,13 +862,16 @@ function LegacyDetailBody({
     try {
       const updated = await correctManualMemory(memory, input, controller.signal);
       if (!controller.signal.aborted) {
-        setMemory(updated);
+        setReadback(updated);
         setAction(null);
+        setEditingRevision(null);
         onChanged('记忆已更正。');
       }
     } catch (failure) {
       if (!controller.signal.aborted) {
-        setError(failure instanceof Error ? failure.message : '更正失败，请重试。');
+        setNeedsRead(true);
+        const message = failure instanceof Error ? failure.message : '更正失败。';
+        setError(`${message} 请先重新读取，再决定是否重试。`);
       }
     } finally {
       request.current = null;
@@ -849,7 +880,7 @@ function LegacyDetailBody({
   }
 
   async function handleConversationCorrect(source: MessageHistoryItem & { role: 'user' }) {
-    if (request.current || memory.sourceKind === 'manual') return;
+    if (request.current || memory.sourceKind === 'manual' || needsRead) return;
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);
@@ -857,13 +888,15 @@ function LegacyDetailBody({
     try {
       const updated = await correctMemory(memory, source, controller.signal);
       if (!controller.signal.aborted) {
-        setMemory(updated);
+        setReadback(updated);
         setAction(null);
         onChanged('记忆已更正。');
       }
     } catch (failure) {
       if (!controller.signal.aborted) {
-        setError(failure instanceof Error ? failure.message : '更正失败，请重试。');
+        setNeedsRead(true);
+        const message = failure instanceof Error ? failure.message : '更正失败。';
+        setError(`${message} 请先重新读取，再决定是否重试。`);
       }
     } finally {
       request.current = null;
@@ -875,7 +908,13 @@ function LegacyDetailBody({
     <div className="along-stagger space-y-5">
       {error ? (
         <ErrorNotice message={error}>
-          <Button type="button" variant="glass" size="sm" onClick={() => void refresh()}>
+          <Button
+            type="button"
+            variant="glass"
+            size="sm"
+            disabled={busy}
+            onClick={() => void refresh()}
+          >
             重新读取
           </Button>
         </ErrorNotice>
@@ -902,18 +941,38 @@ function LegacyDetailBody({
       </div>
 
       {action === 'correct' ? (
-        <div className="along-panel-switch rounded-2xl border border-separator bg-muted/20 p-4">
+        <div className="along-panel-switch space-y-3 rounded-2xl border border-separator bg-muted/20 p-4">
           {memory.sourceKind === 'manual' ? (
-            <LegacyManualForm
-              key={`${memory.id}:${memory.revision}`}
-              initial={memory}
-              busy={busy}
-              onSave={handleManualCorrect}
-            />
+            <>
+              {staleManualDraft ? (
+                <div className="space-y-2 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs">
+                  <p role="status" className="leading-5 text-foreground">
+                    记忆已有新修订（v{memory.revision}
+                    ）。请比较上方最新内容和保留的草稿，再决定是否继续更正。
+                  </p>
+                  <Button
+                    type="button"
+                    variant="glass"
+                    size="sm"
+                    disabled={busy || needsRead}
+                    onClick={() => setEditingRevision(memory.revision)}
+                  >
+                    基于最新修订继续编辑
+                  </Button>
+                </div>
+              ) : null}
+              <LegacyManualForm
+                key={memory.id}
+                initial={memory}
+                busy={busy}
+                saveDisabled={staleManualDraft || needsRead}
+                onSave={handleManualCorrect}
+              />
+            </>
           ) : (
             <ConversationCorrectionPicker
               memory={memory}
-              busy={busy}
+              busy={busy || needsRead}
               onCorrect={handleConversationCorrect}
             />
           )}
@@ -930,7 +989,7 @@ function LegacyDetailBody({
               type="button"
               color="danger"
               size="sm"
-              disabled={busy}
+              disabled={busy || needsRead}
               onClick={() => void handleStop()}
             >
               {busy ? '正在停用…' : '确认停用'}
@@ -950,20 +1009,44 @@ function LegacyDetailBody({
       ) : null}
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-separator/80 pt-4">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => setAction(action === 'correct' ? null : 'correct')}
-          className="along-control inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-separator/85 bg-surface px-3.5 text-xs font-medium text-foreground hover:border-brand/40 hover:bg-muted/40 disabled:opacity-50"
-        >
-          <Pencil className="size-3.5" aria-hidden="true" />
-          {action === 'correct' ? '收起更正' : '更正内容'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={busy || (action !== 'correct' && needsRead)}
+            onClick={() => {
+              if (action === 'correct') {
+                setAction(null);
+                setEditingRevision(null);
+              } else {
+                setAction('correct');
+                setEditingRevision(memory.revision);
+              }
+            }}
+            className="along-control inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-separator/85 bg-surface px-3.5 text-xs font-medium text-foreground hover:border-brand/40 hover:bg-muted/40 disabled:opacity-50"
+          >
+            <Pencil className="size-3.5" aria-hidden="true" />
+            {action === 'correct' ? '收起更正' : '更正内容'}
+          </button>
+          {needsRead && !error ? (
+            <Button
+              type="button"
+              variant="glass"
+              size="sm"
+              disabled={busy}
+              onClick={() => void refresh()}
+            >
+              重新读取
+            </Button>
+          ) : null}
+        </div>
 
         <button
           type="button"
-          disabled={busy}
-          onClick={() => setAction(action === 'stop' ? null : 'stop')}
+          disabled={busy || needsRead}
+          onClick={() => {
+            setAction(action === 'stop' ? null : 'stop');
+            setEditingRevision(null);
+          }}
           className="along-control inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium text-red-600 hover:bg-red-500/10 dark:text-red-400 disabled:opacity-50"
         >
           <Trash2 className="size-3.5" aria-hidden="true" />
@@ -1099,7 +1182,7 @@ export function MemoryDetailDialog({
             />
           ) : target?.kind === 'legacy' ? (
             <LegacyDetailBody
-              key={`${target.item.id}:${target.item.revision}`}
+              key={target.item.id}
               item={target.item}
               onChanged={(msg, stoppedId) => onChanged(msg, stoppedId)}
               onClose={onClose}

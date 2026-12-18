@@ -27,6 +27,7 @@ export function useCancelReminder(
   initialMe: ApiResult<Me>,
   syncVersion?: CancelSyncVersion,
   onStateChange?: (state: string) => void,
+  onMutationBusyChange?: (busy: boolean) => void,
 ) {
   const [identity, setIdentity] = useState(initialMe);
   const [state, setState] = useState(initialState);
@@ -38,6 +39,20 @@ export function useCancelReminder(
   const request = useRef<AbortController | null>(null);
   const onStateChangeRef = useRef(onStateChange);
   onStateChangeRef.current = onStateChange;
+  const onMutationBusyChangeRef = useRef(onMutationBusyChange);
+  onMutationBusyChangeRef.current = onMutationBusyChange;
+  const latestPropsRef = useRef({
+    state: initialState,
+    me: initialMe,
+    stateVersion: syncVersion?.state,
+    meVersion: syncVersion?.me,
+  });
+  latestPropsRef.current = {
+    state: initialState,
+    me: initialMe,
+    stateVersion: syncVersion?.state,
+    meVersion: syncVersion?.me,
+  };
   const prevSyncRef = useRef({
     state: initialState,
     me: initialMe,
@@ -45,24 +60,34 @@ export function useCancelReminder(
     meVersion: syncVersion?.me,
   });
 
-  useEffect(() => () => request.current?.abort(), []);
+  useEffect(
+    () => () => {
+      if (request.current) {
+        request.current.abort();
+        request.current = null;
+        onMutationBusyChangeRef.current?.(false);
+      }
+    },
+    [],
+  );
 
   // Reconcile parent-driven refreshes (e.g. dialog reload) without resetting an in-flight cancel
-  // or losing the idempotency key; a fresh server read resolves prior uncertainty just like recover().
+  // or marking refreshes received during a mutation as already consumed.
   useEffect(() => {
+    if (request.current) return;
     const prev = prevSyncRef.current;
     const stateRefreshed =
-      (syncVersion?.state !== undefined && syncVersion.state !== prev.stateVersion) ||
-      initialState !== prev.state;
+      syncVersion?.state !== undefined
+        ? syncVersion.state !== prev.stateVersion
+        : initialState !== prev.state;
     const meRefreshed =
-      (syncVersion?.me !== undefined && syncVersion.me !== prev.meVersion) || initialMe !== prev.me;
+      syncVersion?.me !== undefined ? syncVersion.me !== prev.meVersion : initialMe !== prev.me;
     prevSyncRef.current = {
       state: initialState,
       me: initialMe,
       stateVersion: syncVersion?.state,
       meVersion: syncVersion?.me,
     };
-    if (request.current) return;
     if (stateRefreshed) {
       setState(initialState);
       setUncertain(false);
@@ -71,7 +96,7 @@ export function useCancelReminder(
     if (meRefreshed) {
       setIdentity(initialMe);
     }
-  }, [initialState, initialMe, syncVersion?.state, syncVersion?.me]);
+  }, [initialState, initialMe, syncVersion?.state, syncVersion?.me, busy]);
   const canCancel =
     identity.ok &&
     Boolean(identity.data.csrf_token) &&
@@ -82,6 +107,7 @@ export function useCancelReminder(
     if (request.current) return;
     const controller = new AbortController();
     request.current = controller;
+    onMutationBusyChangeRef.current?.(true);
     setBusy('read');
     try {
       if (resource === 'identity') {
@@ -90,11 +116,15 @@ export function useCancelReminder(
           MeSchema,
           controller.signal,
         );
-        if (!controller.signal.aborted) setIdentity(me);
+        if (!controller.signal.aborted) {
+          prevSyncRef.current = { ...latestPropsRef.current };
+          setIdentity(me);
+        }
       } else {
         const task = await readTask(taskId, controller.signal);
         if (!controller.signal.aborted) {
           if (task.ok) {
+            prevSyncRef.current = { ...latestPropsRef.current };
             setState(task.data.state);
             onStateChangeRef.current?.(task.data.state);
             setUncertain(false);
@@ -105,7 +135,10 @@ export function useCancelReminder(
     } catch (cause) {
       if (!controller.signal.aborted) throw cause;
     } finally {
-      if (request.current === controller) request.current = null;
+      if (request.current === controller) {
+        request.current = null;
+        onMutationBusyChangeRef.current?.(false);
+      }
       if (!controller.signal.aborted) setBusy(null);
     }
   }
@@ -113,6 +146,7 @@ export function useCancelReminder(
     if (!canCancel || request.current || !identity.ok) return;
     const controller = new AbortController();
     request.current = controller;
+    onMutationBusyChangeRef.current?.(true);
     setBusy('cancel');
     setError(null);
     key.current ??= crypto.randomUUID();
@@ -130,6 +164,7 @@ export function useCancelReminder(
       if (response.ok && envelope.success && envelope.data.code === 0) {
         const receipt = cancelReceipt(envelope.data.data, taskId);
         if (receipt) {
+          prevSyncRef.current = { ...latestPropsRef.current };
           setState(receipt.state);
           onStateChangeRef.current?.(receipt.state);
           setAccepted(true);
@@ -166,7 +201,10 @@ export function useCancelReminder(
         setError({ ok: false, status: 0, code: null, requestId: null, message: '取消结果未知。' });
       }
     } finally {
-      if (request.current === controller) request.current = null;
+      if (request.current === controller) {
+        request.current = null;
+        onMutationBusyChangeRef.current?.(false);
+      }
       if (!controller.signal.aborted) setBusy(null);
     }
   }

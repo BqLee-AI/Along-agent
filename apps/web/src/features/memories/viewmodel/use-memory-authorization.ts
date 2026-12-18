@@ -18,12 +18,16 @@ export function useMemoryAuthorization(onSaved: () => void) {
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
 
+  // Load current learning authorization on mount (for honest overview status) and refresh whenever
+  // the settings dialog opens or retries.
   useEffect(() => {
-    if (!open) return;
     const abort = new AbortController();
     void readAccountMemorySettings(abort.signal).then(
       (value) => {
-        if (!abort.signal.aborted) setSettings(value);
+        if (!abort.signal.aborted) {
+          setSettings(value);
+          setReadError(null);
+        }
       },
       () => {
         if (!abort.signal.aborted) setReadError('暂时无法读取学习授权。');
@@ -34,8 +38,9 @@ export function useMemoryAuthorization(onSaved: () => void) {
 
   function toggle() {
     if (request.current) return;
-    setOpen(!open);
-    setSettings(null);
+    const nextOpen = !open;
+    setOpen(nextOpen);
+    if (nextOpen) setSettings(null);
     setReadError(null);
     setSaveError(null);
     setSaved(false);

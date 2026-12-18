@@ -68,15 +68,20 @@ export function ReminderDetailDialog({
     meVersion: number;
   } | null>(null);
   const [loading, setLoading] = useState(false);
+  const [mutationBusy, setMutationBusy] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const committedGenRef = useRef(0);
+  // Monotonic epoch incremented whenever a local cancel/recover starts so any refresh
+  // started earlier is aborted and cannot commit stale pre-mutation state later.
+  const mutationEpochRef = useRef(0);
 
   useEffect(() => {
     setTab(initialTab);
   }, [taskId, initialTab]);
 
   const fetchAll = useCallback(async (id: string, signal: AbortSignal) => {
+    const startEpoch = mutationEpochRef.current;
     setLoading(true);
     try {
       const [detail, events, me] = await Promise.all([
@@ -90,7 +95,7 @@ export function ReminderDetailDialog({
         ),
         readReminder((api) => api.api.v1.me.get({ fetch: { signal } }), MeSchema, signal),
       ]);
-      if (!signal.aborted) {
+      if (!signal.aborted && startEpoch === mutationEpochRef.current) {
         committedGenRef.current += 1;
         const gen = committedGenRef.current;
         setLoaded({ taskId: id, generation: gen, detail, events, me });
@@ -117,6 +122,7 @@ export function ReminderDetailDialog({
       setLoaded(null);
       setVerifiedDetail(null);
       setLoading(false);
+      setMutationBusy(false);
       return;
     }
     const controller = new AbortController();
@@ -126,6 +132,16 @@ export function ReminderDetailDialog({
       controller.abort();
     };
   }, [taskId, reloadNonce, fetchAll]);
+
+  const handleMutationBusyChange = useCallback((busy: boolean) => {
+    setMutationBusy(busy);
+    if (busy) {
+      mutationEpochRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      setLoading(false);
+    }
+  }, []);
 
   const currentLoaded = loaded?.taskId === taskId ? loaded : null;
   const activeVerified = verifiedDetail?.taskId === taskId ? verifiedDetail : null;
@@ -198,7 +214,7 @@ export function ReminderDetailDialog({
                 type="button"
                 aria-label="刷新提醒详情与事件"
                 title="刷新"
-                disabled={loading}
+                disabled={loading || mutationBusy}
                 onClick={() => setReloadNonce((n) => n + 1)}
                 className="along-control inline-flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
               >
@@ -293,7 +309,7 @@ export function ReminderDetailDialog({
                       type="button"
                       variant="glass"
                       color="default"
-                      disabled={loading}
+                      disabled={loading || mutationBusy}
                       onClick={() => setReloadNonce((n) => n + 1)}
                     >
                       重新读取提醒
@@ -310,6 +326,7 @@ export function ReminderDetailDialog({
                       me: activeVerified.meVersion,
                     }}
                     onStateChange={handleLocalStateChange}
+                    onMutationBusyChange={handleMutationBusyChange}
                     compact
                   />
                 ) : null}

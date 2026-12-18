@@ -82,12 +82,14 @@ export function TaskContent({
   compact = false,
   syncVersion,
   onStateChange,
+  onMutationBusyChange,
 }: {
   task: TaskDetail;
   meResult: ApiResult<Me>;
   compact?: boolean;
   syncVersion?: CancelSyncVersion;
   onStateChange?: (state: string) => void;
+  onMutationBusyChange?: (busy: boolean) => void;
 }) {
   return (
     <div className="along-stagger min-w-0 space-y-5">
@@ -159,6 +161,7 @@ export function TaskContent({
           meResult={meResult}
           syncVersion={syncVersion}
           onStateChange={onStateChange}
+          onMutationBusyChange={onMutationBusyChange}
         />
         <div className="min-w-0 border-t border-separator/70 pt-3">
           <details className="along-disclosure text-xs [overflow-wrap:anywhere]">

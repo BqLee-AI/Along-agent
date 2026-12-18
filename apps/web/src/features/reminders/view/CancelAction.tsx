@@ -15,14 +15,23 @@ export default function CancelAction({
   meResult,
   syncVersion,
   onStateChange,
+  onMutationBusyChange,
 }: {
   taskId: string;
   state: string;
   meResult: ApiResult<Me>;
   syncVersion?: CancelSyncVersion;
   onStateChange?: (state: string) => void;
+  onMutationBusyChange?: (busy: boolean) => void;
 }) {
-  const controller = useCancelReminder(taskId, initialState, meResult, syncVersion, onStateChange);
+  const controller = useCancelReminder(
+    taskId,
+    initialState,
+    meResult,
+    syncVersion,
+    onStateChange,
+    onMutationBusyChange,
+  );
   const [confirming, setConfirming] = useState(false);
   const returnTo = `/tasks/${encodeURIComponent(taskId)}`;
   return (

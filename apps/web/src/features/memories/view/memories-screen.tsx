@@ -107,6 +107,13 @@ export default function MemoriesScreen() {
   const feishuScanning =
     feishuDocsConnected &&
     feishuDocRoots.some((root) => root.status === 'pending' || root.status === 'scanning');
+  const learningSettings = memoryAuth.settings;
+  const hasLearningModel =
+    learningSettings?.binding !== null && learningSettings?.binding !== undefined;
+  const chatLearningActive = Boolean(learningSettings?.chat && hasLearningModel);
+  const officeLearningActive = Boolean(learningSettings?.office && hasLearningModel);
+  const anyLearningActive = chatLearningActive || officeLearningActive;
+  const anyLearningScopeEnabled = Boolean(learningSettings?.chat || learningSettings?.office);
   const feishuReadDocs = useMemo(
     () =>
       feishuDocRoots.reduce(
@@ -367,22 +374,49 @@ export default function MemoriesScreen() {
                 <h2 className="type-title-md text-foreground">
                   <span className="tabular-nums">{allEntries.length}</span> 条长期认识
                 </h2>
-                {feishuScanning ? (
+                {feishuScanning && officeLearningActive ? (
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-surface/95 px-2.5 py-0.5 text-[11px] font-medium text-brand-ink shadow-2xs">
                     <LoaderCircle className="along-spinner size-3 shrink-0" aria-hidden="true" />
                     正在从飞书学习记忆
                   </span>
-                ) : (
+                ) : learningSettings === null ? (
+                  memoryAuth.readError ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-surface/90 px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground shadow-2xs">
+                      <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+                      学习状态暂不可核验
+                    </span>
+                  ) : null
+                ) : anyLearningActive ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-surface/90 px-2.5 py-0.5 text-[11px] font-medium text-brand-ink shadow-2xs">
                     <span className="size-1.5 rounded-full bg-brand" aria-hidden="true" />
-                    {feishuDocsConnected ? '已连飞书 · 自动沉淀中' : '自动沉淀中'}
+                    {officeLearningActive && feishuDocsConnected && chatLearningActive
+                      ? '已连飞书 · 自动沉淀中'
+                      : officeLearningActive && feishuDocsConnected
+                        ? '已连飞书 · 资料自动沉淀中'
+                        : chatLearningActive
+                          ? '对话自动沉淀中'
+                          : '已授权资料学习 · 待连飞书'}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-surface/90 px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground shadow-2xs">
+                    <span
+                      className={`size-1.5 rounded-full ${anyLearningScopeEnabled ? 'bg-amber-500' : 'bg-muted-foreground/50'}`}
+                      aria-hidden="true"
+                    />
+                    {anyLearningScopeEnabled ? '待授权后台模型' : '自动学习未开启'}
                   </span>
                 )}
               </div>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                {feishuScanning
+                {feishuScanning && officeLearningActive
                   ? `已自动发现 ${feishuDocRoots.length} 个飞书资料空间${feishuReadDocs > 0 ? `，覆盖 ${feishuReadDocs} 篇文档` : ''}，提炼完成后将自动出现`
-                  : '对话与已接入资料的认识会自动沉淀，服务所有本人 Bot 与每日简报'}
+                  : learningSettings === null
+                    ? '沉淀后的认识会服务所有本人 Bot 与每日简报'
+                    : anyLearningActive
+                      ? '已授权来源的认识会自动沉淀，服务所有本人 Bot 与每日简报'
+                      : anyLearningScopeEnabled
+                        ? '尚未授权后台学习模型，暂不会自动提炼新记忆；可在右上角设置中选择模型或手动新建'
+                        : '当前未开启自动学习，已有记忆仍可查看与手动维护；可在右上角设置中随时开启'}
               </p>
             </div>
           </div>

@@ -55,6 +55,17 @@ test('unified memory view groups account and legacy memories by semantic dimensi
               ],
               nextCursor: null,
             });
+          case '/api/v1/memories/account/settings':
+            return envelope({
+              revision: 1,
+              chat: true,
+              office: true,
+              binding: {
+                provider_id: 'openai',
+                model_id: 'gpt-4o-mini',
+                version_id: 'v1',
+              },
+            });
           case '/api/v1/office/learning':
             return envelope({
               configured: true,
