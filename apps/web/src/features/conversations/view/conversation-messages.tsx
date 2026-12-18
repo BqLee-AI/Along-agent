@@ -269,16 +269,23 @@ function ReplyActions({
                 </span>
               </div>
               {goal ? (
-                <ul className="space-y-1 border-b border-separator pb-2">
-                  {goal.outcomes.slice(0, 3).map((outcome, index) => (
-                    <li key={index} className="line-clamp-2">
-                      <span className="text-muted-foreground">
-                        {outcomeLabels[outcome.status]} ·{' '}
-                      </span>
-                      {outcome.description}
+                <ul className="max-h-60 space-y-1.5 overflow-y-auto border-b border-separator pb-2">
+                  {goal.outcomes.map((outcome, index) => (
+                    <li key={index} className="space-y-0.5">
+                      <p className="break-words">
+                        <span className="text-muted-foreground">
+                          {outcomeLabels[outcome.status]} ·{' '}
+                        </span>
+                        {outcome.description}
+                      </p>
+                      {outcome.receipt_refs.length ? (
+                        <p className="font-mono text-[11px] text-muted-foreground">
+                          已接受回执：{outcome.receipt_refs.join('、')}
+                        </p>
+                      ) : null}
                     </li>
                   ))}
-                  {goal.outcomes.length > 3 ? (
+                  {goal.outcomes.length > 1 ? (
                     <li className="text-muted-foreground">
                       {completed}/{goal.outcomes.length} 项完成
                     </li>

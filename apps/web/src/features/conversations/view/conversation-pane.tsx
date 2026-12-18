@@ -97,11 +97,6 @@ function OrdinaryConversation({
   );
   const researchInChat = new Set(replyRuns.values());
   if (task.liveReply && !task.streaming && selected) researchInChat.add(selected.runId);
-  const scroll = useConversationScroll(conversationId);
-  const focusComposer = useComposerFocus();
-  const fileDragDepth = useRef(0);
-  const [fileDrag, setFileDrag] = useState(false);
-
   // Centered empty stage: keep the composer nestled directly below the Bot hero
   // while the conversation has no messages yet, then dock it smoothly to the bottom once active.
   const isEmptyStage =
@@ -117,6 +112,13 @@ function OrdinaryConversation({
     !task.admitting &&
     !task.run &&
     !entries.length;
+  // Re-attach ResizeObserver once the scrolling chat viewport mounts out of the empty stage.
+  const scroll = useConversationScroll(conversationId, !isEmptyStage);
+  const focusComposer = useComposerFocus();
+  const fileDragDepth = useRef(0);
+  const [fileDrag, setFileDrag] = useState(false);
+  const hasDraft = Boolean(task.input.trim());
+  const toolsBlockedByNews = Boolean(task.pendingNewsEditionId);
 
   const composerBlock = (
     <fieldset className="mx-auto w-full max-w-2xl" disabled={creatingConversation}>
@@ -209,8 +211,9 @@ function OrdinaryConversation({
               <button
                 type="button"
                 className="along-card-interactive inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-separator/85 bg-surface/80 px-3.5 text-xs font-medium text-foreground/85 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50"
-                disabled={task.active || creatingConversation}
+                disabled={task.active || creatingConversation || hasDraft || toolsBlockedByNews}
                 onClick={() => {
+                  if (task.input.trim()) return;
                   task.setIntent('chat');
                   task.setInput('根据共享记忆，你对我有哪些认识？');
                   focusComposer();
@@ -223,7 +226,7 @@ function OrdinaryConversation({
                 <button
                   type="button"
                   className="along-card-interactive inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-separator/85 bg-surface/80 px-3.5 text-xs font-medium text-foreground/85 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50"
-                  disabled={task.active || creatingConversation}
+                  disabled={task.active || creatingConversation || toolsBlockedByNews}
                   onClick={() => {
                     task.setIntent('reminder');
                     focusComposer();
@@ -237,7 +240,12 @@ function OrdinaryConversation({
                 <button
                   type="button"
                   className="along-card-interactive inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-separator/85 bg-surface/80 px-3.5 text-xs font-medium text-foreground/85 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50"
-                  disabled={task.active || creatingConversation}
+                  disabled={
+                    task.active ||
+                    creatingConversation ||
+                    toolsBlockedByNews ||
+                    Boolean(task.files.length)
+                  }
                   onClick={() => {
                     task.setIntent('document');
                     focusComposer();
@@ -251,7 +259,12 @@ function OrdinaryConversation({
                 <button
                   type="button"
                   className="along-card-interactive inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-separator/85 bg-surface/80 px-3.5 text-xs font-medium text-foreground/85 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50"
-                  disabled={task.active || creatingConversation}
+                  disabled={
+                    task.active ||
+                    creatingConversation ||
+                    toolsBlockedByNews ||
+                    Boolean(task.files.length || task.skill)
+                  }
                   onClick={() => {
                     task.setIntent('browser');
                     focusComposer();
@@ -264,8 +277,9 @@ function OrdinaryConversation({
               <button
                 type="button"
                 className="along-card-interactive inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-separator/85 bg-surface/80 px-3.5 text-xs font-medium text-foreground/85 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50"
-                disabled={task.active || creatingConversation}
+                disabled={task.active || creatingConversation || hasDraft || toolsBlockedByNews}
                 onClick={() => {
+                  if (task.input.trim()) return;
                   task.setIntent('chat');
                   task.setInput('结合我的共享记忆，帮我梳理一下今天最重要的三件事');
                   focusComposer();

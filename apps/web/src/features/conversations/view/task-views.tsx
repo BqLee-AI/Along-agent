@@ -277,9 +277,11 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
       ) : null}
       {goalResult ? (
         <>
-          {/* A saved report is delivered in the assistant reply, including when reopened. */}
+          {/* A saved report is delivered in the assistant reply, including when reopened.
+              Non-completed goal outcomes stay visible inline; completed ordinary replies expose
+              outcome details and receipt references via the reply info popover to avoid clutter. */}
           {!reportSaved &&
-          (!answerVisible || goalResult.clarification || goalResult.status === 'unknown') ? (
+          (!answerVisible || goalResult.clarification || goalResult.status !== 'completed') ? (
             <div className="py-2 text-sm">
               <GoalResultPanel result={goalResult} showAnswer={!answerVisible} />
             </div>

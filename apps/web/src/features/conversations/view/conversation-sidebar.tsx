@@ -106,7 +106,9 @@ export const ConversationSidebar = memo(function ConversationSidebar({
           <p className="px-2 py-3 text-xs text-muted-foreground/80">还没有已存会话</p>
         ) : null}
         {state.loaded && search.trim() && !visibleItems.length ? (
-          <p className="px-2 py-3 text-xs text-muted-foreground/80">没有匹配的会话</p>
+          <p className="px-2 py-3 text-xs text-muted-foreground/80">
+            {state.nextCursor !== null ? '已加载的会话中没有匹配项' : '没有匹配的会话'}
+          </p>
         ) : null}
         <ul className="space-y-0.5">
           {visibleItems.map((item) => {
@@ -136,7 +138,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
             );
           })}
         </ul>
-        {state.loaded && state.nextCursor !== null && !search.trim() ? (
+        {state.loaded && state.nextCursor !== null ? (
           <div className="flex justify-center pt-2">
             <button
               type="button"
