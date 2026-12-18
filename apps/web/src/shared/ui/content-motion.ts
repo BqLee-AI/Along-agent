@@ -3,15 +3,21 @@
 import { useSyncExternalStore } from 'react';
 import type { Transition, Variants } from 'motion/react';
 
-const arrive = [0.22, 0.75, 0.25, 1] as const;
+const arrive = [0.16, 1, 0.3, 1] as const;
 const depart = [0.32, 0, 0.67, 0] as const;
 export const instant = { duration: 0 } satisfies Transition;
+export const pillSpring = {
+  type: 'spring',
+  stiffness: 460,
+  damping: 34,
+  mass: 0.72,
+} as const satisfies Transition;
 const rest = { opacity: 1, y: 0 };
-const enter = { duration: 0.2, ease: arrive } satisfies Transition;
-const exit = { duration: 0.13, ease: depart } satisfies Transition;
-export const contentStart = { opacity: 0.72, y: 8 };
+const enter = { duration: 0.28, ease: arrive } satisfies Transition;
+const exit = { duration: 0.14, ease: depart } satisfies Transition;
+export const contentStart = { opacity: 0, y: 12 };
 export const contentEnter = { ...rest, transition: enter };
-export const contentExit = { opacity: 0, y: contentStart.y, transition: exit };
+export const contentExit = { opacity: 0, y: -6, transition: exit };
 
 // Persistent panels keep their React and scroll state; only visibility changes.
 export function panelVariants(reduced: boolean, workspace = false): Variants {

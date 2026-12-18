@@ -7,6 +7,7 @@ import { Dialog } from '@lorelum/lumen-ui/components/dialog';
 import { FollowupNoticesSchema, type FollowupNotices } from '@along/contracts';
 import { api } from '@/shared/http/eden';
 import { readEnvelope } from '@/shared/http/client';
+import { HintTooltip } from '@/shared/ui/hint-tooltip';
 
 export function FollowupNoticesControl({ className }: { className: string }) {
   const [open, setOpen] = useState(false);
@@ -48,24 +49,29 @@ export function FollowupNoticesControl({ className }: { className: string }) {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <Dialog.Trigger
-        className={className}
-        aria-label={notices?.length ? `复查通知，最近 ${notices.length} 条` : '复查通知'}
+      <HintTooltip
         title="复查通知"
+        description="当你让助理到期核查某份资料且条件命中时，通知会汇总到这里，点开可回到原会话。"
+        side="left"
       >
-        <span className="relative">
-          <Bell className="size-5 lg:size-[18px]" aria-hidden="true" />
-          {!!notices?.length && (
-            <span
-              aria-hidden="true"
-              className="absolute -end-3 -top-2 min-w-4 rounded-full bg-(--along-selection) px-1 text-center text-[10px] leading-4 text-brand-ink"
-            >
-              {notices.length}
-            </span>
-          )}
-        </span>
-        <span className="lg:hidden">通知</span>
-      </Dialog.Trigger>
+        <Dialog.Trigger
+          className={className}
+          aria-label={notices?.length ? `复查通知，最近 ${notices.length} 条` : '复查通知'}
+        >
+          <span className="relative">
+            <Bell className="size-5 lg:size-[18px]" aria-hidden="true" />
+            {!!notices?.length && (
+              <span
+                aria-hidden="true"
+                className="absolute -end-3 -top-2 min-w-4 rounded-full bg-(--along-selection) px-1 text-center text-[10px] leading-4 text-brand-ink"
+              >
+                {notices.length}
+              </span>
+            )}
+          </span>
+          <span className="lg:hidden">通知</span>
+        </Dialog.Trigger>
+      </HintTooltip>
       <Dialog.Content className="flex max-h-[85dvh] max-w-xl flex-col">
         <Dialog.Header>
           <Dialog.Title>复查通知</Dialog.Title>

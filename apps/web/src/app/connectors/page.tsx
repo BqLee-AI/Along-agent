@@ -10,10 +10,12 @@ export default async function ConnectorsPage({
 }: {
   searchParams: Promise<PageQuery>;
 }) {
-  const { app } = await searchParams;
+  const { app, open } = await searchParams;
   if (app === 'email') return <EmailConnectionScreen />;
   if (app === 'extension') return <ExtensionPairingPanel showBackToConnectors />;
   if (app === 'feishu') return <FeishuConnectionScreen />;
   if (app === 'tencent-docs') return <TencentDocsConnectionScreen />;
-  return <ConnectorListScreen />;
+  const initialOpen =
+    open === 'feishu' || open === 'tencent-docs' || open === 'extension' ? open : undefined;
+  return <ConnectorListScreen initialOpen={initialOpen} />;
 }

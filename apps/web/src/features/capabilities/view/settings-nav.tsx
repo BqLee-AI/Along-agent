@@ -1,8 +1,10 @@
 import { useContext } from 'react';
 import { useRouter } from 'next/navigation';
+import { motion } from 'motion/react';
 import { Select } from '@lorelum/lumen-ui/components/select';
 import { Cpu, FolderOpen, Laptop, MessagesSquare, Plug, Sparkles, UserRound } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { instant, pillSpring, useReducedContentMotion } from '@/shared/ui/content-motion';
 import WorkspaceLink from '@/shell/view/workspace-link';
 import { WorkspaceNavigationContext } from '@/shell/viewmodel/workspace-navigation-context';
 import { settingsGroups } from '../model/capabilities';
@@ -58,6 +60,7 @@ export function SettingsCategoryPicker({ pathname }: { pathname: string }) {
 }
 
 export function SettingsNav({ pathname }: { pathname: string }) {
+  const reduced = useReducedContentMotion();
   return (
     <nav aria-label="设置" className="space-y-5">
       {settingsGroups.map((group) => (
@@ -73,10 +76,20 @@ export function SettingsNav({ pathname }: { pathname: string }) {
                     href={item.href}
                     scroll={false}
                     aria-current={active ? 'page' : undefined}
-                    className={`along-control flex min-h-9 items-center gap-2.5 rounded-control px-2.5 py-1.5 text-[13px] leading-5 focus-visible:outline-2 focus-visible:outline-ring ${active ? 'bg-(--along-selection) font-semibold text-foreground' : 'text-secondary-foreground hover:bg-muted hover:text-foreground'}`}
+                    className={`along-control relative flex min-h-9 items-center gap-2.5 rounded-control px-2.5 py-1.5 text-[13px] leading-5 focus-visible:outline-2 focus-visible:outline-ring ${active ? 'font-semibold text-foreground' : 'text-secondary-foreground hover:bg-muted/75 hover:text-foreground'}`}
                   >
-                    {Icon ? <Icon className="size-4 shrink-0" aria-hidden="true" /> : null}
-                    <span>{item.label}</span>
+                    {active ? (
+                      <motion.span
+                        layoutId="along-settings-nav-pill"
+                        transition={reduced ? instant : pillSpring}
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 rounded-control bg-(--along-selection)"
+                      />
+                    ) : null}
+                    {Icon ? (
+                      <Icon className="relative z-10 size-4 shrink-0" aria-hidden="true" />
+                    ) : null}
+                    <span className="relative z-10">{item.label}</span>
                   </WorkspaceLink>
                 </li>
               );

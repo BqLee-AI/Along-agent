@@ -2,14 +2,17 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
+import { motion } from 'motion/react';
 import { AlertCircle, ChevronRight, PanelRight, Plus, ShieldCheck } from 'lucide-react';
 import type { ExtensionTokenView } from '@along/contracts';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { listExtensionTokens } from '@/features/account/model/extension-tokens';
 import { ExtensionOnboardingDialog } from '@/features/account/view/extension-onboarding-dialog';
-import { FeishuBotConnection } from './feishu-connection-screen';
+import { instant, pillSpring, useReducedContentMotion } from '@/shared/ui/content-motion';
 import { EmailOnboardingDialog } from './email-onboarding-dialog';
 import { EmailProviderIcon } from './email-provider-icon';
+import { FeishuOnboardingDialog } from './feishu-onboarding-dialog';
+import { TencentDocsOnboardingDialog } from './tencent-docs-onboarding-dialog';
 import WorkspaceLink from '@/shell/view/workspace-link';
 import { PageHeading } from '@/shared/ui/page';
 import { useOfficeLearningStatus } from '@/features/office-learning/viewmodel/use-office-learning-status';
@@ -20,6 +23,8 @@ import {
   type EmailProviderPreset,
   type EmailProviderPresetId,
 } from '../model/email-connector';
+import { readFeishuBotStatus, type FeishuBotStatus } from '../model/feishu-connection';
+import { tencentDocs, type TencentDocsConnection } from '../model/tencent-docs';
 import { useEmailConnector } from '../viewmodel/use-email-connector';
 
 type DirectoryFilter = 'all' | 'email' | 'office';
@@ -31,7 +36,7 @@ const FILTERS: ReadonlyArray<{ id: DirectoryFilter; label: string }> = [
 ];
 
 const tileClass =
-  'flex items-center gap-3.5 rounded-2xl border border-separator bg-surface px-4 py-3.5 transition-colors hover:border-brand/35 hover:bg-(--along-sidebar)/60';
+  'along-card-interactive flex items-center gap-3.5 rounded-2xl border border-separator bg-surface px-4 py-3.5 hover:bg-(--along-sidebar)/60';
 
 const boundaryTagClass =
   'inline-flex shrink-0 items-center rounded-md bg-(--along-selection) px-1.5 py-0.5 text-[11px] font-medium text-brand-ink';
@@ -42,7 +47,11 @@ const connectChipClass =
 const manageChipClass =
   'along-control inline-flex h-8 shrink-0 items-center gap-1.5 rounded-control border border-brand/35 bg-surface px-3 text-xs font-medium text-brand-ink hover:bg-(--along-selection)/60 focus-visible:outline-2 focus-visible:outline-ring';
 
-export function ConnectorListScreen() {
+export function ConnectorListScreen({
+  initialOpen,
+}: {
+  initialOpen?: 'feishu' | 'tencent-docs' | 'extension';
+} = {}) {
   const { status, error: officeError } = useOfficeLearningStatus();
   const emailVm = useEmailConnector();
   const [filter, setFilter] = useState<DirectoryFilter>('all');
@@ -50,11 +59,19 @@ export function ConnectorListScreen() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [extDialogMounted, setExtDialogMounted] = useState(false);
   const [extDialogOpen, setExtDialogOpen] = useState(false);
+  const [feishuDialogMounted, setFeishuDialogMounted] = useState(false);
+  const [feishuDialogOpen, setFeishuDialogOpen] = useState(false);
+  const [tencentDialogMounted, setTencentDialogMounted] = useState(false);
+  const [tencentDialogOpen, setTencentDialogOpen] = useState(false);
   const [extItems, setExtItems] = useState<ExtensionTokenView[] | null>(null);
   const [extLoadState, setExtLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [feishuBot, setFeishuBot] = useState<FeishuBotStatus | null>(null);
+  const [tencentConnection, setTencentConnection] = useState<TencentDocsConnection | null>(null);
   const extListSeqRef = useRef(0);
   const extAbortRef = useRef<AbortController | null>(null);
   const extTriggerRef = useRef<HTMLElement | null>(null);
+  const feishuTriggerRef = useRef<HTMLElement | null>(null);
+  const tencentTriggerRef = useRef<HTMLElement | null>(null);
   const triggerRefs = useRef<Partial<Record<EmailProviderPresetId, HTMLElement | null>>>({});
   const lastOpenedPresetRef = useRef<EmailProviderPresetId>('qq');
 
@@ -78,11 +95,52 @@ export function ConnectorListScreen() {
     };
   }, []);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    readFeishuBotStatus(controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setFeishuBot(data);
+      })
+      .catch(() => {});
+    tencentDocs
+      .status(controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setTencentConnection(data.connection);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+
   const activeExtCount = extItems?.filter((item) => item.status === 'active').length ?? 0;
+
+  // Support deep links from Activity boundaries (?open=feishu | ?open=tencent-docs | ?open=extension)
+  // opening the 3-step onboarding modal post-mount so SettingsPanel registers first.
+  useEffect(() => {
+    if (initialOpen === 'feishu') {
+      setFeishuDialogMounted(true);
+      setFeishuDialogOpen(true);
+    } else if (initialOpen === 'tencent-docs') {
+      setTencentDialogMounted(true);
+      setTencentDialogOpen(true);
+    } else if (initialOpen === 'extension') {
+      setExtDialogMounted(true);
+      setExtDialogOpen(true);
+    }
+  }, [initialOpen]);
 
   function openExtensionOnboarding() {
     setExtDialogMounted(true);
     setExtDialogOpen(true);
+  }
+
+  function openFeishuOnboarding() {
+    setFeishuDialogMounted(true);
+    setFeishuDialogOpen(true);
+  }
+
+  function openTencentOnboarding() {
+    setTencentDialogMounted(true);
+    setTencentDialogOpen(true);
   }
 
   const emailReady = emailVm.items !== null && emailVm.ownerId !== null;
@@ -91,11 +149,15 @@ export function ConnectorListScreen() {
   const emailBusy = emailVm.pending !== null;
   const emails = emailVm.items ?? [];
 
-  const personalConnected =
+  const personalConnected = Boolean(
     status?.configured &&
     (status.connections.documents.state === 'connected' ||
-      status.connections.calendar.state === 'connected');
+      status.connections.calendar.state === 'connected'),
+  );
   const personalRootCount = status?.roots.length ?? 0;
+  const feishuBotConnected = feishuBot?.state === 'connected';
+  const feishuConnected = personalConnected || feishuBotConnected;
+  const tencentConnected = Boolean(tencentConnection?.connected);
 
   function openEmailOnboarding(preset: EmailProviderPreset) {
     if (!emailReady || emailBusy) return;
@@ -112,21 +174,27 @@ export function ConnectorListScreen() {
 
   const showEmailSection = filter === 'all' || filter === 'email';
   const showOfficeSection = filter === 'all' || filter === 'office';
+  const reduced = useReducedContentMotion();
 
-  const personalDetail = officeError
-    ? '管理个人飞书学习范围'
-    : !status
-      ? '正在检查本人授权…'
-      : !status.configured
-        ? '当前部署未配置本人授权'
-        : personalConnected
-          ? personalRootCount > 0
-            ? `已选 ${personalRootCount} 个学习范围`
-            : '已授权，待选择学习范围'
-          : '按勾选空间学习文档与日程';
+  const feishuDetail =
+    personalConnected && feishuBot?.state === 'connected'
+      ? `文档日程（${personalRootCount > 0 ? `${personalRootCount} 个范围` : '已授权'}）· 机器人「${feishuBot.name}」`
+      : personalConnected
+        ? personalRootCount > 0
+          ? `个人飞书已选 ${personalRootCount} 个学习范围`
+          : '个人飞书已授权，待选择学习范围'
+        : feishuBot?.state === 'connected'
+          ? `已接入飞书机器人 · ${feishuBot.name}`
+          : officeError
+            ? '按范围学习文档与日程，或扫码接入机器人'
+            : '按范围学习文档与日程，或扫码接入机器人协作';
+
+  const tencentDetail = tencentConnection?.connected
+    ? `已绑定空间 · ${tencentConnection.space.title}`
+    : '按选定文档空间查阅原文与整理在线纪要';
 
   return (
-    <div className="w-full min-w-0 space-y-5">
+    <div className="along-stagger w-full min-w-0 space-y-5">
       <PageHeading
         title="连接应用"
         description="按你圈定的边界接入常用邮箱与办公资料，所有读取与暂停均受「行迹与边界」统一管控。"
@@ -156,13 +224,19 @@ export function ConnectorListScreen() {
                 type="button"
                 aria-pressed={active}
                 onClick={() => setFilter(item.id)}
-                className={`along-control min-h-7 rounded-lg px-3 text-xs font-medium focus-visible:outline-2 focus-visible:outline-ring ${
-                  active
-                    ? 'bg-surface text-foreground shadow-2xs'
-                    : 'text-muted-foreground hover:text-foreground'
+                className={`along-control relative min-h-7 cursor-pointer rounded-lg px-3 text-xs font-medium focus-visible:outline-2 focus-visible:outline-ring ${
+                  active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                {item.label}
+                {active ? (
+                  <motion.span
+                    layoutId="along-connector-filter-pill"
+                    transition={reduced ? instant : pillSpring}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 rounded-lg bg-surface shadow-2xs"
+                  />
+                ) : null}
+                <span className="relative z-10">{item.label}</span>
               </button>
             );
           })}
@@ -178,7 +252,11 @@ export function ConnectorListScreen() {
       </div>
 
       {showEmailSection && (
-        <section aria-labelledby="connectors-email-heading" className="space-y-3">
+        <section
+          key={`email-${filter}`}
+          aria-labelledby="connectors-email-heading"
+          className="along-panel-switch space-y-3"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 id="connectors-email-heading" className="type-label-sm text-muted-foreground">
               个人邮箱 · 严格只读
@@ -211,7 +289,7 @@ export function ConnectorListScreen() {
             </div>
           )}
 
-          <div className="grid grid-cols-1 gap-3 @xl/workspace:grid-cols-2">
+          <div className="along-stagger grid grid-cols-1 gap-3 @xl/workspace:grid-cols-2">
             {EMAIL_PROVIDER_PRESETS.map((preset) => {
               const matched = emails.filter((c) => matchEmailProviderPresetId(c) === preset.id);
               const connected = emailReady && matched.length > 0;
@@ -269,12 +347,16 @@ export function ConnectorListScreen() {
       )}
 
       {showOfficeSection && (
-        <section aria-labelledby="connectors-office-heading" className="space-y-3">
+        <section
+          key={`office-${filter}`}
+          aria-labelledby="connectors-office-heading"
+          className="along-panel-switch space-y-3"
+        >
           <h2 id="connectors-office-heading" className="type-label-sm text-muted-foreground">
             办公与浏览器 · 按授权范围访问
           </h2>
 
-          <div className="grid grid-cols-1 gap-3 @xl/workspace:grid-cols-2">
+          <div className="along-stagger grid grid-cols-1 gap-3 @xl/workspace:grid-cols-2">
             <article className={tileClass} aria-label="浏览器侧栏">
               <span
                 aria-hidden="true"
@@ -324,31 +406,43 @@ export function ConnectorListScreen() {
               )}
             </article>
 
-            <article className={tileClass} aria-label="本人飞书资料">
+            {/* Merged Feishu tile (Personal Docs/Calendar + Feishu Bot) */}
+            <article className={tileClass} aria-label="飞书">
               <span className="grid size-11 shrink-0 place-items-center overflow-hidden rounded-xl border border-separator/70 bg-surface [&_img]:size-9">
                 <Image src="/feishu.png" alt="" width={36} height={36} unoptimized />
               </span>
               <div className="min-w-0 flex-1 space-y-0.5">
                 <div className="flex items-center gap-1.5">
-                  <h3 className="type-title-sm truncate text-foreground">本人飞书资料</h3>
+                  <h3 className="type-title-sm truncate text-foreground">飞书</h3>
                   <span className={boundaryTagClass}>按范围</span>
                 </div>
-                <p className="type-body-sm truncate text-muted-foreground">{personalDetail}</p>
+                <p className="type-body-sm truncate text-muted-foreground">{feishuDetail}</p>
               </div>
-              <WorkspaceLink
-                href="/connectors?app=feishu"
-                aria-label={personalConnected ? '管理本人飞书资料' : '连接本人飞书资料'}
-                className={personalConnected ? manageChipClass : connectChipClass}
-              >
-                {personalConnected ? (
-                  <>
-                    <span className="size-1.5 rounded-full bg-(--brand)" aria-hidden="true" />
-                    管理
-                  </>
-                ) : (
+              {feishuConnected ? (
+                <WorkspaceLink
+                  ref={(node) => {
+                    feishuTriggerRef.current = node;
+                  }}
+                  href="/connectors?app=feishu"
+                  aria-label="管理飞书"
+                  className={manageChipClass}
+                >
+                  <span className="size-1.5 rounded-full bg-(--brand)" aria-hidden="true" />
+                  管理
+                </WorkspaceLink>
+              ) : (
+                <button
+                  ref={(node) => {
+                    feishuTriggerRef.current = node;
+                  }}
+                  type="button"
+                  aria-label="连接飞书"
+                  onClick={openFeishuOnboarding}
+                  className={connectChipClass}
+                >
                   <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" />
-                )}
-              </WorkspaceLink>
+                </button>
+              )}
             </article>
 
             <article className={tileClass} aria-label="腾讯文档">
@@ -360,20 +454,34 @@ export function ConnectorListScreen() {
                   <h3 className="type-title-sm truncate text-foreground">腾讯文档</h3>
                   <span className={boundaryTagClass}>按空间</span>
                 </div>
-                <p className="type-body-sm truncate text-muted-foreground">
-                  按选定文档空间查阅与整理内容
-                </p>
+                <p className="type-body-sm truncate text-muted-foreground">{tencentDetail}</p>
               </div>
-              <WorkspaceLink
-                href="/connectors?app=tencent-docs"
-                aria-label="连接腾讯文档"
-                className={connectChipClass}
-              >
-                <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" />
-              </WorkspaceLink>
+              {tencentConnected ? (
+                <WorkspaceLink
+                  ref={(node) => {
+                    tencentTriggerRef.current = node;
+                  }}
+                  href="/connectors?app=tencent-docs"
+                  aria-label="管理腾讯文档"
+                  className={manageChipClass}
+                >
+                  <span className="size-1.5 rounded-full bg-(--brand)" aria-hidden="true" />
+                  管理
+                </WorkspaceLink>
+              ) : (
+                <button
+                  ref={(node) => {
+                    tencentTriggerRef.current = node;
+                  }}
+                  type="button"
+                  aria-label="连接腾讯文档"
+                  onClick={openTencentOnboarding}
+                  className={connectChipClass}
+                >
+                  <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" />
+                </button>
+              )}
             </article>
-
-            <FeishuBotConnection layout="tile" />
           </div>
         </section>
       )}
@@ -402,6 +510,26 @@ export function ConnectorListScreen() {
               ...(prev ?? []).filter((existing) => existing.id !== item.id),
             ]);
           }}
+        />
+      )}
+
+      {feishuDialogMounted && (
+        <FeishuOnboardingDialog
+          open={feishuDialogOpen}
+          personalConnected={personalConnected}
+          botConnected={feishuBotConnected}
+          finalFocus={() => feishuTriggerRef.current ?? undefined}
+          onOpenChange={setFeishuDialogOpen}
+          onBotConnected={(bot) => setFeishuBot(bot)}
+        />
+      )}
+
+      {tencentDialogMounted && (
+        <TencentDocsOnboardingDialog
+          open={tencentDialogOpen}
+          finalFocus={() => tencentTriggerRef.current ?? undefined}
+          onOpenChange={setTencentDialogOpen}
+          onConnected={(connection) => setTencentConnection(connection)}
         />
       )}
     </div>

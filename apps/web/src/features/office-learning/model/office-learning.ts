@@ -50,6 +50,7 @@ const authorization = z.object({
 const deviceAttempt = z.object({
   attemptId: z.string().uuid(),
   verificationUrl: feishuAuthorizationPath('/oauth/v1/device/verify'),
+  qrDataUrl: z.string().startsWith('data:image/png;base64,').optional(),
   userCode: z.string().min(1),
   expiresAt: z.string().datetime({ offset: true }),
   remainingMs: z.number().int().nonnegative(),

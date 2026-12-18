@@ -234,3 +234,131 @@ describe('CancelAction safety contract, two-step confirmation, and idempotent un
     );
   });
 });
+
+describe('LoginFlow multi-step identity -> password experience', () => {
+  it('validates step 1 locally without probing the server, allows switching via the identity chip, handles 401 recovery, and submits the full payload on step 2', async () => {
+    const { LoginFlow } = await import('../src/features/account/view/LoginFlow');
+    const { AppTheme } = await import('../src/shared/ui/app-theme');
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    let shouldRejectPassword = true;
+
+    await withTestDom(
+      {
+        url: 'http://web.test/login?returnTo=%2Ftasks',
+        fetch: (async (input, init) => {
+          const url = String(input);
+          const method = init?.method ?? 'GET';
+          const body = init?.body ? JSON.parse(String(init.body)) : null;
+          calls.push({ url, method, body });
+          if (url === '/api/v1/auth/sign-in') {
+            if (shouldRejectPassword) {
+              return errorEnvelope(401, 'UNAUTHENTICATED', 'invalid credentials');
+            }
+            return okEnvelope({ authenticated: true });
+          }
+          if (url === '/api/v1/me') {
+            return meEnvelope({ id: ownerId, csrfToken: 'csrf-signed-in' });
+          }
+          throw new Error(`unexpected ${method} ${url}`);
+        }) as typeof fetch,
+      },
+      async ({ page, dom }) => {
+        dom.setGlobal('FormData', page.FormData);
+        const navigations: string[] = [];
+        Object.defineProperty(window, 'location', {
+          configurable: true,
+          value: {
+            ...window.location,
+            replace(target: string) {
+              navigations.push(target);
+            },
+          },
+        });
+
+        const { container } = await dom.mount(
+          createElement(AppTheme, {
+            initialMode: 'light',
+            children: createElement(LoginFlow, {
+              returnTo: '/tasks',
+              destinationLabel: '原提醒任务页面',
+            }),
+          }),
+        );
+        const form = () => container.querySelector('form')!;
+
+        // Step 1 shows destination guidance and rejects empty identifier without network calls
+        expect(container.textContent).toContain('原提醒任务页面');
+        await act(async () => {
+          form().dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        });
+        expect(calls).toHaveLength(0);
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('请输入用户名');
+
+        // Enter username and advance to step 2 without server enumeration
+        const loginInput = container.querySelector<HTMLInputElement>('#login_name')!;
+        await setControlValue(page, loginInput, '  Preview_Admin  ');
+        await act(async () => {
+          form().dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        });
+        expect(calls).toHaveLength(0);
+        expect(
+          container.querySelector('[data-testid="login-card"]')?.getAttribute('data-step'),
+        ).toBe('password');
+        const chip = container.querySelector<HTMLButtonElement>(
+          '[data-testid="login-identity-chip"]',
+        )!;
+        expect(chip.textContent).toContain('Preview_Admin');
+
+        // Clicking identity chip returns to step 1 preserving trimmed identifier
+        await act(async () => {
+          chip.click();
+        });
+        expect(
+          container.querySelector('[data-testid="login-card"]')?.getAttribute('data-step'),
+        ).toBe('identify');
+        expect(container.querySelector<HTMLInputElement>('#login_name')?.value).toBe(
+          'Preview_Admin',
+        );
+
+        // Re-advance to step 2, submit wrong password -> 401 alert with retry intact
+        await act(async () => {
+          form().dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        });
+        const passwordInput = container.querySelector<HTMLInputElement>('#password')!;
+        await setControlValue(page, passwordInput, 'WrongPass!2026');
+        await act(async () => {
+          form().dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        });
+        expect(calls).toEqual([
+          {
+            url: '/api/v1/auth/sign-in',
+            method: 'POST',
+            body: { login_name: 'preview_admin', password: 'WrongPass!2026' },
+          },
+        ]);
+        expect(container.querySelector('[role="alert"]')).not.toBeNull();
+
+        // Retry with valid password -> signs in, verifies /me, and navigates to returnTo
+        shouldRejectPassword = false;
+        await setControlValue(page, passwordInput, 'PreviewPass!2026');
+        await act(async () => {
+          form().dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        });
+        expect(calls).toEqual([
+          {
+            url: '/api/v1/auth/sign-in',
+            method: 'POST',
+            body: { login_name: 'preview_admin', password: 'WrongPass!2026' },
+          },
+          {
+            url: '/api/v1/auth/sign-in',
+            method: 'POST',
+            body: { login_name: 'preview_admin', password: 'PreviewPass!2026' },
+          },
+          { url: '/api/v1/me', method: 'GET', body: null },
+        ]);
+        expect(navigations).toEqual(['/tasks']);
+      },
+    );
+  });
+});

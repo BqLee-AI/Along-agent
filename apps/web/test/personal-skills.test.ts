@@ -4,7 +4,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import SkillsScreen from '../src/features/skills/view/skills-screen';
 import {
   createSkill,
+  deleteSkill,
   disableSkill,
+  enableSkill,
   previewSkillImport,
   readSkill,
   readSkills,
@@ -110,6 +112,18 @@ it('reads the skill cursor and detail, surfaces field errors, and submits the ex
       expect(new Headers(init?.headers).get('x-csrf-token')).toBe('csrf');
       return ok({ ...detail, revision: 2, disabled_at: disabledAt });
     }
+    if (url.pathname === `/api/v1/skills/${id}/actions/enable`) {
+      expect(init?.method).toBe('POST');
+      expect(JSON.parse(String(init?.body))).toEqual({ expected_revision: 2 });
+      expect(new Headers(init?.headers).get('x-csrf-token')).toBe('csrf');
+      return ok({ ...detail, revision: 2, disabled_at: null });
+    }
+    if (url.pathname === `/api/v1/skills/${id}/actions/delete`) {
+      expect(init?.method).toBe('POST');
+      expect(JSON.parse(String(init?.body))).toEqual({ expected_revision: 2 });
+      expect(new Headers(init?.headers).get('x-csrf-token')).toBe('csrf');
+      return ok({ id, deleted: true });
+    }
     throw new Error(`unexpected request: ${url}`);
   });
   const signal = new AbortController().signal;
@@ -127,4 +141,9 @@ it('reads the skill cursor and detail, surfaces field errors, and submits the ex
     revision: 2,
     disabled_at: disabledAt,
   });
+  await expect(enableSkill(id, 2, signal, client)).resolves.toMatchObject({
+    revision: 2,
+    disabled_at: null,
+  });
+  await expect(deleteSkill(id, 2, signal, client)).resolves.toEqual({ id, deleted: true });
 });

@@ -330,7 +330,7 @@ export async function startE2eHarness(): Promise<E2eHarness> {
   }
 }
 
-/** Completes the real `/login` username + password flow and waits for post-login navigation. */
+/** Completes the real two-step `/login` username -> password flow and waits for post-login navigation. */
 export async function signInViaLoginForm(
   page: Page,
   info: E2eHostInfo,
@@ -339,6 +339,7 @@ export async function signInViaLoginForm(
   // Scope inside `#main-content` so Next.js streaming `<div hidden>` templates never collide.
   const form = page.locator('#main-content form');
   await form.getByRole('textbox', { name: '用户名' }).fill(info.credentials.loginName);
+  await form.getByRole('button', { name: '下一步', exact: true }).click();
   await form.locator('input[name="password"]').fill(info.credentials.password);
   await form.getByRole('button', { name: '登录', exact: true }).click();
   await page.waitForURL(

@@ -108,16 +108,91 @@
     color var(--along-motion-fast) var(--along-motion-ease),
     background-color var(--along-motion-fast) var(--along-motion-ease),
     border-color var(--along-motion-fast) var(--along-motion-ease),
+    box-shadow var(--along-motion-fast) var(--along-motion-ease),
+    transform var(--along-motion-fast) var(--along-motion-arrive),
     opacity var(--along-motion-fast) var(--along-motion-ease),
     rotate var(--along-motion-fast) var(--along-motion-ease);
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .along-control:active:not(:disabled):not([aria-disabled='true']) {
+    transform: scale(0.972);
+  }
+}
+
 @utility along-reveal {
-  animation: along-reveal var(--along-motion-enter) var(--along-motion-arrive);
+  animation: along-reveal var(--along-motion-enter) var(--along-motion-arrive) backwards;
+}
+
+@utility along-page-enter {
+  animation: along-page-enter var(--along-motion-enter) var(--along-motion-arrive) backwards;
+}
+
+@utility along-panel-switch {
+  animation: along-panel-switch 240ms var(--along-motion-arrive) backwards;
+}
+
+@utility along-pop-in {
+  animation: along-pop-in 240ms var(--along-motion-arrive) backwards;
+}
+
+@utility along-bar-fill {
+  transform-origin: left center;
+  animation: along-bar-grow 540ms var(--along-motion-arrive) backwards;
+  transition: width 420ms var(--along-motion-arrive);
 }
 
 @utility along-feedback {
-  animation: along-feedback var(--along-motion-fast) var(--along-motion-ease);
+  animation: along-feedback 180ms var(--along-motion-arrive) backwards;
+}
+
+/* Cascading entrance for page sections, cards, and lists (capped at 8 steps to stay snappy). */
+/* Use `backwards` fill-mode so settled children drop their transform stacking context and never clip popovers. */
+.along-stagger > * {
+  animation: along-stagger-in 320ms var(--along-motion-arrive) backwards;
+}
+.along-stagger > *:nth-child(2) {
+  animation-delay: 42ms;
+}
+.along-stagger > *:nth-child(3) {
+  animation-delay: 84ms;
+}
+.along-stagger > *:nth-child(4) {
+  animation-delay: 126ms;
+}
+.along-stagger > *:nth-child(5) {
+  animation-delay: 168ms;
+}
+.along-stagger > *:nth-child(6) {
+  animation-delay: 210ms;
+}
+.along-stagger > *:nth-child(7) {
+  animation-delay: 252ms;
+}
+.along-stagger > *:nth-child(n + 8) {
+  animation-delay: 294ms;
+}
+
+.along-card-interactive {
+  transition:
+    border-color 180ms var(--along-motion-ease),
+    background-color 180ms var(--along-motion-ease),
+    box-shadow 220ms var(--along-motion-arrive),
+    transform 200ms var(--along-motion-arrive);
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .along-card-interactive:hover {
+    border-color: color-mix(in oklab, var(--brand) 42%, var(--border));
+    box-shadow: 0 12px 28px -20px rgba(24, 48, 35, 0.28);
+    transform: translateY(-2px);
+  }
+  .dark .along-card-interactive:hover {
+    box-shadow: 0 14px 32px -18px rgba(0, 0, 0, 0.72);
+  }
+  .along-card-interactive:active {
+    transform: translateY(0) scale(0.988);
+  }
 }
 
 .along-sidebar-toggle {
@@ -179,8 +254,165 @@
 }
 
 .along-chat-sidebar {
-  border-inline-end: 1px solid var(--separator);
-  background-color: var(--along-sidebar);
+  border-inline-end: 1px solid color-mix(in oklab, var(--separator) 72%, transparent);
+  background:
+    radial-gradient(
+      ellipse 120% 34% at 20% 0%,
+      color-mix(in oklab, var(--brand) 6%, transparent),
+      transparent 72%
+    ),
+    var(--along-sidebar);
+}
+
+.dark .along-chat-sidebar {
+  border-inline-end: 1px solid rgba(255, 255, 255, 0.06);
+  background:
+    radial-gradient(
+      ellipse 120% 34% at 20% 0%,
+      color-mix(in oklab, var(--brand) 9%, transparent),
+      transparent 70%
+    ),
+    var(--along-sidebar);
+}
+
+/* Active Bot card in the left navigation rail. */
+.along-bot-card {
+  transition:
+    background-color 160ms var(--along-motion-ease),
+    border-color 160ms var(--along-motion-ease),
+    box-shadow 200ms var(--along-motion-arrive),
+    transform 160ms var(--along-motion-arrive);
+}
+
+.along-bot-card[data-active='true'] {
+  border-color: color-mix(in oklab, var(--brand) 30%, var(--separator));
+  background: color-mix(in oklab, var(--surface) 92%, var(--brand) 8%);
+  box-shadow:
+    inset 0 1px 0 var(--along-light-rim),
+    0 6px 18px -14px var(--along-floating-shadow);
+}
+
+.dark .along-bot-card[data-active='true'] {
+  border-color: rgba(255, 255, 255, 0.09);
+  background: color-mix(in oklab, var(--surface) 88%, var(--brand) 12%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 10px 24px -16px rgba(0, 0, 0, 0.75);
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .along-bot-card:hover:not([data-active='true']) {
+    background: color-mix(in oklab, var(--muted) 72%, transparent);
+  }
+  .along-bot-card:hover .along-bot-card-avatar {
+    transform: scale(1.04);
+  }
+  .along-bot-card:active {
+    transform: scale(0.985);
+  }
+}
+
+.along-bot-card-avatar {
+  transition: transform 180ms var(--along-motion-arrive);
+}
+
+/* Collapsed sidebar Bot rail tile: cleanly centered active & idle states without double rings. */
+.along-bot-tile {
+  transition:
+    background-color 160ms var(--along-motion-ease),
+    border-color 160ms var(--along-motion-ease),
+    box-shadow 180ms var(--along-motion-arrive),
+    transform 150ms var(--along-motion-arrive);
+}
+
+.along-bot-tile-avatar {
+  transition:
+    transform 180ms var(--along-motion-arrive),
+    opacity 160ms var(--along-motion-ease);
+}
+
+.along-bot-tile[data-active='false'] .along-bot-tile-avatar {
+  opacity: 0.78;
+}
+
+.along-bot-tile[data-active='true'] {
+  border-color: color-mix(in oklab, var(--brand) 30%, var(--separator));
+  background: color-mix(in oklab, var(--along-selection) 75%, var(--surface));
+  box-shadow:
+    inset 0 1px 0 var(--along-light-rim),
+    0 4px 12px -10px var(--along-floating-shadow);
+}
+
+.dark .along-bot-tile[data-active='true'] {
+  border-color: color-mix(in oklab, var(--brand) 28%, rgba(255, 255, 255, 0.08));
+  background: color-mix(in oklab, var(--brand) 14%, var(--surface));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 6px 16px -12px rgba(0, 0, 0, 0.8);
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .along-bot-tile[data-active='false']:hover {
+    background: color-mix(in oklab, var(--muted) 80%, transparent);
+    border-color: color-mix(in oklab, var(--separator) 75%, transparent);
+  }
+  .along-bot-tile[data-active='false']:hover .along-bot-tile-avatar {
+    opacity: 1;
+    transform: scale(1.05);
+  }
+  .along-bot-tile[data-active='true']:hover .along-bot-tile-avatar {
+    transform: scale(1.03);
+  }
+  .along-bot-tile:active {
+    transform: scale(0.95);
+  }
+}
+
+/* Subtle active presence dot on the current companion Bot. */
+.along-presence-dot {
+  position: relative;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--brand);
+  box-shadow: 0 0 8px color-mix(in oklab, var(--brand) 65%, transparent);
+}
+
+/* Conversation row micro-motion and soft hover reveal for secondary sidebar chrome. */
+.along-thread-row {
+  position: relative;
+  transition:
+    background-color 150ms var(--along-motion-ease),
+    color 150ms var(--along-motion-ease),
+    transform 160ms var(--along-motion-arrive);
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .along-thread-row:hover {
+    transform: translateX(2px);
+  }
+}
+
+.along-thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--muted-foreground) 22%, transparent) transparent;
+}
+
+.along-thin-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.along-thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.along-thin-scroll::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: color-mix(in oklab, var(--muted-foreground) 22%, transparent);
+}
+
+.along-thin-scroll:hover::-webkit-scrollbar-thumb {
+  background: color-mix(in oklab, var(--muted-foreground) 38%, transparent);
 }
 
 .along-theme-cover {
@@ -220,6 +452,128 @@
 
 .along-login-typography :is(input, button) {
   font-family: inherit;
+}
+
+/* Multi-step sign-in stage aura and linear indeterminate progress bar. */
+.along-login-stage {
+  position: relative;
+  overflow-x: clip;
+  isolation: isolate;
+}
+
+.along-login-stage::before,
+.along-login-stage::after {
+  content: '';
+  position: fixed;
+  pointer-events: none;
+  z-index: -1;
+  border-radius: 9999px;
+  filter: blur(72px);
+  opacity: 0.65;
+}
+
+.along-login-stage::before {
+  top: -12rem;
+  left: -8rem;
+  width: 34rem;
+  height: 34rem;
+  background: radial-gradient(
+    circle,
+    color-mix(in oklab, var(--brand) 20%, transparent) 0%,
+    transparent 68%
+  );
+  animation: along-login-drift 18s ease-in-out infinite alternate;
+}
+
+.along-login-stage::after {
+  right: -10rem;
+  bottom: -14rem;
+  width: 38rem;
+  height: 38rem;
+  background: radial-gradient(
+    circle,
+    color-mix(in oklab, #f2b84b 20%, transparent) 0%,
+    transparent 70%
+  );
+  animation: along-login-drift 22s ease-in-out infinite alternate-reverse;
+}
+
+.dark .along-login-stage::before {
+  opacity: 0.42;
+  background: radial-gradient(
+    circle,
+    color-mix(in oklab, var(--brand) 18%, transparent) 0%,
+    transparent 68%
+  );
+}
+
+.dark .along-login-stage::after {
+  opacity: 0.25;
+  background: radial-gradient(
+    circle,
+    color-mix(in oklab, #f2b84b 14%, transparent) 0%,
+    transparent 70%
+  );
+}
+
+.along-login-card {
+  border: 1px solid color-mix(in oklab, var(--border) 78%, transparent);
+  background: color-mix(in oklab, var(--surface) 92%, transparent);
+  box-shadow:
+    inset 0 1px 0 var(--along-light-rim),
+    0 24px 64px -28px rgba(24, 48, 35, 0.16),
+    0 4px 16px -6px rgba(24, 48, 35, 0.08);
+  backdrop-filter: blur(22px) saturate(1.18);
+}
+
+.dark .along-login-card {
+  background: color-mix(in oklab, var(--surface) 94%, transparent);
+  box-shadow:
+    inset 0 1px 0 var(--along-light-rim),
+    0 28px 72px -28px rgba(0, 0, 0, 0.65),
+    0 4px 16px -6px rgba(0, 0, 0, 0.4);
+}
+
+.along-login-progress-track {
+  position: relative;
+  height: 3px;
+  width: 100%;
+  overflow: hidden;
+  background: color-mix(in oklab, var(--separator) 75%, transparent);
+}
+
+.along-login-progress-indeterminate {
+  position: absolute;
+  inset-block: 0;
+  left: -40%;
+  width: 42%;
+  border-radius: 9999px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--brand) 35%,
+    color-mix(in oklab, var(--brand) 78%, #f2b84b) 70%,
+    transparent
+  );
+  animation: along-login-progress 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes along-login-drift {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(28px, 18px, 0) scale(1.06);
+  }
+}
+
+@keyframes along-login-progress {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(350%);
+  }
 }
 
 button.along-floating-surface:hover,
@@ -338,15 +692,92 @@ a.along-workspace-card:hover {
 
 @keyframes along-reveal {
   from {
-    opacity: 0.45;
-    translate: 0 6px;
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes along-page-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes along-stagger-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes along-panel-switch {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes along-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes along-bar-grow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
   }
 }
 
 @keyframes along-feedback {
   from {
-    opacity: 0.55;
+    opacity: 0;
+    transform: translate3d(0, -4px, 0);
   }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes along-toast-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.along-toast-enter {
+  animation: along-toast-enter 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes along-spin {
@@ -377,8 +808,8 @@ a.along-workspace-card:hover {
 }
 
 :is([data-slot='dialog-content'], [data-slot='alert-dialog-content']) {
-  --along-dialog-offset: 0 14px;
-  --along-dialog-scale: 0.975;
+  --along-dialog-offset: 0 18px;
+  --along-dialog-scale: 0.96;
   scale: 1;
   translate: 0 0;
   transition-property: opacity, scale, translate;
@@ -533,7 +964,25 @@ a.along-workspace-card:hover {
   }
 
   .along-spinner,
-  .along-pulse {
+  .along-pulse,
+  .along-toast-enter,
+  .along-reveal,
+  .along-page-enter,
+  .along-panel-switch,
+  .along-pop-in,
+  .along-bar-fill,
+  .along-feedback,
+  .along-stagger > *,
+  .along-login-stage::before,
+  .along-login-stage::after,
+  .along-login-progress-indeterminate,
+  .along-avatar-live::after,
+  .along-hero-aura::before,
+  .along-shimmer-text,
+  .along-stream-caret,
+  .along-msg-enter,
+  .along-composer-dock-enter,
+  .along-thinking-bars > span {
     animation: none;
   }
 }
@@ -653,19 +1102,185 @@ a.along-workspace-card:hover {
     min-height: 2rem;
     height: 2rem;
   }
+  /* 登录页采用更从容的桌面触控与阅读尺寸，避免沿用工作台 32px 紧凑密度。 */
+  .along-login-card [data-slot='input-surface'] {
+    min-height: 3rem;
+    height: 3rem;
+  }
+  .along-login-card [data-slot='button'].along-login-cta {
+    height: 2.625rem;
+    padding-inline: 1.375rem;
+  }
+  .along-login-card [data-slot='button'].along-login-icon-btn {
+    height: 2.25rem;
+    width: 2.25rem;
+    padding-inline: 0;
+  }
+  :is(
+      [data-testid='account-section-dialog'],
+      [data-testid='provider-config-dialog'],
+      [data-testid='custom-provider-dialog'],
+      [data-testid='model-panel'],
+      [data-testid='materials-tool-dialog'],
+      [data-testid='skill-editor-dialog'],
+      [data-testid='memory-create-dialog'],
+      [data-testid='memory-learning-dialog'],
+      [data-testid='memory-detail-dialog']
+    )
+    :is([data-slot='input-surface'], [data-slot='select-trigger']) {
+    min-height: 2.75rem;
+    height: 2.75rem;
+    border-radius: 0.875rem;
+    border: 1px solid color-mix(in oklab, var(--border) 72%, transparent);
+    background-color: color-mix(in oklab, var(--muted) 65%, var(--surface));
+    transition:
+      border-color var(--along-motion-fast) var(--along-motion-ease),
+      background-color var(--along-motion-fast) var(--along-motion-ease),
+      box-shadow var(--along-motion-fast) var(--along-motion-ease);
+  }
+  :is(
+      [data-testid='account-section-dialog'],
+      [data-testid='provider-config-dialog'],
+      [data-testid='custom-provider-dialog'],
+      [data-testid='model-panel'],
+      [data-testid='materials-tool-dialog'],
+      [data-testid='skill-editor-dialog'],
+      [data-testid='memory-create-dialog'],
+      [data-testid='memory-learning-dialog'],
+      [data-testid='memory-detail-dialog']
+    )
+    [data-slot='input-surface']:has(input:focus-visible) {
+    border-color: color-mix(in oklab, var(--brand) 70%, var(--border));
+    background-color: var(--surface);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--brand) 14%, transparent);
+  }
+  [data-testid='skill-editor-dialog'] textarea.along-skill-textarea {
+    border-radius: 0.875rem;
+    border: 1px solid color-mix(in oklab, var(--border) 72%, transparent);
+    background-color: color-mix(in oklab, var(--muted) 65%, var(--surface));
+    transition:
+      border-color var(--along-motion-fast) var(--along-motion-ease),
+      background-color var(--along-motion-fast) var(--along-motion-ease),
+      box-shadow var(--along-motion-fast) var(--along-motion-ease);
+  }
+  [data-testid='skill-editor-dialog'] textarea.along-skill-textarea:focus-visible {
+    outline: none;
+    border-color: color-mix(in oklab, var(--brand) 70%, var(--border));
+    background-color: var(--surface);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--brand) 14%, transparent);
+  }
+  :is(
+      [data-testid='account-section-dialog'],
+      [data-testid='provider-config-dialog'],
+      [data-testid='custom-provider-dialog'],
+      [data-testid='model-panel'],
+      [data-testid='materials-tool-dialog'],
+      [data-testid='skill-editor-dialog']
+    )
+    [data-slot='button'].along-account-cta {
+    height: 2.5rem;
+    padding-inline: 1.375rem;
+  }
+}
+
+.along-account-hero {
+  background:
+    radial-gradient(
+      ellipse at 10% 0%,
+      color-mix(in oklab, var(--brand) 12%, transparent),
+      transparent 55%
+    ),
+    radial-gradient(
+      ellipse at 95% 100%,
+      color-mix(in oklab, #f2b84b 13%, transparent),
+      transparent 52%
+    ),
+    var(--surface);
+  box-shadow:
+    inset 0 1px 0 var(--along-light-rim),
+    0 10px 30px -22px rgba(24, 48, 35, 0.25);
+}
+
+.dark .along-account-hero {
+  background:
+    radial-gradient(
+      ellipse at 12% 0%,
+      color-mix(in oklab, var(--brand) 14%, transparent),
+      transparent 55%
+    ),
+    radial-gradient(
+      ellipse at 95% 100%,
+      color-mix(in oklab, #f2b84b 8%, transparent),
+      transparent 52%
+    ),
+    var(--surface);
+  box-shadow:
+    inset 0 1px 0 var(--along-light-rim),
+    0 14px 36px -24px rgba(0, 0, 0, 0.7);
+}
+
+.along-account-tile {
+  transition:
+    border-color var(--along-motion-fast) var(--along-motion-ease),
+    background-color var(--along-motion-fast) var(--along-motion-ease),
+    box-shadow var(--along-motion-fast) var(--along-motion-ease),
+    transform var(--along-motion-fast) var(--along-motion-ease);
+}
+
+@media (hover: hover) {
+  .along-account-tile:hover {
+    border-color: color-mix(in oklab, var(--brand) 42%, var(--border));
+    box-shadow: 0 12px 28px -20px rgba(24, 48, 35, 0.26);
+    transform: translateY(-1px);
+  }
+  .dark .along-account-tile:hover {
+    box-shadow: 0 14px 30px -18px rgba(0, 0, 0, 0.7);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .along-account-tile:hover {
+    transform: none;
+  }
 }
 
 .chat-composer[data-slot='prompt-input'] {
-  border: 1px solid var(--border);
-  border-radius: 1.25rem;
+  border: 1px solid color-mix(in oklab, var(--border) 92%, transparent);
+  border-radius: 1.5rem;
   background: var(--surface);
-  box-shadow: 0 1px 2px var(--along-floating-shadow);
+  box-shadow:
+    inset 0 1px 0 var(--along-light-rim),
+    0 8px 26px -18px var(--along-floating-shadow),
+    0 1px 2px var(--along-floating-shadow);
   backdrop-filter: none;
-  transition: border-color var(--along-motion-fast) var(--along-motion-ease);
+  transition:
+    border-color 180ms var(--along-motion-ease),
+    box-shadow 220ms var(--along-motion-arrive),
+    background-color 180ms var(--along-motion-ease),
+    transform 220ms var(--along-motion-arrive);
 }
 
 .chat-composer[data-slot='prompt-input']:has(textarea:focus-visible) {
-  border-color: color-mix(in oklab, var(--foreground) 60%, var(--surface));
+  border-color: color-mix(in oklab, var(--brand) 52%, var(--border));
+  box-shadow:
+    inset 0 1px 0 var(--along-light-rim),
+    0 0 0 3px color-mix(in oklab, var(--brand) 12%, transparent),
+    0 16px 36px -20px var(--along-floating-shadow);
+}
+
+.dark .chat-composer[data-slot='prompt-input'] {
+  background: color-mix(in oklab, var(--surface) 94%, var(--foreground) 6%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 14px 36px -20px rgba(0, 0, 0, 0.72);
+}
+
+.dark .chat-composer[data-slot='prompt-input']:has(textarea:focus-visible) {
+  border-color: color-mix(in oklab, var(--brand) 55%, var(--border));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 0 0 3px color-mix(in oklab, var(--brand) 18%, transparent),
+    0 18px 40px -18px rgba(0, 0, 0, 0.8);
 }
 
 .chat-composer textarea:focus-visible {
@@ -679,13 +1294,243 @@ a.along-workspace-card:hover {
 }
 
 .chat-composer .chat-composer-tool {
-  background-color: var(--muted);
-  color: var(--foreground);
+  background-color: transparent;
+  color: var(--muted-foreground);
+  transition:
+    background-color var(--along-motion-fast) var(--along-motion-ease),
+    color var(--along-motion-fast) var(--along-motion-ease),
+    transform var(--along-motion-fast) var(--along-motion-arrive);
+}
+
+@media (hover: hover) {
+  .chat-composer .chat-composer-tool:hover:not(:disabled) {
+    background-color: var(--muted);
+    color: var(--foreground);
+  }
 }
 
 .chat-composer .chat-composer-send {
   background-color: var(--foreground);
   color: var(--background);
+  transition:
+    background-color 160ms var(--along-motion-ease),
+    transform 180ms var(--along-motion-arrive),
+    opacity 160ms var(--along-motion-ease),
+    box-shadow 180ms var(--along-motion-ease);
+}
+
+.chat-composer .chat-composer-send:not(:disabled) {
+  box-shadow: 0 4px 12px -6px color-mix(in oklab, var(--foreground) 45%, transparent);
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .chat-composer .chat-composer-send:not(:disabled):hover {
+    transform: scale(1.04);
+  }
+  .chat-composer .chat-composer-send:not(:disabled):active {
+    transform: scale(0.95);
+  }
+}
+
+/* Subtle bottom dissolve above the docked composer so scrolled messages glide beneath it. */
+.along-composer-veil {
+  background: linear-gradient(
+    to top,
+    var(--background) 68%,
+    color-mix(in oklab, var(--background) 82%, transparent) 88%,
+    transparent
+  );
+}
+
+/* Breathing avatar ring while the assistant is thinking or streaming. */
+.along-avatar-live {
+  position: relative;
+  border-radius: 9999px;
+}
+
+.along-avatar-live::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 9999px;
+  border: 1.5px solid color-mix(in oklab, var(--brand) 65%, transparent);
+  box-shadow: 0 0 14px color-mix(in oklab, var(--brand) 30%, transparent);
+  pointer-events: none;
+  animation: along-avatar-breathe 2s var(--along-motion-ease) infinite;
+}
+
+/* Soft radial ambient aura behind the centered Bot avatar on the empty stage. */
+.along-hero-aura {
+  position: relative;
+  isolation: isolate;
+}
+
+.along-hero-aura::before {
+  content: '';
+  position: absolute;
+  inset: -18px;
+  z-index: -1;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    color-mix(in oklab, var(--brand) 26%, transparent) 0%,
+    transparent 70%
+  );
+  filter: blur(14px);
+  pointer-events: none;
+  animation: along-hero-glow 5s ease-in-out infinite alternate;
+}
+
+/* Shimmer status text while awaiting the first model delta. */
+.along-shimmer-text {
+  background: linear-gradient(
+    110deg,
+    var(--muted-foreground) 32%,
+    var(--foreground) 50%,
+    var(--muted-foreground) 68%
+  );
+  background-size: 240% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  animation: along-shimmer-sweep 1.8s linear infinite;
+}
+
+.along-thinking-bars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 12px;
+}
+
+.along-thinking-bars > span {
+  width: 2.5px;
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--brand);
+  animation: along-bar-wave 1.1s var(--along-motion-ease) infinite;
+}
+
+.along-thinking-bars > span:nth-child(2) {
+  animation-delay: 140ms;
+}
+
+.along-thinking-bars > span:nth-child(3) {
+  animation-delay: 280ms;
+}
+
+/* Crisp streaming caret appended to in-flight assistant replies. */
+.along-stream-caret {
+  display: inline-block;
+  width: 6px;
+  height: 14px;
+  margin-left: 2px;
+  border-radius: 9999px;
+  background: var(--brand);
+  vertical-align: -2px;
+  animation: along-caret-pulse 950ms ease-in-out infinite;
+}
+
+/* Snappy spring-out entrance for live messages and composer dock transitions. */
+.along-msg-enter {
+  animation: along-msg-rise 220ms var(--along-motion-arrive) backwards;
+}
+
+.along-composer-dock-enter {
+  animation: along-dock-settle 260ms var(--along-motion-arrive) backwards;
+}
+
+/* Desktop hover-reveal for assistant message actions; touch/keyboard always accessible. */
+.along-hover-actions {
+  opacity: 1;
+  transition: opacity 150ms var(--along-motion-ease);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .along-hover-actions {
+    opacity: 0;
+  }
+  .group\/reply:hover .along-hover-actions,
+  .group\/reply:focus-within .along-hover-actions,
+  .along-hover-actions:focus-within {
+    opacity: 1;
+  }
+}
+
+@keyframes along-avatar-breathe {
+  0%,
+  100% {
+    opacity: 0.4;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes along-hero-glow {
+  0% {
+    opacity: 0.55;
+    transform: scale(0.95);
+  }
+  100% {
+    opacity: 0.95;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes along-shimmer-sweep {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+
+@keyframes along-bar-wave {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes along-caret-pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes along-msg-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes along-dock-settle {
+  from {
+    opacity: 0.7;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 /* 设置弹窗的遮罩与后层使用纯色合成，避免过渡期间逐帧重算背景模糊。 */
@@ -704,7 +1549,20 @@ a.along-workspace-card:hover {
   background-color: var(--popover) !important;
 }
 [data-testid='email-onboarding-dialog'],
-[data-testid='extension-onboarding-dialog'] {
+[data-testid='extension-onboarding-dialog'],
+[data-testid='feishu-onboarding-dialog'],
+[data-testid='tencent-docs-onboarding-dialog'],
+[data-testid='wechat-onboarding-dialog'],
+[data-testid='account-section-dialog'],
+[data-testid='provider-config-dialog'],
+[data-testid='custom-provider-dialog'],
+[data-testid='model-panel'],
+[data-testid='materials-tool-dialog'],
+[data-testid='skill-editor-dialog'],
+[data-testid='reminder-detail-dialog'],
+[data-testid='memory-create-dialog'],
+[data-testid='memory-learning-dialog'],
+[data-testid='memory-detail-dialog'] {
   background-color: var(--surface) !important;
 }
 /* 工作台自己管理滚动。弹层解除滚动锁定的瞬间，文档会短暂出现滚动条，把整个页面挤窄 8px 再弹回，所以这里固定为不滚动。 */
@@ -714,7 +1572,35 @@ a.along-workspace-card:hover {
 }
 /* 面板容器只是焦点陷阱的落点，不是可操作控件，不需要聚焦环。 */
 [data-testid='settings-panel']:focus,
-[data-testid='settings-panel']:focus-visible {
+[data-testid='settings-panel']:focus-visible,
+[data-testid='bot-settings-panel']:focus,
+[data-testid='bot-settings-panel']:focus-visible,
+[data-testid='feishu-onboarding-dialog']:focus,
+[data-testid='feishu-onboarding-dialog']:focus-visible,
+[data-testid='tencent-docs-onboarding-dialog']:focus,
+[data-testid='tencent-docs-onboarding-dialog']:focus-visible,
+[data-testid='wechat-onboarding-dialog']:focus,
+[data-testid='wechat-onboarding-dialog']:focus-visible,
+[data-testid='account-section-dialog']:focus,
+[data-testid='account-section-dialog']:focus-visible,
+[data-testid='provider-config-dialog']:focus,
+[data-testid='provider-config-dialog']:focus-visible,
+[data-testid='custom-provider-dialog']:focus,
+[data-testid='custom-provider-dialog']:focus-visible,
+[data-testid='model-panel']:focus,
+[data-testid='model-panel']:focus-visible,
+[data-testid='materials-tool-dialog']:focus,
+[data-testid='materials-tool-dialog']:focus-visible,
+[data-testid='skill-editor-dialog']:focus,
+[data-testid='skill-editor-dialog']:focus-visible,
+[data-testid='reminder-detail-dialog']:focus,
+[data-testid='reminder-detail-dialog']:focus-visible,
+[data-testid='memory-create-dialog']:focus,
+[data-testid='memory-create-dialog']:focus-visible,
+[data-testid='memory-learning-dialog']:focus,
+[data-testid='memory-learning-dialog']:focus-visible,
+[data-testid='memory-detail-dialog']:focus,
+[data-testid='memory-detail-dialog']:focus-visible {
   outline: none !important;
 }
 
