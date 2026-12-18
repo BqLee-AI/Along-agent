@@ -87,7 +87,7 @@ export function createModelProviderController(
       modelSelectionWritePath,
       async ({ pool, owner, requestId, body }) => {
         await setDefault(pool, owner, body.selection);
-        if (body.selection) await deps.onDefaultModelChanged?.(owner);
+        await deps.onDefaultModelChanged?.(owner);
         return okEnvelope({ selection: body.selection }, requestId);
       },
       {
@@ -109,6 +109,7 @@ export function createModelProviderController(
       '/api/v1/model-providers/:id/actions/delete',
       async ({ pool, owner, params, requestId }) => {
         await deleteProvider(pool, owner, providerId(params.id));
+        await deps.onDefaultModelChanged?.(owner);
         return okEnvelope({ deleted: true as const }, requestId);
       },
       {
@@ -121,7 +122,7 @@ export function createModelProviderController(
       '/api/v1/model-providers/:id/actions/default-model',
       async ({ pool, owner, params, body, requestId }) => {
         const updated = await setProviderDefault(pool, owner, providerId(params.id), body.model_id);
-        if (body.model_id !== null) await deps.onDefaultModelChanged?.(owner);
+        await deps.onDefaultModelChanged?.(owner);
         return okEnvelope(updated, requestId);
       },
       {

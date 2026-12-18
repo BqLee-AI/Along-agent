@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import { notReady } from '../../../platform/errors.js';
+import { activeOwnerIds } from '../../identity/public.js';
 import { readOwnerFeishuBotConfig } from '../feishu/connections/bot.js';
 import { deviceAuth, type DeviceCheck, type DeviceStart } from './device-auth.js';
 import {
@@ -184,18 +185,24 @@ export function createOfficeLearning(
     verifyStandingSource: async (ownerId, source, proof, authorize, purpose) =>
       (await forOwner(ownerId)).verifyStandingSource(ownerId, source, proof, authorize, purpose),
     async runDue(limit = 4) {
+      // Order active, unpaused candidate owners deterministically by earliest overdue root and
+      // scan beyond `limit` so paused or temporarily skipped owners cannot starve eligible ones.
+      const candidateLimit = Math.max(limit * 8, 32);
       const { rows } = await pool.query<{ owner_id: string }>(
-        `SELECT DISTINCT c.owner_id
+        `SELECT c.owner_id
          FROM feishu_bot_connections c
          JOIN office_learning_roots r ON r.owner_id=c.owner_id
          JOIN office_learning_grants g ON g.owner_id=r.owner_id AND g.purpose=r.purpose
          WHERE c.app_id IS NOT NULL AND c.secret_ciphertext IS NOT NULL
+           AND c.owner_id IN (${activeOwnerIds})
            AND g.status='connected' AND g.app_id=c.app_id
            AND r.due_at<=clock_timestamp()
            AND g.refresh_expires_at>clock_timestamp()
            AND (r.lease_until IS NULL OR r.lease_until<=clock_timestamp())
+         GROUP BY c.owner_id
+         ORDER BY min(r.due_at) ASC, c.owner_id ASC
          LIMIT $1`,
-        [limit],
+        [candidateLimit],
       );
       let processed = 0;
       for (const { owner_id } of rows) {

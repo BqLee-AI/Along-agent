@@ -171,11 +171,12 @@ async function verifyLocalWithApp<T extends EvidenceRef>(
   });
 }
 
-// Short-TTL cache for live Feishu remote verification results so chat turns, /activity
+// Short-TTL (30s) cache for live Feishu remote verification results so chat turns, /activity
 // refreshes, and periodic proactive scans do not repeat remote directory/revision walks
 // for the same unchanged evidence version. Local DB grant/root/access_valid/viewer
 // revocation checks still run on every call; custom test transports bypass this cache.
-const LIVE_VERIFY_CACHE_TTL_MS = 5 * 60_000;
+// Cache hits never extend expiration so revoked remote permissions cannot persist past TTL.
+const LIVE_VERIFY_CACHE_TTL_MS = 30_000;
 const LIVE_VERIFY_CACHE_MAX = 512;
 const liveVerifyCache = new Map<string, number>();
 
@@ -282,12 +283,16 @@ export function evidence(
         enableLiveCache && config && purpose !== 'standing'
           ? liveVerifyKey(ownerId, config.appId, row)
           : null;
+      let cacheHit = false;
       const allowed = await bindings.use(
         ownerId,
         row.kind === 'calendar' ? 'calendar' : 'documents',
         row.grant_revision,
         async ({ token }) => {
-          if (cacheKey && readLiveVerifyCache(cacheKey)) return true;
+          if (cacheKey && readLiveVerifyCache(cacheKey)) {
+            cacheHit = true;
+            return true;
+          }
           if (row.kind === 'calendar') {
             if (!row.event || (await scoped.primary(token)).id !== row.root_remote_id) return false;
             const { start, end } = calendarWindow(Date.now());
@@ -330,7 +335,7 @@ export function evidence(
       const finalStatus = await withTransaction(pool, async (client) =>
         (await readViewerAccess(client, ownerId, null)) ? 'eligible' : 'ineligible',
       );
-      if (finalStatus === 'eligible' && cacheKey) writeLiveVerifyCache(cacheKey);
+      if (finalStatus === 'eligible' && cacheKey && !cacheHit) writeLiveVerifyCache(cacheKey);
       return finalStatus;
     } catch (failure) {
       let error = failure;

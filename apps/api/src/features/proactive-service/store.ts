@@ -72,9 +72,9 @@ const defaultEnabledPolicy = (options?: {
 
 /**
  * Automatically enables/refreshes proactive service on the owner's active default model
- * whenever a global default model is configured or rotated, preserving explicit opt-outs.
- * Document/calendar sources are enabled once Feishu is actually connected so unconnected
- * accounts do not emit repeated `unverifiable` assessments in Activity.
+ * whenever a global default model is configured or rotated, while strictly preserving
+ * explicit user choices/source opt-outs (`auto_managed = false`), and disabling inherited
+ * proactive service when the global default is cleared.
  */
 export async function syncDefaultProactiveService(
   pool: Pool,
@@ -86,31 +86,57 @@ export async function syncDefaultProactiveService(
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) return;
     await lockOwner(client, ownerId);
     const binding = await readBinding(client, ownerId);
-    if (!binding) return;
     const {
       rows: [previous],
     } = await client.query<ServiceSettings>(`${currentSettingsSql} FOR UPDATE`, [ownerId]);
+    // Never overwrite explicit user-configured policy, destination, or source opt-outs.
+    if (previous && !previous.auto_managed) return;
+    if (!binding) {
+      if (!previous || !previous.enabled) return;
+      await client.query(
+        `UPDATE proactive_service_settings
+         SET enabled=false,
+             binding=NULL,
+             policy=$2,
+             revision=revision+1,
+             changed_at=clock_timestamp(),
+             consent_id=gen_random_uuid(),
+             source_stamp=NULL,
+             scan_stamp=NULL,
+             scan_offset=0,
+             scan_opportunity_at=NULL,
+             calendar_at=NULL,
+             last_failure_at=NULL,
+             lease_token=NULL,
+             lease_until=NULL
+         WHERE owner_id=$1 AND auto_managed=true`,
+        [ownerId, { ...previous.policy, enabled: false }],
+      );
+      return;
+    }
     if (!previous) {
       await client.query(
-        `INSERT INTO proactive_service_settings(owner_id,enabled,policy,binding,wechat_binding_id)
-         VALUES($1,true,$2,$3,NULL) ON CONFLICT(owner_id) DO NOTHING`,
+        `INSERT INTO proactive_service_settings(owner_id,enabled,policy,binding,wechat_binding_id,auto_managed)
+         VALUES($1,true,$2,$3,NULL,true) ON CONFLICT(owner_id) DO NOTHING`,
         [ownerId, defaultEnabledPolicy(options), binding],
       );
       return;
     }
-    if (!previous.enabled) return;
     const nextPolicy: Policy = {
       ...previous.policy,
+      enabled: true,
       document: previous.policy.document || Boolean(options?.enableDocument),
       calendar: previous.policy.calendar || Boolean(options?.enableCalendar),
     };
     const policyChanged =
+      !previous.enabled ||
       nextPolicy.document !== previous.policy.document ||
       nextPolicy.calendar !== previous.policy.calendar;
     if (sameBinding(previous.binding, binding) && !policyChanged) return;
     await client.query(
       `UPDATE proactive_service_settings
-       SET binding=$2,
+       SET enabled=true,
+           binding=$2,
            policy=$3,
            revision=revision+1,
            changed_at=clock_timestamp(),
@@ -124,7 +150,7 @@ export async function syncDefaultProactiveService(
            last_failure_at=NULL,
            lease_token=NULL,
            lease_until=NULL
-       WHERE owner_id=$1`,
+       WHERE owner_id=$1 AND auto_managed=true`,
       [ownerId, binding, nextPolicy],
     );
   });
@@ -173,9 +199,10 @@ export async function settingsView(
       const {
         rows: [saved],
       } = await client.query<ServiceSettings>(
-        `INSERT INTO proactive_service_settings(owner_id,enabled,policy,binding,wechat_binding_id)
-         VALUES($1,$2,$3,$4,$5) ON CONFLICT(owner_id) DO UPDATE SET
+        `INSERT INTO proactive_service_settings(owner_id,enabled,policy,binding,wechat_binding_id,auto_managed)
+         VALUES($1,$2,$3,$4,$5,false) ON CONFLICT(owner_id) DO UPDATE SET
            enabled=excluded.enabled,policy=excluded.policy,binding=excluded.binding,wechat_binding_id=excluded.wechat_binding_id,
+           auto_managed=false,
            revision=proactive_service_settings.revision+1,changed_at=clock_timestamp(),probe_at=clock_timestamp(),
            consent_id=CASE WHEN $6 THEN gen_random_uuid() ELSE proactive_service_settings.consent_id END,
            source_stamp=CASE WHEN $6 THEN NULL ELSE proactive_service_settings.source_stamp END,

@@ -75,6 +75,7 @@ export type Settings = {
   binding: AccountInferenceBinding | null;
   binding_epoch: string | null;
   office_stamp: string | null;
+  auto_managed: boolean;
 };
 
 export function sameBinding(a: AccountInferenceBinding | null, b: AccountInferenceBinding | null) {
@@ -92,7 +93,7 @@ export function destinationOf(binding: AccountInferenceBinding): AccountInferenc
 
 export async function readSettings(client: PoolClient, ownerId: string): Promise<Settings | null> {
   const { rows } = await client.query<Settings>(
-    `SELECT revision,chat_epoch,office_epoch,binding,binding_epoch,office_stamp FROM account_memory_settings
+    `SELECT revision,chat_epoch,office_epoch,binding,binding_epoch,office_stamp,auto_managed FROM account_memory_settings
      WHERE owner_id=$1 FOR SHARE`,
     [ownerId],
   );
@@ -184,7 +185,9 @@ export async function readMemoryBoundary(
 
 /**
  * Automatically grants/refreshes account memory learning & recall on the owner's configured
- * default model without requiring a manual consent step, while preserving explicit opt-outs.
+ * default model without requiring a manual consent step, while strictly preserving explicit
+ * user-selected destinations and opt-outs (`auto_managed = false`), and revoking inherited
+ * grants whenever the global default model is cleared.
  */
 export async function syncDefaultAccountMemoryGrant(
   pool: Pool,
@@ -195,12 +198,24 @@ export async function syncDefaultAccountMemoryGrant(
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) return;
     await lockOwner(client, ownerId);
     const fallback = await resolveDefaultBinding(client, ownerId);
-    if (!fallback) return;
     const current = await readSettings(client, ownerId);
-    if (current && !current.chat_epoch && !current.office_epoch && !current.binding) return;
+    // Never overwrite an explicitly user-saved destination or explicit opt-out.
+    if (current && !current.auto_managed) return;
+    if (!fallback) {
+      if (!current || (!current.chat_epoch && !current.office_epoch && !current.binding)) return;
+      // Global default was cleared: revoke the auto-inherited grant and invalidate its epochs.
+      await client.query(
+        `UPDATE account_memory_settings
+         SET revision=revision+1, chat_epoch=NULL, office_epoch=NULL,
+             binding=NULL, binding_epoch=NULL, office_stamp=NULL
+         WHERE owner_id=$1 AND auto_managed=true`,
+        [ownerId],
+      );
+      return;
+    }
     const unchanged = sameBinding(fallback.binding, current?.binding ?? null);
-    const chatEpoch = current ? current.chat_epoch : randomUUID();
-    const officeEpoch = current ? current.office_epoch : randomUUID();
+    const chatEpoch = current?.chat_epoch ?? randomUUID();
+    const officeEpoch = current?.office_epoch ?? randomUUID();
     if (
       current &&
       unchanged &&
@@ -216,14 +231,15 @@ export async function syncDefaultAccountMemoryGrant(
       return;
     }
     await client.query(
-      `INSERT INTO account_memory_settings(owner_id,chat_epoch,office_epoch,binding,binding_epoch)
-       VALUES($1,$2,$3,$4,$5)
+      `INSERT INTO account_memory_settings(owner_id,chat_epoch,office_epoch,binding,binding_epoch,auto_managed)
+       VALUES($1,$2,$3,$4,$5,true)
        ON CONFLICT(owner_id) DO UPDATE SET
          revision=account_memory_settings.revision+1,
          chat_epoch=EXCLUDED.chat_epoch,
          office_epoch=EXCLUDED.office_epoch,
          binding=EXCLUDED.binding,
          binding_epoch=EXCLUDED.binding_epoch,
+         auto_managed=true,
          office_stamp=CASE WHEN account_memory_settings.office_epoch=EXCLUDED.office_epoch
                            THEN account_memory_settings.office_stamp END,
          office_due_at=now()`,
@@ -275,20 +291,21 @@ export async function saveSettings(
     const officeEpoch = input.office ? (current?.office_epoch ?? randomUUID()) : null;
     if (
       current &&
+      !current.auto_managed &&
       unchanged &&
       chatEpoch === current.chat_epoch &&
       officeEpoch === current.office_epoch
     )
       return settingsView(current);
     const { rows } = await client.query<Settings>(
-      `INSERT INTO account_memory_settings(owner_id,chat_epoch,office_epoch,binding,binding_epoch) VALUES($1,$2,$3,$4,$5)
+      `INSERT INTO account_memory_settings(owner_id,chat_epoch,office_epoch,binding,binding_epoch,auto_managed) VALUES($1,$2,$3,$4,$5,false)
        ON CONFLICT(owner_id) DO UPDATE SET revision=account_memory_settings.revision+1,
           chat_epoch=EXCLUDED.chat_epoch,office_epoch=EXCLUDED.office_epoch,binding=EXCLUDED.binding,
-          binding_epoch=EXCLUDED.binding_epoch,
+          binding_epoch=EXCLUDED.binding_epoch,auto_managed=false,
           office_stamp=CASE WHEN account_memory_settings.office_epoch=EXCLUDED.office_epoch
                             THEN account_memory_settings.office_stamp END,
           office_due_at=now()
-       RETURNING revision,chat_epoch,office_epoch,binding,binding_epoch,office_stamp`,
+       RETURNING revision,chat_epoch,office_epoch,binding,binding_epoch,office_stamp,auto_managed`,
       [
         ownerId,
         chatEpoch,
@@ -342,8 +359,8 @@ export async function enqueueLearningMessage(
     const fallback = await resolveDefaultBinding(client, ownerId);
     if (!fallback) return;
     await client.query(
-      `INSERT INTO account_memory_settings(owner_id,chat_epoch,office_epoch,binding,binding_epoch)
-       VALUES($1,$2,$3,$4,$5) ON CONFLICT(owner_id) DO NOTHING`,
+      `INSERT INTO account_memory_settings(owner_id,chat_epoch,office_epoch,binding,binding_epoch,auto_managed)
+       VALUES($1,$2,$3,$4,$5,true) ON CONFLICT(owner_id) DO NOTHING`,
       [ownerId, randomUUID(), randomUUID(), fallback.binding, randomUUID()],
     );
     settings = await readSettings(client, ownerId);

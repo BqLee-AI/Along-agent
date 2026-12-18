@@ -3,7 +3,7 @@ import { withTransaction } from '../../db/transaction.js';
 import { ApplicationError, forbidden, notReady } from '../../platform/errors.js';
 import { getConversation } from '../conversations/public.js';
 import { isActiveOwner } from '../identity/public.js';
-import { readAccountMemoryBinding, resolveDefaultBinding } from '../memory/public.js';
+import { readAccountMemoryBinding } from '../memory/public.js';
 import { lockOwner, type AccountInferenceBinding } from '../model-providers/public.js';
 import { readActiveWechatBindingId } from '../news-briefings/public.js';
 import {
@@ -48,15 +48,7 @@ export async function readProactiveBoundary(
       'SELECT enabled,binding,policy,wechat_binding_id FROM proactive_service_settings WHERE owner_id=$1',
       [ownerId],
     );
-    if (!settings) {
-      // Auto-report proactive service enabled only when the owner has a global default model
-      // configured and has not explicitly revoked account memory authorization.
-      const fallback = await resolveDefaultBinding(client, ownerId);
-      const memoryBinding = fallback ? await readAccountMemoryBinding(client, ownerId) : null;
-      if (!fallback || !memoryBinding) return { enabled: false, binding: null, channel: null };
-      return { enabled: true, binding: memoryBinding, channel: 'along' };
-    }
-    if (!settings.enabled) return { enabled: false, binding: null, channel: null };
+    if (!settings || !settings.enabled) return { enabled: false, binding: null, channel: null };
     const binding = await readAccountMemoryBinding(client, ownerId);
     const configuredWechat = settings.policy.channel === 'wechat';
     const hasCurrentWechat =

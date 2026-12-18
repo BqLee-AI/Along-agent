@@ -8,6 +8,20 @@
       "type": "text",
       "required": false,
       "default": ""
+    },
+    {
+      "table": "account_memory_settings",
+      "name": "auto_managed",
+      "type": "boolean",
+      "required": true,
+      "default": "false"
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "auto_managed",
+      "type": "boolean",
+      "required": true,
+      "default": "false"
     }
   ],
   "constraints": []

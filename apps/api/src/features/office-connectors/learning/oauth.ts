@@ -32,7 +32,11 @@ export type DiscoveredRoot = { kind: 'wiki' | 'drive'; id: string; title: string
 type Admission = {
   identity: { open_id: string; name: string };
   calendar: Candidate | null;
-  documents: DiscoveredRoot[];
+};
+export type AdmitOutcome = {
+  status: OAuthResult;
+  committedRevision?: string;
+  initialDocuments?: boolean;
 };
 const maxAutoWikiPages = 5;
 const maxAutoWikiSpaces = 100;
@@ -91,9 +95,35 @@ export function oauth(
   async function loadAdmission(purpose: Purpose, grant: TokenGrant): Promise<Admission> {
     const identity = await feishu.identity(grant.access_token);
     const calendar = purpose === 'calendar' ? await remote.primary(grant.access_token) : null;
-    const documents =
-      purpose === 'documents' ? await discoverDocumentRoots(remote, grant.access_token) : [];
-    return { identity, calendar, documents };
+    return { identity, calendar };
+  }
+
+  async function populateInitialDocumentRoots(
+    owner: string,
+    committedRevision: string,
+    accessToken: string,
+  ): Promise<void> {
+    // Run root discovery AFTER committing the validated grant so slow Wiki pagination can
+    // never exceed the 35s device-auth polling lease and discard an already-issued token.
+    const discovered = await discoverDocumentRoots(remote, accessToken);
+    if (!discovered.length) return;
+    await withTransaction(pool, async (client) => {
+      const current = await readGrant(client, owner, 'documents');
+      if (current?.status !== 'connected' || current.revision !== committedRevision) return;
+      const existing = await client.query(
+        `SELECT 1 FROM office_learning_roots WHERE owner_id=$1 AND purpose='documents' LIMIT 1`,
+        [owner],
+      );
+      if (existing.rowCount !== 0) return;
+      for (const root of discovered) {
+        await client.query(
+          `INSERT INTO office_learning_roots(owner_id,purpose,kind,remote_id,title,status,due_at)
+           VALUES ($1,'documents',$2,$3,$4,'pending',clock_timestamp())
+           ON CONFLICT (owner_id,kind,remote_id) DO UPDATE SET title=excluded.title`,
+          [owner, root.kind, root.id, root.title],
+        );
+      }
+    });
   }
 
   async function admit(
@@ -102,14 +132,15 @@ export function oauth(
     purpose: Purpose,
     row: Grant,
     grant: TokenGrant,
-    { identity, calendar, documents }: Admission,
-  ): Promise<OAuthResult> {
+    { identity, calendar }: Admission,
+  ): Promise<AdmitOutcome> {
     const mismatch = await client.query(
       `SELECT 1 FROM office_learning_grants WHERE owner_id=$1
        AND app_id=$2 AND open_id IS NOT NULL AND open_id<>$3 LIMIT 1`,
       [owner, config.appId, identity.open_id],
     );
-    if (mismatch.rowCount) return 'wrong_identity';
+    if (mismatch.rowCount) return { status: 'wrong_identity' };
+    const isFreshApp = row.app_id === null || row.app_id !== config.appId;
     if (row.app_id !== null && row.app_id !== config.appId)
       await client.query('DELETE FROM office_learning_roots WHERE owner_id=$1 AND purpose=$2', [
         owner,
@@ -126,26 +157,7 @@ export function oauth(
         [owner, calendar.id, calendar.title],
       );
     }
-    if (purpose === 'documents' && documents.length > 0) {
-      // Auto-populate accessible Drive & Wiki roots on initial connection so memory learning
-      // starts immediately without requiring manual range selection, while preserving explicit
-      // exclusions if the user later reconnects after removing noisy roots.
-      const existing = await client.query(
-        `SELECT 1 FROM office_learning_roots WHERE owner_id=$1 AND purpose='documents' LIMIT 1`,
-        [owner],
-      );
-      if (existing.rowCount === 0) {
-        for (const root of documents) {
-          await client.query(
-            `INSERT INTO office_learning_roots(owner_id,purpose,kind,remote_id,title)
-             VALUES ($1,'documents',$2,$3,$4)
-             ON CONFLICT (owner_id,kind,remote_id) DO UPDATE SET title=excluded.title`,
-            [owner, root.kind, root.id, root.title],
-          );
-        }
-      }
-    }
-    await saveGrant(client, config, owner, purpose, row, grant, identity);
+    const saved = await saveGrant(client, config, owner, purpose, row, grant, identity);
     await client.query(
       `UPDATE office_learning_roots SET status='pending', due_at=clock_timestamp(),
       lease_id=NULL, lease_until=NULL, scan_id=NULL, scan_cursor=NULL WHERE owner_id=$1 AND purpose=$2`,
@@ -156,12 +168,20 @@ export function oauth(
       WHERE root_id=r.id AND r.owner_id=$1 AND r.purpose=$2`,
       [owner, purpose],
     );
-    return 'connected';
+    return {
+      status: 'connected',
+      committedRevision: saved?.revision,
+      // Auto-populate accessible Drive & Wiki roots only on first connection to this app so
+      // zero-click learning starts immediately, while an explicit empty-root selection is
+      // preserved if the user reconnects the same app later.
+      initialDocuments: purpose === 'documents' && isFreshApp,
+    };
   }
 
   return {
     loadAdmission,
     admit,
+    populateInitialDocumentRoots,
     async begin(viewer: Viewer, purpose: Purpose) {
       const state = randomBytes(32).toString('base64url');
       const verifier = randomBytes(32).toString('base64url');
@@ -207,8 +227,9 @@ export function oauth(
         const { purpose } = attempt;
         const grant = await feishu.exchange(purpose, code, attempt.verifier);
         const admission = await loadAdmission(purpose, grant);
-        const result = await withTransaction(pool, async (client) => {
-          if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId))) return 'expired';
+        const outcome = await withTransaction(pool, async (client): Promise<AdmitOutcome> => {
+          if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId)))
+            return { status: 'expired' };
           await lockIdentity(client, viewer.ownerId);
           const row = await readGrant(client, viewer.ownerId, purpose);
           const current = await client.query(
@@ -216,13 +237,21 @@ export function oauth(
              AND session_id=$3 AND state_hash=$4 AND consumed AND expires_at>clock_timestamp()`,
             [viewer.ownerId, purpose, viewer.sessionId, hash],
           );
-          if (current.rowCount !== 1 || row?.revision !== attempt.grant_revision) return 'expired';
+          if (current.rowCount !== 1 || row?.revision !== attempt.grant_revision)
+            return { status: 'expired' };
           return admit(client, viewer.ownerId, purpose, row, grant, admission);
         });
-        if (result === 'connected') {
+        if (outcome.status === 'connected') {
+          if (outcome.initialDocuments && outcome.committedRevision) {
+            await populateInitialDocumentRoots(
+              viewer.ownerId,
+              outcome.committedRevision,
+              grant.access_token,
+            ).catch(() => undefined);
+          }
           await onConnected?.(viewer.ownerId, purpose).catch(() => undefined);
         }
-        return result;
+        return outcome.status;
       } catch (error) {
         return authorizationFailure(error);
       }

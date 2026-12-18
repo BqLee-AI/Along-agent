@@ -666,8 +666,10 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
       channel: null,
     });
 
-    // Configure global default model -> auto-authorized immediately without calling saveSettings.
+    // Configure global default model & sync -> auto-authorized immediately without manual consent.
     await setDefault(db.pool, ownerId, model);
+    await syncDefaultAccountMemoryGrant(db.pool, ownerId);
+    await syncDefaultProactiveService(db.pool, ownerId);
     const memBoundary = await readMemoryBoundary(db.pool, ownerId);
     expect(memBoundary.learningEnabled).toBe(true);
     expect(memBoundary.chat).toBe(true);

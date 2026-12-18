@@ -6,7 +6,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FollowupPageSchema, type FollowupListedPayload } from '@along/contracts';
 import type { Subprocess } from 'bun';
-import { frames, jsonBody, started } from '../../apps/api/test/helpers/harness-consumer.js';
+import {
+  frames,
+  jsonBody,
+  sendModelSse,
+  started,
+} from '../../apps/api/test/helpers/harness-consumer.js';
 import {
   createIntegrationDatabase,
   seedAdmittedSession,
@@ -136,8 +141,8 @@ const upstream = createServer(async (req, res) => {
       messages: ModelMessage[];
       tools: Array<{ function: { name: string } }>;
     };
-    // Automatic chat memory extraction runs in the background once a default model is set;
-    // answer it cleanly without treating it as an unbound foreground/followup request.
+    // Automatic chat memory extraction and personalized Bot opening run in the background
+    // once a default model is set; answer them cleanly without disturbing foreground turns.
     if (
       messages.some(
         ({ role, content }) =>
@@ -149,6 +154,20 @@ const upstream = createServer(async (req, res) => {
     ) {
       sendModelSse(res, {
         message: { content: '{"memories":[]}', tool_calls: [] },
+        usage: { total_tokens: 10 },
+      });
+      return;
+    }
+    if (
+      messages.some(
+        ({ role, content }) =>
+          role === 'system' &&
+          (content?.startsWith('Write one short, plain-text introductory observation') ||
+            content?.startsWith('Write one specific, plain-text question')),
+      )
+    ) {
+      sendModelSse(res, {
+        message: { content: '你好，有什么我可以帮你？', tool_calls: [] },
         usage: { total_tokens: 10 },
       });
       return;

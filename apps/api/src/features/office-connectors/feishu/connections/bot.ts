@@ -229,15 +229,51 @@ export function createFeishuBotConnections(pool: Pool, register = registerApp, r
       return { status: { state: 'preparing' }, completion: enroll(viewer, id, entry) };
     },
     async remove(viewer: Viewer, kind: 'pending' | 'connected') {
+      const deploymentAppId = process.env.FEISHU_APP_ID?.trim() || null;
       const {
         rows: [row],
-      } = await signed(viewer, (client) =>
-        client.query<{ attempt_id: string }>(
+      } = await signed(viewer, async (client) => {
+        const removed = await client.query<{ attempt_id: string; app_id: string | null }>(
           `DELETE FROM feishu_bot_connections WHERE owner_id=$1 AND (app_id IS NULL)=$2
-         RETURNING attempt_id`,
+         RETURNING attempt_id, app_id`,
           [viewer.ownerId, kind === 'pending'],
-        ),
-      );
+        );
+        const appId = removed.rows[0]?.app_id;
+        // Atomically revoke per-owner learning grants, roots, and pending OAuth/device attempts
+        // tied to this removed user-owned app so in-flight scans or polls cannot continue using
+        // its credentials after disconnect. Never disturb unrelated deployment-configured grants.
+        if (kind === 'connected' && appId && appId !== deploymentAppId) {
+          await client.query(
+            `DELETE FROM office_learning_oauth o
+             USING office_learning_grants g
+             WHERE o.owner_id=$1 AND g.owner_id=$1 AND o.purpose=g.purpose
+               AND (g.app_id=$2 OR g.app_id IS NULL)`,
+            [viewer.ownerId, appId],
+          );
+          await client.query(
+            `DELETE FROM office_learning_device_attempts d
+             USING office_learning_grants g
+             WHERE d.owner_id=$1 AND g.owner_id=$1 AND d.purpose=g.purpose
+               AND (g.app_id=$2 OR g.app_id IS NULL)`,
+            [viewer.ownerId, appId],
+          );
+          await client.query(
+            `DELETE FROM office_learning_roots r
+             USING office_learning_grants g
+             WHERE r.owner_id=$1 AND g.owner_id=$1 AND r.purpose=g.purpose AND g.app_id=$2`,
+            [viewer.ownerId, appId],
+          );
+          await client.query(
+            `UPDATE office_learning_grants
+             SET status='disconnected', revision=gen_random_uuid(), app_id=NULL, open_id=NULL,
+                 display_name=NULL, scopes='{}', access_ciphertext=NULL, refresh_ciphertext=NULL,
+                 access_expires_at=NULL, refresh_expires_at=NULL
+             WHERE owner_id=$1 AND app_id=$2`,
+            [viewer.ownerId, appId],
+          );
+        }
+        return removed;
+      });
       if (row) pending.get(row.attempt_id)?.abort.abort();
       return status(viewer);
     },

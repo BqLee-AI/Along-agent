@@ -53,7 +53,7 @@ export function deviceAuth(
   admissionFlow: ReturnType<typeof oauth>,
   onConnected?: (ownerId: string, purpose: Purpose) => Promise<void>,
 ) {
-  const { admit, loadAdmission } = admissionFlow;
+  const { admit, loadAdmission, populateInitialDocumentRoots } = admissionFlow;
   async function claimDevice(viewer: Viewer, attemptId: string) {
     const key = [viewer.ownerId, viewer.sessionId, attemptId];
     return withTransaction(pool, async (client) => {
@@ -225,23 +225,29 @@ export function deviceAuth(
           key,
         );
         if (!removed?.live) return { status: 'expired' as const };
-        return {
-          status: admission
-            ? await admit(
-                client,
-                viewer.ownerId,
-                purpose,
-                grant,
-                admission.grant,
-                admission.verified,
-              )
-            : status,
-        };
+        const admitted = admission
+          ? await admit(client, viewer.ownerId, purpose, grant, admission.grant, admission.verified)
+          : { status };
+        return admitted;
       });
       if (outcome.status === 'connected') {
+        const committedRevision =
+          'committedRevision' in outcome && typeof outcome.committedRevision === 'string'
+            ? outcome.committedRevision
+            : undefined;
+        const initialDocuments = 'initialDocuments' in outcome && outcome.initialDocuments === true;
+        if (initialDocuments && committedRevision && admission) {
+          await populateInitialDocumentRoots(
+            viewer.ownerId,
+            committedRevision,
+            admission.grant.access_token,
+          ).catch(() => undefined);
+        }
         await onConnected?.(viewer.ownerId, purpose).catch(() => undefined);
       }
-      return outcome;
+      return 'retryAfterSeconds' in outcome
+        ? { status: outcome.status, retryAfterSeconds: outcome.retryAfterSeconds }
+        : { status: outcome.status };
     },
   };
 }

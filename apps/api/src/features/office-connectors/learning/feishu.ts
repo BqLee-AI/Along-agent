@@ -221,6 +221,7 @@ export interface FeishuClient {
     params?: Record<string, string>,
     data?: unknown,
     signal?: AbortSignal,
+    beforeAttempt?: () => Promise<void>,
   ): Promise<T>;
   exchange(purpose: Purpose, code: string, verifier: string): Promise<TokenGrant>;
   startDevice(purpose: Purpose): Promise<DeviceAuthorization>;
@@ -317,6 +318,7 @@ export function feishuClient(config: FeishuConfig, request: Transport = fetch): 
     params?: Record<string, string>,
     data?: unknown,
     signal?: AbortSignal,
+    beforeAttempt?: () => Promise<void>,
   ) {
     const url = new URL(`/open-apis/${path}`, open);
     if (params) url.search = new URLSearchParams(params).toString();
@@ -327,6 +329,8 @@ export function feishuClient(config: FeishuConfig, request: Transport = fetch): 
     // Real Feishu OpenAPI enforces strict per-app QPS caps (HTTP 429 / code 99991400).
     // Retry briefly only on the live fetch transport so transient QPS bursts do not fail
     // background proactive scans or mask valid items in Activity as unverifiable.
+    // Re-run beforeAttempt immediately before each actual HTTP attempt (after pacing and
+    // backoff) so revocation or pause during backoff aborts before any retry goes out.
     const liveTransport = request === fetch;
     const maxAttempts = liveTransport ? 4 : 1;
     let response: FeishuResponse | undefined;
@@ -338,6 +342,7 @@ export function feishuClient(config: FeishuConfig, request: Transport = fetch): 
           throw new FeishuError('temporary_failure');
         }
       }
+      if (beforeAttempt) await beforeAttempt();
       response = await send(url, { method, headers, body, signal });
       const rateLimited = response.status === 429 || response.code === 99991400;
       if (!rateLimited || attempt === maxAttempts - 1) break;
