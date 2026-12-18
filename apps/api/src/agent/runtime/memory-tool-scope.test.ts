@@ -34,6 +34,7 @@ describe('isAccountMemoryAdvice', () => {
     expect(isAccountMemoryAdvice('请记住我不怎么吃辣，你对我还有哪些认识？')).toBe(false);
     expect(isAccountMemoryAdvice('请帮我记住我不怎么吃辣，你对我还有哪些认识？')).toBe(false);
     expect(isAccountMemoryAdvice('麻烦你先帮我记住我不怎么吃辣，你对我还有哪些认识？')).toBe(false);
+    expect(isAccountMemoryAdvice('你对我有哪些认识？另外请记住我不吃辣')).toBe(false);
     expect(isAccountMemoryAdvice('麻烦你帮我记一下我喜欢简洁的回答')).toBe(false);
     expect(isAccountMemoryAdvice('帮我把周报写到 weekly.md，你对我有哪些认识？')).toBe(false);
     expect(isAccountMemoryAdvice('请记一下我喜欢简洁的回答')).toBe(false);
@@ -76,6 +77,7 @@ describe('isDirectAnswerEligible', () => {
     expect(
       isDirectAnswerEligible(fakeStart('麻烦你先帮我记住我不怎么吃辣，你对我还有哪些认识？')),
     ).toBe(false);
+    expect(isDirectAnswerEligible(fakeStart('你对我有哪些认识？另外请记住我不吃辣'))).toBe(false);
     expect(isDirectAnswerEligible(fakeStart('你好'), { browserDownloadBlock: true })).toBe(false);
     expect(isDirectAnswerEligible(fakeStart('你好'), { followup: true })).toBe(false);
   });
