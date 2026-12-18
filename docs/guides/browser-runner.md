@@ -1,6 +1,6 @@
 # 网页读取、搜索、任务报告与通用浏览器操作
 
-浏览器 runner 是可选的 Docker Compose 服务。静态网页读取和固定 CSV 点击各用一次性浏览器上下文；通用浏览器操作在一次用户明确发起的 Run 内保留独立上下文，不共享个人浏览器或登录态。
+浏览器 runner 是可选的 Docker Compose 服务。静态网页读取和固定 CSV 点击各用一次性浏览器上下文；通用浏览器操作在一次用户明确发起的 Run 内保留独立上下文，不共享个人浏览器或登录态。 部署结构见 [runner 说明](../../apps/browser-runner/README.md)，授权、接手与下载见[浏览器操作](../design/26-general-browser-use.md)。用户本机的[浏览器侧栏](../design/browser-extension.md)不依赖此服务。
 
 ## 启用
 

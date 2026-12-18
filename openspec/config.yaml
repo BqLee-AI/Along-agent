@@ -2,20 +2,19 @@ schema: spec-driven
 
 # Project context — Along-agent（中文产出）
 context: |
-  Along-agent 是云端多租户 personal agent：Web 先行，后期再做桌面常驻壳。
-  真源关系：docs/design/ 是设计真源（为什么/怎么设计、表字段、状态机、错误码），
-  docs/prd/ 跟随；openspec/specs/ 是可验收行为契约真源（SHALL + Scenario，对应 D1-D10/A1-A4 变红测试）。
-  OpenSpec spec 只写行为与场景并引用 design 章节，不复制表字段/路由表；
-  冲突矩阵：行为/验收以 spec 为准，字段/路由以 design/api/schema 为准，why 以 ADR 为准，
-  先改真源 → 同步跟随（先改 design → 同步 prd → 再改 OpenSpec）。
-  Deferred 项（鉴权/LLM/市场/推送/计费）不得写进 openspec/specs，只能出现在 proposal 的非目标/Deferred。
-  引用 design 章节而不复制内容；中文产出。
+  Along-agent 是自托管个人助理，提供 Web 工作台和 Chrome 侧边栏，支持管理员与受邀账户。
+  Bun/TypeScript 服务按 features/ 划分所有权，agent/ 编排运行与工具，PostgreSQL 16 持有业务事实。
+  行为验收以 openspec/specs/ 的 SHALL + Scenario 为准，场景对应 D1–D10 或 A1–A4。
+  架构、路由和数据边界见 docs/design/、docs/api/、docs/schema/，字段查契约与控制器，DDL 查 infra/migrations/。
+  决策依据见 docs/adr/。设计调整同步 docs/README.md 索引，仅待决事项或重开门槛改变时更新 docs/prd/04-acceptance-open-questions.md。
+  未决定的市场、推送、供应商与计费策略只写在提案的非目标/Deferred，不写入主规范。
+  中文产出；引用领域设计章节，不复制表字段或路由表。
 
 # Per-artifact rules
 rules:
   proposal:
     - 首行写 `Issue: #N`（一个 change 对应一个主 issue；纯文档/脚手架/CI 类 issue 不建 change）。
-    - 必含 Spec 路径 + 章节号（docs/design/NN §章节），必填。
+    - 必含 Spec 路径 + 章节号（docs/design/<领域>.md §章节，保留现役编号路径）。
     - 必含 非目标/Deferred 节，列相关 Deferred（防猜字段）。
     - 保持一页以内，只讲行为变更，不展开表字段/路由表。
   tasks:

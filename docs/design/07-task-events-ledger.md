@@ -1,59 +1,43 @@
 # 07. 只追加事件账（task_events）
 
-## 文档状态
-
-- **状态**：设计真源（design 为真源，prd 跟随）
-- **范围**：只追加词汇、条目字段、同事务、取消优先、活动读模型、对账语
-- **不包含**：Scheduler 租约实现（见 08）、approval 快照（见 06）；实现代码、SQL
-- **阶段标签**：v0 / P0（P1 起为三差异化之一常驻：可解释主动行为的证据层）
-
-## 引用
-
-- B06 §6 R 状态机、§9 取消召回重约、§10 可观测与诚实口径；AF checkpoint/审计思想
-
 ## 0. 设计结论
 
-- [Required] task_events 只追加：DB 禁 UPDATE/DELETE；错了另起一行，不改旧账。
-- [Required] 状态与事件同一事务写，要么全成要么全不成。
-- [Required] 取消优先：cancel 提交后排队重试全作废；“曾排上”也不复活。
-- [Required] 对外只说已记录步骤，不承诺必达；业务自写账不算唯一证据，触发器同事务跟写 + 独立只读检查器对一遍（v0 明说不防本机篡改，云端版为独立读检查）。
+`task_events` 是一次性提醒的业务证据层，由 tasks 模块拥有。状态和对应事件在同一事务提交，DB 禁 UPDATE/DELETE；错误不能抹掉旧账。它记录已完成的领域步骤，不能单凭自己写的一行事件证明真实外部调用或设备实收。迁移 `0005_commitments_task_events.sql` 采用 BEFORE UPDATE OR DELETE 触发器，即使普通表 owner 执行修改也会被拒绝；不是对可停用触发器、TRUNCATE 的特权本机管理员提供防篡改保证。独立只读核验及 D5/D9 安全门用于防止假证据。
 
-## 1. 事件词汇（封闭集合）[Required]
+## 1. 事件词汇（封闭集合）
 
-```text
-created             confirm 单事务建 task（首事件）
-scheduled           收到 schedule 登记回执
-fired               15min 内 + Notifier 回执
-missed              超 15min，不补发
-cancel_requested    收到取消请求（进 cancel_pending）
-cancelled           收到撤销回执（终态）
-reconciliation_run  打开应用跑对账（STARTED 先落，崩了算没跑完）
-```
+| type                 | 事实                                         |
+| -------------------- | -------------------------------------------- |
+| `created`            | 确认或明确委托的创建事务提交                 |
+| `scheduled`          | 登记调度回执已持久化                         |
+| `fired`              | 符合原发送窗口的实际接收已核验，完成触发收尾 |
+| `missed`             | 超过 15min 且无有效接收事实，不补发          |
+| `cancel_requested`   | 取消请求已提交，旧工作失去资格               |
+| `cancelled`          | 撤销回执已核验，取消终态                     |
+| `reconciliation_run` | 保留的对账记录词                             |
 
-- [Required] 不新增词汇；FAILED_DEADLINE_WINDOW / ACK_UNKNOWN / SUPERSEDED 为事件上的结果标记，不是新类型。
-- [Required] 每行字段：`task_id / state_version / event_id / type / recorded_at_utc / evidence_ref`（有凭据写号，没有写“系统记录”）。
+`ACK_UNKNOWN`、`FAILED_DEADLINE_WINDOW`、`SUPERSEDED` 属于 outbox 结果语义，不能作为事件 type（状态实际存储为 `acked_unknown`、`failed_deadline`、`superseded`）。事件包含 `id`（API `event_id`）、owner_id、task_id、state_version、type、recorded_at_utc 和 evidence_ref；有回执则引用回执，本地步骤使用 `local`。真实 DDL 见 [承诺数据模型](../schema/commitments-schema.md)。
 
-## 2. 写规则 [Required]
+## 2. 写规则
 
-- confirm 单事务写 `created`；登记回执事务写 `scheduled`；触发事务写 `fired/missed`；取消两步写 `cancel_requested→cancelled`。
-- 状态与事件同一事务；版本（state_version）本机发、提交时原子递增。
-- `recreated_from` 唯一：一旧只一新；只保证找得回去，不表示相同、不继承授权；内容当候选、时间重给。
-- 旧记录一年后删（起步值，待校准），栏里只剩编号终态时间和链接，不留原话内容。
+`features/tasks/task-event-ledger.ts#appendTaskEvent` 由各状态用例持有的事务调用；版本在状态更新时原子递增。创建与 created/outbox、登记与 scheduled、触发收尾与 fired/missed、取消与 cancel_requested/cancelled 绑定。独立站内接收与 worker 的 fired 收尾属于两个事实，不要求同时可见（[08 §8](08-scheduler-and-delivery.md)）。仅 `saved/pending_schedule` 未登记、排队或持有一次发送许可不表示已触发。
 
-## 3. 取消优先 [Required]
+DB 保证 tasks 的 `(id, fire_at_utc)` 调度身份与 `recreated_from_task_id` 唯一；重新委托新任务不改原 task 的冻结时间，也不继承旧授权。不能通过清理旧事件制造另一段历史。
 
-- 取消赢过一切：cancel 提交（`cancel_pending` 提交事务落定即算，S0 #14 冻结）后排队重试全作废；触发门禁照拦。
-- 一级指标：取消已提交后仍发出的触发请求数 = 0（数的是调接口那一下；分不清先后按违规计，但明说“不等于认定确在取消后发出”）。
-- 破 0 记单独 `security_events`（一年期，不跟 task 走，不留内容），人复核放行。
-- 展示缺陷召回（如看到 09:02、实际排 09:20）：认具体的错，旧 task 标召回请求撤销，回执没到前不说已撤，等新预览重认。
+## 3. 取消优先
 
-## 4. 活动读模型（GET /tasks/{id}/events）[Required]
+取消已提交以 `cancel_pending` 的 COMMIT 为计时点（包括同事务已获撤销回执的情形）。状态及版本变化使原排期、lease、send/retry 失效；没有真实撤销回执保持 cancel_pending。已进入调用的 worker 持有任务锁，取消不得先提交后容许旧调用；fired/missed 后再取消为 409，取消先提交则不得产生新的 provider 调用或 fired。保留取消之前真实已接收的记录，不用删除记录掩饰历史。
 
-- 只读 task_events 顺序投影；没事首页安静，只留记录。
-- 三种对账话：没记录到触发（原因不明）/ 已错过（给重约口）/ 对不上（暂停等维护者，不怪用户）。
-- `MISSED` 打开才说；一键重约开新 task。
+一级指标：取消已提交后实际触发请求数为零；数的是 provider 调用，不是通知或 fired 行数。不能厘清先后时按违规核对，不直接断定已在取消后调用。异常破零记录独立 `security_events.cancel_breach`，不存内容，不随任务级联；规范要求一年留存、人复核。真实撤销与一次许可边界见 [08 §7–§8](08-scheduler-and-delivery.md)。
 
-## 5. 对账 [Required]
+## 4. 只读活动投影
 
-- 打开应用跑对账，先落 `RECONCILIATION_RUN(STARTED)`，崩了算没跑完，从头重查。
-- 心跳 30s 一次（起步值，待校准），90s 没声标“未观察到心跳”，不判死；失联只能下次打开发现——写进契约。
+`GET /api/v1/tasks/{id}/events` 按记录时间与 ID 顺序分页，只读本人任务事件，不从当前状态倒造旧事件。`/activity` 行迹由各功能公共读模型聚合真实事实，不新增平行写账本。
+
+`features/tasks/read/activity.ts` 在只读一致快照中展示任务事件、notifications 公开接收记录和 outbox 的排队/未知事实。已有站内记录与按完整 send 绑定核验接收区分；旧未绑定通知只表示站内记录。已派发但无接收回执为待处理或未知；超窗仍未知时保留真实不确定性。没有接收端证据不宣称设备实收或用户已读。`missed` 给出重新安排的语义，不自动补发。跨领域行迹见 [主动服务与行迹](proactive-and-oversight.md)。
+
+## 5. 对账与回归
+
+对账核对冻结任务、事件、排期/撤销回执、outbox 与独立接收；无记录只能说明未观察到，对不上需核验，不以心跳推断具体通知效果。现役 worker 进行持久 ACK_UNKNOWN 核对与超窗终结；读取活动页不启动写对账或生成 `reconciliation_run`，该词仍保留在封闭集合。
+
+`apps/api/test/integration/tasks-read.test.ts` 覆盖本人顺序投影、跨 owner 错误与通知无副作用；`scheduler-fault.test.ts`、`scheduler-recovery.test.ts` 覆盖取消破零告警、版本栅栏、一次触发与独立接收恢复。只追加与词汇拒绝保留 D5 数据库门禁；完整取消和真实调用证据要求见 [安全规范](../../openspec/specs/v0-safety-contract/spec.md)。

@@ -1,139 +1,91 @@
-# 04. 五缝契约（AgentRuntime / ToolGateway / Scheduler / Notifier / ConnectorVault）
+# 04. 五缝契约
 
-## 文档状态
+AgentRuntime、ToolGateway、Scheduler、Notifier 和连接凭据管理是单体内五类重要能力边界，而不是所有跨模块调用的唯五入口。同步公共用例、明确的 DTO、只读投影及受控共事务合法；只在确实需要可靠异步交付时使用 outbox（见 [02](02-modular-monolith-and-split-triggers.md)）。
 
-- **状态**：设计真源（design 为真源，prd 跟随）
-- **范围**：五个重点能力边界、同步公共用例/DTO/读取投影、受控确认事务、可靠异步 outbox 与跨语言职责
-- **不包含**：真实模型/用户材料/产物验收结论、供应商与密钥、具体 SQL；R1 文档闭环规范见 14
-- **阶段标签**：确定性 business 与正式仓颉 Harness 分列；不要求全模块远程化
+## 1. 职责总览
 
-> 授权作用域：本文 propose_task/逐项批准及单 workspace 是现行与 legacy 合同。新 profile 的目标工具、领域公共事务和直接文件绑定见 [design/20 §2、§6–§7](20-goal-scoped-delegation.md)（Proposed）；稳定调用、接受结果及 unknown 边界保留，本次不启用权限。
+| 能力                       | 责任                                           | 代码归属                                                      |
+| -------------------------- | ---------------------------------------------- | ------------------------------------------------------------- |
+| AgentRuntime               | 模型和工具循环、上下文、预算、等待及停止       | `apps/api/src/agent/runtime/`                                 |
+| ToolGateway                | 工具目录、参数校验、调用绑定、权限、效果和审计 | `apps/api/src/agent/tools/`                                   |
+| Scheduler                  | 排期、认领、fencing、取消与对账                | `features/tasks/scheduler/`                                   |
+| Notifier                   | 通道发送、接收回执、未知结果核对               | `features/notifications/`                                     |
+| ConnectorVault（凭据边界） | 本人连接配置、凭据保护、当前来源授权           | 各连接器及 `features/model-providers/`，非独立通用 Vault 服务 |
 
-## 引用
+## 2. AgentRuntime
 
-- B03 §2 服务划分、§3 通信、§5 存储；B04 仓颉职责边界；B05 阶段 1/4/5；B06 §6/§9/§10
-- AF（harness 可替换、checkpoint、自托管）；外部产品形态（任务卡确认）只作参照
-
-## 0. 设计结论
-
-- [Required] 五缝是主要可替换能力边界，不是所有跨模块调用的唯五入口。同步公共用例、显式 DTO 与只读投影合法；身份/资源关联 ID-first，不共享可写存储对象（02 §1–§2）。
-- [Required] 仅需事务后可靠异步投递的命令/事件经 outbox；确认消费与创建任务或取消请求保留单事务。实时网关调用、公共读取、SSE 投影不因此强制入队。
-- [Required] 仓颉为唯一宿主 Harness，TS 长期保留能力/业务/存储；v0 确定性 turn 不是已实现的 TS 通用 Agent 或仓颉第二实现基线（09/11；ADR 0009）。
-- [Required] 仓颉永不直连业务库、不做时间归一；需排期必须回调 `propose_task`，由 TS 走 time-core（见 05）。
-- [Deferred] 连接器真实授权（OAuth/密钥托管）、向量库选型、Redis 队列：本篇只定引用形状，不定供应商字段。
-
-## 1. 总览与选型
-
-| 缝             | 职责一句话                                                  | v0 落点                                                                          | P1+                                                  |
-| -------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| AgentRuntime   | 仓颉唯一组织模型/工具循环、当前上下文、预算、等待/恢复/停止 | 显式 execution 分派；business 确定性业务、harness 正式 native；TS 存储与资格裁决 | 真实 provider/完整 R1 分别验收，不保留 TS 第二 Agent |
-| ToolGateway    | 白名单 + 校验 + 风险分级 + 审计                             | 既有5业务工具；选workspace的Harness另授5有限工具，纯读经TS MCP，写回需文档授权   | 外部 MCP 经网关聚合，仓颉只认网关                    |
-| Scheduler      | 登记 schedule / 认领 lease + fencing / cancel               | PG lease（见 08），无 Redis                                                      | 量大再议 Redis 延后项                                |
-| Notifier       | send → 回执 + 幂等                                          | 站内信（应用内通知）先行                                                         | 邮件/推送后期，接口不变                              |
-| ConnectorVault | secret 引用不出明文                                         | 仅接口 + Fake，无真实连接                                                        | 第 1~2 真实连接按评审接入                            |
-
-## 2. AgentRuntime（正式 native 与 TS 可信边界）
-
-[Required] 用户 API 见 conversations 路由，内部 `harness/v5` strict NDJSON（含只读路由帧，路由默认 off）见共享 contracts/harness.ts，新快照仅version=2。历史task snapshot1仅经限定读取迁移，不混跑旧writer。每有效 attempt 一个固定原生进程；model/model_next/measure_context/context_source/reserve/invoke/snapshot/suspend/answer/finish 仅请求动作，TS 恢复可信 owner/Run/权限，不发布可自报授权的同进程 ctx。模型正文逐次经原生与TS接受后投影，拉取增量不创建第二份循环或状态机（design/09 §2–§4、14、18）。
-
-- [Required] 仓颉组织本次上下文和执行转移，经 TS 接口保存/读取运行快照与已接受结果；TS 存储不独立选择下一模型/工具步骤，仓颉不另建可独立裁决的事实库。
-- [Required] 仓颉强制累计迭代/可得 usage，缺 usage 保留未知；TS 冻结预算和执行资格，不复制循环、不字符估算。时间/费用 SLA 随真实 provider/负载单独验收。
-- [Required] 敏感工具经 TS 冻结批准门。harness 在有限快照后挂起，同 Run 显式恢复原调用及可信typed决议：task consumed带真实task_id，document approved仅授权原批准的唯一apply。拒绝/过期/替代不跟 successor 或同义绕拒绝；确定零写文档冲突后的新读/新批准是14限定路径。确定性 business 提议后结束，不伪称同 Run 模型等待。
-- [Required] 跨语言消费者门复用 `test:contracts`；D8 按实际 fresh 构建/生产者消费者/结果纳入/执行资格拒绝证据限定升级，最小 healthz 双跑本身仍只证明 partial。
-- [Deferred] 多 Agent 线性协同、`@execution` 自定义 plan：远期，不在本契约加方法。
-
-### 实施与验证边界
-
-[Required] 最小正式接入、跨语言 CI 消费者门与完整 R1 分级取证（11 §4），不能把受控模型 transport/本地结果原子性当成真实 provider、模型质量或 R1 产物验收。
+唯一生产循环是 Bun 进程内 TypeScript Harness。Run 采用 `delegation/1`、`compact-memory/1`、`harness/v8`、`snapshot v4`，向可信 `session.operations` 请求模型、工具、快照、等待及终结。业务模块持有真实领域条件，不在工具内建立第二套 Agent 循环。身份、资源、预算在接纳时冻结其范围，每次新动作仍受当前资格约束。运行、预算与恢复见 [09](09-agent-runtime-and-checkpoint.md)，委托见 [20](20-goal-scoped-delegation.md)。
 
 ## 3. ToolGateway（稳定调用身份、本地原子结果与审计）
 
 ```text
 reserveToolInvocation(pool, trustedContext, {callKey, toolId, args})
-  -> 持久预约 invocationId，绑定 Run/slot、原始 JSON 摘要与首次时间上下文
+  -> 持久预约 invocationId
 invokeTool(pool, trustedContext, {invocationId, toolId, args})
-  -> 校验真实 owner/conversation/Run/attempt 及当前 allowlist
-  -> 已接受结果只读重放；未执行项核对 Run/attempt 资格与 strict schema
-  -> 本地工具、批准、接受结果、只追加审计同事务提交后返回
+  -> 校验运行绑定、当前授权及参数
+  -> 原接受结果重放，或按可信执行分类执行并接受结果
 ```
 
-- [Observed] 既有五业务工具为propose_task、request_cancel_task、list_tasks、read_brief_cards、get_user_prefs；带受管workspace的Harness另有workspace_list/grep/read/propose_replace/apply_replace（见末节）。三个v0分支互斥，使用持久 `v0-turn/1` slot；新逻辑动作新slot，同参数不能充当身份。`(run_id,call_key)`竞争只产生一个引用；更换tool/原始参数为STATE_CONFLICT，不执行。
-- [Required] 预约先于副作用独立提交；首次冻结接收时间、anchor、timezone、fold 与规则版本。参数做带版本 domain 的 SHA-256，对象键排序、数组序及字符串字节不改；缺省与显式 default 可不同。只存摘要/字节数，不存 raw args。
-- [Required] 本地 `reserved → completed`；锁序为 attempt → Run → invocation，沿公共用例取得执行资格，与取消/终结串行。已取消 Run/无效 attempt 不获新执行资格；当前权限遮蔽历史结果但不覆盖它，最初接受的 denied 不因放权变成执行。
-- [Required] 批准创建/取得、接受结果和审计共用同一 client/事务。审计、结果或提交失败全回滚，预约保留；明确领域失败回滚工具效果后保存脱敏 failed。提交回答丢失后查同引用，不另造调用；completed 结果不可改删。
-- [Required] 接受结果分类仍为 success、approval_pending、clarification、time_error、denied、failed，不因文档新增事件词或结果账。task批准保存冻结校验引用；document提议保存typed receipt引用，经所属公共读取恢复原完整冻结预览，不因动态批准状态重建。只读工具重放原安全快照，新引用才刷新；接受结果应用JSON上限240000字节。
-- [Observed] `tools/invocations/invocations.ts#executeNonTransactionalInvocation` 为可信TS一次许可/只读核对边界，R1产品写工具workspace_apply_replace复用它。独立提交 `reserved→unknown` 及dispatch审计，仅明确取得COMMIT回答的当前栈可执行。并发、重启、丢回答及未知效果不重发；引用/摘要绑定的可信只读证据才能完成，未证实为TOOL_EFFECT_UNKNOWN。普通内容相等不是效果证据，不证明外部通用exactly-once。
-- [Required] tool_invocations 是身份/结果事实，tool_calls 仍只追加审计；不把 legacy args_hash 唯一键当调用去重。字段和迁移停写切换见 [schema](../schema/conversation-and-runs-schema.md#tool_invocations) 与 infra/migrations。failed/unknown 不能被 caller 当成功终结；事件补读不重做工具，也不自动恢复 Run。
-- [Required] TS 保留工具定义、校验、授权、记录；memory/grep、MCP、PC/browser、办公 connector 仍为 TS 能力。v0 不给任意代码执行/网页浏览；MCP 必须经网关，工具不隐藏完整模型/工具循环。既有确认消费、确定性时间、冻结展示、取消与回执合同不变。
+### 3.1 目录与当前资格
 
-## 4. Scheduler（schedule / claim lease + fencing / cancel）
+`tools/catalog.ts` 生成模型可见工具名、描述、JSON Schema 和 `low/medium/high` 风险元数据；`tools/schemas.ts` 的严格校验与 `tools/definitions.ts` 的静态处理器/执行分类才是运行时边界。risk 不是授权引擎，也不等于批准要求。模型不能自报 owner、attempt、allowlist、执行分类或宿主 root；网关使用可信运行上下文及 conversations 的资格门裁决。Bot 当前范围、当前用户与资源资格可以收窄 Run 冻结范围，不能扩大它。
 
-```text
-Scheduler.schedule(task_id, fire_at_utc, idempotency_key) -> schedule_receipt
-Scheduler.claim(due_tasks) -> lease（PG 行锁 + lease_owner + lease_expires，见 08）
-Scheduler.cancel(task_id, idempotency_key) -> cancel_receipt | PENDING（无回执即 PENDING）
-```
+| 工具组                                                                                                                               | 当前能力与执行边界                                                                                      |
+| ------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `get_user_prefs`、`set_user_timezone`                                                                                                | 读取本人事实；窄用例保存/清除默认时区，与接受结果共事务                                                 |
+| `list_tasks`、`get_task`、`read_brief_cards`                                                                                         | 有界只读领域投影；默认活动任务，非完整历史；分页能力与 `get_task`、`cancel_reminder` 同时授予的资格一致 |
+| `create_reminder`、`cancel_reminder`                                                                                                 | 明确委托内直接调用 tasks 公共事务，不模拟批准；时间由可信锚及 time-core 决定                            |
+| `register_followup`、`list_followups`、`cancel_followup`                                                                             | 登记、查询、取消本人一次性复查；登记/取消及接受原子提交                                                 |
+| `workspace_list`、`workspace_grep`、`workspace_read`                                                                                 | 在冻结且当前有效的工作区范围读取真实版本、失败及内容；事务外 MCP IO                                     |
+| `workspace_replace`、`workspace_create`                                                                                              | 委托内精确编辑、有限创建；非事务一次许可                                                                |
+| `workspace_propose_replace`、`workspace_apply_replace`                                                                               | 新增影响的精确冻结批准（local）及唯一写入调用（non_transactional）                                      |
+| `read_run_observation`                                                                                                               | 同 Run 原接受事实分页；不重跑源操作（见 [18 §7](18-r2a-harness-context.md#7-原接受观察的网关回取)）     |
+| `remember_memory`、`recall_memories`、`read_memory_source`                                                                           | 受权记忆保存、有限召回与来源回查（见 [23](23-r3-short-term-memory-and-compact.md)）                     |
+| `feishu_docx_read`、`learn_docs_search`                                                                                              | 受控连接器读取；当前来源权限、固定目的地及有限结果                                                      |
+| `browser_read_public_page`、`browser_download_public_csv`、`browser_use`、`browser_search_public_web`、`browser_research_public_web` | 受控网页能力，各自的出站、成本、范围、批准和证据规则见 [26](26-general-browser-use.md) 及对应 OpenSpec  |
 
-- [Required] 登记成功以回执为准；无回执不标 `scheduled`，未过窗时停 `pending_schedule`。未完成排期的 `saved/pending_schedule` 超原到点 15min 按 08 §5 原子终结为 `missed`，不伪造回执、不调用 provider；取消分支仍遵守撤销回执门。
-- [Required] 认领 fencing：`expected_state_version` 对不上不发；版本变/已取消标 SUPERSEDED 不发。
-- [Required] 取消优先：cancel 提交后排队重试全作废；触发门禁照拦。
+不是所有工具都对每个 Run 开放。已退役的 `propose_task`、`request_cancel_task` 不注册；独立提醒批准接口仍走原单事务确认/拒绝合同。`finish_goal` 是控制出口而非业务副作用工具。工具参数、结果和执行分类以代码与共享 contracts 为准。
 
-## 5. Notifier（send → 回执 + 幂等）
+提醒输入区分原时间表达 `raw_time_text`、独立事项 `note`、`occurrence:'once'` 和可选 `timezone_hint`；严格 elapsed 另含 `time_kind:'elapsed'` 和正整数 `duration_seconds`，不得直接传入定案 UTC 或 owner。`list_tasks` 的 limit 为 1–50（默认 20），默认活动状态而非历史全量，分页参数不授予只读受限 Bot。具体时间、接续与直接创建见 [20](20-goal-scoped-delegation.md)。
 
-```text
-Notifier.send(task_id, fire_at_utc, idempotency_key, attempt_no) -> receipt | ACK_UNKNOWN
-  receipt含 provider_receipt_id；ACK_UNKNOWN 只核对不重发（30s/2min/5min 各核一次，仍未知转持久对账）
-```
+工作区 list/grep/read 仅使用登记内规范相对路径；全文读取保留 BOM、CRLF、原字节 hash 和版本。编辑提议和直接替换都引用同 Run 原完整读取。完整工具结果超限不截断为伪全文；文档提议还须满足完整确认 HTTP body 再序列化（含 JSON 转义、冻结预览、hash 等）的 131072-byte 上限。
 
-- [Required] 仅明确拒绝且能证明未接收的通道可按通道合同退避；本地 inapp 异常/无回答只核对，不盲重发。超原到点 15min 不发新请求，历史接收核对不算补发；许可、退避与未知核对以 08 §4/§7–§8 为准。
-- [Required] 口径天花板：receipt 只证明接口收了，不证明用户看见；对外只说“已记录的步骤可核对”。
-- [Observed] v0 通道 = 应用内通知；系统通知三问（认幂等键？可按键查？取消可拦？）答不上就按降级写，不假设。
+### 3.2 预约、重放与原子接受
 
-## 6. ConnectorVault（引用 + Fake）
+- 预约在效果前独立提交，`(run_id, call_key)` 唯一，绑定首次时间上下文、工具及原始参数摘要。带版本 domain 的 SHA-256 对象键排序、数组顺序和字符串不改；缺省和显式默认值可以不同。不以参数 hash、provider call ID、request ID 或 attempt ID 代替逻辑动作身份。新动作才分新 slot；同引用改工具或参数为 `STATE_CONFLICT`。
+- 本地 `reserved → completed`：锁序 attempt → Run → invocation，沿公共用例核验最新执行资格，与取消/终结串行。领域写入（含批准创建）、接受结果及只追加审计由同一事务提交；任一步失败回滚，预约保留。证实本地效果已回滚时，可另接受脱敏失败。提交回答丢失查原引用，不补造动作。
+- 只读外部 IO 采用短事务资格检查、事务外读取、短事务首次接受；不持 Run 锁等待网络。并发首次接受只能选定一个安全快照，取消或失权时不交付迟到私有结果。新引用才刷新数据。
+- 已接受结果不可覆写或删除。重放当前资格允许时返回原安全结果，不重新归一、执行或生成批准；批准当前状态另由所属用例读取。撤权可遮蔽历史、不改事实，恢复权限仍读原结果；最初 accepted denied 不因放权而执行。
+- allowlist 外返回 `TOOL_DENIED`，失去资格/跨归属为 `TOOL_FORBIDDEN`，拒绝不产生新领域效果。成功、批准等待、澄清、typed 错误、明确失败与 unknown 必须分开；`operation_error` 等已接受观察不等于操作完成。接受结果全体 JSON UTF-8 限 240000 bytes。
 
-```text
-ConnectorVault.resolve(connection_ref, owner_id, purpose) -> secret_handle（不出明文）
-  connection_ref  连接引用（用户+应用+授权版本）
-  secret_handle   一次性句柄（网关内用即焚，不落业务表）
-ConnectorVault.fake() -> 本地假连接（v0 联调用）
-```
+### 3.3 非事务一次许可
 
-- [Required] secret 明文不出 Vault、不进业务表、不进日志；业务侧只存 `connection_ref`。
-- [Required] v0 仅接口 + Fake；真实连接需过白名单评审（B05 阶段 4），不改仓颉代码、只配网关即可接新 MCP 工具是验收线。
-- [Deferred] 具体授权协议、日历/邮箱二选一先做哪个：P0 定，本篇不定。
+`tools/invocations/` 的 `executeNonTransactionalInvocation` 在动作前独立提交 `reserved → unknown` 和 dispatch 审计；只有明确收到本次许可 COMMIT 回答的当前执行栈可以执行。取消先提交则无许可，许可先提交则记录实际已发生/未知效果，不能假装撤回。并发、进程中断、丢回答后不再执行；只有与原调用、摘要及目标绑定的可信证据可以完成。普通文件内容相等不是效果证据。
+
+原文档批准只能绑定一个 apply invocation，许可时复验原 Run、approved、精确 grant 和绑定。直接编辑与创建复用同一非事务边界。写入接受后还须独立新全文读取才能证明 verified；已接受的明确零写版本冲突允许新读和新目标绑定，新增影响须重新批准。unknown 正常失败并停止，不能换 slot 或 Run 盲重发，也不承诺通用外部 exactly-once。完整文件闭环见 [14](14-r1-document-task-loop.md) 与 [20 §7](20-goal-scoped-delegation.md#7-工作区资格有限创建与精确写入)。
+
+### 3.4 审计与脱敏
+
+`tool_invocations` 持有调用身份、摘要、首次时间上下文与接受结果；`tool_calls` 是只追加提交审计，关联 invocation、Run、attempt、request、tool、摘要、决定、记录种类和结果/错误码。不将旧参数 hash 唯一性或审计成功作为动作去重依据；不记录原始参数、明文 secret 或异常栈。真实已发生且取得证据的非事务效果即使在撤权后也须如实接受并审计，但不向已撤权连接披露。
+
+## 4. Scheduler
+
+PG lease 认领、预期状态版本 fencing 和取消优先，详见 [08](08-scheduler-and-delivery.md)。登记或撤销没有回执不能进入对应终态；未完成排期的 `saved/pending_schedule` 超原到点 15 分钟按 missed 合同处理，不伪造回执。不以 Redis 或另一进程作为实现前提。
+
+## 5. Notifier
+
+发送结果以实际通道接收回执为准。`ACK_UNKNOWN` 只核对，不盲重发；明确未接收才按通道合同退避。超过原到点 15 分钟不派发新的提醒请求，历史接收核对不算补发。应用内通知、微信等渠道各自的授权和回执边界不互相替代；接口受理不证明用户看见，详见 [08](08-scheduler-and-delivery.md)。
+
+## 6. 连接凭据管理
+
+真实模型、飞书、腾讯文档及邮箱接入由各自模块拥有连接配置、安全存储、目的地与授权范围；业务引用不携带明文凭据。工具只经预定处理器访问有权资源，不能由模型指定任意连接 secret 或任意 MCP 服务。当前连接、允许学习、模型出站及执行资格是独立事实；撤销后不从历史输出、派生内容或缓存绕过限制。
 
 ## 7. 跨模块数据规则
 
-```text
-agent_runs / run_attempts / run_checkpoints + lease（a13n checkpoint 落点）
-  run_id / attempt_no / checkpoint_seq / event_ref / lease_owner / lease_expires
-outbox（可靠异步命令/事件；投递状态可变，非只追加账本）
-  event_id / aggregate（task|approval|run）/ aggregate_id / type / payload_ref / request_id / idempotency_key
-```
+- 模块所有权、ID-first、公共 DTO、读取投影及受控事务见 [02](02-modular-monolith-and-split-triggers.md)。D1 检查实现导入边界，SQL 所有权仍需审查。outbox 是状态可变的可靠异步交付记录，不等同于只追加 task_events。
+- `agent_runs`、`run_attempts`、`run_checkpoints` 记录执行与只追加事实，`tool_invocations` 记录稳定调用及结果，`tool_calls` 记录提交审计，关联字段、约束和所有权见 [Schema](../schema/conversation-and-runs-schema.md)。历史已接受结果和快照不因恢复或升级回写。
+- Run 冻结模型、Agent/Bot/技能配置、实际工具、上下文及时间规则；批准和提醒冻结展示版本及真实时间字段。SSE 只投影共享 stream-protocol 合法事件。缺依赖、规则或容量时如实拒绝，不用另一执行器或新时间规则偷偷代替。
 
-- [Required] 模块归属、ID-first/DTO/投影及确认创建/取消事务遵循 02 §1–§2。D1 检测存储实现导入，不证明 SQL 所有权；outbox 自身状态可变，不能把它等同于只追加 task_events。
-- [Required] 不可变 revision：agent / skill / prompt + `presentation_version` + `tzdb_version` + `ruleset_id` 进快照；DB 禁改，错了发新版。
-- [Required] AG-UI 投影：`packages/stream-protocol` 版本化 zod；事件名开工对照 `thread-stream.schema.json`。
-- [Required] 不支持组合 → `/readyz` 类型化错误不降级（缺规则/tzdb 直接 503 不开张）。
+## 8. 维护边界
 
-## 8. 反事实检查表
-
-| 反事实             | 后果                    | 契约对策                                                      |
-| ------------------ | ----------------------- | ------------------------------------------------------------- |
-| 写侧任意读写他人表 | 规则/权限绕过、改表耦合 | [Required] 所属公共用例；明确只读投影与确认事务例外；SQL 另审 |
-| 网关外直调 MCP     | 白名单/审计被绕过       | [Required] 仓颉只认网关                                       |
-| 仓颉直连业务库     | 鉴权/隔离击穿           | [Required] 上下文由调用方传入                                 |
-| LLM 算时间         | DST/歧义不可复现        | [Required] 时间只经 time-core（见 05）                        |
-| 展示层换算时间     | 摆与存对不上            | [Required] 展示只读冻结字段（见 06）                          |
-| cancel 可复活      | 取消后仍响              | [Required] 取消终态，核对“曾排上”也不复活                     |
-
-## R1 文件与 MCP 增量 [Required]
-
-规范详情见 [14](14-r1-document-task-loop.md)，HTTP/DTO见 [API 索引 §8](../api/README.md#8-r1-工作区与文档批准-required)，存储见 [Schema 索引](../schema/README.md#r1-文档批准)；既有task确认/审计合同不变。
-
-- 有效部署登记是workspace授权来源；新Harness请求可选workspace_id并进入请求hash，冻结精确grant和独立安全摘要。历史Run/取消/冻结文档批准详情按owner可读，摘要不随当前登记重建；新批准/拒绝、resume、工具动作仍核对当前登记。普通用户不配置provider/BYOK，部署固定provider。
-- 五个有限工具中workspace_list/grep/read为read_only：短事务验资格、事务外TS MCP IO、短事务首次接受，不持Run锁等待Server；workspace_propose_replace为local，批准/receipt/接受结果/审计同事务。仓颉只组织循环，TS工具不藏第二个循环；不是开放任意MCP/浏览器/Office能力。
-- workspace_apply_replace为non_transactional：预约事务绑定唯一apply_invocation_id，在同一dispatch许可事务复验原Run、精确grant、approved状态及原绑定。取消先提交则不获许可；许可先提交则既成或迟到效果可记录，不能假撤销文件。
-- 文档批准独立存储，按钮只授权，既有approval_required带document种类即可跳转；不造task/时间卡或调度事件。可信提议receipt决定typed decision，native不能自报批准种类/权限。
-- 只有已接受绑定的applied加之后新创建且新接受的完整read才能证明完成；conflict须明确zero_write并经新读/新批准形成唯一后继。unknown正常失败终结，不重写、不用同hash补成功、不制造可恢复unknown checkpoint。
-- HTTP原始JSON限131072字节；提议必须保证完整确认body再次序列化（含转义preview.body、hash、UUID键）也不超过131072，完整工具结果不超过240000字节；超限不截断预览。上述实现合同不替代真实模型/真实材料与产物的独立验收。
+`openspec/specs/tool-gateway/spec.md` 定义稳定调用、原子接受、当前权限及 unknown 的行为验收。`apps/api/test/integration/tool-invocations*.test.ts`、`workspace-create-invocations.test.ts`、`tool-projections.test.ts` 等覆盖真实数据库事务、并发、权限与文件效果合同；受控测试不能代替真实供应商、真实材料和端到端产物的专项验收。

@@ -1,22 +1,20 @@
 # Approvals 路由：确认门
 
-> 状态：v0 路由合同。范围：列表/详情/confirm/reject及显式修改 pending create_task；合同与运行证据分开。已消费 task 改期仍用取消重建；不包含批量确认（v1）。阶段标签：v0。
->
-> 蓝图引用：B06（`presentation_hash` 三件套；24h 有效；重复确认回原 task；状态 pending→consumed|rejected|expired|superseded）；S0 #14 冻结 v0 只认按钮确认。
-
-> 授权作用域：本文为现行/legacy task批准，不是新委托必须逐项通过的入口。新profile正常目标直接用例和新增影响授权见 [design/20 §1、§3、§6–§7](../../design/20-goal-scoped-delegation.md)（Proposed）；本页hash/时限/原子消费保持，旧pending不自动消费，文档批准不套task统一24小时TTL，本规范不模拟confirm或改当前路由。
+独立提醒与文档批准由 [approvals controller](../../../apps/api/src/features/approvals/controller.ts) 提供。提醒批准的冻结所见、24h 有效期、单事务消费及重复确认返回原 task 不变；已消费提醒改期仍用取消重建。现役委托可经授权工具直接进入公共业务事务，不要求每项动作模拟批准；旧 pending 不自动消费，文档批准有独立生命周期。见 [委托设计](../../design/20-goal-scoped-delegation.md)。
 
 ## 1. 路由
+
+以下路径相对于 `/api/v1`，使用有效 actor，写入校验 CSRF；扩展令牌不具有独立批准权限。
 
 | 方法 | 路径                              | 鉴权 | CSRF | 幂等键    | 说明                                      |
 | ---- | --------------------------------- | ---- | ---- | --------- | ----------------------------------------- |
 | GET  | `/approvals`                      | 是   | 否   | —         | 确认列表（默认待确认优先）                |
 | GET  | `/approvals/{id}`                 | 是   | 否   | —         | 确认详情（冻结快照 + 回显）               |
-| POST | `/approvals/{id}/actions/confirm` | 是   | 是   | 是        | 确认并建 Task（同事务）                   |
-| POST | `/approvals/{id}/actions/reject`  | 是   | 是   | 是        | 拒绝（终态 rejected）                     |
+| POST | `/approvals/{id}/actions/confirm` | 是   | 是   | body 必填 | 确认创建或取消 Task（同事务）             |
+| POST | `/approvals/{id}/actions/reject`  | 是   | 是   | body 必填 | 拒绝（终态 rejected）                     |
 | POST | `/approvals/{id}/actions/revise`  | 是   | 是   | body 必填 | 显式替代有效 pending create_task，零 task |
 
-## 2. GET /approvals [Required]
+## 2. GET /approvals
 
 查询参数：`status=pending|consumed|rejected|expired|superseded|all`（默认 `pending`）、`cursor/limit`（默认 20，上限 50）。
 
@@ -37,9 +35,9 @@
 }
 ```
 
-- 只返回本人 `owner_id` 数据；`expired` 清内容留号 30 天的墓碑仍可列出（`title` 置空提示“已过期”）。
+- 只返回本人数据，按 `(created_at,id)` 降序分页。存储为 pending 但已超过 `expires_at` 或触发时刻的记录投影为 expired；GET 不写入到期状态。
 
-## 3. GET /approvals/{id} [Required]
+## 3. GET /approvals/{id}
 
 `200 data`：冻结快照 + 回显原文 + 校验材料：
 
@@ -65,11 +63,11 @@
 }
 ```
 
-- 展示层只读呈现冻结字段，不换算、不推断、不改写 [Required]。
+- 展示层只读呈现冻结字段，不换算、不推断、不改写。
 - `presentation_version` 是冻结字符串。普通、第二次与取消提议使用各自既有 v1 模板；显式 first 且结果 `fold=0` 的新提议使用 v2，`echo_text` 明确“第一次出现”和冻结 `UTC±HH:MM` 偏移。客户端直接展示详情和提交所见正文，不自行重建模板或把旧 v1 正文配上 v2 hash；模板版本参与既有规范 hash，未知版本不予确认（design/06 §2、§5）。
 - 不存在/他人资源：`404` / `403`。
 
-## 4. POST confirm / reject [Required]
+## 4. POST confirm / reject
 
 `POST /approvals/{id}/actions/confirm` 请求体（S0 #14 冻结：`approval_id` 取自路径，不在 body 重复）：
 
@@ -87,7 +85,7 @@
 - cancel_task 成功 `200`：同一冻结校验后，在同一事务调用 tasks 公共取消用例并消费批准；`task_id` 为原目标，响应沿用上述形状。consumed 不证明已取得撤销回执，任务仍按回执停 cancel_pending/进入 cancelled；重复消费不再次请求业务动作（design/02 §1、design/06 §6）。
 - 重复确认：同一 approval 或同幂等键再次 confirm，返回 `200` + 原 `task_id`，`data.duplicate=true`，不新建（“这是重复确认，没有新建第二条”）。
 - `POST /approvals/{id}/actions/reject` 请求体：`{"reason": "…"(可选), "idempotency_key": "…"}`；成功 `200`，`status=rejected` 终态。
-- 24h 过期或目标已过：`410 APPROVAL_EXPIRED`；被新版本替代：`409 APPROVAL_SUPERSEDED`（`details.successor_approval_id` 指向新确认）；已消费后 reject：`409` + 原 task 引用（用“取消”而非“拒绝”关闭 task，见 tasks 文档）。
+- 24h 过期或目标已过：`410 APPROVAL_EXPIRED`；被新版本替代：`409 APPROVAL_SUPERSEDED`（`details.successor_approval_id` 指向新确认）；已消费后 reject：`409` + 原 task 引用（用“取消”而非“拒绝”关闭 task，见 tasks 文档）。具体行为测试见 [confirm](../../../apps/api/test/integration/approvals-confirm.test.ts)、[read](../../../apps/api/test/integration/approvals-read.test.ts)。
 
 失败示例（所见非所得）：
 
@@ -107,9 +105,9 @@
 
 ## 5. 状态机（重申，与 design/03 一致）
 
-`pending → consumed | rejected | expired | superseded`，单向不可逆；`task_events` 只追加见证，DB 禁 UPDATE/DELETE [Required]。
+`pending → consumed | rejected | expired | superseded`，单向不可逆；`task_events` 只追加见证，DB 禁 UPDATE/DELETE。
 
-## 6. POST /approvals/{id}/actions/revise [Required，#31]
+## 6. POST /approvals/{id}/actions/revise
 
 完整路径为 `/api/v1/approvals/{id}/actions/revise`；行为/事务见 `docs/design/06-approvals-confirmation-gate.md` §9，持久化见 `docs/schema/commitments-schema.md` 的修改增量。只作用于**路径指定的本人、有效、pending、create_task**；不是 task 改期、确认或会话自动覆盖。
 
@@ -187,7 +185,7 @@ AMBIGUOUS唯一共享结构引用A4 `docs/design/05-time-core.md` §9.1：`detai
 
 所有失败均不建 task/task_events/outbox/notification；业务替代失败不改旧项为 superseded、不留新approval。允许已提交的幂等预约，以及owner校验后应到期项的expired持久化；不能把它们描述成“完全零写入”。实际修改及重放也均零task；只有新项被用户重新按钮确认才建task。客户端遇失败保留旧项/输入，遇成功按新ID取详情重回显，不自动confirm、不乐观隐藏失败。
 
-## 7. R1 文档批准接口（Proposed）
+## 7. 文档批准接口
 
 独立 `GET /api/v1/document-approvals/{id}` 及 `POST .../actions/confirm|reject` 的字段、冻结材料、幂等与锁序以 [design/14 §5.1–§5.4](../../design/14-r1-document-task-loop.md) 为真源。详情提供相对目标、原 Run、基线/完整目标及实际授权状态；确认检查精确预览/hash，只持久授权，不写文件/建 task。拒绝不撤销已经批准的在途效果。
 
@@ -195,7 +193,7 @@ AMBIGUOUS唯一共享结构引用A4 `docs/design/05-time-core.md` §9.1：`detai
 
 ## 8. R1 历史中的真实提醒结果（#69）
 
-本节为 [design/17 §5](../../design/17-r1-conversation-history.md#5-批准与结果) 的 Required 只读增量；不新增批准或执行入口，不改确认三件套、取消回执、修订或幂等合同。
+历史中的真实结果见 [design/17 §5](../../design/17-r1-conversation-history.md#5-批准与结果)，读取不执行批准、取消或修订。
 
 - `GET /approvals/{id}` 在保留既有详情字段的同时，增加 `result={task_id:UUID|null,successor_approval_id:UUID|null}`；公共详情 strict schema 归 `packages/contracts`，API/Web/合同消费者同批迁移，不保留重复 schema 或兼容别名。
 - consumed create_task 指向真实 `consumed_task_id`；consumed cancel_task 指向真实 `target_task_id`；superseded 指向原后继批准，其余相应值为 null。consumed 却缺真实结果为完整性错误，不能当“没有结果”成功返回。

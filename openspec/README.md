@@ -1,13 +1,17 @@
-# OpenSpec 行为契约
+# 行为契约与变更
 
-`openspec/specs/` 是可验收行为契约真源（SHALL + Scenario，对应 D1-D10/A1-A4 变红测试）；
-`docs/design/` 是设计真源（为什么/怎么设计、表字段、状态机、错误码）。spec 只写行为并引用 design 章节，不复制字段/路由表；冲突矩阵：行为/验收以 spec 为准，字段/路由以 design/api/schema 为准，why 以 ADR 为准。
+[主规范](specs/)描述可验收行为。每条 Requirement 使用 SHALL 和 2–4 个 `#### Scenario`（WHEN / THEN），场景映射到 D1–D10 变红测试或 A1–A4 验收。字段查契约、控制器与迁移，机制查[技术参考](../docs/README.md)，取舍查 [ADR](../docs/adr/README.md)。不要在规范里复制路由和字段清单。
 
-## 命名
+## 按能力定位
 
-- `openspec/specs/<capability>/spec.md`：按模块拆，与 `docs/design/02` 所有权表一致（time-core、approvals、tasks-ledger、scheduler-delivery、agent-runtime、tool-gateway、workspaces、conversations、conversations-sse、briefs-cards、notifications、identity、connector-vault），归档时按需生成，不预建空壳。
-- `openspec/changes/<动词>-<模块>`：kebab-case，如 `add-time-core-normalize`；不带 `-v1`；归档后由工具移入 `changes/archive/YYYY-MM-DD-<name>`。
+- 执行：[agent-runtime](specs/agent-runtime/spec.md)、[conversations](specs/conversations/spec.md)、[tool-gateway](specs/tool-gateway/spec.md)。
+- 提醒与安全：[v0-safety-contract](specs/v0-safety-contract/spec.md)、[tasks-ledger](specs/tasks-ledger/spec.md)、[scheduler-delivery](specs/scheduler-delivery/spec.md)。
+- 账号和运行：[identity](specs/identity/spec.md)、[local-lifecycle](specs/local-lifecycle/spec.md)、[gates](specs/gates/spec.md)。
+- 资料与订阅：[workspaces](specs/workspaces/spec.md)、[office-materials](specs/office-materials/spec.md)、[news-briefings](specs/news-briefings/spec.md)。
 
-## 流程
+## 从提案到归档
 
-issue（中文 task 模板）→ 需要行为契约则建 change → `docs/<N>-spec-<slug>` 分支开 OpenSpec-only PR（标题与提交统一英文 `docs(<area>): description (#N)`，正文 Refs #N + proposal 与 design 路径，CI 跑 `openspec validate <name> --strict`）→ 实现分支 `<type>/<N>-<slug>` 按 `tasks.md` 推进 → 收口 PR 写 `Closes #N` 并 `openspec archive <name>`（改了 design 则同步 prd 与 `docs/README.md`）。
+1. 在中文 Issue 写明范围、Spec 路径与章节。按 [config.yaml](config.yaml)，纯文档、脚手架或 CI 不改变业务合同时不建 change，注明原因。
+2. 行为变化先从 `docs/<N>-spec-<slug>` 提 OpenSpec-only PR。`changes/<动词>-<领域>/proposal.md` 首行写 `Issue: #N`，列非目标与待决边界；`tasks.md` 按可评审块安排实现、证据和归档。新增能力对应[模块所有者](../docs/design/02-modular-monolith-and-split-triggers.md)，不预建空目录。
+3. 运行 `bunx --bun --no-install openspec validate <name> --strict`。实现 PR 用 `Refs #N`；同步相关设计及[索引](../docs/README.md)，仅待决事项变化时更新[待决清单](../docs/prd/04-acceptance-open-questions.md)。
+4. 验收与证据齐备后由收口 PR 执行 `openspec archive <name>` 并写 `Closes #N`。历史增量进入 [changes/archive](changes/archive/)，不以文档整理代替归档决策。
