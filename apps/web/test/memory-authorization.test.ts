@@ -124,3 +124,66 @@ test('unified memory view groups account and legacy memories by semantic dimensi
     },
   );
 });
+
+test('memory overview and empty state stay honest when learning is disabled or unbound', async () => {
+  for (const scenario of [
+    {
+      name: 'disabled',
+      settings: { revision: 1, chat: false, office: false, binding: null },
+      expectedBadge: '自动学习未开启',
+      expectedEmptyCopy: '当前未开启自动学习',
+    },
+    {
+      name: 'unbound',
+      settings: { revision: 1, chat: true, office: true, binding: null },
+      expectedBadge: '待授权后台模型',
+      expectedEmptyCopy: '尚未授权后台学习模型',
+    },
+  ]) {
+    await withTestDom(
+      {
+        url: 'http://web.test/memories',
+        fetch: (async (input: RequestInfo | URL) => {
+          switch (new URL(String(input), window.location.href).pathname) {
+            case '/api/v1/me':
+              return envelope({
+                user: { id: ownerId, display_name: 'Tester' },
+                csrf_token: 'test',
+                confirmed_timezone: null,
+              });
+            case '/api/v1/memories':
+              return envelope({ items: [], nextCursor: null });
+            case '/api/v1/memories/account':
+              return envelope({ items: [], nextCursor: null });
+            case '/api/v1/memories/account/settings':
+              return envelope(scenario.settings);
+            case '/api/v1/office/learning':
+              return envelope({
+                configured: false,
+                connections: {
+                  documents: { state: 'disconnected', name: null },
+                  calendar: { state: 'disconnected', name: null },
+                },
+                roots: [],
+                formats: { supported: [], unsupported: [] },
+              });
+            default:
+              throw new Error(`Unexpected request (${scenario.name}): ${input}`);
+          }
+        }) as typeof fetch,
+      },
+      async ({ dom }) => {
+        const { default: MemoriesScreen } =
+          await import('../src/features/memories/view/memories-screen');
+        const { container } = await dom.mount(
+          createElement(ModelCatalogProvider, null, createElement(MemoriesScreen)),
+        );
+
+        expect(container.textContent).toContain(scenario.expectedBadge);
+        expect(container.textContent).toContain(scenario.expectedEmptyCopy);
+        expect(container.textContent).not.toContain('自动沉淀中');
+        expect(container.textContent).not.toContain('自动生成记忆');
+      },
+    );
+  }
+});

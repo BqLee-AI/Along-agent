@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from '@/shell/view/workspace-link';
 import {
   AlertTriangle,
@@ -86,6 +86,17 @@ export function TaskCollection({
     taskId: string;
     tab: ReminderDialogTab;
   } | null>(() => (initialTaskId ? { taskId: initialTaskId, tab: initialDialogTab } : null));
+  // Propagate verified states observed inside ReminderDetailDialog (e.g. after cancellation)
+  // so closing the dialog never leaves a stale "scheduled" badge in the list.
+  const [stateOverrides, setStateOverrides] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    setStateOverrides({});
+  }, [page]);
+
+  const handleTaskStateObserved = useCallback((taskId: string, state: string) => {
+    setStateOverrides((prev) => (prev[taskId] === state ? prev : { ...prev, [taskId]: state }));
+  }, []);
 
   // Sync dialog selection when URL deep-link query params change (including navigating back to /tasks).
   const prevInitialTaskIdRef = useRef<string | null>(initialTaskId);
@@ -100,7 +111,12 @@ export function TaskCollection({
 
   const activePreview =
     dialogState && page
-      ? (page.items.find((item) => item.task_id === dialogState.taskId) ?? null)
+      ? (() => {
+          const found = page.items.find((item) => item.task_id === dialogState.taskId);
+          if (!found) return null;
+          const overridden = stateOverrides[found.task_id];
+          return overridden ? { ...found, state: overridden } : found;
+        })()
       : null;
 
   return (
@@ -138,7 +154,8 @@ export function TaskCollection({
       {page && page.items.length > 0 && !index ? (
         <ul className="along-stagger space-y-2.5">
           {page.items.map((task) => {
-            const visual = reminderVisual(task.state);
+            const effectiveState = stateOverrides[task.task_id] ?? task.state;
+            const visual = reminderVisual(effectiveState);
             const Icon = visual.icon;
             return (
               <li key={task.task_id} className="min-w-0">
@@ -165,7 +182,7 @@ export function TaskCollection({
                         <span
                           className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium ${visual.pill}`}
                         >
-                          {taskStateLabel(task.state)}
+                          {taskStateLabel(effectiveState)}
                         </span>
                       </div>
 
@@ -294,6 +311,7 @@ export function TaskCollection({
           preview={activePreview}
           initialTab={dialogState?.tab ?? 'overview'}
           returnTo={returnTo}
+          onTaskStateObserved={handleTaskStateObserved}
           onClose={() => setDialogState(null)}
         />
       ) : null}

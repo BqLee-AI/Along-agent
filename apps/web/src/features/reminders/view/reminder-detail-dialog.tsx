@@ -42,12 +42,14 @@ export function ReminderDetailDialog({
   preview,
   initialTab = 'overview',
   returnTo,
+  onTaskStateObserved,
   onClose,
 }: {
   taskId: string | null;
   preview?: TaskListItem | null;
   initialTab?: ReminderDialogTab;
   returnTo: string;
+  onTaskStateObserved?: (taskId: string, state: string) => void;
   onClose: () => void;
 }) {
   const open = taskId !== null;
@@ -75,6 +77,8 @@ export function ReminderDetailDialog({
   // Monotonic epoch incremented whenever a local cancel/recover starts so any refresh
   // started earlier is aborted and cannot commit stale pre-mutation state later.
   const mutationEpochRef = useRef(0);
+  const onTaskStateObservedRef = useRef(onTaskStateObserved);
+  onTaskStateObservedRef.current = onTaskStateObserved;
 
   useEffect(() => {
     setTab(initialTab);
@@ -108,6 +112,9 @@ export function ReminderDetailDialog({
           }
           return null;
         });
+        if (detail.ok) {
+          onTaskStateObservedRef.current?.(id, detail.data.state);
+        }
       }
     } catch (cause) {
       if (!signal.aborted) throw cause;
@@ -160,6 +167,7 @@ export function ReminderDetailDialog({
           ? { ...prev, detail: { ...prev.detail, state: nextState } }
           : prev,
       );
+      onTaskStateObservedRef.current?.(taskId, nextState);
     },
     [taskId],
   );

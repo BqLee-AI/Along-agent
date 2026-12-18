@@ -27,6 +27,7 @@ import { ErrorNotice, PageHeading } from '@/shared/ui/page';
 import { ReadControls } from '@/shared/ui/read-controls';
 import {
   accountCategories,
+  type AccountMemoryDetail,
   type AccountMemoryFields,
   type AccountMemoryTopic,
 } from '../model/account-memory';
@@ -91,8 +92,43 @@ export default function MemoriesScreen() {
     null,
   );
   const [stoppedLegacyIds, setStoppedLegacyIds] = useState<string[]>([]);
+  // Reconcile verified detail snapshots back into the list so a source withdrawal discovered
+  // inside the detail dialog immediately redacts the list row too (even when paginated).
+  const [verifiedAccountSnapshots, setVerifiedAccountSnapshots] = useState<
+    Record<string, AccountMemoryTopic>
+  >({});
   const accountReadingRef = useRef(false);
   accountReadingRef.current = accountVm.state.reading;
+
+  useEffect(() => {
+    setVerifiedAccountSnapshots({});
+  }, [accountVm.state.items]);
+
+  const handleAccountDetailVerified = useCallback((detail: AccountMemoryDetail) => {
+    const latest = detail.revisions[0];
+    if (!latest) return;
+    const reconciled: AccountMemoryTopic = {
+      id: detail.id,
+      revision: detail.revision,
+      status: latest.status,
+      topic: latest.fields
+        ? { category: latest.fields.category, title: latest.fields.title }
+        : null,
+    };
+    setVerifiedAccountSnapshots((prev) => {
+      const existing = prev[detail.id];
+      if (
+        existing &&
+        existing.revision === reconciled.revision &&
+        existing.status === reconciled.status &&
+        (existing.topic?.category ?? null) === (reconciled.topic?.category ?? null) &&
+        (existing.topic?.title ?? null) === (reconciled.topic?.title ?? null)
+      ) {
+        return prev;
+      }
+      return { ...prev, [detail.id]: reconciled };
+    });
+  }, []);
   const memoryAuth = useMemoryAuthorization(() => {
     void accountVm.read(true);
   });
@@ -192,7 +228,8 @@ export default function MemoriesScreen() {
 
   const allEntries = useMemo<UnifiedMemoryEntry[]>(() => {
     const entries: UnifiedMemoryEntry[] = [];
-    for (const item of accountVm.state.items) {
+    for (const rawItem of accountVm.state.items) {
+      const item = verifiedAccountSnapshots[rawItem.id] ?? rawItem;
       const withdrawn = item.status !== 'available';
       entries.push({
         key: `account:${item.id}`,
@@ -225,7 +262,7 @@ export default function MemoriesScreen() {
       });
     }
     return entries;
-  }, [accountVm.state.items, legacy.state.items, stoppedLegacyIds]);
+  }, [accountVm.state.items, verifiedAccountSnapshots, legacy.state.items, stoppedLegacyIds]);
 
   const countsByDimension = useMemo(() => {
     const counts: Record<MemoryDimensionKey, number> = {
@@ -635,17 +672,24 @@ export default function MemoriesScreen() {
           <p className="mt-1 max-w-xs text-[11px] leading-4.5 text-muted-foreground">
             {normalizedQuery
               ? '可以换个关键词，或清空搜索查看全部记忆。'
-              : feishuScanning
+              : feishuScanning && officeLearningActive
                 ? '正在扫描你的飞书云盘与知识库，稍等片刻记忆就会自动出现在这里。'
-                : '日常对话与飞书资料中的要点会自动沉淀到这里，也可以点击右上角手动新建。'}
+                : anyLearningActive
+                  ? '已授权来源的要点会自动沉淀到这里，也可以点击右上角手动新建。'
+                  : anyLearningScopeEnabled
+                    ? '尚未授权后台学习模型，暂不会自动提炼新记忆；可在右上角设置中选择模型，或点击手动新建。'
+                    : '当前未开启自动学习，可在右上角设置中随时开启，或点击右上角手动新建。'}
           </p>
-          {!normalizedQuery && selectedDimension === 'all' && !feishuDocsConnected ? (
+          {!normalizedQuery &&
+          selectedDimension === 'all' &&
+          !feishuDocsConnected &&
+          officeLearningActive ? (
             <WorkspaceLink
               href="/connectors?app=feishu"
               className="along-control mt-3.5 inline-flex items-center gap-1.5 rounded-full border border-brand/30 bg-surface px-3.5 py-1.5 text-xs font-medium text-brand-ink shadow-2xs hover:bg-(--along-selection)/40"
             >
               <Sparkles className="size-3.5" aria-hidden="true" />
-              扫码连接飞书，自动生成记忆
+              扫码连接飞书，开始整理资料记忆
               <ChevronRight className="size-3.5" aria-hidden="true" />
             </WorkspaceLink>
           ) : null}
@@ -684,6 +728,7 @@ export default function MemoriesScreen() {
 
       <MemoryDetailDialog
         target={detailTarget}
+        onAccountDetailVerified={handleAccountDetailVerified}
         onChanged={(msg, stoppedId) => {
           if (stoppedId) {
             setStoppedLegacyIds((current) =>

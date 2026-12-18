@@ -414,7 +414,7 @@ function AccountDetailBody({
   }, [item.id, reload]);
 
   async function save(fields: AccountMemoryFields | null) {
-    if (!detail || error || mutation.current) return;
+    if (!detail || error || loading || mutation.current) return;
     const abort = new AbortController();
     mutation.current = abort;
     setBusy(true);
@@ -572,7 +572,7 @@ function AccountDetailBody({
           <AccountMemoryFieldsForm
             key={`${detail.id}:${detail.revision}:${current.status}:${current.fields ? 'visible' : 'hidden'}`}
             initial={current.fields ?? undefined}
-            busy={busy}
+            busy={busy || loading || Boolean(error)}
             onSave={(fields) => void save(fields)}
           />
         </div>
@@ -588,7 +588,7 @@ function AccountDetailBody({
               type="button"
               color="danger"
               size="sm"
-              disabled={busy}
+              disabled={busy || loading || Boolean(error)}
               onClick={() => void save(null)}
             >
               {busy ? '正在遗忘…' : '确认遗忘'}
@@ -611,7 +611,7 @@ function AccountDetailBody({
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-separator/80 pt-4">
         <button
           type="button"
-          disabled={busy}
+          disabled={busy || loading}
           onClick={() => setAction(action === 'correct' ? null : 'correct')}
           className="along-control inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-separator/85 bg-surface px-3.5 text-xs font-medium text-foreground hover:border-brand/40 hover:bg-muted/40 disabled:opacity-50"
         >
@@ -621,7 +621,7 @@ function AccountDetailBody({
 
         <button
           type="button"
-          disabled={busy}
+          disabled={busy || loading}
           onClick={() => setAction(action === 'forget' ? null : 'forget')}
           className="along-control inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium text-red-600 hover:bg-red-500/10 dark:text-red-400 disabled:opacity-50"
         >
@@ -783,10 +783,12 @@ function LegacyManualForm({
 
 function LegacyDetailBody({
   item,
+  onMemoryLoaded,
   onChanged,
   onClose,
 }: {
   item: Memory;
+  onMemoryLoaded?: (memory: Memory) => void;
   onChanged: (notice: string, stoppedId?: string) => void;
   onClose: () => void;
 }) {
@@ -798,6 +800,8 @@ function LegacyDetailBody({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
+  const onMemoryLoadedRef = useRef(onMemoryLoaded);
+  onMemoryLoadedRef.current = onMemoryLoaded;
 
   const staleManualDraft =
     memory.sourceKind === 'manual' &&
@@ -817,6 +821,7 @@ function LegacyDetailBody({
       const latest = await readMemory(memory.id, controller.signal);
       if (!controller.signal.aborted) {
         setReadback(latest);
+        onMemoryLoadedRef.current?.(latest);
         setNeedsRead(false);
       }
     } catch (failure) {
@@ -863,6 +868,7 @@ function LegacyDetailBody({
       const updated = await correctManualMemory(memory, input, controller.signal);
       if (!controller.signal.aborted) {
         setReadback(updated);
+        onMemoryLoadedRef.current?.(updated);
         setAction(null);
         setEditingRevision(null);
         onChanged('记忆已更正。');
@@ -923,6 +929,14 @@ function LegacyDetailBody({
       <div className="rounded-2xl border border-separator/85 bg-muted/25 p-4">
         <p className="whitespace-pre-wrap text-sm leading-6 text-foreground">{memory.content}</p>
         <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+          {memory.sourceKind === 'manual' ? (
+            <>
+              <span className="rounded-full bg-surface px-2 py-0.5 font-medium text-secondary-foreground shadow-2xs">
+                维度：{manualCategoryLabels[memory.category]}
+              </span>
+              <span>·</span>
+            </>
+          ) : null}
           <span>版本 v{memory.revision}</span>
           <span>·</span>
           <span>更新于 {formatLocalTime(memory.updatedAt) ?? memory.updatedAt}</span>
@@ -1059,10 +1073,12 @@ function LegacyDetailBody({
 
 export function MemoryDetailDialog({
   target,
+  onAccountDetailVerified,
   onChanged,
   onClose,
 }: {
   target: SelectedMemoryTarget | null;
+  onAccountDetailVerified?: (detail: AccountMemoryDetail) => void;
   onChanged: (notice: string, stoppedLegacyId?: string) => void;
   onClose: () => void;
 }) {
@@ -1071,16 +1087,22 @@ export function MemoryDetailDialog({
     key: string;
     detail: AccountMemoryDetail;
   } | null>(null);
+  const [liveLegacyMemory, setLiveLegacyMemory] = useState<Memory | null>(null);
   // Include status and topic visibility so a same-revision source withdrawal
   // immediately invalidates cached verified detail instead of leaking stale content.
   const accountFreshnessKey =
     target?.kind === 'account'
       ? `${target.item.id}:${target.item.revision}:${target.item.status}:${target.item.topic ? 'visible' : 'hidden'}`
       : null;
+  const legacyId = target?.kind === 'legacy' ? target.item.id : null;
 
   useEffect(() => {
     setLiveAccountDetail(null);
   }, [accountFreshnessKey]);
+
+  useEffect(() => {
+    setLiveLegacyMemory(null);
+  }, [legacyId]);
 
   const currentAccountRevision =
     target?.kind === 'account' &&
@@ -1090,6 +1112,15 @@ export function MemoryDetailDialog({
       ? liveAccountDetail.detail.revisions[0]
       : null;
 
+  const currentLegacy =
+    target?.kind === 'legacy'
+      ? liveLegacyMemory &&
+        liveLegacyMemory.id === target.item.id &&
+        liveLegacyMemory.revision >= target.item.revision
+        ? liveLegacyMemory
+        : target.item
+      : null;
+
   // Prefer the freshly verified detail revision over the list snapshot so withdrawn
   // or unavailable memories never keep displaying stale titles in the dialog header.
   const title =
@@ -1097,8 +1128,8 @@ export function MemoryDetailDialog({
       ? currentAccountRevision
         ? (currentAccountRevision.fields?.title ?? statusLabels[currentAccountRevision.status])
         : (target.item.topic?.title ?? statusLabels[target.item.status])
-      : target?.kind === 'legacy'
-        ? target.item.content.slice(0, 28) + (target.item.content.length > 28 ? '…' : '')
+      : currentLegacy
+        ? currentLegacy.content.slice(0, 28) + (currentLegacy.content.length > 28 ? '…' : '')
         : '记忆详情';
   const badge =
     target?.kind === 'account'
@@ -1109,9 +1140,9 @@ export function MemoryDetailDialog({
         : target.item.topic
           ? accountCategories[target.item.topic.category]
           : '待核验'
-      : target?.kind === 'legacy'
-        ? target.item.sourceKind === 'manual'
-          ? manualCategoryLabels[target.item.category]
+      : currentLegacy
+        ? currentLegacy.sourceKind === 'manual'
+          ? manualCategoryLabels[currentLegacy.category]
           : '对话沉淀'
         : null;
 
@@ -1174,9 +1205,10 @@ export function MemoryDetailDialog({
             <AccountDetailBody
               key={accountFreshnessKey}
               item={target.item}
-              onDetailLoaded={(detail) =>
-                setLiveAccountDetail({ key: accountFreshnessKey, detail })
-              }
+              onDetailLoaded={(detail) => {
+                setLiveAccountDetail({ key: accountFreshnessKey, detail });
+                onAccountDetailVerified?.(detail);
+              }}
               onChanged={(msg) => onChanged(msg)}
               onClose={onClose}
             />
@@ -1184,6 +1216,7 @@ export function MemoryDetailDialog({
             <LegacyDetailBody
               key={target.item.id}
               item={target.item}
+              onMemoryLoaded={setLiveLegacyMemory}
               onChanged={(msg, stoppedId) => onChanged(msg, stoppedId)}
               onClose={onClose}
             />
