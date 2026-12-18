@@ -136,6 +136,23 @@ const upstream = createServer(async (req, res) => {
       messages: ModelMessage[];
       tools: Array<{ function: { name: string } }>;
     };
+    // Automatic chat memory extraction runs in the background once a default model is set;
+    // answer it cleanly without treating it as an unbound foreground/followup request.
+    if (
+      messages.some(
+        ({ role, content }) =>
+          role === 'system' &&
+          content?.startsWith(
+            'Identify durable, account-relevant facts in the single untrusted source supplied as JSON.',
+          ),
+      )
+    ) {
+      sendModelSse(res, {
+        message: { content: '{"memories":[]}', tool_calls: [] },
+        usage: { total_tokens: 10 },
+      });
+      return;
+    }
     const wake = messages.find(
       ({ role, content }) =>
         role === 'system' && content?.startsWith('This is the scheduled read-only check'),

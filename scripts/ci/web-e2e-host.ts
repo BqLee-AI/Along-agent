@@ -482,7 +482,37 @@ async function main(): Promise<void> {
           sendJson(response, 404, { error: 'not found' });
           return;
         }
-        await readJsonBody(request);
+        const body = (await readJsonBody(request)) as {
+          messages?: Array<{ role?: string; content?: unknown }>;
+        };
+        // Automatic chat memory extraction runs in the background once a default model is set;
+        // respond with an empty extraction result without popping scripted foreground E2E turns.
+        if (
+          body.messages?.some(
+            (message) =>
+              message.role === 'system' &&
+              typeof message.content === 'string' &&
+              message.content.startsWith(
+                'Identify durable, account-relevant facts in the single untrusted source supplied as JSON.',
+              ),
+          )
+        ) {
+          response.writeHead(200, {
+            'content-type': 'text/event-stream',
+            'cache-control': 'no-cache',
+            connection: 'keep-alive',
+          });
+          writeSseChunk(response, {
+            choices: [{ index: 0, delta: { content: '{"memories":[]}' }, finish_reason: null }],
+          });
+          writeSseChunk(response, {
+            choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
+          });
+          response.write('data: [DONE]\n\n');
+          response.end();
+          return;
+        }
         modelCallCount += 1;
         const turn: ScriptedTurn = scriptedTurns.shift() ?? {
           toolCall: {
