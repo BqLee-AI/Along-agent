@@ -38,6 +38,8 @@ describe('isAccountMemoryAdvice', () => {
     expect(isAccountMemoryAdvice('你对我有哪些认识？另外请记住我不吃辣')).toBe(false);
     expect(isAccountMemoryAdvice('你对我有哪些认识 另外请记住我不吃辣')).toBe(false);
     expect(isAccountMemoryAdvice('你对我有哪些认识 另外记住我不吃辣')).toBe(false);
+    expect(isAccountMemoryAdvice('请记住我什么都吃')).toBe(false);
+    expect(isAccountMemoryAdvice('你对我有哪些认识 另外记住我什么都吃')).toBe(false);
     expect(isAccountMemoryAdvice('你对我有哪些认识 另外忘掉我的饮食偏好')).toBe(false);
     expect(isAccountMemoryAdvice('麻烦你帮我记一下我喜欢简洁的回答')).toBe(false);
     expect(isAccountMemoryAdvice('帮我把周报写到 weekly.md，你对我有哪些认识？')).toBe(false);
@@ -84,6 +86,8 @@ describe('isDirectAnswerEligible', () => {
     expect(isDirectAnswerEligible(fakeStart('你对我有哪些认识？另外请记住我不吃辣'))).toBe(false);
     expect(isDirectAnswerEligible(fakeStart('你对我有哪些认识 另外请记住我不吃辣'))).toBe(false);
     expect(isDirectAnswerEligible(fakeStart('你对我有哪些认识 另外记住我不吃辣'))).toBe(false);
+    expect(isDirectAnswerEligible(fakeStart('请记住我什么都吃'))).toBe(false);
+    expect(isDirectAnswerEligible(fakeStart('你对我有哪些认识 另外记住我什么都吃'))).toBe(false);
     expect(isDirectAnswerEligible(fakeStart('你对我有哪些认识 另外忘掉我的饮食偏好'))).toBe(false);
     expect(isDirectAnswerEligible(fakeStart('你好'), { browserDownloadBlock: true })).toBe(false);
     expect(isDirectAnswerEligible(fakeStart('你好'), { followup: true })).toBe(false);
