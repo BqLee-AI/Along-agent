@@ -100,9 +100,17 @@ export default function MemoriesScreen() {
   const accountReadingRef = useRef(false);
   accountReadingRef.current = accountVm.state.reading;
 
+  // Clear verified snapshots only after a full reset refresh succeeds (never on pagination appends).
   useEffect(() => {
-    setVerifiedAccountSnapshots({});
-  }, [accountVm.state.items]);
+    if (accountVm.state.resetting && !accountVm.state.reading && !accountVm.state.error) {
+      setVerifiedAccountSnapshots({});
+    }
+  }, [
+    accountVm.state.items,
+    accountVm.state.resetting,
+    accountVm.state.reading,
+    accountVm.state.error,
+  ]);
 
   const handleAccountDetailVerified = useCallback((detail: AccountMemoryDetail) => {
     const latest = detail.revisions[0];
@@ -324,15 +332,23 @@ export default function MemoriesScreen() {
   const detailTarget = useMemo<SelectedMemoryTarget | null>(() => {
     if (!detailKey) return null;
     if (detailKey.kind === 'account') {
-      const item = accountVm.state.items.find((entry) => entry.id === detailKey.id);
-      return item ? { kind: 'account', item } : null;
+      const rawItem = accountVm.state.items.find((entry) => entry.id === detailKey.id);
+      if (!rawItem) return null;
+      const item = verifiedAccountSnapshots[rawItem.id] ?? rawItem;
+      return { kind: 'account', item };
     }
     if (stoppedLegacyIds.includes(detailKey.id)) return null;
     const item = legacy.state.items.find(
       (entry) => entry.id === detailKey.id && entry.status !== 'stopped',
     );
     return item ? { kind: 'legacy', item } : null;
-  }, [detailKey, accountVm.state.items, legacy.state.items, stoppedLegacyIds]);
+  }, [
+    detailKey,
+    accountVm.state.items,
+    verifiedAccountSnapshots,
+    legacy.state.items,
+    stoppedLegacyIds,
+  ]);
 
   const reading = accountVm.state.reading || legacy.state.reading;
   const loaded = accountVm.state.loaded || legacy.state.loaded;
@@ -397,7 +413,10 @@ export default function MemoriesScreen() {
       ) : null}
 
       {/* Semantic Memory Overview Hero Card */}
-      <header className="along-account-hero overflow-hidden rounded-[22px] border border-border/75 p-4.5">
+      <header
+        data-testid="memories-overview-card"
+        className="along-account-hero overflow-hidden rounded-[22px] border border-border/75 p-4.5"
+      >
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
             <span
@@ -652,6 +671,7 @@ export default function MemoriesScreen() {
       ) : loaded && !accountVm.state.error && !legacy.state.error ? (
         <div
           key={`${selectedDimension}:${normalizedQuery}`}
+          data-testid="memories-empty-state"
           className="along-panel-switch flex flex-col items-center justify-center rounded-[22px] border border-dashed border-border/85 bg-muted/20 px-6 py-10 text-center"
         >
           <div
@@ -674,11 +694,15 @@ export default function MemoriesScreen() {
               ? '可以换个关键词，或清空搜索查看全部记忆。'
               : feishuScanning && officeLearningActive
                 ? '正在扫描你的飞书云盘与知识库，稍等片刻记忆就会自动出现在这里。'
-                : anyLearningActive
-                  ? '已授权来源的要点会自动沉淀到这里，也可以点击右上角手动新建。'
-                  : anyLearningScopeEnabled
-                    ? '尚未授权后台学习模型，暂不会自动提炼新记忆；可在右上角设置中选择模型，或点击手动新建。'
-                    : '当前未开启自动学习，可在右上角设置中随时开启，或点击右上角手动新建。'}
+                : learningSettings === null
+                  ? memoryAuth.readError
+                    ? '暂无法核验自动学习设置，可稍后重试或点击右上角手动新建。'
+                    : '正在读取学习设置，也可以点击右上角手动新建。'
+                  : anyLearningActive
+                    ? '已授权来源的要点会自动沉淀到这里，也可以点击右上角手动新建。'
+                    : anyLearningScopeEnabled
+                      ? '尚未授权后台学习模型，暂不会自动提炼新记忆；可在右上角设置中选择模型，或点击手动新建。'
+                      : '当前未开启自动学习，可在右上角设置中随时开启，或点击右上角手动新建。'}
           </p>
           {!normalizedQuery &&
           selectedDimension === 'all' &&

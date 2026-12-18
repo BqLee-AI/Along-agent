@@ -87,12 +87,13 @@ export function TaskCollection({
     tab: ReminderDialogTab;
   } | null>(() => (initialTaskId ? { taskId: initialTaskId, tab: initialDialogTab } : null));
   // Propagate verified states observed inside ReminderDetailDialog (e.g. after cancellation)
-  // so closing the dialog never leaves a stale "scheduled" badge in the list.
+  // so closing the dialog never leaves a stale "scheduled" badge in the list, and preserve
+  // those overrides across pagination appends (only reset if the initial server snapshot changes).
   const [stateOverrides, setStateOverrides] = useState<Record<string, string>>({});
 
   useEffect(() => {
     setStateOverrides({});
-  }, [page]);
+  }, [initial]);
 
   const handleTaskStateObserved = useCallback((taskId: string, state: string) => {
     setStateOverrides((prev) => (prev[taskId] === state ? prev : { ...prev, [taskId]: state }));

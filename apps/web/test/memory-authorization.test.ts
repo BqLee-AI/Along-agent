@@ -125,19 +125,28 @@ test('unified memory view groups account and legacy memories by semantic dimensi
   );
 });
 
-test('memory overview and empty state stay honest when learning is disabled or unbound', async () => {
+test('memory overview and empty state stay honest when learning is disabled, unbound, or unverified', async () => {
   for (const scenario of [
     {
       name: 'disabled',
-      settings: { revision: 1, chat: false, office: false, binding: null },
+      settings: { revision: 1, chat: false, office: false, binding: null } as const,
       expectedBadge: '自动学习未开启',
       expectedEmptyCopy: '当前未开启自动学习',
+      forbiddenEmpty: ['自动学习已开启', '尚未授权后台学习模型', '暂无法核验自动学习设置'],
     },
     {
       name: 'unbound',
-      settings: { revision: 1, chat: true, office: true, binding: null },
+      settings: { revision: 1, chat: true, office: true, binding: null } as const,
       expectedBadge: '待授权后台模型',
       expectedEmptyCopy: '尚未授权后台学习模型',
+      forbiddenEmpty: ['当前未开启自动学习', '暂无法核验自动学习设置'],
+    },
+    {
+      name: 'unverified',
+      settings: null,
+      expectedBadge: '学习状态暂不可核验',
+      expectedEmptyCopy: '暂无法核验自动学习设置',
+      forbiddenEmpty: ['当前未开启自动学习', '尚未授权后台学习模型'],
     },
   ]) {
     await withTestDom(
@@ -156,6 +165,16 @@ test('memory overview and empty state stay honest when learning is disabled or u
             case '/api/v1/memories/account':
               return envelope({ items: [], nextCursor: null });
             case '/api/v1/memories/account/settings':
+              if (scenario.settings === null) {
+                return new Response(
+                  JSON.stringify({
+                    code: 1,
+                    error: { code: 'INTERNAL_ERROR', message: 'unavailable' },
+                    request_id: 'req-unverified',
+                  }),
+                  { status: 500, headers: { 'content-type': 'application/json' } },
+                );
+              }
               return envelope(scenario.settings);
             case '/api/v1/office/learning':
               return envelope({
@@ -179,10 +198,21 @@ test('memory overview and empty state stay honest when learning is disabled or u
           createElement(ModelCatalogProvider, null, createElement(MemoriesScreen)),
         );
 
-        expect(container.textContent).toContain(scenario.expectedBadge);
-        expect(container.textContent).toContain(scenario.expectedEmptyCopy);
-        expect(container.textContent).not.toContain('自动沉淀中');
-        expect(container.textContent).not.toContain('自动生成记忆');
+        const overview = container.querySelector('[data-testid="memories-overview-card"]');
+        const emptyState = container.querySelector('[data-testid="memories-empty-state"]');
+        expect(overview).not.toBeNull();
+        expect(emptyState).not.toBeNull();
+
+        expect(overview!.textContent).toContain(scenario.expectedBadge);
+        expect(overview!.textContent).not.toContain('自动沉淀中');
+
+        expect(emptyState!.textContent).toContain(scenario.expectedEmptyCopy);
+        expect(emptyState!.textContent).not.toContain('自动沉淀');
+        expect(emptyState!.textContent).not.toContain('扫码连接飞书');
+        expect(emptyState!.querySelector('a[href="/connectors?app=feishu"]')).toBeNull();
+        for (const forbidden of scenario.forbiddenEmpty) {
+          expect(emptyState!.textContent).not.toContain(forbidden);
+        }
       },
     );
   }
