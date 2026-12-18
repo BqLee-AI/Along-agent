@@ -8,7 +8,11 @@ import { ApplicationError } from '../../platform/errors.js';
 import type { HarnessSessionOperations } from './session.js';
 import type { ToolInvokeReply } from './tools.js';
 import type { ToolResult } from '../tools/contracts.js';
-import { hasMemoryWriteDirective, isAccountMemoryAdvice } from './memory-tool-scope.js';
+import {
+  hasMemoryWriteDirective,
+  isAccountMemoryAdvice,
+  permitsMemoryContextTool,
+} from './memory-tool-scope.js';
 import { modelObservationView, RuntimeContext } from './runtime-context.js';
 import { captureRuntimeReply, readRuntimeModel } from './runtime-model.js';
 import { RuntimeState } from './runtime-state.js';
@@ -63,13 +67,11 @@ function recoverableFailure(state: RuntimeState, tool: string, status: string): 
   );
 }
 
-// Direct-stream auto-completion is reserved strictly for plain conversational Q&A; any
-// actionable delegation, reminder/timezone/file/download/search/memory-write request, or
-// clarification-bearing turn must go through structured finish_goal so blocked/clarification
-// states are never silently promoted to achieved.
-const actionableDelegationPattern =
-  /https?:\/\/|提醒|待办|取消|日程|时区|闹钟|倒计时|工作区|文件|文档|表格|下载|上传|创建|新建|写入|修改|改成|改为|保存|删除|删掉|记住|记下|忘掉|忘记|定期|每周|每天|定时|核对|复查|发送|转发|联网|搜索|检索|查一下|帮我查|\b(?:remind|reminder|cancel|timer|alarm|countdown|schedule|timezone|workspace|file|document|csv|download|upload|create|write|edit|save|delete|remember|forget|send|search|browse|lookup|follow[- ]?up)\b/iu;
-
+// Direct-stream auto-completion is gated positively on Run capabilities rather than a
+// fragile negative phrase blocklist: only turns whose tool surface is strictly local
+// read-only (no write, reminder, search, browser, or delegation tools), or vetted
+// read-only personal memory advice turns (where live dispatch restricts tools to
+// permitsMemoryContextTool), may auto-complete without an explicit finish_goal call.
 export function isDirectAnswerEligible(
   start: Start,
   flags: { browserDownloadBlock?: boolean; followup?: boolean } = {},
@@ -88,7 +90,8 @@ export function isDirectAnswerEligible(
   // before checking vetted read-only memory advice shortcuts (e.g. "明天记得叫我起床").
   if (findReminderDirective(text) !== -1 || hasMemoryWriteDirective(text)) return false;
   if (isAccountMemoryAdvice(text)) return true;
-  return !actionableDelegationPattern.test(text);
+  const tools = Array.isArray(start.tools) ? start.tools : [];
+  return tools.every(({ name }) => permitsMemoryContextTool(name));
 }
 
 export async function executeRuntimeLoop(
