@@ -32,17 +32,29 @@ export class FeishuError extends Error {
   }
 }
 
-export function loadConfig(): FeishuConfig | null {
-  const {
-    FEISHU_APP_ID: appId,
-    FEISHU_LEARNING_APP_SECRET: secret,
-    FEISHU_CREDENTIAL_KEY,
-  } = process.env;
+function parseKey32(raw: string | undefined): Buffer | null {
+  if (!raw) return null;
+  const key = Buffer.from(raw, 'base64');
+  if (key.length !== 32 || key.toString('base64') !== raw) return null;
+  return key;
+}
+
+/**
+ * Resolve the 32-byte AES-256-GCM key for Feishu credentials.
+ * Uses FEISHU_CREDENTIAL_KEY when explicitly set; otherwise derives a domain-separated
+ * 32-byte key from MODEL_PROVIDER_ENCRYPTION_KEY so users never need to configure a separate key.
+ */
+export function loadCredentialKey(): Buffer | null {
+  const explicit = parseKey32(process.env.FEISHU_CREDENTIAL_KEY);
+  if (explicit) return explicit;
+  const baseKey = parseKey32(process.env.MODEL_PROVIDER_ENCRYPTION_KEY);
+  if (!baseKey) return null;
+  return createHash('sha256').update('along:feishu-credential-key:v1:').update(baseKey).digest();
+}
+
+export function loadOrigin(): string | null {
   const origin = URL.parse(process.env.APP_ORIGIN ?? 'http://localhost:3000');
   if (
-    !appId ||
-    !secret ||
-    !FEISHU_CREDENTIAL_KEY ||
     !origin ||
     origin.href !== `${origin.origin}/` ||
     (origin.protocol !== 'https:' &&
@@ -51,9 +63,15 @@ export function loadConfig(): FeishuConfig | null {
       ))
   )
     return null;
-  const key = Buffer.from(FEISHU_CREDENTIAL_KEY, 'base64');
-  if (key.length !== 32 || key.toString('base64') !== FEISHU_CREDENTIAL_KEY) return null;
-  return { appId, secret, key, origin: origin.origin };
+  return origin.origin;
+}
+
+export function loadConfig(): FeishuConfig | null {
+  const { FEISHU_APP_ID: appId, FEISHU_LEARNING_APP_SECRET: secret } = process.env;
+  const origin = loadOrigin();
+  const key = loadCredentialKey();
+  if (!appId || !secret || !key || !origin) return null;
+  return { appId, secret, key, origin };
 }
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('base64url');
@@ -203,13 +221,71 @@ export interface FeishuClient {
     params?: Record<string, string>,
     data?: unknown,
     signal?: AbortSignal,
+    beforeAttempt?: () => Promise<void>,
   ): Promise<T>;
   exchange(purpose: Purpose, code: string, verifier: string): Promise<TokenGrant>;
   startDevice(purpose: Purpose): Promise<DeviceAuthorization>;
   pollDevice(purpose: Purpose, deviceCode: string): Promise<DevicePoll>;
   refresh(purpose: Purpose, token: string): Promise<TokenGrant>;
-  identity(token: string): Promise<{ open_id: string; name: string }>;
+  identity(token: string, signal?: AbortSignal): Promise<{ open_id: string; name: string }>;
   revoke(token: string): Promise<void>;
+}
+
+// Live Feishu OpenAPI enforces strict per-app QPS caps (e.g. 5 req/s on docx/v1/documents,
+// returning HTTP 400 with code 99991400 "request trigger frequency limit"). Pace real live
+// calls across concurrent readers/workers so bursts stay comfortably inside Feishu's window.
+const LIVE_FEISHU_MIN_INTERVAL_MS = 230;
+let liveFeishuQueue: Promise<void> = Promise.resolve();
+let nextLiveFeishuSlot = 0;
+
+async function waitLiveFeishuSlot(signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  let release!: () => void;
+  const prev = liveFeishuQueue;
+  liveFeishuQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let acquired = false;
+  try {
+    // Allow queued callers to abort immediately while chaining release after `prev`
+    // so downstream callers still observe strict FIFO pacing order.
+    await new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      const onAbort = () => reject(signal?.reason);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      void prev.then(() => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      });
+    });
+    acquired = true;
+    signal?.throwIfAborted();
+    const waitMs = nextLiveFeishuSlot - Date.now();
+    if (waitMs > 0) {
+      await new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, waitMs);
+        function onAbort() {
+          clearTimeout(timer);
+          reject(signal?.reason);
+        }
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    }
+    nextLiveFeishuSlot = Date.now() + LIVE_FEISHU_MIN_INTERVAL_MS;
+  } finally {
+    if (acquired) release();
+    else void prev.finally(() => release());
+  }
 }
 
 export function feishuClient(config: FeishuConfig, request: Transport = fetch): FeishuClient {
@@ -259,19 +335,55 @@ export function feishuClient(config: FeishuConfig, request: Transport = fetch): 
     params?: Record<string, string>,
     data?: unknown,
     signal?: AbortSignal,
+    beforeAttempt?: () => Promise<void>,
   ) {
     const url = new URL(`/open-apis/${path}`, open);
     if (params) url.search = new URLSearchParams(params).toString();
     const headers = new Headers({ authorization: `Bearer ${token}` });
     if (data) headers.set('content-type', 'application/json');
-    const response = await send(url, {
-      method: data ? 'POST' : 'GET',
-      headers,
-      body: data ? JSON.stringify(data) : undefined,
-      signal,
-    });
-    if (!response.ok || response.error || response.code !== 0)
-      throw new FeishuError(responseFailure(response));
+    const body = data ? JSON.stringify(data) : undefined;
+    const method = data ? 'POST' : 'GET';
+    // Real Feishu OpenAPI enforces strict per-app QPS caps (HTTP 429 / code 99991400).
+    // Retry briefly only on the live fetch transport so transient QPS bursts do not fail
+    // background proactive scans or mask valid items in Activity as unverifiable.
+    // Re-run beforeAttempt immediately before each actual HTTP attempt (after pacing and
+    // backoff) so revocation or pause during backoff aborts before any retry goes out.
+    const liveTransport = request === fetch;
+    const maxAttempts = liveTransport ? 4 : 1;
+    let response: FeishuResponse | undefined;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (liveTransport) {
+        try {
+          await waitLiveFeishuSlot(signal);
+        } catch {
+          throw new FeishuError('temporary_failure');
+        }
+      }
+      if (beforeAttempt) await beforeAttempt();
+      response = await send(url, { method, headers, body, signal });
+      const rateLimited = response.status === 429 || response.code === 99991400;
+      if (!rateLimited || attempt === maxAttempts - 1) break;
+      const delayMs = 450 * (attempt + 1);
+      await new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, delayMs);
+        function onAbort() {
+          clearTimeout(timer);
+          reject(signal?.reason);
+        }
+        signal?.addEventListener('abort', onAbort, { once: true });
+      }).catch(() => {
+        throw new FeishuError('temporary_failure');
+      });
+    }
+    if (!response || !response.ok || response.error || response.code !== 0)
+      throw new FeishuError(response ? responseFailure(response) : 'temporary_failure');
     const parsed = schema.safeParse(response.data);
     if (!parsed.success) throw new FeishuError('temporary_failure');
     return parsed.data;
@@ -378,8 +490,15 @@ export function feishuClient(config: FeishuConfig, request: Transport = fetch): 
       }),
     refresh: (purpose: Purpose, token: string) =>
       tokens(purpose, { grant_type: 'refresh_token', refresh_token: token }),
-    identity: (token: string) =>
-      api(token, 'authen/v1/user_info', z.object({ open_id: z.string().min(1), name: z.string() })),
+    identity: (token: string, signal?: AbortSignal) =>
+      api(
+        token,
+        'authen/v1/user_info',
+        z.object({ open_id: z.string().min(1), name: z.string() }),
+        undefined,
+        undefined,
+        signal,
+      ),
     async revoke(token: string) {
       const response = await oauthForm('/oauth/v1/revoke', { token });
       if (response.ok && response.body === undefined) return;

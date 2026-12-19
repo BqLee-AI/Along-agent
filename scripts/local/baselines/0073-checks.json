@@ -1,0 +1,35 @@
+{
+  "version": "0073",
+  "tables": [],
+  "columns": [
+    {
+      "table": "feishu_bot_connections",
+      "name": "secret_ciphertext",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_memory_settings",
+      "name": "auto_managed",
+      "type": "bool",
+      "required": true,
+      "default": "false"
+    },
+    {
+      "table": "proactive_service_settings",
+      "name": "auto_managed",
+      "type": "bool",
+      "required": true,
+      "default": "false"
+    },
+    {
+      "table": "office_learning_grants",
+      "name": "authorization_app_id",
+      "type": "text",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "constraints": []
+}

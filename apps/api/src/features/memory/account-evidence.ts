@@ -12,7 +12,8 @@ import {
 import type { MemoryEvidence, Settings } from './account-store.js';
 
 export type LocalOffice = Pick<OfficeLearning, 'verifyLocalEvidence' | 'eligibleLocalEvidence'>;
-export type RecallOffice = LocalOffice & Pick<OfficeLearning, 'verifyEvidence'>;
+export type RecallOffice = LocalOffice &
+  Pick<OfficeLearning, 'verifyEvidence' | 'createVerificationSession'>;
 export type EvidenceVerification = { sources: MemoryEvidence[]; unavailable: MemoryEvidence[] };
 export const localOffice: LocalOffice = {
   eligibleLocalEvidence: eligibleLocalOfficeEvidence,
@@ -67,9 +68,10 @@ export async function eligibleLocalEvidence(
 /** Cache only for one operation, keyed by the exact office grant and document version. */
 export function evidenceVerifier(
   ownerId: string,
-  office: Pick<OfficeLearning, 'verifyEvidence'>,
+  office: Pick<OfficeLearning, 'verifyEvidence' | 'createVerificationSession'>,
   beforeRequest?: () => Promise<void>,
 ) {
+  const session = office.createVerificationSession?.() ?? office;
   const cache = new Map<string, Promise<EvidenceEligibility>>();
   return async (evidence: readonly MemoryEvidence[]): Promise<EvidenceVerification> => {
     const sources: MemoryEvidence[] = [];
@@ -82,7 +84,7 @@ export function evidenceVerifier(
       const key = JSON.stringify([source.sourceId, source.version, source.permissionVersion]);
       let check = cache.get(key);
       if (!check) {
-        check = office.verifyEvidence(ownerId, source, undefined, beforeRequest);
+        check = session.verifyEvidence(ownerId, source, undefined, beforeRequest);
         cache.set(key, check);
       }
       const eligibility = await check;

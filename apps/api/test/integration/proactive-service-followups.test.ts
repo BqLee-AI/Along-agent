@@ -308,6 +308,7 @@ withDatabase('proactive service followups, replies, and matter identity', () => 
     expect(triggers.at(-1)).toEqual(['changed']);
     expect(await service.download(actor, id, revision + 3)).toContain('按新版封箱，送至滨江仓。');
     expect(await service.listBrief(actor)).toEqual([]);
+    expect(await service.listBrief(actor, { live: true })).toMatchObject([{ id, conversationId }]);
     const publication = await db.pool.query<{ brief_at: Date }>(
       "UPDATE proactive_matters SET brief_at=now()-interval '1 second' WHERE owner_id=$1 RETURNING brief_at",
       [actor.ownerId],
@@ -342,6 +343,7 @@ withDatabase('proactive service followups, replies, and matter identity', () => 
     expect(await service.listBrief(actor)).toMatchObject([{ id, conversationId, availableAt }]);
     await service.feedback(actor, conversationId, { id: randomUUID(), command: 'later' });
     expect(await service.listBrief(actor)).toEqual([]);
+    expect(await service.listBrief(actor, { live: true })).toEqual([]);
     expect(deliveries).toHaveLength(1);
     await service.feedback(actor, conversationId, {
       ...reply,

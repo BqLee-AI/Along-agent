@@ -94,6 +94,7 @@ export type ServiceSettings = {
   binding: AccountInferenceBinding;
   policy: Policy;
   enabled: boolean;
+  auto_managed: boolean;
   wechat_binding_id: string | null;
   source_stamp: string | null;
   scan_stamp: string | null;

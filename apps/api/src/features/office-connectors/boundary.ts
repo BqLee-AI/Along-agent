@@ -1,6 +1,7 @@
 import type { Pool } from 'pg';
 import { withTransaction } from '../../db/transaction.js';
 import { lockViewerAccess } from '../identity/public.js';
+import { readOwnerFeishuAppId } from './feishu/connections/bot.js';
 import { loadConfig, type Purpose } from './learning/feishu.js';
 
 type BoundaryRow = {
@@ -21,6 +22,7 @@ export async function readOfficeBoundary(pool: Pool, ownerId: string, appId = lo
               EXISTS (SELECT 1 FROM tencent_docs_connections WHERE owner_id=$1 AND space_id IS NOT NULL) AS tencent`,
       [ownerId],
     );
+    const resolvedAppId = appId ?? (await readOwnerFeishuAppId(client, ownerId)) ?? undefined;
     const { rows } = await client.query<{ purpose: Purpose; state: string; selected: boolean }>(
       `SELECT g.purpose,
               CASE WHEN g.status='connected' AND (g.app_id IS DISTINCT FROM $2 OR
@@ -29,7 +31,7 @@ export async function readOfficeBoundary(pool: Pool, ownerId: string, appId = lo
               EXISTS (SELECT 1 FROM office_learning_roots r
                 WHERE r.owner_id=g.owner_id AND r.purpose=g.purpose AND r.status<>'permission_denied') AS selected
        FROM office_learning_grants g WHERE g.owner_id=$1`,
-      [ownerId, appId],
+      [ownerId, resolvedAppId],
     );
     connections.push(
       {

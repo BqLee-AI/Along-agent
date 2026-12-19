@@ -41,6 +41,29 @@ try {
       assert.equal(request.url, '/v1/chat/completions');
       assert.equal(body.model, 'native-reminder');
       const system = body.messages.find((message) => message.role === 'system')?.content ?? '';
+      // Automatic chat memory extraction and personalized Bot opening run in the background
+      // once a default model is set; answer them cleanly without disturbing foreground turns.
+      if (
+        system.startsWith(
+          'Identify durable, account-relevant facts in the single untrusted source supplied as JSON.',
+        )
+      ) {
+        sendModelSse(response, {
+          message: { content: '{"memories":[]}', tool_calls: [] },
+          usage: { total_tokens: 10 },
+        });
+        return;
+      }
+      if (
+        system.startsWith('Write one short, plain-text introductory observation') ||
+        system.startsWith('Write one specific, plain-text question')
+      ) {
+        sendModelSse(response, {
+          message: { content: '你好，有什么我可以帮你？', tool_calls: [] },
+          usage: { total_tokens: 10 },
+        });
+        return;
+      }
       assert.ok(system.includes(providerCalls < 2 ? initialInstructions : changedInstructions));
       assert.ok(!system.includes(providerCalls < 2 ? changedInstructions : initialInstructions));
       let next;

@@ -141,11 +141,14 @@ export async function createProvider(
   });
 }
 
+export type DefaultModelChangeHook = (client: PoolClient, ownerId: string) => Promise<void>;
+
 export async function updateProvider(
   pool: Pool,
   ownerId: string,
   id: string,
   input: ProviderUpdate,
+  onDefaultModelChanged?: DefaultModelChangeHook,
 ): Promise<ProviderView> {
   return withTransaction(pool, async (client) => {
     await lockOwner(client, ownerId);
@@ -184,11 +187,17 @@ export async function updateProvider(
         'DELETE FROM model_provider_defaults WHERE owner_id = $1 AND provider_id = $2',
         [ownerId, id],
       );
+    await onDefaultModelChanged?.(client, ownerId);
     return providerView(client, await ownedProvider(client, ownerId, id));
   });
 }
 
-export async function deleteProvider(pool: Pool, ownerId: string, id: string): Promise<void> {
+export async function deleteProvider(
+  pool: Pool,
+  ownerId: string,
+  id: string,
+  onDefaultModelChanged?: DefaultModelChangeHook,
+): Promise<void> {
   await withTransaction(pool, async (client) => {
     await lockOwner(client, ownerId);
     await ownedProvider(client, ownerId, id);
@@ -204,6 +213,7 @@ export async function deleteProvider(pool: Pool, ownerId: string, id: string): P
       'UPDATE model_providers SET deleted_at = now(), default_model_id = NULL WHERE id = $1 AND owner_id = $2',
       [id, ownerId],
     );
+    await onDefaultModelChanged?.(client, ownerId);
   });
 }
 
@@ -269,6 +279,7 @@ export async function removeModel(
   ownerId: string,
   id: string,
   modelId: string,
+  onDefaultModelChanged?: DefaultModelChangeHook,
 ): Promise<ProviderView> {
   return withTransaction(pool, async (client) => {
     await lockOwner(client, ownerId);
@@ -285,6 +296,7 @@ export async function removeModel(
       'DELETE FROM model_provider_models WHERE provider_id = $1 AND model_id = $2',
       [id, modelId],
     );
+    await onDefaultModelChanged?.(client, ownerId);
     return providerView(client, row);
   });
 }
@@ -309,11 +321,13 @@ export async function setDefault(
   pool: Pool,
   ownerId: string,
   selection: ModelSelection | null,
+  onDefaultModelChanged?: DefaultModelChangeHook,
 ): Promise<void> {
   await withTransaction(pool, async (client) => {
     await lockOwner(client, ownerId);
     if (!selection) {
       await client.query('DELETE FROM model_provider_defaults WHERE owner_id = $1', [ownerId]);
+      await onDefaultModelChanged?.(client, ownerId);
       return;
     }
     const row = await ownedProvider(client, ownerId, selection.provider_id);
@@ -323,6 +337,7 @@ export async function setDefault(
       selection.model_id,
     ]);
     await saveDefaultSelection(client, row, selection.model_id);
+    await onDefaultModelChanged?.(client, ownerId);
   });
 }
 
@@ -331,6 +346,7 @@ export async function setProviderDefault(
   ownerId: string,
   id: string,
   modelId: string | null,
+  onDefaultModelChanged?: DefaultModelChangeHook,
 ): Promise<ProviderView> {
   return withTransaction(pool, async (client) => {
     await lockOwner(client, ownerId);
@@ -349,6 +365,7 @@ export async function setProviderDefault(
       modelId,
     ]);
     row.default_model_id = modelId;
+    await onDefaultModelChanged?.(client, ownerId);
     return providerView(client, row);
   });
 }

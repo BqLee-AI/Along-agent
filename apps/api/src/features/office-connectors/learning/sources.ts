@@ -231,10 +231,10 @@ export function sources(
     params?: Record<string, string>,
     data?: unknown,
   ) {
-    // Revocation between pages must stop further reads, even while an upstream
-    // request that began before the revocation is still completing.
+    // Revocation between pages or rate-limit retries must stop further reads immediately,
+    // even while an upstream request that began before the revocation is still completing.
     if (check) await check();
-    return client.api(token, path, schema, params, data, signal);
+    return client.api(token, path, schema, params, data, signal, check);
   }
   const calendarInstances = <T>(
     token: string,
@@ -254,7 +254,11 @@ export function sources(
       token,
       'drive/v1/files',
       pageable.extend({
-        files: z.array(driveFile).max(Number(size)).optional(),
+        // Feishu Drive can return up to 200 entries even when a smaller page_size is requested.
+        files: z
+          .array(driveFile)
+          .max(Math.max(Number(size), 200))
+          .optional(),
       }),
       {
         folder_token: folder,

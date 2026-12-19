@@ -4,7 +4,11 @@ import { withTransaction } from '../../src/db/transaction.js';
 import { createApp } from '../../src/http/app.js';
 import { httpTestDeps } from '../helpers/http-app.js';
 import { conversationMemorySources } from '../../src/features/conversations/public.js';
-import { createProactiveService } from '../../src/features/proactive-service/public.js';
+import {
+  createProactiveService,
+  readProactiveBoundary,
+  syncDefaultProactiveService,
+} from '../../src/features/proactive-service/public.js';
 import { authorization } from '../../src/features/proactive-service/store.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
 import {
@@ -14,9 +18,11 @@ import {
   freezeAccountMemoryForRun,
   hasAccountMemoryForRun,
   readAccountMemoryForRun,
+  readMemoryBoundary,
   readSharedMemory,
   readSharedMemoryOverview,
   runAccountMemoryLearning,
+  syncDefaultAccountMemoryGrant,
   verifySharedMemory,
 } from '../../src/features/memory/public.js';
 import {
@@ -24,6 +30,7 @@ import {
   createProvider,
   lockOwner,
   measureSdkContext,
+  setDefault,
   updateProvider,
   type ModelTransportFactory,
 } from '../../src/features/model-providers/public.js';
@@ -641,5 +648,91 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
     await runAccountMemoryLearning(db.pool, { office, factory });
     expect((await readSharedMemory(db.pool, query, office)).entries).toEqual([]);
     expect(dispatches).toBe(1);
+  });
+
+  test('setting a global default model auto-authorizes memory recall, chat learning, and proactive service without manual consent while preserving explicit opt-out', async () => {
+    const { memory, ownerId, botId, conversationId, model } = await fixture();
+
+    // Without a default model and without explicit settings, boundaries stay off.
+    expect(await readMemoryBoundary(db.pool, ownerId)).toEqual({
+      binding: null,
+      learningEnabled: false,
+      chat: false,
+      office: false,
+    });
+    expect(await readProactiveBoundary(db.pool, ownerId)).toEqual({
+      enabled: false,
+      binding: null,
+      channel: null,
+    });
+
+    // Configure global default model & sync -> auto-authorized immediately without manual consent.
+    await setDefault(db.pool, ownerId, model);
+    await syncDefaultAccountMemoryGrant(db.pool, ownerId);
+    await syncDefaultProactiveService(db.pool, ownerId);
+    const memBoundary = await readMemoryBoundary(db.pool, ownerId);
+    expect(memBoundary.learningEnabled).toBe(true);
+    expect(memBoundary.chat).toBe(true);
+    expect(memBoundary.office).toBe(true);
+    expect(memBoundary.binding).toMatchObject(model);
+
+    const proBoundary = await readProactiveBoundary(db.pool, ownerId);
+    expect(proBoundary.enabled).toBe(true);
+    expect(proBoundary.channel).toBe('along');
+    expect(proBoundary.binding).toMatchObject(model);
+
+    // Shared memory recall works automatically with the default model binding.
+    await memory.account.create(ownerId, randomUUID(), preference);
+    const recalled = await readSharedMemory(db.pool, {
+      ownerId,
+      botId,
+      binding: memBoundary.binding,
+      query: '客户演示',
+    });
+    expect(recalled.entries).toHaveLength(1);
+    expect(recalled.entries[0]).toMatchObject(preference);
+
+    // Chat learning lazily materializes default settings and enqueues learning jobs.
+    const messageId = randomUUID();
+    await withTransaction(db.pool, async (client) => {
+      await client.query(
+        "INSERT INTO messages(id,owner_id,conversation_id,role,content) VALUES($1,$2,$3,'user',$4)",
+        [messageId, ownerId, conversationId, sourceChat],
+      );
+      await enqueueLearningMessage(client, { ownerId, conversationId, messageId });
+    });
+    const { rows: jobs } = await db.pool.query(
+      "SELECT 1 FROM account_memory_learning_jobs WHERE owner_id=$1 AND source->>'messageId'=$2",
+      [ownerId, messageId],
+    );
+    expect(jobs).toHaveLength(1);
+
+    // Syncing after rotating provider version keeps both memory and proactive bindings live.
+    await syncDefaultProactiveService(db.pool, ownerId);
+    await updateProvider(db.pool, ownerId, model.provider_id, {
+      base_url: 'https://provider-v2.example.test/v1',
+    });
+    await syncDefaultAccountMemoryGrant(db.pool, ownerId);
+    await syncDefaultProactiveService(db.pool, ownerId);
+    const rotatedMem = await readMemoryBoundary(db.pool, ownerId);
+    const rotatedPro = await readProactiveBoundary(db.pool, ownerId);
+    expect(rotatedMem.binding?.version_id).not.toBe(memBoundary.binding?.version_id);
+    expect(rotatedPro.binding?.version_id).toBe(rotatedMem.binding?.version_id);
+
+    // Explicit user opt-out is still respected and not overwritten by default sync.
+    const currentSettings = await memory.account.settings(ownerId);
+    await memory.account.saveSettings(ownerId, {
+      expectedRevision: currentSettings.revision,
+      chat: false,
+      office: false,
+      model: null,
+    });
+    await syncDefaultAccountMemoryGrant(db.pool, ownerId);
+    expect(await readMemoryBoundary(db.pool, ownerId)).toEqual({
+      binding: null,
+      learningEnabled: false,
+      chat: false,
+      office: false,
+    });
   });
 });

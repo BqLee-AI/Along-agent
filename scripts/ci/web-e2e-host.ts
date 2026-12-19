@@ -482,7 +482,48 @@ async function main(): Promise<void> {
           sendJson(response, 404, { error: 'not found' });
           return;
         }
-        await readJsonBody(request);
+        const body = (await readJsonBody(request)) as {
+          messages?: Array<{ role?: string; content?: unknown }>;
+        };
+        // Automatic chat memory extraction and Bot opening run in the background once a default
+        // model is set; respond cleanly without popping scripted foreground E2E turns.
+        const backgroundReply = body.messages?.some(
+          (message) =>
+            message.role === 'system' &&
+            typeof message.content === 'string' &&
+            message.content.startsWith(
+              'Identify durable, account-relevant facts in the single untrusted source supplied as JSON.',
+            ),
+        )
+          ? '{"memories":[]}'
+          : body.messages?.some(
+                (message) =>
+                  message.role === 'system' &&
+                  typeof message.content === 'string' &&
+                  (message.content.startsWith(
+                    'Write one short, plain-text introductory observation',
+                  ) ||
+                    message.content.startsWith('Write one specific, plain-text question')),
+              )
+            ? '你好，有什么我可以帮你？'
+            : null;
+        if (backgroundReply !== null) {
+          response.writeHead(200, {
+            'content-type': 'text/event-stream',
+            'cache-control': 'no-cache',
+            connection: 'keep-alive',
+          });
+          writeSseChunk(response, {
+            choices: [{ index: 0, delta: { content: backgroundReply }, finish_reason: null }],
+          });
+          writeSseChunk(response, {
+            choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
+          });
+          response.write('data: [DONE]\n\n');
+          response.end();
+          return;
+        }
         modelCallCount += 1;
         const turn: ScriptedTurn = scriptedTurns.shift() ?? {
           toolCall: {

@@ -122,7 +122,7 @@ import {
       else process.env[key] = previous;
     }
   });
-  test('accounts for real usage independently of chat and keeps unknown usage reserved', async () => {
+  test('accounts for real usage independently of chat without imposing a fixed daily cap', async () => {
     const input = await setup();
     expect(await requestAccountInference(db.pool, input, inference())).toBe(
       'Preference: concise answers.',
@@ -136,28 +136,13 @@ import {
     expect(rows[1].actual_tokens).toBeNull();
     expect(rows[1].charged_tokens).toBeGreaterThan(17);
     await db.pool.query(
-      'UPDATE account_inference_calls SET charged_tokens=120000 WHERE owner_id=$1',
-      [input.ownerId],
-    );
-    await expect(requestAccountInference(db.pool, input, inference())).rejects.toMatchObject({
-      errorCode: 'BUDGET_EXCEEDED',
-    });
-  });
-  test('simultaneous last-budget requests share one reservation', async () => {
-    const input = await setup();
-    await db.pool.query(
       `INSERT INTO account_inference_calls (id,owner_id,provider_version_id,purpose,charged_tokens)
-       SELECT gen_random_uuid(),$1,$2,'memory',0 FROM generate_series(1,63)`,
+       SELECT gen_random_uuid(),$1,$2,'memory',200000 FROM generate_series(1,70)`,
       [input.ownerId, input.binding.version_id],
     );
-    const calls = await Promise.allSettled([
-      requestAccountInference(db.pool, input, inference()),
-      requestAccountInference(db.pool, input, inference()),
-    ]);
-    expect(calls.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
-    expect(calls.find((result) => result.status === 'rejected')).toMatchObject({
-      reason: { errorCode: 'BUDGET_EXCEEDED' },
-    });
+    expect(await requestAccountInference(db.pool, input, inference())).toBe(
+      'Preference: concise answers.',
+    );
   });
   test('revocation between reservation and dispatch sends no bytes and releases the token charge', async () => {
     const input = await setup();

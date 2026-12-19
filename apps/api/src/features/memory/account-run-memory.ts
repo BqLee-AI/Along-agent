@@ -6,7 +6,6 @@ import { localOffice, type LocalOffice } from './account-evidence.js';
 import {
   assertCurrentMemoryRows,
   memoryCandidates,
-  selectionLimit,
   verifyCurrentMemoryRows,
   type SharedMemoryScope,
 } from './account-recall.js';
@@ -20,19 +19,40 @@ type FrozenMemory = {
   refs: AccountMemoryRef[];
 };
 
+const runSelectionLimit = 8;
+
+// Only pull recent general memories as fallback when the user is actually referencing
+// themselves, their context, or stored memories; unrelated knowledge questions should
+// not drag in irrelevant personal notes or trigger extra remote source verification.
+const PERSONAL_CONTEXT_HINT =
+  /(?:共享记忆|长期记忆|记忆|你对我|对我|关于我|认识|了解我|我的|我是|我在|我有|我之前|我最近|偏好|习惯|背景|职责|资料|项目|安排|计划|\b(?:my|me|about me|remember|memory|profile|background)\b)/i;
+
 export async function freezeAccountMemoryForRun(
   client: PoolClient,
   input: RunAddress & SharedMemoryScope & { query: string },
   office: LocalOffice = localOffice,
 ) {
   if (!input.binding) return;
-  const { rows, bindingEpoch } = await memoryCandidates(client, input, input.query, office);
-  if (!bindingEpoch || !rows.length) return;
+  const matched = await memoryCandidates(client, input, input.query, office);
+  if (!matched.bindingEpoch) return;
+  const combined = [...matched.rows];
+  if (combined.length < runSelectionLimit && PERSONAL_CONTEXT_HINT.test(input.query)) {
+    const recent = await memoryCandidates(client, input, undefined, office);
+    const seen = new Set(combined.map((row) => row.id));
+    for (const row of recent.rows) {
+      if (combined.length >= runSelectionLimit) break;
+      if (!seen.has(row.id)) {
+        seen.add(row.id);
+        combined.push(row);
+      }
+    }
+  }
+  if (!combined.length) return;
   const frozen: FrozenMemory = {
     botId: input.botId,
     binding: destinationOf(input.binding),
-    bindingEpoch,
-    refs: rows.slice(0, selectionLimit).map(({ id, revision }) => ({ id, revision })),
+    bindingEpoch: matched.bindingEpoch,
+    refs: combined.slice(0, runSelectionLimit).map(({ id, revision }) => ({ id, revision })),
   };
   await client.query(
     `INSERT INTO account_memory_run_context(run_id,owner_id,refs) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`,

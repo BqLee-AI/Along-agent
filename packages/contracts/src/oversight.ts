@@ -67,17 +67,6 @@ export const ActivityEntrySchema = z.object({
 export type ActivityEntry = z.infer<typeof ActivityEntrySchema>;
 export type ActivityStatus = ActivityEntry['status'];
 
-const usage = z.object({
-  timezone: z.literal('UTC'),
-  calls: z.number().int().nonnegative(),
-  callsComplete: z.boolean(),
-  callLimit: z.number().int().positive(),
-  tokenLimit: z.number().int().positive(),
-  estimatedTokens: z.number().nonnegative().nullable(),
-  measurement: z.enum(['complete', 'partial', 'unknown']),
-});
-export type BackgroundUsage = z.infer<typeof usage>;
-
 export const OversightSchema = z.object({
   pause: BackgroundPauseStateSchema,
   timeline: z.object({ entries: z.array(ActivityEntrySchema), unavailable: z.array(z.string()) }),
@@ -86,7 +75,6 @@ export const OversightSchema = z.object({
       z.object({ id: z.string(), label: z.string(), state: z.string(), href: z.string() }),
     ),
     unavailable: z.array(z.string()),
-    usage: usage.nullable(),
   }),
 });
 export type Oversight = z.infer<typeof OversightSchema>;

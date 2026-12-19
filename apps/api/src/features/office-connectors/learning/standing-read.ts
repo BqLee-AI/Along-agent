@@ -201,12 +201,23 @@ export function standingReads(
 
   return {
     async listStandingSources(client, ownerId) {
-      return (await rows(client, ownerId)).map(({ kind, id, label, url }) => ({
-        kind,
-        id,
-        label,
-        ...(url ? { url } : {}),
-      }));
+      // When both the auto-mounted top-level My Space root and a nested folder are synced,
+      // deduplicate identical documents by sourceId so pickers show one entry per file.
+      const seenDocuments = new Set<string>();
+      const options: SourceOption[] = [];
+      for (const row of await rows(client, ownerId)) {
+        if (row.kind === 'document') {
+          if (seenDocuments.has(row.sourceId)) continue;
+          seenDocuments.add(row.sourceId);
+        }
+        options.push({
+          kind: row.kind,
+          id: row.id,
+          label: row.label,
+          ...(row.url ? { url: row.url } : {}),
+        });
+      }
+      return options;
     },
     async freezeStandingSource(client, ownerId, choice) {
       if (!(await lockLocalGrants(client, ownerId))) throw forbidden();

@@ -125,9 +125,12 @@ export async function listAccountMemory(
     return { rows, page, eligible };
   });
   const verify = evidenceVerifier(ownerId, office);
-  const checks = await Promise.all(
-    page.map((row) => verify(row.evidence.filter((source) => eligible.has(source)))),
-  );
+  // Verify sequentially (reusing the operation-scoped directory cache) instead of bursting
+  // 12 concurrent Feishu OpenAPI calls at once, which triggers upstream HTTP 429 rate limits.
+  const checks: Awaited<ReturnType<typeof verify>>[] = [];
+  for (const row of page) {
+    checks.push(await verify(row.evidence.filter((source) => eligible.has(source))));
+  }
   const items = await withTransaction(pool, async (client) => {
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
     const current = await currentRows(client, ownerId, page);

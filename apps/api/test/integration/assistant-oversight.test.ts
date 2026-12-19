@@ -279,37 +279,4 @@ const origin = process.env.APP_ORIGIN ?? 'http://localhost:3000';
     }
     expect(await pending).toMatchObject({ status: 401, data: null });
   });
-
-  test('reports the known background subtotal and incomplete older metering without attributing other owners or prior days', async () => {
-    const owner = await seedAdmittedSession(db.pool);
-    const other = await seedAdmittedSession(db.pool);
-    await db.pool.query(
-      `INSERT INTO account_inference_calls(id,owner_id,provider_version_id,purpose,started_at,charged_tokens,actual_tokens)
-       VALUES (gen_random_uuid(),$1,$3,'memory',now(),17,17),
-              (gen_random_uuid(),$1,$3,'service',now(),200,NULL),
-              (gen_random_uuid(),$1,$3,'opening',now(),7,7),
-              (gen_random_uuid(),$1,$3,'memory',now()-interval '36 hours',4,4),
-              (gen_random_uuid(),$2,$3,'service',now(),42,42)`,
-      [owner.userId, other.userId, randomUUID()],
-    );
-    await db.pool.query('UPDATE account_inference_calls SET dispatched=NULL WHERE owner_id=$1', [
-      owner.userId,
-    ]);
-    expect(await request(owner)).toMatchObject({
-      status: 200,
-      data: {
-        boundaries: {
-          usage: {
-            timezone: 'UTC',
-            calls: 1,
-            callsComplete: false,
-            callLimit: 64,
-            tokenLimit: 120_000,
-            estimatedTokens: 17,
-            measurement: 'partial',
-          },
-        },
-      },
-    });
-  });
 });

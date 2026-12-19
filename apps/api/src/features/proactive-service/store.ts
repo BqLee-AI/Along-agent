@@ -8,10 +8,11 @@ import { isActiveOwner, readUserPreferences, lockViewerAccess } from '../identit
 import {
   assertSharedMemory,
   readAccountMemoryBinding,
+  resolveDefaultBinding,
   verifySharedMemory,
 } from '../memory/public.js';
 import { lockOwner, type AccountInferenceBinding } from '../model-providers/public.js';
-import type { OfficeLearning } from '../office-connectors/public.js';
+import { readConnectedOfficePurposes, type OfficeLearning } from '../office-connectors/public.js';
 import { lockActiveWechatBinding, readActiveWechatBindingId } from '../news-briefings/public.js';
 import { utcSecondIso, type TimeContext } from '../time/public.js';
 import {
@@ -31,6 +32,7 @@ export type ServiceOffice = Pick<
   | 'verifyEvidenceReadOnly'
   | 'verifyLocalEvidence'
   | 'eligibleLocalEvidence'
+  | 'createVerificationSession'
 >;
 export type ServiceActor = { ownerId: string; sessionId: string };
 export type ReadBinding = typeof readAccountMemoryBinding;
@@ -54,6 +56,133 @@ export const currentSettingsSql = `SELECT *,clock_timestamp() AS clock FROM proa
 
 export async function requireViewer(client: PoolClient, actor: ServiceActor) {
   if (!(await lockViewerAccess(client, actor.ownerId, actor.sessionId))) throw forbidden();
+}
+
+const defaultEnabledPolicy = (options?: {
+  enableDocument?: boolean;
+  enableCalendar?: boolean;
+}): Policy => ({
+  enabled: true,
+  document: Boolean(options?.enableDocument),
+  calendar: Boolean(options?.enableCalendar),
+  memory: true,
+  draft: true,
+  channel: 'along',
+  ordinary: 'evening',
+});
+
+/**
+ * Reconciles an owner's auto-managed proactive service grant inside an already owner-locked
+ * transaction (`lockOwner(client, ownerId)` held by caller). Automatic enablement requires
+ * an active global default model that also matches the effective memory authorization; an
+ * explicitly configured memory destination alone never authorizes or retains an inherited
+ * proactive grant when the global default is absent. Explicit proactive settings
+ * (`auto_managed = false`) are always preserved.
+ */
+export async function syncDefaultProactiveServiceInTx(
+  client: PoolClient,
+  ownerId: string,
+  readBinding: ReadBinding = readAccountMemoryBinding,
+  options?: { enableDocument?: boolean; enableCalendar?: boolean },
+): Promise<void> {
+  const active = await client.query(`SELECT 1 FROM users WHERE id=$1 AND status='active'`, [
+    ownerId,
+  ]);
+  if (active.rowCount !== 1) return;
+  const globalDefault = (await resolveDefaultBinding(client, ownerId))?.binding ?? null;
+  const memoryBinding = await readBinding(client, ownerId);
+  const binding = globalDefault && sameBinding(globalDefault, memoryBinding) ? globalDefault : null;
+  const {
+    rows: [previous],
+  } = await client.query<ServiceSettings>(`${currentSettingsSql} FOR UPDATE`, [ownerId]);
+  // Never overwrite explicit user-configured policy, destination, or source opt-outs.
+  if (previous && !previous.auto_managed) return;
+  if (!binding) {
+    if (!previous || !previous.enabled) return;
+    await client.query(
+      `UPDATE proactive_service_settings
+       SET enabled=false,
+           binding=NULL,
+           policy=$2,
+           revision=revision+1,
+           changed_at=clock_timestamp(),
+           consent_id=gen_random_uuid(),
+           source_stamp=NULL,
+           scan_stamp=NULL,
+           scan_offset=0,
+           scan_opportunity_at=NULL,
+           calendar_at=NULL,
+           last_failure_at=NULL,
+           lease_token=NULL,
+           lease_until=NULL
+       WHERE owner_id=$1 AND auto_managed=true`,
+      [ownerId, { ...previous.policy, enabled: false }],
+    );
+    return;
+  }
+  // Reconcile against already-connected Feishu sources so setup order (Feishu-first vs
+  // default-model-first) produces identical auto-managed proactive source coverage.
+  const connectedPurposes = await readConnectedOfficePurposes(client, ownerId);
+  const enableDocument = Boolean(options?.enableDocument) || connectedPurposes.has('documents');
+  const enableCalendar = Boolean(options?.enableCalendar) || connectedPurposes.has('calendar');
+  if (!previous) {
+    await client.query(
+      `INSERT INTO proactive_service_settings(owner_id,enabled,policy,binding,wechat_binding_id,auto_managed)
+       VALUES($1,true,$2,$3,NULL,true) ON CONFLICT(owner_id) DO NOTHING`,
+      [ownerId, defaultEnabledPolicy({ enableDocument, enableCalendar }), binding],
+    );
+    return;
+  }
+  const nextPolicy: Policy = {
+    ...previous.policy,
+    enabled: true,
+    document: previous.policy.document || enableDocument,
+    calendar: previous.policy.calendar || enableCalendar,
+  };
+  const policyChanged =
+    !previous.enabled ||
+    nextPolicy.document !== previous.policy.document ||
+    nextPolicy.calendar !== previous.policy.calendar;
+  if (sameBinding(previous.binding, binding) && !policyChanged) return;
+  await client.query(
+    `UPDATE proactive_service_settings
+     SET enabled=true,
+         binding=$2,
+         policy=$3,
+         revision=revision+1,
+         changed_at=clock_timestamp(),
+         probe_at=clock_timestamp(),
+         consent_id=gen_random_uuid(),
+         source_stamp=NULL,
+         scan_stamp=NULL,
+         scan_offset=0,
+         scan_opportunity_at=NULL,
+         calendar_at=NULL,
+         last_failure_at=NULL,
+         lease_token=NULL,
+         lease_until=NULL
+     WHERE owner_id=$1 AND auto_managed=true`,
+    [ownerId, binding, nextPolicy],
+  );
+}
+
+/**
+ * Automatically enables/refreshes proactive service on the owner's active default model
+ * whenever a global default model is configured or rotated, while strictly preserving
+ * explicit user choices/source opt-outs (`auto_managed = false`), and disabling inherited
+ * proactive service when the global default is cleared.
+ */
+export async function syncDefaultProactiveService(
+  pool: Pool,
+  ownerId: string,
+  readBinding: ReadBinding = readAccountMemoryBinding,
+  options?: { enableDocument?: boolean; enableCalendar?: boolean },
+): Promise<void> {
+  await withTransaction(pool, async (client) => {
+    if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) return;
+    await lockOwner(client, ownerId);
+    await syncDefaultProactiveServiceInTx(client, ownerId, readBinding, options);
+  });
 }
 
 export async function settingsView(
@@ -99,9 +228,10 @@ export async function settingsView(
       const {
         rows: [saved],
       } = await client.query<ServiceSettings>(
-        `INSERT INTO proactive_service_settings(owner_id,enabled,policy,binding,wechat_binding_id)
-         VALUES($1,$2,$3,$4,$5) ON CONFLICT(owner_id) DO UPDATE SET
+        `INSERT INTO proactive_service_settings(owner_id,enabled,policy,binding,wechat_binding_id,auto_managed)
+         VALUES($1,$2,$3,$4,$5,false) ON CONFLICT(owner_id) DO UPDATE SET
            enabled=excluded.enabled,policy=excluded.policy,binding=excluded.binding,wechat_binding_id=excluded.wechat_binding_id,
+           auto_managed=false,
            revision=proactive_service_settings.revision+1,changed_at=clock_timestamp(),probe_at=clock_timestamp(),
            consent_id=CASE WHEN $6 THEN gen_random_uuid() ELSE proactive_service_settings.consent_id END,
            source_stamp=CASE WHEN $6 THEN NULL ELSE proactive_service_settings.source_stamp END,
@@ -121,6 +251,12 @@ export async function settingsView(
         status: !next.enabled ? 'off' : saved?.source_stamp ? 'ready' : 'waiting',
       };
     }
+    const globalDefault = previous?.auto_managed
+      ? ((await resolveDefaultBinding(client, actor.ownerId))?.binding ?? null)
+      : null;
+    const bindingValid =
+      sameBinding(current, previous?.binding ?? null) &&
+      (!previous?.auto_managed || sameBinding(globalDefault, previous.binding));
     return {
       policy: previous?.policy ?? defaultPolicy,
       destination: previous?.binding ?? null,
@@ -128,7 +264,7 @@ export async function settingsView(
       wechatAvailable: wechat !== null,
       status: !previous?.enabled
         ? 'off'
-        : !sameBinding(current, previous.binding)
+        : !bindingValid
           ? 'reapprove'
           : previous.last_failure_at
             ? 'retrying'
@@ -166,11 +302,34 @@ export function authorization(
   return {
     memoryOffice: office,
     async live(ownerId: string, snapshot: Snapshot, guard?: () => Promise<void>) {
-      for (const ref of snapshot.refs) {
-        await guard?.();
-        const eligible = await office.verifyEvidence(ownerId, ref, undefined, guard);
-        if (eligible === 'unavailable') throw notReady('资料暂时无法核验。');
-        if (eligible === 'ineligible') throw forbidden('当前资料权限或版本已变更。');
+      if (guard) {
+        for (const ref of snapshot.refs) {
+          await guard();
+          const eligible = await office.verifyEvidence(ownerId, ref, undefined, guard);
+          if (eligible === 'unavailable') throw notReady('资料暂时无法核验。');
+          if (eligible === 'ineligible') throw forbidden('当前资料权限或版本已变更。');
+        }
+      } else if (snapshot.refs.length) {
+        // Read-only oversight/matter views verify unique snapshot refs with bounded
+        // concurrency (2) so they stay inside Feishu's per-app QPS window.
+        const concurrency = Math.min(2, snapshot.refs.length);
+        let cursor = 0;
+        let firstError: unknown;
+        const worker = async () => {
+          while (firstError === undefined && cursor < snapshot.refs.length) {
+            const ref = snapshot.refs[cursor++]!;
+            try {
+              const eligible = await office.verifyEvidence(ownerId, ref);
+              if (eligible === 'unavailable') throw notReady('资料暂时无法核验。');
+              if (eligible === 'ineligible') throw forbidden('当前资料权限或版本已变更。');
+            } catch (error) {
+              if (firstError === undefined) firstError = error;
+              return;
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: concurrency }, worker));
+        if (firstError !== undefined) throw firstError;
       }
       if (snapshot.memory)
         await verifySharedMemory(
@@ -202,11 +361,15 @@ export function authorization(
       const {
         rows: [row],
       } = await client.query<ServiceSettings>(`${currentSettingsSql} FOR SHARE`, [ownerId]);
+      const globalDefault = row?.auto_managed
+        ? ((await resolveDefaultBinding(client, ownerId))?.binding ?? null)
+        : null;
       if (
         !row?.enabled ||
         row.consent_id !== consentId ||
         !sameBinding(binding, snapshot.binding) ||
         !sameBinding(row.binding, snapshot.binding) ||
+        (row.auto_managed && !sameBinding(globalDefault, snapshot.binding)) ||
         (expected && (row.revision !== expected.revision || row.lease_token !== expected.token)) ||
         snapshot.refs.some((ref) => !row.policy[ref.kind]) ||
         (snapshot.memory && !row.policy.memory)
@@ -252,6 +415,35 @@ function localDayAt(now: Date, timezone: string, time: TimeContext | undefined) 
   if (!time?.available) return null;
   const local = utcToLocal(utc, timezone, time.ruleset);
   return local.kind === 'ok' ? local.wall_time.slice(0, 10) : null;
+}
+
+/**
+ * Resolve the UTC start of the owner's current account-local calendar day (00:00:00 in
+ * the confirmed timezone via `@along/time-core`, falling back to UTC midnight when no
+ * timezone is configured or ruleset is unavailable) so live Overview briefs apply a true
+ * current-day boundary without surfacing stale historical open/waiting matters.
+ */
+export async function localDayStart(
+  client: PoolClient,
+  ownerId: string,
+  time?: TimeContext,
+): Promise<Date> {
+  const {
+    rows: [clockRow],
+  } = await client.query<{ now: Date }>('SELECT clock_timestamp() AS now');
+  const now = clockRow?.now ?? new Date();
+  const zone = (await readUserPreferences(client, ownerId)).timezone_id;
+  if (zone) {
+    const day = localDayAt(now, zone, time);
+    if (day) {
+      if (zone === 'UTC') return new Date(`${day}T00:00:00Z`);
+      if (time?.available) {
+        const parsed = normalize(`${day}T00:00:00`, zone, 'first', time.ruleset);
+        if (parsed.kind === 'ok') return new Date(parsed.fire_at_utc);
+      }
+    }
+  }
+  return new Date(`${utcSecondIso(now).slice(0, 10)}T00:00:00Z`);
 }
 
 export async function nextBrief(

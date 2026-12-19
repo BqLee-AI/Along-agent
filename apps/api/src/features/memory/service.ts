@@ -32,6 +32,7 @@ import {
   changeSharedMemory,
   createSharedMemory,
   readSettings,
+  resolveDefaultBinding,
   saveSettings,
   settingsView,
 } from './account-store.js';
@@ -74,7 +75,11 @@ function createAccountMemoryManagement(pool: Pool): AccountMemoryManagement {
     settings: (ownerId: string) =>
       withTransaction(pool, async (client) => {
         if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
-        return settingsView(await readSettings(client, ownerId));
+        const current = await readSettings(client, ownerId);
+        if (current) return settingsView(current);
+        const fallback = await resolveDefaultBinding(client, ownerId);
+        if (!fallback) return settingsView(null);
+        return { revision: 0, chat: true, office: true, binding: fallback.binding };
       }),
     saveSettings: (ownerId, input) => saveSettings(pool, ownerId, input),
     list: (ownerId: string, cursor: string | null) => listAccountMemory(pool, ownerId, cursor),

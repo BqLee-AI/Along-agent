@@ -173,7 +173,6 @@ test('OversightScreen displays paired extension boundary linked to /connectors?a
         },
       ],
       unavailable: ['浏览器扩展配对'],
-      usage: null,
     },
   };
 

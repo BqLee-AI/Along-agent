@@ -3,6 +3,18 @@ import { Elysia } from 'elysia';
 import { createOfficeLearning } from '../../src/features/office-connectors/public.js';
 import { createOfficeLearningController } from '../../src/features/office-connectors/learning/controller.js';
 import type { DeviceStart } from '../../src/features/office-connectors/learning/device-auth.js';
+import {
+  runAccountMemoryLearning,
+  syncDefaultAccountMemoryGrant,
+} from '../../src/features/memory/public.js';
+import { listAccountMemory } from '../../src/features/memory/account-inspection.js';
+import {
+  addModel,
+  createProvider,
+  measureSdkContext,
+  setDefault,
+  updateProvider,
+} from '../../src/features/model-providers/public.js';
 import { createAccess } from '../../src/http/access.js';
 import { createErrorHandler } from '../../src/http/errors.js';
 import { createIntegrationDatabase, databaseUrl, seedAdmittedSession } from './setup.js';
@@ -186,6 +198,7 @@ run(
       expect(data).toEqual({
         attemptId: expect.stringMatching(/^[0-9a-f-]{36}$/u),
         verificationUrl: verifyUrl,
+        qrDataUrl: expect.stringMatching(/^data:image\/png;base64,/u),
         userCode: 'TEST-CODE',
         expiresAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T.*Z$/u),
         remainingMs: expect.any(Number),
@@ -232,10 +245,15 @@ run(
       await advance();
       expect(await check()).toEqual({ status: 'connected' });
       expect(await check()).toEqual({ status: 'expired' });
-      expect((await restarted.status(viewer)).connections.documents).toEqual({
+      const connectedStatus = await restarted.status(viewer);
+      expect(connectedStatus.connections.documents).toEqual({
         state: 'connected',
         name: '当前账号',
       });
+      // Connecting documents auto-discovers accessible Wiki spaces immediately without manual range picking.
+      expect(connectedStatus.roots).toEqual([
+        expect.objectContaining({ kind: 'wiki', title: '团队知识库', status: 'pending' }),
+      ]);
       await db.pool.query(
         `UPDATE office_learning_grants SET access_expires_at=clock_timestamp()
        WHERE owner_id=$1 AND purpose='documents'`,
@@ -336,19 +354,19 @@ run(
       state.poll = 'granted';
       state.openId = 'ou_other';
       expect(await complete(await start('calendar'))).toEqual({ status: 'wrong_identity' });
-      expect((await service.status(viewer)).roots).toEqual([]);
+      expect((await service.status(viewer)).roots.filter((r) => r.kind === 'calendar')).toEqual([]);
       state.openId = 'ou_fixture';
       expect(await complete(await start('calendar'))).toEqual({ status: 'connected' });
-      expect((await service.status(viewer)).roots).toMatchObject([
-        { kind: 'calendar', status: 'pending' },
-      ]);
+      expect((await service.status(viewer)).roots).toEqual(
+        expect.arrayContaining([expect.objectContaining({ kind: 'calendar', status: 'pending' })]),
+      );
       await service.runDue();
       const [event] = await service.listEvidence(owner.userId, 'calendar');
       expect(event?.title).toBe('评审安排');
       expect(await complete(await start('calendar'))).toEqual({ status: 'connected' });
-      expect((await service.status(viewer)).roots).toMatchObject([
-        { kind: 'calendar', status: 'pending' },
-      ]);
+      expect((await service.status(viewer)).roots).toEqual(
+        expect.arrayContaining([expect.objectContaining({ kind: 'calendar', status: 'pending' })]),
+      );
       expect(await service.listEvidence(owner.userId, 'calendar')).toEqual([]);
 
       const inFlight = await start('calendar');
@@ -376,8 +394,162 @@ run(
       const status = await service.status(viewer);
       expect(status.connections.documents.state).toBe('connected');
       expect(status.connections.calendar.state).toBe('disconnected');
-      expect(status.roots).toEqual([]);
+      expect(status.roots.filter((r) => r.kind === 'calendar')).toEqual([]);
     } finally {
+      await db.close();
+    }
+  },
+);
+
+run(
+  'QR scan with a configured default model auto-discovers Feishu docs and generates memories with zero manual range picking',
+  async () => {
+    const db = await createIntegrationDatabase();
+    const priorAppId = process.env.FEISHU_APP_ID;
+    const priorSecret = process.env.FEISHU_LEARNING_APP_SECRET;
+    const priorKey = process.env.FEISHU_CREDENTIAL_KEY;
+    process.env.FEISHU_APP_ID = config.appId;
+    process.env.FEISHU_LEARNING_APP_SECRET = config.secret;
+    process.env.FEISHU_CREDENTIAL_KEY = config.key.toString('base64');
+    try {
+      const owner = await seedAdmittedSession(db.pool);
+      const viewer = { ownerId: owner.userId, sessionId: owner.sessionId };
+      const provider = await createProvider(db.pool, owner.userId, 'Default LLM');
+      await updateProvider(db.pool, owner.userId, provider.id, {
+        base_url: 'https://model.example.test/v1',
+      });
+      await addModel(db.pool, owner.userId, provider.id, 'default-chat');
+      await setDefault(db.pool, owner.userId, {
+        provider_id: provider.id,
+        model_id: 'default-chat',
+      });
+
+      const baseProvider = deviceProvider();
+      baseProvider.state.poll = 'granted';
+      async function upstream(target: string, init?: RequestInit): Promise<Response> {
+        const url = new URL(target);
+        if (url.pathname === '/open-apis/drive/v1/files') {
+          return Response.json({
+            code: 0,
+            data: {
+              has_more: false,
+              files: [
+                {
+                  token: 'drive_doc_1',
+                  type: 'docx',
+                  name: 'Q4 路线图',
+                  url: 'https://test.feishu.cn/docx/drive_doc_1',
+                  modified_time: '1790000000',
+                },
+              ],
+            },
+          });
+        }
+        if (url.pathname === '/open-apis/wiki/v2/spaces/test_space/nodes') {
+          return Response.json({ code: 0, data: { has_more: false, items: [] } });
+        }
+        if (url.pathname === '/open-apis/docx/v1/documents/drive_doc_1') {
+          return Response.json({
+            code: 0,
+            data: {
+              document: { document_id: 'drive_doc_1', revision_id: 1, title: 'Q4 路线图' },
+            },
+          });
+        }
+        if (url.pathname === '/open-apis/docx/v1/documents/drive_doc_1/blocks') {
+          return Response.json({
+            code: 0,
+            data: {
+              has_more: false,
+              items: [
+                {
+                  block_id: 'p1',
+                  text: {
+                    elements: [
+                      { text_run: { content: '当前账号负责推进 Q4 飞书记忆自动同步上线。' } },
+                    ],
+                  },
+                },
+              ],
+            },
+          });
+        }
+        return baseProvider.upstream(target, init);
+      }
+
+      const service = createOfficeLearning(db.pool, config, upstream, async (ownerId) => {
+        await syncDefaultAccountMemoryGrant(db.pool, ownerId, { wakeOffice: true });
+      });
+
+      const start = await service.startDevice(viewer, 'documents');
+      expect(start.qrDataUrl).toStartWith('data:image/png;base64,');
+      await db.pool.query(
+        "UPDATE office_learning_device_attempts SET next_poll_at=clock_timestamp()-interval '1 second' WHERE attempt_id=$1",
+        [start.attemptId],
+      );
+      expect(await service.checkDevice(viewer, start.attemptId)).toEqual({ status: 'connected' });
+
+      const connectedStatus = await service.status(viewer);
+      expect(connectedStatus.roots.map((root) => root.title)).toEqual(
+        expect.arrayContaining(['我的云盘', '团队知识库']),
+      );
+
+      // Zero manual range picking: scanning + memory learning run immediately on the auto-discovered roots.
+      await service.runDue(10);
+      const learned = await runAccountMemoryLearning(db.pool, {
+        office: service,
+        factory: async () => ({
+          measure: measureSdkContext,
+          model: async function* (_request, _tools, _signal, authorize) {
+            await authorize?.(() => {});
+            yield {
+              type: 'complete',
+              reply: {
+                message: {
+                  tool_calls: [],
+                  content: JSON.stringify({
+                    memories: [
+                      {
+                        key: 'q4-feishu-memory-sync',
+                        category: 'project',
+                        title: 'Q4 飞书记忆自动同步',
+                        summary: '负责推进 Q4 飞书记忆自动同步上线。',
+                        scope: 'Q4 路线图',
+                        citations: [
+                          {
+                            paragraphId: 'p1',
+                            quote: '当前账号负责推进 Q4 飞书记忆自动同步上线。',
+                          },
+                        ],
+                      },
+                    ],
+                  }),
+                },
+                usage: { total_tokens: 70 },
+              },
+            };
+          },
+        }),
+      });
+      expect(learned).toBeGreaterThan(0);
+
+      const { items } = await listAccountMemory(db.pool, owner.userId, null, service);
+      expect(items).toEqual([
+        expect.objectContaining({
+          status: 'available',
+          topic: expect.objectContaining({
+            category: 'project',
+            title: 'Q4 飞书记忆自动同步',
+          }),
+        }),
+      ]);
+    } finally {
+      if (priorAppId === undefined) delete process.env.FEISHU_APP_ID;
+      else process.env.FEISHU_APP_ID = priorAppId;
+      if (priorSecret === undefined) delete process.env.FEISHU_LEARNING_APP_SECRET;
+      else process.env.FEISHU_LEARNING_APP_SECRET = priorSecret;
+      if (priorKey === undefined) delete process.env.FEISHU_CREDENTIAL_KEY;
+      else process.env.FEISHU_CREDENTIAL_KEY = priorKey;
       await db.close();
     }
   },

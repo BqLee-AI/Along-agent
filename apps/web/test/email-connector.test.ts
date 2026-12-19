@@ -631,7 +631,6 @@ describe('personal email connector web experience', () => {
         },
       ],
       unavailable: [],
-      usage: null,
     };
     const page = installWindow();
     page.document.body.innerHTML = renderToStaticMarkup(
