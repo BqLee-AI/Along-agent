@@ -94,7 +94,7 @@ export function AccountMemoryFieldsForm({
         </div>
       </fieldset>
       <Button type="submit" disabled={blocked}>
-        {busy ? '正在保存…' : '保存共享记忆'}
+        {busy ? '正在保存…' : '保存记忆'}
       </Button>
     </form>
   );

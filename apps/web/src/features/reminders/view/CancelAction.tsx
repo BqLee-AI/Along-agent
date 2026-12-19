@@ -7,18 +7,31 @@ import type { ApiResult } from '@/shared/http/result';
 import type { Me } from '@/shared/session/identity';
 import { cancellationAllowed, taskStateLabel } from '../model/data';
 import { ResourceError } from './resource-ui';
-import { useCancelReminder } from '../viewmodel/use-cancel-reminder';
+import { useCancelReminder, type CancelSyncVersion } from '../viewmodel/use-cancel-reminder';
 
 export default function CancelAction({
   taskId,
   state: initialState,
   meResult,
+  syncVersion,
+  onStateChange,
+  onMutationBusyChange,
 }: {
   taskId: string;
   state: string;
   meResult: ApiResult<Me>;
+  syncVersion?: CancelSyncVersion;
+  onStateChange?: (state: string, scheduleReceipt?: string | null) => void;
+  onMutationBusyChange?: (busy: boolean) => void;
 }) {
-  const controller = useCancelReminder(taskId, initialState, meResult);
+  const controller = useCancelReminder(
+    taskId,
+    initialState,
+    meResult,
+    syncVersion,
+    onStateChange,
+    onMutationBusyChange,
+  );
   const [confirming, setConfirming] = useState(false);
   const returnTo = `/tasks/${encodeURIComponent(taskId)}`;
   return (

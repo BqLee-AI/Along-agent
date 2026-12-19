@@ -1,6 +1,15 @@
 'use client';
 
-import { History } from 'lucide-react';
+import {
+  AlertTriangle,
+  Bell,
+  CheckCircle2,
+  Clock3,
+  History,
+  RefreshCw,
+  XCircle,
+  type LucideIcon,
+} from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { EmptyState } from '@/shared/ui/page';
 import type { TaskEventItem } from '../model/types';
@@ -10,14 +19,38 @@ import { PageControls, ResourceError } from './resource-ui';
 import { useReminderPages } from '../viewmodel/use-reminder-pages';
 
 const eventIdentity = (event: TaskEventItem) => event.event_id;
+
+const EVENT_META: Record<
+  string,
+  { label: string; icon: LucideIcon; tone: 'ok' | 'warn' | 'danger' | 'muted' }
+> = {
+  created: { label: '提醒已创建', icon: Bell, tone: 'ok' },
+  scheduled: { label: '已登记调度', icon: CheckCircle2, tone: 'ok' },
+  fired: { label: '已记录触发', icon: Clock3, tone: 'ok' },
+  missed: { label: '已错过', icon: AlertTriangle, tone: 'danger' },
+  cancel_requested: { label: '已请求取消', icon: AlertTriangle, tone: 'warn' },
+  cancelled: { label: '已撤销', icon: XCircle, tone: 'muted' },
+  reconciliation_run: { label: '对账记录', icon: RefreshCw, tone: 'muted' },
+};
+
+function nodeClass(tone: 'ok' | 'warn' | 'danger' | 'muted') {
+  if (tone === 'ok') return 'border-brand/35 bg-(--along-selection) text-brand-ink';
+  if (tone === 'warn')
+    return 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300';
+  if (tone === 'danger') return 'border-red-500/40 bg-red-500/12 text-red-600 dark:text-red-400';
+  return 'border-separator bg-muted text-muted-foreground';
+}
+
 export function TaskEvents({
   taskId,
   initial,
   returnTo,
+  embedded = false,
 }: {
   taskId: string;
   initial: PageSnapshot<TaskEventItem>;
   returnTo: string;
+  embedded?: boolean;
 }) {
   const { page, error, busy, load } = useReminderPages(
     taskEventsRequest(taskId),
@@ -27,21 +60,30 @@ export function TaskEvents({
   );
   return (
     <section
-      className="min-w-0 space-y-6 border-t border-separator pt-6"
+      className={
+        embedded ? 'min-w-0 space-y-4' : 'min-w-0 space-y-5 border-t border-separator pt-6'
+      }
       aria-labelledby="events-heading"
       aria-busy={busy}
     >
-      <div className="space-y-2">
-        <h2 id="events-heading" className="flex items-center gap-2 text-base font-semibold">
-          <History className="size-5" aria-hidden="true" />
-          此提醒的事件账
+      {!embedded && (
+        <div className="space-y-1.5">
+          <h2 id="events-heading" className="flex items-center gap-2 text-base font-semibold">
+            <History className="size-4.5 text-brand-ink" aria-hidden="true" />
+            提醒事件记录
+          </h2>
+          <p className="max-w-3xl text-xs leading-5 text-muted-foreground">
+            按服务端只追加记录展示，不代表用户已收到或看过通知。
+          </p>
+        </div>
+      )}
+      {embedded && (
+        <h2 id="events-heading" className="sr-only">
+          提醒事件记录
         </h2>
-        <p className="max-w-3xl text-sm leading-[22px] text-muted-foreground">
-          只读展示此任务已记录的事件，按服务端记录顺序读取；不代表用户已收到或看过通知，也不是全站完整审计。
-        </p>
-      </div>
+      )}
       {page?.items.length === 0 ? (
-        <EmptyState title="此提醒尚无事件记录" description="只表示本次成功读取没有记录。" />
+        <EmptyState title="此提醒尚无事件记录" description="本次读取暂未查到事件。" />
       ) : null}
       {!page && !error ? (
         <Button variant="glass" color="default" disabled={busy} onClick={() => void load()}>
@@ -49,42 +91,62 @@ export function TaskEvents({
         </Button>
       ) : null}
       {page && page.items.length > 0 ? (
-        <ol className="min-w-0">
-          {page.items.map((event) => (
-            <li
-              key={event.event_id}
-              className="relative min-w-0 space-y-3 border-l border-separator pb-7 pl-5 last:pb-0 [overflow-wrap:anywhere]"
-            >
-              <span
-                className="absolute top-1 -left-1 size-2 rounded-full bg-primary"
-                aria-hidden="true"
-              />
-              <div className="space-y-1 text-sm leading-[22px]">
-                <p className="text-muted-foreground">记录时间（UTC）</p>
-                <time className="tabular-nums" dateTime={event.recorded_at_utc}>
-                  {event.recorded_at_utc}
-                </time>
-              </div>
-              <div className="min-w-0 space-y-3">
-                <h3 className="font-semibold">{event.type}</h3>
-                <dl className="space-y-2 text-sm">
-                  <dt className="text-muted-foreground">证据引用</dt>
-                  <dd className="whitespace-pre-wrap leading-6">
+        <ol className="along-stagger relative min-w-0 before:pointer-events-none before:absolute before:bottom-4 before:start-[13px] before:top-4 before:w-px before:bg-separator">
+          {page.items.map((event) => {
+            const meta = EVENT_META[event.type] ?? {
+              label: event.type,
+              icon: History,
+              tone: 'muted' as const,
+            };
+            const Icon = meta.icon;
+            return (
+              <li
+                key={event.event_id}
+                className="relative flex min-w-0 gap-3 pb-3.5 last:pb-0 [overflow-wrap:anywhere]"
+              >
+                <span
+                  className={`relative z-10 mt-1 grid size-7 shrink-0 place-items-center rounded-full border shadow-2xs ${nodeClass(meta.tone)}`}
+                  aria-hidden="true"
+                >
+                  <Icon className="size-3.5" strokeWidth={2} />
+                </span>
+                <div className="min-w-0 flex-1 rounded-2xl border border-separator/85 bg-surface px-4 py-3 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-xs font-semibold text-foreground">{meta.label}</h3>
+                      <span className="rounded-md bg-muted/75 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                        {event.type}
+                      </span>
+                    </div>
+                    <time
+                      className="text-[11px] tabular-nums text-muted-foreground"
+                      dateTime={event.recorded_at_utc}
+                    >
+                      {event.recorded_at_utc}
+                    </time>
+                  </div>
+                  <p className="mt-1.5 whitespace-pre-wrap text-xs leading-5 text-secondary-foreground">
                     {event.evidence_ref || '服务端记录（无外部凭据）'}
-                  </dd>
-                </dl>
-                <details className="along-disclosure text-sm text-muted-foreground">
-                  <summary className="cursor-pointer py-2">事件技术信息</summary>
-                  <dl className="space-y-2 font-mono">
-                    <dt>event_id</dt>
-                    <dd className="select-text">{event.event_id}</dd>
-                    <dt>状态版本</dt>
-                    <dd>{event.state_version}</dd>
-                  </dl>
-                </details>
-              </div>
-            </li>
-          ))}
+                  </p>
+                  <details className="along-disclosure mt-2 text-xs text-muted-foreground">
+                    <summary className="cursor-pointer py-1">
+                      技术信息 · v{event.state_version}
+                    </summary>
+                    <dl className="mt-1.5 space-y-1 font-mono text-[11px]">
+                      <div>
+                        <dt className="inline text-muted-foreground">event_id: </dt>
+                        <dd className="inline select-text">{event.event_id}</dd>
+                      </div>
+                      <div>
+                        <dt className="inline text-muted-foreground">state_version: </dt>
+                        <dd className="inline">{event.state_version}</dd>
+                      </div>
+                    </dl>
+                  </details>
+                </div>
+              </li>
+            );
+          })}
         </ol>
       ) : null}
       {error ? (
@@ -100,7 +162,7 @@ export function TaskEvents({
           nextCursor={page.next_cursor}
           busy={busy}
           load={load}
-          noun="此任务事件"
+          noun="事件"
         />
       ) : null}
     </section>

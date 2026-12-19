@@ -34,9 +34,9 @@ export async function ReminderDetailScreen({ id, query }: { id: string; query: P
           color="default"
           role="link"
           nativeButton={false}
-          render={<Link href={`/activity?${new URLSearchParams({ task_id: id })}`} />}
+          render={<Link href={`/tasks?${new URLSearchParams({ task_id: id, tab: 'events' })}`} />}
         >
-          在活动中定位
+          在提醒弹窗查看事件
         </Button>
       </nav>
       {detail.ok ? (

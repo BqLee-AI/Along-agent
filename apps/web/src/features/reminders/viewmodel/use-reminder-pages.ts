@@ -14,6 +14,15 @@ export function useReminderPages<T>(
   const [resource, setResource] = useState(initial);
   const [busy, setBusy] = useState(false);
   const request = useRef<AbortController | null>(null);
+  const initialRef = useRef(initial);
+  useEffect(() => {
+    if (initialRef.current === initial) return;
+    initialRef.current = initial;
+    request.current?.abort();
+    request.current = null;
+    setBusy(false);
+    setResource(initial);
+  }, [initial]);
   useEffect(
     () => () => {
       request.current?.abort();

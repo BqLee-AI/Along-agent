@@ -41,7 +41,7 @@ describe('Web Playwright critical user journeys', () => {
       expect(new URL(page.url()).searchParams.get('returnTo')).toBe('/tasks');
 
       await signInViaLoginForm(page, harness.info, '/tasks');
-      await page.getByRole('heading', { name: '任务', exact: true }).waitFor();
+      await page.getByRole('heading', { name: '提醒', exact: true }).waitFor();
 
       const cookies = await context.cookies();
       const sessionCookie = cookies.find((cookie) => cookie.name === 'better-auth.session_token');
@@ -91,7 +91,7 @@ describe('Web Playwright critical user journeys', () => {
 
         // Re-login restores read-only access with sign-in as the sole mutating API request.
         await signInViaLoginForm(page, harness.info, '/tasks');
-        await page.getByRole('heading', { name: '任务', exact: true }).waitFor();
+        await page.getByRole('heading', { name: '提醒', exact: true }).waitFor();
         expect(recoveryMutations).toEqual(['POST /api/v1/auth/sign-in']);
         expect(await harness.control.modelCallCount()).toBe(0);
       } finally {
@@ -246,29 +246,30 @@ describe('Web Playwright critical user journeys', () => {
       // Verify the task and its exact frozen wall time appear in /tasks list first.
       await page.goto(`${harness.info.webUrl}/tasks`);
       const workspaceBody = page.getByTestId('workspace-body');
-      const taskListLink = workspaceBody
-        .locator(`a[href="/tasks/${taskId}"], a[href^="/tasks/${taskId}?"]`)
+      const taskCard = workspaceBody
+        .locator('article')
+        .filter({ hasText: `#${taskId.slice(0, 8)}` })
         .first();
-      await taskListLink.waitFor({ state: 'visible' });
-      expect(await taskListLink.textContent()).toContain(frozenWallTime);
+      await taskCard.waitFor({ state: 'visible' });
+      expect(await taskCard.textContent()).toContain(frozenWallTime);
 
-      // Navigate to the task detail page, inspect exact frozen wall time and origin, and cancel explicitly.
-      await taskListLink.click();
-      await page.waitForURL((url) => url.pathname === `/tasks/${taskId}`);
-      await workspaceBody
-        .getByRole('heading', { name: '冻结提醒时间' })
+      // Open the independent reminder detail panel, inspect frozen wall time and origin, and cancel explicitly.
+      await taskCard.getByRole('button', { name: frozenWallTime }).click();
+      const detailDialog = page.getByTestId('reminder-detail-dialog');
+      await detailDialog.waitFor({ state: 'visible' });
+      await detailDialog
+        .getByRole('heading', { name: frozenWallTime, exact: true })
         .waitFor({ state: 'visible' });
-      await workspaceBody.getByText(frozenWallTime, { exact: true }).waitFor({ state: 'visible' });
-      await workspaceBody
-        .getByText('Asia/Shanghai · 创建时冻结的本地时间，不在 Web 换算')
+      await detailDialog.getByText('Asia/Shanghai · 冻结提醒').waitFor({ state: 'visible' });
+      await detailDialog
+        .getByText('本人委托直接创建', { exact: true })
         .waitFor({ state: 'visible' });
-      await workspaceBody.getByText('本人委托直接创建 · 来源调用').waitFor({ state: 'visible' });
 
-      await workspaceBody.getByRole('button', { name: '取消这条提醒', exact: true }).click();
-      await workspaceBody.getByRole('button', { name: '确认取消此提醒', exact: true }).click();
+      await detailDialog.getByRole('button', { name: '取消这条提醒', exact: true }).click();
+      await detailDialog.getByRole('button', { name: '确认取消此提醒', exact: true }).click();
 
       // Verify UI reports an accepted cancellation receipt (never fabricating cancelled if pending).
-      await workspaceBody
+      await detailDialog
         .getByText(/取消请求已接受|已取得取消完成回执/)
         .waitFor({ state: 'visible' });
 
@@ -594,7 +595,7 @@ describe('Web Playwright critical user journeys', () => {
         await page.waitForURL((url) => url.pathname === '/tasks');
         await page
           .getByTestId('assistant-workspace')
-          .getByRole('heading', { name: '任务' })
+          .getByRole('heading', { name: '提醒' })
           .waitFor();
 
         await workspaceNav.getByRole('link', { name: '记忆' }).click();

@@ -8,46 +8,37 @@ import { TaskSummary } from './task-content';
 import { TaskEvents } from './task-events';
 import { TaskRecovery } from './task-recovery';
 
-export async function ReminderActivityScreen({ query }: { query: PageQuery }) {
+export async function ReminderActivityScreen({
+  query,
+  embedded = false,
+}: {
+  query: PageQuery;
+  embedded?: boolean;
+}) {
   const { selectedId, returnTo, initial, detail, events } = await loadReminderActivity(query);
   return (
-    <div className="min-w-0 space-y-6">
-      <PageHeading
-        eyebrow="事项 / 活动"
-        title="提醒活动"
-        description="定位一条提醒，核对已记录的事件。这里不是全站时间线或完整审计。"
-      />
-      <nav aria-label="活动导航" className="flex flex-wrap gap-2 border-b border-separator pb-4">
-        <Button
-          variant="clear"
-          color="default"
-          role="link"
-          nativeButton={false}
-          render={<Link href="/tasks" />}
-        >
-          提醒任务
-        </Button>
-        <Button
-          variant="clear"
-          color="default"
-          role="link"
-          nativeButton={false}
-          render={<Link href="/activity" prefetch={false} />}
-        >
-          行迹与边界
-        </Button>
-        {selectedId ? (
+    <div className="min-w-0 space-y-5">
+      {!embedded && (
+        <PageHeading
+          eyebrow="事项 / 提醒事件"
+          title="提醒事件"
+          description="定位一条提醒，核对已记录的事件。"
+        />
+      )}
+      {selectedId ? (
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <Button
             variant="clear"
             color="default"
+            size="sm"
             role="link"
             nativeButton={false}
-            render={<Link href="/activity?view=reminders" prefetch={false} />}
+            render={<Link href="/tasks?tab=events" prefetch={false} />}
           >
             清除任务选择
           </Button>
-        ) : null}
-      </nav>
+        </div>
+      ) : null}
       <section
         id="task-events"
         className="min-w-0 scroll-mt-6 space-y-5"
