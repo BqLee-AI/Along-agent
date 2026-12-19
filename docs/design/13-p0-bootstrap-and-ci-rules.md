@@ -33,7 +33,7 @@ D1 使用 [dependency-cruiser 配置](../../.dependency-cruiser.cjs)动态识别
 
 公共门禁包含[文档链接检查](../../scripts/check-docs-links.mjs)，纯文档改动也执行。在根目录运行 `bun scripts/check-docs-links.mjs` 可按来源文件和行号定位失效目标。检查现役文档里的相对文件和目录，不核验外站和标题锚点。历史归档与变更草案不作为扫描源。
 
-[范围选择](../../scripts/ci/select-scope.mjs)计算 PR 累计差异或 push 前后差异。新增、删除和重命名涉及的路径取并集。输入未知、基线无效或空差异时完整验证。文档白名单只省略重型作业，运行时读取的回滚 SQL 不享受文档豁免。
+[范围选择](../../scripts/ci/select-scope.mjs)计算 PR 累计差异或 push 前后差异。新增、删除和重命名涉及的路径取并集。输入未知、基线无效或空差异时完整验证。文档白名单仅豁免 Markdown 文档，目录内的非 Markdown 脚本或 SQL 不享受文档豁免。
 
 - `checks` 先运行[公共门禁](../../scripts/ci/checks.mjs)，再按 Web、API、packages、tooling 分域。选择后三者之一时，先在无 `dist` 条件下运行 `verify -- --skip typecheck`，前后都检查产物不存在。同 job、run 和 attempt 的有效凭据只能抵扣等价检查，不能抵扣类型检查和应用构建。
 - `database` 用隔离 PG16 运行选定集，完整范围包含源码态调度与 MCP。`history` 从真实迁移前缀建立封存模板，按 SQL 内容与历史变体隔离，每个用例克隆独立可写库。
