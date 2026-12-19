@@ -8,6 +8,7 @@ import {
   Brain,
   ChevronRight,
   ClipboardList,
+  Cpu,
   FileText,
   FolderOpen,
   Globe,
@@ -17,6 +18,7 @@ import {
   Save,
   Shield,
   SlidersHorizontal,
+  Sparkles,
   type LucideIcon,
 } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
@@ -131,10 +133,40 @@ const toolGroups = [
 }));
 const knownToolIds = new Set(toolGroups.flatMap(({ options }) => options.map(({ id }) => id)));
 
-const sectionIconClass = 'size-4 shrink-0 text-brand-ink';
-const fieldTitle = 'type-label-md';
-const fieldDescription = 'type-body-sm text-muted-foreground [overflow-wrap:anywhere]';
-const groupTitle = 'type-title-md border-t border-separator pt-4';
+const fieldTitle = 'text-xs font-semibold tracking-wide text-foreground/90';
+const fieldDescription = 'text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]';
+const sectionCardClass =
+  'scroll-mt-3 space-y-4 rounded-2xl border border-separator/75 bg-surface/65 p-4.5 shadow-2xs';
+
+function SectionHeader({
+  icon: Icon,
+  title,
+  description,
+  badge,
+}: {
+  icon: LucideIcon;
+  title: string;
+  description: string;
+  badge?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-start justify-between gap-2 pb-1">
+      <div className="flex min-w-0 items-center gap-2.5">
+        <span
+          className="grid size-7.5 shrink-0 place-items-center rounded-xl bg-(--along-selection) text-brand-ink"
+          aria-hidden="true"
+        >
+          <Icon className="size-4" strokeWidth={1.8} />
+        </span>
+        <div className="min-w-0">
+          <h3 className="text-sm font-semibold tracking-tight text-foreground">{title}</h3>
+          <p className="text-xs leading-4.5 text-muted-foreground">{description}</p>
+        </div>
+      </div>
+      {badge}
+    </div>
+  );
+}
 
 function PermissionSection({
   title,
@@ -142,19 +174,33 @@ function PermissionSection({
   count,
   children,
   countLabel = '已授权',
+  nested = false,
 }: {
   title: string;
   Icon: LucideIcon;
   count: number;
   children: ReactNode;
   countLabel?: string;
+  nested?: boolean;
 }) {
   return (
-    <details className="along-disclosure rounded-control border border-separator bg-(--surface) [&[open]>summary>svg:last-child]:rotate-90">
-      <summary className="along-control flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-control px-3 text-sm font-medium hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-        <Icon className={sectionIconClass} aria-hidden="true" />
-        <span className="flex-1">{title}</span>
-        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+    <details
+      className={`along-disclosure overflow-hidden rounded-xl border transition-colors [&[open]>summary>svg:last-child]:rotate-90 ${
+        nested
+          ? 'border-separator/60 bg-surface/60'
+          : 'border-separator/80 bg-background/70 shadow-2xs'
+      }`}
+    >
+      <summary className="along-control flex min-h-11 cursor-pointer list-none items-center gap-2.5 px-3.5 text-[13.5px] font-medium text-foreground hover:bg-muted/65 focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+        <Icon className="size-4 shrink-0 text-brand-ink" strokeWidth={1.75} aria-hidden="true" />
+        <span className="flex-1 truncate">{title}</span>
+        <span
+          className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums ${
+            count > 0
+              ? 'bg-(--along-selection) text-brand-ink'
+              : 'bg-muted/80 text-muted-foreground'
+          }`}
+        >
           {countLabel} {count}
         </span>
         <ChevronRight
@@ -162,7 +208,7 @@ function PermissionSection({
           aria-hidden="true"
         />
       </summary>
-      <div className="space-y-2 border-t border-separator p-2">{children}</div>
+      <div className="space-y-2 border-t border-separator/65 p-2.5">{children}</div>
     </details>
   );
 }
@@ -199,29 +245,38 @@ function ScopeChoices({
       {options.map(({ id, label, code, description }) => {
         const inputId = `${groupId}-${id}`;
         const descriptionId = description ? `${inputId}-description` : undefined;
+        const checked = selected.includes(id);
         return (
           <Fragment key={id}>
             <label
               htmlFor={inputId}
-              className="flex min-h-10 items-center gap-3 rounded-control px-2 text-sm hover:bg-muted [overflow-wrap:anywhere]"
+              className={`flex min-h-10 cursor-pointer items-start gap-3 rounded-xl px-2.5 py-2 text-[13px] transition-colors [overflow-wrap:anywhere] ${
+                checked ? 'bg-(--along-selection)/45 text-foreground' : 'hover:bg-muted/65'
+              }`}
             >
               <Checkbox
                 id={inputId}
-                checked={selected.includes(id)}
+                className="mt-0.5 shrink-0"
+                checked={checked}
                 aria-describedby={descriptionId}
-                onCheckedChange={(checked) =>
-                  onChange(checked ? [...selected, id] : selected.filter((value) => value !== id))
+                onCheckedChange={(next) =>
+                  onChange(next ? [...selected, id] : selected.filter((value) => value !== id))
                 }
               />
-              <span className="min-w-0 py-1">
-                <span className="block">{label}</span>
+              <span className="min-w-0 flex-1 space-y-0.5">
+                <span className="block leading-5 font-medium text-foreground/95">{label}</span>
                 {code ? (
-                  <span className="block font-mono text-xs text-muted-foreground">{code}</span>
+                  <span className="inline-block rounded-md bg-muted/75 px-1.5 py-0.5 font-mono text-[10.5px] leading-none text-muted-foreground">
+                    {code}
+                  </span>
                 ) : null}
               </span>
             </label>
             {description ? (
-              <p id={descriptionId} className={`${fieldDescription} px-2 pb-2`}>
+              <p
+                id={descriptionId}
+                className="mx-2.5 mb-2 rounded-xl border border-separator/60 bg-muted/35 px-3 py-2 text-[11.5px] leading-5 text-muted-foreground [overflow-wrap:anywhere]"
+              >
                 {description}
               </p>
             ) : null}
@@ -234,7 +289,7 @@ function ScopeChoices({
 
 export function PersonalBotSettings({
   bot,
-  inDialog = Boolean(bot),
+  inDialog = true,
   onClose,
   onSaved,
 }: {
@@ -254,8 +309,12 @@ export function PersonalBotSettings({
   const [error, setError] = useState<string | null>(null);
   const [preparingAvatar, setPreparingAvatar] = useState(false);
   const [avatarError, setAvatarError] = useState<string | null>(null);
+  const [activeNav, setActiveNav] = useState<'identity' | 'brain' | 'capabilities'>('identity');
   const request = useRef<AbortController | null>(null);
   const createAttempt = useRef<{ draft: PersonalBotConfig; key: string } | null>(null);
+  const identityRef = useRef<HTMLElement | null>(null);
+  const brainRef = useRef<HTMLElement | null>(null);
+  const capabilitiesRef = useRef<HTMLElement | null>(null);
   const catalog = useModelCatalog();
   const browserEnabled = useBrowserEnabled();
   const workspaces = useHistoryPage('bot-workspace-choices', readWorkspaceChoices);
@@ -292,6 +351,17 @@ export function PersonalBotSettings({
 
   function setValue<K extends keyof PersonalBotConfig>(field: K, value: PersonalBotConfig[K]) {
     setDraft((current) => ({ ...current, [field]: value }));
+  }
+
+  function jumpTo(section: 'identity' | 'brain' | 'capabilities') {
+    setActiveNav(section);
+    const target =
+      section === 'identity'
+        ? identityRef.current
+        : section === 'brain'
+          ? brainRef.current
+          : capabilitiesRef.current;
+    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   async function chooseAvatar(file: File) {
@@ -376,282 +446,425 @@ export function PersonalBotSettings({
     (item) => !item.disabled_at || assignedSkills.includes(item.id),
   );
   const missingSkills = assignedSkills.filter((id) => !skillOptions.some((item) => item.id === id));
+  const grantedCapabilitiesCount =
+    draft.tool_ids.length + draft.workspace_ids.length - legacyWebSearchCount;
+  const previewName = draft.name.trim() || (bot ? bot.config.name : '新 Bot');
+  const previewIntro =
+    draft.introduction.trim() ||
+    (bot
+      ? '定制此 Bot 的形象、角色、默认模型与能力范围。'
+      : '通用助理配置已预填，可直接使用或按需调整。');
+
+  const navItems = [
+    { id: 'identity' as const, label: '基本资料', icon: Sparkles, count: null },
+    { id: 'brain' as const, label: '角色与模型', icon: Cpu, count: null },
+    {
+      id: 'capabilities' as const,
+      label: '权限与技能',
+      icon: Shield,
+      count: grantedCapabilitiesCount + assignedSkills.length,
+    },
+  ];
+
   const form = (
-    <>
-      <div className="flex min-h-0 flex-1 flex-col gap-3">
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* Compact section jump pills */}
+      {!loading && !readError ? (
+        <div
+          className="flex shrink-0 items-center gap-1.5 border-b border-separator/60 bg-background/55 px-6 py-2.5"
+          role="tablist"
+          aria-label="配置分区"
+        >
+          {navItems.map(({ id, label, icon: Icon, count }) => {
+            const active = activeNav === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => jumpTo(id)}
+                className={`along-control inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors ${
+                  active
+                    ? 'bg-(--along-selection) text-brand-ink shadow-2xs'
+                    : 'text-muted-foreground hover:bg-muted/75 hover:text-foreground'
+                }`}
+              >
+                <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                {label}
+                {count !== null && count > 0 ? (
+                  <span className="rounded-full bg-background/70 px-1.5 py-0.2 font-mono text-[10px] leading-4 tabular-nums">
+                    {count}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      <div className="flex min-h-0 flex-1 flex-col">
         {loading ? (
-          <p role="status" className="text-sm text-muted-foreground">
-            正在读取 Bot 设置…
-          </p>
+          <div className="flex flex-1 flex-col justify-center gap-3 px-6 py-8">
+            <div className="h-24 animate-pulse rounded-2xl bg-muted/55" />
+            <div className="h-32 animate-pulse rounded-2xl bg-muted/45" />
+            <p role="status" className="text-center text-xs text-muted-foreground">
+              正在读取 Bot 设置…
+            </p>
+          </div>
         ) : null}
         {readError ? (
-          <ErrorNotice message={readError}>
-            <Button type="button" variant="glass" color="default" onClick={reload}>
-              重新读取设置
-            </Button>
-          </ErrorNotice>
+          <div className="px-6 py-5">
+            <ErrorNotice message={readError}>
+              <Button type="button" variant="glass" color="default" onClick={reload}>
+                重新读取设置
+              </Button>
+            </ErrorNotice>
+          </div>
         ) : null}
         <form
           id={formId}
-          className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-1 py-2"
+          className="along-thin-scroll min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-6 py-5"
           onSubmit={(event) => void submit(event)}
         >
           <fieldset
             disabled={saving || Boolean(botId && !base)}
             hidden={Boolean(botId && !base)}
-            className="min-w-0 space-y-4"
+            className="min-w-0 space-y-5"
           >
-            <h3 className="type-title-md">基本资料</h3>
-            <Field>
-              <p className={fieldTitle}>头像</p>
-              <div className="flex min-w-0 items-center gap-2">
-                <BotAvatar id={botId ?? ''} avatar={draft.avatar} className="size-11" />
-                <AvatarPicker
-                  hasAvatar={Boolean(draft.avatar)}
-                  disabled={preparingAvatar || saving}
-                  onSelect={(file) => void chooseAvatar(file)}
-                  onRemove={() => {
-                    setValue('avatar', undefined);
-                    setAvatarError(null);
-                  }}
-                />
+            {/* Section 1: Identity & Avatar */}
+            <section ref={identityRef} className={sectionCardClass}>
+              <SectionHeader
+                icon={Sparkles}
+                title="基本资料"
+                description="设定 Bot 的名称、头像与展示简介，用于侧栏和欢迎页识别。"
+              />
+              <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+                <div className="flex shrink-0 flex-col items-center gap-2.5 rounded-2xl border border-separator/70 bg-background/65 px-3.5 py-3.5 sm:w-36">
+                  <div className="along-hero-aura">
+                    <BotAvatar
+                      id={botId ?? 'new-bot'}
+                      avatar={draft.avatar}
+                      className="size-15 shadow-xs"
+                    />
+                  </div>
+                  <div className="flex flex-wrap justify-center">
+                    <AvatarPicker
+                      hasAvatar={Boolean(draft.avatar)}
+                      disabled={preparingAvatar || saving}
+                      onSelect={(file) => void chooseAvatar(file)}
+                      onRemove={() => {
+                        setValue('avatar', undefined);
+                        setAvatarError(null);
+                      }}
+                    />
+                  </div>
+                  {avatarError ? (
+                    <p role="alert" className="text-center text-[11px] leading-4 text-destructive">
+                      {avatarError}
+                    </p>
+                  ) : null}
+                </div>
+
+                <div className="min-w-0 flex-1 space-y-3.5">
+                  <Field>
+                    <Field.Label htmlFor={`${formId}-name`} className={fieldTitle}>
+                      名称
+                    </Field.Label>
+                    <Input
+                      id={`${formId}-name`}
+                      required
+                      maxLength={200}
+                      placeholder="例如：通用助理、研报搭档、写作编辑"
+                      value={draft.name}
+                      onChange={(event) => setValue('name', event.target.value)}
+                    />
+                  </Field>
+                  <Field>
+                    <Field.Label htmlFor={`${formId}-introduction`} className={fieldTitle}>
+                      简介
+                    </Field.Label>
+                    <Textarea
+                      id={`${formId}-introduction`}
+                      className="w-full"
+                      maxLength={2000}
+                      rows={2}
+                      placeholder="一句话说明这个 Bot 擅长帮你处理什么"
+                      value={draft.introduction}
+                      onChange={(event) => setValue('introduction', event.target.value)}
+                    />
+                  </Field>
+                </div>
               </div>
-              {avatarError ? (
-                <p role="alert" className="text-xs leading-5 text-destructive">
-                  {avatarError}
-                </p>
-              ) : null}
-            </Field>
-            <Field>
-              <Field.Label htmlFor={`${formId}-name`} className={fieldTitle}>
-                名称
-              </Field.Label>
-              <Input
-                id={`${formId}-name`}
-                required
-                maxLength={200}
-                value={draft.name}
-                onChange={(event) => setValue('name', event.target.value)}
+            </section>
+
+            {/* Section 2: Role, Instructions & Model */}
+            <section ref={brainRef} className={sectionCardClass}>
+              <SectionHeader
+                icon={Cpu}
+                title="角色与模型"
+                description="决定 Bot 的底层推理模型、人设定位和长期遵循的回复习惯。"
               />
-            </Field>
-            <Field>
-              <Field.Label htmlFor={`${formId}-introduction`} className={fieldTitle}>
-                简介
-              </Field.Label>
-              <Textarea
-                id={`${formId}-introduction`}
-                className="w-full"
-                maxLength={2000}
-                rows={2}
-                value={draft.introduction}
-                onChange={(event) => setValue('introduction', event.target.value)}
-              />
-            </Field>
-            <h3 className={groupTitle}>角色与模型</h3>
-            {(
-              [
-                ['role', '角色说明', 4000, 2],
-                ['instructions', '行为指令', 16000, 3],
-              ] as const
-            ).map(([field, label, maxLength, rows]) => (
-              <Field key={field}>
-                <Field.Label htmlFor={`${formId}-${field}`} className={fieldTitle}>
-                  {label}
-                </Field.Label>
-                <Textarea
-                  id={`${formId}-${field}`}
-                  className="w-full"
-                  maxLength={maxLength}
-                  rows={rows}
-                  value={draft[field]}
-                  onChange={(event) => setValue(field, event.target.value)}
-                />
-              </Field>
-            ))}
-            <Field>
-              <Field.Label id={`${formId}-model-label`} className={fieldTitle}>
-                模型
-              </Field.Label>
-              <Select
-                value={modelValue}
-                disabled={saving}
-                onValueChange={(value) =>
-                  setValue(
-                    'model_selection',
-                    models.find((model) => model.key === value)?.value ?? null,
-                  )
-                }
-              >
-                <Select.Trigger aria-labelledby={`${formId}-model-label`} className="w-full">
-                  <Select.Value>
-                    {modelValue
-                      ? (models.find(({ key }) => key === modelValue)?.label ??
-                        `${draft.model_selection?.model_id}（当前不可选）`)
-                      : '继承账户默认模型'}
-                  </Select.Value>
-                </Select.Trigger>
-                <Select.Content alignItemWithTrigger={false}>
-                  <Select.Item value="">继承账户默认模型</Select.Item>
-                  {models.map((model) => (
-                    <Select.Item key={model.key} value={model.key}>
-                      {model.label}
-                    </Select.Item>
-                  ))}
-                </Select.Content>
-              </Select>
-              {!modelValue && catalog.state === 'ready' ? (
-                <Field.Description className={fieldDescription}>
-                  {catalog.snapshot.default_selection
-                    ? `当前默认模型为 ${catalog.snapshot.default_selection.model_id}。`
-                    : '账户还未设置默认模型。可以先创建 Bot，配置模型后再发送消息。'}
-                </Field.Description>
-              ) : null}
-              {catalog.state === 'loading' ? (
-                <p role="status" className="text-sm text-muted-foreground">
-                  正在读取可选模型…
-                </p>
-              ) : null}
-              {catalog.error ? (
-                <ErrorNotice message={catalog.error}>
-                  <Button
-                    type="button"
-                    variant="glass"
-                    color="default"
-                    onClick={() => void catalog.refresh()}
-                  >
-                    重新读取模型
-                  </Button>
-                </ErrorNotice>
-              ) : null}
-            </Field>
-            <h3 className={groupTitle}>权限与技能</h3>
-            <PermissionSection
-              title="高级权限"
-              Icon={Shield}
-              count={draft.tool_ids.length + draft.workspace_ids.length - legacyWebSearchCount}
-            >
-              <p className={`${fieldDescription} px-2 py-1`}>
-                默认未授权工具和资料。启用后仍受账户权限限制。
-              </p>
-              {visibleToolGroups.map(({ title, Icon, options }) => (
-                <PermissionSection
-                  key={title}
-                  title={title}
-                  Icon={Icon}
-                  count={options.filter(({ id }) => draft.tool_ids.includes(id)).length}
+              <Field className="rounded-xl border border-separator/70 bg-background/70 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Field.Label id={`${formId}-model-label`} className={fieldTitle}>
+                    默认模型
+                  </Field.Label>
+                  {!modelValue &&
+                  catalog.state === 'ready' &&
+                  catalog.snapshot.default_selection ? (
+                    <span className="rounded-full bg-(--along-selection) px-2 py-0.5 font-mono text-[11px] font-medium text-brand-ink">
+                      当前继承 · {catalog.snapshot.default_selection.model_id}
+                    </span>
+                  ) : null}
+                </div>
+                <Select
+                  value={modelValue}
+                  disabled={saving}
+                  onValueChange={(value) =>
+                    setValue(
+                      'model_selection',
+                      models.find((model) => model.key === value)?.value ?? null,
+                    )
+                  }
                 >
-                  <ScopeChoices
-                    title={title}
-                    options={options.map((option) =>
-                      option.id === CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT
-                        ? {
-                            ...option,
-                            description:
-                              legacyWebSearchCount > 0 && !contextualWebSearch
-                                ? `${webSearchDisclosure} ${webSearchReauthorizationHint}`
-                                : webSearchDisclosure,
-                          }
-                        : option,
-                    )}
-                    selected={draft.tool_ids}
-                    onChange={(values) =>
-                      setValue(
-                        'tool_ids',
-                        !contextualWebSearch && values.includes(CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT)
-                          ? values.filter((id) => !isLegacyWebSearch(id))
-                          : values,
-                      )
-                    }
-                  />
-                </PermissionSection>
-              ))}
-              {unknownTools.length ? (
-                <PermissionSection
-                  title="已保存的其他工具"
-                  Icon={History}
-                  count={unknownTools.length}
-                >
-                  <ScopeChoices
-                    title="已保存的其他工具"
-                    options={unknownTools.map((id) => ({ id, label: `${id}（不在当前可选列表）` }))}
-                    selected={draft.tool_ids}
-                    onChange={(values) => setValue('tool_ids', values)}
-                  />
-                </PermissionSection>
-              ) : null}
-              <PermissionSection
-                title="已登记资料"
-                Icon={ListChecks}
-                count={draft.workspace_ids.length}
-              >
-                <ScopeChoices
-                  title="允许使用的已登记资料"
-                  options={[
-                    ...workspaceOptions,
-                    ...missingWorkspaces.map((id) => ({ id, label: `${id}（不在当前可选列表）` })),
-                  ]}
-                  selected={draft.workspace_ids}
-                  onChange={(values) => setValue('workspace_ids', values)}
-                />
-                {workspaces.state.reading ? (
-                  <p role="status" className="text-sm text-muted-foreground">
-                    正在读取资料登记…
+                  <Select.Trigger aria-labelledby={`${formId}-model-label`} className="w-full">
+                    <Select.Value>
+                      {modelValue
+                        ? (models.find(({ key }) => key === modelValue)?.label ??
+                          `${draft.model_selection?.model_id}（当前不可选）`)
+                        : '继承账户默认模型'}
+                    </Select.Value>
+                  </Select.Trigger>
+                  <Select.Content alignItemWithTrigger={false}>
+                    <Select.Item value="">继承账户默认模型</Select.Item>
+                    {models.map((model) => (
+                      <Select.Item key={model.key} value={model.key}>
+                        {model.label}
+                      </Select.Item>
+                    ))}
+                  </Select.Content>
+                </Select>
+                {!modelValue && catalog.state === 'ready' ? (
+                  <Field.Description className={fieldDescription}>
+                    {catalog.snapshot.default_selection
+                      ? `当前默认模型为 ${catalog.snapshot.default_selection.model_id}。`
+                      : '账户还未设置默认模型。可以先创建 Bot，配置模型后再发送消息。'}
+                  </Field.Description>
+                ) : null}
+                {catalog.state === 'loading' ? (
+                  <p role="status" className="text-xs text-muted-foreground">
+                    正在读取可选模型…
                   </p>
                 ) : null}
-                {workspaces.state.error ? (
-                  <ErrorNotice message={workspaces.state.error}>
+                {catalog.error ? (
+                  <ErrorNotice message={catalog.error}>
                     <Button
                       type="button"
                       variant="glass"
                       color="default"
-                      onClick={() => void workspaces.read(true)}
+                      onClick={() => void catalog.refresh()}
                     >
-                      重新读取资料登记
+                      重新读取模型
                     </Button>
                   </ErrorNotice>
                 ) : null}
-                {workspaces.state.loaded && !workspaceOptions.length ? (
-                  <p className="text-sm text-muted-foreground">账户目前没有可选的资料登记。</p>
-                ) : null}
-              </PermissionSection>
-            </PermissionSection>
-            <PermissionSection
-              title="技能"
-              Icon={FileText}
-              count={assignedSkills.length}
-              countLabel="已分配"
-            >
-              <p className={`${fieldDescription} px-2 py-1`}>
-                分配后，可在对话中为单条消息选用。技能是文本指令，不授予工具或资料权限。
-              </p>
-              <ScopeChoices
-                title="分配给此 Bot 的技能"
-                options={[
-                  ...skillOptions.map((item) => ({
-                    id: item.id,
-                    label: `${item.name} · 版本 ${item.revision}${item.disabled_at ? '（已停用，可移除）' : ''} · ${item.description}`,
-                  })),
-                  ...missingSkills.map((id) => ({
-                    id,
-                    label: `已分配技能 ${id}（列表中未显示，可移除）`,
-                  })),
-                ]}
-                selected={assignedSkills}
-                onChange={(values) => setValue('skill_ids', values)}
+              </Field>
+
+              {(
+                [
+                  [
+                    'role',
+                    '角色说明',
+                    4000,
+                    2,
+                    '定义它的身份和擅长领域，例如：你是一名严谨的产品技术助理。',
+                  ],
+                  [
+                    'instructions',
+                    '行为指令',
+                    16000,
+                    4,
+                    '定义回答风格、输出结构和追问原则，例如：先给结论，再列依据。',
+                  ],
+                ] as const
+              ).map(([field, label, maxLength, rows, placeholder]) => (
+                <Field key={field}>
+                  <Field.Label htmlFor={`${formId}-${field}`} className={fieldTitle}>
+                    {label}
+                  </Field.Label>
+                  <Textarea
+                    id={`${formId}-${field}`}
+                    className="w-full leading-6"
+                    maxLength={maxLength}
+                    rows={rows}
+                    placeholder={placeholder}
+                    value={draft[field]}
+                    onChange={(event) => setValue(field, event.target.value)}
+                  />
+                </Field>
+              ))}
+            </section>
+
+            {/* Section 3: Capabilities, Workspaces & Skills */}
+            <section ref={capabilitiesRef} className={sectionCardClass}>
+              <SectionHeader
+                icon={Shield}
+                title="权限与技能"
+                description="精细控制此 Bot 可调用的工具、可访问的资料目录以及可用技能。"
+                badge={
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded-full border border-separator/80 bg-background/70 px-2.5 py-0.5 text-[11px] font-medium text-secondary-foreground tabular-nums">
+                      工具与资料 {grantedCapabilitiesCount}
+                    </span>
+                    <span className="rounded-full border border-separator/80 bg-background/70 px-2.5 py-0.5 text-[11px] font-medium text-secondary-foreground tabular-nums">
+                      技能 {assignedSkills.length}
+                    </span>
+                  </div>
+                }
               />
-              {skills.state.loaded &&
-              !skills.state.nextCursor &&
-              !skillOptions.length &&
-              !missingSkills.length ? (
-                <p className="px-2 text-sm text-muted-foreground">
-                  还没有可分配的技能。请先在「设置 → 技能」创建。
-                </p>
-              ) : null}
-              <ReadControls state={skills.state} read={skills.read} label="技能" compact />
-            </PermissionSection>
+
+              <div className="space-y-2.5">
+                <PermissionSection title="高级权限" Icon={Shield} count={grantedCapabilitiesCount}>
+                  <p className={`${fieldDescription} px-2 py-1`}>
+                    默认未授权工具和资料。启用后仍受账户权限限制。
+                  </p>
+                  {visibleToolGroups.map(({ title, Icon, options }) => (
+                    <PermissionSection
+                      key={title}
+                      title={title}
+                      Icon={Icon}
+                      nested
+                      count={options.filter(({ id }) => draft.tool_ids.includes(id)).length}
+                    >
+                      <ScopeChoices
+                        title={title}
+                        options={options.map((option) =>
+                          option.id === CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT
+                            ? {
+                                ...option,
+                                description:
+                                  legacyWebSearchCount > 0 && !contextualWebSearch
+                                    ? `${webSearchDisclosure} ${webSearchReauthorizationHint}`
+                                    : webSearchDisclosure,
+                              }
+                            : option,
+                        )}
+                        selected={draft.tool_ids}
+                        onChange={(values) =>
+                          setValue(
+                            'tool_ids',
+                            !contextualWebSearch &&
+                              values.includes(CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT)
+                              ? values.filter((id) => !isLegacyWebSearch(id))
+                              : values,
+                          )
+                        }
+                      />
+                    </PermissionSection>
+                  ))}
+                  {unknownTools.length ? (
+                    <PermissionSection
+                      title="已保存的其他工具"
+                      Icon={History}
+                      nested
+                      count={unknownTools.length}
+                    >
+                      <ScopeChoices
+                        title="已保存的其他工具"
+                        options={unknownTools.map((id) => ({
+                          id,
+                          label: `${id}（不在当前可选列表）`,
+                        }))}
+                        selected={draft.tool_ids}
+                        onChange={(values) => setValue('tool_ids', values)}
+                      />
+                    </PermissionSection>
+                  ) : null}
+                  <PermissionSection
+                    title="已登记资料"
+                    Icon={ListChecks}
+                    nested
+                    count={draft.workspace_ids.length}
+                  >
+                    <ScopeChoices
+                      title="允许使用的已登记资料"
+                      options={[
+                        ...workspaceOptions,
+                        ...missingWorkspaces.map((id) => ({
+                          id,
+                          label: `${id}（不在当前可选列表）`,
+                        })),
+                      ]}
+                      selected={draft.workspace_ids}
+                      onChange={(values) => setValue('workspace_ids', values)}
+                    />
+                    {workspaces.state.reading ? (
+                      <p role="status" className="px-2 text-xs text-muted-foreground">
+                        正在读取资料登记…
+                      </p>
+                    ) : null}
+                    {workspaces.state.error ? (
+                      <ErrorNotice message={workspaces.state.error}>
+                        <Button
+                          type="button"
+                          variant="glass"
+                          color="default"
+                          onClick={() => void workspaces.read(true)}
+                        >
+                          重新读取资料登记
+                        </Button>
+                      </ErrorNotice>
+                    ) : null}
+                    {workspaces.state.loaded && !workspaceOptions.length ? (
+                      <p className="px-2 py-1 text-xs text-muted-foreground">
+                        账户目前没有可选的资料登记。
+                      </p>
+                    ) : null}
+                  </PermissionSection>
+                </PermissionSection>
+
+                <PermissionSection
+                  title="技能"
+                  Icon={FileText}
+                  count={assignedSkills.length}
+                  countLabel="已分配"
+                >
+                  <p className={`${fieldDescription} px-2 py-1`}>
+                    分配后，可在对话中为单条消息选用。技能是文本指令，不授予工具或资料权限。
+                  </p>
+                  <ScopeChoices
+                    title="分配给此 Bot 的技能"
+                    options={[
+                      ...skillOptions.map((item) => ({
+                        id: item.id,
+                        label: `${item.name} · 版本 ${item.revision}${item.disabled_at ? '（已停用，可移除）' : ''} · ${item.description}`,
+                      })),
+                      ...missingSkills.map((id) => ({
+                        id,
+                        label: `已分配技能 ${id}（列表中未显示，可移除）`,
+                      })),
+                    ]}
+                    selected={assignedSkills}
+                    onChange={(values) => setValue('skill_ids', values)}
+                  />
+                  {skills.state.loaded &&
+                  !skills.state.nextCursor &&
+                  !skillOptions.length &&
+                  !missingSkills.length ? (
+                    <p className="px-2 py-1 text-xs text-muted-foreground">
+                      还没有可分配的技能。请先在「设置 → 技能」创建。
+                    </p>
+                  ) : null}
+                  <ReadControls state={skills.state} read={skills.read} label="技能" compact />
+                </PermissionSection>
+              </div>
+            </section>
           </fieldset>
         </form>
-        <div className="shrink-0 space-y-3 border-t border-separator pt-3">
+
+        {/* Sticky frosted footer */}
+        <div className="shrink-0 space-y-3 border-t border-separator/70 bg-background/80 px-6 py-3.5 backdrop-blur-md">
           {error ? (
             <ErrorNotice message={error}>
               {botId ? (
@@ -661,43 +874,53 @@ export function PersonalBotSettings({
               ) : null}
             </ErrorNotice>
           ) : null}
-          <div className="flex flex-wrap justify-end gap-2">
-            <Button
-              type="button"
-              variant="clear"
-              color="default"
-              disabled={saving}
-              onClick={onClose}
-            >
-              取消
-            </Button>
-            <Button
-              type="submit"
-              form={formId}
-              variant="solid"
-              className="along-primary-action"
-              disabled={saving || preparingAvatar || Boolean(botId && !base) || !draft.name.trim()}
-            >
-              {bot ? (
-                <Save className="size-4" aria-hidden="true" />
-              ) : (
-                <Plus className="size-4" aria-hidden="true" />
-              )}
-              {saving ? '正在保存…' : bot ? '保存设置' : '创建 Bot'}
-            </Button>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="hidden text-xs text-muted-foreground sm:block">
+              {bot
+                ? '修改仅作用于当前 Bot，不影响其他 Bot。'
+                : '创建后将自动准备该 Bot 的首轮问候。'}
+            </p>
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="clear"
+                color="default"
+                className="rounded-full px-4"
+                disabled={saving}
+                onClick={onClose}
+              >
+                取消
+              </Button>
+              <Button
+                type="submit"
+                form={formId}
+                variant="solid"
+                className="along-primary-action rounded-full px-5"
+                disabled={
+                  saving || preparingAvatar || Boolean(botId && !base) || !draft.name.trim()
+                }
+              >
+                {bot ? (
+                  <Save className="size-4" aria-hidden="true" />
+                ) : (
+                  <Plus className="size-4" aria-hidden="true" />
+                )}
+                {saving ? '正在保存…' : bot ? '保存设置' : '创建 Bot'}
+              </Button>
+            </div>
           </div>
         </div>
       </div>
-    </>
+    </div>
   );
 
   if (!inDialog) {
     return (
       <section
         aria-labelledby={`${formId}-title`}
-        className="flex min-h-0 flex-1 flex-col gap-3 border-t border-separator bg-surface p-3"
+        className="flex min-h-0 flex-1 flex-col border-t border-separator bg-surface"
       >
-        <div className="shrink-0">
+        <div className="shrink-0 border-b border-separator/70 px-6 py-4">
           <h2 id={`${formId}-title`} className="font-semibold">
             创建 Bot
           </h2>
@@ -718,13 +941,31 @@ export function PersonalBotSettings({
       <Dialog.Content
         material="panel"
         data-testid="bot-settings-panel"
-        className="flex max-h-[85dvh] max-w-xl flex-col overflow-hidden"
+        className="along-pop-in flex max-h-[88dvh] w-[min(44rem,calc(100vw-2rem))] max-w-2xl flex-col overflow-hidden rounded-3xl border border-separator/90 p-0 shadow-2xl"
       >
-        <Dialog.Header className="shrink-0">
-          <Dialog.Title>{bot ? `${bot.config.name} · Bot 设置` : '创建 Bot'}</Dialog.Title>
-          <Dialog.Description>
-            {bot ? '修改此 Bot 的角色、模型和可用范围。' : '通用助理配置已填好，可直接创建。'}
-          </Dialog.Description>
+        <Dialog.Header className="along-account-hero shrink-0 border-b border-separator/70 px-6 py-4.5">
+          <div className="flex items-center gap-3.5 pr-7">
+            <div className="shrink-0 rounded-full ring-2 ring-brand/25 ring-offset-2 ring-offset-surface">
+              <BotAvatar
+                id={bot?.id ?? 'new-bot'}
+                avatar={draft.avatar}
+                className="size-11 shadow-2xs"
+              />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Dialog.Title className="truncate text-base font-semibold tracking-tight">
+                  {bot ? previewName : '创建新 Bot'}
+                </Dialog.Title>
+                <span className="inline-flex items-center rounded-full bg-(--along-selection) px-2 py-0.5 text-[11px] font-medium text-brand-ink">
+                  {bot ? '编辑配置' : '专属助理'}
+                </span>
+              </div>
+              <Dialog.Description className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
+                {previewIntro}
+              </Dialog.Description>
+            </div>
+          </div>
         </Dialog.Header>
         {form}
       </Dialog.Content>

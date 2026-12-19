@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { isNearChatBottom } from '../model/task';
 
 /** One owner for follow state; streaming growth only schedules a frame. */
-export function useConversationScroll(identity: string | null) {
+export function useConversationScroll(identity: string | null, attached = true) {
   const viewport = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -24,6 +24,7 @@ export function useConversationScroll(identity: string | null) {
     });
   }, []);
   useEffect(() => {
+    if (!attached) return;
     const scroll = viewport.current;
     const body = content.current;
     if (!scroll || !body) return;
@@ -36,7 +37,7 @@ export function useConversationScroll(identity: string | null) {
       if (frame.current !== null) cancelAnimationFrame(frame.current);
       frame.current = null;
     };
-  }, [schedule]);
+  }, [schedule, attached]);
   useEffect(() => {
     following.current = true;
     lastTop.current = viewport.current?.scrollTop ?? 0;

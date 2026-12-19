@@ -9,6 +9,7 @@ import Link from '@/shell/view/workspace-link';
 import type { ConversationLocation } from '@/shell/model/navigation';
 import { Brand } from '@/shared/ui/brand';
 import { BotAvatar, SectionIcon } from '@/shared/ui/workspace-icons';
+import { HintTooltip } from '@/shared/ui/hint-tooltip';
 import { ErrorNotice } from '@/shared/ui/page';
 import {
   botHref,
@@ -58,10 +59,12 @@ export default function PersonalBotPane({
   const [retry, setRetry] = useState(0);
   const selectionKey = conversationId ? `conversation:${conversationId}` : `bot:${botId ?? ''}`;
   const [lastKey, setLastKey] = useState(selectionKey);
-  const [lastVerifiedBotId, setLastVerifiedBotId] = useState<string | null>(null);
+  const [lastVerifiedBot, setLastVerifiedBot] = useState<PersonalBot | null>(null);
+  const [openingCheckedBotId, setOpeningCheckedBotId] = useState<string | null>(null);
   const current = selection?.key === selectionKey ? selection : null;
   const resolvedBot = current?.bot ?? null;
   const wrongParent = Boolean(resolvedBot && botId && resolvedBot.id !== botId);
+  const listedByUrl = botId ? (bots.state.items.find((item) => item.id === botId) ?? null) : null;
   // A refresh after editing in the Bot list can provide a newer config for the verified parent.
   const listedBot = resolvedBot && bots.state.items.find((item) => item.id === resolvedBot.id);
   const bot = wrongParent
@@ -71,11 +74,22 @@ export default function PersonalBotPane({
       : resolvedBot;
   const error = wrongParent ? '此会话不属于所选的 Bot。' : current?.error;
   const loading = Boolean(botId || conversationId) && !current;
+  // While validating a Bot or opening/switching a conversation under a known Bot, keep
+  // its already-known identity visible in the sidebar and header so switching Bots never
+  // blinks the active indicator off or tears down the shell ("hazard-light" flicker).
+  const previewBot =
+    bot ??
+    (loading && !wrongParent && botId
+      ? lastVerifiedBot?.id === botId
+        ? lastVerifiedBot
+        : listedByUrl
+      : null);
+  const activeBotId = wrongParent ? null : (bot?.id ?? (loading && !error ? botId : null));
   const [editor, setEditor] = useState<'create' | string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const creatingBot = editor === 'create';
-  // Keep same-Bot history mounted while validating a different conversation's parent.
-  const historyBotId = bot?.id ?? (loading && botId === lastVerifiedBotId ? botId : null);
+  // Keep history mounted for the active Bot while validating a conversation or switching to a known Bot.
+  const historyBotId = bot?.id ?? previewBot?.id ?? null;
   const history = useConversationHistory(historyBotId ?? '');
   const [newIntent, setNewIntent] = useState<{ id: string; intent: TaskIntent | null } | null>(
     null,
@@ -92,7 +106,7 @@ export default function PersonalBotPane({
     void readBotSelection(botId, conversationId, request.signal).then(
       (result) => {
         if (request.signal.aborted) return;
-        setLastVerifiedBotId(result?.bot.id ?? null);
+        setLastVerifiedBot(result?.bot ?? null);
         setSelection({
           key: selectionKey,
           ...(result ?? { bot: null, conversationKind: null }),
@@ -112,28 +126,39 @@ export default function PersonalBotPane({
     return () => request.abort();
   }, [botId, conversationId, resolvedBot, retry, selectionKey]);
 
+  const shouldCheckOpening = Boolean(
+    resolvedBot &&
+    !resolvedBot.read_only &&
+    !wrongParent &&
+    !conversationId &&
+    (!initialIntent || initialIntent === 'chat') &&
+    !newsEditionId,
+  );
+
   useEffect(() => {
-    if (
-      !resolvedBot ||
-      resolvedBot.read_only ||
-      wrongParent ||
-      conversationId ||
-      (initialIntent && initialIntent !== 'chat') ||
-      newsEditionId
-    )
-      return;
+    if (!shouldCheckOpening || !resolvedBot) return;
+    const targetBotId = resolvedBot.id;
     const request = new AbortController();
-    void readBotOpening(resolvedBot.id, request.signal).then(
+    void readBotOpening(targetBotId, request.signal).then(
       (opening) => {
-        if (!request.signal.aborted && opening?.conversation_id)
-          router.replace(botHref(resolvedBot.id, opening.conversation_id), { scroll: false });
+        if (request.signal.aborted) return;
+        if (opening?.conversation_id) {
+          router.replace(botHref(targetBotId, opening.conversation_id), { scroll: false });
+        } else {
+          setOpeningCheckedBotId(targetBotId);
+        }
       },
       () => {
         /* The verified Bot's regular conversation list remains available. */
+        if (!request.signal.aborted) setOpeningCheckedBotId(targetBotId);
       },
     );
     return () => request.abort();
-  }, [conversationId, initialIntent, newsEditionId, resolvedBot, router, wrongParent]);
+  }, [resolvedBot, router, shouldCheckOpening]);
+
+  const awaitingOpening = Boolean(
+    shouldCheckOpening && resolvedBot && openingCheckedBotId !== resolvedBot.id,
+  );
 
   function saved(result: SavedPersonalBot) {
     setEditor(null);
@@ -154,7 +179,7 @@ export default function PersonalBotPane({
 
   const sidebarExpanded = sidebar && !sidebarCollapsed;
   const sidebarLabel = sidebarExpanded ? 'sr-only lg:not-sr-only' : 'sr-only';
-  const desktopWidth = creatingBot ? 'lg:w-80' : 'lg:w-68';
+  const desktopWidth = 'lg:w-68';
   const sidebarActionLabel = sidebarExpanded ? '收起侧栏' : '展开侧栏';
 
   return (
@@ -165,26 +190,14 @@ export default function PersonalBotPane({
         data-collapsed={sidebarCollapsed}
         className={`along-chat-sidebar relative flex w-14 shrink-0 flex-col ${sidebarExpanded ? desktopWidth : ''}`}
       >
-        <div className="flex h-14 shrink-0 items-center">
-          {sidebar ? (
-            <button
-              type="button"
-              className="along-sidebar-toggle mx-1.5 hidden size-11 shrink-0 cursor-pointer place-items-center rounded-control text-secondary-foreground hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring lg:grid"
-              aria-controls="bot-conversation-sidebar"
-              aria-expanded={sidebarExpanded}
-              aria-label={sidebarActionLabel}
-              title={sidebarActionLabel}
-              onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}
-            >
-              <span className="grid size-8 place-items-center rounded-lg">
-                <PanelLeft className="size-[18px]" strokeWidth={1.5} aria-hidden="true" />
-              </span>
-            </button>
-          ) : null}
+        {/* Top brand + sidebar collapse header */}
+        <div
+          className={`flex h-14 shrink-0 items-center ${sidebarExpanded ? 'justify-between px-3' : 'justify-center px-1.5'}`}
+        >
           <Link
             href="/conversations"
             aria-label="Along 欢迎页"
-            className={`flex h-full min-w-0 flex-1 items-center justify-center px-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${sidebar ? (sidebarExpanded ? 'lg:mr-14' : 'lg:hidden') : ''}`}
+            className={`flex min-w-0 items-center gap-2 rounded-lg py-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${sidebar && !sidebarExpanded ? 'lg:hidden' : 'px-1'}`}
           >
             <Bot
               className={
@@ -194,51 +207,146 @@ export default function PersonalBotPane({
             />
             {sidebarExpanded ? (
               <span className="hidden lg:block">
-                <Brand height={22} />
+                <Brand height={21} />
               </span>
             ) : null}
           </Link>
+          {sidebar ? (
+            <HintTooltip
+              title={sidebarActionLabel}
+              description={
+                sidebarExpanded
+                  ? '折叠左侧 Bot 与会话记录，留出更大阅读空间。'
+                  : '展开左侧 Bot 列表与最近会话记录。'
+              }
+              side="right"
+            >
+              <button
+                type="button"
+                className="along-sidebar-toggle hidden size-9 shrink-0 cursor-pointer place-items-center rounded-xl text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring lg:grid"
+                aria-controls="bot-conversation-sidebar"
+                aria-expanded={sidebarExpanded}
+                aria-label={sidebarActionLabel}
+                onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}
+              >
+                <span className="grid size-8 place-items-center rounded-lg">
+                  <PanelLeft className="size-[17px]" strokeWidth={1.6} aria-hidden="true" />
+                </span>
+              </button>
+            </HintTooltip>
+          ) : null}
         </div>
-        <div className={`shrink-0 px-1.5 pb-4 ${sidebarExpanded ? 'lg:px-3' : ''}`}>
-          <Button
-            type="button"
-            variant="clear"
-            color="default"
-            className={`w-full justify-center overflow-hidden rounded-lg border border-separator bg-(--surface) px-1 ${sidebarExpanded ? 'lg:justify-start' : ''}`}
-            title="创建 Bot"
-            aria-expanded={creatingBot}
-            aria-controls={creatingBot ? 'create-personal-bot' : undefined}
-            onClick={() => setEditor('create')}
-          >
-            <Plus className="size-4 shrink-0" aria-hidden="true" />
-            <span className={sidebarLabel}>创建 Bot</span>
-          </Button>
-        </div>
+
+        {/* Compact Bot Roster */}
         <nav
           aria-label="Bot 列表"
-          className={`max-h-[30dvh] min-h-0 overflow-y-auto overscroll-contain px-1.5 pb-4 ${sidebarExpanded ? 'lg:px-3' : ''}`}
+          className={`along-thin-scroll max-h-[34dvh] min-h-0 overflow-y-auto overscroll-contain pb-3 ${sidebarExpanded ? 'px-2 lg:px-3' : 'px-0'}`}
         >
-          <h2 className={`${sidebarLabel} px-2 pb-2 text-xs font-medium text-muted-foreground`}>
-            我的 Bot
-          </h2>
-          <ul className="space-y-1">
+          <div
+            className={`mb-1.5 flex items-center ${sidebarExpanded ? 'justify-between px-1.5' : 'justify-center'}`}
+          >
+            <h2
+              className={`${sidebarLabel} text-[11px] font-semibold tracking-wider text-muted-foreground/85`}
+            >
+              我的 Bot
+            </h2>
+            <HintTooltip
+              title="创建新 Bot"
+              description="定制拥有独立角色人设、默认模型和权限范围的专属助理。"
+              side="right"
+            >
+              <button
+                type="button"
+                aria-label="创建 Bot"
+                aria-expanded={creatingBot}
+                onClick={() => setEditor('create')}
+                className={`along-control inline-flex cursor-pointer items-center justify-center gap-1 rounded-full text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring ${
+                  sidebarExpanded
+                    ? 'h-6.5 border border-separator/75 bg-surface/65 px-2 hover:border-brand/40'
+                    : 'size-8 border border-separator/80 bg-surface/80'
+                }`}
+              >
+                <Plus className="size-3.5 shrink-0 text-brand-ink" aria-hidden="true" />
+                <span className={sidebarLabel}>新建</span>
+              </button>
+            </HintTooltip>
+          </div>
+          <ul className={sidebarExpanded ? 'space-y-1' : 'space-y-1.5'}>
             {bots.state.items.map((item) => {
-              const active = item.id === bot?.id;
+              const active = item.id === activeBotId;
+              const subtitle = (item.config.introduction || item.config.role || '').trim();
+              if (!sidebarExpanded) {
+                return (
+                  <li key={item.id} className="relative flex justify-center">
+                    {active ? (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute top-1/2 left-0 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-brand shadow-[0_0_8px_color-mix(in_oklab,var(--brand)_55%,transparent)]"
+                      />
+                    ) : null}
+                    <HintTooltip
+                      title={item.config.name}
+                      description={subtitle || (active ? '当前对话 Bot' : '点击切换到此 Bot')}
+                      side="right"
+                      sideOffset={10}
+                    >
+                      <Link
+                        href={botHref(item.id, null, initialIntent)}
+                        aria-current={active ? 'page' : undefined}
+                        data-active={active ? 'true' : 'false'}
+                        onClick={creatingBot && active ? () => setEditor(null) : undefined}
+                        className="along-bot-tile group relative flex size-10 items-center justify-center rounded-xl border border-transparent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+                      >
+                        <div className="along-bot-tile-avatar relative shrink-0 rounded-full">
+                          <BotAvatar
+                            id={item.id}
+                            avatar={item.config.avatar}
+                            className="size-7.5"
+                          />
+                        </div>
+                        <span className="sr-only">{item.config.name}</span>
+                      </Link>
+                    </HintTooltip>
+                  </li>
+                );
+              }
               return (
                 <li key={item.id}>
                   <Link
                     href={botHref(item.id, null, initialIntent)}
                     title={item.config.name}
                     aria-current={active ? 'page' : undefined}
+                    data-active={active ? 'true' : 'false'}
                     onClick={creatingBot && active ? () => setEditor(null) : undefined}
-                    className={`along-control type-label-md flex min-h-11 items-center gap-2 rounded-lg px-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring lg:min-h-9 ${active ? 'bg-secondary font-semibold text-foreground' : 'text-secondary-foreground hover:bg-muted hover:text-foreground'}`}
+                    className={`along-bot-card group flex min-h-11 items-center gap-2.5 rounded-2xl border border-transparent px-2.5 py-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${
+                      active ? 'text-foreground' : 'text-secondary-foreground hover:text-foreground'
+                    }`}
                   >
-                    <BotAvatar
-                      id={item.id}
-                      avatar={item.config.avatar}
-                      className="size-7 lg:size-6"
-                    />
-                    <span className={`${sidebarLabel} min-w-0 truncate`}>{item.config.name}</span>
+                    <div
+                      className={`along-bot-card-avatar relative shrink-0 rounded-full ${active ? 'ring-2 ring-brand/35 ring-offset-1 ring-offset-(--along-sidebar)' : ''}`}
+                    >
+                      <BotAvatar id={item.id} avatar={item.config.avatar} className="size-8" />
+                    </div>
+                    <div className={`${sidebarLabel} min-w-0 flex-1`}>
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`truncate text-[13.5px] leading-5 ${active ? 'font-semibold text-foreground' : 'font-medium'}`}
+                        >
+                          {item.config.name}
+                        </span>
+                      </div>
+                      {subtitle ? (
+                        <p className="truncate text-[11px] leading-4 text-muted-foreground/85">
+                          {subtitle}
+                        </p>
+                      ) : null}
+                    </div>
+                    {active ? (
+                      <span
+                        className="along-presence-dot hidden shrink-0 lg:inline-block"
+                        aria-hidden="true"
+                      />
+                    ) : null}
                   </Link>
                 </li>
               );
@@ -266,18 +374,10 @@ export default function PersonalBotPane({
             </Button>
           ) : null}
         </nav>
-        {creatingBot ? (
-          <div
-            id="create-personal-bot"
-            className={`absolute inset-y-0 left-full z-20 flex w-[min(20rem,calc(100vw-3.5rem))] flex-col border-r border-separator bg-background ${sidebarExpanded ? 'lg:static lg:z-auto lg:min-h-0 lg:w-full lg:flex-1 lg:border-r-0' : ''}`}
-          >
-            <PersonalBotSettings bot={null} onClose={() => setEditor(null)} onSaved={saved} />
-          </div>
-        ) : null}
-        {sidebar && historyBotId && !creatingBot ? (
+        {sidebar && historyBotId ? (
           <div
             inert={!sidebarExpanded}
-            className="along-bot-history hidden min-h-0 flex-1 overflow-clip border-t border-separator pt-2"
+            className="along-bot-history hidden min-h-0 flex-1 overflow-clip border-t border-separator/55 pt-2"
           >
             <ConversationSidebar history={history} activeId={conversationId} />
           </div>
@@ -290,6 +390,7 @@ export default function PersonalBotPane({
           userAvatar={userAvatar}
           conversationId={conversationId}
           conversationKind={current?.conversationKind ?? null}
+          awaitingOpening={awaitingOpening}
           runId={runId}
           initialIntent={newIntent?.id === conversationId ? newIntent.intent : initialIntent}
           newsEditionId={newsEditionId}
@@ -305,10 +406,21 @@ export default function PersonalBotPane({
       ) : (
         <>
           <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label="Bot 与对话">
-            <BotHeader actions={headerActions} />
+            <BotHeader
+              actions={headerActions}
+              bot={previewBot ?? undefined}
+              onEditBot={
+                previewBot && !previewBot.read_only ? () => setEditor(previewBot.id) : undefined
+              }
+            />
             <div className="mx-auto flex min-h-0 w-full max-w-xl flex-1 flex-col justify-center gap-4 overflow-y-auto px-5 py-8">
               {loading ? (
-                <p role="status" className="along-feedback text-sm text-muted-foreground">
+                <p
+                  role="status"
+                  className={
+                    previewBot ? 'sr-only' : 'along-feedback text-sm text-muted-foreground'
+                  }
+                >
                   正在读取 Bot…
                 </p>
               ) : null}
@@ -336,7 +448,7 @@ export default function PersonalBotPane({
                 </ErrorNotice>
               ) : null}
               {!loading && !error ? (
-                <div className="mx-auto w-full max-w-md space-y-3 text-center">
+                <div className="along-page-enter along-stagger mx-auto w-full max-w-md space-y-3 text-center">
                   <SectionIcon icon={MessageSquareText} className="mx-auto size-12" />
                   <h1 className="type-headline-md sm:type-headline-lg">欢迎来到 Along</h1>
                   <p className="text-sm leading-6 text-secondary-foreground sm:text-base">
@@ -354,10 +466,20 @@ export default function PersonalBotPane({
           </section>
         </>
       )}
+      {creatingBot ? (
+        <PersonalBotSettings
+          key="create-personal-bot"
+          bot={null}
+          inDialog
+          onClose={() => setEditor(null)}
+          onSaved={saved}
+        />
+      ) : null}
       {bot && !bot.read_only && editor === bot.id ? (
         <PersonalBotSettings
           key={`settings:${bot.id}`}
           bot={bot}
+          inDialog
           onClose={() => setEditor(null)}
           onSaved={saved}
         />
@@ -378,25 +500,35 @@ function BotHeader({
   onEditBot?: () => void;
 }) {
   return (
-    <header className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-1 px-2 py-2 sm:px-4">
-      <div className="flex min-w-0 items-center gap-2 max-sm:w-full">
+    <header className="sticky top-0 z-10 flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-separator/45 bg-background/80 px-3 py-2 backdrop-blur-md sm:px-5">
+      <div className="flex min-w-0 items-center gap-2.5 max-sm:w-full">
         {bot ? (
           <>
-            <BotAvatar id={bot.id} avatar={bot.config.avatar} className="size-7" />
-            <h1 className="min-w-0 truncate text-sm font-semibold" title={bot.config.name}>
-              {bot.config.name}
-            </h1>
-            {!bot.read_only && onEditBot ? (
-              <button
-                type="button"
-                className={`${actionClass} shrink-0`}
-                title="编辑 Bot"
-                onClick={onEditBot}
+            <BotAvatar id={bot.id} avatar={bot.config.avatar} className="size-7.5 shadow-2xs" />
+            <div className="flex min-w-0 items-center gap-2">
+              <h1
+                className="min-w-0 truncate text-sm font-semibold tracking-tight"
+                title={bot.config.name}
               >
-                <Pencil className="size-3.5" aria-hidden="true" />
-                编辑 Bot
-              </button>
-            ) : null}
+                {bot.config.name}
+              </h1>
+              {!bot.read_only && onEditBot ? (
+                <HintTooltip
+                  title="编辑 Bot"
+                  description="调整当前 Bot 的头像、角色说明、默认模型与授权范围。"
+                  side="bottom"
+                >
+                  <button
+                    type="button"
+                    className="along-control inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-separator/75 bg-surface/70 px-2.5 text-xs font-medium text-muted-foreground hover:border-brand/35 hover:bg-muted/80 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                    onClick={onEditBot}
+                  >
+                    <Pencil className="size-3" aria-hidden="true" />
+                    编辑 Bot
+                  </button>
+                </HintTooltip>
+              ) : null}
+            </div>
           </>
         ) : null}
       </div>
@@ -416,6 +548,7 @@ function BotConversations({
   userAvatar,
   conversationId,
   conversationKind,
+  awaitingOpening,
   runId,
   initialIntent,
   newsEditionId,
@@ -429,6 +562,7 @@ function BotConversations({
   userAvatar?: string | null;
   conversationId: string | null;
   conversationKind: ConversationKind | null;
+  awaitingOpening: boolean;
   runId: string | null;
   initialIntent: TaskIntent | null;
   newsEditionId?: string;
@@ -485,17 +619,26 @@ function BotConversations({
             />
           )}
           {conversationId && !bot.read_only ? (
-            <button
-              type="button"
-              className={actionClass}
-              aria-label={creating ? '正在创建对话' : '新对话'}
-              title={blockNewConversation ? '请先处理当前会话' : '新对话'}
-              disabled={creating || blockNewConversation}
-              onClick={() => void create()}
+            <HintTooltip
+              title={blockNewConversation ? '当前会话处理中' : '开启新对话'}
+              description={
+                blockNewConversation
+                  ? '请先等待或停止当前正在进行的回复。'
+                  : '在当前 Bot 下新建一段空白对话。'
+              }
+              side="bottom"
             >
-              <Plus className="size-4" aria-hidden="true" />
-              <span className="hidden sm:inline">{creating ? '正在创建…' : '新对话'}</span>
-            </button>
+              <button
+                type="button"
+                className={actionClass}
+                aria-label={creating ? '正在创建对话' : '新对话'}
+                disabled={creating || blockNewConversation}
+                onClick={() => void create()}
+              >
+                <Plus className="size-4" aria-hidden="true" />
+                <span className="hidden sm:inline">{creating ? '正在创建…' : '新对话'}</span>
+              </button>
+            </HintTooltip>
           ) : null}
         </BotHeader>
         {error ? (
@@ -524,34 +667,52 @@ function BotConversations({
           newsEditionId={newsEditionId}
           creatingConversation={creating}
           header={header}
+          onMessageAdmitted={() => {
+            // Check live refs at admission time (not send-start closure state) so loading
+            // deeper history pages while a message is in flight is never discarded by a reset.
+            if (!history.hasTitle(conversationId) && !history.isPaginated()) {
+              void history.read(true);
+            }
+          }}
         />
       ) : (
         <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label="当前 Bot">
           {header(false)}
-          <div className="mx-auto flex min-h-0 w-full max-w-xl flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-5 py-8 text-center">
-            <BotAvatar id={bot.id} avatar={bot.config.avatar} className="size-12" />
-            <h2 className="type-headline-md [overflow-wrap:anywhere]">{bot.config.name}</h2>
-            {bot.config.introduction ? (
-              <p className="whitespace-pre-wrap text-sm text-muted-foreground [overflow-wrap:anywhere]">
-                {bot.config.introduction}
-              </p>
-            ) : null}
-            {bot.read_only ? (
-              <p className="text-sm text-secondary-foreground">请从会话历史中选择要查看的会话。</p>
-            ) : (
-              <div>
-                <Button
-                  type="button"
-                  color="primary"
-                  disabled={creating}
-                  onClick={() => void create()}
-                >
-                  <Plus className="size-4" aria-hidden="true" />
-                  {creating ? '正在创建对话…' : '新对话'}
-                </Button>
+          {awaitingOpening ? (
+            <div className="min-h-0 flex-1" aria-busy="true" />
+          ) : (
+            <div className="along-panel-switch mx-auto flex min-h-0 w-full max-w-xl flex-1 flex-col items-center justify-center gap-4 overflow-y-auto px-5 py-8 text-center">
+              <div className="along-hero-aura">
+                <BotAvatar id={bot.id} avatar={bot.config.avatar} className="size-14 shadow-xs" />
               </div>
-            )}
-          </div>
+              <div className="space-y-1.5">
+                <h2 className="type-headline-md [overflow-wrap:anywhere]">{bot.config.name}</h2>
+                {bot.config.introduction ? (
+                  <p className="mx-auto max-w-md whitespace-pre-wrap text-sm leading-6 text-muted-foreground [overflow-wrap:anywhere]">
+                    {bot.config.introduction}
+                  </p>
+                ) : null}
+              </div>
+              {bot.read_only ? (
+                <p className="text-sm text-secondary-foreground">
+                  请从会话历史中选择要查看的会话。
+                </p>
+              ) : (
+                <div className="pt-1">
+                  <Button
+                    type="button"
+                    color="primary"
+                    className="along-primary-action rounded-full px-5"
+                    disabled={creating}
+                    onClick={() => void create()}
+                  >
+                    <Plus className="size-4" aria-hidden="true" />
+                    {creating ? '正在创建对话…' : '新对话'}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
         </section>
       )}
     </>

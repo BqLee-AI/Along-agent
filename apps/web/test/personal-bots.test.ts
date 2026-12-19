@@ -540,7 +540,8 @@ describe('Bot navigation and settings over the Web proxy', () => {
       switchedAccount = true;
       await act(async () => render('/profile'));
       expect(listReads).toBe(3);
-      expect(sidebarBot()?.textContent).toBe('Beta');
+      expect(sidebarBot()?.textContent).toContain('Beta');
+      expect(sidebarBot()?.textContent).not.toContain('Alpha');
       expect(workspaceBot()?.textContent).toContain('Beta');
 
       await click('新建 Bot');

@@ -9,7 +9,7 @@ import {
   type RunView,
 } from '@along/contracts';
 import { Message } from '@lorelum/lumen-ui/pro/message';
-import { Tooltip } from '@lorelum/lumen-ui/components/tooltip';
+import { Popup } from '@lorelum/lumen-ui/components/popup';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { Info } from 'lucide-react';
 import { BotAvatar, UserAvatar } from '@/shared/ui/workspace-icons';
@@ -21,10 +21,10 @@ import { CopyReplyButton } from './copy-reply-button';
 import { ReplyStandingTaskAction } from '@/features/standing-tasks/view/standing-task-editor-loader';
 import { BrowserReplyFiles } from './browser-reply-files';
 
-const messageLayoutClass = 'flex-row items-start gap-2 sm:gap-3';
+const messageLayoutClass = 'flex-row items-start gap-2.5 sm:gap-3.5';
 const avatarClass = 'size-7 sm:size-8';
 const bubbleClass = 'type-body-md min-w-0 [overflow-wrap:anywhere] sm:type-body-lg';
-const userBubbleClass = `${bubbleClass} self-start! rounded-xl! bg-(--along-user-bubble)!`;
+const userBubbleClass = `${bubbleClass} self-start! rounded-2xl! rounded-br-md! bg-(--along-user-bubble)! px-4! py-2.5!`;
 const assistantBubbleClass = `${bubbleClass} bg-transparent! px-0!`;
 
 function UserMessage({
@@ -95,9 +95,30 @@ function UserMessage({
   );
 }
 
-type ReplyRun = Pick<RunView, 'status' | 'model_selection'>;
+type ReplyRun = Pick<RunView, 'status' | 'model_selection'> &
+  Partial<Pick<RunView, 'workspace' | 'workspaces'>>;
 type WechatDelivery = NonNullable<RunView['wechat_delivery']>;
 type ReplyFacts = Pick<RunTranscript, 'goal_result' | 'usage'>;
+
+function FrozenScopePaths({ title, paths }: { title: string; paths: readonly string[] }) {
+  return (
+    <div className="space-y-0.5">
+      <p className="font-medium text-foreground">
+        {title}
+        <span className="font-normal text-muted-foreground">（{paths.length} 项）</span>
+      </p>
+      {paths.length ? (
+        <ul className="space-y-0.5 font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
+          {paths.map((path) => (
+            <li key={path}>{path || '工作区根目录'}</li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-[11px] text-muted-foreground">无</p>
+      )}
+    </div>
+  );
+}
 
 const wechatDeliveryLabels = {
   pending: '已接收本次微信委托，可以关闭网页。',
@@ -240,26 +261,29 @@ function ReplyActions({
   const tokens = usage?.tokens;
   const completed = goal?.outcomes.filter((outcome) => outcome.status === 'achieved').length;
   return (
-    <div className={`flex flex-wrap items-center gap-1${feedback ? ' along-feedback' : ''}`}>
+    <div
+      className={`along-hover-actions flex flex-wrap items-center gap-1${feedback ? ' along-feedback' : ''}`}
+    >
       <CopyReplyButton text={text} />
       {run ? (
-        <Tooltip>
-          <Tooltip.Trigger
+        <Popup>
+          <Popup.Trigger
             type="button"
             aria-label="本次运行信息"
-            className="along-control inline-flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring max-lg:size-11"
+            className="along-control inline-flex size-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring max-lg:size-11"
           >
             <Info className="size-4" aria-hidden="true" />
-          </Tooltip.Trigger>
-          <Tooltip.Content
-            className="w-72 max-w-[calc(100vw-2rem)] wrap-anywhere"
+          </Popup.Trigger>
+          <Popup.Content
+            material="panel"
+            className="w-80 max-w-[calc(100vw-2rem)] max-h-[min(70dvh,420px)] overflow-y-auto wrap-anywhere text-xs"
             side="bottom"
             align="start"
           >
-            <div className="space-y-2 text-left">
+            <div className="space-y-2.5 text-left">
               <div className="flex items-center justify-between gap-3">
-                <span className="font-medium">任务结果</span>
-                <span>
+                <span className="font-medium text-foreground">任务结果</span>
+                <span className="text-foreground">
                   {goal
                     ? goalLabels[goal.status]
                     : run.status === 'done'
@@ -268,40 +292,89 @@ function ReplyActions({
                 </span>
               </div>
               {goal ? (
-                <ul className="space-y-1 border-b border-separator pb-2">
-                  {goal.outcomes.slice(0, 3).map((outcome, index) => (
-                    <li key={index} className="line-clamp-2">
-                      <span className="text-muted-foreground">
-                        {outcomeLabels[outcome.status]} ·{' '}
-                      </span>
-                      {outcome.description}
+                <ul className="space-y-1.5 border-b border-separator pb-2">
+                  {goal.outcomes.map((outcome, index) => (
+                    <li key={index} className="space-y-0.5">
+                      <p className="break-words text-foreground">
+                        <span className="text-muted-foreground">
+                          {outcomeLabels[outcome.status]} ·{' '}
+                        </span>
+                        {outcome.description}
+                      </p>
+                      {outcome.receipt_refs.length ? (
+                        <p className="font-mono text-[11px] text-muted-foreground">
+                          已接受回执：{outcome.receipt_refs.join('、')}
+                        </p>
+                      ) : null}
                     </li>
                   ))}
-                  {goal.outcomes.length > 3 ? (
+                  {goal.outcomes.length > 1 ? (
                     <li className="text-muted-foreground">
                       {completed}/{goal.outcomes.length} 项完成
                     </li>
                   ) : null}
                 </ul>
               ) : null}
+              {run.workspace || run.workspaces?.length ? (
+                <details className="along-disclosure border-b border-separator pb-2">
+                  <summary className="cursor-pointer font-medium text-foreground">
+                    冻结资料范围
+                  </summary>
+                  <div className="mt-2 space-y-2.5">
+                    {run.workspace ? (
+                      <div className="space-y-1.5">
+                        <p className="font-medium text-foreground">{run.workspace.label}</p>
+                        <FrozenScopePaths title="可读取" paths={run.workspace.readable_paths} />
+                        <FrozenScopePaths title="可修改" paths={run.workspace.writable_paths} />
+                        <p className="text-[11px] text-muted-foreground">
+                          仅操作登记的受管文件；若为副本，不直接修改未登记原件。此摘要不会重新授权或扩大原运行范围。
+                        </p>
+                      </div>
+                    ) : null}
+                    {run.workspaces?.map((workspace) => (
+                      <div className="space-y-1.5" key={workspace.workspace_id}>
+                        <p className="font-medium text-foreground">
+                          {workspace.label} · {workspace.workspace_id}
+                        </p>
+                        <FrozenScopePaths title="可读取" paths={workspace.readable_paths} />
+                        <FrozenScopePaths title="可修改" paths={workspace.writable_paths} />
+                        {workspace.output_directories?.length ? (
+                          <>
+                            <FrozenScopePaths
+                              title="可创建文件的目录"
+                              paths={workspace.output_directories}
+                            />
+                            <p className="text-[11px] text-muted-foreground">
+                              仅可创建新文件，不可覆盖已有名称或创建目录。
+                            </p>
+                          </>
+                        ) : null}
+                        <p className="text-[11px] text-muted-foreground">
+                          此摘要是本次运行冻结的范围，不会重新授权或扩大权限。
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              ) : null}
               <dl className="space-y-1">
                 <div className="flex justify-between gap-3">
                   <dt className="text-muted-foreground">Token 用量</dt>
-                  <dd className="tabular-nums">
+                  <dd className="tabular-nums text-foreground">
                     {tokens == null ? '未记录' : tokenFormat.format(tokens)}
                   </dd>
                 </div>
                 <div className="flex justify-between gap-3">
                   <dt className="text-muted-foreground">模型费用</dt>
-                  <dd>未提供</dd>
+                  <dd className="text-foreground">未提供</dd>
                 </div>
               </dl>
               <p className="border-t border-separator pt-2 text-muted-foreground">
                 {modelSelectionLabel(run.model_selection)}
               </p>
             </div>
-          </Tooltip.Content>
-        </Tooltip>
+          </Popup.Content>
+        </Popup>
       ) : null}
       {children}
     </div>
@@ -324,7 +397,7 @@ function UserBubble({
   return (
     <Message
       from="user"
-      className={`${messageLayoutClass} justify-end${reveal ? ' along-reveal' : ''}`}
+      className={`${messageLayoutClass} justify-end${reveal ? ' along-msg-enter' : ''}`}
       data-message-role="user"
     >
       <Message.Content variant="bubble" className={userBubbleClass}>
@@ -353,11 +426,13 @@ function AssistantReply({
   return (
     <Message
       from="assistant"
-      className={messageLayoutClass}
+      className={`group/reply ${messageLayoutClass}`}
       data-message-role="assistant"
       aria-busy={busy}
     >
-      <BotAvatar id={botId} avatar={avatar} className={avatarClass} />
+      <div className={busy ? 'along-avatar-live shrink-0' : 'shrink-0'}>
+        <BotAvatar id={botId} avatar={avatar} className={avatarClass} />
+      </div>
       <div className="min-w-0 flex-1 space-y-2">
         <Message.Content variant="bubble" className={assistantBubbleClass}>
           {children}
@@ -419,6 +494,7 @@ export const MessageRow = memo(function MessageRow({
                 <ReplyStandingTaskAction
                   conversationId={standingConversationId}
                   messageId={message.message_id}
+                  compact
                 />
               ) : null}
             </ReplyActions>
@@ -473,38 +549,53 @@ export function StreamingMessage({
       {original !== null ? (
         <UserBubble content={original} skill={skill} avatar={userAvatar} reveal />
       ) : null}
-      <AssistantReply
-        botId={botId}
-        avatar={botAvatar}
-        busy={streaming}
-        receipt={receipt}
-        actions={
-          !streaming && text ? (
-            <ReplyActions text={text} run={run} facts={facts} feedback={original !== null} />
-          ) : null
-        }
-      >
-        {text ? <AssistantMarkdown text={text} streaming={streaming && !answerFinal} /> : null}
-        {reportRunId ? <BrowserReportLink runId={reportRunId} /> : null}
-        {browserFileRunId ? (
-          <BrowserReplyFiles key={browserFileRunId} runId={browserFileRunId} />
-        ) : null}
-        {streaming ? (
-          <p
-            role="status"
-            className={`along-feedback flex items-center gap-2 ${text ? 'mt-2' : ''} text-[13px] text-muted-foreground`}
-            data-testid="reply-waiting"
-          >
-            <span className="along-pulse size-2 rounded-full bg-foreground" aria-hidden="true" />
-            {text ? <span className="sr-only">正在回复…</span> : '正在思考…'}
-          </p>
-        ) : !text && !reportRunId && !browserFileRunId ? (
-          <p className="text-sm leading-[22px] text-secondary-foreground">
-            尚未收到回复，请核对运行状态。
-          </p>
-        ) : null}
-        {!streaming && research ? <PublicWebResearch receipt={research} /> : null}
-      </AssistantReply>
+      <div className="along-msg-enter">
+        <AssistantReply
+          botId={botId}
+          avatar={botAvatar}
+          busy={streaming}
+          receipt={receipt}
+          actions={
+            !streaming && text ? (
+              <ReplyActions text={text} run={run} facts={facts} feedback={original !== null} />
+            ) : null
+          }
+        >
+          {text ? <AssistantMarkdown text={text} streaming={streaming && !answerFinal} /> : null}
+          {reportRunId ? <BrowserReportLink runId={reportRunId} /> : null}
+          {browserFileRunId ? (
+            <BrowserReplyFiles key={browserFileRunId} runId={browserFileRunId} />
+          ) : null}
+          {streaming ? (
+            <p
+              role="status"
+              className={`along-feedback flex items-center gap-2.5 ${text ? 'mt-2' : 'py-1'} text-[13px] text-muted-foreground`}
+              data-testid="reply-waiting"
+            >
+              {text ? (
+                <>
+                  <span className="along-stream-caret" aria-hidden="true" />
+                  <span className="sr-only">正在回复…</span>
+                </>
+              ) : (
+                <>
+                  <span className="along-thinking-bars" aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                  </span>
+                  <span className="along-shimmer-text font-medium">正在思考…</span>
+                </>
+              )}
+            </p>
+          ) : !text && !reportRunId && !browserFileRunId ? (
+            <p className="text-sm leading-[22px] text-secondary-foreground">
+              尚未收到回复，请核对运行状态。
+            </p>
+          ) : null}
+          {!streaming && research ? <PublicWebResearch receipt={research} /> : null}
+        </AssistantReply>
+      </div>
     </section>
   );
 }
@@ -521,6 +612,7 @@ export function ConversationReplies({
     ConversationTask,
     | 'messages'
     | 'runs'
+    | 'runScopes'
     | 'run'
     | 'selected'
     | 'transcript'
@@ -633,11 +725,18 @@ export function ConversationReplies({
         <ol className="space-y-6" data-testid="chat-messages">
           {task.messages.map((message) => {
             const runId = replyRuns.get(message.message_id);
-            const run = runId
+            const baseRun = runId
               ? currentRun?.run_id === runId
                 ? currentRun
                 : runsById.get(runId)
               : undefined;
+            const scope = runId ? task.runScopes?.get(runId) : undefined;
+            const run =
+              baseRun &&
+              scope &&
+              !('workspace' in baseRun && (baseRun.workspace || baseRun.workspaces?.length))
+                ? { ...baseRun, ...scope }
+                : baseRun;
             return (
               <MessageRow
                 key={message.message_id}

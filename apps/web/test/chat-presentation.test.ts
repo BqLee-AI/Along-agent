@@ -29,20 +29,20 @@ function withMarkupDom<T>(markup: string, inspect: (doc: Document) => T): T {
 }
 
 it.each([
-  { label: 'unassociated assistant reply', run: undefined, expectedLink: false },
+  { label: 'unassociated assistant reply', run: undefined, expectedMenu: false },
   {
     label: 'assistant reply with reply_run_id',
     run: { reply_run_id: 'run-1' },
-    expectedLink: true,
+    expectedMenu: true,
   },
   {
     label: 'assistant reply with source_run_id',
     run: { source_run_id: 'run-2' },
-    expectedLink: true,
+    expectedMenu: true,
   },
 ])(
-  'offers standing-task prefill link for $label (expected=$expectedLink)',
-  ({ run, expectedLink }) => {
+  'keeps standing-task prefill tucked behind an overflow menu for $label (expectedMenu=$expectedMenu)',
+  ({ run, expectedMenu }) => {
     const markup = renderToStaticMarkup(
       createElement(MessageRow, {
         botId: 'bot-1',
@@ -58,8 +58,12 @@ it.each([
     );
     withMarkupDom(markup, (doc) => {
       const actions = [...doc.querySelectorAll('article[data-message-role="assistant"] button, a')];
-      const hasStandingAction = actions.some((el) => el.textContent?.includes('按这个节奏定期办'));
-      expect(hasStandingAction).toBe(expectedLink);
+      // Never clutter inline reply actions with a visible standing-task pill by default.
+      expect(actions.some((el) => el.textContent?.includes('按这个节奏定期办'))).toBe(false);
+      const overflowTrigger = doc.querySelector(
+        'article[data-message-role="assistant"] button[aria-label="更多回复操作"]',
+      );
+      expect(Boolean(overflowTrigger)).toBe(expectedMenu);
     });
   },
 );

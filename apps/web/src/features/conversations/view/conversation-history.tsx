@@ -10,6 +10,7 @@ import { Input } from '@lorelum/lumen-ui/components/input';
 import { Label } from '@lorelum/lumen-ui/components/label';
 import type { ConversationHistoryResource } from '../viewmodel/use-conversation-history';
 import { botHref } from '../model/personal-bot';
+import { HintTooltip } from '@/shared/ui/hint-tooltip';
 import { ReadControls } from '@/shared/ui/read-controls';
 
 const HistoryRow = memo(function HistoryRow({
@@ -29,9 +30,7 @@ const HistoryRow = memo(function HistoryRow({
           onClick={onOpen}
           href={botHref(botId, item.conversation_id)}
         >
-          <span className="min-w-0">
-            {item.title || `会话 ${item.conversation_id.slice(0, 8)}`}
-          </span>
+          <span className="min-w-0">{item.title || '新对话'}</span>
           <ArrowUpRight className="size-3.5 shrink-0" aria-hidden="true" />
         </Link>
         <Badge variant="glass">{item.status === 'open' ? '开放' : '已关闭'}</Badge>
@@ -65,13 +64,19 @@ export const ConversationHistory = memo(function ConversationHistory({
   }, []);
   return (
     <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
-      <Dialog.Trigger
-        aria-label="历史会话"
-        className="along-control inline-flex min-h-8 min-w-8 items-center justify-center gap-1.5 rounded-full px-2 text-[13px] text-secondary-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring max-lg:min-h-11 max-lg:min-w-11"
+      <HintTooltip
+        title="会话历史"
+        description="搜索并回看当前 Bot 的所有历史对话，打开仅浏览不重发。"
+        side="bottom"
       >
-        <History className="size-4" aria-hidden="true" />
-        <span className="hidden sm:inline">历史</span>
-      </Dialog.Trigger>
+        <Dialog.Trigger
+          aria-label="历史会话"
+          className="along-control inline-flex min-h-8 min-w-8 items-center justify-center gap-1.5 rounded-full px-2 text-[13px] text-secondary-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring max-lg:min-h-11 max-lg:min-w-11"
+        >
+          <History className="size-4" aria-hidden="true" />
+          <span className="hidden sm:inline">历史</span>
+        </Dialog.Trigger>
+      </HintTooltip>
       <Dialog.Content className="flex max-h-[85dvh] max-w-xl flex-col">
         <Dialog.Header>
           <Dialog.Title>历史会话</Dialog.Title>
