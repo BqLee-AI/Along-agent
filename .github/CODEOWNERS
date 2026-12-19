@@ -1,36 +1,3 @@
-# Default repository ownership and explicit domain/test ownership.
-# Test directories follow the same domain ownership and review bar as production code.
-
+# Default repository ownership (covers source, tests, docs, CI, and migrations).
+# Expand to per-domain owners once multiple maintainers share review ownership.
 * @AzMilabo
-
-# Shared packages & contracts
-/packages/contracts/ @AzMilabo
-/packages/stream-protocol/ @AzMilabo
-/packages/time-core/ @AzMilabo
-/packages/office-materials/ @AzMilabo
-
-# Backend runtime, features & tests
-/apps/api/src/agent/ @AzMilabo
-/apps/api/src/features/ @AzMilabo
-/apps/api/src/http/ @AzMilabo
-/apps/api/src/db/ @AzMilabo
-/apps/api/test/ @AzMilabo
-/apps/api/test/helpers/ @AzMilabo
-/apps/api/test/contracts/ @AzMilabo
-/apps/api/test/integration/ @AzMilabo
-
-# Web frontend, extension, browser-runner & tests
-/apps/web/src/ @AzMilabo
-/apps/web/test/ @AzMilabo
-/apps/web/test/helpers/ @AzMilabo
-/apps/extension/ @AzMilabo
-/apps/browser-runner/ @AzMilabo
-
-# CI, governance gates & migration upgrade tests
-/.github/ @AzMilabo
-/ci/ @AzMilabo
-/scripts/ci/ @AzMilabo
-/scripts/test/ @AzMilabo
-/openspec/ @AzMilabo
-/docs/ @AzMilabo
-/infra/migrations/ @AzMilabo
