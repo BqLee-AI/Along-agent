@@ -204,13 +204,12 @@ describe('affected CI selection', () => {
     expect(select(['docs/guide.md', webSource])).toEqual(plan(['web'], 'none', false, [], true));
   });
 
-  it.each([
-    'docs/api/conversations/bot-avatar-rollback-prepare.sql',
-    'docs/api/conversations/bot-avatar-rollback-restore.sql',
-    '.github/dependabot.yml',
-  ])('keeps full checks for %s even alongside documentation', (path) => {
-    expect(select(['README.md', path])).toEqual(all);
-  });
+  it.each(['docs/ops/rollback-prepare.sql', '.github/dependabot.yml'])(
+    'keeps full checks for %s even alongside documentation',
+    (path) => {
+      expect(select(['README.md', path])).toEqual(all);
+    },
+  );
 
   it('maps infrastructure and script changes to their actual consumers', () => {
     const cases = [
@@ -221,6 +220,8 @@ describe('affected CI selection', () => {
       ['scripts/local/start.mjs', plan(['tooling'], 'full')],
       ['scripts/test/local.test.ts', plan(['tooling'], 'full')],
       ['scripts/db/migrate.mjs', plan([], 'full')],
+      ['scripts/db/bot-avatar-rollback-prepare.sql', plan([], 'full')],
+      ['scripts/db/bot-avatar-rollback-restore.sql', plan([], 'full')],
       ['scripts/test/other.test.ts', plan(['tooling'])],
       ['scripts/ci/web-e2e.sh', plan(['tooling'], 'none', false, [], true)],
       ['scripts/ci/web-e2e-host.ts', plan(['tooling'], 'none', false, [], true)],

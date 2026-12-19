@@ -7,7 +7,7 @@ import { databaseUrl } from './setup.js';
 
 const root = new URL('../../../../', import.meta.url);
 const migrations = new URL('infra/migrations/', root);
-const ops = new URL('docs/api/conversations/', root);
+const ops = new URL('scripts/db/', root);
 const avatar = 'data:image/jpeg;base64,/9j/2Q==';
 const config = {
   name: 'Before rollback',
