@@ -7,7 +7,7 @@
 - 执行：[agent-runtime](specs/agent-runtime/spec.md)、[conversations](specs/conversations/spec.md)、[tool-gateway](specs/tool-gateway/spec.md)。
 - 提醒与安全：[v0-safety-contract](specs/v0-safety-contract/spec.md)、[tasks-ledger](specs/tasks-ledger/spec.md)、[scheduler-delivery](specs/scheduler-delivery/spec.md)。
 - 账号和运行：[identity](specs/identity/spec.md)、[local-lifecycle](specs/local-lifecycle/spec.md)、[gates](specs/gates/spec.md)。
-- 资料与订阅：[workspaces](specs/workspaces/spec.md)、[office-materials](specs/office-materials/spec.md)、[news-briefings](specs/news-briefings/spec.md)。
+- 资料、连接与订阅：[workspaces](specs/workspaces/spec.md)、[office-materials](specs/office-materials/spec.md)、[office-connectors](specs/office-connectors/spec.md)、[browser-public-page](specs/browser-public-page/spec.md)、[news-briefings](specs/news-briefings/spec.md)、[bot-result-wechat](specs/bot-result-wechat/spec.md)。
 
 ## 从提案到归档
 

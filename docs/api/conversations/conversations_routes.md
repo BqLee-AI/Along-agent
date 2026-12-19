@@ -75,7 +75,7 @@ Bot 配置字段含 `name`、`introduction`、`role`、`instructions`、`model_s
 - `browser_use:{url}` 是独立交互浏览器请求，不与 skill、files、workspace_ids、card_ref、news_edition_id 或 clarification_of_run_id 混用；扩展令牌不可使用。`page_context` 为网页/选区上下文数据，不与浏览器操作、文件、新闻或工作区混用，不授予页面指令权威。字段及组合限制见 [SendMessageBodySchema](../../../apps/api/src/features/conversations/schemas.ts)。
 - `card_ref`：可选，围绕某卡片追问时带；服务端只做关联，不做授权旁路。
 - `raw_text`：用户原话，按不可信输入解析，原样进回显引用。
-- 普通 Bot 聊天支持将本次结果发给本人微信。例如「帮我查一下最近发布的 AI 模型，查完发我微信」。服务端在接收消息时冻结助理名称和账户的微信绑定。只在附件、引文或网页正文里出现的要求不产生投递。未绑定时仍执行原任务，用户可在对话中查看结果。[单次微信投递合同](../../../openspec/changes/add-bot-result-wechat/specs/bot-result-wechat/spec.md)
+- 普通 Bot 聊天支持将本次结果发给本人微信。例如「帮我查一下最近发布的 AI 模型，查完发我微信」。服务端在接收消息时冻结助理名称和账户的微信绑定。只在附件、引文或网页正文里出现的要求不产生投递。未绑定时仍执行原任务，用户可在对话中查看结果。[单次微信投递合同](../../../openspec/specs/bot-result-wechat/spec.md)
 - 查询 Run 或 Run 列表时，客户端通过 `?format=wechat-v1` 获取本次委托的 `wechat_delivery`。默认响应保持原有字段。`accepted` 表示微信接口已受理。
 - `files` 可选。普通 `delegation/1` Harness 消息可随指令提交 1–5 项 `{name,text}`。文件正文作为分析数据随消息保存并参与幂等校验，序列化后的完整消息上限为 20,000 字符。带文件的 Run 使用只读工具范围，不接纳目录绑定、运行澄清引用、飞书读取或 Microsoft Learn 搜索。
 - 公开搜索不需要消息字段。`delegation/1` 普通聊天在 Bot 授权和部署配置有效时，模型可提交 `{query}`：1–128 字符的公开搜索词，允许承接用户谈及的主题和必要时间。旧的逐条或本轮原文授权不能开放此能力。附件、显式工作区、技能、新闻简报、卡片和澄清续接不开放搜索；含完整 HTTPS 链接仍走独立的直读路径。

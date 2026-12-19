@@ -12,4 +12,4 @@
 
 ## Impact
 
-涉及 Bot 对话准入、结果投影、后台 worker、PG 迁移和 Web 状态。沿用 [微信绑定与发送资格](../../../docs/design/25-daily-news-briefing.md#2-微信绑定和发送资格)；不使用每日订阅作为发送许可。
+涉及 Bot 对话准入、结果投影、后台 worker、PG 迁移和 Web 状态。沿用 [微信绑定与发送资格](../../../../docs/design/25-daily-news-briefing.md#2-微信绑定和发送资格)；不使用每日订阅作为发送许可。
