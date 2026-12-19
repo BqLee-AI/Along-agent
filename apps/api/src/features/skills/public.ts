@@ -1,5 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { SkillDetail, SkillInput, SkillMetadata, SkillSelection } from '@along/contracts';
+import type {
+  SkillDeleteResult,
+  SkillDetail,
+  SkillInput,
+  SkillMetadata,
+  SkillSelection,
+} from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../../db/transaction.js';
 import {
@@ -14,7 +20,12 @@ import {
 import { lockViewerAccess, type Actor } from '../identity/public.js';
 
 type Queryable = Pick<PoolClient, 'query'>;
-type SkillRow = { id: string; current_revision: number; disabled_at: Date | null };
+type SkillRow = {
+  id: string;
+  current_revision: number;
+  disabled_at: Date | null;
+  deleted_at: Date | null;
+};
 type MetadataRow = Omit<SkillMetadata, 'disabled_at'> & { disabled_at: Date | null };
 type DetailRow = MetadataRow & { body: string };
 
@@ -33,19 +44,29 @@ function unavailable(row: SkillRow) {
   });
 }
 
-function requireCurrent(row: SkillRow, revision: number) {
-  if (row.disabled_at) throw unavailable(row);
-  if (row.current_revision !== revision)
-    throw stateConflict('skill revision changed', {
-      reason: 'SKILL_REVISION_CHANGED',
-      current_revision: row.current_revision,
-    });
+function revisionChanged(row: SkillRow) {
+  return stateConflict('skill revision changed', {
+    reason: 'SKILL_REVISION_CHANGED',
+    current_revision: row.current_revision,
+  });
 }
 
-async function lockSkill(client: Queryable, ownerId: string, id: string, write = false) {
+function requireCurrent(row: SkillRow, revision: number) {
+  if (row.deleted_at || row.disabled_at) throw unavailable(row);
+  if (row.current_revision !== revision) throw revisionChanged(row);
+}
+
+async function lockSkill(
+  client: Queryable,
+  ownerId: string,
+  id: string,
+  options: { write?: boolean; includeDeleted?: boolean } = {},
+) {
+  const { write = false, includeDeleted = false } = options;
   const { rows } = await client.query<SkillRow>(
-    `SELECT id, current_revision, disabled_at FROM personal_skills
-     WHERE owner_id=$1 AND id=$2 FOR ${write ? 'UPDATE' : 'SHARE'}`,
+    `SELECT id, current_revision, disabled_at, deleted_at FROM personal_skills
+     WHERE owner_id=$1 AND id=$2${includeDeleted ? '' : ' AND deleted_at IS NULL'}
+     FOR ${write ? 'UPDATE' : 'SHARE'}`,
     [ownerId, id],
   );
   if (!rows[0]) throw notFound('skill not found');
@@ -53,12 +74,14 @@ async function lockSkill(client: Queryable, ownerId: string, id: string, write =
 }
 
 // Call with the Bot lock already held. The skill lock lives through the caller's commit.
+// Include soft-deleted rows so message admission rejects them with SKILL_DISABLED (409)
+// rather than surfacing an unexpected 404 for a previously assigned Bot skill.
 export async function lockAdmittedSkill(
   client: Queryable,
   ownerId: string,
   selection: SkillSelection,
 ): Promise<Pick<SkillDetail, 'id' | 'revision' | 'name' | 'body'>> {
-  const row = await lockSkill(client, ownerId, selection.id);
+  const row = await lockSkill(client, ownerId, selection.id, { includeDeleted: true });
   requireCurrent(row, selection.revision);
   const { rows } = await client.query<{ name: string; body: string }>(
     'SELECT name, body FROM personal_skill_revisions WHERE skill_id=$1 AND revision=$2',
@@ -67,10 +90,10 @@ export async function lockAdmittedSkill(
   return { id: row.id, revision: row.current_revision, ...rows[0]! };
 }
 
-// Edits do not revoke a Run's frozen version; disabling does.
+// Edits do not revoke a Run's frozen version; disabling or deleting does.
 export async function assertSkillActive(client: Queryable, ownerId: string, id: string) {
-  const row = await lockSkill(client, ownerId, id);
-  if (row.disabled_at) throw unavailable(row);
+  const row = await lockSkill(client, ownerId, id, { includeDeleted: true });
+  if (row.deleted_at || row.disabled_at) throw unavailable(row);
 }
 
 export async function validateAssignedSkills(
@@ -81,14 +104,17 @@ export async function validateAssignedSkills(
 ) {
   if (ids.length === 0) return;
   const { rows } = await client.query<SkillRow>(
-    `SELECT id, current_revision, disabled_at FROM personal_skills
+    `SELECT id, current_revision, disabled_at, deleted_at FROM personal_skills
      WHERE owner_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR SHARE`,
     [ownerId, ids],
   );
   const unique = new Set(ids.map((id) => id.toLowerCase()));
   if (rows.length !== unique.size) throw notFound('skill not found');
   const previous = new Set(previousIds.map((id) => id.toLowerCase()));
-  for (const row of rows) if (row.disabled_at && !previous.has(row.id)) throw unavailable(row);
+  for (const row of rows) {
+    if (row.deleted_at && !previous.has(row.id)) throw notFound('skill not found');
+    if (row.disabled_at && !previous.has(row.id)) throw unavailable(row);
+  }
 }
 
 export async function listAssignedSkills(
@@ -99,7 +125,7 @@ export async function listAssignedSkills(
   if (ids.length === 0) return [];
   const { rows } = await client.query<MetadataRow>(
     `SELECT ${metadataFields} ${currentRevision}
-     WHERE s.owner_id=$1 AND s.disabled_at IS NULL AND s.id=ANY($2::uuid[])
+     WHERE s.owner_id=$1 AND s.disabled_at IS NULL AND s.deleted_at IS NULL AND s.id=ANY($2::uuid[])
      ORDER BY array_position($2::uuid[], s.id)`,
     [ownerId, ids],
   );
@@ -136,7 +162,8 @@ export async function listPersonalSkills(
   }
   const { rows } = await db.query<MetadataRow>(
     `SELECT ${metadataFields} ${currentRevision}
-     WHERE s.owner_id=$1 AND ($2::uuid IS NULL OR s.id>$2) ORDER BY s.id LIMIT $3`,
+     WHERE s.owner_id=$1 AND s.deleted_at IS NULL AND ($2::uuid IS NULL OR s.id>$2)
+     ORDER BY s.id LIMIT $3`,
     [ownerId, cursorId, limit + 1],
   );
   const more = rows.length > limit;
@@ -153,7 +180,8 @@ export async function getPersonalSkill(
   id: string,
 ): Promise<SkillDetail> {
   const { rows } = await db.query<DetailRow>(
-    `SELECT ${metadataFields}, r.body ${currentRevision} WHERE s.owner_id=$1 AND s.id=$2`,
+    `SELECT ${metadataFields}, r.body ${currentRevision}
+     WHERE s.owner_id=$1 AND s.id=$2 AND s.deleted_at IS NULL`,
     [ownerId, id],
   );
   if (!rows[0]) throw notFound('skill not found');
@@ -228,7 +256,7 @@ export async function updatePersonalSkill(
   input: SkillInput,
 ): Promise<SkillDetail> {
   return writeSkill(pool, actor, async (client) => {
-    const row = await lockSkill(client, actor.ownerId, id, true);
+    const row = await lockSkill(client, actor.ownerId, id, { write: true });
     requireCurrent(row, expectedRevision);
     const revision = row.current_revision + 1;
     await insertRevision(client, id, revision, input);
@@ -247,13 +275,56 @@ export async function disablePersonalSkill(
   expectedRevision: number,
 ): Promise<SkillDetail> {
   return writeSkill(pool, actor, async (client) => {
-    const row = await lockSkill(client, actor.ownerId, id, true);
+    const row = await lockSkill(client, actor.ownerId, id, { write: true });
     requireCurrent(row, expectedRevision);
     await client.query(
       `UPDATE personal_skills SET disabled_at=clock_timestamp()
-       WHERE id=$1 AND current_revision=$2 AND disabled_at IS NULL`,
+       WHERE id=$1 AND current_revision=$2 AND disabled_at IS NULL AND deleted_at IS NULL`,
       [id, expectedRevision],
     );
     return getPersonalSkill(client, actor.ownerId, id);
+  });
+}
+
+export async function enablePersonalSkill(
+  pool: Pool,
+  actor: Actor,
+  id: string,
+  expectedRevision: number,
+): Promise<SkillDetail> {
+  return writeSkill(pool, actor, async (client) => {
+    const row = await lockSkill(client, actor.ownerId, id, { write: true });
+    if (row.current_revision !== expectedRevision) throw revisionChanged(row);
+    if (!row.disabled_at) {
+      throw stateConflict('skill is already active', {
+        reason: 'SKILL_ALREADY_ACTIVE',
+        current_revision: row.current_revision,
+      });
+    }
+    await client.query(
+      `UPDATE personal_skills SET disabled_at=NULL
+       WHERE id=$1 AND current_revision=$2 AND disabled_at IS NOT NULL AND deleted_at IS NULL`,
+      [id, expectedRevision],
+    );
+    return getPersonalSkill(client, actor.ownerId, id);
+  });
+}
+
+export async function deletePersonalSkill(
+  pool: Pool,
+  actor: Actor,
+  id: string,
+  expectedRevision: number,
+): Promise<SkillDeleteResult> {
+  return writeSkill(pool, actor, async (client) => {
+    const row = await lockSkill(client, actor.ownerId, id, { write: true });
+    if (row.current_revision !== expectedRevision) throw revisionChanged(row);
+    await client.query(
+      `UPDATE personal_skills
+       SET deleted_at=now(), disabled_at=COALESCE(disabled_at, now())
+       WHERE id=$1 AND current_revision=$2 AND deleted_at IS NULL`,
+      [id, expectedRevision],
+    );
+    return { id: row.id, deleted: true as const };
   });
 }
