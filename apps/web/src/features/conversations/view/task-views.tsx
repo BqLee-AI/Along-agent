@@ -36,7 +36,7 @@ import {
   taskScopeBlockedReason,
 } from '@/features/conversations/model/task';
 import type { ConversationTask } from '@/features/conversations/viewmodel/use-conversation-task';
-import { composerBlockedReason } from '../model/presentation';
+import { archivedReplyRuns, composerBlockedReason } from '../model/presentation';
 import { useComposerDisplay } from '../viewmodel/use-composer-display';
 import { chatFileAccept } from '../model/chat-files';
 import { AssistantMarkdown } from './assistant-markdown';
@@ -197,6 +197,13 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
     (run.can_resume || (run.execution_lifecycle !== 'server-owned' && task.retryResume)),
   );
   const paused = run?.status === 'paused' || run?.pause?.status === 'pending';
+  const hasWorkspaceScope = Boolean(run?.workspace || run?.workspaces?.length);
+  // Ordinary completed workspace runs expose their frozen permission summary inside the reply (i) popup.
+  // Keep the run-facts fallback when no reply reliably represents the selected run (e.g. ambiguous legacy replies).
+  const selectedRepresentedByReply =
+    task.liveReply ||
+    (hasWorkspaceScope &&
+      [...archivedReplyRuns(task.messages, task.transcript).values()].includes(selected.runId));
   const showDetails =
     waiting ||
     resumable ||
@@ -204,7 +211,8 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
     effectsUnknown ||
     run?.status === 'failed' ||
     run?.status === 'cancelled' ||
-    Boolean(task.readError || task.error);
+    Boolean(task.readError || task.error) ||
+    (hasWorkspaceScope && !selectedRepresentedByReply);
   // Non-completed goals (including when a browser report was saved before cancellation) and
   // clarification prompts always render inline; completed ordinary replies expose outcomes,
   // receipts, and frozen workspace permissions inside the reply info popover.
