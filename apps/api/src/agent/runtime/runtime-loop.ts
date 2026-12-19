@@ -1,3 +1,4 @@
+import { findReminderDirective } from '@along/time-core';
 import {
   GoalResultSchema,
   HarnessObservationSchema,
@@ -7,6 +8,11 @@ import { ApplicationError } from '../../platform/errors.js';
 import type { HarnessSessionOperations } from './session.js';
 import type { ToolInvokeReply } from './tools.js';
 import type { ToolResult } from '../tools/contracts.js';
+import {
+  hasMemoryWriteDirective,
+  isDirectMemoryProfileQuestion,
+  permitsMemoryContextTool,
+} from './memory-tool-scope.js';
 import { modelObservationView, RuntimeContext } from './runtime-context.js';
 import { captureRuntimeReply, readRuntimeModel } from './runtime-model.js';
 import { RuntimeState } from './runtime-state.js';
@@ -61,11 +67,39 @@ function recoverableFailure(state: RuntimeState, tool: string, status: string): 
   );
 }
 
+// Direct-stream auto-completion requires BOTH positive proof that the user prompt is a
+// pure read-only personal advice/profile question AND a strictly local read-only Run tool
+// surface. Any unavailable write request (e.g. "帮我把周报写到 weekly.md" on a read-only Bot)
+// or arbitrary prompt must go through explicit finish_goal so refusals/blocked outcomes are
+// never promoted to completed/achieved.
+export function isDirectAnswerEligible(
+  start: Start,
+  flags: { browserDownloadBlock?: boolean; followup?: boolean } = {},
+): boolean {
+  if (flags.browserDownloadBlock || flags.followup || start.trusted_context?.continuation) {
+    return false;
+  }
+  const input =
+    start.r3_context && 'input' in start.r3_context
+      ? start.r3_context.input
+      : (start.snapshot?.context.input ?? null);
+  if (!input || input.type !== 'user') return false;
+  const text = input.content.normalize('NFKC').trim();
+  if (!text) return false;
+  if (findReminderDirective(text) !== -1 || hasMemoryWriteDirective(text)) return false;
+  const tools = Array.isArray(start.tools) ? start.tools : [];
+  return (
+    isDirectMemoryProfileQuestion(text) && tools.every(({ name }) => permitsMemoryContextTool(name))
+  );
+}
+
 export async function executeRuntimeLoop(
   state: RuntimeState,
   start: Start,
   ops: HarnessSessionOperations,
+  options?: { directAnswerEligible?: boolean },
 ): Promise<void> {
+  const directAnswerEligible = options?.directAnswerEligible === true;
   const { budget, toolRefs, toolNames } = state;
   const context = new RuntimeContext(ops, state.context);
   const accepted = new Set<string>();
@@ -208,6 +242,32 @@ export async function executeRuntimeLoop(
     const call = tool_calls[0];
     if (!call) {
       if (!content) protocolError('model returned an empty answer');
+      // For explicitly eligible pure conversational answers with no tool calls, continuation
+      // receipts, blocked flags, or active research/correction states, commit the already-streamed
+      // prose via finishGoal directly so users get live token-by-token streaming without an extra turn.
+      if (
+        directAnswerEligible &&
+        state.delegated &&
+        !state.closingGoal &&
+        !state.hardDenied &&
+        !research.active &&
+        !searchedPublicWeb &&
+        !start.approval &&
+        state.observations.length === 0 &&
+        toolRefs.length === 0 &&
+        accepted.size === 0
+      ) {
+        const direct = await ops.finishGoal({
+          goal_result: {
+            status: 'completed',
+            outcomes: [{ description: '直接回答', status: 'achieved', receipt_refs: [] }],
+            clarification: null,
+            answer: content,
+          },
+          usage: budget.usage(),
+        });
+        if (direct.accepted) return;
+      }
       message('assistant', content);
       message(
         'system',

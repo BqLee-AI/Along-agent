@@ -15,7 +15,7 @@ export type ModelStepTransport = (
 ) => AsyncGenerator<HarnessModelStep, void, unknown>;
 
 export type ModelContextMeasurement = (
-  request: HarnessModelInput & { type: 'measure_context' },
+  request: HarnessModelInput & { type: 'measure_context'; reasoning_effort?: 'none' },
   tools: readonly HarnessTool[],
   policy: ContextPolicy,
 ) => HarnessContextMeasurement | Promise<HarnessContextMeasurement>;

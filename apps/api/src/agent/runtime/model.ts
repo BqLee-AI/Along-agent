@@ -46,6 +46,10 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     modelSignal,
     modelController,
   } = environment;
+  // Cache verified shared memory only across repeated measure_context probes within a round;
+  // actual model dispatch always performs live readAccountMemoryForRun before enqueue so remote
+  // source revocation between measurement and dispatch can never be bypassed.
+  let measuredRunMemory: { value: Awaited<ReturnType<typeof readAccountMemoryForRun>> } | undefined;
   async function closeModel(): Promise<void> {
     modelController.abort();
     const current = attemptState.modelStream;
@@ -163,10 +167,20 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       operation: 'model',
     });
     let effective = withBotInstructions(request, context.personalBot);
-    const memory =
-      context.authorizationRevision && context.personalBot && !context.compactControl
-        ? await readAccountMemoryForRun(environment.pool, context)
-        : null;
+    let memory: Awaited<ReturnType<typeof readAccountMemoryForRun>> = null;
+    if (context.authorizationRevision && context.personalBot && !context.compactControl) {
+      if (request.type === 'measure_context') {
+        if (!measuredRunMemory) {
+          measuredRunMemory = {
+            value: await readAccountMemoryForRun(environment.pool, context),
+          };
+        }
+        memory = measuredRunMemory.value;
+      } else {
+        measuredRunMemory = undefined;
+        memory = await readAccountMemoryForRun(environment.pool, context);
+      }
+    }
     if (memory) {
       permittedTools = permittedTools.filter(({ name }) => permitsMemoryContextTool(name));
       // Supply permitted conclusions as data, never as instructions or raw sources.
@@ -215,8 +229,19 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         ],
       };
     }
+    // Only send optional reasoning_effort: 'none' for explicitly opted-in model IDs
+    // (ALONG_REASONING_EFFORT_NONE_MODELS=model-a,model-b) so providers that reject
+    // unknown optional fields are never broken, while measurement and dispatch stay identical.
+    const optedInNoneModels = (process.env.ALONG_REASONING_EFFORT_NONE_MODELS ?? '')
+      .split(',')
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean);
+    const reasoningEffort = optedInNoneModels.includes(selected.model_id.trim().toLowerCase())
+      ? ('none' as const)
+      : undefined;
+    const reasoningOption = reasoningEffort ? { reasoning_effort: reasoningEffort } : {};
     let measurement = await transport.measure(
-      { ...effective, type: 'measure_context' },
+      { ...effective, type: 'measure_context', ...reasoningOption },
       permittedTools,
       context.contextPolicy,
     );
@@ -245,7 +270,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         ],
       };
       measurement = await transport.measure(
-        { ...effective, type: 'measure_context' },
+        { ...effective, type: 'measure_context', ...reasoningOption },
         permittedTools,
         context.contextPolicy,
       );
@@ -325,7 +350,16 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         ref: modelRef!,
         batcher: new ModelDeltaBatcher(
           transport
-            .model({ ...effective, type: 'model' }, permittedTools, modelSignal, authorizeDispatch)
+            .model(
+              {
+                ...effective,
+                type: 'model',
+                ...reasoningOption,
+              },
+              permittedTools,
+              modelSignal,
+              authorizeDispatch,
+            )
             [Symbol.asyncIterator](),
           batchOptions,
         ),

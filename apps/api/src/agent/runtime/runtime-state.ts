@@ -102,7 +102,7 @@ export class RuntimeState {
   closingGoal: boolean;
   pendingModel: NativeState['pending_model'];
 
-  constructor(start: Start) {
+  constructor(start: Start, options?: { directAnswerEligible?: boolean }) {
     this.protocol = start.protocol;
     this.delegated = start.trusted_context !== null;
     const saved = start.snapshot;
@@ -161,7 +161,7 @@ export class RuntimeState {
     }
 
     const protectedMessages =
-      native?.protected_messages.slice() ?? bootstrapPrompts(start, this.toolNames);
+      native?.protected_messages.slice() ?? bootstrapPrompts(start, this.toolNames, options);
     this.historyIndex = saved ? saved.native_state.history_index : protectedMessages.length;
     if (!native) {
       for (const entry of messages) {
