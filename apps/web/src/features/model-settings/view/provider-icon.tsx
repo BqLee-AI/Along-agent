@@ -9,17 +9,17 @@ export function ProviderIcon({ name, large = false }: { name: string; large?: bo
   return (
     <span
       aria-hidden="true"
-      className={`grid shrink-0 place-items-center bg-white ${large ? 'size-14 rounded-xl border border-black/5' : 'size-7 rounded-lg'}`}
+      className={`grid shrink-0 place-items-center border border-black/6 bg-white shadow-2xs ${large ? 'size-12 rounded-2xl' : 'size-9 rounded-xl'}`}
     >
       {preset ? (
         <Image
           src={`/provider-icons/${preset.icon}.svg`}
           alt=""
-          width={large ? 32 : 18}
-          height={large ? 32 : 18}
+          width={large ? 28 : 20}
+          height={large ? 28 : 20}
         />
       ) : (
-        <Bot className={large ? 'size-7 text-slate-500' : 'size-4 text-slate-500'} />
+        <Bot className={large ? 'size-6 text-slate-500' : 'size-4.5 text-slate-500'} />
       )}
     </span>
   );

@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
+import { Check, Copy, Globe, LoaderCircle, UserRound } from 'lucide-react';
 import { authAccountProfileSchema, authAccountProfileUpdateSchema } from '@along/contracts';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Input } from '@lorelum/lumen-ui/components/input';
@@ -16,17 +17,20 @@ export function AccountProfileForm({
   avatar,
   timezone,
   csrfToken,
+  userId,
 }: {
   displayName: string;
   avatar: string | null;
   timezone: string | null;
   csrfToken: string;
+  userId?: string;
 }) {
   const router = useRouter();
   const [saved, setSaved] = useState({ name: displayName, zone: timezone ?? '', avatar });
   const [draft, setDraft] = useState(saved);
   const [pending, setPending] = useState(false);
   const [preparing, setPreparing] = useState(false);
+  const [copiedId, setCopiedId] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
   const name = draft.name.trim();
   const zone = draft.zone.trim();
@@ -36,8 +40,8 @@ export function AccountProfileForm({
     setPreparing(true);
     setMessage(null);
     try {
-      const avatar = await prepareAvatar(file);
-      setDraft((current) => ({ ...current, avatar }));
+      const nextAvatar = await prepareAvatar(file);
+      setDraft((current) => ({ ...current, avatar: nextAvatar }));
     } catch (error) {
       setMessage({
         text: error instanceof Error ? error.message : '无法读取这张图片。',
@@ -45,6 +49,17 @@ export function AccountProfileForm({
       });
     } finally {
       setPreparing(false);
+    }
+  }
+
+  async function copyUserId() {
+    if (!userId || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(userId);
+      setCopiedId(true);
+      setTimeout(() => setCopiedId(false), 1800);
+    } catch {
+      // Ignore clipboard failures in restricted environments.
     }
   }
 
@@ -77,91 +92,165 @@ export function AccountProfileForm({
       };
       setSaved(next);
       setDraft(next);
-      setMessage({ text: '已保存', error: false });
+      setMessage({ text: '资料已保存', error: false });
       router.refresh();
     } else if (result.kind === 'failure') {
       setMessage({ text: result.message, error: true });
     }
   }
 
+  const initial = (draft.name.trim() || displayName || 'A').slice(0, 1).toUpperCase();
+
   return (
-    <section id="profile-settings" className="along-settings-surface scroll-mt-4 p-4">
-      <form onSubmit={submit} aria-busy={pending} className="space-y-4">
-        <div className="space-y-2">
-          <p className="type-label-md">头像</p>
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <UserAvatar avatar={draft.avatar} className="size-11" />
-            <AvatarPicker
-              hasAvatar={Boolean(draft.avatar)}
-              disabled={pending || preparing}
-              onSelect={(file) => void chooseAvatar(file)}
-              onRemove={() => {
-                setDraft((current) => ({ ...current, avatar: null }));
-                setMessage(null);
-              }}
+    <section id="profile-settings" className="min-w-0 scroll-mt-4">
+      <form onSubmit={submit} aria-busy={pending} className="space-y-5">
+        {/* Avatar showcase strip */}
+        <div className="flex flex-wrap items-center gap-4 rounded-2xl border border-separator/80 bg-muted/45 p-4">
+          {draft.avatar ? (
+            <UserAvatar
+              avatar={draft.avatar}
+              className="size-16 rounded-full! ring-2 ring-surface shadow-xs"
             />
+          ) : (
+            <span
+              className="grid size-16 shrink-0 place-items-center rounded-full bg-brand text-xl font-semibold text-primary-foreground ring-2 ring-surface shadow-xs"
+              aria-hidden="true"
+            >
+              {initial}
+            </span>
+          )}
+          <div className="min-w-0 flex-1 space-y-2">
+            <div>
+              <p className="type-title-sm text-foreground">个人头像</p>
+              <p className="text-xs leading-5 text-muted-foreground">
+                支持 JPG、PNG 或 WebP，不超过 8 MB
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <AvatarPicker
+                hasAvatar={Boolean(draft.avatar)}
+                disabled={pending || preparing}
+                onSelect={(file) => void chooseAvatar(file)}
+                onRemove={() => {
+                  setDraft((current) => ({ ...current, avatar: null }));
+                  setMessage(null);
+                }}
+              />
+            </div>
           </div>
-          <p className="type-body-sm text-muted-foreground">
-            JPG、PNG 或 WebP，最多 8 MB。保存后显示在你的聊天消息旁。
-          </p>
         </div>
-        <div className="grid gap-4 @xl/workspace:grid-cols-2">
-          <div className="min-w-0 space-y-2">
-            <Label className="type-label-md" htmlFor="account-display-name">
+
+        {/* Core profile fields */}
+        <div className="space-y-4 rounded-2xl border border-separator/80 bg-muted/20 p-5">
+          <div className="min-w-0 space-y-1.5">
+            <Label className="type-label-md text-foreground" htmlFor="account-display-name">
               显示名称
             </Label>
-            <Input
-              id="account-display-name"
-              autoComplete="name"
-              required
-              maxLength={128}
-              disabled={pending}
-              value={draft.name}
-              onChange={(event) => {
-                setDraft({ ...draft, name: event.target.value });
-                setMessage(null);
-              }}
-            />
+            <div className="relative">
+              <UserRound
+                className="pointer-events-none absolute start-3.5 top-1/2 z-10 size-4 -translate-y-1/2 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <Input
+                id="account-display-name"
+                autoComplete="name"
+                placeholder="输入显示名称"
+                required
+                maxLength={128}
+                disabled={pending}
+                variant="flat"
+                className="ps-10"
+                value={draft.name}
+                onChange={(event) => {
+                  setDraft({ ...draft, name: event.target.value });
+                  setMessage(null);
+                }}
+              />
+            </div>
           </div>
-          <div className="min-w-0 space-y-2">
-            <Label className="type-label-md" htmlFor="account-timezone">
+
+          <div className="min-w-0 space-y-1.5">
+            <Label className="type-label-md text-foreground" htmlFor="account-timezone">
               默认时区
             </Label>
-            <Input
-              id="account-timezone"
-              aria-describedby="account-timezone-help"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="未设置"
-              maxLength={100}
-              disabled={pending}
-              value={draft.zone}
-              onChange={(event) => {
-                setDraft({ ...draft, zone: event.target.value });
-                setMessage(null);
-              }}
-            />
-            <p id="account-timezone-help" className="type-body-sm text-muted-foreground">
-              用于新提醒，例如 Asia/Shanghai 或北京时间。留空可清除。
+            <div className="relative">
+              <Globe
+                className="pointer-events-none absolute start-3.5 top-1/2 z-10 size-4 -translate-y-1/2 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <Input
+                id="account-timezone"
+                aria-describedby="account-timezone-help"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="例如 Asia/Shanghai"
+                maxLength={100}
+                disabled={pending}
+                variant="flat"
+                className="ps-10"
+                value={draft.zone}
+                onChange={(event) => {
+                  setDraft({ ...draft, zone: event.target.value });
+                  setMessage(null);
+                }}
+              />
+            </div>
+            <p id="account-timezone-help" className="text-xs leading-5 text-muted-foreground">
+              新建提醒时默认采用此时区，留空可清除。
             </p>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-3 border-t border-separator pt-3">
-          <Button type="submit" variant="solid" disabled={pending || preparing || !changed}>
-            {pending ? '正在保存…' : '保存资料'}
-          </Button>
-          {message ? (
-            <p
-              role={message.error ? 'alert' : 'status'}
-              className={
-                message.error
-                  ? 'along-feedback text-sm text-destructive'
-                  : 'along-feedback text-sm text-muted-foreground'
-              }
+
+        {userId ? (
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-separator/70 bg-muted/35 px-3.5 py-2.5">
+            <div className="min-w-0">
+              <p className="text-[11px] font-medium text-muted-foreground">账户编号</p>
+              <p className="truncate font-mono text-xs text-secondary-foreground select-text">
+                {userId}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void copyUserId()}
+              className="along-control inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              aria-label="复制账户编号"
+              title="复制账户编号"
             >
-              {message.text}
-            </p>
-          ) : null}
+              {copiedId ? (
+                <Check className="size-3.5 text-brand-ink" aria-hidden="true" />
+              ) : (
+                <Copy className="size-3.5" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+        ) : null}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-separator/80 pt-4">
+          <div className="min-w-0 flex-1">
+            {message ? (
+              <p
+                role={message.error ? 'alert' : 'status'}
+                className={
+                  message.error
+                    ? 'along-feedback text-xs font-medium text-destructive'
+                    : 'along-feedback inline-flex items-center gap-1.5 text-xs font-medium text-brand-ink'
+                }
+              >
+                {!message.error ? <Check className="size-3.5" aria-hidden="true" /> : null}
+                {message.text}
+              </p>
+            ) : null}
+          </div>
+          <Button
+            type="submit"
+            variant="solid"
+            color="primary"
+            className="along-account-cta rounded-full px-5"
+            disabled={pending || preparing || !changed}
+          >
+            {pending ? <LoaderCircle className="along-spinner size-4" aria-hidden="true" /> : null}
+            {pending ? '正在保存…' : '保存更改'}
+          </Button>
         </div>
       </form>
     </section>

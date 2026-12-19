@@ -22,7 +22,7 @@ export function OfficeLearningPanel() {
           连接我的飞书
         </h2>
         <p className="type-body-sm text-muted-foreground">
-          使用本人身份，只读访问所选范围，用于账号共享记忆和本人 Bot 的主动服务。与机器人连接独立。
+          扫码授权后自动发现并同步你的飞书云盘与可见知识库，持续提炼长期记忆与主动简报；你随时可移出任意范围或断开。
         </p>
       </header>
       {vm.notice && (
@@ -48,7 +48,7 @@ export function OfficeLearningPanel() {
         <>
           {!status.configured && (
             <p className="type-body-sm text-muted-foreground">
-              当前部署未配置本人授权。已有范围仍可移除。
+              请先扫码绑定下方的飞书机器人，绑定后将自动复用其应用凭据开启个人资料与记忆学习。
             </p>
           )}
           <div className="divide-y divide-separator">
@@ -75,44 +75,56 @@ export function OfficeLearningPanel() {
               );
             })}
           </div>
-          {status.configured && status.connections.documents.state === 'connected' && (
-            <section aria-labelledby="office-picker-heading" className="space-y-2">
-              <h3 id="office-picker-heading" className="type-body-sm font-medium">
-                选择用于学习的范围
-              </h3>
-              <p className="type-body-sm text-muted-foreground">
-                未选择范围前不会读取文档，也不会沿快捷方式读取范围外的资料。
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="glass"
-                  disabled={vm.busy}
-                  onClick={() => vm.browse({ kind: 'wiki', path: [] })}
-                >
-                  选择知识空间
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="glass"
-                  disabled={vm.busy}
-                  onClick={() => vm.browse({ kind: 'drive', path: [] })}
-                >
-                  选择云盘文件夹
-                </Button>
-              </div>
-              <OfficeRootPicker
-                picker={vm.picker}
-                target={vm.browseTarget}
-                busy={vm.busy}
-                browse={vm.browse}
-                add={vm.add}
-                close={vm.closePicker}
-              />
-            </section>
-          )}
+          {status.configured &&
+            status.connections.documents.state === 'connected' &&
+            (() => {
+              const docRoots = status.roots.filter((root) => root.kind !== 'calendar');
+              const scanningRoots = docRoots.filter(
+                (root) => root.status === 'pending' || root.status === 'scanning',
+              ).length;
+              const summaryText =
+                docRoots.length === 0
+                  ? '当前尚未选择云盘文件夹或知识空间；如需同步资料，可在此手动添加范围。'
+                  : scanningRoots > 0
+                    ? `当前已选择 ${docRoots.length} 个资料范围（其中 ${scanningRoots} 个待扫描或扫描中）；如需补充指定目录，可在此添加。`
+                    : `当前已选择 ${docRoots.length} 个资料范围，可在下方核对各范围状态，或在此补充指定目录。`;
+              return (
+                <section aria-labelledby="office-picker-heading" className="space-y-2">
+                  <h3 id="office-picker-heading" className="type-body-sm font-medium">
+                    补充或调整学习范围
+                  </h3>
+                  <p className="type-body-sm text-muted-foreground">{summaryText}</p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="glass"
+                      disabled={vm.busy}
+                      onClick={() => vm.browse({ kind: 'wiki', path: [] })}
+                    >
+                      选择知识空间
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="glass"
+                      disabled={vm.busy}
+                      onClick={() => vm.browse({ kind: 'drive', path: [] })}
+                    >
+                      选择云盘文件夹
+                    </Button>
+                  </div>
+                  <OfficeRootPicker
+                    picker={vm.picker}
+                    target={vm.browseTarget}
+                    busy={vm.busy}
+                    browse={vm.browse}
+                    add={vm.add}
+                    close={vm.closePicker}
+                  />
+                </section>
+              );
+            })()}
           <OfficeLearningCoverage
             status={status}
             busy={vm.busy}

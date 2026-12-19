@@ -3,10 +3,25 @@
 import Image from 'next/image';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { LoaderCircle, ScanLine, Send, Unlink2 } from 'lucide-react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowLeft,
+  Ban,
+  Check,
+  CheckCircle2,
+  LoaderCircle,
+  MessageSquareText,
+  Plus,
+  RefreshCw,
+  Send,
+  ShieldCheck,
+  Unlink2,
+} from 'lucide-react';
+import { AnimatePresence, motion, useIsPresent, usePresenceData } from 'motion/react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Dialog } from '@lorelum/lumen-ui/components/dialog';
-import { ConnectionAction, ConnectionCard, DisconnectConfirmation } from './connection-card';
+import { instant, useReducedContentMotion } from '@/shared/ui/content-motion';
 import { ErrorNotice, PageHeading } from '@/shared/ui/page';
 import {
   pairWechat,
@@ -22,26 +37,171 @@ import {
 
 type Pairing = WechatPair & { csrf: string };
 type PairStatus = Exclude<WechatPoll['status'], 'bound'>;
+type WechatStep = 'intro' | 'scan' | 'activate' | 'done';
+
+const STEP_ORDER: ReadonlyArray<{
+  id: Exclude<WechatStep, 'done'>;
+  num: number;
+  label: string;
+}> = [
+  { id: 'intro', num: 1, label: '约定边界' },
+  { id: 'scan', num: 2, label: '扫码确认' },
+  { id: 'activate', num: 3, label: '发送激活' },
+];
+
+const STEP_INDEX: Record<WechatStep, number> = {
+  intro: 0,
+  scan: 1,
+  activate: 2,
+  done: 3,
+};
+
+const stepArrive = [0.22, 0.75, 0.25, 1] as const;
+const stepDepart = [0.32, 0, 0.67, 0] as const;
+
+const tileClass =
+  'along-card-interactive flex items-center gap-3.5 rounded-2xl border border-separator bg-surface px-4 py-3.5 hover:bg-(--along-sidebar)/60';
+
+const boundaryTagClass =
+  'inline-flex shrink-0 items-center rounded-md bg-(--along-selection) px-1.5 py-0.5 text-[11px] font-medium text-brand-ink';
+
+const connectChipClass =
+  'along-control grid size-9 shrink-0 cursor-pointer place-items-center rounded-control bg-(--along-selection) text-brand-ink hover:bg-(--brand) hover:text-(--primary-foreground) focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-40';
+
+const manageChipClass =
+  'along-control inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-control border border-brand/35 bg-surface px-3 text-xs font-medium text-brand-ink hover:bg-(--along-selection)/60 focus-visible:outline-2 focus-visible:outline-ring';
+
+const alongInput =
+  'h-11 w-full rounded-control border border-border bg-surface px-3.5 text-sm text-foreground placeholder:text-muted-foreground transition-colors focus-visible:border-brand focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50';
+
+const brandCta =
+  'along-brand-action min-h-11! h-11! w-full rounded-control! type-label-md justify-center';
 
 const pairLabels: Record<PairStatus, string> = {
-  waiting: '请用微信扫描二维码。',
+  waiting: '请用微信扫描下方二维码。',
   scanned: '已扫码，请在微信中确认绑定。',
   pin_required: '请输入微信中显示的验证码。',
   activation_required: '请在刚连接的微信助手会话里发送一次「绑定」。',
   expired: '此二维码已过期，请重新获取。',
 };
+
 const testLabels: Record<WechatTestStatus, string> = {
   accepted: '微信已受理测试消息，请在微信中查看。',
   failed: '微信未受理测试消息。',
   unknown: '无法确认微信是否受理，请先在微信中查看。',
 };
+
 const failureMessage = (failure: unknown) =>
   failure instanceof Error ? failure.message : '操作失败，请重新读取连接状态。';
 
+function StepStage({ reduced, children }: { reduced: boolean; children: React.ReactNode }) {
+  const present = useIsPresent();
+  const customDirection = usePresenceData();
+  const direction = typeof customDirection === 'number' ? customDirection : 1;
+  const enterX = direction >= 0 ? 24 : -24;
+  const exitX = direction >= 0 ? -18 : 18;
+
+  return (
+    <motion.div
+      inert={!present}
+      aria-hidden={!present || undefined}
+      className={
+        present ? 'relative z-[1] min-w-0' : 'pointer-events-none absolute inset-x-0 top-0 min-w-0'
+      }
+      initial={reduced ? false : { opacity: 0, x: enterX }}
+      animate={{
+        opacity: 1,
+        x: 0,
+        transition: reduced ? instant : { duration: 0.22, ease: stepArrive },
+      }}
+      exit={
+        reduced
+          ? undefined
+          : {
+              opacity: 0,
+              x: exitX,
+              transition: { duration: 0.14, ease: stepDepart },
+            }
+      }
+    >
+      {children}
+    </motion.div>
+  );
+}
+
+function StepBar({ step, reduced }: { step: Exclude<WechatStep, 'done'>; reduced: boolean }) {
+  const activeIdx = STEP_ORDER.findIndex((item) => item.id === step);
+  return (
+    <ol
+      aria-label="微信绑定步骤"
+      className="grid grid-cols-3 gap-2 border-b border-separator pr-7 pb-3.5"
+    >
+      {STEP_ORDER.map((item, idx) => {
+        const done = idx < activeIdx;
+        const active = idx === activeIdx;
+        const filled = done || active;
+        return (
+          <li key={item.id} className="space-y-1.5">
+            <div className="h-1 overflow-hidden rounded-full bg-separator">
+              <motion.div
+                className="h-full w-full origin-left rounded-full bg-(--brand)"
+                initial={false}
+                animate={{ scaleX: filled ? 1 : 0 }}
+                transition={reduced ? instant : { duration: 0.26, ease: stepArrive }}
+              />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <motion.span
+                key={done ? 'done' : 'pending'}
+                initial={done && !reduced ? { scale: 0.82 } : false}
+                animate={{ scale: 1 }}
+                transition={reduced ? instant : { duration: 0.2, ease: stepArrive }}
+                className={`grid size-4 shrink-0 place-items-center rounded-full text-[10px] font-semibold transition-colors ${
+                  done
+                    ? 'bg-(--brand) text-(--primary-foreground)'
+                    : active
+                      ? 'bg-(--along-selection) text-brand-ink'
+                      : 'bg-muted text-muted-foreground'
+                }`}
+              >
+                {done ? (
+                  <Check className="size-2.5" strokeWidth={3} aria-hidden="true" />
+                ) : (
+                  item.num
+                )}
+              </motion.span>
+              <span
+                className={`truncate text-xs transition-colors ${
+                  active ? 'font-semibold text-foreground' : 'text-muted-foreground'
+                }`}
+              >
+                {item.label}
+              </span>
+            </div>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function WechatLogo() {
+  return (
+    /* 微信官网页眉标志，来自 https://weixin.qq.com/。 */
+    <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-[#2aae67]">
+      <Image src="/wechat.svg" alt="" width={28} height={22} unoptimized />
+    </span>
+  );
+}
+
 export function WechatConnectionScreen() {
+  const reduced = useReducedContentMotion();
   const [bindingId, setBindingId] = useState<string | null>();
   const [revision, setRevision] = useState(0);
-  const [scanOpen, setScanOpen] = useState(false);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [dialogMode, setDialogMode] = useState<'onboard' | 'manage'>('onboard');
+  const [step, setStep] = useState<WechatStep>('intro');
+  const [stepDirection, setStepDirection] = useState(1);
   const [pairing, setPairing] = useState<Pairing | null>(null);
   const [pairStatus, setPairStatus] = useState<PairStatus>('waiting');
   const [pin, setPin] = useState('');
@@ -51,6 +211,14 @@ export function WechatConnectionScreen() {
   const [error, setError] = useState('');
   const [pollError, setPollError] = useState('');
   const request = useRef<AbortController | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+
+  const goToStep = useCallback((next: WechatStep) => {
+    setStep((prev) => {
+      setStepDirection(STEP_INDEX[next] >= STEP_INDEX[prev] ? 1 : -1);
+      return next;
+    });
+  }, []);
 
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => {
@@ -66,25 +234,42 @@ export function WechatConnectionScreen() {
     return () => controller.abort();
   }, [revision]);
 
-  const applyPoll = useCallback((result: WechatPoll) => {
-    if (result.status === 'bound') {
-      if (result.binding_id) setBindingId(result.binding_id);
-      else {
-        setBindingId(undefined);
-        setRevision((value) => value + 1);
+  const applyPoll = useCallback(
+    (result: WechatPoll) => {
+      if (result.status === 'bound') {
+        if (result.binding_id) setBindingId(result.binding_id);
+        else {
+          setBindingId(undefined);
+          setRevision((value) => value + 1);
+        }
+        setPairing(null);
+        setPin('');
+        setMessage('微信已绑定。');
+        goToStep('done');
+      } else {
+        setPairStatus(result.status);
+        if (result.status === 'activation_required') {
+          goToStep('activate');
+        } else if (result.status === 'expired') {
+          setPairing(null);
+          setPin('');
+          goToStep('scan');
+        }
       }
-      setScanOpen(false);
-      setPairing(null);
-      setPin('');
-      setMessage('微信已绑定。');
-    } else {
-      setPairStatus(result.status);
-    }
-  }, []);
+    },
+    [goToStep],
+  );
 
   const polling = Boolean(
-    scanOpen && pairing && !pollError && pairStatus !== 'expired' && pairStatus !== 'pin_required',
+    dialogOpen &&
+    dialogMode === 'onboard' &&
+    (step === 'scan' || step === 'activate') &&
+    pairing &&
+    !pollError &&
+    pairStatus !== 'expired' &&
+    pairStatus !== 'pin_required',
   );
+
   useEffect(() => {
     if (!pairing || !polling) return;
     const { pair_id, csrf } = pairing;
@@ -143,12 +328,28 @@ export function WechatConnectionScreen() {
     });
   }
 
-  function changeScanOpen(open: boolean) {
-    setScanOpen(open);
-    if (open) {
-      startPairing();
-      return;
-    }
+  function openOnboarding() {
+    setDialogMode('onboard');
+    setStep('intro');
+    setStepDirection(1);
+    setError('');
+    setPollError('');
+    setMessage('');
+    setConfirmUnbind(false);
+    setDialogOpen(true);
+  }
+
+  function openManage() {
+    setDialogMode('manage');
+    setError('');
+    setMessage('');
+    setConfirmUnbind(false);
+    setDialogOpen(true);
+  }
+
+  function handleDialogOpenChange(open: boolean) {
+    setDialogOpen(open);
+    if (open) return;
     request.current?.abort();
     request.current = null;
     setBusy(false);
@@ -156,7 +357,24 @@ export function WechatConnectionScreen() {
     setPin('');
     setPollError('');
     setError('');
+    setConfirmUnbind(false);
     setRevision((value) => value + 1);
+  }
+
+  function proceedToScan() {
+    goToStep('scan');
+    startPairing();
+  }
+
+  function backToIntro() {
+    request.current?.abort();
+    request.current = null;
+    setBusy(false);
+    setPairing(null);
+    setPin('');
+    setPollError('');
+    setError('');
+    goToStep('intro');
   }
 
   function submitPin(event: FormEvent<HTMLFormElement>) {
@@ -184,6 +402,7 @@ export function WechatConnectionScreen() {
       if (signal.aborted) return;
       setBindingId(result.binding_id);
       setConfirmUnbind(false);
+      setDialogOpen(false);
       setMessage('微信已解绑。');
     });
   }
@@ -194,141 +413,527 @@ export function WechatConnectionScreen() {
     setRevision((value) => value + 1);
   }
 
+  const subtitle = bindingId
+    ? '已绑定微信，可接收每日简报与测试消息'
+    : bindingId === null
+      ? '扫码绑定微信，在微信接收每日简报'
+      : error
+        ? '状态暂不可用，请重试'
+        : '正在检查微信连接状态…';
+
   return (
-    <div className="w-full min-w-0">
-      <PageHeading title="聊天工具" description="绑定微信，在微信接收每日简报。" />
-      <Dialog open={scanOpen} onOpenChange={changeScanOpen}>
-        <ConnectionCard
-          name="微信"
-          connected={Boolean(bindingId)}
-          detail={bindingId === null ? '未连接' : undefined}
-          logo={
-            /* 微信官网页眉标志，来自 https://weixin.qq.com/。 */
-            <span className="grid size-full place-items-center rounded-xl bg-[#2aae67]">
-              <Image src="/wechat.svg" alt="" width={32} height={26} unoptimized />
-            </span>
-          }
-          actions={
-            bindingId === null ? (
-              <Dialog.Trigger render={<Button variant="solid" />} aria-label="连接微信">
-                连接
-                <ScanLine className="size-3.5" aria-hidden="true" />
-              </Dialog.Trigger>
-            ) : bindingId ? (
-              <>
-                <ConnectionAction
-                  icon={Send}
-                  label="发送测试消息"
-                  disabled={busy || confirmUnbind}
-                  onClick={sendTest}
-                />
-                <ConnectionAction
-                  icon={Unlink2}
-                  label="解绑微信"
-                  destructive
-                  disabled={busy || confirmUnbind}
-                  onClick={() => setConfirmUnbind(true)}
-                />
-              </>
-            ) : !error ? (
-              <span role="status" className="type-body-sm text-muted-foreground">
-                读取中…
-              </span>
-            ) : null
-          }
-        >
-          {!scanOpen && error ? <ErrorNotice message={error} /> : null}
-          {!scanOpen && (message || busy) ? (
-            <p role="status" className="text-sm text-secondary-foreground">
-              {busy ? '正在处理…' : message}
-            </p>
-          ) : null}
-          {bindingId === undefined && error && !scanOpen ? (
-            <Button type="button" variant="glass" color="default" onClick={readStatusAgain}>
+    <div className="along-stagger w-full min-w-0 space-y-5">
+      <PageHeading title="聊天工具" description="绑定常用聊天工具，在微信接收每日简报。" />
+
+      <section aria-labelledby="channels-heading" className="space-y-3">
+        <h2 id="channels-heading" className="type-label-sm text-muted-foreground">
+          消息通道 · 仅发送你订阅的内容
+        </h2>
+
+        {!dialogOpen && bindingId === undefined && error && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3"
+          >
+            <div className="flex min-w-0 items-center gap-2 text-destructive">
+              <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+              <p className="type-body-sm">{error}</p>
+            </div>
+            <Button type="button" variant="glass" size="sm" onClick={readStatusAgain}>
               重新读取
             </Button>
-          ) : null}
-          {bindingId && confirmUnbind ? (
-            <DisconnectConfirmation
-              label="确认解绑"
-              busy={busy}
-              onConfirm={unbind}
-              onCancel={() => setConfirmUnbind(false)}
-            >
-              解绑后，尚未取得发送许可的简报将不会发送到这个微信。
-            </DisconnectConfirmation>
-          ) : null}
-        </ConnectionCard>
-        <Dialog.Content className="along-wechat-dialog max-h-[85dvh] max-w-sm overflow-y-auto rounded-3xl p-5 sm:p-6">
-          <Dialog.Header className="items-center text-center">
-            <div className="mx-auto grid size-11 place-items-center rounded-full bg-(--along-selection) text-brand-ink">
-              <ScanLine className="size-5" aria-hidden="true" />
+          </div>
+        )}
+
+        {!dialogOpen && message && (
+          <p
+            role="status"
+            className="along-toast-enter inline-flex items-center gap-1.5 rounded-full bg-(--along-selection)/75 px-3.5 py-1.5 text-xs font-medium text-brand-ink"
+          >
+            <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
+            {message}
+          </p>
+        )}
+
+        <div className="along-stagger grid grid-cols-1 gap-3 @xl/workspace:grid-cols-2">
+          <article className={tileClass} aria-label="微信">
+            <WechatLogo />
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="flex items-center gap-1.5">
+                <h3 className="type-title-sm truncate text-foreground">微信</h3>
+                <span className={boundaryTagClass}>简报推送</span>
+              </div>
+              <p className="type-body-sm truncate text-muted-foreground">{subtitle}</p>
             </div>
-            <Dialog.Title>扫码连接微信</Dialog.Title>
-            {pairing || busy ? (
-              <p role="status" className="text-sm text-secondary-foreground">
-                {busy ? (pairing ? '正在处理…' : '正在获取二维码…') : pairLabels[pairStatus]}
-              </p>
-            ) : null}
-          </Dialog.Header>
-          {(!pairing && busy) ||
-          (pairing && pairStatus !== 'expired' && pairStatus !== 'activation_required') ? (
-            <div className="mx-auto my-4 grid aspect-square w-full max-w-56 place-items-center rounded-2xl border border-separator bg-muted p-3">
-              {pairing ? (
-                <Image
-                  src={pairing.qr_data_url}
-                  alt="微信绑定二维码"
-                  width={196}
-                  height={196}
-                  unoptimized
-                  className="along-feedback h-auto w-full rounded-lg border-8 border-white bg-white"
-                />
-              ) : (
-                <LoaderCircle className="along-spinner size-6 text-brand-ink" aria-hidden="true" />
-              )}
-            </div>
-          ) : null}
-          {pairing && pairStatus === 'pin_required' ? (
-            <form onSubmit={submitPin} className="grid gap-2">
-              <label className="grid gap-1 text-sm">
-                微信验证码
-                <input
-                  name="pin"
-                  required
-                  pattern="[0-9]{1,16}"
-                  maxLength={16}
-                  autoComplete="one-time-code"
-                  inputMode="numeric"
-                  value={pin}
-                  onChange={(event) => setPin(event.target.value)}
-                  className="min-h-11 min-w-0 rounded-control border border-separator bg-background px-3 focus-visible:outline-2 focus-visible:outline-ring"
-                />
-              </label>
-              <Button type="submit" color="primary" disabled={busy}>
-                提交验证码
-              </Button>
-            </form>
-          ) : null}
-          {error && <ErrorNotice message={error} />}
-          {pollError && (
-            <ErrorNotice message={pollError}>
-              <Button
+            {bindingId ? (
+              <button
+                ref={triggerRef}
                 type="button"
-                variant="glass"
-                color="default"
-                onClick={() => setPollError('')}
+                aria-label="管理微信"
+                onClick={openManage}
+                className={manageChipClass}
               >
-                继续检查扫码状态
-              </Button>
-            </ErrorNotice>
+                <span className="size-1.5 rounded-full bg-(--brand)" aria-hidden="true" />
+                管理
+              </button>
+            ) : bindingId === null ? (
+              <button
+                ref={triggerRef}
+                type="button"
+                aria-label="连接微信"
+                onClick={openOnboarding}
+                className={connectChipClass}
+              >
+                <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" />
+              </button>
+            ) : !error ? (
+              <span
+                role="status"
+                aria-label="读取中"
+                className="grid size-9 shrink-0 place-items-center text-muted-foreground"
+              >
+                <LoaderCircle className="along-spinner size-4" aria-hidden="true" />
+              </span>
+            ) : (
+              <button
+                type="button"
+                aria-label="重新读取微信状态"
+                onClick={readStatusAgain}
+                className={connectChipClass}
+              >
+                <RefreshCw className="size-4" aria-hidden="true" />
+              </button>
+            )}
+          </article>
+        </div>
+      </section>
+
+      <Dialog open={dialogOpen} onOpenChange={handleDialogOpenChange}>
+        <Dialog.Content
+          data-testid="wechat-onboarding-dialog"
+          finalFocus={() => triggerRef.current ?? undefined}
+          className="max-h-[88dvh] max-w-[468px] overflow-x-hidden overflow-y-auto rounded-2xl border border-separator bg-surface p-5 shadow-xl sm:p-6"
+        >
+          {dialogMode === 'manage' ? (
+            <div className="space-y-5">
+              <div className="flex items-center gap-3.5 pr-6">
+                <WechatLogo />
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Dialog.Title className="type-title-md">管理微信</Dialog.Title>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-(--along-selection) px-2 py-0.5 text-[11px] font-medium text-brand-ink">
+                      <span className="size-1.5 rounded-full bg-(--brand)" aria-hidden="true" />
+                      已绑定
+                    </span>
+                  </div>
+                  <Dialog.Description className="type-body-sm text-muted-foreground">
+                    测试每日简报推送通道，或随时解除当前微信绑定。
+                  </Dialog.Description>
+                </div>
+              </div>
+
+              {error && <ErrorNotice message={error} />}
+              {message && (
+                <p
+                  role="status"
+                  className="along-toast-enter flex items-center gap-2 rounded-xl border border-brand/25 bg-(--along-selection)/50 px-3.5 py-2.5 text-xs font-medium text-brand-ink"
+                >
+                  <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+                  {message}
+                </p>
+              )}
+
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-separator bg-muted/25 p-3.5">
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-sm font-medium text-foreground">通道测试</p>
+                    <p className="text-xs text-muted-foreground">
+                      向已绑定微信发送一条测试消息以确认送达链路
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="glass"
+                    size="sm"
+                    disabled={busy || confirmUnbind}
+                    onClick={sendTest}
+                  >
+                    {busy ? (
+                      <LoaderCircle className="along-spinner size-3.5" aria-hidden="true" />
+                    ) : (
+                      <Send className="size-3.5" aria-hidden="true" />
+                    )}
+                    发送测试
+                  </Button>
+                </div>
+
+                {confirmUnbind ? (
+                  <div className="space-y-3 rounded-xl border border-red-500/30 bg-red-500/6 p-4 text-xs">
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle
+                        className="mt-0.5 size-4 shrink-0 text-red-600 dark:text-red-400"
+                        aria-hidden="true"
+                      />
+                      <div className="space-y-1">
+                        <p className="font-semibold text-foreground">确认解绑微信？</p>
+                        <p className="leading-5 text-secondary-foreground">
+                          解绑后，尚未取得发送许可的简报将不会发送到这个微信。
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <Button
+                        type="button"
+                        variant="glass"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => setConfirmUnbind(false)}
+                      >
+                        保留绑定
+                      </Button>
+                      <Button
+                        type="button"
+                        color="danger"
+                        size="sm"
+                        disabled={busy}
+                        onClick={unbind}
+                      >
+                        确认解绑
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-separator bg-muted/25 p-3.5">
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-sm font-medium text-foreground">解除微信绑定</p>
+                      <p className="text-xs text-muted-foreground">停止向此微信继续推送每日简报</p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="glass"
+                      color="danger"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => setConfirmUnbind(true)}
+                    >
+                      <Unlink2 className="size-3.5" aria-hidden="true" />
+                      解绑微信
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <>
+              {step !== 'done' && <StepBar step={step} reduced={reduced} />}
+
+              <div className={`relative overflow-hidden ${step !== 'done' ? 'pt-4' : ''}`}>
+                <AnimatePresence initial={false} custom={stepDirection}>
+                  {step === 'intro' && (
+                    <StepStage key="intro" reduced={reduced}>
+                      <div className="space-y-5">
+                        <div className="flex items-center gap-3.5">
+                          <WechatLogo />
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Dialog.Title className="type-title-md">接入微信</Dialog.Title>
+                              <span className="inline-flex items-center rounded-md bg-(--along-selection) px-2 py-0.5 text-[11px] font-medium text-brand-ink">
+                                简报推送
+                              </span>
+                            </div>
+                            <Dialog.Description className="type-body-sm text-muted-foreground">
+                              绑定前先约定推送边界，后续随时可测试通道或一键解绑。
+                            </Dialog.Description>
+                          </div>
+                        </div>
+
+                        <div
+                          className="grid gap-3 sm:grid-cols-2"
+                          data-testid="wechat-boundary-contract"
+                        >
+                          <div className="space-y-2.5 rounded-xl border border-brand/25 bg-(--along-selection)/45 p-3.5">
+                            <p className="type-label-sm flex items-center gap-1.5 text-brand-ink">
+                              <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />
+                              Along 会做
+                            </p>
+                            <ul className="space-y-2 text-xs/5 text-foreground">
+                              <li className="flex items-start gap-2">
+                                <Check
+                                  className="mt-0.5 size-3.5 shrink-0 text-brand-ink"
+                                  strokeWidth={2.4}
+                                  aria-hidden="true"
+                                />
+                                <span>按你订阅的每日简报主题与时刻向微信推送</span>
+                              </li>
+                              <li className="flex items-start gap-2">
+                                <Check
+                                  className="mt-0.5 size-3.5 shrink-0 text-brand-ink"
+                                  strokeWidth={2.4}
+                                  aria-hidden="true"
+                                />
+                                <span>支持随时发送测试消息核验推送状态</span>
+                              </li>
+                              <li className="flex items-start gap-2">
+                                <Check
+                                  className="mt-0.5 size-3.5 shrink-0 text-brand-ink"
+                                  strokeWidth={2.4}
+                                  aria-hidden="true"
+                                />
+                                <span>随时可一键解绑，立即停止后续推送</span>
+                              </li>
+                            </ul>
+                          </div>
+
+                          <div className="space-y-2.5 rounded-xl border border-separator bg-muted/50 p-3.5">
+                            <p className="type-label-sm flex items-center gap-1.5 text-muted-foreground">
+                              <Ban className="size-3.5 shrink-0" aria-hidden="true" />
+                              Along 绝不做
+                            </p>
+                            <ul className="space-y-2 text-xs/5 text-secondary-foreground">
+                              <li className="flex items-start gap-2">
+                                <Ban
+                                  className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                                  aria-hidden="true"
+                                />
+                                <span>绝不读取你的微信聊天记录、联系人或朋友圈</span>
+                              </li>
+                              <li className="flex items-start gap-2">
+                                <Ban
+                                  className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                                  aria-hidden="true"
+                                />
+                                <span>绝不代你向他人或微信群发送任何消息</span>
+                              </li>
+                              <li className="flex items-start gap-2">
+                                <Ban
+                                  className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                                  aria-hidden="true"
+                                />
+                                <span>绝不绕过订阅开关私自发送打扰消息</span>
+                              </li>
+                            </ul>
+                          </div>
+                        </div>
+
+                        <Button
+                          type="button"
+                          variant="solid"
+                          className={brandCta}
+                          onClick={proceedToScan}
+                        >
+                          同意边界并获取二维码
+                        </Button>
+                      </div>
+                    </StepStage>
+                  )}
+
+                  {step === 'scan' && (
+                    <StepStage key="scan" reduced={reduced}>
+                      <div className="space-y-4">
+                        <button
+                          type="button"
+                          onClick={backToIntro}
+                          className="along-control inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+                        >
+                          <ArrowLeft className="size-3.5" aria-hidden="true" />
+                          返回边界说明
+                        </button>
+
+                        <div className="space-y-1 text-center">
+                          <Dialog.Title className="type-title-sm text-foreground">
+                            微信扫码确认绑定
+                          </Dialog.Title>
+                          <p role="status" className="type-body-sm text-muted-foreground">
+                            {busy
+                              ? pairing
+                                ? '正在处理…'
+                                : '正在获取二维码…'
+                              : pairLabels[pairStatus]}
+                          </p>
+                        </div>
+
+                        {(!pairing && busy) || (pairing && pairStatus !== 'expired') ? (
+                          <div className="mx-auto grid aspect-square w-full max-w-52 place-items-center rounded-2xl border border-separator bg-muted/40 p-3">
+                            {pairing ? (
+                              <Image
+                                src={pairing.qr_data_url}
+                                alt="微信绑定二维码"
+                                width={196}
+                                height={196}
+                                unoptimized
+                                className="along-feedback h-auto w-full rounded-xl border-8 border-white bg-white"
+                              />
+                            ) : (
+                              <LoaderCircle
+                                className="along-spinner size-6 text-brand-ink"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </div>
+                        ) : null}
+
+                        {pairing && pairStatus === 'pin_required' && (
+                          <form onSubmit={submitPin} className="space-y-3">
+                            <div className="space-y-1.5">
+                              <label
+                                htmlFor="wechat-pair-pin"
+                                className="type-label-md block text-foreground"
+                              >
+                                微信验证码
+                              </label>
+                              <input
+                                id="wechat-pair-pin"
+                                name="pin"
+                                required
+                                pattern="[0-9]{1,16}"
+                                maxLength={16}
+                                autoComplete="one-time-code"
+                                inputMode="numeric"
+                                placeholder="输入微信中显示的验证码"
+                                value={pin}
+                                onChange={(event) => setPin(event.target.value)}
+                                className={alongInput}
+                              />
+                            </div>
+                            <Button
+                              type="submit"
+                              variant="solid"
+                              disabled={busy}
+                              className={brandCta}
+                            >
+                              提交验证码
+                            </Button>
+                          </form>
+                        )}
+
+                        {error && <ErrorNotice message={error} />}
+
+                        {pollError && (
+                          <ErrorNotice message={pollError}>
+                            <Button
+                              type="button"
+                              variant="glass"
+                              size="sm"
+                              onClick={() => setPollError('')}
+                            >
+                              继续检查扫码状态
+                            </Button>
+                          </ErrorNotice>
+                        )}
+
+                        {!busy && (pairStatus === 'expired' || (!pairing && error)) && (
+                          <Button
+                            type="button"
+                            variant="solid"
+                            className={brandCta}
+                            onClick={startPairing}
+                          >
+                            重新获取二维码
+                          </Button>
+                        )}
+                      </div>
+                    </StepStage>
+                  )}
+
+                  {step === 'activate' && (
+                    <StepStage key="activate" reduced={reduced}>
+                      <div className="space-y-4 py-2 text-center">
+                        <span
+                          className="mx-auto grid size-12 place-items-center rounded-2xl bg-(--along-selection) text-brand-ink"
+                          aria-hidden="true"
+                        >
+                          <MessageSquareText className="size-6" />
+                        </span>
+                        <div className="space-y-1">
+                          <Dialog.Title className="type-title-sm text-foreground">
+                            最后一步：发送「绑定」
+                          </Dialog.Title>
+                          <p role="status" className="type-body-sm text-muted-foreground">
+                            请在刚连接的微信助手会话里发送一次「绑定」，系统会自动确认完成。
+                          </p>
+                        </div>
+                        <div className="inline-flex items-center gap-2 rounded-full border border-separator bg-muted/40 px-3.5 py-1.5 text-xs text-muted-foreground">
+                          <LoaderCircle
+                            className="along-spinner size-3.5 text-brand-ink"
+                            aria-hidden="true"
+                          />
+                          正在等待微信确认…
+                        </div>
+                        {pollError && (
+                          <ErrorNotice message={pollError}>
+                            <Button
+                              type="button"
+                              variant="glass"
+                              size="sm"
+                              onClick={() => setPollError('')}
+                            >
+                              继续检查状态
+                            </Button>
+                          </ErrorNotice>
+                        )}
+                      </div>
+                    </StepStage>
+                  )}
+
+                  {step === 'done' && (
+                    <StepStage key="done" reduced={reduced}>
+                      <div className="space-y-5 py-1">
+                        <div className="flex items-start gap-3">
+                          <span
+                            className="grid size-11 shrink-0 place-items-center rounded-2xl bg-(--along-selection) text-brand-ink"
+                            aria-hidden="true"
+                          >
+                            <CheckCircle2 className="size-6" />
+                          </span>
+                          <div className="min-w-0 space-y-1">
+                            <Dialog.Title className="type-title-md">微信已绑定</Dialog.Title>
+                            <Dialog.Description className="type-body-sm text-muted-foreground">
+                              后续每日简报将推送到这个微信，你也可以立即发送一条测试消息确认。
+                            </Dialog.Description>
+                          </div>
+                        </div>
+
+                        {error && <ErrorNotice message={error} />}
+                        {message && (
+                          <p
+                            role="status"
+                            className="rounded-xl border border-brand/25 bg-(--along-selection)/50 px-3.5 py-2.5 text-xs font-medium text-brand-ink"
+                          >
+                            {message}
+                          </p>
+                        )}
+
+                        <div className="flex flex-col gap-2">
+                          <Button
+                            type="button"
+                            variant="solid"
+                            disabled={busy}
+                            className={brandCta}
+                            onClick={sendTest}
+                          >
+                            {busy ? (
+                              <LoaderCircle className="along-spinner size-4" aria-hidden="true" />
+                            ) : (
+                              <Send className="size-4" aria-hidden="true" />
+                            )}
+                            发送测试消息
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="glass"
+                            className="min-h-10 w-full justify-center"
+                            onClick={() => handleDialogOpenChange(false)}
+                          >
+                            完成
+                          </Button>
+                        </div>
+                      </div>
+                    </StepStage>
+                  )}
+                </AnimatePresence>
+              </div>
+            </>
           )}
-          {!busy && (pairStatus === 'expired' || (!pairing && error)) ? (
-            <Dialog.Footer className="mt-4">
-              <Button type="button" color="primary" onClick={startPairing}>
-                重新获取二维码
-              </Button>
-            </Dialog.Footer>
-          ) : null}
         </Dialog.Content>
       </Dialog>
     </div>

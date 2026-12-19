@@ -1,18 +1,14 @@
 import WorkspaceLink from '@/shell/view/workspace-link';
 import type { ReactNode } from 'react';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { loginHref } from '@/shared/session/navigation';
-import { UserAvatar } from '@/shared/ui/workspace-icons';
 import type { AccountScreenState, AccountView } from '../model/account';
-import AccountDashboard from './AccountDashboard';
 import AccountForm from './AccountForm';
-import { AccountLoginHelp } from './AccountLoginHelp';
 import { AccountFrame } from './AccountFrame';
-import { AccountProfileForm } from './AccountProfileForm';
-import { AccountSearchBudget } from './AccountSearchBudget';
+import { AccountOverview } from './AccountOverview';
 import { AccountMaintenance, AccountReadError, AccountStatusNotice } from './AccountSupport';
+import { LoginFlow } from './LoginFlow';
 
 const titles: Record<AccountView, string> = {
   account: '账户',
@@ -41,39 +37,6 @@ function AccountLink({
     >
       {children}
     </Button>
-  );
-}
-
-function AccountSectionLink({
-  section,
-  children,
-  summary,
-}: {
-  section: string;
-  children: ReactNode;
-  summary?: string | null;
-}) {
-  return (
-    <WorkspaceLink
-      href={`/account?section=${section}`}
-      scroll={false}
-      className="along-control flex min-h-12 items-center justify-between gap-3 rounded-lg px-4 py-2 hover:bg-foreground/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-    >
-      <span className="type-title-sm min-w-0 wrap-anywhere">{children}</span>
-      <span className="type-body-sm flex min-w-0 items-center gap-2 text-right text-muted-foreground">
-        {summary ? <span className="wrap-anywhere">{summary}</span> : null}
-        <ChevronRight className="size-4 shrink-0" aria-hidden="true" />
-      </span>
-    </WorkspaceLink>
-  );
-}
-
-function AccountRow({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="flex min-h-12 items-center justify-between gap-6 py-3">
-      <dt className="shrink-0 text-muted-foreground">{label}</dt>
-      <dd className="min-w-0 text-right [overflow-wrap:anywhere]">{children}</dd>
-    </div>
   );
 }
 
@@ -159,17 +122,11 @@ export default function AccountScreen({
   }
   if (state.mode === 'login') {
     return (
-      <AccountFrame view={view} title="登录" description="使用你的 Along 账户继续。">
-        <AccountForm key={destination} operation="sign-in" returnTo={destination} />
-        <AccountLoginHelp>
-          <p>用户名不区分大小写。受邀者可通过邮件链接设置账户；不开放公众注册。</p>
-          <p>
-            支持密码管理器自动填充和粘贴。登录后返回{state.destinationLabel}
-            ，不会自动发送消息或提交批准。
-          </p>
-          <AccountLink href="/account">查看账户状态</AccountLink>
-        </AccountLoginHelp>
-      </AccountFrame>
+      <LoginFlow
+        key={destination}
+        returnTo={destination}
+        destinationLabel={state.destinationLabel}
+      />
     );
   }
   const { actor, canClaim, canSignOut } = state;
@@ -300,230 +257,14 @@ export default function AccountScreen({
       </AccountFrame>
     );
   }
-  const name = actor.user.display_name;
-  const account = state.account;
-  const csrfToken = actor.csrf_token;
-  const signed = account !== null && csrfToken !== null;
-  const workspaceSummary =
-    state.workspaces === null
-      ? '暂不可用'
-      : state.workspaces.length
-        ? `${state.workspaces.length} 个已登记`
-        : '未登记';
   const section = typeof requestedSection === 'string' ? requestedSection : null;
-
-  if (section === 'profile') {
-    return (
-      <AccountFrame view="account" title="个人资料" description="" actions={<AccountBackLink />}>
-        {signed ? (
-          <AccountProfileForm
-            key={actor.user.id}
-            displayName={name}
-            avatar={actor.user.avatar ?? null}
-            timezone={actor.confirmed_timezone}
-            csrfToken={csrfToken}
-          />
-        ) : null}
-        <dl className="along-settings-surface type-body-md divide-y divide-separator px-4">
-          {!signed ? (
-            <AccountRow label="默认时区">{actor.confirmed_timezone ?? '未设置'}</AccountRow>
-          ) : null}
-          <AccountRow label="账户编号">
-            <span className="select-text font-mono text-xs">{actor.user.id}</span>
-          </AccountRow>
-        </dl>
-      </AccountFrame>
-    );
-  }
-
-  if (section === 'workspace') {
-    return (
-      <AccountFrame view="account" title="工作区登记" description="" actions={<AccountBackLink />}>
-        <WorkspaceRegistration workspaces={state.workspaces} />
-      </AccountFrame>
-    );
-  }
-
-  if (signed && section === 'search-budget') {
-    return (
-      <AccountFrame view="account" title="联网搜索" description="" actions={<AccountBackLink />}>
-        <AccountSearchBudget key={actor.user.id} csrfToken={csrfToken} />
-      </AccountFrame>
-    );
-  }
-
-  if (
-    signed &&
-    (section === 'contact' ||
-      section === 'password' ||
-      section === 'sessions' ||
-      section === 'deletion' ||
-      (section === 'admin' && account.installation_admin))
-  ) {
-    const title = {
-      contact: '联系邮箱',
-      password: '修改密码',
-      sessions: '会话管理',
-      deletion: '删除申请',
-      admin: '账户管理',
-    }[section];
-    return (
-      <AccountFrame view="account" title={title} description="" actions={<AccountBackLink />}>
-        <AccountDashboard key={section} account={account} csrfToken={csrfToken} section={section} />
-      </AccountFrame>
-    );
-  }
-
   return (
-    <AccountFrame view="account" title={titles.account} description="">
-      <section
-        className="along-settings-surface flex flex-wrap items-center gap-3 p-4"
-        aria-label="当前用户"
-      >
-        {actor.user.avatar ? (
-          <UserAvatar avatar={actor.user.avatar} className="size-14 rounded-full!" />
-        ) : (
-          <span
-            className="grid size-14 shrink-0 place-items-center rounded-full bg-foreground/10 text-xl font-semibold"
-            aria-hidden="true"
-          >
-            {name.slice(0, 1).toUpperCase()}
-          </span>
-        )}
-        <div className="min-w-0 flex-1 space-y-1">
-          <p className="type-title-md wrap-anywhere">{name}</p>
-          {canSignOut ? null : <Badge variant="glass">临时身份</Badge>}
-        </div>
-      </section>
-      <nav aria-label="账户设置分区" className="space-y-4">
-        <div className="along-settings-surface divide-y divide-separator">
-          <AccountSectionLink section="profile" summary={actor.confirmed_timezone ?? '时区未设置'}>
-            个人资料
-          </AccountSectionLink>
-          <AccountSectionLink section="workspace" summary={workspaceSummary}>
-            工作区登记
-          </AccountSectionLink>
-          {signed ? (
-            <AccountSectionLink section="search-budget">联网搜索</AccountSectionLink>
-          ) : null}
-        </div>
-        {signed ? (
-          <section className="space-y-2" aria-labelledby="account-security">
-            <h2 id="account-security" className="type-title-md">
-              账户安全
-            </h2>
-            <div className="along-settings-surface divide-y divide-separator">
-              <AccountSectionLink
-                section="contact"
-                summary={
-                  account.pending_contact
-                    ? '待验证'
-                    : account.contact.state === 'verified'
-                      ? account.contact.masked_email
-                      : '未绑定'
-                }
-              >
-                联系邮箱
-              </AccountSectionLink>
-              <AccountSectionLink section="password">修改密码</AccountSectionLink>
-              <AccountSectionLink section="sessions">会话管理</AccountSectionLink>
-            </div>
-          </section>
-        ) : null}
-        {signed && account.installation_admin ? (
-          <section className="space-y-2" aria-labelledby="account-admin">
-            <h2 id="account-admin" className="type-title-md">
-              管理
-            </h2>
-            <div className="along-settings-surface">
-              <AccountSectionLink section="admin" summary="邀请与账户">
-                管理员设置
-              </AccountSectionLink>
-            </div>
-          </section>
-        ) : null}
-        {signed && !account.installation_admin ? (
-          <section className="space-y-2" aria-labelledby="account-deletion">
-            <h2 id="account-deletion" className="type-title-md">
-              删除账户
-            </h2>
-            <div className="along-settings-surface">
-              <AccountSectionLink section="deletion">删除申请</AccountSectionLink>
-            </div>
-          </section>
-        ) : null}
-      </nav>
-      <div className="flex flex-wrap gap-3">
-        {canSignOut ? (
-          <AccountLink href="/logout">退出登录</AccountLink>
-        ) : (
-          <AccountLink href={loginHref('/account')}>改用正式登录</AccountLink>
-        )}
-      </div>
-      {!signed ? <AccountMaintenance /> : null}
-    </AccountFrame>
-  );
-}
-
-function AccountBackLink() {
-  return (
-    <AccountLink href="/account">
-      <ChevronLeft className="size-4" aria-hidden="true" /> 返回账户
-    </AccountLink>
-  );
-}
-
-function WorkspaceRegistration({
-  workspaces,
-}: {
-  workspaces: Extract<AccountScreenState, { workspaces: unknown }>['workspaces'];
-}) {
-  return (
-    <section
-      id="workspace-registration"
-      aria-label="登记的工作区"
-      className="along-settings-surface type-body-md space-y-3 p-4"
-    >
-      {workspaces === null ? (
-        <p className="along-feedback text-muted-foreground">暂时无法读取登记。</p>
-      ) : workspaces.length === 0 ? (
-        <p className="along-feedback text-muted-foreground">还没有登记工作区。</p>
-      ) : (
-        <ul className="divide-y divide-separator">
-          {workspaces.map((workspace) => (
-            <li key={workspace.workspace_id} className="space-y-1 py-2">
-              <p className="type-title-sm">{workspace.label}</p>
-              <dl className="type-body-sm space-y-1 text-muted-foreground">
-                <div className="flex gap-2">
-                  <dt className="shrink-0">可读</dt>
-                  <dd>
-                    {workspace.readable_paths.map((path) => path || '工作区根目录').join('、') ||
-                      '无'}
-                  </dd>
-                </div>
-                <div className="flex gap-2">
-                  <dt className="shrink-0">可写</dt>
-                  <dd>
-                    {workspace.writable_paths.map((path) => path || '工作区根目录').join('、') ||
-                      '无'}
-                  </dd>
-                </div>
-              </dl>
-            </li>
-          ))}
-        </ul>
-      )}
-      <details className="along-disclosure border-t border-separator pt-3">
-        <summary className="type-label-md min-h-9 w-fit cursor-pointer content-center text-brand-ink focus-visible:outline-2 focus-visible:outline-ring max-lg:min-h-11">
-          登记目录
-        </summary>
-        <p className="mt-2 text-muted-foreground">
-          在 Along 所在的主机运行以下命令，并按提示选择账户和目录。
-        </p>
-        <code className="mt-2 block rounded-lg bg-background p-2 text-xs">
-          {'bun --no-env-file run local:account --workspace --config "<安装配置文件>"'}
-        </code>
-      </details>
-    </section>
+    <AccountOverview
+      actor={actor}
+      account={state.account}
+      workspaces={state.workspaces}
+      canSignOut={canSignOut}
+      initialSection={section}
+    />
   );
 }

@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { FileText, RefreshCw, Search } from 'lucide-react';
+import { FileText, LoaderCircle, RefreshCw, Search } from 'lucide-react';
 import {
   SEARCH_BUDGET_MAX_SETTING,
   SearchBudgetSettingsSchema,
@@ -68,11 +68,16 @@ function Usage({ value }: { value: SearchBudgetView['personal'] }) {
     ['今日剩余', value.remaining],
   ] as const;
   return (
-    <dl className="grid grid-cols-3 gap-2">
+    <dl className="grid grid-cols-3 gap-2.5">
       {metrics.map(([label, amount]) => (
-        <div key={label} className="min-w-0">
-          <dt className="text-muted-foreground">{label}</dt>
-          <dd className="font-semibold tabular-nums">{counts.format(amount)} 次</dd>
+        <div
+          key={label}
+          className="min-w-0 rounded-xl border border-separator/75 bg-surface px-3 py-2.5"
+        >
+          <dt className="text-[11px] text-muted-foreground">{label}</dt>
+          <dd className="mt-1 text-base font-semibold tabular-nums text-foreground">
+            {counts.format(amount)} 次
+          </dd>
         </div>
       ))}
     </dl>
@@ -222,133 +227,159 @@ export function AccountSearchBudget({ csrfToken }: { csrfToken: string }) {
   const today = dailyUsage?.[0];
 
   return (
-    <div className="space-y-4">
-      <section
-        aria-labelledby="search-budget-personal"
-        className="along-settings-surface type-body-md space-y-3 p-4"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 id="search-budget-personal" className="type-title-md">
-            我的用量
+    <div className="space-y-5">
+      <section aria-labelledby="search-budget-personal" className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 id="search-budget-personal" className="type-title-sm text-foreground">
+            今日统计
           </h2>
-          <Button
+          <button
             type="button"
-            variant="clear"
-            size="icon"
-            className="size-11"
             aria-label="刷新用量"
             title="刷新用量"
             disabled={pending !== null}
             onClick={() => void reload()}
+            className="along-control inline-flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
           >
             <RefreshCw
               className={pending === 'read' ? 'along-spinner size-4' : 'size-4'}
               aria-hidden="true"
             />
-          </Button>
+          </button>
         </div>
+
         {today ? (
           <>
             <dl className="grid grid-cols-2 gap-3">
-              <div className="rounded-lg border border-separator p-3">
-                <dt className="flex items-center gap-2 text-secondary-foreground">
-                  <Search className="size-4 text-brand-ink" aria-hidden="true" />
+              <div className="rounded-2xl border border-separator/80 bg-muted/35 p-4">
+                <dt className="flex items-center gap-2 text-xs font-medium text-secondary-foreground">
+                  <span
+                    className="grid size-7 place-items-center rounded-lg bg-(--along-selection) text-brand-ink"
+                    aria-hidden="true"
+                  >
+                    <Search className="size-3.5" />
+                  </span>
                   今日搜索
                 </dt>
-                <dd className="mt-2 text-xl font-semibold tabular-nums">
+                <dd className="mt-3 text-2xl font-semibold tracking-tight tabular-nums text-foreground">
                   {counts.format(today.searches)} 次
                 </dd>
               </div>
-              <div className="rounded-lg border border-separator p-3">
-                <dt className="flex items-center gap-2 text-secondary-foreground">
-                  <FileText className="size-4 text-brand-ink" aria-hidden="true" />
+              <div className="rounded-2xl border border-separator/80 bg-muted/35 p-4">
+                <dt className="flex items-center gap-2 text-xs font-medium text-secondary-foreground">
+                  <span
+                    className="grid size-7 place-items-center rounded-lg bg-(--along-selection) text-brand-ink"
+                    aria-hidden="true"
+                  >
+                    <FileText className="size-3.5" />
+                  </span>
                   今日网页读取
                 </dt>
-                <dd className="mt-2 text-xl font-semibold tabular-nums">
+                <dd className="mt-3 text-2xl font-semibold tracking-tight tabular-nums text-foreground">
                   {counts.format(today.pages)} 页
                 </dd>
               </div>
             </dl>
-            <p className="text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               按北京时间统计已完成的搜索和成功读取的网页，不代表实际账单。
             </p>
           </>
         ) : pending === 'read' ? (
-          <p role="status" className="text-muted-foreground">
+          <div
+            role="status"
+            className="flex items-center justify-center gap-2 rounded-2xl border border-separator/60 py-8 text-sm text-muted-foreground"
+          >
+            <LoaderCircle className="along-spinner size-4" aria-hidden="true" />
             正在读取用量…
-          </p>
+          </div>
         ) : null}
       </section>
+
       {dailyUsage ? (
-        <section
-          aria-labelledby="search-usage-history"
-          className="along-settings-surface type-body-md space-y-3 p-4"
-        >
-          <h2 id="search-usage-history" className="type-title-md">
+        <section aria-labelledby="search-usage-history" className="space-y-2.5">
+          <h2 id="search-usage-history" className="type-title-sm text-foreground">
             最近 7 天
           </h2>
-          <table aria-labelledby="search-usage-history" className="w-full text-left tabular-nums">
-            <thead className="text-secondary-foreground">
-              <tr>
-                <th scope="col" className="pb-2 font-medium">
-                  日期
-                </th>
-                <th scope="col" className="pb-2 text-right font-medium">
-                  搜索（次）
-                </th>
-                <th scope="col" className="pb-2 text-right font-medium">
-                  网页读取（页）
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-separator border-t border-separator">
-              {dailyUsage.map((day) => (
-                <tr key={day.date}>
-                  <th scope="row" className="py-2 font-normal">
-                    <time dateTime={day.date}>{day.date}</time>
+          <div className="overflow-hidden rounded-2xl border border-separator/80 bg-muted/20">
+            <table
+              aria-labelledby="search-usage-history"
+              className="w-full text-left text-xs tabular-nums"
+            >
+              <thead className="border-b border-separator/75 bg-muted/45 text-muted-foreground">
+                <tr>
+                  <th scope="col" className="px-4 py-2.5 font-medium">
+                    日期
                   </th>
-                  <td className="py-2 text-right">{counts.format(day.searches)}</td>
-                  <td className="py-2 text-right">{counts.format(day.pages)}</td>
+                  <th scope="col" className="px-4 py-2.5 text-right font-medium">
+                    搜索（次）
+                  </th>
+                  <th scope="col" className="px-4 py-2.5 text-right font-medium">
+                    网页读取（页）
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-separator/60">
+                {dailyUsage.map((day, index) => (
+                  <tr
+                    key={day.date}
+                    className={
+                      index === 0 ? 'bg-(--along-selection)/25 font-medium' : 'hover:bg-muted/35'
+                    }
+                  >
+                    <th scope="row" className="px-4 py-2.5 font-normal text-foreground">
+                      <time dateTime={day.date}>{day.date}</time>
+                    </th>
+                    <td className="px-4 py-2.5 text-right text-secondary-foreground">
+                      {counts.format(day.searches)}
+                    </td>
+                    <td className="px-4 py-2.5 text-right text-secondary-foreground">
+                      {counts.format(day.pages)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </section>
       ) : null}
+
       {budget?.backend === 'baidu' ? (
         <section
           aria-label="我的每日搜索额度"
-          className="space-y-3 rounded-xl border border-separator bg-foreground/5 p-4 text-sm"
+          className="space-y-3 rounded-2xl border border-separator/80 bg-muted/25 p-4 text-sm"
         >
-          <h2 className="font-semibold">我的每日搜索额度</h2>
+          <h2 className="type-title-sm text-foreground">我的每日搜索额度</h2>
           <Usage value={budget.personal} />
-          <p className="text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             下次重置：
             <time dateTime={budget.resetsAt}>{budget.resetsAtDisplay}</time>
             （北京时间 UTC+8）
           </p>
         </section>
       ) : null}
+
       {admin && saved ? (
         <section
           aria-labelledby="search-budget-admin"
-          className="space-y-4 rounded-xl border border-separator bg-foreground/5 p-4 text-sm"
+          className="space-y-4 rounded-2xl border border-separator/80 bg-muted/25 p-5 text-sm"
         >
-          <h2 id="search-budget-admin" className="font-semibold">
-            安装搜索配额管理
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="search-budget-admin" className="type-title-sm text-foreground">
+              安装搜索配额管理
+            </h2>
+            <span className="text-xs text-muted-foreground">
+              今日预估付费：
+              <strong className="font-semibold tabular-nums text-foreground">
+                ¥{(admin.estimatedPaidMilliYuan / 1_000).toFixed(3)}
+              </strong>
+            </span>
+          </div>
           <Usage value={admin} />
-          <p>
-            今日预估付费：
-            <strong className="tabular-nums">
-              ¥{(admin.estimatedPaidMilliYuan / 1_000).toFixed(3)}
-            </strong>
-          </p>
-          <p className="text-muted-foreground">
+          <p className="text-xs leading-5 text-muted-foreground">
             按本安装超出所填免费额度的调用量和 0.036 元/次估算，实际费用以服务账单为准。
           </p>
-          <form className="space-y-3" onSubmit={save}>
-            <p id="search-budget-free-note" className="text-muted-foreground">
+          <form className="space-y-4 border-t border-separator/75 pt-4" onSubmit={save}>
+            <p id="search-budget-free-note" className="text-xs leading-5 text-muted-foreground">
               仅填写本安装实际可用的免费次数。共用搜索密钥的其他应用也会消耗免费额度，调高此值可能产生付费调用。
             </p>
             <div className="grid gap-3 sm:grid-cols-3">
@@ -363,14 +394,17 @@ export function AccountSearchBudget({ csrfToken }: { csrfToken: string }) {
                   .filter(Boolean)
                   .join(' ');
                 return (
-                  <div key={key} className="min-w-0 space-y-1">
-                    <Label htmlFor={id}>{label}</Label>
+                  <div key={key} className="min-w-0 space-y-1.5">
+                    <Label htmlFor={id} className="text-xs font-medium text-foreground">
+                      {label}
+                    </Label>
                     <Input
                       id={id}
                       type="text"
                       inputMode={mode}
-                      className="min-h-11 w-full tabular-nums"
+                      className="w-full tabular-nums"
                       autoComplete="off"
+                      variant="flat"
                       value={value}
                       disabled={pending === 'save'}
                       aria-invalid={invalid || undefined}
@@ -381,35 +415,43 @@ export function AccountSearchBudget({ csrfToken }: { csrfToken: string }) {
                         setMessage(null);
                       }}
                     />
-                    {invalid ? <p id={`${id}-error`}>{error}</p> : null}
+                    {invalid ? (
+                      <p id={`${id}-error`} className="text-xs text-destructive">
+                        {error}
+                      </p>
+                    ) : null}
                   </div>
                 );
               })}
             </div>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="submit"
-                color="primary"
-                className="min-h-11"
-                disabled={!changed || pending !== null}
-              >
-                {pending === 'save' ? '正在保存…' : '保存额度设置'}
-              </Button>
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
               <Button
                 type="button"
                 variant="clear"
-                className="min-h-11"
+                className="rounded-full"
                 disabled={Object.keys(draft).length === 0 || pending === 'save'}
                 onClick={resetDraft}
               >
                 放弃修改
               </Button>
+              <Button
+                type="submit"
+                color="primary"
+                className="along-account-cta rounded-full px-5"
+                disabled={!changed || pending !== null}
+              >
+                {pending === 'save' ? '正在保存…' : '保存额度设置'}
+              </Button>
             </div>
           </form>
         </section>
       ) : null}
+
       {message ? (
-        <p role={message.error ? 'alert' : 'status'} className="text-sm">
+        <p
+          role={message.error ? 'alert' : 'status'}
+          className={`text-xs font-medium ${message.error ? 'text-destructive' : 'text-brand-ink'}`}
+        >
           {message.text}
         </p>
       ) : null}

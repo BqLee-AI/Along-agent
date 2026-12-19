@@ -86,5 +86,21 @@ export function useAccountOperation({
     }
   }
 
-  return { submit, busy, failure, fieldErrors, rereadRequired, workspacePending, blocked };
+  function clearTransientError() {
+    // Only clear retryable client/401 errors; never bypass rereadRequired or in-flight guards.
+    if (submitting.current || rereadRequired || workspacePending) return;
+    setFailure(null);
+    setFieldErrors({});
+  }
+
+  return {
+    submit,
+    clearTransientError,
+    busy,
+    failure,
+    fieldErrors,
+    rereadRequired,
+    workspacePending,
+    blocked,
+  };
 }

@@ -1,9 +1,11 @@
 import {
   SKILL_FILE_MAX_BYTES,
+  SkillDeleteResultSchema,
   SkillDetailSchema,
   SkillImportPreviewSchema,
   SkillListPageSchema,
   SkillMetadataSchema,
+  type SkillDeleteResult,
   type SkillDetail,
   type SkillInput,
 } from '@along/contracts';
@@ -123,4 +125,32 @@ export async function disableSkill(
     .skills({ id })
     .actions.disable.post({ expected_revision: revision }, options);
   return readSkillDetail(result, id);
+}
+
+export async function enableSkill(
+  id: string,
+  revision: number,
+  signal: AbortSignal,
+  client: ApiClient = api,
+) {
+  const options = await skillWriteOptions(client, signal);
+  const result = await client.api.v1
+    .skills({ id })
+    .actions.enable.post({ expected_revision: revision }, options);
+  return readSkillDetail(result, id);
+}
+
+export async function deleteSkill(
+  id: string,
+  revision: number,
+  signal: AbortSignal,
+  client: ApiClient = api,
+): Promise<SkillDeleteResult> {
+  const options = await skillWriteOptions(client, signal);
+  const result = await client.api.v1
+    .skills({ id })
+    .actions.delete.post({ expected_revision: revision }, options);
+  const deleted = SkillDeleteResultSchema.parse(await readEnvelope(result));
+  if (deleted.id !== id) throw new Error('技能删除回执与原技能不匹配。');
+  return deleted;
 }

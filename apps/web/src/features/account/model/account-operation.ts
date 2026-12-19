@@ -24,6 +24,30 @@ export type AccountOutcome =
   | { kind: 'unconfirmed'; failure: AccountFailure }
   | { kind: 'accepted-unverified'; failure: AccountFailure; workspacePending: boolean };
 
+export type SignInMethod = 'login_name' | 'email';
+
+/**
+ * Client-side identifier check for step 1 of the multi-step sign-in flow.
+ * Uses the same sign-in contract as final submission (with a dummy valid password)
+ * so we never diverge on username/email rules and never probe the server for existence.
+ */
+export function validateSignInIdentifier(
+  method: SignInMethod,
+  rawValue: string,
+): { ok: true; value: string } | { ok: false; message: string } {
+  const fields = new FormData();
+  fields.set('login_method', method);
+  fields.set(method, rawValue);
+  fields.set('password', 'placeholder-valid-password');
+  const parsed = validateAccountFields('sign-in', fields);
+  if (parsed.ok) return { ok: true, value: rawValue.trim() };
+  const message =
+    parsed.fieldErrors[method] ??
+    parsed.fieldErrors.form ??
+    (method === 'email' ? '请输入有效的联系邮箱。' : '请输入用户名。');
+  return { ok: false, message };
+}
+
 export function validateAccountFields(operation: AccountOperation, fields: FormData) {
   const login_name = String(fields.get('login_name') ?? '');
   const password = String(fields.get('password') ?? '');

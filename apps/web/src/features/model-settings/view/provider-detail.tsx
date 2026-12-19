@@ -3,27 +3,32 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  Boxes,
   CheckCircle2,
   ChevronDown,
   Eye,
   EyeOff,
   FlaskConical,
+  Globe,
+  KeyRound,
+  Link2,
   LoaderCircle,
   MoreHorizontal,
   Plus,
   RefreshCw,
   RotateCcw,
   Settings2,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
-import { Badge } from '@lorelum/lumen-ui/components/badge';
+import { motion } from 'motion/react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Dropdown } from '@lorelum/lumen-ui/components/dropdown';
 import { Input } from '@lorelum/lumen-ui/components/input';
 import { Label } from '@lorelum/lumen-ui/components/label';
 import { Select } from '@lorelum/lumen-ui/components/select';
-import { Switch } from '@lorelum/lumen-ui/components/switch';
 import { Toast, useToastManager } from '@lorelum/lumen-ui/components/toast';
+import { instant, useReducedContentMotion } from '@/shared/ui/content-motion';
 import { ErrorNotice } from '@/shared/ui/page';
 import {
   canSetDefault,
@@ -35,75 +40,71 @@ import {
 } from '../model/model-config';
 import type { useModelSettings } from '../viewmodel/use-model-settings';
 import { ModelPanel } from './model-panel';
-import { ProviderIcon } from './provider-icon';
 
 type Vm = ReturnType<typeof useModelSettings>;
+type ProviderTab = 'connection' | 'models';
 
 function FieldError({ id, message }: { id: string; message?: string }) {
   return message ? (
-    <p id={id} className="type-body-sm text-destructive">
+    <p id={id} className="text-xs leading-5 font-medium text-destructive">
       {message}
     </p>
   ) : null;
 }
 
-function ModelList({ provider, vm }: { provider: Provider; vm: Vm }) {
+function ModelListSection({ provider, vm }: { provider: Provider; vm: Vm }) {
   const [panel, setPanel] = useState<{ modelId: string | null } | null>(null);
   const modelId = panel?.modelId ?? null;
   const [closed, setClosed] = useState<Record<string, boolean>>({});
   const groups = groupModels(provider);
+  const configured = isConfigured(provider);
   const defaultOptions = provider.models.map((model) => ({ value: model, label: model }));
 
   return (
-    <section aria-labelledby="provider-models-title" className="along-settings-surface">
-      <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3">
-        <div className="flex items-baseline gap-2">
-          <h3 id="provider-models-title" className="type-title-md">
-            模型列表
-          </h3>
-          <span className="type-body-sm text-muted-foreground tabular-nums">
-            {provider.models.length} 个
-          </span>
-        </div>
-        <div className="flex flex-wrap items-center gap-1">
-          <Button
-            type="button"
-            variant="glass"
-            color="default"
-            disabled={vm.working || !isConfigured(provider)}
-            onClick={() => void vm.syncModels()}
+    <div className="space-y-4">
+      {/* Default model & quick actions bar */}
+      <div className="space-y-3 rounded-2xl border border-separator/80 bg-muted/25 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Label
+            className="type-label-md flex items-center gap-1.5 text-foreground"
+            htmlFor="default-model"
           >
-            <RefreshCw
-              className={`size-4 ${vm.busy === 'syncing' ? 'along-spinner' : ''}`}
-              aria-hidden="true"
-            />
-            同步模型
-          </Button>
-          <Button
-            type="button"
-            variant="clear"
-            color="default"
-            aria-haspopup="dialog"
-            disabled={vm.working}
-            onClick={() => setPanel({ modelId: null })}
-          >
-            <Plus className="size-4" aria-hidden="true" />
-            手动添加
-          </Button>
+            <Sparkles className="size-3.5 text-brand-ink" aria-hidden="true" />
+            默认模型
+          </Label>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={vm.working || !configured}
+              onClick={() => void vm.syncModels()}
+              className="along-control inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-surface px-3 text-xs font-medium text-foreground shadow-2xs hover:border-brand/40 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`size-3.5 ${vm.busy === 'syncing' ? 'along-spinner' : ''}`}
+                aria-hidden="true"
+              />
+              同步模型
+            </button>
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              disabled={vm.working}
+              onClick={() => setPanel({ modelId: null })}
+              className="along-control inline-flex h-8 cursor-pointer items-center gap-1 rounded-full px-3 text-xs font-medium text-brand-ink hover:bg-(--along-selection)/75 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Plus className="size-3.5" aria-hidden="true" />
+              手动添加
+            </button>
+          </div>
         </div>
-      </header>
 
-      <div className="space-y-2 border-y border-separator bg-muted/40 px-4 py-3">
-        <Label className="type-label-md" htmlFor="default-model">
-          默认模型
-        </Label>
         <Select
           items={[{ value: '', label: '未设置默认模型' }, ...defaultOptions]}
           value={provider.defaultModelId ?? ''}
           disabled={vm.working || !canSetDefault(provider, null)}
           onValueChange={(value) => void vm.setDefault(value || null)}
         >
-          <Select.Trigger id="default-model" className="w-full max-w-full" variant="glass">
+          <Select.Trigger id="default-model" className="w-full max-w-full" variant="flat">
             <Select.Value />
           </Select.Trigger>
           <Select.Content className="!bg-popover">
@@ -117,13 +118,52 @@ function ModelList({ provider, vm }: { provider: Provider; vm: Vm }) {
         </Select>
       </div>
 
+      {/* Model groups or focused empty state */}
       {groups.length === 0 ? (
-        <p className="along-feedback type-body-sm px-4 py-6 text-muted-foreground">
-          还没有模型。
-          {isConfigured(provider) ? '可同步服务商的模型，或手动添加模型 ID。' : '先保存服务地址。'}
-        </p>
+        <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-separator bg-muted/20 px-6 py-8 text-center">
+          <span
+            className="grid size-11 place-items-center rounded-2xl bg-(--along-selection)/70 text-brand-ink"
+            aria-hidden="true"
+          >
+            <Boxes className="size-5" />
+          </span>
+          <div className="max-w-xs space-y-1">
+            <p className="type-title-sm text-foreground">还没有可用模型</p>
+            <p className="text-xs leading-5 text-muted-foreground">
+              {configured
+                ? '可从服务商自动同步模型列表，或手动添加指定模型 ID。'
+                : '请先在「连接配置」中保存服务地址，再同步或添加模型。'}
+            </p>
+          </div>
+          {configured ? (
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <Button
+                type="button"
+                color="primary"
+                className="along-account-cta rounded-full"
+                disabled={vm.working}
+                onClick={() => void vm.syncModels()}
+              >
+                <RefreshCw
+                  className={`size-4 ${vm.busy === 'syncing' ? 'along-spinner' : ''}`}
+                  aria-hidden="true"
+                />
+                同步模型
+              </Button>
+              <button
+                type="button"
+                disabled={vm.working}
+                onClick={() => setPanel({ modelId: null })}
+                className="along-control inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-surface px-4 text-sm font-medium text-foreground hover:border-brand/40 disabled:opacity-50"
+              >
+                <Plus className="size-4" aria-hidden="true" />
+                手动添加
+              </button>
+            </div>
+          ) : null}
+        </div>
       ) : (
-        <div className="divide-y divide-separator px-4">
+        <div className="divide-y divide-separator/75 overflow-hidden rounded-2xl border border-separator/85 bg-surface">
           {groups.map(({ group, models }) => {
             const folded = closed[group] === true;
             return (
@@ -131,33 +171,49 @@ function ModelList({ provider, vm }: { provider: Provider; vm: Vm }) {
                 <button
                   type="button"
                   aria-expanded={!folded}
-                  className="along-control type-label-sm flex min-h-11 w-full items-center gap-1.5 rounded-md text-left text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring lg:min-h-9"
+                  className="along-control flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 bg-muted/35 px-4 text-left text-xs font-medium text-secondary-foreground hover:bg-muted/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                   onClick={() => setClosed((all) => ({ ...all, [group]: !folded }))}
                 >
-                  <ChevronDown
-                    className={`size-3.5 shrink-0 ${folded ? '-rotate-90' : ''}`}
-                    aria-hidden="true"
-                  />
-                  <span className="min-w-0 wrap-anywhere">{group}</span>
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <ChevronDown
+                      className={`size-3.5 shrink-0 transition-transform duration-150 ${folded ? '-rotate-90' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{group}</span>
+                  </span>
+                  <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                    {models.length}
+                  </span>
                 </button>
                 {folded ? null : (
-                  <ul className="divide-y divide-separator">
+                  <ul className="divide-y divide-separator/60">
                     {models.map((id) => (
-                      <li key={id} className="flex min-h-11 min-w-0 items-center gap-2 py-1">
+                      <li
+                        key={id}
+                        className="flex min-h-12 min-w-0 items-center justify-between gap-2 px-4 py-1.5 hover:bg-muted/25"
+                      >
                         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-                          <span className="type-label-md min-w-0 wrap-anywhere" title={id}>
+                          <span
+                            className="type-label-md min-w-0 wrap-anywhere text-foreground"
+                            title={id}
+                          >
                             {modelLabel(id)}
                           </span>
                           {id === provider.defaultModelId ? (
-                            <Badge variant="glass">默认</Badge>
+                            <span className="inline-flex items-center gap-1 rounded-full bg-(--along-selection) px-2 py-0.5 text-[11px] font-medium text-brand-ink">
+                              <span className="size-1.5 rounded-full bg-brand" aria-hidden="true" />
+                              默认
+                            </span>
                           ) : null}
                         </div>
                         <Dropdown>
                           <Dropdown.Trigger
                             render={
-                              <Button type="button" variant="clear" color="default" size="icon" />
+                              <button
+                                type="button"
+                                className="along-control inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                              />
                             }
-                            className="shrink-0 text-muted-foreground"
                             disabled={vm.working}
                             aria-label={`模型操作：${id}`}
                           >
@@ -208,6 +264,7 @@ function ModelList({ provider, vm }: { provider: Provider; vm: Vm }) {
           })}
         </div>
       )}
+
       {panel ? (
         <ModelPanel
           key={modelId ?? 'new'}
@@ -227,7 +284,7 @@ function ModelList({ provider, vm }: { provider: Provider; vm: Vm }) {
           onClose={() => setPanel(null)}
         />
       ) : null}
-    </section>
+    </div>
   );
 }
 
@@ -240,10 +297,13 @@ export function ProviderDetail(props: { provider: Provider; vm: Vm }) {
 }
 
 function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm }) {
+  const [tab, setTab] = useState<ProviderTab>('connection');
   const [showKey, setShowKey] = useState(false);
+  const reduced = useReducedContentMotion();
   const configured = isConfigured(provider);
   const toast = useToastManager();
   const previous = useRef({ connection: vm.connectionTest, models: vm.modelTests });
+
   useEffect(() => {
     const before = previous.current;
     if (before.connection !== vm.connectionTest) {
@@ -287,206 +347,239 @@ function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm })
     previous.current = { connection: vm.connectionTest, models: vm.modelTests };
   }, [toast, vm.connectionTest, vm.modelTests]);
 
+  const tabs: ReadonlyArray<{ id: ProviderTab; label: string; icon: typeof Link2 }> = [
+    { id: 'connection', label: '连接配置', icon: Link2 },
+    { id: 'models', label: `模型管理（${provider.models.length}）`, icon: Boxes },
+  ];
+
   return (
-    <div className="min-w-0 flex-1 space-y-4" aria-busy={vm.working}>
-      <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pb-1">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <ProviderIcon name={provider.name} />
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            <h2 tabIndex={-1} className="type-title-lg min-w-0 wrap-anywhere">
-              {provider.name}
-            </h2>
-            <Badge variant="glass">{configured ? '已配置' : '未配置'}</Badge>
-          </div>
-        </div>
-        <Label className="type-label-md flex items-center gap-2 whitespace-nowrap">
-          启用接入
-          <Switch
-            className="shrink-0"
-            color="success"
-            aria-label={`启用 ${provider.name}`}
-            checked={provider.enabled}
-            disabled={vm.working}
-            onCheckedChange={(checked) => void vm.setEnabled(checked)}
-          />
-        </Label>
-      </header>
-
-      <form
-        className="along-settings-surface space-y-4 p-4"
-        noValidate
-        onSubmit={(event) => {
-          event.preventDefault();
-          void vm.save();
-        }}
+    <div className="min-w-0 space-y-5" aria-busy={vm.working}>
+      {/* Segmented tabs cleanly separate connection settings from model catalog */}
+      <div
+        role="tablist"
+        aria-label="服务商设置分区"
+        className="grid grid-cols-2 gap-1 rounded-full border border-separator bg-muted/65 p-1"
       >
-        <h3 className="type-title-md">连接配置</h3>
-        <div className="space-y-2">
-          <Label className="type-label-md" htmlFor="provider-api-key">
-            API 密钥
-          </Label>
-          <div className="flex gap-2">
-            <div className="relative min-w-0 flex-1">
-              <Input
-                id="provider-api-key"
-                className="pr-10"
-                type={showKey ? 'text' : 'password'}
-                name="model-service-key"
-                autoComplete="off"
-                data-1p-ignore
-                data-lpignore="true"
-                data-form-type="other"
-                spellCheck={false}
-                value={vm.draft.apiKey}
-                readOnly={vm.working}
-                placeholder={provider.hasApiKey ? '已保存密钥（留空沿用）' : 'sk-…'}
-                aria-invalid={Boolean(vm.errors.apiKey)}
-                aria-describedby="provider-api-key-error"
-                variant="glass"
-                onChange={(event) => vm.edit('apiKey', event.target.value)}
-              />
-              <Button
-                type="button"
-                variant="clear"
-                color="default"
-                size="icon"
-                className="absolute top-0 right-0"
-                aria-label={showKey ? '隐藏 API 密钥' : '显示 API 密钥'}
-                aria-pressed={showKey}
-                onClick={() => setShowKey((visible) => !visible)}
-              >
-                {showKey ? (
-                  <EyeOff className="size-4" aria-hidden="true" />
-                ) : (
-                  <Eye className="size-4" aria-hidden="true" />
-                )}
-              </Button>
-            </div>
-          </div>
-          <FieldError id="provider-api-key-error" message={vm.errors.apiKey} />
-        </div>
-
-        <div className="space-y-2">
-          <Label className="type-label-md" htmlFor="provider-api-host">
-            服务地址（baseURL）
-          </Label>
-          <Input
-            id="provider-api-host"
-            type="url"
-            inputMode="url"
-            autoComplete="off"
-            spellCheck={false}
-            value={vm.draft.apiHost}
-            readOnly={vm.working}
-            placeholder="https://api.example.com/v1"
-            aria-invalid={Boolean(vm.errors.apiHost)}
-            aria-describedby={
-              [
-                !configured && 'provider-api-host-help',
-                vm.errors.apiHost && 'provider-api-host-error',
-              ]
-                .filter(Boolean)
-                .join(' ') || undefined
-            }
-            variant="glass"
-            onChange={(event) => vm.edit('apiHost', event.target.value)}
-          />
-          <FieldError id="provider-api-host-error" message={vm.errors.apiHost} />
-          {!configured ? (
-            <p id="provider-api-host-help" className="type-body-sm text-muted-foreground">
-              保存服务地址后可同步模型。无需密钥的端点可将密钥留空。
-            </p>
-          ) : null}
-        </div>
-
-        <div className="space-y-2" aria-live="polite">
-          {vm.notice?.kind === 'failed' ? (
-            <ErrorNotice message={`没有完成：${vm.notice.message}`} />
-          ) : null}
-          {vm.notice?.kind === 'ok' ? (
-            <p className="along-feedback type-body-sm flex items-center gap-1.5 text-success">
-              <CheckCircle2 className="size-4" aria-hidden="true" />
-              {vm.notice.message}
-            </p>
-          ) : null}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 border-t border-separator pt-3">
-          <Button type="submit" variant="solid" disabled={vm.working || !vm.dirty}>
-            {vm.busy === 'saving' ? '正在保存…' : '保存配置'}
-          </Button>
-          <Button
-            type="button"
-            variant="clear"
-            color="default"
-            disabled={vm.working}
-            onClick={() => void vm.runTest()}
-          >
-            {vm.connectionTest.kind === 'testing' ? (
-              <LoaderCircle className="along-spinner size-4" aria-hidden="true" />
-            ) : (
-              <Activity className="size-4" aria-hidden="true" />
-            )}
-            检测连接
-          </Button>
-          {vm.dirty ? (
-            <Button
+        {tabs.map((item) => {
+          const active = tab === item.id;
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.id}
               type="button"
-              variant="clear"
-              color="default"
-              disabled={vm.working}
-              onClick={vm.reset}
+              role="tab"
+              aria-selected={active}
+              onClick={() => setTab(item.id)}
+              className={`relative flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring ${
+                active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
+              }`}
             >
-              <RotateCcw className="size-4" aria-hidden="true" />
-              还原修改
-            </Button>
-          ) : null}
-        </div>
-      </form>
-
-      <ModelList key={provider.id} provider={provider} vm={vm} />
-
-      <details className="along-disclosure px-1">
-        <summary className="type-label-md min-h-11 cursor-pointer py-3 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
-          密钥与接入管理
-        </summary>
-        <div className="flex flex-wrap gap-2 border-t border-separator py-3">
-          {provider.hasApiKey ? (
-            <Button
-              type="button"
-              variant="clear"
-              color="danger"
-              disabled={vm.working}
-              onClick={() => {
-                if (window.confirm('清除密钥会使使用旧密钥的运行无法继续调用模型。确定清除？'))
-                  void vm.clearKey();
-              }}
-            >
-              {vm.busy === 'clearing' ? (
-                <LoaderCircle className="along-spinner size-4" aria-hidden="true" />
+              {active ? (
+                <motion.span
+                  layoutId="along-provider-tab-pill"
+                  transition={reduced ? instant : { type: 'spring', stiffness: 460, damping: 34 }}
+                  className="absolute inset-0 rounded-full border border-border/70 bg-surface shadow-xs"
+                  aria-hidden="true"
+                />
               ) : null}
-              清除密钥
-            </Button>
-          ) : null}
-          <Button
-            type="button"
-            variant="clear"
-            color="danger"
-            disabled={vm.working}
-            onClick={() => {
-              if (
-                window.confirm(
-                  '删除该接入？依赖它的运行后续可能无法调用；已发送的数据和已接受的效果不能撤回。',
-                )
-              )
-                void vm.deleteProvider();
+              <Icon className="relative z-10 size-4 shrink-0" aria-hidden="true" />
+              <span className="relative z-10">{item.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {tab === 'connection' ? (
+        <div key="connection" className="along-panel-switch space-y-4">
+          <form
+            className="space-y-4 rounded-2xl border border-separator/80 bg-muted/20 p-5"
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault();
+              void vm.save();
             }}
           >
-            <Trash2 className="size-4" aria-hidden="true" />
-            删除接入
-          </Button>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <Label className="type-label-md text-foreground" htmlFor="provider-api-key">
+                  API 密钥
+                </Label>
+                {provider.hasApiKey ? (
+                  <button
+                    type="button"
+                    disabled={vm.working}
+                    onClick={() => {
+                      if (
+                        window.confirm('清除密钥会使使用旧密钥的运行无法继续调用模型。确定清除？')
+                      )
+                        void vm.clearKey();
+                    }}
+                    className="along-control inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                  >
+                    {vm.busy === 'clearing' ? (
+                      <LoaderCircle className="along-spinner size-3" aria-hidden="true" />
+                    ) : null}
+                    清除已存密钥
+                  </button>
+                ) : null}
+              </div>
+              <div className="relative isolate">
+                <span
+                  className="pointer-events-none absolute start-3.5 top-1/2 z-10 -translate-y-1/2 text-muted-foreground"
+                  aria-hidden="true"
+                >
+                  <KeyRound className="size-4" />
+                </span>
+                <Input
+                  id="provider-api-key"
+                  className="ps-10 pe-11"
+                  type={showKey ? 'text' : 'password'}
+                  name="model-service-key"
+                  autoComplete="off"
+                  data-1p-ignore
+                  data-lpignore="true"
+                  data-form-type="other"
+                  spellCheck={false}
+                  value={vm.draft.apiKey}
+                  readOnly={vm.working}
+                  placeholder={provider.hasApiKey ? '已保存密钥（留空沿用当前密钥）' : 'sk-…'}
+                  aria-invalid={Boolean(vm.errors.apiKey)}
+                  aria-describedby={vm.errors.apiKey ? 'provider-api-key-error' : undefined}
+                  variant="flat"
+                  onChange={(event) => vm.edit('apiKey', event.target.value)}
+                />
+                <button
+                  type="button"
+                  aria-label={showKey ? '隐藏 API 密钥' : '显示 API 密钥'}
+                  aria-pressed={showKey}
+                  onClick={() => setShowKey((visible) => !visible)}
+                  className="along-control absolute end-1.5 top-1/2 z-10 inline-flex size-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  {showKey ? (
+                    <EyeOff className="size-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="size-4" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+              <FieldError id="provider-api-key-error" message={vm.errors.apiKey} />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label className="type-label-md text-foreground" htmlFor="provider-api-host">
+                服务地址（baseURL）
+              </Label>
+              <div className="relative isolate">
+                <span
+                  className="pointer-events-none absolute start-3.5 top-1/2 z-10 -translate-y-1/2 text-muted-foreground"
+                  aria-hidden="true"
+                >
+                  <Globe className="size-4" />
+                </span>
+                <Input
+                  id="provider-api-host"
+                  type="url"
+                  inputMode="url"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={vm.draft.apiHost}
+                  readOnly={vm.working}
+                  placeholder="https://api.example.com/v1"
+                  aria-invalid={Boolean(vm.errors.apiHost)}
+                  aria-describedby={
+                    [
+                      !configured && 'provider-api-host-help',
+                      vm.errors.apiHost && 'provider-api-host-error',
+                    ]
+                      .filter(Boolean)
+                      .join(' ') || undefined
+                  }
+                  variant="flat"
+                  className="ps-10"
+                  onChange={(event) => vm.edit('apiHost', event.target.value)}
+                />
+              </div>
+              <FieldError id="provider-api-host-error" message={vm.errors.apiHost} />
+              {!configured ? (
+                <p id="provider-api-host-help" className="text-xs leading-5 text-muted-foreground">
+                  保存服务地址后可同步模型；无需密钥的本地或兼容端点可将密钥留空。
+                </p>
+              ) : null}
+            </div>
+
+            {vm.notice ? (
+              <div aria-live="polite">
+                {vm.notice.kind === 'failed' ? (
+                  <ErrorNotice message={`没有完成：${vm.notice.message}`} />
+                ) : (
+                  <p className="along-feedback inline-flex items-center gap-1.5 text-xs font-medium text-brand-ink">
+                    <CheckCircle2 className="size-4" aria-hidden="true" />
+                    {vm.notice.message}
+                  </p>
+                )}
+              </div>
+            ) : null}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-separator/75 pt-4">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={vm.working}
+                  onClick={() => void vm.runTest()}
+                  className="along-control inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-surface px-3.5 text-xs font-medium text-foreground shadow-2xs hover:border-brand/40 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {vm.connectionTest.kind === 'testing' ? (
+                    <LoaderCircle className="along-spinner size-3.5" aria-hidden="true" />
+                  ) : (
+                    <Activity className="size-3.5 text-brand-ink" aria-hidden="true" />
+                  )}
+                  检测连接
+                </button>
+                {vm.dirty ? (
+                  <button
+                    type="button"
+                    disabled={vm.working}
+                    onClick={vm.reset}
+                    className="along-control inline-flex h-9 cursor-pointer items-center gap-1 rounded-full px-3 text-xs font-medium text-secondary-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+                  >
+                    <RotateCcw className="size-3.5" aria-hidden="true" />
+                    还原修改
+                  </button>
+                ) : null}
+              </div>
+
+              <Button
+                type="submit"
+                variant="solid"
+                color="primary"
+                className="along-account-cta rounded-full px-5"
+                disabled={vm.working || !vm.dirty}
+              >
+                {vm.busy === 'saving' ? (
+                  <LoaderCircle className="along-spinner size-4" aria-hidden="true" />
+                ) : null}
+                {vm.busy === 'saving' ? '正在保存…' : '保存配置'}
+              </Button>
+            </div>
+          </form>
         </div>
-      </details>
+      ) : (
+        <div key="models" className="along-panel-switch space-y-4">
+          {vm.notice ? (
+            <div aria-live="polite">
+              {vm.notice.kind === 'failed' ? (
+                <ErrorNotice message={`没有完成：${vm.notice.message}`} />
+              ) : (
+                <p className="along-feedback inline-flex items-center gap-1.5 text-xs font-medium text-brand-ink">
+                  <CheckCircle2 className="size-4" aria-hidden="true" />
+                  {vm.notice.message}
+                </p>
+              )}
+            </div>
+          ) : null}
+          <ModelListSection key={provider.id} provider={provider} vm={vm} />
+        </div>
+      )}
     </div>
   );
 }

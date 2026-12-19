@@ -240,13 +240,13 @@ export function useModelSettings() {
       clearTests();
     }
   };
-  const setEnabled = async (enabled: boolean) => {
-    if (!selectedId) return;
+  const setEnabled = async (enabled: boolean, targetId = selectedId) => {
+    if (!targetId) return;
     await run(
       'toggling',
       async () => {
-        replace(await api.updateProvider(selectedId, { enabled }), false, (current) =>
-          !enabled && current?.provider_id === selectedId ? null : current,
+        replace(await api.updateProvider(targetId, { enabled }), false, (current) =>
+          !enabled && current?.provider_id === targetId ? null : current,
         );
       },
       enabled ? '已启用。' : '已停用；如为全局默认，已清除全局默认。',
@@ -317,18 +317,20 @@ export function useModelSettings() {
       },
       '接入已创建，请填写配置。',
     );
-  const deleteProvider = async () => {
-    if (!selectedId) return;
-    await run(
+  const deleteProvider = async (targetId = selectedId): Promise<boolean> => {
+    if (!targetId) return false;
+    return run(
       'deleting',
       async () => {
-        await api.deleteProvider(selectedId);
-        publish((current) => removeCatalogProvider(current, selectedId));
-        setSelectedId(null);
-        clearTests();
+        await api.deleteProvider(targetId);
+        publish((current) => removeCatalogProvider(current, targetId));
+        if (selectedId === targetId) {
+          setSelectedId(null);
+          clearTests();
+        }
         setDrafts((all) => {
           const next = { ...all };
-          delete next[selectedId];
+          delete next[targetId];
           return next;
         });
       },

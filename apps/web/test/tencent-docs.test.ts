@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Window } from 'happy-dom';
-import ConnectorsPage from '../src/app/connectors/page';
 import { useTencentDocs } from '../src/features/capabilities/viewmodel/use-tencent-docs';
 import { isSettingsPath } from '../src/features/capabilities/model/capabilities';
 import { workspaceHref } from '../src/shell/model/navigation';
@@ -95,17 +94,29 @@ function draftRead(call: Call) {
 
 describe('Tencent Docs connectors screen', () => {
   it('registers the settings destination, preserves conversation context, and keeps both cards', async () => {
-    const page = await ConnectorsPage({ searchParams: Promise.resolve({}) });
     installWindow(new Window({ url: 'http://web.test/connectors' }));
+    // Base UI must first evaluate with a document so dialog portals mount cleanly.
+    const { default: ConnectorsPage } = await import('../src/app/connectors/page');
+    const page = await ConnectorsPage({ searchParams: Promise.resolve({}) });
     dom.setFetch((async (input) => {
       if (String(input) !== '/api/v1/office/feishu/bot') throw new Error('Unexpected request');
       return ok({ state: 'idle' });
     }) as typeof fetch);
-    const { container: list } = await dom.mount(page);
-    expect(list.querySelector('button[aria-label="连接飞书"]')).not.toBeNull();
-    expect(list.querySelector('a[aria-label="连接腾讯文档"]')?.getAttribute('href')).toBe(
-      '/connectors?app=tencent-docs',
-    );
+    const { container: list, root } = await dom.mount(page);
+    const feishuBtn = list.querySelector<HTMLButtonElement>('button[aria-label="连接飞书"]');
+    const tencentBtn = list.querySelector<HTMLButtonElement>('button[aria-label="连接腾讯文档"]');
+    expect(feishuBtn).not.toBeNull();
+    expect(tencentBtn).not.toBeNull();
+    expect(list.querySelector('article[aria-label="本人飞书资料"]')).toBeNull();
+    expect(list.querySelector('article[aria-label="飞书"]')).not.toBeNull();
+
+    await act(async () => {
+      tencentBtn!.click();
+    });
+    expect(document.querySelector('[data-testid="tencent-docs-onboarding-dialog"]')).not.toBeNull();
+    await act(async () => {
+      root.unmount();
+    });
     expect(isSettingsPath('/connectors')).toBe(true);
     const href = workspaceHref('/connectors?app=tencent-docs', {
       botId: null,
