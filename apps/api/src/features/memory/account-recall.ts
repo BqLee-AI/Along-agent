@@ -17,15 +17,23 @@ import {
 } from './account-evidence.js';
 import {
   currentRevision,
+  effectiveBindingEpoch,
   qualifiedBot,
   readSettings,
   resolveDefaultBinding,
   revisionProjection,
   sameBinding,
+  type AccountMemoryDisclosureScope,
   type AccountMemoryRef,
   type MemoryEvidence,
   type MemoryRow,
 } from './account-store.js';
+import {
+  ACCOUNT_CANDIDATE_WINDOW,
+  ACCOUNT_OVERVIEW_LIMIT,
+  PUBLIC_MEMORY_RECALL_LIMIT,
+} from './budget.js';
+import { extractLexicalQuery } from './recall/lexical.js';
 
 export type SharedMemoryScope = {
   ownerId: string;
@@ -36,10 +44,11 @@ export type SharedMemoryStatus = 'available' | 'partial';
 export type ExactMemoryScope = SharedMemoryScope & {
   refs: readonly AccountMemoryRef[];
   bindingEpoch?: string;
+  requiredDisclosureScope?: AccountMemoryDisclosureScope;
 };
-export const selectionLimit = 4;
-const candidateLimit = 24;
-const overviewLimit = 20;
+export const selectionLimit = PUBLIC_MEMORY_RECALL_LIMIT;
+const candidateLimit = ACCOUNT_CANDIDATE_WINDOW;
+const overviewLimit = ACCOUNT_OVERVIEW_LIMIT;
 
 async function botScope(client: PoolClient, input: SharedMemoryScope) {
   if (!(await isActiveOwner(client, input.ownerId, { lock: 'share' }))) throw forbidden();
@@ -66,63 +75,124 @@ async function botScope(client: PoolClient, input: SharedMemoryScope) {
   return {
     bot,
     settings,
+    effectiveBinding,
+    bindingEpoch: effectiveBindingEpoch(input.ownerId, settings, effectiveBinding),
     allowed: destinationAllowed && (!input.binding || sameBinding(input.binding, effectiveBinding)),
   };
-}
-
-function terms(value: string) {
-  const result = new Set<string>();
-  for (const term of value
-    .slice(0, 1200)
-    .normalize('NFKC')
-    .toLowerCase()
-    .match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+|[\p{L}\p{N}_-]+/gu) ?? []) {
-    if (/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+$/u.test(term)) {
-      const characters = Array.from(term);
-      for (let i = 1; i < characters.length; i++) result.add(characters[i - 1]! + characters[i]!);
-    } else if (term.length > 2) result.add(term);
-  }
-  return [...result].slice(0, 40);
 }
 
 // Ignore obsolete consent epochs before ranking or limiting. Reserve independent candidate
 // capacity for local facts (including explicit manual chat/webpage memories) so unreadable
 // office evidence cannot consume that entire window.
-const candidatesSql = `WITH ranked AS (
-  SELECT ${revisionProjection}, rank.score,
-    row_number() OVER (PARTITION BY scope.kind ORDER BY rank.score DESC,r.created_at DESC,m.id) AS n
+// Candidate eligibility is determined strictly by the user's query (`id_hits > 0 OR user_score > 0`).
+// Exact identifier matches (`id_hits`) form a strict primary ranking tier above ordinary terms.
+// Bot role/introduction terms act only as a bounded tie-breaker (`<= 5` points) computed
+// AFTER user-query filtering so persona prose neither invents relevance nor scans non-matching rows.
+const candidatesSql = `WITH matched AS (
+  SELECT ${revisionProjection}, scope.kind,
+    CASE WHEN cardinality($3::text[]) > 0
+      THEN coalesce((SELECT count(*)::integer FROM unnest($3::text[]) p
+                     WHERE (r.title || ' ' || r.scope || ' ' || r.summary) ~* p), 0)
+      ELSE 0 END AS id_hits,
+    (
+      CASE WHEN cardinality($4::text[]) > 0
+        THEN coalesce((SELECT sum(CASE WHEN (r.title || ' ' || r.scope) ~* p THEN 80
+                                       WHEN r.summary ~* p THEN 40 ELSE 0 END)
+                       FROM unnest($4::text[]) p), 0)
+        ELSE 0 END +
+      CASE WHEN cardinality($5::text[]) > 0
+        THEN coalesce((SELECT CASE WHEN count(*) FILTER (
+                         WHERE strpos(lower(r.title || ' ' || r.scope || ' ' || r.summary), term) > 0
+                       ) >= $10::int
+                       THEN sum(CASE WHEN strpos(lower(r.title || ' ' || r.scope), term) > 0 THEN 30
+                                     WHEN strpos(lower(r.summary), term) > 0 THEN 10 ELSE 0 END)
+                       ELSE 0 END
+                       FROM unnest($5::text[]) term), 0)
+        ELSE 0 END
+    )::integer AS base_score
   ${currentRevision}
   CROSS JOIN LATERAL (
     SELECT CASE WHEN jsonb_array_length(r.evidence)=0 THEN 0
                 WHEN bool_or(e->>'kind' IN ('chat','webpage') AND e->>'epoch'='manual') THEN 0
-                WHEN bool_or(e->>'kind'='chat' AND e->>'epoch'=$3) THEN 1
-                WHEN bool_or(e->>'kind'='office' AND e->>'epoch'=$4) THEN 2 END AS kind
+                WHEN bool_or(e->>'kind'='chat' AND e->>'epoch'=$8) THEN 1
+                WHEN bool_or(e->>'kind'='office' AND e->>'epoch'=$9) THEN 2 END AS kind
     FROM jsonb_array_elements(r.evidence) e
   ) scope
-  CROSS JOIN LATERAL (
-    SELECT coalesce(sum(CASE WHEN strpos(lower(r.title || ' ' || r.scope),term)>0 THEN 3
-                        WHEN strpos(lower(r.summary),term)>0 THEN 1 ELSE 0 END),0)::integer AS score
-    FROM unnest($2::text[]) term
-  ) rank
-  WHERE m.owner_id=$1 AND NOT m.forgotten AND scope.kind IS NOT NULL AND ($2 IS NULL OR rank.score>0)
-) SELECT id,revision,category,title,summary,scope,evidence,created_at FROM ranked
-  WHERE n <= ${candidateLimit} ORDER BY score DESC,created_at DESC,id`;
+  WHERE m.owner_id=$1 AND NOT m.forgotten AND scope.kind IS NOT NULL
+    AND ($12::text IS NULL OR r.disclosure_scope=$12)
+),
+scored AS (
+  SELECT *,
+    (
+      base_score +
+      CASE
+        WHEN $6::text IS NOT NULL AND ($11::boolean IS FALSE OR id_hits > 0 OR base_score > 0) THEN
+          CASE
+            WHEN strpos(lower(title || ' ' || scope), $6) > 0 THEN 40
+            WHEN strpos(lower(summary), $6) > 0 THEN 20
+            ELSE 0
+          END
+        ELSE 0
+      END
+    )::integer AS user_score
+  FROM matched
+),
+ranked AS (
+  SELECT id,revision,category,title,summary,scope,disclosure_scope,evidence,created_at,id_hits,
+    (user_score +
+      CASE WHEN $2::boolean IS TRUE AND cardinality($7::text[]) > 0
+        THEN least(5, coalesce((SELECT count(*) FROM unnest($7::text[]) b
+                                WHERE strpos(lower(title || ' ' || scope || ' ' || summary), b) > 0), 0))::integer
+        ELSE 0 END
+    )::integer AS score,
+    row_number() OVER (
+      PARTITION BY kind
+      ORDER BY id_hits DESC,
+        (user_score +
+          CASE WHEN $2::boolean IS TRUE AND cardinality($7::text[]) > 0
+            THEN least(5, coalesce((SELECT count(*) FROM unnest($7::text[]) b
+                                    WHERE strpos(lower(title || ' ' || scope || ' ' || summary), b) > 0), 0))::integer
+            ELSE 0 END
+        ) DESC, created_at DESC, id
+    ) AS n
+  FROM scored
+  WHERE ($2::boolean IS FALSE OR id_hits > 0 OR user_score > 0)
+) SELECT id,revision,category,title,summary,scope,disclosure_scope,evidence,created_at FROM ranked
+  WHERE n <= ${candidateLimit} ORDER BY id_hits DESC, score DESC, created_at DESC, id`;
 
 export async function memoryCandidates(
   client: PoolClient,
   input: SharedMemoryScope,
   query: string | undefined,
   office: LocalOffice,
+  options?: { disclosureScope?: AccountMemoryDisclosureScope },
 ) {
-  const { bot, settings, allowed } = await botScope(client, input);
+  const { bot, settings, bindingEpoch, allowed } = await botScope(client, input);
   if (!allowed) return { rows: [], bindingEpoch: null };
+  const hasQuery = query !== undefined;
+  const userLex = hasQuery ? extractLexicalQuery(query) : null;
+  const botLex = hasQuery
+    ? extractLexicalQuery(`${bot.config.role} ${bot.config.introduction} ${bot.config.name}`, {
+        maxTerms: 20,
+      })
+    : null;
+  const hasStructuredTerms =
+    (userLex?.identifierPatterns.length ?? 0) > 0 ||
+    (userLex?.shortTokenPatterns.length ?? 0) > 0 ||
+    (userLex?.terms.length ?? 0) > 0;
   const { rows } = await client.query<MemoryRow>(candidatesSql, [
     input.ownerId,
-    query === undefined
-      ? null
-      : terms(`${query} ${bot.config.role} ${bot.config.introduction} ${bot.config.name}`),
+    hasQuery,
+    userLex?.identifierPatterns ?? [],
+    userLex?.shortTokenPatterns ?? [],
+    userLex?.terms ?? [],
+    userLex?.exactPhrase ?? null,
+    botLex?.terms ?? [],
     settings?.chat_epoch ?? null,
     settings?.office_epoch ?? null,
+    userLex?.minTermMatches ?? 1,
+    hasStructuredTerms,
+    options?.disclosureScope ?? null,
   ]);
   const eligible = await eligibleLocalEvidence(
     client,
@@ -137,7 +207,7 @@ export async function memoryCandidates(
       const evidence = row.evidence.filter((source) => eligible.has(source));
       return evidence.length ? [{ ...row, evidence }] : [];
     }),
-    bindingEpoch: settings?.binding_epoch ?? (allowed && input.binding ? 'default' : null),
+    bindingEpoch,
   };
 }
 
@@ -255,8 +325,8 @@ export async function assertCurrentMemoryRows(
   office: LocalOffice,
   verified?: Verified,
 ) {
-  const { settings, allowed } = await botScope(client, input);
-  if (!allowed || (input.bindingEpoch && input.bindingEpoch !== settings?.binding_epoch))
+  const { settings, bindingEpoch, allowed } = await botScope(client, input);
+  if (!allowed || (input.bindingEpoch && input.bindingEpoch !== bindingEpoch))
     throw stateConflict('shared memory destination changed');
   const rows = await currentRows(client, input.ownerId, input.refs);
   const evidence = rows.map((row) =>
@@ -271,6 +341,11 @@ export async function assertCurrentMemoryRows(
   );
   return rows.map((row, index) => {
     if (!row) throw stateConflict('shared memory revision unavailable');
+    if (
+      input.requiredDisclosureScope &&
+      row.disclosure_scope !== input.requiredDisclosureScope
+    )
+      throw stateConflict('shared memory disclosure scope changed');
     if (!row.evidence.length) return row;
     const sources = evidence[index]!.filter((source) => eligible.has(source));
     if (!sources.length) throw stateConflict('shared memory source unavailable');

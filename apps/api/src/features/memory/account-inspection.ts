@@ -66,6 +66,7 @@ export async function readAccountMemoryDetail(
           : check.unavailable.length
             ? ('unavailable' as const)
             : ('withdrawn' as const),
+        disclosureScope: row.disclosure_scope,
         fields: available
           ? { category: row.category, title: row.title, summary: row.summary, scope: row.scope }
           : null,

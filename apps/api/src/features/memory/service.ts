@@ -27,7 +27,14 @@ import {
   type MemorySemanticConfig,
 } from './recall/semantic.js';
 import { validateMemoryRevisions, validateReadSource } from './recall/authorization.js';
-import type { MemoryCategory, MemoryRecord, MemorySources } from './types.js';
+import { extractLexicalQuery } from './recall/lexical.js';
+import type {
+  MemoryCategory,
+  MemoryRecallResult,
+  MemoryRecord,
+  MemorySources,
+} from './types.js';
+export type { MemoryRecallResult } from './types.js';
 import {
   changeSharedMemory,
   createSharedMemory,
@@ -46,11 +53,18 @@ import type {
   AccountMemorySettings,
 } from './account-model.js';
 import type {
+  AccountMemoryDisclosureScope,
   AccountMemoryRef,
   ManualMemorySource,
   MemoryFields,
   SharedMemoryViewer,
 } from './account-store.js';
+import { TOOL_RECALL_FALLBACK_LIMIT } from './budget.js';
+import {
+  readUnifiedMemoryCandidates,
+  type UnifiedMemoryRecallInput,
+  type UnifiedMemoryRecallResult,
+} from './unified-recall.js';
 
 interface AccountMemoryManagement {
   settings(ownerId: string): Promise<AccountMemorySettings>;
@@ -61,12 +75,17 @@ interface AccountMemoryManagement {
     ownerId: string,
     key: string,
     fields: MemoryFields,
-    options?: { source?: ManualMemorySource; viewer?: SharedMemoryViewer },
+    options?: {
+      source?: ManualMemorySource;
+      viewer?: SharedMemoryViewer;
+      disclosureScope?: AccountMemoryDisclosureScope;
+    },
   ): Promise<AccountMemoryRef>;
   change(
     ownerId: string,
     ref: AccountMemoryRef,
     fields: MemoryFields | null,
+    options?: { disclosureScope?: AccountMemoryDisclosureScope },
   ): Promise<AccountMemoryRef>;
 }
 
@@ -86,7 +105,8 @@ function createAccountMemoryManagement(pool: Pool): AccountMemoryManagement {
     detail: (ownerId: string, id: string) => readAccountMemoryDetail(pool, ownerId, id),
     create: (ownerId, key, fields, options) =>
       createSharedMemory(pool, ownerId, key, fields, options),
-    change: (ownerId, ref, fields) => changeSharedMemory(pool, ownerId, ref, fields),
+    change: (ownerId, ref, fields, options) =>
+      changeSharedMemory(pool, ownerId, ref, fields, options),
   };
 }
 export type { MemorySemanticConfig } from './recall/semantic.js';
@@ -118,11 +138,6 @@ export interface ManualCreateInput extends ManualInput {
 export interface ManualCorrectionInput extends ManualInput {
   expectedRevision: number;
 }
-export interface MemoryRecallResult {
-  items: (MemoryRecord & { match: 'literal' | 'semantic' | 'unfiltered' })[];
-  completeness: 'degraded' | 'incomplete';
-  candidateOnly: true;
-}
 export interface MemoryService {
   account: AccountMemoryManagement;
   remember(ownerId: string, input: RememberInput): Promise<MemoryRecord>;
@@ -149,6 +164,10 @@ export interface MemoryService {
     signal?: AbortSignal,
     allowUnfiltered?: boolean,
   ): Promise<MemoryRecallResult>;
+  searchUnified(
+    ownerId: string,
+    input: Omit<UnifiedMemoryRecallInput, 'ownerId'>,
+  ): Promise<UnifiedMemoryRecallResult>;
   validateRecallInTransaction(
     client: PoolClient,
     ownerId: string,
@@ -425,44 +444,130 @@ export function createMemoryService({
       limit > 100
     )
       throw validationError('invalid memory query');
-    const identifier = input.query.match(/[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)+/)?.[0] ?? null;
-    const pattern = identifier ? `(^|[^A-Za-z0-9_-])${identifier}([^A-Za-z0-9_-]|$)` : null;
-    const literal = await withOwnerTransaction(pool, ownerId, async (client) => {
-      const items: MemoryRecord[] = [];
-      // Exact identifiers take precedence even when embedded in a longer natural-language query.
-      for (const phase of pattern ? [0, 1] : [1]) {
-        if (
-          phase === 1 &&
-          identifier &&
-          input.query.trim().toLowerCase() === identifier.toLowerCase()
-        )
-          continue;
-        let after: string | null = null;
-        for (;;) {
-          const result: { rows: Row[] } = await client.query<Row>(
-            `SELECT ${projection} ${join}
-            WHERE m.owner_id=$1 AND m.status='active' AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
-            AND (($4::int=0 AND r.content ~* $5) OR
-              ($4::int=1 AND strpos(lower(r.content), lower($2)) > 0 AND ($5::text IS NULL OR r.content !~* $5)))
-            AND ($3::uuid IS NULL OR m.id > $3::uuid) ORDER BY m.id LIMIT 100`,
-            [ownerId, input.query, after, phase, pattern],
-          );
-          for (const row of result.rows) {
-            try {
-              await checkSource(client, ownerId, row);
-            } catch (error) {
-              if (inaccessible(error)) continue;
-              throw error;
-            }
-            items.push(record(row));
-            if (items.length === limit) return items;
+    const lexical = extractLexicalQuery(input.query);
+    const hasLexicalCriteria =
+      lexical.identifierPatterns.length > 0 ||
+      lexical.shortTokenPatterns.length > 0 ||
+      lexical.terms.length > 0 ||
+      lexical.exactPhrase !== null;
+
+    async function searchLiteralInClient(client: PoolClient): Promise<MemoryRecord[]> {
+      if (!hasLexicalCriteria) return [];
+      const matched: MemoryRecord[] = [];
+      const seenIds = new Set<string>();
+      const hasStructuredTerms =
+        lexical.identifierPatterns.length > 0 ||
+        lexical.shortTokenPatterns.length > 0 ||
+        lexical.terms.length > 0;
+      let offset = 0;
+      for (;;) {
+        // Exact identifier hits form a strict primary tier (`id_hits DESC`) so ordinary
+        // terms can never outrank an exact identifier. `exactPhrase` only boosts rows that
+        // already matched structured criteria (unless no structured terms exist, e.g. 1-char CJK).
+        const result: { rows: Row[] } = await client.query<Row>(
+          `WITH scored AS (
+            SELECT ${projection}, m.updated_at AS sort_updated_at,
+              CASE WHEN cardinality($2::text[]) > 0
+                THEN coalesce((SELECT count(*)::integer FROM unnest($2::text[]) p WHERE r.content ~* p), 0)
+                ELSE 0 END AS id_hits,
+              (
+                CASE WHEN cardinality($3::text[]) > 0
+                  THEN coalesce((SELECT count(*) * 60 FROM unnest($3::text[]) p WHERE r.content ~* p), 0)
+                  ELSE 0 END +
+                CASE WHEN cardinality($4::text[]) > 0
+                  THEN coalesce((
+                    SELECT CASE WHEN count(*) >= $7::int THEN count(*) * 20 ELSE 0 END
+                    FROM unnest($4::text[]) t WHERE strpos(lower(r.content), t) > 0
+                  ), 0)
+                  ELSE 0 END
+              )::integer AS base_score
+            ${join}
+            WHERE m.owner_id=$1 AND m.status='active'
+              AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
+          ),
+          ranked AS (
+            SELECT *,
+              (
+                base_score +
+                CASE
+                  WHEN $5::text IS NOT NULL AND ($8::boolean IS FALSE OR id_hits > 0 OR base_score > 0)
+                       AND strpos(lower(content), $5) > 0
+                    THEN 40
+                  ELSE 0
+                END
+              )::integer AS score
+            FROM scored
+          )
+          SELECT id,owner_id,status,revision,content,category,source_kind,conversation_id,message_ids,summary_id,expires_at,created_at,updated_at
+          FROM ranked
+          WHERE id_hits > 0 OR score > 0
+          ORDER BY id_hits DESC, score DESC, sort_updated_at DESC, id ASC
+          LIMIT 100 OFFSET $6`,
+          [
+            ownerId,
+            lexical.identifierPatterns,
+            lexical.shortTokenPatterns,
+            lexical.terms,
+            lexical.exactPhrase,
+            offset,
+            lexical.minTermMatches,
+            hasStructuredTerms,
+          ],
+        );
+        for (const row of result.rows) {
+          if (seenIds.has(row.id)) continue;
+          try {
+            await checkSource(client, ownerId, row);
+          } catch (error) {
+            if (inaccessible(error)) continue;
+            throw error;
           }
-          if (result.rows.length < 100) break;
-          after = result.rows[result.rows.length - 1]!.id;
+          seenIds.add(row.id);
+          matched.push(record(row));
+          if (matched.length === limit) return matched;
         }
+        if (result.rows.length < 100) break;
+        offset += result.rows.length;
       }
-      return items;
-    });
+      return matched;
+    }
+
+    async function loadRecentFallbackInClient(client: PoolClient): Promise<MemoryRecord[]> {
+      const recent: MemoryRecord[] = [];
+      const seenIds = new Set<string>();
+      const fallbackLimit = Math.min(limit, TOOL_RECALL_FALLBACK_LIMIT);
+      let offset = 0;
+      while (recent.length < fallbackLimit) {
+        const page = await client.query<Row>(
+          `SELECT ${projection} ${join}
+          WHERE m.owner_id=$1 AND m.status='active'
+            AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
+          ORDER BY m.updated_at DESC, m.id LIMIT 100 OFFSET $2`,
+          [ownerId, offset],
+        );
+        for (const row of page.rows) {
+          if (seenIds.has(row.id)) continue;
+          try {
+            await checkSource(client, ownerId, row);
+            seenIds.add(row.id);
+            recent.push(record(row));
+            if (recent.length === fallbackLimit) break;
+          } catch (error) {
+            if (!inaccessible(error)) throw error;
+          }
+        }
+        if (page.rows.length < 100) break;
+        offset += page.rows.length;
+      }
+      return recent;
+    }
+
+    // Keep candidate reading (which may take FOR SHARE on conversation/message sources) in a
+    // separate transaction from final `validateRecallInTransaction` (which locks `r3_memories`
+    // FOR UPDATE first, then checks sources), preserving the repo's cross-table lock order.
+    const literal = await withOwnerTransaction(pool, ownerId, (client) =>
+      searchLiteralInClient(client),
+    );
     const items: MemoryRecallResult['items'] = literal.map((item) => ({
       ...item,
       match: 'literal',
@@ -490,31 +595,9 @@ export function createMemoryService({
     }
     signal?.throwIfAborted();
     if (allowUnfiltered && items.length === 0 && completeness === 'degraded') {
-      const recent = await withOwnerTransaction(pool, ownerId, async (client) => {
-        const result: MemoryRecord[] = [];
-        let offset = 0;
-        while (result.length < Math.min(limit, 5)) {
-          const page = await client.query<Row>(
-            `SELECT ${projection} ${join}
-            WHERE m.owner_id=$1 AND m.status='active'
-              AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
-            ORDER BY m.updated_at DESC, m.id LIMIT 100 OFFSET $2`,
-            [ownerId, offset],
-          );
-          for (const row of page.rows) {
-            try {
-              await checkSource(client, ownerId, row);
-              result.push(record(row));
-              if (result.length === Math.min(limit, 5)) break;
-            } catch (error) {
-              if (!inaccessible(error)) throw error;
-            }
-          }
-          if (page.rows.length < 100) break;
-          offset += page.rows.length;
-        }
-        return result;
-      });
+      const recent = await withOwnerTransaction(pool, ownerId, (client) =>
+        loadRecentFallbackInClient(client),
+      );
       items.push(...recent.map((item) => ({ ...item, match: 'unfiltered' as const })));
     }
     await withOwnerTransaction(pool, ownerId, (client) =>
@@ -638,6 +721,12 @@ export function createMemoryService({
     rememberCompactInTransaction,
     list,
     recall,
+    searchUnified: (ownerId: string, input: Omit<UnifiedMemoryRecallInput, 'ownerId'>) =>
+      readUnifiedMemoryCandidates(
+        pool,
+        (owner, req, signal) => recall(owner, req, signal, false),
+        { ...input, ownerId },
+      ),
     validateRecallInTransaction,
     rebuildIndex,
     get,

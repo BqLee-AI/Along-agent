@@ -5,9 +5,9 @@ import { eligibleLocalEvidence, type LocalOffice } from './account-evidence.js';
 import {
   currentRows,
   memoryCandidates,
-  selectionLimit,
   type SharedMemoryScope,
 } from './account-recall.js';
+import { STANDING_MEMORY_FREEZE_LIMIT } from './budget.js';
 import {
   currentRevision,
   readSettings,
@@ -64,7 +64,7 @@ export async function freezeStandingMemory(
 ): Promise<StandingMemoryRef[]> {
   const { rows } = await memoryCandidates(client, scope, undefined, office);
   if (!rows.length) throw forbidden('没有可用于此常事的账号记忆。');
-  return rows.slice(0, selectionLimit).map(({ id, revision, evidence }) => {
+  return rows.slice(0, STANDING_MEMORY_FREEZE_LIMIT).map(({ id, revision, evidence }) => {
     const support =
       evidence.find(({ kind }) => kind === 'chat' || kind === 'webpage') ?? evidence[0];
     return { id, revision, support: support ? freezeSupport(support) : null };

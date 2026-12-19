@@ -34,6 +34,8 @@ export const accountMemoryCategory = z.enum([
   'preference',
   'responsibility',
 ]);
+export const accountMemoryDisclosureScope = z.enum(['private_readonly', 'work_preference']);
+export type AccountMemoryDisclosureScope = z.infer<typeof accountMemoryDisclosureScope>;
 export const accountMemoryFields = z
   .object({
     category: accountMemoryCategory,
@@ -70,6 +72,7 @@ export type MemoryEvidence =
     };
 export type MemoryRow = MemoryFields &
   AccountMemoryRef & {
+    disclosure_scope: AccountMemoryDisclosureScope;
     evidence: MemoryEvidence[];
     created_at: Date;
   };
@@ -115,6 +118,16 @@ function defaultBindingEpoch(ownerId: string, binding: AccountInferenceBinding):
     )
     .digest('hex');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+export function effectiveBindingEpoch(
+  ownerId: string,
+  settings: Settings | null,
+  effectiveBinding: AccountInferenceBinding | null,
+): string | null {
+  if (settings?.binding_epoch) return settings.binding_epoch;
+  if (!effectiveBinding) return null;
+  return defaultBindingEpoch(ownerId, effectiveBinding);
 }
 
 export async function readSettings(
@@ -491,7 +504,7 @@ export async function enqueueSource(
   );
 }
 
-export const revisionProjection = `m.id,r.revision,r.category,r.title,r.summary,r.scope,r.evidence,r.created_at`;
+export const revisionProjection = `m.id,r.revision,r.category,r.title,r.summary,r.scope,r.disclosure_scope,r.evidence,r.created_at`;
 export const currentRevision = `FROM account_memory_items m JOIN account_memory_revisions r
   ON (r.owner_id,r.item_id,r.revision)=(m.owner_id,m.id,m.current_revision)`;
 
@@ -502,10 +515,11 @@ export async function appendRevision(
   revision: number,
   fields: MemoryFields,
   evidence: readonly MemoryEvidence[],
+  disclosureScope: AccountMemoryDisclosureScope = 'private_readonly',
 ) {
   await client.query(
-    `INSERT INTO account_memory_revisions(owner_id,item_id,revision,category,title,summary,scope,evidence)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+    `INSERT INTO account_memory_revisions(owner_id,item_id,revision,category,title,summary,scope,disclosure_scope,evidence)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
     [
       ownerId,
       id,
@@ -514,6 +528,7 @@ export async function appendRevision(
       fields.title,
       fields.summary,
       fields.scope,
+      disclosureScope,
       JSON.stringify(evidence),
     ],
   );
@@ -535,8 +550,14 @@ export async function createSharedMemory(
   ownerId: string,
   requestId: string,
   fields: MemoryFields,
-  options?: { source?: ManualMemorySource; viewer?: SharedMemoryViewer },
+  options?: {
+    source?: ManualMemorySource;
+    viewer?: SharedMemoryViewer;
+    disclosureScope?: AccountMemoryDisclosureScope;
+  },
 ) {
+  const disclosureScope: AccountMemoryDisclosureScope =
+    options?.disclosureScope ?? 'private_readonly';
   return withOwnerTransaction(pool, ownerId, async (client) => {
     const viewer = options?.viewer;
     if (viewer && (viewer.authKind === 'extension_token' || viewer.extensionTokenId !== null)) {
@@ -555,9 +576,15 @@ export async function createSharedMemory(
       throw forbidden();
     }
     await lockOwner(client, ownerId);
-    const hash = createHash('sha256')
-      .update(JSON.stringify(options?.source ? { fields, source: options.source } : fields))
-      .digest('hex');
+    const hashPayload =
+      options?.source || disclosureScope !== 'private_readonly'
+        ? {
+            fields,
+            ...(options?.source ? { source: options.source } : {}),
+            ...(disclosureScope !== 'private_readonly' ? { disclosureScope } : {}),
+          }
+        : fields;
+    const hash = createHash('sha256').update(JSON.stringify(hashPayload)).digest('hex');
     const {
       rows: [existing],
     } = await client.query<{ item_id: string; payload_hash: string }>(
@@ -622,7 +649,7 @@ export async function createSharedMemory(
       ownerId,
       `manual:${id}`,
     ]);
-    await appendRevision(client, ownerId, id, 1, fields, evidence);
+    await appendRevision(client, ownerId, id, 1, fields, evidence, disclosureScope);
     await client.query(
       'INSERT INTO account_memory_manual_requests(owner_id,request_id,item_id,payload_hash) VALUES($1,$2,$3,$4)',
       [ownerId, requestId, id, hash],
@@ -636,14 +663,23 @@ export async function changeSharedMemory(
   ownerId: string,
   ref: AccountMemoryRef,
   fields: MemoryFields | null,
+  options?: { disclosureScope?: AccountMemoryDisclosureScope },
 ) {
   return withOwnerTransaction(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
     await lockOwner(client, ownerId);
     const {
       rows: [item],
-    } = await client.query<{ current_revision: number; forgotten: boolean }>(
-      'SELECT current_revision,forgotten FROM account_memory_items WHERE owner_id=$1 AND id=$2 FOR UPDATE',
+    } = await client.query<{
+      current_revision: number;
+      forgotten: boolean;
+      current_disclosure_scope: AccountMemoryDisclosureScope | null;
+    }>(
+      `SELECT m.current_revision, m.forgotten, r.disclosure_scope AS current_disclosure_scope
+       FROM account_memory_items m
+       LEFT JOIN account_memory_revisions r
+         ON (r.owner_id, r.item_id, r.revision) = (m.owner_id, m.id, m.current_revision)
+       WHERE m.owner_id=$1 AND m.id=$2 FOR UPDATE OF m`,
       [ownerId, ref.id],
     );
     if (!item) throw notFound('memory not found');
@@ -658,8 +694,11 @@ export async function changeSharedMemory(
          WHERE r.owner_id=$1 AND r.item_id=$2 ON CONFLICT DO NOTHING`,
         [ownerId, ref.id],
       );
-      if (fields) await appendRevision(client, ownerId, ref.id, ref.revision + 1, fields, []);
-      else {
+      if (fields) {
+        const nextScope: AccountMemoryDisclosureScope =
+          options?.disclosureScope ?? item.current_disclosure_scope ?? 'private_readonly';
+        await appendRevision(client, ownerId, ref.id, ref.revision + 1, fields, [], nextScope);
+      } else {
         await client.query(
           'UPDATE account_memory_items SET forgotten=true WHERE owner_id=$1 AND id=$2',
           [ownerId, ref.id],

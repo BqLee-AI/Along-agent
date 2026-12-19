@@ -14,8 +14,8 @@ import {
   DELEGATION_WORKSPACE_READ_TOOL_IDS,
   DELEGATION_WORKSPACE_WRITE_TOOL_IDS,
   FOLLOWUP_TOOL_IDS,
-  R3_MEMORY_SOURCE_TOOL_ID,
-  R3_MEMORY_TOOL_IDS,
+  MEMORY_SOURCE_TOOL_ID,
+  MEMORY_TOOL_IDS,
 } from '../../tools/contracts.js';
 import { webSearchBackend } from '../../tools/web-search-client.js';
 import { browserRunnerConfigured } from '../../../platform/browser-runner-client.js';
@@ -76,8 +76,8 @@ export const EXTENSION_MINIMAL_TOOL_ALLOWLIST: ReadonlySet<string> = new Set<str
   'list_followups',
   'read_brief_cards',
   'read_run_observation',
-  ...R3_MEMORY_TOOL_IDS,
-  R3_MEMORY_SOURCE_TOOL_ID,
+  ...MEMORY_TOOL_IDS,
+  MEMORY_SOURCE_TOOL_ID,
   'learn_docs_search',
   'browser_search_public_web',
   'browser_research_public_web',
@@ -154,7 +154,7 @@ export function appendDelegationAndMemoryTools(
         options.allowedTools.has(tool) &&
         (tool !== 'register_followup' || next.includes('workspace_read')),
     ),
-    ...R3_MEMORY_TOOL_IDS.filter((tool) => options.allowedTools.has(tool)),
+    ...MEMORY_TOOL_IDS.filter((tool) => options.allowedTools.has(tool)),
   ];
   if (options.allowedTools.has('learn_docs_search')) next = [...next, 'learn_docs_search'];
   return next;
@@ -209,8 +209,7 @@ export function resolveBrowserAndSearchAllowlist(
   let allowlist = [...currentAllowlist];
   const { input, text, serverOwned, fromExtension, allowedTools } = options;
   const browserUse = input.browser_use;
-  if (allowedTools.has(R3_MEMORY_SOURCE_TOOL_ID))
-    allowlist = [...allowlist, R3_MEMORY_SOURCE_TOOL_ID];
+  if (allowedTools.has(MEMORY_SOURCE_TOOL_ID)) allowlist = [...allowlist, MEMORY_SOURCE_TOOL_ID];
   const hasBrowserLink =
     !browserUse && !input.page_context && serverOwned && !browserLinks(text).next().done;
   const downloadRequested =

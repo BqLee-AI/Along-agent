@@ -17,7 +17,7 @@
 
 - [运行时与检查点](design/09-agent-runtime-and-checkpoint.md)、[历史读取](design/17-r1-conversation-history.md)：何时只是重放记录，何时获得新的执行资格。
 - [工具边界](design/04-five-seams-contract.md)、[本人目标内委托](design/20-goal-scoped-delegation.md)：谁能提议、批准和执行操作。
-- [单次运行上下文](design/18-r2a-harness-context.md)、[记忆、暂停与压缩](design/23-r3-short-term-memory-and-compact.md)：哪些事实能被后续请求使用。
+- [单次运行上下文](design/18-r2a-harness-context.md)、[记忆、暂停与压缩](design/23-r3-short-term-memory-and-compact.md)、[记忆层统一与演进](design/27-memory-layer-unification.md)：哪些事实能被后续请求使用，以及双库统一读取与工具安全边界。
 - [个人 Bot 与技能](design/bots-and-skills.md)、[模型接入与选择](design/22-model-provider-settings.md)：配置如何进入一次运行。
 
 ## 时间、提醒与回执

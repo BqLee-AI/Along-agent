@@ -8,7 +8,7 @@ import type { ToolOutcome, ToolPayload } from '../tools/contracts.js';
 import { appendEvent } from '../../features/conversations/public.js';
 import { DelegatedWorkspaceReadInputSchema } from '../tools/schemas.js';
 import { formLearnQuery } from './learn-query.js';
-import { assertAccountMemoryForRun } from '../../features/memory/public.js';
+import { assertAccountMemoryScopeForRun } from '../../features/memory/public.js';
 import { permitsMemoryContextTool } from './memory-tool-scope.js';
 import {
   approvalAuthorizesActions,
@@ -38,12 +38,9 @@ export function createToolHandlers(
     run_id: context.runId,
   });
   async function checkMemoryScope(client: PoolClient, tool: string) {
-    if (
-      context.personalBot &&
-      context.authorizationRevision &&
-      (await assertAccountMemoryForRun(client, context)) &&
-      !permitsMemoryContextTool(tool)
-    ) {
+    if (!context.personalBot || !context.authorizationRevision) return;
+    const scope = await assertAccountMemoryScopeForRun(client, context);
+    if (scope === 'private_readonly' && !permitsMemoryContextTool(tool)) {
       throw forbidden('shared memory does not authorize transferring facts through another tool');
     }
   }

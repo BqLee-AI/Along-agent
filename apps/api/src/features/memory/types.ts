@@ -1,6 +1,12 @@
 import type { PoolClient } from 'pg';
 
 export type SourcePurpose = 'explicit' | 'compact' | 'read' | 'correction';
+export interface MemoryRecallResult {
+  items: (MemoryRecord & { match: 'literal' | 'semantic' | 'unfiltered' })[];
+  completeness: 'degraded' | 'incomplete';
+  candidateOnly: true;
+}
+
 export interface MemorySources {
   // Must authorize and, for writes, serialize source/qualification changes through commit.
   validate(

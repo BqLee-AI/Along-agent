@@ -1,6 +1,8 @@
-# 23. R3 短期记忆、同 Run 暂停与 compact
+# 23. 对话记忆、同 Run 暂停与 compact
 
-现役 `compact-memory/1` Harness 支持安全点暂停/继续、活动 Run 和空闲会话的手动 compact、合格 server-owned Run 的自动 compact，以及本人短期记忆。账号共享记忆另有独立来源、学习授权、推理目的地和遗忘合同。原消息和领域回执始终权威；摘要、记忆及召回候选是低信任派生资料，不能授予操作权限。
+> 术语说明：本文件及数据库表名前缀 `r3_*` 源于早期第 3 阶段（Release 3）排期代号，并非独立业务分层。其中 `r3_context_freezes` 属于会话压缩上下文（compact context），`r3_memories*` 属于显式/便签记忆（manual、对话工具写入及 compact 候选），`account_memory_*` 属于跨会话账号共享记忆。
+
+现役 `compact-memory/1` Harness 支持安全点暂停/继续、活动 Run 和空闲会话的手动 compact、合格 server-owned Run 的自动 compact，以及显式/便签记忆。账号共享记忆另有独立来源、学习授权、推理目的地和遗忘合同。原消息和领域回执始终权威；摘要、记忆及召回候选是低信任派生资料，不能授予操作权限。
 
 ## 1. 决定与实现范围
 

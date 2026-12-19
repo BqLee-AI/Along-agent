@@ -5,7 +5,11 @@ import {
   PAGE_CONTEXT_URL_MAX_CHARS,
 } from '@along/contracts';
 import { z } from 'zod';
-import { accountMemoryCategory, accountMemoryFields } from './account-store.js';
+import {
+  accountMemoryCategory,
+  accountMemoryDisclosureScope,
+  accountMemoryFields,
+} from './account-store.js';
 
 const id = z.string().uuid();
 const revision = z.number().int().positive().safe();
@@ -17,6 +21,7 @@ export const AccountMemoryDetailSchema = AccountMemoryRefSchema.extend({
       revision,
       createdAt: z.string(),
       status,
+      disclosureScope: accountMemoryDisclosureScope,
       fields: accountMemoryFields.nullable(),
       evidence: z.array(
         z.discriminatedUnion('kind', [
@@ -79,9 +84,11 @@ export const AccountMemoryManualSourceSchema = z.discriminatedUnion('kind', [
 export const AccountMemoryCreateSchema = accountMemoryFields.extend({
   requestId: id,
   source: AccountMemoryManualSourceSchema.optional(),
+  disclosureScope: accountMemoryDisclosureScope.optional(),
 });
 export const AccountMemoryCorrectSchema = accountMemoryFields.extend({
   expectedRevision: revision,
+  disclosureScope: accountMemoryDisclosureScope.optional(),
 });
 export const AccountMemoryForgetSchema = z.object({ expectedRevision: revision }).strict();
 export const AccountMemorySettingsSchema = z.object({
@@ -99,6 +106,66 @@ export const AccountMemorySaveSettingsSchema = AccountMemorySettingsSchema.omit(
     model: ModelSelectionSchema.nullable(),
   })
   .strict();
+
+export const UnifiedMemorySearchResponseSchema = z.object({
+  items: z.array(
+    z.object({
+      ref: z.object({ store: z.enum(['note', 'account']), id, revision }),
+      refs: z.array(z.object({ store: z.enum(['note', 'account']), id, revision })),
+      matchKind: z.enum(['exact_id', 'literal', 'semantic', 'recent_context']),
+      rankTier: z.union([z.literal(0), z.literal(1), z.literal(2)]),
+      score: z.number(),
+      title: z.string().nullable(),
+      scope: z.string().nullable(),
+      content: z.string(),
+      updatedAt: z.string(),
+      disclosureScope: accountMemoryDisclosureScope,
+      sourceSummary: z.object({
+        kind: z.enum([
+          'manual',
+          'explicit_chat',
+          'compact',
+          'learned_chat',
+          'learned_office',
+          'webpage',
+        ]),
+        readable: z.boolean(),
+      }),
+    }),
+  ),
+  recentBackground: z.array(
+    z.object({
+      ref: z.object({ store: z.enum(['note', 'account']), id, revision }),
+      refs: z.array(z.object({ store: z.enum(['note', 'account']), id, revision })),
+      matchKind: z.enum(['exact_id', 'literal', 'semantic', 'recent_context']),
+      rankTier: z.union([z.literal(0), z.literal(1), z.literal(2)]),
+      score: z.number(),
+      title: z.string().nullable(),
+      scope: z.string().nullable(),
+      content: z.string(),
+      updatedAt: z.string(),
+      disclosureScope: accountMemoryDisclosureScope,
+      sourceSummary: z.object({
+        kind: z.enum([
+          'manual',
+          'explicit_chat',
+          'compact',
+          'learned_chat',
+          'learned_office',
+          'webpage',
+        ]),
+        readable: z.boolean(),
+      }),
+    }),
+  ),
+  completeness: z.enum(['complete', 'degraded', 'incomplete']),
+  omittedStores: z.array(
+    z.object({
+      store: z.enum(['note', 'account']),
+      reason: z.enum(['policy_blocked', 'binding_mismatch', 'unavailable']),
+    }),
+  ),
+});
 
 export type AccountMemoryPage = z.infer<typeof AccountMemoryPageSchema>;
 export type AccountMemoryDetail = z.infer<typeof AccountMemoryDetailSchema>;
