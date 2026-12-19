@@ -1,4 +1,4 @@
-import AccountScreen from '@/features/account/view/AccountScreen';
+import AccountScreen from '@/features/account/view/account-screen';
 import { loadAccountScreen } from '@/features/account/viewmodel/account-screen';
 import type { PageQuery } from '@/shared/session/navigation';
 

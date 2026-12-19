@@ -14,7 +14,7 @@ import { Radio } from '@lorelum/lumen-ui/components/radio';
 import type { Me } from '@/shared/session/identity';
 import { describeApproval } from '@/features/reminders/model/presentation';
 import { approvalStatusLabels } from '../model/approval';
-import { useReminderApproval } from '../viewmodel/useReminderApproval';
+import { useReminderApproval } from '../viewmodel/use-reminder-approval';
 
 export default function ReminderApproval({
   initial,

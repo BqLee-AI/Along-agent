@@ -11,7 +11,7 @@ import { Radio } from '@lorelum/lumen-ui/components/radio';
 import WorkspaceLink from '@/shell/view/workspace-link';
 import { loginHref } from '@/shared/session/navigation';
 import type { AccountOperation } from '../model/account-operation';
-import { AccountDiagnostics, AccountMaintenance } from './AccountSupport';
+import { AccountDiagnostics, AccountMaintenance } from './account-support';
 import { useAccountOperation } from '../viewmodel/use-account-operation';
 
 export default function AccountForm({

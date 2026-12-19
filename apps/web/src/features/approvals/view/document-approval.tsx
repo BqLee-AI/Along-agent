@@ -13,7 +13,7 @@ import {
 } from '@/features/conversations/model/conversation-run';
 import { documentEffectLabel } from '../model/document-loop';
 import type { Me } from '@/shared/session/identity';
-import { useDocumentApproval } from '../viewmodel/useDocumentApproval';
+import { useDocumentApproval } from '../viewmodel/use-document-approval';
 
 const decisionLabel = { pending: '等待审阅', approved: '已授权', rejected: '已拒绝' };
 const runStatusLabel = {

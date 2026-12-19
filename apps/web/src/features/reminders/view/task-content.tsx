@@ -5,7 +5,7 @@ import type { ApiResult } from '@/shared/http/result';
 import type { Me } from '@/shared/session/identity';
 import type { TaskDetail } from '../model/types';
 import type { CancelSyncVersion } from '../viewmodel/use-cancel-reminder';
-import CancelAction from './CancelAction';
+import CancelAction from './cancel-action';
 import { TaskState } from './resource-ui';
 import { ElapsedBasis } from './elapsed-basis';
 

@@ -30,10 +30,10 @@ import { loginHref } from '@/shared/session/navigation';
 import type { Me } from '@/shared/session/identity';
 import { UserAvatar } from '@/shared/ui/workspace-icons';
 import { useAccountOperation } from '../viewmodel/use-account-operation';
-import AccountDashboard from './AccountDashboard';
-import { AccountProfileForm } from './AccountProfileForm';
-import { AccountSearchBudget } from './AccountSearchBudget';
-import { AccountDiagnostics, AccountMaintenance } from './AccountSupport';
+import AccountDashboard from './account-dashboard';
+import { AccountProfileForm } from './account-profile-form';
+import { AccountSearchBudget } from './account-search-budget';
+import { AccountDiagnostics, AccountMaintenance } from './account-support';
 
 export type AccountPanelSection =
   | 'profile'

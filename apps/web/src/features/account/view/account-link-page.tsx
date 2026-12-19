@@ -5,8 +5,8 @@ import { Button } from '@lorelum/lumen-ui/components/button';
 import WorkspaceLink from '@/shell/view/workspace-link';
 import type { AccountLinkPurpose } from '../model/account-link';
 import { useAccountLink } from '../viewmodel/use-account-link';
-import AccountActionForm from './AccountActionForm';
-import { AccountFrame } from './AccountFrame';
+import AccountActionForm from './account-action-form';
+import { AccountFrame } from './account-frame';
 
 const titles: Record<AccountLinkPurpose, string> = {
   invitation: '接受邀请',

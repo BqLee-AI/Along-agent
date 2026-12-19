@@ -2,7 +2,7 @@ import WorkspaceLink from '@/shell/view/workspace-link';
 import { PageHeading, ErrorNotice } from '@/shared/ui/page';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { readReminderApproval } from '../model/approvals.server';
-import ReminderApproval from './ReminderApproval';
+import ReminderApproval from './reminder-approval';
 import type { PageQuery } from '@/shared/session/navigation';
 
 export default async function ReminderApprovalScreen({

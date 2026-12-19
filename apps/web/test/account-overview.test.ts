@@ -37,7 +37,7 @@ describe('AccountOverview nested panel dialog behavior', () => {
     ];
 
     await withTestDom({ url: 'http://web.test/account?section=workspace' }, async ({ dom }) => {
-      const { AccountOverview } = await import('../src/features/account/view/AccountOverview');
+      const { AccountOverview } = await import('../src/features/account/view/account-overview');
       const { container } = await dom.mount(
         createElement(AccountOverview, {
           actor,

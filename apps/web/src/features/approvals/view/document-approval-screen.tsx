@@ -2,7 +2,7 @@ import WorkspaceLink from '@/shell/view/workspace-link';
 import { PageHeading, ErrorNotice } from '@/shared/ui/page';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { readDocumentApproval } from '../model/approvals.server';
-import DocumentApproval from './DocumentApproval';
+import DocumentApproval from './document-approval';
 import type { PageQuery } from '@/shared/session/navigation';
 
 export default async function DocumentApprovalScreen({

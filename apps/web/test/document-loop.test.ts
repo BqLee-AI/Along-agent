@@ -9,7 +9,7 @@ import {
   documentEffectReadReducer,
 } from '../src/features/approvals/model/document-loop';
 import { inlineDocumentWaiting } from '../src/features/approvals/model/inline-document';
-import DocumentApproval from '../src/features/approvals/view/DocumentApproval';
+import DocumentApproval from '../src/features/approvals/view/document-approval';
 import type { DocumentEffectRead } from '../src/features/approvals/model/document-loop';
 import type { RunView } from '@along/contracts';
 import { withTestDom } from './helpers/dom';

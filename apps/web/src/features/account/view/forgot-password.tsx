@@ -3,8 +3,8 @@
 import * as auth from '@along/contracts';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import WorkspaceLink from '@/shell/view/workspace-link';
-import AccountActionForm from './AccountActionForm';
-import { AccountFrame } from './AccountFrame';
+import AccountActionForm from './account-action-form';
+import { AccountFrame } from './account-frame';
 
 export default function ForgotPassword() {
   return (

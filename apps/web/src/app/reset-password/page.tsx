@@ -1,4 +1,4 @@
-import AccountLinkPage from '@/features/account/view/AccountLinkPage';
+import AccountLinkPage from '@/features/account/view/account-link-page';
 
 export const dynamic = 'force-dynamic';
 export const metadata = {

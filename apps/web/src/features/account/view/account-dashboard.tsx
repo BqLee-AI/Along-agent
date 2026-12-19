@@ -22,7 +22,7 @@ import { Button } from '@lorelum/lumen-ui/components/button';
 import { instant, useReducedContentMotion } from '@/shared/ui/content-motion';
 import { useAccountCollection } from '../viewmodel/use-account-collection';
 import type { AccountCollection } from '../model/account-actions';
-import AccountActionForm from './AccountActionForm';
+import AccountActionForm from './account-action-form';
 
 const currentPassword = {
   name: 'current_password',

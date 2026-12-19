@@ -1,1 +1,1 @@
-export { default } from '@/features/account/view/AccountLoading';
+export { default } from '@/features/account/view/account-loading';
