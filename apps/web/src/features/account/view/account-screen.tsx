@@ -4,11 +4,11 @@ import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { loginHref } from '@/shared/session/navigation';
 import type { AccountScreenState, AccountView } from '../model/account';
-import AccountForm from './AccountForm';
-import { AccountFrame } from './AccountFrame';
-import { AccountOverview } from './AccountOverview';
-import { AccountMaintenance, AccountReadError, AccountStatusNotice } from './AccountSupport';
-import { LoginFlow } from './LoginFlow';
+import AccountForm from './account-form';
+import { AccountFrame } from './account-frame';
+import { AccountOverview } from './account-overview';
+import { AccountMaintenance, AccountReadError, AccountStatusNotice } from './account-support';
+import { LoginFlow } from './login-flow';
 
 const titles: Record<AccountView, string> = {
   account: '账户',

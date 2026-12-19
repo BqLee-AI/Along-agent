@@ -14,8 +14,8 @@ import {
 } from 'lucide-react';
 import { ErrorNotice } from '@/shared/ui/page';
 import { approvalStatusLabels } from '../model/approval';
-import { useApprovalList } from '../viewmodel/useApprovalList';
-import type { ApprovalListProps } from '../viewmodel/useApprovalList';
+import { useApprovalList } from '../viewmodel/use-approval-list';
+import type { ApprovalListProps } from '../viewmodel/use-approval-list';
 
 function statusVisual(status: string): { icon: LucideIcon; ring: string; pill: string } {
   if (status === 'pending') {

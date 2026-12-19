@@ -3,8 +3,8 @@ import { PageHeading } from '@/shared/ui/page';
 import type { PageQuery } from '@/shared/session/navigation';
 import Link from '@/shell/view/workspace-link';
 import { readApprovals } from '../model/approvals.server';
-import ApprovalList from './ApprovalList';
-import { ApprovalStatusFilter } from './ApprovalStatusFilter';
+import ApprovalList from './approval-list';
+import { ApprovalStatusFilter } from './approval-status-filter';
 
 export default async function ApprovalsScreen({ query }: { query: PageQuery }) {
   const data = await readApprovals(query);

@@ -84,7 +84,7 @@ test('ExtensionPairingPanel guides pairing in a 3-step contract modal, shows one
   await withDom(
     async () => {
       const { ExtensionPairingPanel } =
-        await import('../src/features/account/view/ExtensionPairingPanel');
+        await import('../src/features/account/view/extension-pairing-panel');
       return createElement(ExtensionPairingPanel, { showBackToConnectors: true });
     },
     async ({ container, requests, click }) => {
@@ -279,7 +279,7 @@ test('P2-1 & P2-2: late list GET cannot overwrite create/revoke and missing clip
         value: undefined,
       });
       const { ExtensionPairingPanel } =
-        await import('../src/features/account/view/ExtensionPairingPanel');
+        await import('../src/features/account/view/extension-pairing-panel');
       return createElement(ExtensionPairingPanel);
     },
     async ({ container, requests, click }) => {

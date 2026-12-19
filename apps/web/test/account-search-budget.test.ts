@@ -3,7 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { SEARCH_BUDGET_MAX_SETTING } from '@along/contracts';
-import { AccountSearchBudget } from '../src/features/account/view/AccountSearchBudget';
+import { AccountSearchBudget } from '../src/features/account/view/account-search-budget';
 import { withTestDom } from './helpers/dom';
 import { errorEnvelope, okEnvelope } from './helpers/envelopes';
 

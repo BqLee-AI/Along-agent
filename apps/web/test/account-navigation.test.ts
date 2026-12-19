@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import AccountForm from '../src/features/account/view/AccountForm';
+import AccountForm from '../src/features/account/view/account-form';
 import {
   loginHref,
   pageReturnTo,

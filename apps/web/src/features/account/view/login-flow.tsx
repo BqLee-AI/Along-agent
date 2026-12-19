@@ -28,7 +28,7 @@ import { instant, useReducedContentMotion } from '@/shared/ui/content-motion';
 import { ThemeToggle } from '@/shared/ui/theme-toggle';
 import { validateSignInIdentifier, type SignInMethod } from '../model/account-operation';
 import { useAccountOperation } from '../viewmodel/use-account-operation';
-import { AccountDiagnostics, AccountMaintenance } from './AccountSupport';
+import { AccountDiagnostics, AccountMaintenance } from './account-support';
 
 type LoginStep = 'identify' | 'password';
 

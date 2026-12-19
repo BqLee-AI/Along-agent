@@ -30,7 +30,8 @@ const validMe: ApiResult<Me> = {
 
 describe('AccountProfileForm validation, submission, and failure recovery', () => {
   it('keeps submit disabled until edited, rejects blank display names client-side, and posts only changed fields with CSRF', async () => {
-    const { AccountProfileForm } = await import('../src/features/account/view/AccountProfileForm');
+    const { AccountProfileForm } =
+      await import('../src/features/account/view/account-profile-form');
     refreshCalls = 0;
     const calls: Array<{ url: string; method: string; csrf: string | null; body: unknown }> = [];
     let shouldFail = false;
@@ -118,7 +119,8 @@ describe('CancelAction safety contract, two-step confirmation, and idempotent un
   it.each(['cancelled', 'fired', 'missed', 'cancel_pending'] as const)(
     'disables cancel button when reminder state is non-cancellable (%s)',
     async (state) => {
-      const { default: CancelAction } = await import('../src/features/reminders/view/CancelAction');
+      const { default: CancelAction } =
+        await import('../src/features/reminders/view/cancel-action');
       await withTestDom({ url: `http://web.test/tasks/${taskId}` }, async ({ dom }) => {
         const { container } = await dom.mount(
           createElement(CancelAction, { taskId, state, meResult: validMe }),
@@ -132,7 +134,7 @@ describe('CancelAction safety contract, two-step confirmation, and idempotent un
   );
 
   it('requires CSRF token, supports two-step abort, preserves D10 cancel_pending receipt wording, and reuses idempotency key after uncertain failure', async () => {
-    const { default: CancelAction } = await import('../src/features/reminders/view/CancelAction');
+    const { default: CancelAction } = await import('../src/features/reminders/view/cancel-action');
     const cancelKeys: string[] = [];
     const csrfHeaders: Array<string | null> = [];
     const taskReadPaths: string[] = [];
@@ -237,7 +239,7 @@ describe('CancelAction safety contract, two-step confirmation, and idempotent un
 
 describe('LoginFlow multi-step identity -> password experience', () => {
   it('validates step 1 locally without probing the server, allows switching via the identity chip, handles 401 recovery, and submits the full payload on step 2', async () => {
-    const { LoginFlow } = await import('../src/features/account/view/LoginFlow');
+    const { LoginFlow } = await import('../src/features/account/view/login-flow');
     const { AppTheme } = await import('../src/shared/ui/app-theme');
     const calls: Array<{ url: string; method: string; body: unknown }> = [];
     let shouldRejectPassword = true;

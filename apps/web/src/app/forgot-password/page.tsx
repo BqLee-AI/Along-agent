@@ -1,4 +1,4 @@
-import ForgotPassword from '@/features/account/view/ForgotPassword';
+import ForgotPassword from '@/features/account/view/forgot-password';
 
 export const dynamic = 'force-dynamic';
 
