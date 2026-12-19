@@ -2,7 +2,9 @@
 
 import { useCallback, useRef, useState } from 'react';
 import Link from '@/shell/view/workspace-link';
+import { MoreHorizontal, Repeat } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
+import { Popup } from '@lorelum/lumen-ui/components/popup';
 import { ErrorNotice } from '@/shared/ui/page';
 import {
   getExtensionStandingPrefill,
@@ -91,8 +93,13 @@ export function StandingEditorLoader({
   );
 }
 
-export function ReplyStandingTaskAction({ conversationId, messageId }: ReplyReference) {
+export function ReplyStandingTaskAction({
+  conversationId,
+  messageId,
+  compact = false,
+}: ReplyReference & { compact?: boolean }) {
   const [open, setOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [saved, setSaved] = useState<StandingTask | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   return (
@@ -104,6 +111,37 @@ export function ReplyStandingTaskAction({ conversationId, messageId }: ReplyRefe
             查看常事
           </Link>
         </p>
+      ) : compact ? (
+        <Popup open={menuOpen} onOpenChange={setMenuOpen}>
+          <Popup.Trigger
+            ref={button}
+            type="button"
+            aria-label="更多回复操作"
+            disabled={open}
+            className="along-control inline-flex size-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 max-lg:size-11"
+          >
+            <MoreHorizontal className="size-4" aria-hidden="true" />
+          </Popup.Trigger>
+          <Popup.Content
+            material="panel"
+            side="bottom"
+            align="start"
+            className="w-auto min-w-44 p-1.5"
+          >
+            <button
+              type="button"
+              disabled={open}
+              onClick={() => {
+                setMenuOpen(false);
+                setOpen(true);
+              }}
+              className="along-control flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-foreground hover:bg-muted disabled:opacity-50"
+            >
+              <Repeat className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              按这个节奏定期办
+            </button>
+          </Popup.Content>
+        </Popup>
       ) : (
         <Button
           ref={button}

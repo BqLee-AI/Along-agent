@@ -18,6 +18,7 @@ import { archivedReceiptMessages } from '../model/presentation';
 import type { ConversationTask } from '../viewmodel/use-conversation-task';
 import { AssistantMarkdown } from './assistant-markdown';
 import { CopyReplyButton } from './copy-reply-button';
+import { ReplyStandingTaskAction } from '@/features/standing-tasks/view/standing-task-editor-loader';
 import { BrowserReplyFiles } from './browser-reply-files';
 
 const messageLayoutClass = 'flex-row items-start gap-2.5 sm:gap-3.5';
@@ -445,6 +446,7 @@ function AssistantReply({
 
 export const MessageRow = memo(function MessageRow({
   message,
+  standingConversationId,
   botId,
   botAvatar,
   userAvatar,
@@ -484,7 +486,19 @@ export const MessageRow = memo(function MessageRow({
           botId={botId}
           avatar={botAvatar}
           receipt={receipt}
-          actions={<ReplyActions text={message.content} run={run} facts={facts} />}
+          actions={
+            <ReplyActions text={message.content} run={run} facts={facts}>
+              {standingConversationId &&
+              (message.reply_run_id || message.source_run_id) &&
+              message.content.trim() ? (
+                <ReplyStandingTaskAction
+                  conversationId={standingConversationId}
+                  messageId={message.message_id}
+                  compact
+                />
+              ) : null}
+            </ReplyActions>
+          }
         >
           <AssistantMarkdown text={message.content} />
           {reportRunId ? <BrowserReportLink runId={reportRunId} /> : null}
@@ -598,6 +612,7 @@ export function ConversationReplies({
     ConversationTask,
     | 'messages'
     | 'runs'
+    | 'runScopes'
     | 'run'
     | 'selected'
     | 'transcript'
@@ -710,11 +725,18 @@ export function ConversationReplies({
         <ol className="space-y-6" data-testid="chat-messages">
           {task.messages.map((message) => {
             const runId = replyRuns.get(message.message_id);
-            const run = runId
+            const baseRun = runId
               ? currentRun?.run_id === runId
                 ? currentRun
                 : runsById.get(runId)
               : undefined;
+            const scope = runId ? task.runScopes?.get(runId) : undefined;
+            const run =
+              baseRun &&
+              scope &&
+              !('workspace' in baseRun && (baseRun.workspace || baseRun.workspaces?.length))
+                ? { ...baseRun, ...scope }
+                : baseRun;
             return (
               <MessageRow
                 key={message.message_id}

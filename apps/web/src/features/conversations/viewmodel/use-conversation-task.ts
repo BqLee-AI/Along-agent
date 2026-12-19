@@ -93,6 +93,9 @@ type Identity = { conversationId: string; runId: string };
 type WechatDelivery = NonNullable<RunView['wechat_delivery']>;
 type WechatReceipts = ReadonlyMap<string, WechatDelivery>;
 const emptyWechatReceipts: WechatReceipts = new Map();
+type RunScope = Pick<RunView, 'workspace' | 'workspaces'>;
+type RunScopes = ReadonlyMap<string, RunScope>;
+const emptyRunScopes: RunScopes = new Map();
 
 function awaitingWechatDelivery(status: WechatDelivery) {
   return status === 'pending' || status === 'sending';
@@ -140,6 +143,7 @@ export interface ConversationTask {
   events: ThreadEvent[];
   messages: MessageHistoryItem[];
   runs: ConversationRunHistoryItem[];
+  runScopes?: RunScopes;
   wechatReceipts: WechatReceipts;
   liveReply: boolean;
   liveOriginal: string | null;
@@ -318,6 +322,12 @@ export function useConversationTask({
   const [events, setEvents] = useState<ThreadEvent[]>([]);
   const [messages, setMessages] = useState<MessageHistoryItem[]>([]);
   const [runs, setRuns] = useState<ConversationRunHistoryItem[]>([]);
+  const [scopeState, setScopeState] = useState<{
+    conversationId: string;
+    scopes: RunScopes;
+  } | null>(null);
+  const runScopes =
+    scopeState?.conversationId === conversationId ? scopeState.scopes : emptyRunScopes;
   const [receiptState, setReceiptState] = useState<{
     conversationId: string;
     receipts: WechatReceipts;
@@ -391,6 +401,24 @@ export function useConversationTask({
     setEffectsUnknown(true);
   }, []);
 
+  const recordRunScopes = useCallback(function recordRunScopes(
+    cid: string,
+    observations: readonly Pick<RunView, 'run_id' | 'workspace' | 'workspaces'>[],
+  ) {
+    setScopeState((state) => {
+      const existing = state?.conversationId === cid ? state.scopes : emptyRunScopes;
+      let updates: Map<string, RunScope> | undefined;
+      for (const { run_id, workspace, workspaces } of observations) {
+        if (!workspace && !workspaces?.length) continue;
+        const previous = (updates ?? existing).get(run_id);
+        const nextScope: RunScope = { workspace, workspaces };
+        if (previous && JSON.stringify(previous) === JSON.stringify(nextScope)) continue;
+        (updates ??= new Map(existing)).set(run_id, nextScope);
+      }
+      return updates ? { conversationId: cid, scopes: updates } : state;
+    });
+  }, []);
+
   const recordWechatReceipts = useCallback(function recordWechatReceipts(
     cid: string,
     observations: readonly Pick<RunView, 'run_id' | 'wechat_delivery'>[],
@@ -452,6 +480,7 @@ export function useConversationTask({
             current.run_id === rid
           ) {
             recordWechatReceipts(cid, [current]);
+            recordRunScopes(cid, [current]);
             setRun(current);
           }
         })
@@ -551,6 +580,7 @@ export function useConversationTask({
           if (historical.conversation_id !== cid || historical.run_id !== item.run_id)
             throw new Error('历史运行身份不匹配，不能确认发送资格。');
           recordWechatReceipts(cid, [historical]);
+          recordRunScopes(cid, [historical]);
           if (historical.document_effects?.some((effect) => effect.status === 'unknown')) {
             unknownRef.current = true;
             setEffectsUnknown(true);
@@ -588,6 +618,7 @@ export function useConversationTask({
         if (current.conversation_id !== cid || current.run_id !== target.runId)
           throw new Error('运行身份不匹配，未接纳状态。');
         recordWechatReceipts(cid, [current]);
+        recordRunScopes(cid, [current]);
         setRun(current);
         if (
           current.goal_result?.status === 'unknown' ||
@@ -1867,6 +1898,7 @@ export function useConversationTask({
     openingPending: emptyHistory && pendingOpening === conversationId,
     messages,
     runs,
+    runScopes,
     wechatReceipts,
     liveReply,
     liveOriginal,
