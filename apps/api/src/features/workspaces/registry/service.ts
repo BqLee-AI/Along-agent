@@ -255,18 +255,6 @@ export function resolveWorkspaceGrants(
   };
 }
 
-/** Select only a member of the frozen Run set and revalidate its registration. */
-export function resolveFrozenWorkspaceGrant(
-  ownerId: string,
-  grants: WorkspaceGrant[],
-  workspaceId: string,
-): WorkspaceGrant {
-  const matches = grants.filter((grant) => grant.workspace_id === workspaceId);
-  if (matches.length !== 1) throw new WorkspaceDeniedError();
-  selected(ownerId, matches[0]!);
-  return matches[0]!;
-}
-
 export function validateWorkspaceGrant(ownerId: string, grant: WorkspaceGrant): WorkspaceSummary {
   const item = selected(ownerId, grant);
   const result = summary(item);

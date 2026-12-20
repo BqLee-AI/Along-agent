@@ -9,7 +9,7 @@ import {
 import { ApplicationError, forbidden } from '../../../platform/errors.js';
 import { botScopeAllows, lockRunBotScope, type BotScope } from '../../../features/bots/public.js';
 import { assertToolRunBinding } from '../../../features/conversations/public.js';
-import { validateWorkspaceGrant } from '../../../features/workspaces/public.js';
+import { assertCurrentWorkspaceGrant } from '../../../features/workspaces/public.js';
 import { isActiveOwner } from '../../../features/identity/public.js';
 import { hydrateWorkspaceReadResult, requireCurrentFeishuBotAuthority } from './accepted-result.js';
 import type { ToolContext } from '../contracts.js';
@@ -139,11 +139,12 @@ export async function readContextSourceMetadata(
   return new Map(rows.map((row) => [row.invocation_id, row]));
 }
 
-export function authorizeContextSource(
+export async function authorizeContextSource(
+  client: PoolClient,
   ctx: ToolContext,
   row: ContextSourceMetadata,
   scope?: BotScope,
-): void {
+): Promise<void> {
   const workspace = workspaceGrantSchema.safeParse(row.frozen_context.workspaceGrant);
   if (
     ctx.signal?.aborted ||
@@ -184,7 +185,7 @@ export function authorizeContextSource(
         row.source.workspace_id !== grant.workspace_id)
     )
       throw contextSourceCorrupt();
-    validateWorkspaceGrant(ctx.ownerId, grant);
+    await assertCurrentWorkspaceGrant(client, ctx.ownerId, grant);
   }
 }
 
@@ -217,7 +218,7 @@ export async function authorizeSliceOrigin(
       source.source_invocation_id,
     );
   if (!origin || origin.state !== 'completed') throw forbidden();
-  authorizeContextSource(ctx, origin, scope);
+  await authorizeContextSource(client, ctx, origin, scope);
   if (
     !origin.shape_valid ||
     origin.result_status !== 'ok' ||
@@ -281,7 +282,7 @@ export async function assertContextSourceAuthorized(
   const row = (await readContextSourceMetadata(client, ctx, [invocationId])).get(invocationId);
   if (!row || row.state !== 'completed') throw forbidden();
   const scope = await lockRunBotScope(client, ctx);
-  authorizeContextSource(ctx, row, scope);
+  await authorizeContextSource(client, ctx, row, scope);
   if (row.result_version !== 1 || !row.shape_valid) throw contextSourceCorrupt();
   await authorizeSliceOrigin(client, ctx, row, scope);
   return row;
@@ -303,7 +304,7 @@ export async function assertContextSourcesAuthorized(
   for (const id of invocationIds) {
     const row = metadata.get(id);
     if (!row || row.state !== 'completed') throw contextSourceCorrupt();
-    authorizeContextSource(ctx, row, scope);
+    await authorizeContextSource(client, ctx, row, scope);
     if (row.result_version !== 1 || !row.shape_valid) throw contextSourceCorrupt();
     await authorizeSliceOrigin(client, ctx, row, scope, metadata);
     if (row.tool_id === 'feishu_docx_read' && row.outcome_kind === 'success') {

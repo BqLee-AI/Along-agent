@@ -8,7 +8,7 @@ import {
   lockToolRunBinding as lockConversationToolBinding,
 } from '../../../features/conversations/public.js';
 import { feishuBotDocxGrantSchema } from '../../../features/office-connectors/public.js';
-import { validateWorkspaceGrant } from '../../../features/workspaces/public.js';
+import { assertCurrentWorkspaceGrant } from '../../../features/workspaces/public.js';
 import { canonicalJson as serializeCanonicalJson } from '../../../platform/canonical-json.js';
 import { ApplicationError, forbidden, notFound } from '../../../platform/errors.js';
 import type { InvocationInput, ToolContext, ToolResult } from '../contracts.js';
@@ -162,13 +162,17 @@ export function freezeContext(ctx: ToolContext): z.infer<typeof frozenSchema> {
   };
 }
 
-export function workspaceAuthorized(ctx: ToolContext, row: Invocation): boolean {
+export async function workspaceAuthorized(
+  client: PoolClient,
+  ctx: ToolContext,
+  row: Invocation,
+): Promise<boolean> {
   if (!row.tool_id.startsWith('workspace_')) return true;
   const grant = row.frozen_context.workspaceGrant;
   if (!grant || !ctx.workspaceGrants?.some((item) => canonicalJson(item) === canonicalJson(grant)))
     return false;
   try {
-    validateWorkspaceGrant(ctx.ownerId, grant);
+    await assertCurrentWorkspaceGrant(client, ctx.ownerId, grant);
     return true;
   } catch {
     return false;
@@ -187,7 +191,11 @@ export async function liveBotAllows(
   );
 }
 
-export function executionContext(ctx: ToolContext, row: Invocation): ToolContext {
+export async function executionContext(
+  client: PoolClient,
+  ctx: ToolContext,
+  row: Invocation,
+): Promise<ToolContext> {
   const frozen = row.frozen_context;
   if (ctx.authorizationRevision !== frozen.authorizationRevision)
     throw forbidden('authorization revision differs from frozen invocation');
@@ -205,7 +213,8 @@ export function executionContext(ctx: ToolContext, row: Invocation): ToolContext
     )
   )
     throw forbidden('workspace grant differs from frozen invocation');
-  if (frozen.workspaceGrant) validateWorkspaceGrant(ctx.ownerId, frozen.workspaceGrant);
+  if (frozen.workspaceGrant)
+    await assertCurrentWorkspaceGrant(client, ctx.ownerId, frozen.workspaceGrant);
   if (
     frozen.available &&
     (!ctx.timeContext.available ||

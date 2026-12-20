@@ -10,6 +10,7 @@ import {
 import { insertMessage, insertProactiveConversation } from '../conversations/public.js';
 import type { sendWechat } from '../news-briefings/public.js';
 import { BackgroundPausedError } from '../oversight/public.js';
+import { readObjectBytes, storageEnabled, storeBytes } from '../storage/public.js';
 import type { TimeContext } from '../time/public.js';
 import type { AuthorityProof, AuthoritySnapshot, StandingAuthority } from './authority.js';
 import {
@@ -49,6 +50,7 @@ export function taskLink(taskId: string, runId: string) {
 }
 
 export async function saveDraft(
+  pool: Pool,
   client: PoolClient,
   task: Task,
   run: Run,
@@ -68,15 +70,26 @@ export async function saveDraft(
           'none',
         ).fireAt
       : now;
+  const stored = storageEnabled()
+    ? await storeBytes(
+        pool,
+        client,
+        task.owner_id,
+        'standing_draft',
+        content,
+        'text/markdown; charset=utf-8',
+      )
+    : null;
   await client.query(
-    'INSERT INTO standing_task_drafts(owner_id,run_id,content,digest,authority,proof) VALUES($1,$2,$3,$4,$5,$6)',
+    'INSERT INTO standing_task_drafts(owner_id,run_id,content,digest,authority,proof,object_id) VALUES($1,$2,$3,$4,$5,$6,$7)',
     [
       task.owner_id,
       run.id,
-      content,
-      createHash('sha256').update(content).digest(),
+      stored ? null : content,
+      stored ? Buffer.from(stored.sha256, 'hex') : createHash('sha256').update(content).digest(),
       task.authority,
       proof,
+      stored?.id,
     ],
   );
   await client.query(
@@ -301,11 +314,15 @@ export async function downloadDraft(deps: DraftDeps, actor: Actor, taskId: strin
     await authority.verifyLocal(client, actor.ownerId, draft.authority, draft.proof);
     const {
       rows: [row],
-    } = await client.query<{ content: Buffer; digest: Buffer }>(
-      `SELECT d.content,d.digest ${sql}`,
+    } = await client.query<{ content: Buffer | null; digest: Buffer; object_id: string | null }>(
+      `SELECT d.content,d.digest,d.object_id ${sql}`,
       key,
     );
-    if (!row || !createHash('sha256').update(row.content).digest().equals(row.digest)) {
+    if (row?.object_id)
+      return (
+        await readObjectBytes(client, actor.ownerId, row.object_id, row.digest.toString('hex'))
+      ).toString('utf8');
+    if (!row?.content || !createHash('sha256').update(row.content).digest().equals(row.digest)) {
       reportFailure('draft_integrity', new Error('standing draft digest mismatch'));
       throw notFound('私人草稿不可访问。');
     }

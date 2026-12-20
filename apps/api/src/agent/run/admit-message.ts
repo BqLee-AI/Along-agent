@@ -47,7 +47,7 @@ import {
 import { freezeRunWechat } from '../../features/run-result-wechat/public.js';
 import { lockAdmittedSkill } from '../../features/skills/public.js';
 import { utcSecondIso } from '../../features/time/public.js';
-import { resolveWorkspaceGrants } from '../../features/workspaces/public.js';
+import { resolveAvailableWorkspaceGrants } from '../../features/workspaces/public.js';
 import { interactiveBrowserQualified } from '../../platform/browser-qualification.js';
 import {
   ApplicationError,
@@ -209,7 +209,7 @@ export async function startConversationRun(
           throw forbidden('workspace outside Bot scope');
         // Extension-originated runs never implicitly inherit or freeze Bot workspace grants.
         let workspaceSet = !fromExtension
-          ? resolveWorkspaceGrants(ownerId, input.workspace_ids)
+          ? await resolveAvailableWorkspaceGrants(client, ownerId, input.workspace_ids)
           : { grants: [], summaries: [] };
         workspaceSet = {
           grants: workspaceSet.grants.filter((grant) => allowedWorkspaces.has(grant.workspace_id)),

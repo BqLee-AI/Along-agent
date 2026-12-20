@@ -20,7 +20,7 @@ import {
   hasBlockingInvocationFailure,
   readRunInvocationStates,
 } from '../tools/invocations/run-state.js';
-import { validateWorkspaceGrant } from '../../features/workspaces/public.js';
+import { assertCurrentWorkspaceGrant } from '../../features/workspaces/public.js';
 import { lockOwner, resolveRunSelection } from '../../features/model-providers/public.js';
 import type { ConversationDeps, RunContext } from '../execution/contracts.js';
 import { assertBotPromptScope, withBotInstructions } from '../runtime/bot-prompt-scope.js';
@@ -121,7 +121,7 @@ export async function requestRuntimeCompactPause(
     )
       throw stateConflict('Run cannot compact', { status: locked.run.status });
     for (const grant of locked.run.frozen_context.workspaceGrants ?? [])
-      validateWorkspaceGrant(ownerId, grant);
+      await assertCurrentWorkspaceGrant(client, ownerId, grant);
     if (!(await resolveRunSelection(client, ownerId, runId)))
       throw stateConflict('frozen model binding unavailable');
     const live = await client.query(
@@ -249,7 +249,7 @@ export async function continueRuntimeCompact(
       };
       const guard = async (guardClient: PoolClient) => {
         for (const grant of locked.run.frozen_context?.workspaceGrants ?? [])
-          validateWorkspaceGrant(ownerId, grant);
+          await assertCurrentWorkspaceGrant(guardClient, ownerId, grant);
         if (!(await resolveRunSelection(guardClient, ownerId, runId)))
           throw stateConflict('frozen model binding unavailable');
       };
@@ -387,7 +387,7 @@ async function executeRuntimeCompactWork(
   };
   const guard = async (client: PoolClient, ids: readonly string[]) => {
     for (const grant of context.workspaceGrants ?? [])
-      validateWorkspaceGrant(context.ownerId, grant);
+      await assertCurrentWorkspaceGrant(client, context.ownerId, grant);
     const selected = await resolveRunSelection(client, context.ownerId, context.runId);
     if (!selected || selected.model_id !== context.contextPolicy!.model_binding.model)
       throw stateConflict('frozen model binding unavailable');

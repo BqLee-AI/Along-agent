@@ -48,7 +48,7 @@ import {
   unauthorized,
   validationError,
 } from '../../../platform/errors.js';
-import { getWorkspaceAccountStatus, listWorkspaces } from '../../workspaces/public.js';
+import { readCurrentWorkspaceBoundary } from '../../workspaces/public.js';
 import { createAuth } from '../session/better-auth.js';
 import { deriveAuthEmail } from '../session/crypto.js';
 import {
@@ -520,8 +520,7 @@ export function createInvitedAccountService(
             [actor.ownerId],
           )
         ).rows[0];
-        const state = getWorkspaceAccountStatus().state;
-        const count = listWorkspaces(actor.ownerId).length;
+        const workspace = await readCurrentWorkspaceBoundary(client, actor.ownerId);
         return {
           user: { id: user.id, display_name: user.display_name },
           account_status: 'active' as const,
@@ -543,13 +542,12 @@ export function createInvitedAccountService(
               }
             : null,
           workspace: {
-            count,
-            state:
-              state === 'invalid' || state === 'unreadable'
-                ? ('unavailable' as const)
-                : count
-                  ? ('available' as const)
-                  : ('none' as const),
+            count: workspace.available,
+            state: workspace.unverifiable
+              ? ('unavailable' as const)
+              : workspace.available
+                ? ('available' as const)
+                : ('none' as const),
           },
         };
       });

@@ -20,8 +20,7 @@ import { lockOwner, resolveSelection } from '../../features/model-providers/publ
 import { isBackgroundOpportunitySkipped } from '../../features/oversight/public.js';
 import { utcSecondIso } from '../../features/time/public.js';
 import {
-  isWorkspaceReadablePath,
-  validateWorkspaceGrant,
+  currentReadableWorkspaceLabel,
   WorkspaceDeniedError,
 } from '../../features/workspaces/public.js';
 import { ApplicationError, isUuid } from '../../platform/errors.js';
@@ -149,11 +148,10 @@ export async function admitDueFollowup(
         return reject('invalid_source_authority');
 
       const grant = { workspace_id, owner_id, registration_digest, root_identity };
-      let label: string;
+      let label: string | null;
       try {
-        if (!isWorkspaceReadablePath(ownerId, grant, target.path))
-          return reject('document_scope_revoked');
-        label = validateWorkspaceGrant(ownerId, grant).label;
+        label = await currentReadableWorkspaceLabel(client, ownerId, grant, target.path);
+        if (label === null) return reject('document_scope_revoked');
       } catch (error) {
         if (error instanceof WorkspaceDeniedError) return reject('document_scope_revoked');
         throw error;

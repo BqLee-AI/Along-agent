@@ -18,7 +18,11 @@ import {
   createAccountController,
 } from '../features/identity/account/controller.js';
 import { createBriefController } from '../features/brief/controller.js';
-import { createWorkspaceController } from '../features/workspaces/http/controller.js';
+import {
+  createWorkspaceController,
+  workspaceWriteScope,
+} from '../features/workspaces/http/controller.js';
+import { createStorageController, storageWriteScope } from '../features/storage/controller.js';
 import {
   createModelProviderController,
   modelProviderWriteScopes,
@@ -90,6 +94,8 @@ export function createApp(deps: AppDeps) {
     emailConnectorWriteScope,
     '/api/v1/proactive-service',
     standingTaskWriteScope,
+    storageWriteScope,
+    workspaceWriteScope,
     ...modelProviderWriteScopes,
     ...approvalWriteScopes,
     ...taskWriteScopes,
@@ -179,9 +185,15 @@ export function createApp(deps: AppDeps) {
           (request.method === 'PUT' && pathname === '/api/v1/news/subscription') ||
           (request.method === 'DELETE' && pathname === '/api/v1/channels/wechat');
         const skillPatch = isSkillPatch(request.method, pathname);
+        const storageDelete =
+          request.method === 'DELETE' && /^\/api\/v1\/storage\/objects\/[^/]+$/u.test(pathname);
+        const workspaceDelete =
+          request.method === 'DELETE' && /^\/api\/v1\/workspaces\/[^/]+\/files$/u.test(pathname);
         const searchBudgetWrite = request.method === 'PUT' && pathname === adminSearchBudgetPath;
         if (
           !newsWrite &&
+          !storageDelete &&
+          !workspaceDelete &&
           !skillPatch &&
           !searchBudgetWrite &&
           request.method !== 'GET' &&
@@ -190,6 +202,8 @@ export function createApp(deps: AppDeps) {
           return unsupportedMethod(request, !!deps.pool, access);
         if (
           newsWrite ||
+          storageDelete ||
+          workspaceDelete ||
           skillPatch ||
           searchBudgetWrite ||
           (request.method === 'POST' &&
@@ -212,7 +226,8 @@ export function createApp(deps: AppDeps) {
           access,
         ),
       )
-      .use(createWorkspaceController(access))
+      .use(createWorkspaceController(access, deps.pool))
+      .use(createStorageController(deps.pool, access))
       .use(
         createModelProviderController(
           {

@@ -17,7 +17,7 @@ import { lockViewerAccess, type ViewerAuthKind } from '../../features/identity/p
 import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
 import { getDocumentApproval } from '../../features/approvals/public.js';
 import { readRunWechatStatus } from '../../features/run-result-wechat/public.js';
-import { validateWorkspaceGrant } from '../../features/workspaces/public.js';
+import { assertCurrentWorkspaceGrant } from '../../features/workspaces/public.js';
 import type { ConversationDeps, StartResult } from '../execution/contracts.js';
 import {
   callBrowserRunner,
@@ -59,7 +59,7 @@ async function validateDocumentApprovalGrant(client: PoolClient, run: RunRow, ap
     )
   )
     throw forbidden('document approval workspace differs from frozen Run grants');
-  validateWorkspaceGrant(run.owner_id, grant);
+  await assertCurrentWorkspaceGrant(client, run.owner_id, grant);
 }
 
 async function loadWaitingApproval(client: PoolClient, run: RunRow, checkpoint: string) {

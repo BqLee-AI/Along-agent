@@ -4,7 +4,7 @@
 
 业务路径以 `/api/v1` 为前缀，下表省略该前缀。探针不带前缀。HTTP 入口的路由、方法与准入以 [Elysia 应用装配](../../apps/api/src/http/app.ts) 和对应控制器为准；字段级合同见 [contracts](../../packages/contracts/src) 与控制器引用的 schema，SSE 见 [stream-protocol](../../packages/stream-protocol)。行为验收以 [OpenSpec 主规范](../../openspec/specs) 为准。
 
-下表按实际挂载顺序列出 22 个业务控制器及探针控制器；一行是一个控制器，不是一个端点。`A` 表示当前有效 actor；`S` 表示另需签名会话；`C` 表示写操作的 session-bound CSRF；`O` 表示写操作还须核对应用 Origin。扩展令牌限于 §3 白名单，不能凭表中的 A 或 S 获得额外权限。
+下表按实际挂载顺序列出业务控制器及探针控制器；一行是一个控制器，不是一个端点。`A` 表示当前有效 actor；`S` 表示另需签名会话；`C` 表示写操作的 session-bound CSRF；`O` 表示写操作还须核对应用 Origin。扩展令牌限于 §3 白名单，不能凭表中的 A 或 S 获得额外权限。
 
 | 控制器 / 路径范围                                                                                                                             | 鉴权与写入门禁                                                       | 职责与参考                                                                                                  |
 | --------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
@@ -12,7 +12,8 @@
 | [me](../../apps/api/src/features/identity/account/controller.ts)：`/me`                                                                       | GET A                                                                | 会话自检、CSRF、头像与时区，[账户](auth/auth_routes.md)                                                     |
 | [search-budget](../../apps/api/src/http/search-budget-controller.ts)：`/me/search-budget`、`/admin/search-budget`                             | GET A；PUT S+C+管理员                                                | 本人搜索额度、后端及当日用量，管理员修改额度                                                                |
 | [brief](../../apps/api/src/features/brief/controller.ts)：`/brief`                                                                            | GET A                                                                | 本人当天提醒与待确认投影，[简报](brief/brief_routes.md)                                                     |
-| [workspaces](../../apps/api/src/features/workspaces/http/controller.ts)：`/workspaces`                                                        | GET A                                                                | 受管工作区摘要，§8；无任意宿主目录写入口                                                                    |
+| [workspaces](../../apps/api/src/features/workspaces/http/controller.ts)：`/workspaces`                                                        | A；POST、DELETE C                                                    | 工作区摘要、云工作区与文件，§8；无任意宿主目录写入口                                                        |
+| [storage](../../apps/api/src/features/storage/controller.ts)：`/storage`                                                                      | A；POST、DELETE C                                                    | 对象上传、下载和个人用量                                                                                    |
 | [model-providers](../../apps/api/src/features/model-providers/http/controller.ts)：`/model-providers`、`/model-selection/actions/set-default` | A；POST C+安全连接校验                                               | 配置、模型、检测、默认选择及纪要摘要，[模型接入](model-providers.md)                                        |
 | [account](../../apps/api/src/features/identity/account/controller.ts)：`/auth`、`/me/audit-events`                                            | 精确匿名入口；安全记录 GET A（禁扩展）；其余 S，POST C+O（匿名仅 O） | 开户、注册、登录、受邀准入、联系与恢复、会话、扩展配对、[本人安全记录](auth/auth_routes.md#本人的安全记录)  |
 | [approvals](../../apps/api/src/features/approvals/controller.ts)：`/approvals`、`/document-approvals`                                         | A；POST C                                                            | 提醒确认/拒绝/修改、文档授权，[批准](approvals/approvals_routes.md)、§8                                     |
@@ -107,11 +108,21 @@ JSON 之外有探针、SSE、OAuth 回调 303 及授权的文件附件下载。�
 
 `/office/learning` 与机器人配对独立，根路径 GET 分别返回资料及日历状态。`POST /authorize` 或 `/device/start` 提交 `purpose`（documents/calendar），设备授权以 `/device/check` 查询申请；OAuth `/callback` 验证一次性 state 与原本人会话后 303 返回连接设置。`GET /roots` 浏览 wiki/drive 根，`POST /add-root`、`/remove-root` 修改已授权范围，`/disconnect` 按用途停止本地使用，上游撤销结果单列。选择凭证不能跨账户或授权代次；不把缺读权、暂不可用或不完整目录当作空目录。
 
+## 对象存储
+
+启用私有 S3 兼容桶后，`POST /storage/uploads` 提交 `category`、`filename`、`content_type`、`byte_size` 和小写十六进制 `sha256`。按响应中的 `headers` 向 `upload_url` PUT 原始字节（浏览器根据 Blob 自动设置长度），再在 5 分钟内 `POST /storage/uploads/{object_id}/commit`。预留与已提交字节共同计入限额，过期预留由 worker 释放。
+
+`GET /storage/usage` 返回本人已提交字节、预留字节及已提交对象数。`GET /storage/objects/{object_id}/download-url` 返回有效期 120 秒的下载链接，不应记录或转发签名地址。私人草稿和浏览器产物仍须从原功能入口核验权限后下载。`DELETE /storage/objects/{object_id}` 释放未绑定对象的用量，实际字节异步回收。已绑定的对象随所属资料管理。
+
 <a id="8-r1-工作区与文档批准-required"></a>
 
 ## 8. 工作区与文档批准
 
 `GET /workspaces` 返回本人可用登记摘要，不披露宿主 root、物理身份或登记摘要。消息使用 `workspace_ids`（可选子集），不接受已退役单数 `workspace_id`。原 Run 冻结权限不因当前登记变化而扩大。
+
+`POST /workspaces/{workspace_id}/archive` 需要本人的登录会话、CSRF 令牌和匹配的 Origin，仅适用于活跃云工作区。成功返回 `{workspace_id,status:"archived"}`。归档会移除文件、立即释放存储用量和工作区名额，实际对象异步回收。原 Run 和文档批准不能再向该工作区写入。
+
+`WORKSPACE_BACKEND` 可选 `host`（宿主登记）、`cloud`（对象存储）或 `hybrid`（两者合并）。有宿主登记文件或未配置对象存储时默认 `host`。启用云工作区后，`POST /workspaces` 以 `{label}` 创建，`GET /workspaces/{workspace_id}/files` 列出文件和版本。向同一路径 POST `{relative_path,content}` 写入 UTF-8 文本，或提交 `{relative_path,object_id}` 绑定本人已提交且未使用的 `workspace_file`，都不会覆盖已有文件。`DELETE /workspaces/{workspace_id}/files?relative_path=…` 删除文件并释放用量。替换必须匹配读取时的 SHA-256，写后仍需独立回读才能验证。
 
 `GET /document-approvals/{id}` 返回完整冻结预览、授权状态和独立 `effect`。`POST .../actions/confirm` 提交 `{presentation_hash,seen_content,idempotency_key}`，seen_content 必须是原 `preview.body`；拒绝提交 `{idempotency_key,reason?}`。两者只认 body 键，确认只记录授权，不执行文件写入；原 Run 显式恢复后执行。真实独立回读才为 `verified`；未知效果不自动重做。历史与当前授权资格分别判断。详见 [批准 §7](approvals/approvals_routes.md)、[受管文档设计](../design/14-r1-document-task-loop.md)。
 

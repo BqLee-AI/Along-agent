@@ -355,6 +355,18 @@ test('every migrated table is either explicitly global or forced behind an owner
   expect(backoffPolicies![0]!.replace(/\s+/g, ' ')).toEndWith(
     `using (${owner}) with check (${owner})`,
   );
+  for (const table of [
+    'stored_objects',
+    'owner_storage_usage',
+    'cloud_workspaces',
+    'cloud_workspace_files',
+  ]) {
+    const policies = migration.match(
+      new RegExp(`create\\s+policy\\s+\\w+\\s+on\\s+${table}\\b[^;]+`, 'g'),
+    );
+    expect(policies).toHaveLength(1);
+    expect(policies![0]!.replace(/\s+/g, ' ')).toEndWith(`using (${owner}) with check (${owner})`);
+  }
   const auditPolicies = migration.match(
     /create\s+policy\s+\w+\s+on\s+security_audit_events\b[^;]+/g,
   );

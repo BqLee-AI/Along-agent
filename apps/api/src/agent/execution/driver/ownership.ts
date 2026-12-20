@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from 'pg';
 import {
   commitTransaction,
   discardAfterCommit,
+  rollbackTransaction,
   setTransactionOwner,
   withTransaction,
 } from '../../../db/transaction.js';
@@ -109,23 +110,21 @@ export class RunOwnership {
           ? runWithoutDbOwner(() => fn(this.client))
           : runWithDbOwner(this.ownerId, () => fn(this.client)));
       } catch (error) {
-        discardAfterCommit(this.client);
         // A driver/SQL error can leave the session or the COMMIT outcome
         // uncertain. Domain rejections are safe to roll back and continue.
         if (!(error instanceof ApplicationError)) this.lose();
         // Logical fencing can happen while this backend is still connected.
         // Release its row locks before another session accounts for late effects.
         try {
-          await this.client.query('ROLLBACK');
+          await rollbackTransaction(this.client);
         } catch {
           this.lose();
         }
         throw error;
       }
       if (this.lost || this.closed) {
-        discardAfterCommit(this.client);
         try {
-          await this.client.query('ROLLBACK');
+          await rollbackTransaction(this.client);
         } catch {
           this.lose();
         }

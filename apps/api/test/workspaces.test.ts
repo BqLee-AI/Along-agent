@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtemp, writeFile, readFile, mkdir, rm, link, symlink, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { PoolClient } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import {
   canonicalRelativePath,
   configureWorkspaceRegistry,
@@ -11,7 +11,8 @@ import {
   listWorkspaces,
   validateWorkspaceGrant,
   resolveWorkspaceGrants,
-  resolveFrozenWorkspaceGrant,
+  resolveCurrentFrozenWorkspaceGrant,
+  WORKSPACE_MAX_RESULT_BYTES,
   hashBytes,
   strictUtf8,
   utf8Bytes,
@@ -30,6 +31,8 @@ import {
 } from '../src/features/workspaces/write/replace.js';
 import { publishWorkspaceCreate } from '../src/features/workspaces/write/create.js';
 
+const pool = new Pool();
+afterAll(() => pool.end());
 let root: string;
 const owner = 'workspace-test-owner';
 function registration(directory = root, id = 'workspace-test') {
@@ -133,16 +136,22 @@ describe('trusted finite workspace boundary', () => {
       WorkspaceDeniedError,
     );
     expect(() => resolveWorkspaceGrants(owner, [])).toThrow(WorkspaceDeniedError);
-    expect(() => resolveFrozenWorkspaceGrant(owner, frozen.grants, 'missing')).toThrow(
-      WorkspaceDeniedError,
-    );
-    expect(resolveFrozenWorkspaceGrant(owner, frozen.grants, 'workspace-test')).toEqual(
-      frozen.grants[0],
-    );
+    // A host grant must not need a database lookup.
+    const client = {
+      query: async () => {
+        throw new Error('Unexpected database query');
+      },
+    } as unknown as PoolClient;
+    await expect(
+      resolveCurrentFrozenWorkspaceGrant(client, owner, frozen.grants, 'missing'),
+    ).rejects.toThrow(WorkspaceDeniedError);
+    expect(
+      await resolveCurrentFrozenWorkspaceGrant(client, owner, frozen.grants, 'workspace-test'),
+    ).toEqual(frozen.grants[0]);
     await configureWorkspaceRegistry([{ ...registration(), label: 'changed' }]);
-    expect(() => resolveFrozenWorkspaceGrant(owner, frozen.grants, 'workspace-test')).toThrow(
-      WorkspaceDeniedError,
-    );
+    await expect(
+      resolveCurrentFrozenWorkspaceGrant(client, owner, frozen.grants, 'workspace-test'),
+    ).rejects.toThrow(WorkspaceDeniedError);
   });
   test('compiles literal and full edits without changing unrelated bytes', () => {
     const content = '\uFEFFbefore\r\nold 中文\r\nafter\r\n';
@@ -179,7 +188,7 @@ describe('trusted finite workspace boundary', () => {
   test('direct publication reports zero-write conflict without an approval', async () => {
     const grant = getWorkspaceGrant(owner, 'workspace-test');
     const client = { query: async () => ({ rows: [] }) } as unknown as PoolClient;
-    const result = await publishWorkspaceReplace(client, owner, grant, {
+    const result = await publishWorkspaceReplace(pool, client, owner, grant, {
       path: 'target.txt',
       base_version: '0'.repeat(64),
       exact_new_content: 'new',
@@ -248,13 +257,28 @@ describe('trusted finite workspace boundary', () => {
       '',
       'Date',
     );
+    if (result.kind !== 'search') throw new Error('Expected search result');
     expect(result.matches.map((v) => v.line)).toEqual([1, 2]);
     expect(result.matches.every((v) => v.version.length === 64)).toBe(true);
     expect(result.failures[0]?.reason).toBe('not_found');
     expect(
-      (await searchWorkspaceFiles(owner, getWorkspaceGrant(owner, 'workspace-test'), '', 'date'))
-        .matches,
-    ).toEqual([]);
+      await searchWorkspaceFiles(owner, getWorkspaceGrant(owner, 'workspace-test'), '', 'date'),
+    ).toMatchObject({ kind: 'search', matches: [] });
+  });
+  test('bounds oversized reads and grep metadata expansion', async () => {
+    const grant = getWorkspaceGrant(owner, 'workspace-test');
+    await writeFile(path.join(root, 'target.txt'), 'a'.repeat(WORKSPACE_MAX_RESULT_BYTES + 1));
+    expect(await readWorkspaceFile(owner, grant, 'target.txt')).toEqual({
+      kind: 'operation_error',
+      path: 'target.txt',
+      reason: 'range_too_large',
+    });
+    await writeFile(path.join(root, 'target.txt'), 'a\n'.repeat(4000));
+    expect(await searchWorkspaceFiles(owner, grant, '', 'a')).toEqual({
+      kind: 'operation_error',
+      path: '',
+      reason: 'range_too_large',
+    });
   });
   test('hard links cannot expose aliased bytes', async () => {
     await rm(path.join(root, 'target.txt'));
@@ -287,6 +311,7 @@ describe('trusted finite workspace boundary', () => {
     } as unknown as PoolClient;
     const content = 'approved';
     const result = await applyWorkspaceReplace(
+      pool,
       client,
       owner,
       grant,
@@ -315,6 +340,7 @@ describe('trusted finite workspace boundary', () => {
       const content = base.content.replace('old 中文', 'new 中文');
       const client = { query: async () => ({ rows: [] }) } as unknown as PoolClient;
       const result = await applyWorkspaceReplace(
+        pool,
         client,
         owner,
         grant,
@@ -402,7 +428,7 @@ describe('frozen output directories and exclusive creation', () => {
     async () => {
       const { grant, target } = await setup();
       const first = target('report.txt', '\uFEFF报告\r\n');
-      const result = await publishWorkspaceCreate(client, owner, grant, first);
+      const result = await publishWorkspaceCreate(pool, client, owner, grant, first);
       expect(result).toMatchObject({
         kind: 'applied',
         version: first.new_version,
@@ -426,7 +452,7 @@ describe('frozen output directories and exclusive creation', () => {
         version: first.new_version,
       });
       expect(
-        await publishWorkspaceCreate(client, owner, grant, target('report.txt', 'overwrite')),
+        await publishWorkspaceCreate(pool, client, owner, grant, target('report.txt', 'overwrite')),
       ).toEqual({ kind: 'conflict', reason: 'already_exists', zero_write: true });
       expect(await readFile(path.join(root, first.path), 'utf8')).toBe(first.exact_new_content);
     },
@@ -437,8 +463,8 @@ describe('frozen output directories and exclusive creation', () => {
     async () => {
       const { grant, target } = await setup();
       const results = await Promise.all([
-        publishWorkspaceCreate(client, owner, grant, target('race.txt', 'one')),
-        publishWorkspaceCreate(client, owner, grant, target('race.txt', 'two')),
+        publishWorkspaceCreate(pool, client, owner, grant, target('race.txt', 'one')),
+        publishWorkspaceCreate(pool, client, owner, grant, target('race.txt', 'two')),
       ]);
       expect(results.filter((result) => result.kind === 'applied')).toHaveLength(1);
       expect(results.filter((result) => result.kind === 'conflict')).toHaveLength(1);
@@ -454,7 +480,7 @@ describe('frozen output directories and exclusive creation', () => {
       await mkdir(path.join(root, 'output/directory'));
       for (const name of ['link', 'directory']) {
         expect(
-          await publishWorkspaceCreate(client, owner, grant, target(name, 'not written')),
+          await publishWorkspaceCreate(pool, client, owner, grant, target(name, 'not written')),
         ).toEqual({
           kind: 'conflict',
           reason: 'already_exists',
@@ -471,20 +497,20 @@ describe('frozen output directories and exclusive creation', () => {
     const { grant, target } = await setup();
     const reserved = '.along-00000000-0000-4000-8000-000000000000.tmp';
     await expect(
-      publishWorkspaceCreate(client, owner, grant, target(reserved, 'x')),
+      publishWorkspaceCreate(pool, client, owner, grant, target(reserved, 'x')),
     ).rejects.toThrow(WorkspaceDeniedError);
   });
 
   test('rejects replaced output identity and invalid filenames', async () => {
     const { grant, target } = await setup();
     await expect(
-      publishWorkspaceCreate(client, owner, grant, target('../escape', 'x')),
+      publishWorkspaceCreate(pool, client, owner, grant, target('../escape', 'x')),
     ).rejects.toThrow(WorkspaceDeniedError);
     await rename(path.join(root, 'output'), path.join(root, 'old-output'));
     await mkdir(path.join(root, 'output'));
-    await expect(publishWorkspaceCreate(client, owner, grant, target('file', 'x'))).rejects.toThrow(
-      WorkspaceDeniedError,
-    );
+    await expect(
+      publishWorkspaceCreate(pool, client, owner, grant, target('file', 'x')),
+    ).rejects.toThrow(WorkspaceDeniedError);
   });
 
   test.skipIf(process.platform === 'win32')(
@@ -502,7 +528,7 @@ describe('frozen output directories and exclusive creation', () => {
         exact_new_content: content,
         new_version: hashBytes(Buffer.from(content)),
       };
-      const result = await publishWorkspaceCreate(client, owner, grant, target);
+      const result = await publishWorkspaceCreate(pool, client, owner, grant, target);
       if (result.kind !== 'applied') throw new Error('creation required');
       const authorized = [
         {

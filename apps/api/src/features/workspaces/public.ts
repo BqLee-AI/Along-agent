@@ -1,6 +1,5 @@
 export {
   validateWorkspaceGrant,
-  resolveFrozenWorkspaceGrant,
   isWorkspaceOutputDirectory,
   getWorkspaceMcpConfiguration,
   isWorkspaceReadableDirectory,
@@ -37,3 +36,21 @@ export {
 } from './write/replace.js';
 export type { ApprovedWorkspaceTarget, WorkspaceEditChange } from './write/replace.js';
 export { publishWorkspaceCreate } from './write/create.js';
+export { workspaceBackend, type WorkspaceBackend } from './backend.js';
+export {
+  isCloudGrant,
+  cloudEnabled,
+  countCloudWorkspaces,
+  assertCloudGrant,
+  assertCurrentWorkspaceGrant,
+  cloudGrant,
+  cloudDirectoryIdentity,
+  listAvailableWorkspaces,
+  resolveAvailableWorkspaceGrants,
+  validateCurrentWorkspaceGrant,
+  currentReadableWorkspaceLabel,
+  resolveCurrentFrozenWorkspaceGrant,
+  isCurrentWorkspaceWritablePath,
+  readCurrentWorkspaceBoundary,
+} from './cloud/grant.js';
+export { WORKSPACE_MAX_RESULT_BYTES, directChild } from './read/result.js';

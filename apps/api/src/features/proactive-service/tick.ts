@@ -7,6 +7,7 @@ import { readSharedMemory, readSharedMemoryOverview } from '../memory/public.js'
 import type { requestAccountInference } from '../model-providers/public.js';
 import { BackgroundPausedError, isBackgroundOpportunitySkipped } from '../oversight/public.js';
 import type { OfficeEvidence } from '../office-connectors/public.js';
+import { readObjectBytes } from '../storage/public.js';
 import type { TimeContext } from '../time/public.js';
 import type { Intent, Matter, PendingReply, ServiceSettings, Snapshot } from './model.js';
 import { digest, type Authorization, type ServiceOffice } from './store.js';
@@ -126,16 +127,28 @@ async function priorMaterial(
       settings.policy.draft &&
       matter.draft_revision !== null &&
       (matter.id === activeReply || (sourcesChanged && matter.status === 'waiting'))
-        ? ((
-            await withOwnerRead(deps.pool, matter.owner_id, (client) =>
-              client.query<{ content: Buffer }>(
-                'SELECT content FROM proactive_drafts WHERE owner_id=$1 AND matter_id=$2 AND revision=$3',
-                [matter.owner_id, matter.id, matter.draft_revision],
-              ),
-            )
-          ).rows[0]?.content
-            .toString('utf8')
-            .slice(0, 5000) ?? null)
+        ? await withOwnerRead(deps.pool, matter.owner_id, async (client) => {
+            const {
+              rows: [row],
+            } = await client.query<{
+              content: Buffer | null;
+              object_id: string | null;
+              digest: Buffer;
+            }>(
+              'SELECT content,object_id,digest FROM proactive_drafts WHERE owner_id=$1 AND matter_id=$2 AND revision=$3',
+              [matter.owner_id, matter.id, matter.draft_revision],
+            );
+            if (!row) return null;
+            const content = row.object_id
+              ? await readObjectBytes(
+                  client,
+                  matter.owner_id,
+                  row.object_id,
+                  row.digest.toString('hex'),
+                )
+              : row.content!;
+            return content.toString('utf8').slice(0, 5000);
+          })
         : null;
     return { matter, previous: { title, summary, waitingFor, draft } };
   });
@@ -495,7 +508,7 @@ async function assess(
     let published: Awaited<ReturnType<typeof publishDecisions>> | undefined;
     if (reply && patch) await publishReplyPatch(client, settings, reply, patch);
     else
-      published = await publishDecisions(deps.time, client, settings, {
+      published = await publishDecisions(deps.time, pool, client, settings, {
         decisions,
         ordinary,
         interruptWhen,

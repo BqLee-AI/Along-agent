@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import { workspaceGrantSchema } from '@along/contracts';
-import { withOwnerTransaction, withSessionClient } from '../../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction, withSessionClient } from '../../../db/transaction.js';
 import { ApplicationError } from '../../../platform/errors.js';
 import {
   createDocumentApproval,
@@ -15,6 +15,8 @@ import {
   isWorkspaceOutputDirectory,
   strictUtf8,
   WorkspaceDeniedError,
+  workspaceBackend,
+  WORKSPACE_MAX_RESULT_BYTES,
 } from '../../../features/workspaces/public.js';
 import {
   TOOL_INPUT_SCHEMAS,
@@ -100,10 +102,17 @@ export function invokeWorkspaceApply(
       const { ownerId, workspaceGrant } = frozen;
       frozen.signal?.throwIfAborted();
       return withSessionClient(pool, async (client, markClean) => {
-        const result = await applyWorkspaceReplace(client, ownerId, workspaceGrant, approved, {
-          invocation_id: binding.invocationId,
-          args_hash: binding.argsHash,
-        });
+        const result = await applyWorkspaceReplace(
+          pool,
+          client,
+          ownerId,
+          workspaceGrant,
+          approved,
+          {
+            invocation_id: binding.invocationId,
+            args_hash: binding.argsHash,
+          },
+        );
         markClean();
         return {
           ...binding,
@@ -152,7 +161,7 @@ export function invokeWorkspaceReplace(
       const { ownerId, signal } = frozen;
       signal?.throwIfAborted();
       return withSessionClient(pool, async (client, markClean) => {
-        const result = await publishWorkspaceReplace(client, ownerId, grant, {
+        const result = await publishWorkspaceReplace(pool, client, ownerId, grant, {
           path: edit.relative_path,
           base_version: edit.base_version,
           exact_new_content,
@@ -217,7 +226,7 @@ export function invokeWorkspaceCreate(
       const { ownerId, signal } = frozen;
       signal?.throwIfAborted();
       return withSessionClient(pool, async (client, markClean) => {
-        const result = await publishWorkspaceCreate(client, ownerId, grant, {
+        const result = await publishWorkspaceCreate(pool, client, ownerId, grant, {
           output_directory: target.output_directory,
           directory_identity: target.directory_identity,
           path: target.relative_path,
@@ -272,33 +281,68 @@ export function invokeWorkspaceRead(
         'literal' in parsed.data && typeof parsed.data.literal === 'string'
           ? { path, literal: parsed.data.literal }
           : { path };
+      const grant = frozen.workspaceGrant;
+      if (!grant) return workspaceDenied();
+      const backend = workspaceBackend(grant);
+      if (backend.kind === 'cloud-object') {
+        // Like MCP, S3 reads run outside the Run/attempt lock. The invocation
+        // ledger rechecks authority before accepting or replaying this result.
+        const result = await withOwnerRead(pool, frozen.ownerId, async (client) => {
+          if (toolId === 'workspace_list')
+            return backend.listWorkspaceFiles(client, frozen.ownerId, grant, path);
+          if (toolId === 'workspace_grep' && mcpArgs.literal)
+            return backend.searchWorkspaceFiles(
+              client,
+              frozen.ownerId,
+              grant,
+              path,
+              mcpArgs.literal,
+            );
+          if (toolId === 'workspace_read')
+            return backend.readWorkspaceFile(client, frozen.ownerId, grant, path);
+          throw new WorkspaceDeniedError();
+        });
+        const observed = { ...result, workspace_id: grant.workspace_id };
+        if (
+          Buffer.byteLength(JSON.stringify({ status: 'ok', result: observed })) >
+          WORKSPACE_MAX_RESULT_BYTES
+        )
+          return {
+            status: 'ok',
+            result: {
+              kind: 'operation_error',
+              path,
+              workspace_id: grant.workspace_id,
+              reason: 'range_too_large',
+            },
+          };
+        return { status: 'ok', result: observed };
+      }
       const authorizedCreatedPaths: Array<{
         path: string;
         directory_identity: string;
         file_identity: string;
         version: string;
       }> = [];
-      const grant = frozen.workspaceGrant;
-      if (grant) {
-        await withOwnerTransaction(pool, frozen.ownerId, async (client) => {
-          const { rows } = await client.query<{
-            invocation_id: string;
-            args_hash: string;
-            frozen_context: {
-              workspaceGrant?: unknown;
-              documentCreate?: {
-                output_directory: string;
-                relative_path: string;
-                directory_identity: string;
-              };
+      await withOwnerTransaction(pool, frozen.ownerId, async (client) => {
+        const { rows } = await client.query<{
+          invocation_id: string;
+          args_hash: string;
+          frozen_context: {
+            workspaceGrant?: unknown;
+            documentCreate?: {
+              output_directory: string;
+              relative_path: string;
+              directory_identity: string;
             };
-            result_version: number | null;
-            tool_id: string;
-            approval_id: string | null;
-            accepted_result: unknown;
-            outcome_kind: string | null;
-          }>(
-            `SELECT i.invocation_id,i.args_hash,i.frozen_context,i.result_version,i.tool_id,i.approval_id,i.accepted_result,i.outcome_kind
+          };
+          result_version: number | null;
+          tool_id: string;
+          approval_id: string | null;
+          accepted_result: unknown;
+          outcome_kind: string | null;
+        }>(
+          `SELECT i.invocation_id,i.args_hash,i.frozen_context,i.result_version,i.tool_id,i.approval_id,i.accepted_result,i.outcome_kind
                FROM tool_invocations i
                JOIN agent_runs current_run ON current_run.id=$3 AND current_run.owner_id=$1
                  AND current_run.conversation_id=$2
@@ -315,56 +359,64 @@ export function invokeWorkspaceRead(
                    )
                  )
                ORDER BY i.accepted_at DESC,i.invocation_id DESC`,
-            [
-              frozen.ownerId,
-              frozen.conversationId,
-              frozen.runId,
-              JSON.stringify(grant),
-              grant.workspace_id,
-              grant.root_identity,
-            ],
-          );
-          for (const row of rows) {
-            const accepted = await readAcceptedInvocationResult(client, frozen, row);
-            const target = row.frozen_context.documentCreate;
-            const privateResult = row.accepted_result as { file_identity?: unknown };
-            const historicalGrant = workspaceGrantSchema.safeParse(
-              row.frozen_context.workspaceGrant,
-            );
-            const slash = target?.relative_path.lastIndexOf('/') ?? -1;
-            const directory = slash < 0 ? '' : target!.relative_path.slice(0, slash);
-            if (
-              accepted.status === 'ok' &&
-              accepted.result.kind === 'create_applied' &&
-              target &&
-              historicalGrant.success &&
-              historicalGrant.data.owner_id === frozen.ownerId &&
-              historicalGrant.data.workspace_id === grant.workspace_id &&
-              historicalGrant.data.root_identity === grant.root_identity &&
-              typeof target.directory_identity === 'string' &&
-              target.directory_identity.length > 0 &&
-              typeof target.output_directory === 'string' &&
-              target.output_directory === directory &&
-              isWorkspaceOutputDirectory(historicalGrant.data, directory) &&
-              isWorkspaceOutputDirectory(grant, directory) &&
-              !authorizedCreatedPaths.some((entry) => entry.path === target.relative_path) &&
-              typeof privateResult.file_identity === 'string' &&
-              privateResult.file_identity.length > 0
-            )
-              authorizedCreatedPaths.push({
-                path: target.relative_path,
-                directory_identity: target.directory_identity,
-                file_identity: privateResult.file_identity,
-                version: accepted.result.version,
-              });
-          }
-        });
-      }
+          [
+            frozen.ownerId,
+            frozen.conversationId,
+            frozen.runId,
+            JSON.stringify(grant),
+            grant.workspace_id,
+            grant.root_identity,
+          ],
+        );
+        for (const row of rows) {
+          const accepted = await readAcceptedInvocationResult(client, frozen, row);
+          const target = row.frozen_context.documentCreate;
+          const privateResult = row.accepted_result as { file_identity?: unknown };
+          const historicalGrant = workspaceGrantSchema.safeParse(row.frozen_context.workspaceGrant);
+          const slash = target?.relative_path.lastIndexOf('/') ?? -1;
+          const directory = slash < 0 ? '' : target!.relative_path.slice(0, slash);
+          if (
+            accepted.status === 'ok' &&
+            accepted.result.kind === 'create_applied' &&
+            target &&
+            historicalGrant.success &&
+            historicalGrant.data.owner_id === frozen.ownerId &&
+            historicalGrant.data.workspace_id === grant.workspace_id &&
+            historicalGrant.data.root_identity === grant.root_identity &&
+            typeof target.directory_identity === 'string' &&
+            target.directory_identity.length > 0 &&
+            typeof target.output_directory === 'string' &&
+            target.output_directory === directory &&
+            isWorkspaceOutputDirectory(historicalGrant.data, directory) &&
+            isWorkspaceOutputDirectory(grant, directory) &&
+            !authorizedCreatedPaths.some((entry) => entry.path === target.relative_path) &&
+            typeof privateResult.file_identity === 'string' &&
+            privateResult.file_identity.length > 0
+          )
+            authorizedCreatedPaths.push({
+              path: target.relative_path,
+              directory_identity: target.directory_identity,
+              file_identity: privateResult.file_identity,
+              version: accepted.result.version,
+            });
+        }
+      });
       const result = await callWorkspaceMcp(frozen, toolId, mcpArgs, authorizedCreatedPaths);
-      return {
-        status: 'ok',
-        result: { ...result, workspace_id: frozen.workspaceGrant!.workspace_id },
-      };
+      const observed = { ...result, workspace_id: grant.workspace_id };
+      if (
+        Buffer.byteLength(JSON.stringify({ status: 'ok', result: observed })) >
+        WORKSPACE_MAX_RESULT_BYTES
+      )
+        return {
+          status: 'ok',
+          result: {
+            kind: 'operation_error',
+            path,
+            workspace_id: grant.workspace_id,
+            reason: 'range_too_large',
+          },
+        };
+      return { status: 'ok', result: observed };
     } catch (error) {
       if (error instanceof WorkspaceDeniedError) return workspaceDenied();
       throw error;

@@ -17,6 +17,8 @@ import { runAckPhase } from '../features/tasks/public.js';
 import { runMissedPhase } from '../features/tasks/public.js';
 import { createLocalInAppProvider } from '../features/notifications/public.js';
 import { runIdentityMailTick } from '../features/identity/public.js';
+import { runStorageGcTick } from '../features/storage/public.js';
+import { configuredStorage } from '../platform/object-storage/index.js';
 import { runNewsTick } from '../features/news-briefings/worker.js';
 import type { TimeContext } from '../features/time/public.js';
 import { FOLLOWUP_POLL_INTERVAL_MS } from './followups.js';
@@ -67,6 +69,8 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
   let activeMailTick: Promise<void> | null = null;
   let activeNewsTick: Promise<void> | null = null;
   let activeWechatTick: Promise<void> | null = null;
+  const storage = configuredStorage();
+  let activeStorageTick: Promise<void> | null = null;
   let stopped = false;
   let stopping: Promise<void> | null = null;
 
@@ -129,6 +133,19 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
     }
   }, intervalMs);
 
+  // S3 latency must not delay scheduling or keep a stopped worker checking out clients.
+  const storageTimer =
+    pool && storage
+      ? setInterval(() => {
+          if (activeStorageTick || stopped) return;
+          activeStorageTick = runStorageGcTick(pool, storage)
+            .catch((error: unknown) => onError('storage-gc', error))
+            .finally(() => {
+              activeStorageTick = null;
+            });
+        }, 30_000)
+      : undefined;
+
   const { runFollowups } = options;
   function reportFollowupError(error: unknown): void {
     if (options.onError) options.onError('followups', error);
@@ -152,6 +169,7 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
       if (!stopping) {
         stopped = true;
         clearInterval(timer);
+        clearInterval(storageTimer);
         stopping = (async () => {
           try {
             await Promise.all([
@@ -159,6 +177,7 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
               activeMailTick,
               activeNewsTick,
               activeWechatTick,
+              activeStorageTick,
               followupPoller?.stop(),
             ]);
           } finally {

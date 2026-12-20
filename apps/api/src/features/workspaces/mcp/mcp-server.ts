@@ -4,6 +4,7 @@ import { workspaceGrantSchema } from '@along/contracts';
 import { configureWorkspaceRegistry, type AuthorizedCreatedPath } from '../registry/service.js';
 import { WorkspaceDeniedError } from '../registry/path-policy.js';
 import { listWorkspaceFiles, searchWorkspaceFiles, readWorkspaceFile } from '../read/files.js';
+import { WORKSPACE_MAX_RESULT_BYTES } from '../read/result.js';
 
 const configuration = JSON.parse(process.env.WORKSPACE_MCP_CONFIG ?? 'null') as {
   registration: { workspace_id: string; owner_id: string };
@@ -33,11 +34,13 @@ function result(payload: unknown) {
       ? payload.path
       : '';
   const bounded =
-    Buffer.byteLength(text) > 240000
+    Buffer.byteLength(text) > WORKSPACE_MAX_RESULT_BYTES
       ? { kind: 'operation_error', path: relative, reason: 'range_too_large' }
       : payload;
   return {
-    content: [{ type: 'text' as const, text: JSON.stringify(bounded) }],
+    content: [
+      { type: 'text' as const, text: bounded === payload ? text : JSON.stringify(bounded) },
+    ],
     structuredContent: bounded as Record<string, unknown>,
   };
 }

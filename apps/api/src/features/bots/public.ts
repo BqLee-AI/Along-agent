@@ -6,7 +6,7 @@ import { createFirstBotConversation } from '../conversations/first-conversation.
 import { isActiveOwner, lockViewerAccess, type Actor } from '../identity/public.js';
 import { lockOwner, resolveSelection } from '../model-providers/public.js';
 import { listAssignedSkills, validateAssignedSkills } from '../skills/public.js';
-import { getWorkspaceGrant, WorkspaceDeniedError } from '../workspaces/public.js';
+import { resolveAvailableWorkspaceGrants, WorkspaceDeniedError } from '../workspaces/public.js';
 import type { PersonalBot, PersonalBotConfig } from './schemas.js';
 
 export type { PersonalBot, PersonalBotConfig } from './schemas.js';
@@ -128,7 +128,8 @@ async function validateConfigGrants(
   config: PersonalBotConfig,
 ) {
   try {
-    for (const id of config.workspace_ids) getWorkspaceGrant(ownerId, id);
+    if (config.workspace_ids.length)
+      await resolveAvailableWorkspaceGrants(client, ownerId, config.workspace_ids);
   } catch (error) {
     if (error instanceof WorkspaceDeniedError) throw forbidden('workspace unavailable');
     throw error;

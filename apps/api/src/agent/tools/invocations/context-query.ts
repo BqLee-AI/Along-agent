@@ -35,7 +35,7 @@ export async function readRunContextObservations(
   for (const invocationId of invocationIds) {
     const row = metadata.get(invocationId);
     if (!row || row.state !== 'completed') throw contextSourceCorrupt();
-    authorizeContextSource(ctx, row, scope);
+    await authorizeContextSource(client, ctx, row, scope);
     if (row.result_version !== 1 || !row.shape_valid) throw contextSourceCorrupt();
     await authorizeSliceOrigin(client, ctx, row, scope, metadata);
     if (
@@ -90,7 +90,7 @@ export async function readRunContextObservations(
   for (const invocationId of invocationIds) {
     const row = current.get(invocationId);
     if (!row) throw contextSourceCorrupt();
-    authorizeContextSource(ctx, row, scope);
+    await authorizeContextSource(client, ctx, row, scope);
     await authorizeSliceOrigin(client, ctx, row, scope, current);
   }
   return observations;

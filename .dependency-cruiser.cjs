@@ -44,6 +44,7 @@ const featureAdapters = exactPaths([
   'apps/api/src/features/proactive-service/controller.ts',
   'apps/api/src/features/skills/controller.ts',
   'apps/api/src/features/standing-tasks/controller.ts',
+  'apps/api/src/features/storage/controller.ts',
   'apps/api/src/features/tasks/controller.ts',
   'apps/api/src/features/workspaces/http/controller.ts',
 ]);
@@ -91,6 +92,12 @@ module.exports = {
       to: {
         path: '(^apps/api/src/http/|^apps/api/src/features/(?:[^/]+/http/|.+/(controller|routes|native-routes|document-routes|run-event-response)\\.)|node_modules/(elysia|@elysia)/)',
       },
+    },
+    {
+      name: 'object-storage-no-application-imports',
+      severity: 'error',
+      from: { path: '^apps/api/src/platform/object-storage/' },
+      to: { path: '^apps/api/src/(features|http|bootstrap)/' },
     },
     {
       name: 'api-no-reverse-bootstrap',

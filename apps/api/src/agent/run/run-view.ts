@@ -9,7 +9,10 @@ import {
 } from '../../features/conversations/public.js';
 import { getDocumentApproval } from '../../features/approvals/public.js';
 import { lockViewerAccess, type ViewerAuthKind } from '../../features/identity/public.js';
-import { validateWorkspaceGrant, WorkspaceDeniedError } from '../../features/workspaces/public.js';
+import {
+  assertCurrentWorkspaceGrant,
+  WorkspaceDeniedError,
+} from '../../features/workspaces/public.js';
 import {
   readRunCreatedReminders,
   readRunGoalDocumentEvidence,
@@ -103,7 +106,7 @@ export async function viewOf(
         );
       if (canResume) {
         try {
-          validateWorkspaceGrant(run.owner_id, grant);
+          await assertCurrentWorkspaceGrant(client, run.owner_id, grant);
         } catch (error) {
           if (!(error instanceof WorkspaceDeniedError)) throw error;
           canResume = false;

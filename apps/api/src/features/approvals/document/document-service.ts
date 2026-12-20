@@ -7,8 +7,12 @@ import type {
 } from '@along/contracts';
 import { withOwnerRead } from '../../../db/transaction.js';
 import { forbidden, notReady, stateConflict, validationError } from '../../../platform/errors.js';
-import { validateWorkspaceGrant } from '../../workspaces/public.js';
-import { readWorkspaceFile } from '../../workspaces/public.js';
+import {
+  assertCurrentWorkspaceGrant,
+  validateCurrentWorkspaceGrant,
+  readWorkspaceFile,
+  workspaceBackend,
+} from '../../workspaces/public.js';
 import { compileWorkspaceEdit, type WorkspaceEditChange } from '../../workspaces/public.js';
 import type {
   CreateDocumentApprovalInput,
@@ -53,7 +57,7 @@ export async function createDocumentApproval(
   input: DocumentApprovalInput,
 ): Promise<DocumentApprovalReceipt> {
   const { baseRead: read, workspaceGrant: grant } = input;
-  const summary = validateWorkspaceGrant(input.ownerId, grant);
+  const summary = await validateCurrentWorkspaceGrant(client, input.ownerId, grant);
   if (!summary.writable_paths.includes(input.relativePath))
     throw forbidden('document target is not writable');
   if (
@@ -85,7 +89,11 @@ export async function createDocumentApproval(
   const compiled = compileWorkspaceEdit(read.result.content, change);
   if (!compiled.ok) throw new DocumentProposalOperationError(compiled.reason);
   const exactNewContent = compiled.exact_new_content;
-  const current = await readWorkspaceFile(input.ownerId, grant, input.relativePath);
+  const backend = workspaceBackend(grant);
+  const current =
+    backend.kind === 'cloud-object'
+      ? await backend.readWorkspaceFile(client, input.ownerId, grant, input.relativePath)
+      : await readWorkspaceFile(input.ownerId, grant, input.relativePath);
   if (current.kind !== 'read') throw new DocumentProposalOperationError(current.reason);
   if (current.version !== read.result.version)
     throw new DocumentProposalOperationError('version_changed');
@@ -262,8 +270,12 @@ export async function readDocumentApprovalDetail(
     ...(canConfirm === undefined ? {} : { can_confirm: canConfirm }),
   };
 }
-function assertApplyBinding(row: DocumentApprovalRow, binding: DocumentApplyBinding): void {
-  validateWorkspaceGrant(binding.ownerId, binding.workspaceGrant);
+async function assertApplyBinding(
+  client: PoolClient,
+  row: DocumentApprovalRow,
+  binding: DocumentApplyBinding,
+): Promise<void> {
+  await assertCurrentWorkspaceGrant(client, binding.ownerId, binding.workspaceGrant);
   if (
     row.conversation_id !== binding.conversationId ||
     row.run_id !== binding.runId ||
@@ -282,7 +294,7 @@ export async function bindDocumentApprovalApply(
   binding: DocumentApplyBinding,
 ): Promise<DocumentApprovalReceipt> {
   const row = await getDocumentApproval(client, binding.ownerId, binding.approvalId, true);
-  assertApplyBinding(row, binding);
+  await assertApplyBinding(client, row, binding);
   if (row.apply_invocation_id === null)
     await client.query('UPDATE document_approvals SET apply_invocation_id=$2 WHERE id=$1', [
       row.id,
@@ -296,7 +308,7 @@ export async function validateDocumentApprovalApply(
   binding: DocumentApplyBinding,
 ): Promise<DocumentApprovalReceipt> {
   const row = await getDocumentApproval(client, binding.ownerId, binding.approvalId, true);
-  assertApplyBinding(row, binding);
+  await assertApplyBinding(client, row, binding);
   if (row.apply_invocation_id !== binding.invocationId)
     throw forbidden('document apply invocation is not bound');
   return documentReceipt(row);

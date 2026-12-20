@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { HarnessR3SnapshotSchema } from '@along/contracts';
 import { assertWritableHistory } from '../../db/legacy-history.js';
 import { ApplicationError, stateConflict, validationError } from '../../platform/errors.js';
-import { validateWorkspaceGrant } from '../../features/workspaces/public.js';
+import { assertCurrentWorkspaceGrant } from '../../features/workspaces/public.js';
 import type { ConversationDeps, StartResult } from '../execution/contracts.js';
 import {
   ActionKeySchema,
@@ -149,7 +149,7 @@ export async function continueConversationPause(
       )
         throw new ApplicationError(429, 'BUDGET_EXCEEDED', '原运行预算已用完，不能继续。');
       for (const grant of locked.run.frozen_context.workspaceGrants ?? [])
-        validateWorkspaceGrant(ownerId, grant);
+        await assertCurrentWorkspaceGrant(client, ownerId, grant);
       const attemptId = randomUUID();
       const context = await contextOf(client, deps, locked.run, attemptId, requestId);
       if (ownership) context.ownership = ownership;
