@@ -13,8 +13,10 @@ import {
   createMemoryService,
   freezeAccountMemoryForRun,
   readAccountMemoryForRun,
+  syncDefaultAccountMemoryGrant,
   validateMemoryRevisions,
 } from '../../src/features/memory/public.js';
+import type { RecallOffice } from '../../src/features/memory/account-evidence.js';
 import {
   addModel,
   createProvider,
@@ -134,7 +136,27 @@ import {
     });
     expect(resAcc.items[0]?.disclosureScope).toBe('work_preference');
 
-    // 2. Deduplication preserves both authoritative refs even when limit=1 (P1-1)
+    // 2. Deduplication preserves both authoritative refs even when limit=1 AND the note
+    //    duplicate is buried behind 6 newer same-identifier notes outside fetchLimit (P1-1).
+    await db.pool.query('UPDATE r3_memories SET updated_at=$1 WHERE id=$2', [
+      '2026-01-01T00:00:00Z',
+      dupNote.id,
+    ]);
+    for (let i = 0; i < 6; i++) {
+      const competitor = await memory.createManual(owner.userId, {
+        category: 'project',
+        content: `UNIFIED-DUP-4303 干扰说明 #${i + 1}`,
+        idempotencyKey: randomUUID(),
+      });
+      await db.pool.query('UPDATE r3_memories SET updated_at=$1 WHERE id=$2', [
+        new Date(Date.parse('2026-12-01T00:00:00Z') + i * 60_000).toISOString(),
+        competitor.id,
+      ]);
+    }
+    await db.pool.query(
+      'UPDATE account_memory_revisions SET created_at=$1 WHERE owner_id=$2 AND item_id=$3 AND revision=$4',
+      ['2026-12-15T00:00:00Z', owner.userId, dupAcc.id, dupAcc.revision],
+    );
     const resDup = await memory.searchUnified(owner.userId, {
       query: 'UNIFIED-DUP-4303',
       limit: 1,
@@ -203,6 +225,67 @@ import {
       }),
     );
     expect(dupParamRes.status).toBe(400);
+
+    // 7. Unified recentBackground enforces live office verification (NEW-P1-1)
+    const officeOwner = await seedAdmittedSession(db.pool);
+    const { id: offProv } = await createProvider(db.pool, officeOwner.userId, 'Office Bg Prov');
+    await updateProvider(db.pool, officeOwner.userId, offProv, { base_url: 'https://bg.test/v1' });
+    await addModel(db.pool, officeOwner.userId, offProv, 'bg-model');
+    await memory.account.saveSettings(officeOwner.userId, {
+      expectedRevision: 0,
+      chat: false,
+      office: true,
+      model: { provider_id: offProv, model_id: 'bg-model' },
+    });
+    const { rows: [officeSet] } = await db.pool.query<{ office_epoch: string }>(
+      'SELECT office_epoch FROM account_memory_settings WHERE owner_id=$1',
+      [officeOwner.userId],
+    );
+    const officeItemId = randomUUID();
+    await db.pool.query(
+      `INSERT INTO account_memory_items(id, owner_id, topic_key, current_revision, forgotten)
+       VALUES ($1, $2, 'office:bg-test', 1, false)`,
+      [officeItemId, officeOwner.userId],
+    );
+    await db.pool.query(
+      `INSERT INTO account_memory_revisions(owner_id, item_id, revision, category, title, summary, scope, disclosure_scope, evidence)
+       VALUES ($1, $2, 1, 'project', '机密办公纪要', '机密办公结论不应绕过实时核验', '项目背景', 'private_readonly', $3)`,
+      [
+        officeOwner.userId,
+        officeItemId,
+        JSON.stringify([
+          {
+            kind: 'office',
+            sourceId: 'doc-bg-1',
+            version: 'v1',
+            permissionVersion: 'p1',
+            epoch: officeSet!.office_epoch,
+            sourceKey: 'office:doc-bg-1:v1:p1',
+            observedAt: new Date().toISOString(),
+          },
+        ]),
+      ],
+    );
+    const makeMockOffice = (status: 'eligible' | 'ineligible' | 'unavailable'): RecallOffice => ({
+      eligibleLocalEvidence: async (_client, _owner, docs) => [...docs],
+      verifyLocalEvidence: async () => true,
+      verifyEvidence: async () => status,
+    });
+    const bgIneligible = await memory.searchUnified(officeOwner.userId, {
+      query: '不存在的词',
+      allowedStores: ['account'],
+      includeRecentBackground: true,
+      office: makeMockOffice('ineligible'),
+    });
+    expect(bgIneligible.recentBackground).toEqual([]);
+    const bgUnavailable = await memory.searchUnified(officeOwner.userId, {
+      query: '不存在的词',
+      allowedStores: ['account'],
+      includeRecentBackground: true,
+      office: makeMockOffice('unavailable'),
+    });
+    expect(bgUnavailable.recentBackground).toEqual([]);
+    expect(bgUnavailable.completeness).toBe('incomplete');
   });
 
   test('tool-capable runs receive work_preference without stripping tools while isolating private_readonly and enforcing downgrade revocation', async () => {
@@ -336,21 +419,37 @@ import {
       );
       expect(beforeDowngrade).toBe('work_preference');
 
-      // Downgrade disclosure_scope back to private_readonly -> immediate revocation on recheck!
-      await memory.account.change(
+      // Correcting WITHOUT explicit disclosureScope MUST fail-closed back to private_readonly (NEW-P1-3).
+      const implicitReset = await memory.account.change(ownerId, workPref, {
+        category: 'preference',
+        title: '客户演示风格',
+        scope: '客户演示',
+        summary: '改为含私人细节的新版本。',
+      });
+      const detailAfterImplicit = await memory.account.detail(ownerId, workPref.id);
+      expect(detailAfterImplicit.revisions[0]?.revision).toBe(implicitReset.revision);
+      expect(detailAfterImplicit.revisions[0]?.disclosureScope).toBe('private_readonly');
+
+      // Rechecking the frozen work_preference Run after implicit downgrade MUST fail with STATE_CONFLICT!
+      await expect(
+        readAccountMemoryForRun(db.pool, { ownerId, runId: started.runId }),
+      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+
+      // Explicit opt-in on correction preserves work_preference.
+      const explicitKeep = await memory.account.change(
         ownerId,
-        workPref,
+        implicitReset,
         {
           category: 'preference',
           title: '客户演示风格',
           scope: '客户演示',
           summary: `客户演示统一遵循 ${workPrefMarker}。`,
         },
-        { disclosureScope: 'private_readonly' },
+        { disclosureScope: 'work_preference' },
       );
-      await expect(
-        readAccountMemoryForRun(db.pool, { ownerId, runId: started.runId }),
-      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+      const detailAfterExplicit = await memory.account.detail(ownerId, workPref.id);
+      expect(detailAfterExplicit.revisions[0]?.revision).toBe(explicitKeep.revision);
+      expect(detailAfterExplicit.revisions[0]?.disclosureScope).toBe('work_preference');
     } finally {
       await driver.shutdown();
     }
@@ -396,23 +495,58 @@ import {
       ),
     ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
 
-    // Real concurrency: Tx A holds FOR UPDATE while wall clock crosses expires_at without
-    // modifying the row; Tx B waits on the lock and MUST still observe expiry post-lock (B3).
+    // Real concurrency with DB-side lock-wait barrier (P1-4):
+    // Tx A holds FOR UPDATE while Postgres clock is strictly BEFORE expires_at, verifies
+    // via `pg_locks` that Tx B is genuinely blocked waiting on the row lock BEFORE expiry,
+    // waits until Postgres `clock_timestamp() > expires_at`, then commits unmodified.
+    const {
+      rows: [{ expires_at: expiresAt }],
+    } = await db.pool.query<{ expires_at: string }>(
+      `SELECT (clock_timestamp() + interval '700 milliseconds')::text AS expires_at`,
+    );
     const soon = await memory.remember(ownerId, {
       conversationId: conv[0]!.id,
       messageIds: [msgId],
       content: 'expires while waiting on lock',
       idempotencyKey: randomUUID(),
-      expiresAt: new Date(Date.now() + 250).toISOString(),
+      expiresAt,
     });
     const lockAcquired = Promise.withResolvers<void>();
+    let waiterBlockedBeforeExpiry = false;
     const holder = withOwnerTransaction(db.pool, ownerId, async (client) => {
       await client.query('SELECT id FROM r3_memories WHERE owner_id=$1 AND id=$2 FOR UPDATE', [
         ownerId,
         soon.id,
       ]);
       lockAcquired.resolve();
-      await delay(400);
+      const waitDeadline = Date.now() + 2_000;
+      while (Date.now() < waitDeadline) {
+        const {
+          rows: [probe],
+        } = await client.query<{ blocked: boolean; still_unexpired: boolean }>(
+          `SELECT EXISTS(
+             SELECT 1 FROM pg_locks
+             WHERE NOT granted AND pid <> pg_backend_pid()
+           ) AS blocked,
+           (clock_timestamp() < $1::timestamptz) AS still_unexpired`,
+          [expiresAt],
+        );
+        if (probe?.blocked) {
+          waiterBlockedBeforeExpiry = probe.still_unexpired;
+          break;
+        }
+        await delay(15);
+      }
+      // Hold lock until PostgreSQL's own clock has crossed expires_at.
+      while (true) {
+        const {
+          rows: [{ past }],
+        } = await client.query<{ past: boolean }>('SELECT clock_timestamp() > $1::timestamptz AS past', [
+          expiresAt,
+        ]);
+        if (past) break;
+        await delay(25);
+      }
     });
     await lockAcquired.promise;
     const waiter = expect(
@@ -423,6 +557,7 @@ import {
       ),
     ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
     await Promise.all([holder, waiter]);
+    expect(waiterBlockedBeforeExpiry).toBe(true);
   });
 
   test('mid-run work_preference downgrade blocks active provider handoff, legacy snapshots fail closed, and fallback default binding epoch stays stable', async () => {
@@ -451,7 +586,12 @@ import {
       { disclosureScope: 'work_preference' },
     );
 
-    // 1. Fallback default binding freeze + immediate recheck must succeed without STATE_CONFLICT (P1-2)
+    // 1. Fallback default binding freeze + survive first materialization without STATE_CONFLICT (P1-2 / P1-4)
+    const beforeMat = await db.pool.query<{ count: string }>(
+      'SELECT count(*)::text AS count FROM account_memory_settings WHERE owner_id=$1',
+      [ownerId],
+    );
+    expect(Number(beforeMat.rows[0]?.count)).toBe(0);
     const fallbackRunId = randomUUID();
     await withOwnerTransaction(db.pool, ownerId, (client) =>
       freezeAccountMemoryForRun(client, {
@@ -463,9 +603,90 @@ import {
         disclosureScope: 'work_preference',
       }),
     );
-    const readFallback = await readAccountMemoryForRun(db.pool, { ownerId, runId: fallbackRunId });
-    expect(readFallback?.disclosureScope).toBe('work_preference');
-    expect(readFallback?.text).toContain('先讲核心改动');
+    const readBeforeMat = await readAccountMemoryForRun(db.pool, { ownerId, runId: fallbackRunId });
+    expect(readBeforeMat?.disclosureScope).toBe('work_preference');
+    expect(readBeforeMat?.text).toContain('先讲核心改动');
+
+    // Materialize default account memory grant for the first time and reverify the SAME frozen Run!
+    await syncDefaultAccountMemoryGrant(db.pool, ownerId);
+    const afterMat = await db.pool.query<{ count: string }>(
+      'SELECT count(*)::text AS count FROM account_memory_settings WHERE owner_id=$1',
+      [ownerId],
+    );
+    expect(Number(afterMat.rows[0]?.count)).toBe(1);
+    const readAfterMat = await readAccountMemoryForRun(db.pool, { ownerId, runId: fallbackRunId });
+    expect(readAfterMat?.disclosureScope).toBe('work_preference');
+    expect(readAfterMat?.text).toContain('先讲核心改动');
+
+    // 1b. Provider projection separates empty direct matches from recent_background (P1-3)
+    let capturedProjection: Record<string, unknown> | null = null;
+    const bgProjectionDriver = createRunDriver(db.pool);
+    try {
+      const bgConvId = await createFixtureConversation(db.pool, ownerId, { modelSelection: model });
+      const bgTransport: ModelTransportFactory = async () => ({
+        measure: measureSdkContext,
+        model: async function* (request, _tools, _signal, authorize) {
+          const msg = request.messages.find(
+            (m) => typeof m.content === 'string' && m.content.startsWith('{"account_memory":'),
+          );
+          if (msg) capturedProjection = JSON.parse(String(msg.content)) as Record<string, unknown>;
+          await authorize?.(() => {});
+          yield {
+            type: 'complete',
+            reply: {
+              message: {
+                content: null,
+                tool_calls: [
+                  {
+                    id: 'finish_bg',
+                    type: 'function',
+                    function: {
+                      name: 'finish_goal',
+                      arguments: JSON.stringify({
+                        status: 'completed',
+                        outcomes: [{ description: 'ok', status: 'achieved', receipt_refs: [] }],
+                        clarification: null,
+                        answer: '已回答。',
+                      }),
+                    },
+                  },
+                ],
+              },
+              usage: { total_tokens: 10 },
+            },
+          };
+        },
+      });
+      const bgRun = await startConversationRun(
+        {
+          pool: db.pool,
+          runDriver: bgProjectionDriver,
+          timeContext: loadTimeContext('fixture-v1'),
+          modelTransport: bgTransport,
+          harness: {
+            maxIterations: 4,
+            maxTokens: 8000,
+            contextPolicy: createContextPolicy({ completionCap: 512, model: model.model_id }),
+          },
+        },
+        ownerId,
+        randomUUID(),
+        {
+          conversation_id: bgConvId,
+          execution: 'harness',
+          authorization_revision: 'delegation/1',
+          raw_text: '你对我有什么了解？',
+        },
+        randomUUID(),
+        sessionId,
+      );
+      expect(await waitTerminal(ownerId, bgRun.runId)).toBe('done');
+      expect(capturedProjection).not.toBeNull();
+      expect(capturedProjection!['account_memory']).toBe('[]');
+      expect(String(capturedProjection!['recent_background'])).toContain('先讲核心改动');
+    } finally {
+      await bgProjectionDriver.shutdown();
+    }
 
     // 2. Legacy pre-Phase-2A snapshot (omitting disclosureScope) must fail-closed to private_readonly
     const legacyRunId = randomUUID();

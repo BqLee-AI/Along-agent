@@ -724,6 +724,7 @@ export function createMemoryService({
     searchUnified: (ownerId: string, input: Omit<UnifiedMemoryRecallInput, 'ownerId'>) =>
       readUnifiedMemoryCandidates(
         pool,
+        sources,
         (owner, req, signal) => recall(owner, req, signal, false),
         { ...input, ownerId },
       ),

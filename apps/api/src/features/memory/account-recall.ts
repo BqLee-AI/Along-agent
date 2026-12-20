@@ -50,7 +50,7 @@ export const selectionLimit = PUBLIC_MEMORY_RECALL_LIMIT;
 const candidateLimit = ACCOUNT_CANDIDATE_WINDOW;
 const overviewLimit = ACCOUNT_OVERVIEW_LIMIT;
 
-async function botScope(client: PoolClient, input: SharedMemoryScope) {
+export async function resolveBotMemoryScope(client: PoolClient, input: SharedMemoryScope) {
   if (!(await isActiveOwner(client, input.ownerId, { lock: 'share' }))) throw forbidden();
   await lockOwner(client, input.ownerId);
   let destinationAllowed = true;
@@ -167,7 +167,7 @@ export async function memoryCandidates(
   office: LocalOffice,
   options?: { disclosureScope?: AccountMemoryDisclosureScope },
 ) {
-  const { bot, settings, bindingEpoch, allowed } = await botScope(client, input);
+  const { bot, settings, bindingEpoch, allowed } = await resolveBotMemoryScope(client, input);
   if (!allowed) return { rows: [], bindingEpoch: null };
   const hasQuery = query !== undefined;
   const userLex = hasQuery ? extractLexicalQuery(query) : null;
@@ -265,7 +265,7 @@ async function readShared(
   }
   if (!selected.length) return { rows: [], status };
   return withOwnerTransaction(pool, input.ownerId, async (client) => {
-    const { settings, allowed } = await botScope(client, input);
+    const { settings, allowed } = await resolveBotMemoryScope(client, input);
     if (!allowed) return { rows: [], status };
     const current = await currentRows(client, input.ownerId, selected);
     const eligible = await eligibleLocalEvidence(
@@ -325,7 +325,7 @@ export async function assertCurrentMemoryRows(
   office: LocalOffice,
   verified?: Verified,
 ) {
-  const { settings, bindingEpoch, allowed } = await botScope(client, input);
+  const { settings, bindingEpoch, allowed } = await resolveBotMemoryScope(client, input);
   if (!allowed || (input.bindingEpoch && input.bindingEpoch !== bindingEpoch))
     throw stateConflict('shared memory destination changed');
   const rows = await currentRows(client, input.ownerId, input.refs);

@@ -108,6 +108,7 @@ interface QueryEvalRow {
   mrr: number;
   returnedCount: number;
   strictReturnedCount: number;
+  backgroundCount: number;
   forbiddenViolation: boolean;
   failureStage: FailureStage;
   topReturnedKeys: string[];
@@ -123,6 +124,7 @@ interface BucketSummary {
   fallbackOnlyRate: number;
   mrr: number;
   falsePositiveRate: number;
+  backgroundProvidedRate: number;
   forbiddenViolations: number;
   failureCounts: Record<string, number>;
 }
@@ -1057,6 +1059,7 @@ async function runSuiteRAndLatency(pool: Pool) {
         mrr,
         returnedCount: deliveredKeys.length,
         strictReturnedCount: strictKeys.length,
+        backgroundCount: Math.max(0, deliveredKeys.length - strictKeys.length),
         forbiddenViolation,
         failureStage,
         topReturnedKeys: deliveredKeys.slice(0, 5),
@@ -1069,7 +1072,7 @@ async function runSuiteRAndLatency(pool: Pool) {
   async function evalAccount(botId: string): Promise<QueryEvalRow[]> {
     const rows: QueryEvalRow[] = [];
     for (const q of RETRIEVAL_QUERIES) {
-      const { strictKeys, deliveredKeys } = await withOwnerTransaction(
+      const { strictKeys, deliveredKeys, backgroundCount } = await withOwnerTransaction(
         pool,
         ownerA,
         async (client) => {
@@ -1085,11 +1088,15 @@ async function runSuiteRAndLatency(pool: Pool) {
             { ownerId: ownerA, runId, botId, binding, query: q.query },
             localOffice,
           );
-          const frozen = await client.query<{ refs: { refs?: { id: string }[] } }>(
+          const frozen = await client.query<{
+            refs: { refs?: { id: string }[]; matchedCount?: number };
+          }>(
             'SELECT refs FROM account_memory_run_context WHERE run_id=$1 AND owner_id=$2',
             [runId, ownerA],
           );
-          const frozenIds = (frozen.rows[0]?.refs?.refs ?? []).map((r) => r.id);
+          const frozenRefs = frozen.rows[0]?.refs?.refs ?? [];
+          const matchedCount = frozen.rows[0]?.refs?.matchedCount ?? frozenRefs.length;
+          const frozenIds = frozenRefs.map((r) => r.id);
           // Clean up synthetic run context row inside the same transaction
           await client.query(
             'DELETE FROM account_memory_run_context WHERE run_id=$1 AND owner_id=$2',
@@ -1098,6 +1105,7 @@ async function runSuiteRAndLatency(pool: Pool) {
           return {
             strictKeys: strict.rows.map((r) => accIdToKey.get(r.id) ?? r.id),
             deliveredKeys: frozenIds.map((id) => accIdToKey.get(id) ?? id),
+            backgroundCount: Math.max(0, frozenIds.length - matchedCount),
           };
         },
       );
@@ -1122,7 +1130,8 @@ async function runSuiteRAndLatency(pool: Pool) {
 
       let failureStage: FailureStage;
       if (!hasExpected) {
-        failureStage = deliveredKeys.length > 0 ? 'FALSE_POSITIVE' : 'CORRECT_NEGATIVE';
+        // Count only relevant-match hits as false positives; separated background context is tracked separately.
+        failureStage = strictKeys.length > 0 ? 'FALSE_POSITIVE' : 'CORRECT_NEGATIVE';
       } else if (strictHitAt8) {
         failureStage = 'HIT';
       } else if (strictRankIdx >= 8) {
@@ -1146,6 +1155,7 @@ async function runSuiteRAndLatency(pool: Pool) {
         mrr,
         returnedCount: deliveredKeys.length,
         strictReturnedCount: strictKeys.length,
+        backgroundCount,
         forbiddenViolation,
         failureStage,
         topReturnedKeys: deliveredKeys.slice(0, 5),
@@ -1314,6 +1324,10 @@ function summarizeByBucket(rows: QueryEvalRow[]): BucketSummary[] {
         negative.filter((r) => r.failureStage === 'FALSE_POSITIVE').length,
         negative.length,
       ),
+      backgroundProvidedRate: pct(
+        negative.filter((r) => r.backgroundCount > 0).length,
+        negative.length,
+      ),
       forbiddenViolations: group.filter((r) => r.forbiddenViolation).length,
       failureCounts,
     };
@@ -1437,9 +1451,9 @@ async function main() {
         return [
           b,
           String(r3.total),
-          `FP ${r3.falsePositiveRate}%`,
-          `FP ${an.falsePositiveRate}%`,
-          `FP ${ah.falsePositiveRate}%`,
+          `FP ${r3.falsePositiveRate}% (bg ${r3.backgroundProvidedRate}%)`,
+          `FP ${an.falsePositiveRate}% (bg ${an.backgroundProvidedRate}%)`,
+          `FP ${ah.falsePositiveRate}% (bg ${ah.backgroundProvidedRate}%)`,
         ];
       }
       const r3Cell = `Strict@5 ${r3.strictRecallAt5}% / Deliv ${r3.deliveredRecallAt5}% / MRR ${r3.mrr}${r3.forbiddenViolations ? ` / 串扰 ${r3.forbiddenViolations}` : ''}`;

@@ -670,16 +670,8 @@ export async function changeSharedMemory(
     await lockOwner(client, ownerId);
     const {
       rows: [item],
-    } = await client.query<{
-      current_revision: number;
-      forgotten: boolean;
-      current_disclosure_scope: AccountMemoryDisclosureScope | null;
-    }>(
-      `SELECT m.current_revision, m.forgotten, r.disclosure_scope AS current_disclosure_scope
-       FROM account_memory_items m
-       LEFT JOIN account_memory_revisions r
-         ON (r.owner_id, r.item_id, r.revision) = (m.owner_id, m.id, m.current_revision)
-       WHERE m.owner_id=$1 AND m.id=$2 FOR UPDATE OF m`,
+    } = await client.query<{ current_revision: number; forgotten: boolean }>(
+      'SELECT current_revision,forgotten FROM account_memory_items WHERE owner_id=$1 AND id=$2 FOR UPDATE',
       [ownerId, ref.id],
     );
     if (!item) throw notFound('memory not found');
@@ -695,8 +687,11 @@ export async function changeSharedMemory(
         [ownerId, ref.id],
       );
       if (fields) {
+        // Fail closed: correcting text without an explicit disclosureScope always resets
+        // the new revision to `private_readonly`, preventing legacy editors from silently
+        // keeping `work_preference` after the user writes newly sensitive content.
         const nextScope: AccountMemoryDisclosureScope =
-          options?.disclosureScope ?? item.current_disclosure_scope ?? 'private_readonly';
+          options?.disclosureScope ?? 'private_readonly';
         await appendRevision(client, ownerId, ref.id, ref.revision + 1, fields, [], nextScope);
       } else {
         await client.query(

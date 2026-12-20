@@ -1,5 +1,7 @@
-import type { AccountMemoryCategory } from '../../apps/api/src/features/memory/account-model.js';
+import type { MemoryFields } from '../../apps/api/src/features/memory/account-store.js';
 import type { MemoryCategory } from '../../apps/api/src/features/memory/types.js';
+
+type AccountMemoryCategory = MemoryFields['category'];
 
 export type Placement = 'old' | 'deep' | 'recent' | 'distractor';
 
