@@ -6,7 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FollowupPageSchema, FollowupViewSchema } from '@along/contracts';
 import type { Subprocess } from 'bun';
-import { createRunDriver } from '../../apps/api/src/agent/execution/driver/driver.js';
+import {
+  createRunDriver,
+  type RunDriver,
+} from '../../apps/api/src/agent/execution/driver/driver.js';
 import { loadHarnessServices } from '../../apps/api/src/bootstrap/harness-services.js';
 import { createUserModelTransport } from '../../apps/api/src/features/model-providers/public.js';
 import { loadTimeContext } from '../../apps/api/src/features/time/public.js';
@@ -41,6 +44,7 @@ const registrationText = `请在${rawTime}复查${path}，只在${condition}时�
 const approvalText = `更新 ${approvalPath} 中的待定状态，并在批准后保存和回读。`;
 let workspace: string | undefined;
 let host: Subprocess | undefined;
+let runDriver: RunDriver | undefined;
 let registrationCalls = 0;
 let approvalCalls = 0;
 const modelErrors: unknown[] = [];
@@ -289,11 +293,12 @@ try {
   // is independent of the wait and cancellation behavior exercised here.
   const harness = loadHarnessServices(hostEnv);
   assert.ok(harness);
+  runDriver = createRunDriver(db.pool);
   const deps = {
     pool: db.pool,
     timeContext: loadTimeContext(hostEnv.TZDB_VERSION),
     harness,
-    runDriver: createRunDriver(db.pool),
+    runDriver,
     modelTransport: createUserModelTransport,
   };
   // The public view has second precision. Wait on the stored deadline using
@@ -361,5 +366,7 @@ try {
   upstream.closeAllConnections();
   upstream.close();
   if (workspace) await rm(workspace, { recursive: true, force: true });
+  // The orphan scanner owns a separate pool and can keep querying after schema teardown.
+  await runDriver?.shutdown();
   await db.close();
 }

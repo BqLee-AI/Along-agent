@@ -7,7 +7,7 @@ import type {
   SkillSelection,
 } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import {
   decodeCursor,
   encodeCursor,
@@ -189,7 +189,7 @@ export async function getPersonalSkill(
 }
 
 async function writeSkill<T>(pool: Pool, actor: Actor, apply: (client: PoolClient) => Promise<T>) {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, actor.ownerId, async (client) => {
     if (!(await lockViewerAccess(client, actor.ownerId, actor.sessionId)))
       throw forbidden('owner authorization revoked');
     return apply(client);

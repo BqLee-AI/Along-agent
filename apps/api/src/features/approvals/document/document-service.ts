@@ -5,7 +5,7 @@ import type {
   DocumentApprovalReceipt,
   WorkspaceOperationError,
 } from '@along/contracts';
-import { withClient } from '../../../db/transaction.js';
+import { withOwnerRead } from '../../../db/transaction.js';
 import { forbidden, notReady, stateConflict, validationError } from '../../../platform/errors.js';
 import { validateWorkspaceGrant } from '../../workspaces/public.js';
 import { readWorkspaceFile } from '../../workspaces/public.js';
@@ -203,7 +203,7 @@ export async function getDocumentApprovalDetail(
   canConfirmRun?: CanConfirmDocumentRun,
 ): Promise<DocumentApprovalDetail> {
   if (!pool) throw notReady();
-  return withClient(pool, (client) =>
+  return withOwnerRead(pool, ownerId, (client) =>
     readDocumentApprovalDetail(client, ownerId, approvalId, readRunDocumentEvidence, canConfirmRun),
   );
 }

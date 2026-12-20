@@ -3,7 +3,7 @@
 // the schedule registry and survives worker process restarts.
 import { isPastFireWindow, scheduleReceiptFor } from './policy.js';
 import type { Pool, PoolClient } from 'pg';
-import { withClient, withTransaction } from '../../../db/transaction.js';
+import { withSystemClient, withSystemTransaction } from '../../../db/transaction.js';
 import { appendTaskEvent } from '../task-event-ledger.js';
 import {
   completeUnscheduledMissed,
@@ -117,11 +117,11 @@ export async function scheduleOne(
 
 export async function runSchedulePhase(pool: Pool): Promise<ScheduleSummary> {
   const summary: ScheduleSummary = { scanned: 0, scheduled: 0, superseded: 0, failedDeadline: 0 };
-  const rows = await withClient(pool, (client) =>
+  const rows = await withSystemClient(pool, (client) =>
     listDueScheduleRows(client, SCHEDULE_BATCH_LIMIT),
   );
   for (const row of rows) {
-    const disposition = await withTransaction(pool, async (txn: PoolClient) => {
+    const disposition = await withSystemTransaction(pool, async (txn: PoolClient) => {
       const locked = await lockPendingTaskCommand(txn, row);
       return locked ? scheduleOne(txn, locked) : null;
     });

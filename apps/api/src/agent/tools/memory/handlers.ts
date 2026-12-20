@@ -1,5 +1,6 @@
 import { httpStatusForError } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
+import { withOwnerRead } from '../../../db/transaction.js';
 import { isDeepStrictEqual } from 'node:util';
 import { ApplicationError } from '../../../platform/errors.js';
 import {
@@ -78,10 +79,12 @@ export function invokeMemoryRecall(
     async (frozen) => {
       const parsed = TOOL_INPUT_SCHEMAS.recall_memories.safeParse(input.args);
       if (!parsed.success) return workspaceDenied();
-      const binding = await pool.query<{ profile: string | null }>(
-        `SELECT frozen_context->>'execution_profile' AS profile FROM agent_runs
+      const binding = await withOwnerRead(pool, frozen.ownerId, (client) =>
+        client.query<{ profile: string | null }>(
+          `SELECT frozen_context->>'execution_profile' AS profile FROM agent_runs
            WHERE id=$1 AND owner_id=$2 AND conversation_id=$3`,
-        [frozen.runId, frozen.ownerId, frozen.conversationId],
+          [frozen.runId, frozen.ownerId, frozen.conversationId],
+        ),
       );
       const compactMemory = binding.rows[0]?.profile === 'compact-memory/1';
       memory = createMemoryService({

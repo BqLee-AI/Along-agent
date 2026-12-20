@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { withOwnerRead, withOwnerTransaction } from '../../../db/transaction.js';
 import type { Pool } from 'pg';
 import { notReady, stateConflict } from '../../../platform/errors.js';
 import {
@@ -30,13 +31,15 @@ export function createTencentDocsConnections(pool: Pool) {
     async status(ownerId: string): Promise<Status> {
       const {
         rows: [row],
-      } = await pool.query<{
-        revision: string;
-        space_id: string | null;
-        space_title: string | null;
-      }>(
-        `SELECT revision, space_id, space_title FROM tencent_docs_connections WHERE owner_id = $1`,
-        [ownerId],
+      } = await withOwnerRead(pool, ownerId, (client) =>
+        client.query<{
+          revision: string;
+          space_id: string | null;
+          space_title: string | null;
+        }>(
+          `SELECT revision, space_id, space_title FROM tencent_docs_connections WHERE owner_id = $1`,
+          [ownerId],
+        ),
       );
       if (!row) return disconnected;
       const { revision, space_id: id, space_title: title } = row;
@@ -65,17 +68,21 @@ export function createTencentDocsConnections(pool: Pool) {
       }
       const { rowCount } =
         expectedRevision === null
-          ? await pool.query(
-              `INSERT INTO tencent_docs_connections
-                 (owner_id, revision, token_ciphertext, space_id, space_title)
-               VALUES ($1, $2, $3, $4, $5) ON CONFLICT (owner_id) DO NOTHING`,
-              [ownerId, revision, ciphertext, space.id, space.title],
+          ? await withOwnerTransaction(pool, ownerId, (client) =>
+              client.query(
+                `INSERT INTO tencent_docs_connections
+                   (owner_id, revision, token_ciphertext, space_id, space_title)
+                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT (owner_id) DO NOTHING`,
+                [ownerId, revision, ciphertext, space.id, space.title],
+              ),
             )
-          : await pool.query(
-              `UPDATE tencent_docs_connections
-               SET revision = $2, token_ciphertext = $3, space_id = $4, space_title = $5
-               WHERE owner_id = $1 AND revision = $6`,
-              [ownerId, revision, ciphertext, space.id, space.title, expectedRevision],
+          : await withOwnerTransaction(pool, ownerId, (client) =>
+              client.query(
+                `UPDATE tencent_docs_connections
+                 SET revision = $2, token_ciphertext = $3, space_id = $4, space_title = $5
+                 WHERE owner_id = $1 AND revision = $6`,
+                [ownerId, revision, ciphertext, space.id, space.title, expectedRevision],
+              ),
             );
       if (!rowCount) throw changed();
       return { connected: true, revision, space };
@@ -83,11 +90,13 @@ export function createTencentDocsConnections(pool: Pool) {
 
     async remove(ownerId: string, expectedRevision: string): Promise<Status> {
       const revision = randomUUID();
-      const { rowCount } = await pool.query(
-        `UPDATE tencent_docs_connections
-         SET revision = $3, token_ciphertext = $4, space_id = NULL, space_title = NULL
-         WHERE owner_id = $1 AND revision = $2 AND space_id IS NOT NULL`,
-        [ownerId, expectedRevision, revision, disconnectedCiphertext],
+      const { rowCount } = await withOwnerTransaction(pool, ownerId, (client) =>
+        client.query(
+          `UPDATE tencent_docs_connections
+           SET revision = $3, token_ciphertext = $4, space_id = NULL, space_title = NULL
+           WHERE owner_id = $1 AND revision = $2 AND space_id IS NOT NULL`,
+          [ownerId, expectedRevision, revision, disconnectedCiphertext],
+        ),
       );
       if (!rowCount) throw changed();
       return { connected: false, revision };
@@ -96,10 +105,12 @@ export function createTencentDocsConnections(pool: Pool) {
     async binding(ownerId: string, revision: string): Promise<{ token: string; spaceId: string }> {
       const {
         rows: [row],
-      } = await pool.query<{ token_ciphertext: string; space_id: string }>(
-        `SELECT token_ciphertext, space_id FROM tencent_docs_connections
-         WHERE owner_id = $1 AND revision = $2 AND space_id IS NOT NULL`,
-        [ownerId, revision],
+      } = await withOwnerRead(pool, ownerId, (client) =>
+        client.query<{ token_ciphertext: string; space_id: string }>(
+          `SELECT token_ciphertext, space_id FROM tencent_docs_connections
+           WHERE owner_id = $1 AND revision = $2 AND space_id IS NOT NULL`,
+          [ownerId, revision],
+        ),
       );
       if (!row) throw changed();
       // Read the target and credential together. A concurrent replacement

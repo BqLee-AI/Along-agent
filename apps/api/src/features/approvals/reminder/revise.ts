@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { assertWritableConversation } from '../../../db/legacy-history.js';
-import { withClient, withTransaction } from '../../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction } from '../../../db/transaction.js';
 import {
   approvalExpired,
   approvalSuperseded,
@@ -114,7 +114,7 @@ export async function reviseApproval(
   const hash = revisionRequestHash(targetId, input);
 
   // Read-only security boundary, including replay. Never expire another owner.
-  const { existing, conversationId } = await withClient(pool, async (client) => {
+  const { existing, conversationId } = await withOwnerRead(pool, ownerId, async (client) => {
     const lookup = await getApproval(client, ownerId, targetId);
     if (!lookup.found) throw notFound('approval not found');
     if (lookup.forbidden) throw forbidden('approval not found');
@@ -129,7 +129,7 @@ export async function reviseApproval(
   }
 
   // This COMMIT is the acceptance point, independent of the replacement txn.
-  await withTransaction(pool, async (client) => {
+  await withOwnerTransaction(pool, ownerId, async (client) => {
     // Reject before reserving a key or checking current time rules. A complete
     // reservation can still replay through the read path above.
     await assertWritableConversation(client, ownerId, conversationId);
@@ -147,100 +147,104 @@ export async function reviseApproval(
   });
 
   try {
-    const result = await withTransaction(pool, async (client): Promise<ReviseResult | null> => {
-      // All revisions use reservation -> target lock order.
-      const request = await readRequest(client, ownerId, input.idempotency_key, true);
-      if (!request) throw new Error('revision reservation missing');
-      matchRequest(request, targetId, hash);
-      if (request.successor_approval_id) return resultOf(request, true);
+    const result = await withOwnerTransaction(
+      pool,
+      ownerId,
+      async (client): Promise<ReviseResult | null> => {
+        // All revisions use reservation -> target lock order.
+        const request = await readRequest(client, ownerId, input.idempotency_key, true);
+        if (!request) throw new Error('revision reservation missing');
+        matchRequest(request, targetId, hash);
+        if (request.successor_approval_id) return resultOf(request, true);
 
-      const row = await getApprovalForUpdate(client, targetId);
-      if (!row) throw notFound('approval not found');
-      if (row.owner_id !== ownerId) throw forbidden('approval not found');
-      await assertWritableConversation(client, ownerId, row.conversation_id);
-      if (row.kind !== 'create_task')
-        throw stateConflict('only create_task approvals can be revised');
-      if (row.state === 'superseded')
-        throw approvalSuperseded(await findSuccessorId(client, row.id));
-      if (row.state === 'consumed') {
-        throw stateConflict('approval already consumed, use cancel', {
-          task_id: row.consumed_task_id,
+        const row = await getApprovalForUpdate(client, targetId);
+        if (!row) throw notFound('approval not found');
+        if (row.owner_id !== ownerId) throw forbidden('approval not found');
+        await assertWritableConversation(client, ownerId, row.conversation_id);
+        if (row.kind !== 'create_task')
+          throw stateConflict('only create_task approvals can be revised');
+        if (row.state === 'superseded')
+          throw approvalSuperseded(await findSuccessorId(client, row.id));
+        if (row.state === 'consumed') {
+          throw stateConflict('approval already consumed, use cancel', {
+            task_id: row.consumed_task_id,
+          });
+        }
+        if (row.state === 'rejected') throw stateConflict('approval already rejected');
+        if (row.state === 'expired') throw approvalExpired();
+        if (await persistExpiredIfDue(client, row.id)) return null;
+
+        const context = requireContext(deps.timeContext);
+        const anchor = utcSecondIso(request.anchor_received_at_utc);
+        const time = normalizeTime(context, {
+          raw_text: input.raw_text,
+          anchorReceivedAtUtc: anchor,
+          receivedAtUtc: anchor,
+          confirmedTimezone: input.confirmed_timezone,
+          foldChoice: input.fold_choice,
+          requireCompleteReminder: true,
         });
-      }
-      if (row.state === 'rejected') throw stateConflict('approval already rejected');
-      if (row.state === 'expired') throw approvalExpired();
-      if (await persistExpiredIfDue(client, row.id)) return null;
+        if (time.kind === 'clarify') {
+          throw validationError(
+            '请完整重述提醒内容、明确日期（含年份）和具体时刻，并确认时区；不支持模糊时间。',
+          );
+        }
+        if (time.kind === 'error') {
+          const numeric = {
+            NONEXISTENT_LOCAL_TIME: 400004,
+            AMBIGUOUS_LOCAL_TIME: 400005,
+            TZDB_UNAVAILABLE: 400006,
+            UNKNOWN_TIMEZONE: 400007,
+          }[time.error.code];
+          throw new ApplicationError(
+            numeric,
+            time.error.code,
+            time.error.message,
+            time.error.details,
+          );
+        }
 
-      const context = requireContext(deps.timeContext);
-      const anchor = utcSecondIso(request.anchor_received_at_utc);
-      const time = normalizeTime(context, {
-        raw_text: input.raw_text,
-        anchorReceivedAtUtc: anchor,
-        receivedAtUtc: anchor,
-        confirmedTimezone: input.confirmed_timezone,
-        foldChoice: input.fold_choice,
-        requireCompleteReminder: true,
-      });
-      if (time.kind === 'clarify') {
-        throw validationError(
-          '请完整重述提醒内容、明确日期（含年份）和具体时刻，并确认时区；不支持模糊时间。',
+        // Fresh DB clock after normalization; never transaction-start now().
+        if (await persistExpiredIfDue(client, row.id)) return null;
+        const { rows } = await client.query<{ future: boolean }>(
+          'SELECT $1::timestamptz > clock_timestamp() AS future',
+          [time.normalized.fire_at_utc],
         );
-      }
-      if (time.kind === 'error') {
-        const numeric = {
-          NONEXISTENT_LOCAL_TIME: 400004,
-          AMBIGUOUS_LOCAL_TIME: 400005,
-          TZDB_UNAVAILABLE: 400006,
-          UNKNOWN_TIMEZONE: 400007,
-        }[time.error.code];
-        throw new ApplicationError(
-          numeric,
-          time.error.code,
-          time.error.message,
-          time.error.details,
-        );
-      }
+        if (!rows[0]?.future) return null;
 
-      // Fresh DB clock after normalization; never transaction-start now().
-      if (await persistExpiredIfDue(client, row.id)) return null;
-      const { rows } = await client.query<{ future: boolean }>(
-        'SELECT $1::timestamptz > clock_timestamp() AS future',
-        [time.normalized.fire_at_utc],
-      );
-      if (!rows[0]?.future) return null;
-
-      const successor = await createTaskApproval(client, {
-        ownerId,
-        conversationId: row.conversation_id,
-        originalText: input.raw_text,
-        wallTime: wallTextOf(time.wall_time),
-        timezoneId: time.timezone_id,
-        fold: time.normalized.fold,
-        foldChoice: input.fold_choice,
-        offsetSeconds: time.normalized.offset_seconds,
-        fireAtUtc: time.normalized.fire_at_utc,
-        tzdbVersion: time.tzdb_version,
-        supersedesApprovalId: row.id,
-      });
-      await client.query("UPDATE approvals SET state = 'superseded' WHERE id = $1", [row.id]);
-      await client.query(
-        `UPDATE approval_revision_requests SET successor_approval_id = $3
+        const successor = await createTaskApproval(client, {
+          ownerId,
+          conversationId: row.conversation_id,
+          originalText: input.raw_text,
+          wallTime: wallTextOf(time.wall_time),
+          timezoneId: time.timezone_id,
+          fold: time.normalized.fold,
+          foldChoice: input.fold_choice,
+          offsetSeconds: time.normalized.offset_seconds,
+          fireAtUtc: time.normalized.fire_at_utc,
+          tzdbVersion: time.tzdb_version,
+          supersedesApprovalId: row.id,
+        });
+        await client.query("UPDATE approvals SET state = 'superseded' WHERE id = $1", [row.id]);
+        await client.query(
+          `UPDATE approval_revision_requests SET successor_approval_id = $3
          WHERE owner_id = $1 AND idempotency_key = $2`,
-        [ownerId, input.idempotency_key, successor.approvalId],
-      );
-      return {
-        approval_id: row.id,
-        successor_approval_id: successor.approvalId,
-        duplicate: false,
-      };
-    });
+          [ownerId, input.idempotency_key, successor.approvalId],
+        );
+        return {
+          approval_id: row.id,
+          successor_approval_id: successor.approvalId,
+          duplicate: false,
+        };
+      },
+    );
     if (!result) throw approvalExpired();
     return result;
   } catch (error) {
     // Only the known successor uniqueness violation gets a state re-read.
     const pg = error as { code?: string; constraint?: string };
     if (pg.code === '23505' && pg.constraint === 'approvals_supersedes_approval_id_uniq') {
-      await withClient(pool, async (client) => {
+      await withOwnerRead(pool, ownerId, async (client) => {
         const lookup = await getApproval(client, ownerId, targetId);
         if (!lookup.found) throw notFound('approval not found');
         if (lookup.forbidden) throw forbidden('approval not found');

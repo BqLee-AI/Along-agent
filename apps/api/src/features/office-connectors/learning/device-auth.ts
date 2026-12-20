@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import QRCode from 'qrcode';
-import { withTransaction } from '../../../db/transaction.js';
+import { withOwnerTransaction } from '../../../db/transaction.js';
 import { forbidden } from '../../../platform/errors.js';
 import { lockViewerAccess } from '../../identity/public.js';
 import { decryptCredential, encryptCredential } from '../../model-providers/public.js';
@@ -57,7 +57,7 @@ export function deviceAuth(
   const { admit, loadAdmission, populateInitialDocumentRoots } = admissionFlow;
   async function claimDevice(viewer: Viewer, attemptId: string) {
     const key = [viewer.ownerId, viewer.sessionId, attemptId];
-    return withTransaction(pool, async (client) => {
+    return withOwnerTransaction(pool, viewer.ownerId, async (client) => {
       if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId))) return null;
       const current = await client.query<{ purpose: Purpose }>(
         `SELECT purpose FROM office_learning_device_attempts
@@ -101,7 +101,7 @@ export function deviceAuth(
   return {
     async startDevice(viewer: Viewer, purpose: Purpose): Promise<DeviceStart> {
       const attemptId = randomUUID();
-      const { started_at } = await withTransaction(pool, async (client) => {
+      const { started_at } = await withOwnerTransaction(pool, viewer.ownerId, async (client) => {
         if (requireOwnerBotApp) {
           if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId)))
             throw forbidden();
@@ -139,7 +139,7 @@ export function deviceAuth(
         deviceKey(config, purpose, attemptId),
         deviceCode,
       );
-      return withTransaction(pool, async (client) => {
+      return withOwnerTransaction(pool, viewer.ownerId, async (client) => {
         if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId))) throw forbidden();
         const grant = await readGrant(client, viewer.ownerId, purpose);
         // Fence on the exact authorization reservation owned by this app; if another app's
@@ -231,7 +231,7 @@ export function deviceAuth(
         // including when live identity or calendar lookup failed.
         status = authorizationFailure(error);
       }
-      const outcome = await withTransaction(pool, async (client) => {
+      const outcome = await withOwnerTransaction(pool, viewer.ownerId, async (client) => {
         if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId)))
           return { status: 'expired' as const };
         if (admission) await lockIdentity(client, viewer.ownerId);

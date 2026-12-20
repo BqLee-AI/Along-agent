@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction, withSystemClient } from '../../db/transaction.js';
 import { ApplicationError } from '../../platform/errors.js';
 import { lockActiveWechatBinding, sendWechat } from '../news-briefings/public.js';
 import { isActiveOwner } from '../identity/public.js';
@@ -35,7 +35,7 @@ async function deliver(pool: Pool, auth: Authorization, item: Pending, send: typ
   try {
     if (item.revision !== revision || ['resolved', 'stopped', 'watching'].includes(item.status))
       throw new ApplicationError(403, 'FORBIDDEN', 'matter no longer eligible');
-    await withTransaction(pool, async (client) => {
+    await withOwnerTransaction(pool, owner, async (client) => {
       const settings = await auth.local(
         client,
         owner,
@@ -49,14 +49,14 @@ async function deliver(pool: Pool, auth: Authorization, item: Pending, send: typ
       await auth.localSources(client, owner, item.result.snapshot);
     });
     await auth.live(owner, item.result.snapshot, () =>
-      withTransaction(pool, async (client) => {
+      withOwnerTransaction(pool, owner, async (client) => {
         if (!(await isActiveOwner(client, owner, { lock: 'share' })))
           throw new ApplicationError(403, 'FORBIDDEN', 'owner authorization revoked');
         await lockOwner(client, owner);
         await gate(client);
       }),
     );
-    permit = await withTransaction(pool, async (client) => {
+    permit = await withOwnerTransaction(pool, owner, async (client) => {
       const settings = await auth.local(
         client,
         owner,
@@ -113,10 +113,12 @@ async function deliver(pool: Pool, auth: Authorization, item: Pending, send: typ
   } catch (error) {
     // An unavailable lookup is not a revoked permission, and did not send anything.
     if (!denied(error)) {
-      await pool.query(
-        `UPDATE proactive_deliveries SET retry_at=clock_timestamp()+interval '90 seconds'
-        WHERE owner_id=$1 AND matter_id=$2 AND revision=$3 AND status='pending'`,
-        [owner, id, revision],
+      await withOwnerTransaction(pool, owner, (client) =>
+        client.query(
+          `UPDATE proactive_deliveries SET retry_at=clock_timestamp()+interval '90 seconds'
+          WHERE owner_id=$1 AND matter_id=$2 AND revision=$3 AND status='pending'`,
+          [owner, id, revision],
+        ),
       );
       return;
     }
@@ -124,15 +126,17 @@ async function deliver(pool: Pool, auth: Authorization, item: Pending, send: typ
   }
   if (permit === 'busy') return;
   if (!permit) {
-    await pool.query(
-      `WITH pending AS (
-         SELECT owner_id,matter_id,revision FROM proactive_deliveries
-         WHERE owner_id=$1 AND matter_id=$2 AND revision=$3 AND status='pending'
-         FOR UPDATE SKIP LOCKED
-       )
-       UPDATE proactive_deliveries d SET status='skipped',recorded_at=clock_timestamp()
-       FROM pending p WHERE (d.owner_id,d.matter_id,d.revision)=(p.owner_id,p.matter_id,p.revision)`,
-      [owner, id, revision],
+    await withOwnerTransaction(pool, owner, (client) =>
+      client.query(
+        `WITH pending AS (
+           SELECT owner_id,matter_id,revision FROM proactive_deliveries
+           WHERE owner_id=$1 AND matter_id=$2 AND revision=$3 AND status='pending'
+           FOR UPDATE SKIP LOCKED
+         )
+         UPDATE proactive_deliveries d SET status='skipped',recorded_at=clock_timestamp()
+         FROM pending p WHERE (d.owner_id,d.matter_id,d.revision)=(p.owner_id,p.matter_id,p.revision)`,
+        [owner, id, revision],
+      ),
     );
     return;
   }
@@ -151,23 +155,29 @@ async function deliver(pool: Pool, auth: Authorization, item: Pending, send: typ
     });
     status = 'unknown';
   }
-  await pool.query(
-    `UPDATE proactive_deliveries SET status=$4,recorded_at=clock_timestamp()
-     WHERE owner_id=$1 AND matter_id=$2 AND revision=$3 AND status='sending'`,
-    [owner, id, revision, status],
+  await withOwnerTransaction(pool, owner, (client) =>
+    client.query(
+      `UPDATE proactive_deliveries SET status=$4,recorded_at=clock_timestamp()
+       WHERE owner_id=$1 AND matter_id=$2 AND revision=$3 AND status='sending'`,
+      [owner, id, revision, status],
+    ),
   );
 }
 
 export async function runDeliveryTick(pool: Pool, auth: Authorization, send = sendWechat) {
   // A crashed sender may have reached the provider; consume the permit without replay.
-  await pool.query(
-    `UPDATE proactive_deliveries SET status='unknown',recorded_at=clock_timestamp()
-     WHERE status='sending' AND permitted_at<clock_timestamp()-interval '5 minutes'`,
+  await withSystemClient(pool, (client) =>
+    client.query(
+      `UPDATE proactive_deliveries SET status='unknown',recorded_at=clock_timestamp()
+       WHERE status='sending' AND permitted_at<clock_timestamp()-interval '5 minutes'`,
+    ),
   );
-  const { rows } = await pool.query<Pending>(
-    `SELECT m.*,d.binding_id,d.revision AS delivery_revision,d.settings_revision,d.eligible_at::text FROM proactive_deliveries d
-     JOIN proactive_matters m ON (m.owner_id,m.id)=(d.owner_id,d.matter_id) WHERE d.status='pending' AND d.retry_at<=clock_timestamp()
-     ORDER BY m.changed_at,d.owner_id,d.matter_id,d.revision LIMIT 4`,
+  const { rows } = await withSystemClient(pool, (client) =>
+    client.query<Pending>(
+      `SELECT m.*,d.binding_id,d.revision AS delivery_revision,d.settings_revision,d.eligible_at::text FROM proactive_deliveries d
+       JOIN proactive_matters m ON (m.owner_id,m.id)=(d.owner_id,d.matter_id) WHERE d.status='pending' AND d.retry_at<=clock_timestamp()
+       ORDER BY m.changed_at,d.owner_id,d.matter_id,d.revision LIMIT 4`,
+    ),
   );
   await Promise.all(rows.map((row) => deliver(pool, auth, row, send)));
 }

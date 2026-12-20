@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
+import { withSystemClient } from '../../../db/transaction.js';
 import { hashSessionToken } from './crypto.js';
 
 const COLUMNS: Record<string, Record<string, true>> = {
@@ -104,7 +105,13 @@ export interface PgAdapterOptions {
   pool: Pool | PoolClient;
   secret?: string;
 }
-export function createPgAdapter({ pool, secret = secretOf() }: PgAdapterOptions) {
+export function createPgAdapter({ pool: db, secret = secretOf() }: PgAdapterOptions) {
+  function query(sql: string, params: unknown[]) {
+    // Better Auth must reuse an enclosing account transaction, including uncommitted sessions.
+    return 'release' in db
+      ? db.query(sql, params)
+      : withSystemClient(db, (client) => client.query(sql, params));
+  }
   function input(model: string, data: Record<string, unknown>) {
     columns(model, Object.keys(data));
     return Object.fromEntries(
@@ -142,7 +149,7 @@ export function createPgAdapter({ pool, secret = secretOf() }: PgAdapterOptions)
     if (!keys.length) return [];
     const { sql, params } = translateWhere(model, where, keys.length + 1, secret);
     return (
-      await pool.query(
+      await query(
         `UPDATE "${model}" SET ${keys.map((k, i) => `"${k}"=$${i + 1}`).join(',')} WHERE ${sql} RETURNING *`,
         [...keys.map((k) => row[k]), ...params],
       )
@@ -151,13 +158,13 @@ export function createPgAdapter({ pool, secret = secretOf() }: PgAdapterOptions)
   async function remove(model: string, where?: WhereClause[]) {
     columns(model);
     const { sql, params } = translateWhere(model, where, 1, secret);
-    const query =
+    const statement =
       model === 'sessions'
         ? `UPDATE sessions SET revoked_at=COALESCE(revoked_at,now()) WHERE ${sql}`
         : model === 'users'
           ? `UPDATE users SET status='deleted_requested',updated_at=now() WHERE ${sql}`
           : `DELETE FROM "${model}" WHERE ${sql}`;
-    return (await pool.query(query, params)).rowCount ?? 0;
+    return (await query(statement, params)).rowCount ?? 0;
   }
   return {
     async create<T extends Record<string, unknown>>({
@@ -169,7 +176,7 @@ export function createPgAdapter({ pool, secret = secretOf() }: PgAdapterOptions)
     }): Promise<T> {
       const row = input(model, data);
       const keys = Object.keys(row);
-      const { rows } = await pool.query(
+      const { rows } = await query(
         `INSERT INTO "${model}" (${keys.map((k) => `"${k}"`).join(',')}) VALUES (${keys.map((_, i) => `$${i + 1}`).join(',')}) RETURNING *`,
         keys.map((k) => row[k]),
       );
@@ -183,7 +190,7 @@ export function createPgAdapter({ pool, secret = secretOf() }: PgAdapterOptions)
       where?: WhereClause[];
     }): Promise<T | null> {
       const { sql, params } = translateWhere(model, where, 1, secret);
-      const { rows } = await pool.query(
+      const { rows } = await query(
         `SELECT * FROM "${model}" WHERE (${sql})${model === 'sessions' ? ' AND revoked_at IS NULL' : ''} LIMIT 1`,
         params,
       );
@@ -207,7 +214,7 @@ export function createPgAdapter({ pool, secret = secretOf() }: PgAdapterOptions)
       const order = sortBy
         ? ` ORDER BY "${sortBy.field}" ${sortBy.direction === 'desc' ? 'DESC' : 'ASC'}`
         : '';
-      const { rows } = await pool.query(
+      const { rows } = await query(
         `SELECT * FROM "${model}" WHERE (${sql})${model === 'sessions' ? ' AND revoked_at IS NULL' : ''}${order} LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
         [...params, limit ?? 100, offset ?? 0],
       );
@@ -249,7 +256,7 @@ export function createPgAdapter({ pool, secret = secretOf() }: PgAdapterOptions)
     async count({ model, where }: { model: string; where?: WhereClause[] }) {
       const { sql, params } = translateWhere(model, where, 1, secret);
       return (
-        (await pool.query(`SELECT count(*)::int AS n FROM "${model}" WHERE ${sql}`, params)).rows[0]
+        (await query(`SELECT count(*)::int AS n FROM "${model}" WHERE ${sql}`, params)).rows[0]
           ?.n ?? 0
       );
     },

@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { notifyAuthRevoked } from '../../../db/signal-hub.js';
+import { setTransactionOwner } from '../../../db/transaction.js';
 
 /** `condition` is a trusted SQL fragment built by identity code, never from input. */
 export async function revokeChallenges(client: PoolClient, condition: string, args: unknown[]) {
@@ -15,6 +16,8 @@ export async function revokeChallenges(client: PoolClient, condition: string, ar
 
 /** Revoke all paired browser extension tokens for this user. */
 export async function revokeUserExtensionTokens(client: PoolClient, userId: string) {
+  // Password resets and admin revocations run without an actor; scope this write to the target.
+  await setTransactionOwner(client, userId);
   await client.query(
     'UPDATE browser_extension_tokens SET revoked_at=COALESCE(revoked_at,clock_timestamp()) WHERE owner_id=$1 AND revoked_at IS NULL',
     [userId],

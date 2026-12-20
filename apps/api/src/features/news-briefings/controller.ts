@@ -1,7 +1,7 @@
 import { Elysia } from 'elysia';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import type { HttpAccess } from '../../http/access.js';
 import { okEnvelope } from '../../http/errors.js';
 import { literalUuidAt } from '../../http/request/path.js';
@@ -48,7 +48,9 @@ export function createNewsController(pool: Pool | null, access: HttpAccess) {
     }))
     .get(`${base}/subscription`, async ({ actor, requestId }) =>
       okEnvelope(
-        await withTransaction(db(), (client) => readSubscription(client, actor.ownerId)),
+        await withOwnerTransaction(db(), actor.ownerId, (client) =>
+          readSubscription(client, actor.ownerId),
+        ),
         requestId,
       ),
     )
@@ -56,7 +58,7 @@ export function createNewsController(pool: Pool | null, access: HttpAccess) {
       `${base}/subscription`,
       async ({ actor, body, requestId }) => {
         const owner = actor.ownerId;
-        const value = await withTransaction(db(), async (client) => {
+        const value = await withOwnerTransaction(db(), owner, async (client) => {
           if (!(await isActiveOwner(client, owner, { lock: 'share' })))
             throw forbidden('owner authorization revoked');
           const { timezone_id } = await readUserPreferences(client, owner);

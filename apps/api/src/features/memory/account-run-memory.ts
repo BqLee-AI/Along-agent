@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import { createOfficeLearning } from '../office-connectors/public.js';
 import type { AccountInferenceBinding } from '../model-providers/public.js';
 import { localOffice, type LocalOffice } from './account-evidence.js';
@@ -92,7 +92,7 @@ async function verifiedRunRows(
   address: RunAddress,
   office = createOfficeLearning(pool),
 ) {
-  const snapshot = await withTransaction(pool, async (client) => {
+  const snapshot = await withOwnerTransaction(pool, address.ownerId, async (client) => {
     const frozen = await readFrozen(client, address);
     if (!frozen) return null;
     const scope = { ownerId: address.ownerId, ...frozen };

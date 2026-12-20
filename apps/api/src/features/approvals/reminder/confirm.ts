@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import { assertWritableConversation } from '../../../db/legacy-history.js';
-import { withTransaction } from '../../../db/transaction.js';
+import { withOwnerTransaction } from '../../../db/transaction.js';
 import {
   approvalExpired,
   approvalSuperseded,
@@ -134,7 +134,7 @@ export async function confirmApproval(
   if (!parsed.success) throw validationError('invalid confirm body');
   const { presentation_hash, seen_content, idempotency_key } = parsed.data;
   const pool = requirePool(deps);
-  const result = await withTransaction(pool, async (client: PoolClient) => {
+  const result = await withOwnerTransaction(pool, ownerId, async (client: PoolClient) => {
     const row = await lockOwnedApproval(client, ownerId, approvalId);
 
     // Terminal states first: repeat confirm returns the original task.
@@ -220,7 +220,7 @@ export async function rejectApproval(
   const parsed = RejectBodySchema.safeParse(body);
   if (!parsed.success) throw validationError('invalid reject body');
   const pool = requirePool(deps);
-  const result = await withTransaction(pool, async (client: PoolClient) => {
+  const result = await withOwnerTransaction(pool, ownerId, async (client: PoolClient) => {
     const row = await lockOwnedApproval(client, ownerId, approvalId);
 
     if (row.state === 'rejected') {

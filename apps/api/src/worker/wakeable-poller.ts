@@ -4,6 +4,7 @@
 // 2. Process-local capacity events (e.g. RunDriver slot release in finally/acquire catch)
 // 3. Local timers for nearest due/expiry/lease timestamps, batch backlog continuation, and fallback
 import type { SignalHub, WakeTopic } from '../db/signal-hub.js';
+import { runWithoutDbOwner } from '../db/rls-context.js';
 
 export const DEFAULT_WAKEABLE_FALLBACK_MS = 15_000;
 export const DEFAULT_WAKEABLE_DISCONNECTED_FALLBACK_MS = 2_500;
@@ -114,7 +115,8 @@ export function startWakeablePoller(options: WakeablePollerOptions): WakeablePol
     let failed = false;
     const task = (async () => {
       try {
-        outcome = await options.run();
+        // A post-commit wake may have scheduled this timer from an HTTP owner scope.
+        outcome = await runWithoutDbOwner(options.run);
       } catch (error) {
         failed = true;
         onError(error);

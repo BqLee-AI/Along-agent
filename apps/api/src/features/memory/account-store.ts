@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import {
   ApplicationError,
   forbidden,
@@ -197,7 +197,7 @@ export async function readMemoryBoundary(
   chat: boolean;
   office: boolean;
 }> {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' })))
       return { binding: null, learningEnabled: false, chat: false, office: false };
     await lockOwner(client, ownerId);
@@ -313,7 +313,7 @@ export async function syncDefaultAccountMemoryGrant(
   ownerId: string,
   options?: { wakeOffice?: boolean },
 ): Promise<void> {
-  await withTransaction(pool, async (client) => {
+  await withOwnerTransaction(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) return;
     await lockOwner(client, ownerId);
     await syncDefaultAccountMemoryGrantInTx(client, ownerId, options);
@@ -339,7 +339,7 @@ export async function saveSettings(
     model: { provider_id: string; model_id: string } | null;
   },
 ) {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
     // Take the same destination lock before the memory lock as inference does. A
     // missing settings row has no row lock yet, so this also serializes first grants.
@@ -524,7 +524,7 @@ export async function createSharedMemory(
   fields: MemoryFields,
   options?: { source?: ManualMemorySource; viewer?: SharedMemoryViewer },
 ) {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, ownerId, async (client) => {
     const viewer = options?.viewer;
     if (viewer && (viewer.authKind === 'extension_token' || viewer.extensionTokenId !== null)) {
       if (
@@ -624,7 +624,7 @@ export async function changeSharedMemory(
   ref: AccountMemoryRef,
   fields: MemoryFields | null,
 ) {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
     await lockOwner(client, ownerId);
     const {

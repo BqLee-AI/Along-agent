@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import { ApplicationError, isUuid } from '../../platform/errors.js';
 import { lockPersonalBot } from '../bots/public.js';
 import {
@@ -210,7 +210,7 @@ export function createStandingAuthority(
     return async () => {
       if (deadline.aborted) unavailable('未能在时限内核对常事资料。');
       if (authorize) await authorize();
-      else await withTransaction(pool, (client) => local(client, ownerId, snapshot));
+      else await withOwnerTransaction(pool, ownerId, (client) => local(client, ownerId, snapshot));
     };
   }
 
@@ -291,7 +291,7 @@ export function createStandingAuthority(
       return checked(async () => {
         const check = guard(ownerId, snapshot, authorize);
         await check();
-        const memories = await withTransaction(pool, async (client) => {
+        const memories = await withOwnerTransaction(pool, ownerId, async (client) => {
           await local(client, ownerId, snapshot);
           return readStandingMemory(client, ownerId, snapshot.memory);
         });
@@ -339,7 +339,7 @@ export function createStandingAuthority(
           });
         }
         await check();
-        await withTransaction(pool, (client) => local(client, ownerId, snapshot));
+        await withOwnerTransaction(pool, ownerId, (client) => local(client, ownerId, snapshot));
         return { material, proof };
       });
     },

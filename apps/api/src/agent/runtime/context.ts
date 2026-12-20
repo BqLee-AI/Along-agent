@@ -1,4 +1,6 @@
 import type { PoolClient } from 'pg';
+import { withOwnerRead } from '../../db/transaction.js';
+import { runWithDbOwner } from '../../db/rls-context.js';
 import { z } from 'zod';
 import {
   HARNESS_CONTEXT_PROTOCOL_VERSION,
@@ -58,19 +60,23 @@ export async function withLatest<T>(
 ): Promise<T> {
   const pool = requirePool(deps);
   for (;;) {
-    const attemptId = await latestAttemptId(pool, ownerId, runId);
+    const attemptId = await withOwnerRead(pool, ownerId, (client) =>
+      latestAttemptId(client, ownerId, runId),
+    );
     try {
-      return await withRunTransaction(pool, ownership, async (client) => {
-        if (ownership) await ownership.assert(client, runId);
-        const locked = await lockRun(
-          client,
-          { ownerId, conversationId, runId, attemptId },
-          false,
-          authorize,
-          'read-or-replay',
-        );
-        return action(client, locked);
-      });
+      return await runWithDbOwner(ownerId, () =>
+        withRunTransaction(pool, ownership, async (client) => {
+          if (ownership) await ownership.assert(client, runId);
+          const locked = await lockRun(
+            client,
+            { ownerId, conversationId, runId, attemptId },
+            false,
+            authorize,
+            'read-or-replay',
+          );
+          return action(client, locked);
+        }),
+      );
     } catch (error) {
       if (typeof error === 'object' && error !== null && 'code' in error && error.code === '23505')
         throw stateConflict('action idempotency key conflict');

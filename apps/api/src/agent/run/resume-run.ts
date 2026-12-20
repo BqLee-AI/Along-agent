@@ -1,5 +1,7 @@
 import { listRunEvents, requirePool, type LockedRun } from '../../features/conversations/public.js';
 import type { PoolClient } from 'pg';
+import { withOwnerRead } from '../../db/transaction.js';
+import { runWithDbOwner } from '../../db/rls-context.js';
 import { assertWritableHistory } from '../../db/legacy-history.js';
 import { executeRuntimeCompact } from '../compact/runtime-compact.js';
 import { unavailable, withLatest } from '../runtime/context.js';
@@ -20,24 +22,26 @@ export async function resumeRun(
   const pause = point.kind === 'pause';
   const receipt = pause ? 'harness_pause_resumes' : 'harness_resumes';
   const column = pause ? 'pause_id' : 'checkpoint_id';
-  const { rows } = await requirePool(deps).query<{
-    lifecycle: string | null;
-    prior: boolean;
-    read_only: boolean;
-  }>(
-    `SELECT r.frozen_context->>'execution_lifecycle' AS lifecycle,
+  const { rows } = await withOwnerRead(requirePool(deps), ownerId, (client) =>
+    client.query<{
+      lifecycle: string | null;
+      prior: boolean;
+      read_only: boolean;
+    }>(
+      `SELECT r.frozen_context->>'execution_lifecycle' AS lifecycle,
        EXISTS(SELECT 1 FROM ${receipt} WHERE owner_id=$1 AND idempotency_key=$4) AS prior,
        h.bot_id IS NOT NULL AS read_only
      FROM agent_runs r
      JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
      LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
      WHERE r.owner_id=$1 AND r.conversation_id=$2 AND r.id=$3`,
-    [ownerId, conversationId, runId, key],
+      [ownerId, conversationId, runId, key],
+    ),
   );
   let ownership: RunOwnership | undefined;
   if (rows[0]?.lifecycle === 'server-owned' && !rows[0].prior && !rows[0].read_only) {
     if (!deps.runDriver) throw unavailable();
-    ownership = await deps.runDriver.acquire(runId, true);
+    ownership = await runWithDbOwner(ownerId, () => deps.runDriver!.acquire(runId, true));
   }
   try {
     const result = await withLatest(

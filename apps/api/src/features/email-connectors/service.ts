@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import {
   ApplicationError,
   forbidden,
@@ -323,20 +323,20 @@ export function createEmailConnectorService(
     revision: string,
     errorCode: string,
   ) {
-    await pool
-      .query(
+    await withOwnerTransaction(pool, ownerId, (client) =>
+      client.query(
         `UPDATE email_connections
-         SET last_error_code = $4,
-             updated_at = clock_timestamp()
-         WHERE owner_id = $1 AND id = $2 AND revision = $3 AND status = 'connected'`,
+           SET last_error_code = $4,
+               updated_at = clock_timestamp()
+           WHERE owner_id = $1 AND id = $2 AND revision = $3 AND status = 'connected'`,
         [ownerId, connectionId, revision, errorCode],
-      )
-      .catch(() => undefined);
+      ),
+    ).catch(() => undefined);
   }
 
   return {
     async list(actor) {
-      return withTransaction(pool, async (client) => {
+      return withOwnerTransaction(pool, actor.ownerId, async (client) => {
         await requireSignedViewer(client, actor);
         const { rows } = await client.query<ConnectionRow>(
           `SELECT * FROM email_connections
@@ -360,7 +360,9 @@ export function createEmailConnectorService(
       let target: EmailConnectionTarget;
       let savedRef: { connectionId: string; revision: string } | null = null;
       if (input.mode === 'credentials') {
-        await withTransaction(pool, (client) => requireSignedViewer(client, actor));
+        await withOwnerTransaction(pool, actor.ownerId, (client) =>
+          requireSignedViewer(client, actor),
+        );
         target = {
           providerKind: 'imap',
           emailAddress: normalizeEmailAddress(input.emailAddress),
@@ -370,7 +372,7 @@ export function createEmailConnectorService(
           password: input.password,
         };
       } else {
-        const row = await withTransaction(pool, async (client) => {
+        const row = await withOwnerTransaction(pool, actor.ownerId, async (client) => {
           await requireSignedViewer(client, actor);
           const current = await loadOwnedConnection(client, actor.ownerId, input.connectionId);
           if (current.revision !== input.revision) {
@@ -410,7 +412,7 @@ export function createEmailConnectorService(
       }
 
       const verifyStillAuthorized = async (updateVerified: boolean) => {
-        await withTransaction(pool, async (client) => {
+        await withOwnerTransaction(pool, actor.ownerId, async (client) => {
           await requireSignedViewer(client, actor, false, true);
           if (!savedRef) return;
           // Lock the connection row with FOR UPDATE during final confirmation so a concurrent
@@ -477,7 +479,9 @@ export function createEmailConnectorService(
       const folders = normalizeFolders(input.folders);
       const key = getKeyOrNotReady();
 
-      await withTransaction(pool, (client) => requireSignedViewer(client, actor));
+      await withOwnerTransaction(pool, actor.ownerId, (client) =>
+        requireSignedViewer(client, actor),
+      );
       const target: EmailConnectionTarget = {
         providerKind: 'imap',
         emailAddress,
@@ -488,7 +492,9 @@ export function createEmailConnectorService(
       };
 
       const checkSession = () =>
-        withTransaction(pool, (client) => requireSignedViewer(client, actor, false, true));
+        withOwnerTransaction(pool, actor.ownerId, (client) =>
+          requireSignedViewer(client, actor, false, true),
+        );
 
       // Probe & explicitly EXAMINE every confirmed folder before persisting.
       let discovered: EmailFolderInfo[];
@@ -521,7 +527,7 @@ export function createEmailConnectorService(
         mapEmailProviderError(error);
       }
 
-      return withTransaction(pool, async (client) => {
+      return withOwnerTransaction(pool, actor.ownerId, async (client) => {
         await requireSignedViewer(client, actor, true, true);
         const id = randomUUID();
         const revision = randomUUID();
@@ -577,7 +583,7 @@ export function createEmailConnectorService(
     async update(actor, id, input) {
       // Defer key access until a branch actually decrypts/re-encrypts credentials,
       // so pure folder narrowing or window tightening works even if the keyring is unavailable.
-      const snapshot = await withTransaction(pool, async (client) => {
+      const snapshot = await withOwnerTransaction(pool, actor.ownerId, async (client) => {
         await requireSignedViewer(client, actor);
         const current = await loadOwnedConnection(client, actor.ownerId, id);
         if (current.revision !== input.revision) {
@@ -667,7 +673,7 @@ export function createEmailConnectorService(
           password,
         };
         const verifyBeforeStep = () =>
-          withTransaction(pool, async (client) => {
+          withOwnerTransaction(pool, actor.ownerId, async (client) => {
             await requireSignedViewer(client, actor, false, true);
             const live = await loadOwnedConnection(client, actor.ownerId, id);
             if (live.revision !== input.revision) {
@@ -712,7 +718,7 @@ export function createEmailConnectorService(
         }
       }
 
-      return withTransaction(pool, async (client) => {
+      return withOwnerTransaction(pool, actor.ownerId, async (client) => {
         await requireSignedViewer(client, actor, true, true);
         const locked = await loadOwnedConnection(client, actor.ownerId, id, true);
         if (locked.revision !== input.revision) {
@@ -826,7 +832,7 @@ export function createEmailConnectorService(
     },
 
     async disconnect(actor, id, revision) {
-      return withTransaction(pool, async (client) => {
+      return withOwnerTransaction(pool, actor.ownerId, async (client) => {
         await requireSignedViewer(client, actor, true);
         const locked = await loadOwnedConnection(client, actor.ownerId, id, true);
         if (locked.revision !== revision) {

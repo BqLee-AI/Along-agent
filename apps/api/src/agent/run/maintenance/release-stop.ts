@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { withSystemClient } from '../../../db/transaction.js';
+import { runWithDbOwner } from '../../../db/rls-context.js';
 import { z } from 'zod';
 import { stateConflict } from '../../../platform/errors.js';
 import { cancelConversationRun } from '../run-actions.js';
@@ -25,21 +27,25 @@ export async function stopReleaseWaiting(deps: ConversationDeps, input: unknown)
   const pool = deps.pool;
   if (!pool) throw stateConflict('database unavailable');
   const row = (
-    await pool.query<{ owner_id: string; conversation_id: string; status: string }>(
-      'SELECT owner_id,conversation_id,status FROM agent_runs WHERE id=$1',
-      [selection.runId],
+    await withSystemClient(pool, (client) =>
+      client.query<{ owner_id: string; conversation_id: string; status: string }>(
+        'SELECT owner_id,conversation_id,status FROM agent_runs WHERE id=$1',
+        [selection.runId],
+      ),
     )
   ).rows[0];
   if (!row || row.status !== 'suspended_approval')
     throw stateConflict('selected Run is not waiting');
-  const result = await cancelConversationRun(
-    deps,
-    row.owner_id,
-    row.conversation_id,
-    selection.runId,
-    randomUUID(),
-    { idempotency_key: selection.idempotencyKey, reason: 'user_cancelled' },
-    selection.waiting,
+  const result = await runWithDbOwner(row.owner_id, () =>
+    cancelConversationRun(
+      deps,
+      row.owner_id,
+      row.conversation_id,
+      selection.runId,
+      randomUUID(),
+      { idempotency_key: selection.idempotencyKey, reason: 'user_cancelled' },
+      selection.waiting,
+    ),
   );
   if (result.status !== 'cancelled') throw stateConflict('selected Run was not stopped');
   return {

@@ -1,5 +1,5 @@
 import type { Pool } from 'pg';
-import { withClient } from '../db/transaction.js';
+import { withSystemTransaction } from '../db/transaction.js';
 import { inspectReleaseWaiting } from '../agent/run/public.js';
 import { loadHarnessServices } from './harness-services.js';
 import { readReleaseWaitingRun } from '../features/conversations/public.js';
@@ -22,14 +22,14 @@ export async function inspectInstallationWaiting(pool: Pool) {
 
 /** Preserve the former joined query's single snapshot across public readers. */
 export async function readReleaseWaitingDetail(pool: Pool, runId: string) {
-  return withClient(pool, async (client) => {
-    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    try {
+  return withSystemTransaction(
+    pool,
+    async (client) => {
       const run = await readReleaseWaitingRun(client, runId);
       if (!run) throw new Error('WAITING_NOT_FOUND');
       const owner = await readOwnerDisplayName(client, run.ownerId);
       const approval = await readReleaseApprovalDetail(client, run.ownerId, run.approvalId);
-      const detail = {
+      return {
         runId,
         conversationId: run.conversationId,
         owner,
@@ -39,11 +39,7 @@ export async function readReleaseWaitingDetail(pool: Pool, runId: string) {
         approvalId: run.approvalId,
         ...approval,
       };
-      await client.query('COMMIT');
-      return detail;
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    }
-  });
+    },
+    'repeatable read read only',
+  );
 }

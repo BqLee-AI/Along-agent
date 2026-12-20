@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
+import { withSystemClient } from '../../../db/transaction.js';
 import { notReady } from '../../../platform/errors.js';
 import { activeOwnerIds } from '../../identity/public.js';
 import { readOwnerFeishuBotConfig } from '../feishu/connections/bot.js';
@@ -204,28 +205,30 @@ export function createOfficeLearning(
       const excluded: string[] = [];
       let processed = 0;
       while (processed < limit) {
-        const { rows } = await pool.query<{ owner_id: string }>(
-          `SELECT c.owner_id
-           FROM feishu_bot_connections c
-           JOIN office_learning_roots r ON r.owner_id=c.owner_id
-           JOIN office_learning_grants g ON g.owner_id=r.owner_id AND g.purpose=r.purpose
-           WHERE c.app_id IS NOT NULL AND c.secret_ciphertext IS NOT NULL
-             AND c.owner_id IN (${activeOwnerIds})
-             AND NOT (c.owner_id = ANY($2::uuid[]))
-             AND NOT EXISTS (
-               SELECT 1 FROM account_background_pauses p
-               WHERE p.owner_id=c.owner_id
-                 AND p.resumed_at IS NULL
-                 AND (p.paused_until IS NULL OR p.paused_until > clock_timestamp())
-             )
-             AND g.status='connected' AND g.app_id=c.app_id
-             AND r.due_at<=clock_timestamp()
-             AND g.refresh_expires_at>clock_timestamp()
-             AND (r.lease_until IS NULL OR r.lease_until<=clock_timestamp())
-           GROUP BY c.owner_id
-           ORDER BY min(r.due_at) ASC, c.owner_id ASC
-           LIMIT $1`,
-          [batchSize, excluded],
+        const { rows } = await withSystemClient(pool, (client) =>
+          client.query<{ owner_id: string }>(
+            `SELECT c.owner_id
+             FROM feishu_bot_connections c
+             JOIN office_learning_roots r ON r.owner_id=c.owner_id
+             JOIN office_learning_grants g ON g.owner_id=r.owner_id AND g.purpose=r.purpose
+             WHERE c.app_id IS NOT NULL AND c.secret_ciphertext IS NOT NULL
+               AND c.owner_id IN (${activeOwnerIds})
+               AND NOT (c.owner_id = ANY($2::uuid[]))
+               AND NOT EXISTS (
+                 SELECT 1 FROM account_background_pauses p
+                 WHERE p.owner_id=c.owner_id
+                   AND p.resumed_at IS NULL
+                   AND (p.paused_until IS NULL OR p.paused_until > clock_timestamp())
+               )
+               AND g.status='connected' AND g.app_id=c.app_id
+               AND r.due_at<=clock_timestamp()
+               AND g.refresh_expires_at>clock_timestamp()
+               AND (r.lease_until IS NULL OR r.lease_until<=clock_timestamp())
+             GROUP BY c.owner_id
+             ORDER BY min(r.due_at) ASC, c.owner_id ASC
+             LIMIT $1`,
+            [batchSize, excluded],
+          ),
         );
         if (!rows.length) break;
         for (const { owner_id } of rows) {

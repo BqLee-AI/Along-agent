@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Pool, PoolClient } from 'pg';
-import { withClient, withTransaction } from '../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
+import { runWithDbOwner } from '../../db/rls-context.js';
 import {
   ApplicationError,
   forbidden,
@@ -66,7 +67,7 @@ function unavailable(error: unknown) {
 }
 
 export async function readBotOpening(pool: Pool, ownerId: string, botId: string) {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
     const { rows } = await client.query<{
       conversation_id: string | null;
@@ -108,7 +109,7 @@ async function compose(
     topic.related(`${entry.title} ${entry.summary}`);
   const localEntry = localMemory.entries.find(relevant);
   // The owner's inference approval cannot replace the Bot's own (possibly default) model.
-  const binding = await withTransaction(pool, async (client) => {
+  const binding = await withOwnerTransaction(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
     await lockOwner(client, ownerId);
     await assertJobBot(client, job);
@@ -195,7 +196,7 @@ async function publish(
 ) {
   const { ownerId, botId } = job;
   const scope = { ownerId, botId, refs: opening.refs, binding: opening.binding };
-  await withTransaction(pool, async (client) => {
+  await withOwnerTransaction(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
     if (opening.binding) await lockOwner(client, ownerId);
     await assertSharedMemory(client, scope, office);
@@ -303,7 +304,9 @@ export async function processBotOpenings(
   factory?: ModelTransportFactory,
 ): Promise<{ hasMore: boolean; nextDelayMs: number | null }> {
   const jobs = await claimBotOpenings(pool, randomUUID(), 4);
-  const results = await Promise.allSettled(jobs.map((job) => deliver(pool, job, office, factory)));
+  const results = await Promise.allSettled(
+    jobs.map((job) => runWithDbOwner(job.ownerId, () => deliver(pool, job, office, factory))),
+  );
   const failure = results.find((result) => result.status === 'rejected');
   if (failure) throw failure.reason;
   const hasMore = jobs.length >= 4;
@@ -331,7 +334,7 @@ export async function ensureBotOpening(
   const deadline = Date.now() + 33_000;
   for (;;) {
     signal?.throwIfAborted();
-    const pending = await withClient(pool, async (client) => {
+    const pending = await withOwnerRead(pool, ownerId, async (client) => {
       if (!(await isActiveOwner(client, ownerId))) throw forbidden('owner authorization revoked');
       return client.query(
         `SELECT 1 FROM bot_openings WHERE conversation_id=$1 AND owner_id=$2 AND message_id IS NULL`,
@@ -342,8 +345,8 @@ export async function ensureBotOpening(
     if (Date.now() >= deadline) throw notReady('Bot opening is still being prepared');
     const [job] = await claimBotOpenings(pool, randomUUID(), 1, { ownerId, conversationId });
     if (job) {
-      office ??= createOfficeLearning(pool);
-      await deliver(pool, job, office, factory, signal);
+      const learning = (office ??= createOfficeLearning(pool));
+      await runWithDbOwner(ownerId, () => deliver(pool, job, learning, factory, signal));
     } else await delay(200, undefined, { signal });
   }
 }

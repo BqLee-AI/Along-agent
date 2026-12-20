@@ -1,5 +1,5 @@
 import type { Pool } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import { forbidden, notFound, stateConflict } from '../../platform/errors.js';
 import { isActiveOwner } from '../identity/public.js';
 import { createOfficeLearning } from '../office-connectors/public.js';
@@ -18,7 +18,7 @@ export async function readAccountMemoryDetail(
   id: string,
   office = createOfficeLearning(pool),
 ) {
-  const snapshot = await withTransaction(pool, async (client) => {
+  const snapshot = await withOwnerTransaction(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
     const { rows } = await client.query<MemoryRow>(
       `SELECT ${revisionProjection} FROM account_memory_items m JOIN account_memory_revisions r
@@ -42,7 +42,7 @@ export async function readAccountMemoryDetail(
       verify(row.evidence.filter((source) => snapshot.eligible.has(source))),
     ),
   );
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
     const current = snapshot.rows[0]!;
     if (!(await currentRows(client, ownerId, [current]))[0])
@@ -106,7 +106,7 @@ export async function listAccountMemory(
   office = createOfficeLearning(pool),
 ) {
   const limit = 12;
-  const { rows, page, eligible } = await withTransaction(pool, async (client) => {
+  const { rows, page, eligible } = await withOwnerTransaction(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
     const { rows } = await client.query<MemoryRow>(
       `SELECT ${revisionProjection} ${currentRevision}
@@ -131,7 +131,7 @@ export async function listAccountMemory(
   for (const row of page) {
     checks.push(await verify(row.evidence.filter((source) => eligible.has(source))));
   }
-  const items = await withTransaction(pool, async (client) => {
+  const items = await withOwnerTransaction(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
     const current = await currentRows(client, ownerId, page);
     const eligible = await eligibleLocalEvidence(

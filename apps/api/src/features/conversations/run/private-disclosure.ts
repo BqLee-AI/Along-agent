@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
+import { withOwnerRead } from '../../../db/transaction.js';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { assertAccountMemoryForRun, verifyAccountMemoryForRun } from '../../memory/public.js';
 import { ApplicationError } from '../../../platform/errors.js';
@@ -51,13 +52,15 @@ export async function hasPendingAccountMemoryDisclosures(
 ): Promise<boolean> {
   if (seqs.length === 0) return false;
   return !!(
-    await pool.query(
-      `SELECT 1 FROM feishu_pending_disclosures p
+    await withOwnerRead(pool, ownerId, (client) =>
+      client.query(
+        `SELECT 1 FROM feishu_pending_disclosures p
        JOIN agent_runs r ON r.id=p.run_id
        WHERE p.run_id=$1 AND p.event_seq = ANY($2::bigint[]) AND r.owner_id=$3
          AND p.source_kind='account_memory'
        LIMIT 1`,
-      [runId, seqs, ownerId],
+        [runId, seqs, ownerId],
+      ),
     )
   ).rowCount;
 }

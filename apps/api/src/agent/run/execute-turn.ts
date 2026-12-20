@@ -4,7 +4,8 @@ import type { ViewerAuthKind } from '../../features/identity/public.js';
 import { requirePool, lockRun, writeAuthorizedEvent } from '../../features/conversations/public.js';
 import { executeAttempt } from '../runtime/execute.js';
 import { cancelConversationRun } from './run-actions.js';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
+import { runWithDbOwner } from '../../db/rls-context.js';
 import { stateConflict } from '../../platform/errors.js';
 
 export async function executeRun(
@@ -31,24 +32,27 @@ export async function executeRun(
     );
   };
   if (write.ready) authorizedWrite.ready = write.ready;
-  const execution = await withTransaction(
+  const execution = await withOwnerTransaction(
     pool,
+    context.ownerId,
     async (client) => (await lockRun(client, context, true, false)).run.execution,
   );
   if (execution !== 'harness') throw stateConflict('retired business execution cannot run');
-  await executeAttempt(deps, context, authorizedWrite, {
-    signal,
-    viewerSessionId,
-    viewerExtensionTokenId,
-    viewerAuthKind,
-    onDisconnect: () =>
-      cancelConversationRun(
-        deps,
-        context.ownerId,
-        context.conversationId,
-        context.runId,
-        context.requestId,
-        { idempotency_key: randomUUID(), reason: 'client_disconnected' },
-      ),
-  });
+  await runWithDbOwner(context.ownerId, () =>
+    executeAttempt(deps, context, authorizedWrite, {
+      signal,
+      viewerSessionId,
+      viewerExtensionTokenId,
+      viewerAuthKind,
+      onDisconnect: () =>
+        cancelConversationRun(
+          deps,
+          context.ownerId,
+          context.conversationId,
+          context.runId,
+          context.requestId,
+          { idempotency_key: randomUUID(), reason: 'client_disconnected' },
+        ),
+    }),
+  );
 }

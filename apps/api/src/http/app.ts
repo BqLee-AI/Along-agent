@@ -1,4 +1,5 @@
 import { Elysia } from 'elysia';
+import { runWithDbOwner } from '../db/rls-context.js';
 import { createAccess, type HttpAccess } from './access.js';
 import { createErrorHandler, failEnvelope, jsonResponse } from './errors.js';
 import {
@@ -94,6 +95,8 @@ export function createApp(deps: AppDeps) {
   ];
   return (
     new Elysia({ name: 'along-api', strictPath: true, normalize: false })
+      // wrap covers the compiled router, including lazy auth in GET handlers and parse hooks.
+      .wrap((dispatch) => (request: Request) => runWithDbOwner(undefined, () => dispatch(request)))
       // Root-only onRequest runs before matching and parsing; it is never exported as a feature plugin.
       .onRequest(async ({ request, set }) => {
         set.headers['x-request-id'] = access.requestId(request);

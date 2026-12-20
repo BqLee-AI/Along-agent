@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { normalize, utcToLocal } from '@along/time-core';
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import { forbidden, notReady, stateConflict } from '../../platform/errors.js';
 import { lockPersonalBot } from '../bots/public.js';
 import { isActiveOwner, readUserPreferences, lockViewerAccess } from '../identity/public.js';
@@ -178,7 +178,7 @@ export async function syncDefaultProactiveService(
   readBinding: ReadBinding = readAccountMemoryBinding,
   options?: { enableDocument?: boolean; enableCalendar?: boolean },
 ): Promise<void> {
-  await withTransaction(pool, async (client) => {
+  await withOwnerTransaction(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) return;
     await lockOwner(client, ownerId);
     await syncDefaultProactiveServiceInTx(client, ownerId, readBinding, options);
@@ -191,7 +191,7 @@ export async function settingsView(
   readBinding: ReadBinding,
   update?: SettingsUpdate,
 ): Promise<SettingsView> {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, actor.ownerId, async (client) => {
     await requireViewer(client, actor);
     await lockOwner(client, actor.ownerId);
     const current = await readBinding(client, actor.ownerId);

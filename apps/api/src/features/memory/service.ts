@@ -1,7 +1,7 @@
 import { httpStatusForError } from '@along/contracts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import {
   ApplicationError,
   forbidden,
@@ -73,7 +73,7 @@ interface AccountMemoryManagement {
 function createAccountMemoryManagement(pool: Pool): AccountMemoryManagement {
   return {
     settings: (ownerId: string) =>
-      withTransaction(pool, async (client) => {
+      withOwnerTransaction(pool, ownerId, async (client) => {
         if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
         const current = await readSettings(client, ownerId);
         if (current) return settingsView(current);
@@ -331,7 +331,7 @@ export function createMemoryService({
     const hash = createHash('sha256')
       .update(JSON.stringify(['manual', input.category, input.content]))
       .digest('hex');
-    return withTransaction(pool, async (client) => {
+    return withOwnerTransaction(pool, ownerId, async (client) => {
       const existing = await replay(client, ownerId, input.idempotencyKey, hash);
       if (existing) return existing;
       return insertMemory(client, ownerId, manualRevision(input), {
@@ -357,7 +357,7 @@ export function createMemoryService({
   async function get(ownerId: string, memoryId: string): Promise<MemoryRecord | null> {
     validateOwner(ownerId);
     if (!isUuid(memoryId)) throw validationError('invalid memory id');
-    return withTransaction(pool, async (client) => {
+    return withOwnerTransaction(pool, ownerId, async (client) => {
       const row = await load(client, ownerId, memoryId);
       if (!row) return null;
       try {
@@ -383,7 +383,7 @@ export function createMemoryService({
     ) {
       throw validationError('invalid memory pagination');
     }
-    return withTransaction(pool, async (client) => {
+    return withOwnerTransaction(pool, ownerId, async (client) => {
       const items: MemoryRecord[] = [];
       let after = input.cursor ?? null;
       for (;;) {
@@ -427,7 +427,7 @@ export function createMemoryService({
       throw validationError('invalid memory query');
     const identifier = input.query.match(/[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)+/)?.[0] ?? null;
     const pattern = identifier ? `(^|[^A-Za-z0-9_-])${identifier}([^A-Za-z0-9_-]|$)` : null;
-    const literal = await withTransaction(pool, async (client) => {
+    const literal = await withOwnerTransaction(pool, ownerId, async (client) => {
       const items: MemoryRecord[] = [];
       // Exact identifiers take precedence even when embedded in a longer natural-language query.
       for (const phase of pattern ? [0, 1] : [1]) {
@@ -490,7 +490,7 @@ export function createMemoryService({
     }
     signal?.throwIfAborted();
     if (allowUnfiltered && items.length === 0 && completeness === 'degraded') {
-      const recent = await withTransaction(pool, async (client) => {
+      const recent = await withOwnerTransaction(pool, ownerId, async (client) => {
         const result: MemoryRecord[] = [];
         let offset = 0;
         while (result.length < Math.min(limit, 5)) {
@@ -517,7 +517,9 @@ export function createMemoryService({
       });
       items.push(...recent.map((item) => ({ ...item, match: 'unfiltered' as const })));
     }
-    await withTransaction(pool, (client) => validateRecallInTransaction(client, ownerId, items));
+    await withOwnerTransaction(pool, ownerId, (client) =>
+      validateRecallInTransaction(client, ownerId, items),
+    );
     return { items, completeness, candidateOnly: true };
   }
   /** Caller holds its delivery/accept transaction until commit; no network I/O. */
@@ -547,7 +549,7 @@ export function createMemoryService({
     validateInput(input);
     validateRevision(input.expectedRevision);
     if (!isUuid(memoryId)) throw validationError('invalid memory id');
-    return withTransaction(pool, async (client) => {
+    return withOwnerTransaction(pool, ownerId, async (client) => {
       const old = await load(client, ownerId, memoryId);
       if (!old) throw notFound('memory not found');
       if (old.source_kind === 'manual')
@@ -578,7 +580,7 @@ export function createMemoryService({
     validateManualInput(input);
     validateRevision(input.expectedRevision);
     if (!isUuid(memoryId)) throw validationError('invalid memory id');
-    return withTransaction(pool, async (client) => {
+    return withOwnerTransaction(pool, ownerId, async (client) => {
       const old = await load(client, ownerId, memoryId);
       if (!old) throw notFound('memory not found');
       if (old.source_kind !== 'manual') {
@@ -611,7 +613,7 @@ export function createMemoryService({
     validateOwner(ownerId);
     validateRevision(expectedRevision);
     if (!isUuid(memoryId)) throw validationError('invalid memory id');
-    await withTransaction(pool, async (client) => {
+    await withOwnerTransaction(pool, ownerId, async (client) => {
       const row = await load(client, ownerId, memoryId);
       if (!row) throw notFound('memory not found');
       if (row.revision !== expectedRevision) throw stateConflict('memory revision changed');
@@ -624,9 +626,13 @@ export function createMemoryService({
   return {
     account: createAccountMemoryManagement(pool),
     remember: (ownerId: string, input: RememberInput) =>
-      withTransaction(pool, (client) => rememberInTransaction(client, ownerId, input)),
+      withOwnerTransaction(pool, ownerId, (client) =>
+        rememberInTransaction(client, ownerId, input),
+      ),
     rememberCompact: (ownerId: string, input: CompactInput) =>
-      withTransaction(pool, (client) => rememberCompactInTransaction(client, ownerId, input)),
+      withOwnerTransaction(pool, ownerId, (client) =>
+        rememberCompactInTransaction(client, ownerId, input),
+      ),
     createManual,
     rememberInTransaction,
     rememberCompactInTransaction,

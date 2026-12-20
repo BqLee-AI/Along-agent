@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction, withSystemClient } from '../../../db/transaction.js';
 import { activeOwnerIds, lockViewerAccess } from '../../identity/public.js';
 import { lockOwner } from '../../model-providers/public.js';
 import {
@@ -66,15 +66,17 @@ async function claim(pool: Pool, appId: string, excluded: Set<string>) {
   for (;;) {
     const {
       rows: [next],
-    } = await pool.query<{ owner_id: string }>(
-      `SELECT r.owner_id FROM office_learning_roots r JOIN office_learning_grants g USING (owner_id,purpose)
-       WHERE ${eligible} AND r.owner_id IN (${activeOwnerIds}) AND NOT (r.owner_id=ANY($2::uuid[]))
-       ORDER BY r.due_at,r.id LIMIT 1`,
-      [appId, [...excluded]],
+    } = await withSystemClient(pool, (client) =>
+      client.query<{ owner_id: string }>(
+        `SELECT r.owner_id FROM office_learning_roots r JOIN office_learning_grants g USING (owner_id,purpose)
+         WHERE ${eligible} AND r.owner_id IN (${activeOwnerIds}) AND NOT (r.owner_id=ANY($2::uuid[]))
+         ORDER BY r.due_at,r.id LIMIT 1`,
+        [appId, [...excluded]],
+      ),
     );
     if (!next) return;
     const ownerId = next.owner_id;
-    const root = await withTransaction(pool, async (client) => {
+    const root = await withOwnerTransaction(pool, ownerId, async (client) => {
       if (!(await lockViewerAccess(client, ownerId, null))) return;
       await lockOwner(client, ownerId);
       if (await backgroundPauseGate.isBackgroundPaused(client, ownerId)) return;
@@ -103,14 +105,16 @@ export async function requireRoot(
   revision: string,
   leaseId?: string,
 ) {
-  const check = await pool.query(
-    `SELECT 1 FROM office_learning_roots r JOIN office_learning_grants g USING (owner_id,purpose)
+  const query = (client: PoolClient) =>
+    client.query(
+      `SELECT 1 FROM office_learning_roots r JOIN office_learning_grants g USING (owner_id,purpose)
     WHERE r.owner_id=$1 AND r.id=$2 AND g.revision=$3 AND g.status='connected'
       AND g.refresh_expires_at>clock_timestamp()
       AND ($4::uuid IS NULL OR (r.lease_id=$4 AND r.lease_until>clock_timestamp()))
       AND r.owner_id IN (${activeOwnerIds})`,
-    [ownerId, rootId, revision, leaseId ?? null],
-  );
+      [ownerId, rootId, revision, leaseId ?? null],
+    );
+  const check = await ('release' in pool ? query(pool) : withOwnerRead(pool, ownerId, query));
   if (check.rowCount !== 1) throw new LocalAccessChanged();
 }
 
@@ -158,7 +162,7 @@ async function accept(
   completeStatus: 'ready' | 'partial' | 'permission_denied',
   incomplete = false,
 ) {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, root.owner_id, async (client) => {
     if (!(await lockClaim(client, root))) return false;
     if (await isBackgroundOpportunitySkipped(client, root.owner_id, root.started_at)) {
       await stopInterruptedScan(client, root);
@@ -317,7 +321,7 @@ export async function syncDue(
     const root = await claim(pool, appId, excluded);
     if (!root) break;
     const guard = () =>
-      withTransaction(pool, async (client) => {
+      withOwnerTransaction(pool, root.owner_id, async (client) => {
         if (!(await lockViewerAccess(client, root.owner_id, null))) throw new LocalAccessChanged();
         await lockOwner(client, root.owner_id);
         if (await isBackgroundOpportunitySkipped(client, root.owner_id, root.started_at))
@@ -405,21 +409,23 @@ export async function syncDue(
             let oversizedVersion: string | undefined;
             try {
               const before = await remote.revision(token, entry.object);
-              const prior = await pool.query<{
-                status: 'read' | 'too_large';
-                paragraphs: Paragraph[] | null;
-                url: string | null;
-              }>(
-                `SELECT status,paragraphs,url
-              FROM office_learning_evidence WHERE root_id=$1 AND remote_id=$2 AND source_id=$3
-                AND status IN ('read','too_large') AND grant_revision=$4 AND version=$5`,
-                [
-                  root.id,
-                  entry.id,
-                  sourceId(root.kind, root.remote_id, entry.object),
-                  root.revision,
-                  before.version,
-                ],
+              const prior = await withOwnerRead(pool, root.owner_id, (client) =>
+                client.query<{
+                  status: 'read' | 'too_large';
+                  paragraphs: Paragraph[] | null;
+                  url: string | null;
+                }>(
+                  `SELECT status,paragraphs,url
+                FROM office_learning_evidence WHERE root_id=$1 AND remote_id=$2 AND source_id=$3
+                  AND status IN ('read','too_large') AND grant_revision=$4 AND version=$5`,
+                  [
+                    root.id,
+                    entry.id,
+                    sourceId(root.kind, root.remote_id, entry.object),
+                    root.revision,
+                    before.version,
+                  ],
+                ),
               );
               const cached = prior.rows[0];
               oversizedVersion = before.version;
@@ -502,7 +508,7 @@ export async function syncDue(
       if (error instanceof LocalAccessChanged) continue;
       if (error instanceof BackgroundPausedError) {
         excluded.add(root.owner_id);
-        await withTransaction(pool, async (client) => {
+        await withOwnerTransaction(pool, root.owner_id, async (client) => {
           if (await lockClaim(client, root)) await stopInterruptedScan(client, root);
         });
         continue;
@@ -517,7 +523,7 @@ export async function syncDue(
       } else {
         // A provider cursor can expire; retry from the root without treating
         // the missing pages as evidence of revoked access.
-        await withTransaction(pool, async (client) => {
+        await withOwnerTransaction(pool, root.owner_id, async (client) => {
           if (!(await lockClaim(client, root))) return;
           if (await isBackgroundOpportunitySkipped(client, root.owner_id, root.started_at)) {
             await stopInterruptedScan(client, root);

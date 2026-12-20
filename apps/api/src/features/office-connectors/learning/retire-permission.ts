@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../../db/transaction.js';
+import { withOwnerTransaction } from '../../../db/transaction.js';
 
 /** Do not revive an observed remote denial if the same path is later granted again. */
 export async function retireDocumentPermission(
@@ -9,7 +9,7 @@ export async function retireDocumentPermission(
   rootId: string,
   permissionVersion: string,
 ) {
-  await withTransaction(pool, async (client) => {
+  await withOwnerTransaction(pool, ownerId, async (client) => {
     const grant = await client.query(
       `SELECT 1 FROM office_learning_grants WHERE owner_id=$1 AND purpose='documents' AND revision=$2 FOR UPDATE`,
       [ownerId, grantRevision],
@@ -33,10 +33,12 @@ export async function retireCalendarPermission(
   ownerId: string,
   grantRevision: string,
 ) {
-  await db.query(
-    `UPDATE office_learning_grants SET status='permission_denied',revision=gen_random_uuid(),
+  const query = (client: PoolClient) =>
+    client.query(
+      `UPDATE office_learning_grants SET status='permission_denied',revision=gen_random_uuid(),
        access_ciphertext=NULL,refresh_ciphertext=NULL,access_expires_at=NULL,refresh_expires_at=NULL
      WHERE owner_id=$1 AND purpose='calendar' AND revision=$2`,
-    [ownerId, grantRevision],
-  );
+      [ownerId, grantRevision],
+    );
+  await ('release' in db ? query(db) : withOwnerTransaction(db, ownerId, query));
 }

@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { withClient } from '../../../db/transaction.js';
+import { withOwnerRead } from '../../../db/transaction.js';
 import { getTaskNotifications, type TaskNotification } from '../../notifications/public.js';
 import {
   decodeCursor,
@@ -111,7 +111,7 @@ export async function listTasksForOwner(
     }
     cursor = { fireAt: decoded.fireAt, id: decoded.id };
   }
-  const rows = await withClient(requirePool(deps), (client: PoolClient) =>
+  const rows = await withOwnerRead(requirePool(deps), ownerId, (client: PoolClient) =>
     listTasks(client, {
       ownerId,
       status: parsed.data.status,
@@ -140,7 +140,7 @@ export async function getTaskDetail(
   ownerId: string,
   taskId: string,
 ): Promise<TaskDetail> {
-  return withClient(requirePool(deps), async (client: PoolClient) => {
+  return withOwnerRead(requirePool(deps), ownerId, async (client: PoolClient) => {
     const lookup = await getTask(client, ownerId, taskId);
     if (!lookup.found) throw notFound('task not found') as ApplicationError;
     if (lookup.forbidden) throw forbidden('task not found') as ApplicationError;
@@ -182,7 +182,7 @@ export async function getTaskEvents(
     }
     cursor = { recordedAt: decoded.recordedAt, id: decoded.id };
   }
-  return withClient(requirePool(deps), async (client: PoolClient) => {
+  return withOwnerRead(requirePool(deps), ownerId, async (client: PoolClient) => {
     const lookup = await getTask(client, ownerId, taskId);
     if (!lookup.found) throw notFound('task not found') as ApplicationError;
     if (lookup.forbidden) throw forbidden('task not found') as ApplicationError;

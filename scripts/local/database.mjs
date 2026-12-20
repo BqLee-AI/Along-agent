@@ -8,6 +8,7 @@ const LEASE = [1095520078, 67];
 const BASELINE = '0016';
 const BOT_CUTOVER = '0042';
 const LEGACY_HISTORY_CONVERGENCE = '0057';
+const ROW_SECURITY = '0074';
 
 export class DeploymentDatabaseError extends Error {
   constructor(code) {
@@ -590,6 +591,26 @@ export class DeploymentDatabase {
               (verify.alter_constraints !== undefined && !Array.isArray(verify.alter_constraints))
             )
               fail('migration_inventory_invalid');
+            if (version === ROW_SECURITY || verify.row_security !== undefined) {
+              const rls = verify.row_security;
+              if (
+                !rls ||
+                !Array.isArray(rls.exempt) ||
+                !rls.exempt.every((table) => typeof table === 'string') ||
+                !Array.isArray(rls.policies) ||
+                !rls.policies.every(
+                  (policy) =>
+                    Array.isArray(policy.tables) &&
+                    policy.tables.length > 0 &&
+                    policy.tables.every((table) => typeof table === 'string') &&
+                    typeof policy.expression === 'string' &&
+                    policy.expression.length > 0,
+                )
+              )
+                fail('migration_inventory_invalid');
+              const tables = [...rls.exempt, ...rls.policies.flatMap((policy) => policy.tables)];
+              if (tables.length !== new Set(tables).size) fail('migration_inventory_invalid');
+            }
             // Manifests may carry forward unchanged facts from earlier versions.
             // Runtime checks operate on each migration's delta so a prior object
             // is neither mistaken for an unstamped future object nor counted twice.
@@ -614,6 +635,7 @@ export class DeploymentDatabase {
             }
           } catch (error) {
             if (error.code !== 'ENOENT') throw error;
+            if (version === ROW_SECURITY) fail('migration_inventory_unavailable');
             // Existing isolated upgrade fixtures and future SQL verifiers remain supported.
             verify = await readFile(
               path.join(this.verificationDirectory, `${version}.sql`),
@@ -658,6 +680,8 @@ export class DeploymentDatabase {
     await this.assertLease();
     await this.#query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     try {
+      // A deployment inventory must never silently observe a tenant-filtered view.
+      await this.#query('SET LOCAL row_security = off');
       const result = await callback();
       await this.#query('COMMIT');
       await this.assertLease();
@@ -719,6 +743,7 @@ export class DeploymentDatabase {
         );
         if (legacy && (await this.#hasManifestObjects(invited)))
           fail('baseline_unstamped_migration_objects');
+        await this.#verifyRowSecurity(last, effective);
         await this.#verifyBaseline(last, effective, Boolean(legacy));
         for (const migration of effective.filter((m) => m.version > last)) {
           if (legacy && migration.version === '0026') continue;
@@ -814,6 +839,52 @@ export class DeploymentDatabase {
     );
     return present.rows[0].present;
   }
+  async #verifyRowSecurity(version, migrations) {
+    // Evaluate security independently of the column manifests: the RLS cutover
+    // affects both baseline tables and tables introduced by later migrations.
+    const actual = (
+      await this.#query(`SELECT c.relname AS table_name,c.relrowsecurity AS enabled,
+        c.relforcerowsecurity AS forced,p.polname AS policy,p.polcmd AS command,
+        p.polpermissive AS permissive,p.polroles=ARRAY[0::oid] AS public_role,
+        pg_get_expr(p.polqual,p.polrelid) AS using_expression,
+        pg_get_expr(p.polwithcheck,p.polrelid) AS check_expression
+        FROM pg_class c LEFT JOIN pg_policy p ON c.oid=p.polrelid
+        WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p')`)
+    ).rows;
+    const rls = migrations
+      .filter((migration) => migration.version <= version && migration.verify?.row_security)
+      .at(-1)?.verify.row_security;
+    if (!rls) {
+      if (actual.some((row) => row.enabled || row.forced || row.policy !== null))
+        fail('baseline_row_security_mismatch');
+      return;
+    }
+    // Exact PG16 catalog text preserves Boolean grouping, casts and parent
+    // links in both policy predicates. An extra permissive policy could bypass
+    // ownership entirely, so match the complete inventory, not existence alone.
+    const expected = new Map(rls.exempt.map((table) => [table, null]));
+    for (const policy of rls.policies)
+      for (const table of policy.tables) expected.set(table, policy.expression);
+    for (const row of actual) {
+      if (!expected.has(row.table_name)) fail('baseline_row_security_mismatch');
+      const predicate = expected.get(row.table_name);
+      if (
+        predicate === null
+          ? row.enabled || row.forced || row.policy !== null
+          : !row.enabled ||
+            !row.forced ||
+            row.policy !== 'owner_isolation' ||
+            row.command !== '*' ||
+            !row.permissive ||
+            !row.public_role ||
+            row.using_expression !== predicate ||
+            row.check_expression !== predicate
+      )
+        fail('baseline_row_security_mismatch');
+      expected.delete(row.table_name);
+    }
+    if (expected.size) fail('baseline_row_security_mismatch');
+  }
   async #verifyAdditional(manifest, later = [], appliedUpTo = this.targetVersion) {
     if (typeof manifest === 'string') return this.#query(manifest);
     const tables = [...new Set([...manifest.tables, ...manifest.columns.map((c) => c.table)])];
@@ -821,7 +892,7 @@ export class DeploymentDatabase {
       ? (
           await this.#query(
             `SELECT c.relname AS table_name,a.attname AS name,t.typname AS type,
-      a.attnotnull AS required,pg_get_expr(d.adbin,d.adrelid) AS default_value,c.relkind,c.relrowsecurity
+      a.attnotnull AS required,pg_get_expr(d.adbin,d.adrelid) AS default_value,c.relkind
       FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
       JOIN pg_attribute a ON a.attrelid=c.oid JOIN pg_type t ON t.oid=a.atttypid AND t.typnamespace='pg_catalog'::regnamespace
       LEFT JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum
@@ -839,7 +910,6 @@ export class DeploymentDatabase {
         actual.type !== expected.type ||
         actual.required !== expected.required ||
         actual.relkind !== 'r' ||
-        actual.relrowsecurity ||
         expression(actual.default_value ?? '') !== expression(expected.default)
       )
         fail('baseline_additional_columns_mismatch');
@@ -922,9 +992,14 @@ export class DeploymentDatabase {
     for (const expected of manifest.functions ?? []) {
       const actual = (
         await this.#query(
-          `SELECT p.prosrc AS body,p.provolatile AS volatility,p.proisstrict AS strict,
+          `SELECT CASE WHEN p.prosqlbody IS NOT NULL THEN pg_get_function_sqlbody(p.oid)
+                  ELSE p.prosrc END AS body,
+         p.prosqlbody IS NOT NULL AS static_sql,p.provolatile AS volatility,p.proisstrict AS strict,
          p.prosecdef AS security_definer,p.proconfig AS config,l.lanname AS language,
-         p.prorettype::regtype::text AS result
+         p.prorettype::regtype::text AS result,p.prokind AS kind,p.proretset AS returns_set,
+         p.proleakproof AS leakproof,p.proparallel AS parallel,
+         EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) acl
+                  WHERE acl.grantee=0 AND acl.privilege_type='EXECUTE') AS public_execute
          FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang
          WHERE p.oid=to_regprocedure($1)`,
           [`public.${expected.name}(${expected.arguments})`],
@@ -936,6 +1011,7 @@ export class DeploymentDatabase {
         'gi',
       );
       const body =
+        expected.body ??
         Array.from(appliedSource.matchAll(pattern)).at(-1)?.[2] ??
         Array.from(allSource.matchAll(pattern))[0]?.[2];
       if (
@@ -945,9 +1021,16 @@ export class DeploymentDatabase {
         actual.volatility !== expected.volatility ||
         actual.strict !== expected.strict ||
         actual.result !== expected.result ||
-        actual.language !== 'plpgsql' ||
-        actual.security_definer ||
-        actual.config !== null
+        actual.language !== (expected.language ?? 'plpgsql') ||
+        actual.security_definer !== (expected.security_definer ?? false) ||
+        JSON.stringify(actual.config) !== JSON.stringify(expected.config ?? null) ||
+        (expected.language === 'sql' &&
+          (actual.static_sql !== (expected.static_sql ?? true) ||
+            actual.kind !== 'f' ||
+            actual.returns_set ||
+            actual.leakproof ||
+            actual.parallel !== 'u' ||
+            actual.public_execute !== expected.public_execute))
       )
         fail('baseline_additional_functions_mismatch');
     }
@@ -1029,7 +1112,7 @@ export class DeploymentDatabase {
   async #verifyBaseline(version, migrations = this.#migrations, legacy = false) {
     const columns = (
       await this.#query(`SELECT c.relname AS table_name,a.attname AS name,t.typname AS type,a.attnotnull AS required,
-      pg_get_expr(d.adbin,d.adrelid) AS default_value,c.relkind,c.relrowsecurity
+      pg_get_expr(d.adbin,d.adrelid) AS default_value,c.relkind
       FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid
       JOIN pg_type t ON t.oid=a.atttypid AND t.typnamespace='pg_catalog'::regnamespace
       LEFT JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum
@@ -1049,8 +1132,7 @@ export class DeploymentDatabase {
           !actual ||
           actual.type !== (types[type] ?? type) ||
           actual.required === nullable ||
-          actual.relkind !== 'r' ||
-          actual.relrowsecurity
+          actual.relkind !== 'r'
         )
           fail('baseline_columns_mismatch');
         const expectedDefault = DEFAULTS[table]?.[name] ?? '';

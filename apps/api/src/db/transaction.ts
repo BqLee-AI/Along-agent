@@ -1,4 +1,6 @@
-import type { Pool, PoolClient } from 'pg';
+import { DatabaseError, type Pool, type PoolClient } from 'pg';
+import { isUuid } from '../platform/errors.js';
+import { getDbOwner, runWithDbOwner, runWithoutDbOwner } from './rls-context.js';
 
 const afterCommitCallbacks = new WeakMap<PoolClient, Array<() => void>>();
 
@@ -50,44 +52,121 @@ export async function commitTransaction(client: PoolClient): Promise<void> {
   flushAfterCommit(client);
 }
 
-// Read-only helper: run fn with a checked-out client, always released.
-export async function withClient<T>(
-  pool: Pool,
-  fn: (client: PoolClient) => Promise<T>,
-): Promise<T> {
+type Work<T> = (client: PoolClient) => Promise<T>;
+
+export async function setTransactionOwner(client: PoolClient, ownerId: string): Promise<void> {
+  if (!isUuid(ownerId)) throw new TypeError('Expected a UUID database owner');
+  await client.query("SELECT set_config('app.current_owner_id', $1, true)", [ownerId]);
+}
+
+// A local query timeout rejects before the server responds. Only a PostgreSQL
+// error response distinguishes a failed statement from a stalled connection.
+function shouldDiscard(error: unknown): boolean {
+  return !(error instanceof DatabaseError && error.severity === 'ERROR');
+}
+
+async function checkout<T>(pool: Pool, fn: Work<T>): Promise<T> {
   const client = await pool.connect();
+  let discard = false;
   try {
     return await fn(client);
+  } catch (error) {
+    discard = shouldDiscard(error);
+    throw error;
   } finally {
-    client.release();
+    client.release(discard);
   }
 }
 
-// Write helper (PR2 confirm/reject): BEGIN/COMMIT/ROLLBACK around fn.
-export async function withTransaction<T>(
+/**
+ * Session advisory locks can span several short transactions. Keep the checkout
+ * across them, and only recycle it after the caller has verified lock release.
+ */
+export async function withSessionClient<T>(
   pool: Pool,
-  fn: (client: PoolClient) => Promise<T>,
+  fn: (client: PoolClient, markClean: () => void) => Promise<T>,
 ): Promise<T> {
   const client = await pool.connect();
+  let clean = false;
   try {
-    await client.query('BEGIN');
-    let result: T;
-    try {
-      result = await fn(client);
-    } catch (err) {
-      discardAfterCommit(client);
-      await client.query('ROLLBACK');
-      throw err;
-    }
-    try {
-      await commitTransaction(client);
-    } catch (err) {
-      discardAfterCommit(client);
-      throw err;
-    }
-    return result;
+    return await fn(client, () => {
+      clean = true;
+    });
   } finally {
-    discardAfterCommit(client);
-    client.release();
+    client.release(!clean);
   }
+}
+
+// A caller-supplied session must be idle (not inside another transaction).
+async function transaction<T>(db: Pool | PoolClient, begin: string, fn: Work<T>): Promise<T> {
+  const ownerId = getDbOwner();
+  const borrowed = 'release' in db;
+  const client = borrowed ? db : await db.connect();
+  let discard = false;
+  try {
+    await client.query(begin);
+    if (ownerId !== undefined) await setTransactionOwner(client, ownerId);
+    const result = await fn(client);
+    await commitTransaction(client);
+    return result;
+  } catch (error) {
+    discardAfterCommit(client);
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // A connection whose transaction state is unknown must never serve the next owner.
+      discard = true;
+    }
+    throw error;
+  } finally {
+    if (!borrowed) client.release(discard);
+  }
+}
+
+export function withClient<T>(pool: Pool, fn: Work<T>): Promise<T> {
+  return getDbOwner() === undefined ? checkout(pool, fn) : transaction(pool, 'BEGIN READ ONLY', fn);
+}
+
+// The first SELECT (including set_config) fixes the snapshot; isolation must be in BEGIN.
+const beginStatements = {
+  'repeatable read': 'BEGIN ISOLATION LEVEL REPEATABLE READ',
+  'repeatable read read only': 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY',
+  serializable: 'BEGIN ISOLATION LEVEL SERIALIZABLE',
+};
+
+export function withTransaction<T>(
+  pool: Pool | PoolClient,
+  fn: Work<T>,
+  isolation?: keyof typeof beginStatements,
+): Promise<T> {
+  return transaction(pool, isolation ? beginStatements[isolation] : 'BEGIN', fn);
+}
+
+export function withOwnerTransaction<T>(
+  pool: Pool | PoolClient,
+  ownerId: string,
+  fn: Work<T>,
+  isolation?: keyof typeof beginStatements,
+): Promise<T> {
+  return runWithDbOwner(ownerId, () => withTransaction(pool, fn, isolation));
+}
+
+export function withOwnerRead<T>(
+  pool: Pool | PoolClient,
+  ownerId: string,
+  fn: Work<T>,
+): Promise<T> {
+  return runWithDbOwner(ownerId, () => transaction(pool, 'BEGIN READ ONLY', fn));
+}
+
+export function withSystemClient<T>(pool: Pool, fn: Work<T>): Promise<T> {
+  return runWithoutDbOwner(() => checkout(pool, fn));
+}
+
+export function withSystemTransaction<T>(
+  pool: Pool,
+  fn: Work<T>,
+  isolation?: keyof typeof beginStatements,
+): Promise<T> {
+  return runWithoutDbOwner(() => withTransaction(pool, fn, isolation));
 }

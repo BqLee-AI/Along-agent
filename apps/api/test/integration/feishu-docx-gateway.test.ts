@@ -443,20 +443,22 @@ run(
                 const eventsUrl = `${base}/runs/${runId}/events`;
                 const pool = createSecondaryPool(db.connectionString, 1);
                 const listed = Promise.withResolvers<void>();
-                const observedPool = new Proxy(pool, {
-                  get(target, property) {
-                    if (property === 'query')
-                      return async (sql: string, parameters?: unknown[]) => {
-                        const result = await target.query(sql, parameters);
-                        if (parameters?.[4] === runId && parameters[5] === true) listed.resolve();
-                        return result;
-                      };
-                    const value = Reflect.get(target, property, target);
-                    return typeof value === 'function' ? value.bind(target) : value;
-                  },
+                // Owner-scoped SSE listings use a checked-out client, not pool.query.
+                pool.on('connect', (client) => {
+                  client.query = new Proxy(client.query, {
+                    apply(query, connection, args) {
+                      const result = Reflect.apply(query, connection, args);
+                      const parameters = args[1];
+                      if (parameters?.[4] !== runId || parameters[5] !== true) return result;
+                      return result.then((rows: unknown) => {
+                        listed.resolve();
+                        return rows;
+                      });
+                    },
+                  });
                 });
                 try {
-                  const unreadApp = createApp({ ...deps, pool: observedPool, resolveActor });
+                  const unreadApp = createApp({ ...deps, pool, resolveActor });
                   const response = await unreadApp.handle(new Request(eventsUrl));
                   expect(response.status).toBe(200);
                   const body = response.body;

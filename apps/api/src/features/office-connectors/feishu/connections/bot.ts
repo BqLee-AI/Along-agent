@@ -3,7 +3,7 @@ import { registerApp } from '@larksuiteoapi/node-sdk';
 import type { Pool, PoolClient } from 'pg';
 import QRCode from 'qrcode';
 import { z } from 'zod';
-import { withTransaction } from '../../../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction } from '../../../../db/transaction.js';
 import { ApplicationError, unauthorized } from '../../../../platform/errors.js';
 import { lockViewerAccess } from '../../../identity/public.js';
 import { decryptCredential, encryptCredential } from '../../../model-providers/public.js';
@@ -33,13 +33,15 @@ export async function readOwnerFeishuBotConfig(
   const key = loadCredentialKey();
   const origin = loadOrigin();
   if (!key || !origin) return null;
+  const query = (client: PoolClient) =>
+    client.query<{ app_id: string; secret_ciphertext: string }>(
+      `SELECT app_id, secret_ciphertext FROM feishu_bot_connections
+     WHERE owner_id=$1 AND app_id IS NOT NULL AND secret_ciphertext IS NOT NULL`,
+      [ownerId],
+    );
   const {
     rows: [row],
-  } = await db.query<{ app_id: string; secret_ciphertext: string }>(
-    `SELECT app_id, secret_ciphertext FROM feishu_bot_connections
-     WHERE owner_id=$1 AND app_id IS NOT NULL AND secret_ciphertext IS NOT NULL`,
-    [ownerId],
-  );
+  } = await ('release' in db ? query(db) : withOwnerRead(db, ownerId, query));
   if (!row) return null;
   try {
     const secret = decryptCredential(
@@ -58,12 +60,14 @@ export async function readOwnerFeishuAppId(
   db: Pool | PoolClient,
   ownerId: string,
 ): Promise<string | null> {
+  const query = (client: PoolClient) =>
+    client.query<{ app_id: string }>(
+      `SELECT app_id FROM feishu_bot_connections WHERE owner_id=$1 AND app_id IS NOT NULL`,
+      [ownerId],
+    );
   const {
     rows: [row],
-  } = await db.query<{ app_id: string }>(
-    `SELECT app_id FROM feishu_bot_connections WHERE owner_id=$1 AND app_id IS NOT NULL`,
-    [ownerId],
-  );
+  } = await ('release' in db ? query(db) : withOwnerRead(db, ownerId, query));
   return row?.app_id ?? null;
 }
 
@@ -93,7 +97,7 @@ export function createFeishuBotConnections(pool: Pool, register = registerApp, r
   const pending = new Map<string, { abort: AbortController; scan?: Scan }>();
 
   async function signed<T>(viewer: Viewer, fn: (client: PoolClient) => Promise<T>) {
-    return withTransaction(pool, async (client) => {
+    return withOwnerTransaction(pool, viewer.ownerId, async (client) => {
       if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId))) throw unauthorized();
       return fn(client);
     });
@@ -175,12 +179,12 @@ export function createFeishuBotConnections(pool: Pool, register = registerApp, r
       // Raw provider errors can carry credential material; status exposes only failure.
     } finally {
       clearTimeout(timer);
-      await pool
-        .query(
+      await withOwnerTransaction(pool, viewer.ownerId, (client) =>
+        client.query(
           'UPDATE feishu_bot_connections SET expires_at=clock_timestamp() WHERE attempt_id=$1 AND app_id IS NULL',
           [id],
-        )
-        .catch(() => {});
+        ),
+      ).catch(() => {});
       pending.delete(id);
     }
   }

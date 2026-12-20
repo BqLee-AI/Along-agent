@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction, withSystemClient } from '../../db/transaction.js';
 import { ApplicationError, forbidden } from '../../platform/errors.js';
 import { activeOwnerIds, isActiveOwner } from '../identity/public.js';
 import { lockOwner } from '../model-providers/public.js';
@@ -20,16 +20,18 @@ export async function claimAssessment(pool: Pool, excluded: Set<string>) {
   for (;;) {
     const {
       rows: [candidate],
-    } = await pool.query<{ owner_id: string }>(
-      `SELECT owner_id FROM proactive_service_settings WHERE ${ready}
-       AND owner_id IN (${activeOwnerIds}) AND NOT (owner_id=ANY($1::uuid[]))
-       ORDER BY probe_at,owner_id LIMIT 1`,
-      [[...excluded]],
+    } = await withSystemClient(pool, (client) =>
+      client.query<{ owner_id: string }>(
+        `SELECT owner_id FROM proactive_service_settings WHERE ${ready}
+         AND owner_id IN (${activeOwnerIds}) AND NOT (owner_id=ANY($1::uuid[]))
+         ORDER BY probe_at,owner_id LIMIT 1`,
+        [[...excluded]],
+      ),
     );
     if (!candidate) return;
     const { owner_id: owner } = candidate;
     excluded.add(owner);
-    const claimed = await withTransaction(pool, async (client) => {
+    const claimed = await withOwnerTransaction(pool, owner, async (client) => {
       if (!(await isActiveOwner(client, owner, { lock: 'share' }))) return;
       await lockOwner(client, owner);
       if (await backgroundPauseGate.isBackgroundPaused(client, owner)) return;
@@ -90,7 +92,7 @@ export async function closeInterruptedAssessment(
   const owner = settings.owner_id;
   const rejected = error instanceof RejectedFeedback ? error.receipt : null;
   const code = error instanceof ApplicationError ? error.errorCode : null;
-  await withTransaction(pool, async (client) => {
+  await withOwnerTransaction(pool, owner, async (client) => {
     const active = await isActiveOwner(client, owner, { lock: 'share' });
     await lockOwner(client, owner);
     const interrupted =

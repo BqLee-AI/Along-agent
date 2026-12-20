@@ -101,7 +101,6 @@ export { acceptReminderDate, readReminderDateInput } from './run/reminder-date-c
 export type { RunContext } from './contracts.js';
 export { listReleaseWaitingRuns, readReleaseWaitingRun } from './history/release-waiting.js';
 export type { ReleaseWaitingRun } from './history/release-waiting.js';
-export { listHistoricalOwners } from './history/owner-history.js';
 export {
   getConversationBot,
   getConversationList,

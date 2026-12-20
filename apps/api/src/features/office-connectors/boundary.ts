@@ -1,5 +1,5 @@
 import type { Pool } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import { lockViewerAccess } from '../identity/public.js';
 import { readOwnerFeishuAppId } from './feishu/connections/bot.js';
 import { loadConfig, type Purpose } from './learning/feishu.js';
@@ -11,7 +11,7 @@ type BoundaryRow = {
 };
 
 export async function readOfficeBoundary(pool: Pool, ownerId: string, appId = loadConfig()?.appId) {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, ownerId, async (client) => {
     const connections: BoundaryRow[] = [];
     const learning: BoundaryRow[] = [];
     if (!(await lockViewerAccess(client, ownerId, null))) return { connections, learning };

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Pool, type PoolClient } from 'pg';
-import { DEFAULT_OWNERSHIP_POOL_MAX } from '../../../db/pool.js';
+import { resolveOwnershipPoolMax } from '../../../db/pool.js';
 import { getSignalHub, type SignalHub } from '../../../db/signal-hub.js';
 import { ApplicationError, stateConflict } from '../../../platform/errors.js';
 import type { ContinueCompact, ConversationDeps, RunContext } from '../contracts.js';
@@ -16,6 +16,8 @@ import {
   recordCompactUsage,
 } from '../../../features/conversations/public.js';
 import { RunOwnership } from './ownership.js';
+import { withSystemClient } from '../../../db/transaction.js';
+import { runWithDbOwner } from '../../../db/rls-context.js';
 import { commitTerminal } from '../result/commit.js';
 import { isActiveOwner } from '../../../features/identity/public.js';
 
@@ -107,10 +109,11 @@ export interface RunDriverOptions {
 
 /** Use the control pool's connection settings, with a separate bounded pool. */
 export function createRunDriver(pool: Pool, options: RunDriverOptions = {}): RunDriver {
+  const max = resolveOwnershipPoolMax();
   const ownershipPool = new Pool({
     ...pool.options,
     password: pool.options.password,
-    max: DEFAULT_OWNERSHIP_POOL_MAX,
+    max,
     connectionTimeoutMillis: 3000,
     statement_timeout: 5000,
     query_timeout: 6000,
@@ -118,7 +121,7 @@ export function createRunDriver(pool: Pool, options: RunDriverOptions = {}): Run
     keepAliveInitialDelayMillis: 1000,
   });
   ownershipPool.on('error', () => console.error('[run-owner] idle connection lost'));
-  return new RunDriver(ownershipPool, DEFAULT_OWNERSHIP_POOL_MAX - 1, options);
+  return new RunDriver(ownershipPool, max - 1, options);
 }
 
 // The lock pool is separate from the control pool: cancellation and reads must
@@ -320,7 +323,7 @@ export class RunDriver {
 
     const deadline = setTimeout(() => owner.revoke(), 5 * 60_000);
     deadline.unref();
-    const execution = (async () => {
+    const execution = runWithDbOwner(context.ownerId, async () => {
       for (;;) {
         await executeAttempt(deps, current, async () => true, { interruption: interrupted.signal });
         if (owner.signal.aborted || interrupted.signal.aborted) break;
@@ -328,7 +331,7 @@ export class RunDriver {
         if (!next) break;
         current = next;
       }
-    })()
+    })
       .catch(async (error: unknown) => {
         if (owner.signal.aborted) return;
         try {
@@ -369,7 +372,7 @@ export class RunDriver {
       this.scanContinuationTimer = null;
     }
     this.scanning = true;
-    // The fifth bounded ownership connection is reserved for recovery; using
+    // One bounded ownership connection is reserved for recovery; using
     // the unbounded control pool can strand every later scan on a blackhole.
     // Advance boundedly across full 32-row pages within a single sweep; if the page
     // budget is reached before wrapping, schedule a brief continuation instead of
@@ -377,12 +380,13 @@ export class RunDriver {
     let shouldContinue = false;
     try {
       for (let page = 0; page < this.orphanScanMaxPages && !this.stopping; page++) {
-        const candidates = await this.ownershipPool.query<{
-          id: string;
-          owner_id: string;
-          conversation_id: string;
-        }>(
-          `SELECT r.id,r.owner_id,r.conversation_id FROM agent_runs r
+        const candidates = await withSystemClient(this.ownershipPool, (client) =>
+          client.query<{
+            id: string;
+            owner_id: string;
+            conversation_id: string;
+          }>(
+            `SELECT r.id,r.owner_id,r.conversation_id FROM agent_runs r
            JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
            LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
            WHERE h.bot_id IS NULL AND r.frozen_context->>'execution_lifecycle'='server-owned'
@@ -390,13 +394,14 @@ export class RunDriver {
                SELECT 1 FROM harness_pauses p WHERE p.run_id=r.id AND p.state='paused' AND p.reason='runtime'
              ))) AND ($1::uuid IS NULL OR r.id > $1::uuid)
            ORDER BY r.id LIMIT 32`,
-          [this.scanAfter],
+            [this.scanAfter],
+          ),
         );
         const hasMorePages = candidates.rows.length === 32;
         this.scanAfter = hasMorePages ? candidates.rows[31]!.id : null;
         for (const row of candidates.rows) {
           if (this.stopping) break;
-          const owner = await RunOwnership.tryAcquire(this.ownershipPool, row.id);
+          const owner = await RunOwnership.tryAcquire(this.ownershipPool, row.id, row.owner_id);
           if (!owner) continue;
           try {
             await owner.transaction(async (client) => {

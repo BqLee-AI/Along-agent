@@ -428,7 +428,7 @@ async function main(): Promise<void> {
     });
     const ownerId = await lifecycle.runInitStep(async (signal) => {
       const accountService = createAccountService(boundedDb, {
-        historicalOwners: async () => [],
+        hasOrphanHistory: async () => false,
         secret: authSecret,
       });
       await accountService.initialize({

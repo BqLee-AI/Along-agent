@@ -1,6 +1,6 @@
 import { httpStatusForError } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../../db/transaction.js';
+import { withOwnerTransaction } from '../../../db/transaction.js';
 import { ApplicationError } from '../../../platform/errors.js';
 import { requestEncoding, validateEncoderUrl } from '../../../platform/encoder.js';
 import type { MemoryRecord, MemorySources } from '../types.js';
@@ -106,7 +106,7 @@ export function createMemorySemantic(deps: {
     signal?: AbortSignal,
   ): Promise<boolean> {
     const embedding = await encode({ ...deps.config, deadlineMs }, item.content, signal);
-    return withTransaction(deps.pool, async (client) => {
+    return withOwnerTransaction(deps.pool, ownerId, async (client) => {
       const result = await client.query<AuthorizedRow>(
         `SELECT m.id, r.revision, r.source_kind, r.conversation_id, r.message_ids, r.summary_id
         FROM r3_memories m JOIN r3_memory_revisions r ON r.owner_id=m.owner_id AND r.memory_id=m.id AND r.revision=m.current_revision
@@ -143,7 +143,7 @@ export function createMemorySemantic(deps: {
     if (progress.size > 1024) progress.delete(progress.keys().next().value!);
     let generation = state.generation;
     const startCursor = state.cursor;
-    const pending = await withTransaction(deps.pool, async (client) => {
+    const pending = await withOwnerTransaction(deps.pool, ownerId, async (client) => {
       const authorized: MemoryRecord[] = [];
       let after: string | null = startCursor;
       let wrapped = false;
@@ -235,7 +235,7 @@ export function createMemorySemantic(deps: {
     // Never hold DB locks or a transaction while waiting for the encoder.
     const embedding = await encode(deps.config, query, signal);
     const identifier = query.match(/[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)+/)?.[0] ?? '';
-    return withTransaction(deps.pool, async (client) => {
+    return withOwnerTransaction(deps.pool, ownerId, async (client) => {
       const ns = await vectorNamespace(client);
       await client.query(
         'CREATE TEMP TABLE memory_authorized (id uuid NOT NULL, revision integer NOT NULL, PRIMARY KEY(id,revision)) ON COMMIT DROP',

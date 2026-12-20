@@ -3,7 +3,7 @@
 // cancelled event and complete the command in the same transaction.
 import { backoffMsForAttempt } from './policy.js';
 import type { Pool, PoolClient } from 'pg';
-import { withClient, withTransaction } from '../../../db/transaction.js';
+import { withSystemClient, withSystemTransaction } from '../../../db/transaction.js';
 import {
   bumpOutboxAttempt,
   completeCancelFromReceipt,
@@ -85,9 +85,11 @@ export async function runCancelPhase(pool: Pool): Promise<CancelPhaseSummary> {
     pending: 0,
     superseded: 0,
   };
-  const rows = await withClient(pool, (client) => listDueCancelRows(client, CANCEL_BATCH_LIMIT));
+  const rows = await withSystemClient(pool, (client) =>
+    listDueCancelRows(client, CANCEL_BATCH_LIMIT),
+  );
   for (const row of rows) {
-    const disposition = await withTransaction(pool, async (txn: PoolClient) => {
+    const disposition = await withSystemTransaction(pool, async (txn: PoolClient) => {
       const locked = await lockPendingTaskCommand(txn, row);
       return locked ? cancelOne(txn, locked, Date.now()) : null;
     });

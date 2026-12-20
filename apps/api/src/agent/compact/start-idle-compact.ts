@@ -16,7 +16,8 @@ import {
 import { commitTerminal } from '../execution/result/commit.js';
 import { executeRuntimeCompact } from './runtime-compact.js';
 import { assertWritableHistory } from '../../db/legacy-history.js';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
+import { runWithDbOwner } from '../../db/rls-context.js';
 import { forbidden, notFound, stateConflict, ApplicationError } from '../../platform/errors.js';
 import { ensureRunContextPolicy } from '../../features/conversations/public.js';
 import { isActiveOwner } from '../../features/identity/public.js';
@@ -44,11 +45,13 @@ export async function startIdleCompact(
   const receiptWithPause = async (receipt: IdleCompactReceipt) => {
     if (receipt.status === 'no_content') return receipt;
     const row = (
-      await pool.query<{ id: string }>(
-        `SELECT p.id FROM harness_pauses p JOIN run_attempts a ON a.id=p.attempt_id
+      await withOwnerRead(pool, ownerId, (client) =>
+        client.query<{ id: string }>(
+          `SELECT p.id FROM harness_pauses p JOIN run_attempts a ON a.id=p.attempt_id
        WHERE p.owner_id=$1 AND p.conversation_id=$2 AND p.run_id=$3
          AND p.reason='runtime' AND p.purpose='manual_compact' AND a.attempt_no=1`,
-        [ownerId, conversationId, receipt.runId],
+          [ownerId, conversationId, receipt.runId],
+        ),
       )
     ).rows[0];
     if (!row) throw stateConflict('control pause unavailable');
@@ -83,15 +86,15 @@ export async function startIdleCompact(
     return null;
   };
 
-  const initial = await withTransaction(pool, inspect);
+  const initial = await withOwnerTransaction(pool, ownerId, inspect);
   if (initial) return receiptWithPause(initial);
   if (!deps.runDriver || !deps.harness || !deps.modelTransport)
     throw new ApplicationError(503, 'HARNESS_UNAVAILABLE', '原生 Agent 暂不可用。');
   let ownership: RunOwnership;
   try {
-    ownership = await deps.runDriver.acquire(runId);
+    ownership = await runWithDbOwner(ownerId, () => deps.runDriver!.acquire(runId));
   } catch (error) {
-    const replay = await withTransaction(pool, async (client) => {
+    const replay = await withOwnerTransaction(pool, ownerId, async (client) => {
       const prior = await lockIdleCompactRequest(client, ownerId, conversationId, key);
       if (!(await isActiveOwner(client, ownerId, { lock: 'share' })))
         throw forbidden('owner authorization revoked');

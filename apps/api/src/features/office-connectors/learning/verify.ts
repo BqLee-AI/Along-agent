@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
-import { withTransaction } from '../../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction } from '../../../db/transaction.js';
 import { activeOwnerIds, lockViewerAccess, readViewerAccess } from '../../identity/public.js';
 import { ApplicationError } from '../../../platform/errors.js';
 import { BackgroundPausedError } from '../../oversight/public.js';
@@ -130,14 +130,16 @@ export async function lockLocalGrants(client: PoolClient, ownerId: string): Prom
 }
 
 async function sourceStamps(db: Pool | PoolClient, ownerId: string, appId: string) {
-  const { rows } = await db.query<{ purpose: Purpose }>(
-    `SELECT g.purpose,g.revision,g.source_stamp,(g.refresh_expires_at>clock_timestamp()) AS valid
+  const query = (client: PoolClient) =>
+    client.query<{ purpose: Purpose }>(
+      `SELECT g.purpose,g.revision,g.source_stamp,(g.refresh_expires_at>clock_timestamp()) AS valid
      FROM office_learning_grants g
      WHERE g.owner_id=$1 AND g.app_id=$2 AND g.status<>'disconnected'
        AND g.owner_id IN (${activeOwnerIds})
      ORDER BY g.purpose`,
-    [ownerId, appId],
-  );
+      [ownerId, appId],
+    );
+  const { rows } = await ('release' in db ? query(db) : withOwnerRead(db, ownerId, query));
   return rows;
 }
 
@@ -214,19 +216,23 @@ export function evidence(
     ref: EvidenceRef,
   ): Promise<StoredEvidence | undefined> {
     if (!config || !z.string().uuid().safeParse(ref.permissionVersion).success) return undefined;
-    const { rows } = await pool.query<StoredEvidence>(
-      `SELECT ${projection} ${eligible}
-      AND e.source_id=$2 AND e.version=$3 AND e.permission_version=$4 AND g.app_id=$5`,
-      [ownerId, ref.sourceId, ref.version, ref.permissionVersion, config.appId],
+    const { rows } = await withOwnerRead(pool, ownerId, (client) =>
+      client.query<StoredEvidence>(
+        `SELECT ${projection} ${eligible}
+        AND e.source_id=$2 AND e.version=$3 AND e.permission_version=$4 AND g.app_id=$5`,
+        [ownerId, ref.sourceId, ref.version, ref.permissionVersion, config.appId],
+      ),
     );
     return rows[0];
   }
 
   async function stillCurrent(ownerId: string, ref: EvidenceRef, rootId: string) {
-    const { rowCount } = await pool.query(
-      `SELECT 1 ${eligible} AND e.source_id=$2 AND e.version=$3 AND e.permission_version=$4
-      AND r.id=$5 AND g.app_id=$6`,
-      [ownerId, ref.sourceId, ref.version, ref.permissionVersion, rootId, config?.appId],
+    const { rowCount } = await withOwnerRead(pool, ownerId, (client) =>
+      client.query(
+        `SELECT 1 ${eligible} AND e.source_id=$2 AND e.version=$3 AND e.permission_version=$4
+        AND r.id=$5 AND g.app_id=$6`,
+        [ownerId, ref.sourceId, ref.version, ref.permissionVersion, rootId, config?.appId],
+      ),
     );
     return rowCount === 1;
   }
@@ -333,7 +339,7 @@ export function evidence(
       await permit();
       if (!allowed || !(await stillCurrent(ownerId, ref, row.root_id))) return 'ineligible';
       // Account deactivation can commit during the remote checks as well.
-      const finalStatus = await withTransaction(pool, async (client) =>
+      const finalStatus = await withOwnerTransaction(pool, ownerId, async (client) =>
         (await readViewerAccess(client, ownerId, null)) ? 'eligible' : 'ineligible',
       );
       if (finalStatus === 'eligible' && cacheKey && !cacheHit) writeLiveVerifyCache(cacheKey);
@@ -433,11 +439,13 @@ export function evidence(
     },
     async listEvidence(ownerId, kind, beforeRequest) {
       if (!bindings || !remote) return [];
-      const { rows } = await pool.query<StoredEvidence>(
-        `SELECT ${projection} ${eligible}
-        AND ($2::text IS NULL OR (r.kind='calendar')=($2='calendar')) AND g.app_id=$3
-        ORDER BY e.observed_at DESC,e.source_id,e.permission_version`,
-        [ownerId, kind ?? null, config?.appId],
+      const { rows } = await withOwnerRead(pool, ownerId, (client) =>
+        client.query<StoredEvidence>(
+          `SELECT ${projection} ${eligible}
+          AND ($2::text IS NULL OR (r.kind='calendar')=($2='calendar')) AND g.app_id=$3
+          ORDER BY e.observed_at DESC,e.source_id,e.permission_version`,
+          [ownerId, kind ?? null, config?.appId],
+        ),
       );
       // Memoize directory page listings within this single listEvidence pass so verifying
       // dozens of sibling documents in the same Drive/Wiki folder does not re-fetch the same

@@ -2,7 +2,7 @@
 import { channel } from 'node:diagnostics_channel';
 import type { Pool, PoolClient } from 'pg';
 import { noticeCopyFor } from './policy.js';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import {
   getNotificationSendVersion,
   getTaskNotificationSource,
@@ -87,57 +87,61 @@ export function createLocalInAppProvider(receivePool: Pool): InAppProvider {
     if (inAppProviderCalls.hasSubscribers) {
       inAppProviderCalls.publish({ taskId: notice.taskId });
     }
-    const notificationId = await withTransaction(receivePool, async (client) => {
-      // Existing receipt is a historical fact, not new intake permission.
-      const existing = await getReceivedInApp(
-        client,
-        notice.ownerId,
-        notice.taskId,
-        notice.idempotencyKey,
-      );
-      if (existing) {
-        const sendVersion = await getNotificationSendVersion(
+    const notificationId = await withOwnerTransaction(
+      receivePool,
+      notice.ownerId,
+      async (client) => {
+        // Existing receipt is a historical fact, not new intake permission.
+        const existing = await getReceivedInApp(
           client,
           notice.ownerId,
           notice.taskId,
           notice.idempotencyKey,
         );
-        if (existing.expectedStateVersion !== sendVersion)
-          throw new Error('inapp intake idempotency binding conflict');
-        return existing.notificationId;
-      }
-      // Never lock/write tasks here: the sending stack may hold their fence.
-      if (!(await isActiveOwner(client, notice.ownerId, { lock: 'share' }))) {
-        throw new Error('inapp intake owner_ineligible');
-      }
-      const source = await getTaskNotificationSource(client, notice.ownerId, notice.taskId);
-      if (
-        !source ||
-        source.state !== 'scheduled' ||
-        !source.scheduleReceipt ||
-        notice.idempotencyKey !== sendKeyFor(notice.taskId, source.fireAtUtc)
-      ) {
-        throw new Error('inapp intake task binding mismatch');
-      }
-      const copy = noticeCopyFor({
-        wallTime: source.wallTime,
-        timezoneId: source.timezoneId,
-        originalNote: source.originalNote,
-        elapsedDisplay: source.elapsedDisplay,
-      });
-      const id = await insertReceivedNotice(client, {
-        ownerId: notice.ownerId,
-        taskId: notice.taskId,
-        idempotencyKey: notice.idempotencyKey,
-        fireAtUtc: source.fireAtUtc,
-        expectedStateVersion: source.stateVersion,
-        title: copy.title,
-        body: copy.body,
-      });
-      if (!id) throw new Error('inapp intake idempotency binding conflict');
-      return id;
-    });
-    // withTransaction has committed before this answer-loss checkpoint.
+        if (existing) {
+          const sendVersion = await getNotificationSendVersion(
+            client,
+            notice.ownerId,
+            notice.taskId,
+            notice.idempotencyKey,
+          );
+          if (existing.expectedStateVersion !== sendVersion)
+            throw new Error('inapp intake idempotency binding conflict');
+          return existing.notificationId;
+        }
+        // Never lock/write tasks here: the sending stack may hold their fence.
+        if (!(await isActiveOwner(client, notice.ownerId, { lock: 'share' }))) {
+          throw new Error('inapp intake owner_ineligible');
+        }
+        const source = await getTaskNotificationSource(client, notice.ownerId, notice.taskId);
+        if (
+          !source ||
+          source.state !== 'scheduled' ||
+          !source.scheduleReceipt ||
+          notice.idempotencyKey !== sendKeyFor(notice.taskId, source.fireAtUtc)
+        ) {
+          throw new Error('inapp intake task binding mismatch');
+        }
+        const copy = noticeCopyFor({
+          wallTime: source.wallTime,
+          timezoneId: source.timezoneId,
+          originalNote: source.originalNote,
+          elapsedDisplay: source.elapsedDisplay,
+        });
+        const id = await insertReceivedNotice(client, {
+          ownerId: notice.ownerId,
+          taskId: notice.taskId,
+          idempotencyKey: notice.idempotencyKey,
+          fireAtUtc: source.fireAtUtc,
+          expectedStateVersion: source.stateVersion,
+          title: copy.title,
+          body: copy.body,
+        });
+        if (!id) throw new Error('inapp intake idempotency binding conflict');
+        return id;
+      },
+    );
+    // withOwnerTransaction has committed before this answer-loss checkpoint.
     if (inAppReceived.hasSubscribers) {
       inAppReceived.publish({ taskId: notice.taskId, notificationId });
     }

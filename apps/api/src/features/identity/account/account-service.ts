@@ -4,7 +4,7 @@ import type { Pool, PoolClient } from 'pg';
 import type { AuthStatus } from '@along/contracts';
 import { authInitializeSchema, authPasswordChangeSchema, authSignInSchema } from '@along/contracts';
 import { notifyAuthRevoked } from '../../../db/signal-hub.js';
-import { commitTransaction, discardAfterCommit } from '../../../db/transaction.js';
+import { withSystemTransaction } from '../../../db/transaction.js';
 import {
   ApplicationError,
   notReady,
@@ -30,7 +30,7 @@ export interface AccountWorkspaceStatus {
   ownerIds: string[];
 }
 export interface AccountServiceOptions {
-  historicalOwners: (db: Pool | PoolClient) => Promise<readonly string[]>;
+  hasOrphanHistory: (client: PoolClient) => Promise<boolean>;
   secret?: string;
   origin?: string;
   workspaceStatus?: () => Promise<AccountWorkspaceStatus>;
@@ -122,29 +122,15 @@ export function createAccountService(pool: Pool, options: AccountServiceOptions)
     work: (client: PoolClient) => Promise<T>,
     installationLock = true,
   ): Promise<T> {
-    let client: PoolClient | undefined;
     try {
       if (!secret) throw notReady('authentication unavailable');
-      client = await pool.connect();
-      await client.query('BEGIN');
-      if (installationLock) await client.query('SELECT pg_advisory_xact_lock(680068, 1)');
-      const result = await work(client);
-      await commitTransaction(client);
-      return result;
+      return await withSystemTransaction(pool, async (client) => {
+        if (installationLock) await client.query('SELECT pg_advisory_xact_lock(680068, 1)');
+        return work(client);
+      });
     } catch (error) {
-      if (client) {
-        discardAfterCommit(client);
-        try {
-          await client.query('ROLLBACK');
-        } catch {
-          /* Commit/connection outcome is unknown; never publish cookies. */
-        }
-      }
       if (error instanceof ApplicationError) throw error;
       throw notReady('account dependency unavailable; inspect account status before trying again');
-    } finally {
-      if (client) discardAfterCommit(client);
-      client?.release();
     }
   }
   function requireAdmittedLocalOwner(userId: string) {
@@ -159,7 +145,7 @@ export function createAccountService(pool: Pool, options: AccountServiceOptions)
       return { userId: user.id, displayName: user.display_name };
     }, false);
   }
-  async function binding(db: Pool | PoolClient): Promise<BoundAdministrator | null> {
+  async function binding(db: PoolClient): Promise<BoundAdministrator | null> {
     const { rows } = await db.query<{ userId: string; displayName: string }>(
       `SELECT u.id AS "userId",u.display_name AS "displayName" FROM installation_admin a JOIN users u ON u.id=a.user_id WHERE a.singleton=true`,
     );
@@ -182,12 +168,11 @@ export function createAccountService(pool: Pool, options: AccountServiceOptions)
         'SELECT id,display_name,status,auth_email FROM users ORDER BY created_at,id',
       )
     ).rows;
-    const owners = new Set(workspace.ownerIds);
-    for (const id of await options.historicalOwners(db)) owners.add(id);
     const userIds = new Set(users.map((user) => user.id));
-    if ([...owners].some((id) => !userIds.has(id)))
+    if (workspace.ownerIds.some((id) => !userIds.has(id)) || (await options.hasOrphanHistory(db)))
       throw notReady('orphaned history requires local maintenance');
-    return { workspace, users, hasHistory: owners.size > 0 };
+    // After the orphan check, any history implies at least one user, which closes setup.
+    return { workspace, users };
   }
   function library(client: PoolClient) {
     const auth = createAuth(pool, { secret, origin, client });
@@ -284,7 +269,7 @@ export function createAccountService(pool: Pool, options: AccountServiceOptions)
       if (await binding(client))
         throw stateConflict('initialization closed', { reason: 'INITIALIZATION_CLOSED' });
       const facts = await snapshot(client);
-      if (facts.users.length || facts.hasHistory || facts.workspace.state !== 'unconfigured')
+      if (facts.users.length || facts.workspace.state !== 'unconfigured')
         throw stateConflict('initialization closed', { reason: 'INITIALIZATION_CLOSED' });
       const auth = library(client);
       const context = await auth.$context;
@@ -329,7 +314,7 @@ export function createAccountService(pool: Pool, options: AccountServiceOptions)
         else {
           const facts = await snapshot(client);
           state =
-            facts.users.length || facts.hasHistory || facts.workspace.state !== 'unconfigured'
+            facts.users.length || facts.workspace.state !== 'unconfigured'
               ? 'legacy_claim_required'
               : 'setup_required';
         }

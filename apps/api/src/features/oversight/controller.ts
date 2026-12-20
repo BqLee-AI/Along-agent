@@ -6,7 +6,7 @@ import {
   OversightSchema,
   type ActivityEntry,
 } from '@along/contracts';
-import { withClient } from '../../db/transaction.js';
+import { withOwnerRead } from '../../db/transaction.js';
 import type { HttpAccess } from '../../http/access.js';
 import { okEnvelope } from '../../http/errors.js';
 import { responses } from '../../http/model.js';
@@ -31,7 +31,9 @@ async function readStandingActivity(
   pool: Pool,
   { ownerId, limit }: ActivityQuery,
 ): Promise<ActivityEntry[]> {
-  const runs = await listStandingTaskRunProjection(pool, ownerId, { limit });
+  const runs = await withOwnerRead(pool, ownerId, (client) =>
+    listStandingTaskRunProjection(client, ownerId, { limit }),
+  );
   const entries: ActivityEntry[] = [];
   for (const {
     taskId,
@@ -97,7 +99,11 @@ export function createOversightController(
     return { ownerId, sessionId, pool: deps.pool };
   }
   async function recheck(pool: Pool, ownerId: string, sessionId: string) {
-    if (!(await withClient(pool, (client) => readViewerAccess(client, ownerId, sessionId))))
+    if (
+      !(await withOwnerRead(pool, ownerId, (client) =>
+        readViewerAccess(client, ownerId, sessionId),
+      ))
+    )
       throw unauthorized('会话已失效，请重新登录。');
   }
   return new Elysia({ name: 'oversight', strictPath: true })

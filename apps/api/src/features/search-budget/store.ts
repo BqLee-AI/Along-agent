@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import type { SearchBudgetSettings, SearchBudgetView } from '@along/contracts';
+import { withOwnerRead } from '../../db/transaction.js';
 
 type Budget = Omit<SearchBudgetView, 'backend' | 'dailyUsage'>;
 
@@ -41,10 +42,10 @@ const usageProjection = `calendar.budget_day::text, ((calendar.budget_day + 1)::
 
 const dayUsage = `FROM (${dayQuery}) calendar
   CROSS JOIN LATERAL (
-    SELECT count(*) FILTER (WHERE owner_id = $1)::int AS personal_used,
-      count(*)::int AS installation_used
+    SELECT count(*)::int AS personal_used,
+      CASE WHEN $2::boolean THEN installation_search_usage(calendar.budget_day) ELSE 0 END AS installation_used
     FROM search_budget_reservations
-    WHERE budget_day = calendar.budget_day AND baidu_reserved AND ($2 OR owner_id = $1)
+    WHERE budget_day = calendar.budget_day AND baidu_reserved AND owner_id = $1
   ) usage`;
 
 /** The caller commits this search's once-only permit before dispatch. */
@@ -102,6 +103,8 @@ export async function readSearchBudget(
   ownerId: string,
   admin: boolean,
 ): Promise<Budget> {
+  if (!('release' in db))
+    return withOwnerRead(db, ownerId, (client) => readSearchBudget(client, ownerId, admin));
   const {
     rows: [row],
   } = await db.query<SearchBudgetSettings & BudgetDay>(
