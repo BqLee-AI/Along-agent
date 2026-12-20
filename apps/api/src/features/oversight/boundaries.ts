@@ -12,7 +12,7 @@ import {
 import { readActiveWechatBindingId } from '../news-briefings/public.js';
 import { readStandingTaskBoundary } from '../standing-tasks/public.js';
 import { readBrowserExtensionBoundary } from '../identity/public.js';
-import { readWorkspaceBoundary } from '../workspaces/public.js';
+import { readCurrentWorkspaceBoundary } from '../workspaces/public.js';
 import { readAvailable } from './timeline.js';
 
 const memoryEntry = '/memories';
@@ -55,7 +55,9 @@ export async function readBoundaries(
       readAvailable('个人邮箱', () => readEmailBoundary(pool, ownerId)),
       readAvailable('记忆学习', () => readMemoryBoundary(pool, ownerId)),
       readAvailable('主动服务', () => readProactiveBoundary(pool, ownerId)),
-      readAvailable('工作区登记', () => readWorkspaceBoundary(ownerId)),
+      readAvailable('工作区登记', () =>
+        withOwnerRead(pool, ownerId, (client) => readCurrentWorkspaceBoundary(client, ownerId)),
+      ),
       readAvailable('微信连接', () =>
         withOwnerRead(pool, ownerId, (client) => readActiveWechatBindingId(client, ownerId)),
       ),

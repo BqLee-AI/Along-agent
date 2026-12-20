@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { link, lstat, open, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import type { PoolClient } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import type { WorkspaceGrant } from '@along/contracts';
 import {
   canonicalWorkspaceFilename,
@@ -11,22 +11,14 @@ import {
   WorkspaceDeniedError,
 } from '../registry/path-policy.js';
 import { checkedWorkspaceOutputDirectory, readWorkspaceBytes } from '../read/files.js';
+import { isCloudGrant } from '../cloud/grant.js';
+import { publishCloudCreate } from '../cloud/write.js';
 
-export interface WorkspaceCreateTarget {
-  output_directory: string;
-  directory_identity: string;
-  path: string;
-  exact_new_content: string;
-  new_version: string;
-}
-
-export type WorkspaceCreatePublicationResult =
-  | { kind: 'applied'; version: string; byte_length: number; file_identity: string }
-  | { kind: 'conflict'; reason: 'already_exists'; zero_write: true }
-  | { kind: 'failed'; reason: 'unavailable'; zero_write: true };
+import type { WorkspaceCreatePublicationResult, WorkspaceCreateTarget } from './publication.js';
 
 /** Called only by the execution stack that received the committed once-permit. */
 export async function publishWorkspaceCreate(
+  pool: Pool,
   client: PoolClient,
   ownerId: string,
   grant: WorkspaceGrant,
@@ -36,6 +28,8 @@ export async function publishWorkspaceCreate(
   if (!target.path.startsWith(prefix)) throw new WorkspaceDeniedError();
   const filename = canonicalWorkspaceFilename(target.path.slice(prefix.length));
   const bytes = utf8Bytes(target.exact_new_content);
+  // Cloud storage checks the frozen digest before reserving or publishing bytes.
+  if (isCloudGrant(grant)) return publishCloudCreate(pool, client, ownerId, grant, target, bytes);
   if (hashBytes(bytes) !== target.new_version) throw new Error('Invalid frozen document target');
   const lock = `along:workspace:${grant.workspace_id}`;
   let temporaryIdentity: { dev: bigint; ino: bigint } | undefined;

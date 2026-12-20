@@ -5,7 +5,7 @@ import {
   type SendMessageBody,
 } from '../../../features/conversations/public.js';
 import {
-  validateWorkspaceGrant,
+  validateCurrentWorkspaceGrant,
   WorkspaceDeniedError,
 } from '../../../features/workspaces/public.js';
 import { validationError } from '../../../platform/errors.js';
@@ -148,7 +148,7 @@ export async function resolveAdmissionContinuation(
       // and output_directories) against the live registry; never silently substitute a re-registered grant.
       let summary: WorkspaceSummary;
       try {
-        summary = validateWorkspaceGrant(ownerId, prior);
+        summary = await validateCurrentWorkspaceGrant(client, ownerId, prior);
       } catch (error) {
         if (error instanceof WorkspaceDeniedError) {
           if (input.workspace_ids) throw error;

@@ -18,7 +18,7 @@ databaseTests('trusted goal schema lifecycle admission against PG16', () => {
   });
 
   async function isolatedAtLatest(action: (url: string) => Promise<void>) {
-    await isolatedAtRepoVersion(connectionString!, '0077', action, {
+    await isolatedAtRepoVersion(connectionString!, '0079', action, {
       databasePrefix: 'goal_lifecycle',
       useLatestDirectory: true,
     });

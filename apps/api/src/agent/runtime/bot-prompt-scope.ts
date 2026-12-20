@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg';
 import { botScopeAllows, type BotScope } from '../../features/bots/public.js';
 import { assertSkillActive } from '../../features/skills/public.js';
-import { validateWorkspaceGrant } from '../../features/workspaces/public.js';
+import { assertCurrentWorkspaceGrant } from '../../features/workspaces/public.js';
 import { forbidden, stateConflict } from '../../platform/errors.js';
 import type { RunContext } from '../execution/contracts.js';
 import type { HarnessModelInput } from '@along/contracts';
@@ -39,7 +39,7 @@ export async function assertBotPromptScope(
   for (const grant of context.workspaceGrants ?? []) {
     if (!scope.workspace_ids.includes(grant.workspace_id))
       throw forbidden('Bot workspace scope changed');
-    validateWorkspaceGrant(context.ownerId, grant);
+    await assertCurrentWorkspaceGrant(client, context.ownerId, grant);
   }
   const continuation = context.trustedExecutionContext?.continuation;
   if (!continuation || !('receipts' in continuation)) return;

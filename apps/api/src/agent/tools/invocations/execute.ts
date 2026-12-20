@@ -37,7 +37,7 @@ export async function executeLocalInvocation(
     if (gated) return gated;
     if (row.execution_kind === 'non_transactional' || row.state !== 'reserved')
       throw stateConflict('invocation requires non-transactional coordinator');
-    const frozenContext = executionContext(ctx, row);
+    const frozenContext = await executionContext(client, ctx, row);
     await client.query('SAVEPOINT tool_business');
     let result: ToolResult;
     try {
@@ -88,7 +88,7 @@ export async function executeReadOnlyInvocation(
     if (gated) return { outcome: gated, frozen: null };
     if (row.execution_kind !== 'read_only' || row.state !== 'reserved')
       throw stateConflict('invocation is not a reserved read');
-    const frozen = executionContext(ctx, row);
+    const frozen = await executionContext(client, ctx, row);
     // Reads with a durable dispatch permit must acquire it in the same
     // transaction that checks for a completed receipt.
     if ((await prepareRead?.(client)) === 'unknown') {
@@ -116,7 +116,7 @@ export async function executeReadOnlyInvocation(
     if (!canExecute || ctx.signal?.aborted) return denyInvocation(client, ctx, row);
     const gated = await gate(client, ctx, row, input, canExecute, validateBeforeReplay);
     if (gated) return gated;
-    executionContext(ctx, row);
+    await executionContext(client, ctx, row);
     const replacement = await validateBeforeAccept?.(client, observed);
     const accepted = await accept(client, ctx, row, replacement ?? observed, 'accepted');
     return { ...accepted, invocationId: row.invocation_id, replayed: false };
@@ -185,7 +185,7 @@ export async function executeNonTransactionalInvocation(
       await audit(client, ctx, row, 'unknown', unknown);
       return { outcome: null, permission: false, binding };
     }
-    const frozen = executionContext(ctx, row);
+    const frozen = await executionContext(client, ctx, row);
     await capabilities.validateDispatch?.(client, frozen, binding);
     await client.query("UPDATE tool_invocations SET state = 'unknown' WHERE invocation_id = $1", [
       row.invocation_id,
@@ -256,7 +256,7 @@ export async function executeNonTransactionalInvocation(
       !ctx.ownership &&
       (await isActiveOwner(client, ctx.ownerId)) &&
       ctx.allowlist.includes(row.tool_id) &&
-      workspaceAuthorized(ctx, row) &&
+      (await workspaceAuthorized(client, ctx, row)) &&
       (await liveBotAllows(client, ctx, row)) &&
       (!row.tool_id.startsWith('workspace_') || (canExecute && !ctx.signal?.aborted));
     // Record external facts even after cancellation, but never disclose them
@@ -301,7 +301,7 @@ export async function executeNonTransactionalInvocation(
         !canExecute ||
         row.state !== 'completed' ||
         !ctx.allowlist.includes(row.tool_id) ||
-        !workspaceAuthorized(ctx, row) ||
+        !(await workspaceAuthorized(client, ctx, row)) ||
         !(await liveBotAllows(client, ctx, row))
       )
         return { ...permissionDenied, invocationId: row.invocation_id, replayed: false };

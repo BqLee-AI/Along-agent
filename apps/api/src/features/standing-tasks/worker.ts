@@ -275,7 +275,7 @@ async function execute(deps: WorkerDeps, work: Work) {
         !task.deliver_only_on_change ||
         (previous ? !previous.basis.equals(outcome.basis) : outcome.actionable);
       await finishRun(client, run, deliver ? 'draft' : 'silent', null, now, outcome.basis);
-      if (deliver) await saveDraft(client, task, run, proof, outcome.draft, deps.time, now);
+      if (deliver) await saveDraft(pool, client, task, run, proof, outcome.draft, deps.time, now);
     });
   } catch (error) {
     const block =

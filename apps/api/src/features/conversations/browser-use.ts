@@ -17,6 +17,7 @@ import {
 } from '../../platform/errors.js';
 import { botScopeAllows, lockRunBotScope } from '../bots/public.js';
 import { lockViewerAccess, type Actor } from '../identity/public.js';
+import { readObjectBytes, storageEnabled, storeBytes } from '../storage/public.js';
 
 const toolId = 'browser_use';
 const maxFileBytes = 1024 * 1024;
@@ -299,6 +300,7 @@ export async function hasUnconfirmedBrowserRelease(
 }
 
 export async function insertBrowserArtifact(
+  pool: Pool,
   client: PoolClient,
   binding: Invocation,
   file: Artifact,
@@ -308,12 +310,32 @@ export async function insertBrowserArtifact(
   const id = randomUUID();
   // eslint-disable-next-line no-control-regex -- Attachment names cannot contain header controls.
   const name = file.name.replace(/[/\\\u0000-\u001f\u007f]/gu, '_');
+  const stored = storageEnabled()
+    ? await storeBytes(
+        pool,
+        client,
+        binding.ownerId,
+        'browser_artifact',
+        bytes,
+        'application/octet-stream',
+        { filename: name },
+      )
+    : null;
   const result = await client.query(
-    `INSERT INTO browser_use_artifacts (file_id, invocation_id, name, content)
-     SELECT $5, invocation_id, $6, $7 FROM tool_invocations
+    `INSERT INTO browser_use_artifacts (file_id, invocation_id, name, content, object_id)
+     SELECT $5, invocation_id, $6, $7, $8 FROM tool_invocations
       WHERE invocation_id=$1 AND run_id=$2 AND owner_id=$3 AND conversation_id=$4
         AND tool_id='browser_use' AND state='reserved'`,
-    [binding.invocationId, binding.runId, binding.ownerId, binding.conversationId, id, name, bytes],
+    [
+      binding.invocationId,
+      binding.runId,
+      binding.ownerId,
+      binding.conversationId,
+      id,
+      name,
+      stored ? null : bytes,
+      stored?.id,
+    ],
   );
   if (result.rowCount !== 1) throw stateConflict('browser artifact invocation mismatch');
   return { id, name };
@@ -374,12 +396,23 @@ async function listFiles(client: PoolClient, run: BoundRun): Promise<File[]> {
 export async function readBrowserArtifact(pool: Pool, actor: Actor, runId: string, fileId: string) {
   return withOwnerTransaction(pool, actor.ownerId, async (client) => {
     const run = await lockBrowserRun(client, actor, runId);
-    const { rows } = await client.query<{ name: string; content: Buffer<ArrayBuffer> }>(
-      `SELECT f.name, f.content ${acceptedFile} AND f.file_id=$4`,
-      [runId, actor.ownerId, run.conversationId, fileId],
-    );
-    if (!rows[0]) throw notFound('Browser file not found');
-    return rows[0];
+    const {
+      rows: [file],
+    } = await client.query<{
+      name: string;
+      content: Buffer<ArrayBuffer> | null;
+      object_id: string | null;
+    }>(`SELECT f.name, f.content, f.object_id ${acceptedFile} AND f.file_id=$4`, [
+      runId,
+      actor.ownerId,
+      run.conversationId,
+      fileId,
+    ]);
+    if (!file) throw notFound('Browser file not found');
+    const content = file.object_id
+      ? await readObjectBytes(client, actor.ownerId, file.object_id)
+      : file.content!;
+    return { name: file.name, content };
   });
 }
 

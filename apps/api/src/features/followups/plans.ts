@@ -152,7 +152,10 @@ async function registerPlan(
     ),
   );
   const scope = await lockRunBotScope(client, { ownerId, conversationId, runId });
-  if (!parsed.success || !canReadFollowupDocument(scope, ownerId, parsed.data, path))
+  if (
+    !parsed.success ||
+    !(await canReadFollowupDocument(client, scope, ownerId, parsed.data, path))
+  )
     throw forbidden('followup document authorization denied');
 
   const { workspace_id, owner_id, root_identity, registration_digest } = parsed.data;

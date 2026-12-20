@@ -10,6 +10,7 @@ import {
   type EvidenceRef,
 } from '../office-connectors/public.js';
 import { sendWechat } from '../news-briefings/public.js';
+import { readObjectBytes } from '../storage/public.js';
 import { loadTimeContext, type TimeContext } from '../time/public.js';
 import { runDeliveryTick } from './delivery.js';
 import type {
@@ -358,11 +359,20 @@ export function createProactiveService(
         if (!settings.policy.draft) throw forbidden('私人草稿授权已撤回。');
         const {
           rows: [row],
-        } = await client.query<{ content: Buffer; digest: Buffer }>(
-          `SELECT content,digest FROM proactive_drafts WHERE owner_id=$1 AND matter_id=$2 AND revision=$3`,
+        } = await client.query<{
+          content: Buffer | null;
+          digest: Buffer;
+          object_id: string | null;
+        }>(
+          `SELECT content,digest,object_id FROM proactive_drafts WHERE owner_id=$1 AND matter_id=$2 AND revision=$3`,
           [actor.ownerId, matterId, revision],
         );
-        if (!row || !createHash('sha256').update(row.content).digest().equals(row.digest))
+        if (!row) throw notFound('私人草稿无法校验。');
+        if (row.object_id)
+          return (
+            await readObjectBytes(client, actor.ownerId, row.object_id, row.digest.toString('hex'))
+          ).toString('utf8');
+        if (!row.content || !createHash('sha256').update(row.content).digest().equals(row.digest))
           throw notFound('私人草稿无法校验。');
         return row.content.toString('utf8');
       });

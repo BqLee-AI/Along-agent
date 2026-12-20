@@ -522,6 +522,7 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
         const client = await database.pool.connect();
         try {
           const result = await applyWorkspaceReplace(
+            database.pool,
             client,
             f.ctx.ownerId,
             f.ctx.workspaceGrant!,

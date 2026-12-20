@@ -1,0 +1,234 @@
+{
+  "version": "0079",
+  "tables": ["cloud_workspaces", "cloud_workspace_files"],
+  "row_security": {
+    "exempt": [],
+    "policies": [
+      {
+        "tables": ["cloud_workspaces", "cloud_workspace_files"],
+        "expression": "(owner_id = (NULLIF(current_setting('app.current_owner_id'::text, true), ''::text))::uuid)"
+      }
+    ]
+  },
+  "columns": [
+    {
+      "table": "cloud_workspace_files",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "cloud_workspace_files",
+      "name": "workspace_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "cloud_workspace_files",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "cloud_workspace_files",
+      "name": "relative_path",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "cloud_workspace_files",
+      "name": "object_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "cloud_workspace_files",
+      "name": "version_sha256",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "cloud_workspace_files",
+      "name": "byte_size",
+      "type": "int8",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "cloud_workspace_files",
+      "name": "revision",
+      "type": "int4",
+      "required": true,
+      "default": "1"
+    },
+    {
+      "table": "cloud_workspace_files",
+      "name": "created_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "cloud_workspace_files",
+      "name": "updated_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "cloud_workspaces",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "cloud_workspaces",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "cloud_workspaces",
+      "name": "label",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "cloud_workspaces",
+      "name": "status",
+      "type": "text",
+      "required": true,
+      "default": "'active'::text"
+    },
+    {
+      "table": "cloud_workspaces",
+      "name": "created_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "cloud_workspaces",
+      "name": "updated_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    }
+  ],
+  "constraints": [
+    {
+      "table": "cloud_workspace_files",
+      "name": "cloud_workspace_files_byte_size_check",
+      "type": "c",
+      "columns": ["byte_size"],
+      "expression": "(byte_size >= 0)"
+    },
+    {
+      "table": "cloud_workspace_files",
+      "name": "cloud_workspace_files_object_id_key",
+      "type": "u",
+      "columns": ["object_id"],
+      "expression": null
+    },
+    {
+      "table": "cloud_workspace_files",
+      "name": "cloud_workspace_files_owner_id_object_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "object_id"],
+      "expression": null,
+      "target": "stored_objects",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "a"
+    },
+    {
+      "table": "cloud_workspace_files",
+      "name": "cloud_workspace_files_owner_id_workspace_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "workspace_id"],
+      "expression": null,
+      "target": "cloud_workspaces",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "c"
+    },
+    {
+      "table": "cloud_workspace_files",
+      "name": "cloud_workspace_files_pkey",
+      "type": "p",
+      "columns": ["id"],
+      "expression": null
+    },
+    {
+      "table": "cloud_workspace_files",
+      "name": "cloud_workspace_files_relative_path_check",
+      "type": "c",
+      "columns": ["relative_path"],
+      "expression": "((relative_path !~ '(^|/)([.]{1,2})?(/|$)'::text) AND (relative_path !~ '[[:cntrl:]]'::text) AND (POSITION((chr(92)) IN (relative_path)) = 0))"
+    },
+    {
+      "table": "cloud_workspace_files",
+      "name": "cloud_workspace_files_revision_check",
+      "type": "c",
+      "columns": ["revision"],
+      "expression": "(revision >= 1)"
+    },
+    {
+      "table": "cloud_workspace_files",
+      "name": "cloud_workspace_files_workspace_id_relative_path_key",
+      "type": "u",
+      "columns": ["workspace_id", "relative_path"],
+      "expression": null
+    },
+    {
+      "table": "cloud_workspaces",
+      "name": "cloud_workspaces_owner_id_id_key",
+      "type": "u",
+      "columns": ["owner_id", "id"],
+      "expression": null
+    },
+    {
+      "table": "cloud_workspaces",
+      "name": "cloud_workspaces_pkey",
+      "type": "p",
+      "columns": ["id"],
+      "expression": null
+    },
+    {
+      "table": "cloud_workspaces",
+      "name": "cloud_workspaces_status_check",
+      "type": "c",
+      "columns": ["status"],
+      "expression": "(status = ANY (ARRAY['active'::text, 'archived'::text]))"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "cloud_workspace_files",
+      "name": "cloud_workspace_files_owner_path_idx",
+      "unique": false,
+      "method": "btree",
+      "plain": true,
+      "keys": ["owner_id", "workspace_id", "relative_path"],
+      "options": [0, 0, 0],
+      "predicate": null
+    },
+    {
+      "table": "cloud_workspaces",
+      "name": "cloud_workspaces_active_label_idx",
+      "unique": true,
+      "method": "btree",
+      "plain": true,
+      "keys": ["owner_id", "label"],
+      "options": [0, 0],
+      "predicate": "(status = 'active'::text)"
+    }
+  ]
+}

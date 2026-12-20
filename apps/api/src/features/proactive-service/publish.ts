@@ -1,7 +1,8 @@
 import { randomUUID, createHash } from 'node:crypto';
-import type { PoolClient } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { ApplicationError, stateConflict } from '../../platform/errors.js';
 import { insertMessage, insertProactiveConversation } from '../conversations/public.js';
+import { commitStoredBytes, reserveStoredBytes, storageEnabled } from '../storage/public.js';
 import type { TimeContext } from '../time/public.js';
 import { dateLeads, hour } from './evidence.js';
 import type { BoundDecision, ReplyWork } from './grounding.js';
@@ -67,6 +68,7 @@ export type DecisionAudit = {
 
 export async function publishDecisions(
   time: TimeContext | undefined,
+  pool: Pool,
   client: PoolClient,
   settings: ServiceSettings,
   input: {
@@ -86,6 +88,7 @@ export async function publishDecisions(
   const owner = settings.owner_id;
   const now = settings.clock;
   const seen = new Set<string>();
+  const draftObjects: string[] = [];
   let deferredBrief = false;
   const identities = new Set<string>();
   let handled = false;
@@ -377,9 +380,27 @@ export async function publishDecisions(
         'utf8',
       );
       if (bytes.length > 65536) throw stateConflict('私人草稿超出文件大小限制。');
+      const stored = storageEnabled()
+        ? await reserveStoredBytes(
+            pool,
+            client,
+            owner,
+            'proactive_draft',
+            bytes,
+            'text/markdown; charset=utf-8',
+          )
+        : null;
+      if (stored) draftObjects.push(stored.id);
       await client.query(
-        'INSERT INTO proactive_drafts(owner_id,matter_id,revision,content,digest) VALUES($1,$2,$3,$4,$5)',
-        [owner, id, revision, bytes, createHash('sha256').update(bytes).digest()],
+        'INSERT INTO proactive_drafts(owner_id,matter_id,revision,content,digest,object_id) VALUES($1,$2,$3,$4,$5,$6)',
+        [
+          owner,
+          id,
+          revision,
+          stored ? null : bytes,
+          stored ? Buffer.from(stored.sha256, 'hex') : createHash('sha256').update(bytes).digest(),
+          stored?.id,
+        ],
       );
     }
     recorded = true;
@@ -425,6 +446,9 @@ export async function publishDecisions(
       [owner, { ...settings.policy, ordinary, interruptWhen }],
     );
   }
+  // Commit the batch after every independent reservation has finished, otherwise
+  // the next reservation would wait on this transaction's own usage-row lock.
+  await commitStoredBytes(client, owner, draftObjects);
   return { seen, deferredBrief, recorded };
 }
 

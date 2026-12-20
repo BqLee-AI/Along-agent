@@ -2,7 +2,7 @@ import type { PoolClient } from 'pg';
 import type { DocumentApprovalActionResult } from '@along/contracts';
 import { assertWritableHistory } from '../../../db/legacy-history.js';
 import { presentationMismatch, stateConflict } from '../../../platform/errors.js';
-import { validateWorkspaceGrant } from '../../workspaces/public.js';
+import { assertCurrentWorkspaceGrant } from '../../workspaces/public.js';
 import { getDocumentApproval } from './document-query.js';
 import { buildDocumentPresentation, documentContentVersion } from './document-rules.js';
 
@@ -90,7 +90,7 @@ export async function decideDocumentApprovalWithinTransaction(
   // must never grant a new one. Rejection also follows the live authority gate.
   if (!duplicate) {
     if (!authority.canAuthorize) throw stateConflict('document approval Run is not live');
-    validateWorkspaceGrant(ownerId, row.workspace_grant);
+    await assertCurrentWorkspaceGrant(client, ownerId, row.workspace_grant);
   }
   // Unique owner/key is the cross-target concurrency arbiter. ON CONFLICT waits
   // without needing locks on another approval, avoiding lock-order inversion.

@@ -10,9 +10,9 @@ import {
   compileWorkspaceEdit,
   getWorkspaceOutputIdentity,
   hashBytes,
-  resolveFrozenWorkspaceGrant,
+  resolveCurrentFrozenWorkspaceGrant,
   utf8Bytes,
-  validateWorkspaceGrant,
+  isCurrentWorkspaceWritablePath,
 } from '../../../features/workspaces/public.js';
 import { forbidden, stateConflict } from '../../../platform/errors.js';
 import { withRunTransaction } from '../../execution/driver/ownership.js';
@@ -125,23 +125,39 @@ export async function reserveInvocation(
         input.toolId === 'workspace_read'
       ) {
         const args = DELEGATED_WORKSPACE_READ_SCHEMAS[input.toolId].parse(input.args);
-        selected = resolveFrozenWorkspaceGrant(ctx.ownerId, grants, args.workspace_id);
+        selected = await resolveCurrentFrozenWorkspaceGrant(
+          client,
+          ctx.ownerId,
+          grants,
+          args.workspace_id,
+        );
       } else if (input.toolId === 'workspace_apply_replace') {
         documentApprovalId = WorkspaceApplyReplaceInputSchema.parse(input.args).approval_id;
         const approval = await getDocumentApproval(client, ctx.ownerId, documentApprovalId);
         if (approval.conversation_id !== ctx.conversationId || approval.run_id !== ctx.runId)
           throw forbidden();
-        selected = resolveFrozenWorkspaceGrant(ctx.ownerId, grants, approval.workspace_id);
+        selected = await resolveCurrentFrozenWorkspaceGrant(
+          client,
+          ctx.ownerId,
+          grants,
+          approval.workspace_id,
+        );
         if (canonicalJson(selected) !== canonicalJson(approval.workspace_grant)) throw forbidden();
       } else if (input.toolId === 'workspace_create') {
         if (!ctx.allowlist.includes(input.toolId) || input.executionKind !== 'non_transactional')
           throw forbidden();
         const args = WorkspaceCreateInputSchema.parse(input.args);
-        selected = resolveFrozenWorkspaceGrant(ctx.ownerId, grants, args.workspace_id);
+        selected = await resolveCurrentFrozenWorkspaceGrant(
+          client,
+          ctx.ownerId,
+          grants,
+          args.workspace_id,
+        );
         const directoryIdentity = await getWorkspaceOutputIdentity(
           ctx.ownerId,
           selected,
           args.output_directory,
+          client,
         );
         const filename = canonicalWorkspaceFilename(args.filename);
         const relativePath = args.output_directory
@@ -195,11 +211,15 @@ export async function reserveInvocation(
         const evidence = await readRunDocumentEvidence(client, ctx);
         const read = evidence.reads.find((item) => item.invocation_id === args.read_invocation_id);
         if (!read) throw forbidden('edit requires accepted same-Run full read');
-        selected = resolveFrozenWorkspaceGrant(ctx.ownerId, grants, read.workspace_id);
-        const summary = validateWorkspaceGrant(ctx.ownerId, selected);
+        selected = await resolveCurrentFrozenWorkspaceGrant(
+          client,
+          ctx.ownerId,
+          grants,
+          read.workspace_id,
+        );
         if (
           read.registration_digest !== selected.registration_digest ||
-          !summary.writable_paths.includes(read.relative_path)
+          !(await isCurrentWorkspaceWritablePath(client, ctx.ownerId, selected, read.relative_path))
         )
           throw forbidden();
         const baseBytes = utf8Bytes(read.result.content);
@@ -223,7 +243,6 @@ export async function reserveInvocation(
         };
       } else throw forbidden();
     }
-    if (selected) validateWorkspaceGrant(ctx.ownerId, selected);
     const invocationId = randomUUID();
     if (input.toolId === 'workspace_apply_replace')
       documentApprovalId ??= WorkspaceApplyReplaceInputSchema.parse(input.args).approval_id;

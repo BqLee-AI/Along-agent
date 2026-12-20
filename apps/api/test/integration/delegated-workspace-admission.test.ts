@@ -12,10 +12,15 @@ import type { HarnessServices } from '../../src/agent/execution/contracts.js';
 import { cancelConversationRun, getRunView } from '../../src/agent/run/run-actions.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
+import { configuredStorage } from '../../src/platform/object-storage/index.js';
+import { withOwnerRead } from '../../src/db/transaction.js';
 import { DELEGATION_TOOL_IDS, R3_MEMORY_TOOL_IDS } from '../../src/agent/tools/contracts.js';
 import {
+  assertCurrentWorkspaceGrant,
   configureWorkspaceRegistry,
-  resolveFrozenWorkspaceGrant,
+  resolveCurrentFrozenWorkspaceGrant,
+  resolveAvailableWorkspaceGrants,
+  workspaceBackend,
 } from '../../src/features/workspaces/public.js';
 import { configureTestModel, controlledModelDeps } from '../helpers/model-selection.js';
 import {
@@ -126,6 +131,75 @@ maybe('delegated conversation workspace admission against PostgreSQL', () => {
     expect(JSON.stringify(view)).not.toContain('registration_digest');
     expect(JSON.stringify(view)).not.toContain('foreign');
   });
+
+  (configuredStorage() ? it : it.skip)(
+    'hybrid Run freezes distinct backends, rejects archived grants and preserves host defaults',
+    async () => {
+      const previous = process.env.WORKSPACE_BACKEND;
+      const { userId } = await seedAdmittedSession(database.pool);
+      const cloudId = randomUUID();
+      const conversation_id = await createFixtureConversation(database.pool, userId);
+      await configureWorkspaceRegistry([await registration(userId, 'host-notes')]);
+      await database.pool.query(
+        `INSERT INTO cloud_workspaces(id,owner_id,label) VALUES($1,$2,'Cloud notes')`,
+        [cloudId, userId],
+      );
+      await database.pool.query(
+        `UPDATE personal_bots SET config=jsonb_set(config,'{workspace_ids}',$2::jsonb)
+       WHERE id=(SELECT bot_id FROM conversations WHERE id=$1)`,
+        [conversation_id, JSON.stringify(['host-notes', cloudId])],
+      );
+      try {
+        delete process.env.WORKSPACE_BACKEND;
+        const host = await start(userId, { ...body, conversation_id });
+        expect(
+          (await stored(host.runId)).frozen_context.workspaceGrants.map((g) => g.workspace_id),
+        ).toEqual(['host-notes']);
+        await cancelConversationRun(deps, userId, conversation_id, host.runId, randomUUID(), {
+          idempotency_key: randomUUID(),
+        });
+        process.env.WORKSPACE_BACKEND = 'hybrid';
+        const run = await start(userId, { ...body, conversation_id });
+        const { frozen_context } = await stored(run.runId);
+        expect(frozen_context.workspaceGrants.map((g) => workspaceBackend(g).kind).sort()).toEqual([
+          'cloud-object',
+          'host-fs',
+        ]);
+        expect(JSON.stringify(frozen_context.trustedExecutionContext.workspaces)).not.toContain(
+          'root_identity',
+        );
+        const grant = frozen_context.workspaceGrants.find((g) => g.workspace_id === cloudId)!;
+        const resolve = (ids?: string[]) =>
+          withOwnerRead(database.pool, userId, (client) =>
+            resolveAvailableWorkspaceGrants(client, userId, ids),
+          );
+        expect((await resolve(['host-notes'])).grants.map((g) => g.workspace_id)).toEqual([
+          'host-notes',
+        ]);
+        expect((await resolve([cloudId])).grants).toEqual([grant]);
+        await expect(resolve([cloudId, 'absent-host'])).rejects.toMatchObject({
+          errorCode: 'PERMISSION_DENIED',
+        });
+        await configureWorkspaceRegistry([
+          await registration(userId, 'host-notes'),
+          await registration(userId, cloudId),
+        ]);
+        await expect(resolve([cloudId])).rejects.toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+        expect((await resolve()).grants.map((g) => g.workspace_id)).toEqual(['host-notes']);
+        await database.pool.query(`UPDATE cloud_workspaces SET status='archived' WHERE id=$1`, [
+          cloudId,
+        ]);
+        await expect(
+          withOwnerRead(database.pool, userId, (client) =>
+            assertCurrentWorkspaceGrant(client, userId, grant),
+          ),
+        ).rejects.toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+      } finally {
+        if (previous === undefined) delete process.env.WORKSPACE_BACKEND;
+        else process.env.WORKSPACE_BACKEND = previous;
+      }
+    },
+  );
 
   it('freezes output creation only for newly admitted delegated runs', async () => {
     const owner = await seedAdmittedSession(database.pool);
@@ -252,16 +326,20 @@ maybe('delegated conversation workspace admission against PostgreSQL', () => {
     await configureWorkspaceRegistry([first, later]);
     const frozen = (await stored(run.runId)).frozen_context.workspaceGrants;
     expect(frozen).toEqual(original);
-    expect(() => resolveFrozenWorkspaceGrant(owner.userId, frozen, 'later')).toThrow();
-    expect(resolveFrozenWorkspaceGrant(owner.userId, frozen, 'first')).toEqual(original[0]);
+    const resolve = (id: string) =>
+      withOwnerRead(database.pool, owner.userId, (client) =>
+        resolveCurrentFrozenWorkspaceGrant(client, owner.userId, frozen, id),
+      );
+    await expect(resolve('later')).rejects.toThrow();
+    expect(await resolve('first')).toEqual(original[0]);
     const newer = await start(owner.userId);
     expect(
       (await stored(newer.runId)).frozen_context.workspaceGrants.map((g) => g.workspace_id),
     ).toEqual(['first', 'later']);
     await configureWorkspaceRegistry([{ ...first, label: 'changed' }, later]);
-    expect(() => resolveFrozenWorkspaceGrant(owner.userId, frozen, 'first')).toThrow();
+    await expect(resolve('first')).rejects.toThrow();
     await configureWorkspaceRegistry([later]);
-    expect(() => resolveFrozenWorkspaceGrant(owner.userId, frozen, 'first')).toThrow();
+    await expect(resolve('first')).rejects.toThrow();
     expect((await stored(run.runId)).frozen_context.workspaceGrants).toEqual(original);
   });
 });

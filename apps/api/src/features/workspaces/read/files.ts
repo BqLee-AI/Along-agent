@@ -1,6 +1,10 @@
 import { constants, type BigIntStats } from 'node:fs';
 import { lstat, realpath, open } from 'node:fs/promises';
 import path from 'node:path';
+import type { PoolClient } from 'pg';
+import { currentCloudOutputIdentity, hostEnabled, isCloudGrant } from '../cloud/grant.js';
+import { findCloudFile } from '../cloud/files.js';
+import { directChild, grepLines, WORKSPACE_MAX_RESULT_BYTES } from './result.js';
 import type {
   WorkspaceGrant,
   WorkspaceReadResult,
@@ -29,7 +33,13 @@ export async function getWorkspaceOutputIdentity(
   ownerId: string,
   grant: WorkspaceGrant,
   outputDirectory: string,
+  client?: PoolClient,
 ): Promise<string> {
+  if (isCloudGrant(grant)) {
+    if (!client) throw new WorkspaceDeniedError();
+    return currentCloudOutputIdentity(client, ownerId, grant, outputDirectory);
+  }
+  if (!hostEnabled()) throw new WorkspaceDeniedError();
   canonicalRelativePath(outputDirectory, true);
   const item = selected(ownerId, grant);
   const entry = grant.output_directories?.find(
@@ -154,8 +164,12 @@ export async function canOpenWorkspaceFile(
   ownerId: string,
   grant: WorkspaceGrant,
   relative: string,
+  client?: PoolClient,
 ): Promise<boolean> {
   try {
+    if (isCloudGrant(grant))
+      return !!client && !!(await findCloudFile(client, ownerId, grant, relative));
+    if (!hostEnabled()) return false;
     await checkedTarget(ownerId, grant, relative);
     return true;
   } catch (error) {
@@ -241,6 +255,8 @@ export async function readWorkspaceFile(
       false,
       authorizedCreatedPaths,
     );
+    if (bytes.length > WORKSPACE_MAX_RESULT_BYTES)
+      return { kind: 'operation_error', path: relative, reason: 'range_too_large' };
     return {
       kind: 'read',
       path: relative,
@@ -277,12 +293,8 @@ export async function listWorkspaceFiles(
     try {
       if (item.readable_paths.includes(relative)) await checkedTarget(ownerId, grant, relative);
       else await readWorkspaceBytes(ownerId, grant, relative, false, authorizedCreatedPaths);
-      const rest = relative.slice(prefix.length);
-      const first = rest.split('/')[0]!;
-      entries.set(prefix + first, {
-        path: prefix + first,
-        kind: rest.includes('/') ? 'directory' : 'file',
-      });
+      const child = directChild(directory, relative);
+      if (child) entries.set(child.path, child);
     } catch (error) {
       failures.push(operationFailure(relative, error));
     }
@@ -315,17 +327,25 @@ export async function searchWorkspaceFiles(
       (!directory || v === directory || v.startsWith(`${directory}/`)) &&
       isWorkspaceReadablePath(ownerId, grant, v, authorizedCreatedPaths),
   );
+  // Stop at definite overflow without constructing an unbounded match array;
+  // the MCP gateway still checks the final serialized envelope.
+  let remaining = WORKSPACE_MAX_RESULT_BYTES;
+  const overflow = { kind: 'operation_error', path: directory, reason: 'range_too_large' } as const;
   const matches: { path: string; line: number; text: string; version: string }[] = [];
   const failures: WorkspaceOperationError[] = [];
   for (const relative of paths) {
     const read = await readWorkspaceFile(ownerId, grant, relative, authorizedCreatedPaths);
     if (read.kind === 'operation_error') {
+      remaining -= Buffer.byteLength(JSON.stringify(read));
+      if (remaining < 0) return overflow;
       failures.push(read);
       continue;
     }
-    for (const [index, text] of read.content.split(/\r\n|\n|\r/u).entries())
-      if (text.includes(literal))
-        matches.push({ path: relative, line: index + 1, text, version: read.version });
+    for (const match of grepLines(read, literal)) {
+      remaining -= Buffer.byteLength(JSON.stringify(match));
+      if (remaining < 0) return overflow;
+      matches.push(match);
+    }
   }
   return { kind: 'search' as const, path: directory, matches, failures };
 }

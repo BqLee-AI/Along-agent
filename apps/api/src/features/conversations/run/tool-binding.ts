@@ -4,7 +4,7 @@ import { assertWritableHistory } from '../../../db/legacy-history.js';
 import { forbidden } from '../../../platform/errors.js';
 import { isActiveOwner } from '../../identity/public.js';
 import { workspaceGrantSchema, type WorkspaceGrant } from '@along/contracts';
-import { validateWorkspaceGrant, WorkspaceDeniedError } from '../../workspaces/public.js';
+import { assertCurrentWorkspaceGrant, WorkspaceDeniedError } from '../../workspaces/public.js';
 import { hasRejectedDocumentApproval } from '../../approvals/public.js';
 import type { RunAuthority } from '../contracts.js';
 import { latestAttemptId, lockRun } from './repository.js';
@@ -25,7 +25,8 @@ type ToolScope = {
   feishuDocx?: unknown;
 };
 
-function validateFrozenWorkspace(
+async function validateFrozenWorkspace(
+  client: PoolClient,
   ownerId: string,
   frozenContext: {
     workspaceGrants?: unknown;
@@ -33,7 +34,7 @@ function validateFrozenWorkspace(
   } | null,
   binding: ToolScope,
   acceptRevokedFact = false,
-): boolean {
+): Promise<boolean> {
   if (
     'allowlist' in binding &&
     binding.authorizationRevision !== frozenContext?.authorization_revision
@@ -53,7 +54,7 @@ function validateFrozenWorkspace(
   if (selected && !grants.some((grant) => JSON.stringify(grant) === JSON.stringify(selected)))
     throw forbidden('workspace grant is not a frozen Run member');
   try {
-    if (selected) validateWorkspaceGrant(ownerId, selected);
+    if (selected) await assertCurrentWorkspaceGrant(client, ownerId, selected);
   } catch (error) {
     if (acceptRevokedFact && error instanceof WorkspaceDeniedError) return false;
     throw error;
@@ -94,7 +95,7 @@ export async function assertToolRunBinding(
   )
     throw forbidden('Feishu scope differs from frozen Run grant');
   if ('allowlist' in binding || 'workspaceGrant' in binding || 'workspaceGrants' in binding)
-    validateFrozenWorkspace(binding.ownerId, row.frozen_context, binding);
+    await validateFrozenWorkspace(client, binding.ownerId, row.frozen_context, binding);
 }
 
 // Internal interruption accounting only: immutable ownership/profile binding,
@@ -178,7 +179,8 @@ async function lockToolBinding(
     !isDeepStrictEqual(binding.feishuDocx, run.rows[0].frozen_context?.feishuDocx)
   )
     throw forbidden('Feishu scope differs from frozen Run grant');
-  const workspaceAuthorized = validateFrozenWorkspace(
+  const workspaceAuthorized = await validateFrozenWorkspace(
+    client,
     binding.ownerId,
     run.rows[0]!.frozen_context,
     binding,
@@ -265,6 +267,7 @@ export async function lockDocumentApprovalRun(
     canAuthorize &&
     run.frozen_context?.authorization_revision === 'delegation/1' &&
     run.frozen_context?.execution_profile === 'compact-memory/1';
-  if (canAuthorize) validateFrozenWorkspace(binding.ownerId, run.frozen_context, binding);
+  if (canAuthorize)
+    await validateFrozenWorkspace(client, binding.ownerId, run.frozen_context, binding);
   return { canAuthorize, canConfirm, readOnly };
 }

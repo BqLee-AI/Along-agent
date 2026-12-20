@@ -3,6 +3,38 @@ import { isUuid } from '../platform/errors.js';
 import { getDbOwner, runWithDbOwner, runWithoutDbOwner } from './rls-context.js';
 
 const afterCommitCallbacks = new WeakMap<PoolClient, Array<() => void>>();
+const rollbackCallbacks = new WeakMap<PoolClient, Array<() => Promise<void>>>();
+
+/** Compensate external effects only on known rollback, never on a lost COMMIT response. */
+export function onRollback(client: PoolClient, callback: () => Promise<void>): void {
+  const callbacks = rollbackCallbacks.get(client);
+  if (callbacks) callbacks.push(callback);
+  else rollbackCallbacks.set(client, [callback]);
+}
+
+async function compensateRollback(client: PoolClient): Promise<void> {
+  const callbacks = rollbackCallbacks.get(client);
+  if (!callbacks) return;
+  rollbackCallbacks.delete(client);
+  for (const callback of callbacks) {
+    try {
+      await callback();
+    } catch {
+      // Preserve the original transaction failure without leaking signed URLs.
+      console.error('[db] rollback compensation failed');
+    }
+  }
+}
+
+export async function rollbackTransaction(client: PoolClient): Promise<void> {
+  discardAfterCommit(client);
+  try {
+    await client.query('ROLLBACK');
+    await compensateRollback(client);
+  } finally {
+    rollbackCallbacks.delete(client);
+  }
+}
 
 /**
  * Register a synchronous post-commit hook bound to a checked-out transaction client.
@@ -44,10 +76,15 @@ export function discardAfterCommit(client: PoolClient): void {
  * of rejecting, so checking the command prevents firing local hooks after rollback.
  */
 export async function commitTransaction(client: PoolClient): Promise<void> {
-  const outcome = await client.query('COMMIT');
-  if (typeof outcome?.command === 'string' && outcome.command !== 'COMMIT') {
-    discardAfterCommit(client);
-    throw new Error(`PostgreSQL transaction aborted before commit (command=${outcome.command})`);
+  try {
+    const outcome = await client.query('COMMIT');
+    if (typeof outcome?.command === 'string' && outcome.command !== 'COMMIT') {
+      discardAfterCommit(client);
+      await compensateRollback(client);
+      throw new Error(`PostgreSQL transaction aborted before commit (command=${outcome.command})`);
+    }
+  } finally {
+    rollbackCallbacks.delete(client);
   }
   flushAfterCommit(client);
 }
@@ -110,9 +147,8 @@ async function transaction<T>(db: Pool | PoolClient, begin: string, fn: Work<T>)
     await commitTransaction(client);
     return result;
   } catch (error) {
-    discardAfterCommit(client);
     try {
-      await client.query('ROLLBACK');
+      await rollbackTransaction(client);
     } catch {
       // A connection whose transaction state is unknown must never serve the next owner.
       discard = true;

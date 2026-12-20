@@ -65,7 +65,8 @@ export async function readInvocationSnapshots(
     const row = invocations.get(invocationId);
     if (!row) throw notFound('tool invocation not found');
     if (row.state !== 'completed') throw stateConflict('tool invocation has no accepted result');
-    if (!workspaceAuthorized(ctx, row)) throw forbidden('workspace authorization revoked');
+    if (!(await workspaceAuthorized(client, ctx, row)))
+      throw forbidden('workspace authorization revoked');
     const accepted = parseResult(await readAcceptedInvocationResult(client, ctx, row));
     if (resultKind(accepted) !== row.outcome_kind)
       throw stateConflict('invalid accepted tool result');
@@ -290,7 +291,7 @@ export async function gate(
     await audit(client, ctx, row, 'denied', conflict, digest.argsHash);
     return { ...conflict, invocationId: row.invocation_id, replayed: false };
   }
-  if (!workspaceAuthorized(ctx, row) || ctx.signal?.aborted)
+  if (!(await workspaceAuthorized(client, ctx, row)) || ctx.signal?.aborted)
     return denyInvocation(client, ctx, row);
   if (!ctx.allowlist.includes(row.tool_id))
     return denyInvocation(client, ctx, row, permissionDenied, denialMode);

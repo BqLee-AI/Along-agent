@@ -153,7 +153,7 @@ export async function invokeBrowserUse(pool: Pool, ctx: ToolContext, input: Invo
         if (!reply?.pending) throw stateConflict('held browser request missing');
         await saveBrowserApproval(client, binding, reply.pending);
       } else if (observed.result.kind === toolId && reply?.artifact) {
-        const file = await insertBrowserArtifact(client, binding, reply.artifact);
+        const file = await insertBrowserArtifact(pool, client, binding, reply.artifact);
         return {
           status: 'ok',
           result: BrowserUsePayloadSchema.parse({ ...observed.result, file }),

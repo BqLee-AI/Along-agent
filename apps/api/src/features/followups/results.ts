@@ -16,7 +16,7 @@ import {
   resolveWorkerConcurrencyBudget,
   runBounded,
 } from '../../platform/scheduling/fairness.js';
-import { isWorkspaceReadablePath, WorkspaceDeniedError } from '../workspaces/public.js';
+import { currentReadableWorkspaceLabel, WorkspaceDeniedError } from '../workspaces/public.js';
 
 export type FollowupOutcome = 'condition_met' | 'condition_not_met' | 'needs_input' | 'failed';
 export type FollowupDeliveryStatus = 'pending' | 'unknown' | 'accepted';
@@ -27,15 +27,16 @@ type Result =
   | { outcome: 'condition_met' | 'condition_not_met'; readInvocationId: string }
   | { outcome: 'needs_input' | 'failed'; reason: string };
 
-export function canReadFollowupDocument(
+export async function canReadFollowupDocument(
+  client: PoolClient,
   scope: BotScope,
   ownerId: string,
   grant: WorkspaceGrant,
   path: string,
-): boolean {
+): Promise<boolean> {
   return (
     botScopeAllows(scope, 'workspace_read', grant.workspace_id) &&
-    isWorkspaceReadablePath(ownerId, grant, path)
+    (await currentReadableWorkspaceLabel(client, ownerId, grant, path)) !== null
   );
 }
 
@@ -48,7 +49,7 @@ export async function hasFollowupDocumentAuthority(client: PoolClient, target: T
     return false;
   try {
     const scope = await lockRunBotScope(client, target);
-    return canReadFollowupDocument(scope, ownerId, grant.data, path);
+    return await canReadFollowupDocument(client, scope, ownerId, grant.data, path);
   } catch (error) {
     if (
       error instanceof WorkspaceDeniedError ||

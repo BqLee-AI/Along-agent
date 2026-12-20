@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { open, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import type { PoolClient } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import type {
   WorkspaceGrant,
   WorkspaceAppliedResult,
@@ -10,13 +10,10 @@ import type {
 import { validateWorkspaceGrant } from '../registry/service.js';
 import { hashBytes, utf8Bytes, strictUtf8 } from '../registry/path-policy.js';
 import { readWorkspaceBytes, type WorkspaceFileBytes } from '../read/files.js';
+import { isCloudGrant } from '../cloud/grant.js';
+import { publishCloudReplace } from '../cloud/write.js';
 
-export interface WorkspaceReplaceTarget {
-  path: string;
-  base_version: string;
-  exact_new_content: string;
-  new_version: string;
-}
+import type { WorkspacePublicationResult, WorkspaceReplaceTarget } from './publication.js';
 export interface ApprovedWorkspaceTarget extends WorkspaceReplaceTarget {
   approval_id: string;
 }
@@ -51,29 +48,23 @@ export function compileWorkspaceEdit(
   return { ok: true, exact_new_content, new_version: hashBytes(bytes) };
 }
 
-export type WorkspacePublicationResult =
-  | { kind: 'applied'; version: string; byte_length: number }
-  | {
-      kind: 'conflict';
-      actual_version: string | null;
-      reason: WorkspaceConflictResult['reason'];
-      zero_write: true;
-    };
 export interface WorkspaceInvocationBinding {
   invocation_id: string;
   args_hash: string;
 }
 /** The caller supplies a dedicated checked-out client, outside its qualification transaction. */
 export async function publishWorkspaceReplace(
+  pool: Pool,
   client: PoolClient,
   ownerId: string,
   grant: WorkspaceGrant,
   target: WorkspaceReplaceTarget,
 ): Promise<WorkspacePublicationResult> {
-  validateWorkspaceGrant(ownerId, grant);
   const bytes = utf8Bytes(target.exact_new_content);
   strictUtf8(bytes);
+  if (isCloudGrant(grant)) return publishCloudReplace(pool, client, ownerId, grant, target, bytes);
   if (hashBytes(bytes) !== target.new_version) throw new Error('Invalid frozen document target');
+  validateWorkspaceGrant(ownerId, grant);
   const lock = `along:workspace:${grant.workspace_id}`;
   await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [lock]);
   let temporary: string | undefined;
@@ -116,8 +107,8 @@ export async function publishWorkspaceReplace(
       current.parent_identity !== base.parent_identity
     )
       return conflict('identity_changed', hashBytes(current.bytes));
-    if (hashBytes(current.bytes) !== target.base_version)
-      return conflict('version_changed', hashBytes(current.bytes));
+    const currentVersion = hashBytes(current.bytes);
+    if (currentVersion !== target.base_version) return conflict('version_changed', currentVersion);
     await rename(temporary, base.absolute);
     temporary = undefined;
     const parent = await open(path.dirname(base.absolute), 'r');
@@ -140,13 +131,14 @@ export async function publishWorkspaceReplace(
 }
 
 export async function applyWorkspaceReplace(
+  pool: Pool,
   client: PoolClient,
   ownerId: string,
   grant: WorkspaceGrant,
   target: ApprovedWorkspaceTarget,
   binding: WorkspaceInvocationBinding,
 ): Promise<WorkspaceAppliedResult | WorkspaceConflictResult> {
-  const result = await publishWorkspaceReplace(client, ownerId, grant, target);
+  const result = await publishWorkspaceReplace(pool, client, ownerId, grant, target);
   const common = {
     workspace_id: grant.workspace_id,
     path: target.path,

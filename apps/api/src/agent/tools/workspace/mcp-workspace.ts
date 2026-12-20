@@ -8,6 +8,8 @@ import { z } from 'zod';
 import { workspaceResultSchema, type WorkspaceResult } from '@along/contracts';
 import {
   canonicalRelativePath,
+  directChild,
+  WORKSPACE_MAX_RESULT_BYTES,
   getWorkspaceMcpConfiguration,
   hashBytes,
   isWorkspaceOutputDirectory,
@@ -160,11 +162,9 @@ export async function callWorkspaceMcp(
       if (toolId !== 'workspace_list' || result.path !== args.path) throw new ToolExecutionError();
       if (grant.output_directories && result.visibility !== 'authorized_paths_only')
         throw new ToolExecutionError();
-      const prefix = args.path ? `${args.path}/` : '';
       for (const entry of result.entries) {
         canonicalRelativePath(entry.path);
-        if (!entry.path.startsWith(prefix) || entry.path.slice(prefix.length).includes('/'))
-          throw new ToolExecutionError();
+        if (directChild(args.path, entry.path)?.path !== entry.path) throw new ToolExecutionError();
         if (entry.kind === 'file') allowedFile(entry.path);
         else if (
           !isWorkspaceReadableDirectory(ctx.ownerId, grant, entry.path, authorizedCreatedPaths)
@@ -191,7 +191,10 @@ export async function callWorkspaceMcp(
       }
       for (const failure of result.failures) allowedFile(failure.path);
     } else throw new ToolExecutionError();
-    if (Buffer.byteLength(JSON.stringify({ status: 'ok', result }), 'utf8') > 240000)
+    if (
+      Buffer.byteLength(JSON.stringify({ status: 'ok', result }), 'utf8') >
+      WORKSPACE_MAX_RESULT_BYTES
+    )
       return { kind: 'operation_error', path: args.path, reason: 'range_too_large' };
     return result;
   } catch (error) {

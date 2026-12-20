@@ -1,10 +1,10 @@
 import type { Pool } from 'pg';
 import type { WorkspaceGrant } from '@along/contracts';
-import { withOwnerTransaction } from '../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import { unauthorized } from '../../platform/errors.js';
 import { readViewerAccess } from '../identity/public.js';
 import type { ActivityEntry, ActivityQuery } from '../oversight/public.js';
-import { canOpenWorkspaceFile } from '../workspaces/public.js';
+import { canOpenWorkspaceFile, isCloudGrant } from '../workspaces/public.js';
 
 export async function readApprovalActivity(
   pool: Pool,
@@ -62,7 +62,11 @@ export async function readApprovalActivity(
           ? `/approvals/${id}`
           : workspace_grant &&
               relative_path &&
-              (await canOpenWorkspaceFile(query.ownerId, workspace_grant, relative_path))
+              (await (isCloudGrant(workspace_grant)
+                ? withOwnerRead(pool, query.ownerId, (client) =>
+                    canOpenWorkspaceFile(query.ownerId, workspace_grant, relative_path, client),
+                  )
+                : canOpenWorkspaceFile(query.ownerId, workspace_grant, relative_path)))
             ? `/document-approvals/${id}`
             : undefined;
       return {
