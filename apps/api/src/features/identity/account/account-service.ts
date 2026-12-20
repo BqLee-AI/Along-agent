@@ -5,6 +5,7 @@ import type { AuthStatus } from '@along/contracts';
 import { authInitializeSchema, authPasswordChangeSchema, authSignInSchema } from '@along/contracts';
 import { notifyAuthRevoked } from '../../../db/signal-hub.js';
 import { withSystemTransaction } from '../../../db/transaction.js';
+import { recordSecurityAuditEvent } from '../../../platform/audit/security-audit.js';
 import {
   ApplicationError,
   notReady,
@@ -71,20 +72,26 @@ interface CredentialRow {
 }
 export interface AccountService {
   status(actor?: { ownerId: string; sessionId: string | null } | null): Promise<AuthStatus>;
-  initialize(input: {
-    login_name: string;
-    password: string;
-    display_name: string;
-  }): Promise<AccountSessionResult>;
+  initialize(
+    input: { login_name: string; password: string; display_name: string },
+    requestId?: string,
+  ): Promise<AccountSessionResult>;
   claim(
     userId: string,
     input: { login_name: string; password: string; confirmed: true },
+    requestId?: string,
   ): Promise<AccountSessionResult>;
   signIn(
     input: { login_name: string; password: string } | { email: string; password: string },
     ip?: string,
+    requestId?: string,
   ): Promise<AccountSessionResult>;
-  signOut(sessionId: string, userId: string, headers: Headers): Promise<AccountSessionResult>;
+  signOut(
+    sessionId: string,
+    userId: string,
+    headers: Headers,
+    requestId?: string,
+  ): Promise<AccountSessionResult>;
   getBoundAdministrator(): Promise<BoundAdministrator | null>;
   listMaintenanceCandidates(): Promise<MaintenanceCandidate[]>;
   bindLocal(input: {
@@ -116,6 +123,7 @@ export interface AccountService {
 }
 export function createAccountService(pool: Pool, options: AccountServiceOptions): AccountService {
   const secret = options.secret ?? process.env.BETTER_AUTH_SECRET;
+  const authEmailSecret = process.env.AUTH_EMAIL_LOOKUP_SECRET || secret;
   const origin = options.origin ?? process.env.APP_ORIGIN ?? 'http://localhost:3000';
   const selections = new Map<string, string>();
   async function transaction<T>(
@@ -175,7 +183,7 @@ export function createAccountService(pool: Pool, options: AccountServiceOptions)
     return { workspace, users };
   }
   function library(client: PoolClient) {
-    const auth = createAuth(pool, { secret, origin, client });
+    const auth = createAuth(pool, { secret: options.secret, origin, client });
     if (!auth) throw notReady('authentication unavailable');
     return auth;
   }
@@ -201,6 +209,7 @@ export function createAccountService(pool: Pool, options: AccountServiceOptions)
     loginName: string,
     password: string,
     allowExisting: boolean,
+    requestId?: string,
   ) {
     const current = await binding(client);
     if (current)
@@ -232,7 +241,7 @@ export function createAccountService(pool: Pool, options: AccountServiceOptions)
       if (!(await context.password.verify({ hash: account.password_hash, password })))
         throw unauthorized();
     }
-    const email = deriveAuthEmail(loginName, secret);
+    const email = deriveAuthEmail(loginName, authEmailSecret);
     if (
       (await client.query('SELECT 1 FROM users WHERE auth_email=$1 AND id<>$2', [email, userId]))
         .rowCount
@@ -260,9 +269,22 @@ export function createAccountService(pool: Pool, options: AccountServiceOptions)
       "INSERT INTO identity_account_admissions(user_id,source,admitted_at) VALUES($1,'installation_admin',clock_timestamp())",
       [userId],
     );
+    await recordSecurityAuditEvent(client, {
+      eventType: 'auth.sign_up',
+      outcome: 'succeeded',
+      ownerId: userId,
+      actorId: allowExisting ? null : userId,
+      resourceType: 'account',
+      resourceId: userId,
+      requestId,
+      metadata: { action: allowExisting ? 'bind_local' : 'claim' },
+    });
     return email;
   }
-  async function initialize(input: { login_name: string; password: string; display_name: string }) {
+  async function initialize(
+    input: { login_name: string; password: string; display_name: string },
+    requestId?: string,
+  ) {
     const parsed = authInitializeSchema.safeParse(input);
     if (!parsed.success) throw validationError('invalid account fields');
     return transaction(async (client) => {
@@ -274,7 +296,7 @@ export function createAccountService(pool: Pool, options: AccountServiceOptions)
       const auth = library(client);
       const context = await auth.$context;
       const data = parsed.data;
-      const email = deriveAuthEmail(data.login_name, secret);
+      const email = deriveAuthEmail(data.login_name, authEmailSecret);
       const user = await context.adapter.create<{ id: string }>({
         model: 'user',
         data: {
@@ -302,6 +324,16 @@ export function createAccountService(pool: Pool, options: AccountServiceOptions)
         "INSERT INTO identity_account_admissions(user_id,source,admitted_at) VALUES($1,'installation_admin',clock_timestamp())",
         [user.id],
       );
+      await recordSecurityAuditEvent(client, {
+        eventType: 'auth.sign_up',
+        outcome: 'succeeded',
+        ownerId: user.id,
+        actorId: user.id,
+        resourceType: 'account',
+        resourceId: user.id,
+        requestId,
+        metadata: { action: 'initialize' },
+      });
       return result;
     });
   }
@@ -340,7 +372,7 @@ export function createAccountService(pool: Pool, options: AccountServiceOptions)
       });
     },
     initialize,
-    async claim(userId, input) {
+    async claim(userId, input, requestId) {
       if (input.confirmed !== true) throw validationError('explicit confirmation required');
       const values = authSignInSchema.safeParse({
         login_name: input.login_name,
@@ -354,69 +386,94 @@ export function createAccountService(pool: Pool, options: AccountServiceOptions)
           'login_name' in values.data ? values.data.login_name : '',
           values.data.password,
           false,
+          requestId,
         );
         return login(client, email, values.data.password);
       });
     },
-    async signIn(input, ip = 'unknown') {
-      const parsed = authSignInSchema.safeParse(input);
-      if (!parsed.success) throw validationError('invalid account fields');
-      const data = parsed.data as { login_name?: string; email?: string; password: string };
-      const keys = options.keys ?? loadIdentityKeyring();
-      const address = data.email === undefined ? undefined : normalizeContactEmail(data.email);
-      await consumeIdentityQuota(pool, keys, 'sign_in', {
-        ip,
-        identifier: address ? `email:${address.normalized}` : `username:${data.login_name}`,
-      });
-      return transaction(async (client) => {
-        if (address) await requireLookupKey(client, keys);
-        const user = address
-          ? (
-              await client.query<UserRow>(
-                'SELECT u.id,u.status,u.auth_email FROM users u JOIN identity_contacts c ON c.user_id=u.id WHERE c.lookup_digest=$1 FOR UPDATE OF u',
-                [lookupDigest(keys, address.normalized)],
-              )
-            ).rows[0]
-          : (
-              await client.query<UserRow>(
-                'SELECT id,status,auth_email FROM users WHERE auth_email=$1 FOR UPDATE',
-                [deriveAuthEmail(data.login_name!, secret)],
-              )
-            ).rows[0];
-        const accounts = user ? await credentials(client, user.id) : [];
-        const admitted =
-          user &&
-          (
-            await client.query('SELECT 1 FROM identity_account_admissions WHERE user_id=$1', [
-              user.id,
-            ])
-          ).rowCount;
-        const currentContact =
-          !address ||
-          (user &&
+    async signIn(input, ip = 'unknown', requestId) {
+      let ownerId: string | null = null;
+      try {
+        const parsed = authSignInSchema.safeParse(input);
+        if (!parsed.success) throw validationError('invalid account fields');
+        const data = parsed.data as { login_name?: string; email?: string; password: string };
+        const keys = options.keys ?? loadIdentityKeyring();
+        const address = data.email === undefined ? undefined : normalizeContactEmail(data.email);
+        await consumeIdentityQuota(pool, keys, 'sign_in', {
+          ip,
+          identifier: address ? `email:${address.normalized}` : `username:${data.login_name}`,
+        });
+        return await transaction(async (client) => {
+          if (address) await requireLookupKey(client, keys);
+          const user = address
+            ? (
+                await client.query<UserRow>(
+                  'SELECT u.id,u.status,u.auth_email FROM users u JOIN identity_contacts c ON c.user_id=u.id WHERE c.lookup_digest=$1 FOR UPDATE OF u',
+                  [lookupDigest(keys, address.normalized)],
+                )
+              ).rows[0]
+            : (
+                await client.query<UserRow>(
+                  'SELECT id,status,auth_email FROM users WHERE auth_email=$1 FOR UPDATE',
+                  [deriveAuthEmail(data.login_name!, authEmailSecret)],
+                )
+              ).rows[0];
+          ownerId = user?.id ?? null;
+          const accounts = user ? await credentials(client, user.id) : [];
+          const admitted =
+            user &&
             (
-              await client.query(
-                'SELECT 1 FROM identity_contacts WHERE user_id=$1 AND lookup_digest=$2',
-                [user.id, lookupDigest(keys, address.normalized)],
-              )
-            ).rowCount);
-        if (
-          !user ||
-          user.status !== 'active' ||
-          !admitted ||
-          !currentContact ||
-          accounts.length !== 1 ||
-          accounts[0]?.account_id !== user.id ||
-          !accounts[0]?.password_hash
-        ) {
-          const context = await library(client).$context;
-          await context.password.hash(data.password);
-          throw unauthorized();
+              await client.query('SELECT 1 FROM identity_account_admissions WHERE user_id=$1', [
+                user.id,
+              ])
+            ).rowCount;
+          const currentContact =
+            !address ||
+            (user &&
+              (
+                await client.query(
+                  'SELECT 1 FROM identity_contacts WHERE user_id=$1 AND lookup_digest=$2',
+                  [user.id, lookupDigest(keys, address.normalized)],
+                )
+              ).rowCount);
+          if (
+            !user ||
+            user.status !== 'active' ||
+            !admitted ||
+            !currentContact ||
+            accounts.length !== 1 ||
+            accounts[0]?.account_id !== user.id ||
+            !accounts[0]?.password_hash
+          ) {
+            const context = await library(client).$context;
+            await context.password.hash(data.password);
+            throw unauthorized();
+          }
+          const result = await login(client, user.auth_email, data.password);
+          await recordSecurityAuditEvent(client, {
+            eventType: 'auth.sign_in',
+            outcome: 'succeeded',
+            ownerId: user.id,
+            actorId: user.id,
+            requestId,
+          });
+          return result;
+        }, false);
+      } catch (error) {
+        // Record rejections outside the failed transaction so rollback cannot erase the audit.
+        // No supplied login identifier is persisted, even for an unknown account.
+        if (error instanceof ApplicationError && [400, 401, 429].includes(error.code)) {
+          await recordSecurityAuditEvent(pool, {
+            eventType: 'auth.sign_in',
+            outcome: error.code === 429 ? 'rate_limited' : 'failed',
+            ownerId,
+            requestId,
+          });
         }
-        return login(client, user.auth_email, data.password);
-      }, false);
+        throw error;
+      }
     },
-    async signOut(sessionId, userId, headers) {
+    async signOut(sessionId, userId, headers, requestId) {
       // Confirm a real PG commit before asking the library to publish clear cookies.
       await transaction(async (client) => {
         await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [userId]);
@@ -426,9 +483,18 @@ export function createAccountService(pool: Pool, options: AccountServiceOptions)
         );
         if (!result.rowCount) throw unauthorized();
         await notifyAuthRevoked(client, { ownerId: userId, sessionId });
+        await recordSecurityAuditEvent(client, {
+          eventType: 'auth.sign_out',
+          outcome: 'succeeded',
+          ownerId: userId,
+          actorId: userId,
+          resourceType: 'session',
+          resourceId: sessionId,
+          requestId,
+        });
       }, false);
       try {
-        const auth = createAuth(pool, { secret, origin });
+        const auth = createAuth(pool, { secret: options.secret, origin });
         if (!auth) throw notReady();
         const result = await auth.api.signOut({ headers, returnHeaders: true });
         return { cookies: result.headers.getSetCookie() };
@@ -514,7 +580,7 @@ export function createAccountService(pool: Pool, options: AccountServiceOptions)
         )
           throw stateConflict('credential conflict');
         const context = await library(client).$context;
-        const email = deriveAuthEmail(parsed.data.login_name, secret);
+        const email = deriveAuthEmail(parsed.data.login_name, authEmailSecret);
         if (account?.password_hash) {
           if (
             !(await context.password.verify({
@@ -558,10 +624,20 @@ export function createAccountService(pool: Pool, options: AccountServiceOptions)
             [email, userId],
           );
         }
-        await client.query(
+        const admission = await client.query(
           "INSERT INTO identity_account_admissions(user_id,source,admitted_at) VALUES($1,'local_maintenance',clock_timestamp()) ON CONFLICT(user_id) DO NOTHING",
           [userId],
         );
+        if (admission.rowCount) {
+          await recordSecurityAuditEvent(client, {
+            eventType: 'auth.sign_up',
+            outcome: 'succeeded',
+            ownerId: userId,
+            resourceType: 'account',
+            resourceId: userId,
+            metadata: { action: 'admit_local' },
+          });
+        }
       }, false);
       selections.clear();
       return { admitted: true, userId };
@@ -664,6 +740,14 @@ export function createAccountService(pool: Pool, options: AccountServiceOptions)
           update: { password: await context.password.hash(password.data), updatedAt: new Date() },
         });
         await invalidateUser(client, userId);
+        await recordSecurityAuditEvent(client, {
+          eventType: 'auth.password_reset',
+          outcome: 'succeeded',
+          ownerId: userId,
+          resourceType: 'account',
+          resourceId: userId,
+          metadata: { action: 'reset_local' },
+        });
       }, false);
       selections.clear();
       return { reset: true };

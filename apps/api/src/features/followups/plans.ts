@@ -17,7 +17,9 @@ import {
   validationError,
 } from '../../platform/errors.js';
 import { lockRunBotScope } from '../bots/public.js';
-import type { RunRow } from '../conversations/public.js';
+import { resolveOwnerRunLimit, type RunRow } from '../conversations/public.js';
+import { backgroundRunningSql } from '../oversight/public.js';
+import { ownerRankSql } from '../../platform/scheduling/fairness.js';
 import { isActiveOwner } from '../identity/public.js';
 import {
   canReadFollowupDocument,
@@ -296,12 +298,16 @@ export async function enqueueDueFollowups(pool: Pool): Promise<number> {
   // cannot miss newly queued inbox rows (even under 1s validity windows).
   const { rows } = await withSystemClient(pool, (client) =>
     client.query<{ advanced_count: number; enqueued_count: number }>(
-      `WITH due AS (
-       SELECT f.id FROM agent_followups f
+      `WITH ranked AS (
+       SELECT f.id,${ownerRankSql('f.owner_id', 'f.due_at,f.id')} AS position FROM agent_followups f
        JOIN conversations c ON c.id=f.conversation_id AND c.owner_id=f.owner_id
        LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
        WHERE f.status='scheduled' AND f.due_at <= statement_timestamp() AND h.bot_id IS NULL
-       ORDER BY f.due_at,f.id LIMIT 100 FOR UPDATE OF f SKIP LOCKED
+         AND ${backgroundRunningSql('f.owner_id')}
+     ), due AS (
+       SELECT f.id FROM agent_followups f JOIN ranked USING(id)
+       WHERE f.status='scheduled'
+       ORDER BY ranked.position,f.due_at,f.id LIMIT 100 FOR UPDATE OF f SKIP LOCKED
      ), advanced AS (
        UPDATE agent_followups f SET status=CASE
          WHEN f.expires_at <= clock_timestamp() THEN 'expired' ELSE 'queued' END
@@ -340,6 +346,7 @@ export async function readNextFollowupDelayMs(pool: Pool): Promise<number | null
            JOIN conversations c ON c.id=f.conversation_id AND c.owner_id=f.owner_id
            LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
           WHERE f.status='scheduled' AND h.bot_id IS NULL
+            AND ${backgroundRunningSql('f.owner_id')}
          UNION ALL
          SELECT f.expires_at AS next_ts
            FROM agent_event_inbox e
@@ -372,12 +379,16 @@ export async function listDueFollowupEvents(pool: Pool, limit: number): Promise<
       WHERE e.source='followup' AND e.run_id IS NULL AND e.rejected_at IS NULL
         AND h.bot_id IS NULL
         AND f.status IS DISTINCT FROM 'cancelled'
-        AND (f.expires_at <= statement_timestamp() OR NOT EXISTS (
-          SELECT 1 FROM agent_runs r WHERE r.owner_id=e.owner_id AND r.conversation_id=e.conversation_id
-            AND r.status IN ('running','suspended_approval','paused')
+        AND ${backgroundRunningSql('e.owner_id')}
+        AND (f.expires_at <= statement_timestamp() OR (
+          NOT EXISTS (
+            SELECT 1 FROM agent_runs r WHERE r.owner_id=e.owner_id AND r.conversation_id=e.conversation_id
+              AND r.status IN ('running','suspended_approval','paused')
+          ) AND (SELECT count(*) FROM agent_runs r WHERE r.owner_id=e.owner_id
+            AND r.status IN ('queued','running')) < $2
         ))
-      ORDER BY e.created_at,e.id LIMIT $1`,
-      [limit],
+      ORDER BY ${ownerRankSql('e.owner_id', 'e.created_at,e.id')},e.created_at,e.id LIMIT $1`,
+      [limit, resolveOwnerRunLimit()],
     ),
   );
   return rows.map((row) => row.id);
@@ -425,6 +436,7 @@ export async function lockDueFollowup(client: PoolClient, binding: DueFollowupBi
   const { botId, workspaceId, path, condition, sourceRunId, inputMessageId, workspaceGrant } = plan;
   return {
     kind: 'ready',
+    dueAt: plan.due_at,
     botId,
     workspaceId,
     path,

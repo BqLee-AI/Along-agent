@@ -7,6 +7,7 @@ import {
 } from '@along/contracts';
 import { notifyAuthRevoked } from '../../../db/signal-hub.js';
 import { withOwnerRead, withOwnerTransaction, withSystemClient } from '../../../db/transaction.js';
+import { recordSecurityAuditEvent } from '../../../platform/audit/security-audit.js';
 import {
   ApplicationError,
   isUuid,
@@ -92,6 +93,7 @@ export async function createBrowserExtensionToken(
   pool: Pool | null,
   actor: Actor,
   input: unknown,
+  requestId?: string,
 ): Promise<ExtensionTokenCreated> {
   if (!pool) throw notReady('extension pairing unavailable');
   const parsed = ExtensionTokenCreateSchema.safeParse(input);
@@ -107,6 +109,16 @@ export async function createBrowserExtensionToken(
     );
     const row = rows[0];
     if (!row) throw notReady('failed to persist extension pairing token');
+    await recordSecurityAuditEvent(client, {
+      eventType: 'auth.extension_token',
+      outcome: 'succeeded',
+      ownerId: actor.ownerId,
+      actorId: actor.ownerId,
+      resourceType: 'extension_token',
+      resourceId: row.id,
+      requestId,
+      metadata: { action: 'create' },
+    });
     return { token: raw, item: toView(row) };
   });
 }
@@ -138,6 +150,7 @@ export async function revokeBrowserExtensionToken(
   pool: Pool | null,
   actor: Actor,
   tokenId: string,
+  requestId?: string,
 ): Promise<{ revoked: true; item: ExtensionTokenView }> {
   if (!pool) throw notReady('extension pairing unavailable');
   if (!isUuid(tokenId)) throw validationError('invalid extension token id');
@@ -153,6 +166,16 @@ export async function revokeBrowserExtensionToken(
     const row = rows[0];
     if (!row) throw notFound('extension token not found');
     await notifyAuthRevoked(client, { ownerId: actor.ownerId, extensionTokenId: row.id });
+    await recordSecurityAuditEvent(client, {
+      eventType: 'auth.extension_token',
+      outcome: 'succeeded',
+      ownerId: actor.ownerId,
+      actorId: actor.ownerId,
+      resourceType: 'extension_token',
+      resourceId: row.id,
+      requestId,
+      metadata: { action: 'revoke' },
+    });
     return { revoked: true as const, item: toView(row) };
   });
 }

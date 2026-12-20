@@ -613,6 +613,48 @@ const EVIL_ORIGIN = 'https://evil.example';
     expect((await extReq(token2.token, 'GET', '/api/v1/me')).status).toBe(200);
     expect((await webReq(owner, 'GET', '/api/v1/auth/extension-tokens')).status).toBe(401);
 
+    const audit = (
+      await db.pool.query(
+        `SELECT event_type, outcome, actor_id, resource_id, metadata, request_id
+         FROM security_audit_events
+         WHERE owner_id=$1 AND event_type IN ('auth.extension_token', 'auth.sign_out')`,
+        [owner.userId],
+      )
+    ).rows;
+    expect(audit).toHaveLength(4);
+    expect(audit).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          event_type: 'auth.extension_token',
+          outcome: 'succeeded',
+          actor_id: owner.userId,
+          resource_id: token1.item.id,
+          metadata: { action: 'create' },
+        }),
+        expect.objectContaining({
+          event_type: 'auth.extension_token',
+          outcome: 'succeeded',
+          actor_id: owner.userId,
+          resource_id: token2.item.id,
+          metadata: { action: 'create' },
+        }),
+        expect.objectContaining({
+          event_type: 'auth.extension_token',
+          outcome: 'succeeded',
+          actor_id: owner.userId,
+          resource_id: token1.item.id,
+          metadata: { action: 'revoke' },
+          request_id: revoked.body?.request_id,
+        }),
+        expect.objectContaining({
+          event_type: 'auth.sign_out',
+          outcome: 'succeeded',
+          actor_id: owner.userId,
+          request_id: signOutRes.body?.request_id,
+        }),
+      ]),
+    );
+
     // Account disable immediately invalidates token2
     await db.pool.query("UPDATE users SET status = 'disabled' WHERE id = $1", [owner.userId]);
     const afterDisable = await extReq(token2.token, 'GET', '/api/v1/me');

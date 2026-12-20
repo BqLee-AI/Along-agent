@@ -38,7 +38,8 @@ export type AccountActionFormProps = {
   onBusyChange?: (busy: boolean) => void;
 };
 
-const SIGN_IN_AFTER = /(?:password\/(?:reset|change)|deletion-request|invitations\/accept)/;
+const SIGN_IN_AFTER =
+  /(?:password\/(?:reset|change)|deletion-request|invitations\/accept|sign-up\/verify)/;
 
 function fieldDecoration(field: AccountActionField): {
   Icon: typeof Mail | typeof LockKeyhole | typeof KeyRound | null;
@@ -161,7 +162,7 @@ export default function AccountActionForm({
                     nativeButton={false}
                     render={<WorkspaceLink href="/login?returnTo=%2Faccount" />}
                   >
-                    重新登录
+                    {path === 'sign-up/verify' ? '前往登录' : '重新登录'}
                   </Button>
                 </div>
               ) : null}

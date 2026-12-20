@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import type { Pool } from 'pg';
 import { withSystemTransaction } from '../../../db/transaction.js';
 import { ApplicationError, notReady } from '../../../platform/errors.js';
+import { chargeFixedWindow, type FixedWindow } from '../../../platform/rate-limit/fixed-window.js';
 import type { IdentityKeyring } from './email-security.js';
 
 export type IdentityQuotaAction =
@@ -21,22 +22,19 @@ export interface IdentityQuotaSubjects {
   actor?: string;
   token?: string;
 }
-type Dimension = 'identifier' | 'address' | 'ip' | 'actor' | 'token';
-interface Quota {
-  action: IdentityQuotaAction;
-  dimension: Dimension;
-  limit: number;
-  seconds: number;
-  digest: Buffer;
-}
 export async function consumeIdentityQuota(
   pool: Pool,
   keys: IdentityKeyring,
   action: IdentityQuotaAction,
   subjects: IdentityQuotaSubjects,
 ): Promise<void> {
-  const quotas: Quota[] = [];
-  function add(dimension: Dimension, limit: number, seconds: number, scope = action): void {
+  const quotas: FixedWindow[] = [];
+  function add(
+    dimension: keyof IdentityQuotaSubjects,
+    limit: number,
+    seconds: number,
+    scope = action,
+  ): void {
     const input = subjects[dimension];
     if (
       typeof input !== 'string' ||
@@ -109,36 +107,11 @@ export async function consumeIdentityQuota(
   let retryAfter = 0;
   try {
     await withSystemTransaction(pool, async (client) => {
-      const { rows: times } = await client.query<{ now: Date }>('SELECT clock_timestamp() AS now');
-      const now = times[0]!.now.getTime();
       for (const quota of quotas) {
-        const start = Math.floor(now / (quota.seconds * 1000)) * quota.seconds * 1000;
-        const { rows } = await client.query<{ count: number }>(
-          `INSERT INTO identity_rate_limits(action,dimension,subject_digest,subject_key_id,window_started_at,window_seconds,count,expires_at)
-           VALUES($1,$2,$3,$4,$5,$6,1,$7)
-           ON CONFLICT(action,dimension,subject_digest,window_started_at,window_seconds)
-           DO UPDATE SET count=LEAST(identity_rate_limits.count+1,$8)
-           RETURNING count`,
-          [
-            quota.action,
-            quota.dimension,
-            quota.digest,
-            keys.rateLimit.id,
-            new Date(start),
-            quota.seconds,
-            new Date(start + quota.seconds * 1000 + 86400000),
-            quota.limit + 1,
-          ],
-        );
-        if (rows[0]!.count > quota.limit) {
-          retryAfter = Math.max(
-            retryAfter,
-            Math.max(1, Math.ceil((start + quota.seconds * 1000 - now) / 1000)),
-          );
-          // Commit the rejected IP charge, but do not create attacker-chosen
-          // subject rows once this source has exhausted its quota.
-          if (quota.dimension === 'ip') break;
-        }
+        const retry = await chargeFixedWindow(client, quota, keys.rateLimit.id, 86400);
+        retryAfter = Math.max(retryAfter, retry);
+        // Commit the rejected IP charge without creating attacker-chosen subject rows.
+        if (retry && quota.dimension === 'ip') break;
       }
     });
   } catch {

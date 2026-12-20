@@ -272,12 +272,22 @@ export function createWechatProvider(fetcher: FetchWechat = (input, init) => fet
   };
 }
 
+export const wechatCredentialPurpose = (kind: 'binding' | 'pairing', id: string) =>
+  `wechat:${kind}:${id}`;
+
 function open(kind: 'binding' | 'pairing', owner: string, id: string, ciphertext: string): unknown {
-  return JSON.parse(decryptCredential(credentialKey(), owner, `wechat:${kind}:${id}`, ciphertext));
+  return JSON.parse(
+    decryptCredential(credentialKey(), owner, wechatCredentialPurpose(kind, id), ciphertext),
+  );
 }
 
 function seal(kind: 'binding' | 'pairing', owner: string, id: string, data: object): string {
-  return encryptCredential(credentialKey(), owner, `wechat:${kind}:${id}`, JSON.stringify(data));
+  return encryptCredential(
+    credentialKey(),
+    owner,
+    wechatCredentialPurpose(kind, id),
+    JSON.stringify(data),
+  );
 }
 
 export function sealWechatBinding(owner: string, id: string, credential: Credential): string {

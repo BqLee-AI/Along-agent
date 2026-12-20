@@ -1,6 +1,11 @@
 import type { Pool, PoolClient } from 'pg';
 import { withOwnerTransaction, withSystemClient } from '../../db/transaction.js';
 import { ApplicationError } from '../../platform/errors.js';
+import {
+  ownerRankSql,
+  resolveWorkerConcurrencyBudget,
+  runBounded,
+} from '../../platform/scheduling/fairness.js';
 import { lockActiveWechatBinding, sendWechat } from '../news-briefings/public.js';
 import { isActiveOwner } from '../identity/public.js';
 import { lockOwner } from '../model-providers/public.js';
@@ -176,8 +181,15 @@ export async function runDeliveryTick(pool: Pool, auth: Authorization, send = se
     client.query<Pending>(
       `SELECT m.*,d.binding_id,d.revision AS delivery_revision,d.settings_revision,d.eligible_at::text FROM proactive_deliveries d
        JOIN proactive_matters m ON (m.owner_id,m.id)=(d.owner_id,d.matter_id) WHERE d.status='pending' AND d.retry_at<=clock_timestamp()
-       ORDER BY m.changed_at,d.owner_id,d.matter_id,d.revision LIMIT 4`,
+       ORDER BY ${ownerRankSql('d.owner_id', 'm.changed_at,d.matter_id,d.revision')},
+                m.changed_at,d.owner_id,d.matter_id,d.revision LIMIT 4`,
     ),
   );
-  await Promise.all(rows.map((row) => deliver(pool, auth, row, send)));
+  const results = await runBounded(
+    rows,
+    Math.min(4, resolveWorkerConcurrencyBudget(pool.options.max)),
+    (row) => deliver(pool, auth, row, send),
+  );
+  const failure = results.find((result) => result.status === 'rejected');
+  if (failure) throw failure.reason;
 }

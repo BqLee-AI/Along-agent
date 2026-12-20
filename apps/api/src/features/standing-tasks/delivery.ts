@@ -2,6 +2,11 @@ import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { withOwnerRead, withOwnerTransaction, withSystemClient } from '../../db/transaction.js';
 import { notFound, notReady } from '../../platform/errors.js';
+import {
+  ownerRankSql,
+  resolveWorkerConcurrencyBudget,
+  runBounded,
+} from '../../platform/scheduling/fairness.js';
 import { insertMessage, insertProactiveConversation } from '../conversations/public.js';
 import type { sendWechat } from '../news-briefings/public.js';
 import { BackgroundPausedError } from '../oversight/public.js';
@@ -229,7 +234,7 @@ async function deliver(deps: DeliveryDeps, item: Candidate) {
 
 export async function runStandingDeliveryTick(deps: DeliveryDeps) {
   const { pool, clock } = deps;
-  const now = await clock(pool);
+  const now = await withSystemClient(pool, clock);
   await withSystemClient(pool, (client) =>
     client.query(
       `UPDATE standing_task_deliveries SET status='unknown',recorded_at=$2
@@ -243,11 +248,16 @@ export async function runStandingDeliveryTick(deps: DeliveryDeps) {
        JOIN standing_task_drafts d USING(owner_id,run_id)
        JOIN standing_task_runs r ON (r.owner_id,r.id)=(d.owner_id,d.run_id)
        WHERE q.status='pending' AND coalesce(q.retry_at,q.due_at)<=$1
-       ORDER BY coalesce(q.retry_at,q.due_at),q.run_id LIMIT 16`,
+       ORDER BY ${ownerRankSql('q.owner_id', 'coalesce(q.retry_at,q.due_at),q.run_id')},
+                coalesce(q.retry_at,q.due_at),q.run_id LIMIT 16`,
       [now],
     ),
   );
-  const settled = await Promise.allSettled(rows.map((item) => deliver(deps, item)));
+  const settled = await runBounded(
+    rows,
+    Math.min(4, resolveWorkerConcurrencyBudget(pool.options.max)),
+    (item) => deliver(deps, item),
+  );
   const failures = settled.flatMap((result) =>
     result.status === 'rejected' ? [result.reason] : [],
   );

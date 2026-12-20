@@ -133,9 +133,15 @@ describe('identity strict email and recoverable cryptographic boundary', () => {
         },
       }),
     ).toThrow();
-    expect(() =>
-      parseIdentityKeyring({ ...fixture, lookup: { id: 'bad', key: 'not-base64' } }),
-    ).toThrow();
+    for (const key of [
+      'not-base64',
+      `${Buffer.alloc(32, 1).toString('base64').slice(0, -2)}F=`,
+      `${fixture.lookup.key.slice(1)} `,
+    ]) {
+      expect(() => parseIdentityKeyring({ ...fixture, lookup: { id: 'lookup1', key } })).toThrow(
+        'identity key configuration unavailable',
+      );
+    }
   });
   it('recovers after a missing keyfile is repaired, without caching failure', () => {
     const root = mkdtempSync(join(tmpdir(), 'along112-keys-'));
@@ -150,7 +156,23 @@ describe('identity strict email and recoverable cryptographic boundary', () => {
       expect(loadIdentityKeyring().version).toBe(1);
       writeFileSync(process.env.IDENTITY_KEYRING_FILE, '{broken');
       expect(() => loadIdentityKeyring()).toThrow();
-      writeFileSync(process.env.IDENTITY_KEYRING_FILE, JSON.stringify(identityKeyfileFixture()));
+      const boundary = JSON.stringify(identityKeyfileFixture()).padEnd(65536, ' ');
+      writeFileSync(process.env.IDENTITY_KEYRING_FILE, boundary);
+      expect(loadIdentityKeyring().version).toBe(1);
+      writeFileSync(process.env.IDENTITY_KEYRING_FILE, `${boundary} `);
+      expect(() => loadIdentityKeyring()).toThrow('identity key configuration unavailable');
+      writeFileSync(process.env.IDENTITY_KEYRING_FILE, boundary);
+      if (process.platform !== 'win32') {
+        for (const mode of [0o400, 0o700]) {
+          chmodSync(process.env.IDENTITY_KEYRING_FILE, mode);
+          expect(loadIdentityKeyring().version).toBe(1);
+        }
+        for (const mode of [0o640, 0o604]) {
+          chmodSync(process.env.IDENTITY_KEYRING_FILE, mode);
+          expect(() => loadIdentityKeyring()).toThrow('identity key configuration unavailable');
+        }
+        chmodSync(process.env.IDENTITY_KEYRING_FILE, 0o600);
+      }
       expect(loadIdentityKeyring().version).toBe(1);
     } finally {
       if (previous === undefined) delete process.env.IDENTITY_KEYRING_FILE;

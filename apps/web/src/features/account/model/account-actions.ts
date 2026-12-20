@@ -13,6 +13,7 @@ export type AccountActionPath =
   | 'password/change'
   | 'password/forgot'
   | 'password/reset'
+  | 'sign-up/verify'
   | 'invitations'
   | 'invitations/accept'
   | 'sessions/revoke'
@@ -57,6 +58,8 @@ function accountActionRequest(
       return api.password.forgot.post(auth.authPasswordForgotSchema.parse(body), options);
     case 'password/reset':
       return api.password.reset.post(auth.authPasswordResetSchema.parse(body), options);
+    case 'sign-up/verify':
+      return api['sign-up'].verify.post(auth.authSignUpVerifySchema.parse(body), options);
     case 'invitations':
       return api.invitations.post(auth.authInvitationCreateSchema.parse(body), options);
     case 'invitations/accept':
@@ -121,6 +124,17 @@ export async function submitAccountAction<T>(
     typeof body === 'object' &&
     body !== null &&
     'current_password' in body;
+  const details = envelope.success ? envelope.data.error?.details : null;
+  const reason =
+    typeof details === 'object' && details !== null && 'reason' in details ? details.reason : null;
+  const signupError =
+    path === 'sign-up/verify'
+      ? reason === 'TOKEN_INVALID'
+        ? '注册链接无效、已使用或已过期。请重新申请注册或尝试使用邮箱登录。'
+        : reason === 'REGISTRATION_CLOSED'
+          ? '当前未开放注册，请联系管理员。'
+          : null
+      : null;
   return {
     kind: 'failure',
     status: response.status,
@@ -130,9 +144,10 @@ export async function submitAccountAction<T>(
       ? '当前密码验证失败，请检查密码。会话未被自动退出。'
       : response.status === 429
         ? `请求过于频繁，请稍后手动重试${response.headers.get('retry-after') ? `（至少 ${response.headers.get('retry-after')} 秒）` : ''}。`
-        : envelope.success && envelope.data.error
-          ? envelope.data.error.message
-          : '未收到可核验回执，请先只读核对账户状态；不会自动重发。',
+        : (signupError ??
+          (envelope.success && envelope.data.error
+            ? envelope.data.error.message
+            : '未收到可核验回执，请先只读核对账户状态；不会自动重发。')),
   };
 }
 

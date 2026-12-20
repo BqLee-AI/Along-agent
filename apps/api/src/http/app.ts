@@ -63,6 +63,7 @@ import {
 } from '../features/conversations/controller.js';
 import { loadTimeContext } from '../features/time/public.js';
 import type { AppDeps } from './contracts.js';
+import { configuredCaptchaVerifier, createSignupService } from '../features/identity/public.js';
 export type { AppDeps } from './contracts.js';
 
 async function unsupportedMethod(request: Request, hasPool: boolean, access: HttpAccess) {
@@ -73,6 +74,11 @@ async function unsupportedMethod(request: Request, hasPool: boolean, access: Htt
 
 export function createApp(deps: AppDeps) {
   const access = createAccess(deps);
+  const registrationMode = deps.registrationMode ?? process.env.REGISTRATION_MODE ?? 'invite_only';
+  if (registrationMode !== 'open' && registrationMode !== 'invite_only')
+    throw new Error('Invalid REGISTRATION_MODE');
+  const captcha =
+    registrationMode === 'open' ? (deps.captchaVerifier ?? configuredCaptchaVerifier()) : undefined;
   const timeContext = deps.timeContext ?? loadTimeContext(deps.tzdbVersion);
   const emailConnector =
     deps.emailConnector ?? (deps.pool ? createEmailConnectorService(deps.pool) : undefined);
@@ -233,6 +239,11 @@ export function createApp(deps: AppDeps) {
           {
             accountService: deps.accountService,
             invitedAccountService: deps.invitedAccountService,
+            registrationMode,
+            captchaVerifier: captcha,
+            signupService:
+              deps.signupService ??
+              (captcha && deps.pool ? createSignupService(deps.pool) : undefined),
             pool: deps.pool,
             timeContext,
           },

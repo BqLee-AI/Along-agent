@@ -86,7 +86,7 @@ export function shellLocation(pathname: string, search: string) {
         query.has('date') ||
         query.has('timezone')),
     authPage:
-      /^\/(?:login|setup|claim|logout|invite|reset-password|verify-contact|forgot-password)(?:\/|$)/.test(
+      /^\/(?:login|setup|claim|logout|invite|reset-password|verify-contact|forgot-password|sign-up)(?:\/|$)/.test(
         pathname,
       ),
   };

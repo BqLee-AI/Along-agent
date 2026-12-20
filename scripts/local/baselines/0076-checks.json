@@ -1,0 +1,142 @@
+{
+  "version": "0076",
+  "tables": ["worker_owner_backoffs"],
+  "row_security": {
+    "exempt": [],
+    "policies": [
+      {
+        "tables": ["worker_owner_backoffs"],
+        "expression": "(owner_id = (NULLIF(current_setting('app.current_owner_id'::text, true), ''::text))::uuid)"
+      }
+    ]
+  },
+  "columns": [
+    {
+      "table": "news_subscriptions",
+      "name": "lease_until",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "news_subscriptions",
+      "name": "last_checked_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "worker_owner_backoffs",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "worker_owner_backoffs",
+      "name": "worker_kind",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "worker_owner_backoffs",
+      "name": "consecutive_failures",
+      "type": "int4",
+      "required": true,
+      "default": "0"
+    },
+    {
+      "table": "worker_owner_backoffs",
+      "name": "backoff_until",
+      "type": "timestamptz",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "worker_owner_backoffs",
+      "name": "last_error_code",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "worker_owner_backoffs",
+      "name": "updated_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    }
+  ],
+  "constraints": [
+    {
+      "table": "worker_owner_backoffs",
+      "name": "worker_owner_backoffs_pkey",
+      "type": "p",
+      "columns": ["owner_id", "worker_kind"]
+    },
+    {
+      "table": "worker_owner_backoffs",
+      "name": "worker_owner_backoffs_owner_id_fkey",
+      "type": "f",
+      "columns": ["owner_id"],
+      "target": "users",
+      "target_columns": ["id"],
+      "delete_action": "c",
+      "update_action": "a",
+      "match_type": "s"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "news_subscriptions",
+      "name": "news_subscriptions_fair_due",
+      "method": "btree",
+      "unique": false,
+      "keys": ["last_checked_at", "owner_id"],
+      "options": [2, 0],
+      "predicate": "(enabled = true)",
+      "plain": true
+    },
+    {
+      "table": "account_memory_learning_jobs",
+      "name": "account_memory_learning_owner_due",
+      "method": "btree",
+      "unique": false,
+      "keys": ["owner_id", "available_at", "id"],
+      "options": [0, 0, 0],
+      "predicate": "(state = 'pending'::text)",
+      "plain": true
+    },
+    {
+      "table": "office_learning_roots",
+      "name": "office_learning_roots_owner_due",
+      "method": "btree",
+      "unique": false,
+      "keys": ["owner_id", "due_at", "id"],
+      "options": [0, 0, 0],
+      "predicate": null,
+      "plain": true
+    },
+    {
+      "table": "standing_task_runs",
+      "name": "standing_task_runs_owner_due",
+      "method": "btree",
+      "unique": false,
+      "keys": ["owner_id", "created_at", "id"],
+      "options": [0, 0, 0],
+      "predicate": null,
+      "plain": true
+    },
+    {
+      "table": "agent_runs",
+      "name": "agent_runs_active_owner_status",
+      "method": "btree",
+      "unique": false,
+      "keys": ["owner_id", "status"],
+      "options": [0, 0],
+      "predicate": "(status = ANY (ARRAY['queued'::text, 'running'::text]))",
+      "plain": true
+    }
+  ]
+}

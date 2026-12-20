@@ -28,9 +28,13 @@ afterEach(async () => {
 
 async function api(identity: Actor | null = actor, pool: Pool | null = null) {
   const server = createServer((req, res) => {
-    void handleRequest(req, res, { pool, resolveActor: async () => identity }).catch(() =>
-      res.destroy(),
-    );
+    // An ended Pool proves body/UUID validation needs no DB. Rate-limit ordering
+    // is covered by captcha-and-rate-limit.test.ts and self-signup-and-rate-limit.test.ts.
+    void handleRequest(req, res, {
+      pool,
+      resolveActor: async () => identity,
+      apiRateLimitEnabled: false,
+    }).catch(() => res.destroy());
   });
   servers.push(server);
   const listening = once(server, 'listening');

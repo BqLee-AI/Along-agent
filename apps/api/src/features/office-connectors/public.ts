@@ -1,4 +1,5 @@
 export { readOfficeBoundary } from './boundary.js';
+export { rotateOfficeCredentials } from './rotation.js';
 export {
   loadFeishuConfiguration,
   readActiveFeishuConnection,

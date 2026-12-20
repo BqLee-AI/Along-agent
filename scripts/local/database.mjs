@@ -603,13 +603,24 @@ export class DeploymentDatabase {
                     Array.isArray(policy.tables) &&
                     policy.tables.length > 0 &&
                     policy.tables.every((table) => typeof table === 'string') &&
+                    (policy.command === undefined || ['r', 'a'].includes(policy.command)) &&
+                    (policy.name === undefined || typeof policy.name === 'string') &&
                     typeof policy.expression === 'string' &&
                     policy.expression.length > 0,
                 )
               )
                 fail('migration_inventory_invalid');
-              const tables = [...rls.exempt, ...rls.policies.flatMap((policy) => policy.tables)];
-              if (tables.length !== new Set(tables).size) fail('migration_inventory_invalid');
+              const keys = rls.policies.flatMap((policy) =>
+                policy.tables.map((table) => `${table}:${policy.command ?? '*'}`),
+              );
+              if (
+                keys.length !== new Set(keys).size ||
+                new Set(rls.exempt).size !== rls.exempt.length ||
+                rls.policies.some((policy) =>
+                  policy.tables.some((table) => rls.exempt.includes(table)),
+                )
+              )
+                fail('migration_inventory_invalid');
             }
             // Manifests may carry forward unchanged facts from earlier versions.
             // Runtime checks operate on each migration's delta so a prior object
@@ -632,6 +643,20 @@ export class DeploymentDatabase {
                 ),
               );
               verify[key] = verify[key].filter((fact) => !prior.has(JSON.stringify(fact)));
+            }
+            // After the cutover the RLS inventory is a delta too: altering an
+            // existing table must not introduce a second exemption for it.
+            if (version > ROW_SECURITY) {
+              const rls = verify.row_security;
+              const declared = new Set([
+                ...(rls?.exempt ?? []),
+                ...(rls?.policies.flatMap((policy) => policy.tables) ?? []),
+              ]);
+              if (
+                declared.size !== verify.tables.length ||
+                verify.tables.some((table) => !declared.has(table))
+              )
+                fail('migration_inventory_invalid');
             }
           } catch (error) {
             if (error.code !== 'ENOENT') throw error;
@@ -725,9 +750,10 @@ export class DeploymentDatabase {
       if (versions.some((v) => typeof v !== 'string' || !/^\d{4}$/.test(v)))
         return unknown('migration_ledger_invalid');
       const last = versions.at(-1) ?? null;
-      if (!versions.length || versions.some((v, i) => v !== String(12 + i).padStart(4, '0')))
-        return unknown('migration_ledger_not_contiguous', last);
       if (last > this.targetVersion) return unknown('database_newer_than_artifacts', last);
+      // The ledger starts at 0012 and must be an exact prefix of the validated inventory.
+      if (!versions.length || versions.some((v, i) => v !== this.#migrations[i + 11]?.version))
+        return unknown('migration_ledger_not_contiguous', last);
       if (last < BASELINE) return unknown('unsupported_legacy_database', last);
       try {
         const elapsed = this.#migrations.find((m) => m.version === '0026')?.verify;
@@ -851,10 +877,7 @@ export class DeploymentDatabase {
         FROM pg_class c LEFT JOIN pg_policy p ON c.oid=p.polrelid
         WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p')`)
     ).rows;
-    const rls = migrations
-      .filter((migration) => migration.version <= version && migration.verify?.row_security)
-      .at(-1)?.verify.row_security;
-    if (!rls) {
+    if (version < ROW_SECURITY) {
       if (actual.some((row) => row.enabled || row.forced || row.policy !== null))
         fail('baseline_row_security_mismatch');
       return;
@@ -862,26 +885,35 @@ export class DeploymentDatabase {
     // Exact PG16 catalog text preserves Boolean grouping, casts and parent
     // links in both policy predicates. An extra permissive policy could bypass
     // ownership entirely, so match the complete inventory, not existence alone.
-    const expected = new Map(rls.exempt.map((table) => [table, null]));
-    for (const policy of rls.policies)
-      for (const table of policy.tables) expected.set(table, policy.expression);
+    const expected = new Map();
+    for (const migration of migrations) {
+      if (migration.version > version) break;
+      const rls = migration.verify?.row_security;
+      if (!rls) continue;
+      // PG emits one row per policy, or one null row for an exempt table.
+      // Audit SELECT (r) and INSERT (a) intentionally have distinct predicates.
+      for (const table of rls.exempt) expected.set(`${table}:`, null);
+      for (const policy of rls.policies)
+        for (const table of policy.tables)
+          expected.set(`${table}:${policy.command ?? '*'}`, policy);
+    }
     for (const row of actual) {
-      if (!expected.has(row.table_name)) fail('baseline_row_security_mismatch');
-      const predicate = expected.get(row.table_name);
+      const key = `${row.table_name}:${row.command ?? ''}`;
+      const policy = expected.get(key);
+      if (policy === undefined) fail('baseline_row_security_mismatch');
       if (
-        predicate === null
+        policy === null
           ? row.enabled || row.forced || row.policy !== null
           : !row.enabled ||
             !row.forced ||
-            row.policy !== 'owner_isolation' ||
-            row.command !== '*' ||
+            row.policy !== (policy.name ?? 'owner_isolation') ||
             !row.permissive ||
             !row.public_role ||
-            row.using_expression !== predicate ||
-            row.check_expression !== predicate
+            row.using_expression !== (row.command === 'a' ? null : policy.expression) ||
+            row.check_expression !== (row.command === 'r' ? null : policy.expression)
       )
         fail('baseline_row_security_mismatch');
-      expected.delete(row.table_name);
+      expected.delete(key);
     }
     if (expected.size) fail('baseline_row_security_mismatch');
   }

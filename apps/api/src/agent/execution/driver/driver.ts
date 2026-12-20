@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Pool, type PoolClient } from 'pg';
 import { resolveOwnershipPoolMax } from '../../../db/pool.js';
+import { ownerRankSql } from '../../../platform/scheduling/fairness.js';
 import { getSignalHub, type SignalHub } from '../../../db/signal-hub.js';
 import { ApplicationError, stateConflict } from '../../../platform/errors.js';
 import type { ContinueCompact, ConversationDeps, RunContext } from '../contracts.js';
@@ -95,6 +96,8 @@ const MAX_ORPHAN_SCAN_PAGES = 16;
 const ORPHAN_SCAN_CONTINUATION_MS = 50;
 
 export interface RunDriverOptions {
+  /** Cross-owner recovery requires worker-capable connection settings; disable on HTTP pools. */
+  orphanScan?: boolean;
   /** Override orphan scanner interval (default 5_000ms to keep 6–8s crash recovery window). */
   orphanScanIntervalMs?: number;
   /** Maximum 32-row pages scanned per pass before yielding briefly to continue wrapping (default 16). */
@@ -133,14 +136,14 @@ export class RunDriver {
   private readonly executions = new Set<Promise<void>>();
   private readonly owners = new Set<RunOwnership>();
   private readonly slotReleaseListeners = new Set<() => void>();
-  private readonly scanner: NodeJS.Timeout;
+  private readonly scanner?: NodeJS.Timeout;
   private scanContinuationTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly orphanScanMaxPages: number;
   private readonly connectedCheckIntervalMs: number;
   private readonly disconnectedCheckIntervalMs: number;
   private readonly signalHub: SignalHub | null;
   private scanning = false;
-  private scanAfter: string | null = null;
+  private readonly scanned: string[] = [];
 
   constructor(
     private readonly ownershipPool: Pool,
@@ -152,6 +155,7 @@ export class RunDriver {
     this.disconnectedCheckIntervalMs =
       options.disconnectedCheckIntervalMs ?? DISCONNECTED_CONTROL_CHECK_MS;
     this.signalHub = options.signalHub ?? null;
+    if (options.orphanScan === false) return;
     this.scanner = setInterval(() => {
       void this.scan();
     }, options.orphanScanIntervalMs ?? ORPHAN_SCAN_INTERVAL_MS);
@@ -349,7 +353,7 @@ export class RunDriver {
           });
         } catch {
           // Cancellation, authorization loss or database outage wins. The
-          // orphan scanner retries recovery once ownership is released.
+          // worker's orphan scanner retries recovery once ownership is released.
         }
       })
       .finally(async () => {
@@ -392,15 +396,17 @@ export class RunDriver {
            WHERE h.bot_id IS NULL AND r.frozen_context->>'execution_lifecycle'='server-owned'
              AND (r.status='running' OR (r.status='paused' AND EXISTS (
                SELECT 1 FROM harness_pauses p WHERE p.run_id=r.id AND p.state='paused' AND p.reason='runtime'
-             ))) AND ($1::uuid IS NULL OR r.id > $1::uuid)
-           ORDER BY r.id LIMIT 32`,
-            [this.scanAfter],
+             ))) AND NOT (r.id=ANY($1::uuid[]))
+           ORDER BY ${ownerRankSql('r.owner_id', 'r.created_at,r.id')},r.created_at,r.id LIMIT 32`,
+            [this.scanned],
           ),
         );
         const hasMorePages = candidates.rows.length === 32;
-        this.scanAfter = hasMorePages ? candidates.rows[31]!.id : null;
+        // Recovery removes rows and changes subsequent ranks. Neither OFFSET nor an id
+        // cursor is safe. Exclude each probe (including failed repairs) until wrap.
         for (const row of candidates.rows) {
           if (this.stopping) break;
+          if (hasMorePages) this.scanned.push(row.id);
           const owner = await RunOwnership.tryAcquire(this.ownershipPool, row.id, row.owner_id);
           if (!owner) continue;
           try {
@@ -463,6 +469,7 @@ export class RunDriver {
       // Database outages leave facts untouched; wait for the next normal scan interval.
     } finally {
       this.scanning = false;
+      if (!shouldContinue) this.scanned.length = 0;
       if (!this.stopping && shouldContinue && this.scanContinuationTimer === null) {
         this.scanContinuationTimer = setTimeout(() => {
           this.scanContinuationTimer = null;

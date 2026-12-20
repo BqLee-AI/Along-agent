@@ -1,5 +1,5 @@
 import { HARNESS_MAX_FRAME_BYTES, HarnessModelReplySchema } from '@along/contracts';
-import type { ModelStepTransport } from './model-contract.js';
+import { upstreamModelStatuses, type ModelStepTransport } from './model-contract.js';
 import {
   serializeSdkRequest,
   createSdkModel,
@@ -255,11 +255,14 @@ function createModelTransport(config: SdkStepConfig, network: SdkStepNetwork): M
           }),
         );
       }
-      yield {
-        type: 'failed',
+      const failure = {
+        type: 'failed' as const,
         error: { code: typed.errorCode, message: typed.message },
         usage: state.usage,
       };
+      if (typed instanceof ModelUnavailableError && typed.status !== undefined)
+        upstreamModelStatuses.set(failure, typed.status);
+      yield failure;
     }
   };
 }

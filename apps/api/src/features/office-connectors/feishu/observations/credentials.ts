@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { openEnvelope, sealEnvelope } from '../../../../platform/crypto/index.js';
 import type { FeishuBotDocxGrant } from '../docx/grant.js';
 
 /** Decrypt historical user-identity receipts without supporting new v1 writes. */
@@ -8,12 +8,12 @@ export function openFeishuObservation(
   invocationId: string,
   ciphertext: string,
 ): unknown {
-  const bytes = Buffer.from(ciphertext, 'base64');
-  const decipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12));
-  decipher.setAAD(Buffer.from(JSON.stringify(['feishu-observation/1', ownerId, invocationId])));
-  decipher.setAuthTag(bytes.subarray(-16));
-  const json = decipher.update(bytes.subarray(12, -16), undefined, 'utf8') + decipher.final('utf8');
-  return JSON.parse(json);
+  return JSON.parse(
+    openEnvelope('feishu-observation/1', [ownerId, invocationId], ciphertext, {
+      key,
+      layout: 'trailing-tag',
+    }),
+  );
 }
 
 interface BotObservationBinding {
@@ -23,22 +23,20 @@ interface BotObservationBinding {
   grant: FeishuBotDocxGrant;
 }
 
-function botObservationAad({ ownerId, runId, invocationId, grant }: BotObservationBinding) {
-  return Buffer.from(
-    JSON.stringify([
-      'feishu-observation/2',
-      ownerId,
-      runId,
-      invocationId,
-      grant.kind,
-      grant.connectionId,
-      grant.revision,
-      grant.generation,
-      grant.appId,
-      grant.sessionId,
-      grant.url,
-    ]),
-  );
+const domain = 'feishu-observation/2';
+function botObservationParts({ ownerId, runId, invocationId, grant }: BotObservationBinding) {
+  return [
+    ownerId,
+    runId,
+    invocationId,
+    grant.kind,
+    grant.connectionId,
+    grant.revision,
+    grant.generation,
+    grant.appId,
+    grant.sessionId,
+    grant.url,
+  ];
 }
 
 export function sealFeishuBotObservation(
@@ -46,15 +44,7 @@ export function sealFeishuBotObservation(
   binding: BotObservationBinding,
   json: string,
 ) {
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', key, iv);
-  cipher.setAAD(botObservationAad(binding));
-  return Buffer.concat([
-    iv,
-    cipher.update(json, 'utf8'),
-    cipher.final(),
-    cipher.getAuthTag(),
-  ]).toString('base64');
+  return sealEnvelope(domain, botObservationParts(binding), json, { key, layout: 'trailing-tag' });
 }
 
 export function openFeishuBotObservation(
@@ -62,11 +52,7 @@ export function openFeishuBotObservation(
   binding: BotObservationBinding,
   ciphertext: string,
 ): unknown {
-  const bytes = Buffer.from(ciphertext, 'base64');
-  const decipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12));
-  decipher.setAAD(botObservationAad(binding));
-  decipher.setAuthTag(bytes.subarray(-16));
   return JSON.parse(
-    decipher.update(bytes.subarray(12, -16), undefined, 'utf8') + decipher.final('utf8'),
+    openEnvelope(domain, botObservationParts(binding), ciphertext, { key, layout: 'trailing-tag' }),
   );
 }

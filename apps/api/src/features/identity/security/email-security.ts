@@ -1,8 +1,9 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
-import { openSync, readSync, closeSync, fstatSync } from 'node:fs';
+import { parseBase64Key32, readPrivateKeyFile } from '../../../platform/crypto/index.js';
 import { notReady, validationError } from '../../../platform/errors.js';
 
-export type Purpose = 'invitation' | 'verify_contact' | 'reset_password';
+const purposes = ['invitation', 'verify_contact', 'reset_password', 'signup_verify'] as const;
+export type Purpose = (typeof purposes)[number];
 export interface IdentityKeyring {
   version: 1;
   lookup: { id: string; key: Buffer };
@@ -36,10 +37,8 @@ function id(value: unknown): string {
   return value;
 }
 function key(value: unknown): Buffer {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(value))
-    throw new Error('invalid key');
-  const bytes = Buffer.from(value, 'base64');
-  if (bytes.length !== 32 || bytes.toString('base64') !== value) throw new Error('invalid key');
+  const bytes = parseBase64Key32(value);
+  if (!bytes) throw new Error('invalid key');
   return bytes;
 }
 export function parseIdentityKeyring(value: unknown): IdentityKeyring {
@@ -86,31 +85,12 @@ export function parseIdentityKeyring(value: unknown): IdentityKeyring {
   }
 }
 export function loadIdentityKeyring(): IdentityKeyring {
-  let fd: number | undefined;
   try {
     const path = process.env.IDENTITY_KEYRING_FILE;
     if (!path) throw new Error('missing keyring');
-    fd = openSync(path, 'r');
-    const stat = fstatSync(fd);
-    if (
-      !stat.isFile() ||
-      stat.size > 65536 ||
-      (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)
-    )
-      throw new Error('invalid private keyfile');
-    const bytes = Buffer.alloc(65537);
-    let length = 0;
-    while (length < bytes.length) {
-      const count = readSync(fd, bytes, length, bytes.length - length, null);
-      if (!count) break;
-      length += count;
-    }
-    if (length > 65536) throw new Error('keyfile too large');
-    return parseIdentityKeyring(JSON.parse(bytes.subarray(0, length).toString('utf8')));
+    return parseIdentityKeyring(JSON.parse(readPrivateKeyFile(path)));
   } catch {
     throw notReady('identity key configuration unavailable');
-  } finally {
-    if (fd !== undefined) closeSync(fd);
   }
 }
 export function normalizeContactEmail(input: string): {
@@ -148,8 +128,7 @@ export function lookupDigest(keys: IdentityKeyring, normalized: string): Buffer 
   return createHmac('sha256', keys.lookup.key).update(`identity:contact:v1:${normalized}`).digest();
 }
 function assertPurpose(purpose: Purpose): void {
-  if (!['invitation', 'verify_contact', 'reset_password'].includes(purpose))
-    throw notReady('identity purpose unavailable');
+  if (!purposes.includes(purpose)) throw notReady('identity purpose unavailable');
 }
 export function tokenDigest(
   keys: IdentityKeyring,

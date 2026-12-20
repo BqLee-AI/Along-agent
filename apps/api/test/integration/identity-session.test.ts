@@ -168,4 +168,39 @@ maybe('identity session + /me + CSRF', () => {
     });
     expect(miss).toBeNull();
   });
+
+  it('Better Auth resolves and revokes old signed sessions through the rotated adapter', async () => {
+    const active = process.env.BETTER_AUTH_SECRET!;
+    const previous = process.env.BETTER_AUTH_PREVIOUS_SECRETS;
+    const seeded = await seedSession(pool);
+    const retained = await seedSession(pool);
+    const headers = new Headers({ cookie: `better-auth.session_token=${seeded.token}` });
+    const retainedHeaders = new Headers({ cookie: `better-auth.session_token=${retained.token}` });
+    try {
+      process.env.BETTER_AUTH_SECRET = `${randomUUID()}${randomUUID()}`;
+      process.env.BETTER_AUTH_PREVIOUS_SECRETS = active;
+      const auth = createAuth(pool)!;
+      expect((await auth.api.getSession({ headers }))?.user?.id).toBe(seeded.userId);
+      expect((await auth.api.getSession({ headers: retainedHeaders }))?.user?.id).toBe(
+        retained.userId,
+      );
+
+      const response = await auth.api.signOut({ headers, returnHeaders: true });
+      expect(response.headers.getSetCookie().some((cookie) => cookie.includes('Max-Age=0'))).toBe(
+        true,
+      );
+      const { rows } = await pool.query('SELECT revoked_at FROM sessions WHERE id=$1', [
+        seeded.sessionId,
+      ]);
+      expect(rows[0].revoked_at).not.toBeNull();
+      expect(await auth.api.getSession({ headers })).toBeNull();
+
+      delete process.env.BETTER_AUTH_PREVIOUS_SECRETS;
+      expect(await auth.api.getSession({ headers: retainedHeaders })).toBeNull();
+    } finally {
+      process.env.BETTER_AUTH_SECRET = active;
+      if (previous === undefined) delete process.env.BETTER_AUTH_PREVIOUS_SECRETS;
+      else process.env.BETTER_AUTH_PREVIOUS_SECRETS = previous;
+    }
+  });
 });

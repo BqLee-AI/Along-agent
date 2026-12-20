@@ -1,8 +1,11 @@
-import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, it, spyOn } from 'bun:test';
+import { sealWechatPairing } from '../../src/features/news-briefings/wechat-provider.js';
 import { randomUUID } from 'node:crypto';
 import { readEdition } from '../../src/features/news-briefings/public.js';
 import { dailySlot } from '../../src/features/news-briefings/schedule.js';
 import { runNewsTick } from '../../src/features/news-briefings/worker.js';
+import { createWechatBindings } from '../../src/features/news-briefings/wechat-bindings.js';
+import { listOwnerSecurityAuditEvents } from '../../src/platform/audit/security-audit.js';
 import { loadTimeContext } from '../../src/features/time/public.js';
 import { createIntegrationDatabase, databaseUrl, seedAdmittedSession } from './setup.js';
 
@@ -32,6 +35,57 @@ withDatabase('news delivery on PostgreSQL', () => {
   });
   afterAll(async () => {
     await db?.close();
+  });
+
+  it('records a completed WeChat binding once across repeated status polls', async () => {
+    const owner = (await seedAdmittedSession(db.pool)).userId;
+    const id = randomUUID();
+    const original = process.env.MODEL_PROVIDER_ENCRYPTION_KEY;
+    const response = spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json({
+        msgs: [
+          {
+            from_user_id: 'recipient',
+            message_type: 1,
+            context_token: 'activation',
+            item_list: [{ type: 1, text_item: { text: '绑定' } }],
+          },
+        ],
+      }),
+    );
+    try {
+      process.env.MODEL_PROVIDER_ENCRYPTION_KEY = Buffer.alloc(32, 11).toString('base64');
+      const ciphertext = sealWechatPairing(owner, id, {
+        status: 'activation_required',
+        cursor: '',
+        credential: {
+          origin: 'https://ilinkai.weixin.qq.com',
+          token: 'synthetic',
+          botId: 'fixture',
+          recipient: 'recipient',
+        },
+      });
+      await db.pool.query(
+        `INSERT INTO news_wechat_pairings(owner_id,id,secret_ciphertext,expires_at)
+        VALUES($1,$2,$3,now()+interval '1 hour')`,
+        [owner, id, ciphertext],
+      );
+      const bindings = createWechatBindings(db.pool);
+      for (let i = 0; i < 2; i++)
+        expect(await bindings.poll(owner, id)).toEqual({ status: 'bound', binding_id: id });
+      const page = await listOwnerSecurityAuditEvents(db.pool, owner);
+      expect(page.items).toEqual([
+        expect.objectContaining({
+          event_type: 'credential.wechat',
+          outcome: 'succeeded',
+          action: 'bind',
+        }),
+      ]);
+    } finally {
+      response.mockRestore();
+      if (original === undefined) delete process.env.MODEL_PROVIDER_ENCRYPTION_KEY;
+      else process.env.MODEL_PROVIDER_ENCRYPTION_KEY = original;
+    }
   });
 
   it('claims once, retains the published issue, and does not replay an uncertain send', async () => {
@@ -105,10 +159,9 @@ withDatabase('news delivery on PostgreSQL', () => {
     await runNewsTick(db.pool, time, {
       resolveSlot: () => ({ date: '2026-03-08', cutoff: new Date('2026-03-08T00:00:00Z') }),
       collect: async () => {
-        await db.pool.query(
-          'UPDATE news_wechat_bindings SET revoked_at=clock_timestamp() WHERE id=$1',
-          [binding],
-        );
+        const bindings = createWechatBindings(db.pool);
+        await bindings.remove(owner);
+        await bindings.remove(owner);
         return { coverage: 'complete', items: [] };
       },
       send: async () => {
@@ -125,6 +178,10 @@ withDatabase('news delivery on PostgreSQL', () => {
       items: [],
       delivery: 'skipped',
     });
+    const { items: audit } = await listOwnerSecurityAuditEvents(db.pool, owner);
+    expect(
+      audit.filter((item) => item.event_type === 'credential.wechat').map((item) => item.action),
+    ).toEqual(['unbind']);
   });
 
   it('uses the current account zone and resumes a published edition after its lease expires', async () => {

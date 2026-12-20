@@ -18,6 +18,11 @@ import {
 } from '../platform/errors.js';
 import { checkDeclaredBodySize, readBody } from './request/body.js';
 import { connectionOf } from './transport/metadata.js';
+import {
+  consumeApiRateLimit,
+  resolveApiRateLimitPolicy,
+  type ApiRateLimitPolicy,
+} from '../platform/rate-limit/api-rate-limit.js';
 
 function actorRequest(request: Request): ActorRequest {
   return { method: request.method, url: request.url, headers: Object.fromEntries(request.headers) };
@@ -45,7 +50,35 @@ export function normalizeRequestId(incoming: string | null | undefined): string 
   return value && value.length <= 200 ? value : randomUUID();
 }
 
-export function createAccess(deps: Pick<AppDeps, 'pool' | 'resolveActor'>) {
+export function createAccess(
+  deps: Pick<AppDeps, 'pool' | 'resolveActor' | 'apiRateLimitEnabled' | 'apiRateLimitKey'>,
+) {
+  const enabled =
+    deps.apiRateLimitEnabled ??
+    !['false', '0'].includes(process.env.API_RATE_LIMIT_ENABLED ?? 'true');
+  const multiplier = Number(process.env.API_RATE_LIMIT_MULTIPLIER ?? 1);
+  if (
+    enabled &&
+    (!Number.isFinite(multiplier) || multiplier <= 0 || multiplier * 120 >= 2147483647)
+  )
+    throw new Error('Invalid API_RATE_LIMIT_MULTIPLIER');
+  async function charge(policy: ApiRateLimitPolicy, subject: string) {
+    if (!enabled || !deps.pool) return;
+    const limit = Math.max(1, Math.floor(policy.limit * multiplier));
+    await consumeApiRateLimit(deps.pool, { ...policy, limit, subject }, deps.apiRateLimitKey);
+  }
+  async function chargeRequest(request: Request, actor?: Actor) {
+    if (!enabled || !deps.pool) return;
+    // Only matched routes charge, after Origin/CSRF checks and before parsing the body.
+    const policy = resolveApiRateLimitPolicy(request.method, new URL(request.url).pathname);
+    if (!policy) return;
+    const subject =
+      policy.dimension === 'ip'
+        ? (connectionOf(request).remoteAddress ?? 'unknown-peer')
+        : actor?.ownerId;
+    if (!subject) throw unauthorized();
+    await charge(policy, subject);
+  }
   const resolve = deps.resolveActor ?? createActorResolver({ pool: deps.pool });
   const actors = new WeakMap<Request, Promise<Actor | null>>();
   const legacyActors = new WeakMap<Request, Promise<Actor | null>>();
@@ -103,14 +136,19 @@ export function createAccess(deps: Pick<AppDeps, 'pool' | 'resolveActor'>) {
     await enforceExtensionScope(request, value);
     return value;
   }
-  function csrf(request: Request, value: Actor): void {
+  async function csrf(request: Request, value: Actor): Promise<void> {
     if (!verifyCsrf(actorRequest(request), value)) throw csrfMismatch();
+    await chargeRequest(request, value);
   }
   function modelConnection(request: Request): void {
     const peer = connectionOf(request);
     const loopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
     const local =
-      loopback.includes(peer.remoteAddress ?? '') && loopback.includes(peer.localAddress ?? '');
+      // A forwarded loopback address cannot establish a local plaintext socket.
+      loopback.includes(peer.remoteAddress ?? '') &&
+      (peer.socketRemoteAddress === undefined ||
+        loopback.includes(peer.socketRemoteAddress ?? '')) &&
+      loopback.includes(peer.localAddress ?? '');
     const expected = process.env.ALONG_LOCAL_MODEL_PROXY_TOKEN;
     const supplied = request.headers.get('x-along-local-model-proxy');
     const proxy =
@@ -130,7 +168,7 @@ export function createAccess(deps: Pick<AppDeps, 'pool' | 'resolveActor'>) {
   }
   function parser(options: { model?: boolean; ready?: () => void } = {}) {
     return async ({ request }: { request: Request }) => {
-      csrf(request, await requireActor(request));
+      await csrf(request, await requireActor(request));
       if (options.model) modelConnection(request);
       const body = await json(request);
       options.ready?.();
@@ -149,6 +187,8 @@ export function createAccess(deps: Pick<AppDeps, 'pool' | 'resolveActor'>) {
     json,
     parser,
     admitWrite,
+    chargeRequest,
+    charge,
     isAdmittedWrite: (request: Request) => admittedWrites.has(request),
   };
 }

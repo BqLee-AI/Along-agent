@@ -1,0 +1,76 @@
+{
+  "version": "0075",
+  "tables": [],
+  "columns": [],
+  "constraints": [],
+  "alter_constraints": [
+    {
+      "table": "identity_account_admissions",
+      "name": "identity_account_admissions_source_binding_check",
+      "type": "c",
+      "columns": ["source", "invitation_id"],
+      "expression": "(((source = 'invitation'::text) AND (invitation_id IS NOT NULL)) OR ((source = ANY (ARRAY['installation_admin'::text, 'local_maintenance'::text, 'self_signup'::text])) AND (invitation_id IS NULL)))"
+    },
+    {
+      "table": "identity_account_admissions",
+      "name": "identity_account_admissions_source_check",
+      "type": "c",
+      "columns": ["source"],
+      "expression": "(source = ANY (ARRAY['installation_admin'::text, 'invitation'::text, 'local_maintenance'::text, 'self_signup'::text]))"
+    },
+    {
+      "table": "identity_challenges",
+      "name": "identity_challenges_binding_check",
+      "type": "c",
+      "columns": ["purpose", "invitation_id", "user_id", "contact_revision"],
+      "expression": "(((purpose = 'invitation'::text) AND (invitation_id IS NOT NULL) AND (user_id IS NULL) AND (contact_revision IS NULL)) OR ((purpose = ANY (ARRAY['verify_contact'::text, 'signup_verify'::text])) AND (invitation_id IS NULL) AND (user_id IS NOT NULL) AND (contact_revision IS NULL)) OR ((purpose = 'reset_password'::text) AND (invitation_id IS NULL) AND (user_id IS NOT NULL) AND (contact_revision IS NOT NULL)))"
+    },
+    {
+      "table": "identity_challenges",
+      "name": "identity_challenges_candidate_check",
+      "type": "c",
+      "columns": [
+        "purpose",
+        "masked_email",
+        "candidate_ciphertext",
+        "candidate_nonce",
+        "candidate_tag",
+        "encryption_key_id"
+      ],
+      "expression": "(((purpose = ANY (ARRAY['verify_contact'::text, 'signup_verify'::text])) AND (masked_email IS NOT NULL) AND (((candidate_ciphertext IS NOT NULL) AND (candidate_nonce IS NOT NULL) AND (octet_length(candidate_nonce) = 12) AND (candidate_tag IS NOT NULL) AND (octet_length(candidate_tag) = 16) AND (encryption_key_id IS NOT NULL)) OR ((candidate_ciphertext IS NULL) AND (candidate_nonce IS NULL) AND (candidate_tag IS NULL) AND (encryption_key_id IS NULL)))) OR ((purpose <> ALL (ARRAY['verify_contact'::text, 'signup_verify'::text])) AND (masked_email IS NULL) AND (candidate_ciphertext IS NULL) AND (candidate_nonce IS NULL) AND (candidate_tag IS NULL) AND (encryption_key_id IS NULL)))"
+    },
+    {
+      "table": "identity_challenges",
+      "name": "identity_challenges_purpose_check",
+      "type": "c",
+      "columns": ["purpose"],
+      "expression": "(purpose = ANY (ARRAY['invitation'::text, 'verify_contact'::text, 'reset_password'::text, 'signup_verify'::text]))"
+    },
+    {
+      "table": "identity_mail_deliveries",
+      "name": "identity_mail_deliveries_purpose_check",
+      "type": "c",
+      "columns": ["purpose"],
+      "expression": "(purpose = ANY (ARRAY['invitation'::text, 'verify_contact'::text, 'reset_password'::text, 'signup_verify'::text]))"
+    },
+    {
+      "table": "identity_rate_limits",
+      "name": "identity_rate_limits_action_check",
+      "type": "c",
+      "columns": ["action"],
+      "expression": "((char_length(action) >= 1) AND (char_length(action) <= 80))"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "identity_challenges",
+      "name": "identity_signup_lookup_idx",
+      "unique": false,
+      "method": "btree",
+      "keys": ["lookup_digest", "created_at"],
+      "options": [0, 3],
+      "plain": true,
+      "predicate": "(purpose = 'signup_verify'::text)"
+    }
+  ]
+}

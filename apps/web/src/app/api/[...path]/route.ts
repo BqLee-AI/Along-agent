@@ -15,6 +15,10 @@ const FORWARD_REQUEST = [
   'origin',
   'access-control-request-method',
   'access-control-request-headers',
+  // The API, not this proxy, decides whether the forwarding chain is trusted.
+  'x-forwarded-for',
+  'forwarded',
+  'cf-connecting-ip',
 ];
 const FORWARD_RESPONSE = [
   'content-type',

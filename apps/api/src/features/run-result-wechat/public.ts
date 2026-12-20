@@ -1,7 +1,14 @@
 import type { RunView } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { withOwnerRead, withOwnerTransaction, withSystemClient } from '../../db/transaction.js';
+import {
+  ownerRankSql,
+  resolveWorkerConcurrencyBudget,
+  runBounded,
+} from '../../platform/scheduling/fairness.js';
 import { isActiveOwner } from '../identity/public.js';
+import { lockOwner } from '../model-providers/public.js';
+import { backgroundRunningSql, isBackgroundOpportunitySkipped } from '../oversight/public.js';
 import {
   lockActiveWechatBinding,
   readActiveWechatBindingId,
@@ -65,10 +72,17 @@ async function deliver(
   send: typeof sendWechat,
 ) {
   const permit = await withOwnerTransaction(pool, ownerId, async (client) => {
+    const active = await isActiveOwner(client, ownerId, { lock: 'share' });
+    if (active) await lockOwner(client, ownerId);
     const {
       rows: [row],
-    } = await client.query<{ binding_id: string; bot_name: string; conversation_id: string }>(
-      `SELECT d.binding_id,d.bot_name,r.conversation_id
+    } = await client.query<{
+      binding_id: string;
+      bot_name: string;
+      conversation_id: string;
+      requested_at: string;
+    }>(
+      `SELECT d.binding_id,d.bot_name,r.conversation_id,d.requested_at::text
        FROM bot_run_wechat_deliveries d JOIN agent_runs r ON (r.id,r.owner_id)=(d.run_id,d.owner_id)
        JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
        LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
@@ -78,10 +92,14 @@ async function deliver(
       [runId, ownerId],
     );
     if (!row) return null;
-    const active = await isActiveOwner(client, ownerId, { lock: 'share' });
-    const text = active
-      ? await prepare(client, { ownerId, runId, conversationId: row.conversation_id }, row.bot_name)
-      : null;
+    const text =
+      active && !(await isBackgroundOpportunitySkipped(client, ownerId, row.requested_at))
+        ? await prepare(
+            client,
+            { ownerId, runId, conversationId: row.conversation_id },
+            row.bot_name,
+          )
+        : null;
     // This binding lock serializes the permit with unbind/rebind until COMMIT.
     const binding =
       text === null ? null : await lockActiveWechatBinding(client, ownerId, row.binding_id);
@@ -147,11 +165,17 @@ export async function runBotResultWechatTick(
        JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
        LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
        WHERE d.status='pending' AND ${terminalRun} AND h.bot_id IS NULL
-       ORDER BY d.requested_at,d.run_id LIMIT 4`,
+         AND ${backgroundRunningSql('d.owner_id')}
+       ORDER BY ${ownerRankSql('d.owner_id', 'd.requested_at,d.run_id')},
+                d.requested_at,d.run_id LIMIT 4`,
     ),
   );
   // Bound concurrent sends so one tick fits the host's request window.
-  const results = await Promise.allSettled(rows.map((row) => deliver(pool, row, prepare, send)));
+  const results = await runBounded(
+    rows,
+    Math.min(4, resolveWorkerConcurrencyBudget(pool.options.max)),
+    (row) => deliver(pool, row, prepare, send),
+  );
   for (const result of results) {
     if (result.status === 'rejected') throw result.reason;
   }

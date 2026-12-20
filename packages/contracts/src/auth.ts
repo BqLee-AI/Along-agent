@@ -48,10 +48,21 @@ export const authSignInSchema = z.union([
   z.object({ login_name: loginName, password }).strict(),
   z.object({ email, password }).strict(),
 ]);
+export const authSignUpSchema = z
+  .object({
+    email,
+    password,
+    display_name: displayName.optional(),
+    captcha_token: z.string().min(1).max(2048).optional(),
+  })
+  .strict();
+export const authSignUpRequestedSchema = z.object({ accepted: z.literal(true) }).strict();
+export const authSignUpVerifiedSchema = z.object({ verified: z.literal(true) }).strict();
 export const authSignOutSchema = z.object({}).strict();
 export const authStatusSchema = z
   .object({
     state: z.enum(['setup_required', 'legacy_claim_required', 'ready']),
+    registration_mode: z.enum(['invite_only', 'open']).optional(),
     can_claim: z.boolean().optional(),
     workspace_state: z.enum(['unconfigured', 'loaded', 'invalid', 'unreadable']).optional(),
   })
@@ -76,6 +87,7 @@ const currentPassword = { current_password: password };
 const idempotencyKey = { idempotency_key: z.string().uuid() };
 export const authContactRequestSchema = z.object({ email, ...currentPassword }).strict();
 export const authContactVerifySchema = z.object({ token }).strict();
+export const authSignUpVerifySchema = z.object({ token }).strict();
 export const authInvitationCreateSchema = z
   .object({ email, ...currentPassword, ...idempotencyKey })
   .strict();

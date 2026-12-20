@@ -31,12 +31,16 @@ describe('workspace URL ownership', () => {
     '/conversations',
     '/conversations?intent=document',
     '/login?returnTo=%2Ftasks',
+    '/sign-up/verify#token=secret',
     '/logout',
     'https://external.test/tasks',
     '//external.test/tasks',
     '/api/v1/tasks',
   ])('leaves explicit new/history/auth/non-workspace destinations untouched: %s', (href) => {
     expect(workspaceHref(href, selection)).toBe(href);
+  });
+  it('opens signup verification outside the signed-in workspace', () => {
+    expect(shellLocation('/sign-up/verify', '').authPage).toBe(true);
   });
   it('restores a conversation without requiring a Run and does not reinterpret its intent', () => {
     const location = shellLocation('/tasks', `conversation_id=${conversationId}&intent=document`);

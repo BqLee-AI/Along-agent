@@ -24,6 +24,7 @@ import {
   insertMessage,
   insertMessagePageContext,
   listRunEvents,
+  requireOwnerRunCapacity,
   requirePool,
   SendMessageBodySchema,
   type IdempotencyRow,
@@ -149,7 +150,11 @@ export async function startConversationRun(
       ownership = await runWithDbOwner(ownerId, () => deps.runDriver!.acquire(candidateRunId));
     } catch (error) {
       // A duplicate may have committed while capacity was being acquired.
-      if (!(await withOwnerRead(pool, ownerId, (client) => findIdempotency(client, ownerId, key))))
+      // Check replay, busy conversation and owner quota before reporting driver exhaustion.
+      if (
+        !(error instanceof ApplicationError && error.errorCode === 'STATE_CONFLICT') &&
+        !(await withOwnerRead(pool, ownerId, (client) => findIdempotency(client, ownerId, key)))
+      )
         throw error;
     }
   }
@@ -184,8 +189,6 @@ export async function startConversationRun(
           throw forbidden('conversation not found');
         }
         assertWritableHistory(conversation.read_only);
-        if (serverOwnedEligible && !ownership)
-          throw stateConflict('server-owned execution capacity unavailable');
         if (ownership) await ownership.assert(client, candidateRunId);
         if (!deps.harness)
           throw new ApplicationError(503, 'HARNESS_UNAVAILABLE', '原生 Agent 暂不可用。');
@@ -258,6 +261,9 @@ export async function startConversationRun(
         );
         const blocking = await findBlockingRun(client, ownerId, conversation.id, 'delegated');
         if (blocking) throw stateConflict(`conversation has a ${blocking} Run`);
+        await requireOwnerRunCapacity(client, ownerId);
+        if (serverOwnedEligible && !ownership)
+          throw stateConflict('server-owned execution capacity unavailable');
         // A reused idempotency key gets a new durable source identity after expiry.
         const sourceKey = JSON.stringify([key, candidateRunId]);
         const eventId = await insertChatEvent(

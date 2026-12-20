@@ -3,11 +3,13 @@ import type { NextRequest } from 'next/server';
 import { GET, POST, PUT } from '../src/app/api/[...path]/route';
 
 describe('account proxy security and response boundaries', () => {
-  it('preserves every Cookie, actual Origin and retry metadata without trusting forwarding headers', async () => {
+  it('preserves every Cookie, actual Origin, proxy IP headers and retry metadata', async () => {
     const original = globalThis.fetch;
     const observations: Array<{
       origin: string | null;
+      forwardedFor: string | null;
       forwarded: string | null;
+      connectingIp: string | null;
       cookie: string | null;
       body: string;
     }> = [];
@@ -16,7 +18,9 @@ describe('account proxy security and response boundaries', () => {
       const body = await new Response(init?.body).text();
       observations.push({
         origin: headers.get('origin'),
-        forwarded: headers.get('x-forwarded-for'),
+        forwardedFor: headers.get('x-forwarded-for'),
+        forwarded: headers.get('forwarded'),
+        connectingIp: headers.get('cf-connecting-ip'),
         cookie: headers.get('cookie'),
         body,
       });
@@ -31,7 +35,9 @@ describe('account proxy security and response boundaries', () => {
         headers: {
           origin: 'http://actual-origin.test',
           cookie: 'session=old; csrf=old',
-          'x-forwarded-for': 'spoofed',
+          'x-forwarded-for': '198.51.100.8, 192.0.2.4',
+          forwarded: 'for=198.51.100.8;proto=https',
+          'cf-connecting-ip': '198.51.100.8',
           'content-type': 'application/json',
         },
         body: '{"current_password":" password ","new_password":" new password "}',
@@ -43,7 +49,9 @@ describe('account proxy security and response boundaries', () => {
       expect(observations).toEqual([
         {
           origin: 'http://actual-origin.test',
-          forwarded: null,
+          forwardedFor: '198.51.100.8, 192.0.2.4',
+          forwarded: 'for=198.51.100.8;proto=https',
+          connectingIp: '198.51.100.8',
           cookie: 'session=old; csrf=old',
           body: '{"current_password":" password ","new_password":" new password "}',
         },

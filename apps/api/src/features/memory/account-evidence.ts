@@ -70,6 +70,7 @@ export function evidenceVerifier(
   ownerId: string,
   office: Pick<OfficeLearning, 'verifyEvidence' | 'createVerificationSession'>,
   beforeRequest?: () => Promise<void>,
+  purpose?: 'memory',
 ) {
   const session = office.createVerificationSession?.() ?? office;
   const cache = new Map<string, Promise<EvidenceEligibility>>();
@@ -84,7 +85,7 @@ export function evidenceVerifier(
       const key = JSON.stringify([source.sourceId, source.version, source.permissionVersion]);
       let check = cache.get(key);
       if (!check) {
-        check = session.verifyEvidence(ownerId, source, undefined, beforeRequest);
+        check = session.verifyEvidence(ownerId, source, undefined, beforeRequest, purpose);
         cache.set(key, check);
       }
       const eligibility = await check;

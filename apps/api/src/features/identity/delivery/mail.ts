@@ -58,11 +58,13 @@ const PATHS: Record<Purpose, string> = {
   invitation: '/invite',
   verify_contact: '/verify-contact',
   reset_password: '/reset-password',
+  signup_verify: '/sign-up/verify',
 };
 const SUBJECTS: Record<Purpose, string> = {
   invitation: 'Your Along account invitation',
   verify_contact: 'Verify your Along contact email',
   reset_password: 'Reset your Along password',
+  signup_verify: 'Verify your Along registration',
 };
 export async function enqueueIdentityMail(
   client: PoolClient,
@@ -148,8 +150,8 @@ async function claimDelivery(
       const owner = (
         await client.query<{
           status: string;
-          contact_generation: string;
-          reset_generation: string;
+          contact_generation: string | null;
+          reset_generation: string | null;
         }>(
           `SELECT u.status,a.contact_generation,a.reset_generation FROM users u LEFT JOIN identity_account_admissions a ON a.user_id=u.id WHERE u.id=$1 FOR SHARE OF u`,
           [reference.user_id],
@@ -157,9 +159,13 @@ async function claimDelivery(
       ).rows[0];
       eligible =
         owner?.status === 'active' &&
-        (reference.purpose === 'verify_contact'
-          ? owner.contact_generation
-          : owner.reset_generation) === reference.generation;
+        // No admission exists until signup verification. Superseded signup
+        // challenges are revoked in the same transaction as their replacement.
+        (reference.purpose === 'signup_verify'
+          ? owner.contact_generation === null
+          : (reference.purpose === 'verify_contact'
+              ? owner.contact_generation
+              : owner.reset_generation) === reference.generation);
       if (eligible && reference.purpose === 'reset_password') {
         eligible = !!(
           await client.query(

@@ -282,13 +282,13 @@ describe('WakeablePoller and bounded /readyz deadline', () => {
 
   test('RunDriver orphan scan continues on healthy page budget exhaustion but backs off on query error', async () => {
     // Part A: Healthy full page hits orphanScanMaxPages=1 -> continues in 50ms and wraps.
-    const cursors: Array<string | null> = [];
+    const probes = new Set<string>();
     const wrapped = Promise.withResolvers<void>();
     let pageCalls = 0;
-    function ownershipPool(page: (params: [string | null]) => Promise<unknown>) {
+    function ownershipPool(page: (params: [string[]]) => Promise<unknown>) {
       return {
         connect: async () => ({
-          query: async (sql: string, params: [string | null]) =>
+          query: async (sql: string, params: [string[]]) =>
             sql.includes('pg_try_advisory_lock') ? { rows: [{ acquired: false }] } : page(params),
           release: () => undefined,
           on: () => undefined,
@@ -297,8 +297,7 @@ describe('WakeablePoller and bounded /readyz deadline', () => {
         end: async () => undefined,
       } as unknown as Pool;
     }
-    const mockOwnershipPool = ownershipPool(async (params) => {
-      cursors.push(params[0]);
+    const mockOwnershipPool = ownershipPool(async ([seen]) => {
       pageCalls++;
       if (pageCalls === 1) {
         return {
@@ -310,6 +309,7 @@ describe('WakeablePoller and bounded /readyz deadline', () => {
         };
       }
       if (pageCalls === 2) {
+        for (const id of seen) probes.add(id);
         wrapped.resolve();
         return { rows: [] };
       }
@@ -327,7 +327,7 @@ describe('WakeablePoller and bounded /readyz deadline', () => {
           throw new Error('orphan scan stalled until next interval instead of continuing');
         }),
       ]);
-      expect(cursors).toEqual([null, '00000000-0000-0000-0000-000000000032']);
+      expect(probes.size).toBe(32);
     } finally {
       await driver.shutdown();
     }

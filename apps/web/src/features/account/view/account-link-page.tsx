@@ -12,6 +12,7 @@ const titles: Record<AccountLinkPurpose, string> = {
   invitation: '接受邀请',
   reset: '重置密码',
   contact: '验证联系邮箱',
+  signup: '验证注册邮箱',
 };
 
 export default function AccountLinkPage({ purpose }: { purpose: AccountLinkPurpose }) {
@@ -63,6 +64,17 @@ export default function AccountLinkPage({ purpose }: { purpose: AccountLinkPurpo
             },
           ]}
           success="密码已更新，原会话已撤销。请正式登录。"
+        />
+      ) : purpose === 'signup' ? (
+        <AccountActionForm
+          key={token}
+          path="sign-up/verify"
+          title="确认邮箱并完成注册"
+          values={{ token }}
+          inputSchema={auth.authSignUpVerifySchema}
+          resultSchema={auth.authSignUpVerifiedSchema}
+          fields={[]}
+          success="注册邮箱已验证，账户已创建。请使用邮箱和密码登录。"
         />
       ) : (
         <AccountActionForm

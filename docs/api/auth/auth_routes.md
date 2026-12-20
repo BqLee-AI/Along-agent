@@ -2,7 +2,7 @@
 
 ## 1. 认证边界
 
-Better Auth credential 自建认证，只有精确的应用接口，不挂载库全量 handler。空安装初始化唯一管理员、已有身份转正、受邀账户准入、邮箱验证和恢复、会话管理及扩展配对均通过 [account controller](../../../apps/api/src/features/identity/account/controller.ts)；行为见 [账户访问](../../design/16-r1-account-access.md)、[受邀账户](../../design/21-invited-account-access.md)。不开放公众注册、任意在线管理员交接、OAuth/SSO 登录或滑动续期。
+Better Auth credential 自建认证，只有精确的应用接口，不挂载库全量 handler。空安装初始化唯一管理员、已有身份转正、受邀账户准入、自助注册、邮箱验证和恢复、会话管理及扩展配对均通过 [account controller](../../../apps/api/src/features/identity/account/controller.ts)；行为见 [账户访问](../../design/16-r1-account-access.md)、[受邀账户](../../design/21-invited-account-access.md)。默认仅邀请，不开放任意在线管理员交接、OAuth/SSO 登录或滑动续期。
 
 业务资格要求 active 且已准入；管理员资格不授予其他 owner 的业务读取权。未登录返回 401，依赖不能核验返回 503，不猜空安装。接口统一 `/api/v1`、普通 envelope、no-store。密码不 trim，敏感字段不进入 query、日志或普通 DTO。
 
@@ -22,6 +22,12 @@ Better Auth credential 自建认证，只有精确的应用接口，不挂载库
 
 显式保存/清除本人时区由 profile 或授权的 `set_user_timezone` 工具进入同一 identity 规则校验，支持实际规则包和别名表。未知时区返回 `UNKNOWN_TIMEZONE`，所需规则不可用为 `TZDB_UNAVAILABLE`；null 真实清除，不要求规则可用。工具的接受结果与审计同事务，单次时区提示不自动保存。
 
+### 本人的安全记录
+
+`GET /api/v1/me/audit-events` 按记录时间从新到旧返回 `{items, next_cursor}`。只读当前账户，管理员也不能指定其他用户；匿名失败记录不归入任何账户。未登录返回 401，扩展令牌无此权限。`limit` 默认 25、范围 1–100；下一页把上次的 `next_cursor` 原样传入 `before`，返回 null 表示已到末页。重复、未知或无效参数返回 400。
+
+每项只包含 `id`、`event_type`、`outcome`、`resource_type`、`action`、`recorded_at_utc`。不返回网络标识、原始元数据、关联账户或资源 ID。
+
 ## 3. CSRF 约定
 
 Cookie 签名会话通过 `/me` 取得 token，状态修改通过 `X-CSRF-Token` 回传。缺失/错误返回 HTTP403 `FORBIDDEN`，`details.reason:"CSRF_MISMATCH"`；不是顶层独立错误码。全部账户 POST 均核对真实 Origin 与 APP_ORIGIN；匿名开户/登录/邀请接受/密码找回重置不需要不存在的会话 CSRF。签名会话写入仍必须验 CSRF；开发身份和扩展令牌不能替代账户签名会话。有效旧会话可仅通过 claim 窄例外转正。
@@ -36,13 +42,15 @@ POST strict JSON，不接受额外 user_id/owner_id、rememberMe、callbackURL �
 
 ### 4.2 窄路由
 
-| 方法/路径（相对 `/api/v1`） | 资格                           | strict body                                   | 成功 data                                                                  |
-| --------------------------- | ------------------------------ | --------------------------------------------- | -------------------------------------------------------------------------- |
-| GET `/auth/status`          | 匿名有限状态                   | 无                                            | `{state}`，有效会话另有本人资格摘要                                        |
-| POST `/auth/initialize`     | 空安装 + Origin                | `{login_name,password,display_name}`          | 201 `{authenticated:true,workspace_binding:"pending_local_configuration"}` |
-| POST `/auth/claim`          | 当前旧签名会话 + Origin + CSRF | `{login_name,password,confirmed:true}`        | 200 与 initialize 同形                                                     |
-| POST `/auth/sign-in`        | Origin                         | `{login_name,password}` 或 `{email,password}` | 200 `{authenticated:true}`                                                 |
-| POST `/auth/sign-out`       | 签名会话 + Origin + CSRF       | `{}`                                          | 200 `{signed_out:true}`                                                    |
+| 方法/路径（相对 `/api/v1`） | 资格                           | strict body                                     | 成功 data                                                                  |
+| --------------------------- | ------------------------------ | ----------------------------------------------- | -------------------------------------------------------------------------- |
+| GET `/auth/status`          | 匿名有限状态                   | 无                                              | `{state,registration_mode}`，有效会话另有本人资格摘要                      |
+| POST `/auth/sign-up`        | 公开注册 + Origin              | `{email,password,display_name?,captcha_token?}` | 202 `{accepted:true}`                                                      |
+| POST `/auth/sign-up/verify` | 公开注册 + Origin              | `{token}`                                       | 200 `{verified:true}`，不自动登录                                          |
+| POST `/auth/initialize`     | 空安装 + Origin                | `{login_name,password,display_name}`            | 201 `{authenticated:true,workspace_binding:"pending_local_configuration"}` |
+| POST `/auth/claim`          | 当前旧签名会话 + Origin + CSRF | `{login_name,password,confirmed:true}`          | 200 与 initialize 同形                                                     |
+| POST `/auth/sign-in`        | Origin                         | `{login_name,password}` 或 `{email,password}`   | 200 `{authenticated:true}`                                                 |
+| POST `/auth/sign-out`       | 签名会话 + Origin + CSRF       | `{}`                                            | 200 `{signed_out:true}`                                                    |
 
 status.state 为 `setup_required | legacy_claim_required | ready`。只有确证无管理员、无原用户/历史 owner/登记才 setup_required；依赖故障不冒充空安装。已绑定后不因管理员停用、工作区失败或会话失效重新开放初始化。有效会话可附 `can_claim`、`workspace_state`，不披露其他用户或全局登记诊断。GET 不开户、认领、模型调用或自动重载。
 
@@ -68,7 +76,11 @@ status.state 为 `setup_required | legacy_claim_required | ready`。只有确证
 
 ## 5. 受邀账户
 
-新账户按显式邀请准入，不通过 public signup。代码的邮件提交、验证与恢复边界见 [design/21](../../design/21-invited-account-access.md)；真实外部邮件与生产 HTTPS 验收仍由 [productize-invited-accounts](../../../openspec/changes/productize-invited-accounts/tasks.md) 跟踪。
+`REGISTRATION_MODE=invite_only`（默认）只允许邀请，两个注册入口返回 403 `REGISTRATION_CLOSED`。设为 `open` 后，先初始化安装管理员，再开放普通账户注册。需配置身份密钥和邮件服务；`CAPTCHA_PROVIDER` 默认 `none`，使用 `turnstile` 时必须提供 `CAPTCHA_SECRET_KEY`。验证失败或超时不创建账户。已绑定邮箱同样返回 202，不改凭据、不发信。重复申请使旧验证链接失效。邮件 `/sign-up/verify#token=…` 需在 30 分钟内显式提交 token；验证前不能登录，成功后使用邮箱和密码登录。邀请相关行为见 [design/21](../../design/21-invited-account-access.md)。
+
+API 固定窗口限流默认开启。按 IP：注册每小时 10 次、验证每 15 分钟 20 次、初始化和认领各每 15 分钟 10 次；另按邮箱每小时 3 次、按验证 token 每 15 分钟 10 次。按账户：发送消息、模型供应商、办公和连接器写入各每分钟 30 次，扩展令牌写入每 15 分钟 10 次，其他写入每分钟 120 次。超限返回 429 `RATE_LIMITED` 和 `Retry-After` 秒数。`API_RATE_LIMIT_ENABLED=false` 关闭该层，`API_RATE_LIMIT_MULTIPLIER` 按正数倍调整额度（默认 1），不改变原有身份配额。
+
+默认只认 socket 对端。固定且不可绕过的代理链可设置 `TRUST_PROXY_HOPS`；`TRUST_PROXY_CIDRS` 为逗号分隔的 IPv4/IPv6 网段，单独设置时按网段向左回溯，同时配置时还受跳数上限约束，显式 0 关闭信任。代理须追加或重写 `X-Forwarded-For`。仅当对端匹配网段且该头缺失时才依次考虑 `Forwarded`、`CF-Connecting-IP`，代理应清除客户端提供的备用头。
 
 ### 5.1 协议和输入
 

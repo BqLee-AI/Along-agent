@@ -1,9 +1,16 @@
 import type { Pool, PoolClient } from 'pg';
 import { withOwnerRead, withOwnerTransaction, withSystemClient } from '../../../db/transaction.js';
+import { upstreamBackoffCode } from '../../../platform/errors.js';
+import {
+  clearOwnerBackoff,
+  ownerReadySql,
+  recordOwnerBackoffFailure,
+} from '../../../platform/scheduling/fairness.js';
 import { activeOwnerIds, lockViewerAccess } from '../../identity/public.js';
 import { lockOwner } from '../../model-providers/public.js';
 import {
   backgroundPauseGate,
+  backgroundRunningSql,
   BackgroundPausedError,
   isBackgroundOpportunitySkipped,
 } from '../../oversight/public.js';
@@ -59,10 +66,11 @@ type Observation = {
   paragraphs?: Paragraph[];
 };
 
-async function claim(pool: Pool, appId: string, excluded: Set<string>) {
+async function claim(pool: Pool, appId: string, excluded: Set<string>, onlyOwner?: string) {
   const eligible = `g.status='connected' AND g.app_id=$1 AND r.due_at<=clock_timestamp()
     AND g.refresh_expires_at>clock_timestamp()
-    AND (r.lease_until IS NULL OR r.lease_until<=clock_timestamp())`;
+    AND (r.lease_until IS NULL OR r.lease_until<=clock_timestamp())
+    AND ${ownerReadySql('r.owner_id', 'office-learning')}`;
   for (;;) {
     const {
       rows: [next],
@@ -70,8 +78,10 @@ async function claim(pool: Pool, appId: string, excluded: Set<string>) {
       client.query<{ owner_id: string }>(
         `SELECT r.owner_id FROM office_learning_roots r JOIN office_learning_grants g USING (owner_id,purpose)
          WHERE ${eligible} AND r.owner_id IN (${activeOwnerIds}) AND NOT (r.owner_id=ANY($2::uuid[]))
+           AND ($3::uuid IS NULL OR r.owner_id=$3)
+           AND ${backgroundRunningSql('r.owner_id')}
          ORDER BY r.due_at,r.id LIMIT 1`,
-        [appId, [...excluded]],
+        [appId, [...excluded], onlyOwner ?? null],
       ),
     );
     if (!next) return;
@@ -161,12 +171,13 @@ async function accept(
   observations: Observation[],
   completeStatus: 'ready' | 'partial' | 'permission_denied',
   incomplete = false,
+  recovered = true,
 ) {
   return withOwnerTransaction(pool, root.owner_id, async (client) => {
-    if (!(await lockClaim(client, root))) return false;
+    if (!(await lockClaim(client, root))) return;
     if (await isBackgroundOpportunitySkipped(client, root.owner_id, root.started_at)) {
       await stopInterruptedScan(client, root);
-      return true;
+      return;
     }
     const previous = observations.length
       ? await client.query<{
@@ -274,7 +285,7 @@ async function accept(
       WHERE owner_id=$1 AND purpose=$2`,
         [root.owner_id, root.purpose],
       );
-    return false;
+    if (recovered) await clearOwnerBackoff(client, root.owner_id, 'office-learning');
   });
 }
 
@@ -314,12 +325,14 @@ export async function syncDue(
   bindings: LearningGrants,
   discovery: LearningSources,
   limit: number,
+  onlyOwner?: string,
 ) {
   let processed = 0;
   const excluded = new Set<string>();
   for (; processed < limit; processed++) {
-    const root = await claim(pool, appId, excluded);
+    const root = await claim(pool, appId, excluded, onlyOwner);
     if (!root) break;
+    excluded.add(root.owner_id);
     const guard = () =>
       withOwnerTransaction(pool, root.owner_id, async (client) => {
         if (!(await lockViewerAccess(client, root.owner_id, null))) throw new LocalAccessChanged();
@@ -454,7 +467,8 @@ export async function syncDue(
               if (
                 !(error instanceof FeishuError) ||
                 error.reason === 'reconnect' ||
-                error.reason === 'missing_scope'
+                error.reason === 'missing_scope' ||
+                upstreamBackoffCode(error)
               )
                 throw error;
               const status = failureStatus(error);
@@ -495,19 +509,10 @@ export async function syncDue(
         },
         guard,
       );
-      const interrupted = await accept(
-        pool,
-        root,
-        step.cursor,
-        step.observations,
-        step.status,
-        step.incomplete,
-      );
-      if (interrupted) excluded.add(root.owner_id);
+      await accept(pool, root, step.cursor, step.observations, step.status, step.incomplete);
     } catch (error) {
       if (error instanceof LocalAccessChanged) continue;
       if (error instanceof BackgroundPausedError) {
-        excluded.add(root.owner_id);
         await withOwnerTransaction(pool, root.owner_id, async (client) => {
           if (await lockClaim(client, root)) await stopInterruptedScan(client, root);
         });
@@ -517,9 +522,9 @@ export async function syncDue(
         error instanceof FeishuError &&
         (error.reason === 'permission_denied' || error.reason === 'not_found')
       ) {
-        if (await accept(pool, root, null, [], 'permission_denied')) excluded.add(root.owner_id);
+        await accept(pool, root, null, [], 'permission_denied', false, false);
       } else if (error instanceof FeishuError && error.reason === 'too_large') {
-        if (await accept(pool, root, null, [], 'partial', true)) excluded.add(root.owner_id);
+        await accept(pool, root, null, [], 'partial', true, false);
       } else {
         // A provider cursor can expire; retry from the root without treating
         // the missing pages as evidence of revoked access.
@@ -527,7 +532,6 @@ export async function syncDue(
           if (!(await lockClaim(client, root))) return;
           if (await isBackgroundOpportunitySkipped(client, root.owner_id, root.started_at)) {
             await stopInterruptedScan(client, root);
-            excluded.add(root.owner_id);
             return;
           }
           await client.query(
@@ -535,6 +539,8 @@ export async function syncDue(
             status='temporary_failure',due_at=clock_timestamp()+interval '90 seconds' WHERE id=$1`,
             [root.id],
           );
+          const code = upstreamBackoffCode(error);
+          if (code) await recordOwnerBackoffFailure(client, root.owner_id, 'office-learning', code);
         });
         if (!(error instanceof FeishuError)) throw error;
       }

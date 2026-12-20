@@ -1,0 +1,195 @@
+{
+  "version": "0077",
+  "tables": ["security_audit_events"],
+  "row_security": {
+    "exempt": [],
+    "policies": [
+      {
+        "tables": ["security_audit_events"],
+        "name": "security_audit_owner_read",
+        "command": "r",
+        "expression": "(owner_id = (NULLIF(current_setting('app.current_owner_id'::text, true), ''::text))::uuid)"
+      },
+      {
+        "tables": ["security_audit_events"],
+        "name": "security_audit_owner_insert",
+        "command": "a",
+        "expression": "((owner_id IS NULL) OR (owner_id = (NULLIF(current_setting('app.current_owner_id'::text, true), ''::text))::uuid))"
+      }
+    ]
+  },
+  "columns": [
+    {
+      "table": "security_audit_events",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "security_audit_events",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "security_audit_events",
+      "name": "actor_id",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "security_audit_events",
+      "name": "event_type",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "security_audit_events",
+      "name": "outcome",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "security_audit_events",
+      "name": "resource_type",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "security_audit_events",
+      "name": "resource_id",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "security_audit_events",
+      "name": "ip_address",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "security_audit_events",
+      "name": "user_agent_hash",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "security_audit_events",
+      "name": "request_id",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "security_audit_events",
+      "name": "metadata",
+      "type": "jsonb",
+      "required": true,
+      "default": "'{}'::jsonb"
+    },
+    {
+      "table": "security_audit_events",
+      "name": "recorded_at_utc",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    }
+  ],
+  "constraints": [
+    {
+      "table": "security_audit_events",
+      "name": "security_audit_events_event_type_check",
+      "type": "c",
+      "columns": ["event_type"],
+      "expression": "(event_type = ANY (ARRAY['auth.sign_in'::text, 'auth.sign_out'::text, 'auth.sign_up'::text, 'auth.password_change'::text, 'auth.password_reset'::text, 'auth.session_revoke'::text, 'auth.invitation'::text, 'auth.extension_token'::text, 'account.status_change'::text, 'credential.model_provider'::text, 'credential.feishu'::text, 'credential.tencent_docs'::text, 'credential.email'::text, 'credential.wechat'::text, 'credential.key_rotation'::text]))"
+    },
+    {
+      "table": "security_audit_events",
+      "name": "security_audit_events_outcome_check",
+      "type": "c",
+      "columns": ["outcome"],
+      "expression": "(outcome = ANY (ARRAY['succeeded'::text, 'failed'::text, 'denied'::text, 'rate_limited'::text]))"
+    },
+    {
+      "table": "security_audit_events",
+      "name": "security_audit_events_pkey",
+      "type": "p",
+      "columns": ["id"],
+      "expression": null
+    }
+  ],
+  "alter_constraints": [
+    {
+      "table": "compact_continuations",
+      "name": "compact_continuations_context_check",
+      "type": "c",
+      "columns": ["context"],
+      "expression": "\nCASE\n    WHEN (context ? 'encoding'::text) THEN ((((context ->> 'encoding'::text) = 'feishu-snapshot-aead/1'::text) AND (jsonb_typeof((context -> 'ciphertext'::text)) = 'string'::text) AND (((context - 'encoding'::text) - 'ciphertext'::text) = '{}'::jsonb) AND ((length(regexp_replace((context ->> 'ciphertext'::text), '^v1:[A-Za-z0-9_-]{1,64}:'::text, ''::text)) >= 40) AND (length(regexp_replace((context ->> 'ciphertext'::text), '^v1:[A-Za-z0-9_-]{1,64}:'::text, ''::text)) <= 1398140))) IS TRUE)\n    ELSE (octet_length((context)::text) <= 1048576)\nEND"
+    },
+    {
+      "table": "compact_continuations",
+      "name": "compact_continuations_snapshot_check",
+      "type": "c",
+      "columns": ["snapshot"],
+      "expression": "\nCASE\n    WHEN (snapshot ? 'encoding'::text) THEN ((((snapshot ->> 'encoding'::text) = 'feishu-snapshot-aead/1'::text) AND (jsonb_typeof((snapshot -> 'ciphertext'::text)) = 'string'::text) AND (((snapshot - 'encoding'::text) - 'ciphertext'::text) = '{}'::jsonb) AND ((length(regexp_replace((snapshot ->> 'ciphertext'::text), '^v1:[A-Za-z0-9_-]{1,64}:'::text, ''::text)) >= 40) AND (length(regexp_replace((snapshot ->> 'ciphertext'::text), '^v1:[A-Za-z0-9_-]{1,64}:'::text, ''::text)) <= 1398140))) IS TRUE)\n    ELSE (octet_length((snapshot)::text) <= 1048576)\nEND"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "security_audit_events",
+      "name": "security_audit_owner_time",
+      "unique": false,
+      "method": "btree",
+      "plain": true,
+      "keys": ["owner_id", "recorded_at_utc"],
+      "options": [0, 3],
+      "predicate": null
+    },
+    {
+      "table": "security_audit_events",
+      "name": "security_audit_request",
+      "unique": false,
+      "method": "btree",
+      "plain": true,
+      "keys": ["request_id"],
+      "options": [0],
+      "predicate": "(request_id IS NOT NULL)"
+    },
+    {
+      "table": "security_audit_events",
+      "name": "security_audit_type_time",
+      "unique": false,
+      "method": "btree",
+      "plain": true,
+      "keys": ["event_type", "recorded_at_utc"],
+      "options": [0, 3],
+      "predicate": null
+    }
+  ],
+  "functions": [
+    {
+      "name": "security_audit_reject_mutation",
+      "arguments": "",
+      "volatility": "v",
+      "strict": false,
+      "result": "trigger"
+    }
+  ],
+  "triggers": [
+    {
+      "table": "security_audit_events",
+      "name": "security_audit_no_update_delete",
+      "type": 27,
+      "function": "security_audit_reject_mutation"
+    }
+  ]
+}

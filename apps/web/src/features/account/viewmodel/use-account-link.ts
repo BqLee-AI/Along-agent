@@ -29,7 +29,7 @@ export function useAccountLink(purpose: AccountLinkPurpose) {
         setMessage('链接无效或已从地址栏移除。请从邮件重新打开有效链接。');
         return;
       }
-      if (purpose === 'reset') {
+      if (purpose === 'reset' || purpose === 'signup') {
         setReady(true);
         return;
       }

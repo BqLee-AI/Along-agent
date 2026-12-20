@@ -1,7 +1,7 @@
 // Navigation carries a location only, never a saved request or action body.
 const RETURN_BASE = 'http://return.internal';
 const ACCOUNT_ENTRY =
-  /^\/(?:login|setup|claim|logout|invite|reset-password|verify-contact|forgot-password)(?:\/|$)/i;
+  /^\/(?:login|setup|claim|logout|invite|reset-password|verify-contact|forgot-password|sign-up)(?:\/|$)/i;
 
 export type PageQuery = Record<string, string | string[] | undefined>;
 

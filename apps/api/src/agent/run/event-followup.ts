@@ -9,6 +9,7 @@ import type { RunOwnership } from '../execution/driver/ownership.js';
 import { botScopeAllows, lockPersonalBot } from '../../features/bots/public.js';
 import {
   freezeSingleMessageR3Context,
+  requireOwnerRunCapacity,
   requirePool,
   type FollowupRunScope,
   type RunRow,
@@ -16,6 +17,7 @@ import {
 import { lockDueFollowup } from '../../features/followups/public.js';
 import { isActiveOwner } from '../../features/identity/public.js';
 import { lockOwner, resolveSelection } from '../../features/model-providers/public.js';
+import { isBackgroundOpportunitySkipped } from '../../features/oversight/public.js';
 import { utcSecondIso } from '../../features/time/public.js';
 import {
   isWorkspaceReadablePath,
@@ -106,6 +108,8 @@ export async function admitDueFollowup(
       };
       const target = await lockDueFollowup(client, binding);
       if (target.kind === 'rejected') return reject(target.reason);
+      if (await isBackgroundOpportunitySkipped(client, ownerId, target.dueAt))
+        return reject('background_paused');
       if (
         !bot ||
         bot.id !== conversation.bot_id ||
@@ -156,6 +160,7 @@ export async function admitDueFollowup(
       }
       if (await findBlockingRun(client, ownerId, conversationId, 'delegated'))
         return { kind: 'pending' };
+      await requireOwnerRunCapacity(client, ownerId);
 
       let selected;
       try {

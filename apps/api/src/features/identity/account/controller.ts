@@ -1,5 +1,10 @@
 import { Elysia } from 'elysia';
 import * as model from './model.js';
+import {
+  auditListQuery,
+  listOwnerSecurityAuditEvents,
+  ownerAuditPage,
+} from '../../../platform/audit/security-audit.js';
 import { csrfTokenFor } from '../../../http/auth.js';
 import type { HttpAccess } from '../../../http/access.js';
 import type { AppDeps } from '../../../http/contracts.js';
@@ -48,7 +53,11 @@ export function createMeController(access: HttpAccess, interactiveBrowserConfigu
   );
 }
 export function createAccountController(
-  deps: Pick<AppDeps, 'accountService' | 'invitedAccountService' | 'pool'> & {
+  deps: Pick<
+    AppDeps,
+    'accountService' | 'invitedAccountService' | 'pool' | 'signupService' | 'captchaVerifier'
+  > & {
+    registrationMode: 'invite_only' | 'open';
     timeContext: TimeContext;
   },
   access: HttpAccess,
@@ -77,12 +86,21 @@ export function createAccountController(
         throw new ApplicationError(403, 'FORBIDDEN', 'origin mismatch', {
           reason: 'ORIGIN_MISMATCH',
         });
-      if (signedSession) access.csrf(request, await signed(request, claim));
+      if (signedSession) await access.csrf(request, await signed(request, claim));
+      else await access.chargeRequest(request);
       if (target && !isUuid(new URL(request.url).pathname.split('/')[5] ?? ''))
         throw validationError('invalid account resource id');
       return access.json(request);
     };
   }
+  const parseAnonymous = parse(false, false, false, false);
+  const parseSignup = async (context: { request: Request }) => {
+    if (deps.registrationMode !== 'open')
+      throw new ApplicationError(403, 'FORBIDDEN', 'registration closed', {
+        reason: 'REGISTRATION_CLOSED',
+      });
+    return parseAnonymous(context);
+  };
   function headers(request: Request) {
     const result = new Headers();
     for (const name of ['cookie', 'origin']) {
@@ -106,10 +124,27 @@ export function createAccountController(
   }
   return new Elysia({ name: 'account', strictPath: true })
     .get(
+      '/api/v1/me/audit-events',
+      async ({ request }) => {
+        const actor = await access.requireActor(request);
+        if (!deps.pool) throw notReady();
+        const params = new URL(request.url).searchParams;
+        const query = auditListQuery.safeParse(Object.fromEntries(params));
+        if (new Set(params.keys()).size !== params.size || !query.success)
+          throw validationError('invalid audit query');
+        const page = await listOwnerSecurityAuditEvents(deps.pool, actor.ownerId, query.data);
+        return okEnvelope(page, access.requestId(request));
+      },
+      { response: responses(ownerAuditPage) },
+    )
+    .get(
       '/api/v1/auth/status',
       async ({ request }) =>
         okEnvelope(
-          await service().status(await access.actor(request, { allowLegacyClaim: true })),
+          {
+            ...(await service().status(await access.actor(request, { allowLegacyClaim: true }))),
+            registration_mode: deps.registrationMode,
+          },
           access.requestId(request),
         ),
       { response: responses(model.authStatusSchema) },
@@ -182,7 +217,7 @@ export function createAccountController(
     .post(
       '/api/v1/auth/initialize',
       async ({ request, body, set, status }) => {
-        const session = await service().initialize(body);
+        const session = await service().initialize(body, access.requestId(request));
         cookies(set, session.cookies);
         return status(
           201,
@@ -205,7 +240,7 @@ export function createAccountController(
       '/api/v1/auth/claim',
       async ({ request, body, set }) => {
         const actor = await signed(request, true);
-        const session = await service().claim(actor.ownerId, body);
+        const session = await service().claim(actor.ownerId, body, access.requestId(request));
         cookies(set, session.cookies);
         return okEnvelope(
           {
@@ -222,9 +257,52 @@ export function createAccountController(
       },
     )
     .post(
+      '/api/v1/auth/sign-up',
+      async ({ request, body, status }) => {
+        if (!deps.signupService || !deps.captchaVerifier) throw notReady();
+        const { captcha_token, ...input } = body;
+        const result = await deps.captchaVerifier.verify(
+          captcha_token ?? null,
+          connectionOf(request).remoteAddress,
+        );
+        if (!result.ok)
+          throw new ApplicationError(403, 'FORBIDDEN', 'human verification failed', {
+            reason: 'CAPTCHA_FAILED',
+          });
+        await access.charge(
+          { scope: 'signup:email', dimension: 'address', limit: 3, windowSeconds: 3600 },
+          input.email.toLowerCase(),
+        );
+        await deps.signupService.register(input);
+        return status(202, okEnvelope({ accepted: true as const }, access.requestId(request)));
+      },
+      {
+        parse: parseSignup,
+        body: model.authSignUpSchema,
+        response: { 202: envelope(model.authSignUpRequestedSchema), ...errorResponses },
+      },
+    )
+    .post(
+      '/api/v1/auth/sign-up/verify',
+      async ({ request, body }) => {
+        if (!deps.signupService) throw notReady();
+        await access.charge(
+          { scope: 'signup:token', dimension: 'token', limit: 10, windowSeconds: 900 },
+          body.token,
+        );
+        await deps.signupService.verify(body.token);
+        return okEnvelope({ verified: true as const }, access.requestId(request));
+      },
+      {
+        parse: parseSignup,
+        body: model.authSignUpVerifySchema,
+        response: responses(model.authSignUpVerifiedSchema),
+      },
+    )
+    .post(
       '/api/v1/auth/sign-in',
       async ({ request, body, set }) => {
-        const session = await service().signIn(body, ip(request));
+        const session = await service().signIn(body, ip(request), access.requestId(request));
         cookies(set, session.cookies);
         return okEnvelope({ authenticated: true as const }, access.requestId(request));
       },
@@ -238,7 +316,12 @@ export function createAccountController(
       '/api/v1/auth/sign-out',
       async ({ request, set }) => {
         const actor = await signed(request);
-        const session = await service().signOut(actor.sessionId!, actor.ownerId, headers(request));
+        const session = await service().signOut(
+          actor.sessionId!,
+          actor.ownerId,
+          headers(request),
+          access.requestId(request),
+        );
         cookies(set, session.cookies);
         return okEnvelope({ signed_out: true as const }, access.requestId(request));
       },
@@ -282,7 +365,12 @@ export function createAccountController(
     .post(
       '/api/v1/auth/invitations',
       async ({ request, body, status }) => {
-        const created = await invited().createInvitation(await signed(request), body, ip(request));
+        const created = await invited().createInvitation(
+          await signed(request),
+          body,
+          ip(request),
+          access.requestId(request),
+        );
         const result = okEnvelope({ invitation: created.invitation }, access.requestId(request));
         return created.replayed ? status(200, result) : status(201, result);
       },
@@ -302,7 +390,12 @@ export function createAccountController(
         return status(
           201,
           okEnvelope(
-            await invited().acceptInvitation(body, ip(request), await access.actor(request)),
+            await invited().acceptInvitation(
+              body,
+              ip(request),
+              await access.actor(request),
+              access.requestId(request),
+            ),
             access.requestId(request),
           ),
         );
@@ -331,7 +424,7 @@ export function createAccountController(
       '/api/v1/auth/password/reset',
       async ({ request, body }) => {
         return okEnvelope(
-          await invited().resetPassword(body, ip(request)),
+          await invited().resetPassword(body, ip(request), access.requestId(request)),
           access.requestId(request),
         );
       },
@@ -349,6 +442,7 @@ export function createAccountController(
           body,
           headers(request),
           ip(request),
+          access.requestId(request),
         );
         cookies(set, result.cookies);
         return okEnvelope(
@@ -370,6 +464,7 @@ export function createAccountController(
           body,
           headers(request),
           ip(request),
+          access.requestId(request),
         );
         cookies(set, result.cookies);
         return okEnvelope(
@@ -391,6 +486,7 @@ export function createAccountController(
           body,
           headers(request),
           ip(request),
+          access.requestId(request),
         );
         cookies(set, result.cookies);
         return okEnvelope(
@@ -408,7 +504,13 @@ export function createAccountController(
       '/api/v1/auth/invitations/:id/resend',
       async ({ request, body, params }) => {
         return okEnvelope(
-          await invited().resendInvitation(await signed(request), params.id, body, ip(request)),
+          await invited().resendInvitation(
+            await signed(request),
+            params.id,
+            body,
+            ip(request),
+            access.requestId(request),
+          ),
           access.requestId(request),
         );
       },
@@ -422,7 +524,13 @@ export function createAccountController(
       '/api/v1/auth/invitations/:id/revoke',
       async ({ request, body, params }) => {
         return okEnvelope(
-          await invited().revokeInvitation(await signed(request), params.id, body, ip(request)),
+          await invited().revokeInvitation(
+            await signed(request),
+            params.id,
+            body,
+            ip(request),
+            access.requestId(request),
+          ),
           access.requestId(request),
         );
       },
@@ -439,6 +547,7 @@ export function createAccountController(
           await signed(request),
           params.id,
           headers(request),
+          access.requestId(request),
         );
         cookies(set, result.cookies);
         return okEnvelope(
@@ -456,7 +565,13 @@ export function createAccountController(
       '/api/v1/auth/users/:id/disable',
       async ({ request, body, params }) => {
         return okEnvelope(
-          await invited().disableUser(await signed(request), params.id, body, ip(request)),
+          await invited().disableUser(
+            await signed(request),
+            params.id,
+            body,
+            ip(request),
+            access.requestId(request),
+          ),
           access.requestId(request),
         );
       },
@@ -487,7 +602,7 @@ export function createAccountController(
         return status(
           201,
           okEnvelope(
-            await createBrowserExtensionToken(deps.pool, actor, body),
+            await createBrowserExtensionToken(deps.pool, actor, body, access.requestId(request)),
             access.requestId(request),
           ),
         );
@@ -504,7 +619,7 @@ export function createAccountController(
         set.headers['cache-control'] = 'no-store';
         const actor = await signed(request);
         return okEnvelope(
-          await revokeBrowserExtensionToken(deps.pool, actor, params.id),
+          await revokeBrowserExtensionToken(deps.pool, actor, params.id, access.requestId(request)),
           access.requestId(request),
         );
       },

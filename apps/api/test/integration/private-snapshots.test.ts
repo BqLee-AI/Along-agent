@@ -45,7 +45,13 @@ suite('private Harness snapshots', () => {
 
   test('seals private checkpoint, pause and compact data; denies bad bindings and revoked grants', async () => {
     const priorEnv = new Map(
-      [configEnv, secretEnv, observationKeyEnv].map((name) => [name, process.env[name]] as const),
+      [
+        configEnv,
+        secretEnv,
+        observationKeyEnv,
+        'APP_CREDENTIAL_KEYRING_FILE',
+        'APP_CREDENTIAL_KEYRING_JSON',
+      ].map((name) => [name, process.env[name]] as const),
     );
     const { userId: ownerId, sessionId } = await seedAdmittedSession(db.pool);
     const [conversationId, runId, legacyRunId, attemptId, legacyAttemptId, pauseId, messageId] =
@@ -103,6 +109,8 @@ suite('private Harness snapshots', () => {
       process.env[configEnv] = configured;
       process.env[secretEnv] = 'synthetic-test-secret';
       process.env[observationKeyEnv] = randomBytes(32).toString('base64');
+      delete process.env.APP_CREDENTIAL_KEYRING_FILE;
+      delete process.env.APP_CREDENTIAL_KEYRING_JSON;
       const stored = await withTransaction(db.pool, async (client) => {
         await createFixtureConversation(client, ownerId, { id: conversationId });
         await client.query(
@@ -149,10 +157,16 @@ suite('private Harness snapshots', () => {
           encoding: 'feishu-snapshot-aead/1',
         });
         expect(raw.rows.find(({ id }) => id === legacyId)?.payload).toEqual(snapshot);
+        // Existing checkpoints must remain readable after switching new snapshots to v1.
+        process.env.APP_CREDENTIAL_KEYRING_JSON = JSON.stringify({
+          active: 'K2',
+          keys: { K2: randomBytes(32).toString('base64') },
+        });
         const sealedPause = await encodeRunSnapshot(client, pause, { content: privateText });
         const sealedSnapshot = await encodeRunSnapshot(client, continuation, large);
         const sealedContext = await encodeRunSnapshot(client, continuationContext, large);
         expect(sealedPause).not.toContain(privateText);
+        expect(JSON.parse(sealedPause).ciphertext).toStartWith('v1:K2:');
         expect(sealedSnapshot).not.toContain(privateText);
         expect(sealedContext).not.toContain(privateText);
         expect(Buffer.byteLength(sealedSnapshot)).toBeGreaterThan(1024 * 1024);
