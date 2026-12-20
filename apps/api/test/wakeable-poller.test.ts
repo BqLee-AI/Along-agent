@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Pool, PoolClient } from 'pg';
 import { RunDriver } from '../src/agent/execution/driver/driver.js';
 import { SignalHub } from '../src/db/signal-hub.js';
+import { getDbOwner, runWithDbOwner } from '../src/db/rls-context.js';
 import { readiness } from '../src/http/health/model.js';
 import { loadTimeContext } from '../src/features/time/public.js';
 import { startWakeablePoller } from '../src/worker/wakeable-poller.js';
@@ -14,6 +15,20 @@ function fakePool(): Pool {
 }
 
 describe('WakeablePoller and bounded /readyz deadline', () => {
+  test('post-commit wakeups never pass the HTTP owner to a worker claim', async () => {
+    const claimed = Promise.withResolvers<string | undefined>();
+    const poller = startWakeablePoller({
+      name: 'owner-isolation',
+      run: async () => claimed.resolve(getDbOwner()),
+    });
+    try {
+      runWithDbOwner('11111111-1111-4111-8111-111111111111', poller.wake);
+      expect(await claimed.promise).toBeUndefined();
+    } finally {
+      await poller.stop();
+    }
+  });
+
   test('coalesces mid-tick wakeups, drains backlog immediately, and honors dynamic nextDelayMs', async () => {
     const hub = new SignalHub(fakePool(), { isolateLocalBus: true });
     let tickNum = 0;
@@ -270,33 +285,36 @@ describe('WakeablePoller and bounded /readyz deadline', () => {
     const cursors: Array<string | null> = [];
     const wrapped = Promise.withResolvers<void>();
     let pageCalls = 0;
-    const mockOwnershipPool = {
-      query: async (_sql: string, params: [string | null]) => {
-        cursors.push(params[0]);
-        pageCalls++;
-        if (pageCalls === 1) {
-          return {
-            rows: Array.from({ length: 32 }, (_, idx) => ({
-              id: `00000000-0000-0000-0000-${String(idx + 1).padStart(12, '0')}`,
-              owner_id: 'owner-1',
-              conversation_id: 'conv-1',
-            })),
-          };
-        }
-        if (pageCalls === 2) {
-          wrapped.resolve();
-          return { rows: [] };
-        }
+    function ownershipPool(page: (params: [string | null]) => Promise<unknown>) {
+      return {
+        connect: async () => ({
+          query: async (sql: string, params: [string | null]) =>
+            sql.includes('pg_try_advisory_lock') ? { rows: [{ acquired: false }] } : page(params),
+          release: () => undefined,
+          on: () => undefined,
+          removeListener: () => undefined,
+        }),
+        end: async () => undefined,
+      } as unknown as Pool;
+    }
+    const mockOwnershipPool = ownershipPool(async (params) => {
+      cursors.push(params[0]);
+      pageCalls++;
+      if (pageCalls === 1) {
+        return {
+          rows: Array.from({ length: 32 }, (_, idx) => ({
+            id: `00000000-0000-0000-0000-${String(idx + 1).padStart(12, '0')}`,
+            owner_id: 'owner-1',
+            conversation_id: 'conv-1',
+          })),
+        };
+      }
+      if (pageCalls === 2) {
+        wrapped.resolve();
         return { rows: [] };
-      },
-      connect: async () => ({
-        query: async () => ({ rows: [{ acquired: false }] }),
-        release: () => undefined,
-        on: () => undefined,
-        removeListener: () => undefined,
-      }),
-      end: async () => undefined,
-    } as unknown as Pool;
+      }
+      return { rows: [] };
+    });
 
     const driver = new RunDriver(mockOwnershipPool, 4, {
       orphanScanIntervalMs: 60_000,
@@ -317,29 +335,20 @@ describe('WakeablePoller and bounded /readyz deadline', () => {
     // Part B: Page 1 returns 32 rows, page 2 fails with a DB error -> must NOT enter a 50ms retry storm.
     let errorPassCalls = 0;
     const secondFailed = Promise.withResolvers<void>();
-    const failingPagePool = {
-      query: async () => {
-        errorPassCalls++;
-        if (errorPassCalls === 1) {
-          return {
-            rows: Array.from({ length: 32 }, (_, idx) => ({
-              id: `00000000-0000-0000-0000-${String(idx + 1).padStart(12, '0')}`,
-              owner_id: 'owner-1',
-              conversation_id: 'conv-1',
-            })),
-          };
-        }
-        secondFailed.resolve();
-        throw new Error('simulated DB outage on page 2');
-      },
-      connect: async () => ({
-        query: async () => ({ rows: [{ acquired: false }] }),
-        release: () => undefined,
-        on: () => undefined,
-        removeListener: () => undefined,
-      }),
-      end: async () => undefined,
-    } as unknown as Pool;
+    const failingPagePool = ownershipPool(async () => {
+      errorPassCalls++;
+      if (errorPassCalls === 1) {
+        return {
+          rows: Array.from({ length: 32 }, (_, idx) => ({
+            id: `00000000-0000-0000-0000-${String(idx + 1).padStart(12, '0')}`,
+            owner_id: 'owner-1',
+            conversation_id: 'conv-1',
+          })),
+        };
+      }
+      secondFailed.resolve();
+      throw new Error('simulated DB outage on page 2');
+    });
 
     const failingDriver = new RunDriver(failingPagePool, 4, {
       orphanScanIntervalMs: 60_000,

@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import { ApplicationError, forbidden, notReady, stateConflict } from '../../platform/errors.js';
 import { isActiveOwner } from '../identity/public.js';
 import {
@@ -170,7 +170,7 @@ async function readShared(
   query: string | undefined,
   office: RecallOffice,
 ) {
-  const { rows } = await withTransaction(pool, (client) =>
+  const { rows } = await withOwnerTransaction(pool, input.ownerId, (client) =>
     memoryCandidates(client, input, query, office),
   );
   let status: SharedMemoryStatus = 'available';
@@ -194,7 +194,7 @@ async function readShared(
     if (selected.length === limit) break;
   }
   if (!selected.length) return { rows: [], status };
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, input.ownerId, async (client) => {
     const { settings, allowed } = await botScope(client, input);
     if (!allowed) return { rows: [], status };
     const current = await currentRows(client, input.ownerId, selected);
@@ -314,7 +314,9 @@ export async function verifyCurrentMemoryRows(
     verified.set(row.id, sources);
   }
   return checkedOffice
-    ? withTransaction(pool, (client) => assertCurrentMemoryRows(client, input, office, verified))
+    ? withOwnerTransaction(pool, input.ownerId, (client) =>
+        assertCurrentMemoryRows(client, input, office, verified),
+      )
     : snapshot;
 }
 
@@ -326,7 +328,7 @@ export async function verifySharedMemory(
   office: RecallOffice = createOfficeLearning(pool),
 ) {
   if (!input.refs.length) return;
-  const snapshot = await withTransaction(pool, (client) =>
+  const snapshot = await withOwnerTransaction(pool, input.ownerId, (client) =>
     assertCurrentMemoryRows(client, input, office),
   );
   await verifyCurrentMemoryRows(pool, input, snapshot, office);

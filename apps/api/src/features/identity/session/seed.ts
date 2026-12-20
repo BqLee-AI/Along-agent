@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
+import { withSystemTransaction } from '../../../db/transaction.js';
 import {
   deriveAuthEmail,
   deriveCsrfToken,
@@ -31,9 +32,7 @@ export async function seedSession(
   pool: Pool,
   opts: SeedSessionOptions = {},
 ): Promise<SeededSession> {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
+  return withSystemTransaction(pool, async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(680068, 1)');
     const bound = await client.query('SELECT 1 FROM installation_admin WHERE singleton=true');
     if (bound.rowCount)
@@ -65,17 +64,11 @@ export async function seedSession(
     );
     const sessionId = sessions[0]?.id;
     if (!sessionId) throw new Error('seed-session: session insert returned no id');
-    await client.query('COMMIT');
     return {
       userId,
       token: signSessionCookieValue(token),
       csrfToken: deriveCsrfToken(sessionId),
       sessionId,
     };
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
+  });
 }

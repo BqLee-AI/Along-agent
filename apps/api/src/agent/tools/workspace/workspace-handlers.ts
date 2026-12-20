@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import { workspaceGrantSchema } from '@along/contracts';
-import { withClient } from '../../../db/transaction.js';
+import { withOwnerTransaction, withSessionClient } from '../../../db/transaction.js';
 import { ApplicationError } from '../../../platform/errors.js';
 import {
   createDocumentApproval,
@@ -95,17 +95,16 @@ export function invokeWorkspaceApply(
       };
     },
     execute: async (binding) => {
-      if (!target || !frozen?.workspaceGrant) throw new Error('missing authorized frozen target');
+      const approved = target;
+      if (!approved || !frozen?.workspaceGrant) throw new Error('missing authorized frozen target');
+      const { ownerId, workspaceGrant } = frozen;
       frozen.signal?.throwIfAborted();
-      const client = await pool.connect();
-      try {
-        const result = await applyWorkspaceReplace(
-          client,
-          frozen.ownerId,
-          frozen.workspaceGrant,
-          target,
-          { invocation_id: binding.invocationId, args_hash: binding.argsHash },
-        );
+      return withSessionClient(pool, async (client, markClean) => {
+        const result = await applyWorkspaceReplace(client, ownerId, workspaceGrant, approved, {
+          invocation_id: binding.invocationId,
+          args_hash: binding.argsHash,
+        });
+        markClean();
         return {
           ...binding,
           evidenceRef:
@@ -114,9 +113,7 @@ export function invokeWorkspaceApply(
               : `workspace-conflict:${binding.invocationId}`,
           result: { status: 'ok', result },
         };
-      } finally {
-        client.release();
-      }
+      });
     },
   });
 }
@@ -154,13 +151,14 @@ export function invokeWorkspaceReplace(
         throw new Error('missing exact document bytes');
       const { ownerId, signal } = frozen;
       signal?.throwIfAborted();
-      return withClient(pool, async (client) => {
+      return withSessionClient(pool, async (client, markClean) => {
         const result = await publishWorkspaceReplace(client, ownerId, grant, {
           path: edit.relative_path,
           base_version: edit.base_version,
           exact_new_content,
           new_version,
         });
+        markClean();
         const common = {
           workspace_id: grant.workspace_id,
           path: edit.relative_path,
@@ -218,7 +216,7 @@ export function invokeWorkspaceCreate(
       if (!frozen || !grant || !target) throw new Error('missing frozen create target');
       const { ownerId, signal } = frozen;
       signal?.throwIfAborted();
-      return withClient(pool, async (client) => {
+      return withSessionClient(pool, async (client, markClean) => {
         const result = await publishWorkspaceCreate(client, ownerId, grant, {
           output_directory: target.output_directory,
           directory_identity: target.directory_identity,
@@ -226,6 +224,7 @@ export function invokeWorkspaceCreate(
           exact_new_content: strictUtf8(Buffer.from(target.content_base64, 'base64')),
           new_version: target.new_version,
         });
+        markClean();
         const common = {
           workspace_id: grant.workspace_id,
           path: target.relative_path,
@@ -281,7 +280,7 @@ export function invokeWorkspaceRead(
       }> = [];
       const grant = frozen.workspaceGrant;
       if (grant) {
-        await withClient(pool, async (client) => {
+        await withOwnerTransaction(pool, frozen.ownerId, async (client) => {
           const { rows } = await client.query<{
             invocation_id: string;
             args_hash: string;

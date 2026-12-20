@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction, withSystemClient } from '../../db/transaction.js';
 import { isActiveOwner, readUserPreferences } from '../identity/public.js';
 import type { TimeContext } from '../time/public.js';
 import { collectNews } from './content.js';
@@ -64,11 +64,13 @@ async function claimDay(
   return edition ?? null;
 }
 
-async function publish(pool: Pool, claim: Claim, news: News) {
-  await pool.query(
-    `UPDATE news_editions SET coverage=$3,items=$4
-     WHERE id=$1 AND claim_id=$2 AND lease_until>clock_timestamp() AND coverage IS NULL`,
-    [claim.id, claim.claim_id, news.coverage, JSON.stringify(news.items)],
+async function publish(pool: Pool, ownerId: string, claim: Claim, news: News) {
+  await withOwnerTransaction(pool, ownerId, (client) =>
+    client.query(
+      `UPDATE news_editions SET coverage=$3,items=$4
+       WHERE id=$1 AND claim_id=$2 AND lease_until>clock_timestamp() AND coverage IS NULL`,
+      [claim.id, claim.claim_id, news.coverage, JSON.stringify(news.items)],
+    ),
   );
 }
 
@@ -132,13 +134,17 @@ export async function runNewsTick(
   time: TimeContext,
   { resolveSlot = dailySlot, collect = collectNews, send = sendWechat } = {},
 ) {
-  await pool.query(`UPDATE news_deliveries SET status='unknown'
-    WHERE status='sending' AND permitted_at < clock_timestamp()-interval '5 minutes'`);
-  const { rows } = await pool.query<{ owner_id: string }>(
-    `SELECT owner_id FROM news_subscriptions WHERE enabled ORDER BY owner_id`,
+  await withSystemClient(pool, (client) =>
+    client.query(`UPDATE news_deliveries SET status='unknown'
+      WHERE status='sending' AND permitted_at < clock_timestamp()-interval '5 minutes'`),
+  );
+  const { rows } = await withSystemClient(pool, (client) =>
+    client.query<{ owner_id: string }>(
+      `SELECT owner_id FROM news_subscriptions WHERE enabled ORDER BY owner_id`,
+    ),
   );
   for (const { owner_id: ownerId } of rows) {
-    const claim = await withTransaction(pool, (client) =>
+    const claim = await withOwnerTransaction(pool, ownerId, (client) =>
       claimDay(client, ownerId, time, resolveSlot),
     );
     if (!claim) continue;
@@ -148,9 +154,11 @@ export async function runNewsTick(
         region: claim.region,
         cutoff: claim.cutoff_at,
       });
-      await publish(pool, claim, news);
+      await publish(pool, ownerId, claim, news);
     }
-    const reserved = await withTransaction(pool, (client) => permit(client, ownerId, claim));
+    const reserved = await withOwnerTransaction(pool, ownerId, (client) =>
+      permit(client, ownerId, claim),
+    );
     if (!reserved) continue;
     const { edition, binding } = reserved;
     const { status } = await send(
@@ -160,9 +168,11 @@ export async function runNewsTick(
       binding.platform_user_id,
       formatEdition(edition),
     );
-    await pool.query(
-      `UPDATE news_deliveries SET status=$2 WHERE edition_id=$1 AND status='sending'`,
-      [claim.id, status],
+    await withOwnerTransaction(pool, ownerId, (client) =>
+      client.query(
+        `UPDATE news_deliveries SET status=$2 WHERE edition_id=$1 AND status='sending'`,
+        [claim.id, status],
+      ),
     );
   }
 }

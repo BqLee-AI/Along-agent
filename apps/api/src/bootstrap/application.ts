@@ -1,6 +1,7 @@
 import type { Server } from 'node:http';
 import { readFileSync } from 'node:fs';
-import { createPool } from '../db/pool.js';
+import { createAppPool, createWorkerPool, type Pool } from '../db/pool.js';
+import { runWithoutDbOwner } from '../db/rls-context.js';
 import { closeSignalHub, getSignalHub } from '../db/signal-hub.js';
 import type { AppDeps } from '../http/contracts.js';
 import { serve } from '../http/server.js';
@@ -39,8 +40,15 @@ export interface Application {
 /** Own one process's resources. Importing this module starts none of them. */
 export async function startApplication(): Promise<Application> {
   const role = parseRole(process.env.ROLE);
-  const pool = createPool();
-  let driver: RunDriver | undefined;
+  const appPool = role === 'worker' ? null : createAppPool();
+  // Self-hosted single-DSN installations retain one connection/driver budget.
+  // A split deployment must never share the worker's BYPASSRLS driver with HTTP.
+  const shared =
+    role === 'all' &&
+    process.env.APP_DATABASE_URL === undefined &&
+    process.env.WORKER_DATABASE_URL === undefined;
+  const workerPool = role === 'api' ? null : shared ? appPool : createWorkerPool();
+  const drivers: RunDriver[] = [];
   let server: Server | undefined;
   let worker: WorkerLoopHandle | undefined;
   let stopAccountWork: (() => Promise<void>) | undefined;
@@ -59,11 +67,14 @@ export async function startApplication(): Promise<Application> {
             worker?.stop().catch(() => undefined),
             stopAccountWork?.(),
             stopBotOpenings?.(),
-            driver?.shutdown().catch(() => undefined),
+            ...drivers.map((driver) => driver.shutdown().catch(() => undefined)),
           ]);
         } finally {
-          await closeSignalHub(pool).catch(() => undefined);
-          await pool?.end().catch(() => undefined);
+          for (const pool of new Set([appPool, workerPool])) {
+            if (!pool) continue;
+            await closeSignalHub(pool).catch(() => undefined);
+            await pool.end().catch(() => undefined);
+          }
         }
       })();
     }
@@ -73,48 +84,59 @@ export async function startApplication(): Promise<Application> {
   try {
     const registry = await loadWorkspaceRegistry();
     const timeContext = loadTimeContext(process.env.TZDB_VERSION);
-    const officeLearning = pool
-      ? createOfficeLearning(pool, undefined, undefined, async (ownerId, purpose) => {
-          await syncDefaultAccountMemoryGrant(pool, ownerId, { wakeOffice: true });
-          await syncDefaultProactiveService(pool, ownerId, undefined, {
-            enableDocument: purpose === 'documents',
-            enableCalendar: purpose === 'calendar',
-          });
-          // Immediately kick off document scanning & memory extraction after Feishu QR connect
-          // so the user sees memories populate without waiting for the 15s/45s polling intervals.
-          if ((role === 'worker' || role === 'all') && officeLearning) {
-            const learning = officeLearning;
-            void learning
-              .runDue(8)
-              .then(() => runAccountMemoryLearning(pool, { office: learning }))
-              .catch((error: unknown) =>
+    const harness = loadHarnessServices();
+    function services(pool: Pool | null) {
+      const officeLearning = pool
+        ? createOfficeLearning(pool, undefined, undefined, async (ownerId, purpose) => {
+            await syncDefaultAccountMemoryGrant(pool, ownerId, { wakeOffice: true });
+            await syncDefaultProactiveService(pool, ownerId, undefined, {
+              enableDocument: purpose === 'documents',
+              enableCalendar: purpose === 'calendar',
+            });
+            // Immediately kick off document scanning & memory extraction after Feishu QR connect
+            // so the user sees memories populate without waiting for the 15s/45s polling intervals.
+            const learning = background?.officeLearning;
+            if (workerPool && learning) {
+              void runWithoutDbOwner(() =>
+                learning
+                  .runDue(8)
+                  .then(() => runAccountMemoryLearning(workerPool, { office: learning })),
+              ).catch((error: unknown) =>
                 console.error('[worker] immediate feishu memory sync failed', {
                   kind: error instanceof Error ? error.name : 'UNKNOWN',
                 }),
               );
-          }
-        })
-      : undefined;
-    const emailConnector = pool ? createEmailConnectorService(pool) : undefined;
-    const proactiveService = pool
-      ? createProactiveService(pool, officeLearning, { time: timeContext })
-      : undefined;
-    const standingTasks =
-      pool && officeLearning
-        ? createStandingTasksService(pool, {
-            time: timeContext,
-            office: officeLearning,
-            email: emailConnector?.standing,
+            }
           })
         : undefined;
-    driver = pool ? createRunDriver(pool) : undefined;
-    const runtime = {
-      pool,
-      timeContext,
-      runDriver: driver,
-      harness: loadHarnessServices(),
-      modelTransport: createUserModelTransport,
-    };
+      const emailConnector = pool ? createEmailConnectorService(pool) : undefined;
+      const proactiveService = pool
+        ? createProactiveService(pool, officeLearning, { time: timeContext })
+        : undefined;
+      const standingTasks =
+        pool && officeLearning
+          ? createStandingTasksService(pool, {
+              time: timeContext,
+              office: officeLearning,
+              email: emailConnector?.standing,
+            })
+          : undefined;
+      const runDriver = pool ? createRunDriver(pool) : undefined;
+      if (runDriver) drivers.push(runDriver);
+      return {
+        pool,
+        timeContext,
+        runDriver,
+        harness,
+        modelTransport: createUserModelTransport,
+        officeLearning,
+        emailConnector,
+        proactiveService,
+        standingTasks,
+      };
+    }
+    // Compose each service graph with its own pool, including nested dependencies.
+    const background = role === 'api' ? undefined : services(workerPool);
     if (role === 'api' || role === 'all') {
       console.info(
         'Workspace registry:',
@@ -124,12 +146,9 @@ export async function startApplication(): Promise<Application> {
         'rejected:',
         registry.rejected,
       );
+      const pool = appPool;
       const deps: AppDeps = {
-        ...runtime,
-        officeLearning,
-        emailConnector,
-        proactiveService,
-        standingTasks,
+        ...(shared && background ? background : services(pool)),
         ...(pool
           ? {
               accountService: createConfiguredAccountService(pool),
@@ -151,12 +170,13 @@ export async function startApplication(): Promise<Application> {
             : undefined,
       });
     }
-    if (role === 'worker' || role === 'all') {
+    if (background) {
+      const { pool, runDriver, officeLearning, proactiveService, standingTasks } = background;
       worker = startWorkerLoop({
         pool,
         timeContext,
-        runFollowups: (reportError) => runFollowupTick(runtime, reportError),
-        subscribeFollowupWake: driver ? (onWake) => driver!.onSlotReleased(onWake) : undefined,
+        runFollowups: (reportError) => runFollowupTick(background, reportError),
+        subscribeFollowupWake: runDriver ? (onWake) => runDriver.onSlotReleased(onWake) : undefined,
       });
       if (pool && officeLearning) {
         let standingExecution: Promise<void> | undefined;
@@ -201,7 +221,7 @@ export async function startApplication(): Promise<Application> {
         // via PG NOTIFY and tracks nearest lease/backoff `available_at` with 15s idle fallback.
         const botOpeningsPoller = startWakeablePoller({
           name: 'bot-openings',
-          run: () => processBotOpenings(pool, officeLearning, runtime.modelTransport),
+          run: () => processBotOpenings(pool, officeLearning, background.modelTransport),
           signalHub: getSignalHub(pool),
           topic: 'bot_openings',
           onError: (error: unknown) =>

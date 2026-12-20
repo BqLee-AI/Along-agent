@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { withSystemClient } from '../../db/transaction.js';
 import type { Pool, PoolClient } from 'pg';
 import { forbidden, notFound, stateConflict } from '../../platform/errors.js';
 import { isActiveOwner, lockViewerAccess } from '../identity/public.js';
@@ -246,27 +247,31 @@ export async function finishRun(
 
 export async function dueTasks(db: Pool, now: Date, rulesAvailable: boolean) {
   return (
-    await db.query<Address>(
-      `SELECT owner_id,id FROM standing_tasks WHERE next_fire_at<=$1
-       OR ($2 AND status='active' AND schedule_error->>'code'='TZDB_UNAVAILABLE')
-       ORDER BY next_fire_at NULLS LAST,id LIMIT 32`,
-      [now, rulesAvailable],
+    await withSystemClient(db, (client) =>
+      client.query<Address>(
+        `SELECT owner_id,id FROM standing_tasks WHERE next_fire_at<=$1
+         OR ($2 AND status='active' AND schedule_error->>'code'='TZDB_UNAVAILABLE')
+         ORDER BY next_fire_at NULLS LAST,id LIMIT 32`,
+        [now, rulesAvailable],
+      ),
     )
   ).rows;
 }
 
 export async function pendingRuns(db: Pool, now: Date) {
   return (
-    await db.query<Run>(
-      // Interleave owners before taking the bounded batch so a paused owner's
-      // pending history cannot fill the entire queue ahead of a healthy owner.
-      `SELECT r.* FROM standing_task_runs r
-       LEFT JOIN standing_task_handoffs h ON (h.owner_id,h.run_id)=(r.owner_id,r.id)
-       LEFT JOIN standing_task_results z ON (z.owner_id,z.run_id)=(r.owner_id,r.id)
-       WHERE z.run_id IS NULL AND (h.run_id IS NULL OR h.lease_until<=$1)
-       ORDER BY row_number() OVER (PARTITION BY r.owner_id ORDER BY r.created_at,r.id),
-                r.created_at,r.id LIMIT 32`,
-      [now],
+    await withSystemClient(db, (client) =>
+      client.query<Run>(
+        // Interleave owners before taking the bounded batch so a paused owner's
+        // pending history cannot fill the entire queue ahead of a healthy owner.
+        `SELECT r.* FROM standing_task_runs r
+         LEFT JOIN standing_task_handoffs h ON (h.owner_id,h.run_id)=(r.owner_id,r.id)
+         LEFT JOIN standing_task_results z ON (z.owner_id,z.run_id)=(r.owner_id,r.id)
+         WHERE z.run_id IS NULL AND (h.run_id IS NULL OR h.lease_until<=$1)
+         ORDER BY row_number() OVER (PARTITION BY r.owner_id ORDER BY r.created_at,r.id),
+                  r.created_at,r.id LIMIT 32`,
+        [now],
+      ),
     )
   ).rows;
 }

@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { withOwnerRead } from '../../db/transaction.js';
 import type { BoundaryItem, Oversight } from '@along/contracts';
 import { readMemoryBoundary } from '../memory/public.js';
 import { readOfficeBoundary } from '../office-connectors/public.js';
@@ -55,8 +56,12 @@ export async function readBoundaries(
       readAvailable('记忆学习', () => readMemoryBoundary(pool, ownerId)),
       readAvailable('主动服务', () => readProactiveBoundary(pool, ownerId)),
       readAvailable('工作区登记', () => readWorkspaceBoundary(ownerId)),
-      readAvailable('微信连接', () => readActiveWechatBindingId(pool, ownerId)),
-      readAvailable('常事委托', () => readStandingTaskBoundary(pool, ownerId)),
+      readAvailable('微信连接', () =>
+        withOwnerRead(pool, ownerId, (client) => readActiveWechatBindingId(client, ownerId)),
+      ),
+      readAvailable('常事委托', () =>
+        withOwnerRead(pool, ownerId, (client) => readStandingTaskBoundary(client, ownerId)),
+      ),
       readAvailable('浏览器扩展配对', () => readBrowserExtensionBoundary(pool, ownerId)),
     ]);
   const items: BoundaryItem[] = [];

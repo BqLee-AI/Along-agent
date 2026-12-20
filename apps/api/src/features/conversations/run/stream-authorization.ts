@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
 import type { ThreadEvent } from '@along/stream-protocol';
-import { withTransaction } from '../../../db/transaction.js';
+import { withOwnerTransaction } from '../../../db/transaction.js';
 import { forbidden } from '../../../platform/errors.js';
 import {
   isActiveOwner,
@@ -41,7 +41,7 @@ export async function writeAuthorizedBatch(
     memoryVerified = await verifyAccountMemoryDisclosure(pool, ownerId, runId);
   }
 
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, ownerId, async (client) => {
     if (sessionId === undefined && extensionTokenId === undefined && authKind === undefined) {
       if (!(await isActiveOwner(client, ownerId, { lock: 'share' })))
         throw forbidden('owner authorization revoked');

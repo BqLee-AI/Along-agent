@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { withSystemClient } from '../../db/transaction.js';
+import { runWithDbOwner } from '../../db/rls-context.js';
 import { TrustedExecutionContextSchema } from '@along/contracts';
 import { executeRuntimeCompact } from '../compact/runtime-compact.js';
 import { buildHarnessStart, contextOf } from '../runtime/context.js';
@@ -38,7 +40,7 @@ export async function admitDueFollowup(
 ): Promise<DueFollowupAdmission> {
   if (!isUuid(eventId)) return { kind: 'missing' };
   const pool = requirePool(deps);
-  const observed = await findDueEvent(pool, eventId);
+  const observed = await withSystemClient(pool, (client) => findDueEvent(client, eventId));
   if (!observed) return { kind: 'missing' };
   if (observed.run_id) return { kind: 'handed_off', runId: observed.run_id };
   if (observed.rejected_at) return { kind: 'rejected' };
@@ -49,7 +51,7 @@ export async function admitDueFollowup(
   const runId = randomUUID();
   let ownership: RunOwnership;
   try {
-    ownership = await runDriver.acquire(runId);
+    ownership = await runWithDbOwner(observed.owner_id, () => runDriver.acquire(runId));
   } catch (error) {
     if (error instanceof ApplicationError && error.errorCode === 'STATE_CONFLICT')
       return { kind: 'pending' };

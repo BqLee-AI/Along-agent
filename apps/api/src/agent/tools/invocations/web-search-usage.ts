@@ -1,10 +1,13 @@
 import type { Pool, PoolClient } from 'pg';
 import type { SearchBudgetView } from '@along/contracts';
 import { hydrateWorkspaceReadResult } from './accepted-result.js';
+import { withOwnerRead } from '../../../db/transaction.js';
 
 type Day = SearchBudgetView['dailyUsage'][number];
 
 export async function readWebSearchUsage(db: Pool | PoolClient, ownerId: string): Promise<Day[]> {
+  if (!('release' in db))
+    return withOwnerRead(db, ownerId, (client) => readWebSearchUsage(client, ownerId));
   const { rows } = await db.query<Day & { encoded: unknown[] | null }>(
     `WITH calendar AS (
        SELECT (statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date AS today

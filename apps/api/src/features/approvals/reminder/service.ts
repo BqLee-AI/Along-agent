@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import type { ApprovalDetail } from '@along/contracts';
-import { withClient } from '../../../db/transaction.js';
+import { withOwnerRead } from '../../../db/transaction.js';
 import {
   decodeCursor,
   encodeCursor,
@@ -128,7 +128,7 @@ export async function listApprovalsForOwner(
     }
     cursor = { createdAt: decoded.createdAt, id: decoded.id };
   }
-  const rows = await withClient(requirePool(deps), (client: PoolClient) =>
+  const rows = await withOwnerRead(requirePool(deps), ownerId, (client: PoolClient) =>
     listApprovals(client, {
       ownerId,
       status: parsed.data.status,
@@ -165,7 +165,7 @@ export async function getApprovalDetail(
   approvalId: string,
 ): Promise<{ detail: ApprovalDetail; successorId: string | null }> {
   const now = deps.now?.();
-  return withClient(requirePool(deps), async (client: PoolClient) => {
+  return withOwnerRead(requirePool(deps), ownerId, async (client: PoolClient) => {
     const projection = await readApprovalProjection(client, ownerId, approvalId, now);
     return { detail: detailOf(projection), successorId: projection.successorId };
   });

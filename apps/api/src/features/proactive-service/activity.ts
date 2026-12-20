@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import { ApplicationError, forbidden, notReady } from '../../platform/errors.js';
 import { getConversation } from '../conversations/public.js';
 import { isActiveOwner } from '../identity/public.js';
@@ -37,7 +37,7 @@ export async function readProactiveBoundary(
   pool: Pool,
   ownerId: string,
 ): Promise<ProactiveBoundary> {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
     await lockOwner(client, ownerId);
     const {
@@ -149,7 +149,7 @@ export async function readProactiveActivity(
   );
   // Quiet checks are sampled hourly for one week. Keep the raw ledger and
   // restrict the fold to the recent range covered by the activity index.
-  const facts = await withTransaction(pool, async (client) => {
+  const facts = await withOwnerTransaction(pool, query.ownerId, async (client) => {
     await requireViewer(client, query);
     const { rows } = await client.query<Fact>(
       `WITH quiet AS (
@@ -205,7 +205,7 @@ export async function readProactiveActivity(
       if (!check) {
         check = (async () => {
           try {
-            await withTransaction(pool, async (client) => {
+            await withOwnerTransaction(pool, query.ownerId, async (client) => {
               await requireViewer(client, query);
               await scope(client, row);
             });
@@ -220,7 +220,7 @@ export async function readProactiveActivity(
       return check;
     }),
   );
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, query.ownerId, async (client) => {
     await requireViewer(client, query);
     await lockOwner(client, owner);
     const {

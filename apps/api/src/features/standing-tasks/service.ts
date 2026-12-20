@@ -4,7 +4,7 @@ import {
   type ExtensionStandingPrefillCreateInput,
   type ExtensionStandingPrefillCreated,
 } from '@along/contracts';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import { notFound, stateConflict, unauthorized, validationError } from '../../platform/errors.js';
 import { assertWritableBot, listPersonalBots, lockPersonalBot } from '../bots/public.js';
 import { readStandingPrefillSource } from '../conversations/public.js';
@@ -136,17 +136,17 @@ export function createStandingTasksService(
   const origin = new URL(deps.origin ?? process.env.APP_ORIGIN ?? 'http://localhost:3000').origin;
   return {
     list: (actor) =>
-      withTransaction(pool, async (client) => {
+      withOwnerTransaction(pool, actor.ownerId, async (client) => {
         await viewer(client, actor);
         return listTasks(client, actor.ownerId);
       }),
     get: (actor, id) =>
-      withTransaction(pool, async (client) => {
+      withOwnerTransaction(pool, actor.ownerId, async (client) => {
         await viewer(client, actor);
         return viewTask(await taskById(client, actor.ownerId, id));
       }),
     async options(actor) {
-      const data = await withTransaction(pool, async (client) => {
+      const data = await withOwnerTransaction(pool, actor.ownerId, async (client) => {
         await viewer(client, actor, true);
         const { timezone_id: timezone } = await readUserPreferences(client, actor.ownerId);
         return { timezone, ...(await authority.options(client, actor.ownerId)) };
@@ -161,7 +161,7 @@ export function createStandingTasksService(
       };
     },
     prefill: (actor, conversationId, messageId) =>
-      withTransaction(pool, async (client) => {
+      withOwnerTransaction(pool, actor.ownerId, async (client) => {
         await viewer(client, actor, true);
         const source = await readStandingPrefillSource(
           client,
@@ -192,7 +192,7 @@ export function createStandingTasksService(
         };
       }),
     createExtensionPrefill: (actor, input) =>
-      withTransaction(pool, async (client) => {
+      withOwnerTransaction(pool, actor.ownerId, async (client) => {
         if (
           !(await lockViewerAccess(
             client,
@@ -223,7 +223,7 @@ export function createStandingTasksService(
         return { ref, expiresAt: new Date(rows[0]!.expires_at).toISOString() };
       }),
     readExtensionPrefill: (actor, ref) =>
-      withTransaction(pool, async (client) => {
+      withOwnerTransaction(pool, actor.ownerId, async (client) => {
         await viewer(client, actor, true);
         if (!EXTENSION_PREFILL_REF_PATTERN.test(ref)) {
           throw notFound('找不到该预填草稿，可能已过期或不属于当前账号。');
@@ -267,7 +267,7 @@ export function createStandingTasksService(
         };
       }),
     save: (actor, requestId, definition, edit) =>
-      withTransaction(pool, async (client) => {
+      withOwnerTransaction(pool, actor.ownerId, async (client) => {
         await viewer(client, actor, true);
         return receipt(client, actor.ownerId, requestId, { definition, edit }, async () => {
           const task = edit ? await taskById(client, actor.ownerId, edit.id, true) : undefined;
@@ -293,7 +293,7 @@ export function createStandingTasksService(
         });
       }),
     act: (actor, id, action, requestId) =>
-      withTransaction(pool, async (client) => {
+      withOwnerTransaction(pool, actor.ownerId, async (client) => {
         await viewer(client, actor, true);
         return receipt<TaskView | { runId: string }>(
           client,

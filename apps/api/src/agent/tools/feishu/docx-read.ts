@@ -1,6 +1,6 @@
 import { httpStatusForError } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../../db/transaction.js';
+import { withOwnerTransaction } from '../../../db/transaction.js';
 import { lockViewerAccess } from '../../../features/identity/public.js';
 import {
   loadFeishuBotDocxConfiguration,
@@ -50,7 +50,7 @@ export async function invokeFeishuDocxRead(pool: Pool, ctx: ToolContext, input: 
         config,
         url: scope.url,
         signal: frozen.signal ?? AbortSignal.timeout(10_000),
-        authorized: () => withTransaction(pool, authorized),
+        authorized: () => withOwnerTransaction(pool, frozen.ownerId, authorized),
       });
       if (read.status === 'error') {
         if (read.reason === 'local_denied') return denied;

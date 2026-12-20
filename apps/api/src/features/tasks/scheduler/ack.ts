@@ -2,7 +2,7 @@
 // A missing receipt never grants another call or proves delivery failure.
 import { ACK_CHECK_DELAYS_MS, MAX_ACK_CHECKS, ackDelayForCheck } from './policy.js';
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../../db/transaction.js';
+import { withSystemClient, withSystemTransaction } from '../../../db/transaction.js';
 import { reconcileReceivedSend } from './delivery.js';
 import {
   listDueAckRows,
@@ -10,7 +10,6 @@ import {
   lockTaskRow,
   markOutboxAckUnknown,
   markOutboxSuperseded,
-  type OutboxRow,
 } from './scheduler-repository.js';
 
 export const ACK_BATCH_LIMIT = 50;
@@ -29,15 +28,9 @@ export async function runAckPhase(pool: Pool, nowMs?: number): Promise<AckSummar
     rearmed: 0,
     superseded: 0,
   };
-  const client = await pool.connect();
-  let rows: OutboxRow[];
-  try {
-    rows = await listDueAckRows(client, ACK_BATCH_LIMIT);
-  } finally {
-    client.release();
-  }
+  const rows = await withSystemClient(pool, (client) => listDueAckRows(client, ACK_BATCH_LIMIT));
   for (const candidate of rows) {
-    const disposition = await withTransaction<keyof Omit<AckSummary, 'scanned'> | null>(
+    const disposition = await withSystemTransaction<keyof Omit<AckSummary, 'scanned'> | null>(
       pool,
       async (txn: PoolClient) => {
         // Preserve task -> outbox order. Ack never invokes the provider, so

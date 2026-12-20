@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import { notReady } from '../../platform/errors.js';
 import {
   createWechatProvider,
@@ -64,7 +64,7 @@ export function createWechatBindings(pool: Pool) {
     lease: string,
     result: WechatPoll,
   ): Promise<PollResult> {
-    return withTransaction(pool, async (client) => {
+    return withOwnerTransaction(pool, owner, async (client) => {
       await lockOwner(client, owner);
       const fence = [owner, id, lease];
       const { rowCount } = await client.query(
@@ -98,9 +98,11 @@ export function createWechatBindings(pool: Pool) {
 
   return {
     async status(owner: string): Promise<{ binding_id: string | null }> {
-      const { rows } = await pool.query<{ id: string }>(
-        'SELECT id FROM news_wechat_bindings WHERE owner_id = $1 AND revoked_at IS NULL',
-        [owner],
+      const { rows } = await withOwnerRead(pool, owner, (client) =>
+        client.query<{ id: string }>(
+          'SELECT id FROM news_wechat_bindings WHERE owner_id = $1 AND revoked_at IS NULL',
+          [owner],
+        ),
       );
       return { binding_id: rows[0]?.id ?? null };
     },
@@ -114,7 +116,7 @@ export function createWechatBindings(pool: Pool) {
       } catch {
         throw notReady('WeChat pairing unavailable');
       }
-      await withTransaction(pool, async (client) => {
+      await withOwnerTransaction(pool, owner, async (client) => {
         await lockOwner(client, owner);
         await client.query(
           `INSERT INTO news_wechat_pairings (owner_id, id, secret_ciphertext, expires_at)
@@ -130,8 +132,9 @@ export function createWechatBindings(pool: Pool) {
 
     async poll(owner: string, id: string, pin?: string): Promise<PollResult> {
       const lease = randomUUID();
-      const acquired = await withTransaction<PollResult | { pairing: WechatPairing }>(
+      const acquired = await withOwnerTransaction<PollResult | { pairing: WechatPairing }>(
         pool,
+        owner,
         async (client) => {
           await lockOwner(client, owner);
           const { rows } = await client.query<PairRow>(
@@ -158,7 +161,7 @@ export function createWechatBindings(pool: Pool) {
     },
 
     async test(owner: string): Promise<WechatSendResult> {
-      const binding = await withTransaction(pool, async (client) => {
+      const binding = await withOwnerTransaction(pool, owner, async (client) => {
         await lockOwner(client, owner);
         const { rows } = await client.query<ActiveBinding>(
           `SELECT id, credential_ciphertext, platform_user_id FROM news_wechat_bindings
@@ -178,7 +181,7 @@ export function createWechatBindings(pool: Pool) {
     },
 
     async remove(owner: string): Promise<{ binding_id: null }> {
-      await withTransaction(pool, async (client) => {
+      await withOwnerTransaction(pool, owner, async (client) => {
         await lockOwner(client, owner);
         await client.query('DELETE FROM news_wechat_pairings WHERE owner_id = $1', [owner]);
         await revoke(client, owner);

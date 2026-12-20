@@ -1,7 +1,7 @@
 import { normalize, utcToLocal } from '@along/time-core';
 import { ERROR_CODES, type BackgroundPauseAction } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import { ApplicationError, notReady, unauthorized } from '../../platform/errors.js';
 import { lockViewerAccess, readUserPreferences } from '../identity/public.js';
 import { lockOwner } from '../model-providers/public.js';
@@ -50,7 +50,7 @@ export function updateBackgroundPause(
   time: TimeContext,
 ) {
   const { ownerId, sessionId } = actor;
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, ownerId, async (client) => {
     if (!(await lockViewerAccess(client, ownerId, sessionId)))
       throw unauthorized('会话已失效，请重新登录。');
     // The same per-owner lock orders pause changes and worker action admission. Never

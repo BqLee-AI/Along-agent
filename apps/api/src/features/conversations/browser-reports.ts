@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import type { BrowserReport } from '@along/contracts';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import { unauthorized } from '../../platform/errors.js';
 import { lockViewerAccess, type Actor } from '../identity/public.js';
 
@@ -23,7 +23,7 @@ export async function readBrowserReportMetadata(
 }
 
 export async function readBrowserReportAttachment(pool: Pool, actor: Actor, runId: string) {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, actor.ownerId, async (client) => {
     if (!(await lockViewerAccess(client, actor.ownerId, actor.sessionId))) throw unauthorized();
     const { rows } = await client.query<{ markdown: string }>(
       `SELECT report.markdown FROM browser_reports report

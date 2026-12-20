@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
 import { z } from 'zod';
-import { withTransaction } from '../../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction } from '../../../db/transaction.js';
 import { forbidden, notReady, validationError } from '../../../platform/errors.js';
 import { activeOwnerIds, lockViewerAccess, readViewerAccess } from '../../identity/public.js';
 import { decryptCredential, encryptCredential } from '../../model-providers/public.js';
@@ -71,27 +71,31 @@ export function roots(
         documents: { state: 'disconnected', name: null },
         calendar: { state: 'disconnected', name: null },
       };
-      const { rows } = await pool.query<{
-        purpose: Purpose;
-        state: GrantState;
-        display_name: string | null;
-      }>(
-        `SELECT purpose,display_name,
-        CASE WHEN status='connected' AND (app_id IS DISTINCT FROM $2 OR refresh_expires_at<=clock_timestamp())
-          THEN 'reconnect' ELSE status END AS state FROM office_learning_grants WHERE owner_id=$1`,
-        [viewer.ownerId, config?.appId],
+      const { rows } = await withOwnerRead(pool, viewer.ownerId, (client) =>
+        client.query<{
+          purpose: Purpose;
+          state: GrantState;
+          display_name: string | null;
+        }>(
+          `SELECT purpose,display_name,
+          CASE WHEN status='connected' AND (app_id IS DISTINCT FROM $2 OR refresh_expires_at<=clock_timestamp())
+            THEN 'reconnect' ELSE status END AS state FROM office_learning_grants WHERE owner_id=$1`,
+          [viewer.ownerId, config?.appId],
+        ),
       );
       for (const row of rows)
         connections[row.purpose] = { state: row.state, name: row.display_name };
-      const result = await pool.query<RootView>(
-        `SELECT r.id,r.kind,r.title,r.status,r.checked_at AS "checkedAt",
-        coalesce((SELECT jsonb_agg(jsonb_build_object('format',s.format,'state',s.status,'count',s.count) ORDER BY s.format,s.status)
-          FROM (SELECT e.format,e.status,count(*) AS count FROM office_learning_evidence e
-            WHERE e.root_id=r.id AND g.status='connected' AND e.grant_revision=g.revision AND g.app_id=$2
-            AND g.refresh_expires_at>clock_timestamp() GROUP BY e.format,e.status) s), '[]'::jsonb) AS coverage
-        FROM office_learning_roots r JOIN office_learning_grants g USING (owner_id,purpose)
-        WHERE r.owner_id=$1 ORDER BY r.kind,r.title,r.id`,
-        [viewer.ownerId, config?.appId],
+      const result = await withOwnerRead(pool, viewer.ownerId, (client) =>
+        client.query<RootView>(
+          `SELECT r.id,r.kind,r.title,r.status,r.checked_at AS "checkedAt",
+          coalesce((SELECT jsonb_agg(jsonb_build_object('format',s.format,'state',s.status,'count',s.count) ORDER BY s.format,s.status)
+            FROM (SELECT e.format,e.status,count(*) AS count FROM office_learning_evidence e
+              WHERE e.root_id=r.id AND g.status='connected' AND e.grant_revision=g.revision AND g.app_id=$2
+              AND g.refresh_expires_at>clock_timestamp() GROUP BY e.format,e.status) s), '[]'::jsonb) AS coverage
+          FROM office_learning_roots r JOIN office_learning_grants g USING (owner_id,purpose)
+          WHERE r.owner_id=$1 ORDER BY r.kind,r.title,r.id`,
+          [viewer.ownerId, config?.appId],
+        ),
       );
       return { configured: !!config, connections, roots: result.rows, formats: officeCoverage };
     },
@@ -102,15 +106,17 @@ export function roots(
         // Recheck active owner, viewer session, and exact connected grant revision immediately
         // before every HTTP attempt (including rate-limit retries) so revocation aborts reads.
         const guard = async () => {
-          const { rowCount } = await pool.query(
-            `SELECT 1 FROM office_learning_grants WHERE owner_id=$1 AND purpose='documents'
-            AND status='connected' AND revision=$2 AND app_id=$3
-            AND refresh_expires_at>clock_timestamp() AND owner_id IN (${activeOwnerIds})`,
-            [viewer.ownerId, revision, app.appId],
+          const { rowCount } = await withOwnerRead(pool, viewer.ownerId, (client) =>
+            client.query(
+              `SELECT 1 FROM office_learning_grants WHERE owner_id=$1 AND purpose='documents'
+              AND status='connected' AND revision=$2 AND app_id=$3
+              AND refresh_expires_at>clock_timestamp() AND owner_id IN (${activeOwnerIds})`,
+              [viewer.ownerId, revision, app.appId],
+            ),
           );
           if (
             rowCount !== 1 ||
-            !(await withTransaction(pool, (client) =>
+            !(await withOwnerTransaction(pool, viewer.ownerId, (client) =>
               readViewerAccess(client, viewer.ownerId, viewer.sessionId),
             ))
           )
@@ -164,15 +170,17 @@ export function roots(
       if (selected.expires <= Date.now()) throw validationError('选择已过期，请重新打开范围选择。');
       await bindings.use(viewer.ownerId, 'documents', selected.revision, async ({ token }) => {
         const guardedRemote = remote.withGuard(async () => {
-          const { rowCount } = await pool.query(
-            `SELECT 1 FROM office_learning_grants WHERE owner_id=$1 AND purpose='documents'
-            AND status='connected' AND revision=$2 AND app_id=$3
-            AND refresh_expires_at>clock_timestamp() AND owner_id IN (${activeOwnerIds})`,
-            [viewer.ownerId, selected.revision, app.appId],
+          const { rowCount } = await withOwnerRead(pool, viewer.ownerId, (client) =>
+            client.query(
+              `SELECT 1 FROM office_learning_grants WHERE owner_id=$1 AND purpose='documents'
+              AND status='connected' AND revision=$2 AND app_id=$3
+              AND refresh_expires_at>clock_timestamp() AND owner_id IN (${activeOwnerIds})`,
+              [viewer.ownerId, selected.revision, app.appId],
+            ),
           );
           if (
             rowCount !== 1 ||
-            !(await withTransaction(pool, (client) =>
+            !(await withOwnerTransaction(pool, viewer.ownerId, (client) =>
               readViewerAccess(client, viewer.ownerId, viewer.sessionId),
             ))
           )
@@ -180,7 +188,7 @@ export function roots(
         });
         await guardedRemote.page(token, selected.kind, selected.id, undefined);
       });
-      await withTransaction(pool, async (client) => {
+      await withOwnerTransaction(pool, viewer.ownerId, async (client) => {
         if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId))) throw forbidden();
         const { rowCount } = await client.query(
           `SELECT 1 FROM office_learning_grants WHERE owner_id=$1 AND purpose='documents'
@@ -202,7 +210,7 @@ export function roots(
       });
     },
     async removeRoot(viewer, id) {
-      await withTransaction(pool, async (client) => {
+      await withOwnerTransaction(pool, viewer.ownerId, async (client) => {
         if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId))) throw forbidden();
         await client.query(
           `SELECT 1 FROM office_learning_grants WHERE owner_id=$1 AND purpose='documents' FOR UPDATE`,

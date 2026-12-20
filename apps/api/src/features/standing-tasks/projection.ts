@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import {
   viewer,
   taskById,
@@ -149,7 +149,7 @@ export async function listOwnerRuns(
   taskId: string,
   focusRunId?: string,
 ): Promise<StandingRunProjection[]> {
-  const rows = await withTransaction(pool, async (client) => {
+  const rows = await withOwnerTransaction(pool, actor.ownerId, async (client) => {
     await viewer(client, actor);
     await taskById(client, actor.ownerId, taskId);
     // Activity can show a recent delivery for a run outside the latest 50.
@@ -164,7 +164,7 @@ export async function listOwnerRuns(
         delivery: run.delivery && { ...run.delivery, conversationId },
         draftAvailable:
           snapshot && proof
-            ? await withTransaction(pool, async (client) => {
+            ? await withOwnerTransaction(pool, actor.ownerId, async (client) => {
                 await viewer(client, actor, true);
                 try {
                   await authority.verifyLocal(client, actor.ownerId, snapshot, proof);
@@ -181,7 +181,7 @@ export async function listOwnerRuns(
 }
 
 export async function listEveningDrafts(pool: Pool, authority: StandingAuthority, actor: Actor) {
-  const rows = await withTransaction(pool, async (client) => {
+  const rows = await withOwnerTransaction(pool, actor.ownerId, async (client) => {
     await viewer(client, actor);
     return (
       await client.query<{

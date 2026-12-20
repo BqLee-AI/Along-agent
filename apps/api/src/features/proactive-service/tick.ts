@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import { ApplicationError, notReady, stateConflict } from '../../platform/errors.js';
 import { listPersonalBots } from '../bots/public.js';
 import { readSharedMemory, readSharedMemoryOverview } from '../memory/public.js';
@@ -126,9 +126,11 @@ async function priorMaterial(
         matter.draft_revision !== null &&
         (matter.id === activeReply || (sourcesChanged && matter.status === 'waiting'))
           ? ((
-              await deps.pool.query<{ content: Buffer }>(
-                'SELECT content FROM proactive_drafts WHERE owner_id=$1 AND matter_id=$2 AND revision=$3',
-                [matter.owner_id, matter.id, matter.draft_revision],
+              await withOwnerRead(deps.pool, matter.owner_id, (client) =>
+                client.query<{ content: Buffer }>(
+                  'SELECT content FROM proactive_drafts WHERE owner_id=$1 AND matter_id=$2 AND revision=$3',
+                  [matter.owner_id, matter.id, matter.draft_revision],
+                ),
               )
             ).rows[0]?.content
               .toString('utf8')
@@ -155,8 +157,8 @@ async function assess(
     officeStamps: {},
   };
   const guard = () =>
-    withTransaction(pool, (client) => assessmentPauseCheck(client, settings, true));
-  await withTransaction(pool, (client) =>
+    withOwnerTransaction(pool, owner, (client) => assessmentPauseCheck(client, settings, true));
+  await withOwnerTransaction(pool, owner, (client) =>
     auth.local(client, owner, settings.consent_id, emptySnapshot, expected, () =>
       assessmentPauseCheck(client, settings),
     ),
@@ -165,7 +167,7 @@ async function assess(
   const { items } = await listPersonalBots(pool, owner);
   const bots = items.filter((item) => !item.read_only).slice(0, 20);
   if (!bots.length) {
-    await withTransaction(pool, async (client) => {
+    await withOwnerTransaction(pool, owner, async (client) => {
       await assessmentPauseCheck(client, settings, true);
       await complete(client, settings, null, null);
     });
@@ -218,17 +220,21 @@ async function assess(
     rows: [receipt],
   } = discover
     ? { rows: [] as PendingReply[] }
-    : await pool.query<PendingReply>(
-        `SELECT f.id,f.matter_id,f.text FROM proactive_feedback f JOIN proactive_matters m ON (m.owner_id,m.id)=(f.owner_id,f.matter_id)
-      WHERE f.owner_id=$1 AND f.processed_at IS NULL AND f.cancelled_at IS NULL AND f.command='reply' AND m.status<>'stopped' AND f.consent_id=m.consent_id AND m.consent_id=$2
-      ORDER BY f.created_at,f.id LIMIT 1`,
-        [owner, settings.consent_id],
+    : await withOwnerRead(pool, owner, (client) =>
+        client.query<PendingReply>(
+          `SELECT f.id,f.matter_id,f.text FROM proactive_feedback f JOIN proactive_matters m ON (m.owner_id,m.id)=(f.owner_id,f.matter_id)
+        WHERE f.owner_id=$1 AND f.processed_at IS NULL AND f.cancelled_at IS NULL AND f.command='reply' AND m.status<>'stopped' AND f.consent_id=m.consent_id AND m.consent_id=$2
+        ORDER BY f.created_at,f.id LIMIT 1`,
+          [owner, settings.consent_id],
+        ),
       );
-  const { rows: matters } = await pool.query<Matter & { review_opportunity_at: string | null }>(
-    `SELECT m.*,m.review_at::text AS review_opportunity_at FROM proactive_matters m WHERE m.owner_id=$1 ORDER BY
-       (m.id=$2) DESC,(m.review_at<=clock_timestamp()) DESC NULLS LAST,
-       (m.status IN ${liveStatuses}) DESC,m.changed_at DESC,m.id LIMIT ${matterLimit}`,
-    [owner, receipt?.matter_id ?? null],
+  const { rows: matters } = await withOwnerRead(pool, owner, (client) =>
+    client.query<Matter & { review_opportunity_at: string | null }>(
+      `SELECT m.*,m.review_at::text AS review_opportunity_at FROM proactive_matters m WHERE m.owner_id=$1 ORDER BY
+         (m.id=$2) DESC,(m.review_at<=clock_timestamp()) DESC NULLS LAST,
+         (m.status IN ${liveStatuses}) DESC,m.changed_at DESC,m.id LIMIT ${matterLimit}`,
+      [owner, receipt?.matter_id ?? null],
+    ),
   );
   const target = receipt && matters[0]?.id === receipt.matter_id ? matters[0] : undefined;
   if (receipt && !target) throw stateConflict('本人回复对应的事项已变更。');
@@ -256,7 +262,7 @@ async function assess(
           }
         : null,
     };
-    await withTransaction(pool, async (client) => {
+    await withOwnerTransaction(pool, owner, async (client) => {
       await auth.local(client, owner, settings.consent_id, snapshot, expected, () =>
         assessmentPauseCheck(client, settings),
       );
@@ -266,13 +272,15 @@ async function assess(
     });
     return;
   }
-  const { rows: acceptedReplies } = await pool.query<PendingReply>(
-    `SELECT f.id,f.matter_id,left(f.text,300) AS text FROM proactive_feedback f
-     JOIN proactive_matters m ON (m.owner_id,m.id)=(f.owner_id,f.matter_id)
-     WHERE f.owner_id=$1 AND f.command='reply' AND f.processed_at IS NOT NULL AND f.consent_id=$2
-       AND m.status IN ${liveStatuses} AND m.consent_id=$2 AND m.id=ANY($3::uuid[])
-     ORDER BY f.created_at DESC,f.id DESC LIMIT 6`,
-    [owner, settings.consent_id, reply ? [reply.target.id] : matters.map(({ id }) => id)],
+  const { rows: acceptedReplies } = await withOwnerRead(pool, owner, (client) =>
+    client.query<PendingReply>(
+      `SELECT f.id,f.matter_id,left(f.text,300) AS text FROM proactive_feedback f
+       JOIN proactive_matters m ON (m.owner_id,m.id)=(f.owner_id,f.matter_id)
+       WHERE f.owner_id=$1 AND f.command='reply' AND f.processed_at IS NOT NULL AND f.consent_id=$2
+         AND m.status IN ${liveStatuses} AND m.consent_id=$2 AND m.id=ANY($3::uuid[])
+       ORDER BY f.created_at DESC,f.id DESC LIMIT 6`,
+      [owner, settings.consent_id, reply ? [reply.target.id] : matters.map(({ id }) => id)],
+    ),
   );
   await guard();
   const [documents, calendar] = await Promise.all([
@@ -316,7 +324,7 @@ async function assess(
     !trigger.includes('approaching') &&
     calendarAt?.getTime() !== settings.calendar_at?.getTime()
   ) {
-    const armed = await withTransaction(pool, async (client) => {
+    const armed = await withOwnerTransaction(pool, owner, async (client) => {
       await assessmentPauseCheck(client, settings, true);
       return client.query(
         `UPDATE proactive_service_settings SET calendar_at=$3
@@ -476,7 +484,7 @@ async function assess(
     ...(memoryOverview?.revisionTimes ?? []),
     ...(memory?.revisionTimes ?? []),
   ];
-  await withTransaction(pool, async (client) => {
+  await withOwnerTransaction(pool, owner, async (client) => {
     await authorize(client);
     let published: Awaited<ReturnType<typeof publishDecisions>> | undefined;
     if (reply && patch) await publishReplyPatch(client, settings, reply, patch);

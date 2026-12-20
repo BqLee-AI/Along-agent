@@ -2,7 +2,8 @@ import { decodeChatMessage } from '@along/contracts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction, withSystemClient, withTransaction } from '../../db/transaction.js';
+import { runWithDbOwner } from '../../db/rls-context.js';
 import { ApplicationError } from '../../platform/errors.js';
 import { activeOwnerIds, isActiveOwner, readOwnerDisplayName } from '../identity/public.js';
 import {
@@ -113,19 +114,21 @@ async function discoverOffice(pool: Pool, office: OfficeLearning, limit: number)
   for (let count = 0; count < limit;) {
     const {
       rows: [candidate],
-    } = await pool.query<{ owner_id: string }>(
-      `SELECT owner_id FROM account_memory_settings
+    } = await withSystemClient(pool, (client) =>
+      client.query<{ owner_id: string }>(
+        `SELECT owner_id FROM account_memory_settings
        WHERE office_epoch IS NOT NULL AND office_due_at<=now()
          AND owner_id IN (${activeOwnerIds}) AND NOT (owner_id=ANY($1::uuid[]))
        ORDER BY office_due_at,owner_id LIMIT 1`,
-      [visited],
+        [visited],
+      ),
     );
     if (!candidate) break;
     const ownerId = candidate.owner_id;
     visited.push(ownerId);
     // Reserve each active poll briefly. A skipped or unavailable verification
     // leaves the old stamp in place, rather than publishing an empty scan.
-    const item = await withTransaction(pool, async (client) => {
+    const item = await withOwnerTransaction(pool, ownerId, async (client) => {
       if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) return;
       await lockOwner(client, ownerId);
       if (await backgroundPauseGate.isBackgroundPaused(client, ownerId)) return;
@@ -144,7 +147,7 @@ async function discoverOffice(pool: Pool, office: OfficeLearning, limit: number)
     if (!item) continue;
     count++;
     const beforeRequest = () =>
-      withTransaction(pool, async (client) => {
+      withOwnerTransaction(pool, ownerId, async (client) => {
         await lockLearningOwner(client, ownerId);
         await checkLearningWindow(client, ownerId, item.started_at);
         if ((await readSettings(client, ownerId))?.office_epoch !== item.office_epoch)
@@ -162,7 +165,7 @@ async function discoverOffice(pool: Pool, office: OfficeLearning, limit: number)
       // Pause, withdrawal and temporary verification failure publish no scan stamp.
       continue;
     }
-    await withTransaction(pool, async (client) => {
+    await withOwnerTransaction(pool, ownerId, async (client) => {
       if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) return;
       await lockOwner(client, ownerId);
       if (await isBackgroundOpportunitySkipped(client, ownerId, item.started_at)) return;
@@ -189,16 +192,18 @@ async function claim(pool: Pool, excluded: string[]) {
   for (;;) {
     const {
       rows: [candidate],
-    } = await pool.query<{ owner_id: string }>(
-      `SELECT owner_id FROM account_memory_learning_jobs
+    } = await withSystemClient(pool, (client) =>
+      client.query<{ owner_id: string }>(
+        `SELECT owner_id FROM account_memory_learning_jobs
        WHERE state='pending' AND available_at<=now()
          AND owner_id IN (${activeOwnerIds}) AND NOT (owner_id=ANY($1::uuid[]))
        ORDER BY available_at,id LIMIT 1`,
-      [excluded],
+        [excluded],
+      ),
     );
     if (!candidate) return;
     const ownerId = candidate.owner_id;
-    const job = await withTransaction(pool, async (client) => {
+    const job = await withOwnerTransaction(pool, ownerId, async (client) => {
       if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) return;
       await lockOwner(client, ownerId);
       if (await backgroundPauseGate.isBackgroundPaused(client, ownerId)) return;
@@ -560,14 +565,14 @@ export async function runAccountMemoryLearning(
     const job = await claim(pool, excluded);
     if (!job) break;
     try {
-      await process(pool, job, office, factory);
+      await runWithDbOwner(job.owner_id, () => process(pool, job, office, factory));
     } catch (error) {
       // Paused opportunities are skipped, including partial model responses.
       // The model feature retains any known usage receipt independently.
       if (error instanceof SourceWithdrawn || error instanceof BackgroundPausedError)
-        await finishJob(pool, job);
+        await withOwnerTransaction(pool, job.owner_id, (client) => finishJob(client, job));
       else
-        await withTransaction(pool, async (client) => {
+        await withOwnerTransaction(pool, job.owner_id, async (client) => {
           const ownerId = job.owner_id;
           if (!(await isActiveOwner(client, ownerId, { lock: 'share' })))
             return finishJob(client, job);

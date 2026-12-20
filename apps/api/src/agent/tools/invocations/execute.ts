@@ -1,7 +1,7 @@
 import { httpStatusForError } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
-import { withTransaction } from '../../../db/transaction.js';
+import { withOwnerTransaction } from '../../../db/transaction.js';
 import { lockToolRunBinding as lockConversationToolBinding } from '../../../features/conversations/public.js';
 import { isActiveOwner } from '../../../features/identity/public.js';
 import { ApplicationError, stateConflict } from '../../../platform/errors.js';
@@ -250,7 +250,7 @@ export async function executeNonTransactionalInvocation(
     )
       throw stateConflict('workspace effect payload does not bind invocation/content');
   }
-  const accounted = await withTransaction(pool, async (client) => {
+  const accounted = await withOwnerTransaction(pool, ctx.ownerId, async (client) => {
     const { row, canExecute } = await loadInvocation(client, ctx, input, true);
     const disclose =
       !ctx.ownership &&

@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import { notifyWakeTopic } from '../../db/signal-hub.js';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction, withSystemClient } from '../../db/transaction.js';
 import { activeOwnerIds } from '../identity/public.js';
 
 export type OpeningAddress = { ownerId: string; conversationId: string };
@@ -12,8 +12,9 @@ export async function claimBotOpenings(
   limit: number,
   address?: OpeningAddress,
 ) {
-  const { rows } = await pool.query<OpeningClaim>(
-    `WITH next_job AS (
+  const claim = (client: PoolClient) =>
+    client.query<OpeningClaim>(
+      `WITH next_job AS (
        SELECT o.conversation_id FROM bot_openings o
        WHERE o.owner_id IN (${activeOwnerIds})
          AND o.message_id IS NULL AND o.available_at <= clock_timestamp()
@@ -23,13 +24,16 @@ export async function claimBotOpenings(
        FROM next_job WHERE next_job.conversation_id=o.conversation_id
        RETURNING o.conversation_id AS "conversationId",o.owner_id AS "ownerId",
                  o.bot_id AS "botId",o.claim_id AS "claimId"`,
-    [claimId, address?.conversationId ?? null, address?.ownerId ?? null, limit],
-  );
+      [claimId, address?.conversationId ?? null, address?.ownerId ?? null, limit],
+    );
+  const { rows } = await (address
+    ? withOwnerTransaction(pool, address.ownerId, claim)
+    : withSystemClient(pool, claim));
   return rows;
 }
 
 export async function releaseBotOpening(pool: Pool, claim: OpeningClaim, retryDelay: number) {
-  await withTransaction(pool, async (client) => {
+  await withOwnerTransaction(pool, claim.ownerId, async (client) => {
     const updated = await client.query(
       `UPDATE bot_openings SET claim_id=NULL,
          available_at=clock_timestamp()+($3::integer * interval '1 second')
@@ -49,11 +53,13 @@ export async function releaseBotOpening(pool: Pool, claim: OpeningClaim, retryDe
  * (covering both active 30s claim leases and retry backoffs) using PG clock_timestamp().
  */
 export async function readNextBotOpeningDelayMs(pool: Pool): Promise<number | null> {
-  const { rows } = await pool.query<{ delay_ms: number | null }>(
-    `SELECT EXTRACT(EPOCH FROM (MIN(o.available_at) - clock_timestamp())) * 1000 AS delay_ms
+  const { rows } = await withSystemClient(pool, (client) =>
+    client.query<{ delay_ms: number | null }>(
+      `SELECT EXTRACT(EPOCH FROM (MIN(o.available_at) - clock_timestamp())) * 1000 AS delay_ms
        FROM bot_openings o
       WHERE o.owner_id IN (${activeOwnerIds})
         AND o.message_id IS NULL`,
+    ),
   );
   const raw = rows[0]?.delay_ms;
   if (raw === null || raw === undefined) return null;

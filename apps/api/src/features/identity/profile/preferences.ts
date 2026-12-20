@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../../db/transaction.js';
+import { withOwnerTransaction } from '../../../db/transaction.js';
 import { forbidden, ApplicationError } from '../../../platform/errors.js';
 import type { TimeContext } from '../../time/public.js';
 
@@ -61,7 +61,7 @@ export async function updateAccountProfile(
   input: { display_name?: string; timezone_id?: string | null; avatar?: string | null },
   timeContext: TimeContext,
 ): Promise<{ display_name: string; timezone_id: string | null; avatar?: string | null }> {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, ownerId, async (client) => {
     if (input.timezone_id !== undefined)
       await setUserTimezoneWithinTransaction(client, ownerId, input.timezone_id, timeContext);
 

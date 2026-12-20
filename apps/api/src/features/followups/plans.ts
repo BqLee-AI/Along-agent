@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import { withSystemClient } from '../../db/transaction.js';
 import {
   TrustedExecutionContextSchema,
   workspaceGrantSchema,
@@ -293,8 +294,9 @@ export async function enqueueDueFollowups(pool: Pool): Promise<number> {
   // Selection, out-of-window transition, inbox publication, and cross-process
   // `pg_notify` share one atomic PostgreSQL statement so a concurrent worker
   // cannot miss newly queued inbox rows (even under 1s validity windows).
-  const { rows } = await pool.query<{ advanced_count: number; enqueued_count: number }>(
-    `WITH due AS (
+  const { rows } = await withSystemClient(pool, (client) =>
+    client.query<{ advanced_count: number; enqueued_count: number }>(
+      `WITH due AS (
        SELECT f.id FROM agent_followups f
        JOIN conversations c ON c.id=f.conversation_id AND c.owner_id=f.owner_id
        LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
@@ -315,7 +317,8 @@ export async function enqueueDueFollowups(pool: Pool): Promise<number> {
      SELECT (SELECT count(*)::int FROM advanced) AS advanced_count,
             (SELECT count(*)::int FROM inserted) AS enqueued_count,
             (SELECT count(*)::int FROM notified) AS notified_count`,
-    [SIGNAL_CHANNEL, JSON.stringify({ k: 'wake', topic: 'followups' })],
+      [SIGNAL_CHANNEL, JSON.stringify({ k: 'wake', topic: 'followups' })],
+    ),
   );
   if ((rows[0]?.enqueued_count ?? 0) > 0) {
     emitLocalWakeTopic('followups');
@@ -328,8 +331,9 @@ export async function enqueueDueFollowups(pool: Pool): Promise<number> {
  * inbox expires_at using PostgreSQL clock_timestamp() to avoid host clock skew.
  */
 export async function readNextFollowupDelayMs(pool: Pool): Promise<number | null> {
-  const { rows } = await pool.query<{ delay_ms: number | null }>(
-    `SELECT EXTRACT(EPOCH FROM (MIN(next_ts) - clock_timestamp())) * 1000 AS delay_ms
+  const { rows } = await withSystemClient(pool, (client) =>
+    client.query<{ delay_ms: number | null }>(
+      `SELECT EXTRACT(EPOCH FROM (MIN(next_ts) - clock_timestamp())) * 1000 AS delay_ms
        FROM (
          SELECT f.due_at AS next_ts
            FROM agent_followups f
@@ -348,6 +352,7 @@ export async function readNextFollowupDelayMs(pool: Pool): Promise<number | null
             AND h.bot_id IS NULL AND f.status IS DISTINCT FROM 'cancelled'
             AND f.expires_at > clock_timestamp()
        ) upcoming`,
+    ),
   );
   const raw = rows[0]?.delay_ms;
   if (raw === null || raw === undefined) return null;
@@ -356,8 +361,9 @@ export async function readNextFollowupDelayMs(pool: Pool): Promise<number | null
 }
 
 export async function listDueFollowupEvents(pool: Pool, limit: number): Promise<string[]> {
-  const { rows } = await pool.query<{ id: string }>(
-    `SELECT e.id FROM agent_event_inbox e
+  const { rows } = await withSystemClient(pool, (client) =>
+    client.query<{ id: string }>(
+      `SELECT e.id FROM agent_event_inbox e
        JOIN conversations c ON c.id=e.conversation_id AND c.owner_id=e.owner_id
        LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
        LEFT JOIN agent_followups f ON f.id=CASE WHEN e.source_key ~
@@ -371,7 +377,8 @@ export async function listDueFollowupEvents(pool: Pool, limit: number): Promise<
             AND r.status IN ('running','suspended_approval','paused')
         ))
       ORDER BY e.created_at,e.id LIMIT $1`,
-    [limit],
+      [limit],
+    ),
   );
   return rows.map((row) => row.id);
 }

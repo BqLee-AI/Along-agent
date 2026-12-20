@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction, withSessionClient } from '../../../db/transaction.js';
 import { activeOwnerIds, lockViewerAccess } from '../../identity/public.js';
 import { decryptCredential, encryptCredential } from '../../model-providers/public.js';
 import { forbidden } from '../../../platform/errors.js';
@@ -160,11 +160,13 @@ async function invalidateCurrent(
   binding: { revision: string; ciphertext: string },
   status: 'reconnect' | 'permission_denied',
 ) {
-  await db.query(
-    `UPDATE office_learning_grants SET status=$5,revision=gen_random_uuid(),
-     access_ciphertext=NULL,refresh_ciphertext=NULL,access_expires_at=NULL,refresh_expires_at=NULL
-     WHERE owner_id=$1 AND purpose=$2 AND revision=$3 AND access_ciphertext=$4`,
-    [owner, purpose, binding.revision, binding.ciphertext, status],
+  await withOwnerTransaction(db, owner, (client) =>
+    client.query(
+      `UPDATE office_learning_grants SET status=$5,revision=gen_random_uuid(),
+       access_ciphertext=NULL,refresh_ciphertext=NULL,access_expires_at=NULL,refresh_expires_at=NULL
+       WHERE owner_id=$1 AND purpose=$2 AND revision=$3 AND access_ciphertext=$4`,
+      [owner, purpose, binding.revision, binding.ciphertext, status],
+    ),
   );
 }
 
@@ -178,10 +180,12 @@ export function grantStore(pool: Pool, config: FeishuConfig, feishu: FeishuClien
   ) {
     const {
       rows: [row],
-    } = await db.query<Grant>(
-      `SELECT ${grantProjection} FROM office_learning_grants
-       WHERE owner_id=$1 AND purpose=$2 AND owner_id IN (${activeOwnerIds})`,
-      [owner, purpose],
+    } = await withOwnerRead(db, owner, (client) =>
+      client.query<Grant>(
+        `SELECT ${grantProjection} FROM office_learning_grants
+         WHERE owner_id=$1 AND purpose=$2 AND owner_id IN (${activeOwnerIds})`,
+        [owner, purpose],
+      ),
     );
     if (revision && (row?.revision !== revision || row.app_id !== config.appId))
       throw new LocalAccessChanged();
@@ -224,10 +228,8 @@ export function grantStore(pool: Pool, config: FeishuConfig, feishu: FeishuClien
 
     // A session advisory lock serializes single-use refresh credentials. It holds
     // no row locks or open transaction across HTTP; disconnect can commit first.
-    const client = await pool.connect();
-    const key = ['office-learning/refresh', `${owner}/${purpose}`];
-    let dropConnection = true;
-    try {
+    return withSessionClient(pool, async (client, markClean) => {
+      const key = ['office-learning/refresh', `${owner}/${purpose}`];
       await client.query('SELECT pg_advisory_lock(hashtext($1),hashtext($2))', key);
       try {
         const { row, binding, refresh } = await usable(
@@ -259,7 +261,9 @@ export function grantStore(pool: Pool, config: FeishuConfig, feishu: FeishuClien
             );
           throw error;
         }
-        const saved = await saveGrant(client, config, owner, purpose, row, next);
+        const saved = await withOwnerTransaction(client, owner, (tx) =>
+          saveGrant(tx, config, owner, purpose, row, next),
+        );
         if (!saved) throw new LocalAccessChanged();
         return saved;
       } finally {
@@ -267,11 +271,9 @@ export function grantStore(pool: Pool, config: FeishuConfig, feishu: FeishuClien
           'SELECT pg_advisory_unlock(hashtext($1),hashtext($2)) AS unlocked',
           key,
         );
-        dropConnection = rows[0]?.unlocked !== true;
+        if (rows[0]?.unlocked === true) markClean();
       }
-    } finally {
-      client.release(dropConnection);
-    }
+    });
   }
 
   async function use<T>(
@@ -326,7 +328,7 @@ export function grantStore(pool: Pool, config: FeishuConfig, feishu: FeishuClien
   return {
     use,
     async disconnect(viewer: Viewer, purpose: Purpose) {
-      const removed = await withTransaction(pool, async (client) => {
+      const removed = await withOwnerTransaction(pool, viewer.ownerId, async (client) => {
         if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId))) throw forbidden();
         const row = await readGrant(client, viewer.ownerId, purpose);
         if (!row) return null;
@@ -387,7 +389,7 @@ export function grantStore(pool: Pool, config: FeishuConfig, feishu: FeishuClien
 
 export async function deleteUnconfiguredGrant(pool: Pool, viewer: Viewer, purpose: Purpose) {
   // Local revocation must still work when the operator removes configuration.
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, viewer.ownerId, async (client) => {
     if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId))) throw forbidden();
     const removed = await client.query(
       'DELETE FROM office_learning_grants WHERE owner_id=$1 AND purpose=$2',

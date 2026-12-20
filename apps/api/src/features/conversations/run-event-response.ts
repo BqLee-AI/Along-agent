@@ -1,6 +1,6 @@
 import type { ThreadEvent } from '@along/stream-protocol';
 import { getSignalHub, type SignalHub } from '../../db/signal-hub.js';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import { unauthorized } from '../../platform/errors.js';
 import { lockViewerAccess, type Actor } from '../identity/public.js';
 import type { ConversationDeps, StartResult } from '../../agent/execution/contracts.js';
@@ -198,7 +198,9 @@ export async function produceRunEvents(
   const pool = deps.pool;
   const hub = options?.signalHub ?? getSignalHub(pool);
   const disconnectedFallbackMs = options?.disconnectedFallbackMs ?? DISCONNECTED_FALLBACK_POLL_MS;
-  const conversation = await getConversation(pool, conversationId);
+  const conversation = await withOwnerRead(pool, actor.ownerId, (client) =>
+    getConversation(client, conversationId),
+  );
   const readOnly = conversation?.owner_id === actor.ownerId && conversation.read_only;
 
   // Register wakeup & revocation handles BEFORE the first DB read so commits racing
@@ -238,7 +240,7 @@ export async function produceRunEvents(
   };
 
   async function assertViewerStillAuthorized(): Promise<void> {
-    await withTransaction(pool, async (client) => {
+    await withOwnerTransaction(pool, actor.ownerId, async (client) => {
       if (
         !(await lockViewerAccess(
           client,
@@ -314,14 +316,16 @@ export async function produceRunEvents(
   try {
     let finalDrain = false;
     while (!sink.signal.aborted) {
-      const events = await listConversationEvents(pool, {
-        ownerId: actor.ownerId,
-        conversationId,
-        runId,
-        limit: 200,
-        afterSeq,
-        includePendingDisclosures: !readOnly && actor.sessionId !== null,
-      });
+      const events = await withOwnerRead(pool, actor.ownerId, (client) =>
+        listConversationEvents(client, {
+          ownerId: actor.ownerId,
+          conversationId,
+          runId,
+          limit: 200,
+          afterSeq,
+          includePendingDisclosures: !readOnly && actor.sessionId !== null,
+        }),
+      );
 
       const batches = sink.writeBatch ? sliceDeliveryBatches(events) : events.map((e) => [e]);
       for (const batch of batches) {

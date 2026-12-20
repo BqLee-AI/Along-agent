@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../../db/transaction.js';
+import { withOwnerTransaction } from '../../../db/transaction.js';
 import {
   forbidden,
   notFound,
@@ -142,7 +142,7 @@ export async function requestCancel(
   const pool = deps.pool;
   if (!pool) throw notReady('database unavailable');
   const key = cancelKey(ownerId, taskId, parsed.data.idempotency_key);
-  return withTransaction(pool, async (client: PoolClient) => {
+  return withOwnerTransaction(pool, ownerId, async (client: PoolClient) => {
     // Idempotency: same key replays the original cancel outcome.
     const replay = await findCancelRowByKey(client, key);
     if (replay) {

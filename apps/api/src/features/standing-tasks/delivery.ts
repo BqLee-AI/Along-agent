@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction, withSystemClient } from '../../db/transaction.js';
 import { notFound, notReady } from '../../platform/errors.js';
 import { insertMessage, insertProactiveConversation } from '../conversations/public.js';
 import type { sendWechat } from '../news-briefings/public.js';
@@ -126,13 +126,13 @@ async function deliver(deps: DeliveryDeps, item: Candidate) {
   const keys = [owner, item.id];
   let blocked: string | null = null;
   try {
-    await withTransaction(pool, (client) => disclosurePermit(deps, client, item));
+    await withOwnerTransaction(pool, owner, (client) => disclosurePermit(deps, client, item));
     await authority.verifyLive(
       owner,
       item.authority,
       item.proof,
       async () => {
-        await withTransaction(pool, (client) => disclosurePermit(deps, client, item));
+        await withOwnerTransaction(pool, owner, (client) => disclosurePermit(deps, client, item));
       },
       'disclosure',
     );
@@ -143,16 +143,18 @@ async function deliver(deps: DeliveryDeps, item: Candidate) {
     else {
       reportFailure('delivery_verify', error);
       // Retrying eligibility must leave the original pause opportunity intact.
-      const now = await clock(pool);
-      await pool.query(
-        `UPDATE standing_task_deliveries SET retry_at=$3
-         WHERE owner_id=$1 AND run_id=$2 AND status='pending' AND coalesce(retry_at,due_at)<=$4`,
-        [...keys, new Date(now.getTime() + 90_000), now],
+      const now = await withOwnerRead(pool, owner, clock);
+      await withOwnerTransaction(pool, owner, (client) =>
+        client.query(
+          `UPDATE standing_task_deliveries SET retry_at=$3
+           WHERE owner_id=$1 AND run_id=$2 AND status='pending' AND coalesce(retry_at,due_at)<=$4`,
+          [...keys, new Date(now.getTime() + 90_000), now],
+        ),
       );
       return;
     }
   }
-  const permit = await withTransaction(pool, async (client) => {
+  const permit = await withOwnerTransaction(pool, owner, async (client) => {
     let task: Task | undefined;
     let binding: { credential_ciphertext: string; platform_user_id: string } | null = null;
     if (blocked) await workerOwner(client, owner);
@@ -216,28 +218,34 @@ async function deliver(deps: DeliveryDeps, item: Candidate) {
     reportFailure('wechat_receipt', error);
     status = 'unknown';
   }
-  await pool.query(
-    `UPDATE standing_task_deliveries SET status=$3,recorded_at=$4
-     WHERE owner_id=$1 AND run_id=$2 AND status='sending'`,
-    [...keys, status, await clock(pool)],
+  await withOwnerTransaction(pool, owner, async (client) =>
+    client.query(
+      `UPDATE standing_task_deliveries SET status=$3,recorded_at=$4
+       WHERE owner_id=$1 AND run_id=$2 AND status='sending'`,
+      [...keys, status, await clock(client)],
+    ),
   );
 }
 
 export async function runStandingDeliveryTick(deps: DeliveryDeps) {
   const { pool, clock } = deps;
   const now = await clock(pool);
-  await pool.query(
-    `UPDATE standing_task_deliveries SET status='unknown',recorded_at=$2
-     WHERE status='sending' AND permitted_at<$1`,
-    [new Date(now.getTime() - 300_000), now],
+  await withSystemClient(pool, (client) =>
+    client.query(
+      `UPDATE standing_task_deliveries SET status='unknown',recorded_at=$2
+       WHERE status='sending' AND permitted_at<$1`,
+      [new Date(now.getTime() - 300_000), now],
+    ),
   );
-  const { rows } = await pool.query<Candidate>(
-    `SELECT r.*,d.authority,d.proof,q.channel,q.due_at FROM standing_task_deliveries q
-     JOIN standing_task_drafts d USING(owner_id,run_id)
-     JOIN standing_task_runs r ON (r.owner_id,r.id)=(d.owner_id,d.run_id)
-     WHERE q.status='pending' AND coalesce(q.retry_at,q.due_at)<=$1
-     ORDER BY coalesce(q.retry_at,q.due_at),q.run_id LIMIT 16`,
-    [now],
+  const { rows } = await withSystemClient(pool, (client) =>
+    client.query<Candidate>(
+      `SELECT r.*,d.authority,d.proof,q.channel,q.due_at FROM standing_task_deliveries q
+       JOIN standing_task_drafts d USING(owner_id,run_id)
+       JOIN standing_task_runs r ON (r.owner_id,r.id)=(d.owner_id,d.run_id)
+       WHERE q.status='pending' AND coalesce(q.retry_at,q.due_at)<=$1
+       ORDER BY coalesce(q.retry_at,q.due_at),q.run_id LIMIT 16`,
+      [now],
+    ),
   );
   const settled = await Promise.allSettled(rows.map((item) => deliver(deps, item)));
   const failures = settled.flatMap((result) =>
@@ -250,7 +258,7 @@ type DraftKey = { authority: AuthoritySnapshot; proof: AuthorityProof };
 export async function canReadDraft(deps: DraftDeps, actor: Actor, draft: DraftKey) {
   const { pool, authority } = deps;
   const verify = async () =>
-    withTransaction(pool, async (client) => {
+    withOwnerTransaction(pool, actor.ownerId, async (client) => {
       await viewer(client, actor, true);
       await authority.verifyLocal(client, actor.ownerId, draft.authority, draft.proof);
     });
@@ -273,12 +281,12 @@ export async function downloadDraft(deps: DraftDeps, actor: Actor, taskId: strin
   const key = [actor.ownerId, taskId, runId];
   const sql = `FROM standing_task_drafts d JOIN standing_task_runs r ON (r.owner_id,r.id)=(d.owner_id,d.run_id)
     WHERE r.owner_id=$1 AND r.standing_task_id=$2 AND r.id=$3`;
-  const draft = await withTransaction(pool, async (client) => {
+  const draft = await withOwnerTransaction(pool, actor.ownerId, async (client) => {
     await viewer(client, actor);
     return (await client.query<DraftKey>(`SELECT d.authority,d.proof ${sql}`, key)).rows[0];
   });
   if (!draft || !(await canReadDraft(deps, actor, draft))) throw notFound('私人草稿不可访问。');
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, actor.ownerId, async (client) => {
     await viewer(client, actor, true);
     await authority.verifyLocal(client, actor.ownerId, draft.authority, draft.proof);
     const {

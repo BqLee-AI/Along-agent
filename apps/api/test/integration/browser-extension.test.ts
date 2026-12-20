@@ -94,7 +94,7 @@ const EVIL_ORIGIN = 'https://evil.example';
       pool: db.pool,
       tzdbVersion: 'fixture-v1',
       accountService: createAccountService(db.pool, {
-        historicalOwners: async () => [],
+        hasOrphanHistory: async () => false,
       }),
       invitedAccountService: createInvitedAccountService(db.pool),
       memoryService,

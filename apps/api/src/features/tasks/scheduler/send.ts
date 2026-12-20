@@ -2,7 +2,7 @@
 // reconciles independent receipts; it never recreates that permission.
 import { ACK_CHECK_DELAYS_MS, isPastFireWindow } from './policy.js';
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../../db/transaction.js';
+import { withSystemClient, withSystemTransaction } from '../../../db/transaction.js';
 import { deliverInApp, type InAppProvider } from '../../notifications/public.js';
 import { isActiveOwner } from '../../identity/public.js';
 import {
@@ -53,41 +53,44 @@ export async function runSendPhase(
   };
   const rows = await collectDueSend(pool);
   for (const candidate of rows) {
-    const permission = await withTransaction<PermitResult>(pool, async (client: PoolClient) => {
-      // Never acquire an outbox lock before its task, and never upgrade this
-      // task lock: independent intake must pass the existing FK KEY SHARE.
-      const task = await lockTaskRow(client, candidate.task_id, 'no_key_update');
-      const row = await lockOutboxRow(client, candidate.id);
-      if (
-        !row ||
-        row.task_id !== candidate.task_id ||
-        row.status !== 'dispatched' ||
-        row.provider_receipt_id !== null
-      ) {
-        return null;
-      }
-      const binding = bindCurrentSend(task, row);
-      if (!binding || !task) {
-        await markOutboxSuperseded(client, row.id);
-        return 'superseded';
-      }
-      if (!(await isActiveOwner(client, binding.ownerId, { lock: 'share' }))) {
-        await markOutboxSuperseded(client, row.id, 'owner_ineligible');
-        return 'superseded';
-      }
-      const gateNow = nowMs ?? Date.now();
-      if (isPastFireWindow(task.fire_at_utc.getTime(), gateNow)) {
-        await markOutboxFailedDeadline(client, row.id, 'past fire window before send permission');
-        return 'failedDeadline';
-      }
-      if (gateNow < task.fire_at_utc.getTime()) return null;
-      const granted = await commitSendPermit(
-        client,
-        row.id,
-        new Date(gateNow + ACK_CHECK_DELAYS_MS[0]),
-      );
-      return granted ? binding : null;
-    });
+    const permission = await withSystemTransaction<PermitResult>(
+      pool,
+      async (client: PoolClient) => {
+        // Never acquire an outbox lock before its task, and never upgrade this
+        // task lock: independent intake must pass the existing FK KEY SHARE.
+        const task = await lockTaskRow(client, candidate.task_id, 'no_key_update');
+        const row = await lockOutboxRow(client, candidate.id);
+        if (
+          !row ||
+          row.task_id !== candidate.task_id ||
+          row.status !== 'dispatched' ||
+          row.provider_receipt_id !== null
+        ) {
+          return null;
+        }
+        const binding = bindCurrentSend(task, row);
+        if (!binding || !task) {
+          await markOutboxSuperseded(client, row.id);
+          return 'superseded';
+        }
+        if (!(await isActiveOwner(client, binding.ownerId, { lock: 'share' }))) {
+          await markOutboxSuperseded(client, row.id, 'owner_ineligible');
+          return 'superseded';
+        }
+        const gateNow = nowMs ?? Date.now();
+        if (isPastFireWindow(task.fire_at_utc.getTime(), gateNow)) {
+          await markOutboxFailedDeadline(client, row.id, 'past fire window before send permission');
+          return 'failedDeadline';
+        }
+        if (gateNow < task.fire_at_utc.getTime()) return null;
+        const granted = await commitSendPermit(
+          client,
+          row.id,
+          new Date(gateNow + ACK_CHECK_DELAYS_MS[0]),
+        );
+        return granted ? binding : null;
+      },
+    );
     if (!permission) continue;
     summary.scanned += 1;
     if (typeof permission === 'string') {
@@ -95,10 +98,10 @@ export async function runSendPhase(
       continue;
     }
 
-    // withTransaction has completed COMMIT. No persisted state authorizes
+    // withSystemTransaction has completed COMMIT. No persisted state authorizes
     // another stack to enter the provider, even if this stack dies here.
     publishDeliveryCheckpoint('permit_committed', permission.taskId);
-    const disposition = await withTransaction<SendDisposition | null>(
+    const disposition = await withSystemTransaction<SendDisposition | null>(
       pool,
       async (client: PoolClient) => {
         const task = await lockTaskRow(client, permission.taskId, 'no_key_update');
@@ -177,10 +180,5 @@ export async function runSendPhase(
 }
 
 async function collectDueSend(pool: Pool): Promise<OutboxRow[]> {
-  const client = await pool.connect();
-  try {
-    return await listDueSendRows(client, SEND_BATCH_LIMIT);
-  } finally {
-    client.release();
-  }
+  return withSystemClient(pool, (client) => listDueSendRows(client, SEND_BATCH_LIMIT));
 }

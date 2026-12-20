@@ -1,6 +1,6 @@
 import type { RunView } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction, withSystemClient } from '../../db/transaction.js';
 import { isActiveOwner } from '../identity/public.js';
 import {
   lockActiveWechatBinding,
@@ -34,19 +34,23 @@ export async function readRunWechatStatus(
   db: Pool | PoolClient,
   { ownerId, runId }: RunKey,
 ): Promise<DeliveryStatus | null> {
-  const { rows } = await db.query<{ status: DeliveryStatus }>(
-    'SELECT status FROM bot_run_wechat_deliveries WHERE owner_id=$1 AND run_id=$2',
-    [ownerId, runId],
-  );
+  const query = (client: PoolClient) =>
+    client.query<{ status: DeliveryStatus }>(
+      'SELECT status FROM bot_run_wechat_deliveries WHERE owner_id=$1 AND run_id=$2',
+      [ownerId, runId],
+    );
+  const { rows } = await ('release' in db ? query(db) : withOwnerRead(db, ownerId, query));
   return rows[0]?.status ?? null;
 }
 
 export async function listRunWechatStatuses(db: Pool, ownerId: string, runIds: string[]) {
   const statuses = new Map<string, DeliveryStatus>();
   if (!runIds.length) return statuses;
-  const { rows } = await db.query<{ run_id: string; status: DeliveryStatus }>(
-    'SELECT run_id,status FROM bot_run_wechat_deliveries WHERE owner_id=$1 AND run_id=ANY($2::uuid[])',
-    [ownerId, runIds],
+  const { rows } = await withOwnerRead(db, ownerId, (client) =>
+    client.query<{ run_id: string; status: DeliveryStatus }>(
+      'SELECT run_id,status FROM bot_run_wechat_deliveries WHERE owner_id=$1 AND run_id=ANY($2::uuid[])',
+      [ownerId, runIds],
+    ),
   );
   for (const row of rows) statuses.set(row.run_id, row.status);
   return statuses;
@@ -60,7 +64,7 @@ async function deliver(
   prepare: PrepareResult,
   send: typeof sendWechat,
 ) {
-  const permit = await withTransaction(pool, async (client) => {
+  const permit = await withOwnerTransaction(pool, ownerId, async (client) => {
     const {
       rows: [row],
     } = await client.query<{ binding_id: string; bot_name: string; conversation_id: string }>(
@@ -112,10 +116,12 @@ async function deliver(
   } catch {
     status = 'unknown';
   }
-  await pool.query(
-    `UPDATE bot_run_wechat_deliveries SET status=$3
-     WHERE run_id=$1 AND owner_id=$2 AND status='sending'`,
-    [runId, ownerId, status],
+  await withOwnerTransaction(pool, ownerId, (client) =>
+    client.query(
+      `UPDATE bot_run_wechat_deliveries SET status=$3
+       WHERE run_id=$1 AND owner_id=$2 AND status='sending'`,
+      [runId, ownerId, status],
+    ),
   );
 }
 
@@ -124,21 +130,25 @@ export async function runBotResultWechatTick(
   prepare: PrepareResult,
   send = sendWechat,
 ): Promise<void> {
-  await pool.query(
-    `UPDATE bot_run_wechat_deliveries d SET status='unknown'
-     FROM agent_runs r
-     JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
-     LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
-     WHERE r.id=d.run_id AND r.owner_id=d.owner_id AND h.bot_id IS NULL
-       AND d.status='sending' AND d.permitted_at < clock_timestamp()-interval '5 minutes'`,
+  await withSystemClient(pool, (client) =>
+    client.query(
+      `UPDATE bot_run_wechat_deliveries d SET status='unknown'
+       FROM agent_runs r
+       JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
+       LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
+       WHERE r.id=d.run_id AND r.owner_id=d.owner_id AND h.bot_id IS NULL
+         AND d.status='sending' AND d.permitted_at < clock_timestamp()-interval '5 minutes'`,
+    ),
   );
-  const { rows } = await pool.query<RunKey>(
-    `SELECT d.owner_id AS "ownerId",d.run_id AS "runId"
-     FROM bot_run_wechat_deliveries d JOIN agent_runs r ON (r.id,r.owner_id)=(d.run_id,d.owner_id)
-     JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
-     LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
-     WHERE d.status='pending' AND ${terminalRun} AND h.bot_id IS NULL
-     ORDER BY d.requested_at,d.run_id LIMIT 4`,
+  const { rows } = await withSystemClient(pool, (client) =>
+    client.query<RunKey>(
+      `SELECT d.owner_id AS "ownerId",d.run_id AS "runId"
+       FROM bot_run_wechat_deliveries d JOIN agent_runs r ON (r.id,r.owner_id)=(d.run_id,d.owner_id)
+       JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
+       LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
+       WHERE d.status='pending' AND ${terminalRun} AND h.bot_id IS NULL
+       ORDER BY d.requested_at,d.run_id LIMIT 4`,
+    ),
   );
   // Bound concurrent sends so one tick fits the host's request window.
   const results = await Promise.allSettled(rows.map((row) => deliver(pool, row, prepare, send)));

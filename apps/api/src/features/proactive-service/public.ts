@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import { createHash } from 'node:crypto';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import { ApplicationError, forbidden, notFound, stateConflict } from '../../platform/errors.js';
 import { readAccountMemoryBinding } from '../memory/public.js';
 import { lockOwner, requestAccountInference } from '../model-providers/public.js';
@@ -110,9 +110,11 @@ export async function isMatterConversation(
   ownerId: string,
   conversationId: string,
 ): Promise<boolean> {
-  const { rowCount } = await pool.query(
-    'SELECT 1 FROM proactive_matters WHERE owner_id=$1 AND conversation_id=$2',
-    [ownerId, conversationId],
+  const { rowCount } = await withOwnerRead(pool, ownerId, (client) =>
+    client.query('SELECT 1 FROM proactive_matters WHERE owner_id=$1 AND conversation_id=$2', [
+      ownerId,
+      conversationId,
+    ]),
   );
   return rowCount === 1;
 }
@@ -131,7 +133,7 @@ export function createProactiveService(
   const auth = authorization(pool, office, readBinding);
 
   async function readBase(actor: ServiceActor, conversationId: string) {
-    return withTransaction(pool, async (client) => {
+    return withOwnerTransaction(pool, actor.ownerId, async (client) => {
       await requireViewer(client, actor);
       const {
         rows: [matter],
@@ -179,9 +181,9 @@ export function createProactiveService(
       await authOverride.localSources(client, actor.ownerId, matter.result.snapshot);
       return settings;
     };
-    await withTransaction(pool, scope);
+    await withOwnerTransaction(pool, actor.ownerId, scope);
     await authOverride.live(actor.ownerId, matter.result.snapshot);
-    return withTransaction(pool, async (client) => {
+    return withOwnerTransaction(pool, actor.ownerId, async (client) => {
       const settings = await scope(client);
       const { rowCount } = await client.query(
         `SELECT 1 FROM proactive_matters WHERE owner_id=$1 AND id=$2 AND revision=$3 AND status<>'stopped' FOR SHARE`,
@@ -272,7 +274,7 @@ export function createProactiveService(
       // `todo` items and active upcoming-deadline matters.
       const availabilityExpr = live ? 'm.changed_at' : 'coalesce(m.brief_at,m.changed_at)';
       const dayStart = live
-        ? await withTransaction(pool, async (client) => {
+        ? await withOwnerTransaction(pool, actor.ownerId, async (client) => {
             await requireViewer(client, actor);
             return localDayStart(client, actor.ownerId, time);
           })
@@ -284,7 +286,7 @@ export function createProactiveService(
       // and keep the database's full timestamp precision in the scan cursor.
       while (briefs.length < limit) {
         const pageSize = limit - briefs.length;
-        const candidates = await withTransaction(pool, async (client) => {
+        const candidates = await withOwnerTransaction(pool, actor.ownerId, async (client) => {
           await requireViewer(client, actor);
           const params = live
             ? [actor.ownerId, cursor?.at ?? null, cursor?.id ?? null, pageSize, dayStart]
@@ -342,7 +344,7 @@ export function createProactiveService(
     async download(actor, matterId, revision) {
       // Only the current revision is downloadable: do not silently serve a stale
       // version under the authorization of a newer, unrelated draft.
-      const matter = await withTransaction(pool, async (client) => {
+      const matter = await withOwnerTransaction(pool, actor.ownerId, async (client) => {
         await requireViewer(client, actor);
         return (
           await client.query<Matter>(
@@ -366,7 +368,7 @@ export function createProactiveService(
       });
     },
     async feedback(actor, conversationId, input) {
-      await withTransaction(pool, async (client) => {
+      await withOwnerTransaction(pool, actor.ownerId, async (client) => {
         await requireViewer(client, actor);
         await lockOwner(client, actor.ownerId);
         const {

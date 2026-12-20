@@ -6,7 +6,7 @@ import {
 } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import {
   forbidden,
   notFound,
@@ -351,7 +351,7 @@ async function listFiles(client: PoolClient, run: BoundRun): Promise<File[]> {
 }
 
 export async function readBrowserArtifact(pool: Pool, actor: Actor, runId: string, fileId: string) {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, actor.ownerId, async (client) => {
     const run = await lockBrowserRun(client, actor, runId);
     const { rows } = await client.query<{ name: string; content: Buffer<ArrayBuffer> }>(
       `SELECT f.name, f.content ${acceptedFile} AND f.file_id=$4`,
@@ -395,7 +395,7 @@ const inspectRunner = (runId: string) =>
   callBrowserRunner(runId, { op: 'state' }, AbortSignal.timeout(3_000));
 
 export async function readBrowserView(pool: Pool, actor: Actor, runId: string) {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, actor.ownerId, async (client) => {
     const run = await lockBrowserRun(client, actor, runId);
     return projectBrowser(
       client,
@@ -445,11 +445,11 @@ export async function controlBrowser(
   const parsed = ControlSchema.safeParse(body);
   if (!parsed.success) throw validationError('Invalid browser control request');
   const control = parsed.data;
-  const dispatched = await withTransaction<
+  const dispatched = await withOwnerTransaction<
     | { view: BrowserView }
     | { response: Promise<BrowserRunnerResult> }
     | { privateRelease: Extract<BrowserRunnerCommand, { op: 'release' }> }
-  >(pool, async (client) => {
+  >(pool, actor.ownerId, async (client) => {
     const run = await lockBrowserRun(client, actor, runId, true);
     if (!run.live) throw stateConflict('Browser Run is no longer active');
     if (!(await mayControl(client, run)))
@@ -530,7 +530,7 @@ export async function controlBrowser(
   // Recheck live authority after that commit; a cancellation may have won.
   const dispatch =
     'privateRelease' in dispatched
-      ? await withTransaction(pool, async (client) => {
+      ? await withOwnerTransaction(pool, actor.ownerId, async (client) => {
           const run = await lockBrowserRun(client, actor, runId, true);
           if (!run.live || !(await mayControl(client, run)))
             throw stateConflict('Browser release no longer authorized');
@@ -539,7 +539,7 @@ export async function controlBrowser(
       : dispatched;
   const reply = await dispatch.response;
   if ('error' in reply) checkRunnerError(reply);
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, actor.ownerId, async (client) => {
     const run = await lockBrowserRun(client, actor, runId);
     return projectBrowser(client, run, (await mayControl(client, run)) ? reply : undefined);
   });

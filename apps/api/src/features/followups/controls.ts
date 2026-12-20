@@ -1,6 +1,6 @@
 import type { FollowupNotices } from '@along/contracts';
 import type { Pool } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import { forbidden, isUuid, notReady, validationError } from '../../platform/errors.js';
 import { lockViewerAccess, type Actor } from '../identity/public.js';
 import { cancelFollowup } from './plans.js';
@@ -11,7 +11,7 @@ export async function getRecentFollowupNotices(
   actor: Actor,
 ): Promise<FollowupNotices> {
   if (!pool) throw notReady();
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, actor.ownerId, async (client) => {
     if (!(await lockViewerAccess(client, actor.ownerId, actor.sessionId))) throw forbidden();
     // The plan's composite source-run FK binds its owner and conversation.
     // Closed conversations remain owner-readable; the linked run prevents orphan receipts.
@@ -38,7 +38,7 @@ export async function getConversationFollowups(
 ) {
   if (!deps.pool) throw notReady();
   if (after !== null && !isUuid(after)) throw validationError('invalid followup cursor');
-  return withTransaction(deps.pool, async (client) => {
+  return withOwnerTransaction(deps.pool, actor.ownerId, async (client) => {
     if (!(await lockViewerAccess(client, actor.ownerId, actor.sessionId))) throw forbidden();
     return readFollowupPage(client, actor.ownerId, conversationId, after ?? undefined);
   });
@@ -51,7 +51,7 @@ export async function revokeConversationFollowup(
   followupId: string,
 ) {
   if (!deps.pool) throw notReady();
-  return withTransaction(deps.pool, async (client) => {
+  return withOwnerTransaction(deps.pool, actor.ownerId, async (client) => {
     if (!(await lockViewerAccess(client, actor.ownerId, actor.sessionId))) throw forbidden();
     return followupView(await cancelFollowup(client, actor.ownerId, conversationId, followupId));
   });

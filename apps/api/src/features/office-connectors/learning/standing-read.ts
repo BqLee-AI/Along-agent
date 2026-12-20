@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
+import { withOwnerRead } from '../../../db/transaction.js';
 import { forbidden, isUuid, notReady } from '../../../platform/errors.js';
 import { documentAtPath } from './document-path.js';
 import { digest, FeishuError, type FeishuConfig } from './feishu.js';
@@ -97,12 +98,14 @@ export function standingReads(
 ): StandingOfficeAccess {
   async function rows(db: Pool | PoolClient, ownerId: string, choice?: StandingOfficeChoice) {
     if (!config || (choice && !isUuid(choice.id))) return [];
-    const result = await db.query<StandingOfficeSource & { url?: string }>(scopedRows, [
-      ownerId,
-      config.appId,
-      choice?.id ?? null,
-      choice?.kind ?? null,
-    ]);
+    const query = (client: PoolClient) =>
+      client.query<StandingOfficeSource & { url?: string }>(scopedRows, [
+        ownerId,
+        config.appId,
+        choice?.id ?? null,
+        choice?.kind ?? null,
+      ]);
+    const result = await ('release' in db ? query(db) : withOwnerRead(db, ownerId, query));
     return result.rows;
   }
 

@@ -8,6 +8,7 @@ services:
       POSTGRES_DB: along
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ../db/init-roles.sql:/docker-entrypoint-initdb.d/10-init-roles.sql:ro
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U along -d along']
       interval: 5s
@@ -25,6 +26,8 @@ services:
       PORT: '3000'
       TZDB_VERSION: ${TZDB_VERSION:-}
       DATABASE_URL: ${DATABASE_URL:-postgresql://along:along@postgres:5432/along}
+      APP_DATABASE_URL:
+      WORKER_DATABASE_URL:
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
       APP_ORIGIN: ${APP_ORIGIN:-http://localhost:3000}
       # API-only process environment; run Compose with COMPOSE_DISABLE_ENV_FILE=1.

@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction } from '../../../db/transaction.js';
 import { activeOwnerIds, lockViewerAccess } from '../../identity/public.js';
 import { forbidden } from '../../../platform/errors.js';
 import {
@@ -119,13 +119,15 @@ export function oauth(
     // Guard every discovery HTTP call & retry against local revocation or explicit scope edits
     // so disconnecting the bot or modifying roots stops remote reads immediately.
     const guardedRemote = remote.withGuard(async () => {
-      const check = await pool.query(
-        `SELECT 1 FROM office_learning_grants
-         WHERE owner_id=$1 AND purpose='documents' AND status='connected'
-           AND app_id=$2 AND revision=$3 AND source_stamp=$4
-           AND refresh_expires_at>clock_timestamp()
-           AND owner_id IN (${activeOwnerIds})`,
-        [owner, config.appId, committedRevision, committedSourceStamp],
+      const check = await withOwnerRead(pool, owner, (client) =>
+        client.query(
+          `SELECT 1 FROM office_learning_grants
+           WHERE owner_id=$1 AND purpose='documents' AND status='connected'
+             AND app_id=$2 AND revision=$3 AND source_stamp=$4
+             AND refresh_expires_at>clock_timestamp()
+             AND owner_id IN (${activeOwnerIds})`,
+          [owner, config.appId, committedRevision, committedSourceStamp],
+        ),
       );
       if (check.rowCount !== 1) throw new LocalAccessChanged();
     });
@@ -139,7 +141,7 @@ export function oauth(
       throw error;
     }
     if (!discovered.length) return;
-    await withTransaction(pool, async (client) => {
+    await withOwnerTransaction(pool, owner, async (client) => {
       const current = await readGrant(client, owner, 'documents');
       if (
         current?.status !== 'connected' ||
@@ -239,7 +241,7 @@ export function oauth(
     async begin(viewer: Viewer, purpose: Purpose) {
       const state = randomBytes(32).toString('base64url');
       const verifier = randomBytes(32).toString('base64url');
-      await withTransaction(pool, async (client) => {
+      await withOwnerTransaction(pool, viewer.ownerId, async (client) => {
         if (requireOwnerBotApp) {
           if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId)))
             throw forbidden();
@@ -280,7 +282,7 @@ export function oauth(
       rejected: boolean,
     ): Promise<OAuthResult> {
       const hash = digest(state);
-      const attempt = await withTransaction(pool, async (client) => {
+      const attempt = await withOwnerTransaction(pool, viewer.ownerId, async (client) => {
         if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId))) return null;
         const {
           rows: [row],
@@ -298,28 +300,32 @@ export function oauth(
         const { purpose } = attempt;
         const grant = await feishu.exchange(purpose, code, attempt.verifier);
         const admission = await loadAdmission(purpose, grant);
-        const outcome = await withTransaction(pool, async (client): Promise<AdmitOutcome> => {
-          if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId)))
-            return { status: 'expired' };
-          await lockIdentity(client, viewer.ownerId);
-          const row = await readGrant(client, viewer.ownerId, purpose);
-          const current = await client.query<{ grant_revision: string }>(
-            `DELETE FROM office_learning_oauth WHERE owner_id=$1 AND purpose=$2
+        const outcome = await withOwnerTransaction(
+          pool,
+          viewer.ownerId,
+          async (client): Promise<AdmitOutcome> => {
+            if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId)))
+              return { status: 'expired' };
+            await lockIdentity(client, viewer.ownerId);
+            const row = await readGrant(client, viewer.ownerId, purpose);
+            const current = await client.query<{ grant_revision: string }>(
+              `DELETE FROM office_learning_oauth WHERE owner_id=$1 AND purpose=$2
              AND session_id=$3 AND state_hash=$4 AND consumed AND expires_at>clock_timestamp()
              RETURNING grant_revision`,
-            [viewer.ownerId, purpose, viewer.sessionId, hash],
-          );
-          const persisted = current.rows[0];
-          if (
-            current.rowCount !== 1 ||
-            !persisted ||
-            !row ||
-            row.revision !== persisted.grant_revision ||
-            row.authorization_app_id !== config.appId
-          )
-            return { status: 'expired' };
-          return admit(client, viewer.ownerId, purpose, row, grant, admission);
-        });
+              [viewer.ownerId, purpose, viewer.sessionId, hash],
+            );
+            const persisted = current.rows[0];
+            if (
+              current.rowCount !== 1 ||
+              !persisted ||
+              !row ||
+              row.revision !== persisted.grant_revision ||
+              row.authorization_app_id !== config.appId
+            )
+              return { status: 'expired' };
+            return admit(client, viewer.ownerId, purpose, row, grant, admission);
+          },
+        );
         if (outcome.status === 'connected') {
           if (
             outcome.initialDocuments &&

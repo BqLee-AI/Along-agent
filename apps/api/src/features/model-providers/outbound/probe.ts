@@ -11,7 +11,7 @@ import { decryptCredential, credentialKey } from '../configuration/crypto.js';
 import { ownedProvider } from '../configuration/service.js';
 import { externalFailure } from './errors.js';
 import { outboundJson, OutboundError } from './outbound.js';
-import { withTransaction } from '../../../db/transaction.js';
+import { withOwnerTransaction } from '../../../db/transaction.js';
 import {
   ApplicationError,
   notReady,
@@ -45,7 +45,7 @@ async function resolveProbeConfig(
   id: string,
   input: ProviderConnectionTest,
 ): Promise<{ baseUrl: string; key: string | null }> {
-  const row = await withTransaction(pool, async (client) => {
+  const row = await withOwnerTransaction(pool, ownerId, async (client) => {
     await lockOwner(client, ownerId);
     const current = await ownedProvider(client, ownerId, id);
     const action = input.credential?.action ?? 'keep';

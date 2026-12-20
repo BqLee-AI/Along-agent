@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import type { ContextPolicy } from '@along/contracts';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import { ApplicationError, stateConflict } from '../../platform/errors.js';
 import { createMemoryService } from '../../features/memory/public.js';
 import {
@@ -61,13 +61,17 @@ export async function executeCompact(input: {
   const guard = (ids: readonly string[]) => (client: PoolClient) => input.guard(client, ids);
   const recordFailure = async (code: string) => {
     try {
-      await withTransaction(pool, (client) => failCompact(client, binding, code));
+      await withOwnerTransaction(pool, binding.ownerId, (client) =>
+        failCompact(client, binding, code),
+      );
       return code;
     } catch (error) {
       const row = (
-        await pool.query<{ status: string }>(
-          'SELECT status FROM compact_operations WHERE pause_id=$1 AND owner_id=$2',
-          [binding.pauseId, binding.ownerId],
+        await withOwnerRead(pool, binding.ownerId, (client) =>
+          client.query<{ status: string }>(
+            'SELECT status FROM compact_operations WHERE pause_id=$1 AND owner_id=$2',
+            [binding.pauseId, binding.ownerId],
+          ),
         )
       ).rows[0];
       if (row?.status === 'cancelled') return 'COMPACT_CANCELLED';
@@ -115,14 +119,16 @@ export async function executeCompact(input: {
   // A commit acknowledgement may be lost after the reservation committed.
   // Read the durable fact rather than trusting the callback's return alone.
   const operation = (
-    await pool.query<{ call_started: boolean }>(
-      'SELECT call_started FROM compact_operations WHERE pause_id=$1 AND owner_id=$2',
-      [binding.pauseId, binding.ownerId],
+    await withOwnerRead(pool, binding.ownerId, (client) =>
+      client.query<{ call_started: boolean }>(
+        'SELECT call_started FROM compact_operations WHERE pause_id=$1 AND owner_id=$2',
+        [binding.pauseId, binding.ownerId],
+      ),
     )
   ).rows[0];
   if (!operation) throw stateConflict('compact operation missing');
   if (operation.call_started) {
-    await withTransaction(pool, (client) =>
+    await withOwnerTransaction(pool, binding.ownerId, (client) =>
       recordCompactUsage(
         client,
         binding,
@@ -229,14 +235,16 @@ export async function executeCompact(input: {
   } catch (error) {
     let code =
       error instanceof ApplicationError ? error.errorCode : 'COMPACT_CANDIDATE_SAVE_FAILED';
-    const recorded = await withTransaction(pool, (client) =>
+    const recorded = await withOwnerTransaction(pool, binding.ownerId, (client) =>
       failCompactCandidates(client, binding, published.summaryId, code),
     );
     if (!recorded) {
       const row = (
-        await pool.query<{ candidate_status: string }>(
-          'SELECT candidate_status FROM compact_operations WHERE pause_id=$1 AND owner_id=$2',
-          [binding.pauseId, binding.ownerId],
+        await withOwnerRead(pool, binding.ownerId, (client) =>
+          client.query<{ candidate_status: string }>(
+            'SELECT candidate_status FROM compact_operations WHERE pause_id=$1 AND owner_id=$2',
+            [binding.pauseId, binding.ownerId],
+          ),
         )
       ).rows[0];
       if (row?.candidate_status !== 'cancelled')

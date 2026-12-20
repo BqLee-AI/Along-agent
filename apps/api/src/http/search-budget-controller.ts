@@ -3,7 +3,7 @@ import type { Pool } from 'pg';
 import { SearchBudgetSettingsSchema, SearchBudgetViewSchema } from '@along/contracts';
 import { readWebSearchUsage } from '../agent/tools/invocations/web-search-usage.js';
 import { webSearchBackend } from '../agent/tools/web-search-client.js';
-import { withTransaction } from '../db/transaction.js';
+import { withClient, withTransaction } from '../db/transaction.js';
 import {
   isInstallationAdmin,
   lockInstallationAdmin,
@@ -34,11 +34,11 @@ export function createSearchBudgetController(pool: Pool | null, access: HttpAcce
       async ({ request }) => {
         const { ownerId } = await access.requireActor(request);
         if (!pool) throw notReady();
-        const admin = await isInstallationAdmin(pool, ownerId);
-        const [budget, dailyUsage] = await Promise.all([
-          readSearchBudget(pool, ownerId, admin),
-          readWebSearchUsage(pool, ownerId),
-        ]);
+        const { budget, dailyUsage } = await withClient(pool, async (client) => {
+          const admin = await isInstallationAdmin(client, ownerId);
+          const budget = await readSearchBudget(client, ownerId, admin);
+          return { budget, dailyUsage: await readWebSearchUsage(client, ownerId) };
+        });
         return okEnvelope(
           { ...budget, backend: currentSearchBackend(), dailyUsage },
           access.requestId(request),

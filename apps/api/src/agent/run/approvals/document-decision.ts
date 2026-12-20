@@ -4,7 +4,7 @@ import {
   DocumentApprovalRejectBodySchema,
   type DocumentApprovalActionResult,
 } from '@along/contracts';
-import { withTransaction } from '../../../db/transaction.js';
+import { withOwnerTransaction } from '../../../db/transaction.js';
 import { notReady, validationError } from '../../../platform/errors.js';
 import {
   decideDocumentApprovalWithinTransaction,
@@ -23,7 +23,7 @@ export async function confirmDocumentApproval(
   const parsed = DocumentApprovalConfirmBodySchema.safeParse(body);
   if (!parsed.success) throw validationError('invalid document confirm body');
   if (!deps.pool) throw notReady();
-  return withTransaction(deps.pool, (client) =>
+  return withOwnerTransaction(deps.pool, ownerId, (client) =>
     decideDocumentApproval(client, ownerId, approvalId, 'confirm', parsed.data),
   );
 }
@@ -37,7 +37,7 @@ export async function rejectDocumentApproval(
   const parsed = DocumentApprovalRejectBodySchema.safeParse(body);
   if (!parsed.success) throw validationError('invalid document reject body');
   if (!deps.pool) throw notReady();
-  return withTransaction(deps.pool, (client) =>
+  return withOwnerTransaction(deps.pool, ownerId, (client) =>
     decideDocumentApproval(client, ownerId, approvalId, 'reject', parsed.data),
   );
 }

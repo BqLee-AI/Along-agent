@@ -95,7 +95,7 @@ function values(args: HistoryPageArgs): unknown[] {
 const boundaryColumns = `${utc('b.at')} AS upper_at,b.id AS upper_id`;
 
 export async function listConversationHistory(
-  db: Pool,
+  db: Pick<PoolClient, 'query'>,
   args: HistoryPageArgs,
 ): Promise<ConversationHistoryRow[]> {
   const result = await db.query<ConversationHistoryRow>(
@@ -123,7 +123,7 @@ export async function listConversationHistory(
 }
 
 export async function listMessageHistory(
-  db: Pool,
+  db: Pick<PoolClient, 'query'>,
   args: HistoryPageArgs,
 ): Promise<MessageHistoryRow[]> {
   const result = await db.query<MessageHistoryRow>(
@@ -316,7 +316,7 @@ export async function listRunResearchReceipts(
 }
 
 export async function requireHistoryRun(
-  db: Pool,
+  db: Pick<PoolClient, 'query'>,
   ownerId: string,
   conversationId: string,
   runId: string,

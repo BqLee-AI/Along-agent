@@ -1,5 +1,5 @@
 import type { Pool } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import { lockViewerAccess } from '../identity/public.js';
 
 export interface EmailBoundaryConnection {
@@ -24,7 +24,7 @@ export async function readEmailBoundary(
   pool: Pool,
   ownerId: string,
 ): Promise<EmailBoundarySummary> {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, ownerId, async (client) => {
     if (!(await lockViewerAccess(client, ownerId, null))) {
       return { connections: [] };
     }

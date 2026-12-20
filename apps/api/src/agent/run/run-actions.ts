@@ -2,6 +2,8 @@ import { workspaceGrantSchema, type RunView } from '@along/contracts';
 import { randomUUID } from 'node:crypto';
 import { ZodError } from 'zod';
 import type { PoolClient } from 'pg';
+import { withSessionClient } from '../../db/transaction.js';
+import { runWithoutDbOwner } from '../../db/rls-context.js';
 import { assertWritableHistory } from '../../db/legacy-history.js';
 import { notifyRunCancelled } from '../../db/signal-hub.js';
 import {
@@ -89,94 +91,104 @@ async function assertUnusedWaitingPoint(client: PoolClient, checkpoint: string):
 export async function inspectReleaseWaiting(
   deps: ConversationDeps,
 ): Promise<Array<{ runId: string; status: 'compatible' | 'blocked'; reason?: string }>> {
-  const client = await requirePool(deps).connect();
-  let temporaryAdmissions = false;
-  try {
-    const identity = await client.query<{ admissions: boolean; administrator: boolean }>(
-      `SELECT to_regclass('identity_account_admissions') IS NOT NULL AS admissions,
-              to_regclass('installation_admin') IS NOT NULL AS administrator`,
-    );
-    if (!identity.rows[0]!.admissions) {
-      // Migration 0024 admits precisely the existing administrator. This
-      // session-local view forecasts eligibility without changing stored facts.
-      await client.query(
-        identity.rows[0]!.administrator
-          ? 'CREATE TEMP VIEW identity_account_admissions AS SELECT user_id FROM installation_admin'
-          : 'CREATE TEMP VIEW identity_account_admissions AS SELECT NULL::uuid AS user_id WHERE false',
-      );
-      temporaryAdmissions = true;
-    }
-    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    const table = await client.query<{ present: boolean; modelBindingsExist: boolean }>(
-      `SELECT to_regclass('run_context_policies') IS NOT NULL AS present,
-              to_regclass('model_provider_run_bindings') IS NOT NULL AS "modelBindingsExist"`,
-    );
-    const runs = await listReleaseWaitingRuns(client);
-    const results: Array<{ runId: string; status: 'compatible' | 'blocked'; reason?: string }> = [];
-    for (const run of runs) {
+  return runWithoutDbOwner(() =>
+    withSessionClient(requirePool(deps), async (client, markClean) => {
+      let temporaryAdmissions = false;
       try {
-        if (run.frozen_context?.browserUse)
-          throw stateConflict('a browser waiting point cannot survive runner restart');
-        if (!run.waiting_checkpoint_id || !run.waiting_invocation_id || !run.waiting_approval_id)
-          throw stateConflict('incomplete waiting point');
-        const attempt = await client.query(
-          'SELECT 1 FROM run_attempts WHERE run_id=$1 AND owner_id=$2',
-          [run.id, run.owner_id],
+        const identity = await client.query<{ admissions: boolean; administrator: boolean }>(
+          `SELECT to_regclass('identity_account_admissions') IS NOT NULL AS admissions,
+              to_regclass('installation_admin') IS NOT NULL AS administrator`,
         );
-        if (!attempt.rowCount) throw stateConflict('Run attempt missing');
-        const { snapshot, decision } = await loadWaitingApproval(
-          client,
-          run,
-          run.waiting_checkpoint_id,
-        );
-        if (
-          snapshot.usage.iterations >= run.budget_max_iterations ||
-          (snapshot.usage.tokens !== null && snapshot.usage.tokens >= run.budget_max_tokens)
-        )
-          throw stateConflict('waiting point budget exhausted');
-        if (
-          run.frozen_context?.authorization_revision === 'delegation/1' &&
-          decision.kind === 'document'
-        ) {
-          if (decision.status === 'rejected') throw stateConflict('document approval rejected');
-          await validateDocumentApprovalGrant(client, run, decision.approval_id);
+        if (!identity.rows[0]!.admissions) {
+          // Migration 0024 admits precisely the existing administrator. This
+          // session-local view forecasts eligibility without changing stored facts.
+          await client.query(
+            identity.rows[0]!.administrator
+              ? 'CREATE TEMP VIEW identity_account_admissions AS SELECT user_id FROM installation_admin'
+              : 'CREATE TEMP VIEW identity_account_admissions AS SELECT NULL::uuid AS user_id WHERE false',
+          );
+          temporaryAdmissions = true;
         }
-        await assertUnusedWaitingPoint(client, run.waiting_checkpoint_id);
-        const context = await contextOf(
-          client,
-          deps,
-          run,
-          randomUUID(),
-          randomUUID(),
-          run.waiting_checkpoint_id,
-          {
-            tableExists: table.rows[0]!.present,
-            modelBindingsExist: table.rows[0]!.modelBindingsExist,
-          },
+        await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        const table = await client.query<{ present: boolean; modelBindingsExist: boolean }>(
+          `SELECT to_regclass('run_context_policies') IS NOT NULL AS present,
+              to_regclass('model_provider_run_bindings') IS NOT NULL AS "modelBindingsExist"`,
         );
-        await restoreSnapshotContext(client, context, snapshot, { inspectOnly: true });
-        const observations = await readSnapshotObservations(client, context, snapshot, {
-          inspectOnly: true,
-        });
-        buildHarnessStart(context, snapshot, observations, decision);
-        results.push({ runId: run.id, status: 'compatible' });
+        const runs = await listReleaseWaitingRuns(client);
+        const results: Array<{ runId: string; status: 'compatible' | 'blocked'; reason?: string }> =
+          [];
+        for (const run of runs) {
+          try {
+            if (run.frozen_context?.browserUse)
+              throw stateConflict('a browser waiting point cannot survive runner restart');
+            if (
+              !run.waiting_checkpoint_id ||
+              !run.waiting_invocation_id ||
+              !run.waiting_approval_id
+            )
+              throw stateConflict('incomplete waiting point');
+            const attempt = await client.query(
+              'SELECT 1 FROM run_attempts WHERE run_id=$1 AND owner_id=$2',
+              [run.id, run.owner_id],
+            );
+            if (!attempt.rowCount) throw stateConflict('Run attempt missing');
+            const { snapshot, decision } = await loadWaitingApproval(
+              client,
+              run,
+              run.waiting_checkpoint_id,
+            );
+            if (
+              snapshot.usage.iterations >= run.budget_max_iterations ||
+              (snapshot.usage.tokens !== null && snapshot.usage.tokens >= run.budget_max_tokens)
+            )
+              throw stateConflict('waiting point budget exhausted');
+            if (
+              run.frozen_context?.authorization_revision === 'delegation/1' &&
+              decision.kind === 'document'
+            ) {
+              if (decision.status === 'rejected') throw stateConflict('document approval rejected');
+              await validateDocumentApprovalGrant(client, run, decision.approval_id);
+            }
+            await assertUnusedWaitingPoint(client, run.waiting_checkpoint_id);
+            const context = await contextOf(
+              client,
+              deps,
+              run,
+              randomUUID(),
+              randomUUID(),
+              run.waiting_checkpoint_id,
+              {
+                tableExists: table.rows[0]!.present,
+                modelBindingsExist: table.rows[0]!.modelBindingsExist,
+              },
+            );
+            await restoreSnapshotContext(client, context, snapshot, { inspectOnly: true });
+            const observations = await readSnapshotObservations(client, context, snapshot, {
+              inspectOnly: true,
+            });
+            buildHarnessStart(context, snapshot, observations, decision);
+            results.push({ runId: run.id, status: 'compatible' });
+          } catch (error) {
+            if (!(error instanceof ApplicationError) && !(error instanceof ZodError)) throw error;
+            results.push({
+              runId: run.id,
+              status: 'blocked',
+              reason:
+                error instanceof ApplicationError ? error.errorCode : 'INVALID_HISTORICAL_SCHEMA',
+            });
+          }
+        }
+        await client.query('COMMIT');
+        if (!temporaryAdmissions) markClean();
+        return results;
       } catch (error) {
-        if (!(error instanceof ApplicationError) && !(error instanceof ZodError)) throw error;
-        results.push({
-          runId: run.id,
-          status: 'blocked',
-          reason: error instanceof ApplicationError ? error.errorCode : 'INVALID_HISTORICAL_SCHEMA',
-        });
+        await client.query('ROLLBACK');
+        // A temporary compatibility view must never survive this checkout.
+        if (!temporaryAdmissions) markClean();
+        throw error;
       }
-    }
-    await client.query('COMMIT');
-    return results;
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release(temporaryAdmissions);
-  }
+    }),
+  );
 }
 
 export async function getRunView(

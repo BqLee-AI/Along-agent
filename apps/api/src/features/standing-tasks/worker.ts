@@ -1,6 +1,6 @@
 import { normalize } from '@along/time-core';
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction, withSystemClient } from '../../db/transaction.js';
 import { ApplicationError } from '../../platform/errors.js';
 import {
   requestDeferredAccountInference,
@@ -60,7 +60,7 @@ const timeErrors = {
 
 async function admitSlot(deps: WorkerDeps, address: Address) {
   const { pool, time, clock, gate } = deps;
-  await withTransaction(pool, async (client) => {
+  await withOwnerTransaction(pool, address.owner_id, async (client) => {
     const active = await workerOwner(client, address.owner_id);
     const task = await taskById(client, address.owner_id, address.id, true);
     const now = await clock(client);
@@ -126,7 +126,7 @@ async function admitSlot(deps: WorkerDeps, address: Address) {
 }
 
 async function handoff(deps: WorkerDeps, run: Run): Promise<Work | null> {
-  return withTransaction(deps.pool, async (client) => {
+  return withOwnerTransaction(deps.pool, run.owner_id, async (client) => {
     const { owner_id: owner, id } = run;
     const active = await workerOwner(client, owner);
     const task = await taskById(client, owner, run.standing_task_id, true);
@@ -227,7 +227,7 @@ async function execute(deps: WorkerDeps, work: Work) {
     return now;
   }
   async function guardLiveRead() {
-    await withTransaction(pool, afterLocal);
+    await withOwnerTransaction(pool, owner, afterLocal);
   }
   try {
     const answer = await requestDeferredAccountInference(
@@ -260,7 +260,7 @@ async function execute(deps: WorkerDeps, work: Work) {
     const { material, proof } = input;
     const outcome = assess(answer, material);
     await authority.verifyLive(owner, task.authority, proof, guardLiveRead);
-    await withTransaction(pool, async (client) => {
+    await withOwnerTransaction(pool, owner, async (client) => {
       const now = await afterLocal(client);
       const {
         rows: [previous],
@@ -289,7 +289,7 @@ async function execute(deps: WorkerDeps, work: Work) {
     const status: FinalStatus =
       block === 'lease_expired' ? 'interrupted' : block ? 'blocked' : budget ? 'budget' : 'failed';
     if (status === 'failed') reportFailure(stage, error);
-    await withTransaction(pool, async (client) => {
+    await withOwnerTransaction(pool, owner, async (client) => {
       await workerOwner(client, owner);
       await finishRun(
         client,
@@ -305,7 +305,7 @@ async function execute(deps: WorkerDeps, work: Work) {
 export async function admitStandingSlots(deps: WorkerDeps) {
   for (const address of await dueTasks(
     deps.pool,
-    await deps.clock(deps.pool),
+    await withSystemClient(deps.pool, deps.clock),
     deps.time.available,
   )) {
     try {
@@ -318,7 +318,7 @@ export async function admitStandingSlots(deps: WorkerDeps) {
 
 export async function runStandingTasksTick(deps: WorkerDeps) {
   const { pool, clock } = deps;
-  const runs = await pendingRuns(pool, await clock(pool));
+  const runs = await pendingRuns(pool, await withSystemClient(pool, clock));
   const byOwner = new Map<string, Run[]>();
   for (const run of runs) {
     const queue = byOwner.get(run.owner_id);

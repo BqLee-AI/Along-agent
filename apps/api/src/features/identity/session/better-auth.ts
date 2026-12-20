@@ -1,6 +1,7 @@
 import { betterAuth, type Auth, type BetterAuthOptions } from 'better-auth';
 import { createAdapterFactory, type AdapterFactory } from 'better-auth/adapters';
 import type { Pool, PoolClient } from 'pg';
+import { withSystemTransaction } from '../../../db/transaction.js';
 import { createPgAdapter } from './pg-adapter.js';
 
 export interface AuthOptions {
@@ -25,18 +26,9 @@ export function createAuth(pool: Pool | null, options: AuthOptions = {}) {
         supportsUUIDs: true,
         transaction: async (callback) => {
           if (client) return callback(factory(client)(authOptions));
-          const connection = await pool!.connect();
-          try {
-            await connection.query('BEGIN');
-            const result = await callback(factory(connection)(authOptions));
-            await connection.query('COMMIT');
-            return result;
-          } catch (error) {
-            await connection.query('ROLLBACK');
-            throw error;
-          } finally {
-            connection.release();
-          }
+          return withSystemTransaction(pool!, async (connection) =>
+            callback(factory(connection)(authOptions)),
+          );
         },
       },
       adapter: () => createPgAdapter({ pool: client ?? pool!, secret }),

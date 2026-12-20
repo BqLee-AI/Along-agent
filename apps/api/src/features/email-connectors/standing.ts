@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import { ApplicationError, forbidden, isUuid, notReady } from '../../platform/errors.js';
 import { lockOwner } from '../model-providers/public.js';
 import { backgroundPauseGate, BackgroundPausedError } from '../oversight/public.js';
@@ -283,7 +283,7 @@ export function createStandingEmailAccess(
     async readStandingSource(ownerId, source, authorize, options) {
       const checkAndLoadActive = async () => {
         await authorize();
-        return withTransaction(pool, async (client) => {
+        return withOwnerTransaction(pool, ownerId, async (client) => {
           const row = await requireFrozenGrant(client, ownerId, source);
           if (await backgroundPauseGate.isBackgroundPaused(client, ownerId)) {
             throw new BackgroundPausedError();
@@ -350,25 +350,25 @@ export function createStandingEmailAccess(
         result = results[0]!;
         // Match exact connection `revision` so an older in-flight read cannot overwrite
         // status after credentials/config were updated (P1-6).
-        await pool
-          .query(
+        await withOwnerTransaction(pool, ownerId, (client) =>
+          client.query(
             `UPDATE email_connections
-             SET last_verified_at = clock_timestamp(), last_error_code = NULL
-             WHERE owner_id = $1 AND id = $2 AND revision = $3 AND status = 'connected'`,
+               SET last_verified_at = clock_timestamp(), last_error_code = NULL
+               WHERE owner_id = $1 AND id = $2 AND revision = $3 AND status = 'connected'`,
             [ownerId, loaded.connection_id, loaded.connection_revision],
-          )
-          .catch(() => undefined);
+          ),
+        ).catch(() => undefined);
       } catch (error) {
         if (error instanceof EmailProviderError) {
           if (PERSISTABLE_ERRORS.has(error.code)) {
-            await pool
-              .query(
+            await withOwnerTransaction(pool, ownerId, (client) =>
+              client.query(
                 `UPDATE email_connections
-                 SET last_error_code = $4
-                 WHERE owner_id = $1 AND id = $2 AND revision = $3 AND status = 'connected'`,
+                   SET last_error_code = $4
+                   WHERE owner_id = $1 AND id = $2 AND revision = $3 AND status = 'connected'`,
                 [ownerId, loaded.connection_id, loaded.connection_revision, error.code],
-              )
-              .catch(() => undefined);
+              ),
+            ).catch(() => undefined);
           }
           throw new ApplicationError(503, 'NOT_READY', error.message, {
             emailFailure: error.code,
@@ -413,7 +413,7 @@ export function createStandingEmailAccess(
       // upstream IMAP socket or issuing EXAMINE, always in short transactions (never across I/O).
       const checkAndLoadForVerify = async () => {
         await authorize?.();
-        return withTransaction(pool, async (client) => {
+        return withOwnerTransaction(pool, ownerId, async (client) => {
           const row = await requireFrozenGrant(client, ownerId, source);
           if (await backgroundPauseGate.isBackgroundPaused(client, ownerId)) {
             throw new BackgroundPausedError();
@@ -441,14 +441,14 @@ export function createStandingEmailAccess(
       } catch (error) {
         if (error instanceof EmailProviderError) {
           if (PERSISTABLE_ERRORS.has(error.code)) {
-            await pool
-              .query(
+            await withOwnerTransaction(pool, ownerId, (client) =>
+              client.query(
                 `UPDATE email_connections
-                 SET last_error_code = $4
-                 WHERE owner_id = $1 AND id = $2 AND revision = $3 AND status = 'connected'`,
+                   SET last_error_code = $4
+                   WHERE owner_id = $1 AND id = $2 AND revision = $3 AND status = 'connected'`,
                 [ownerId, loaded.connection_id, loaded.connection_revision, error.code],
-              )
-              .catch(() => undefined);
+              ),
+            ).catch(() => undefined);
           }
           // Upstream credential revocation or removed/changed folder revokes access cleanly;
           // transient network/timeout/TLS failures remain unverifiable (503) and still block disclosure.

@@ -1,6 +1,6 @@
 import { httpStatusForError } from '@along/contracts';
 import { DELEGATION_THREAD_PROTOCOL_VERSION } from '@along/stream-protocol';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import {
   appendEvent,
   callBrowserRunner,
@@ -171,7 +171,9 @@ export async function executeAttempt(
       if (!(error instanceof PrivateDisclosureUnavailable)) {
         // Durable accounting does not authorize disclosure to the old connection.
         // Reuse the ordinary owner/Run read gate after the terminal commit.
-        await withTransaction(pool, (client) => lockRun(client, context, false));
+        await withOwnerTransaction(pool, context.ownerId, (client) =>
+          lockRun(client, context, false),
+        );
         await write(failed);
       }
     } catch {
@@ -193,7 +195,9 @@ export async function executeAttempt(
         activeExecutions.delete(context.runId);
       // Project the committed stop before waiting for already-dispatched effects.
       if (controller.signal.aborted && !signal?.aborted && !cancellationProjected) {
-        const events = await listRunEvents(pool, context.ownerId, context.runId);
+        const events = await withOwnerRead(pool, context.ownerId, (client) =>
+          listRunEvents(client, context.ownerId, context.runId),
+        );
         const cancelled = events.find((event) => event.type === 'thread.cancelled');
         if (cancelled) await write(cancelled);
       }

@@ -1,7 +1,7 @@
 import { workspaceGrantSchema, type WorkspaceGrant } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { notifyWakeTopic } from '../../db/signal-hub.js';
-import { withTransaction } from '../../db/transaction.js';
+import { withSystemTransaction } from '../../db/transaction.js';
 import { ApplicationError, stateConflict } from '../../platform/errors.js';
 import { botScopeAllows, lockRunBotScope, type BotScope } from '../bots/public.js';
 import { isActiveOwner } from '../identity/public.js';
@@ -148,7 +148,7 @@ async function deliverPending(client: PoolClient): Promise<number> {
 
 /** PG is the in-app channel. Intake and acceptance commit or roll back together. */
 export async function processFollowupResults(pool: Pool): Promise<number> {
-  return withTransaction(pool, async (client) => {
+  return withSystemTransaction(pool, async (client) => {
     const reconciled = await reconcileTerminalRuns(client);
     return reconciled + (await deliverPending(client));
   });

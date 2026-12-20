@@ -1,4 +1,5 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { bindRequestDbOwner } from '../db/rls-context.js';
 import { touchBrowserExtensionToken, type Actor } from '../features/identity/public.js';
 import {
   createActorResolver,
@@ -59,7 +60,7 @@ export function createAccess(deps: Pick<AppDeps, 'pool' | 'resolveActor'>) {
     }
     return id;
   }
-  function actor(request: Request, context?: ActorResolutionContext): Promise<Actor | null> {
+  async function actor(request: Request, context?: ActorResolutionContext): Promise<Actor | null> {
     const resolver = connectionOf(request).resolveActor ?? resolve;
     const cache = context?.allowLegacyClaim ? legacyActors : actors;
     let pending = cache.get(request);
@@ -67,7 +68,9 @@ export function createAccess(deps: Pick<AppDeps, 'pool' | 'resolveActor'>) {
       pending = resolver(actorRequest(request), context);
       cache.set(request, pending);
     }
-    return pending;
+    const value = await pending;
+    if (value) bindRequestDbOwner(value.ownerId);
+    return value;
   }
   async function enforceExtensionScope(request: Request, value: Actor): Promise<void> {
     if (value.authKind !== 'extension_token') return;

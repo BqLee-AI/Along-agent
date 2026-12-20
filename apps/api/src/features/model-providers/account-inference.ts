@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import { isActiveOwner } from '../identity/public.js';
 import {
   BackgroundPausedError,
@@ -117,7 +117,7 @@ async function runAccountInference(
       throw stateConflict('model destination changed');
     return selected;
   }
-  const { cap, config, startedAt } = await withTransaction(pool, async (client) => {
+  const { cap, config, startedAt } = await withOwnerTransaction(pool, ownerId, async (client) => {
     const selected = await authorize(client);
     const availableOutput =
       selected.context_window_tokens === null
@@ -222,7 +222,9 @@ async function runAccountInference(
             dispatched = true;
           },
         );
-        await pool.query('UPDATE account_inference_calls SET dispatched=true WHERE id=$1', [id]);
+        await withOwnerTransaction(pool, ownerId, (client) =>
+          client.query('UPDATE account_inference_calls SET dispatched=true WHERE id=$1', [id]),
+        );
       },
     );
     let result: string | null = null;
@@ -246,14 +248,16 @@ async function runAccountInference(
       result = content;
     }
     if (!dispatched || result === null) throw stateConflict('incomplete background model response');
-    await withTransaction(pool, (client) => authorize(client, startedAt));
+    await withOwnerTransaction(pool, ownerId, (client) => authorize(client, startedAt));
     return result;
   } finally {
     // Never persist prompts, generated text or credentials in the usage ledger.
     if (!dispatched || actual !== null)
-      await pool.query(
-        `UPDATE account_inference_calls SET charged_tokens=$2,actual_tokens=$3,dispatched=$4 WHERE id=$1`,
-        [id, dispatched ? actual : 0, dispatched ? actual : null, dispatched],
+      await withOwnerTransaction(pool, ownerId, (client) =>
+        client.query(
+          `UPDATE account_inference_calls SET charged_tokens=$2,actual_tokens=$3,dispatched=$4 WHERE id=$1`,
+          [id, dispatched ? actual : 0, dispatched ? actual : null, dispatched],
+        ),
       );
   }
 }

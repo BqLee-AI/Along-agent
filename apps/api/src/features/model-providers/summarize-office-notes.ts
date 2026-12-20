@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
 import { HarnessModelStepSchema, type HarnessModelStep } from '@along/contracts';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerTransaction } from '../../db/transaction.js';
 import { forbidden, notReady, stateConflict } from '../../platform/errors.js';
 import { lockViewerAccess, type Actor } from '../identity/public.js';
 import { credentialKey, decryptCredential } from './configuration/crypto.js';
@@ -32,7 +32,7 @@ export async function summarizeOfficeNotes(
   try {
     signal.throwIfAborted();
     const run = async () => {
-      const { selected, version } = await withTransaction(pool, async (client) => {
+      const { selected, version } = await withOwnerTransaction(pool, ownerId, async (client) => {
         const selected = await resolveSelection(client, ownerId);
         if (!(await lockViewerAccess(client, ownerId, sessionId))) throw forbidden();
         const { rows } = await client.query<{
@@ -61,7 +61,7 @@ export async function summarizeOfficeNotes(
       const authorizeDispatch: AuthorizeDispatch = async (enqueue) => {
         try {
           // Keep the configuration and viewer locks through local enqueue only.
-          await withTransaction(pool, async (client) => {
+          await withOwnerTransaction(pool, ownerId, async (client) => {
             signal.throwIfAborted();
             const current = await resolveSelection(client, ownerId);
             if (!(await lockViewerAccess(client, ownerId, sessionId))) throw forbidden();

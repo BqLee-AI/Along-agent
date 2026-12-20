@@ -1,6 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { commitTransaction, discardAfterCommit, withTransaction } from '../../../db/transaction.js';
+import {
+  commitTransaction,
+  discardAfterCommit,
+  setTransactionOwner,
+  withTransaction,
+} from '../../../db/transaction.js';
+import { getDbOwner, runWithDbOwner, runWithoutDbOwner } from '../../../db/rls-context.js';
 import { ApplicationError, stateConflict } from '../../../platform/errors.js';
 
 export const activeExecutions = new Map<string, AbortController>();
@@ -19,13 +25,18 @@ export class RunOwnership {
     private readonly client: PoolClient,
     readonly runId: string,
     private readonly keys: readonly [number, number],
+    private readonly ownerId: string | undefined,
   ) {
     this.signal = this.controller.signal;
     client.on('error', this.onLoss);
     client.on('end', this.onLoss);
   }
 
-  static async tryAcquire(pool: Pool, runId: string): Promise<RunOwnership | null> {
+  static async tryAcquire(
+    pool: Pool,
+    runId: string,
+    ownerId = getDbOwner(),
+  ): Promise<RunOwnership | null> {
     const digest = createHash('sha256').update('along/run-owner/v1\0').update(runId).digest();
     const keys = [digest.readInt32BE(0), digest.readInt32BE(4)] as const;
     const client = await pool.connect();
@@ -38,7 +49,7 @@ export class RunOwnership {
         client.release();
         return null;
       }
-      return new RunOwnership(client, runId, keys);
+      return new RunOwnership(client, runId, keys, ownerId);
     } catch (error) {
       client.release(true);
       throw error;
@@ -93,7 +104,10 @@ export class RunOwnership {
       }
       let value: T;
       try {
-        value = await fn(this.client);
+        if (this.ownerId !== undefined) await setTransactionOwner(this.client, this.ownerId);
+        value = await (this.ownerId === undefined
+          ? runWithoutDbOwner(() => fn(this.client))
+          : runWithDbOwner(this.ownerId, () => fn(this.client)));
       } catch (error) {
         discardAfterCommit(this.client);
         // A driver/SQL error can leave the session or the COMMIT outcome

@@ -1,7 +1,7 @@
 // GET /brief (issue #10): deterministic, read-only assembly.
 // No LLM, no snapshot table, no time conversion on display fields.
 import type { Pool, PoolClient } from 'pg';
-import { withClient } from '../../db/transaction.js';
+import { withOwnerRead } from '../../db/transaction.js';
 import { notReady, validationError, type ApplicationError } from '../../platform/errors.js';
 import type { TimeContext } from '../time/public.js';
 import { briefDayRange } from './day-range.js';
@@ -114,10 +114,14 @@ export async function getBrief(
       ? `请求时区 ${parsed.data.timezone} 与浏览时区 ${browsingTimezone} 不一致；卡片保留冻结时间，未换算。`
       : null;
 
-  const { tasks, approvals } = await withClient(deps.pool, async (client: PoolClient) => ({
-    tasks: await listBriefTasks(client, ownerId, start, end),
-    approvals: await listBriefApprovals(client, ownerId, start, end, now),
-  }));
+  const { tasks, approvals } = await withOwnerRead(
+    deps.pool,
+    ownerId,
+    async (client: PoolClient) => ({
+      tasks: await listBriefTasks(client, ownerId, start, end),
+      approvals: await listBriefApprovals(client, ownerId, start, end, now),
+    }),
+  );
 
   const entries: CardEntry[] = [...tasks.map(taskEntry), ...approvals.map(approvalEntry)].sort(
     (a, b) => {

@@ -4,6 +4,7 @@ export interface ActorRequest {
   headers: Record<string, string | string[] | undefined>;
 }
 import type { Pool } from 'pg';
+import { withSystemClient } from '../db/transaction.js';
 import {
   deriveCsrfToken,
   hashSessionToken,
@@ -87,8 +88,9 @@ async function resolveSession(
   } catch {
     return null;
   }
-  const { rows } = await pool.query<SessionRow>(
-    `SELECT s.id AS session_id, u.id AS user_id, u.display_name, u.timezone_id,
+  const { rows } = await withSystemClient(pool, (client) =>
+    client.query<SessionRow>(
+      `SELECT s.id AS session_id, u.id AS user_id, u.display_name, u.timezone_id,
             CASE WHEN $3::boolean THEN u.avatar END AS avatar
        FROM sessions s JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = $1
@@ -102,7 +104,8 @@ async function resolveSession(
             AND NOT EXISTS (SELECT 1 FROM auth_accounts a WHERE a.user_id=u.id
               AND (a.password_hash IS NOT NULL OR a.account_id NOT IN (u.id::text,'seed:' || u.id::text)))))
       LIMIT 1`,
-    [tokenHash, allowLegacyClaim, includeAvatar],
+      [tokenHash, allowLegacyClaim, includeAvatar],
+    ),
   );
   return rows[0] ?? null;
 }
@@ -165,15 +168,17 @@ export function createActorResolver(deps: ResolverDeps = { pool: null }): ActorR
       if (!deps.pool) throw notReady('session dependency unavailable');
       // Local dev bridge still reads the admitted user's identity from storage.
       const includeAvatar = new URL(req.url ?? '/', 'http://localhost').pathname === '/api/v1/me';
-      const { rows } = await deps.pool.query<{
-        display_name: string;
-        timezone_id: string | null;
-        avatar: string | null;
-      }>(
-        `SELECT display_name, timezone_id, CASE WHEN $2::boolean THEN avatar END AS avatar
+      const { rows } = await withSystemClient(deps.pool, (client) =>
+        client.query<{
+          display_name: string;
+          timezone_id: string | null;
+          avatar: string | null;
+        }>(
+          `SELECT display_name, timezone_id, CASE WHEN $2::boolean THEN avatar END AS avatar
            FROM users u WHERE id=$1 AND status='active'
             AND EXISTS (SELECT 1 FROM identity_account_admissions a WHERE a.user_id=u.id)`,
-        [devOwnerId, includeAvatar],
+          [devOwnerId, includeAvatar],
+        ),
       );
       const row = rows[0];
       if (!row) return null;

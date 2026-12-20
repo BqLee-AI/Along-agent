@@ -27,18 +27,15 @@ import {
   type HistoryBoundary,
 } from './history-repository.js';
 import { isActiveOwner, readViewerAccess, type ViewerAuthKind } from '../../identity/public.js';
-import { withClient, withTransaction } from '../../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction } from '../../../db/transaction.js';
 import { getRunSelections } from '../../model-providers/public.js';
 import { requirePersonalBot } from '../../bots/public.js';
 import { listRunWechatStatuses } from '../../run-result-wechat/public.js';
 
 async function requireEligibleHistoryOwner(pool: Pool, ownerId: string): Promise<void> {
-  const client = await pool.connect();
-  try {
+  await withOwnerRead(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId))) throw forbidden('owner authorization revoked');
-  } finally {
-    client.release();
-  }
+  });
 }
 
 export type HistoryQuery = Record<string, string | string[] | undefined>;
@@ -50,7 +47,9 @@ export async function requireHistoryConversation(
   hideForeignExistence = false,
 ): Promise<ConversationRow> {
   await requireEligibleHistoryOwner(pool, ownerId);
-  const parent = await getConversation(pool, conversationId);
+  const parent = await withOwnerRead(pool, ownerId, (client) =>
+    getConversation(client, conversationId),
+  );
   if (!parent) throw notFound('conversation not found');
   if (parent.owner_id !== ownerId) {
     if (hideForeignExistence) throw notFound('conversation not found');
@@ -146,8 +145,10 @@ export async function getConversationList(
   const cursor = cursorOf(raw, 'conversations', ownerId, botId);
   const pool = requirePool(deps);
   await requireEligibleHistoryOwner(pool, ownerId);
-  if (botId) await requirePersonalBot(pool, ownerId, botId);
-  const rows = await listConversationHistory(pool, { ownerId, botId, cursor, limit });
+  const rows = await withOwnerRead(pool, ownerId, async (client) => {
+    if (botId) await requirePersonalBot(client, ownerId, botId);
+    return listConversationHistory(client, { ownerId, botId, cursor, limit });
+  });
   const items = rows.slice(0, limit).map((row) => ({
     conversation_id: row.conversation_id,
     status: row.status,
@@ -184,7 +185,9 @@ export async function getConversationMessages(
   await requireHistoryConversation(pool, ownerId, conversationId, hideForeignExistence);
   const { limit, cursor: raw } = parsed.data;
   const cursor = cursorOf(raw, 'messages', ownerId, conversationId);
-  const rows = await listMessageHistory(pool, { ownerId, conversationId, cursor, limit });
+  const rows = await withOwnerRead(pool, ownerId, (client) =>
+    listMessageHistory(client, { ownerId, conversationId, cursor, limit }),
+  );
   const items = rows.slice(0, limit).map((row) => ({
     message_id: row.message_id,
     role: row.role,
@@ -226,22 +229,28 @@ export async function getConversationRuns(
   await requireHistoryConversation(pool, ownerId, conversationId, hideForeignExistence);
   const { limit, cursor: raw, run_id: runId } = parsed.data;
   const cursor = cursorOf(raw, 'runs', ownerId, conversationId);
-  const rows = await withTransaction(pool, async (client) => {
-    // Authorize and read report metadata in one snapshot, including on read-only connections.
-    await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    if (!(await readViewerAccess(client, ownerId, sessionId, extensionTokenId, authKind)))
-      throw unauthorized();
-    return listRunHistory(client, { ownerId, conversationId, cursor, limit, runId });
-  });
+  // Authorize and read report metadata in one snapshot, including on read-only connections.
+  const rows = await withOwnerTransaction(
+    pool,
+    ownerId,
+    async (client) => {
+      if (!(await readViewerAccess(client, ownerId, sessionId, extensionTokenId, authKind)))
+        throw unauthorized();
+      return listRunHistory(client, { ownerId, conversationId, cursor, limit, runId });
+    },
+    'repeatable read read only',
+  );
   if (runId && rows.length === 0) throw notFound('Run not found');
   const page = rows.slice(0, limit);
   const runIds = page.map((row) => row.run_id);
   const [selections, wechat, research] = await Promise.all([
-    withClient(pool, (client) => getRunSelections(client, ownerId, runIds)),
+    withOwnerRead(pool, ownerId, (client) => getRunSelections(client, ownerId, runIds)),
     // The web's research format also carries the existing WeChat delivery status.
     parsed.data.format ? listRunWechatStatuses(pool, ownerId, runIds) : undefined,
     parsed.data.format === 'research-v1'
-      ? listRunResearchReceipts(pool, ownerId, conversationId, runIds)
+      ? withOwnerRead(pool, ownerId, (client) =>
+          listRunResearchReceipts(client, ownerId, conversationId, runIds),
+        )
       : undefined,
   ]);
   const items = page.map((row) => ({

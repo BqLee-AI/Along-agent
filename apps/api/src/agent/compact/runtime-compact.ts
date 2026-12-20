@@ -7,7 +7,7 @@ import {
   HarnessR3SnapshotSchema,
 } from '@along/contracts';
 import { assertWritableHistory } from '../../db/legacy-history.js';
-import { withTransaction } from '../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import {
   ApplicationError,
   notFound,
@@ -503,9 +503,11 @@ async function executeRuntimeCompactWork(
           if (total !== null && (!Number.isSafeInteger(total) || total >= context.maxTokens))
             throw stateConflict('compact continuation budget exhausted');
           const revision = (
-            await pool.query<{ revision: string }>(
-              'SELECT (previous_revision+1)::text AS revision FROM compact_freezes WHERE id=$1 AND owner_id=$2',
-              [frozen.freezeId, context.ownerId],
+            await withOwnerRead(pool, context.ownerId, (client) =>
+              client.query<{ revision: string }>(
+                'SELECT (previous_revision+1)::text AS revision FROM compact_freezes WHERE id=$1 AND owner_id=$2',
+                [frozen.freezeId, context.ownerId],
+              ),
             )
           ).rows[0]?.revision;
           if (!revision) throw stateConflict('compact freeze unavailable');
@@ -578,7 +580,7 @@ async function executeRuntimeCompactWork(
   } catch (error) {
     // Preserve unknown usage if a provider reservation committed but the
     // surrounding transport failed before returning an accountable result.
-    await withTransaction(pool, async (client) => {
+    await withOwnerTransaction(pool, context.ownerId, async (client) => {
       const operation = (
         await client.query<{ status: string; call_started: boolean; usage_recorded: boolean }>(
           `SELECT status,call_started,usage_recorded FROM compact_operations WHERE pause_id=$1 AND owner_id=$2`,

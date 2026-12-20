@@ -4,6 +4,20 @@ import { Pool } from 'pg';
 
 const MIGRATIONS_DIR = new URL('../../../../infra/migrations/', import.meta.url);
 
+async function applyMigrations(pool: Pool, before?: string): Promise<void> {
+  const files = (await readdir(MIGRATIONS_DIR))
+    .filter((name) => name.endsWith('.sql') && (before === undefined || name < before))
+    .sort();
+  const client = await pool.connect();
+  try {
+    for (const filename of files) {
+      await client.query(await readFile(new URL(filename, MIGRATIONS_DIR), 'utf8'));
+    }
+  } finally {
+    client.release();
+  }
+}
+
 export interface IsolatedSchemaDatabase {
   schema: string;
   connectionString: string;
@@ -68,20 +82,79 @@ export async function createIsolatedSchemaDatabase(
 
   try {
     await management.query(`CREATE SCHEMA "${schema}"`);
-    if (options.beforeMigration) {
-      const files = (await readdir(MIGRATIONS_DIR))
-        .filter((name) => name.endsWith('.sql') && name < options.beforeMigration!)
-        .sort();
-      const client = await pool.connect();
+    if (options.beforeMigration) await applyMigrations(pool, options.beforeMigration);
+    return { schema, connectionString, pool, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+export interface RlsTestDatabase extends IsolatedSchemaDatabase {
+  appPool: Pool;
+  appRole: string;
+}
+
+/**
+ * Fully migrate an isolated schema and connect as the restricted application
+ * role. Reuse along_app's migration grants if present; otherwise use a unique
+ * NOLOGIN role confined to this test schema. The fixture pool remains privileged.
+ */
+export async function createRlsTestDatabase(databaseUrl: string): Promise<RlsTestDatabase> {
+  const db = await createIsolatedSchemaDatabase(databaseUrl, { prefix: 'rls', max: 1 });
+  const management = new Pool({ connectionString: db.connectionString, max: 1 });
+  let appPool: Pool | undefined;
+  let createdRole: string | undefined;
+  let closing: Promise<void> | undefined;
+
+  async function cleanup(): Promise<void> {
+    try {
+      await appPool?.end();
+    } finally {
       try {
-        for (const filename of files) {
-          await client.query(await readFile(new URL(filename, MIGRATIONS_DIR), 'utf8'));
-        }
+        await db.close();
       } finally {
-        client.release();
+        try {
+          // Dropping the schema first removes the role's object privileges.
+          if (createdRole) await management.query(`DROP ROLE "${createdRole}"`);
+        } finally {
+          await management.end();
+        }
       }
     }
-    return { schema, connectionString, pool, close };
+  }
+
+  function close(): Promise<void> {
+    return (closing ??= cleanup());
+  }
+
+  try {
+    await applyMigrations(db.pool);
+    const existing = await management.query("SELECT 1 FROM pg_roles WHERE rolname = 'along_app'");
+    let appRole = 'along_app';
+    if (existing.rowCount === 0) {
+      appRole = `${db.schema}_app`;
+      await management.query(
+        `CREATE ROLE "${appRole}" NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION`,
+      );
+      createdRole = appRole;
+      // PG16 does not automatically grant SET when a non-superuser creates a role.
+      await management.query(`GRANT "${appRole}" TO CURRENT_USER WITH SET TRUE`);
+      await management.query(`
+        GRANT USAGE ON SCHEMA "${db.schema}" TO "${appRole}";
+        GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "${db.schema}" TO "${appRole}";
+        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA "${db.schema}" TO "${appRole}";
+        GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA "${db.schema}" TO "${appRole}";
+      `);
+    }
+
+    const url = new URL(db.connectionString);
+    // Set role during connection startup, so every checkout uses RLS, including
+    // those triggered by the production transaction helper and pool.query().
+    const options = url.searchParams.get('options');
+    url.searchParams.set('options', `${options} -crole=${appRole}`);
+    appPool = new Pool({ connectionString: url.toString(), max: 1 });
+    return { ...db, appRole, appPool, close };
   } catch (error) {
     await close();
     throw error;

@@ -2,7 +2,7 @@
 // tasks terminate directly, including residue from already-failed commands.
 import { isPastFireWindow, sendKeyFor } from './policy.js';
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../../db/transaction.js';
+import { withSystemClient, withSystemTransaction } from '../../../db/transaction.js';
 import { appendTaskEvent } from '../task-event-ledger.js';
 import { reconcileReceivedSend } from './delivery.js';
 import {
@@ -26,7 +26,7 @@ export async function runMissedPhase(pool: Pool, nowMs?: number): Promise<Missed
   const summary: MissedSummary = { scanned: 0, missed: 0 };
   const candidates = await collectMissed(pool);
   for (const candidate of candidates) {
-    const done = await withTransaction(pool, async (client: PoolClient) => {
+    const done = await withSystemTransaction(pool, async (client: PoolClient) => {
       const task = await lockTaskRow(client, candidate.id);
       if (!task || !isPastFireWindow(task.fire_at_utc.getTime(), nowMs ?? Date.now())) {
         return false;
@@ -76,10 +76,5 @@ export async function runMissedPhase(pool: Pool, nowMs?: number): Promise<Missed
 }
 
 async function collectMissed(pool: Pool): Promise<Array<{ id: string }>> {
-  const client = await pool.connect();
-  try {
-    return await listMissedCandidates(client, MISSED_BATCH_LIMIT);
-  } finally {
-    client.release();
-  }
+  return withSystemClient(pool, (client) => listMissedCandidates(client, MISSED_BATCH_LIMIT));
 }

@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import { assertWritableHistory } from '../../db/legacy-history.js';
-import { withClient, withTransaction } from '../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import { forbidden, notFound, stateConflict, unauthorized } from '../../platform/errors.js';
 import { createFirstBotConversation } from '../conversations/first-conversation.js';
 import { isActiveOwner, lockViewerAccess, type Actor } from '../identity/public.js';
@@ -41,7 +41,7 @@ export async function listPersonalBots(
   ownerId: string,
   page?: { cursor: string | undefined },
 ) {
-  return withClient(pool, async (client) => {
+  return withOwnerRead(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId))) throw forbidden('owner authorization revoked');
     if (!page) {
       const { rows } = await client.query<BotRow>(
@@ -75,7 +75,7 @@ export async function getPersonalBot(
   ownerId: string,
   botId: string,
 ): Promise<PersonalBot> {
-  return withClient(pool, async (client) => {
+  return withOwnerRead(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId))) throw forbidden('owner authorization revoked');
     const { rows } = await client.query<BotRow>(
       `SELECT b.id, b.revision, b.config, h.bot_id IS NOT NULL AS read_only
@@ -90,7 +90,7 @@ export async function getPersonalBot(
 }
 
 export async function getPersonalBotSkills(pool: Pool, ownerId: string, botId: string) {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId))) throw forbidden('owner authorization revoked');
     const bot = await lockPersonalBot(client, ownerId, botId);
     if (!bot) throw notFound('Bot not found');
@@ -143,7 +143,7 @@ export async function createPersonalBot(
   key: string | null = null,
 ) {
   const { ownerId } = actor;
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, actor.ownerId, async (client) => {
     if (
       !(await lockViewerAccess(
         client,
@@ -208,7 +208,7 @@ export async function updatePersonalBot(
   config: PersonalBotConfig,
   preserveAvatar = false,
 ) {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, actor.ownerId, async (client) => {
     if (!(await lockViewerAccess(client, actor.ownerId, actor.sessionId)))
       throw forbidden('owner authorization revoked');
     // Match message admission: identity, model owner, then Bot.

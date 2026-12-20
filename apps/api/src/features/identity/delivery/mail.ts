@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import { withSystemClient, withSystemTransaction } from '../../../db/transaction.js';
 import { notReady } from '../../../platform/errors.js';
 import {
   loadIdentityKeyring,
@@ -101,28 +102,30 @@ export async function enqueueIdentityMail(
 
 async function cleanIdentityMail(pool: Pool): Promise<void> {
   // Every maintenance statement is bounded; terminal history never retains an encrypted raw token.
-  await pool.query(
-    `WITH expired AS (SELECT id FROM identity_invitations WHERE state='pending' AND expires_at<=clock_timestamp() ORDER BY expires_at,id LIMIT 100 FOR UPDATE SKIP LOCKED) UPDATE identity_invitations i SET state='expired',updated_at=clock_timestamp() FROM expired WHERE i.id=expired.id`,
-  );
-  await pool.query(
-    `WITH stale AS (SELECT id FROM identity_mail_deliveries WHERE status='submitting' AND updated_at<clock_timestamp()-interval '120 seconds' ORDER BY updated_at,id LIMIT 100 FOR UPDATE SKIP LOCKED) UPDATE identity_mail_deliveries d SET status='unknown',failure_code='abandoned_submitting',finished_at=clock_timestamp(),updated_at=clock_timestamp(),payload_ciphertext=NULL,payload_nonce=NULL,payload_tag=NULL,encryption_key_id=NULL,payload_erased_at=clock_timestamp() FROM stale WHERE d.id=stale.id`,
-  );
-  await pool.query(
-    `WITH expired AS (SELECT d.id FROM identity_mail_deliveries d JOIN identity_challenges c ON c.id=d.challenge_id WHERE d.payload_ciphertext IS NOT NULL AND (d.status IN ('submitted','failed','unknown','suppressed') OR c.expires_at<clock_timestamp()-interval '24 hours') ORDER BY d.created_at,d.id LIMIT 100 FOR UPDATE OF d SKIP LOCKED) UPDATE identity_mail_deliveries d SET payload_ciphertext=NULL,payload_nonce=NULL,payload_tag=NULL,encryption_key_id=NULL,payload_erased_at=clock_timestamp() FROM expired WHERE d.id=expired.id`,
-  );
-  await pool.query(
-    `WITH expired AS (SELECT id FROM identity_challenges WHERE candidate_ciphertext IS NOT NULL AND (consumed_at IS NOT NULL OR expires_at<clock_timestamp()-interval '24 hours') ORDER BY expires_at,id LIMIT 100 FOR UPDATE SKIP LOCKED) UPDATE identity_challenges c SET candidate_ciphertext=NULL,candidate_nonce=NULL,candidate_tag=NULL,encryption_key_id=NULL FROM expired WHERE c.id=expired.id`,
-  );
-  await pool.query(
-    `WITH expired AS (SELECT id FROM identity_challenges WHERE COALESCE(consumed_at,revoked_at,expires_at)<clock_timestamp()-interval '30 days' AND token_key_id<>'erased' ORDER BY expires_at,id LIMIT 100 FOR UPDATE SKIP LOCKED) UPDATE identity_challenges c SET token_digest=$1 || uuid_send(c.id),token_key_id='erased' FROM expired WHERE c.id=expired.id`,
-    [randomBytes(16)],
-  );
-  await pool.query(
-    `WITH expired AS (SELECT id FROM identity_mail_deliveries WHERE finished_at<clock_timestamp()-interval '30 days' AND (provider_request_id IS NOT NULL OR acceptance_id IS NOT NULL OR failure_code IS NOT NULL) ORDER BY finished_at,id LIMIT 100 FOR UPDATE SKIP LOCKED) UPDATE identity_mail_deliveries d SET provider_request_id=NULL,acceptance_id=NULL,failure_code=NULL FROM expired WHERE d.id=expired.id`,
-  );
-  await pool.query(
-    `DELETE FROM identity_rate_limits WHERE ctid IN (SELECT ctid FROM identity_rate_limits WHERE expires_at<clock_timestamp() ORDER BY expires_at LIMIT 1000)`,
-  );
+  await withSystemClient(pool, async (client) => {
+    await client.query(
+      `WITH expired AS (SELECT id FROM identity_invitations WHERE state='pending' AND expires_at<=clock_timestamp() ORDER BY expires_at,id LIMIT 100 FOR UPDATE SKIP LOCKED) UPDATE identity_invitations i SET state='expired',updated_at=clock_timestamp() FROM expired WHERE i.id=expired.id`,
+    );
+    await client.query(
+      `WITH stale AS (SELECT id FROM identity_mail_deliveries WHERE status='submitting' AND updated_at<clock_timestamp()-interval '120 seconds' ORDER BY updated_at,id LIMIT 100 FOR UPDATE SKIP LOCKED) UPDATE identity_mail_deliveries d SET status='unknown',failure_code='abandoned_submitting',finished_at=clock_timestamp(),updated_at=clock_timestamp(),payload_ciphertext=NULL,payload_nonce=NULL,payload_tag=NULL,encryption_key_id=NULL,payload_erased_at=clock_timestamp() FROM stale WHERE d.id=stale.id`,
+    );
+    await client.query(
+      `WITH expired AS (SELECT d.id FROM identity_mail_deliveries d JOIN identity_challenges c ON c.id=d.challenge_id WHERE d.payload_ciphertext IS NOT NULL AND (d.status IN ('submitted','failed','unknown','suppressed') OR c.expires_at<clock_timestamp()-interval '24 hours') ORDER BY d.created_at,d.id LIMIT 100 FOR UPDATE OF d SKIP LOCKED) UPDATE identity_mail_deliveries d SET payload_ciphertext=NULL,payload_nonce=NULL,payload_tag=NULL,encryption_key_id=NULL,payload_erased_at=clock_timestamp() FROM expired WHERE d.id=expired.id`,
+    );
+    await client.query(
+      `WITH expired AS (SELECT id FROM identity_challenges WHERE candidate_ciphertext IS NOT NULL AND (consumed_at IS NOT NULL OR expires_at<clock_timestamp()-interval '24 hours') ORDER BY expires_at,id LIMIT 100 FOR UPDATE SKIP LOCKED) UPDATE identity_challenges c SET candidate_ciphertext=NULL,candidate_nonce=NULL,candidate_tag=NULL,encryption_key_id=NULL FROM expired WHERE c.id=expired.id`,
+    );
+    await client.query(
+      `WITH expired AS (SELECT id FROM identity_challenges WHERE COALESCE(consumed_at,revoked_at,expires_at)<clock_timestamp()-interval '30 days' AND token_key_id<>'erased' ORDER BY expires_at,id LIMIT 100 FOR UPDATE SKIP LOCKED) UPDATE identity_challenges c SET token_digest=$1 || uuid_send(c.id),token_key_id='erased' FROM expired WHERE c.id=expired.id`,
+      [randomBytes(16)],
+    );
+    await client.query(
+      `WITH expired AS (SELECT id FROM identity_mail_deliveries WHERE finished_at<clock_timestamp()-interval '30 days' AND (provider_request_id IS NOT NULL OR acceptance_id IS NOT NULL OR failure_code IS NOT NULL) ORDER BY finished_at,id LIMIT 100 FOR UPDATE SKIP LOCKED) UPDATE identity_mail_deliveries d SET provider_request_id=NULL,acceptance_id=NULL,failure_code=NULL FROM expired WHERE d.id=expired.id`,
+    );
+    await client.query(
+      `DELETE FROM identity_rate_limits WHERE ctid IN (SELECT ctid FROM identity_rate_limits WHERE expires_at<clock_timestamp() ORDER BY expires_at LIMIT 1000)`,
+    );
+  });
 }
 
 async function claimDelivery(
@@ -131,19 +134,14 @@ async function claimDelivery(
   keys: IdentityKeyring,
   mail: IdentityMailConfig,
 ): Promise<IdentityMailMessage | null> {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
+  return withSystemTransaction(pool, async (client) => {
     const reference = (
       await client.query<ChallengeRow>(
         `SELECT c.* FROM identity_challenges c JOIN identity_mail_deliveries d ON d.challenge_id=c.id WHERE d.id=$1 AND d.status='queued'`,
         [id],
       )
     ).rows[0];
-    if (!reference) {
-      await client.query('COMMIT');
-      return null;
-    }
+    if (!reference) return null;
     // Use the business lock order (user -> invitation/challenge -> delivery), never delivery -> user.
     let eligible = false;
     if (reference.user_id) {
@@ -205,10 +203,7 @@ async function claimDelivery(
         [id],
       )
     ).rows[0];
-    if (!delivery) {
-      await client.query('COMMIT');
-      return null;
-    }
+    if (!delivery) return null;
     if (
       !eligible ||
       !challenge ||
@@ -220,7 +215,6 @@ async function claimDelivery(
         `UPDATE identity_mail_deliveries SET status='suppressed',failure_code='challenge_ineligible',finished_at=clock_timestamp(),updated_at=clock_timestamp(),payload_ciphertext=NULL,payload_nonce=NULL,payload_tag=NULL,encryption_key_id=NULL,payload_erased_at=clock_timestamp() WHERE id=$1`,
         [id],
       );
-      await client.query('COMMIT');
       return null;
     }
     const plaintext = openIdentity(
@@ -256,18 +250,8 @@ async function claimDelivery(
       `UPDATE identity_mail_deliveries SET status='submitting',attempt_count=attempt_count+1,provider_request_id=id::text,updated_at=clock_timestamp() WHERE id=$1`,
       [id],
     );
-    await client.query('COMMIT');
     return message;
-  } catch (error) {
-    try {
-      await client.query('ROLLBACK');
-    } catch {
-      /* No external send on unknown claim commit. */
-    }
-    throw error;
-  } finally {
-    client.release();
-  }
+  });
 }
 
 export async function runIdentityMailTick(
@@ -277,8 +261,10 @@ export async function runIdentityMailTick(
   try {
     await cleanIdentityMail(pool);
     const pending = (
-      await pool.query<{ id: string }>(
-        `SELECT id FROM identity_mail_deliveries WHERE status='queued' ORDER BY created_at,id LIMIT 20`,
+      await withSystemClient(pool, (client) =>
+        client.query<{ id: string }>(
+          `SELECT id FROM identity_mail_deliveries WHERE status='queued' ORDER BY created_at,id LIMIT 20`,
+        ),
       )
     ).rows;
     if (!pending.length) return;
@@ -322,9 +308,11 @@ export async function runIdentityMailTick(
           : status === 'unknown'
             ? 'transport_unknown'
             : null;
-      await pool.query(
-        `UPDATE identity_mail_deliveries SET status=$2,acceptance_id=$3,failure_code=$4,submitted_at=CASE WHEN $2='submitted' THEN clock_timestamp() ELSE NULL END,finished_at=clock_timestamp(),updated_at=clock_timestamp(),payload_ciphertext=NULL,payload_nonce=NULL,payload_tag=NULL,encryption_key_id=NULL,payload_erased_at=clock_timestamp() WHERE id=$1 AND status='submitting'`,
-        [message.deliveryId, status, acceptanceId, failureCode],
+      await withSystemClient(pool, (client) =>
+        client.query(
+          `UPDATE identity_mail_deliveries SET status=$2,acceptance_id=$3,failure_code=$4,submitted_at=CASE WHEN $2='submitted' THEN clock_timestamp() ELSE NULL END,finished_at=clock_timestamp(),updated_at=clock_timestamp(),payload_ciphertext=NULL,payload_nonce=NULL,payload_tag=NULL,encryption_key_id=NULL,payload_erased_at=clock_timestamp() WHERE id=$1 AND status='submitting'`,
+          [message.deliveryId, status, acceptanceId, failureCode],
+        ),
       );
     }
   } catch {

@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import type { Pool } from 'pg';
 import { withTransaction } from '../../src/db/transaction.js';
 import { readSearchBudget, reserveBaiduSearch } from '../../src/features/search-budget/public.js';
@@ -21,19 +20,11 @@ suite('Baidu search budget in PostgreSQL', () => {
   beforeAll(async () => {
     db = await createIsolatedSchemaDatabase(url!, {
       prefix: 'search_budget_test',
+      beforeMigration: '0075',
       extraOptions: '-c timezone=Pacific/Honolulu',
       includePgCatalog: false,
     });
     pool = db.pool;
-    await pool.query(
-      "CREATE TABLE schema_migrations(version text PRIMARY KEY); INSERT INTO schema_migrations VALUES ('0048')",
-    );
-    const migration = await readFile(
-      new URL('../../../../infra/migrations/0049_search_budget.sql', import.meta.url),
-      'utf8',
-    );
-    await pool.query(migration);
-    await pool.query(migration);
   });
 
   afterAll(async () => {

@@ -7,7 +7,7 @@
 import { LEASE_TTL_MS, sendKeyFor } from './policy.js';
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../../../db/transaction.js';
+import { withSystemTransaction } from '../../../db/transaction.js';
 import { listClaimCandidates, upsertTaskLease } from './scheduler-repository.js';
 
 export const CLAIM_BATCH_LIMIT = 50;
@@ -24,7 +24,7 @@ export async function runClaimPhase(
   now: Date = new Date(),
 ): Promise<ClaimSummary> {
   const summary: ClaimSummary = { scanned: 0, claimed: 0, enqueued: 0 };
-  await withTransaction(pool, async (client: PoolClient) => {
+  await withSystemTransaction(pool, async (client: PoolClient) => {
     const candidates = await listClaimCandidates(client, workerId, CLAIM_BATCH_LIMIT);
     for (const task of candidates) {
       summary.scanned += 1;

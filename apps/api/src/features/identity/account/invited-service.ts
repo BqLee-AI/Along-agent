@@ -1,7 +1,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { notifyAuthRevoked, notifyOwnerDisabled } from '../../../db/signal-hub.js';
-import { commitTransaction, discardAfterCommit } from '../../../db/transaction.js';
+import { withSystemTransaction } from '../../../db/transaction.js';
 import { z } from 'zod';
 import {
   authContactRequestSchema,
@@ -237,28 +237,12 @@ export function createInvitedAccountService(
   const keys = () => options.keys ?? loadIdentityKeyring();
   const mailReady = () => requireIdentityMailReady({ mail: options.mail });
   async function tx<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
-    let client: PoolClient | undefined;
     try {
       if (!secret) throw notReady('authentication unavailable');
-      client = await pool.connect();
-      await client.query('BEGIN');
-      const result = await work(client);
-      await commitTransaction(client);
-      return result;
+      return await withSystemTransaction(pool, work);
     } catch (error) {
-      if (client) {
-        discardAfterCommit(client);
-        try {
-          await client.query('ROLLBACK');
-        } catch {
-          /* Unknown outcome never publishes cookies. */
-        }
-      }
       if (error instanceof ApplicationError) throw error;
       throw notReady('account dependency unavailable; inspect current state before retrying');
-    } finally {
-      if (client) discardAfterCommit(client);
-      client?.release();
     }
   }
   function library(client?: PoolClient) {

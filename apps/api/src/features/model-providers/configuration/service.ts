@@ -4,7 +4,7 @@ import type { ProviderUpdate, ProviderView } from '@along/contracts';
 import { decryptCredential, encryptCredential, credentialKey } from './crypto.js';
 import { outboundJson } from '../outbound/outbound.js';
 import { externalFailure } from '../outbound/errors.js';
-import { withClient, withTransaction } from '../../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction } from '../../../db/transaction.js';
 import { isActiveOwner } from '../../identity/public.js';
 import {
   ApplicationError,
@@ -103,7 +103,7 @@ export async function listProviders(
   pool: Pool,
   ownerId: string,
 ): Promise<{ items: ProviderView[]; default_selection: ModelSelection | null }> {
-  return withClient(pool, async (client) => {
+  return withOwnerRead(pool, ownerId, async (client) => {
     const rows = await client.query<ProviderRow>(
       `SELECT p.*, v.base_url, v.credential_ciphertext
       FROM model_providers p JOIN model_provider_versions v ON v.id = p.current_version_id
@@ -125,7 +125,7 @@ export async function createProvider(
   ownerId: string,
   name: string,
 ): Promise<ProviderView> {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, ownerId, async (client) => {
     await lockOwner(client, ownerId);
     const id = randomUUID(),
       version = randomUUID();
@@ -150,7 +150,7 @@ export async function updateProvider(
   input: ProviderUpdate,
   onDefaultModelChanged?: DefaultModelChangeHook,
 ): Promise<ProviderView> {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, ownerId, async (client) => {
     await lockOwner(client, ownerId);
     const row = await ownedProvider(client, ownerId, id);
     const credential = input.credential ?? { action: 'keep' as const };
@@ -198,7 +198,7 @@ export async function deleteProvider(
   id: string,
   onDefaultModelChanged?: DefaultModelChangeHook,
 ): Promise<void> {
-  await withTransaction(pool, async (client) => {
+  await withOwnerTransaction(pool, ownerId, async (client) => {
     await lockOwner(client, ownerId);
     await ownedProvider(client, ownerId, id);
     await client.query(
@@ -230,7 +230,7 @@ export async function addModel(
   contextWindowTokens: number | null = null,
   { max_output_tokens = null, image_input = null }: ModelParameterUpdates = {},
 ): Promise<ProviderView> {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, ownerId, async (client) => {
     await lockOwner(client, ownerId);
     const row = await ownedProvider(client, ownerId, id);
     await client.query(
@@ -250,7 +250,7 @@ export async function setModelContextWindow(
   contextWindowTokens: number | null,
   { max_output_tokens, image_input }: ModelParameterUpdates = {},
 ): Promise<ProviderView> {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, ownerId, async (client) => {
     await lockOwner(client, ownerId);
     const row = await ownedProvider(client, ownerId, id);
     const result = await client.query(
@@ -281,7 +281,7 @@ export async function removeModel(
   modelId: string,
   onDefaultModelChanged?: DefaultModelChangeHook,
 ): Promise<ProviderView> {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, ownerId, async (client) => {
     await lockOwner(client, ownerId);
     const row = await ownedProvider(client, ownerId, id);
     await client.query(
@@ -323,7 +323,7 @@ export async function setDefault(
   selection: ModelSelection | null,
   onDefaultModelChanged?: DefaultModelChangeHook,
 ): Promise<void> {
-  await withTransaction(pool, async (client) => {
+  await withOwnerTransaction(pool, ownerId, async (client) => {
     await lockOwner(client, ownerId);
     if (!selection) {
       await client.query('DELETE FROM model_provider_defaults WHERE owner_id = $1', [ownerId]);
@@ -348,7 +348,7 @@ export async function setProviderDefault(
   modelId: string | null,
   onDefaultModelChanged?: DefaultModelChangeHook,
 ): Promise<ProviderView> {
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, ownerId, async (client) => {
     await lockOwner(client, ownerId);
     const row = await ownedProvider(client, ownerId, id);
     if (modelId !== null) {
@@ -376,7 +376,7 @@ export async function syncModels(
   id: string,
   request: typeof outboundJson = outboundJson,
 ): Promise<{ provider: ProviderView; added_model_ids: string[] }> {
-  const row = await withTransaction(pool, async (client) => {
+  const row = await withOwnerTransaction(pool, ownerId, async (client) => {
     await lockOwner(client, ownerId);
     const current = await ownedProvider(client, ownerId, id);
     if (!current.enabled || !current.base_url) throw stateConflict('provider unavailable');
@@ -408,7 +408,7 @@ export async function syncModels(
   )
     throw new ApplicationError(502, 'MODEL_PROVIDER_INCOMPATIBLE', 'model provider request failed');
   const ids = [...new Set((data.data as { id: string }[]).map((item) => item.id))];
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, ownerId, async (client) => {
     await lockOwner(client, ownerId);
     const current = await ownedProvider(client, ownerId, id, true);
     if (!current.enabled || current.current_version_id !== row.current_version_id)
@@ -434,7 +434,7 @@ export async function importLegacyProvider(
   validateBaseUrl(input.base_url);
   if (!input.name.trim() || !input.model_id || input.model_id.length > 512 || input.api_key === '')
     throw validationError('invalid import');
-  return withTransaction(pool, async (client) => {
+  return withOwnerTransaction(pool, ownerId, async (client) => {
     await lockOwner(client, ownerId);
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' })))
       throw notFound('active owner not found');
