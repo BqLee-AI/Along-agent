@@ -87,6 +87,11 @@ export interface UnifiedMemoryRecallInput {
 
 type ScoredAccountRow = MemoryRow & { id_hits?: number; user_score?: number };
 
+// SQL normalization equivalent to `normalizeDedupKey`: NFKC -> lower -> collapse all
+// whitespace (including \r, \n, \t) to single ASCII space -> btrim ASCII space.
+const sqlNormalized = (expr: string) =>
+  `btrim(regexp_replace(lower(normalize(${expr}, NFKC)), '\\s+', ' ', 'g'))`;
+
 const ownerAccountSearchSql = `WITH matched AS (
   SELECT ${revisionProjection}, scope.kind,
     CASE WHEN cardinality($2::text[]) > 0
@@ -158,7 +163,11 @@ function accountSourceKind(
 }
 
 function normalizeDedupKey(text: string): string {
-  return text.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
+  return text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function refKey(ref: MemoryAuthorityRef): string {
+  return `${ref.store}:${ref.id.toLowerCase()}:${ref.revision}`;
 }
 
 function isInaccessible(error: unknown): boolean {
@@ -195,89 +204,106 @@ function scoreContentLocally(content: string, query: string): { idHits: number; 
   return { idHits, score: base };
 }
 
-/**
- * Shared live-office verification + final post-verification confirmation for ALL
- * account-store reads (relevant hits, cross-store ref backfills, and recent background).
- * Never holds DB locks across remote office checks, and rechecks botScope/bindingEpoch
- * plus current revisions & disclosure scope in the final transaction.
- */
-async function verifyAndConfirmAccountRows(
-  pool: Pool,
-  input: Pick<UnifiedMemoryRecallInput, 'ownerId' | 'botScope' | 'disclosureScope'>,
-  candidates: readonly ScoredAccountRow[],
-  initialBindingEpoch: string | null,
-  office: RecallOffice,
-  maxSelect: number,
-): Promise<{
-  confirmed: Array<{ row: MemoryRow; idHits?: number; userScore?: number }>;
-  incomplete: boolean;
-  bindingMismatch: boolean;
-}> {
-  if (candidates.length === 0) {
-    return { confirmed: [], incomplete: false, bindingMismatch: false };
+function projectAccountCandidate(
+  row: MemoryRow,
+  query: string,
+  meta?: { idHits?: number; userScore?: number; background?: boolean },
+): UnifiedMemoryCandidate {
+  const ref: MemoryAuthorityRef = { store: 'account', id: row.id, revision: row.revision };
+  if (meta?.background) {
+    return {
+      ref,
+      refs: [ref],
+      matchKind: 'recent_context',
+      rankTier: 2,
+      score: 0,
+      title: row.title,
+      scope: row.scope || null,
+      content: row.summary,
+      updatedAt: row.created_at.toISOString(),
+      disclosureScope: row.disclosure_scope,
+      sourceSummary: { kind: accountSourceKind(row), readable: true },
+    };
   }
-  let incomplete = false;
-  const verify = evidenceVerifier(input.ownerId, office);
-  const verified = new Map<string, MemoryRow['evidence']>();
-  const selected: ScoredAccountRow[] = [];
-  for (const row of candidates) {
-    const local = row.evidence.filter((e) => e.kind === 'chat' || e.kind === 'webpage');
-    const check =
-      local.length || !row.evidence.length
-        ? { sources: local, unavailable: [] }
-        : await verify(row.evidence);
-    if (check.unavailable.length) incomplete = true;
-    if (!row.evidence.length || check.sources.length) {
-      verified.set(row.id, check.sources);
-      selected.push(row);
-    }
-    if (selected.length >= maxSelect) break;
-  }
-  if (selected.length === 0) {
-    return { confirmed: [], incomplete, bindingMismatch: false };
-  }
-  return withOwnerTransaction(pool, input.ownerId, async (client) => {
-    let settings;
-    if (input.botScope) {
-      const scopeCheck = await resolveBotMemoryScope(client, {
-        ownerId: input.ownerId,
-        botId: input.botScope.botId,
-        binding: input.botScope.binding,
-      });
-      if (
-        !scopeCheck.allowed ||
-        (initialBindingEpoch !== null && scopeCheck.bindingEpoch !== initialBindingEpoch)
-      ) {
-        return { confirmed: [], incomplete, bindingMismatch: true };
-      }
-      settings = scopeCheck.settings;
-    } else {
-      if (!(await isActiveOwner(client, input.ownerId, { lock: 'share' }))) throw forbidden();
-      settings = await readSettings(client, input.ownerId);
-    }
-    const current = await currentRows(client, input.ownerId, selected);
-    const eligible = await eligibleLocalEvidence(
-      client,
-      input.ownerId,
-      [...verified.values()].flat(),
-      settings,
-      office,
-    );
-    const confirmed = current.flatMap((row, idx) => {
-      if (!row) return [];
-      if (input.disclosureScope && row.disclosure_scope !== input.disclosureScope) return [];
-      if (row.evidence.length && !verified.get(row.id)!.some((s) => eligible.has(s))) return [];
-      const meta = selected[idx]!;
-      return [{ row, idHits: meta.id_hits, userScore: meta.user_score }];
-    });
-    return { confirmed, incomplete, bindingMismatch: false };
-  });
+  const fallback = scoreContentLocally(`${row.title} ${row.scope} ${row.summary}`, query);
+  const effectiveIdHits = meta?.idHits ?? fallback.idHits;
+  const effectiveScore = meta?.userScore ?? fallback.score;
+  return {
+    ref,
+    refs: [ref],
+    matchKind: effectiveIdHits > 0 ? 'exact_id' : 'literal',
+    rankTier: effectiveIdHits > 0 ? 0 : 1,
+    score:
+      effectiveIdHits > 0
+        ? 1000 * effectiveIdHits + effectiveScore
+        : Math.max(effectiveScore, 1),
+    title: row.title,
+    scope: row.scope || null,
+    content: row.summary,
+    updatedAt: row.created_at.toISOString(),
+    disclosureScope: row.disclosure_scope,
+    sourceSummary: { kind: accountSourceKind(row), readable: true },
+  };
+}
+
+function projectNoteCandidate(
+  row: {
+    id: string;
+    revision: number;
+    content: string;
+    category: string | null;
+    sourceKind: 'explicit' | 'compact' | 'manual';
+    updatedAt: string;
+    match?: 'literal' | 'semantic' | 'unfiltered';
+  },
+  query: string,
+): UnifiedMemoryCandidate {
+  const { idHits, score } = scoreContentLocally(row.content, query);
+  const matchKind: MemoryMatchKind =
+    idHits > 0 ? 'exact_id' : row.match === 'semantic' ? 'semantic' : 'literal';
+  const ref: MemoryAuthorityRef = { store: 'note', id: row.id, revision: row.revision };
+  return {
+    ref,
+    refs: [ref],
+    matchKind,
+    rankTier: idHits > 0 ? 0 : 1,
+    score: idHits > 0 ? 1000 * idHits + score : Math.max(score, 1),
+    title: null,
+    scope: row.category,
+    content: row.content,
+    updatedAt: row.updatedAt,
+    disclosureScope: 'private_readonly',
+    sourceSummary: {
+      kind:
+        row.sourceKind === 'manual'
+          ? 'manual'
+          : row.sourceKind === 'compact'
+            ? 'compact'
+            : 'explicit_chat',
+      readable: true,
+    },
+  };
+}
+
+function compareCandidates(a: UnifiedMemoryCandidate, b: UnifiedMemoryCandidate): number {
+  if (a.rankTier !== b.rankTier) return a.rankTier - b.rankTier;
+  if (a.score !== b.score) return b.score - a.score;
+  return b.updatedAt.localeCompare(a.updatedAt);
 }
 
 /**
  * Controlled cross-store read orchestration (Phase 2A):
- * Each store enforces its own owner, revision, expiry, binding, and source-authorization
- * checks independently BEFORE candidates are merged and deduplicated for presentation.
+ *
+ * Strictly executes in three ordered phases so NO remote office check ever runs after
+ * final authorization confirmation:
+ *   1. Discovery & remote office verification across allowed stores (items, full-key
+ *      authoritative ref backfill, and optional recent background).
+ *   2. Final local revalidation of ALL surviving account refs (including botScope and
+ *      initialBindingEpoch) and ALL surviving note refs (locked FOR SHARE, active,
+ *      unexpired, and source-readable). Binding mismatch purges all account candidates.
+ *   3. Projection rebuild strictly from post-revalidation surviving candidates, ensuring
+ *      display fields always come from a verified surviving primary ref and `refs` holds
+ *      every surviving authoritative `(store, id, revision)` triple.
  */
 export async function readUnifiedMemoryCandidates(
   pool: Pool,
@@ -306,59 +332,75 @@ export async function readUnifiedMemoryCandidates(
 
   const requestedStores = new Set<MemoryStoreKind>(input.allowedStores ?? ['account', 'note']);
   const omittedStores: OmittedMemoryStore[] = [];
-  const candidates: UnifiedMemoryCandidate[] = [];
   let completeness: UnifiedMemoryRecallResult['completeness'] = 'complete';
   const fetchLimit = Math.min(Math.max(limit * 2, limit + 4), ACCOUNT_CANDIDATE_WINDOW);
 
-  // 1. Explicit/note memory store (`r3_memories*`) — strictly relevant hits only (`allowUnfiltered=false`).
+  const office = input.office ?? createOfficeLearning(pool);
+  const verifyOffice = evidenceVerifier(input.ownerId, office);
+  const verifiedAccountEvidence = new Map<string, MemoryRow['evidence']>();
+  const accountRowsByRef = new Map<string, MemoryRow>();
+
+  const candidatePool: UnifiedMemoryCandidate[] = [];
+  const seenCandidateRefs = new Set<string>();
+  const addToPool = (candidate: UnifiedMemoryCandidate) => {
+    const key = refKey(candidate.ref);
+    if (seenCandidateRefs.has(key)) return;
+    seenCandidateRefs.add(key);
+    candidatePool.push(candidate);
+  };
+
+  let accountBindingEpoch: string | null = null;
+  let accountOmitted = !requestedStores.has('account');
+  const markAccountOmitted = (reason: OmittedMemoryStore['reason']) => {
+    accountOmitted = true;
+    if (!omittedStores.some((s) => s.store === 'account')) {
+      omittedStores.push({ store: 'account', reason });
+    }
+  };
+
+  async function runRemoteOfficeChecks(
+    rows: readonly ScoredAccountRow[],
+    maxSelect: number,
+  ): Promise<ScoredAccountRow[]> {
+    const passed: ScoredAccountRow[] = [];
+    for (const row of rows) {
+      const local = row.evidence.filter((e) => e.kind === 'chat' || e.kind === 'webpage');
+      const check =
+        local.length || !row.evidence.length
+          ? { sources: local, unavailable: [] }
+          : await verifyOffice(row.evidence);
+      if (check.unavailable.length) completeness = 'incomplete';
+      if (!row.evidence.length || check.sources.length) {
+        const key = refKey({ store: 'account', id: row.id, revision: row.revision });
+        verifiedAccountEvidence.set(key, check.sources);
+        accountRowsByRef.set(key, row);
+        passed.push(row);
+      }
+      if (passed.length >= maxSelect) break;
+    }
+    return passed;
+  }
+
+  // -------------------------------------------------------------------------
+  // Phase 1a: Initial candidate discovery (note + account)
+  // -------------------------------------------------------------------------
   if (requestedStores.has('note')) {
     const noteResult = await recallNotes(input.ownerId, { query, limit: fetchLimit }, input.signal);
     if (noteResult.completeness === 'incomplete') completeness = 'incomplete';
     else if (noteResult.completeness === 'degraded' && completeness === 'complete')
       completeness = 'degraded';
-
     for (const item of noteResult.items) {
-      const { idHits, score } = scoreContentLocally(item.content, query);
-      const matchKind: MemoryMatchKind =
-        idHits > 0 ? 'exact_id' : item.match === 'semantic' ? 'semantic' : 'literal';
-      const ref: MemoryAuthorityRef = { store: 'note', id: item.id, revision: item.revision };
-      candidates.push({
-        ref,
-        refs: [ref],
-        matchKind,
-        rankTier: idHits > 0 ? 0 : 1,
-        score: idHits > 0 ? 1000 * idHits + score : Math.max(score, 1),
-        title: null,
-        scope: item.category,
-        content: item.content,
-        updatedAt: item.updatedAt,
-        disclosureScope: 'private_readonly',
-        sourceSummary: {
-          kind:
-            item.sourceKind === 'manual'
-              ? 'manual'
-              : item.sourceKind === 'compact'
-                ? 'compact'
-                : 'explicit_chat',
-          readable: true,
-        },
-      });
+      addToPool(projectNoteCandidate(item, query));
     }
   } else {
     omittedStores.push({ store: 'note', reason: 'policy_blocked' });
   }
 
-  // 2. Account shared memory store (`account_memory_*`) — enforces active owner, consent epochs,
-  //    optional Bot/binding destination, disclosure scope, and live office evidence verification.
-  const office = input.office ?? createOfficeLearning(pool);
-  let accountBindingEpoch: string | null = null;
-  let accountOmitted = !requestedStores.has('account');
-
   if (requestedStores.has('account')) {
     const lex = extractLexicalQuery(query);
     const hasStructured =
       lex.identifierPatterns.length > 0 || lex.shortTokenPatterns.length > 0 || lex.terms.length > 0;
-    const preVerified = await withOwnerTransaction(pool, input.ownerId, async (client) => {
+    const preAccount = await withOwnerTransaction(pool, input.ownerId, async (client) => {
       if (!(await isActiveOwner(client, input.ownerId, { lock: 'share' }))) throw forbidden();
       if (input.botScope) {
         const res = await memoryCandidates(
@@ -373,13 +415,9 @@ export async function readUnifiedMemoryCandidates(
           input.disclosureScope ? { disclosureScope: input.disclosureScope } : undefined,
         );
         if (!res.bindingEpoch) {
-          return {
-            blocked: 'binding_mismatch' as const,
-            bindingEpoch: null,
-            rows: [] as ScoredAccountRow[],
-          };
+          return { blocked: 'binding_mismatch' as const, epoch: null, rows: [] as ScoredAccountRow[] };
         }
-        return { blocked: null, bindingEpoch: res.bindingEpoch, rows: res.rows as ScoredAccountRow[] };
+        return { blocked: null, epoch: res.bindingEpoch, rows: res.rows as ScoredAccountRow[] };
       }
       const settings = await readSettings(client, input.ownerId);
       const { rows } = await client.query<MemoryRow & { id_hits: number; user_score: number }>(
@@ -406,7 +444,7 @@ export async function readUnifiedMemoryCandidates(
       );
       return {
         blocked: null,
-        bindingEpoch: null,
+        epoch: null,
         rows: rows.flatMap((row) => {
           if (!row.evidence.length) return [row];
           const evidence = row.evidence.filter((source) => eligible.has(source));
@@ -415,145 +453,79 @@ export async function readUnifiedMemoryCandidates(
       };
     });
 
-    accountBindingEpoch = preVerified.bindingEpoch;
-    if (preVerified.blocked) {
-      accountOmitted = true;
-      omittedStores.push({ store: 'account', reason: preVerified.blocked });
-    } else if (preVerified.rows.length > 0) {
-      const verified = await verifyAndConfirmAccountRows(
-        pool,
-        input,
-        preVerified.rows,
-        accountBindingEpoch,
-        office,
-        fetchLimit,
-      );
-      if (verified.incomplete) completeness = 'incomplete';
-      if (verified.bindingMismatch) {
-        accountOmitted = true;
-        omittedStores.push({ store: 'account', reason: 'binding_mismatch' });
-      } else {
-        for (const { row, idHits, userScore } of verified.confirmed) {
-          const fallbackScore = scoreContentLocally(
-            `${row.title} ${row.scope} ${row.summary}`,
-            query,
-          );
-          const effectiveIdHits = idHits ?? fallbackScore.idHits;
-          const effectiveScore = userScore ?? fallbackScore.score;
-          const ref: MemoryAuthorityRef = {
-            store: 'account',
-            id: row.id,
-            revision: row.revision,
-          };
-          candidates.push({
-            ref,
-            refs: [ref],
-            matchKind: effectiveIdHits > 0 ? 'exact_id' : 'literal',
-            rankTier: effectiveIdHits > 0 ? 0 : 1,
-            score:
-              effectiveIdHits > 0
-                ? 1000 * effectiveIdHits + effectiveScore
-                : Math.max(effectiveScore, 1),
-            title: row.title,
-            scope: row.scope || null,
-            content: row.summary,
-            updatedAt: row.created_at.toISOString(),
-            disclosureScope: row.disclosure_scope,
-            sourceSummary: {
-              kind: accountSourceKind(row),
-              readable: true,
-            },
-          });
-        }
+    accountBindingEpoch = preAccount.epoch;
+    if (preAccount.blocked) {
+      markAccountOmitted(preAccount.blocked);
+    } else if (preAccount.rows.length > 0) {
+      const checked = await runRemoteOfficeChecks(preAccount.rows, fetchLimit);
+      for (const row of checked) {
+        addToPool(
+          projectAccountCandidate(row, query, { idHits: row.id_hits, userScore: row.user_score }),
+        );
       }
     }
   } else {
-    omittedStores.push({ store: 'account', reason: 'policy_blocked' });
+    markAccountOmitted('policy_blocked');
   }
 
-  // Sort strictly by rankTier ASC (0=exact_id < 1=literal/semantic), score DESC, updatedAt DESC.
-  candidates.sort((a, b) => {
-    if (a.rankTier !== b.rankTier) return a.rankTier - b.rankTier;
-    if (a.score !== b.score) return b.score - a.score;
-    return b.updatedAt.localeCompare(a.updatedAt);
-  });
-
-  // Deduplicate identical display content across stores while preserving every authoritative ref.
-  let deduped: UnifiedMemoryCandidate[] = [];
-  const byContent = new Map<string, UnifiedMemoryCandidate>();
-  for (const item of candidates) {
+  // Pick up to `limit` distinct normalized display keys by rank order.
+  candidatePool.sort(compareCandidates);
+  const selectedKeys: string[] = [];
+  const selectedKeySet = new Set<string>();
+  for (const item of candidatePool) {
     const key = normalizeDedupKey(item.content);
-    const existing = byContent.get(key);
-    if (existing) {
-      if (
-        !existing.refs.some(
-          (r) =>
-            r.store === item.ref.store && r.id === item.ref.id && r.revision === item.ref.revision,
-        )
-      ) {
-        existing.refs.push(item.ref);
-      }
-      continue;
-    }
-    if (deduped.length >= limit) continue;
-    byContent.set(key, item);
-    deduped.push(item);
+    if (selectedKeySet.has(key)) continue;
+    selectedKeySet.add(key);
+    selectedKeys.push(key);
+    if (selectedKeys.length >= limit) break;
   }
 
-  // 2b. Exact cross-store authoritative ref backfill (P1-1):
-  //     Even if a duplicate in the other store fell outside the per-store candidate window,
-  //     backfill its verified authoritative ref for every already-selected display item.
-  if (deduped.length > 0) {
-    const needNoteKeys = requestedStores.has('note')
-      ? [...byContent.entries()]
-          .filter(([, item]) => !item.refs.some((r) => r.store === 'note'))
-          .map(([key]) => key)
-      : [];
-    if (needNoteKeys.length > 0) {
-      const noteBackfill = await withOwnerTransaction(pool, input.ownerId, async (client) => {
+  // -------------------------------------------------------------------------
+  // Phase 1b: Exhaustive authoritative ref backfill for ALL `selectedKeys`
+  //           across EVERY allowed store (not only stores absent from initial set),
+  //           using identical NFKC + whitespace normalization in SQL and JS.
+  // -------------------------------------------------------------------------
+  if (selectedKeys.length > 0) {
+    if (requestedStores.has('note')) {
+      const noteMatches = await withOwnerTransaction(pool, input.ownerId, async (client) => {
         const { rows } = await client.query<MemoryRevisionRow>(
           `SELECT ${memoryRevisionProjection} ${currentRevisionJoin}
            WHERE m.owner_id=$1 AND m.status='active'
              AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
-             AND regexp_replace(lower(btrim(normalize(r.content, NFKC))), '\\s+', ' ', 'g') = ANY($2::text[])
+             AND ${sqlNormalized('r.content')} = ANY($2::text[])
            ORDER BY m.updated_at DESC, m.id`,
-          [input.ownerId, needNoteKeys],
+          [input.ownerId, selectedKeys],
         );
-        const authorized: Array<{ key: string; ref: MemoryAuthorityRef }> = [];
+        const authorized: MemoryRevisionRow[] = [];
         for (const row of rows) {
           try {
             await validateReadSource(client, sources, input.ownerId, row);
-            authorized.push({
-              key: normalizeDedupKey(row.content),
-              ref: { store: 'note', id: row.id, revision: row.revision },
-            });
+            authorized.push(row);
           } catch (error) {
             if (!isInaccessible(error)) throw error;
           }
         }
         return authorized;
       });
-      for (const { key, ref } of noteBackfill) {
-        const existing = byContent.get(key);
-        if (
-          existing &&
-          !existing.refs.some(
-            (r) => r.store === ref.store && r.id === ref.id && r.revision === ref.revision,
-          )
-        ) {
-          existing.refs.push(ref);
-        }
+      for (const row of noteMatches) {
+        addToPool(
+          projectNoteCandidate(
+            {
+              id: row.id,
+              revision: row.revision,
+              content: row.content,
+              category: row.category,
+              sourceKind: row.source_kind,
+              updatedAt: row.updated_at.toISOString(),
+            },
+            query,
+          ),
+        );
       }
     }
 
-    const needAccountKeys =
-      requestedStores.has('account') && !accountOmitted
-        ? [...byContent.entries()]
-            .filter(([, item]) => !item.refs.some((r) => r.store === 'account'))
-            .map(([key]) => key)
-        : [];
-    if (needAccountKeys.length > 0) {
-      const preAccountBackfill = await withOwnerTransaction(pool, input.ownerId, async (client) => {
+    if (requestedStores.has('account') && !accountOmitted) {
+      const preBackfill = await withOwnerTransaction(pool, input.ownerId, async (client) => {
         let settings;
         let epoch = accountBindingEpoch;
         if (input.botScope) {
@@ -562,10 +534,7 @@ export async function readUnifiedMemoryCandidates(
             botId: input.botScope.botId,
             binding: input.botScope.binding,
           });
-          if (
-            !scopeCheck.allowed ||
-            (epoch !== null && scopeCheck.bindingEpoch !== epoch)
-          ) {
+          if (!scopeCheck.allowed || (epoch !== null && scopeCheck.bindingEpoch !== epoch)) {
             return { mismatch: true, epoch, rows: [] as MemoryRow[] };
           }
           settings = scopeCheck.settings;
@@ -578,9 +547,9 @@ export async function readUnifiedMemoryCandidates(
           `SELECT ${revisionProjection} ${currentRevision}
            WHERE m.owner_id=$1 AND NOT m.forgotten
              AND ($2::text IS NULL OR r.disclosure_scope=$2)
-             AND regexp_replace(lower(btrim(normalize(r.summary, NFKC))), '\\s+', ' ', 'g') = ANY($3::text[])
+             AND ${sqlNormalized('r.summary')} = ANY($3::text[])
            ORDER BY r.created_at DESC, m.id`,
-          [input.ownerId, input.disclosureScope ?? null, needAccountKeys],
+          [input.ownerId, input.disclosureScope ?? null, selectedKeys],
         );
         const eligible = await eligibleLocalEvidence(
           client,
@@ -599,56 +568,169 @@ export async function readUnifiedMemoryCandidates(
           }),
         };
       });
-      if (preAccountBackfill.mismatch) {
-        accountOmitted = true;
-        if (!omittedStores.some((s) => s.store === 'account')) {
-          omittedStores.push({ store: 'account', reason: 'binding_mismatch' });
-        }
-      } else if (preAccountBackfill.rows.length > 0) {
-        const verifiedBackfill = await verifyAndConfirmAccountRows(
-          pool,
-          input,
-          preAccountBackfill.rows,
-          preAccountBackfill.epoch,
-          office,
-          preAccountBackfill.rows.length,
-        );
-        if (verifiedBackfill.incomplete) completeness = 'incomplete';
-        if (verifiedBackfill.bindingMismatch) {
-          accountOmitted = true;
-          if (!omittedStores.some((s) => s.store === 'account')) {
-            omittedStores.push({ store: 'account', reason: 'binding_mismatch' });
-          }
-        } else {
-          for (const { row } of verifiedBackfill.confirmed) {
-            const key = normalizeDedupKey(row.summary);
-            const existing = byContent.get(key);
-            const ref: MemoryAuthorityRef = {
-              store: 'account',
-              id: row.id,
-              revision: row.revision,
-            };
-            if (
-              existing &&
-              !existing.refs.some(
-                (r) => r.store === ref.store && r.id === ref.id && r.revision === ref.revision,
-              )
-            ) {
-              existing.refs.push(ref);
-            }
-          }
+
+      if (preBackfill.mismatch) {
+        markAccountOmitted('binding_mismatch');
+      } else {
+        if (accountBindingEpoch === null) accountBindingEpoch = preBackfill.epoch;
+        const checked = await runRemoteOfficeChecks(preBackfill.rows, preBackfill.rows.length);
+        for (const row of checked) {
+          addToPool(projectAccountCandidate(row, query));
         }
       }
     }
   }
 
-  // 2c. Post-remote final revalidation of all `'note'` refs (NEW-P1-2):
-  //     Because account office verification may execute after initial note recall, recheck
-  //     that every surviving note ref is still active, current, unexpired, and source-readable.
-  const allNoteRefs = deduped.flatMap((item) => item.refs.filter((r) => r.store === 'note'));
-  if (allNoteRefs.length > 0) {
-    const validNoteKeys = await withOwnerTransaction(pool, input.ownerId, async (client) => {
-      const uniqueIds = [...new Set(allNoteRefs.map((r) => r.id.toLowerCase()))].sort();
+  // -------------------------------------------------------------------------
+  // Phase 1c: Optional recent background discovery + remote office checks
+  //           (runs BEFORE Phase 2 final revalidation so no remote call follows Phase 2)
+  // -------------------------------------------------------------------------
+  const bgPool: UnifiedMemoryCandidate[] = [];
+  if (
+    input.includeRecentBackground &&
+    selectedKeys.length < RUN_RECENT_BACKGROUND_LIMIT &&
+    requestedStores.has('account') &&
+    !accountOmitted
+  ) {
+    const remaining = RUN_RECENT_BACKGROUND_LIMIT - selectedKeys.length;
+    const bgFetchLimit = Math.min(remaining + selectedKeySet.size + 8, ACCOUNT_CANDIDATE_WINDOW);
+    const preBg = await withOwnerTransaction(pool, input.ownerId, async (client) => {
+      if (!(await isActiveOwner(client, input.ownerId, { lock: 'share' }))) {
+        return { mismatch: false, epoch: accountBindingEpoch, rows: [] as MemoryRow[] };
+      }
+      if (input.botScope) {
+        const res = await memoryCandidates(
+          client,
+          {
+            ownerId: input.ownerId,
+            botId: input.botScope.botId,
+            binding: input.botScope.binding,
+          },
+          undefined,
+          office,
+          input.disclosureScope ? { disclosureScope: input.disclosureScope } : undefined,
+        );
+        if (
+          !res.bindingEpoch ||
+          (accountBindingEpoch !== null && res.bindingEpoch !== accountBindingEpoch)
+        ) {
+          return { mismatch: true, epoch: res.bindingEpoch, rows: [] as MemoryRow[] };
+        }
+        return { mismatch: false, epoch: res.bindingEpoch, rows: res.rows.slice(0, bgFetchLimit) };
+      }
+      const settings = await readSettings(client, input.ownerId);
+      const { rows } = await client.query<MemoryRow>(
+        `SELECT ${revisionProjection} ${currentRevision}
+         WHERE m.owner_id=$1 AND NOT m.forgotten
+           AND ($2::text IS NULL OR r.disclosure_scope=$2)
+         ORDER BY r.created_at DESC, m.id LIMIT $3`,
+        [input.ownerId, input.disclosureScope ?? null, bgFetchLimit],
+      );
+      const eligible = await eligibleLocalEvidence(
+        client,
+        input.ownerId,
+        rows.flatMap((r) => r.evidence),
+        settings,
+        office,
+      );
+      return {
+        mismatch: false,
+        epoch: null,
+        rows: rows.flatMap((r) => {
+          if (!r.evidence.length) return [r];
+          const evidence = r.evidence.filter((e) => eligible.has(e));
+          return evidence.length ? [{ ...r, evidence }] : [];
+        }),
+      };
+    });
+
+    if (preBg.mismatch) {
+      markAccountOmitted('binding_mismatch');
+    } else {
+      if (accountBindingEpoch === null) accountBindingEpoch = preBg.epoch;
+      const distinctPreBg = preBg.rows.filter((r) => !selectedKeySet.has(normalizeDedupKey(r.summary)));
+      const checkedBg = await runRemoteOfficeChecks(distinctPreBg, remaining);
+      for (const row of checkedBg) {
+        bgPool.push(projectAccountCandidate(row, query, { background: true }));
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Phase 2: Final post-remote local revalidation (ZERO remote I/O after this point!)
+  //          Validates ALL surviving account refs + botScope/bindingEpoch AND ALL
+  //          surviving note refs. Any binding_mismatch purges ALL account items/refs.
+  // -------------------------------------------------------------------------
+  const validAccountRefs = new Set<string>();
+  const allAccountRefs = [
+    ...candidatePool.filter((c) => c.ref.store === 'account' && selectedKeySet.has(normalizeDedupKey(c.content))),
+    ...bgPool,
+  ];
+  if (!accountOmitted && allAccountRefs.length > 0) {
+    const uniqueRefs: Array<{ id: string; revision: number; key: string }> = [];
+    const seenAcc = new Set<string>();
+    for (const c of allAccountRefs) {
+      const k = refKey(c.ref);
+      if (seenAcc.has(k)) continue;
+      seenAcc.add(k);
+      uniqueRefs.push({ id: c.ref.id, revision: c.ref.revision, key: k });
+    }
+    const finalAcc = await withOwnerTransaction(pool, input.ownerId, async (client) => {
+      let settings;
+      if (input.botScope) {
+        const scopeCheck = await resolveBotMemoryScope(client, {
+          ownerId: input.ownerId,
+          botId: input.botScope.botId,
+          binding: input.botScope.binding,
+        });
+        if (
+          !scopeCheck.allowed ||
+          (accountBindingEpoch !== null && scopeCheck.bindingEpoch !== accountBindingEpoch)
+        ) {
+          return { bindingMismatch: true, validKeys: [] as string[] };
+        }
+        settings = scopeCheck.settings;
+      } else {
+        if (!(await isActiveOwner(client, input.ownerId, { lock: 'share' }))) throw forbidden();
+        settings = await readSettings(client, input.ownerId);
+      }
+      const current = await currentRows(client, input.ownerId, uniqueRefs);
+      const allVerifiedEvidence = uniqueRefs.flatMap(
+        (u) => verifiedAccountEvidence.get(u.key) ?? [],
+      );
+      const eligible = await eligibleLocalEvidence(
+        client,
+        input.ownerId,
+        allVerifiedEvidence,
+        settings,
+        office,
+      );
+      const validKeys: string[] = [];
+      for (let i = 0; i < uniqueRefs.length; i++) {
+        const row = current[i];
+        const meta = uniqueRefs[i]!;
+        if (!row) continue;
+        if (input.disclosureScope && row.disclosure_scope !== input.disclosureScope) continue;
+        const verifiedSources = verifiedAccountEvidence.get(meta.key) ?? [];
+        if (row.evidence.length && !verifiedSources.some((s) => eligible.has(s))) continue;
+        validKeys.push(meta.key);
+      }
+      return { bindingMismatch: false, validKeys };
+    });
+    if (finalAcc.bindingMismatch) {
+      markAccountOmitted('binding_mismatch');
+    } else {
+      for (const k of finalAcc.validKeys) validAccountRefs.add(k);
+    }
+  }
+
+  const validNoteRefs = new Set<string>();
+  const allNoteCandidates = candidatePool.filter(
+    (c) => c.ref.store === 'note' && selectedKeySet.has(normalizeDedupKey(c.content)),
+  );
+  if (allNoteCandidates.length > 0) {
+    const confirmedNotes = await withOwnerTransaction(pool, input.ownerId, async (client) => {
+      const uniqueIds = [...new Set(allNoteCandidates.map((c) => c.ref.id.toLowerCase()))].sort();
       await client.query(
         `SELECT id FROM r3_memories WHERE owner_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR SHARE`,
         [input.ownerId, uniqueIds],
@@ -664,149 +746,70 @@ export async function readUnifiedMemoryCandidates(
         [input.ownerId, uniqueIds],
       );
       const byId = new Map(rows.map((row) => [row.id.toLowerCase(), row]));
-      const valid = new Set<string>();
-      for (const ref of allNoteRefs) {
-        const row = byId.get(ref.id.toLowerCase());
-        if (!row || row.status !== 'active' || !row.unexpired || row.revision !== ref.revision)
+      const valid: string[] = [];
+      for (const c of allNoteCandidates) {
+        const row = byId.get(c.ref.id.toLowerCase());
+        if (!row || row.status !== 'active' || !row.unexpired || row.revision !== c.ref.revision)
           continue;
         try {
           await validateReadSource(client, sources, input.ownerId, row);
-          valid.add(`${ref.id.toLowerCase()}:${ref.revision}`);
+          valid.push(refKey(c.ref));
         } catch (error) {
           if (!isInaccessible(error)) throw error;
         }
       }
       return valid;
     });
-
-    const filtered: UnifiedMemoryCandidate[] = [];
-    for (const item of deduped) {
-      const remainingRefs = item.refs.filter(
-        (r) => r.store !== 'note' || validNoteKeys.has(`${r.id.toLowerCase()}:${r.revision}`),
-      );
-      if (remainingRefs.length === 0) {
-        completeness = 'incomplete';
-        continue;
-      }
-      if (remainingRefs.length !== item.refs.length) {
-        item.refs = remainingRefs;
-        item.ref = remainingRefs[0]!;
-      }
-      filtered.push(item);
-    }
-    deduped = filtered;
+    for (const k of confirmedNotes) validNoteRefs.add(k);
   }
 
-  // 3. Optional recent background (strictly separated from `items`, never masqueraded as a match).
-  //    Uses the exact same live office verification + final confirmation pipeline as `items` (NEW-P1-1).
-  const recentBackground: UnifiedMemoryCandidate[] = [];
-  if (input.includeRecentBackground && deduped.length < RUN_RECENT_BACKGROUND_LIMIT) {
-    const seenKeys = new Set(deduped.map((item) => normalizeDedupKey(item.content)));
-    const remaining = RUN_RECENT_BACKGROUND_LIMIT - deduped.length;
-    const bgFetchLimit = Math.min(remaining + seenKeys.size + 8, ACCOUNT_CANDIDATE_WINDOW);
-    if (requestedStores.has('account') && !accountOmitted) {
-      const preBg = await withOwnerTransaction(pool, input.ownerId, async (client) => {
-        if (!(await isActiveOwner(client, input.ownerId, { lock: 'share' }))) {
-          return { mismatch: false, epoch: accountBindingEpoch, rows: [] as MemoryRow[] };
-        }
-        if (input.botScope) {
-          const res = await memoryCandidates(
-            client,
-            {
-              ownerId: input.ownerId,
-              botId: input.botScope.botId,
-              binding: input.botScope.binding,
-            },
-            undefined,
-            office,
-            input.disclosureScope ? { disclosureScope: input.disclosureScope } : undefined,
-          );
-          if (
-            !res.bindingEpoch ||
-            (accountBindingEpoch !== null && res.bindingEpoch !== accountBindingEpoch)
-          ) {
-            return { mismatch: true, epoch: res.bindingEpoch, rows: [] as MemoryRow[] };
-          }
-          return { mismatch: false, epoch: res.bindingEpoch, rows: res.rows.slice(0, bgFetchLimit) };
-        }
-        const settings = await readSettings(client, input.ownerId);
-        const { rows } = await client.query<MemoryRow>(
-          `SELECT ${revisionProjection} ${currentRevision}
-           WHERE m.owner_id=$1 AND NOT m.forgotten
-             AND ($2::text IS NULL OR r.disclosure_scope=$2)
-           ORDER BY r.created_at DESC, m.id LIMIT $3`,
-          [input.ownerId, input.disclosureScope ?? null, bgFetchLimit],
-        );
-        const eligible = await eligibleLocalEvidence(
-          client,
-          input.ownerId,
-          rows.flatMap((r) => r.evidence),
-          settings,
-          office,
-        );
-        return {
-          mismatch: false,
-          epoch: null,
-          rows: rows.flatMap((r) => {
-            if (!r.evidence.length) return [r];
-            const evidence = r.evidence.filter((e) => eligible.has(e));
-            return evidence.length ? [{ ...r, evidence }] : [];
-          }),
-        };
-      });
+  // -------------------------------------------------------------------------
+  // Phase 3: Rebuild display projections strictly from post-revalidation surviving
+  //          candidates so primary ref loss always refreshes all projection fields
+  //          and `binding_mismatch` never leaves stale account content in `items`.
+  // -------------------------------------------------------------------------
+  const isSurviving = (c: UnifiedMemoryCandidate): boolean => {
+    const k = refKey(c.ref);
+    if (c.ref.store === 'account') return !accountOmitted && validAccountRefs.has(k);
+    return validNoteRefs.has(k);
+  };
 
-      if (preBg.mismatch) {
-        if (!omittedStores.some((s) => s.store === 'account')) {
-          omittedStores.push({ store: 'account', reason: 'binding_mismatch' });
-        }
-      } else {
-        const distinctPreBg = preBg.rows.filter((r) => !seenKeys.has(normalizeDedupKey(r.summary)));
-        const verifiedBg = await verifyAndConfirmAccountRows(
-          pool,
-          input,
-          distinctPreBg,
-          preBg.epoch,
-          office,
-          remaining,
-        );
-        if (verifiedBg.incomplete) completeness = 'incomplete';
-        if (verifiedBg.bindingMismatch) {
-          if (!omittedStores.some((s) => s.store === 'account')) {
-            omittedStores.push({ store: 'account', reason: 'binding_mismatch' });
-          }
-        } else {
-          for (const { row } of verifiedBg.confirmed) {
-            const key = normalizeDedupKey(row.summary);
-            if (seenKeys.has(key)) continue;
-            seenKeys.add(key);
-            const ref: MemoryAuthorityRef = {
-              store: 'account',
-              id: row.id,
-              revision: row.revision,
-            };
-            recentBackground.push({
-              ref,
-              refs: [ref],
-              matchKind: 'recent_context',
-              rankTier: 2,
-              score: 0,
-              title: row.title,
-              scope: row.scope || null,
-              content: row.summary,
-              updatedAt: row.created_at.toISOString(),
-              disclosureScope: row.disclosure_scope,
-              sourceSummary: { kind: accountSourceKind(row), readable: true },
-            });
-            if (recentBackground.length >= remaining) break;
-          }
-        }
-      }
+  const finalItems: UnifiedMemoryCandidate[] = [];
+  for (const key of selectedKeys) {
+    const group = candidatePool.filter((c) => normalizeDedupKey(c.content) === key);
+    const surviving = group.filter(isSurviving).sort(compareCandidates);
+    if (surviving.length === 0) {
+      if (group.length > 0 && !accountOmitted) completeness = 'incomplete';
+      continue;
     }
+    const primary = surviving[0]!;
+    const refs: MemoryAuthorityRef[] = [];
+    const seen = new Set<string>();
+    for (const c of surviving) {
+      const k = refKey(c.ref);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      refs.push(c.ref);
+    }
+    finalItems.push({
+      ...primary,
+      refs,
+    });
+  }
+
+  const finalBg: UnifiedMemoryCandidate[] = [];
+  const bgSeenKeys = new Set(finalItems.map((i) => normalizeDedupKey(i.content)));
+  for (const bg of bgPool) {
+    if (!isSurviving(bg)) continue;
+    const key = normalizeDedupKey(bg.content);
+    if (bgSeenKeys.has(key)) continue;
+    bgSeenKeys.add(key);
+    finalBg.push(bg);
   }
 
   return {
-    items: deduped,
-    recentBackground,
+    items: finalItems,
+    recentBackground: finalBg,
     completeness,
     omittedStores,
   };

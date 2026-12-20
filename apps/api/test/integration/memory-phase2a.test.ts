@@ -495,10 +495,11 @@ import {
       ),
     ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
 
-    // Real concurrency with DB-side lock-wait barrier (P1-4):
-    // Tx A holds FOR UPDATE while Postgres clock is strictly BEFORE expires_at, verifies
-    // via `pg_locks` that Tx B is genuinely blocked waiting on the row lock BEFORE expiry,
-    // waits until Postgres `clock_timestamp() > expires_at`, then commits unmodified.
+    // Real concurrency with exact per-PID DB lock-wait barrier (P1-4):
+    // Tx A holds FOR UPDATE while Postgres clock is strictly BEFORE expires_at, proves via
+    // `pg_blocking_pids(waiter_pid)` that THIS exact waiter backend is blocked on THIS exact
+    // holder backend BEFORE expiry, waits until Postgres `clock_timestamp() > expires_at`,
+    // then commits unmodified.
     const {
       rows: [{ expires_at: expiresAt }],
     } = await db.pool.query<{ expires_at: string }>(
@@ -512,27 +513,29 @@ import {
       expiresAt,
     });
     const lockAcquired = Promise.withResolvers<void>();
-    let waiterBlockedBeforeExpiry = false;
+    const waiterPidReady = Promise.withResolvers<number>();
+    let waiterBlockedOnHolderBeforeExpiry = false;
     const holder = withOwnerTransaction(db.pool, ownerId, async (client) => {
+      const {
+        rows: [{ pid: holderPid }],
+      } = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
       await client.query('SELECT id FROM r3_memories WHERE owner_id=$1 AND id=$2 FOR UPDATE', [
         ownerId,
         soon.id,
       ]);
       lockAcquired.resolve();
+      const waiterPid = await waiterPidReady.promise;
       const waitDeadline = Date.now() + 2_000;
       while (Date.now() < waitDeadline) {
         const {
           rows: [probe],
-        } = await client.query<{ blocked: boolean; still_unexpired: boolean }>(
-          `SELECT EXISTS(
-             SELECT 1 FROM pg_locks
-             WHERE NOT granted AND pid <> pg_backend_pid()
-           ) AS blocked,
-           (clock_timestamp() < $1::timestamptz) AS still_unexpired`,
-          [expiresAt],
+        } = await client.query<{ blocked_by_holder: boolean; still_unexpired: boolean }>(
+          `SELECT (array_position(pg_blocking_pids($1::int), $2::int) IS NOT NULL) AS blocked_by_holder,
+                  (clock_timestamp() < $3::timestamptz) AS still_unexpired`,
+          [waiterPid, holderPid, expiresAt],
         );
-        if (probe?.blocked) {
-          waiterBlockedBeforeExpiry = probe.still_unexpired;
+        if (probe?.blocked_by_holder) {
+          waiterBlockedOnHolderBeforeExpiry = probe.still_unexpired;
           break;
         }
         await delay(15);
@@ -541,23 +544,28 @@ import {
       while (true) {
         const {
           rows: [{ past }],
-        } = await client.query<{ past: boolean }>('SELECT clock_timestamp() > $1::timestamptz AS past', [
-          expiresAt,
-        ]);
+        } = await client.query<{ past: boolean }>(
+          'SELECT clock_timestamp() > $1::timestamptz AS past',
+          [expiresAt],
+        );
         if (past) break;
         await delay(25);
       }
     });
     await lockAcquired.promise;
     const waiter = expect(
-      withOwnerTransaction(db.pool, ownerId, (client) =>
-        validateMemoryRevisions(client, conversationMemorySources, ownerId, [
+      withOwnerTransaction(db.pool, ownerId, async (client) => {
+        const {
+          rows: [{ pid: waiterPid }],
+        } = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+        waiterPidReady.resolve(waiterPid);
+        await validateMemoryRevisions(client, conversationMemorySources, ownerId, [
           { id: soon.id, revision: soon.revision },
-        ]),
-      ),
+        ]);
+      }),
     ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
     await Promise.all([holder, waiter]);
-    expect(waiterBlockedBeforeExpiry).toBe(true);
+    expect(waiterBlockedOnHolderBeforeExpiry).toBe(true);
   });
 
   test('mid-run work_preference downgrade blocks active provider handoff, legacy snapshots fail closed, and fallback default binding epoch stays stable', async () => {

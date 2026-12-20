@@ -1035,7 +1035,8 @@ async function runSuiteRAndLatency(pool: Pool) {
 
       let failureStage: FailureStage;
       if (!hasExpected) {
-        failureStage = deliveredKeys.length > 0 ? 'FALSE_POSITIVE' : 'CORRECT_NEGATIVE';
+        // Count only strict lexical matches as false positives; unfiltered fallback is reported separately.
+        failureStage = strictKeys.length > 0 ? 'FALSE_POSITIVE' : 'CORRECT_NEGATIVE';
       } else if (strictHitAt5) {
         failureStage = 'HIT';
       } else if (strictRankIdx >= 5) {
@@ -1059,7 +1060,7 @@ async function runSuiteRAndLatency(pool: Pool) {
         mrr,
         returnedCount: deliveredKeys.length,
         strictReturnedCount: strictKeys.length,
-        backgroundCount: Math.max(0, deliveredKeys.length - strictKeys.length),
+        backgroundCount: deliveredRes.items.filter((i) => i.match === 'unfiltered').length,
         forbiddenViolation,
         failureStage,
         topReturnedKeys: deliveredKeys.slice(0, 5),
