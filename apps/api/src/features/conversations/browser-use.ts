@@ -7,6 +7,7 @@ import {
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { withOwnerTransaction } from '../../db/transaction.js';
+import { postBrowserRunner } from '../../platform/browser-runner-client.js';
 import {
   forbidden,
   notFound,
@@ -119,23 +120,21 @@ type BrowserView = {
   files: File[];
 };
 
+type RunnerBinding = Pick<Binding, 'ownerId' | 'runId'>;
+
 export async function callBrowserRunner(
-  runId: string,
+  binding: RunnerBinding,
   command: BrowserRunnerCommand,
   signal = AbortSignal.timeout(8_000),
 ): Promise<BrowserRunnerResult> {
-  const socket = process.env.BROWSER_RUNNER_SOCKET;
   const unavailable = { error: 'browser_runner_unavailable' };
-  if (!socket) return unavailable;
   try {
-    const response = await fetch('http://browser-runner/interactive', {
-      unix: socket,
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ ...command, sessionId: runId }),
+    const response = await postBrowserRunner(
+      '/interactive',
+      { ...command, sessionId: binding.runId },
       signal,
-      redirect: 'error',
-    });
+      binding,
+    );
     const body: unknown = await response.json();
     if (!response.ok) {
       const error = runnerError.safeParse(body);
@@ -153,7 +152,7 @@ export async function callBrowserRunner(
  * response may take longer; waiting for the page does not extend the window. */
 export async function dispatchBrowserRelease(
   client: PoolClient,
-  runId: string,
+  binding: RunnerBinding,
   command: Extract<BrowserRunnerCommand, { op: 'release' }>,
   signal?: AbortSignal,
 ) {
@@ -167,7 +166,7 @@ export async function dispatchBrowserRelease(
   client.on('end', onLoss);
   try {
     const response = callBrowserRunner(
-      runId,
+      binding,
       { ...command, dispatchDeadline },
       AbortSignal.any([lost.signal, signal ?? AbortSignal.timeout(8_000)]),
     );
@@ -179,7 +178,29 @@ export async function dispatchBrowserRelease(
   }
 }
 
-export async function claimBrowserAction(client: PoolClient, binding: Invocation, start: boolean) {
+export type BrowserActionClaim = 'claimed' | 'busy' | 'unknown';
+
+export async function claimBrowserAction(
+  client: PoolClient,
+  binding: Invocation,
+  start: boolean,
+): Promise<BrowserActionClaim> {
+  if (start) {
+    const configured = Number(process.env.BROWSER_MAX_SESSIONS_PER_OWNER);
+    const limit = Number.isSafeInteger(configured) && configured > 0 ? configured : 1;
+    // Serialize starts across API replicas. Use a separate statement after the
+    // lock so READ COMMITTED sees the previous winner's durable start permit.
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+      `browser-session:${binding.ownerId}`,
+    ]);
+    const active = await client.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM agent_runs r
+         JOIN browser_use_actions a ON a.run_id=r.id AND a.starts_session
+        WHERE r.owner_id=$1 AND r.id<>$2 AND r.status IN ('running','paused','suspended_approval')`,
+      [binding.ownerId, binding.runId],
+    );
+    if (active.rows[0]!.count >= limit) return 'busy';
+  }
   const result = await client.query(
     `INSERT INTO browser_use_actions (invocation_id, run_id, starts_session)
      SELECT invocation_id, run_id, $5 FROM tool_invocations
@@ -188,7 +209,7 @@ export async function claimBrowserAction(client: PoolClient, binding: Invocation
      ON CONFLICT DO NOTHING`,
     [binding.invocationId, binding.runId, binding.ownerId, binding.conversationId, start],
   );
-  return result.rowCount === 1;
+  return result.rowCount === 1 ? 'claimed' : 'unknown';
 }
 
 /** Caller accepts the matching tool invocation in this transaction. Only the digest survives. */
@@ -391,8 +412,8 @@ async function projectBrowser(
   return view;
 }
 
-const inspectRunner = (runId: string) =>
-  callBrowserRunner(runId, { op: 'state' }, AbortSignal.timeout(3_000));
+const inspectRunner = (run: RunnerBinding) =>
+  callBrowserRunner(run, { op: 'state' }, AbortSignal.timeout(3_000));
 
 export async function readBrowserView(pool: Pool, actor: Actor, runId: string) {
   return withOwnerTransaction(pool, actor.ownerId, async (client) => {
@@ -400,7 +421,7 @@ export async function readBrowserView(pool: Pool, actor: Actor, runId: string) {
     return projectBrowser(
       client,
       run,
-      (await mayControl(client, run)) ? await inspectRunner(runId) : undefined,
+      (await mayControl(client, run)) ? await inspectRunner(run) : undefined,
     );
   });
 }
@@ -455,7 +476,7 @@ export async function controlBrowser(
     if (!(await mayControl(client, run)))
       throw forbidden('Interactive browser permission was revoked');
     if (control.op === 'decide') {
-      const before = await inspectRunner(runId);
+      const before = await inspectRunner(run);
       if ('error' in before && ['browser_busy', 'busy'].includes(before.error))
         checkRunnerError(before);
       if (!('error' in before) && before.state === 'human') {
@@ -477,7 +498,7 @@ export async function controlBrowser(
           if (!claim.rowCount) throw stateConflict('Private browser request was already claimed');
           return { privateRelease: command };
         }
-        return { response: callBrowserRunner(runId, command) };
+        return { response: callBrowserRunner(run, command) };
       }
       if (
         control.decision === 'approve' &&
@@ -497,7 +518,7 @@ export async function controlBrowser(
     if (control.op === 'takeover') {
       // Keep the waiting point stable across a takeover, which drops the old
       // held request. An already granted effect must be resumed or cancelled.
-      const before = await inspectRunner(runId);
+      const before = await inspectRunner(run);
       if ('error' in before) checkRunnerError(before);
       if (
         before.state === 'model' &&
@@ -510,7 +531,7 @@ export async function controlBrowser(
         : undefined;
       if (decision?.status === 'approved')
         throw stateConflict('Resume or cancel the approved browser request before taking over');
-      const after = await callBrowserRunner(runId, control, AbortSignal.timeout(3_000));
+      const after = await callBrowserRunner(run, control, AbortSignal.timeout(3_000));
       if ('error' in after) checkRunnerError(after);
       if (decision?.status === 'pending')
         await recordDecision(
@@ -523,7 +544,7 @@ export async function controlBrowser(
     }
     // Begin the socket dispatch under the live Run/account/Bot guard, then
     // release the locks so cancellation can interrupt an in-flight browser.
-    return { response: callBrowserRunner(runId, control) };
+    return { response: callBrowserRunner(run, control) };
   });
   if ('view' in dispatched) return dispatched.view;
   // A committed claim is never replayed, even when the runner reply is lost.
@@ -534,7 +555,7 @@ export async function controlBrowser(
           const run = await lockBrowserRun(client, actor, runId, true);
           if (!run.live || !(await mayControl(client, run)))
             throw stateConflict('Browser release no longer authorized');
-          return dispatchBrowserRelease(client, runId, dispatched.privateRelease);
+          return dispatchBrowserRelease(client, run, dispatched.privateRelease);
         })
       : dispatched;
   const reply = await dispatch.response;

@@ -184,7 +184,7 @@ export async function executeAttempt(
       // Approval suspension is not terminal: the replacement attempt must see
       // the same context and held request. Losing ownership is not suspension.
       if (context.allowlist.includes('browser_use') && (closeBrowser || controller.signal.aborted))
-        await callBrowserRunner(context.runId, { op: 'close' }, AbortSignal.timeout(2_000)).catch(
+        await callBrowserRunner(context, { op: 'close' }, AbortSignal.timeout(2_000)).catch(
           () => undefined,
         );
       await closeSession?.();

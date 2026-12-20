@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BrowserPipe } from './browser-pipe.mjs';
+import { BrowserPipe, readProcessUsage } from './browser-pipe.mjs';
 import {
   click,
   clip,
@@ -28,7 +28,11 @@ import {
 import { publicUrl } from './public-page.mjs';
 
 const leaseMs = 10 * 60_000;
-const maxSessions = 2;
+const defaultMaxSessions = 2;
+const maxProcesses = 32;
+// RssAnon counts the same zygote pages in multiple renderers; even a single
+// blank sandboxed tab can exceed 300 MiB by this measure.
+const maxMemoryKiB = 512 * 1024;
 const maxTabs = 4;
 const maxSites = 12;
 const maxFrames = 6;
@@ -214,70 +218,91 @@ function raceSignal(promise, signal) {
 }
 
 export class InteractiveBrowser {
-  constructor(exchange, { launch = BrowserPipe.launch } = {}) {
+  constructor(
+    exchange,
+    {
+      launch = BrowserPipe.launch,
+      sampleUsage = process.platform === 'linux' ? readProcessUsage : undefined,
+      maxSessions = process.env.BROWSER_MAX_SESSIONS,
+      leaseMs: sessionLeaseMs = leaseMs,
+    } = {},
+  ) {
     this.exchange = exchange;
     this.launch = launch;
+    this.sampleUsage = sampleUsage;
+    const limit =
+      typeof maxSessions === 'string' && !maxSessions.trim() ? NaN : Number(maxSessions);
+    this.maxSessions = Number.isFinite(limit)
+      ? Math.max(1, Math.min(16, Math.trunc(limit)))
+      : defaultMaxSessions;
+    this.leaseMs = sessionLeaseMs;
     this.sessions = new Map();
-    this.byContext = new Map();
-    this.targets = new Map();
     this.recentlyClosed = new Map();
+    this.ended = new AbortController();
   }
 
-  async connect() {
-    if (!this.connecting) {
-      this.connecting = (async () => {
-        const pipe = await this.launch();
-        pipe.on('event', (method, params, source) => this.event(pipe, method, params, source));
-        pipe.once('disconnect', () => {
-          for (const session of this.sessions.values()) {
-            if (session.pipe === pipe) void session.close();
-          }
-          this.connecting = undefined;
-        });
-        try {
-          await pipe.send('Target.setAutoAttach', attachPages);
-          return pipe;
-        } catch (error) {
-          await pipe.close();
-          throw error;
+  async qualify(signal) {
+    // An initialized session already proves this executable passed the sandbox
+    // diagnostic. Otherwise reserve a slot for a disposable, shared probe.
+    if (!this.qualifying) {
+      const sessions = [...this.sessions.values()].filter(
+        (session) => !session.ended.signal.aborted,
+      );
+      if (!sessions.some((session) => session.initialized)) {
+        if (this.sessions.size >= this.maxSessions) {
+          if (!sessions.length) throw new HttpError(503, 'busy');
+          await raceSignal(Promise.any(sessions.map((session) => session.starting)), signal);
+        } else {
+          const probeSignal = AbortSignal.any([
+            signal,
+            this.ended.signal,
+            AbortSignal.timeout(15_000),
+          ]);
+          this.qualifying = (async () => {
+            const pipe = await this.launch(probeSignal);
+            await pipe.close();
+            probeSignal.throwIfAborted();
+          })().finally(() => {
+            this.qualifying = undefined;
+          });
         }
-      })().catch((error) => {
-        this.connecting = undefined;
-        throw error;
-      });
+      }
     }
-    return this.connecting;
+    await this.qualifying;
+    this.ended.signal.throwIfAborted();
+    signal.throwIfAborted();
+    const exit = await this.exchange({ control: 'qualify' }, signal);
+    return { qualified: exit?.qualified === true };
   }
 
-  async handle(raw, signal) {
-    if (raw?.op === 'qualify' && Object.keys(raw).length === 1) {
-      // BrowserPipe verifies chrome://sandbox on launch; reuse its live pipe.
-      await raceSignal(this.connect(), signal);
-      const exit = await this.exchange({ control: 'qualify' }, signal);
-      return { qualified: exit?.qualified === true };
-    }
+  async handle(raw, signal, ownerId) {
+    this.ended.signal.throwIfAborted();
+    if (raw?.op === 'qualify' && Object.keys(raw).length === 1) return this.qualify(signal);
     const request = parseOperation(raw);
     const { sessionId, op } = request;
     let session = this.sessions.get(sessionId);
+    if (session && session.ownerId !== ownerId) throw new HttpError(401, 'unauthorized');
     if (op === 'retire') {
       this.rememberClosed(sessionId);
-      const receipt = await this.exchange({ control: 'retire', sessionId }, signal);
-      if (receipt?.retired !== sessionId) throw conflict('retirement_unconfirmed');
-      if (session) session.egressGeneration = undefined;
-      await session?.close();
+      const retired = session
+        ? await session.close()
+        : (await this.exchange({ control: 'retire', sessionId }, signal))?.retired === sessionId;
+      if (!retired) throw conflict('retirement_unconfirmed');
       return { state: 'model', origin: null, result: { retired: sessionId } };
     }
     if (op === 'close') {
       this.rememberClosed(sessionId);
-      await session?.close();
+      if (session && !(await session.close())) throw conflict('retirement_unconfirmed');
       return { state: 'model', origin: null };
     }
     if (op === 'start') {
       if (session || this.recentlyClosed.has(sessionId)) throw conflict('browser_already_started');
-      if (this.sessions.size >= maxSessions) throw new HttpError(503, 'busy');
+      if (this.sessions.size + Number(Boolean(this.qualifying)) >= this.maxSessions)
+        throw new HttpError(503, 'busy');
       const url = publicUrl(request.url);
-      session = new BrowserSession(this, sessionId, url.origin);
+      session = new BrowserSession(this, sessionId, url.origin, ownerId);
       this.sessions.set(sessionId, session);
+      this.startMonitor();
       try {
         return await session.start(url, signal);
       } catch (error) {
@@ -286,12 +311,57 @@ export class InteractiveBrowser {
       }
     }
     if (!session) throw lost();
+    if (session.ended.signal.aborted) {
+      await session.close();
+      throw lost();
+    }
     if (op === 'act' && request.action.type === 'wait_for_user')
       return session.waitForHuman(signal);
     // Private viewport refresh/input may own the session lock. Never expose
     // its response to a model action or confuse private control with a failure.
     if (op === 'act' && session.mode === 'human') throw conflict('human_control_active');
     return session.run(request, signal);
+  }
+
+  startMonitor() {
+    if (!this.sampleUsage || this.monitorTimer) return;
+    this.monitorTimer = setInterval(() => void this.monitorProcesses(), 1000);
+    this.monitorTimer.unref();
+  }
+
+  async monitorProcesses() {
+    // Never overlap scans, including when the last session closed and another
+    // started while the previous tick was reading /proc.
+    if (this.monitoring) return;
+    const active = new Map();
+    for (const session of this.sessions.values()) {
+      const pid = session.pipe?.pid;
+      if (pid && !session.ended.signal.aborted) active.set(pid, session);
+    }
+    if (!active.size) return;
+    this.monitoring = true;
+    let usage;
+    try {
+      usage = await this.sampleUsage(active.keys());
+    } catch {
+      // If the snapshot cannot identify process trees at all, fail closed.
+    } finally {
+      this.monitoring = false;
+    }
+    // Apply the sample only to the sessions that were active at its start,
+    // never to a later session even if its PID was reused.
+    for (const [pid, session] of active) {
+      const tree = usage?.get(pid);
+      if (!tree || tree.count > maxProcesses || tree.memoryKiB > maxMemoryKiB) void session.close();
+    }
+  }
+
+  removeSession(id) {
+    this.sessions.delete(id);
+    if (!this.sessions.size) {
+      clearInterval(this.monitorTimer);
+      this.monitorTimer = undefined;
+    }
   }
 
   rememberClosed(id) {
@@ -306,46 +376,33 @@ export class InteractiveBrowser {
     this.recentlyClosed.set(id, now + leaseMs);
   }
 
-  event(pipe, method, params, source) {
-    const target = this.targets.get(source);
-    if (method === 'Target.attachedToTarget') {
-      const session = this.byContext.get(params.targetInfo.browserContextId) ?? target?.session;
-      if (session) session.attach(params, target);
-      else
-        void pipe
-          .send('Target.closeTarget', { targetId: params.targetInfo.targetId })
-          .catch(() => {});
-      return;
-    }
-    if (method === 'Target.detachedFromTarget') {
-      const detached = this.targets.get(params.sessionId);
-      if (detached) detached.session.detach(detached);
-      return;
-    }
-    if (method.startsWith('Browser.download')) {
-      for (const session of this.byContext.values()) session.download(method, params);
-      return;
-    }
-    if (target) target.session.event(method, params, target);
-  }
-
   async close() {
-    await Promise.all([...this.sessions.values()].map((session) => session.close()));
-    const pipe = await this.connecting?.catch(() => {});
-    await pipe?.close();
+    this.ended.abort(lost());
+    const results = await Promise.allSettled([
+      ...[...this.sessions.values()].map((session) => session.close()),
+      this.qualifying?.catch(() => {}),
+    ]);
+    // The caller may exit as soon as close settles. Join every process and
+    // directory cleanup even if an earlier session failed.
+    const errors = results
+      .filter((result) => result.status === 'rejected')
+      .map((result) => result.reason);
+    if (errors.length) throw new AggregateError(errors, 'browser session cleanup failed');
   }
 }
 
 class BrowserSession {
-  constructor(browser, id, origin) {
+  constructor(browser, id, origin, ownerId) {
     this.browser = browser;
     this.id = id;
+    this.ownerId = ownerId;
     this.sites = new Map([[origin, 'site']]);
     this.resourceUrls = new Set();
     this.mode = 'model';
     this.ended = new AbortController();
     this.activity = new AbortController();
     this.targets = new Map();
+    this.bySource = new Map();
     this.tabs = new Map();
     this.frames = new Map();
     this.refs = new Map();
@@ -359,7 +416,7 @@ class BrowserSession {
     this.humanReturned = 0;
     this.modelSeenReturn = 0;
     this.busy = true;
-    this.timer = setTimeout(() => void this.close(), leaseMs);
+    this.timer = setTimeout(() => void this.close(), browser.leaseMs);
     this.timer.unref();
   }
 
@@ -372,26 +429,41 @@ class BrowserSession {
 
   async start(url, inputSignal) {
     const signal = this.signal(inputSignal);
+    this.starting = this.initialize(signal);
+    try {
+      await this.starting;
+      signal.throwIfAborted();
+      const tab = await this.newTab(signal);
+      return await this.perform(tab, (execution) => this.navigate(tab, url, execution), signal);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async initialize(signal) {
+    signal.throwIfAborted();
+    // Even if input is cancelled, settle open before issuing retirement.
+    // The egress lease also fences an open delayed beyond its transport timeout.
     const { generation } = await this.browser.exchange(
       { control: 'open', sessionId: this.id },
-      signal,
+      AbortSignal.timeout(2000),
     );
     if (typeof generation !== 'string' || !uuid.test(generation)) throw lost();
     this.egressGeneration = generation;
-    this.pipe = await raceSignal(this.browser.connect(), signal);
-    const result = await this.root('Target.createBrowserContext');
-    if (signal.aborted) {
-      await this.root('Target.disposeBrowserContext', result).catch(() => {});
-      throw signal.reason;
-    }
-    this.context = result.browserContextId;
-    this.browser.byContext.set(this.context, this);
-    const directory = await mkdtemp(join(tmpdir(), 'along-browser-files-'));
-    if (signal.aborted) {
-      await rm(directory, { recursive: true, force: true });
-      throw signal.reason;
-    }
-    this.directory = directory;
+    signal.throwIfAborted();
+    // Register the process before sandbox qualification completes so startup
+    // is also covered by the resource monitor.
+    this.pipe = await this.browser.launch(signal, (pipe) => {
+      this.pipe = pipe;
+    });
+    this.pipe.on('event', (method, params, source) => this.pipeEvent(method, params, source));
+    this.pipe.once('disconnect', () => void this.close());
+    signal.throwIfAborted();
+    if (this.pipe.closed) throw lost();
+    const { browserContextId } = await this.root('Target.createBrowserContext', {}, signal);
+    this.context = browserContextId;
+    this.directory = await mkdtemp(join(tmpdir(), 'along-browser-files-'));
+    signal.throwIfAborted();
     await this.root(
       'Browser.setDownloadBehavior',
       {
@@ -402,42 +474,75 @@ class BrowserSession {
       },
       signal,
     );
-    try {
-      const tab = await this.newTab(signal);
-      return await this.perform(tab, (execution) => this.navigate(tab, url, execution), signal);
-    } finally {
-      this.busy = false;
-    }
+    await this.root('Target.setAutoAttach', attachPages, signal);
+    this.initialized = true;
   }
 
-  async close() {
-    if (this.ended.signal.aborted) return;
-    this.ended.abort(lost());
-    clearTimeout(this.timer);
-    this.activity.abort();
-    this.browser.rememberClosed(this.id);
-    this.browser.sessions.delete(this.id);
-    this.browser.byContext.delete(this.context);
-    for (const target of this.targets.values()) this.browser.targets.delete(target.source);
+  close() {
+    if (!this.closing) {
+      // Publish the shared cleanup promise before any disconnect/abort callback
+      // can re-enter close. Admission holds the slot until cleanup finishes.
+      this.closing = Promise.resolve().then(() => this.finishClose());
+      // A background crash/lease callback has no caller to catch a filesystem
+      // error. Keep the failed slot quarantined without killing other tenants.
+      void this.closing.catch(() => console.error('browser_session_cleanup_failed'));
+      this.ended.abort(lost());
+      clearTimeout(this.timer);
+      this.activity.abort();
+      this.browser.rememberClosed(this.id);
+    }
+    return this.closing;
+  }
+
+  async finishClose() {
+    await this.starting?.catch(() => {});
     this.targets.clear();
+    this.bySource.clear();
     this.tabs.clear();
     this.frames.clear();
     this.refs.clear();
     this.pending = undefined;
     this.downloads.clear();
-    // Normal completion also retires the egress generation. If the socket
-    // disappeared its lease expires independently; this is not a cancel ACK.
-    if (this.egressGeneration)
-      await this.browser
-        .exchange({ control: 'retire', sessionId: this.id }, AbortSignal.timeout(2000))
-        .catch(() => {});
-    if (this.context)
-      await this.root(
-        'Target.disposeBrowserContext',
-        { browserContextId: this.context },
-        AbortSignal.timeout(2000),
-      ).catch(() => this.pipe.disconnect());
-    if (this.directory) await rm(this.directory, { recursive: true, force: true }).catch(() => {});
+    const retirement = Promise.resolve()
+      .then(() =>
+        this.browser.exchange({ control: 'retire', sessionId: this.id }, AbortSignal.timeout(2000)),
+      )
+      .then(
+        (receipt) => receipt?.retired === this.id,
+        () => false,
+      );
+    // Wait for the process tree before touching the download directory.
+    const stopped = Promise.resolve().then(async () => {
+      await this.pipe?.close();
+      if (this.directory) await rm(this.directory, { recursive: true, force: true });
+    });
+    const [retired] = await Promise.all([retirement, stopped]);
+    this.browser.removeSession(this.id);
+    return retired;
+  }
+
+  pipeEvent(method, params, source) {
+    if (this.ended.signal.aborted) return;
+    const target = this.bySource.get(source);
+    if (method === 'Target.attachedToTarget') {
+      if (params.targetInfo.browserContextId === this.context || target)
+        this.attach(params, target);
+      else
+        void this.root('Target.closeTarget', { targetId: params.targetInfo.targetId }).catch(
+          () => {},
+        );
+      return;
+    }
+    if (method === 'Target.detachedFromTarget') {
+      const detached = this.bySource.get(params.sessionId);
+      if (detached) this.detach(detached);
+      return;
+    }
+    if (method.startsWith('Browser.download')) {
+      this.download(method, params);
+      return;
+    }
+    if (target) this.event(method, params, target);
   }
 
   bump() {
@@ -464,8 +569,8 @@ class BrowserSession {
     const target = {
       id: info.targetId,
       source,
-      session: this,
       parent,
+      initializing: true,
       url: 'about:blank',
       title: '',
       send: (method, params, signal) => this.pipe.send(method, params, source, signal),
@@ -476,7 +581,7 @@ class BrowserSession {
       return;
     }
     this.targets.set(target.id, target);
-    this.browser.targets.set(source, target);
+    this.bySource.set(source, target);
     if (target.tab === target) this.tabs.set(target.id, target);
     target.ready = (async () => {
       const armed = Promise.all([
@@ -504,6 +609,8 @@ class BrowserSession {
       // navigation has loaded in a new noopener tab. Acknowledge Fetch and
       // child auto-attach before resuming it, then join the deferred replies.
       await Promise.all([setup, armed.then(() => target.send('Runtime.runIfWaitingForDebugger'))]);
+      target.initializing = false;
+      this.bump();
       return target;
     })().catch((error) => {
       void this.root('Target.closeTarget', { targetId: target.id }).catch(() => {});
@@ -515,7 +622,7 @@ class BrowserSession {
   }
 
   detach(target) {
-    this.browser.targets.delete(target.source);
+    this.bySource.delete(target.source);
     this.targets.delete(target.id);
     this.tabs.delete(target.id);
     for (const [id, frame] of this.frames) if (frame.target === target) this.frames.delete(id);
@@ -531,7 +638,14 @@ class BrowserSession {
       void this.request(event, target).catch(() => this.fail(target, event.requestId));
       return;
     }
-    if (method === 'Page.frameNavigated') {
+    if (method === 'Page.frameStartedLoading' || method === 'Page.frameStoppedLoading') {
+      // Input acknowledgements precede interception, especially in fresh
+      // renderer processes. Keep the operation bound to its navigation.
+      if (event.frameId === target.id || event.frameId === target.frame) {
+        target.loading = method === 'Page.frameStartedLoading';
+        this.bump();
+      }
+    } else if (method === 'Page.frameNavigated') {
       const { frame } = event;
       this.frames.set(frame.id, {
         target,
@@ -696,7 +810,7 @@ class BrowserSession {
           throw invalid();
       }
     } catch (error) {
-      if (signal.aborted && !this.ended.signal.aborted) await this.close();
+      if (signal.aborted) await this.close();
       throw error;
     } finally {
       this.busy = false;
@@ -993,14 +1107,26 @@ class BrowserSession {
       // Wait on browser activity, not a guessed page-load delay. A quiet window
       // coalesces immediately triggered subrequests and download event delivery.
       for (;;) {
+        signal.throwIfAborted();
         if (this.pending) return this.state({ result: { kind: 'action' } });
         if (done && !this.outbound && !operation.download) {
-          if (Date.now() - this.lastActivity >= 130) break;
-          await this.waitActivity(signal, 130);
+          // An in-flight popup or document is not quiet just because no
+          // bytes are currently crossing egress. Bound stalled loads too.
+          let quietMs = 130;
+          for (const target of this.targets.values()) {
+            if (target.initializing || target.loading) {
+              quietMs = 1500;
+              break;
+            }
+          }
+          const remaining = quietMs - (Date.now() - this.lastActivity);
+          if (remaining <= 0) break;
+          await this.waitActivity(signal, remaining);
         } else if (done && !this.outbound && operation.download?.done) break;
         else await this.waitActivity(signal);
       }
       await executing;
+      signal.throwIfAborted();
       if (failed) throw failed;
       if (operation.blockedEffect) throw new HttpError(403, 'request_not_presentable');
       const artifact = operation.download && (await this.artifact(operation.download));

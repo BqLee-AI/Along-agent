@@ -49,6 +49,10 @@ services:
       HARNESS_CONTEXT_RESERVE_TOKENS: ${HARNESS_CONTEXT_RESERVE_TOKENS:-0}
       WORKSPACE_REGISTRY_FILE: ${WORKSPACE_REGISTRY_FILE:-}
       BROWSER_RUNNER_SOCKET: ${BROWSER_RUNNER_SOCKET:-}
+      BROWSER_RUNNER_AUTH_SECRET:
+      BROWSER_RUNNER_URL:
+      BROWSER_RUNNER_INSTANCES:
+      BROWSER_MAX_SESSIONS_PER_OWNER:
       WEB_SEARCH_URL: ${WEB_SEARCH_URL:-}
       WEB_SEARCH_FREE_URL: ${WEB_SEARCH_FREE_URL:-}
       WEB_SEARCH_BAIDU_URL: ${WEB_SEARCH_BAIDU_URL:-}
@@ -69,6 +73,9 @@ services:
       context: ../../apps/browser-runner
       target: runner
     network_mode: none
+    environment:
+      BROWSER_RUNNER_AUTH_SECRET:
+      BROWSER_MAX_SESSIONS:
     read_only: true
     init: true
     cap_drop: [ALL]
@@ -100,6 +107,7 @@ services:
     networks: [browser_internet]
     environment:
       BROWSER_EGRESS_BLOCK_CIDRS: ${BROWSER_EGRESS_BLOCK_CIDRS:-}
+      BROWSER_EGRESS_DNS_SERVERS:
     read_only: true
     init: true
     cap_drop: [ALL]

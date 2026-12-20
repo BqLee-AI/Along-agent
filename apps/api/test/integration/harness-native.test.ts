@@ -392,12 +392,16 @@ defineNativeSuite('production native streaming, turns, and browser boundaries', 
       const {
         rows: [session],
       } = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
-      const release = dispatchBrowserRelease(client, randomUUID(), {
-        op: 'release',
-        human: true,
-        requestId: randomUUID(),
-        digest: 'c'.repeat(64),
-      });
+      const release = dispatchBrowserRelease(
+        client,
+        { ownerId: randomUUID(), runId: randomUUID() },
+        {
+          op: 'release',
+          human: true,
+          requestId: randomUUID(),
+          digest: 'c'.repeat(64),
+        },
+      );
       await arrived.promise;
       // Only this disposable test connection; the real server must notify pg.
       await ctx.database.pool.query('SELECT pg_terminate_backend($1)', [session!.pid]);

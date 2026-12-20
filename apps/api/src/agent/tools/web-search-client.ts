@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { browserRunnerConfigured } from '../../platform/browser-runner-client.js';
 
 const responseSchema = z.object({
   results: z.array(z.unknown()),
@@ -65,9 +66,10 @@ export function webSearchEndpoints(): { all: URL | null; free: URL | null } {
 export function webSearchBackend() {
   const key = process.env.DEEPSEEK_SEARCH_API_KEY?.trim();
   if (key) return { kind: 'deepseek' as const, key };
-  const socket = process.env.BROWSER_RUNNER_SOCKET;
   const { all, free } = webSearchEndpoints();
-  return socket && (all || free) ? { kind: 'searxng' as const, socket, all, free } : null;
+  return (all || free) && browserRunnerConfigured()
+    ? { kind: 'searxng' as const, all, free }
+    : null;
 }
 
 export async function searchPublicWeb(

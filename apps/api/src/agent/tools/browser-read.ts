@@ -7,6 +7,10 @@ import type { InvocationInput, ToolContext, ToolResult } from './contracts.js';
 import { executeReadOnlyInvocation } from './invocations/invocations.js';
 import { TOOL_INPUT_SCHEMAS } from './schemas.js';
 import { hasBrowserLink } from './browser-links.js';
+import {
+  browserRunnerConfigured,
+  postBrowserRunner,
+} from '../../platform/browser-runner-client.js';
 
 const toolId = 'browser_read_public_page';
 const denied: ToolResult = {
@@ -18,16 +22,9 @@ const unavailable: ToolResult = {
   error: { code: 'BROWSER_READ_UNAVAILABLE', message: '未能读取公开网页。' },
 };
 
-export async function readPublicPage(socket: string, url: string, signal: AbortSignal) {
+export async function readPublicPage(ctx: ToolContext, url: string, signal: AbortSignal) {
   try {
-    const response = await fetch('http://browser-runner/read', {
-      unix: socket,
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ url }),
-      signal,
-      redirect: 'error',
-    });
+    const response = await postBrowserRunner('/read', { url }, signal, ctx);
     if (!response.ok) {
       await response.body?.cancel();
       return null;
@@ -40,7 +37,6 @@ export async function readPublicPage(socket: string, url: string, signal: AbortS
 }
 
 export async function invokeBrowserRead(pool: Pool, ctx: ToolContext, input: InvocationInput) {
-  const socket = process.env.BROWSER_RUNNER_SOCKET;
   const args = TOOL_INPUT_SCHEMAS.browser_read_public_page.safeParse(input.args);
   async function authorized(client: PoolClient): Promise<boolean> {
     return (
@@ -63,14 +59,14 @@ export async function invokeBrowserRead(pool: Pool, ctx: ToolContext, input: Inv
           error: { code: 'TOOL_INPUT_INVALID', message: '请使用本条消息中的完整 HTTPS 链接。' },
         };
       }
-      if (!socket) return unavailable;
+      if (!browserRunnerConfigured()) return unavailable;
       const timeout = AbortSignal.timeout(18_000);
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
       // Wrap the promise so the transaction releases its authority locks before I/O completes.
       const dispatch = await withRunTransaction(pool, ctx.ownership, async (client) => {
         if (!(await authorized(client))) return null;
         signal.throwIfAborted();
-        return { response: readPublicPage(socket, args.data.url, signal) };
+        return { response: readPublicPage(ctx, args.data.url, signal) };
       }).catch((error: unknown) => {
         if (signal.aborted) return { response: Promise.resolve(null) };
         throw error;

@@ -1,4 +1,4 @@
-import { chromium } from 'playwright-core';
+import { chromiumEnvironment } from './browser-pipe.mjs';
 import { HttpError } from './http.mjs';
 import { publicUrl } from './public-page.mjs';
 
@@ -6,12 +6,17 @@ const documentUrl = 'https://static.invalid/';
 const renderMs = 5_000;
 const startupMs = 15_000;
 const cleanupMs = 1_000;
+const cleanupFailures = new WeakMap();
+const fatalCleanup = () => process.exit(1);
 
-export async function launchChromium() {
+export async function launchChromium({ onCleanupFailure = fatalCleanup } = {}) {
+  // Validate transport before loading the container-only Chromium runtime.
+  const { chromium } = await import('playwright-core');
   const browser = await chromium.launch({
     channel: 'chromium',
     chromiumSandbox: true,
     headless: true,
+    env: chromiumEnvironment(),
     args: ['--disable-setuid-sandbox'], // Require the namespace sandbox, not a privileged helper.
     ignoreDefaultArgs: ['--disable-dev-shm-usage'],
     timeout: startupMs,
@@ -24,7 +29,8 @@ export async function launchChromium() {
     const verdict = await probe.locator('#evaluation').innerText({ timeout: startupMs });
     if (verdict !== 'You are adequately sandboxed.')
       throw new Error('Chromium renderer sandbox is not active');
-    await probe.close();
+    await probe.context().close();
+    cleanupFailures.set(browser, onCleanupFailure);
     return browser;
   } catch (cause) {
     await browser.close();
@@ -46,6 +52,8 @@ async function withStaticPage(browser, document, renderSignal, run, handleDownlo
   renderSignal.throwIfAborted();
   let context;
   const closed = new AbortController();
+  const activeSignal = AbortSignal.any([renderSignal, closed.signal]);
+  const pendingRoutes = new Set();
   const setup = browser.newContext({
     javaScriptEnabled: false,
     serviceWorkers: 'block',
@@ -53,12 +61,14 @@ async function withStaticPage(browser, document, renderSignal, run, handleDownlo
   });
   const render = async () => {
     context = await setup;
-    renderSignal.throwIfAborted();
+    activeSignal.throwIfAborted();
     const page = await context.newPage();
+    activeSignal.throwIfAborted();
     const isDownload = Boolean(handleDownload);
     const address = isDownload ? document.url : documentUrl;
     let served = false;
-    await context.route('**/*', async (route) => {
+    const routeRequest = async (route) => {
+      activeSignal.throwIfAborted();
       const request = route.request();
       if (
         request.method() !== 'GET' ||
@@ -82,32 +92,49 @@ async function withStaticPage(browser, document, renderSignal, run, handleDownlo
           },
         });
       }
-      if (handleDownload) return handleDownload(route);
+      if (handleDownload) return handleDownload(route, activeSignal);
       return route.abort();
+    };
+    await context.route('**/*', (route) => {
+      const pending = routeRequest(route).catch((error) => {
+        if (!activeSignal.aborted) throw error;
+      });
+      pendingRoutes.add(pending);
+      return pending.finally(() => pendingRoutes.delete(pending));
     });
+    activeSignal.throwIfAborted();
     await page.goto(address, { waitUntil: 'domcontentloaded', timeout: renderMs });
-    return run(page, renderSignal);
+    activeSignal.throwIfAborted();
+    return run(page, activeSignal);
   };
   const deadline = new Promise((_, reject) => {
-    renderSignal.addEventListener('abort', () => reject(renderSignal.reason), {
-      once: true,
-      signal: closed.signal,
-    });
+    if (renderSignal.aborted) reject(renderSignal.reason);
+    else
+      renderSignal.addEventListener('abort', () => reject(renderSignal.reason), {
+        once: true,
+        signal: closed.signal,
+      });
   });
-  try {
-    return await Promise.race([render(), deadline]);
-  } finally {
+  const work = render();
+  async function cleanup() {
     closed.abort();
     // Do not admit another request until the old Chromium context is gone. If
-    // Chromium stops responding, let the container restart with a clean process.
-    const watchdog = setTimeout(() => process.exit(1), cleanupMs);
+    // Chromium stops responding, shut down the runner with all sessions.
+    const onCleanupFailure = cleanupFailures.get(browser) ?? fatalCleanup;
+    const watchdog = setTimeout(onCleanupFailure, cleanupMs);
     try {
       context ??= await setup.catch(() => undefined);
       await context?.close();
+      await work.catch(() => {});
+      await Promise.allSettled(pendingRoutes);
+    } catch (error) {
+      onCleanupFailure();
+      throw error;
     } finally {
       clearTimeout(watchdog);
     }
   }
+  return Promise.race([work, deadline]).finally(cleanup);
 }
 
 export async function renderPage(browser, document, signal) {
@@ -173,7 +200,7 @@ export async function clickDownload(browser, document, label, fetchDownload, sig
   let requested = false;
   let result;
   const failure = Promise.withResolvers();
-  const click = async (page) => {
+  const click = async (page, activeSignal) => {
     const { link, url } = await findDownloadLink(page, label, document.url);
     const session = await page.context().newCDPSession(page);
     await session.send('Page.enable');
@@ -189,7 +216,7 @@ export async function clickDownload(browser, document, label, fetchDownload, sig
         clicked = true;
       }
     });
-    signal.throwIfAborted();
+    activeSignal.throwIfAborted();
     target = url;
     const [download] = await Promise.race([
       Promise.all([
@@ -206,14 +233,14 @@ export async function clickDownload(browser, document, label, fetchDownload, sig
     // Chromium completed the attachment. Return the original, already bounded bytes.
     return result;
   };
-  return withStaticPage(browser, document, signal, click, async (route) => {
+  return withStaticPage(browser, document, signal, click, async (route, activeSignal) => {
     if (!clicked || requested || route.request().url().split('#', 1)[0] !== target)
       return route.abort();
     requested = true;
     try {
-      signal.throwIfAborted();
-      result = await fetchDownload(target, signal);
-      signal.throwIfAborted();
+      activeSignal.throwIfAborted();
+      result = await fetchDownload(target, activeSignal);
+      activeSignal.throwIfAborted();
       await route.fulfill({
         status: 200,
         body: result.payload,

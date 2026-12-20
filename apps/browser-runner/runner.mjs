@@ -11,12 +11,15 @@ import {
   readBytes,
 } from './http.mjs';
 import { publicUrl } from './public-page.mjs';
+import { runnerTransport } from './auth.mjs';
 import { clickDownload, launchChromium, renderPage } from './render.mjs';
 import { InteractiveBrowser } from './interactive.mjs';
 import { MAX_NETWORK_BYTES } from './interactive-egress.mjs';
 
-const browser = await launchChromium();
-browser.once('disconnected', () => process.exit(1));
+// Validate before loading Playwright and keep the signing key out of all child environments.
+const { endpoint, authenticate } = runnerTransport(process.env);
+delete process.env.BROWSER_RUNNER_AUTH_SECRET;
+const browser = await launchChromium({ onCleanupFailure: () => shutdown(1) });
 
 const egressSocket = '/run/along-egress/egress.sock';
 
@@ -109,11 +112,25 @@ const interaction = new InteractiveBrowser(async (input, signal) => {
   }
 });
 
-process.once('SIGTERM', () => {
-  void interaction.close().finally(() => process.exit(0));
-});
+let stopping = false;
+let server;
+function shutdown(code) {
+  if (stopping) return;
+  stopping = true;
+  server?.close();
+  server?.closeAllConnections();
+  // A stuck static Chromium cannot be allowed to hang container shutdown.
+  setTimeout(() => process.exit(1), 9_000).unref();
+  void Promise.allSettled([interaction.close(), browser.close()]).then((results) =>
+    process.exit(results.some((result) => result.status === 'rejected') ? 1 : code),
+  );
+}
+process.once('SIGTERM', () => shutdown(0));
+process.once('SIGINT', () => shutdown(0));
+browser.once('disconnected', () => shutdown(1));
 
-await listen('/run/along-browser/runner.sock', {
+server = await listen(endpoint, {
+  authenticate,
   budget: RUNNER_MS,
   concurrency: 1,
   async handle(input, signal) {
@@ -155,8 +172,9 @@ await listen('/run/along-browser/runner.sock', {
     budget: RUNNER_MS,
     operationBudget: (body) =>
       body?.op === 'act' && body?.action?.type === 'wait_for_user' ? 290_000 : undefined,
-    concurrency: 8,
+    // Long private waits must not exhaust the slots for control and retirement.
+    concurrency: 24,
     limit: 16 * 1024,
-    handle: (input, signal) => interaction.handle(input, signal),
+    handle: (input, signal, ownerId) => interaction.handle(input, signal, ownerId),
   },
 });

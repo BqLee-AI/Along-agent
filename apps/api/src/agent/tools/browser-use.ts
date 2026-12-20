@@ -2,6 +2,9 @@ import { BrowserUsePayloadSchema, BrowserUseUrlSchema } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
 import {
+  type BrowserActionClaim,
+  type BrowserRunnerCommand,
+  type BrowserRunnerResult,
   callBrowserRunner,
   claimBrowserAction,
   claimBrowserRelease,
@@ -12,6 +15,7 @@ import {
 } from '../../features/conversations/public.js';
 import { isActiveOwner } from '../../features/identity/public.js';
 import { stateConflict } from '../../platform/errors.js';
+import { browserRunnerConfigured } from '../../platform/browser-runner-client.js';
 import { withRunTransaction } from '../execution/driver/ownership.js';
 import type { InvocationInput, ToolContext, ToolResult } from './contracts.js';
 import { executeReadOnlyInvocation } from './invocations/invocations.js';
@@ -30,13 +34,12 @@ const unknown = {
 export async function invokeBrowserUse(pool: Pool, ctx: ToolContext, input: InvocationInput) {
   const action = TOOL_INPUT_SCHEMAS.browser_use.safeParse(input.args);
   const binding = { ...ctx, invocationId: input.invocationId };
-  type Reply = Awaited<ReturnType<typeof callBrowserRunner>>;
-  let reply: Exclude<Reply, { error: string }> | undefined;
-  let command: Parameters<typeof callBrowserRunner>[1] | undefined;
-  let permitPrepared = false;
+  let reply: Exclude<BrowserRunnerResult, { error: string }> | undefined;
+  let command: BrowserRunnerCommand | undefined;
+  let permit: BrowserActionClaim | undefined;
   async function authorized(client: PoolClient) {
     return (
-      !!process.env.BROWSER_RUNNER_SOCKET &&
+      browserRunnerConfigured() &&
       !!ctx.ownership &&
       !ctx.ownership.signal.aborted &&
       !ctx.signal?.aborted &&
@@ -58,7 +61,12 @@ export async function invokeBrowserUse(pool: Pool, ctx: ToolContext, input: Invo
           status: 'denied',
           error: { code: 'TOOL_INPUT_INVALID', message: '无效的浏览器动作。' },
         };
-      if (!command) return denied;
+      if (permit === 'busy')
+        return {
+          status: 'failed',
+          error: { code: 'BROWSER_ACTION_FAILED', message: 'browser_owner_busy' },
+        };
+      if (!command || permit !== 'claimed') return denied;
       const signal = AbortSignal.any([
         AbortSignal.timeout(action.data.type === 'wait_for_user' ? 300_000 : 28_000),
         ctx.ownership!.signal,
@@ -68,9 +76,8 @@ export async function invokeBrowserUse(pool: Pool, ctx: ToolContext, input: Invo
       // page without holding PG locks; cancellation can invalidate in-flight work.
       const dispatch = await withRunTransaction(pool, ctx.ownership, async (client) => {
         if (!(await authorized(client)) || signal.aborted) return null;
-        if (command?.op === 'release')
-          return dispatchBrowserRelease(client, ctx.runId, command, signal);
-        return { response: callBrowserRunner(ctx.runId, command!, signal) };
+        if (command?.op === 'release') return dispatchBrowserRelease(client, ctx, command, signal);
+        return { response: callBrowserRunner(ctx, command!, signal) };
       });
       if (!dispatch) return denied;
       const observed = await dispatch.response;
@@ -90,7 +97,7 @@ export async function invokeBrowserUse(pool: Pool, ctx: ToolContext, input: Invo
             ]);
             return {
               response: callBrowserRunner(
-                ctx.runId,
+                ctx,
                 { op: 'act', action: { type: 'wait_for_user' } },
                 waitSignal,
               ),
@@ -174,13 +181,13 @@ export async function invokeBrowserUse(pool: Pool, ctx: ToolContext, input: Invo
       } else {
         command = { op: 'act', action: data };
       }
-      if (!(await claimBrowserAction(client, binding, data.type === 'start'))) return 'unknown';
-      permitPrepared = true;
+      permit = await claimBrowserAction(client, binding, data.type === 'start');
+      if (permit === 'unknown') return 'unknown';
     },
   ).catch((error: unknown) => {
     // Acceptance or COMMIT may fail after an upstream effect. Its durable
     // permit prevents another dispatch even if no receipt was accepted.
-    if (!permitPrepared) throw error;
+    if (permit !== 'claimed') throw error;
     return { ...unknown, invocationId: input.invocationId, replayed: false };
   });
 }

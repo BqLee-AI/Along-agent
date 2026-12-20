@@ -121,7 +121,11 @@ export {
   readBrowserApprovalDecision,
   saveBrowserApproval,
 } from './browser-use.js';
-export type { BrowserRunnerCommand, BrowserRunnerResult } from './browser-use.js';
+export type {
+  BrowserActionClaim,
+  BrowserRunnerCommand,
+  BrowserRunnerResult,
+} from './browser-use.js';
 export { createBotConversation } from './bot-conversations.js';
 export {
   readRunSnapshotPayload,

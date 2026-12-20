@@ -46,7 +46,12 @@ export function readBytes(stream, limit, signal, overflow) {
   });
 }
 
-export async function listen(socketPath, { budget, concurrency, handle, download, interactive }) {
+export async function listen(
+  endpoint,
+  { budget, concurrency, handle, download, interactive, authenticate },
+) {
+  const unix = typeof endpoint === 'string';
+  if (!unix && !authenticate) throw new Error('TCP requires runner authentication');
   let active = 0;
   let activeInteractive = 0;
   const server = createServer(
@@ -85,6 +90,7 @@ export async function listen(socketPath, { budget, concurrency, handle, download
             signal,
             new HttpError(413, 'request_too_large'),
           );
+          const scope = authenticate?.(incoming, bytes);
           let body;
           try {
             body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
@@ -96,7 +102,13 @@ export async function listen(socketPath, { budget, concurrency, handle, download
             const operationSignal = operationBudget
               ? AbortSignal.any([disconnected.signal, AbortSignal.timeout(operationBudget)])
               : signal;
-            const result = await interactiveAction.handle(body, operationSignal);
+            if (
+              scope &&
+              body?.op !== 'qualify' &&
+              (!scope.ownerId || !scope.runId || scope.runId !== body?.sessionId)
+            )
+              throw new HttpError(401, 'unauthorized');
+            const result = await interactiveAction.handle(body, operationSignal, scope?.ownerId);
             operationSignal.throwIfAborted();
             json(outgoing, 200, result);
             return;
@@ -151,14 +163,16 @@ export async function listen(socketPath, { budget, concurrency, handle, download
   server.on('clientError', (_error, socket) =>
     socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'),
   );
-  await unlink(socketPath).catch((error) => {
-    if (error.code !== 'ENOENT') throw error;
-  });
+  if (unix)
+    await unlink(endpoint).catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
   await new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(socketPath, resolve);
+    server.listen(endpoint, resolve);
   });
-  await chmod(socketPath, 0o666); // Only containers with the named volume can see this socket.
+  if (unix) await chmod(endpoint, 0o666); // Only containers with the named volume can see this socket.
+  return server;
 }
 
 function json(outgoing, status, body) {

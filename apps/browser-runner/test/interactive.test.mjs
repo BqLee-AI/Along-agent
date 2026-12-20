@@ -16,8 +16,8 @@ const timeout = () => AbortSignal.timeout(12_000);
 function fixture(t, serve, instrument) {
   const launch =
     instrument &&
-    (async () => {
-      const pipe = await BrowserPipe.launch();
+    (async (signal, onSpawn) => {
+      const pipe = await BrowserPipe.launch(signal, onSpawn);
       const send = pipe.send.bind(pipe);
       pipe.send = (method, params, session, signal) =>
         instrument(send, method, params, session, signal);

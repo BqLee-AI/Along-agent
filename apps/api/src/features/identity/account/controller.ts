@@ -42,7 +42,8 @@ export function createMeController(access: HttpAccess, interactiveBrowserConfigu
           },
           csrf_token: csrfTokenFor(actor),
           confirmed_timezone: actor.timezoneId,
-          ...(interactiveBrowserConfigured && (await interactiveBrowserQualified())
+          ...(interactiveBrowserConfigured &&
+          (await interactiveBrowserQualified({ ownerId: actor.ownerId }))
             ? { interactive_browser_enabled: true }
             : {}),
         },

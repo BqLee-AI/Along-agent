@@ -193,6 +193,41 @@ test('Chromium maps a selected download egress error without fetching a second l
   assert.deepEqual(targets, [selected]);
 });
 
+test('an aborted download drains the intercepted request and closes its context', async () => {
+  const controller = new AbortController();
+  const started = Promise.withResolvers();
+  let cancelled = false;
+  const pending = clickDownload(
+    browser,
+    {
+      url: downloadPage,
+      contentType: 'text/html',
+      body: Buffer.from('<a href="tasks.csv">Download tasks</a>'),
+    },
+    downloadLabel,
+    async (_target, signal) => {
+      started.resolve();
+      return new Promise((_, reject) =>
+        signal.addEventListener(
+          'abort',
+          () => {
+            cancelled = true;
+            reject(signal.reason);
+          },
+          { once: true },
+        ),
+      );
+    },
+    AbortSignal.any([controller.signal, AbortSignal.timeout(7000)]),
+  );
+  await Promise.race([pending, started.promise]);
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.equal(cancelled, true);
+  assert.equal(browser.contexts().length, 0);
+  assert.equal((await render('<p>Next tenant</p>')).text, 'Next tenant');
+});
+
 test('runner download socket validates its body and rejects a private page', async () => {
   const url = 'https://169.254.169.254/private';
   for (const [body, status, error] of [

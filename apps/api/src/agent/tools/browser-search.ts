@@ -118,7 +118,7 @@ export function invokeBrowserSearch(pool: Pool, ctx: ToolContext, input: Invocat
           const result =
             backend.kind === 'deepseek'
               ? fetchDeepSeekPage(backend.key, candidate.url, signal)
-              : readPublicPage(backend.socket, candidate.url, signal);
+              : readPublicPage(ctx, candidate.url, signal);
           return { result };
         });
         if (!read) return denied;

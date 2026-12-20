@@ -11,9 +11,20 @@ COMPOSE_DISABLE_ENV_FILE=1 BROWSER_RUNNER_SOCKET=/run/along-browser/runner.sock 
   docker compose -f infra/compose/compose.yaml --profile browser up -d --build
 ```
 
-部署需要允许 Chromium 的用户命名空间沙箱；不支持的环境不得改用 `--no-sandbox`。`BROWSER_RUNNER_SOCKET` 留空时，Along 不为新 Run 提供网页读取工具。浏览器服务不发布宿主端口。API 仅挂载请求 socket，Chromium 不接入 Docker 网络，公网取页服务不接入数据库网络。
+部署需要允许 Chromium 的用户命名空间沙箱；不支持的环境不得改用 `--no-sandbox`。未配置 socket 或网络端点时，Along 不为新 Run 提供网页读取工具。本机 Compose 默认不发布宿主端口。API 仅挂载请求 socket，Chromium 不接入 Docker 网络，公网取页服务不接入数据库网络。
 
 出站网络必须由部署侧限制为公网，不得通过宿主机路由访问内网。启用前在宿主机或上游防火墙拒绝取页容器访问宿主机地址与部署内网，其中包括使用公网编号的网段。Docker bridge 只隔离容器网络，不能区分宿主机上的内部路由。也可用 `BROWSER_EGRESS_BLOCK_CIDRS` 将部署内部网段加入取页进程的逐跳拒绝列表，值为逗号分隔的 IPv4 或 IPv6 CIDR。没有可用的公网出口隔离时保持浏览器 profile 关闭。
+
+### 多租户与云部署
+
+- 每个交互 Run 使用独立 Chromium 进程、临时 profile 和下载目录，关闭、撤销、崩溃或十分钟租期结束时回收。runner 的 `BROWSER_MAX_SESSIONS` 默认 2，范围 1–16；API 的 `BROWSER_MAX_SESSIONS_PER_OWNER` 默认 1，按已取得启动许可且仍在运行、暂停或等待批准的 Run 计数。Linux 每秒检查会话进程数及匿名驻留内存与交换空间（32 个进程、512 MiB），不能替代容器资源上限。提高并发时同步配置内存、PID、临时盘和共享内存。
+- 本地保留 `BROWSER_RUNNER_SOCKET`。如配置 `BROWSER_RUNNER_AUTH_SECRET`，API 和 runner 必须从密钥管理服务注入同一值，所有请求均签名；时钟偏差不得超过 60 秒。TCP 监听必须设置密钥和 `BROWSER_RUNNER_LISTEN_ADDR=0.0.0.0:8080`。签名不加密页面或接手输入，跨主机使用受信 TLS 代理，代理不得改写路径或正文。不要向公网暴露 runner。
+- API 网络配置二选一：`BROWSER_RUNNER_URL=https://runner.example` 或 `BROWSER_RUNNER_INSTANCES=a=https://a.example,b=https://b.example`，优先于 socket。每个地址必须直达固定实例，所有 API 副本用相同实例表；按 Run ID 选址，不重试到其他实例。调整成员、换密钥或重启前先排空会话；进程内防重放缓存和浏览器状态不会跨实例迁移。
+- 云端必须给出口设置 `BROWSER_EGRESS_DNS_SERVERS=1.1.1.1,8.8.8.8`，避免查询集群 DNS；本机留空沿用系统解析器。与 [Kubernetes 出口策略](../../infra/k8s/browser-egress-networkpolicy.yaml) 的 DNS 白名单同步；补齐部署专属的 Pod、Service、节点和内网网段，排除会叠加放行的其他策略。
+- 出口逐跳校验所有 DNS 答案，直连已核准的 IP 并按原主机名验证 TLS，不支持通过上游代理转发；必须走代理的部署不要启用。
+- **同 Pod 的 NetworkPolicy 不隔离容器。** 使用独立出口 sidecar、共享 Unix socket 和仅转发 API 入站请求到 socket 的 TLS 代理，runner 不设置 TCP 监听。用 `node infra/k8s/browser-runner-seccomp.mjs amd64`（或 `arm64`）生成节点对应的 seccomp 配置，安装到 kubelet 的 seccomp 目录，仅为 runner 容器指定该 `Localhost` 配置、非 root、禁止提权并丢弃全部 capabilities。它仅允许创建 Unix 和 Netlink socket。不要把 API socket 挂给出口；只把出口 socket 只读挂给 runner。无法落实容器级限制时不要让 Chromium 与出口共享网络。
+
+### 搜索服务
 
 配置 `DEEPSEEK_SEARCH_API_KEY` 后，具备搜索资格的新 Run 通过 DeepSeek Search 查找候选，通过 DeepSeek Fetch 读取模型选中的网页。密钥从部署进程传入 API 容器。DeepSeek 搜索不消耗百度额度，费用以 DeepSeek 账单为准。直接读取用户提供的网页仍使用浏览器 runner。
 
@@ -27,7 +38,7 @@ COMPOSE_DISABLE_ENV_FILE=1 BROWSER_RUNNER_SOCKET=/run/along-browser/runner.sock 
 
 免费备用端点应指向独立的受信实例，只配置 Hacker News、Mwmbl 等免费引擎。密钥只挂载在含千帆的实例中。额度用完后，检索词里的引擎指令只能触及免费实例已启用的来源。
 
-部署后确认选用的搜索变量和 `BROWSER_RUNNER_SOCKET` 已传入实际运行的 API 容器，再从同一网络验证 SearXNG 的表单 POST 能直接返回 JSON，并用获授权的 Bot 发送一条公开查询。
+部署后确认选用的搜索变量和 runner 地址已传入实际运行的 API 容器，再从同一网络验证 SearXNG 的表单 POST 能直接返回 JSON，并用获授权的 Bot 发送一条公开查询。
 
 ## 使用
 
