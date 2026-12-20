@@ -17,6 +17,8 @@ import {
   createMeController,
   createAccountController,
 } from '../features/identity/account/controller.js';
+import { createBillingController } from '../features/billing/controller.js';
+import { createEntitlementsController } from '../features/entitlements/controller.js';
 import { createBriefController } from '../features/brief/controller.js';
 import {
   createWorkspaceController,
@@ -87,6 +89,8 @@ export function createApp(deps: AppDeps) {
   const emailConnector =
     deps.emailConnector ?? (deps.pool ? createEmailConnectorService(deps.pool) : undefined);
   const writeScopes = [
+    '/api/v1/billing',
+    '/api/v1/admin/entitlement-overrides',
     '/api/v1/channels/wechat',
     '/api/v1/news',
     '/api/v1/office/tencent-docs',
@@ -114,6 +118,9 @@ export function createApp(deps: AppDeps) {
         set.headers['x-request-id'] = access.requestId(request);
         set.headers['cache-control'] = 'no-store';
         const pathname = new URL(request.url).pathname;
+        // Only provider callbacks authenticate the raw request instead of a session.
+        if (request.method === 'POST' && /^\/api\/v1\/webhooks\/billing\/[^/]+$/.test(pathname))
+          return;
         const origin = request.headers.get('origin')?.trim() || null;
         if (request.method === 'OPTIONS') {
           if (
@@ -220,6 +227,8 @@ export function createApp(deps: AppDeps) {
       .use(createHealthController(deps.readinessPool ?? deps.pool, timeContext))
       .use(createMeController(access, !!(deps.harness && deps.runDriver)))
       .use(createSearchBudgetController(deps.pool, access))
+      .use(createEntitlementsController(deps.pool, access))
+      .use(createBillingController(deps.pool, access))
       .use(
         createBriefController(
           { pool: deps.pool, tzdbVersion: deps.tzdbVersion, timeContext },

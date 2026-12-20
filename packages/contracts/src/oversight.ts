@@ -79,3 +79,40 @@ export const OversightSchema = z.object({
 });
 export type Oversight = z.infer<typeof OversightSchema>;
 export type BoundaryItem = Oversight['boundaries']['items'][number];
+
+export const AccountInferenceFeatureSourceSchema = z.enum([
+  'standing_task',
+  'account_memory',
+  'proactive_service',
+  'bot_opening',
+]);
+export type AccountInferenceFeatureSource = z.infer<typeof AccountInferenceFeatureSourceSchema>;
+
+const usageCount = z.number().int().safe().nonnegative();
+
+export const UsageSummarySchema = z.object({
+  scope: z.literal('account_inference'),
+  period: z.literal('all_time'),
+  isBillingLedger: z.literal(false),
+  groups: z.array(
+    z.object({
+      modelId: z.string().nullable(),
+      featureSource: AccountInferenceFeatureSourceSchema.nullable(),
+      purpose: z.enum(['memory', 'service', 'opening']),
+      dispatchedCalls: usageCount,
+      unknownDispatchCalls: usageCount,
+      reported: z.object({
+        promptTokens: usageCount.nullable(),
+        completionTokens: usageCount.nullable(),
+        totalTokens: usageCount.nullable(),
+        promptReportedCalls: usageCount,
+        completionReportedCalls: usageCount,
+        totalReportedCalls: usageCount,
+      }),
+      // Reserve estimate for confirmed dispatches with no provider-reported total.
+      estimatedReserveTokens: usageCount.nullable(),
+      estimatedCalls: usageCount,
+    }),
+  ),
+});
+export type UsageSummary = z.infer<typeof UsageSummarySchema>;

@@ -218,6 +218,49 @@ import {
     };
   }
 
+  test('downgrade blocks due slots before private reads, without removing the standing task', async () => {
+    const before = process.env.BILLING_ENABLED;
+    process.env.BILLING_ENABLED = 'true';
+    try {
+      const { service, actor, state, task, definition, request } = await fixture();
+      const override = async (patch: object) =>
+        db.pool.query(
+          `INSERT INTO account_entitlement_overrides (id, owner_id, overrides, reason)
+         VALUES (gen_random_uuid(),$1,$2,'plan change')`,
+          [actor.ownerId, patch],
+        );
+      await override({ maxStandingTasks: 0 });
+      expect(await service.save(actor, request, definition)).toEqual(task);
+      await expect(service.save(actor, randomUUID(), definition)).rejects.toMatchObject({
+        code: 429,
+        details: { quota_key: 'maxStandingTasks' },
+      });
+      state.now = new Date(task.next!.fireAt);
+      await service.tickSchedule();
+      await service.tick();
+      expect(state.reads).toBe(0);
+      await override({ maxStandingTasks: 2, standingTasksEnabled: false });
+      await expect(service.save(actor, randomUUID(), definition)).rejects.toMatchObject({
+        code: 403,
+        details: { feature_key: 'standingTasksEnabled' },
+      });
+      state.now = new Date((await service.get(actor, task.id)).next!.fireAt);
+      await service.tickSchedule();
+      await service.tick();
+      expect(state.calls).toBe(0);
+      expect(state.reads).toBe(0);
+      await override({ standingTasksEnabled: true });
+      state.now = new Date((await service.get(actor, task.id)).next!.fireAt);
+      await service.tickSchedule();
+      await service.tick();
+      expect(state.calls).toBe(1);
+      await service.act(actor, task.id, 'stop', randomUUID());
+    } finally {
+      if (before === undefined) delete process.env.BILLING_ENABLED;
+      else process.env.BILLING_ENABLED = before;
+    }
+  });
+
   test('duplicate slot and trial requests converge without historical catch-up', async () => {
     const { service, state, task, definition, actor, request, trial } = await fixture();
     expect(await service.save(actor, request, definition)).toEqual(task);

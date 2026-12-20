@@ -625,6 +625,30 @@ maybe('followup scheduling and eligibility against PostgreSQL', () => {
         details: { reason: 'OWNER_CONCURRENT_RUN_LIMIT' },
       });
       expect(await listDueFollowupEvents(pool, 16)).not.toContain(event.id);
+      const previous = process.env.BILLING_ENABLED;
+      process.env.BILLING_ENABLED = 'true';
+      try {
+        expect(await listDueFollowupEvents(pool, 16)).not.toContain(event.id);
+        await pool.query(
+          `INSERT INTO account_subscriptions(owner_id,plan_code,billing_status) VALUES($1,'pro','active')`,
+          [binding.ownerId],
+        );
+        expect(await listDueFollowupEvents(pool, 16)).toContain(event.id);
+        await pool.query(
+          `UPDATE account_subscriptions SET billing_status='past_due',grace_until=now() WHERE owner_id=$1`,
+          [binding.ownerId],
+        );
+        expect(await listDueFollowupEvents(pool, 16)).not.toContain(event.id);
+        await pool.query(
+          `INSERT INTO account_entitlement_overrides(id,owner_id,overrides,reason)
+          VALUES(gen_random_uuid(),$1,'{"maxConcurrentRuns":null}','unlimited')`,
+          [binding.ownerId],
+        );
+        expect(await listDueFollowupEvents(pool, 16)).toContain(event.id);
+      } finally {
+        if (previous === undefined) delete process.env.BILLING_ENABLED;
+        else process.env.BILLING_ENABLED = previous;
+      }
       expect((await eventFor(plan.id)).rows[0]).toMatchObject({
         run_id: null,
         rejection_reason: null,

@@ -5,6 +5,7 @@ import {
 import type { Pool, PoolClient } from 'pg';
 import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
 import { lockToolRunBinding } from '../../features/conversations/public.js';
+import { consumePlanQuota } from '../../features/entitlements/public.js';
 import { lockUsableRunModel } from '../../features/model-providers/public.js';
 import { reserveBaiduSearch } from '../../features/search-budget/public.js';
 import { stateConflict } from '../../platform/errors.js';
@@ -165,6 +166,9 @@ export function invokeBrowserSearch(pool: Pool, ctx: ToolContext, input: Invocat
         searxngEndpoint = route === 'all' ? (backend.all ?? backend.free) : backend.free;
       }
       quota = route === 'all' ? undefined : route;
+      if (mayDispatch && (backend?.kind === 'deepseek' || searxngEndpoint)) {
+        await consumePlanQuota(client, ctx.ownerId, 'web_search_daily');
+      }
       activeSearches.add(input.invocationId);
       claimed = true;
     },

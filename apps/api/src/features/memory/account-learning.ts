@@ -11,6 +11,7 @@ import {
   recordOwnerBackoffFailure,
 } from '../../platform/scheduling/fairness.js';
 import { activeOwnerIds, isActiveOwner, readOwnerDisplayName } from '../identity/public.js';
+import { isBillingEnabled, resolveEffectiveEntitlements } from '../entitlements/public.js';
 import {
   lockOwner,
   requestAccountInference,
@@ -110,8 +111,18 @@ async function lockLearningOwner(client: PoolClient, ownerId: string) {
   await lockOwner(client, ownerId);
 }
 
+async function learningDisabled(client: PoolClient, ownerId: string) {
+  return (
+    isBillingEnabled() &&
+    !(await resolveEffectiveEntitlements(client, ownerId)).limits.accountMemoryLearningEnabled
+  );
+}
+
 async function checkLearningWindow(client: PoolClient, ownerId: string, eligibleAt: string) {
-  if (await isBackgroundOpportunitySkipped(client, ownerId, eligibleAt))
+  if (
+    (await learningDisabled(client, ownerId)) ||
+    (await isBackgroundOpportunitySkipped(client, ownerId, eligibleAt))
+  )
     throw new BackgroundPausedError();
 }
 
@@ -139,7 +150,11 @@ async function discoverOffice(pool: Pool, office: OfficeLearning, limit: number)
     const item = await withOwnerTransaction(pool, ownerId, async (client) => {
       if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) return;
       await lockOwner(client, ownerId);
-      if (await backgroundPauseGate.isBackgroundPaused(client, ownerId)) return;
+      if (
+        (await backgroundPauseGate.isBackgroundPaused(client, ownerId)) ||
+        (await learningDisabled(client, ownerId))
+      )
+        return;
       const { rows } = await client.query<{
         office_epoch: string;
         office_stamp: string | null;
@@ -228,7 +243,11 @@ async function claim(pool: Pool, excluded: string[]) {
     const job = await withOwnerTransaction(pool, ownerId, async (client) => {
       if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) return;
       await lockOwner(client, ownerId);
-      if (await backgroundPauseGate.isBackgroundPaused(client, ownerId)) return;
+      if (
+        (await backgroundPauseGate.isBackgroundPaused(client, ownerId)) ||
+        (await learningDisabled(client, ownerId))
+      )
+        return;
       const { rows } = await client.query<Job>(
         `WITH due AS (
            SELECT id FROM account_memory_learning_jobs WHERE owner_id=$1 AND state='pending'
@@ -469,6 +488,7 @@ async function process(
       ownerId,
       binding: checked.binding,
       purpose: 'memory',
+      featureSource: 'account_memory',
       system: judgment,
       material: JSON.stringify({ ...metadata, paragraphs: Object.fromEntries(paragraphs) }),
       authorize: async (client) => {

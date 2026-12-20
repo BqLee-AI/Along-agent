@@ -199,7 +199,7 @@ integration(
 );
 
 integration(
-  'PG16: simultaneous reservations serialize quota checks and cannot overbook the default limit',
+  'PG16: simultaneous reservations serialize entitlement checks and cannot overbook the default limit',
   async () => {
     const saved = process.env.MAX_STORAGE_BYTES_PER_OWNER;
     const f = await fixture();
@@ -214,6 +214,45 @@ integration(
     } finally {
       if (saved === undefined) delete process.env.MAX_STORAGE_BYTES_PER_OWNER;
       else process.env.MAX_STORAGE_BYTES_PER_OWNER = saved;
+      await f.close();
+    }
+  },
+  30000,
+);
+
+integration(
+  'PG16: a plan denial rolls back first allocation and concurrent uploads cannot overbook an override',
+  async () => {
+    const saved = process.env.BILLING_ENABLED;
+    const f = await fixture();
+    try {
+      process.env.BILLING_ENABLED = 'true';
+      await f.db.pool.query(
+        `INSERT INTO account_entitlement_overrides(id,owner_id,overrides,reason)
+         VALUES ($1,$2,$3,'storage test')`,
+        [randomUUID(), f.a.userId, { maxStorageBytes: text.length }],
+      );
+      const denied = await f.call('/uploads', 'POST', f.a, {
+        ...reservation,
+        byte_size: text.length + 1,
+      });
+      expect(denied.status).toBe(429);
+      expect(await denied.json()).toMatchObject({
+        error: { details: { quota_key: 'maxStorageBytes' } },
+      });
+      expect((await f.db.pool.query('SELECT owner_id FROM owner_storage_usage')).rows).toEqual([]);
+      const race = await Promise.all([
+        f.call('/uploads', 'POST', f.a, reservation),
+        f.call('/uploads', 'POST', f.a, reservation),
+      ]);
+      expect(race.map((r) => r.status).sort()).toEqual([200, 429]);
+      await f.usage(0, text.length, 0);
+      expect((await f.db.pool.query('SELECT status FROM stored_objects')).rows).toEqual([
+        { status: 'pending' },
+      ]);
+    } finally {
+      if (saved === undefined) delete process.env.BILLING_ENABLED;
+      else process.env.BILLING_ENABLED = saved;
       await f.close();
     }
   },

@@ -29,19 +29,25 @@ import { seedAdmittedSession } from './setup.js';
 const exhausted = {
   code: 429,
   errorCode: 'BUDGET_EXCEEDED',
-  details: { reason: 'OWNER_CONCURRENT_RUN_LIMIT' },
+  details: {
+    reason: 'QUOTA_EXCEEDED',
+    quota_key: 'maxConcurrentRuns',
+    limit: 1,
+    current: 1,
+    upgrade_required: true,
+  },
 };
 
 export function registerRunCapacityCases() {
-  defineAuthoritySuite('Owner Run capacity through pause, approval and compact', (ctx) => {
-    let savedLimit: string | undefined;
+  defineAuthoritySuite('Free Run capacity through pause, approval and compact', (ctx) => {
+    let savedBilling: string | undefined;
     beforeAll(() => {
-      savedLimit = process.env.MAX_CONCURRENT_RUNS_PER_OWNER;
-      process.env.MAX_CONCURRENT_RUNS_PER_OWNER = '1';
+      savedBilling = process.env.BILLING_ENABLED;
+      process.env.BILLING_ENABLED = 'true';
     });
     afterAll(() => {
-      if (savedLimit === undefined) delete process.env.MAX_CONCURRENT_RUNS_PER_OWNER;
-      else process.env.MAX_CONCURRENT_RUNS_PER_OWNER = savedLimit;
+      if (savedBilling === undefined) delete process.env.BILLING_ENABLED;
+      else process.env.BILLING_ENABLED = savedBilling;
     });
 
     const start = async (ownerId: string, deps = ctx.deps, conversationId?: string) =>
@@ -112,7 +118,7 @@ export function registerRunCapacityCases() {
       };
     }
 
-    test('user pause cannot consume its successor while another Run occupies the slot', async () => {
+    test('user pause cannot consume its successor while another Free Run occupies the slot', async () => {
       const f = await ctx.fresh();
       const { ownerId, conversationId, runId } = f.context;
       try {

@@ -1,0 +1,598 @@
+{
+  "version": "0080",
+  "tables": [
+    "account_subscriptions",
+    "account_entitlement_overrides",
+    "account_quota_usage",
+    "billing_webhook_events",
+    "billing_subscription_events"
+  ],
+  "row_security": {
+    "exempt": ["billing_webhook_events"],
+    "policies": [
+      {
+        "tables": ["account_entitlement_overrides"],
+        "name": "admin_write",
+        "expression": "((owner_id = (NULLIF(current_setting('app.current_owner_id'::text, true), ''::text))::uuid) AND (current_setting('app.override_write'::text, true) = 'on'::text))"
+      },
+      {
+        "tables": ["account_subscriptions", "billing_subscription_events"],
+        "name": "billing_write",
+        "expression": "((owner_id = (NULLIF(current_setting('app.current_owner_id'::text, true), ''::text))::uuid) AND (current_setting('app.billing_write'::text, true) = 'on'::text))"
+      },
+      {
+        "tables": ["account_quota_usage"],
+        "name": "owner_isolation",
+        "expression": "(owner_id = (NULLIF(current_setting('app.current_owner_id'::text, true), ''::text))::uuid)"
+      },
+      {
+        "tables": [
+          "account_entitlement_overrides",
+          "account_subscriptions",
+          "billing_subscription_events"
+        ],
+        "name": "owner_read",
+        "command": "r",
+        "expression": "(owner_id = (NULLIF(current_setting('app.current_owner_id'::text, true), ''::text))::uuid)"
+      }
+    ]
+  },
+  "columns": [
+    {
+      "table": "account_entitlement_overrides",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_entitlement_overrides",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_entitlement_overrides",
+      "name": "overrides",
+      "type": "jsonb",
+      "required": true,
+      "default": "'{}'::jsonb"
+    },
+    {
+      "table": "account_entitlement_overrides",
+      "name": "reason",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_entitlement_overrides",
+      "name": "created_by",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_entitlement_overrides",
+      "name": "expires_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_entitlement_overrides",
+      "name": "revoked_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_entitlement_overrides",
+      "name": "created_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "account_inference_calls",
+      "name": "model_id",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_inference_calls",
+      "name": "prompt_tokens",
+      "type": "int4",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_inference_calls",
+      "name": "completion_tokens",
+      "type": "int4",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_inference_calls",
+      "name": "feature_source",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_quota_usage",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_quota_usage",
+      "name": "quota_key",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_quota_usage",
+      "name": "period_key",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_quota_usage",
+      "name": "used_count",
+      "type": "int4",
+      "required": true,
+      "default": "0"
+    },
+    {
+      "table": "account_quota_usage",
+      "name": "updated_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "account_subscriptions",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_subscriptions",
+      "name": "plan_code",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_subscriptions",
+      "name": "billing_status",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "account_subscriptions",
+      "name": "current_period_start",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_subscriptions",
+      "name": "current_period_end",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_subscriptions",
+      "name": "cancel_at_period_end",
+      "type": "bool",
+      "required": true,
+      "default": "false"
+    },
+    {
+      "table": "account_subscriptions",
+      "name": "grace_until",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_subscriptions",
+      "name": "provider",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_subscriptions",
+      "name": "provider_customer_id",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_subscriptions",
+      "name": "provider_subscription_id",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_subscriptions",
+      "name": "last_provider_event_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "account_subscriptions",
+      "name": "created_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "account_subscriptions",
+      "name": "updated_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "billing_subscription_events",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "billing_subscription_events",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "billing_subscription_events",
+      "name": "provider",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "billing_subscription_events",
+      "name": "provider_event_id",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "billing_subscription_events",
+      "name": "previous_plan_code",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "billing_subscription_events",
+      "name": "new_plan_code",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "billing_subscription_events",
+      "name": "previous_status",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "billing_subscription_events",
+      "name": "new_status",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "billing_subscription_events",
+      "name": "reason",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "billing_subscription_events",
+      "name": "recorded_at_utc",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "billing_webhook_events",
+      "name": "provider",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "billing_webhook_events",
+      "name": "provider_event_id",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "billing_webhook_events",
+      "name": "event_type",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "billing_webhook_events",
+      "name": "provider_created_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "billing_webhook_events",
+      "name": "payload_sha256",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "billing_webhook_events",
+      "name": "status",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "billing_webhook_events",
+      "name": "received_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "billing_webhook_events",
+      "name": "processed_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "billing_webhook_events",
+      "name": "error_code",
+      "type": "text",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "constraints": [
+    {
+      "table": "account_entitlement_overrides",
+      "name": "account_entitlement_overrides_created_by_fkey",
+      "type": "f",
+      "columns": ["created_by"],
+      "expression": null,
+      "target": "users",
+      "target_columns": ["id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "account_entitlement_overrides",
+      "name": "account_entitlement_overrides_owner_id_fkey",
+      "type": "f",
+      "columns": ["owner_id"],
+      "expression": null,
+      "target": "users",
+      "target_columns": ["id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "account_entitlement_overrides",
+      "name": "account_entitlement_overrides_pkey",
+      "type": "p",
+      "columns": ["id"],
+      "expression": null
+    },
+    {
+      "table": "account_inference_calls",
+      "name": "account_inference_calls_completion_tokens_check",
+      "type": "c",
+      "columns": ["completion_tokens"],
+      "expression": "(completion_tokens >= 0)"
+    },
+    {
+      "table": "account_inference_calls",
+      "name": "account_inference_calls_prompt_tokens_check",
+      "type": "c",
+      "columns": ["prompt_tokens"],
+      "expression": "(prompt_tokens >= 0)"
+    },
+    {
+      "table": "account_quota_usage",
+      "name": "account_quota_usage_owner_id_fkey",
+      "type": "f",
+      "columns": ["owner_id"],
+      "expression": null,
+      "target": "users",
+      "target_columns": ["id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "account_quota_usage",
+      "name": "account_quota_usage_pkey",
+      "type": "p",
+      "columns": ["owner_id", "quota_key", "period_key"],
+      "expression": null
+    },
+    {
+      "table": "account_quota_usage",
+      "name": "account_quota_usage_quota_key_check",
+      "type": "c",
+      "columns": ["quota_key"],
+      "expression": "(quota_key = ANY (ARRAY['browser_sessions_monthly'::text, 'web_search_daily'::text]))"
+    },
+    {
+      "table": "account_quota_usage",
+      "name": "account_quota_usage_used_count_check",
+      "type": "c",
+      "columns": ["used_count"],
+      "expression": "(used_count >= 0)"
+    },
+    {
+      "table": "account_subscriptions",
+      "name": "account_subscriptions_billing_status_check",
+      "type": "c",
+      "columns": ["billing_status"],
+      "expression": "(billing_status = ANY (ARRAY['active'::text, 'trialing'::text, 'past_due'::text, 'canceled'::text, 'expired'::text]))"
+    },
+    {
+      "table": "account_subscriptions",
+      "name": "account_subscriptions_owner_id_fkey",
+      "type": "f",
+      "columns": ["owner_id"],
+      "expression": null,
+      "target": "users",
+      "target_columns": ["id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "account_subscriptions",
+      "name": "account_subscriptions_pkey",
+      "type": "p",
+      "columns": ["owner_id"],
+      "expression": null
+    },
+    {
+      "table": "account_subscriptions",
+      "name": "account_subscriptions_plan_code_check",
+      "type": "c",
+      "columns": ["plan_code"],
+      "expression": "(plan_code = ANY (ARRAY['free'::text, 'pro'::text]))"
+    },
+    {
+      "table": "account_subscriptions",
+      "name": "account_subscriptions_provider_subscription_id_key",
+      "type": "u",
+      "columns": ["provider_subscription_id"],
+      "expression": null
+    },
+    {
+      "table": "billing_subscription_events",
+      "name": "billing_subscription_events_owner_id_fkey",
+      "type": "f",
+      "columns": ["owner_id"],
+      "expression": null,
+      "target": "users",
+      "target_columns": ["id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "billing_subscription_events",
+      "name": "billing_subscription_events_pkey",
+      "type": "p",
+      "columns": ["id"],
+      "expression": null
+    },
+    {
+      "table": "billing_webhook_events",
+      "name": "billing_webhook_events_pkey",
+      "type": "p",
+      "columns": ["provider", "provider_event_id"],
+      "expression": null
+    },
+    {
+      "table": "billing_webhook_events",
+      "name": "billing_webhook_events_status_check",
+      "type": "c",
+      "columns": ["status"],
+      "expression": "(status = ANY (ARRAY['processing'::text, 'processed'::text, 'ignored'::text, 'failed'::text]))"
+    }
+  ],
+  "alter_constraints": [
+    {
+      "table": "security_audit_events",
+      "name": "security_audit_events_event_type_check",
+      "type": "c",
+      "columns": ["event_type"],
+      "expression": "(event_type = ANY (ARRAY['auth.sign_in'::text, 'auth.sign_out'::text, 'auth.sign_up'::text, 'auth.password_change'::text, 'auth.password_reset'::text, 'auth.session_revoke'::text, 'auth.invitation'::text, 'auth.extension_token'::text, 'account.status_change'::text, 'credential.model_provider'::text, 'credential.feishu'::text, 'credential.tencent_docs'::text, 'credential.email'::text, 'credential.wechat'::text, 'credential.key_rotation'::text, 'billing.subscription_change'::text, 'entitlement.override_change'::text]))"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "billing_subscription_events",
+      "name": "billing_subscription_owner_time",
+      "unique": false,
+      "method": "btree",
+      "plain": true,
+      "keys": ["owner_id", "recorded_at_utc"],
+      "options": [0, 3],
+      "predicate": null
+    },
+    {
+      "table": "account_entitlement_overrides",
+      "name": "entitlement_overrides_owner_time",
+      "unique": false,
+      "method": "btree",
+      "plain": true,
+      "keys": ["owner_id", "created_at", "id"],
+      "options": [0, 0, 0],
+      "predicate": "(revoked_at IS NULL)"
+    }
+  ],
+  "functions": [
+    {
+      "name": "billing_reject_mutation",
+      "arguments": "",
+      "volatility": "v",
+      "strict": false,
+      "result": "trigger"
+    },
+    {
+      "name": "resolve_entitlement_override_owner",
+      "arguments": "uuid",
+      "result": "uuid",
+      "volatility": "s",
+      "strict": false,
+      "language": "sql",
+      "security_definer": true,
+      "config": ["search_path=pg_catalog, pg_temp", "row_security=off"],
+      "public_execute": false,
+      "body": "RETURN (SELECT account_entitlement_overrides.owner_id FROM account_entitlement_overrides WHERE ((account_entitlement_overrides.id = $1) AND (EXISTS (SELECT 1 FROM installation_admin WHERE (installation_admin.user_id = (NULLIF(current_setting('app.current_owner_id'::text, true), ''::text))::uuid)))))"
+    }
+  ],
+  "triggers": [
+    {
+      "table": "billing_subscription_events",
+      "name": "billing_subscription_no_update_delete",
+      "type": 27,
+      "function": "billing_reject_mutation"
+    }
+  ]
+}

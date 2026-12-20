@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { withOwnerTransaction, withSystemClient } from '../../db/transaction.js';
 import { ApplicationError } from '../../platform/errors.js';
+import { assertFeatureEnabled } from '../entitlements/public.js';
 import {
   ownerRankSql,
   resolveWorkerConcurrencyBudget,
@@ -26,6 +27,7 @@ const denied = (error: unknown) =>
 async function deliver(pool: Pool, auth: Authorization, item: Pending, send: typeof sendWechat) {
   const { id, owner_id: owner, binding_id: bindingId, delivery_revision: revision } = item;
   async function gate(client: PoolClient) {
+    await assertFeatureEnabled(client, owner, 'proactiveServiceEnabled');
     if (await isBackgroundOpportunitySkipped(client, owner, item.eligible_at))
       throw new BackgroundPausedError();
   }

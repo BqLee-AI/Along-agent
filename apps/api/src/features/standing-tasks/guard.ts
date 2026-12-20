@@ -1,8 +1,9 @@
 import type { PoolClient } from 'pg';
 import { ApplicationError } from '../../platform/errors.js';
+import { isBillingEnabled, resolveEffectiveEntitlements } from '../entitlements/public.js';
 import { backgroundPauseGate, isBackgroundOpportunitySkipped } from '../oversight/public.js';
 import type { StandingAuthority } from './authority.js';
-import type { Task, Run } from './store.js';
+import { countStandingTasks, type Task, type Run } from './store.js';
 
 export interface BackgroundPauseGate {
   isBackgroundPaused(client: Pick<PoolClient, 'query'>, ownerId: string): Promise<boolean>;
@@ -41,6 +42,17 @@ export async function requireBackground(
       ? await gate.isOpportunitySkipped(client, task.owner_id, opportunityAt)
       : await gate.isBackgroundPaused(client, task.owner_id);
   if (paused) throw new StandingBlock('background_paused');
+  if (isBillingEnabled()) {
+    const { limits } = await resolveEffectiveEntitlements(client, task.owner_id);
+    if (!limits.standingTasksEnabled) throw new StandingBlock('plan_feature_disabled');
+    // Do not choose or silently disable user tasks on a downgrade. The owner
+    // can pause/stop tasks until the active count fits the new plan.
+    if (
+      limits.maxStandingTasks !== null &&
+      (await countStandingTasks(client, task.owner_id)) > limits.maxStandingTasks
+    )
+      throw new StandingBlock('plan_quota_exceeded');
+  }
 }
 
 export async function requireAuthority(

@@ -865,16 +865,28 @@ run('personal email connector PG16 integration: HTTP, standing tasks, oversight,
         lookbackDays: 7,
         maxMessagesPerRead: 20,
       });
-      const connB = await emailConnector.create(actorB, {
+      const mailboxB = {
         emailAddress: 'b@example.test',
         imapHost: stubB.hostname,
         imapPort: stubB.port,
-        tlsMode: 'imaps',
+        tlsMode: 'imaps' as const,
         password: 'pass-b',
         folders: [{ name: 'INBOX' }],
         lookbackDays: 7,
         maxMessagesPerRead: 20,
-      });
+      };
+      const connB = await emailConnector.create(actorB, mailboxB);
+      const billing = process.env.BILLING_ENABLED;
+      process.env.BILLING_ENABLED = 'true';
+      try {
+        await expect(emailConnector.create(actorA, mailboxB)).rejects.toMatchObject({
+          code: 429,
+          details: { quota_key: 'maxEmailConnections', limit: 1, current: 1 },
+        });
+      } finally {
+        if (billing === undefined) delete process.env.BILLING_ENABLED;
+        else process.env.BILLING_ENABLED = billing;
+      }
 
       const modelTransport = createFakeModelTransport({
         onCall() {

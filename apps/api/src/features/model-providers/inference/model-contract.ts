@@ -6,6 +6,13 @@ import type {
   HarnessTool,
 } from '@along/contracts';
 import type { AuthorizeDispatch } from '../outbound/outbound.js';
+import type { ReportedModelUsage } from './model-stream.js';
+
+// Additional provider metadata is in-process telemetry, not a native wire field.
+export const reportedModelUsage = new WeakMap<
+  Extract<HarnessModelStep, { type: 'complete' | 'failed' }>,
+  ReportedModelUsage
+>();
 
 /** Keep provider HTTP status on in-process failed steps, never on native wire frames. */
 export const upstreamModelStatuses = new WeakMap<

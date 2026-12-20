@@ -16,6 +16,7 @@ import {
   unauthorized,
   validationError,
 } from '../../../platform/errors.js';
+import { assertWithinResourceQuota } from '../../entitlements/public.js';
 import type { Actor } from '../session/actor.js';
 import { lockViewerAccess, readViewerAccess } from '../session/stream-access.js';
 
@@ -89,6 +90,15 @@ async function requireSignedWebViewer(
   return actor.sessionId;
 }
 
+export async function countExtensionTokens(client: PoolClient, ownerId: string): Promise<number> {
+  const { rows } = await client.query<{ count: number }>(
+    `SELECT count(*)::int AS count FROM browser_extension_tokens
+     WHERE owner_id=$1 AND revoked_at IS NULL`,
+    [ownerId],
+  );
+  return rows[0]!.count;
+}
+
 export async function createBrowserExtensionToken(
   pool: Pool | null,
   actor: Actor,
@@ -101,6 +111,12 @@ export async function createBrowserExtensionToken(
   const { raw, hash, prefix } = issueRawToken();
   return withOwnerTransaction(pool, actor.ownerId, async (client) => {
     await requireSignedWebViewer(client, actor, true);
+    await assertWithinResourceQuota(
+      client,
+      actor.ownerId,
+      'maxExtensionTokens',
+      countExtensionTokens,
+    );
     const { rows } = await client.query<TokenRow>(
       `INSERT INTO browser_extension_tokens (owner_id, name, token_hash, token_prefix)
        VALUES ($1, $2, $3, $4)

@@ -1,5 +1,9 @@
 import { HARNESS_MAX_FRAME_BYTES, HarnessModelReplySchema } from '@along/contracts';
-import { upstreamModelStatuses, type ModelStepTransport } from './model-contract.js';
+import {
+  reportedModelUsage,
+  upstreamModelStatuses,
+  type ModelStepTransport,
+} from './model-contract.js';
 import {
   serializeSdkRequest,
   createSdkModel,
@@ -11,6 +15,7 @@ import { OutboundError, type AuthorizeDispatch } from '../outbound/outbound.js';
 import {
   ModelProtocolError,
   contextLimit,
+  harnessUsage,
   modelProtocolError,
   normalizeResponse,
   type UsageState,
@@ -191,7 +196,7 @@ function createModelTransport(config: SdkStepConfig, network: SdkStepNetwork): M
           content: hasContent || state.sawContent ? content.join('') : null,
           tool_calls: calls,
         },
-        usage: state.usage,
+        usage: harnessUsage(state.usage),
       });
       if (!parsed.success) throw modelProtocolError('sdk_reply_invalid');
       if (
@@ -199,7 +204,9 @@ function createModelTransport(config: SdkStepConfig, network: SdkStepNetwork): M
         HARNESS_MAX_FRAME_BYTES - 256
       )
         throw modelProtocolError('sdk_reply_too_large');
-      yield { type: 'complete', reply: parsed.data };
+      const complete = { type: 'complete' as const, reply: parsed.data };
+      if (state.usage) reportedModelUsage.set(complete, state.usage);
+      yield complete;
     } catch (error) {
       if (signal.aborted) throw error;
       const typed =
@@ -244,7 +251,9 @@ function createModelTransport(config: SdkStepConfig, network: SdkStepNetwork): M
           JSON.stringify({
             event: 'MODEL_OUTPUT_LIMIT',
             max_output_tokens: request.max_output_tokens,
-            ...(state.usage ? { usage_tokens: state.usage.total_tokens } : {}),
+            ...(state.usage?.total_tokens == null
+              ? {}
+              : { usage_tokens: state.usage.total_tokens }),
             ...(diagnostic
               ? {
                   run_id: diagnostic.runId,
@@ -258,8 +267,9 @@ function createModelTransport(config: SdkStepConfig, network: SdkStepNetwork): M
       const failure = {
         type: 'failed' as const,
         error: { code: typed.errorCode, message: typed.message },
-        usage: state.usage,
+        usage: harnessUsage(state.usage),
       };
+      if (state.usage) reportedModelUsage.set(failure, state.usage);
       if (typed instanceof ModelUnavailableError && typed.status !== undefined)
         upstreamModelStatuses.set(failure, typed.status);
       yield failure;

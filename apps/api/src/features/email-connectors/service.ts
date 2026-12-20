@@ -12,6 +12,7 @@ import {
   unauthorized,
   validationError,
 } from '../../platform/errors.js';
+import { assertWithinResourceQuota } from '../entitlements/public.js';
 import { lockViewerAccess } from '../identity/public.js';
 import { lockOwner } from '../model-providers/public.js';
 import {
@@ -312,6 +313,14 @@ export interface EmailConnectorService {
   readonly standing: StandingEmailAccess;
 }
 
+export async function countEmailConnections(client: PoolClient, ownerId: string): Promise<number> {
+  const { rows } = await client.query<{ count: number }>(
+    `SELECT count(*)::int AS count FROM email_connections WHERE owner_id=$1 AND status='connected'`,
+    [ownerId],
+  );
+  return rows[0]!.count;
+}
+
 export function createEmailConnectorService(
   pool: Pool,
   deps: { provider?: EmailReadProvider; clock?: () => Date } = {},
@@ -530,6 +539,12 @@ export function createEmailConnectorService(
 
       return withOwnerTransaction(pool, actor.ownerId, async (client) => {
         await requireSignedViewer(client, actor, true, true);
+        await assertWithinResourceQuota(
+          client,
+          actor.ownerId,
+          'maxEmailConnections',
+          countEmailConnections,
+        );
         const id = randomUUID();
         const revision = randomUUID();
         const grantRevision = randomUUID();

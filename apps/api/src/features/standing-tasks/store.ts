@@ -113,6 +113,14 @@ export async function taskById(client: PoolClient, owner: string, id: string, wr
   return rows[0];
 }
 
+export async function countStandingTasks(client: PoolClient, ownerId: string): Promise<number> {
+  const { rows } = await client.query<{ count: number }>(
+    `SELECT count(*)::int AS count FROM standing_tasks WHERE owner_id=$1 AND status='active'`,
+    [ownerId],
+  );
+  return rows[0]!.count;
+}
+
 export async function listTasks(client: PoolClient, owner: string) {
   const { rows } = await client.query<Task>(
     `SELECT * FROM standing_tasks WHERE owner_id=$1 ORDER BY created_at DESC,id DESC`,

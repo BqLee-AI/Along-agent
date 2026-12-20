@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { ApplicationError } from '../../../platform/errors.js';
+import { isBillingEnabled, resolveOwnerMaxConcurrentRuns } from '../../entitlements/public.js';
 
 export function resolveOwnerRunLimit(raw = process.env.MAX_CONCURRENT_RUNS_PER_OWNER): number {
   // Self-hosted owners share the driver's execution slots. Only an absent cap
@@ -17,12 +18,31 @@ export function assertOwnerRunCapacity(active: number, limit: number): void {
   }
 }
 
-/** Both chat and followup admission hold lockOwner through run insertion. A snapshot
- * taken before that lock could admit two conversations into the last slot. */
-export async function requireOwnerRunCapacity(client: PoolClient, ownerId: string) {
+export async function countConcurrentRuns(client: PoolClient, ownerId: string): Promise<number> {
   const { rows } = await client.query<{ active: number }>(
     `SELECT count(*)::int AS active FROM agent_runs WHERE owner_id=$1 AND status IN ('queued','running')`,
     [ownerId],
   );
-  assertOwnerRunCapacity(rows[0]!.active, resolveOwnerRunLimit());
+  return rows[0]!.active;
+}
+
+/** Both chat and followup admission hold lockOwner through run insertion. A snapshot
+ * taken before that lock could admit two conversations into the last slot. */
+export async function requireOwnerRunCapacity(client: PoolClient, ownerId: string) {
+  if (!isBillingEnabled()) {
+    assertOwnerRunCapacity(await countConcurrentRuns(client, ownerId), resolveOwnerRunLimit());
+    return;
+  }
+  const limit = await resolveOwnerMaxConcurrentRuns(client, ownerId);
+  if (limit === null) return;
+  const current = await countConcurrentRuns(client, ownerId);
+  if (current >= limit) {
+    throw new ApplicationError(429, 'BUDGET_EXCEEDED', '同时运行的对话已达套餐上限，请稍后再试。', {
+      reason: 'QUOTA_EXCEEDED',
+      quota_key: 'maxConcurrentRuns',
+      limit,
+      current,
+      upgrade_required: true,
+    });
+  }
 }

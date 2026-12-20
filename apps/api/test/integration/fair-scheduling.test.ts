@@ -1,4 +1,3 @@
-import { registerRunCapacityCases } from './run-capacity-cases.js';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
@@ -365,5 +364,3 @@ import {
     }
   });
 });
-
-registerRunCapacityCases();

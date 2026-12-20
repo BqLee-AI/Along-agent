@@ -3,6 +3,7 @@ import { assertWritableHistory } from '../../db/legacy-history.js';
 import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import { forbidden, notFound, stateConflict, unauthorized } from '../../platform/errors.js';
 import { createFirstBotConversation } from '../conversations/first-conversation.js';
+import { assertWithinResourceQuota } from '../entitlements/public.js';
 import { isActiveOwner, lockViewerAccess, type Actor } from '../identity/public.js';
 import { lockOwner, resolveSelection } from '../model-providers/public.js';
 import { listAssignedSkills, validateAssignedSkills } from '../skills/public.js';
@@ -12,6 +13,14 @@ import type { PersonalBot, PersonalBotConfig } from './schemas.js';
 export type { PersonalBot, PersonalBotConfig } from './schemas.js';
 
 type BotRow = Omit<PersonalBot, 'read_only'> & { read_only: boolean };
+
+export async function countPersonalBots(client: PoolClient, ownerId: string): Promise<number> {
+  const { rows } = await client.query<{ count: number }>(
+    'SELECT count(*)::int AS count FROM personal_bots WHERE owner_id=$1',
+    [ownerId],
+  );
+  return rows[0]!.count;
+}
 
 function botView({ read_only, ...bot }: BotRow): PersonalBot {
   return read_only ? { ...bot, read_only: true } : bot;
@@ -183,6 +192,7 @@ export async function createPersonalBot(
       }
       hash = replay!.hash;
     }
+    await assertWithinResourceQuota(client, ownerId, 'maxPersonalBots', countPersonalBots);
     await validateConfigGrants(client, ownerId, config);
     await validateAssignedSkills(client, ownerId, config.skill_ids ?? []);
     const { rows } = await client.query<PersonalBot>(

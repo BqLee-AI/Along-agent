@@ -18,6 +18,7 @@ import {
 } from '../../platform/errors.js';
 import { lockRunBotScope } from '../bots/public.js';
 import { resolveOwnerRunLimit, type RunRow } from '../conversations/public.js';
+import { isBillingEnabled, ownerRunLimitSql } from '../entitlements/public.js';
 import { backgroundRunningSql } from '../oversight/public.js';
 import { ownerRankSql } from '../../platform/scheduling/fairness.js';
 import { isActiveOwner } from '../identity/public.js';
@@ -371,6 +372,8 @@ export async function readNextFollowupDelayMs(pool: Pool): Promise<number | null
 }
 
 export async function listDueFollowupEvents(pool: Pool, limit: number): Promise<string[]> {
+  const billing = isBillingEnabled();
+  const cap = billing ? `COALESCE(${ownerRunLimitSql('e.owner_id')}, 2147483647)` : '$2';
   const { rows } = await withSystemClient(pool, (client) =>
     client.query<{ id: string }>(
       `SELECT e.id FROM agent_event_inbox e
@@ -388,10 +391,10 @@ export async function listDueFollowupEvents(pool: Pool, limit: number): Promise<
             SELECT 1 FROM agent_runs r WHERE r.owner_id=e.owner_id AND r.conversation_id=e.conversation_id
               AND r.status IN ('running','suspended_approval','paused')
           ) AND (SELECT count(*) FROM agent_runs r WHERE r.owner_id=e.owner_id
-            AND r.status IN ('queued','running')) < $2
+            AND r.status IN ('queued','running')) < ${cap}
         ))
       ORDER BY ${ownerRankSql('e.owner_id', 'e.created_at,e.id')},e.created_at,e.id LIMIT $1`,
-      [limit, resolveOwnerRunLimit()],
+      billing ? [limit] : [limit, resolveOwnerRunLimit()],
     ),
   );
   return rows.map((row) => row.id);

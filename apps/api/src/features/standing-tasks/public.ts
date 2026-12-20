@@ -10,3 +10,4 @@ export {
   type StandingRunProjection,
 } from './projection.js';
 export type { BackgroundPauseGate } from './guard.js';
+export { countStandingTasks } from './store.js';

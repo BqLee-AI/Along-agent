@@ -16,7 +16,14 @@ import {
   validationError,
 } from '../../../platform/errors.js';
 import { listWorkspaces } from '../registry/service.js';
-import { cloudEnabled, cloudGrant, hostEnabled, listAvailableWorkspaces } from '../cloud/grant.js';
+import { assertWithinResourceQuota } from '../../entitlements/public.js';
+import {
+  cloudEnabled,
+  cloudGrant,
+  countCloudWorkspaces,
+  hostEnabled,
+  listAvailableWorkspaces,
+} from '../cloud/grant.js';
 import { listCloudRows, type CloudFileRow } from '../cloud/files.js';
 import { registerCloudFile, deleteCloudFile } from '../cloud/write.js';
 import { archiveCloudWorkspace } from '../cloud/archive.js';
@@ -78,6 +85,12 @@ export function createWorkspaceController(access: HttpAccess, pool?: Pool | null
         const { label } = parsed.data;
         const workspace_id = randomUUID();
         await withOwnerTransaction(db, owner, async (client) => {
+          await assertWithinResourceQuota(
+            client,
+            owner,
+            'maxCloudWorkspaces',
+            countCloudWorkspaces,
+          );
           const result = await client.query(
             `INSERT INTO cloud_workspaces(id,owner_id,label) VALUES($1,$2,$3)
            ON CONFLICT (owner_id,label) WHERE status='active' DO NOTHING`,

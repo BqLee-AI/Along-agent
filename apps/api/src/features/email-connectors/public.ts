@@ -32,6 +32,7 @@ export {
   type ImapTransport,
 } from './imap/transport.js';
 export {
+  countEmailConnections,
   createEmailConnectorService,
   type CreateEmailConnectionInput,
   type EmailActor,

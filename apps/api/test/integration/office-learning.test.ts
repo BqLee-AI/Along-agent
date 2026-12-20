@@ -250,6 +250,24 @@ run(
       ).json()) as { data: { items: { selection: string }[] } };
       const selection = chosen.items[0]!.selection;
       expect((await app.handle(request('/add-root', other, { selection }))).status).toBe(400);
+      const billing = process.env.BILLING_ENABLED;
+      process.env.BILLING_ENABLED = 'true';
+      try {
+        await pool.query(
+          `INSERT INTO account_entitlement_overrides(id,owner_id,overrides,reason)
+          VALUES(gen_random_uuid(),$1,'{"maxFeishuLearningRoots":0}','test')`,
+          [owner.userId],
+        );
+        const blocked = await app.handle(request('/add-root', owner, { selection }));
+        expect(blocked.status).toBe(429);
+        expect(await blocked.json()).toMatchObject({
+          error: { details: { quota_key: 'maxFeishuLearningRoots', current: 0 } },
+        });
+        expect((await service.status(viewer)).roots).toEqual([]);
+      } finally {
+        if (billing === undefined) delete process.env.BILLING_ENABLED;
+        else process.env.BILLING_ENABLED = billing;
+      }
       expect((await app.handle(request('/add-root', owner, { selection }))).status).toBe(200);
       const selectedStamp = await worker.readSourceStamp(owner.userId);
       expect((await readOfficeBoundary(pool, owner.userId, config.appId)).learning).toContainEqual({
