@@ -4,6 +4,7 @@ import type { Pool, PoolClient } from 'pg';
 import QRCode from 'qrcode';
 import { z } from 'zod';
 import { withOwnerRead, withOwnerTransaction } from '../../../../db/transaction.js';
+import { recordSecurityAuditEvent } from '../../../../platform/audit/security-audit.js';
 import { ApplicationError, unauthorized } from '../../../../platform/errors.js';
 import { lockViewerAccess } from '../../../identity/public.js';
 import { decryptCredential, encryptCredential } from '../../../model-providers/public.js';
@@ -16,8 +17,8 @@ import {
 } from '../../learning/feishu.js';
 import { lockIdentity } from '../../learning/grant-store.js';
 import { issueFeishuTenantToken } from './tenant-token.js';
+import { botSecretPurpose } from '../../credential-bindings.js';
 
-const botSecretPurpose = (appId: string) => `feishu-bot/${appId}/secret/1`;
 const unifiedUserScopes = Array.from(
   new Set([...learningScopes.documents, ...learningScopes.calendar]),
 );
@@ -168,13 +169,23 @@ export function createFeishuBotConnections(pool: Pool, register = registerApp, r
       const secretCiphertext = key
         ? encryptCredential(key, viewer.ownerId, botSecretPurpose(appId), credentials.client_secret)
         : null;
-      await signed(viewer, (client) =>
-        client.query(
+      await signed(viewer, async (client) => {
+        const saved = await client.query(
           `UPDATE feishu_bot_connections SET app_id=$4, bot_name=$5, secret_ciphertext=$6, session_id=NULL
          WHERE owner_id=$1 AND session_id=$2 AND attempt_id=$3 AND expires_at > clock_timestamp()`,
           [viewer.ownerId, viewer.sessionId, id, appId, bot.data.bot.app_name, secretCiphertext],
-        ),
-      );
+        );
+        if (saved.rowCount)
+          await recordSecurityAuditEvent(client, {
+            eventType: 'credential.feishu',
+            outcome: 'succeeded',
+            ownerId: viewer.ownerId,
+            actorId: viewer.ownerId,
+            resourceType: 'feishu_bot',
+            resourceId: id,
+            metadata: { action: 'connect' },
+          });
+      });
     } catch {
       // Raw provider errors can carry credential material; status exposes only failure.
     } finally {
@@ -307,6 +318,15 @@ export function createFeishuBotConnections(pool: Pool, register = registerApp, r
             [viewer.ownerId, appId],
           );
           for (const updated of disconnected.rows) {
+            await recordSecurityAuditEvent(client, {
+              eventType: 'credential.feishu',
+              outcome: 'succeeded',
+              ownerId: viewer.ownerId,
+              actorId: viewer.ownerId,
+              resourceType: 'office_learning_grant',
+              resourceId: updated.purpose,
+              metadata: { action: 'disconnect' },
+            });
             if (updated.authorization_app_id && updated.authorization_app_id !== appId) {
               await client.query(
                 `UPDATE office_learning_oauth SET grant_revision=$3
@@ -321,6 +341,16 @@ export function createFeishuBotConnections(pool: Pool, register = registerApp, r
             }
           }
         }
+        if (kind === 'connected' && removed.rows[0])
+          await recordSecurityAuditEvent(client, {
+            eventType: 'credential.feishu',
+            outcome: 'succeeded',
+            ownerId: viewer.ownerId,
+            actorId: viewer.ownerId,
+            resourceType: 'feishu_bot',
+            resourceId: removed.rows[0].attempt_id,
+            metadata: { action: 'disconnect' },
+          });
         return removed;
       });
       if (row) pending.get(row.attempt_id)?.abort.abort();

@@ -1,7 +1,10 @@
 import { betterAuth, type Auth, type BetterAuthOptions } from 'better-auth';
 import { createAdapterFactory, type AdapterFactory } from 'better-auth/adapters';
+import { createAuthMiddleware } from 'better-auth/api';
+import { setRequestCookie } from 'better-auth/cookies';
 import type { Pool, PoolClient } from 'pg';
 import { withSystemTransaction } from '../../../db/transaction.js';
+import { signSessionCookieValue, verifySignedCookieValue } from './crypto.js';
 import { createPgAdapter } from './pg-adapter.js';
 
 export interface AuthOptions {
@@ -31,13 +34,29 @@ export function createAuth(pool: Pool | null, options: AuthOptions = {}) {
           );
         },
       },
-      adapter: () => createPgAdapter({ pool: client ?? pool!, secret }),
+      adapter: () => createPgAdapter({ pool: client ?? pool!, secret: options.secret }),
     });
   }
   const authOptions = {
     secret,
     baseURL: origin,
     trustedOrigins: [origin],
+    // Better Auth checks its single active secret on signed cookies. Verify a
+    // legacy signature ourselves before normalizing the internal request to
+    // the active format; no legacy signature is issued to the client.
+    hooks: {
+      before: createAuthMiddleware(async (ctx) => {
+        if (options.secret !== undefined || !process.env.BETTER_AUTH_PREVIOUS_SECRETS) return;
+        const name = ctx.context.authCookies.sessionToken.name;
+        const signed = ctx.getCookie(name);
+        if (!signed || verifySignedCookieValue(signed, secret)) return;
+        const token = verifySignedCookieValue(signed);
+        if (!token) return;
+        const headers = new Headers(ctx.headers ?? ctx.request?.headers);
+        setRequestCookie(headers, name, signSessionCookieValue(token, secret));
+        return { context: { headers } };
+      }),
+    },
     advanced: { database: { generateId: 'uuid' as const } },
     emailAndPassword: {
       enabled: true,

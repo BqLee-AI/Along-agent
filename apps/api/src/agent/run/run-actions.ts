@@ -30,6 +30,7 @@ import {
   listReleaseWaitingRuns,
   type RunRow,
   requirePool,
+  requireOwnerRunCapacity,
 } from '../../features/conversations/public.js';
 import { activeExecutions } from '../execution/driver/ownership.js';
 import { commitTerminal } from '../execution/result/commit.js';
@@ -434,6 +435,8 @@ export async function resumeConversationRun(
       const afterSeq = ownership ? await readRunEventCursor(client, runId) : null;
       const observations = await readSnapshotObservations(client, context, snapshot);
       buildHarnessStart(context, snapshot, observations, decision);
+      // The waiting Run does not occupy a slot until this successor commits.
+      await requireOwnerRunCapacity(client, ownerId);
       await insertAttempt(client, {
         attemptId,
         ownerId,

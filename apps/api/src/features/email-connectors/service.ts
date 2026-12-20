@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { withOwnerTransaction } from '../../db/transaction.js';
+import { recordSecurityAuditEvent } from '../../platform/audit/security-audit.js';
 import {
   ApplicationError,
   forbidden,
@@ -575,6 +576,15 @@ export function createEmailConnectorService(
             [actor.ownerId, id, folder.name, folder.displayName],
           );
         }
+        await recordSecurityAuditEvent(client, {
+          eventType: 'credential.email',
+          outcome: 'succeeded',
+          ownerId: actor.ownerId,
+          actorId: actor.ownerId,
+          resourceType: 'email_connection',
+          resourceId: id,
+          metadata: { action: 'connect' },
+        });
         const savedFolders = (await loadActiveFolders(client, actor.ownerId, [id])).get(id) ?? [];
         return toView(created!, savedFolders);
       });
@@ -826,6 +836,15 @@ export function createEmailConnectorService(
           }
         }
 
+        await recordSecurityAuditEvent(client, {
+          eventType: 'credential.email',
+          outcome: 'succeeded',
+          ownerId: actor.ownerId,
+          actorId: actor.ownerId,
+          resourceType: 'email_connection',
+          resourceId: id,
+          metadata: { action: 'update' },
+        });
         const savedFolders = (await loadActiveFolders(client, actor.ownerId, [id])).get(id) ?? [];
         return toView(updated!, savedFolders);
       });
@@ -857,6 +876,15 @@ export function createEmailConnectorService(
            WHERE owner_id = $1 AND connection_id = $2 AND status = 'active'`,
           [actor.ownerId, id],
         );
+        await recordSecurityAuditEvent(client, {
+          eventType: 'credential.email',
+          outcome: 'succeeded',
+          ownerId: actor.ownerId,
+          actorId: actor.ownerId,
+          resourceType: 'email_connection',
+          resourceId: id,
+          metadata: { action: 'disconnect' },
+        });
         return { disconnected: true as const, id };
       });
     },

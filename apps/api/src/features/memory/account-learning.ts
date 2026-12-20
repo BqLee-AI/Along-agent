@@ -4,7 +4,12 @@ import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { withOwnerTransaction, withSystemClient, withTransaction } from '../../db/transaction.js';
 import { runWithDbOwner } from '../../db/rls-context.js';
-import { ApplicationError } from '../../platform/errors.js';
+import { ApplicationError, upstreamBackoffCode } from '../../platform/errors.js';
+import {
+  clearOwnerBackoff,
+  ownerReadySql,
+  recordOwnerBackoffFailure,
+} from '../../platform/scheduling/fairness.js';
 import { activeOwnerIds, isActiveOwner, readOwnerDisplayName } from '../identity/public.js';
 import {
   lockOwner,
@@ -19,6 +24,7 @@ import {
 } from '../office-connectors/public.js';
 import {
   backgroundPauseGate,
+  backgroundRunningSql,
   BackgroundPausedError,
   isBackgroundOpportunitySkipped,
 } from '../oversight/public.js';
@@ -119,6 +125,8 @@ async function discoverOffice(pool: Pool, office: OfficeLearning, limit: number)
         `SELECT owner_id FROM account_memory_settings
        WHERE office_epoch IS NOT NULL AND office_due_at<=now()
          AND owner_id IN (${activeOwnerIds}) AND NOT (owner_id=ANY($1::uuid[]))
+         AND ${backgroundRunningSql('account_memory_settings.owner_id')}
+         AND ${ownerReadySql('account_memory_settings.owner_id', 'memory-learning')}
        ORDER BY office_due_at,owner_id LIMIT 1`,
         [visited],
       ),
@@ -139,6 +147,7 @@ async function discoverOffice(pool: Pool, office: OfficeLearning, limit: number)
       }>(
         `UPDATE account_memory_settings SET office_due_at=now()+interval '45 seconds'
          WHERE owner_id=$1 AND office_epoch IS NOT NULL AND office_due_at<=now()
+           AND ${ownerReadySql('account_memory_settings.owner_id', 'memory-learning')}
          RETURNING office_epoch,office_stamp,clock_timestamp()::text AS started_at`,
         [ownerId],
       );
@@ -161,8 +170,18 @@ async function discoverOffice(pool: Pool, office: OfficeLearning, limit: number)
       await beforeRequest();
       evidence = await office.listEvidence(ownerId, 'document', beforeRequest);
       if ((await office.readSourceStamp(ownerId, 'document')) !== stamp) continue;
-    } catch {
+    } catch (error) {
       // Pause, withdrawal and temporary verification failure publish no scan stamp.
+      const code = upstreamBackoffCode(error);
+      if (code) {
+        await withOwnerTransaction(pool, ownerId, async (client) => {
+          if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) return;
+          await lockOwner(client, ownerId);
+          if (await isBackgroundOpportunitySkipped(client, ownerId, item.started_at)) return;
+          if ((await readSettings(client, ownerId))?.office_epoch !== item.office_epoch) return;
+          await recordOwnerBackoffFailure(client, ownerId, 'memory-learning', code);
+        });
+      }
       continue;
     }
     await withOwnerTransaction(pool, ownerId, async (client) => {
@@ -184,6 +203,7 @@ async function discoverOffice(pool: Pool, office: OfficeLearning, limit: number)
         ownerId,
         stamp,
       ]);
+      await clearOwnerBackoff(client, ownerId, 'memory-learning');
     });
   }
 }
@@ -197,6 +217,8 @@ async function claim(pool: Pool, excluded: string[]) {
         `SELECT owner_id FROM account_memory_learning_jobs
        WHERE state='pending' AND available_at<=now()
          AND owner_id IN (${activeOwnerIds}) AND NOT (owner_id=ANY($1::uuid[]))
+         AND ${backgroundRunningSql('account_memory_learning_jobs.owner_id')}
+         AND ${ownerReadySql('account_memory_learning_jobs.owner_id', 'memory-learning')}
        ORDER BY available_at,id LIMIT 1`,
         [excluded],
       ),
@@ -210,7 +232,9 @@ async function claim(pool: Pool, excluded: string[]) {
       const { rows } = await client.query<Job>(
         `WITH due AS (
            SELECT id FROM account_memory_learning_jobs WHERE owner_id=$1 AND state='pending'
-             AND available_at<=now() ORDER BY available_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+             AND available_at<=now()
+             AND ${ownerReadySql('account_memory_learning_jobs.owner_id', 'memory-learning')}
+             ORDER BY available_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
          ) UPDATE account_memory_learning_jobs j SET lease=$2,attempts=j.attempts+1,available_at=now()+interval '2 minutes'
            FROM due WHERE j.id=due.id RETURNING j.id,j.owner_id,j.epoch,j.source,j.created_at,j.lease,
            j.attempts,j.paragraph_offset,j.text_offset,j.created_at::text AS eligible_at`,
@@ -433,9 +457,9 @@ async function process(
   const next = paragraph < input.length ? { paragraph, text: offset } : null;
   if (!paragraphs.size) {
     await withTransaction(pool, async (client) => {
-      await lockLearningOwner(client, ownerId);
-      await checkLearningWindow(client, ownerId, job.eligible_at);
+      await authorize(client, job, office, checked);
       await finishJob(client, job, next);
+      await clearOwnerBackoff(client, ownerId, 'memory-learning');
     });
     return;
   }
@@ -474,7 +498,7 @@ async function process(
     : null;
   const verified = new Map<string, EvidenceVerification>();
   if (previous) {
-    const verify = evidenceVerifier(ownerId, office, beforeRequest);
+    const verify = evidenceVerifier(ownerId, office, beforeRequest, 'memory');
     for (const [topic, row] of previous.rows) {
       if (!row.forgotten)
         verified.set(
@@ -484,7 +508,13 @@ async function process(
     }
   }
   if (job.source.kind === 'office') {
-    const status = await office.verifyEvidence(ownerId, job.source, undefined, beforeRequest);
+    const status = await office.verifyEvidence(
+      ownerId,
+      job.source,
+      undefined,
+      beforeRequest,
+      'memory',
+    );
     if (status === 'unavailable') throw new SourceUnavailable();
     if (status !== 'eligible') throw new SourceWithdrawn();
   }
@@ -493,6 +523,7 @@ async function process(
     if (previous)
       await applyJudgment(client, job, topics, document, previous.rows, verified, settings, office);
     await finishJob(client, job, next);
+    await clearOwnerBackoff(client, ownerId, 'memory-learning');
   });
 }
 
@@ -564,6 +595,7 @@ export async function runAccountMemoryLearning(
   for (; count < limit; count++) {
     const job = await claim(pool, excluded);
     if (!job) break;
+    excluded.push(job.owner_id);
     try {
       await runWithDbOwner(job.owner_id, () => process(pool, job, office, factory));
     } catch (error) {
@@ -580,11 +612,14 @@ export async function runAccountMemoryLearning(
           if (await isBackgroundOpportunitySkipped(client, ownerId, job.eligible_at))
             return finishJob(client, job);
           // Back off failed provider/verification calls without dropping unprocessed material.
-          await client.query(
+          const retried = await client.query(
             `UPDATE account_memory_learning_jobs SET lease=NULL,available_at=now()+$3*interval '1 second'
            WHERE id=$1 AND lease=$2`,
             [job.id, job.lease, Math.min(3600, 30 * 2 ** Math.min(job.attempts, 8))],
           );
+          const code = upstreamBackoffCode(error);
+          if (code && retried.rowCount)
+            await recordOwnerBackoffFailure(client, ownerId, 'memory-learning', code);
         });
     }
   }

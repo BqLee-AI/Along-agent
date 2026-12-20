@@ -347,4 +347,24 @@ test('every migrated table is either explicitly global or forced behind an owner
     tables,
   );
   expect(names(migration, /create\s+policy\s+\w+\s+on\s+(\w+)/g)).toEqual(tables);
+  const backoffPolicies = migration.match(
+    /create\s+policy\s+\w+\s+on\s+worker_owner_backoffs\b[^;]+/g,
+  );
+  expect(backoffPolicies).toHaveLength(1);
+  const owner = "owner_id = nullif(current_setting('app.current_owner_id', true), '')::uuid";
+  expect(backoffPolicies![0]!.replace(/\s+/g, ' ')).toEndWith(
+    `using (${owner}) with check (${owner})`,
+  );
+  const auditPolicies = migration.match(
+    /create\s+policy\s+\w+\s+on\s+security_audit_events\b[^;]+/g,
+  );
+  // Pre-auth failures may be appended without an owner but must never be tenant-readable.
+  expect(
+    auditPolicies
+      ?.map((policy) => policy.replace(/\s+/g, ' ').split('security_audit_events ')[1])
+      .sort(),
+  ).toEqual([
+    `for insert with check (owner_id is null or ${owner})`,
+    `for select using (${owner})`,
+  ]);
 });

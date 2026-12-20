@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { HarnessMemorySourceSchema, ReadMemorySourceInputSchema } from '@along/contracts';
 import { forbidden, stateConflict, validationError } from '../../../platform/errors.js';
+import { MAX_ENVELOPE_PREFIX } from '../../../platform/crypto/index.js';
 import {
   readDocumentApprovalReceipt,
   readFrozenToolApproval,
@@ -277,7 +278,7 @@ export async function readAcceptedInvocationResult(
         .object({
           encoding: z.literal('feishu-aead/2'),
           keyId: z.string(),
-          ciphertext: z.string().max(320_040),
+          ciphertext: z.string().max(320_040 + MAX_ENVELOPE_PREFIX),
         })
         .strict()
         .safeParse(row.accepted_result);

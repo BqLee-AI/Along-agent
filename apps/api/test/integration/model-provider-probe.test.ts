@@ -3,7 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { Pool } from 'pg';
-import { createIsolatedSchemaDatabase, type IsolatedSchemaDatabase } from '../helpers/pg.js';
+import {
+  createIsolatedSchemaDatabase,
+  setupProviderSchema,
+  type IsolatedSchemaDatabase,
+} from '../helpers/pg.js';
 import type { ConversationDeps, HarnessServices } from '../../src/agent/execution/contracts.js';
 import {
   createProvider,
@@ -40,16 +44,7 @@ suite('draft model provider probe', () => {
       includePgCatalog: false,
     });
     pool = isolated.pool;
-    await pool.query(
-      "CREATE TABLE schema_migrations(version text PRIMARY KEY); INSERT INTO schema_migrations(version) VALUES ('0027')",
-    );
-    await pool.query('CREATE TABLE agent_runs(id uuid PRIMARY KEY, owner_id uuid NOT NULL)');
-    await pool.query(
-      await readFile(
-        new URL('../../../../infra/migrations/0028_model_providers.sql', import.meta.url),
-        'utf8',
-      ),
-    );
+    await setupProviderSchema(pool);
     // This isolated provider-only fixture omits unrelated 0029–0036 tables.
     await pool.query("INSERT INTO schema_migrations(version) VALUES ('0036')");
     await pool.query(

@@ -54,3 +54,4 @@ export {
   type EmailBoundaryConnection,
   type EmailBoundarySummary,
 } from './boundary.js';
+export { rotateEmailCredentials } from './rotation.js';

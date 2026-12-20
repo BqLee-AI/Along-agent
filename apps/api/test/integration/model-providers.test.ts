@@ -1,11 +1,16 @@
 import { httpStatusForError } from '@along/contracts';
 import { ApplicationError } from '../../src/platform/errors.js';
+import { listOwnerSecurityAuditEvents } from '../../src/platform/audit/security-audit.js';
 import { beforeAll, afterAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { Pool } from 'pg';
-import { createIsolatedSchemaDatabase, type IsolatedSchemaDatabase } from '../helpers/pg.js';
+import {
+  createIsolatedSchemaDatabase,
+  setupProviderSchema,
+  type IsolatedSchemaDatabase,
+} from '../helpers/pg.js';
 import { ProviderViewSchema } from '@along/contracts';
 import { handleRequest } from '../helpers/http-app.js';
 import { csrfTokenFor } from '../../src/http/auth.js';
@@ -42,16 +47,7 @@ suite('provider settings', () => {
       includePgCatalog: false,
     });
     pool = isolated.pool;
-    await pool.query(
-      "CREATE TABLE schema_migrations(version text PRIMARY KEY); INSERT INTO schema_migrations(version) VALUES ('0027')",
-    );
-    await pool.query('CREATE TABLE agent_runs(id uuid PRIMARY KEY, owner_id uuid NOT NULL)');
-    await pool.query(
-      await readFile(
-        new URL('../../../../infra/migrations/0028_model_providers.sql', import.meta.url),
-        'utf8',
-      ),
-    );
+    await setupProviderSchema(pool);
     const legacyProvider = randomUUID();
     const legacyVersion = randomUUID();
     const legacyRun = randomUUID();
@@ -331,6 +327,7 @@ suite('provider settings', () => {
     }
   });
   test('credentials are private and endpoint changes require explicit credential action', async () => {
+    const owner = randomUUID();
     const provider = await createProvider(pool, owner, 'Example');
     await updateProvider(pool, owner, provider.id, {
       base_url: 'https://example.test/v1',
@@ -350,6 +347,15 @@ suite('provider settings', () => {
     expect(
       (await listProviders(pool, owner)).items.find((item) => item.id === provider.id)?.has_api_key,
     ).toBe(false);
+    await updateProvider(pool, owner, provider.id, { name: 'Renamed' });
+    await deleteProvider(pool, owner, provider.id);
+    const { items } = await listOwnerSecurityAuditEvents(pool, owner);
+    expect(
+      items
+        .filter((item) => item.event_type === 'credential.model_provider')
+        .map((item) => item.action)
+        .sort(),
+    ).toEqual(['clear', 'create', 'delete', 'replace']);
   });
   test('removing the selected model clears the default', async () => {
     const provider = await createProvider(pool, owner, 'Selection');

@@ -1,7 +1,9 @@
 import type { Pool, PoolClient } from 'pg';
 import { withSystemClient } from '../../../db/transaction.js';
 import { notReady } from '../../../platform/errors.js';
+import { ownerReadySql } from '../../../platform/scheduling/fairness.js';
 import { activeOwnerIds } from '../../identity/public.js';
+import { backgroundRunningSql } from '../../oversight/public.js';
 import { readOwnerFeishuBotConfig } from '../feishu/connections/bot.js';
 import { deviceAuth, type DeviceCheck, type DeviceStart } from './device-auth.js';
 import {
@@ -52,6 +54,7 @@ function buildOfficeLearning(
   request?: Transport,
   onConnected?: (ownerId: string, purpose: Purpose) => Promise<void>,
   requireOwnerBotApp = false,
+  onlyOwner?: string,
 ): OfficeLearning {
   const remoteClient = config ? feishuClient(config, request) : null;
   const remote = remoteClient ? sources(remoteClient) : null;
@@ -89,7 +92,7 @@ function buildOfficeLearning(
     },
     async runDue(limit = 4) {
       return bindings && config && remote
-        ? syncDue(pool, config.appId, bindings, remote, limit)
+        ? syncDue(pool, config.appId, bindings, remote, limit, onlyOwner)
         : 0;
     },
   };
@@ -113,6 +116,7 @@ export function createOfficeLearning(
       request,
       onConnected,
       true,
+      ownerId,
     );
 
   const dynamicVerifyEvidence: OfficeLearning['verifyEvidence'] = async (
@@ -214,12 +218,8 @@ export function createOfficeLearning(
              WHERE c.app_id IS NOT NULL AND c.secret_ciphertext IS NOT NULL
                AND c.owner_id IN (${activeOwnerIds})
                AND NOT (c.owner_id = ANY($2::uuid[]))
-               AND NOT EXISTS (
-                 SELECT 1 FROM account_background_pauses p
-                 WHERE p.owner_id=c.owner_id
-                   AND p.resumed_at IS NULL
-                   AND (p.paused_until IS NULL OR p.paused_until > clock_timestamp())
-               )
+               AND ${ownerReadySql('c.owner_id', 'office-learning')}
+               AND ${backgroundRunningSql('c.owner_id')}
                AND g.status='connected' AND g.app_id=c.app_id
                AND r.due_at<=clock_timestamp()
                AND g.refresh_expires_at>clock_timestamp()
@@ -235,7 +235,7 @@ export function createOfficeLearning(
           excluded.push(owner_id);
           if (processed >= limit) break;
           const ownerService = await forOwner(owner_id);
-          processed += await ownerService.runDue(limit - processed);
+          processed += await ownerService.runDue(1);
         }
       }
       return processed;

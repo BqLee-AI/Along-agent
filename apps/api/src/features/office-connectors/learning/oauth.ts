@@ -1,8 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { withOwnerRead, withOwnerTransaction } from '../../../db/transaction.js';
+import { recordSecurityAuditEvent } from '../../../platform/audit/security-audit.js';
 import { activeOwnerIds, lockViewerAccess } from '../../identity/public.js';
 import { forbidden } from '../../../platform/errors.js';
+import { encryptCredential } from '../../model-providers/public.js';
+import { oauthVerifierPurpose, openOAuthVerifier } from '../credential-bindings.js';
 import {
   authorizationUrl,
   digest,
@@ -213,6 +216,17 @@ export function oauth(
       );
     }
     const saved = await saveGrant(client, config, owner, purpose, row, grant, identity);
+    // Browser and device authorization share admission; routine token refreshes do not.
+    if (saved)
+      await recordSecurityAuditEvent(client, {
+        eventType: 'credential.feishu',
+        outcome: 'succeeded',
+        ownerId: owner,
+        actorId: owner,
+        resourceType: 'office_learning_grant',
+        resourceId: purpose,
+        metadata: { action: 'authorize' },
+      });
     await client.query(
       `UPDATE office_learning_roots SET status='pending', due_at=clock_timestamp(),
       lease_id=NULL, lease_until=NULL, scan_id=NULL, scan_cursor=NULL WHERE owner_id=$1 AND purpose=$2`,
@@ -241,6 +255,13 @@ export function oauth(
     async begin(viewer: Viewer, purpose: Purpose) {
       const state = randomBytes(32).toString('base64url');
       const verifier = randomBytes(32).toString('base64url');
+      const stateHash = digest(state);
+      const sealedVerifier = encryptCredential(
+        config.key,
+        viewer.ownerId,
+        oauthVerifierPurpose(purpose, stateHash),
+        verifier,
+      );
       await withOwnerTransaction(pool, viewer.ownerId, async (client) => {
         if (requireOwnerBotApp) {
           if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId)))
@@ -269,7 +290,7 @@ export function oauth(
           VALUES ($1,$2,$3,$4,$5,$6,clock_timestamp()+interval '10 minutes')
           ON CONFLICT (owner_id,purpose) DO UPDATE SET session_id=excluded.session_id, grant_revision=excluded.grant_revision,
             state_hash=excluded.state_hash, verifier=excluded.verifier, expires_at=excluded.expires_at, consumed=false`,
-          [viewer.ownerId, purpose, viewer.sessionId, revision, digest(state), verifier],
+          [viewer.ownerId, purpose, viewer.sessionId, revision, stateHash, sealedVerifier],
         );
       });
       return { authorizationUrl: authorizationUrl(config, purpose, state, verifier) };
@@ -298,7 +319,14 @@ export function oauth(
       if (rejected || !code) return rejected ? 'denied' : 'expired';
       try {
         const { purpose } = attempt;
-        const grant = await feishu.exchange(purpose, code, attempt.verifier);
+        const verifier = openOAuthVerifier(
+          config.key,
+          viewer.ownerId,
+          purpose,
+          hash,
+          attempt.verifier,
+        );
+        const grant = await feishu.exchange(purpose, code, verifier);
         const admission = await loadAdmission(purpose, grant);
         const outcome = await withOwnerTransaction(
           pool,

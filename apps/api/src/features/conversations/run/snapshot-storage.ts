@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { MAX_ENVELOPE_PREFIX, openEnvelope, sealEnvelope } from '../../../platform/crypto/index.js';
 import { HARNESS_MAX_FRAME_BYTES } from '@along/contracts';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
@@ -28,7 +28,9 @@ const envelope = z
     encoding: z.literal(encoding),
     ciphertext: z
       .string()
-      .max(4 * Math.ceil((HARNESS_MAX_FRAME_BYTES + nonceBytes + tagBytes) / 3)),
+      .max(
+        MAX_ENVELOPE_PREFIX + 4 * Math.ceil((HARNESS_MAX_FRAME_BYTES + nonceBytes + tagBytes) / 3),
+      ),
   })
   .strict();
 
@@ -66,25 +68,22 @@ async function snapshotAuthority(client: PoolClient, binding: SnapshotBinding) {
     throw forbidden('private snapshot authorization unavailable');
   const key = readFeishuBotObservationKey(config);
   if (!key) throw forbidden('private snapshot key unavailable');
-  const aad = Buffer.from(
-    JSON.stringify([
-      encoding,
-      binding.kind,
-      binding.ownerId,
-      binding.conversationId,
-      binding.runId,
-      binding.attemptId,
-      binding.id,
-      grant.kind,
-      grant.connectionId,
-      grant.revision,
-      grant.generation,
-      grant.appId,
-      grant.sessionId,
-      grant.url,
-    ]),
-  );
-  return { key, aad };
+  const parts = [
+    binding.kind,
+    binding.ownerId,
+    binding.conversationId,
+    binding.runId,
+    binding.attemptId,
+    binding.id,
+    grant.kind,
+    grant.connectionId,
+    grant.revision,
+    grant.generation,
+    grant.appId,
+    grant.sessionId,
+    grant.url,
+  ];
+  return { key, parts };
 }
 
 export async function encodeRunSnapshot(
@@ -97,17 +96,12 @@ export async function encodeRunSnapshot(
   if (!authority) return json;
   if (Buffer.byteLength(json, 'utf8') > HARNESS_MAX_FRAME_BYTES)
     throw stateConflict('private snapshot exceeds safe bound');
-  const nonce = randomBytes(nonceBytes);
-  const cipher = createCipheriv('aes-256-gcm', authority.key, nonce);
-  cipher.setAAD(authority.aad);
   return JSON.stringify({
     encoding,
-    ciphertext: Buffer.concat([
-      nonce,
-      cipher.update(json, 'utf8'),
-      cipher.final(),
-      cipher.getAuthTag(),
-    ]).toString('base64'),
+    ciphertext: sealEnvelope(encoding, authority.parts, json, {
+      key: authority.key,
+      layout: 'trailing-tag',
+    }),
   });
 }
 
@@ -122,23 +116,14 @@ export async function decodeRunSnapshot(
   if (!authority || !tagged) throw stateConflict('invalid private snapshot encoding');
   const parsed = envelope.safeParse(payload);
   if (!parsed.success) throw stateConflict('invalid private snapshot encoding');
-  const bytes = Buffer.from(parsed.data.ciphertext, 'base64');
-  if (
-    bytes.length <= nonceBytes + tagBytes ||
-    bytes.length > HARNESS_MAX_FRAME_BYTES + nonceBytes + tagBytes ||
-    bytes.toString('base64') !== parsed.data.ciphertext
-  )
-    throw stateConflict('invalid private snapshot encoding');
   try {
-    const decipher = createDecipheriv('aes-256-gcm', authority.key, bytes.subarray(0, nonceBytes));
-    decipher.setAAD(authority.aad);
-    decipher.setAuthTag(bytes.subarray(-tagBytes));
-    return JSON.parse(
-      Buffer.concat([
-        decipher.update(bytes.subarray(nonceBytes, -tagBytes)),
-        decipher.final(),
-      ]).toString('utf8'),
-    );
+    const json = openEnvelope(encoding, authority.parts, parsed.data.ciphertext, {
+      key: authority.key,
+      layout: 'trailing-tag',
+    });
+    if (Buffer.byteLength(json) > HARNESS_MAX_FRAME_BYTES)
+      throw stateConflict('private snapshot exceeds safe bound');
+    return JSON.parse(json);
   } catch {
     throw stateConflict('invalid private snapshot ciphertext');
   }

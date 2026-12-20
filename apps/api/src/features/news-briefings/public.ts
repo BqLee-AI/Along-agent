@@ -4,6 +4,7 @@ import { notFound } from '../../platform/errors.js';
 import type { collectNews } from './content.js';
 
 export { sendWechat, type WechatSendResult } from './wechat-provider.js';
+export { rotateWechatCredentials } from './rotation.js';
 
 export async function readActiveWechatBindingId(
   client: Pick<PoolClient, 'query'>,

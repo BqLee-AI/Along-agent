@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { withSystemClient } from '../../db/transaction.js';
 import type { Pool, PoolClient } from 'pg';
 import { forbidden, notFound, stateConflict } from '../../platform/errors.js';
+import { ownerRankSql } from '../../platform/scheduling/fairness.js';
 import { isActiveOwner, lockViewerAccess } from '../identity/public.js';
 import { lockOwner } from '../model-providers/public.js';
 import type { AuthoritySnapshot, Destination, SourceChoice } from './authority.js';
@@ -251,7 +252,8 @@ export async function dueTasks(db: Pool, now: Date, rulesAvailable: boolean) {
       client.query<Address>(
         `SELECT owner_id,id FROM standing_tasks WHERE next_fire_at<=$1
          OR ($2 AND status='active' AND schedule_error->>'code'='TZDB_UNAVAILABLE')
-         ORDER BY next_fire_at NULLS LAST,id LIMIT 32`,
+         ORDER BY ${ownerRankSql('owner_id', 'next_fire_at NULLS LAST,id')},
+                  next_fire_at NULLS LAST,id LIMIT 32`,
         [now, rulesAvailable],
       ),
     )
@@ -268,7 +270,7 @@ export async function pendingRuns(db: Pool, now: Date) {
          LEFT JOIN standing_task_handoffs h ON (h.owner_id,h.run_id)=(r.owner_id,r.id)
          LEFT JOIN standing_task_results z ON (z.owner_id,z.run_id)=(r.owner_id,r.id)
          WHERE z.run_id IS NULL AND (h.run_id IS NULL OR h.lease_until<=$1)
-         ORDER BY row_number() OVER (PARTITION BY r.owner_id ORDER BY r.created_at,r.id),
+         ORDER BY ${ownerRankSql('r.owner_id', 'r.created_at,r.id')},
                   r.created_at,r.id LIMIT 32`,
         [now],
       ),

@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import { withSystemClient } from '../../../db/transaction.js';
-import { hashSessionToken } from './crypto.js';
+import { hashSessionToken, hashSessionTokenCandidates } from './crypto.js';
 
 const COLUMNS: Record<string, Record<string, true>> = {
   users: {
@@ -51,10 +51,8 @@ function columns(model: string, fields: readonly string[] = []): void {
   for (const field of fields)
     if (!allowed[field]) throw new Error(`pg-adapter: unknown column ${model}.${field}`);
 }
-function secretOf(): string {
-  const secret = process.env.BETTER_AUTH_SECRET;
-  if (!secret) throw new Error('BETTER_AUTH_SECRET is required');
-  return secret;
+function isSessionTokenField(model: string, field: string): boolean {
+  return model === 'sessions' && (field === 'token' || field === 'token_hash');
 }
 export function mapValue(
   model: string,
@@ -62,8 +60,8 @@ export function mapValue(
   value: unknown,
   secret?: string,
 ): { field: string; value: unknown } {
-  if (model === 'sessions' && (field === 'token' || field === 'token_hash')) {
-    return { field: 'token_hash', value: hashSessionToken(String(value), secret ?? secretOf()) };
+  if (isSessionTokenField(model, field)) {
+    return { field: 'token_hash', value: hashSessionToken(String(value), secret) };
   }
   return { field, value };
 }
@@ -76,12 +74,31 @@ export function translateWhere(
   columns(model);
   const params: unknown[] = [];
   const parts = (where ?? []).map((clause, index) => {
-    const { field, value } = mapValue(model, clause.field, clause.value, secret);
-    columns(model, [field]);
     const connector = (clause.connector ?? 'AND').toUpperCase();
     if (connector !== 'AND' && connector !== 'OR') throw new Error('pg-adapter: invalid connector');
     const prefix = index ? `${connector} ` : '';
-    const op = clause.operator ?? 'eq';
+    let op = clause.operator ?? 'eq';
+    let field = clause.field;
+    let value = clause.value;
+    // The same predicate is used by find and revoke: both must match rows
+    // hashed under a verification-only key, without changing write hashing.
+    const tokenField = isSessionTokenField(model, field);
+    if (tokenField) field = 'token_hash';
+    if (tokenField && value !== null) {
+      if (op === 'eq' || op === 'ne') {
+        const hashes = hashSessionTokenCandidates(String(value), secret);
+        if (hashes.length === 1) value = hashes[0];
+        else {
+          value = hashes;
+          op = op === 'eq' ? 'in' : 'not_in';
+        }
+      } else if ((op === 'in' || op === 'not_in') && Array.isArray(value)) {
+        value = value.flatMap((token) => hashSessionTokenCandidates(String(token), secret));
+      } else {
+        value = hashSessionToken(String(value), secret);
+      }
+    }
+    columns(model, [field]);
     if (value === null) return `${prefix}"${field}" IS ${op === 'ne' ? 'NOT ' : ''}NULL`;
     if (op === 'in' || op === 'not_in') {
       if (!Array.isArray(value)) throw new Error('pg-adapter: IN needs an array');
@@ -105,7 +122,7 @@ export interface PgAdapterOptions {
   pool: Pool | PoolClient;
   secret?: string;
 }
-export function createPgAdapter({ pool: db, secret = secretOf() }: PgAdapterOptions) {
+export function createPgAdapter({ pool: db, secret }: PgAdapterOptions) {
   function query(sql: string, params: unknown[]) {
     // Better Auth must reuse an enclosing account transaction, including uncommitted sessions.
     return 'release' in db

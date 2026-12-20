@@ -9,6 +9,24 @@ export class ApplicationError extends Error {
   }
 }
 
+/** Internal provider response classification. Never copy provider response bodies into errors. */
+export class UpstreamHttpError extends Error {
+  constructor(readonly status: number) {
+    super(`Upstream HTTP ${status}`);
+  }
+}
+
+export function upstreamBackoffCode(error: unknown): string | undefined {
+  const upstream =
+    error instanceof UpstreamHttpError
+      ? error
+      : error instanceof Error && error.cause instanceof UpstreamHttpError
+        ? error.cause
+        : undefined;
+  if (upstream && (upstream.status === 429 || (upstream.status >= 500 && upstream.status < 600)))
+    return `HTTP_${upstream.status}`;
+}
+
 export function unauthorized(message = 'unauthorized'): ApplicationError {
   return new ApplicationError(401, 'UNAUTHENTICATED', message);
 }

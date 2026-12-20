@@ -1,8 +1,10 @@
 import type { Pool, PoolClient } from 'pg';
 import { withOwnerRead, withOwnerTransaction, withSessionClient } from '../../../db/transaction.js';
+import { recordSecurityAuditEvent } from '../../../platform/audit/security-audit.js';
 import { activeOwnerIds, lockViewerAccess } from '../../identity/public.js';
 import { decryptCredential, encryptCredential } from '../../model-providers/public.js';
 import { forbidden } from '../../../platform/errors.js';
+import { officeGrantPurpose, officeRefreshLockKey } from '../credential-bindings.js';
 import {
   FeishuError,
   loadConfig,
@@ -46,8 +48,6 @@ export class LocalAccessChanged extends Error {
   }
 }
 
-export const grantKey = (app: FeishuConfig, purpose: Purpose, name: string) =>
-  `office-learning/${app.appId}/${purpose}/${name}/1`;
 const grantProjection = `revision,source_stamp,authorization_revision,authorization_app_id,app_id,status,access_ciphertext,refresh_ciphertext,
     access_expires_at>clock_timestamp()+interval '60 seconds' AS access_valid,
     refresh_expires_at>clock_timestamp() AS refresh_valid`;
@@ -106,13 +106,13 @@ export async function saveGrant(
   const access = encryptCredential(
     config.key,
     owner,
-    grantKey(config, purpose, 'access'),
+    officeGrantPurpose(config.appId, purpose, 'access'),
     grant.access_token,
   );
   const refresh = encryptCredential(
     config.key,
     owner,
-    grantKey(config, purpose, 'refresh'),
+    officeGrantPurpose(config.appId, purpose, 'refresh'),
     grant.refresh_token,
   );
   const {
@@ -210,7 +210,7 @@ export function grantStore(pool: Pool, config: FeishuConfig, feishu: FeishuClien
     token: decryptCredential(
       config.key,
       owner,
-      grantKey(config, purpose, 'access'),
+      officeGrantPurpose(config.appId, purpose, 'access'),
       binding.ciphertext,
     ),
   });
@@ -223,13 +223,16 @@ export function grantStore(pool: Pool, config: FeishuConfig, feishu: FeishuClien
     beforeRequest?: () => Promise<void>,
   ): Promise<AccessToken> {
     const initial = await usable(pool, owner, purpose, revision);
-    if (initial.row.access_valid && rejected !== initial.binding.ciphertext)
-      return decode(owner, purpose, initial.binding);
+    if (initial.row.access_valid) {
+      // Re-encryption changes the envelope, not the token rejected by Feishu.
+      const decoded = decode(owner, purpose, initial.binding);
+      if (rejected !== decoded.token) return decoded;
+    }
 
     // A session advisory lock serializes single-use refresh credentials. It holds
     // no row locks or open transaction across HTTP; disconnect can commit first.
     return withSessionClient(pool, async (client, markClean) => {
-      const key = ['office-learning/refresh', `${owner}/${purpose}`];
+      const key = officeRefreshLockKey(owner, purpose);
       await client.query('SELECT pg_advisory_lock(hashtext($1),hashtext($2))', key);
       try {
         const { row, binding, refresh } = await usable(
@@ -238,14 +241,21 @@ export function grantStore(pool: Pool, config: FeishuConfig, feishu: FeishuClien
           purpose,
           initial.row.revision,
         );
-        if (row.access_valid && rejected !== binding.ciphertext)
-          return decode(owner, purpose, binding);
+        if (row.access_valid) {
+          const decoded = decode(owner, purpose, binding);
+          if (rejected !== decoded.token) return decoded;
+        }
         let next: TokenGrant;
         await beforeRequest?.();
         try {
           next = await feishu.refresh(
             purpose,
-            decryptCredential(config.key, owner, grantKey(config, purpose, 'refresh'), refresh),
+            decryptCredential(
+              config.key,
+              owner,
+              officeGrantPurpose(config.appId, purpose, 'refresh'),
+              refresh,
+            ),
           );
         } catch (error) {
           if (
@@ -299,13 +309,7 @@ export function grantStore(pool: Pool, config: FeishuConfig, feishu: FeishuClien
         await invalidateCurrent(pool, owner, purpose, binding, 'permission_denied');
       if (error.reason !== 'reconnect') throw error;
       await beforeRequest?.();
-      const rotated = await token(
-        owner,
-        purpose,
-        binding.revision,
-        binding.ciphertext,
-        beforeRequest,
-      );
+      const rotated = await token(owner, purpose, binding.revision, binding.token, beforeRequest);
       try {
         return await operation(rotated);
       } catch (retry) {
@@ -351,6 +355,18 @@ export function grantStore(pool: Pool, config: FeishuConfig, feishu: FeishuClien
           access_expires_at=NULL, refresh_expires_at=NULL WHERE owner_id=$1 AND purpose=$2`,
           [viewer.ownerId, purpose],
         );
+        // Record local revocation at commit, irrespective of subsequent upstream revocation.
+        // An already-disconnected grant without an active reservation is a no-op.
+        if (row.status !== 'disconnected' || row.authorization_app_id !== null)
+          await recordSecurityAuditEvent(client, {
+            eventType: 'credential.feishu',
+            outcome: 'succeeded',
+            ownerId: viewer.ownerId,
+            actorId: viewer.ownerId,
+            resourceType: 'office_learning_grant',
+            resourceId: purpose,
+            metadata: { action: 'disconnect' },
+          });
         return row;
       });
       if (!removed?.refresh_ciphertext && !removed?.access_ciphertext)
@@ -363,7 +379,7 @@ export function grantStore(pool: Pool, config: FeishuConfig, feishu: FeishuClien
                 decryptCredential(
                   config.key,
                   viewer.ownerId,
-                  grantKey(config, purpose, 'refresh'),
+                  officeGrantPurpose(config.appId, purpose, 'refresh'),
                   removed.refresh_ciphertext,
                 ),
               )
@@ -373,7 +389,7 @@ export function grantStore(pool: Pool, config: FeishuConfig, feishu: FeishuClien
                 decryptCredential(
                   config.key,
                   viewer.ownerId,
-                  grantKey(config, purpose, 'access'),
+                  officeGrantPurpose(config.appId, purpose, 'access'),
                   removed.access_ciphertext,
                 ),
               )
@@ -391,10 +407,21 @@ export async function deleteUnconfiguredGrant(pool: Pool, viewer: Viewer, purpos
   // Local revocation must still work when the operator removes configuration.
   return withOwnerTransaction(pool, viewer.ownerId, async (client) => {
     if (!(await lockViewerAccess(client, viewer.ownerId, viewer.sessionId))) throw forbidden();
-    const removed = await client.query(
-      'DELETE FROM office_learning_grants WHERE owner_id=$1 AND purpose=$2',
+    const removed = await client.query<{ status: GrantState; authorization_app_id: string | null }>(
+      'DELETE FROM office_learning_grants WHERE owner_id=$1 AND purpose=$2 RETURNING status, authorization_app_id',
       [viewer.ownerId, purpose],
     );
+    const row = removed.rows[0];
+    if (row && (row.status !== 'disconnected' || row.authorization_app_id !== null))
+      await recordSecurityAuditEvent(client, {
+        eventType: 'credential.feishu',
+        outcome: 'succeeded',
+        ownerId: viewer.ownerId,
+        actorId: viewer.ownerId,
+        resourceType: 'office_learning_grant',
+        resourceId: purpose,
+        metadata: { action: 'disconnect' },
+      });
     return { upstreamRevoked: removed.rowCount ? false : null };
   });
 }

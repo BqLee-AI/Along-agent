@@ -19,7 +19,8 @@ export async function runFollowupTick(
   if (!deps.pool) return { hasMore: false, nextDelayMs: null };
   const processedResults = await processFollowupResults(deps.pool);
   const enqueued = await enqueueDueFollowups(deps.pool);
-  // Take a bounded snapshot and let the driver enforce execution capacity.
+  // Admit serially in fair order: a concurrent burst could reserve all driver slots
+  // before the first rejected admission releases its slot. Actual runs overlap.
   const events = await listDueFollowupEvents(deps.pool, FOLLOWUP_BATCH_LIMIT);
   let progressed = 0;
   let hadAdmissionError = false;

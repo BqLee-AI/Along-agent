@@ -53,7 +53,7 @@ export function createSkillController(pool: Pool | null, access: HttpAccess) {
   }
   const json = access.parser({ ready: db });
   const file = async ({ request }: { request: Request }) => {
-    access.csrf(request, await access.requireActor(request));
+    await access.csrf(request, await access.requireActor(request));
     if (!isSkillFile(request)) throw invalidSkill('SKILL.md must be sent as a raw UTF-8 file');
     return readSkillFile(request);
   };

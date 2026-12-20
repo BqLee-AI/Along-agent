@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
+import { recordSecurityAuditEvent } from '../../platform/audit/security-audit.js';
 import { notReady } from '../../platform/errors.js';
 import {
   createWechatProvider,
@@ -33,11 +34,12 @@ async function lockOwner(client: PoolClient, owner: string): Promise<void> {
   ]);
 }
 
-async function revoke(client: PoolClient, owner: string): Promise<void> {
-  await client.query(
-    'UPDATE news_wechat_bindings SET revoked_at = clock_timestamp() WHERE owner_id = $1 AND revoked_at IS NULL',
+async function revoke(client: PoolClient, owner: string): Promise<string | undefined> {
+  const { rows } = await client.query<{ id: string }>(
+    'UPDATE news_wechat_bindings SET revoked_at = clock_timestamp() WHERE owner_id = $1 AND revoked_at IS NULL RETURNING id',
     [owner],
   );
+  return rows[0]?.id;
 }
 
 async function terminal(client: PoolClient, owner: string, id: string): Promise<PollResult> {
@@ -83,6 +85,15 @@ export function createWechatBindings(pool: Pool) {
              VALUES ($1, $2, $3, $4)`,
             [owner, id, result.credential.recipient, ciphertext],
           );
+          await recordSecurityAuditEvent(client, {
+            eventType: 'credential.wechat',
+            outcome: 'succeeded',
+            ownerId: owner,
+            actorId: owner,
+            resourceType: 'wechat_binding',
+            resourceId: id,
+            metadata: { action: 'bind' },
+          });
         }
         await client.query('DELETE FROM news_wechat_pairings WHERE owner_id = $1', [owner]);
         return result.status === 'bound' ? { status: 'bound', binding_id: id } : result;
@@ -184,7 +195,17 @@ export function createWechatBindings(pool: Pool) {
       await withOwnerTransaction(pool, owner, async (client) => {
         await lockOwner(client, owner);
         await client.query('DELETE FROM news_wechat_pairings WHERE owner_id = $1', [owner]);
-        await revoke(client, owner);
+        const id = await revoke(client, owner);
+        if (id)
+          await recordSecurityAuditEvent(client, {
+            eventType: 'credential.wechat',
+            outcome: 'succeeded',
+            ownerId: owner,
+            actorId: owner,
+            resourceType: 'wechat_binding',
+            resourceId: id,
+            metadata: { action: 'unbind' },
+          });
       });
       return { binding_id: null };
     },

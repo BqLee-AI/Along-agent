@@ -11,6 +11,11 @@ export interface BackgroundPauseGate {
 
 const active = `resumed_at IS NULL AND (paused_until IS NULL OR paused_until > clock_timestamp())`;
 
+/** Static owner column expression for filtering before a worker's batch limit. */
+export function backgroundRunningSql(owner: string): string {
+  return `NOT EXISTS (SELECT 1 FROM account_background_pauses p WHERE p.owner_id=${owner} AND ${active})`;
+}
+
 export const backgroundPauseGate: BackgroundPauseGate = {
   async isBackgroundPaused(client, ownerId) {
     const { rowCount } = await client.query(

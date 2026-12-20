@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { SeededSession } from '../../src/features/identity/session/seed.js';
 import { createApp } from '../../src/http/app.js';
 import { attachConnection } from '../../src/http/transport/metadata.js';
+import { listOwnerSecurityAuditEvents } from '../../src/platform/audit/security-audit.js';
 import { createIntegrationDatabase, databaseUrl, seedAdmittedSession } from './setup.js';
 
 const integrationTest = databaseUrl ? test : test.skip;
@@ -334,6 +335,9 @@ integrationTest(
         },
       ]);
 
+      // Start the race scenarios in a fresh quota window, without disabling HTTP charging.
+      await pool.query(`UPDATE identity_rate_limits SET window_started_at=window_started_at-interval '1 day',
+        expires_at=expires_at-interval '1 day' WHERE action='office'`);
       const beforeReadRace = calls.length;
       const readEntered = Promise.withResolvers<void>();
       const releaseRead = Promise.withResolvers<void>();
@@ -407,6 +411,13 @@ integrationTest(
       );
       expect((await send('/search', { revision: newRevision, query: 'meeting' })).status).toBe(409);
       expect(calls).toHaveLength(beforeDisconnect);
+      const { items: audit } = await listOwnerSecurityAuditEvents(pool, owner.userId);
+      expect(
+        audit
+          .filter((item) => item.event_type === 'credential.tencent_docs')
+          .map((item) => item.action)
+          .sort(),
+      ).toEqual(['connect', 'connect', 'disconnect']);
 
       async function whileValidating<T>(
         expectedRevision: string | null,

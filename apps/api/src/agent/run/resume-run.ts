@@ -8,6 +8,7 @@ import { unavailable, withLatest } from '../runtime/context.js';
 import type { ConversationDeps, StartResult } from '../execution/contracts.js';
 import type { RunOwnership } from '../execution/driver/ownership.js';
 import { stateConflict } from '../../platform/errors.js';
+import { lockOwner } from '../../features/model-providers/public.js';
 
 /** Acquire before the locked transaction and hand off only after it commits. */
 export async function resumeRun(
@@ -68,6 +69,9 @@ export async function resumeRun(
           assertWritableHistory(locked.readOnly);
           if (locked.run.frozen_context?.execution_lifecycle === 'server-owned' && !ownership)
             throw stateConflict('Run ownership required');
+          // A fresh successor must share the owner's admission lock with new Runs.
+          // Existing receipts replay without competing for an execution slot.
+          await lockOwner(client, ownerId);
           return resume(client, locked, ownership);
         }
         if (prior.run_id !== runId || prior.point_id !== point.id)

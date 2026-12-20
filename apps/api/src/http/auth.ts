@@ -7,7 +7,7 @@ import type { Pool } from 'pg';
 import { withSystemClient } from '../db/transaction.js';
 import {
   deriveCsrfToken,
-  hashSessionToken,
+  hashSessionTokenCandidates,
   resolveBrowserExtensionToken,
   verifyCsrfToken,
   verifySignedCookieValue,
@@ -78,13 +78,13 @@ async function resolveSession(
   allowLegacyClaim: boolean,
   includeAvatar: boolean,
 ): Promise<SessionRow | null> {
-  let tokenHash: string;
+  let tokenHashes: string[];
   try {
     // Cookie carries `<token>.<signature>` (Better Auth signed-cookie
     // shape); verify before hashing. Unsigned/tampered values -> null.
     const token = verifySignedCookieValue(signed);
     if (!token) return null;
-    tokenHash = hashSessionToken(token);
+    tokenHashes = hashSessionTokenCandidates(token);
   } catch {
     return null;
   }
@@ -93,7 +93,7 @@ async function resolveSession(
       `SELECT s.id AS session_id, u.id AS user_id, u.display_name, u.timezone_id,
             CASE WHEN $3::boolean THEN u.avatar END AS avatar
        FROM sessions s JOIN users u ON u.id = s.user_id
-      WHERE s.token_hash = $1
+      WHERE s.token_hash = ANY($1)
         AND s.expires_at > now()
         AND s.revoked_at IS NULL
         AND u.status = 'active'
@@ -104,7 +104,7 @@ async function resolveSession(
             AND NOT EXISTS (SELECT 1 FROM auth_accounts a WHERE a.user_id=u.id
               AND (a.password_hash IS NOT NULL OR a.account_id NOT IN (u.id::text,'seed:' || u.id::text)))))
       LIMIT 1`,
-      [tokenHash, allowLegacyClaim, includeAvatar],
+      [tokenHashes, allowLegacyClaim, includeAvatar],
     ),
   );
   return rows[0] ?? null;

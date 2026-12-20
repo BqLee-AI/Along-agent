@@ -1,7 +1,22 @@
+import {
+  addressLock,
+  conflict,
+  contact,
+  consumeContactChallenge,
+  findChallenge,
+  issueChallenge,
+  lockedChallenge,
+  lockPendingInvitation,
+  now,
+  putContact,
+  revokeInvitationRow,
+  type Contact,
+} from './contact-challenges.js';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { notifyAuthRevoked, notifyOwnerDisabled } from '../../../db/signal-hub.js';
 import { withSystemTransaction } from '../../../db/transaction.js';
+import { recordSecurityAuditEvent } from '../../../platform/audit/security-audit.js';
 import { z } from 'zod';
 import {
   authContactRequestSchema,
@@ -30,7 +45,6 @@ import {
   isUuid,
   notFound,
   notReady,
-  stateConflict,
   unauthorized,
   validationError,
 } from '../../../platform/errors.js';
@@ -38,8 +52,6 @@ import { getWorkspaceAccountStatus, listWorkspaces } from '../../workspaces/publ
 import { createAuth } from '../session/better-auth.js';
 import { deriveAuthEmail } from '../session/crypto.js';
 import {
-  challengeDigests,
-  issueToken,
   loadIdentityKeyring,
   lookupDigest,
   normalizeContactEmail,
@@ -47,9 +59,7 @@ import {
   sealIdentity,
   tokenDigest,
   type IdentityKeyring,
-  type Purpose,
 } from '../security/email-security.js';
-import { enqueueIdentityMail } from '../delivery/mail.js';
 import { requireIdentityMailReady, type IdentityMailConfig } from '../delivery/transport.js';
 import {
   invalidateUser,
@@ -84,46 +94,12 @@ function quotaToken(input: unknown): string {
     return 'invalid-token-input';
   return input.token.slice(0, 4096) || 'invalid-token-input';
 }
-function conflict(reason: string): never {
-  throw stateConflict('account state conflict', { reason });
-}
 function id(value: string) {
   if (!isUuid(value)) throw validationError('invalid identifier');
   return value;
 }
 function iso(value: Date | string): string {
   return new Date(value).toISOString();
-}
-interface Challenge {
-  id: string;
-  purpose: Purpose;
-  user_id: string | null;
-  invitation_id: string | null;
-  lookup_digest: Buffer;
-  lookup_key_id: string;
-  token_key_id: string;
-  generation: string | number;
-  contact_revision: string | number | null;
-  consumed_at: Date | null;
-  revoked_at: Date | null;
-  expires_at: Date;
-  candidate_ciphertext: Buffer | null;
-  candidate_nonce: Buffer | null;
-  candidate_tag: Buffer | null;
-  encryption_key_id: string | null;
-  masked_email: string | null;
-}
-interface Contact {
-  id: string;
-  user_id: string;
-  lookup_digest: Buffer;
-  revision: string | number;
-  masked_email: string;
-  verified_at: Date;
-  address_ciphertext: Buffer;
-  address_nonce: Buffer;
-  address_tag: Buffer;
-  encryption_key_id: string;
 }
 interface User {
   id: string;
@@ -171,34 +147,40 @@ export interface InvitedAccountService {
     actor: Actor,
     input: unknown,
     ip: string,
+    requestId?: string,
   ): Promise<{ invitation: InvitationView; replayed: boolean }>;
   resendInvitation(
     actor: Actor,
     id: string,
     input: unknown,
     ip: string,
+    requestId?: string,
   ): Promise<{ invitation: InvitationView }>;
   revokeInvitation(
     actor: Actor,
     id: string,
     input: unknown,
     ip: string,
+    requestId?: string,
   ): Promise<{ revoked: true }>;
   acceptInvitation(
     input: unknown,
     ip: string,
     existingActor?: Actor | null,
+    requestId?: string,
   ): Promise<{ account_created: true; authenticated: false }>;
   forgotPassword(input: unknown, ip: string): Promise<{ accepted: true }>;
   resetPassword(
     input: unknown,
     ip: string,
+    requestId?: string,
   ): Promise<{ password_changed: true; authenticated: false }>;
   changePassword(
     actor: Actor,
     input: unknown,
     headers: Headers,
     ip: string,
+    requestId?: string,
   ): Promise<{ cookies: string[] }>;
   sessions(
     actor: Actor,
@@ -208,23 +190,32 @@ export interface InvitedAccountService {
     actor: Actor,
     id: string,
     headers: Headers,
+    requestId?: string,
   ): Promise<{ signed_out: boolean; cookies: string[] }>;
   revokeSessions(
     actor: Actor,
     input: unknown,
     headers: Headers,
     ip: string,
+    requestId?: string,
   ): Promise<{ signed_out: boolean; cookies: string[] }>;
   users(
     actor: Actor,
     query: unknown,
   ): Promise<{ items: ManagedAccountView[]; next_cursor: string | null }>;
-  disableUser(actor: Actor, id: string, input: unknown, ip: string): Promise<{ disabled: true }>;
+  disableUser(
+    actor: Actor,
+    id: string,
+    input: unknown,
+    ip: string,
+    requestId?: string,
+  ): Promise<{ disabled: true }>;
   requestDeletion(
     actor: Actor,
     input: unknown,
     headers: Headers,
     ip: string,
+    requestId?: string,
   ): Promise<{ cookies: string[] }>;
 }
 
@@ -233,6 +224,7 @@ export function createInvitedAccountService(
   options: InvitedAccountServiceOptions = {},
 ): InvitedAccountService {
   const secret = options.secret ?? process.env.BETTER_AUTH_SECRET;
+  const authEmailSecret = process.env.AUTH_EMAIL_LOOKUP_SECRET || secret;
   const origin = options.origin ?? process.env.APP_ORIGIN ?? 'http://localhost:3000';
   const keys = () => options.keys ?? loadIdentityKeyring();
   const mailReady = () => requireIdentityMailReady({ mail: options.mail });
@@ -246,17 +238,9 @@ export function createInvitedAccountService(
     }
   }
   function library(client?: PoolClient) {
-    const auth = createAuth(pool, { secret, origin, client });
+    const auth = createAuth(pool, { secret: options.secret, origin, client });
     if (!auth) throw notReady('authentication unavailable');
     return auth;
-  }
-  async function now(client: PoolClient): Promise<Date> {
-    return (await client.query<{ now: Date }>('SELECT clock_timestamp() AS now')).rows[0]!.now;
-  }
-  async function addressLock(client: PoolClient, digest: Buffer) {
-    await client.query('SELECT pg_advisory_xact_lock($1::bigint)', [
-      digest.readBigInt64BE().toString(),
-    ]);
   }
   async function lockUsers(client: PoolClient, ids: string[]) {
     await client.query('SELECT id FROM users WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE', [
@@ -345,11 +329,6 @@ export function createInvitedAccountService(
       throw notReady('change committed; library cookie cleanup unavailable');
     }
   }
-  async function contact(client: PoolClient, userId: string): Promise<Contact | undefined> {
-    return (
-      await client.query<Contact>('SELECT * FROM identity_contacts WHERE user_id=$1', [userId])
-    ).rows[0];
-  }
   function contactAddress(k: IdentityKeyring, row: Contact) {
     return openIdentity(
       k,
@@ -375,138 +354,6 @@ export function createInvitedAccountService(
       },
       `identity:invitation:${row.id}`,
     );
-  }
-  async function putContact(
-    client: PoolClient,
-    k: IdentityKeyring,
-    userId: string,
-    address: string,
-    digest: Buffer,
-    masked: string,
-  ) {
-    const previous = await contact(client, userId);
-    const contactId = previous?.id ?? randomUUID(),
-      revision = Number(previous?.revision ?? 0) + 1;
-    const sealed = sealIdentity(k, address, `identity:contact:${contactId}:${userId}:${revision}`);
-    await client.query(
-      `INSERT INTO identity_contacts(id,user_id,lookup_digest,lookup_key_id,address_ciphertext,address_nonce,address_tag,encryption_key_id,masked_email,revision,verified_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,clock_timestamp(),clock_timestamp(),clock_timestamp()) ON CONFLICT(user_id) DO UPDATE SET lookup_digest=EXCLUDED.lookup_digest,lookup_key_id=EXCLUDED.lookup_key_id,address_ciphertext=EXCLUDED.address_ciphertext,address_nonce=EXCLUDED.address_nonce,address_tag=EXCLUDED.address_tag,encryption_key_id=EXCLUDED.encryption_key_id,masked_email=EXCLUDED.masked_email,revision=EXCLUDED.revision,verified_at=EXCLUDED.verified_at,updated_at=EXCLUDED.updated_at`,
-      [
-        contactId,
-        userId,
-        digest,
-        k.lookup.id,
-        sealed.ciphertext,
-        sealed.nonce,
-        sealed.tag,
-        sealed.encryption_key_id,
-        masked,
-        revision,
-      ],
-    );
-  }
-  async function issueChallenge(
-    client: PoolClient,
-    k: IdentityKeyring,
-    input: {
-      purpose: Purpose;
-      userId?: string;
-      invitationId?: string;
-      digest: Buffer;
-      generation: number;
-      address: string;
-      masked?: string;
-      contactRevision?: number;
-      at: Date;
-    },
-  ) {
-    const challengeId = randomUUID(),
-      raw = issueToken();
-    const expiresAt = new Date(
-      input.at.getTime() + (input.purpose === 'invitation' ? 48 * 60 : 30) * 60000,
-    );
-    const sealed =
-      input.purpose === 'verify_contact'
-        ? sealIdentity(
-            k,
-            input.address,
-            `identity:challenge:${challengeId}:${input.userId}:verify_contact:${input.generation}`,
-          )
-        : null;
-    await client.query(
-      `INSERT INTO identity_challenges(id,purpose,token_digest,token_key_id,user_id,invitation_id,lookup_digest,lookup_key_id,generation,contact_revision,candidate_ciphertext,candidate_nonce,candidate_tag,encryption_key_id,masked_email,created_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
-      [
-        challengeId,
-        input.purpose,
-        tokenDigest(k, input.purpose, raw),
-        k.challenge.active,
-        input.userId ?? null,
-        input.invitationId ?? null,
-        input.digest,
-        k.lookup.id,
-        input.generation,
-        input.contactRevision ?? null,
-        sealed?.ciphertext ?? null,
-        sealed?.nonce ?? null,
-        sealed?.tag ?? null,
-        sealed?.encryption_key_id ?? null,
-        input.masked ?? null,
-        input.at,
-        expiresAt,
-      ],
-    );
-    return enqueueIdentityMail(client, k, {
-      challengeId,
-      purpose: input.purpose,
-      generation: input.generation,
-      to: input.address,
-      token: raw,
-      expiresAt,
-    });
-  }
-  async function findChallenge(
-    client: PoolClient,
-    k: IdentityKeyring,
-    purpose: Purpose,
-    raw: string,
-  ): Promise<Challenge> {
-    // A missing retained key is a global dependency fault for this purpose,
-    // not evidence that the caller's otherwise valid token never existed.
-    if (
-      (
-        await client.query(
-          `SELECT 1 FROM identity_challenges
-           WHERE purpose=$1 AND consumed_at IS NULL AND revoked_at IS NULL
-             AND expires_at>clock_timestamp() AND NOT (token_key_id=ANY($2::text[]))
-           LIMIT 1`,
-          [purpose, Object.keys(k.challenge.keys)],
-        )
-      ).rowCount
-    )
-      throw notReady('identity challenge key unavailable');
-    const digests = challengeDigests(k, purpose, raw);
-    const row = (
-      await client.query<Challenge>(
-        'SELECT * FROM identity_challenges WHERE purpose=$1 AND token_digest=ANY($2::bytea[])',
-        [purpose, digests.map((item) => item.digest)],
-      )
-    ).rows[0];
-    if (!row) conflict('TOKEN_INVALID');
-    return row;
-  }
-  async function lockedChallenge(client: PoolClient, candidate: Challenge): Promise<Challenge> {
-    const row = (
-      await client.query<Challenge>('SELECT * FROM identity_challenges WHERE id=$1 FOR UPDATE', [
-        candidate.id,
-      ])
-    ).rows[0];
-    if (
-      !row ||
-      row.consumed_at ||
-      row.revoked_at ||
-      row.expires_at.getTime() <= (await now(client)).getTime()
-    )
-      conflict('TOKEN_INVALID');
-    return row;
   }
   async function invitationView(client: PoolClient, row: Invitation): Promise<InvitationView> {
     const delivery = (
@@ -661,21 +508,6 @@ export function createInvitedAccountService(
     );
     if (occupied.rowCount) conflict('CONTACT_UNAVAILABLE');
   }
-  async function lockPendingInvitation(client: PoolClient, digest: Buffer) {
-    const { rows } = await client.query<Pick<Invitation, 'id' | 'state'>>(
-      "SELECT id,state FROM identity_invitations WHERE lookup_digest=$1 AND state='pending' FOR UPDATE",
-      [digest],
-    );
-    return rows[0];
-  }
-  async function revokeInvitationRow(client: PoolClient, row: Pick<Invitation, 'id' | 'state'>) {
-    if (row.state !== 'revoked')
-      await client.query(
-        "UPDATE identity_invitations SET state='revoked',revoked_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1",
-        [row.id],
-      );
-    await revokeChallenges(client, 'invitation_id=$1', [row.id]);
-  }
 
   return {
     async account(actor: Actor) {
@@ -794,29 +626,8 @@ export function createInvitedAccountService(
           ).rowCount
         )
           conflict('CONTACT_UNAVAILABLE');
-        if (
-          !c.candidate_ciphertext ||
-          !c.candidate_nonce ||
-          !c.candidate_tag ||
-          !c.encryption_key_id
-        )
-          throw notReady('contact encryption unavailable');
-        const address = openIdentity(
-          k,
-          {
-            ciphertext: c.candidate_ciphertext,
-            nonce: c.candidate_nonce,
-            tag: c.candidate_tag,
-            encryption_key_id: c.encryption_key_id,
-          },
-          `identity:challenge:${c.id}:${actor.ownerId}:verify_contact:${c.generation}`,
-        );
-        await putContact(client, k, actor.ownerId, address, c.lookup_digest, c.masked_email!);
+        await consumeContactChallenge(client, k, c);
         if (pending) await revokeInvitationRow(client, pending);
-        await client.query(
-          'UPDATE identity_challenges SET consumed_at=clock_timestamp(),candidate_ciphertext=NULL,candidate_nonce=NULL,candidate_tag=NULL,encryption_key_id=NULL WHERE id=$1',
-          [c.id],
-        );
         await revokeChallenges(client, "user_id=$1 AND purpose='reset_password'", [actor.ownerId]);
         return { contact_state: 'verified' as const };
       });
@@ -839,7 +650,7 @@ export function createInvitedAccountService(
         };
       });
     },
-    async createInvitation(actor: Actor, input: unknown, ip: string) {
+    async createInvitation(actor: Actor, input: unknown, ip: string, requestId?: string) {
       const data = parse(schemas.invite, input),
         k = keys(),
         address = normalizeContactEmail(data.email);
@@ -896,10 +707,26 @@ export function createInvitedAccountService(
           data.idempotency_key,
           request,
         );
+        await recordSecurityAuditEvent(client, {
+          eventType: 'auth.invitation',
+          outcome: 'succeeded',
+          ownerId: actor.ownerId,
+          actorId: actor.ownerId,
+          resourceType: 'invitation',
+          resourceId: invitationId,
+          requestId,
+          metadata: { action: 'create' },
+        });
         return { invitation, replayed: false };
       });
     },
-    async resendInvitation(actor: Actor, invitationId: string, input: unknown, ip: string) {
+    async resendInvitation(
+      actor: Actor,
+      invitationId: string,
+      input: unknown,
+      ip: string,
+      requestId?: string,
+    ) {
       id(invitationId);
       const data = parse(schemas.resend, input),
         k = keys();
@@ -971,10 +798,26 @@ export function createInvitedAccountService(
           data.idempotency_key,
           request,
         );
+        await recordSecurityAuditEvent(client, {
+          eventType: 'auth.invitation',
+          outcome: 'succeeded',
+          ownerId: actor.ownerId,
+          actorId: actor.ownerId,
+          resourceType: 'invitation',
+          resourceId: invitationId,
+          requestId,
+          metadata: { action: 'resend' },
+        });
         return { invitation };
       });
     },
-    async revokeInvitation(actor: Actor, invitationId: string, input: unknown, ip: string) {
+    async revokeInvitation(
+      actor: Actor,
+      invitationId: string,
+      input: unknown,
+      ip: string,
+      requestId?: string,
+    ) {
       id(invitationId);
       const data = parse(schemas.revoke, input);
       await quota('password_write', ip, { actor: actor.ownerId });
@@ -1002,10 +845,25 @@ export function createInvitedAccountService(
         ).rows[0]!;
         if (row.state === 'accepted') conflict('INVITATION_CLOSED');
         await revokeInvitationRow(client, row);
+        await recordSecurityAuditEvent(client, {
+          eventType: 'auth.invitation',
+          outcome: 'succeeded',
+          ownerId: actor.ownerId,
+          actorId: actor.ownerId,
+          resourceType: 'invitation',
+          resourceId: invitationId,
+          requestId,
+          metadata: { action: 'revoke' },
+        });
         return { revoked: true as const };
       });
     },
-    async acceptInvitation(input: unknown, ip: string, existingActor?: Actor | null) {
+    async acceptInvitation(
+      input: unknown,
+      ip: string,
+      existingActor?: Actor | null,
+      requestId?: string,
+    ) {
       const k = keys();
       await quota('accept', ip, { token: quotaToken(input) });
       const data = parse(schemas.accept, input);
@@ -1035,12 +893,12 @@ export function createInvitedAccountService(
           ).rowCount
         )
           conflict('TOKEN_INVALID');
-        const authEmail = deriveAuthEmail(data.login_name, secret);
+        const authEmail = deriveAuthEmail(data.login_name, authEmailSecret);
         if ((await client.query('SELECT 1 FROM users WHERE auth_email=$1', [authEmail])).rowCount)
           conflict('LOGIN_NAME_UNAVAILABLE');
         // Serializes competing invitation usernames without taking an installation-wide lock.
         await client.query('SELECT pg_advisory_xact_lock($1::bigint)', [
-          createHmac('sha256', secret!)
+          createHmac('sha256', authEmailSecret!)
             .update(`identity:username:${authEmail}`)
             .digest()
             .readBigInt64BE()
@@ -1084,6 +942,27 @@ export function createInvitedAccountService(
           "UPDATE identity_invitations SET state='accepted',accepted_user_id=$2,accepted_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1",
           [invitation.id, user.id],
         );
+        // The invitation belongs to its issuer; the signup belongs to the new account.
+        await recordSecurityAuditEvent(client, {
+          eventType: 'auth.invitation',
+          outcome: 'succeeded',
+          ownerId: invitation.created_by,
+          actorId: user.id,
+          resourceType: 'invitation',
+          resourceId: invitation.id,
+          requestId,
+          metadata: { action: 'accept' },
+        });
+        await recordSecurityAuditEvent(client, {
+          eventType: 'auth.sign_up',
+          outcome: 'succeeded',
+          ownerId: user.id,
+          actorId: user.id,
+          resourceType: 'account',
+          resourceId: user.id,
+          requestId,
+          metadata: { action: 'accept_invitation' },
+        });
         return { account_created: true as const, authenticated: false as const };
       });
     },
@@ -1146,7 +1025,7 @@ export function createInvitedAccountService(
       });
       return { accepted: true as const };
     },
-    async resetPassword(input: unknown, ip: string) {
+    async resetPassword(input: unknown, ip: string, requestId?: string) {
       const k = keys();
       await quota('reset', ip, { token: quotaToken(input) });
       const data = parse(authPasswordResetSchema, input);
@@ -1184,10 +1063,25 @@ export function createInvitedAccountService(
           [challenge.id],
         );
         await invalidateUser(client, userId);
+        await recordSecurityAuditEvent(client, {
+          eventType: 'auth.password_reset',
+          outcome: 'succeeded',
+          ownerId: userId,
+          actorId: userId,
+          resourceType: 'account',
+          resourceId: userId,
+          requestId,
+        });
       });
       return { password_changed: true as const, authenticated: false as const };
     },
-    async changePassword(actor: Actor, input: unknown, headers: Headers, ip: string) {
+    async changePassword(
+      actor: Actor,
+      input: unknown,
+      headers: Headers,
+      ip: string,
+      requestId?: string,
+    ) {
       const data = parse(authPasswordChangeSchema, input);
       await quota('password_write', ip, { actor: actor.ownerId });
       await tx(async (client) => {
@@ -1201,6 +1095,15 @@ export function createInvitedAccountService(
           data.new_password,
         );
         await invalidateUser(client, actor.ownerId);
+        await recordSecurityAuditEvent(client, {
+          eventType: 'auth.password_change',
+          outcome: 'succeeded',
+          ownerId: actor.ownerId,
+          actorId: actor.ownerId,
+          resourceType: 'account',
+          resourceId: actor.ownerId,
+          requestId,
+        });
       });
       return { cookies: await clearCookies(headers) };
     },
@@ -1236,7 +1139,7 @@ export function createInvitedAccountService(
         };
       });
     },
-    async revokeSession(actor: Actor, sessionId: string, headers: Headers) {
+    async revokeSession(actor: Actor, sessionId: string, headers: Headers, requestId?: string) {
       id(sessionId);
       await tx(async (client) => {
         await lockUsers(client, [actor.ownerId]);
@@ -1247,11 +1150,27 @@ export function createInvitedAccountService(
         );
         if (!result.rowCount) throw notFound();
         await notifyAuthRevoked(client, { ownerId: actor.ownerId, sessionId });
+        await recordSecurityAuditEvent(client, {
+          eventType: 'auth.session_revoke',
+          outcome: 'succeeded',
+          ownerId: actor.ownerId,
+          actorId: actor.ownerId,
+          resourceType: 'session',
+          resourceId: sessionId,
+          requestId,
+          metadata: { action: 'revoke_one' },
+        });
       });
       const signedOut = sessionId === actor.sessionId;
       return { signed_out: signedOut, cookies: signedOut ? await clearCookies(headers) : [] };
     },
-    async revokeSessions(actor: Actor, input: unknown, headers: Headers, ip: string) {
+    async revokeSessions(
+      actor: Actor,
+      input: unknown,
+      headers: Headers,
+      ip: string,
+      requestId?: string,
+    ) {
       const data = parse(schemas.sessions, input);
       await quota('password_write', ip, { actor: actor.ownerId });
       const signedOut = data.scope === 'all';
@@ -1260,6 +1179,14 @@ export function createInvitedAccountService(
         await actorUser(client, actor);
         await verifyPassword(client, actor.ownerId, data.current_password);
         await revokeUserSessions(client, actor.ownerId, signedOut ? undefined : actor.sessionId!);
+        await recordSecurityAuditEvent(client, {
+          eventType: 'auth.session_revoke',
+          outcome: 'succeeded',
+          ownerId: actor.ownerId,
+          actorId: actor.ownerId,
+          requestId,
+          metadata: { action: signedOut ? 'revoke_all' : 'revoke_other' },
+        });
       });
       return { signed_out: signedOut, cookies: signedOut ? await clearCookies(headers) : [] };
     },
@@ -1290,7 +1217,13 @@ export function createInvitedAccountService(
         };
       });
     },
-    async disableUser(actor: Actor, userId: string, input: unknown, ip: string) {
+    async disableUser(
+      actor: Actor,
+      userId: string,
+      input: unknown,
+      ip: string,
+      requestId?: string,
+    ) {
       id(userId);
       const data = parse(schemas.disable, input);
       await quota('password_write', ip, { actor: actor.ownerId });
@@ -1302,12 +1235,29 @@ export function createInvitedAccountService(
         const target = (
           await client.query<Pick<User, 'status'>>('SELECT status FROM users WHERE id=$1', [userId])
         ).rows[0];
-        if (target?.status === 'active') await deactivateAccount(client, userId, 'disabled');
-        else if (target?.status !== 'disabled') throw notFound();
+        if (target?.status === 'active') {
+          await deactivateAccount(client, userId, 'disabled');
+          await recordSecurityAuditEvent(client, {
+            eventType: 'account.status_change',
+            outcome: 'succeeded',
+            ownerId: userId,
+            actorId: actor.ownerId,
+            resourceType: 'account',
+            resourceId: userId,
+            requestId,
+            metadata: { action: 'disable' },
+          });
+        } else if (target?.status !== 'disabled') throw notFound();
         return { disabled: true as const };
       });
     },
-    async requestDeletion(actor: Actor, input: unknown, headers: Headers, ip: string) {
+    async requestDeletion(
+      actor: Actor,
+      input: unknown,
+      headers: Headers,
+      ip: string,
+      requestId?: string,
+    ) {
       const data = parse(schemas.disable, input);
       await quota('password_write', ip, { actor: actor.ownerId });
       await tx(async (client) => {
@@ -1316,6 +1266,16 @@ export function createInvitedAccountService(
         await verifyPassword(client, actor.ownerId, data.current_password);
         if (await isInstallationAdmin(client, actor.ownerId)) conflict('SOLE_ADMIN_PROTECTED');
         await deactivateAccount(client, actor.ownerId, 'deleted_requested');
+        await recordSecurityAuditEvent(client, {
+          eventType: 'account.status_change',
+          outcome: 'succeeded',
+          ownerId: actor.ownerId,
+          actorId: actor.ownerId,
+          resourceType: 'account',
+          resourceId: actor.ownerId,
+          requestId,
+          metadata: { action: 'request_deletion' },
+        });
       });
       return { cookies: await clearCookies(headers) };
     },

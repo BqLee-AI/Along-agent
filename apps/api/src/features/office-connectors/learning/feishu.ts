@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { UpstreamHttpError } from '../../../platform/errors.js';
+import { activeCredentialKey, parseBase64Key32 } from '../../../platform/crypto/index.js';
 
 export const officeLearningPath = '/api/v1/office/learning';
 const accounts = 'https://accounts.feishu.cn';
@@ -27,28 +29,23 @@ type Failure =
   | 'temporary_failure'
   | 'too_large';
 export class FeishuError extends Error {
-  constructor(readonly reason: Failure) {
-    super(`Feishu learning: ${reason}`);
+  constructor(
+    readonly reason: Failure,
+    status?: number,
+  ) {
+    super(`Feishu learning: ${reason}`, {
+      cause: status === undefined ? undefined : new UpstreamHttpError(status),
+    });
   }
 }
 
-function parseKey32(raw: string | undefined): Buffer | null {
-  if (!raw) return null;
-  const key = Buffer.from(raw, 'base64');
-  if (key.length !== 32 || key.toString('base64') !== raw) return null;
-  return key;
-}
-
-/**
- * Resolve the 32-byte AES-256-GCM key for Feishu credentials.
- * Uses FEISHU_CREDENTIAL_KEY when explicitly set; otherwise derives a domain-separated
- * 32-byte key from MODEL_PROVIDER_ENCRYPTION_KEY so users never need to configure a separate key.
- */
+// Unversioned Feishu credentials used an explicit key or a derived model key.
+// Preserve that order while a mixed deployment is migrating its existing rows.
 export function loadCredentialKey(): Buffer | null {
-  const explicit = parseKey32(process.env.FEISHU_CREDENTIAL_KEY);
+  const explicit = parseBase64Key32(process.env.FEISHU_CREDENTIAL_KEY);
   if (explicit) return explicit;
-  const baseKey = parseKey32(process.env.MODEL_PROVIDER_ENCRYPTION_KEY);
-  if (!baseKey) return null;
+  const baseKey = parseBase64Key32(process.env.MODEL_PROVIDER_ENCRYPTION_KEY);
+  if (!baseKey) return activeCredentialKey();
   return createHash('sha256').update('along:feishu-credential-key:v1:').update(baseKey).digest();
 }
 
@@ -153,6 +150,7 @@ const denied = new Set([
 const absent = new Set([1770002, 1770003, 131005, 1061045, 191001]);
 
 function responseFailure({ code = -1, error, status }: FeishuResponse): Failure {
+  if (status === 429 || status >= 500 || code === 99991400) return 'temporary_failure';
   // Provider codes are meaningful on either HTTP 200 or an OAuth error status.
   if (
     code === 99991672 ||
@@ -174,6 +172,11 @@ function responseFailure({ code = -1, error, status }: FeishuResponse): Failure 
   if (status === 404) return 'not_found';
   if (status === 401) return 'reconnect';
   return 'temporary_failure';
+}
+
+// Feishu also reports rate limiting as an application code inside HTTP 400/200.
+function upstreamStatus(response: FeishuResponse) {
+  return response.code === 99991400 ? 429 : response.status;
 }
 
 function validateToken(purpose: Purpose, body: unknown) {
@@ -301,6 +304,7 @@ export function feishuClient(config: FeishuConfig, request: Transport = fetch): 
       });
       // Gateways may return non-JSON failures. Keep the status for classification.
       const body = await bodyJson(response).catch((error: unknown) => {
+        if (response.status === 429 || response.status >= 500) return null;
         if (error instanceof FeishuError) throw error;
         return null;
       });
@@ -383,7 +387,10 @@ export function feishuClient(config: FeishuConfig, request: Transport = fetch): 
       });
     }
     if (!response || !response.ok || response.error || response.code !== 0)
-      throw new FeishuError(response ? responseFailure(response) : 'temporary_failure');
+      throw new FeishuError(
+        response ? responseFailure(response) : 'temporary_failure',
+        response && upstreamStatus(response),
+      );
     const parsed = schema.safeParse(response.data);
     if (!parsed.success) throw new FeishuError('temporary_failure');
     return parsed.data;
@@ -398,7 +405,10 @@ export function feishuClient(config: FeishuConfig, request: Transport = fetch): 
     if (!oauthSuccess(response)) {
       const reason = responseFailure(response);
       // A token endpoint failure is not the loss of a selected Drive/Wiki/Calendar object.
-      throw new FeishuError(reason === 'not_found' ? 'temporary_failure' : reason);
+      throw new FeishuError(
+        reason === 'not_found' ? 'temporary_failure' : reason,
+        upstreamStatus(response),
+      );
     }
     return validateToken(purpose, response.body);
   }

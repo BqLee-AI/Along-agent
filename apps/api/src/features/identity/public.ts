@@ -6,6 +6,8 @@ export type {
   AccountWorkspaceStatus,
 } from './account/account-service.js';
 export { createInvitedAccountService } from './account/invited-service.js';
+export { createSignupService, type SignupService } from './account/signup-service.js';
+export { configuredCaptchaVerifier, type CaptchaVerifier } from './security/captcha.js';
 export type {
   InvitedAccountService,
   InvitedAccountServiceOptions,
@@ -23,6 +25,7 @@ export type { SeededSession, SeedSessionOptions } from './session/seed.js';
 export {
   deriveCsrfToken,
   hashSessionToken,
+  hashSessionTokenCandidates,
   verifyCsrfToken,
   verifySignedCookieValue,
   signSessionCookieValue,
