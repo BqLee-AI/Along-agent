@@ -1,5 +1,9 @@
 // Supported conversation facts and caller-owned transaction operations.
-export { requireOwnerRunCapacity, resolveOwnerRunLimit } from './run/capacity.js';
+export {
+  countConcurrentRuns,
+  requireOwnerRunCapacity,
+  resolveOwnerRunLimit,
+} from './run/capacity.js';
 export { readStandingPrefillSource } from './history/standing-prefill.js';
 export {
   conversationMemorySources,

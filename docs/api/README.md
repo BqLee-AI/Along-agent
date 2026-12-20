@@ -13,6 +13,8 @@
 | [search-budget](../../apps/api/src/http/search-budget-controller.ts)：`/me/search-budget`、`/admin/search-budget`                             | GET A；PUT S+C+管理员                                                | 本人搜索额度、后端及当日用量，管理员修改额度                                                                |
 | [brief](../../apps/api/src/features/brief/controller.ts)：`/brief`                                                                            | GET A                                                                | 本人当天提醒与待确认投影，[简报](brief/brief_routes.md)                                                     |
 | [workspaces](../../apps/api/src/features/workspaces/http/controller.ts)：`/workspaces`                                                        | A；POST、DELETE C                                                    | 工作区摘要、云工作区与文件，§8；无任意宿主目录写入口                                                        |
+| [entitlements](../../apps/api/src/features/entitlements/controller.ts)：`/me/entitlements`、`/admin/entitlement-overrides`                    | GET A；POST S+C+O+管理员                                             | 本人生效套餐与用量；管理员按账户调整额度                                                                    |
+| [billing](../../apps/api/src/features/billing/controller.ts)：`/billing`、`/webhooks/billing/stripe`                                          | GET A；POST S+C+O；回调验签                                          | 订阅状态、结账、客户门户和 Stripe 事件                                                                      |
 | [storage](../../apps/api/src/features/storage/controller.ts)：`/storage`                                                                      | A；POST、DELETE C                                                    | 对象上传、下载和个人用量                                                                                    |
 | [model-providers](../../apps/api/src/features/model-providers/http/controller.ts)：`/model-providers`、`/model-selection/actions/set-default` | A；POST C+安全连接校验                                               | 配置、模型、检测、默认选择及纪要摘要，[模型接入](model-providers.md)                                        |
 | [account](../../apps/api/src/features/identity/account/controller.ts)：`/auth`、`/me/audit-events`                                            | 精确匿名入口；安全记录 GET A（禁扩展）；其余 S，POST C+O（匿名仅 O） | 开户、注册、登录、受邀准入、联系与恢复、会话、扩展配对、[本人安全记录](auth/auth_routes.md#本人的安全记录)  |
@@ -108,9 +110,17 @@ JSON 之外有探针、SSE、OAuth 回调 303 及授权的文件附件下载。�
 
 `/office/learning` 与机器人配对独立，根路径 GET 分别返回资料及日历状态。`POST /authorize` 或 `/device/start` 提交 `purpose`（documents/calendar），设备授权以 `/device/check` 查询申请；OAuth `/callback` 验证一次性 state 与原本人会话后 303 返回连接设置。`GET /roots` 浏览 wiki/drive 根，`POST /add-root`、`/remove-root` 修改已授权范围，`/disconnect` 按用途停止本地使用，上游撤销结果单列。选择凭证不能跨账户或授权代次；不把缺读权、暂不可用或不完整目录当作空目录。
 
+## 套餐与结账
+
+`POST /admin/entitlement-overrides/{override_id}/revoke` 仅允许安装管理员撤销指定覆盖。撤销和安全审计在同一事务中完成；首次和重复撤销均返回 `{id}`，仅首次写审计，找不到覆盖时返回 404。账户重新按其余有效覆盖和套餐计算权益。
+
+`POST /billing/checkout/cancel` 取消本人的待支付结账，不取消已生效的订阅。返回 `canceled: true` 后可立即换月付、年付；没有待支付记录时返回 `canceled: false`。Stripe 会话已支付时返回 409，无法确认失效时返回 502，均不释放待支付名额。两个接口均要求有效登录会话、CSRF 令牌和匹配的 Origin。
+
 ## 对象存储
 
 启用私有 S3 兼容桶后，`POST /storage/uploads` 提交 `category`、`filename`、`content_type`、`byte_size` 和小写十六进制 `sha256`。按响应中的 `headers` 向 `upload_url` PUT 原始字节（浏览器根据 Blob 自动设置长度），再在 5 分钟内 `POST /storage/uploads/{object_id}/commit`。预留与已提交字节共同计入限额，过期预留由 worker 释放。
+
+`GET /me/entitlements` 的 `usage.storageBytesUsed` 包含已提交和预留的字节，`usage.cloudWorkspacesCount` 只统计本人的活跃云工作区。启用计费后，存储总量、单个 `attachment` 和活跃云工作区数量分别受 `maxStorageBytes`、`maxAttachmentBytes` 和 `maxCloudWorkspaces` 限制。超限返回 429 `BUDGET_EXCEEDED`，`details.quota_key` 指明命中的额度。关闭计费时不限制套餐用量，存储仍受部署的 `MAX_STORAGE_BYTES_PER_OWNER` 限制（默认 1 GiB）。
 
 `GET /storage/usage` 返回本人已提交字节、预留字节及已提交对象数。`GET /storage/objects/{object_id}/download-url` 返回有效期 120 秒的下载链接，不应记录或转发签名地址。私人草稿和浏览器产物仍须从原功能入口核验权限后下载。`DELETE /storage/objects/{object_id}` 释放未绑定对象的用量，实际字节异步回收。已绑定的对象随所属资料管理。
 

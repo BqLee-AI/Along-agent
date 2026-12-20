@@ -8,6 +8,7 @@ import { withOwnerTransaction } from '../../db/transaction.js';
 import { notFound, stateConflict, unauthorized, validationError } from '../../platform/errors.js';
 import { assertWritableBot, listPersonalBots, lockPersonalBot } from '../bots/public.js';
 import { readStandingPrefillSource } from '../conversations/public.js';
+import { assertFeatureEnabled, assertFeatureAndResourceQuota } from '../entitlements/public.js';
 import { lockViewerAccess, readUserPreferences, type ViewerAuthKind } from '../identity/public.js';
 import type { ModelTransportFactory } from '../model-providers/public.js';
 import { sendWechat } from '../news-briefings/public.js';
@@ -34,6 +35,7 @@ import {
 import { listEveningDrafts, listOwnerRuns, type StandingRunProjection } from './projection.js';
 import { calculateSlot } from './schedule.js';
 import {
+  countStandingTasks,
   databaseClock,
   finishRun,
   insertRun,
@@ -273,6 +275,15 @@ export function createStandingTasksService(
           const task = edit ? await taskById(client, actor.ownerId, edit.id, true) : undefined;
           if (task && (task.status === 'stopped' || task.revision !== edit?.revision))
             throw stateConflict('常事已停用或已修改，请刷新后再确认。');
+          if (!task) {
+            await assertFeatureAndResourceQuota(
+              client,
+              actor.ownerId,
+              'standingTasksEnabled',
+              'maxStandingTasks',
+              countStandingTasks,
+            );
+          }
           if (!definition.timezone.trim()) throw validationError('请选择时区。');
           const slot = calculateSlot(
             time,
@@ -307,6 +318,15 @@ export function createStandingTasksService(
             if (action === 'pause') return setStatus(client, task, 'paused', null);
             if (action === 'resume') {
               if (task.status === 'active' && !task.schedule_error) return viewTask(task);
+              if (task.status === 'paused')
+                await assertFeatureAndResourceQuota(
+                  client,
+                  actor.ownerId,
+                  'standingTasksEnabled',
+                  'maxStandingTasks',
+                  countStandingTasks,
+                );
+              else await assertFeatureEnabled(client, actor.ownerId, 'standingTasksEnabled');
               const slot = calculateSlot(
                 time,
                 await clock(client),
@@ -317,6 +337,7 @@ export function createStandingTasksService(
               await authority.assertLocal(client, actor.ownerId, task.authority);
               return setStatus(client, task, 'active', slot);
             }
+            await assertFeatureEnabled(client, actor.ownerId, 'standingTasksEnabled');
             const now = await clock(client);
             const run = await insertRun(client, task, null, new Date(now.getTime() + 60_000), now);
             if (!run) throw new Error('trial insert returned no run');

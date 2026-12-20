@@ -54,6 +54,12 @@ async function proxy(req: NextRequest, context: RouteContext): Promise<Response>
     const value = req.headers.get(name);
     if (value) headers.set(name, value);
   }
+  if (target.pathname.startsWith('/api/v1/webhooks/billing/')) {
+    // Billing webhooks authenticate the raw body with a provider signature, not a browser session.
+    headers.delete('cookie');
+    const signature = req.headers.get('stripe-signature');
+    if (signature) headers.set('stripe-signature', signature);
+  }
   // Only the loopback-only local lifecycle injects this server-side capability.
   // It is never accepted from the browser or exposed in a response.
   if (

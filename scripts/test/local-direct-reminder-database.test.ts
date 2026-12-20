@@ -18,7 +18,7 @@ databaseTests('direct reminder source schema admission against PG16', () => {
   });
 
   async function isolatedAtLatest(action: (url: string) => Promise<void>) {
-    await isolatedAtRepoVersion(connectionString!, '0079', action, {
+    await isolatedAtRepoVersion(connectionString!, '0081', action, {
       databasePrefix: 'direct_reminder',
       useLatestDirectory: true,
     });
@@ -106,7 +106,7 @@ databaseTests('direct reminder source schema admission against PG16', () => {
           await expect(database.initialize()).rejects.toMatchObject({
             code: 'explicit_upgrade_required',
           });
-          expect((await database.upgrade()).version).toBe('0079');
+          expect((await database.upgrade()).version).toBe('0081');
         });
         await sql(url, async (client) => {
           expect(
@@ -166,8 +166,8 @@ databaseTests('direct reminder source schema admission against PG16', () => {
           }
         });
         await deployment(url, async (database) => {
-          expect(await database.classify()).toMatchObject({ kind: 'supported', version: '0079' });
-          expect((await database.initialize()).version).toBe('0079');
+          expect(await database.classify()).toMatchObject({ kind: 'supported', version: '0081' });
+          expect((await database.initialize()).version).toBe('0081');
         });
       },
       { databasePrefix: 'direct_reminder' },
@@ -195,7 +195,7 @@ databaseTests('direct reminder source schema admission against PG16', () => {
             version: '0023',
             reason: 'explicit_upgrade_required',
           });
-          expect((await database.upgrade()).version).toBe('0079');
+          expect((await database.upgrade()).version).toBe('0081');
         });
         await sql(url, async (client) => {
           expect(

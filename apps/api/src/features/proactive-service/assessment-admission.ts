@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { withOwnerTransaction, withSystemClient } from '../../db/transaction.js';
 import { ApplicationError, forbidden } from '../../platform/errors.js';
+import { isBillingEnabled, resolveEffectiveEntitlements } from '../entitlements/public.js';
 import { activeOwnerIds, isActiveOwner } from '../identity/public.js';
 import { lockOwner } from '../model-providers/public.js';
 import {
@@ -14,6 +15,8 @@ import type { ServiceSettings } from './model.js';
 export type AssessmentClaim = ServiceSettings & { claimed_at: string; opportunity_at: string };
 export type AssessmentStage = 'scope' | 'collect' | 'infer' | 'publish';
 type AssessmentOutcome = 'quiet' | 'revoked' | 'unverifiable' | 'failed' | 'skipped';
+
+class AssessmentPlanDisabled extends Error {}
 
 export async function claimAssessment(pool: Pool, excluded: Set<string>) {
   const ready = `enabled AND probe_at<=clock_timestamp() AND (lease_until IS NULL OR lease_until<clock_timestamp())`;
@@ -35,6 +38,11 @@ export async function claimAssessment(pool: Pool, excluded: Set<string>) {
       if (!(await isActiveOwner(client, owner, { lock: 'share' }))) return;
       await lockOwner(client, owner);
       if (await backgroundPauseGate.isBackgroundPaused(client, owner)) return;
+      if (
+        isBillingEnabled() &&
+        !(await resolveEffectiveEntitlements(client, owner)).limits.proactiveServiceEnabled
+      )
+        return;
       const { rows } = await client.query<AssessmentClaim>(
         `UPDATE proactive_service_settings SET lease_token=gen_random_uuid(),
            lease_until=clock_timestamp()+interval '5 minutes'
@@ -63,6 +71,11 @@ export async function assessmentPauseCheck(
   // this claim; a later assessment may run, but must not replay its notification.
   if (await isBackgroundOpportunitySkipped(client, owner, settings.claimed_at))
     throw new BackgroundPausedError();
+  if (
+    isBillingEnabled() &&
+    !(await resolveEffectiveEntitlements(client, owner)).limits.proactiveServiceEnabled
+  )
+    throw new AssessmentPlanDisabled();
   if (acquire) {
     const { rowCount } = await client.query(
       `SELECT 1 FROM proactive_service_settings WHERE owner_id=$1 AND lease_token=$2`,
@@ -97,6 +110,7 @@ export async function closeInterruptedAssessment(
     await lockOwner(client, owner);
     const interrupted =
       error instanceof BackgroundPausedError ||
+      error instanceof AssessmentPlanDisabled ||
       (await isBackgroundOpportunitySkipped(client, owner, settings.claimed_at));
     if (interrupted) {
       // Before scope admission there is no new scan to checkpoint or record.

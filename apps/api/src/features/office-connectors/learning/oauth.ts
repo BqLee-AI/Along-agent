@@ -3,7 +3,8 @@ import type { Pool, PoolClient } from 'pg';
 import { withOwnerRead, withOwnerTransaction } from '../../../db/transaction.js';
 import { recordSecurityAuditEvent } from '../../../platform/audit/security-audit.js';
 import { activeOwnerIds, lockViewerAccess } from '../../identity/public.js';
-import { forbidden } from '../../../platform/errors.js';
+import { ApplicationError, forbidden } from '../../../platform/errors.js';
+import { assertWithinResourceQuota, isBillingEnabled } from '../../entitlements/public.js';
 import { encryptCredential } from '../../model-providers/public.js';
 import { oauthVerifierPurpose, openOAuthVerifier } from '../credential-bindings.js';
 import {
@@ -24,6 +25,7 @@ import {
   type Grant,
   type Viewer,
 } from './grant-store.js';
+import { countFeishuLearningRoots } from './roots.js';
 import type { Candidate, LearningSources } from './sources.js';
 
 export type OAuthResult =
@@ -158,14 +160,30 @@ export function oauth(
         [owner],
       );
       if (existing.rowCount !== 0) return;
+      let populated = false;
       for (const root of discovered) {
+        try {
+          await assertWithinResourceQuota(
+            client,
+            owner,
+            'maxFeishuLearningRoots',
+            countFeishuLearningRoots,
+          );
+        } catch (error) {
+          // Auto-mount remains best effort. Preserve the connection and roots
+          // already selected when the plan quota is exhausted.
+          if (error instanceof ApplicationError && error.errorCode === 'BUDGET_EXCEEDED') break;
+          throw error;
+        }
         await client.query(
           `INSERT INTO office_learning_roots(owner_id,purpose,kind,remote_id,title,status,due_at)
            VALUES ($1,'documents',$2,$3,$4,'pending',clock_timestamp())
            ON CONFLICT (owner_id,kind,remote_id) DO UPDATE SET title=excluded.title`,
           [owner, root.kind, root.id, root.title],
         );
+        populated = true;
       }
+      if (!populated) return;
       await client.query(
         `UPDATE office_learning_grants SET source_stamp=gen_random_uuid()
          WHERE owner_id=$1 AND purpose='documents' AND revision=$2 AND source_stamp=$3`,
@@ -205,6 +223,19 @@ export function oauth(
         purpose,
       ]);
     if (calendar) {
+      if (isBillingEnabled()) {
+        const existing = await client.query(
+          `SELECT 1 FROM office_learning_roots WHERE owner_id=$1 AND kind='calendar'`,
+          [owner],
+        );
+        if (!existing.rowCount)
+          await assertWithinResourceQuota(
+            client,
+            owner,
+            'maxFeishuLearningRoots',
+            countFeishuLearningRoots,
+          );
+      }
       await client.query(
         `DELETE FROM office_learning_roots WHERE owner_id=$1 AND kind='calendar' AND remote_id<>$2`,
         [owner, calendar.id],

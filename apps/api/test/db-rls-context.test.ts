@@ -310,6 +310,7 @@ test('every migrated table is either explicitly global or forced behind an owner
     'identity_mail_deliveries',
     'identity_action_keys',
     'identity_rate_limits',
+    'billing_webhook_events', // Global provider replay IDs, including unassigned events.
     'prompt_versions',
     'search_budget_settings',
     'schema_migrations',
@@ -360,6 +361,7 @@ test('every migrated table is either explicitly global or forced behind an owner
     'owner_storage_usage',
     'cloud_workspaces',
     'cloud_workspace_files',
+    'account_quota_usage',
   ]) {
     const policies = migration.match(
       new RegExp(`create\\s+policy\\s+\\w+\\s+on\\s+${table}\\b[^;]+`, 'g'),
@@ -367,6 +369,30 @@ test('every migrated table is either explicitly global or forced behind an owner
     expect(policies).toHaveLength(1);
     expect(policies![0]!.replace(/\s+/g, ' ')).toEndWith(`using (${owner}) with check (${owner})`);
   }
+  const overrideWriter = `${owner} and current_setting('app.override_write', true) = 'on'`;
+  const overridePolicies = migration.match(
+    /create\s+policy\s+\w+\s+on\s+account_entitlement_overrides\b[^;]+/g,
+  );
+  expect(
+    overridePolicies
+      ?.map((policy) => policy.replace(/\s+/g, ' ').split('account_entitlement_overrides ')[1])
+      .sort(),
+  ).toEqual([
+    `for select using (${owner})`,
+    `using (${overrideWriter}) with check (${overrideWriter})`,
+  ]);
+  const checkoutPolicies = migration.match(
+    /create\s+policy\s+\w+\s+on\s+billing_checkout_sessions\b[^;]+/g,
+  );
+  const billingWriter = `${owner} and current_setting('app.billing_write', true) = 'on'`;
+  expect(
+    checkoutPolicies
+      ?.map((policy) => policy.replace(/\s+/g, ' ').split('billing_checkout_sessions ')[1])
+      .sort(),
+  ).toEqual([
+    `for select using (${owner})`,
+    `using (${billingWriter}) with check (${billingWriter})`,
+  ]);
   const auditPolicies = migration.match(
     /create\s+policy\s+\w+\s+on\s+security_audit_events\b[^;]+/g,
   );

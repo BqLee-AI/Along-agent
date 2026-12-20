@@ -10,6 +10,7 @@ import {
 } from '../../db/transaction.js';
 import { ApplicationError, notFound, notReady, stateConflict } from '../../platform/errors.js';
 import { runBounded } from '../../platform/scheduling/fairness.js';
+import { assertStorageBytesAllowed, isBillingEnabled } from '../entitlements/public.js';
 import {
   configuredStorage,
   storageCategories,
@@ -86,8 +87,14 @@ function totalBytes(usage: Pick<Usage, 'committed_bytes' | 'pending_bytes'>) {
   return Number(usage.committed_bytes) + Number(usage.pending_bytes);
 }
 
-// Serialize allocation, including the first upload, before checking the owner limit.
-async function allocate(client: PoolClient, ownerId: string, size: number, creditBytes: number) {
+// Serialize allocation, including the first upload, before consulting entitlements.
+async function allocate(
+  client: PoolClient,
+  ownerId: string,
+  size: number,
+  category: StorageCategory,
+  creditBytes: number,
+) {
   await client.query(
     'INSERT INTO owner_storage_usage(owner_id) VALUES ($1) ON CONFLICT DO NOTHING',
     [ownerId],
@@ -100,9 +107,20 @@ async function allocate(client: PoolClient, ownerId: string, size: number, credi
   // Charge both objects until the swap succeeds, but check quota on net growth.
   const growth = size - creditBytes;
   const current = totalBytes(rows[0]!);
-  const limit = Number(process.env.MAX_STORAGE_BYTES_PER_OWNER || 1024 ** 3);
-  if (!Number.isSafeInteger(limit) || limit < 0) throw notReady('invalid storage limit');
-  if (current + growth > limit) throw new ApplicationError(429, 'BUDGET', 'storage quota exceeded');
+  if (isBillingEnabled()) {
+    await assertStorageBytesAllowed(
+      client,
+      ownerId,
+      current,
+      growth,
+      category === 'attachment' ? size : 0,
+    );
+  } else {
+    const limit = Number(process.env.MAX_STORAGE_BYTES_PER_OWNER || 1024 ** 3);
+    if (!Number.isSafeInteger(limit) || limit < 0) throw notReady('invalid storage limit');
+    if (current + growth > limit)
+      throw new ApplicationError(429, 'BUDGET', 'storage quota exceeded');
+  }
   await client.query(
     `UPDATE owner_storage_usage SET pending_bytes=pending_bytes+$2,updated_at=now() WHERE owner_id=$1`,
     [ownerId, size],
@@ -115,7 +133,7 @@ async function insertPending(
   input: Omit<Upload, 'filename'> & { filename: string | undefined },
   creditBytes = 0,
 ) {
-  await allocate(client, ownerId, input.byte_size, creditBytes);
+  await allocate(client, ownerId, input.byte_size, input.category, creditBytes);
   const id = randomUUID();
   const key = storageKey(ownerId, input.category, id);
   const { rows } = await client.query<{ expires_at: Date }>(

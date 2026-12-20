@@ -5,6 +5,7 @@ import {
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
+import { consumePlanQuota } from '../../features/entitlements/public.js';
 import { isActiveOwner } from '../../features/identity/public.js';
 import { lockUsableRunModel } from '../../features/model-providers/public.js';
 import { withRunTransaction } from '../execution/driver/ownership.js';
@@ -199,6 +200,7 @@ export function invokeBrowserResearch(pool: Pool, ctx: ToolContext, input: Invoc
       }
       // Durability is mandatory even when PostgreSQL is configured for async commit.
       await client.query('SET LOCAL synchronous_commit = on');
+      if (plan.action === 'search') await consumePlanQuota(client, ctx.ownerId, 'web_search_daily');
       await client.query(
         `INSERT INTO web_research_dispatches (run_id, invocation_id, action, target_hash)
          SELECT $1, $2, $3, target_hash FROM unnest($4::text[]) AS permit(target_hash)`,

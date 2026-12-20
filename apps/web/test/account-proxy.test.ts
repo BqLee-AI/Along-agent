@@ -67,6 +67,69 @@ describe('account proxy security and response boundaries', () => {
       globalThis.fetch = original;
     }
   });
+  it.each([
+    ['v1/webhooks/billing/stripe', true],
+    ['v1/webhooks/billing/other', true],
+    ['v1/webhooks/billing', false],
+    ['v1/webhooks/billing-extra/stripe', false],
+    ['v1/webhooks/stripe', false],
+    ['v2/webhooks/billing/stripe', false],
+    ['v1/billing/checkout', false],
+  ] as const)(
+    'scopes signature and cookie forwarding to the exact billing path (%s)',
+    async (path, webhook) => {
+      const original = globalThis.fetch;
+      const body = '{\n  "label": "测试", "n": 1.0 \n}\n';
+      const request = new Request(`http://web.test/api/${path}`, {
+        method: 'POST',
+        headers: {
+          'stripe-signature': 't=123,v1=synthetic',
+          'content-type': 'application/json',
+          cookie: 'session=current',
+          'x-csrf-token': 'csrf',
+          'x-forwarded-for': '198.51.100.8, 192.0.2.4',
+          forwarded: 'for=198.51.100.8;proto=https',
+          'cf-connecting-ip': '198.51.100.8',
+          'x-unrecognized': 'not-allowed',
+        },
+        body,
+      });
+      const requestBody = request.body;
+      const observations: Array<{ path: string; headers: Headers; body: string; raw: boolean }> =
+        [];
+      globalThis.fetch = (async (url, init) => {
+        observations.push({
+          path: new URL(String(url)).pathname,
+          headers: new Headers(init?.headers),
+          body: await new Response(init?.body).text(),
+          raw: init?.body === requestBody,
+        });
+        return new Response(null, { status: 204 });
+      }) as typeof fetch;
+      try {
+        const response = await POST(request as NextRequest, {
+          params: Promise.resolve({ path: path.split('/') }),
+        });
+        expect(response.status).toBe(204);
+        expect(observations).toHaveLength(1);
+        const seen = observations[0]!;
+        expect(seen.path).toBe(`/api/${path}`);
+        expect(seen.headers.get('stripe-signature')).toBe(webhook ? 't=123,v1=synthetic' : null);
+        expect(seen.headers.get('cookie')).toBe(webhook ? null : 'session=current');
+        expect(seen.headers.get('content-type')).toBe('application/json');
+        expect(seen.headers.get('x-csrf-token')).toBe('csrf');
+        expect(seen.headers.get('x-forwarded-for')).toBe('198.51.100.8, 192.0.2.4');
+        expect(seen.headers.get('forwarded')).toBe('for=198.51.100.8;proto=https');
+        expect(seen.headers.get('cf-connecting-ip')).toBe('198.51.100.8');
+        expect(seen.headers.get('x-unrecognized')).toBeNull();
+        expect(seen.raw).toBe(true);
+        expect(seen.body).toBe(body);
+      } finally {
+        globalThis.fetch = original;
+      }
+    },
+  );
+
   it('never synthesizes missing Origin and keeps GET bodyless and no-store', async () => {
     const original = globalThis.fetch;
     const observations: Array<{

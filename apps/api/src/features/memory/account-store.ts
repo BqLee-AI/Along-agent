@@ -11,6 +11,11 @@ import {
 } from '../../platform/errors.js';
 import { assertWritableBot, lockPersonalBot } from '../bots/public.js';
 import {
+  assertFeatureEnabled,
+  isBillingEnabled,
+  resolveEffectiveEntitlements,
+} from '../entitlements/public.js';
+import {
   readAccountLearningSource,
   readOwnedChatMemorySource,
 } from '../conversations/account-learning-source.js';
@@ -347,6 +352,8 @@ export async function saveSettings(
     const current = await readSettings(client, ownerId);
     if ((current?.revision ?? 0) !== input.expectedRevision)
       throw stateConflict('memory settings changed');
+    if (input.chat || input.office)
+      await assertFeatureEnabled(client, ownerId, 'accountMemoryLearningEnabled');
     const binding = input.model
       ? destinationOf(await resolveSelection(client, ownerId, input.model))
       : null;
@@ -419,6 +426,12 @@ export async function enqueueLearningMessage(
 ) {
   if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) return;
   await lockOwner(client, ownerId);
+  // Do not queue messages for retroactive learning when the account regains access.
+  if (
+    isBillingEnabled() &&
+    !(await resolveEffectiveEntitlements(client, ownerId)).limits.accountMemoryLearningEnabled
+  )
+    return;
   let settings = await readSettings(client, ownerId);
   // Lazily materialize default memory settings when an owner has a global default model configured,
   // preserving the exact deterministic binding_epoch used by fallback reads so standing-task

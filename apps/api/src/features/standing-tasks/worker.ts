@@ -237,6 +237,7 @@ async function execute(deps: WorkerDeps, work: Work) {
         ownerId: owner,
         binding: task.definition.destination,
         purpose: 'service',
+        featureSource: 'standing_task',
         system: assessmentPrompt,
         maxMaterialBytes,
         async prepare() {

@@ -551,6 +551,107 @@ maybe('persistent tool invocation identity and local results', () => {
     }
   });
 
+  it('shares the plan search quota across SearXNG, legacy DeepSeek and research dispatches', async () => {
+    const ownerId = await searchActor();
+    const owners: RunOwnership[] = [];
+    const previousBilling = process.env.BILLING_ENABLED;
+    const limit = 3;
+    await pool.query(
+      `INSERT INTO account_entitlement_overrides (id,owner_id,overrides,reason)
+       VALUES ($1,$2,$3,'Search quota fixture')`,
+      [randomUUID(), ownerId, { dailyWebSearchLimit: limit, maxConcurrentRuns: limit }],
+    );
+    const usage = async () =>
+      (
+        await pool.query<{ used_count: number }>(
+          `SELECT used_count FROM account_quota_usage
+           WHERE owner_id=$1 AND quota_key='web_search_daily'`,
+          [ownerId],
+        )
+      ).rows;
+    process.env.BILLING_ENABLED = 'true';
+    try {
+      await withDeepSeekSearchFixture(
+        '/unused-search-runner-socket',
+        ({ url, body }) => {
+          if (url === 'https://baidu-fixture.invalid/search') return Response.json({ results: [] });
+          if (url.endsWith('/fetch')) return Response.json({ title: 'Page', content: 'Article' });
+          if (
+            body &&
+            typeof body === 'object' &&
+            'query' in body &&
+            body.query === 'Legacy DeepSeek fixture'
+          )
+            return new Response(null, { status: 503 });
+          return Response.json({ results: [candidate(1)] });
+        },
+        async (calls) => {
+          delete process.env.DEEPSEEK_SEARCH_API_KEY;
+          const searx = await openSearch(ownerId, 'SearXNG fixture', owners);
+          const legacyDeepSeek = await openSearch(ownerId, 'Legacy DeepSeek fixture', owners);
+          const first = await invokeTool(pool, searx.ctx, searx.input);
+          expect(first).toMatchObject({ status: 'ok' });
+          expect(await invokeTool(pool, searx.ctx, searx.input)).toEqual({
+            ...first,
+            replayed: true,
+          });
+          expect(await usage()).toEqual([{ used_count: 1 }]);
+
+          // A Run admitted with the legacy search tool can dispatch through
+          // DeepSeek if the provider changes before its tool invocation.
+          process.env.DEEPSEEK_SEARCH_API_KEY = 'fixture-search-key';
+          const second = await invokeTool(pool, legacyDeepSeek.ctx, legacyDeepSeek.input);
+          expect(second).toMatchObject({
+            status: 'failed',
+            error: { code: 'WEB_SEARCH_UNAVAILABLE' },
+          });
+          expect(await invokeTool(pool, legacyDeepSeek.ctx, legacyDeepSeek.input)).toEqual({
+            ...second,
+            replayed: true,
+          });
+          expect(await usage()).toEqual([{ used_count: 2 }]);
+
+          const research = await openSearch(ownerId, 'Research fixture', owners, researchTool);
+          const third = researchResults(await invokeTool(pool, research.ctx, research.input));
+          expect(await usage()).toEqual([{ used_count: limit }]);
+          const blocked = await reserve(research.ctx, 'search/2', researchTool, {
+            query: 'Quota overflow',
+          });
+          await expect(invokeTool(pool, research.ctx, blocked)).rejects.toMatchObject({
+            code: 429,
+            details: {
+              quota_key: 'web_search_daily',
+              current: limit,
+              limit,
+              upgrade_required: true,
+            },
+          });
+          expect(await researchDispatches(research.ctx)).toEqual([{ action: 'search', count: 1 }]);
+          expect(calls).toHaveLength(3);
+
+          const read = await reserve(research.ctx, 'read/1', researchTool, {
+            sources: [third.items[0]!.source_id],
+          });
+          expect(researchResults(await invokeTool(pool, research.ctx, read))).toMatchObject({
+            action: 'read',
+            items: [{ page: { text: 'Article' } }],
+          });
+          expect(await usage()).toEqual([{ used_count: limit }]);
+          expect(calls.map(({ url }) => url)).toEqual([
+            'https://baidu-fixture.invalid/search',
+            'https://api.deepseek.com/v1/tools/search',
+            'https://api.deepseek.com/v1/tools/search',
+            'https://api.deepseek.com/v1/tools/fetch',
+          ]);
+        },
+      );
+    } finally {
+      if (previousBilling === undefined) delete process.env.BILLING_ENABLED;
+      else process.env.BILLING_ENABLED = previousBilling;
+      await Promise.all(owners.map((owner) => owner.close()));
+    }
+  });
+
   async function researchDispatches(ctx: ToolContext) {
     return (
       await pool.query<{ action: 'search' | 'read'; count: number }>(

@@ -39,6 +39,7 @@ export { runIdentityMailTick } from './delivery/mail.js';
 export { readOwnerDisplayName } from './profile/owner-display.js';
 export { parseIdentityKeyring } from './security/email-security.js';
 export {
+  countExtensionTokens,
   createBrowserExtensionToken,
   hashExtensionToken,
   listBrowserExtensionTokens,

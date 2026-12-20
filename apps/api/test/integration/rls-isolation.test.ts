@@ -108,6 +108,7 @@ async function expectMigrationCoverage(pool: Pool, schema: string): Promise<void
   );
   const exempt = [
     'auth_accounts',
+    'billing_webhook_events',
     'identity_account_admissions',
     'identity_action_keys',
     'identity_challenges',
@@ -158,6 +159,72 @@ async function expectMigrationCoverage(pool: Pool, schema: string): Promise<void
   }
 }
 
+async function expectCheckoutIsolation(pool: Pool, alice: string, bob: string): Promise<void> {
+  const reserve = (client: PoolClient, owner: string, interval = 'monthly') =>
+    client.query(
+      `INSERT INTO billing_checkout_sessions(id, owner_id, provider, interval,
+          idempotency_key, status, expires_at)
+       VALUES (gen_random_uuid(), $1, 'stripe', $2, gen_random_uuid()::text, 'pending', now() + interval '1 hour')`,
+      [owner, interval],
+    );
+  const billingWrite = (owner: string, action: (client: PoolClient) => Promise<unknown>) =>
+    withOwnerTransaction(pool, owner, async (client) => {
+      await client.query("SELECT set_config('app.billing_write', 'on', true)");
+      await action(client);
+    });
+
+  await expect(
+    withOwnerTransaction(pool, alice, (client) => reserve(client, alice)),
+  ).rejects.toMatchObject({ code: '42501' });
+  await billingWrite(alice, (client) => reserve(client, alice));
+  await billingWrite(bob, (client) => reserve(client, bob));
+  expect((await pool.query('SELECT owner_id FROM billing_checkout_sessions')).rows).toEqual([]);
+  for (const owner of [alice, bob]) {
+    await withOwnerRead(pool, owner, async (client) => {
+      expect((await client.query('SELECT owner_id FROM billing_checkout_sessions')).rows).toEqual([
+        { owner_id: owner },
+      ]);
+    });
+  }
+  // The trusted write purpose must not leak to the next pooled transaction.
+  await withOwnerTransaction(pool, alice, async (client) => {
+    expect(
+      (await client.query("UPDATE billing_checkout_sessions SET status = 'completed'")).rowCount,
+    ).toBe(0);
+  });
+  await expect(billingWrite(alice, (client) => reserve(client, bob))).rejects.toMatchObject({
+    code: '42501',
+  });
+  await expect(
+    billingWrite(alice, (client) => reserve(client, alice, 'yearly')),
+  ).rejects.toMatchObject({ code: '23505' });
+  await billingWrite(alice, async (client) => {
+    expect(
+      (
+        await client.query(
+          "UPDATE billing_checkout_sessions SET status = 'completed' WHERE owner_id = $1",
+          [bob],
+        )
+      ).rowCount,
+    ).toBe(0);
+    expect(
+      (await client.query("UPDATE billing_checkout_sessions SET status = 'expired'")).rowCount,
+    ).toBe(1);
+    // Closing a pending reservation releases only that account's provider slot.
+    await reserve(client, alice, 'yearly');
+  });
+  await expect(
+    billingWrite(alice, (client) =>
+      client.query('UPDATE billing_checkout_sessions SET owner_id = $1', [bob]),
+    ),
+  ).rejects.toMatchObject({ code: '42501' });
+  await withOwnerRead(pool, bob, async (client) => {
+    expect((await client.query('SELECT status FROM billing_checkout_sessions')).rows).toEqual([
+      { status: 'pending' },
+    ]);
+  });
+}
+
 maybe('PostgreSQL tenant row-level security', () => {
   it('enforces migrated policies and clears transaction-local owner context on pooled reuse', async () => {
     if (!databaseUrl) throw new Error('DATABASE_URL required');
@@ -180,6 +247,7 @@ maybe('PostgreSQL tenant row-level security', () => {
         owner: null,
       });
       const pid = identity.pid;
+      await expectCheckoutIsolation(appPool, a.ownerId, b.ownerId);
       const binding = {
         ownerId: a.ownerId,
         conversationId: a.conversationId,
@@ -294,6 +362,30 @@ maybe('PostgreSQL tenant row-level security', () => {
         }),
       ).rejects.toMatchObject({ code: '42501' });
 
+      const overrideId = randomUUID();
+      await pool.query('INSERT INTO installation_admin(user_id) VALUES ($1)', [a.ownerId]);
+      await pool.query(
+        `INSERT INTO account_entitlement_overrides(id,owner_id,reason) VALUES ($1,$2,'test')`,
+        [overrideId, b.ownerId],
+      );
+      const lookup = 'SELECT resolve_entitlement_override_owner($1) AS owner_id';
+      expect((await appPool.query(lookup, [overrideId])).rows).toEqual([{ owner_id: null }]);
+      for (const tenant of [a, b]) {
+        await withOwnerTransaction(appPool, tenant.ownerId, async (client) => {
+          expect((await client.query(lookup, [overrideId])).rows).toEqual([
+            { owner_id: tenant === a ? b.ownerId : null },
+          ]);
+          // Neither admin identity alone nor owning the row confers write access.
+          expect(
+            (
+              await client.query(
+                'UPDATE account_entitlement_overrides SET revoked_at=now() WHERE id=$1',
+                [overrideId],
+              )
+            ).rowCount,
+          ).toBe(0);
+        });
+      }
       // The narrow pre-auth/application-wide functions may access just what they
       // promise despite forced RLS, without exposing tenant reservation/token rows.
       expect(

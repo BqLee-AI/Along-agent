@@ -1,0 +1,146 @@
+{
+  "version": "0081",
+  "tables": ["billing_checkout_sessions"],
+  "row_security": {
+    "exempt": [],
+    "policies": [
+      {
+        "tables": ["billing_checkout_sessions"],
+        "name": "billing_write",
+        "expression": "((owner_id = (NULLIF(current_setting('app.current_owner_id'::text, true), ''::text))::uuid) AND (current_setting('app.billing_write'::text, true) = 'on'::text))"
+      },
+      {
+        "tables": ["billing_checkout_sessions"],
+        "name": "owner_read",
+        "command": "r",
+        "expression": "(owner_id = (NULLIF(current_setting('app.current_owner_id'::text, true), ''::text))::uuid)"
+      }
+    ]
+  },
+  "columns": [
+    {
+      "table": "billing_checkout_sessions",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "billing_checkout_sessions",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "billing_checkout_sessions",
+      "name": "provider",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "billing_checkout_sessions",
+      "name": "interval",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "billing_checkout_sessions",
+      "name": "idempotency_key",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "billing_checkout_sessions",
+      "name": "provider_session_id",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "billing_checkout_sessions",
+      "name": "checkout_url",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "billing_checkout_sessions",
+      "name": "status",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "billing_checkout_sessions",
+      "name": "expires_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "billing_checkout_sessions",
+      "name": "created_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "billing_checkout_sessions",
+      "name": "updated_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    }
+  ],
+  "constraints": [
+    {
+      "table": "billing_checkout_sessions",
+      "name": "billing_checkout_sessions_interval_check",
+      "type": "c",
+      "columns": ["interval"],
+      "expression": "(\"interval\" = ANY (ARRAY['monthly'::text, 'yearly'::text]))"
+    },
+    {
+      "table": "billing_checkout_sessions",
+      "name": "billing_checkout_sessions_owner_id_fkey",
+      "type": "f",
+      "columns": ["owner_id"],
+      "expression": null,
+      "target": "users",
+      "target_columns": ["id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "billing_checkout_sessions",
+      "name": "billing_checkout_sessions_pkey",
+      "type": "p",
+      "columns": ["id"],
+      "expression": null
+    },
+    {
+      "table": "billing_checkout_sessions",
+      "name": "billing_checkout_sessions_status_check",
+      "type": "c",
+      "columns": ["status"],
+      "expression": "(status = ANY (ARRAY['pending'::text, 'completed'::text, 'expired'::text, 'canceled'::text]))"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "billing_checkout_sessions",
+      "name": "billing_checkout_sessions_pending_owner_provider",
+      "unique": true,
+      "method": "btree",
+      "plain": true,
+      "keys": ["owner_id", "provider"],
+      "options": [0, 0],
+      "predicate": "(status = 'pending'::text)"
+    }
+  ]
+}

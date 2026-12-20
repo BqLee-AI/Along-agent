@@ -17,6 +17,7 @@ import {
   stateConflict,
   validationError,
 } from '../../platform/errors.js';
+import { assertWithinResourceQuota } from '../entitlements/public.js';
 import { lockViewerAccess, type Actor } from '../identity/public.js';
 
 type Queryable = Pick<PoolClient, 'query'>;
@@ -32,6 +33,15 @@ type DetailRow = MetadataRow & { body: string };
 const currentRevision = `FROM personal_skills s JOIN personal_skill_revisions r
   ON r.skill_id=s.id AND r.revision=s.current_revision`;
 const metadataFields = 's.id, r.revision, r.name, r.description, s.disabled_at';
+
+export async function countPersonalSkills(client: PoolClient, ownerId: string): Promise<number> {
+  const { rows } = await client.query<{ count: number }>(
+    `SELECT count(*)::int AS count FROM personal_skills
+     WHERE owner_id=$1 AND disabled_at IS NULL AND deleted_at IS NULL`,
+    [ownerId],
+  );
+  return rows[0]!.count;
+}
 
 function view<T extends MetadataRow>(row: T) {
   return { ...row, disabled_at: row.disabled_at?.toISOString() ?? null };
@@ -236,6 +246,7 @@ export async function createPersonalSkill(
         throw stateConflict('idempotency key reused for a different skill');
       return skill;
     }
+    await assertWithinResourceQuota(client, ownerId, 'maxPersonalSkills', countPersonalSkills);
     const id = randomUUID();
     await client.query('INSERT INTO personal_skills (id,owner_id) VALUES ($1,$2)', [id, ownerId]);
     await insertRevision(client, id, 1, input);
@@ -301,6 +312,12 @@ export async function enablePersonalSkill(
         current_revision: row.current_revision,
       });
     }
+    await assertWithinResourceQuota(
+      client,
+      actor.ownerId,
+      'maxPersonalSkills',
+      countPersonalSkills,
+    );
     await client.query(
       `UPDATE personal_skills SET disabled_at=NULL
        WHERE id=$1 AND current_revision=$2 AND disabled_at IS NOT NULL AND deleted_at IS NULL`,

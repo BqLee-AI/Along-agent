@@ -16,6 +16,7 @@ import {
   validationError,
 } from '../../platform/errors.js';
 import { botScopeAllows, lockRunBotScope } from '../bots/public.js';
+import { consumePlanQuota } from '../entitlements/public.js';
 import { lockViewerAccess, type Actor } from '../identity/public.js';
 import { readObjectBytes, storageEnabled, storeBytes } from '../storage/public.js';
 
@@ -210,7 +211,9 @@ export async function claimBrowserAction(
      ON CONFLICT DO NOTHING`,
     [binding.invocationId, binding.runId, binding.ownerId, binding.conversationId, start],
   );
-  return result.rowCount === 1 ? 'claimed' : 'unknown';
+  if (result.rowCount !== 1) return 'unknown';
+  if (start) await consumePlanQuota(client, binding.ownerId, 'browser_sessions_monthly');
+  return 'claimed';
 }
 
 /** Caller accepts the matching tool invocation in this transaction. Only the digest survives. */

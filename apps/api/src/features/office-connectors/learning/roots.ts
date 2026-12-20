@@ -1,7 +1,8 @@
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { withOwnerRead, withOwnerTransaction } from '../../../db/transaction.js';
 import { forbidden, notReady, validationError } from '../../../platform/errors.js';
+import { assertWithinResourceQuota, isBillingEnabled } from '../../entitlements/public.js';
 import { activeOwnerIds, lockViewerAccess, readViewerAccess } from '../../identity/public.js';
 import { decryptCredential, encryptCredential } from '../../model-providers/public.js';
 import type { FeishuConfig, Purpose } from './feishu.js';
@@ -58,6 +59,17 @@ const selectionSchema = z.object({
   revision: z.string().uuid(),
   expires: z.number(),
 });
+
+export async function countFeishuLearningRoots(
+  client: PoolClient,
+  ownerId: string,
+): Promise<number> {
+  const { rows } = await client.query<{ count: number }>(
+    'SELECT count(*)::int AS count FROM office_learning_roots WHERE owner_id=$1',
+    [ownerId],
+  );
+  return rows[0]!.count;
+}
 
 export function roots(
   pool: Pool,
@@ -196,6 +208,20 @@ export function roots(
           [viewer.ownerId, selected.revision, app.appId],
         );
         if (rowCount !== 1) throw new LocalAccessChanged();
+        if (isBillingEnabled()) {
+          // The document grant row serializes root changes, including OAuth auto-mount.
+          const existing = await client.query(
+            `SELECT 1 FROM office_learning_roots WHERE owner_id=$1 AND kind=$2 AND remote_id=$3`,
+            [viewer.ownerId, selected.kind, selected.id],
+          );
+          if (existing.rowCount) return;
+          await assertWithinResourceQuota(
+            client,
+            viewer.ownerId,
+            'maxFeishuLearningRoots',
+            countFeishuLearningRoots,
+          );
+        }
         const inserted = await client.query(
           `INSERT INTO office_learning_roots(owner_id,purpose,kind,remote_id,title)
           VALUES ($1,'documents',$2,$3,$4) ON CONFLICT (owner_id,kind,remote_id) DO NOTHING`,

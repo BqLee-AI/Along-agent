@@ -4,6 +4,11 @@ import type { Pool, PoolClient } from 'pg';
 import { withOwnerTransaction } from '../../db/transaction.js';
 import { forbidden, notReady, stateConflict } from '../../platform/errors.js';
 import { lockPersonalBot } from '../bots/public.js';
+import {
+  assertFeatureEnabled,
+  isBillingEnabled,
+  resolveEffectiveEntitlements,
+} from '../entitlements/public.js';
 import { isActiveOwner, readUserPreferences, lockViewerAccess } from '../identity/public.js';
 import {
   assertSharedMemory,
@@ -120,6 +125,14 @@ export async function syncDefaultProactiveServiceInTx(
     );
     return;
   }
+  // A downgrade is not a revocation of the owner's existing consent, but it
+  // cannot authorize a new automatic grant. Model removal above still revokes
+  // the inherited authorization as it did before billing.
+  if (
+    isBillingEnabled() &&
+    !(await resolveEffectiveEntitlements(client, ownerId)).limits.proactiveServiceEnabled
+  )
+    return;
   // Reconcile against already-connected Feishu sources so setup order (Feishu-first vs
   // default-model-first) produces identical auto-managed proactive source coverage.
   const connectedPurposes = await readConnectedOfficePurposes(client, ownerId);
@@ -204,6 +217,8 @@ export async function settingsView(
     );
     if (update) {
       const { policy: next, destination } = update;
+      if (next.enabled)
+        await assertFeatureEnabled(client, actor.ownerId, 'proactiveServiceEnabled');
       if (next.enabled && (!current || ![next.document, next.calendar, next.memory].some(Boolean)))
         throw stateConflict('请先批准主动服务的数据来源并在账号记忆设置中确认模型目的地。');
       if (next.enabled && !sameBinding(current, destination))

@@ -144,6 +144,109 @@ import {
       'Preference: concise answers.',
     );
   });
+  test('persists only reported token counts and attributes model and feature independently of purpose', async () => {
+    const input = await setup('usage-model');
+    const fixture =
+      (usage?: Record<string, number>, finish: 'stop' | 'length' = 'stop'): ModelTransportFactory =>
+      async (config) => ({
+        measure: measureSdkContext,
+        model: createConfiguredSdkStep(
+          { baseUrl: config.base_url, model: config.model_id },
+          async (_url, _init, authorize) => {
+            await authorize!(() => {});
+            const content = JSON.stringify({
+              choices: [{ index: 0, delta: { content: 'Result' }, finish_reason: finish }],
+            });
+            const trailer =
+              usage === undefined ? '' : `data: ${JSON.stringify({ choices: [], usage })}\n\n`;
+            return new Response(`data: ${content}\n\n${trailer}data: [DONE]\n\n`, {
+              headers: { 'content-type': 'text/event-stream' },
+            });
+          },
+        ),
+      });
+
+    expect(
+      await requestAccountInference(
+        db.pool,
+        { ...input, purpose: 'opening', featureSource: 'bot_opening' },
+        fixture({ prompt_tokens: 0, completion_tokens: 5, total_tokens: 5 }),
+      ),
+    ).toBe('Result');
+    expect(
+      await requestAccountInference(
+        db.pool,
+        { ...input, purpose: 'memory', featureSource: 'account_memory' },
+        fixture({ prompt_tokens: 9 }),
+      ),
+    ).toBe('Result');
+    expect(
+      await requestAccountInference(
+        db.pool,
+        { ...input, purpose: 'service', featureSource: 'proactive_service' },
+        fixture(),
+      ),
+    ).toBe('Result');
+    await expect(
+      requestAccountInference(
+        db.pool,
+        { ...input, purpose: 'service', featureSource: 'standing_task' },
+        fixture({ prompt_tokens: 10, completion_tokens: 12, total_tokens: 22 }, 'length'),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+
+    const { rows } = await db.pool.query(
+      `SELECT purpose,feature_source,model_id,prompt_tokens,completion_tokens,actual_tokens,
+              dispatched,charged_tokens FROM account_inference_calls WHERE owner_id=$1
+       ORDER BY feature_source`,
+      [input.ownerId],
+    );
+    expect(rows).toEqual([
+      {
+        purpose: 'memory',
+        feature_source: 'account_memory',
+        model_id: 'usage-model',
+        prompt_tokens: 9,
+        completion_tokens: null,
+        actual_tokens: null,
+        dispatched: true,
+        charged_tokens: expect.any(Number),
+      },
+      {
+        purpose: 'opening',
+        feature_source: 'bot_opening',
+        model_id: 'usage-model',
+        prompt_tokens: 0,
+        completion_tokens: 5,
+        actual_tokens: 5,
+        dispatched: true,
+        charged_tokens: 5,
+      },
+      {
+        purpose: 'service',
+        feature_source: 'proactive_service',
+        model_id: 'usage-model',
+        prompt_tokens: null,
+        completion_tokens: null,
+        actual_tokens: null,
+        dispatched: true,
+        charged_tokens: expect.any(Number),
+      },
+      {
+        purpose: 'service',
+        feature_source: 'standing_task',
+        model_id: 'usage-model',
+        prompt_tokens: 10,
+        completion_tokens: 12,
+        actual_tokens: 22,
+        dispatched: true,
+        charged_tokens: 22,
+      },
+    ]);
+    expect(rows[0].charged_tokens).toBeGreaterThan(9);
+    expect(rows[2].charged_tokens).toBeGreaterThan(0);
+  });
+
   test('revocation between reservation and dispatch sends no bytes and releases the token charge', async () => {
     const input = await setup();
     let permitted = true;

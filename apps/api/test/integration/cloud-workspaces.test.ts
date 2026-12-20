@@ -563,82 +563,93 @@ integration(
       expect(await usage()).toEqual(beforeArchive);
       expect((await data<{ items: FileMetadata[] }>(await call(files))).items).toEqual(archiveRows);
 
-      expect(
-        await data<{ workspace_id: string; status: string }>(await call(archive, 'POST')),
-      ).toEqual({ workspace_id: id, status: 'archived' });
-      expect(await usage()).toMatchObject({
-        committed_bytes:
-          beforeArchive.committed_bytes - archiveRows.reduce((sum, row) => sum + row.byte_size, 0),
-        object_count: beforeArchive.object_count - archiveRows.length,
-      });
-      expect((await data<{ items: unknown[] }>(await call('/workspaces'))).items).toEqual([]);
-      await withOwnerRead(pool, owner.userId, async (client) => {
-        expect(
-          (
-            await client.query(
-              `SELECT status, updated_at > created_at AS updated FROM cloud_workspaces WHERE id=$1`,
-              [id],
-            )
-          ).rows,
-        ).toEqual([{ status: 'archived', updated: true }]);
-        expect(
-          (
-            await client.query(
-              `SELECT object_id FROM cloud_workspace_files WHERE workspace_id=$1`,
-              [id],
-            )
-          ).rows,
-        ).toEqual([]);
-        expect(
-          (
-            await client.query(
-              `SELECT id,status FROM stored_objects WHERE id=ANY($1::uuid[]) ORDER BY id`,
-              [archiveRows.map((row) => row.object_id)],
-            )
-          ).rows,
-        ).toEqual(
-          archiveRows
-            .map((row) => ({ id: row.object_id, status: 'deleted' }))
-            .sort((a, b) => a.id.localeCompare(b.id)),
+      const savedBilling = process.env.BILLING_ENABLED;
+      try {
+        process.env.BILLING_ENABLED = 'true';
+        expect((await call('/workspaces', 'POST', owner, { label: 'No free slot' })).status).toBe(
+          429,
         );
-      });
-      expect((await call(archive, 'POST')).status).toBe(403);
-      expect((await call(files)).status).toBe(403);
-      expect(
-        (await call(files, 'POST', owner, { relative_path: 'stale.txt', content: 'denied' }))
-          .status,
-      ).toBe(403);
-      expect((await call(`${files}?relative_path=occupied.txt`, 'DELETE')).status).toBe(403);
-      const reused = await createWorkspace();
-      expect(reused).not.toBe(id);
-      await expect(
-        withOwnerRead(pool, owner.userId, (client) =>
-          resolveCurrentFrozenWorkspaceGrant(client, owner.userId, [grant], id),
-        ),
-      ).rejects.toMatchObject({ errorCode: 'PERMISSION_DENIED' });
-      await expect(
-        confirmDocumentApproval({ pool }, owner.userId, pending.approval_id, {
-          presentation_hash: pending.presentation_hash,
-          seen_content: pending.preview.body,
-          idempotency_key: randomUUID(),
-        }),
-      ).rejects.toMatchObject({ errorCode: 'PERMISSION_DENIED' });
-      await expect(
-        tool('workspace_read', { workspace_id, path: 'docs/peer.txt' }, runs[1]!),
-      ).rejects.toMatchObject({ errorCode: 'PERMISSION_DENIED' });
-      await expect(
-        tool('workspace_apply_replace', { approval_id: priorApproval.approval_id }, runs[1]!),
-      ).rejects.toMatchObject({ errorCode: 'PERMISSION_DENIED' });
-      expect(await data<typeof otherUsage>(await call('/storage/usage', 'GET', other))).toEqual(
-        otherUsage,
-      );
-      expect(
-        (
-          await data<{ items: FileMetadata[] }>(
-            await call(`/workspaces/${otherId}/files`, 'GET', other),
-          )
-        ).items,
-      ).toEqual([otherFile]);
+        expect(
+          await data<{ workspace_id: string; status: string }>(await call(archive, 'POST')),
+        ).toEqual({ workspace_id: id, status: 'archived' });
+        expect(await usage()).toMatchObject({
+          committed_bytes:
+            beforeArchive.committed_bytes -
+            archiveRows.reduce((sum, row) => sum + row.byte_size, 0),
+          object_count: beforeArchive.object_count - archiveRows.length,
+        });
+        expect((await data<{ items: unknown[] }>(await call('/workspaces'))).items).toEqual([]);
+        await withOwnerRead(pool, owner.userId, async (client) => {
+          expect(
+            (
+              await client.query(
+                `SELECT status, updated_at > created_at AS updated FROM cloud_workspaces WHERE id=$1`,
+                [id],
+              )
+            ).rows,
+          ).toEqual([{ status: 'archived', updated: true }]);
+          expect(
+            (
+              await client.query(
+                `SELECT object_id FROM cloud_workspace_files WHERE workspace_id=$1`,
+                [id],
+              )
+            ).rows,
+          ).toEqual([]);
+          expect(
+            (
+              await client.query(
+                `SELECT id,status FROM stored_objects WHERE id=ANY($1::uuid[]) ORDER BY id`,
+                [archiveRows.map((row) => row.object_id)],
+              )
+            ).rows,
+          ).toEqual(
+            archiveRows
+              .map((row) => ({ id: row.object_id, status: 'deleted' }))
+              .sort((a, b) => a.id.localeCompare(b.id)),
+          );
+        });
+        expect((await call(archive, 'POST')).status).toBe(403);
+        expect((await call(files)).status).toBe(403);
+        expect(
+          (await call(files, 'POST', owner, { relative_path: 'stale.txt', content: 'denied' }))
+            .status,
+        ).toBe(403);
+        expect((await call(`${files}?relative_path=occupied.txt`, 'DELETE')).status).toBe(403);
+        const reused = await createWorkspace();
+        expect(reused).not.toBe(id);
+        await expect(
+          withOwnerRead(pool, owner.userId, (client) =>
+            resolveCurrentFrozenWorkspaceGrant(client, owner.userId, [grant], id),
+          ),
+        ).rejects.toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+        await expect(
+          confirmDocumentApproval({ pool }, owner.userId, pending.approval_id, {
+            presentation_hash: pending.presentation_hash,
+            seen_content: pending.preview.body,
+            idempotency_key: randomUUID(),
+          }),
+        ).rejects.toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+        await expect(
+          tool('workspace_read', { workspace_id, path: 'docs/peer.txt' }, runs[1]!),
+        ).rejects.toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+        await expect(
+          tool('workspace_apply_replace', { approval_id: priorApproval.approval_id }, runs[1]!),
+        ).rejects.toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+        expect(await data<typeof otherUsage>(await call('/storage/usage', 'GET', other))).toEqual(
+          otherUsage,
+        );
+        expect(
+          (
+            await data<{ items: FileMetadata[] }>(
+              await call(`/workspaces/${otherId}/files`, 'GET', other),
+            )
+          ).items,
+        ).toEqual([otherFile]);
+      } finally {
+        if (savedBilling === undefined) delete process.env.BILLING_ENABLED;
+        else process.env.BILLING_ENABLED = savedBilling;
+      }
     } finally {
       server.closeAllConnections();
       server.close();

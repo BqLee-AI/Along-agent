@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import type { AccountInferenceFeatureSource } from '@along/contracts';
 import { withOwnerTransaction } from '../../db/transaction.js';
 import { isActiveOwner } from '../identity/public.js';
 import {
@@ -14,7 +15,12 @@ import {
   validationError,
 } from '../../platform/errors.js';
 import { credentialKey, decryptCredential } from './configuration/crypto.js';
-import { upstreamModelStatuses, type ModelTransportFactory } from './inference/model-contract.js';
+import {
+  reportedModelUsage,
+  upstreamModelStatuses,
+  type ModelTransportFactory,
+} from './inference/model-contract.js';
+import type { ReportedModelUsage } from './inference/model-stream.js';
 import { createUserModelTransport } from './inference/model-transport.js';
 import { lockOwner, resolveSelection, type ResolvedSelection } from './run-binding.js';
 import { dispatchAccountModel } from './account-dispatch.js';
@@ -28,6 +34,7 @@ export interface AccountInferenceInput {
   ownerId: string;
   binding: AccountInferenceBinding;
   purpose: 'memory' | 'service' | 'opening';
+  featureSource?: AccountInferenceFeatureSource;
   system: string;
   material: string;
   shortOutput?: boolean;
@@ -133,8 +140,8 @@ async function runAccountInference(
         ? Math.max(OUTPUT_LIMIT, Math.min(SERVICE_OUTPUT_LIMIT, availableOutput))
         : OUTPUT_LIMIT;
     const cap = Math.min(outputLimit, selected.max_output_tokens ?? outputLimit);
-    // Conservative UTF-8 charge rather than a claimed provider tokenizer. Actual reported
-    // usage replaces it after completion; the per-call quota also bounds tiny requests.
+    // Conservative UTF-8 reserve rather than a claimed provider tokenizer. Actual
+    // reported total usage replaces it after completion when available.
     const reserve = bytes + cap + 128;
     if (
       selected.context_window_tokens !== null &&
@@ -151,9 +158,17 @@ async function runAccountInference(
     const {
       rows: [reservation],
     } = await client.query<{ started_at: Date }>(
-      `INSERT INTO account_inference_calls(id,owner_id,provider_version_id,purpose,charged_tokens,started_at)
-       VALUES ($1,$2,$3,$4,$5,clock_timestamp()) RETURNING started_at`,
-      [id, ownerId, binding.version_id, input.purpose, reserve],
+      `INSERT INTO account_inference_calls(id,owner_id,provider_version_id,purpose,charged_tokens,started_at,model_id,feature_source)
+       VALUES ($1,$2,$3,$4,$5,clock_timestamp(),$6,$7) RETURNING started_at`,
+      [
+        id,
+        ownerId,
+        binding.version_id,
+        input.purpose,
+        reserve,
+        binding.model_id,
+        input.featureSource ?? null,
+      ],
     );
     return {
       cap,
@@ -174,7 +189,7 @@ async function runAccountInference(
   });
   let dispatched = false;
   let admissionDenied: { error: unknown } | undefined;
-  let actual: number | null = null;
+  let actual: ReportedModelUsage | null = null;
   try {
     // A standing check must not touch private sources before it has won the
     // shared account budget. Its bounded material reservation precedes all I/O.
@@ -234,9 +249,12 @@ async function runAccountInference(
     );
     let result: string | null = null;
     for await (const step of stream) {
+      if (step.type === 'complete' || step.type === 'failed')
+        actual =
+          reportedModelUsage.get(step) ??
+          (step.type === 'complete' ? step.reply.usage : step.usage);
       signal.throwIfAborted();
       if (step.type === 'failed') {
-        actual = step.usage?.total_tokens ?? null;
         if (admissionDenied) throw admissionDenied.error;
         const error = stateConflict('background model request failed');
         const status = upstreamModelStatuses.get(step);
@@ -245,7 +263,6 @@ async function runAccountInference(
         throw error;
       }
       if (step.type !== 'complete') continue;
-      actual = step.reply.usage?.total_tokens ?? null;
       const { content, tool_calls } = step.reply.message;
       if (
         result !== null ||
@@ -260,12 +277,17 @@ async function runAccountInference(
     await withOwnerTransaction(pool, ownerId, (client) => authorize(client, startedAt));
     return result;
   } finally {
-    // Never persist prompts, generated text or credentials in the usage ledger.
-    if (!dispatched || actual !== null)
+    // Telemetry only: never persist prompts, generated text or credentials.
+    const total = dispatched ? (actual?.total_tokens ?? null) : null;
+    const prompt = dispatched ? (actual?.prompt_tokens ?? null) : null;
+    const completion = dispatched ? (actual?.completion_tokens ?? null) : null;
+    if (!dispatched || total !== null || prompt !== null || completion !== null)
       await withOwnerTransaction(pool, ownerId, (client) =>
         client.query(
-          `UPDATE account_inference_calls SET charged_tokens=$2,actual_tokens=$3,dispatched=$4 WHERE id=$1`,
-          [id, dispatched ? actual : 0, dispatched ? actual : null, dispatched],
+          `UPDATE account_inference_calls
+           SET charged_tokens=CASE WHEN $5 THEN COALESCE($2,charged_tokens) ELSE 0 END,
+               actual_tokens=$2,prompt_tokens=$3,completion_tokens=$4,dispatched=$5 WHERE id=$1`,
+          [id, total, prompt, completion, dispatched],
         ),
       );
   }

@@ -50,6 +50,16 @@ bun run dev
 
 确认迁移成功后再启动。`dev` 构建共享包并启动 API（3000，`ROLE=all`）和 Web（3100）。访问与 `APP_ORIGIN` 一致的地址；时间资源缺失或版本不匹配时 `/readyz` 返回 `503 TZDB_UNAVAILABLE`。扩展配对与浏览器服务需要单独配置。
 
+### 可选：BYOK 订阅
+
+`BILLING_ENABLED=false`（默认）使用自托管无限套餐，沿用部署的搜索预算和运行并发设置。启用时为 API 和 worker 同时设置 `BILLING_ENABLED=true`，并为 API 配置：
+
+- `APP_ORIGIN`：用户访问 Web 的完整来源，用于写入来源校验和结账返回。
+- `STRIPE_SECRET_KEY`、`STRIPE_WEBHOOK_SECRET`：Stripe 服务端密钥和该回调端点的签名密钥，通过部署的秘密管理设施注入。
+- `STRIPE_PRICE_ID_PRO_MONTHLY`、`STRIPE_PRICE_ID_PRO_YEARLY`：Pro 月付和年付的订阅价格 ID。
+
+在 Stripe 配置客户门户，将结账完成、订阅创建／更新／删除和付款失败事件发送至 `POST /api/v1/webhooks/billing/stripe`。反向代理须保留原始请求体和 `Stripe-Signature`。套餐降级不删除已有资料。`GET /api/v1/me/entitlements` 查看生效额度及用量，浏览器会话按 UTC 月、搜索按 UTC 日计数。`GET /api/v1/me/usage-summary` 只用于了解自带模型的调用情况，模型用量、估算值和搜索预算都不是账单。
+
 ## 数据和执行边界
 
 ```mermaid

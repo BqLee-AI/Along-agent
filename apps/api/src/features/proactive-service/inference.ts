@@ -93,6 +93,7 @@ export async function inferDecisions(input: {
         ownerId: owner,
         binding: settings.binding,
         purpose: 'service',
+        featureSource: 'proactive_service',
         system: noticePrompt,
         shortOutput: true,
         material: JSON.stringify({
@@ -122,6 +123,7 @@ export async function inferDecisions(input: {
           ownerId: owner,
           binding: settings.binding,
           purpose: 'service',
+          featureSource: 'proactive_service',
           system: replyPatchPrompt,
           shortOutput: true,
           material: JSON.stringify({
@@ -190,6 +192,7 @@ export async function inferDecisions(input: {
           ownerId: owner,
           binding: settings.binding,
           purpose: 'service',
+          featureSource: 'proactive_service',
           system: reply
             ? replyDraftPrompt
             : calendarOnly
@@ -244,6 +247,7 @@ export async function inferDecisions(input: {
         ownerId: owner,
         binding: settings.binding,
         purpose: 'service',
+        featureSource: 'proactive_service',
         system: draftReviewPrompt,
         material: JSON.stringify({ drafts, relevantMemory: memory?.entries ?? [] }),
         authorize,

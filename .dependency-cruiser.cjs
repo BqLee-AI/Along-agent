@@ -28,6 +28,8 @@ const conversationAdapters = [
 const featureAdapters = exactPaths([
   approvalController,
   ...conversationAdapters,
+  'apps/api/src/features/billing/controller.ts',
+  'apps/api/src/features/entitlements/controller.ts',
   'apps/api/src/features/bots/controller.ts',
   'apps/api/src/features/brief/controller.ts',
   'apps/api/src/features/email-connectors/controller.ts',

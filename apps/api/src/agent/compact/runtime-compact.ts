@@ -624,7 +624,12 @@ async function executeRuntimeCompactWork(
           !details ||
           typeof details !== 'object' ||
           !('reason' in details) ||
-          details.reason !== 'OWNER_CONCURRENT_RUN_LIMIT'
+          !(
+            details.reason === 'OWNER_CONCURRENT_RUN_LIMIT' ||
+            (details.reason === 'QUOTA_EXCEEDED' &&
+              'quota_key' in details &&
+              details.quota_key === 'maxConcurrentRuns')
+          )
         )
           throw error;
         // The model work and compact receipt are already durable. Keep the

@@ -2,10 +2,11 @@ import { ApplicationError, validationError } from '../../platform/errors.js';
 
 const MAX_BODY_BYTES = 131072;
 
-export async function readBody(request: Request): Promise<{ body: unknown } | null> {
+/** Signed webhooks must authenticate the exact bytes, with the same streaming cap as JSON. */
+export async function readRawBody(request: Request): Promise<Buffer | null> {
   if (!request.body) return null;
   const reader = request.body.getReader();
-  const chunks: Buffer[] = [];
+  const chunks: Uint8Array[] = [];
   let bytes = 0;
   try {
     while (true) {
@@ -15,18 +16,24 @@ export async function readBody(request: Request): Promise<{ body: unknown } | nu
       if (bytes > MAX_BODY_BYTES) {
         throw new ApplicationError(413, 'PAYLOAD_TOO_LARGE', 'request body too large');
       }
-      chunks.push(Buffer.from(chunk.value));
+      chunks.push(chunk.value);
     }
-    try {
-      return { body: JSON.parse(Buffer.concat(chunks, bytes).toString('utf8')) as unknown };
-    } catch {
-      throw validationError('invalid JSON body');
-    }
+    return Buffer.concat(chunks, bytes);
   } catch (error) {
     if (error instanceof ApplicationError) throw error;
     return null;
   } finally {
     reader.releaseLock();
+  }
+}
+
+export async function readBody(request: Request): Promise<{ body: unknown } | null> {
+  const bytes = await readRawBody(request);
+  if (!bytes) return null;
+  try {
+    return { body: JSON.parse(bytes.toString('utf8')) as unknown };
+  } catch {
+    throw validationError('invalid JSON body');
   }
 }
 

@@ -4,6 +4,7 @@ import {
   BackgroundPauseCommandSchema,
   BackgroundPauseStateSchema,
   OversightSchema,
+  UsageSummarySchema,
   type ActivityEntry,
 } from '@along/contracts';
 import { withOwnerRead } from '../../db/transaction.js';
@@ -14,6 +15,7 @@ import { forbidden, notReady, unauthorized, validationError } from '../../platfo
 import { readTaskActivity } from '../tasks/public.js';
 import { readApprovalActivity } from '../approvals/public.js';
 import { readViewerAccess } from '../identity/public.js';
+import { readUsageSummary } from '../model-providers/public.js';
 import type { OfficeLearning } from '../office-connectors/public.js';
 import { readProactiveActivity } from '../proactive-service/public.js';
 import { listStandingTaskRunProjection } from '../standing-tasks/public.js';
@@ -124,6 +126,18 @@ export function createOversightController(
         return okEnvelope({ pause, timeline, boundaries }, access.requestId(request));
       },
       { response: responses(OversightSchema) },
+    )
+    .get(
+      '/api/v1/me/usage-summary',
+      async ({ request, set }) => {
+        set.headers['cache-control'] = 'no-store';
+        const { ownerId, sessionId, pool } = await signed(request);
+        await recheck(pool, ownerId, sessionId);
+        const usage = await readUsageSummary(pool, ownerId);
+        await recheck(pool, ownerId, sessionId);
+        return okEnvelope(usage, access.requestId(request));
+      },
+      { response: responses(UsageSummarySchema) },
     )
     .post(
       oversightWriteScopes[0],

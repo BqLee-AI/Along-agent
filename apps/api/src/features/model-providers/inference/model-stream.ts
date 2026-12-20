@@ -2,8 +2,16 @@ import { z } from 'zod';
 import { HARNESS_MAX_FRAME_BYTES, HarnessModelReplySchema } from '@along/contracts';
 import { ApplicationError } from '../../../platform/errors.js';
 import { OutboundError } from '../outbound/outbound.js';
+const tokenCount = z.number().int().safe().nonnegative().nullish();
+const ProviderUsageSchema = z.object({
+  total_tokens: tokenCount,
+  prompt_tokens: tokenCount,
+  completion_tokens: tokenCount,
+});
+export type ReportedModelUsage = z.infer<typeof ProviderUsageSchema>;
+
 // Provider metadata may evolve; choice/function identity must remain unambiguous.
-const ProviderChunkSchema = z.object({
+export const ProviderChunkSchema = z.object({
   choices: z
     .array(
       z.object({
@@ -32,7 +40,7 @@ const ProviderChunkSchema = z.object({
       }),
     )
     .max(1),
-  usage: z.object({ total_tokens: z.number().int().safe().nonnegative() }).nullish(),
+  usage: ProviderUsageSchema.nullish(),
 });
 type SafeFrame = {
   choice_count: number | null;
@@ -107,13 +115,19 @@ async function* modelEvents(response: Response): AsyncGenerator<string> {
   }
 }
 export type UsageState = {
-  usage: { total_tokens: number } | null;
+  usage: ReportedModelUsage | null;
   outboundError?: OutboundError;
   failure?: ApplicationError;
   finishReason?: 'stop' | 'tool_calls' | 'length' | 'content_filter';
   sawContent: boolean;
   callOrder: string[];
 };
+
+// Keep the native Harness protocol unchanged. A missing total must remain
+// unknown even when the provider reports individual token counts.
+export function harnessUsage(usage: ReportedModelUsage | null): { total_tokens: number } | null {
+  return usage?.total_tokens == null ? null : { total_tokens: usage.total_tokens };
+}
 
 // Validate the original stream and normalize fragmented tool identities into the
 // complete identity form required by the SDK. Text remains incremental.
@@ -169,7 +183,7 @@ async function* normalizedEvents(
           content: hasContent ? '' : null,
           tool_calls: toolCalls,
         },
-        usage: state.usage,
+        usage: harnessUsage(state.usage),
       });
       if (!reply.success) throw modelProtocolError('provider_reply_invalid');
       if (
@@ -181,7 +195,8 @@ async function* normalizedEvents(
         yield emit({ tool_calls: toolCalls.map((call, index) => ({ index, ...call })) });
       }
       yield emit({}, finish);
-      if (state.usage) yield `data: ${JSON.stringify({ choices: [], usage: state.usage })}\n\n`;
+      if (reply.data.usage)
+        yield `data: ${JSON.stringify({ choices: [], usage: reply.data.usage })}\n\n`;
       yield 'data: [DONE]\n\n';
       return;
     }

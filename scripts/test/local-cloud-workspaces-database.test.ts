@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { deployment, sql } from './fixtures/deployment-database.js';
 import { isolatedAtRepoVersion } from './fixtures/history-template.js';
 
@@ -12,6 +13,16 @@ databaseTests('cloud workspace schema admission against PG16', () => {
       connectionString!,
       '0078',
       async (url) => {
+        // Direct SQL deployments must reject the same gap as the local upgrade inventory.
+        const billing = new URL(
+          '../../infra/migrations/0080_entitlements_and_billing.sql',
+          import.meta.url,
+        );
+        await sql(url, async (client) => {
+          await expect(client.query(await readFile(billing, 'utf8'))).rejects.toThrow(
+            '0079 must be applied before 0080',
+          );
+        });
         const [ownerA, ownerB, workspaceA, workspaceB, objectA, objectB] = [
           randomUUID(),
           randomUUID(),
@@ -35,8 +46,8 @@ databaseTests('cloud workspace schema admission against PG16', () => {
         });
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0078' });
-          expect((await db.upgrade()).version).toBe('0079');
-          expect((await db.initialize()).version).toBe('0079');
+          expect((await db.upgrade()).version).toBe('0081');
+          expect((await db.initialize()).version).toBe('0081');
         });
         await sql(url, async (client) => {
           expect((await client.query('SELECT * FROM stored_objects ORDER BY id')).rows).toEqual(
@@ -97,7 +108,7 @@ databaseTests('cloud workspace schema admission against PG16', () => {
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({
             kind: 'unknown',
-            version: '0079',
+            version: '0081',
             reason: 'baseline_additional_constraints_mismatch',
           });
         });

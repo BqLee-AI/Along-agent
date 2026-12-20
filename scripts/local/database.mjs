@@ -1012,13 +1012,16 @@ export class DeploymentDatabase {
     // as the fixed baseline triggers. Match the latest applied definition up to appliedUpTo
     // so forward CREATE OR REPLACE FUNCTION migrations remain verifiable at every version,
     // falling back to all migrations for the legacy 0024/0025 history whose guard SQL lives in 0026.
-    const appliedSource = manifest.functions?.length
+    // Static SQL helpers carry their canonical body in the manifest. Only
+    // dollar-quoted functions (including triggers in the same file) need source.
+    const needsSource = manifest.functions?.some((fn) => fn.body == null);
+    const appliedSource = needsSource
       ? this.#migrations
           .filter((migration) => migration.version <= appliedUpTo)
           .map((migration) => migration.sql)
           .join('\n')
       : '';
-    const allSource = manifest.functions?.length
+    const allSource = needsSource
       ? this.#migrations.map((migration) => migration.sql).join('\n')
       : '';
     for (const expected of manifest.functions ?? []) {
