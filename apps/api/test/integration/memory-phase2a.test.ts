@@ -16,6 +16,7 @@ import {
   syncDefaultAccountMemoryGrant,
   validateMemoryRevisions,
 } from '../../src/features/memory/public.js';
+import { readUnifiedMemoryCandidates } from '../../src/features/memory/unified-recall.js';
 import type { RecallOffice } from '../../src/features/memory/account-evidence.js';
 import {
   addModel,
@@ -793,5 +794,285 @@ import {
     } finally {
       await driver.shutdown();
     }
+  });
+
+  test('unified recall closes cross-store lock window (F1), U+FEFF normalization (F2), revoked-hit promotion (F3), post-revalidation sorting/limit (F4), and note-only completeness (F5)', async () => {
+    const owner = await seedAdmittedSession(db.pool);
+    const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+
+    const { id: provId } = await createProvider(db.pool, owner.userId, 'Unified CR Prov');
+    await updateProvider(db.pool, owner.userId, provId, { base_url: 'https://ucr.test/v1' });
+    await addModel(db.pool, owner.userId, provId, 'ucr-model');
+    await memory.account.saveSettings(owner.userId, {
+      expectedRevision: 0,
+      chat: false,
+      office: true,
+      model: { provider_id: provId, model_id: 'ucr-model' },
+    });
+    const {
+      rows: [settingsRow],
+    } = await db.pool.query<{ office_epoch: string }>(
+      'SELECT office_epoch FROM account_memory_settings WHERE owner_id=$1',
+      [owner.userId],
+    );
+    const officeEpoch = settingsRow!.office_epoch;
+
+    async function insertOfficeAccountMemory(args: {
+      topicKey: string;
+      title: string;
+      summary: string;
+      scope: string;
+      sourceId: string;
+    }) {
+      const id = randomUUID();
+      await db.pool.query(
+        `INSERT INTO account_memory_items(id, owner_id, topic_key, current_revision, forgotten)
+         VALUES ($1, $2, $3, 1, false)`,
+        [id, owner.userId, args.topicKey],
+      );
+      await db.pool.query(
+        `INSERT INTO account_memory_revisions(owner_id, item_id, revision, category, title, summary, scope, disclosure_scope, evidence)
+         VALUES ($1, $2, 1, 'project', $3, $4, $5, 'private_readonly', $6)`,
+        [
+          owner.userId,
+          id,
+          args.title,
+          args.summary,
+          args.scope,
+          JSON.stringify([
+            {
+              kind: 'office',
+              sourceId: args.sourceId,
+              version: 'v1',
+              permissionVersion: 'p1',
+              epoch: officeEpoch,
+              sourceKey: `office:${args.sourceId}:v1:p1`,
+              observedAt: new Date().toISOString(),
+            },
+          ]),
+        ],
+      );
+      return { id, revision: 1 };
+    }
+
+    // F2: U+FEFF (BOM) and fullwidth ASCII normalize identically in SQL backfill and JS dedup
+    const feffAcc = await memory.account.create(owner.userId, randomUUID(), {
+      category: 'project',
+      title: 'FEFF-4792',
+      scope: 'unicode',
+      summary: '项目 进度 ABC',
+    });
+    const feffNote = await memory.createManual(owner.userId, {
+      category: 'project',
+      content: '项目\uFEFF进度\u3000ＡＢＣ',
+      idempotencyKey: randomUUID(),
+    });
+    const resFeff = await memory.searchUnified(owner.userId, { query: 'FEFF-4792', limit: 1 });
+    expect(resFeff.items).toHaveLength(1);
+    expect(resFeff.items[0]?.refs).toContainEqual({
+      store: 'account',
+      id: feffAcc.id,
+      revision: feffAcc.revision,
+    });
+    expect(resFeff.items[0]?.refs).toContainEqual({
+      store: 'note',
+      id: feffNote.id,
+      revision: feffNote.revision,
+    });
+
+    // F3: Revoking an account direct hit between Phase 1a and Phase 2 MUST NOT promote an
+    //     unrelated backfill-only note (matching only normalized summary) into a literal hit.
+    const secretAcc = await insertOfficeAccountMemory({
+      topicKey: 'f3:secret',
+      title: 'SECRET-4792',
+      summary: '每周五提交周报F3',
+      scope: '秘密范围',
+      sourceId: 'doc-f3',
+    });
+    await memory.createManual(owner.userId, {
+      category: 'project',
+      content: '每周五提交周报F3',
+      idempotencyKey: randomUUID(),
+    });
+    const f3Office: RecallOffice = {
+      eligibleLocalEvidence: async (_c, _o, docs) => [...docs],
+      verifyLocalEvidence: async () => true,
+      verifyEvidence: async () => {
+        // Forget account A during Phase 1a remote verification so it is gone by Phase 2.
+        await memory.account.change(owner.userId, secretAcc, null);
+        return 'eligible';
+      },
+    };
+    const resF3 = await memory.searchUnified(owner.userId, {
+      query: 'SECRET-4792',
+      office: f3Office,
+    });
+    expect(resF3.items).toEqual([]);
+    expect(resF3.completeness).toBe('incomplete');
+
+    // F4a: Revoking rank-0 account A mid-recall re-sorts surviving rank-0 note B ahead of rank-1 note A.
+    const f4Acc = await insertOfficeAccountMemory({
+      topicKey: 'f4:rank',
+      title: 'XQ-4792',
+      summary: 'weeklyf4 report',
+      scope: '排期',
+      sourceId: 'doc-f4',
+    });
+    const f4NoteA = await memory.createManual(owner.userId, {
+      category: 'project',
+      content: 'weeklyf4 report',
+      idempotencyKey: randomUUID(),
+    });
+    const f4NoteB = await memory.createManual(owner.userId, {
+      category: 'project',
+      content: 'XQ-4792 roadmapf4',
+      idempotencyKey: randomUUID(),
+    });
+    const f4Office: RecallOffice = {
+      eligibleLocalEvidence: async (_c, _o, docs) => [...docs],
+      verifyLocalEvidence: async () => true,
+      verifyEvidence: async () => {
+        await memory.account.change(owner.userId, f4Acc, null);
+        return 'eligible';
+      },
+    };
+    const resF4Order = await memory.searchUnified(owner.userId, {
+      query: 'XQ-4792 weeklyf4',
+      limit: 2,
+      office: f4Office,
+    });
+    expect(resF4Order.items).toHaveLength(2);
+    expect(resF4Order.items[0]?.ref.id).toBe(f4NoteB.id);
+    expect(resF4Order.items[0]?.rankTier).toBe(0);
+    expect(resF4Order.items[1]?.ref.id).toBe(f4NoteA.id);
+    expect(resF4Order.items[1]?.rankTier).toBe(1);
+
+    // F4b: With limit=1, revoking #1 account candidate promotes surviving #2 note instead of returning empty.
+    const f4TopAcc = await insertOfficeAccountMemory({
+      topicKey: 'f4:top',
+      title: 'PROMOTE-4792',
+      summary: 'PROMOTE-4792 top account',
+      scope: 'PROMOTE-4792',
+      sourceId: 'doc-f4-top',
+    });
+    const f4BackupNote = await memory.createManual(owner.userId, {
+      category: 'project',
+      content: 'PROMOTE-4792 backup note',
+      idempotencyKey: randomUUID(),
+    });
+    await db.pool.query('UPDATE r3_memories SET updated_at=$1 WHERE id=$2', [
+      '2026-01-01T00:00:00Z',
+      f4BackupNote.id,
+    ]);
+    const f4LimitOffice: RecallOffice = {
+      eligibleLocalEvidence: async (_c, _o, docs) => [...docs],
+      verifyLocalEvidence: async () => true,
+      verifyEvidence: async () => {
+        await memory.account.change(owner.userId, f4TopAcc, null);
+        return 'eligible';
+      },
+    };
+    const resF4Limit = await memory.searchUnified(owner.userId, {
+      query: 'PROMOTE-4792',
+      limit: 1,
+      office: f4LimitOffice,
+    });
+    expect(resF4Limit.items).toHaveLength(1);
+    expect(resF4Limit.items[0]?.ref.id).toBe(f4BackupNote.id);
+
+    // F5: Note-only search (`allowedStores: ['note']`) marks `completeness: 'incomplete'`
+    //     when its discovered note disappears before Phase 2.
+    const f5Note = await memory.createManual(owner.userId, {
+      category: 'project',
+      content: 'NOTEONLY-4792 ephemeral',
+      idempotencyKey: randomUUID(),
+    });
+    const resF5 = await readUnifiedMemoryCandidates(
+      db.pool,
+      conversationMemorySources,
+      async (uid, args, sig) => {
+        const res = await memory.recall(uid, args, sig);
+        await memory.stopRecall(owner.userId, f5Note.id, f5Note.revision);
+        return res;
+      },
+      {
+        ownerId: owner.userId,
+        query: 'NOTEONLY-4792',
+        allowedStores: ['note'],
+      },
+    );
+    expect(resF5.items).toEqual([]);
+    expect(resF5.completeness).toBe('incomplete');
+    expect(resF5.omittedStores).toEqual([{ store: 'account', reason: 'policy_blocked' }]);
+
+    // F1: Real DB concurrency — while unified recall's Phase 2 is blocked on Note N's
+    //     FOR SHARE lock, another transaction forgets Account A and commits. Phase 2's
+    //     single transaction MUST observe the forget and exclude Account A.
+    const f1Acc = await insertOfficeAccountMemory({
+      topicKey: 'f1:lock',
+      title: 'LOCKWIN-4792',
+      summary: 'LOCKWIN-4792 account item',
+      scope: '并发',
+      sourceId: 'doc-f1',
+    });
+    const f1Note = await memory.createManual(owner.userId, {
+      category: 'project',
+      content: 'LOCKWIN-4792 note item',
+      idempotencyKey: randomUUID(),
+    });
+    const startLockingNote = Promise.withResolvers<void>();
+    const f1NoteLocked = Promise.withResolvers<void>();
+    let observedWaiterBlockedOnNote = false;
+    const f1Holder = (async () => {
+      await startLockingNote.promise;
+      await withOwnerTransaction(db.pool, owner.userId, async (client) => {
+        const {
+          rows: [{ pid: holderPid }],
+        } = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+        await client.query('SELECT id FROM r3_memories WHERE owner_id=$1 AND id=$2 FOR UPDATE', [
+          owner.userId,
+          f1Note.id,
+        ]);
+        f1NoteLocked.resolve();
+        const deadline = Date.now() + 3_000;
+        while (Date.now() < deadline) {
+          const { rows } = await client.query<{ pid: number }>(
+            `SELECT pid FROM pg_stat_activity
+             WHERE datname = current_database()
+               AND pid <> $1::int
+               AND array_position(pg_blocking_pids(pid), $1::int) IS NOT NULL`,
+            [holderPid],
+          );
+          if (rows.length > 0) {
+            observedWaiterBlockedOnNote = true;
+            // Forget account A on a separate connection WHILE unified recall Phase 2 is blocked on Note N.
+            await memory.account.change(owner.userId, f1Acc, null);
+            break;
+          }
+          await delay(15);
+        }
+      });
+    })();
+    const f1Office: RecallOffice = {
+      eligibleLocalEvidence: async (_c, _o, docs) => [...docs],
+      verifyLocalEvidence: async () => true,
+      verifyEvidence: async () => {
+        // Lock Note N AFTER Phase 1a recallNotes has completed, right before Phase 2 starts.
+        startLockingNote.resolve();
+        await f1NoteLocked.promise;
+        return 'eligible';
+      },
+    };
+    const [resF1] = await Promise.all([
+      memory.searchUnified(owner.userId, {
+        query: 'LOCKWIN-4792',
+        office: f1Office,
+      }),
+      f1Holder,
+    ]);
+    expect(observedWaiterBlockedOnNote).toBe(true);
+    expect(resF1.items).toHaveLength(1);
+    expect(resF1.items[0]?.ref.id).toBe(f1Note.id);
+    expect(resF1.items.some((i) => i.ref.id === f1Acc.id)).toBe(false);
   });
 });
