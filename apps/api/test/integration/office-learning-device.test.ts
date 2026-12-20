@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { Elysia } from 'elysia';
+import { listOwnerSecurityAuditEvents } from '../../src/platform/audit/security-audit.js';
 import { createOfficeLearning } from '../../src/features/office-connectors/public.js';
 import { createOfficeLearningController } from '../../src/features/office-connectors/learning/controller.js';
 import type { DeviceStart } from '../../src/features/office-connectors/learning/device-auth.js';
@@ -262,6 +263,11 @@ run(
       const { items } = await restarted.browse(viewer, 'wiki');
       expect(items[0]?.title).toBe('团队知识库');
       expect(state.refreshes).toBe(1);
+      // The terminal device poll, not retries or routine access refresh, authorizes the grant.
+      const { items: audit } = await listOwnerSecurityAuditEvents(db.pool, owner.userId);
+      expect(
+        audit.filter((item) => item.event_type === 'credential.feishu').map((item) => item.action),
+      ).toEqual(['authorize']);
     } finally {
       await restartPool.end();
       await db.close();
@@ -360,7 +366,9 @@ run(
       expect((await service.status(viewer)).roots).toEqual(
         expect.arrayContaining([expect.objectContaining({ kind: 'calendar', status: 'pending' })]),
       );
-      await service.runDue();
+      for (let i = 0; i < 3; i++) {
+        expect(await service.runDue()).toBeLessThanOrEqual(1);
+      }
       const [event] = await service.listEvidence(owner.userId, 'calendar');
       expect(event?.title).toBe('评审安排');
       expect(await complete(await start('calendar'))).toEqual({ status: 'connected' });
@@ -495,7 +503,8 @@ run(
       );
 
       // Zero manual range picking: scanning + memory learning run immediately on the auto-discovered roots.
-      await service.runDue(10);
+      expect(await service.runDue(10)).toBe(1);
+      expect(await service.runDue(10)).toBe(1);
       const learned = await runAccountMemoryLearning(db.pool, {
         office: service,
         factory: async () => ({

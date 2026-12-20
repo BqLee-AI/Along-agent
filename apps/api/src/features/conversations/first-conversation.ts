@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { notifyWakeTopic } from '../../db/signal-hub.js';
 import { withOwnerTransaction, withSystemClient } from '../../db/transaction.js';
+import { ownerRankSql } from '../../platform/scheduling/fairness.js';
 import { activeOwnerIds } from '../identity/public.js';
 
 export type OpeningAddress = { ownerId: string; conversationId: string };
@@ -14,14 +15,21 @@ export async function claimBotOpenings(
 ) {
   const claim = (client: PoolClient) =>
     client.query<OpeningClaim>(
-      `WITH next_job AS (
-       SELECT o.conversation_id FROM bot_openings o
+      `WITH ranked AS (
+       SELECT o.conversation_id,o.owner_id,
+              ${ownerRankSql('o.owner_id', 'o.available_at,o.conversation_id')} AS owner_rank
+       FROM bot_openings o
        WHERE o.owner_id IN (${activeOwnerIds})
          AND o.message_id IS NULL AND o.available_at <= clock_timestamp()
          AND ($2::uuid IS NULL OR (o.conversation_id=$2 AND o.owner_id=$3))
-       ORDER BY o.available_at,o.conversation_id LIMIT $4 FOR UPDATE OF o SKIP LOCKED
+     ), next_job AS (
+       SELECT o.conversation_id,o.owner_id FROM bot_openings o
+       JOIN ranked r USING (conversation_id,owner_id)
+       WHERE o.owner_id IN (${activeOwnerIds})
+         AND o.message_id IS NULL AND o.available_at <= clock_timestamp()
+       ORDER BY r.owner_rank,o.available_at,o.conversation_id LIMIT $4 FOR UPDATE OF o SKIP LOCKED
      ) UPDATE bot_openings o SET claim_id=$1,available_at=clock_timestamp()+interval '30 seconds'
-       FROM next_job WHERE next_job.conversation_id=o.conversation_id
+       FROM next_job WHERE (next_job.conversation_id,next_job.owner_id)=(o.conversation_id,o.owner_id)
        RETURNING o.conversation_id AS "conversationId",o.owner_id AS "ownerId",
                  o.bot_id AS "botId",o.claim_id AS "claimId"`,
       [claimId, address?.conversationId ?? null, address?.ownerId ?? null, limit],

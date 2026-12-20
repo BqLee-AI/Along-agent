@@ -7,6 +7,18 @@ import {
   withSystemTransaction,
   withTransaction,
 } from '../../src/db/transaction.js';
+import {
+  ownerReadySql,
+  recordOwnerBackoffFailure,
+} from '../../src/platform/scheduling/fairness.js';
+import {
+  listOwnerSecurityAuditEvents,
+  recordSecurityAuditEvent,
+} from '../../src/platform/audit/security-audit.js';
+import {
+  requireOwnerRunCapacity,
+  resolveOwnerRunLimit,
+} from '../../src/features/conversations/public.js';
 import { createRlsTestDatabase } from '../helpers/pg.js';
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 
@@ -81,8 +93,12 @@ async function expectMigrationCoverage(pool: Pool, schema: string): Promise<void
   }>(
     `
     SELECT c.relname AS name, c.relrowsecurity AS enabled, c.relforcerowsecurity AS forced,
-           EXISTS (SELECT FROM pg_policy p WHERE p.polrelid = c.oid AND p.polcmd = '*'
-                   AND p.polqual IS NOT NULL AND p.polwithcheck IS NOT NULL) AS has_policy
+           CASE WHEN c.relname = 'security_audit_events' THEN
+             (SELECT count(*) = 2 AND bool_or(p.polcmd = 'r' AND p.polqual IS NOT NULL)
+                     AND bool_or(p.polcmd = 'a' AND p.polwithcheck IS NOT NULL)
+                FROM pg_policy p WHERE p.polrelid = c.oid)
+           ELSE EXISTS (SELECT FROM pg_policy p WHERE p.polrelid = c.oid AND p.polcmd = '*'
+                   AND p.polqual IS NOT NULL AND p.polwithcheck IS NOT NULL) END AS has_policy
       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE n.nspname = $1 AND c.relkind IN ('r', 'p')
      ORDER BY c.relname
@@ -163,7 +179,68 @@ maybe('PostgreSQL tenant row-level security', () => {
         owner: null,
       });
       const pid = identity.pid;
+      // Roll back the extra conversations so the subsequent visibility checks
+      // still have exactly one conversation per owner.
+      await expect(
+        withOwnerTransaction(appPool, a.ownerId, async (client) => {
+          for (let i = 0; i < resolveOwnerRunLimit(); i++) {
+            const conversationId = await createFixtureConversation(client, a.ownerId);
+            await client.query(
+              `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,budget_max_iterations,budget_max_tokens)
+               VALUES (gen_random_uuid(),$1,$2,'rls','chat',1,100)`,
+              [a.ownerId, conversationId],
+            );
+          }
+          await requireOwnerRunCapacity(client, a.ownerId);
+        }),
+      ).rejects.toMatchObject({
+        errorCode: 'BUDGET_EXCEEDED',
+        details: { reason: 'OWNER_CONCURRENT_RUN_LIMIT' },
+      });
+      await withOwnerTransaction(appPool, a.ownerId, (client) =>
+        recordOwnerBackoffFailure(client, a.ownerId, 'memory-learning', 'HTTP_429'),
+      );
+      expect((await appPool.query('SELECT owner_id FROM worker_owner_backoffs')).rows).toEqual([]);
+      for (const tenant of [a, b]) {
+        const { rows } = await withOwnerRead(appPool, tenant.ownerId, (client) =>
+          client.query(`SELECT ${ownerReadySql('$1::uuid', 'memory-learning')} AS ready`, [
+            a.ownerId,
+          ]),
+        );
+        expect(rows).toEqual([{ ready: tenant !== a }]);
+      }
+      await expect(
+        withOwnerTransaction(appPool, b.ownerId, (client) =>
+          recordOwnerBackoffFailure(client, a.ownerId, 'office-learning', 'HTTP_503'),
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
 
+      await recordSecurityAuditEvent(appPool, {
+        eventType: 'auth.sign_in',
+        outcome: 'failed',
+        ownerId: null,
+      });
+      await recordSecurityAuditEvent(appPool, {
+        eventType: 'auth.sign_in',
+        outcome: 'succeeded',
+        ownerId: a.ownerId,
+      });
+      expect((await appPool.query('SELECT id FROM security_audit_events')).rows).toEqual([]);
+      expect((await listOwnerSecurityAuditEvents(appPool, a.ownerId)).items).toMatchObject([
+        { event_type: 'auth.sign_in', outcome: 'succeeded' },
+      ]);
+      expect((await listOwnerSecurityAuditEvents(appPool, b.ownerId)).items).toEqual([]);
+      await expect(
+        // pool.query discards the connection on SQL errors; roll back on the
+        // borrowed client so the reuse assertion below still tests the same PID.
+        withSystemTransaction(appPool, (client) =>
+          client.query(
+            `INSERT INTO security_audit_events(id,owner_id,event_type,outcome)
+             VALUES (gen_random_uuid(),$1,'auth.sign_in','succeeded')`,
+            [b.ownerId],
+          ),
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
       // Auth and installation configuration must remain accessible before authentication.
       const { rows: users } = await appPool.query('SELECT id FROM users ORDER BY id');
       expect(users.map((user) => user.id).sort()).toEqual([a.ownerId, b.ownerId].sort());

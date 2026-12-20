@@ -6,11 +6,13 @@ import { requestIdOf, failEnvelope, sendJson } from '../errors.js';
 import { ApplicationError, notReady } from '../../platform/errors.js';
 import { toWebRequest } from './request.js';
 import { attachConnection } from './metadata.js';
+import { createClientIpResolver } from './client-ip.js';
 import { writeWebResponse } from './response.js';
 import { closeUnreadRequest } from './unread-upload.js';
 
 export function createRequestHandler(deps: AppDeps) {
   const app = createApp(deps);
+  const clientIp = createClientIpResolver();
   return async (req: IncomingMessage, res: ServerResponse, onRead?: () => void): Promise<void> => {
     const abort = new AbortController();
     const onClose = () => abort.abort();
@@ -25,7 +27,8 @@ export function createRequestHandler(deps: AppDeps) {
         onRead,
       );
       attachConnection(request, {
-        remoteAddress: req.socket.remoteAddress ?? null,
+        remoteAddress: clientIp(req.socket.remoteAddress, request.headers),
+        socketRemoteAddress: req.socket.remoteAddress ?? null,
         localAddress: req.socket.localAddress ?? null,
         encrypted: 'encrypted' in req.socket && req.socket.encrypted === true,
         ...(deps.resolveActor

@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { Elysia } from 'elysia';
 import { forbidden } from '../../src/platform/errors.js';
+import { listOwnerSecurityAuditEvents } from '../../src/platform/audit/security-audit.js';
 import { withTransaction } from '../../src/db/transaction.js';
 import { createAccess } from '../../src/http/access.js';
 import { createErrorHandler } from '../../src/http/errors.js';
@@ -14,6 +15,8 @@ import {
 } from '../../src/features/oversight/public.js';
 import { createOfficeLearningController } from '../../src/features/office-connectors/learning/controller.js';
 import { digest } from '../../src/features/office-connectors/learning/feishu.js';
+import { encryptCredential } from '../../src/features/model-providers/public.js';
+import { officeGrantPurpose } from '../../src/features/office-connectors/credential-bindings.js';
 import { createIntegrationDatabase, databaseUrl, seedAdmittedSession } from './setup.js';
 
 const run = databaseUrl ? test : test.skip;
@@ -47,6 +50,7 @@ run(
       let calledBlocks = 0;
       let nodeCalls = 0;
       let afterNodeRequest: (() => Promise<void>) | null = null;
+      let rejectNodeToken = false;
       let expectedChallenge: string | null = null;
       let exchanges = 0;
       let refreshes = 0;
@@ -114,6 +118,10 @@ run(
         if (url.pathname === '/open-apis/wiki/v2/spaces/chosen/nodes') {
           nodeCalls++;
           await afterNodeRequest?.();
+          if (rejectNodeToken) {
+            rejectNodeToken = false;
+            return Response.json({ code: 99991663 });
+          }
           if (temporary) return Response.json({ code: 99991400 }, { status: 429 });
           if (url.searchParams.has('parent_node_token'))
             return ok({
@@ -305,7 +313,13 @@ run(
       await resume();
       expect(await worker.runDue(1)).toBe(1);
       expect(await worker.listEvidence(owner.userId)).toEqual([]);
-      await worker.runDue(10);
+      // Each tick processes one root page for this owner; finish the three-page walk.
+      const finishWalk = async () => {
+        for (let i = 0; i < 3; i++) {
+          expect(await worker.runDue(10)).toBeLessThanOrEqual(1);
+        }
+      };
+      await finishWalk();
       const [first] = await service.listEvidence(owner.userId, 'document');
       expect(first?.paragraphs).toEqual([
         { id: 'b1', text: 'Project version 1' },
@@ -354,7 +368,7 @@ run(
           owner.userId,
         ]);
       await due();
-      await worker.runDue(10);
+      await finishWalk();
       expect(await worker.readSourceStamp(owner.userId)).toBe(initialStamp);
       expect(calledBlocks).toBe(2);
       await due();
@@ -368,7 +382,7 @@ run(
       expect(nodeCalls).toBe(beforeInterruptedScan + 1);
       expect(await worker.readSourceStamp(owner.userId)).toBe(initialStamp);
       expect((await service.status(viewer)).roots[0]?.status).toBe('ready');
-      await worker.runDue(10);
+      await finishWalk();
       expect(nodeCalls).toBeGreaterThan(beforeInterruptedScan + 1);
       temporary = true;
       expect(await service.verifyEvidence(owner.userId, first!)).toBe('unavailable');
@@ -379,6 +393,21 @@ run(
       expect((await service.status(viewer)).roots[0]?.status).toBe('temporary_failure');
       expect(await worker.readSourceStamp(owner.userId)).toBe(initialStamp);
       temporary = false;
+      const { rows: backoffs } = await pool.query(
+        `SELECT consecutive_failures,last_error_code FROM worker_owner_backoffs
+         WHERE owner_id=$1 AND worker_kind='office-learning'`,
+        [owner.userId],
+      );
+      expect(backoffs).toEqual([{ consecutive_failures: 1, last_error_code: 'HTTP_429' }]);
+      await due();
+      const beforeBackoff = nodeCalls;
+      expect(await worker.runDue(10)).toBe(0);
+      expect(nodeCalls).toBe(beforeBackoff);
+      await pool.query(
+        `UPDATE worker_owner_backoffs SET backoff_until=clock_timestamp()
+         WHERE owner_id=$1 AND worker_kind='office-learning'`,
+        [owner.userId],
+      );
 
       version = 2;
       expect(await service.verifyEvidence(owner.userId, first!)).toBe('ineligible');
@@ -390,16 +419,24 @@ run(
         await resume();
       };
       await due();
-      await worker.runDue(10);
+      await finishWalk();
       expect(calledBlocks - beforeInterruptedBlocks).toBe(1);
       expect(await worker.readSourceStamp(owner.userId)).toBe(initialStamp);
+      expect(
+        (
+          await pool.query(
+            `SELECT 1 FROM worker_owner_backoffs WHERE owner_id=$1 AND worker_kind='office-learning'`,
+            [owner.userId],
+          )
+        ).rowCount,
+      ).toBe(0);
       loseRevisionOnSecondBlock = true;
       await due();
-      await worker.runDue(10);
+      await finishWalk();
       expect(await service.listEvidence(owner.userId)).toEqual([]);
       loseRevisionOnSecondBlock = false;
       await due();
-      await worker.runDue(10);
+      await finishWalk();
       const [third] = await service.listEvidence(owner.userId);
       expect(third?.version).toBe('3');
       expect(third?.permissionVersion).toBe(first!.permissionVersion);
@@ -407,10 +444,10 @@ run(
       membership = false;
       expect(await service.verifyEvidence(owner.userId, third!)).toBe('ineligible');
       await due();
-      await worker.runDue(10);
+      await finishWalk();
       membership = true;
       await due();
-      await worker.runDue(10);
+      await finishWalk();
       const [restored] = await service.listEvidence(owner.userId);
       expect(restored?.permissionVersion).not.toBe(third!.permissionVersion);
       await pause();
@@ -448,6 +485,27 @@ run(
         ]),
       ).toEqual(['eligible', 'eligible']);
       expect(refreshes).toBe(1);
+
+      // A credential rotation between token acquisition and an upstream
+      // rejection changes its envelope, not the rejected access token. The
+      // next attempt must refresh it instead of retrying the same credential.
+      afterNodeRequest = async () => {
+        afterNodeRequest = null;
+        const reencrypted = encryptCredential(
+          config.key,
+          owner.userId,
+          officeGrantPurpose(config.appId, 'documents', 'access'),
+          `synthetic-access-${refreshes}`,
+        );
+        await pool.query(
+          `UPDATE office_learning_grants SET access_ciphertext=$2
+           WHERE owner_id=$1 AND purpose='documents'`,
+          [owner.userId, reencrypted],
+        );
+        rejectNodeToken = true;
+      };
+      expect(await service.verifyEvidence(owner.userId, restored!)).toBe('eligible');
+      expect(refreshes).toBe(2);
       denied = true;
       expect(await service.verifyEvidence(owner.userId, restored!)).toBe('ineligible');
       denied = false;
@@ -466,7 +524,7 @@ run(
       const root = (await service.status(viewer)).roots[0]!;
       changeDuringBlock = () => service.removeRoot(viewer, root.id);
       const beforeBlocks = calledBlocks;
-      await worker.runDue(10);
+      await finishWalk();
       expect(calledBlocks - beforeBlocks).toBe(1);
       expect(await service.listEvidence(owner.userId)).toEqual([]);
       const previouslyStored = [`synthetic-access-${refreshes}`, refreshValue].toSorted();
@@ -496,6 +554,13 @@ run(
       await expect(lateRead).rejects.toThrow('Office learning access changed');
       expect(revoked.toSorted()).toEqual(previouslyStored);
       expect((await service.status(viewer)).connections.documents.state).toBe('disconnected');
+      const { items: audit } = await listOwnerSecurityAuditEvents(pool, owner.userId);
+      expect(
+        audit
+          .filter((item) => item.event_type === 'credential.feishu')
+          .map((item) => item.action)
+          .sort(),
+      ).toEqual(['authorize', 'authorize', 'disconnect']);
       expect((await readOfficeBoundary(pool, owner.userId, config.appId)).learning).toContainEqual({
         label: '飞书文档',
         state: 'disabled',
@@ -685,7 +750,8 @@ run(
       expect(await service.finish(viewer, await authorize('calendar'), 'calendar', false)).toBe(
         'connected',
       );
-      await service.runDue(10);
+      expect(await service.runDue(10)).toBe(1);
+      expect(await service.runDue(10)).toBe(1);
       const [doc] = await service.listEvidence(owner.userId, 'document');
       expect(doc?.paragraphs[0]?.text).toBe('搬迁计划');
       expect(

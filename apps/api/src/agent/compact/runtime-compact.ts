@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { PoolClient } from 'pg';
 import {
   HARNESS_CONTEXT_PROTOCOL_VERSION,
@@ -20,7 +21,7 @@ import {
   readRunInvocationStates,
 } from '../tools/invocations/run-state.js';
 import { validateWorkspaceGrant } from '../../features/workspaces/public.js';
-import { resolveRunSelection } from '../../features/model-providers/public.js';
+import { lockOwner, resolveRunSelection } from '../../features/model-providers/public.js';
 import type { ConversationDeps, RunContext } from '../execution/contracts.js';
 import { assertBotPromptScope, withBotInstructions } from '../runtime/bot-prompt-scope.js';
 import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
@@ -36,6 +37,7 @@ import {
   failCompact,
   recordCompactUsage,
   requirePool,
+  requireOwnerRunCapacity,
 } from '../../features/conversations/public.js';
 import { withRunTransaction, type RunOwnership } from '../execution/driver/ownership.js';
 import { commitTerminal } from '../execution/result/commit.js';
@@ -236,6 +238,7 @@ export async function continueRuntimeCompact(
         locked.run.status !== 'paused'
       )
         throw stateConflict('compact continuation unavailable');
+      await lockOwner(client, ownerId);
       const binding = {
         ownerId,
         conversationId,
@@ -266,6 +269,8 @@ export async function continueRuntimeCompact(
       context.r3Context = restored.context;
       const observations = await readSnapshotObservations(client, context, restored.snapshot);
       buildHarnessStart(context, restored.snapshot, observations, null);
+      // Compact work took place while paused; only the successor occupies a Run slot.
+      await requireOwnerRunCapacity(client, ownerId);
       await insertPauseSuccessor(client, {
         attemptId,
         ownerId,
@@ -598,15 +603,36 @@ async function executeRuntimeCompactWork(
     });
   }
   try {
-    return await continueRuntimeCompact(
-      deps,
-      context.ownerId,
-      context.conversationId,
-      context.runId,
-      pauseId,
-      context.requestId,
-      context.ownership,
-    );
+    for (;;) {
+      signal.throwIfAborted();
+      try {
+        return await continueRuntimeCompact(
+          deps,
+          context.ownerId,
+          context.conversationId,
+          context.runId,
+          pauseId,
+          context.requestId,
+          context.ownership,
+        );
+      } catch (error) {
+        const details = error instanceof ApplicationError ? error.details : null;
+        if (
+          !(error instanceof ApplicationError) ||
+          error.code !== 429 ||
+          error.errorCode !== 'BUDGET_EXCEEDED' ||
+          !details ||
+          typeof details !== 'object' ||
+          !('reason' in details) ||
+          details.reason !== 'OWNER_CONCURRENT_RUN_LIMIT'
+        )
+          throw error;
+        // The model work and compact receipt are already durable. Keep the
+        // runtime pause owned, not consumed, until another Run frees a slot.
+        // The driver deadline, cancellation and lost ownership bound this wait.
+        await delay(1000, undefined, { signal });
+      }
+    }
   } catch {
     // A failed control or automatic compact has no safe conversational successor.
     // Cancellation or lost authority wins over terminalizing the paused Run.

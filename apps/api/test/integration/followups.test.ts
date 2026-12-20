@@ -603,11 +603,50 @@ maybe('followup scheduling and eligibility against PostgreSQL', () => {
     }
   });
 
+  it('rechecks the owner cap if chat takes the last slot after followup selection', async () => {
+    const { pool } = database;
+    const binding = await source();
+    const { plan } = await registration(binding);
+    await pool.query("UPDATE agent_runs SET status='done' WHERE id=$1", [binding.runId]);
+    await reach(plan.dueAt);
+    await enqueueDueFollowups(pool);
+    const event = (await eventFor(plan.id)).rows[0]!;
+    const driver = createRunDriver(pool, { orphanScan: false });
+    const previousLimit = process.env.MAX_CONCURRENT_RUNS_PER_OWNER;
+    process.env.MAX_CONCURRENT_RUNS_PER_OWNER = '2';
+    try {
+      expect(await listDueFollowupEvents(pool, 16)).toContain(event.id);
+      const first = await source(binding.ownerId);
+      await source(binding.ownerId);
+      const deps = controlledModelDeps({ pool, timeContext, harness, runDriver: driver });
+      await expect(admitDueFollowup(deps, event.id)).rejects.toMatchObject({
+        code: 429,
+        errorCode: 'BUDGET_EXCEEDED',
+        details: { reason: 'OWNER_CONCURRENT_RUN_LIMIT' },
+      });
+      expect(await listDueFollowupEvents(pool, 16)).not.toContain(event.id);
+      expect((await eventFor(plan.id)).rows[0]).toMatchObject({
+        run_id: null,
+        rejection_reason: null,
+      });
+      await pool.query("UPDATE agent_runs SET status='done' WHERE id=$1", [first.runId]);
+      expect(await listDueFollowupEvents(pool, 16)).toContain(event.id);
+      await withTransaction(pool, (client) =>
+        cancelFollowup(client, binding.ownerId, binding.conversationId, plan.id),
+      );
+    } finally {
+      if (previousLimit === undefined) delete process.env.MAX_CONCURRENT_RUNS_PER_OWNER;
+      else process.env.MAX_CONCURRENT_RUNS_PER_OWNER = previousLimit;
+      await driver.shutdown();
+    }
+  });
+
   it('fills available capacity in one due burst, reports a failed admission, and leaves excess queued', async () => {
     const { pool } = database;
     const first = await source();
     const bindings = [first];
-    for (let index = 1; index < 4; index++) bindings.push(await source(first.ownerId));
+    // Exercise the process-wide driver capacity independently of the per-account cap.
+    for (let index = 1; index < 4; index++) bindings.push(await source());
     const {
       rows: [clock],
     } = await pool.query<{ due: Date }>("SELECT clock_timestamp() + interval '2 seconds' AS due");

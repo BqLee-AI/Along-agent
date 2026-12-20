@@ -17,6 +17,7 @@ const nextConfig: NextConfig = {
       '/invite',
       '/reset-password',
       '/verify-contact',
+      '/sign-up/verify',
       '/forgot-password',
     ].map((source) => ({
       source,

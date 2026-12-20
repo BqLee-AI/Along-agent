@@ -4,6 +4,7 @@ import { connect as tcpConnect } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
 import type { Pool } from 'pg';
 import { createApp } from '../../src/http/app.js';
+import { listOwnerSecurityAuditEvents } from '../../src/platform/audit/security-audit.js';
 import {
   createEmailConnectorService,
   createImapReadProvider,
@@ -386,6 +387,13 @@ run('personal email connector PG16 integration: HTTP, standing tasks, oversight,
         { revision: narrowed.revision },
       );
       expect(crossDisconnect.status).toBe(404);
+      const { items: audit } = await listOwnerSecurityAuditEvents(pool, sessionA.userId);
+      expect(
+        audit
+          .filter((item) => item.event_type === 'credential.email')
+          .map((item) => item.action)
+          .sort(),
+      ).toEqual(['connect', 'update']);
 
       // 6. P0-8: If connection is disconnected mid-probe (during LIST), saved probe MUST discard folders and return 404
       let revokedDuringList = false;
@@ -760,6 +768,12 @@ run('personal email connector PG16 integration: HTTP, standing tasks, oversight,
         (r) => r.id === staleRaceTrial.runId,
       )!;
       expect(['failed', 'blocked']).toContain(staleRaceRun.status);
+      await emailConnector.disconnect(actorA, afterRaceConn.id, afterRaceConn.revision);
+      const { items: audit } = await listOwnerSecurityAuditEvents(pool, actorA.ownerId);
+      expect(audit.find((item) => item.event_type === 'credential.email')).toMatchObject({
+        action: 'disconnect',
+        outcome: 'succeeded',
+      });
     } finally {
       await close();
       if (prevKey === undefined) delete process.env.MODEL_PROVIDER_ENCRYPTION_KEY;

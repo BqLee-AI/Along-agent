@@ -18,6 +18,24 @@ async function applyMigrations(pool: Pool, before?: string): Promise<void> {
   }
 }
 
+/** Provider tests migrate legacy rows against a minimal agent_runs table.
+ * Include the HTTP quota ledger without pulling in 0075's entire identity schema. */
+export async function setupProviderSchema(pool: Pool) {
+  await pool.query(`
+    CREATE TABLE schema_migrations(version text PRIMARY KEY);
+    INSERT INTO schema_migrations(version) VALUES ('0027'), ('0076');
+    CREATE TABLE agent_runs(id uuid PRIMARY KEY, owner_id uuid NOT NULL);
+    CREATE TABLE identity_rate_limits (
+      action text NOT NULL, dimension text NOT NULL, subject_digest bytea NOT NULL,
+      subject_key_id text NOT NULL, window_started_at timestamptz NOT NULL,
+      window_seconds integer NOT NULL, count integer NOT NULL, expires_at timestamptz NOT NULL,
+      PRIMARY KEY (action, dimension, subject_digest, window_started_at, window_seconds)
+    )`);
+  for (const file of ['0028_model_providers.sql', '0077_audit_security_events.sql']) {
+    await pool.query(await readFile(new URL(file, MIGRATIONS_DIR), 'utf8'));
+  }
+}
+
 export interface IsolatedSchemaDatabase {
   schema: string;
   connectionString: string;

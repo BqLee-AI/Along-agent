@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import { ApplicationError, notReady, stateConflict } from '../../platform/errors.js';
+import { resolveWorkerConcurrencyBudget, runBounded } from '../../platform/scheduling/fairness.js';
 import { listPersonalBots } from '../bots/public.js';
 import { readSharedMemory, readSharedMemoryOverview } from '../memory/public.js';
 import type { requestAccountInference } from '../model-providers/public.js';
@@ -86,6 +87,7 @@ async function priorMaterial(
   activeReply: string | undefined,
   sourcesChanged: boolean,
   guard: () => Promise<void>,
+  concurrency: number,
 ): Promise<Prior[]> {
   const versions = new Set(
     evidence.map(({ sourceId, version, permissionVersion }) =>
@@ -94,57 +96,60 @@ async function priorMaterial(
   );
   // New versions can resolve a matter without reusing the old (now unauthorized)
   // summary. The user can still address that item's stable ID and current sources.
-  return Promise.all(
-    matters.map(async (matter) => {
-      if (matter.status === 'stopped' || matter.consent_id !== settings.consent_id)
-        return { matter, previous: null };
-      const { refs, memory } = matter.result.snapshot;
-      if (
-        refs.some(
-          ({ sourceId, version, permissionVersion }) =>
-            !versions.has(JSON.stringify([sourceId, version, permissionVersion])),
-        )
+  const results = await runBounded(matters, concurrency, async (matter) => {
+    if (matter.status === 'stopped' || matter.consent_id !== settings.consent_id)
+      return { matter, previous: null };
+    const { refs, memory } = matter.result.snapshot;
+    if (
+      refs.some(
+        ({ sourceId, version, permissionVersion }) =>
+          !versions.has(JSON.stringify([sourceId, version, permissionVersion])),
       )
+    )
+      return { matter, previous: null };
+    if (memory) {
+      try {
+        await deps.auth.live(settings.owner_id, { ...matter.result.snapshot, refs: [] }, guard);
+      } catch (error) {
+        if (error instanceof BackgroundPausedError) throw error;
+        if (
+          !(error instanceof ApplicationError) ||
+          !['FORBIDDEN', 'NOT_FOUND', 'NOT_READY', 'STATE_CONFLICT'].includes(error.errorCode)
+        )
+          throw error;
         return { matter, previous: null };
-      if (memory) {
-        try {
-          await deps.auth.live(settings.owner_id, { ...matter.result.snapshot, refs: [] }, guard);
-        } catch (error) {
-          if (error instanceof BackgroundPausedError) throw error;
-          if (
-            !(error instanceof ApplicationError) ||
-            !['FORBIDDEN', 'NOT_FOUND', 'NOT_READY', 'STATE_CONFLICT'].includes(error.errorCode)
-          )
-            throw error;
-          return { matter, previous: null };
-        }
       }
-      const { title, summary, waitingFor } = matter.result;
-      // A new source can answer a pending question after the owner's last reply was processed.
-      const draft =
-        settings.policy.draft &&
-        matter.draft_revision !== null &&
-        (matter.id === activeReply || (sourcesChanged && matter.status === 'waiting'))
-          ? ((
-              await withOwnerRead(deps.pool, matter.owner_id, (client) =>
-                client.query<{ content: Buffer }>(
-                  'SELECT content FROM proactive_drafts WHERE owner_id=$1 AND matter_id=$2 AND revision=$3',
-                  [matter.owner_id, matter.id, matter.draft_revision],
-                ),
-              )
-            ).rows[0]?.content
-              .toString('utf8')
-              .slice(0, 5000) ?? null)
-          : null;
-      return { matter, previous: { title, summary, waitingFor, draft } };
-    }),
-  );
+    }
+    const { title, summary, waitingFor } = matter.result;
+    // A new source can answer a pending question after the owner's last reply was processed.
+    const draft =
+      settings.policy.draft &&
+      matter.draft_revision !== null &&
+      (matter.id === activeReply || (sourcesChanged && matter.status === 'waiting'))
+        ? ((
+            await withOwnerRead(deps.pool, matter.owner_id, (client) =>
+              client.query<{ content: Buffer }>(
+                'SELECT content FROM proactive_drafts WHERE owner_id=$1 AND matter_id=$2 AND revision=$3',
+                [matter.owner_id, matter.id, matter.draft_revision],
+              ),
+            )
+          ).rows[0]?.content
+            .toString('utf8')
+            .slice(0, 5000) ?? null)
+        : null;
+    return { matter, previous: { title, summary, waitingFor, draft } };
+  });
+  return results.map((result) => {
+    if (result.status === 'rejected') throw result.reason;
+    return result.value;
+  });
 }
 
 async function assess(
   deps: WorkerDeps,
   settings: AssessmentClaim,
   progress: { stage: AssessmentStage },
+  materialConcurrency: number,
 ) {
   const { pool, office, auth } = deps;
   const owner = settings.owner_id;
@@ -373,6 +378,7 @@ async function assess(
     reply?.target.id,
     trigger.includes('changed'),
     guard,
+    materialConcurrency,
   );
   const sourcesChanged = trigger.includes('changed');
   const byId = new Map(materialRows.map((row) => [row.matter.id, row.previous]));
@@ -596,21 +602,27 @@ async function assess(
 }
 
 export async function runAssessmentTick(deps: WorkerDeps): Promise<void> {
+  const budget = resolveWorkerConcurrencyBudget(deps.pool.options.max);
+  const concurrency = Math.min(2, budget);
   const excluded = new Set<string>();
   const rows: AssessmentClaim[] = [];
-  while (rows.length < 2) {
+  while (rows.length < concurrency) {
     const row = await claimAssessment(deps.pool, excluded);
     if (!row) break;
     rows.push(row);
   }
-  await Promise.all(
-    rows.map(async (row) => {
-      const progress: { stage: AssessmentStage } = { stage: 'scope' };
-      try {
-        await assess(deps, row, progress);
-      } catch (error) {
-        await closeInterruptedAssessment(deps.pool, row, progress.stage, error);
-      }
-    }),
-  );
+  if (!rows.length) return;
+  // A single owner's material verification also fans out. Share the budget
+  // across the claimed owners rather than making each one consume it again.
+  const materialConcurrency = Math.min(4, Math.floor(budget / rows.length));
+  const results = await runBounded(rows, concurrency, async (row) => {
+    const progress: { stage: AssessmentStage } = { stage: 'scope' };
+    try {
+      await assess(deps, row, progress, materialConcurrency);
+    } catch (error) {
+      await closeInterruptedAssessment(deps.pool, row, progress.stage, error);
+    }
+  });
+  const failure = results.find((result) => result.status === 'rejected');
+  if (failure) throw failure.reason;
 }

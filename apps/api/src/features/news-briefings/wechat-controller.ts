@@ -30,7 +30,7 @@ export function createWechatController(pool: Pool | null, access: HttpAccess) {
     if (!actor.sessionId) throw forbidden('Signed session required');
     if (write) {
       if (request.headers.get('origin') !== origin) throw forbidden('Origin mismatch');
-      access.csrf(request, actor);
+      await access.csrf(request, actor);
     }
     if (!bindings) throw notReady();
     return { owner: actor.ownerId, bindings };

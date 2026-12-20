@@ -7,6 +7,12 @@ import type {
 } from '@along/contracts';
 import type { AuthorizeDispatch } from '../outbound/outbound.js';
 
+/** Keep provider HTTP status on in-process failed steps, never on native wire frames. */
+export const upstreamModelStatuses = new WeakMap<
+  Extract<HarnessModelStep, { type: 'failed' }>,
+  number
+>();
+
 export type ModelStepTransport = (
   request: HarnessModelInput & { type: 'model'; reasoning_effort?: 'none' },
   tools: readonly HarnessTool[],

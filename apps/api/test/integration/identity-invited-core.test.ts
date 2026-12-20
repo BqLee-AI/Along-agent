@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import type { Actor } from '../../src/features/identity/session/actor.js';
+import { listOwnerSecurityAuditEvents } from '../../src/platform/audit/security-audit.js';
 import { type AccountService } from '../../src/features/identity/public.js';
 import { createConfiguredAccountService } from '../../src/bootstrap/identity.js';
 import {
@@ -209,6 +210,63 @@ maybe('invited identity core actual PostgreSQL behavior', () => {
       (await accounts.signIn({ email: 'MEMBER@example.test', password: memberPassword }, ip))
         .cookies.length,
     ).toBeGreaterThan(0);
+    const memberId = (
+      await pool.query('SELECT accepted_user_id FROM identity_invitations WHERE id=$1', [
+        invitation.id,
+      ])
+    ).rows[0].accepted_user_id;
+    const adminEvents = (await listOwnerSecurityAuditEvents(pool, admin.ownerId)).items;
+    expect(adminEvents.filter((event) => event.event_type === 'auth.invitation')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ action: 'create', outcome: 'succeeded' }),
+        expect.objectContaining({ action: 'accept', outcome: 'succeeded' }),
+      ]),
+    );
+    expect(adminEvents.filter((event) => event.action === 'accept')).toHaveLength(1);
+
+    await expectApplicationRejection(
+      accounts.signIn({ login_name: 'member', password: 'incorrect password' }, ip),
+      { status: 401 },
+    );
+    const memberEvents = (await listOwnerSecurityAuditEvents(pool, memberId)).items;
+    expect(memberEvents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          event_type: 'auth.sign_up',
+          action: 'accept_invitation',
+          outcome: 'succeeded',
+        }),
+        expect.objectContaining({ event_type: 'auth.sign_in', outcome: 'succeeded' }),
+        expect.objectContaining({ event_type: 'auth.sign_in', outcome: 'failed' }),
+      ]),
+    );
+
+    const requestId = randomUUID();
+    await expectApplicationRejection(
+      accounts.signIn(
+        { login_name: 'unknown-account', password: 'incorrect password' },
+        ip,
+        requestId,
+      ),
+      { status: 401 },
+    );
+    // The CI PostgreSQL management role can inspect anonymous audit rows; no owner-facing
+    // projection may return them or persist the supplied username/password.
+    const anonymous = (
+      await pool.query(
+        'SELECT owner_id,actor_id,event_type,outcome,metadata FROM security_audit_events WHERE request_id=$1',
+        [requestId],
+      )
+    ).rows;
+    expect(anonymous).toEqual([
+      {
+        owner_id: null,
+        actor_id: null,
+        event_type: 'auth.sign_in',
+        outcome: 'failed',
+        metadata: {},
+      },
+    ]);
   });
   it('requires admission for original ordinary credentials and explicitly admits the same identity without rewriting its hash', async () => {
     const admitted = await member();
@@ -270,6 +328,10 @@ maybe('invited identity core actual PostgreSQL behavior', () => {
         )
       ).rows[0].n,
     ).toBe(1);
+    const events = (await listOwnerSecurityAuditEvents(pool, admin.ownerId)).items;
+    expect(events.filter((event) => event.event_type === 'auth.invitation')).toEqual([
+      expect.objectContaining({ action: 'create', outcome: 'succeeded' }),
+    ]);
   });
   it('revokes old generations on resend and closes accepted/revoked invitations without reopening', async () => {
     const invitation = await invite();
@@ -399,6 +461,10 @@ maybe('invited identity core actual PostgreSQL behavior', () => {
     expect(
       (await accounts.signIn({ login_name: 'member', password: replacement }, ip)).cookies.length,
     ).toBeGreaterThan(0);
+    const events = (await listOwnerSecurityAuditEvents(pool, actor.ownerId)).items;
+    expect(events.filter((event) => event.event_type === 'auth.password_reset')).toEqual([
+      expect.objectContaining({ outcome: 'succeeded' }),
+    ]);
   });
   for (const first of ['reset', 'login'] as const) {
     it(`serializes same-user ${first}-first password reset versus old-password login`, async () => {
@@ -504,6 +570,8 @@ maybe('invited identity core actual PostgreSQL behavior', () => {
       (await pool.query('SELECT revoked_at FROM sessions WHERE id=$1', [actor.sessionId])).rows[0]
         .revoked_at,
     ).toBeNull();
+    const events = (await listOwnerSecurityAuditEvents(pool, actor.ownerId)).items;
+    expect(events.filter((event) => event.event_type === 'auth.password_reset')).toEqual([]);
   });
   it('protects sole administrator and atomically disables an ordinary account with all session/challenge revocation', async () => {
     const { actor } = await member();
@@ -573,6 +641,10 @@ maybe('invited identity core actual PostgreSQL behavior', () => {
       accounts.signIn({ email: 'member@example.test', password: memberPassword }, ip),
       { status: 401 },
     );
+    const events = (await listOwnerSecurityAuditEvents(pool, actor.ownerId)).items;
+    expect(events.filter((event) => event.event_type === 'account.status_change')).toEqual([
+      expect.objectContaining({ action: 'disable', outcome: 'succeeded' }),
+    ]);
   });
   it('binds signed list cursors to actor and collection and never exposes credential material', async () => {
     const { actor } = await member();
@@ -678,6 +750,14 @@ maybe('invited identity core actual PostgreSQL behavior', () => {
     );
     expect(result.signed_out).toBe(true);
     expect(result.cookies.some((cookie) => cookie.includes('Max-Age=0'))).toBe(true);
+    const events = (await listOwnerSecurityAuditEvents(pool, actor.ownerId)).items;
+    expect(events.filter((event) => event.event_type === 'auth.session_revoke')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ action: 'revoke_one', outcome: 'succeeded' }),
+        expect.objectContaining({ action: 'revoke_other', outcome: 'succeeded' }),
+        expect.objectContaining({ action: 'revoke_all', outcome: 'succeeded' }),
+      ]),
+    );
   });
   it('changes password and requests ordinary deletion without deleting identity or granting automatic login', async () => {
     const { actor, headers } = await member();
@@ -721,6 +801,17 @@ maybe('invited identity core actual PostgreSQL behavior', () => {
     await expectApplicationRejection(
       accounts.signIn({ login_name: 'member', password: replacement }, ip),
       { status: 401 },
+    );
+    const events = (await listOwnerSecurityAuditEvents(pool, actor.ownerId)).items;
+    expect(events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ event_type: 'auth.password_change', outcome: 'succeeded' }),
+        expect.objectContaining({
+          event_type: 'account.status_change',
+          outcome: 'succeeded',
+          action: 'request_deletion',
+        }),
+      ]),
     );
   });
   it('rejects expired tokens but permits explicit expired-invitation resend with a fresh generation', async () => {

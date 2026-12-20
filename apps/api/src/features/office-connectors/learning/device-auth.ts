@@ -5,6 +5,7 @@ import { withOwnerTransaction } from '../../../db/transaction.js';
 import { forbidden } from '../../../platform/errors.js';
 import { lockViewerAccess } from '../../identity/public.js';
 import { decryptCredential, encryptCredential } from '../../model-providers/public.js';
+import { deviceCredentialPurpose } from '../credential-bindings.js';
 import {
   FeishuError,
   type FeishuClient,
@@ -13,7 +14,6 @@ import {
   type TokenGrant,
 } from './feishu.js';
 import {
-  grantKey,
   LocalAccessChanged,
   lockIdentity,
   readGrant,
@@ -40,8 +40,6 @@ type DeviceAttempt = {
   ttl: number;
   wait: number;
 };
-const deviceKey = (app: FeishuConfig, purpose: Purpose, attemptId: string) =>
-  grantKey(app, purpose, `device/${attemptId}`);
 // Exchange, identity and calendar HTTP each have a 10s timeout.
 const pollLeaseSeconds = 35;
 const maxBackoffSeconds = 60;
@@ -136,7 +134,7 @@ export function deviceAuth(
       const ciphertext = encryptCredential(
         config.key,
         viewer.ownerId,
-        deviceKey(config, purpose, attemptId),
+        deviceCredentialPurpose(config.appId, purpose, attemptId),
         deviceCode,
       );
       return withOwnerTransaction(pool, viewer.ownerId, async (client) => {
@@ -203,7 +201,7 @@ export function deviceAuth(
         const code = decryptCredential(
           config.key,
           viewer.ownerId,
-          deviceKey(config, purpose, attemptId),
+          deviceCredentialPurpose(config.appId, purpose, attemptId),
           attempt.device_ciphertext,
         );
         const result = await feishu.pollDevice(purpose, code);

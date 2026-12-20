@@ -275,6 +275,7 @@ describe('explicit invited-account action controller states', () => {
       '/invite#token=secret',
       '/reset-password',
       '/verify-contact',
+      '/sign-up/verify#token=secret',
       '/forgot-password',
     ])
       expect(safeReturnTo(target)).toBe('/');

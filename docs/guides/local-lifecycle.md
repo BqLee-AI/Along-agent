@@ -257,6 +257,14 @@ launcher 退出不代表 PG 中的语句或事务已经结束。若仍提示部�
 
 模型配置写入在本机安装中经过仅监听回环地址的 Web 和 API。Web 使用安装专属的服务端凭证与容器内 API 认证本机代理；浏览器不能提供该凭证，普通转发头也不能代替它。该例外不授权将本机 HTTP 服务公开到网络；远程访问应使用受支持的安全传输部署。
 
+### 直接部署 API 与 worker 时轮换密钥
+
+以下变量通过受保护的进程环境传入，不是本机安装自动透传的设置。先备份数据库及原密钥，应用数据库迁移，并确保所有读写进程都能识别新格式。
+
+- 凭据：`APP_CREDENTIAL_KEYRING_FILE` 指向私有 JSON 文件（POSIX 权限必须是 `0600`），优先于 `APP_CREDENTIAL_KEYRING_JSON`。格式为 `{version: 1, active: "K2", keys: {K1: …, K2: …}}`，最多 8 个不同的标准 base64 编码的 32 字节密钥。密钥 ID 由 1–64 个英文字母、数字、下划线或连字符组成，不用同一个 ID 替换密钥。未配置时沿用单密钥写入；配置错误不会自动降级。
+- 首次启用保留原 `MODEL_PROVIDER_ENCRYPTION_KEY`、飞书密钥和回执配置；轮换时先让所有读者同时持有新旧密钥，再切换 `active`。命令优先使用 `WORKER_DATABASE_URL`，未配置时使用 `DATABASE_URL`；必须能跨账户读取，不使用受 RLS 限制的 `along_app`。在相同密钥环境下执行 `bun --no-env-file apps/api/src/bin/rotate-credentials.ts --dry-run --batch-size 100`，确认后换为 `--apply`。暂停旧写者，完成后再预检；中断可重跑。该命令覆盖连接凭据和学习授权，不改历史回执、运行快照或备份。仍需读取这些数据时保留相应旧密钥。
+- 会话：首次更换 `BETTER_AUTH_SECRET` **之前**，将 `AUTH_EMAIL_LOOKUP_SECRET` 固定为生成现有登录标识的原密钥。未独立配置时它默认使用 `BETTER_AUTH_SECRET`。仅在旧会话过渡期通过 `BETTER_AUTH_PREVIOUS_SECRETS` 传入逗号分隔的旧密钥，供签名、会话查找和 CSRF 验证；过渡结束移除，不更换登录查找密钥。联系地址的独立密钥配置见下节。
+
 ### 受邀账户密钥与邮件的显式配置
 
 原私有JSON允许可选 `identityKeyringFile`（checkout外私有JSON的绝对路径）及 `identityMail: { provider: "resend", from: string, apiKey: string }`。不配置时保持缺依赖503，不从环境、原BETTER_AUTH_SECRET或数据库密码派生新密钥，也不自动生成生产keyfile。配置的keyfile启动写者前必须私有可读且通过严格keyring解析，只读单文件挂载到 `/run/along-identity-keyring-source.json`，不挂载整个私有目录；容器用私有权限复制为 `/run/along-identity-keyring.json`（0600）后启动 API。这样兼容 Windows ACL 私有文件的 Linux bind 权限呈现，不放宽 loader 校验；每次容器启动重新复制，轮换后须正式 reload。

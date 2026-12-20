@@ -102,6 +102,28 @@ maybe('R1 account application service and public HTTP', () => {
     return [rows[0].users, rows[0].accounts, rows[0].sessions, rows[0].admins];
   }
 
+  it('keeps existing username login after the session signing key retires', async () => {
+    const previous = process.env.AUTH_EMAIL_LOOKUP_SECRET;
+    try {
+      delete process.env.AUTH_EMAIL_LOOKUP_SECRET;
+      await service.initialize(fields);
+      process.env.AUTH_EMAIL_LOOKUP_SECRET = secret!;
+      const rotated = createConfiguredAccountService(pool, {
+        secret: randomUUID(),
+        origin,
+        workspaceStatus: unconfigured,
+      });
+      const result = await rotated.signIn({
+        login_name: fields.login_name,
+        password: fields.password,
+      });
+      expect(result.cookies.length).toBeGreaterThan(0);
+      expect(await counts()).toEqual([1, 1, 2, 1]);
+    } finally {
+      if (previous === undefined) delete process.env.AUTH_EMAIL_LOOKUP_SECRET;
+      else process.env.AUTH_EMAIL_LOOKUP_SECRET = previous;
+    }
+  });
   it('confirms empty state, commits one account and library Cookie; /me keeps fixed lifetime and leaks no secrets', async () => {
     await listen();
     expect(await service.status()).toEqual({ state: 'setup_required' });

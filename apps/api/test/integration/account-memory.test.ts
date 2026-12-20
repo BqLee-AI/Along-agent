@@ -34,6 +34,7 @@ import {
   updateProvider,
   type ModelTransportFactory,
 } from '../../src/features/model-providers/public.js';
+import { createConfiguredSdkStep } from '../../src/features/model-providers/inference/sdk-step.js';
 import {
   createOfficeLearning,
   type OfficeEvidence,
@@ -173,8 +174,58 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
     await runAccountMemoryLearning(db.pool, { factory });
     expect(dispatches).toBe(0);
     const messageId = await accept();
+    let rejected = 0;
+    let upstreamStatus = 429;
+    const limited: ModelTransportFactory = async (config) => ({
+      measure: measureSdkContext,
+      model: createConfiguredSdkStep(
+        { baseUrl: config.base_url, model: config.model_id },
+        async (_url, _init, authorizeDispatch) => {
+          await authorizeDispatch!(() => {
+            rejected++;
+          });
+          return new Response(null, { status: upstreamStatus });
+        },
+      ),
+    });
+    await runAccountMemoryLearning(db.pool, { factory: limited });
+    expect(rejected).toBe(1);
+    const backoffs = () =>
+      db.pool.query(
+        `SELECT consecutive_failures,last_error_code
+       FROM worker_owner_backoffs WHERE owner_id=$1 AND worker_kind='memory-learning'`,
+        [ownerId],
+      );
+    expect((await backoffs()).rows).toEqual([
+      { consecutive_failures: 1, last_error_code: 'HTTP_429' },
+    ]);
+    await db.pool.query(
+      'UPDATE account_memory_learning_jobs SET available_at=now() WHERE owner_id=$1',
+      [ownerId],
+    );
+    await runAccountMemoryLearning(db.pool, { factory });
+    expect(dispatches).toBe(0);
+    const expire = () =>
+      db.pool.query(
+        `UPDATE worker_owner_backoffs SET backoff_until=clock_timestamp()
+       WHERE owner_id=$1 AND worker_kind='memory-learning'`,
+        [ownerId],
+      );
+    await expire();
+    upstreamStatus = 503;
+    await runAccountMemoryLearning(db.pool, { factory: limited });
+    expect(rejected).toBe(2);
+    expect((await backoffs()).rows).toEqual([
+      { consecutive_failures: 2, last_error_code: 'HTTP_503' },
+    ]);
+    await db.pool.query(
+      'UPDATE account_memory_learning_jobs SET available_at=now() WHERE owner_id=$1',
+      [ownerId],
+    );
+    await expire();
     await runAccountMemoryLearning(db.pool, { factory });
     expect(dispatches).toBe(1);
+    expect((await backoffs()).rows).toEqual([]);
     const query = { ownerId, botId, binding: enabled.binding, query: '客户演示' };
     const learned = (await readSharedMemory(db.pool, query)).entries[0]!;
     expect(learned).toMatchObject(preference);
@@ -489,7 +540,9 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
       'UPDATE account_memory_settings SET office_due_at=now() WHERE owner_id=$1',
       [ownerId],
     );
-    await runAccountMemoryLearning(db.pool, { office, factory });
+    for (let i = 0; i < 4; i++) {
+      expect(await runAccountMemoryLearning(db.pool, { office, factory })).toBeLessThanOrEqual(1);
+    }
     expect(serialized.length).toBeGreaterThan(1);
     expect(serialized.every((material) => Buffer.byteLength(material) <= 8_000)).toBe(true);
     expect(serialized.map((material) => JSON.parse(material).paragraphs.intro ?? '').join('')).toBe(

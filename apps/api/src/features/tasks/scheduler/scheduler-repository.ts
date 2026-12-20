@@ -1,6 +1,7 @@
 // Scheduler repository: raw SQL for the worker role. All phase entry points
 // run inside caller-owned transactions; this module owns no BEGIN/COMMIT.
 import type { PoolClient } from 'pg';
+import { ownerRankSql } from '../../../platform/scheduling/fairness.js';
 import { appendTaskEvent } from '../task-event-ledger.js';
 
 export interface SchedulerTaskRow {
@@ -71,7 +72,27 @@ export async function lockPendingTaskCommand(
 
 /** Due schedule rows: pending, and either never attempted or backoff elapsed. */
 export async function listDueScheduleRows(client: PoolClient, limit: number): Promise<OutboxRow[]> {
-  return listDueOutboxRows(client, limit, 'schedule');
+  const due = `o.status = 'pending' AND o.command->>'kind' = 'schedule'
+       AND (o.last_attempt_at IS NULL OR o.last_attempt_at <= now())`;
+  // Rank eligible rows before limiting; lock the base rows, not the window query.
+  const { rows } = await client.query<OutboxRow>(
+    `WITH ranked AS (
+       SELECT o.id, ${ownerRankSql('o.owner_id', 'o.created_at ASC, o.id ASC')} AS owner_rank
+       FROM outbox o
+       WHERE ${due}
+     )
+     SELECT o.id, o.owner_id, o.task_id, o.expected_state_version, o.command,
+       o.idempotency_key, o.attempt_no, o.status, o.created_at, o.updated_at,
+       o.last_attempt_at, o.ack_check_no, o.provider_receipt_id, o.last_error
+     FROM ranked r
+     JOIN outbox o ON o.id = r.id
+     WHERE ${due}
+     ORDER BY r.owner_rank ASC, o.created_at ASC, o.id ASC
+     LIMIT $1
+     FOR UPDATE OF o SKIP LOCKED`,
+    [limit],
+  );
+  return rows;
 }
 
 /** Send must not block the independent receiver's task-FK KEY SHARE check. */
@@ -99,18 +120,26 @@ export async function listClaimCandidates(
   workerId: string,
   limit: number,
 ): Promise<SchedulerTaskRow[]> {
-  const { rows } = await client.query<SchedulerTaskRow>(
-    `SELECT t.id, t.owner_id, t.state, t.state_version, t.fire_at_utc,
-       t.wall_time, t.timezone_id, t.schedule_receipt, t.original_note
-     FROM tasks t
-     LEFT JOIN task_leases l ON l.task_id = t.id
-     WHERE t.state = 'scheduled'
+  const due = `t.state = 'scheduled'
        AND t.fire_at_utc <= now()
        AND t.fire_at_utc > now() - interval '15 minutes'
        AND (l.task_id IS NULL
          OR l.lease_expires_at <= now()
-         OR l.lease_owner = $1)
-     ORDER BY t.fire_at_utc ASC
+         OR l.lease_owner = $1)`;
+  const { rows } = await client.query<SchedulerTaskRow>(
+    `WITH ranked AS (
+       SELECT t.id, ${ownerRankSql('t.owner_id', 't.fire_at_utc ASC, t.id ASC')} AS owner_rank
+       FROM tasks t
+       LEFT JOIN task_leases l ON l.task_id = t.id
+       WHERE ${due}
+     )
+     SELECT t.id, t.owner_id, t.state, t.state_version, t.fire_at_utc,
+       t.wall_time, t.timezone_id, t.schedule_receipt, t.original_note
+     FROM ranked r
+     JOIN tasks t ON t.id = r.id
+     LEFT JOIN task_leases l ON l.task_id = t.id
+     WHERE ${due}
+     ORDER BY r.owner_rank ASC, t.fire_at_utc ASC, t.id ASC
      LIMIT $2
      FOR UPDATE OF t SKIP LOCKED`,
     [workerId, limit],
@@ -169,18 +198,26 @@ export async function listMissedCandidates(
 
 /** Due unpermitted send candidates; completed receipt-bearing rows stay inert. */
 export async function listDueSendRows(client: PoolClient, limit: number): Promise<OutboxRow[]> {
-  const { rows } = await client.query<OutboxRow>(
-    `SELECT o.id, o.owner_id, o.task_id, o.expected_state_version, o.command,
-       o.idempotency_key, o.attempt_no, o.status, o.created_at, o.updated_at,
-       o.last_attempt_at, o.ack_check_no, o.provider_receipt_id, o.last_error
-     FROM outbox o
-     JOIN tasks t ON t.id = o.task_id
-     WHERE o.status = 'dispatched'
+  const due = `o.status = 'dispatched'
        AND o.command->>'kind' = 'send'
        AND o.provider_receipt_id IS NULL
        AND (o.last_attempt_at IS NULL OR o.last_attempt_at <= now())
-       AND t.fire_at_utc >= now() - interval '15 minutes'
-     ORDER BY o.created_at ASC
+       AND t.fire_at_utc >= now() - interval '15 minutes'`;
+  const { rows } = await client.query<OutboxRow>(
+    `WITH ranked AS (
+       SELECT o.id, ${ownerRankSql('o.owner_id', 'o.created_at ASC, o.id ASC')} AS owner_rank
+       FROM outbox o
+       JOIN tasks t ON t.id = o.task_id
+       WHERE ${due}
+     )
+     SELECT o.id, o.owner_id, o.task_id, o.expected_state_version, o.command,
+       o.idempotency_key, o.attempt_no, o.status, o.created_at, o.updated_at,
+       o.last_attempt_at, o.ack_check_no, o.provider_receipt_id, o.last_error
+     FROM ranked r
+     JOIN outbox o ON o.id = r.id
+     JOIN tasks t ON t.id = o.task_id
+     WHERE ${due}
+     ORDER BY r.owner_rank ASC, o.created_at ASC, o.id ASC
      LIMIT $1
      FOR UPDATE OF o SKIP LOCKED`,
     [limit],
@@ -199,7 +236,6 @@ export async function listDueCancelRows(client: PoolClient, limit: number): Prom
 }
 
 const dueOutboxPredicate = {
-  schedule: "status = 'pending' AND command->>'kind' = 'schedule'",
   cancel: "status = 'pending' AND command->>'kind' = 'cancel'",
   ack: "status = 'acked_unknown' AND ack_check_no <= 3",
 } as const;

@@ -2,7 +2,7 @@ import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { withOwnerRead, withOwnerTransaction } from '../../../db/transaction.js';
 import { activeOwnerIds, lockViewerAccess, readViewerAccess } from '../../identity/public.js';
-import { ApplicationError } from '../../../platform/errors.js';
+import { ApplicationError, upstreamBackoffCode } from '../../../platform/errors.js';
 import { BackgroundPausedError } from '../../oversight/public.js';
 import { documentAtPath } from './document-path.js';
 import { readOwnerFeishuAppId } from '../feishu/connections/bot.js';
@@ -45,7 +45,7 @@ export interface LearningEvidenceAccess {
     ref: EvidenceRef,
     signal?: AbortSignal,
     beforeRequest?: () => Promise<void>,
-    purpose?: 'standing',
+    purpose?: 'standing' | 'memory',
   ): Promise<EvidenceEligibility>;
   /** Create an operation-scoped verifier that coalesces duplicate directory listings within one read. */
   createVerificationSession?(options?: {
@@ -250,7 +250,7 @@ export function evidence(
       signal?: AbortSignal;
       beforeRequest?: () => Promise<void>;
       readOnly?: boolean;
-      purpose?: 'standing';
+      purpose?: 'standing' | 'memory';
       sourceOverride?: LearningSources;
     } = {},
   ): Promise<EvidenceEligibility> {
@@ -363,6 +363,7 @@ export function evidence(
       )
         throw error;
       if (authorizationFailed) return 'unavailable';
+      if (purpose === 'memory' && upstreamBackoffCode(error)) throw error;
       if (readOnly && error instanceof FeishuError && error.reason === 'reconnect')
         return 'unavailable';
       if (
@@ -415,7 +416,7 @@ export function evidence(
     async readEvidence(ownerId, ref, beforeRequest) {
       const row = await findEvidence(ownerId, ref);
       if (!row) return null;
-      const result = await verify(ownerId, row, { beforeRequest });
+      const result = await verify(ownerId, row, { beforeRequest, purpose: 'memory' });
       if (result === 'unavailable') throw new FeishuError('temporary_failure');
       return result === 'eligible' ? toEvidence(row) : null;
     },
@@ -479,7 +480,11 @@ export function evidence(
       const results = new Map<string, OfficeEvidence>();
       for (const row of rows) {
         if (results.has(row.source_id)) continue;
-        const eligibility = await verify(ownerId, row, { beforeRequest, sourceOverride });
+        const eligibility = await verify(ownerId, row, {
+          beforeRequest,
+          sourceOverride,
+          purpose: 'memory',
+        });
         if (eligibility === 'unavailable') throw new FeishuError('temporary_failure');
         if (eligibility !== 'eligible') continue;
         results.set(row.source_id, toEvidence(row));

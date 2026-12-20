@@ -7,9 +7,14 @@ import {
   isBackgroundOpportunitySkipped,
   requireBackgroundRunning,
 } from '../oversight/public.js';
-import { forbidden, stateConflict, validationError } from '../../platform/errors.js';
+import {
+  forbidden,
+  stateConflict,
+  UpstreamHttpError,
+  validationError,
+} from '../../platform/errors.js';
 import { credentialKey, decryptCredential } from './configuration/crypto.js';
-import type { ModelTransportFactory } from './inference/model-contract.js';
+import { upstreamModelStatuses, type ModelTransportFactory } from './inference/model-contract.js';
 import { createUserModelTransport } from './inference/model-transport.js';
 import { lockOwner, resolveSelection, type ResolvedSelection } from './run-binding.js';
 import { dispatchAccountModel } from './account-dispatch.js';
@@ -233,7 +238,11 @@ async function runAccountInference(
       if (step.type === 'failed') {
         actual = step.usage?.total_tokens ?? null;
         if (admissionDenied) throw admissionDenied.error;
-        throw stateConflict('background model request failed');
+        const error = stateConflict('background model request failed');
+        const status = upstreamModelStatuses.get(step);
+        if (status !== undefined)
+          Object.defineProperty(error, 'cause', { value: new UpstreamHttpError(status) });
+        throw error;
       }
       if (step.type !== 'complete') continue;
       actual = step.reply.usage?.total_tokens ?? null;

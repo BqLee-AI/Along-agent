@@ -9,7 +9,12 @@ import type { EmailConnectorService } from '../features/email-connectors/public.
 import type { ProactiveService } from '../features/proactive-service/public.js';
 import type { StandingTasksService } from '../features/standing-tasks/public.js';
 import type { ActivityProjection } from '../features/oversight/public.js';
-import type { AccountService, InvitedAccountService } from '../features/identity/public.js';
+import type {
+  AccountService,
+  InvitedAccountService,
+  SignupService,
+  CaptchaVerifier,
+} from '../features/identity/public.js';
 
 export interface AppDeps {
   pool: Pool | null;
@@ -22,6 +27,11 @@ export interface AppDeps {
   modelTransport?: ConversationDeps['modelTransport'];
   accountService?: AccountService;
   invitedAccountService?: InvitedAccountService;
+  signupService?: SignupService;
+  registrationMode?: 'invite_only' | 'open';
+  captchaVerifier?: CaptchaVerifier;
+  apiRateLimitEnabled?: boolean;
+  apiRateLimitKey?: Buffer;
   memoryService?: MemoryService;
   officeLearning?: OfficeLearning | undefined;
   emailConnector?: EmailConnectorService | undefined;

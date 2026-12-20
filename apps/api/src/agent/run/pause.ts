@@ -12,6 +12,7 @@ import {
   insertPauseSuccessor,
   activatePauseSuccessor,
   readRunEventCursor,
+  requireOwnerRunCapacity,
 } from '../../features/conversations/public.js';
 import {
   buildHarnessStart,
@@ -156,6 +157,8 @@ export async function continueConversationPause(
       const observations = await readSnapshotObservations(client, context, snapshot);
       buildHarnessStart(context, snapshot, observations, null);
       const afterSeq = ownership ? await readRunEventCursor(client, runId) : null;
+      // The paused Run does not occupy a slot until this successor commits.
+      await requireOwnerRunCapacity(client, ownerId);
       await insertPauseSuccessor(client, {
         attemptId,
         ownerId,

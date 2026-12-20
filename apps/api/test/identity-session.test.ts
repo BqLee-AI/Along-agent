@@ -63,20 +63,18 @@ describe('pg-adapter where translation', () => {
   });
 
   it('hashes session token lookups to token_hash', () => {
-    process.env.BETTER_AUTH_SECRET = SECRET;
-    try {
-      const { sql, params } = translateWhere('sessions', [
-        { field: 'token_hash', value: 'raw-token' },
-      ]);
-      expect(sql).toBe('"token_hash" = $1');
-      expect(params).toHaveLength(1);
-      expect(params[0]).not.toBe('raw-token');
-      expect(mapValue('sessions', 'token', 'raw-token')).toEqual(
-        mapValue('sessions', 'token_hash', 'raw-token'),
-      );
-    } finally {
-      delete process.env.BETTER_AUTH_SECRET;
-    }
+    const { sql, params } = translateWhere(
+      'sessions',
+      [{ field: 'token_hash', value: 'raw-token' }],
+      1,
+      SECRET,
+    );
+    expect(sql).toBe('"token_hash" = $1');
+    expect(params).toHaveLength(1);
+    expect(params[0]).not.toBe('raw-token');
+    expect(mapValue('sessions', 'token', 'raw-token', SECRET)).toEqual(
+      mapValue('sessions', 'token_hash', 'raw-token', SECRET),
+    );
   });
 
   it('supports null, in, and range operators with connectors', () => {

@@ -147,7 +147,12 @@ run(
       expect(await office.finish(viewer, calendarStateId, 'fixture-calendar', false)).toBe(
         'connected',
       );
-      await office.runDue(4);
+      const scan = async () => {
+        for (let i = 0; i < 4; i++) {
+          expect(await office.runDue(4)).toBeLessThanOrEqual(1);
+        }
+      };
+      await scan();
 
       const authority = createStandingAuthority(pool, office);
       const options = () => withTransaction(pool, (client) => authority.options(client, owner));
@@ -230,7 +235,7 @@ run(
         `UPDATE office_learning_roots SET due_at=clock_timestamp() WHERE owner_id=$1`,
         [owner],
       );
-      await office.runDue(4);
+      await scan();
       const restored = await freeze();
       expect(restored.source.id).not.toBe(source.id);
       await verifyLocal(restored.snapshot);

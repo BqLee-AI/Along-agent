@@ -22,7 +22,7 @@ export function createFeishuController(pool: Pool | null, access: HttpAccess) {
     if (write) {
       if (request.headers.get('origin') !== origin)
         throw new ApplicationError(403, 'FORBIDDEN', 'Origin mismatch');
-      access.csrf(request, actor);
+      await access.csrf(request, actor);
     }
     return { ownerId: actor.ownerId, sessionId: actor.sessionId };
   }

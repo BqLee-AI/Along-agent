@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { listOwnerSecurityAuditEvents } from '../../src/platform/audit/security-audit.js';
 import { createFeishuBotConnections } from '../../src/features/office-connectors/feishu/connections/bot.js';
 import {
   createOfficeLearning,
@@ -107,6 +108,13 @@ integrationTest(
         name: 'Test Robot',
       });
       expect(await bots.remove(viewer, 'connected')).toEqual({ state: 'idle' });
+      const { items: audit } = await listOwnerSecurityAuditEvents(pool, viewer.ownerId);
+      expect(
+        audit
+          .filter((item) => item.event_type === 'credential.feishu')
+          .map((item) => item.action)
+          .sort(),
+      ).toEqual(['connect', 'disconnect']);
       const { rows: after } = await pool.query(
         'SELECT * FROM feishu_docx_connections WHERE owner_id=$1',
         [viewer.ownerId],

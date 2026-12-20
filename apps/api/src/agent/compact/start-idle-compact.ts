@@ -12,6 +12,7 @@ import {
   insertCompactPause,
   lockRun,
   requirePool,
+  requireOwnerRunCapacity,
 } from '../../features/conversations/public.js';
 import { commitTerminal } from '../execution/result/commit.js';
 import { executeRuntimeCompact } from './runtime-compact.js';
@@ -83,6 +84,9 @@ export async function startIdleCompact(
     const view = await readCompactView(client, ownerId, conversationId);
     if (!view.uncoveredIds.length)
       return saveIdleCompactRequest(client, ownerId, conversationId, key, null);
+    // No-content and replay receipts do not start execution. Recheck capacity
+    // under the owner lock in the admission transaction after driver acquisition.
+    await requireOwnerRunCapacity(client, ownerId);
     return null;
   };
 

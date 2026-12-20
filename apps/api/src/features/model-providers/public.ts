@@ -34,6 +34,10 @@ export { testProviderConnection, testProvider } from './outbound/probe.js';
 export { OutboundError } from './outbound/outbound.js';
 export { credentialKey, decryptCredential, encryptCredential } from './configuration/crypto.js';
 export {
+  credentialRotationCodec,
+  rotateModelProviderCredentials,
+} from './configuration/rotation.js';
+export {
   requestAccountInference,
   requestDeferredAccountInference,
   type AccountInferenceBinding,

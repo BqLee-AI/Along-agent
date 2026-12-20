@@ -41,13 +41,11 @@ export interface Application {
 export async function startApplication(): Promise<Application> {
   const role = parseRole(process.env.ROLE);
   const appPool = role === 'worker' ? null : createAppPool();
-  // Self-hosted single-DSN installations retain one connection/driver budget.
-  // A split deployment must never share the worker's BYPASSRLS driver with HTTP.
-  const shared =
-    role === 'all' &&
-    process.env.APP_DATABASE_URL === undefined &&
-    process.env.WORKER_DATABASE_URL === undefined;
-  const workerPool = role === 'api' ? null : shared ? appPool : createWorkerPool();
+  // Separate budgets even with one DSN: background saturation must not block HTTP.
+  // An explicitly opted-in API process may recover orphans, but only with the
+  // worker connection settings; the owner-scoped HTTP pool cannot enumerate them.
+  const workerPool =
+    role !== 'api' || process.env.RUN_DRIVER_ORPHAN_SCAN === 'true' ? createWorkerPool() : null;
   const drivers: RunDriver[] = [];
   let server: Server | undefined;
   let worker: WorkerLoopHandle | undefined;
@@ -70,7 +68,7 @@ export async function startApplication(): Promise<Application> {
             ...drivers.map((driver) => driver.shutdown().catch(() => undefined)),
           ]);
         } finally {
-          for (const pool of new Set([appPool, workerPool])) {
+          for (const pool of [appPool, workerPool]) {
             if (!pool) continue;
             await closeSignalHub(pool).catch(() => undefined);
             await pool.end().catch(() => undefined);
@@ -121,7 +119,10 @@ export async function startApplication(): Promise<Application> {
               email: emailConnector?.standing,
             })
           : undefined;
-      const runDriver = pool ? createRunDriver(pool) : undefined;
+      // Cross-owner recovery belongs to the worker; never lend its driver to HTTP.
+      const runDriver = pool
+        ? createRunDriver(pool, { orphanScan: pool === workerPool })
+        : undefined;
       if (runDriver) drivers.push(runDriver);
       return {
         pool,
@@ -137,6 +138,15 @@ export async function startApplication(): Promise<Application> {
     }
     // Compose each service graph with its own pool, including nested dependencies.
     const background = role === 'api' ? undefined : services(workerPool);
+    // API-only opt-in starts just the recovery driver, not the other worker jobs.
+    if (role === 'api' && workerPool) {
+      // A shared DATABASE_URL can resolve to along_app even for the worker
+      // pool. Do not start a scanner that silently sees an empty RLS scope.
+      const { rows } = await workerPool.query<{ capable: boolean }>(
+        'SELECT rolbypassrls OR rolsuper AS capable FROM pg_roles WHERE rolname=current_user',
+      );
+      if (rows[0]?.capable) drivers.push(createRunDriver(workerPool, { orphanScan: true }));
+    }
     if (role === 'api' || role === 'all') {
       console.info(
         'Workspace registry:',
@@ -148,7 +158,7 @@ export async function startApplication(): Promise<Application> {
       );
       const pool = appPool;
       const deps: AppDeps = {
-        ...(shared && background ? background : services(pool)),
+        ...services(pool),
         ...(pool
           ? {
               accountService: createConfiguredAccountService(pool),

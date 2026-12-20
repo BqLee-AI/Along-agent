@@ -2,6 +2,7 @@ import { normalize } from '@along/time-core';
 import type { Pool, PoolClient } from 'pg';
 import { withOwnerTransaction, withSystemClient } from '../../db/transaction.js';
 import { ApplicationError } from '../../platform/errors.js';
+import { resolveWorkerConcurrencyBudget, runBounded } from '../../platform/scheduling/fairness.js';
 import {
   requestDeferredAccountInference,
   type ModelTransportFactory,
@@ -325,23 +326,22 @@ export async function runStandingTasksTick(deps: WorkerDeps) {
     if (queue) queue.push(run);
     else byOwner.set(run.owner_id, [run]);
   }
-  const queues = byOwner.values();
   const failures: unknown[] = [];
   // Each worker takes another owner as soon as it finishes its own queue.
   // Await them all so shutdown accounts for every durable handoff.
-  await Promise.all(
-    Array.from({ length: Math.min(4, byOwner.size) }, async () => {
-      for (const queue of queues) {
-        for (const run of queue) {
-          try {
-            const work = await handoff(deps, run);
-            if (work) await execute(deps, work);
-          } catch (error) {
-            failures.push(error);
-          }
+  await runBounded(
+    [...byOwner.values()],
+    Math.min(4, resolveWorkerConcurrencyBudget(pool.options.max)),
+    async (queue) => {
+      for (const run of queue) {
+        try {
+          const work = await handoff(deps, run);
+          if (work) await execute(deps, work);
+        } catch (error) {
+          failures.push(error);
         }
       }
-    }),
+    },
   );
   if (failures.length) throw new AggregateError(failures, 'standing task processing failed');
 }

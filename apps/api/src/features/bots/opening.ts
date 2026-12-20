@@ -10,6 +10,7 @@ import {
   notReady,
   stateConflict,
 } from '../../platform/errors.js';
+import { resolveWorkerConcurrencyBudget, runBounded } from '../../platform/scheduling/fairness.js';
 import {
   claimBotOpenings,
   publishBotOpening,
@@ -303,13 +304,14 @@ export async function processBotOpenings(
   office = createOfficeLearning(pool),
   factory?: ModelTransportFactory,
 ): Promise<{ hasMore: boolean; nextDelayMs: number | null }> {
-  const jobs = await claimBotOpenings(pool, randomUUID(), 4);
-  const results = await Promise.allSettled(
-    jobs.map((job) => runWithDbOwner(job.ownerId, () => deliver(pool, job, office, factory))),
+  const concurrency = Math.min(4, resolveWorkerConcurrencyBudget(pool.options.max));
+  const jobs = await claimBotOpenings(pool, randomUUID(), concurrency);
+  const results = await runBounded(jobs, concurrency, (job) =>
+    runWithDbOwner(job.ownerId, () => deliver(pool, job, office, factory)),
   );
   const failure = results.find((result) => result.status === 'rejected');
   if (failure) throw failure.reason;
-  const hasMore = jobs.length >= 4;
+  const hasMore = jobs.length >= concurrency;
   return {
     hasMore,
     nextDelayMs: hasMore ? 0 : await readNextBotOpeningDelayMs(pool),

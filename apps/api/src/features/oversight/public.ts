@@ -1,5 +1,6 @@
 export {
   backgroundPauseGate,
+  backgroundRunningSql,
   BackgroundPausedError,
   isBackgroundOpportunitySkipped,
   requireBackgroundRunning,

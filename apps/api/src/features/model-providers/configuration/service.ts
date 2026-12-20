@@ -5,6 +5,7 @@ import { decryptCredential, encryptCredential, credentialKey } from './crypto.js
 import { outboundJson } from '../outbound/outbound.js';
 import { externalFailure } from '../outbound/errors.js';
 import { withOwnerRead, withOwnerTransaction } from '../../../db/transaction.js';
+import { recordSecurityAuditEvent } from '../../../platform/audit/security-audit.js';
 import { isActiveOwner } from '../../identity/public.js';
 import {
   ApplicationError,
@@ -137,6 +138,15 @@ export async function createProvider(
       'INSERT INTO model_provider_versions (id,owner_id,provider_id) VALUES ($1,$2,$3)',
       [version, ownerId, id],
     );
+    await recordSecurityAuditEvent(client, {
+      eventType: 'credential.model_provider',
+      outcome: 'succeeded',
+      ownerId,
+      actorId: ownerId,
+      resourceType: 'model_provider',
+      resourceId: id,
+      metadata: { action: 'create' },
+    });
     return providerView(client, await ownedProvider(client, ownerId, id));
   });
 }
@@ -188,6 +198,17 @@ export async function updateProvider(
         [ownerId, id],
       );
     await onDefaultModelChanged?.(client, ownerId);
+    // A new configuration version alone does not imply a credential change.
+    if (credential.action !== 'keep')
+      await recordSecurityAuditEvent(client, {
+        eventType: 'credential.model_provider',
+        outcome: 'succeeded',
+        ownerId,
+        actorId: ownerId,
+        resourceType: 'model_provider',
+        resourceId: id,
+        metadata: { action: credential.action },
+      });
     return providerView(client, await ownedProvider(client, ownerId, id));
   });
 }
@@ -214,6 +235,15 @@ export async function deleteProvider(
       [id, ownerId],
     );
     await onDefaultModelChanged?.(client, ownerId);
+    await recordSecurityAuditEvent(client, {
+      eventType: 'credential.model_provider',
+      outcome: 'succeeded',
+      ownerId,
+      actorId: ownerId,
+      resourceType: 'model_provider',
+      resourceId: id,
+      metadata: { action: 'delete' },
+    });
   });
 }
 
@@ -456,6 +486,14 @@ export async function importLegacyProvider(
       id,
       input.model_id,
     ]);
+    await recordSecurityAuditEvent(client, {
+      eventType: 'credential.model_provider',
+      outcome: 'succeeded',
+      ownerId,
+      resourceType: 'model_provider',
+      resourceId: id,
+      metadata: { action: 'import' },
+    });
     return providerView(client, await ownedProvider(client, ownerId, id));
   });
 }
