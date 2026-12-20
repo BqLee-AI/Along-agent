@@ -21,6 +21,7 @@ import type { RecallOffice } from '../../src/features/memory/account-evidence.js
 import {
   addModel,
   createProvider,
+  lockOwner,
   measureSdkContext,
   resolveSelection,
   setDefault,
@@ -1074,5 +1075,93 @@ import {
     expect(resF1.items).toHaveLength(1);
     expect(resF1.items[0]?.ref.id).toBe(f1Note.id);
     expect(resF1.items.some((i) => i.ref.id === f1Acc.id)).toBe(false);
+
+    // R1: Bot-scoped unified recall acquires `lockOwner` BEFORE `r3_memories FOR SHARE`,
+    //     matching `resume-run.ts` / `runtime-compact.ts` (`lockOwner` -> `validateMemoryRevisions`
+    //     `r3_memories FOR UPDATE`). Prove under real PostgreSQL contention that a concurrent
+    //     resume-style tx holding `lockOwner` can still acquire `validateMemoryRevisions` on the
+    //     same note without deadlocking (`40P01`).
+    const botModel = { provider_id: provId, model_id: 'ucr-model' };
+    const botBinding = await withOwnerTransaction(db.pool, owner.userId, (client) =>
+      resolveSelection(client, owner.userId, botModel),
+    );
+    const botId = await seedPersonalBot(db.pool, owner.userId, { modelSelection: botModel });
+    const r1Acc = await memory.account.create(owner.userId, randomUUID(), {
+      category: 'project',
+      title: 'BOTLOCK-4792',
+      scope: '机器人并发',
+      summary: 'BOTLOCK-4792 bot account',
+    });
+    const r1Note = await memory.createManual(owner.userId, {
+      category: 'project',
+      content: 'BOTLOCK-4792 bot note',
+      idempotencyKey: randomUUID(),
+    });
+    // Office-backed recent background row triggers `verifyEvidence` in Phase 1c, strictly
+    // AFTER Phase 1b backfill completes and immediately BEFORE Phase 2 enters its single tx.
+    await insertOfficeAccountMemory({
+      topicKey: 'r1:bg-trigger',
+      title: '无关近期背景',
+      summary: 'Phase1c 触发器背景条目',
+      scope: '背景',
+      sourceId: 'doc-r1-bg',
+    });
+    const startResumeTx = Promise.withResolvers<void>();
+    const resumeHoldsOwnerLock = Promise.withResolvers<void>();
+    let observedBotRecallBlockedOnOwnerLock = false;
+    let triggerCount = 0;
+    const resumeSim = (async () => {
+      await startResumeTx.promise;
+      await withOwnerTransaction(db.pool, owner.userId, async (client) => {
+        const {
+          rows: [{ pid: resumePid }],
+        } = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+        await lockOwner(client, owner.userId);
+        resumeHoldsOwnerLock.resolve();
+        const deadline = Date.now() + 3_000;
+        while (Date.now() < deadline) {
+          const { rows } = await client.query<{ pid: number }>(
+            `SELECT pid FROM pg_stat_activity
+             WHERE datname = current_database()
+               AND pid <> $1::int
+               AND array_position(pg_blocking_pids(pid), $1::int) IS NOT NULL`,
+            [resumePid],
+          );
+          if (rows.length > 0) {
+            observedBotRecallBlockedOnOwnerLock = true;
+            // Acquire FOR UPDATE on the exact same note while Bot unified recall Phase 2 is queued on lockOwner.
+            await validateMemoryRevisions(client, conversationMemorySources, owner.userId, [
+              { id: r1Note.id, revision: r1Note.revision },
+            ]);
+            break;
+          }
+          await delay(15);
+        }
+      });
+    })();
+    const r1Office: RecallOffice = {
+      eligibleLocalEvidence: async (_c, _o, docs) => [...docs],
+      verifyLocalEvidence: async () => true,
+      verifyEvidence: async () => {
+        if (triggerCount++ === 0) {
+          startResumeTx.resolve();
+          await resumeHoldsOwnerLock.promise;
+        }
+        return 'eligible';
+      },
+    };
+    const [resR1] = await Promise.all([
+      memory.searchUnified(owner.userId, {
+        query: 'BOTLOCK-4792',
+        botScope: { botId, binding: botBinding },
+        includeRecentBackground: true,
+        office: r1Office,
+      }),
+      resumeSim,
+    ]);
+    expect(triggerCount).toBeGreaterThan(0);
+    expect(observedBotRecallBlockedOnOwnerLock).toBe(true);
+    expect(resR1.items.map((i) => i.ref.id)).toContain(r1Acc.id);
+    expect(resR1.items.map((i) => i.ref.id)).toContain(r1Note.id);
   });
 });

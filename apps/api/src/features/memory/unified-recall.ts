@@ -1,9 +1,9 @@
 import { httpStatusForError } from '@along/contracts';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { withOwnerTransaction } from '../../db/transaction.js';
 import { ApplicationError, forbidden, isUuid, validationError } from '../../platform/errors.js';
 import { isActiveOwner } from '../identity/public.js';
-import type { AccountInferenceBinding } from '../model-providers/public.js';
+import { lockOwner, type AccountInferenceBinding } from '../model-providers/public.js';
 import { createOfficeLearning } from '../office-connectors/public.js';
 import {
   eligibleLocalEvidence,
@@ -87,15 +87,29 @@ export interface UnifiedMemoryRecallInput {
 
 type ScoredAccountRow = MemoryRow & { id_hits?: number; user_score?: number };
 
-// Provably identical locale-independent dedup normalization shared between SQL and JS:
-//   1. Unicode NFKC (PostgreSQL built-in UTF-8 table, decomposes fullwidth ASCII and
-//      compatibility spaces U+00A0/U+2000..U+200A/U+202F/U+205F/U+3000 to ASCII space).
-//   2. Locale-independent ASCII case folding (A-Z -> a-z).
-//   3. Collapse the remaining explicit whitespace & BOM set (including U+FEFF, U+1680,
-//      U+2028, U+2029, and ASCII control whitespace) to a single ASCII space.
-//   4. Trim leading and trailing ASCII space.
+// Single PostgreSQL-authoritative dedup normalization (locale-independent):
+//   1. Unicode NFKC (PostgreSQL built-in UTF-8 table)
+//   2. ASCII case folding (A-Z -> a-z)
+//   3. Collapse explicit whitespace & BOM set (including U+FEFF, U+1680, U+2028, U+2029)
+//   4. Trim leading/trailing ASCII space
+// All discovery, backfill, recentBackground exclusion, and Phase 3 grouping keys are
+// produced solely by this PostgreSQL expression so cross-runtime Unicode version drift
+// between JS and PostgreSQL can never cause backfill misses.
 const sqlNormalized = (expr: string) =>
   `btrim(regexp_replace(translate(normalize(${expr}, NFKC), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), E'[\\u0009\\u000a\\u000b\\u000c\\u000d \\u1680\\u2028\\u2029\\ufeff]+', ' ', 'g'), ' ')`;
+
+async function normalizeTextsInPg(
+  queryable: Pick<Pool | PoolClient, 'query'>,
+  texts: readonly string[],
+): Promise<Map<string, string>> {
+  const unique = [...new Set(texts)];
+  if (unique.length === 0) return new Map();
+  const { rows } = await queryable.query<{ raw: string; norm: string }>(
+    `SELECT t.raw, ${sqlNormalized('t.raw')} AS norm FROM unnest($1::text[]) AS t(raw)`,
+    [unique],
+  );
+  return new Map(rows.map((r) => [r.raw, r.norm]));
+}
 
 const ownerAccountSearchSql = `WITH matched AS (
   SELECT ${revisionProjection}, scope.kind,
@@ -165,14 +179,6 @@ function accountSourceKind(
   if (row.evidence.some((e) => e.kind === 'webpage')) return 'webpage';
   if (row.evidence.some((e) => e.kind === 'chat')) return 'learned_chat';
   return 'learned_office';
-}
-
-function normalizeDedupKey(text: string): string {
-  return text
-    .normalize('NFKC')
-    .replace(/[A-Z]/g, (ch) => ch.toLowerCase())
-    .replace(/[\t\n\v\f\r \u1680\u2028\u2029\uFEFF]+/g, ' ')
-    .replace(/^ +| +$/g, '');
 }
 
 function refKey(ref: MemoryAuthorityRef): string {
@@ -304,6 +310,13 @@ type PooledCandidate = {
   candidate: UnifiedMemoryCandidate;
   /** True only for direct store query hits; false for dedup-key authoritative ref backfill. */
   directHit: boolean;
+  /** PostgreSQL-computed dedup key (single normalization authority across all phases). */
+  dedupKey: string;
+};
+
+type PooledBackground = {
+  candidate: UnifiedMemoryCandidate;
+  dedupKey: string;
 };
 
 /**
@@ -312,11 +325,13 @@ type PooledCandidate = {
  * Strictly executes in three ordered phases so NO remote office check ever runs after
  * final authorization confirmation and NO revocation window exists between stores:
  *   1. Discovery & remote office verification across allowed stores (all discovered
- *      direct-hit groups without premature limit truncation, full-key authoritative ref
- *      backfill, and optional recent background).
- *   2. Single-transaction atomic local revalidation of ALL surviving note refs (locked
- *      FOR SHARE first) and ALL surviving account refs (including botScope/bindingEpoch
- *      and FOR SHARE row/settings locks held simultaneously through note checks).
+ *      direct-hit groups without premature limit truncation, PostgreSQL-authoritative
+ *      dedup key computation, full-key authoritative ref backfill, and optional recent
+ *      background).
+ *   2. Single-transaction atomic local revalidation following the repo's canonical lock
+ *      order: `accounts (FOR SHARE)` -> `lockOwner` (botScope only, matching `resume-run`
+ *      and `runtime-compact`) -> `r3_memories (FOR SHARE, sorted)` ->
+ *      `account_memory_settings` / `account_memories (FOR SHARE, sorted)`.
  *   3. Projection rebuild strictly from post-revalidation surviving direct-hit groups
  *      (revoked hits never promote backfill-only candidates), followed by global re-sort
  *      and final `limit` truncation.
@@ -356,16 +371,20 @@ export async function readUnifiedMemoryCandidates(
   const verifiedAccountEvidence = new Map<string, MemoryRow['evidence']>();
 
   const candidatePoolMap = new Map<string, PooledCandidate>();
-  const addToPool = (candidate: UnifiedMemoryCandidate, directHit: boolean) => {
+  const addToPool = (
+    candidate: UnifiedMemoryCandidate,
+    directHit: boolean,
+    dedupKey: string,
+  ) => {
     const key = refKey(candidate.ref);
     const existing = candidatePoolMap.get(key);
     if (existing) {
       if (!existing.directHit && directHit) {
-        candidatePoolMap.set(key, { candidate, directHit: true });
+        candidatePoolMap.set(key, { candidate, directHit: true, dedupKey });
       }
       return;
     }
-    candidatePoolMap.set(key, { candidate, directHit });
+    candidatePoolMap.set(key, { candidate, directHit, dedupKey });
   };
 
   let accountBindingEpoch: string | null = null;
@@ -379,11 +398,11 @@ export async function readUnifiedMemoryCandidates(
     }
   };
 
-  async function runRemoteOfficeChecks(
-    rows: readonly ScoredAccountRow[],
+  async function runRemoteOfficeChecks<T extends ScoredAccountRow>(
+    rows: readonly T[],
     maxSelect: number,
-  ): Promise<ScoredAccountRow[]> {
-    const passed: ScoredAccountRow[] = [];
+  ): Promise<T[]> {
+    const passed: T[] = [];
     for (const row of rows) {
       const key = refKey({ store: 'account', id: row.id, revision: row.revision });
       const cached = verifiedAccountEvidence.get(key);
@@ -410,13 +429,14 @@ export async function readUnifiedMemoryCandidates(
   // -------------------------------------------------------------------------
   // Phase 1a: Initial candidate discovery (note + account) — all direct hits
   // -------------------------------------------------------------------------
+  const initialDirect: UnifiedMemoryCandidate[] = [];
   if (requestedStores.has('note')) {
     const noteResult = await recallNotes(input.ownerId, { query, limit: fetchLimit }, input.signal);
     if (noteResult.completeness === 'incomplete') completeness = 'incomplete';
     else if (noteResult.completeness === 'degraded' && completeness === 'complete')
       completeness = 'degraded';
     for (const item of noteResult.items) {
-      addToPool(projectNoteCandidate(item, query), true);
+      initialDirect.push(projectNoteCandidate(item, query));
     }
   } else {
     omittedStores.push({ store: 'note', reason: 'policy_blocked' });
@@ -485,14 +505,23 @@ export async function readUnifiedMemoryCandidates(
     } else if (preAccount.rows.length > 0) {
       const checked = await runRemoteOfficeChecks(preAccount.rows, fetchLimit);
       for (const row of checked) {
-        addToPool(
+        initialDirect.push(
           projectAccountCandidate(row, query, { idHits: row.id_hits, userScore: row.user_score }),
-          true,
         );
       }
     }
   } else {
     markAccountOmitted('policy_blocked');
+  }
+
+  // Compute all Phase 1a dedup keys strictly via PostgreSQL so discovery, SQL backfill,
+  // recentBackground exclusion, and Phase 3 grouping share a single Unicode authority.
+  const initialDedupKeys = await normalizeTextsInPg(
+    pool,
+    initialDirect.map((c) => c.content),
+  );
+  for (const candidate of initialDirect) {
+    addToPool(candidate, true, initialDedupKeys.get(candidate.content)!);
   }
 
   // Keep ALL discovered direct-hit normalized keys through Phase 2 so revoking a top
@@ -503,10 +532,9 @@ export async function readUnifiedMemoryCandidates(
   const discoveredKeys: string[] = [];
   const discoveredKeySet = new Set<string>();
   for (const entry of discoveredEntries) {
-    const key = normalizeDedupKey(entry.candidate.content);
-    if (discoveredKeySet.has(key)) continue;
-    discoveredKeySet.add(key);
-    discoveredKeys.push(key);
+    if (discoveredKeySet.has(entry.dedupKey)) continue;
+    discoveredKeySet.add(entry.dedupKey);
+    discoveredKeys.push(entry.dedupKey);
   }
 
   // -------------------------------------------------------------------------
@@ -518,15 +546,16 @@ export async function readUnifiedMemoryCandidates(
   if (discoveredKeys.length > 0) {
     if (requestedStores.has('note')) {
       const noteMatches = await withOwnerTransaction(pool, input.ownerId, async (client) => {
-        const { rows } = await client.query<MemoryRevisionRow>(
-          `SELECT ${memoryRevisionProjection} ${currentRevisionJoin}
+        const { rows } = await client.query<MemoryRevisionRow & { dedup_key: string }>(
+          `SELECT ${memoryRevisionProjection}, ${sqlNormalized('r.content')} AS dedup_key
+           ${currentRevisionJoin}
            WHERE m.owner_id=$1 AND m.status='active'
              AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
              AND ${sqlNormalized('r.content')} = ANY($2::text[])
            ORDER BY m.updated_at DESC, m.id`,
           [input.ownerId, discoveredKeys],
         );
-        const authorized: MemoryRevisionRow[] = [];
+        const authorized: Array<MemoryRevisionRow & { dedup_key: string }> = [];
         for (const row of rows) {
           try {
             await validateReadSource(client, sources, input.ownerId, row);
@@ -551,6 +580,7 @@ export async function readUnifiedMemoryCandidates(
             query,
           ),
           false,
+          row.dedup_key,
         );
       }
     }
@@ -566,7 +596,11 @@ export async function readUnifiedMemoryCandidates(
             binding: input.botScope.binding,
           });
           if (!scopeCheck.allowed || (epoch !== null && scopeCheck.bindingEpoch !== epoch)) {
-            return { mismatch: true, epoch, rows: [] as MemoryRow[] };
+            return {
+              mismatch: true,
+              epoch,
+              rows: [] as Array<MemoryRow & { dedup_key: string }>,
+            };
           }
           settings = scopeCheck.settings;
           epoch = scopeCheck.bindingEpoch;
@@ -574,8 +608,9 @@ export async function readUnifiedMemoryCandidates(
           if (!(await isActiveOwner(client, input.ownerId, { lock: 'share' }))) throw forbidden();
           settings = await readSettings(client, input.ownerId);
         }
-        const { rows } = await client.query<MemoryRow>(
-          `SELECT ${revisionProjection} ${currentRevision}
+        const { rows } = await client.query<MemoryRow & { dedup_key: string }>(
+          `SELECT ${revisionProjection}, ${sqlNormalized('r.summary')} AS dedup_key
+           ${currentRevision}
            WHERE m.owner_id=$1 AND NOT m.forgotten
              AND ($2::text IS NULL OR r.disclosure_scope=$2)
              AND ${sqlNormalized('r.summary')} = ANY($3::text[])
@@ -606,7 +641,7 @@ export async function readUnifiedMemoryCandidates(
         if (accountBindingEpoch === null) accountBindingEpoch = preBackfill.epoch;
         const checked = await runRemoteOfficeChecks(preBackfill.rows, preBackfill.rows.length);
         for (const row of checked) {
-          addToPool(projectAccountCandidate(row, query), false);
+          addToPool(projectAccountCandidate(row, query), false, row.dedup_key);
         }
       }
     }
@@ -616,7 +651,7 @@ export async function readUnifiedMemoryCandidates(
   // Phase 1c: Optional recent background discovery + remote office checks
   //           (runs BEFORE Phase 2 final revalidation so no remote call follows Phase 2)
   // -------------------------------------------------------------------------
-  const bgPool: UnifiedMemoryCandidate[] = [];
+  const bgPool: PooledBackground[] = [];
   if (
     input.includeRecentBackground &&
     Math.min(discoveredKeys.length, limit) < RUN_RECENT_BACKGROUND_LIMIT &&
@@ -629,7 +664,11 @@ export async function readUnifiedMemoryCandidates(
     );
     const preBg = await withOwnerTransaction(pool, input.ownerId, async (client) => {
       if (!(await isActiveOwner(client, input.ownerId, { lock: 'share' }))) {
-        return { mismatch: false, epoch: accountBindingEpoch, rows: [] as MemoryRow[] };
+        return {
+          mismatch: false,
+          epoch: accountBindingEpoch,
+          rows: [] as Array<MemoryRow & { dedup_key: string }>,
+        };
       }
       if (input.botScope) {
         const res = await memoryCandidates(
@@ -647,13 +686,27 @@ export async function readUnifiedMemoryCandidates(
           !res.bindingEpoch ||
           (accountBindingEpoch !== null && res.bindingEpoch !== accountBindingEpoch)
         ) {
-          return { mismatch: true, epoch: res.bindingEpoch, rows: [] as MemoryRow[] };
+          return {
+            mismatch: true,
+            epoch: res.bindingEpoch,
+            rows: [] as Array<MemoryRow & { dedup_key: string }>,
+          };
         }
-        return { mismatch: false, epoch: res.bindingEpoch, rows: res.rows.slice(0, bgFetchLimit) };
+        const sliced = res.rows.slice(0, bgFetchLimit);
+        const bgKeys = await normalizeTextsInPg(
+          client,
+          sliced.map((r) => r.summary),
+        );
+        return {
+          mismatch: false,
+          epoch: res.bindingEpoch,
+          rows: sliced.map((r) => ({ ...r, dedup_key: bgKeys.get(r.summary)! })),
+        };
       }
       const settings = await readSettings(client, input.ownerId);
-      const { rows } = await client.query<MemoryRow>(
-        `SELECT ${revisionProjection} ${currentRevision}
+      const { rows } = await client.query<MemoryRow & { dedup_key: string }>(
+        `SELECT ${revisionProjection}, ${sqlNormalized('r.summary')} AS dedup_key
+         ${currentRevision}
          WHERE m.owner_id=$1 AND NOT m.forgotten
            AND ($2::text IS NULL OR r.disclosure_scope=$2)
          ORDER BY r.created_at DESC, m.id LIMIT $3`,
@@ -681,12 +734,13 @@ export async function readUnifiedMemoryCandidates(
       markAccountOmitted('binding_mismatch');
     } else {
       if (accountBindingEpoch === null) accountBindingEpoch = preBg.epoch;
-      const distinctPreBg = preBg.rows.filter(
-        (r) => !discoveredKeySet.has(normalizeDedupKey(r.summary)),
-      );
+      const distinctPreBg = preBg.rows.filter((r) => !discoveredKeySet.has(r.dedup_key));
       const checkedBg = await runRemoteOfficeChecks(distinctPreBg, RUN_RECENT_BACKGROUND_LIMIT);
       for (const row of checkedBg) {
-        bgPool.push(projectAccountCandidate(row, query, { background: true }));
+        bgPool.push({
+          candidate: projectAccountCandidate(row, query, { background: true }),
+          dedupKey: row.dedup_key,
+        });
       }
     }
   }
@@ -694,11 +748,12 @@ export async function readUnifiedMemoryCandidates(
   // -------------------------------------------------------------------------
   // Phase 2: Single-transaction atomic local revalidation (ZERO remote I/O after
   //          this point!). Locks are acquired in canonical deadlock-free order:
-  //          accounts (FOR SHARE) -> r3_memories (FOR SHARE, sorted) ->
-  //          [lockOwner -> account_memory_settings -> account_memories (FOR SHARE, sorted)].
+  //            accounts (FOR SHARE)
+  //            -> lockOwner (botScope only, matching `resume-run` & `runtime-compact`)
+  //            -> r3_memories (FOR SHARE, sorted)
+  //            -> account_memory_settings / account_memories (FOR SHARE, sorted).
   //          Holding all locks in ONE transaction closes the revocation window while
-  //          waiting on note locks and guarantees account & note eligibility are valid
-  //          at the same commit point.
+  //          waiting on note locks and prevents lock-order inversion deadlocks.
   // -------------------------------------------------------------------------
   const validAccountRefs = new Set<string>();
   const validNoteRefs = new Set<string>();
@@ -707,7 +762,7 @@ export async function readUnifiedMemoryCandidates(
     ...allPooledCandidates
       .filter((e) => e.candidate.ref.store === 'account')
       .map((e) => e.candidate),
-    ...bgPool,
+    ...bgPool.map((b) => b.candidate),
   ];
   const allNoteCandidates = allPooledCandidates
     .filter((e) => e.candidate.ref.store === 'note')
@@ -734,9 +789,16 @@ export async function readUnifiedMemoryCandidates(
     const finalLocal = await withOwnerTransaction(pool, input.ownerId, async (client) => {
       if (!(await isActiveOwner(client, input.ownerId, { lock: 'share' }))) throw forbidden();
 
-      // Acquire note identity locks BEFORE account checks so any account forget,
-      // disclosure-scope downgrade, or bot binding change committed during a note lock
-      // wait is strictly observed and cannot slip through a separate transaction window.
+      // When `botScope` is active, acquire `lockOwner` BEFORE `r3_memories` to match the
+      // canonical lock order used by `resume-run.ts` and `runtime-compact.ts` (which take
+      // `lockOwner` -> `validateMemoryRevisions` `FOR UPDATE`), eliminating deadlock cycles.
+      if (input.botScope && uniqueAccRefs.length > 0) {
+        await lockOwner(client, input.ownerId);
+      }
+
+      // Acquire note identity locks BEFORE account row/settings evaluation so any account
+      // forget, disclosure downgrade, or binding change committed before/during lock wait
+      // is strictly observed in the same transaction.
       if (uniqueNoteIds.length > 0) {
         await client.query(
           `SELECT id FROM r3_memories WHERE owner_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR SHARE`,
@@ -838,10 +900,9 @@ export async function readUnifiedMemoryCandidates(
 
   const groupsByKey = new Map<string, PooledCandidate[]>();
   for (const entry of allPooledCandidates) {
-    const key = normalizeDedupKey(entry.candidate.content);
-    const list = groupsByKey.get(key);
+    const list = groupsByKey.get(entry.dedupKey);
     if (list) list.push(entry);
-    else groupsByKey.set(key, [entry]);
+    else groupsByKey.set(entry.dedupKey, [entry]);
   }
 
   const finalItems: UnifiedMemoryCandidate[] = [];
@@ -885,14 +946,15 @@ export async function readUnifiedMemoryCandidates(
 
   const finalBg: UnifiedMemoryCandidate[] = [];
   const maxBg = Math.max(0, RUN_RECENT_BACKGROUND_LIMIT - truncatedItems.length);
-  const bgSeenKeys = new Set(truncatedItems.map((i) => normalizeDedupKey(i.content)));
+  const bgSeenKeys = new Set(
+    truncatedItems.map((i) => candidatePoolMap.get(refKey(i.ref))!.dedupKey),
+  );
   for (const bg of bgPool) {
     if (finalBg.length >= maxBg) break;
-    if (!isSurviving(bg)) continue;
-    const key = normalizeDedupKey(bg.content);
-    if (bgSeenKeys.has(key)) continue;
-    bgSeenKeys.add(key);
-    finalBg.push(bg);
+    if (!isSurviving(bg.candidate)) continue;
+    if (bgSeenKeys.has(bg.dedupKey)) continue;
+    bgSeenKeys.add(bg.dedupKey);
+    finalBg.push(bg.candidate);
   }
 
   return {
