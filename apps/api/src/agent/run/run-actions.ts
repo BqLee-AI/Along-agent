@@ -302,7 +302,7 @@ export async function cancelConversationRun(
         // TLS send has retired this Run. A disconnected API alone cannot fence it.
         if (locked.run.frozen_context?.browserUse) {
           const receipt = await callBrowserRunner(
-            runId,
+            { ownerId, runId },
             { op: 'retire' },
             AbortSignal.timeout(2_000),
           );
@@ -401,7 +401,7 @@ export async function resumeConversationRun(
           throw forbidden('interactive browser permission was revoked');
         if (decision.status === 'approved') {
           const browser = await callBrowserRunner(
-            runId,
+            { ownerId, runId },
             { op: 'state' },
             AbortSignal.timeout(2_000),
           );

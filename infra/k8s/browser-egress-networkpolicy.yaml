@@ -1,0 +1,112 @@
+# Namespace: a dedicated browser workload namespace (create along-browser first).
+# No Pod is allowed network traffic by default; a runner-only Pod gets zero
+# outbound. Only the trusted egress Pod/sidecar's Pod receives the browser-egress
+# app label. For an API ingress relay, use the API-relay label as well.
+#
+# IMPORTANT: NetworkPolicy applies to entire Pods, not containers. For a
+# same-Pod runner + egress + TCP-to-Unix TLS relay, install a per-container
+# Localhost seccomp profile on the runner (see browser-runner-seccomp.mjs),
+# permitting AF_UNIX / AF_NETLINK sockets only; deny socketcall and io_uring.
+# Drop all capabilities, forbid escalation/host networking and do not pass
+# network sockets or the API auth secret through to Chromium. The relay accepts
+# TCP/8443 and forwards only to the runner's Unix socket; egress exposes only
+# its Unix socket. Do not substitute this policy for runner seccomp enforcement.
+#
+# DEPLOYMENT REQUIRED: add ALL actual cluster Pod, Service, node, database,
+# internal routed and other deployment-owned CIDRs (including public-numbered
+# addresses) to the respective IPv4/IPv6 `except` lists below AND to
+# BROWSER_EGRESS_BLOCK_CIDRS. Never overlap the DNS allowlist with those CIDRs.
+# Keep public DNS IPs synchronized with BROWSER_EGRESS_DNS_SERVERS. Kubernetes
+# policies are additive, so no other allow policy may select these Pods. Verify
+# CNI ipBlock enforcement against actual destinations including public Pod IPs,
+# Service DNAT, host/node traffic and IPv6; supplement with an upstream firewall
+# if the CNI cannot enforce those exclusions. This template cannot discover
+# deployment-specific routes or CIDRs.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: browser-default-deny
+  namespace: along-browser
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: browser-public-egress
+  namespace: along-browser
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: browser-egress
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 168.63.129.16/32
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.0.0.0/24
+              - 192.0.2.0/24
+              - 192.88.99.0/24
+              - 192.168.0.0/16
+              - 198.18.0.0/15
+              - 198.51.100.0/24
+              - 203.0.113.0/24
+              - 224.0.0.0/4
+              - 240.0.0.0/4
+              # Add actual deployment-owned IPv4 CIDRs here, even public ones.
+        - ipBlock:
+            cidr: 2000::/3
+            except:
+              - 2001::/23
+              - 2001:db8::/32
+              - 2002::/16
+              - 3fff::/20
+              # Add actual deployment-owned global IPv6 CIDRs here.
+      ports:
+        - protocol: TCP
+          port: 443
+    - to:
+        - ipBlock:
+            cidr: 1.1.1.1/32
+        - ipBlock:
+            cidr: 8.8.8.8/32
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: browser-api-ingress
+  namespace: along-browser
+spec:
+  podSelector:
+    matchLabels:
+      along-browser-api-relay: 'true'
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: along
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: along-api
+      ports:
+        - protocol: TCP
+          port: 8443

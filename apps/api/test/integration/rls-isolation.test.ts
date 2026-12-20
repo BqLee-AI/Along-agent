@@ -16,6 +16,7 @@ import {
   recordSecurityAuditEvent,
 } from '../../src/platform/audit/security-audit.js';
 import {
+  claimBrowserAction,
   requireOwnerRunCapacity,
   resolveOwnerRunLimit,
 } from '../../src/features/conversations/public.js';
@@ -179,11 +180,37 @@ maybe('PostgreSQL tenant row-level security', () => {
         owner: null,
       });
       const pid = identity.pid;
+      const binding = {
+        ownerId: a.ownerId,
+        conversationId: a.conversationId,
+        runId: randomUUID(),
+        invocationId: randomUUID(),
+      };
+      await withOwnerTransaction(appPool, a.ownerId, async (client) => {
+        await client.query(
+          `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,budget_max_iterations,budget_max_tokens)
+           VALUES ($1,$2,$3,'rls','chat',1,100)`,
+          [binding.runId, binding.ownerId, binding.conversationId],
+        );
+        await client.query(
+          `INSERT INTO tool_invocations(invocation_id,owner_id,conversation_id,run_id,
+             call_key,first_attempt_id,first_request_id,tool_id,args_hash,args_bytes,execution_kind,frozen_context)
+           VALUES ($1,$2,$3,$4,'browser',gen_random_uuid(),'rls','browser_use',repeat('0',64),2,'non_transactional','{}')`,
+          [binding.invocationId, binding.ownerId, binding.conversationId, binding.runId],
+        );
+      });
+      await withOwnerTransaction(appPool, b.ownerId, async (client) => {
+        expect(await claimBrowserAction(client, binding, true)).toBe('unknown');
+      });
+      await withOwnerTransaction(appPool, a.ownerId, async (client) => {
+        expect(await claimBrowserAction(client, binding, true)).toBe('claimed');
+      });
+      expect((await appPool.query('SELECT * FROM browser_use_actions')).rows).toEqual([]);
       // Roll back the extra conversations so the subsequent visibility checks
       // still have exactly one conversation per owner.
       await expect(
         withOwnerTransaction(appPool, a.ownerId, async (client) => {
-          for (let i = 0; i < resolveOwnerRunLimit(); i++) {
+          for (let i = 1; i < resolveOwnerRunLimit(); i++) {
             const conversationId = await createFixtureConversation(client, a.ownerId);
             await client.query(
               `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,budget_max_iterations,budget_max_tokens)

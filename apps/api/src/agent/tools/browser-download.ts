@@ -5,6 +5,10 @@ import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
 import { lockToolRunBinding } from '../../features/conversations/public.js';
 import { isActiveOwner } from '../../features/identity/public.js';
 import { stateConflict } from '../../platform/errors.js';
+import {
+  browserRunnerConfigured,
+  postBrowserRunner,
+} from '../../platform/browser-runner-client.js';
 import { withRunTransaction } from '../execution/driver/ownership.js';
 import {
   browserDownloadGrant,
@@ -81,20 +85,13 @@ async function readBounded(response: Response, limit: number): Promise<Uint8Arra
 }
 
 async function requestDownload(
-  socket: string,
+  ctx: ToolContext,
   url: string,
   label: string,
   signal: AbortSignal,
 ): Promise<{ source: string; bytes: Uint8Array } | { error: string }> {
   try {
-    const response = await fetch('http://browser-runner/download', {
-      unix: socket,
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ url, label }),
-      redirect: 'error',
-      signal,
-    });
+    const response = await postBrowserRunner('/download', { url, label }, signal, ctx);
     if (!response.ok) {
       if (response.status === 504) {
         await response.body?.cancel();
@@ -138,13 +135,13 @@ async function requestDownload(
 }
 
 export async function invokeBrowserDownload(pool: Pool, ctx: ToolContext, input: InvocationInput) {
-  const socket = process.env.BROWSER_RUNNER_SOCKET;
+  const configured = browserRunnerConfigured();
   const args = TOOL_INPUT_SCHEMAS.browser_download_public_csv.safeParse(input.args);
   let grant: BrowserDownloadGrant | null = null;
   let markdown: string | undefined;
   async function authorized(client: PoolClient): Promise<boolean> {
     return (
-      !!socket &&
+      configured &&
       !!ctx.ownership &&
       ctx.authorizationRevision === 'delegation/1' &&
       !ctx.feishuDocx &&
@@ -161,14 +158,14 @@ export async function invokeBrowserDownload(pool: Pool, ctx: ToolContext, input:
     input,
     async () => {
       if (!grant) return invalidInput;
-      if (!socket) return denied;
+      if (!configured) return denied;
       const { url, label, cutoff } = grant;
       const timeout = AbortSignal.timeout(28_000);
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
       // Acquire the current scope before starting I/O, then release it while the runner works.
       const dispatch = await withRunTransaction(pool, ctx.ownership, async (client) => {
         if (!(await authorized(client)) || signal.aborted) return null;
-        return { response: requestDownload(socket, url, label, signal) };
+        return { response: requestDownload(ctx, url, label, signal) };
       });
       if (!dispatch) return denied;
       const download = await dispatch.response;

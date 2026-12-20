@@ -18,6 +18,7 @@ import {
   R3_MEMORY_TOOL_IDS,
 } from '../../tools/contracts.js';
 import { webSearchBackend } from '../../tools/web-search-client.js';
+import { browserRunnerConfigured } from '../../../platform/browser-runner-client.js';
 
 const QUOTED_SPAN_RE =
   /“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|《[^》\n]*》|"[^"\n]*"|'[^'\n]*'|`[^`\n]*`/gu;
@@ -233,7 +234,7 @@ export function resolveBrowserAndSearchAllowlist(
     ? undefined
     : !downloadArgs
       ? 'request'
-      : !process.env.BROWSER_RUNNER_SOCKET
+      : !browserRunnerConfigured()
         ? 'disabled'
         : !allowedTools.has('browser_download_public_csv')
           ? 'permission'
@@ -246,7 +247,7 @@ export function resolveBrowserAndSearchAllowlist(
     !downloadRequested &&
     !options.hasFeishuDocx &&
     !input.files &&
-    !!process.env.BROWSER_RUNNER_SOCKET &&
+    browserRunnerConfigured() &&
     allowedTools.has('browser_read_public_page');
   // An untrusted page may inform the answer, but this Run cannot use its
   // contents to drive other capabilities.

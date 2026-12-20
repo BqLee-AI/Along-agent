@@ -98,9 +98,25 @@ function hostnameOf(url) {
   return url.hostname.replace(/^\[|\]$/g, '');
 }
 
-function isPublic(address, family) {
-  if (family === 4) return !blocked.check(address, 'ipv4');
-  return family === 6 && globalV6.check(address, 'ipv6') && !blocked.check(address, 'ipv6');
+function isPublic(address, family, deploymentBlocked) {
+  const kind = family === 4 ? 'ipv4' : 'ipv6';
+  return (
+    (family === 4 || (family === 6 && !address.includes('%') && globalV6.check(address, 'ipv6'))) &&
+    !blocked.check(address, kind) &&
+    !deploymentBlocked?.check(address, kind)
+  );
+}
+
+// Cloud deployments must set explicit public resolvers, because the host list
+// may contain cluster-internal DNS. Unconfigured local Compose keeps system DNS.
+// Bare public IPs only: no server names, scope IDs or nonstandard ports.
+export function publicDnsResolver(value, deploymentBlocked) {
+  if (!value) return resolveName;
+  const servers = value.split(',').map((part) => part.trim());
+  if (servers.some((address) => !isPublic(address, isIP(address), deploymentBlocked))) {
+    throw new Error('BROWSER_EGRESS_DNS_SERVERS must contain comma-separated public IP addresses');
+  }
+  return (hostname, signal) => resolveName(hostname, signal, servers);
 }
 
 function onlyAddresses(result) {
@@ -110,9 +126,10 @@ function onlyAddresses(result) {
   });
 }
 
-async function resolveName(hostname, signal) {
+async function resolveName(hostname, signal, servers) {
   signal.throwIfAborted();
   const resolver = new Resolver({ timeout: 1500, tries: 2 });
+  if (servers) resolver.setServers(servers);
   const abort = () => resolver.cancel();
   signal.addEventListener('abort', abort, { once: true });
   try {
@@ -135,11 +152,7 @@ export async function resolvePublicAddress(url, signal, resolve = resolveName, d
   const validated = addresses.map((address) => ({ address, family: isIP(address) }));
   if (
     !validated.length ||
-    validated.some(
-      ({ address, family }) =>
-        !isPublic(address, family) ||
-        deploymentBlocked?.check(address, family === 4 ? 'ipv4' : 'ipv6'),
-    )
+    validated.some(({ address, family }) => !isPublic(address, family, deploymentBlocked))
   )
     throw forbidden();
   return validated.find(({ family }) => family === 4) ?? validated[0];

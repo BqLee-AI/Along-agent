@@ -27,9 +27,23 @@ const refused = () => new HttpError(403, 'request_blocked');
 
 // Retirement and the final TLS write run on the same egress event loop. A
 // delayed call with an old generation fails even after a process restart.
+const leaseMs = 10 * 60_000;
 export function interactiveAuthority(fetchRequest = fetchInteractive) {
   const live = new Map();
+  const retired = new Map();
+  function prune(now) {
+    for (const [id, expiry] of retired) {
+      if (expiry > now) break;
+      retired.delete(id);
+    }
+  }
   function retire(id) {
+    const now = performance.now();
+    prune(now);
+    // The open may have timed out on its way to egress, not yet arrived.
+    // Fence even an unknown session until its lease can no longer be live.
+    retired.delete(id);
+    retired.set(id, now + leaseMs);
     const entry = live.get(id);
     if (!entry) return;
     live.delete(id);
@@ -38,17 +52,19 @@ export function interactiveAuthority(fetchRequest = fetchInteractive) {
   }
   return async (input, signal, dependencies) => {
     if (input?.control === 'qualify' && Object.keys(input).length === 1) return { qualified: true };
-    const id = input?.sessionId;
+    const sessionId = input?.sessionId;
     if (input?.control || input?.authorized === true) {
-      if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/iu.test(id)) throw refused();
+      if (typeof sessionId !== 'string' || !/^[a-f0-9-]{36}$/iu.test(sessionId)) throw refused();
+      const id = sessionId.toLowerCase();
       if (input.control === 'retire') {
         retire(id);
-        return { retired: id };
+        return { retired: sessionId };
       }
       if (input.control === 'open') {
-        if (live.has(id) || live.size >= 64) throw refused();
+        prune(performance.now());
+        if (retired.has(id) || live.has(id) || live.size >= 64) throw refused();
         const generation = randomUUID();
-        const timer = setTimeout(() => retire(id), 10 * 60_000);
+        const timer = setTimeout(() => retire(id), leaseMs);
         timer.unref();
         live.set(id, { generation, timer, controller: new AbortController() });
         return { generation };

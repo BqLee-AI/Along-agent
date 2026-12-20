@@ -388,7 +388,7 @@ export async function startConversationRun(
           if (!serverOwned) throw unavailable();
           if (!allowedTools.has('browser_use'))
             throw forbidden('interactive browser permission is not enabled for this Bot');
-          if (!(await interactiveBrowserQualified())) throw unavailable();
+          if (!(await interactiveBrowserQualified({ ownerId, runId }))) throw unavailable();
         }
         const wechatTask =
           serverOwned &&
