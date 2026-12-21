@@ -33,7 +33,7 @@ import {
   ACCOUNT_OVERVIEW_LIMIT,
   PUBLIC_MEMORY_RECALL_LIMIT,
 } from './budget.js';
-import { extractLexicalQuery } from './recall/lexical.js';
+import { extractLexicalQuery, sqlTriggerHintMatches } from './recall/lexical.js';
 
 export type SharedMemoryScope = {
   ownerId: string;
@@ -87,7 +87,7 @@ export async function resolveBotMemoryScope(client: PoolClient, input: SharedMem
 // Candidate eligibility is determined strictly by the user's query (`id_hits > 0 OR user_score > 0`).
 // Exact identifier matches (`id_hits`) form a strict primary ranking tier above ordinary terms.
 // Gen-3 pure-PG scoring computes per-owner smooth IDF over active rows, splits task-card
-// (`title + scope + trigger_hints`, 2.5x) from body (`summary`, 1.0x), rewards exact trigger-hint
+// (`title + scope + trigger_hints`, 1.8x) from body (`summary`, 1.0x), rewards exact trigger-hint
 // matches (+120), and enforces an IDF coverage floor on long queries (>=4 terms) to reject
 // single stray background words. Bot role/introduction terms act only as a bounded tie-breaker
 // (`<= 5` points) computed AFTER user-query filtering.
@@ -142,7 +142,7 @@ matched AS (
         THEN coalesce((
           SELECT count(*)::integer * 120
           FROM unnest(a.trigger_hints) h
-          WHERE length(h) >= 2 AND strpos($13::text, lower(h)) > 0
+          WHERE ${sqlTriggerHintMatches('$13::text', 'h')}
         ), 0)
         ELSE 0 END +
       CASE WHEN cardinality($5::text[]) > 0
@@ -155,7 +155,7 @@ matched AS (
                 OR count(*) FILTER (WHERE strpos(a.card_text, ti.term) > 0) >= 2
               )
             THEN round(sum(
-              CASE WHEN strpos(a.card_text, ti.term) > 0 THEN ti.idf * 25.0 ELSE ti.idf * 10.0 END
+              CASE WHEN strpos(a.card_text, ti.term) > 0 THEN ti.idf * 18.0 ELSE ti.idf * 10.0 END
             ))
             ELSE 0 END
           FROM term_idf ti
@@ -182,7 +182,7 @@ scored AS (
   FROM matched
 ),
 ranked AS (
-  SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,id_hits,
+  SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,id_hits,user_score,
     (user_score +
       CASE WHEN $2::boolean IS TRUE AND cardinality($7::text[]) > 0
         THEN least(5, coalesce((SELECT count(*) FROM unnest($7::text[]) b
@@ -201,7 +201,7 @@ ranked AS (
     ) AS n
   FROM scored
   WHERE ($2::boolean IS FALSE OR id_hits > 0 OR user_score > 0)
-) SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at FROM ranked
+) SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,id_hits,user_score FROM ranked
   WHERE n <= ${candidateLimit} ORDER BY id_hits DESC, score DESC, created_at DESC, id`;
 
 export async function memoryCandidates(
@@ -224,7 +224,9 @@ export async function memoryCandidates(
     (userLex?.identifierPatterns.length ?? 0) > 0 ||
     (userLex?.shortTokenPatterns.length ?? 0) > 0 ||
     (userLex?.terms.length ?? 0) > 0;
-  const { rows } = await client.query<MemoryRow>(candidatesSql, [
+  const { rows } = await client.query<MemoryRow & { id_hits?: number; user_score?: number }>(
+    candidatesSql,
+    [
     input.ownerId,
     hasQuery,
     userLex?.identifierPatterns ?? [],

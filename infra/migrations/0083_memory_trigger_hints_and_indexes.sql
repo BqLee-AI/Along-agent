@@ -1,5 +1,5 @@
 -- Gen-3 pure-PG retrieval upgrade: structured trigger hints ("task-card" channel)
--- and built-in pg_catalog GIN indexes for both account shared memory and note memory.
+-- for both account shared memory and note memory.
 -- Zero PostgreSQL extensions required; compatible with isolated integration schemas.
 BEGIN;
 LOCK TABLE schema_migrations IN EXCLUSIVE MODE;
@@ -19,20 +19,6 @@ BEGIN
     ADD COLUMN trigger_hints text[] NOT NULL DEFAULT '{}'
       CONSTRAINT r3_memory_revisions_trigger_hints_check
       CHECK (cardinality(trigger_hints) <= 8 AND array_position(trigger_hints, NULL) IS NULL);
-
-  CREATE INDEX account_memory_revisions_trigger_hints_gin_idx
-    ON account_memory_revisions USING gin (trigger_hints);
-
-  CREATE INDEX r3_memory_revisions_trigger_hints_gin_idx
-    ON r3_memory_revisions USING gin (trigger_hints);
-
-  CREATE INDEX account_memory_revisions_fts_gin_idx
-    ON account_memory_revisions
-    USING gin (to_tsvector('simple', lower(title || ' ' || scope || ' ' || summary)));
-
-  CREATE INDEX r3_memory_revisions_fts_gin_idx
-    ON r3_memory_revisions
-    USING gin (to_tsvector('simple', lower(content)));
 
   INSERT INTO schema_migrations (version) VALUES ('0083');
 END;

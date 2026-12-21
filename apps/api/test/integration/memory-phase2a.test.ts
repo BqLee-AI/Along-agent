@@ -12,9 +12,11 @@ import {
   assertAccountMemoryScopeForRun,
   createMemoryService,
   freezeAccountMemoryForRun,
+  hasAccountMemoryForRun,
   readAccountMemoryForRun,
   syncDefaultAccountMemoryGrant,
   validateMemoryRevisions,
+  verifyAccountMemoryForRun,
 } from '../../src/features/memory/public.js';
 import { readUnifiedMemoryCandidates } from '../../src/features/memory/unified-recall.js';
 import type { RecallOffice } from '../../src/features/memory/account-evidence.js';
@@ -1259,16 +1261,117 @@ import {
     expect(dogNegative.items).toEqual([]);
 
     // Dynamic IDF ranks rare "gold" term ("税号") above high-DF "sand" terms ("家里")
-    const rareGold = await memory.createManual(ownerId, {
+    // EVEN WHEN the rare record is OLDER than the common records (F3 reverse-timestamp proof)
+    // across both note-only and Bot-scoped account unified search!
+    const rareGoldNote = await memory.createManual(ownerId, {
       category: 'project',
       content: '星河智算科技税号 91310115MA1K49882X',
       idempotencyKey: randomUUID(),
     });
-    const idfRes = await memory.searchUnified(ownerId, {
+    await db.pool.query('UPDATE r3_memories SET updated_at=$1 WHERE id=$2', [
+      '2025-01-01T00:00:00Z',
+      rareGoldNote.id,
+    ]);
+    const rareGoldAcc = await memory.account.create(ownerId, randomUUID(), {
+      category: 'project',
+      title: '开票信息',
+      scope: '财务',
+      summary: '星河智算科技税号 91310115MA1K49882X',
+    });
+    await db.pool.query(
+      'UPDATE account_memory_revisions SET created_at=$1 WHERE owner_id=$2 AND item_id=$3 AND revision=$4',
+      ['2025-01-01T00:00:00Z', ownerId, rareGoldAcc.id, rareGoldAcc.revision],
+    );
+    const idfNoteRes = await memory.searchUnified(ownerId, {
       query: '家里 税号',
       allowedStores: ['note'],
     });
-    expect(idfRes.items[0]?.ref.id).toBe(rareGold.id);
+    expect(idfNoteRes.items[0]?.ref.id).toBe(rareGoldNote.id);
+    const gen3BotId = await seedPersonalBot(db.pool, ownerId, { modelSelection: model });
+    const gen3Binding = await withOwnerTransaction(db.pool, ownerId, (client) =>
+      resolveSelection(client, ownerId, model),
+    );
+    const idfBotRes = await memory.searchUnified(ownerId, {
+      query: '家里 税号',
+      allowedStores: ['account'],
+      botScope: { botId: gen3BotId, binding: gen3Binding },
+    });
+    expect(idfBotRes.items[0]?.ref.id).toBe(rareGoldAcc.id);
+
+    // F4: Boundary-safe trigger hints must NOT bypass identifier/short-token boundaries
+    await memory.createManual(ownerId, {
+      category: 'project',
+      content: '边界提示词测试条目',
+      triggerHints: ['XQ-4792', 'PR', 'Go'],
+      idempotencyKey: randomUUID(),
+    });
+    await memory.account.create(
+      ownerId,
+      randomUUID(),
+      {
+        category: 'project',
+        title: '边界测试',
+        scope: '测试',
+        summary: '边界提示词测试条目',
+      },
+      { triggerHints: ['XQ-4792', 'PR', 'Go'] },
+    );
+    expect((await memory.searchUnified(ownerId, { query: 'XQ-47920' })).items).toEqual([]);
+    expect((await memory.searchUnified(ownerId, { query: 'Pro' })).items).toEqual([]);
+    expect((await memory.searchUnified(ownerId, { query: 'Google' })).items).toEqual([]);
+
+    // F8: Single-char conjunctions no longer break CJK words like 跟进, and both stores match consistently
+    const followNote = await memory.createManual(ownerId, {
+      category: 'project',
+      content: '客户合同事项待处理',
+      triggerHints: ['跟进'],
+      idempotencyKey: randomUUID(),
+    });
+    const followAcc = await memory.account.create(
+      ownerId,
+      randomUUID(),
+      {
+        category: 'project',
+        title: '合同待办',
+        scope: '销售',
+        summary: '客户合同事项待处理',
+      },
+      { triggerHints: ['跟进'] },
+    );
+    const followRes = await memory.searchUnified(ownerId, { query: '跟进' });
+    expect(followRes.items).toHaveLength(1);
+    expect(followRes.items[0]?.refs).toContainEqual({
+      store: 'note',
+      id: followNote.id,
+      revision: followNote.revision,
+    });
+    expect(followRes.items[0]?.refs).toContainEqual({
+      store: 'account',
+      id: followAcc.id,
+      revision: followAcc.revision,
+    });
+
+    // F7: Technical questions containing "memory" / "profile" / "计划" must NOT freeze personal context
+    for (const techQ of [
+      'What is memory fragmentation?',
+      'PostgreSQL 查询计划是如何生成的？',
+      'Spring Boot profile 的加载顺序是什么？',
+    ]) {
+      const techRunId = randomUUID();
+      await withOwnerTransaction(db.pool, ownerId, (client) =>
+        freezeAccountMemoryForRun(client, {
+          ownerId,
+          runId: techRunId,
+          botId: gen3BotId,
+          binding: gen3Binding,
+          query: techQ,
+        }),
+      );
+      const frozen = await withOwnerTransaction(db.pool, ownerId, (client) =>
+        hasAccountMemoryForRun(client, { ownerId, runId: techRunId }),
+      );
+      expect(frozen).toBe(false);
+    }
 
     // 3. Scope-safe memory_catalog: tool-capable Run only sees work_preference catalog titles,
     //    never private_readonly titles; read-only Run sees eligible private catalog titles.
@@ -1384,7 +1487,8 @@ import {
       expect(capturedWorkPrefPayload).toContain('代码注释规范');
       expect(capturedWorkPrefPayload).not.toContain('绝密私人体检指标');
 
-      // Downgrading a frozen catalog item mid-run must fail handoff recheck with STATE_CONFLICT.
+      // F2: Downgrading a frozen catalog item mid-run must fail consistently across ALL
+      //     three stages: readAccountMemoryForRun, verifyAccountMemoryForRun, and assertAccountMemoryScopeForRun.
       await memory.account.change(ownerId, wpCatalog, {
         category: 'preference',
         title: '代码注释规范',
@@ -1392,11 +1496,148 @@ import {
         summary: '改为含私人内容的版本。',
       });
       await expect(
+        readAccountMemoryForRun(db.pool, { ownerId, runId: started.runId }),
+      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+      await expect(
+        verifyAccountMemoryForRun(db.pool, { ownerId, runId: started.runId }),
+      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+      await expect(
         withOwnerTransaction(db.pool, ownerId, (client) =>
           assertAccountMemoryScopeForRun(client, { ownerId, runId: started.runId }),
         ),
       ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
       expect(privateCatalog.id).toBeTruthy();
+
+      // F2b: Mixed-source (chat + office) catalog entry must fail closed once chat consent
+      //      is disabled, NEVER substituting unverified office evidence.
+      const mixedOwner = await seedAdmittedSession(db.pool);
+      const { id: mixProv } = await createProvider(db.pool, mixedOwner.userId, 'Mixed Cat Prov');
+      await updateProvider(db.pool, mixedOwner.userId, mixProv, { base_url: 'https://mix.test/v1' });
+      const mixModel = { provider_id: mixProv, model_id: 'mix-model' };
+      await addModel(db.pool, mixedOwner.userId, mixProv, mixModel.model_id);
+      const savedMixSettings = await memory.account.saveSettings(mixedOwner.userId, {
+        expectedRevision: 0,
+        chat: true,
+        office: true,
+        model: mixModel,
+      });
+      const {
+        rows: [mixEpochs],
+      } = await db.pool.query<{ chat_epoch: string; office_epoch: string }>(
+        'SELECT chat_epoch, office_epoch FROM account_memory_settings WHERE owner_id=$1',
+        [mixedOwner.userId],
+      );
+      const mixBotId = await seedPersonalBot(db.pool, mixedOwner.userId, {
+        modelSelection: mixModel,
+      });
+      const mixBinding = await withOwnerTransaction(db.pool, mixedOwner.userId, (client) =>
+        resolveSelection(client, mixedOwner.userId, mixModel),
+      );
+      const {
+        rows: [mixConv],
+      } = await db.pool.query<{ id: string }>(
+        `INSERT INTO conversations (id, owner_id, bot_id, title) VALUES (gen_random_uuid(), $1, $2, '') RETURNING id`,
+        [mixedOwner.userId, mixBotId],
+      );
+      const mixConvId = mixConv!.id;
+      const mixMsgId = randomUUID();
+      await db.pool.query(
+        `INSERT INTO messages (id, conversation_id, owner_id, role, content) VALUES ($1, $2, $3, 'user', 'mixed catalog source')`,
+        [mixMsgId, mixConvId, mixedOwner.userId],
+      );
+      const mixItemId = randomUUID();
+      await db.pool.query(
+        `INSERT INTO account_memory_items(id, owner_id, topic_key, current_revision, forgotten) VALUES ($1, $2, 'mix:cat', 1, false)`,
+        [mixItemId, mixedOwner.userId],
+      );
+      await db.pool.query(
+        `INSERT INTO account_memory_revisions(owner_id, item_id, revision, category, title, summary, scope, disclosure_scope, evidence)
+         VALUES ($1, $2, 1, 'project', '混合来源目录项', '同时有聊天和办公来源', '范围', 'private_readonly', $3)`,
+        [
+          mixedOwner.userId,
+          mixItemId,
+          JSON.stringify([
+            {
+              kind: 'chat',
+              conversationId: mixConvId,
+              messageId: mixMsgId,
+              epoch: mixEpochs!.chat_epoch,
+              sourceKey: `chat:${mixConvId}:${mixMsgId}`,
+              observedAt: new Date().toISOString(),
+            },
+            {
+              kind: 'office',
+              sourceId: 'doc-mix-1',
+              version: 'v1',
+              permissionVersion: 'p1',
+              epoch: mixEpochs!.office_epoch,
+              sourceKey: 'office:doc-mix-1:v1:p1',
+              observedAt: new Date().toISOString(),
+            },
+          ]),
+        ],
+      );
+      await db.pool.query(
+        `UPDATE account_memory_revisions SET created_at='2025-01-01T00:00:00Z' WHERE owner_id=$1 AND item_id=$2`,
+        [mixedOwner.userId, mixItemId],
+      );
+      for (let i = 0; i < 4; i++) {
+        await memory.account.create(mixedOwner.userId, randomUUID(), {
+          category: 'project',
+          title: `主匹配项目 #${i + 1}`,
+          scope: 'MIXCAT-4792',
+          summary: `MIXCAT-4792 常规条目 #${i + 1}`,
+        });
+      }
+      const mixRunId = randomUUID();
+      const mixOffice: RecallOffice = {
+        eligibleLocalEvidence: async (_c, _o, docs) => [...docs],
+        verifyLocalEvidence: async () => true,
+        verifyEvidence: async () => 'eligible',
+      };
+      await withOwnerTransaction(db.pool, mixedOwner.userId, (client) =>
+        freezeAccountMemoryForRun(
+          client,
+          {
+            ownerId: mixedOwner.userId,
+            runId: mixRunId,
+            botId: mixBotId,
+            binding: mixBinding,
+            query: 'MIXCAT-4792',
+          },
+          mixOffice,
+        ),
+      );
+      const beforeChatOff = await readAccountMemoryForRun(
+        db.pool,
+        { ownerId: mixedOwner.userId, runId: mixRunId },
+        mixOffice,
+      );
+      expect(beforeChatOff?.catalogText).toContain('混合来源目录项');
+
+      // Disable chat learning while keeping office & model binding unchanged (binding_epoch preserved!)
+      await memory.account.saveSettings(mixedOwner.userId, {
+        expectedRevision: savedMixSettings.revision,
+        chat: false,
+        office: true,
+        model: mixModel,
+      });
+      await expect(
+        readAccountMemoryForRun(
+          db.pool,
+          { ownerId: mixedOwner.userId, runId: mixRunId },
+          mixOffice,
+        ),
+      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+      await expect(
+        withOwnerTransaction(db.pool, mixedOwner.userId, (client) =>
+          assertAccountMemoryScopeForRun(
+            client,
+            { ownerId: mixedOwner.userId, runId: mixRunId },
+            mixOffice,
+          ),
+        ),
+      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
     } finally {
       await driver.shutdown();
     }

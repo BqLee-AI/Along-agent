@@ -173,11 +173,43 @@ export function wholeIdentifierPattern(token: string): string {
   return `(^|[^A-Za-z0-9_-])${escapeRegex(token)}([^A-Za-z0-9_-]|$)`;
 }
 
+/**
+ * Match a stored trigger hint against a lowercased normalized query while enforcing
+ * ASCII identifier/word boundaries on any ASCII edge (`XQ-4792` never matches `XQ-47920`;
+ * `PR` never matches `Pro`; `Go` never matches `Google`), while keeping CJK substring
+ * matching intact for natural-language Chinese scenario cues.
+ */
+export function triggerHintMatches(normalizedQuery: string, hint: string): boolean {
+  const h = hint.toLowerCase();
+  if (h.length < 2 || !normalizedQuery) return false;
+  const asciiStart = /^[a-z0-9]/.test(h);
+  const asciiEnd = /[a-z0-9]$/.test(h);
+  if (!asciiStart && !asciiEnd) return normalizedQuery.includes(h);
+  const pattern = `${asciiStart ? '(^|[^a-z0-9_-])' : ''}${escapeRegex(h)}${asciiEnd ? '([^a-z0-9_-]|$)' : ''}`;
+  return new RegExp(pattern, 'i').test(normalizedQuery);
+}
+
+/**
+ * SQL predicate equivalent to `triggerHintMatches(queryParam, hintExpr)` enforcing
+ * ASCII token boundaries whenever a hint begins or ends with an ASCII alphanumeric char.
+ */
+export const sqlTriggerHintMatches = (queryParam: string, hintExpr: string) =>
+  `(length(${hintExpr}) >= 2 AND CASE ` +
+  `WHEN lower(${hintExpr}) ~ '^[a-z0-9]' OR lower(${hintExpr}) ~ '[a-z0-9]$' THEN ` +
+  `${queryParam} ~* (` +
+  `CASE WHEN lower(${hintExpr}) ~ '^[a-z0-9]' THEN '(^|[^a-z0-9_-])' ELSE '' END || ` +
+  `regexp_replace(lower(${hintExpr}), '([.^$*+?()\\[\\]{}|\\\\])', '\\\\\\1', 'g') || ` +
+  `CASE WHEN lower(${hintExpr}) ~ '[a-z0-9]$' THEN '([^a-z0-9_-]|$)' ELSE '' END` +
+  `) ` +
+  `ELSE strpos(${queryParam}, lower(${hintExpr})) > 0 END)`;
+
 // Split CJK runs at structural particles, conversational wrappers, and interrogative
 // fillers before extracting sliding 2-grams so cross-boundary artifacts like "理是"
 // ("原理是什么"), "我平" ("我平时"), or "酒或" ("红酒或者") are never emitted as terms.
+// Keep single-character content words like 和/与/跟/或 intact so real words (跟进/求和/和平)
+// are never destroyed.
 const CJK_SPLIT_PHRASES =
-  /(?:什么时候|是什么|什么是|有什么|有哪些|怎么样|为什么|是多少|一般|平时|通常|经常|喜欢|或者|以及|目前|现在|已经|如果|的话|可以|不会|怎么|如何|哪里|哪家|哪位|哪个|哪些|哪支|什么|还是|是不是|有没有|应该|比较|有点|除了|还要|请问|帮我|一下|还有|都有|关于|知道|了解|记住|记得|我的|你的|我们|你们|这个|那个|[的了呢吗啊吧嘛和与跟或])/gu;
+  /(?:什么时候|是什么|什么是|有什么|有哪些|怎么样|为什么|是多少|一般|平时|通常|经常|喜欢|或者|以及|目前|现在|已经|如果|的话|可以|不会|怎么|如何|哪里|哪家|哪位|哪个|哪些|哪支|什么|还是|是不是|有没有|应该|比较|有点|除了|还要|请问|帮我|一下|还有|都有|关于|知道|了解|记住|记得|我的|你的|我们|你们|这个|那个|[的了呢吗啊吧嘛])/gu;
 
 export function extractLexicalQuery(raw: string, options?: { maxTerms?: number }): LexicalQuery {
   const maxTerms = options?.maxTerms ?? 40;

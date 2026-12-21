@@ -1,11 +1,13 @@
 import type { Pool, PoolClient } from 'pg';
 import { withOwnerTransaction } from '../../db/transaction.js';
+import { stateConflict } from '../../platform/errors.js';
 import { createOfficeLearning } from '../office-connectors/public.js';
 import type { AccountInferenceBinding } from '../model-providers/public.js';
 import {
   eligibleLocalEvidence,
   localOffice,
   type LocalOffice,
+  type RecallOffice,
 } from './account-evidence.js';
 import {
   assertCurrentMemoryRows,
@@ -42,11 +44,12 @@ type FrozenMemory = {
 
 const runSelectionLimit = RUN_MEMORY_FREEZE_LIMIT;
 
-// Only pull recent general memories as fallback when the user is actually referencing
-// themselves, their context, or stored memories; unrelated knowledge questions should
-// not drag in irrelevant personal notes or trigger extra remote source verification.
+// Only pull recent general memories as fallback when the user is explicitly referencing
+// themselves, their personal preferences, or stored memories; standalone technical nouns
+// like "memory fragmentation", "Spring profile", or "PostgreSQL 查询计划" must NOT trigger
+// spurious personal memory freezing or catalog attachment.
 const PERSONAL_CONTEXT_HINT =
-  /(?:共享记忆|长期记忆|记忆|记得我|记住我|你对我|对我|关于我|认识|了解我|我的|我是|我在|我有|我之前|我最近|偏好|习惯|背景|职责|资料|项目|安排|计划|\b(?:my|me|about me|remember|memory|profile|background)\b)/i;
+  /(?:共享记忆|长期记忆|记得我|记住我|你对我|对我|关于我|了解我|我的|我是|我在|我有|我之前|我最近|我平时|偏好|习惯|\b(?:my|me|about me|remember me|my memory|my profile|my background)\b)/i;
 
 export async function freezeAccountMemoryForRun(
   client: PoolClient,
@@ -136,7 +139,14 @@ export async function hasAccountMemoryForRun(client: PoolClient, { ownerId, runI
   return rowCount === 1;
 }
 
-async function readVerifiedCatalogRows(
+/**
+ * Single fail-closed local-only validator for frozen `catalogRefs`, shared identically by
+ * `readAccountMemoryForRun`, `verifyAccountMemoryForRun`, and `assertAccountMemoryScopeForRun`.
+ * Never substitutes unverified `office` evidence when local `chat`/`webpage` support is revoked,
+ * and throws `STATE_CONFLICT` if any frozen catalog ref was forgotten, revised, downgraded, or
+ * lost local source eligibility.
+ */
+async function assertCurrentCatalogRows(
   client: PoolClient,
   ownerId: string,
   scope: {
@@ -151,28 +161,36 @@ async function readVerifiedCatalogRows(
 ) {
   if (!catalogRefs.length) return [];
   const { settings, bindingEpoch, allowed } = await resolveBotMemoryScope(client, scope);
-  if (!allowed || (scope.bindingEpoch && scope.bindingEpoch !== bindingEpoch)) return [];
+  if (!allowed || (scope.bindingEpoch && scope.bindingEpoch !== bindingEpoch)) {
+    throw stateConflict('shared memory destination changed');
+  }
   const fetched = await currentRows(client, ownerId, catalogRefs);
-  const localOnly = fetched.flatMap((row) => {
-    if (!row) return [];
-    if (scope.requiredDisclosureScope && row.disclosure_scope !== scope.requiredDisclosureScope)
-      return [];
+  const localPrepared = fetched.map((row) => {
+    if (!row) throw stateConflict('shared memory catalog revision unavailable');
+    if (scope.requiredDisclosureScope && row.disclosure_scope !== scope.requiredDisclosureScope) {
+      throw stateConflict('shared memory catalog disclosure scope changed');
+    }
     const localEvidence = row.evidence.filter(
       (source) => source.kind === 'chat' || source.kind === 'webpage',
     );
-    if (row.evidence.length && !localEvidence.length) return [];
-    return [{ ...row, evidence: localEvidence }];
+    if (row.evidence.length && !localEvidence.length) {
+      throw stateConflict('shared memory catalog local source unavailable');
+    }
+    return { ...row, evidence: localEvidence };
   });
   const eligible = await eligibleLocalEvidence(
     client,
     ownerId,
-    localOnly.flatMap((row) => row.evidence),
+    localPrepared.flatMap((row) => row.evidence),
     settings,
     office,
   );
-  return localOnly.filter(
-    (row) => !row.evidence.length || row.evidence.some((source) => eligible.has(source)),
-  );
+  for (const row of localPrepared) {
+    if (row.evidence.length && !row.evidence.some((source) => eligible.has(source))) {
+      throw stateConflict('shared memory catalog local source unavailable');
+    }
+  }
+  return localPrepared;
 }
 
 export async function assertAccountMemoryScopeForRun(
@@ -193,9 +211,7 @@ export async function assertAccountMemoryScopeForRun(
   };
   await assertCurrentMemoryRows(client, scope, office);
   if (frozen.catalogRefs?.length) {
-    // Re-check every frozen catalog ref at handoff time so a title forgotten or downgraded
-    // after prompt assembly cannot slip out to the provider.
-    await assertCurrentMemoryRows(client, { ...scope, refs: frozen.catalogRefs }, office);
+    await assertCurrentCatalogRows(client, address.ownerId, scope, frozen.catalogRefs, office);
   }
   return disclosureScope;
 }
@@ -211,7 +227,7 @@ export async function assertAccountMemoryForRun(
 async function verifiedRunRows(
   pool: Pool,
   address: RunAddress,
-  office = createOfficeLearning(pool),
+  office: RecallOffice = createOfficeLearning(pool),
 ) {
   const snapshot = await withOwnerTransaction(pool, address.ownerId, async (client) => {
     const frozen = await readFrozen(client, address);
@@ -234,7 +250,7 @@ async function verifiedRunRows(
     const catalogRefs = frozen.catalogRefs ?? [];
     const catalogRows =
       !needsRemoteOffice && catalogRefs.length
-        ? await readVerifiedCatalogRows(client, address.ownerId, scope, catalogRefs, office)
+        ? await assertCurrentCatalogRows(client, address.ownerId, scope, catalogRefs, office)
         : [];
     return {
       scope,
@@ -249,12 +265,13 @@ async function verifiedRunRows(
   if (!snapshot) return null;
   const rows = await verifyCurrentMemoryRows(pool, snapshot.scope, snapshot.rows, office);
   // If remote office checks ran, revalidate both primary rows and catalog rows in one final
-  // local transaction afterwards so no post-remote forget/downgrade can leak into catalogText.
+  // local transaction afterwards so no post-remote forget/downgrade/local-source revocation
+  // can leak into catalogText.
   const catalogRows =
     snapshot.needsRemoteOffice && snapshot.catalogRefs.length > 0
       ? await withOwnerTransaction(pool, address.ownerId, async (client) => {
           await assertCurrentMemoryRows(client, snapshot.scope, office);
-          return readVerifiedCatalogRows(
+          return assertCurrentCatalogRows(
             client,
             address.ownerId,
             snapshot.scope,
@@ -280,7 +297,7 @@ export async function verifyAccountMemoryForRun(pool: Pool, address: RunAddress)
 export async function readAccountMemoryForRun(
   pool: Pool,
   address: RunAddress,
-  office = createOfficeLearning(pool),
+  office: RecallOffice = createOfficeLearning(pool),
 ) {
   const verified = await verifiedRunRows(pool, address, office);
   if (!verified) return null;

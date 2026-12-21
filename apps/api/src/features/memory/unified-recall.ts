@@ -20,7 +20,11 @@ import {
 } from './account-store.js';
 import { ACCOUNT_CANDIDATE_WINDOW, RUN_RECENT_BACKGROUND_LIMIT } from './budget.js';
 import { validateReadSource } from './recall/authorization.js';
-import { extractLexicalQuery } from './recall/lexical.js';
+import {
+  extractLexicalQuery,
+  sqlTriggerHintMatches,
+  triggerHintMatches,
+} from './recall/lexical.js';
 import {
   currentRevisionJoin,
   memoryRevisionProjection,
@@ -85,6 +89,13 @@ export interface UnifiedMemoryRecallInput {
   office?: RecallOffice;
 }
 
+export type ScoredNoteRecallItem = MemoryRecallResult['items'][number] & {
+  idHits?: number;
+  lexicalScore?: number;
+};
+export type ScoredNoteRecallResult = Omit<MemoryRecallResult, 'items'> & {
+  items: ScoredNoteRecallItem[];
+};
 type ScoredAccountRow = MemoryRow & { id_hits?: number; user_score?: number };
 
 // Single PostgreSQL-authoritative dedup normalization (locale-independent):
@@ -162,7 +173,7 @@ matched AS (
         THEN coalesce((
           SELECT count(*)::integer * 120
           FROM unnest(a.trigger_hints) h
-          WHERE length(h) >= 2 AND strpos($11::text, lower(h)) > 0
+          WHERE ${sqlTriggerHintMatches('$11::text', 'h')}
         ), 0)
         ELSE 0 END +
       CASE WHEN cardinality($4::text[]) > 0
@@ -175,7 +186,7 @@ matched AS (
                 OR count(*) FILTER (WHERE strpos(a.card_text, ti.term) > 0) >= 2
               )
             THEN round(sum(
-              CASE WHEN strpos(a.card_text, ti.term) > 0 THEN ti.idf * 25.0 ELSE ti.idf * 10.0 END
+              CASE WHEN strpos(a.card_text, ti.term) > 0 THEN ti.idf * 18.0 ELSE ti.idf * 10.0 END
             ))
             ELSE 0 END
           FROM term_idf ti
@@ -254,7 +265,7 @@ function scoreContentLocally(
   }
   if (cardExtras?.triggerHints?.length && lex.normalizedQuery) {
     for (const h of cardExtras.triggerHints) {
-      if (h.length >= 2 && lex.normalizedQuery.includes(h.toLowerCase())) base += 120;
+      if (triggerHintMatches(lex.normalizedQuery, h)) base += 120;
     }
   }
   let termHits = 0;
@@ -337,14 +348,21 @@ function projectNoteCandidate(
     sourceKind: 'explicit' | 'compact' | 'manual';
     updatedAt: string;
     match?: 'literal' | 'semantic' | 'unfiltered';
+    idHits?: number;
+    lexicalScore?: number;
   },
   query: string,
 ): UnifiedMemoryCandidate {
-  const cardText = [row.category ?? '', ...(row.triggerHints ?? [])].filter(Boolean).join(' ');
-  const { idHits, score } = scoreContentLocally(row.content, query, {
-    cardText,
-    triggerHints: row.triggerHints,
-  });
+  const cardText = (row.triggerHints ?? []).join(' ');
+  const fallback =
+    row.idHits === undefined || row.lexicalScore === undefined
+      ? scoreContentLocally(row.content, query, {
+          cardText,
+          triggerHints: row.triggerHints,
+        })
+      : null;
+  const idHits = row.idHits ?? fallback!.idHits;
+  const score = row.lexicalScore ?? fallback!.score;
   const matchKind: MemoryMatchKind =
     idHits > 0 ? 'exact_id' : row.match === 'semantic' ? 'semantic' : 'literal';
   const ref: MemoryAuthorityRef = { store: 'note', id: row.id, revision: row.revision };
@@ -414,7 +432,7 @@ export async function readUnifiedMemoryCandidates(
     ownerId: string,
     input: { query: string; limit?: number },
     signal?: AbortSignal,
-  ) => Promise<MemoryRecallResult>,
+  ) => Promise<ScoredNoteRecallResult>,
   input: UnifiedMemoryRecallInput,
 ): Promise<UnifiedMemoryRecallResult> {
   if (!isUuid(input.ownerId)) throw validationError('invalid owner');

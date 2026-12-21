@@ -5,14 +5,14 @@
     {
       "table": "account_memory_revisions",
       "name": "trigger_hints",
-      "type": "ARRAY",
+      "type": "_text",
       "required": true,
       "default": "'{}'::text[]"
     },
     {
       "table": "r3_memory_revisions",
       "name": "trigger_hints",
-      "type": "ARRAY",
+      "type": "_text",
       "required": true,
       "default": "'{}'::text[]"
     }

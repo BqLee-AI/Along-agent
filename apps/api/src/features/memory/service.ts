@@ -27,7 +27,11 @@ import {
   type MemorySemanticConfig,
 } from './recall/semantic.js';
 import { validateMemoryRevisions, validateReadSource } from './recall/authorization.js';
-import { extractLexicalQuery, normalizeTriggerHints } from './recall/lexical.js';
+import {
+  extractLexicalQuery,
+  normalizeTriggerHints,
+  sqlTriggerHintMatches,
+} from './recall/lexical.js';
 import type {
   MemoryCategory,
   MemoryRecallResult,
@@ -62,6 +66,7 @@ import type {
 import { TOOL_RECALL_FALLBACK_LIMIT } from './budget.js';
 import {
   readUnifiedMemoryCandidates,
+  type ScoredNoteRecallResult,
   type UnifiedMemoryRecallInput,
   type UnifiedMemoryRecallResult,
 } from './unified-recall.js';
@@ -446,12 +451,12 @@ export function createMemoryService({
       }
     });
   }
-  async function recall(
+  async function recallInternal(
     ownerId: string,
     input: { query: string; limit?: number },
     signal?: AbortSignal,
     allowUnfiltered = true,
-  ): Promise<MemoryRecallResult> {
+  ): Promise<ScoredNoteRecallResult> {
     validateOwner(ownerId);
     const limit = input.limit ?? 20;
     if (
@@ -468,11 +473,15 @@ export function createMemoryService({
       lexical.identifierPatterns.length > 0 ||
       lexical.shortTokenPatterns.length > 0 ||
       lexical.terms.length > 0 ||
-      lexical.exactPhrase !== null;
+      lexical.exactPhrase !== null ||
+      lexical.normalizedQuery.length >= 2;
 
-    async function searchLiteralInClient(client: PoolClient): Promise<MemoryRecord[]> {
+    type ScoredRow = Row & { id_hits: number; score: number };
+    async function searchLiteralInClient(
+      client: PoolClient,
+    ): Promise<Array<MemoryRecord & { idHits: number; lexicalScore: number }>> {
       if (!hasLexicalCriteria) return [];
-      const matched: MemoryRecord[] = [];
+      const matched: Array<MemoryRecord & { idHits: number; lexicalScore: number }> = [];
       const seenIds = new Set<string>();
       const hasStructuredTerms =
         lexical.identifierPatterns.length > 0 ||
@@ -482,14 +491,14 @@ export function createMemoryService({
       for (;;) {
         // Gen-3 pure-PG scoring: exact identifier hits stay strict tier 0 (`id_hits DESC`).
         // Ordinary terms use per-owner smooth IDF (`ln((N+1)/(df+1)) + 1`) with separate
-        // task-card (`category + trigger_hints`, 2.5x) and body (`content`, 1.0x) channels,
-        // exact trigger-hint containment (+120), and an IDF coverage gate on long queries
-        // (>=4 terms) so single stray high-DF words cannot pollute hard negative queries.
-        const result: { rows: Row[] } = await client.query<Row>(
+        // task-card (`trigger_hints`, 1.8x) and body (`content`, 1.0x) channels,
+        // boundary-safe trigger-hint containment (+120), and an IDF coverage gate on long
+        // queries (>=4 terms) so single stray high-DF words cannot pollute hard negatives.
+        const result: { rows: ScoredRow[] } = await client.query<ScoredRow>(
           `WITH active_rows AS (
             SELECT ${projection},
                    m.updated_at AS sort_updated_at,
-                   lower(coalesce(r.category, '') || ' ' || array_to_string(r.trigger_hints, ' ')) AS card_text,
+                   lower(array_to_string(r.trigger_hints, ' ')) AS card_text,
                    lower(r.content) AS body_text
             ${join}
             WHERE m.owner_id=$1 AND m.status='active'
@@ -530,7 +539,7 @@ export function createMemoryService({
                 THEN coalesce((
                   SELECT count(*)::integer * 120
                   FROM unnest(a.trigger_hints) h
-                  WHERE length(h) >= 2 AND strpos($9::text, lower(h)) > 0
+                  WHERE ${sqlTriggerHintMatches('$9::text', 'h')}
                 ), 0)
                 ELSE 0 END AS hint_score,
               CASE WHEN cardinality($4::text[]) > 0
@@ -543,7 +552,7 @@ export function createMemoryService({
                         OR count(*) FILTER (WHERE strpos(a.card_text, ti.term) > 0) >= 2
                       )
                     THEN round(sum(
-                      CASE WHEN strpos(a.card_text, ti.term) > 0 THEN ti.idf * 25.0 ELSE ti.idf * 10.0 END
+                      CASE WHEN strpos(a.card_text, ti.term) > 0 THEN ti.idf * 18.0 ELSE ti.idf * 10.0 END
                     ))::integer
                     ELSE 0 END
                   FROM term_idf ti
@@ -566,7 +575,7 @@ export function createMemoryService({
               )::integer AS score
             FROM scored
           )
-          SELECT id,owner_id,status,revision,content,category,trigger_hints,source_kind,conversation_id,message_ids,summary_id,expires_at,created_at,updated_at
+          SELECT id,owner_id,status,revision,content,category,trigger_hints,source_kind,conversation_id,message_ids,summary_id,expires_at,created_at,updated_at,id_hits,score
           FROM ranked
           WHERE id_hits > 0 OR score > 0
           ORDER BY id_hits DESC, score DESC, sort_updated_at DESC, id ASC
@@ -592,7 +601,7 @@ export function createMemoryService({
             throw error;
           }
           seenIds.add(row.id);
-          matched.push(record(row));
+          matched.push({ ...record(row), idHits: row.id_hits, lexicalScore: row.score });
           if (matched.length === limit) return matched;
         }
         if (result.rows.length < 100) break;
@@ -637,7 +646,7 @@ export function createMemoryService({
     const literal = await withOwnerTransaction(pool, ownerId, (client) =>
       searchLiteralInClient(client),
     );
-    const items: MemoryRecallResult['items'] = literal.map((item) => ({
+    const items: ScoredNoteRecallResult['items'] = literal.map((item) => ({
       ...item,
       match: 'literal',
     }));
@@ -673,6 +682,23 @@ export function createMemoryService({
       validateRecallInTransaction(client, ownerId, items),
     );
     return { items, completeness, candidateOnly: true };
+  }
+  async function recall(
+    ownerId: string,
+    input: { query: string; limit?: number },
+    signal?: AbortSignal,
+    allowUnfiltered = true,
+  ): Promise<MemoryRecallResult> {
+    const res = await recallInternal(ownerId, input, signal, allowUnfiltered);
+    return {
+      ...res,
+      items: res.items.map((item) => {
+        const copy = { ...item };
+        delete copy.idHits;
+        delete copy.lexicalScore;
+        return copy;
+      }),
+    };
   }
   /** Caller holds its delivery/accept transaction until commit; no network I/O. */
   async function validateRecallInTransaction(
@@ -794,7 +820,7 @@ export function createMemoryService({
       readUnifiedMemoryCandidates(
         pool,
         sources,
-        (owner, req, signal) => recall(owner, req, signal, false),
+        (owner, req, signal) => recallInternal(owner, req, signal, false),
         { ...input, ownerId },
       ),
     validateRecallInTransaction,

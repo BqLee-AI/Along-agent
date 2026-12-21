@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { extractLexicalQuery, normalizeTriggerHints } from './lexical.js';
+import { extractLexicalQuery, normalizeTriggerHints, triggerHintMatches } from './lexical.js';
 
 describe('extractLexicalQuery', () => {
   test('extracts exact compound identifiers with whole-token boundaries', () => {
@@ -91,5 +91,21 @@ describe('extractLexicalQuery', () => {
       '',
     ]);
     expect(hints).toEqual(['聚餐点菜', '饮食忌口', 'PR 评审']);
+
+    // F8: single-character words like 和/与/跟/或 must not break real CJK compounds
+    for (const word of ['跟进', '求和', '饱和', '和平']) {
+      expect(extractLexicalQuery(word).terms).toContain(word);
+    }
+
+    // F4: triggerHintMatches enforces ASCII boundaries while keeping CJK substring matches
+    expect(triggerHintMatches('xq-47920 档案', 'XQ-4792')).toBe(false);
+    expect(triggerHintMatches('xq-4792 付款', 'XQ-4792')).toBe(true);
+    expect(triggerHintMatches('macbook pro', 'PR')).toBe(false);
+    expect(triggerHintMatches('pr review', 'PR')).toBe(true);
+    expect(triggerHintMatches('google search', 'Go')).toBe(false);
+    expect(triggerHintMatches('golang', 'Go')).toBe(false);
+    expect(triggerHintMatches('use go backend', 'Go')).toBe(true);
+    expect(triggerHintMatches('今晚聚餐点菜有什么忌口', '饮食忌口')).toBe(false);
+    expect(triggerHintMatches('今晚聚餐点菜有什么饮食忌口', '饮食忌口')).toBe(true);
   });
 });

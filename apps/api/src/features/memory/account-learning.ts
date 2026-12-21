@@ -425,9 +425,12 @@ async function applyJudgment(
     const supports = equivalent
       ? effective.filter((source) => source !== sameSource).slice(-7)
       : [];
-    const nextHints = equivalent
-      ? normalizeTriggerHints([...(previous.trigger_hints ?? []), ...(triggerHints ?? [])])
-      : normalizeTriggerHints(triggerHints);
+    // Only inherit prior trigger hints when at least one prior supporting source remains
+    // effective; if all old sources were revoked, never carry their derived cues forward.
+    const nextHints =
+      equivalent && supports.length > 0
+        ? normalizeTriggerHints([...(triggerHints ?? []), ...(previous.trigger_hints ?? [])])
+        : normalizeTriggerHints(triggerHints);
     await appendRevision(
       client,
       ownerId,
