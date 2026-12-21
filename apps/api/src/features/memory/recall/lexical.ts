@@ -118,6 +118,8 @@ const CJK_STOP_BIGRAMS = new Set([
 ]);
 
 export interface LexicalQuery {
+  /** Normalized lower-case query text for trigger-hint containment checks. */
+  normalizedQuery: string;
   /** Normalized lower-case exact phrase for bonus ranking (null when standalone identifier). */
   exactPhrase: string | null;
   /** Compound identifiers like `xq-4792` matched only with whole-token boundaries. */
@@ -131,12 +133,36 @@ export interface LexicalQuery {
   /** Normal multi-character terms (CJK 2-grams and >=3-char Latin/alphanumeric words). */
   terms: string[];
   /**
-   * Minimum distinct `terms` required to count as a term match when no exact identifier
-   * or bounded short token matched. Multi-word pure-Latin queries require at least 2
-   * matching words so queries like "old value" or "PostgreSQL MVCC" do not false-match
-   * a single shared word ("new value", "Go 和 PostgreSQL").
+   * Minimum distinct `terms` required to count as a term match when no exact identifier,
+   * bounded short token, or trigger hint matched. Multi-word pure-Latin queries (>=2 words)
+   * and long CJK/mixed queries (>=4 terms) require at least 2 matching terms so single stray
+   * words ("汽车", "评审", "航班", "到期") cannot produce false positives.
    */
   minTermMatches: number;
+}
+
+export const MAX_TRIGGER_HINTS = 8;
+export const MAX_TRIGGER_HINT_LENGTH = 40;
+
+/**
+ * Normalize and deduplicate retrieval trigger hints ("task-card" cues) for persistence.
+ * Caps count at 8 and each hint at 40 characters so hints stay concise and index-friendly.
+ */
+export function normalizeTriggerHints(raw?: readonly string[] | null): string[] {
+  if (!raw?.length) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const cleaned = item.normalize('NFKC').replace(/\s+/g, ' ').trim().slice(0, MAX_TRIGGER_HINT_LENGTH).trim();
+    if (cleaned.length < 2) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(cleaned);
+    if (result.length >= MAX_TRIGGER_HINTS) break;
+  }
+  return result;
 }
 
 function escapeRegex(value: string): string {
@@ -147,10 +173,11 @@ export function wholeIdentifierPattern(token: string): string {
   return `(^|[^A-Za-z0-9_-])${escapeRegex(token)}([^A-Za-z0-9_-]|$)`;
 }
 
-// Split CJK runs at structural particles and interrogative fillers before extracting
-// sliding 2-grams so cross-boundary artifacts like "理是" ("原理是什么") or "的汽" ("我的汽车")
-// are never emitted as search terms.
-const CJK_SPLIT_PHRASES = /(?:是什么|什么是|有什么|有哪些|怎么样|为什么|是多少|[的了呢吗啊吧嘛])/gu;
+// Split CJK runs at structural particles, conversational wrappers, and interrogative
+// fillers before extracting sliding 2-grams so cross-boundary artifacts like "理是"
+// ("原理是什么"), "我平" ("我平时"), or "酒或" ("红酒或者") are never emitted as terms.
+const CJK_SPLIT_PHRASES =
+  /(?:什么时候|是什么|什么是|有什么|有哪些|怎么样|为什么|是多少|一般|平时|通常|经常|喜欢|或者|以及|目前|现在|已经|如果|的话|可以|不会|怎么|如何|哪里|哪家|哪位|哪个|哪些|哪支|什么|还是|是不是|有没有|应该|比较|有点|除了|还要|请问|帮我|一下|还有|都有|关于|知道|了解|记住|记得|我的|你的|我们|你们|这个|那个|[的了呢吗啊吧嘛和与跟或])/gu;
 
 export function extractLexicalQuery(raw: string, options?: { maxTerms?: number }): LexicalQuery {
   const maxTerms = options?.maxTerms ?? 40;
@@ -214,7 +241,8 @@ export function extractLexicalQuery(raw: string, options?: { maxTerms?: number }
   const boundedIdentifiers = identifiers.slice(0, 8);
   const boundedShortTokens = shortTokens.slice(0, 12);
   const boundedTerms = terms.slice(0, maxTerms);
-  const minTermMatches = cjkTermCount === 0 && latinTermCount >= 2 ? 2 : 1;
+  const minTermMatches =
+    (cjkTermCount === 0 && latinTermCount >= 2) || boundedTerms.length >= 4 ? 2 : 1;
 
   // Only emit `exactPhrase` as a ranking bonus when terms exist, OR as a last-resort
   // single-character fallback when the raw query wasn't stripped by stop-word filtering.
@@ -233,6 +261,7 @@ export function extractLexicalQuery(raw: string, options?: { maxTerms?: number }
       : null;
 
   return {
+    normalizedQuery: lowered,
     exactPhrase,
     identifiers: boundedIdentifiers,
     identifierPatterns: boundedIdentifiers.map(wholeIdentifierPattern),

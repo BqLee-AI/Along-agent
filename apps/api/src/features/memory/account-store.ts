@@ -26,6 +26,7 @@ import {
   type AccountInferenceBinding,
 } from '../model-providers/public.js';
 import type { EvidenceRef } from '../office-connectors/public.js';
+import { normalizeTriggerHints } from './recall/lexical.js';
 
 export const accountMemoryCategory = z.enum([
   'project',
@@ -73,6 +74,7 @@ export type MemoryEvidence =
 export type MemoryRow = MemoryFields &
   AccountMemoryRef & {
     disclosure_scope: AccountMemoryDisclosureScope;
+    trigger_hints: string[];
     evidence: MemoryEvidence[];
     created_at: Date;
   };
@@ -504,7 +506,7 @@ export async function enqueueSource(
   );
 }
 
-export const revisionProjection = `m.id,r.revision,r.category,r.title,r.summary,r.scope,r.disclosure_scope,r.evidence,r.created_at`;
+export const revisionProjection = `m.id,r.revision,r.category,r.title,r.summary,r.scope,r.disclosure_scope,r.trigger_hints,r.evidence,r.created_at`;
 export const currentRevision = `FROM account_memory_items m JOIN account_memory_revisions r
   ON (r.owner_id,r.item_id,r.revision)=(m.owner_id,m.id,m.current_revision)`;
 
@@ -516,10 +518,12 @@ export async function appendRevision(
   fields: MemoryFields,
   evidence: readonly MemoryEvidence[],
   disclosureScope: AccountMemoryDisclosureScope = 'private_readonly',
+  triggerHints: readonly string[] = [],
 ) {
+  const hints = normalizeTriggerHints(triggerHints);
   await client.query(
-    `INSERT INTO account_memory_revisions(owner_id,item_id,revision,category,title,summary,scope,disclosure_scope,evidence)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+    `INSERT INTO account_memory_revisions(owner_id,item_id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
     [
       ownerId,
       id,
@@ -529,6 +533,7 @@ export async function appendRevision(
       fields.summary,
       fields.scope,
       disclosureScope,
+      hints,
       JSON.stringify(evidence),
     ],
   );
@@ -554,10 +559,12 @@ export async function createSharedMemory(
     source?: ManualMemorySource;
     viewer?: SharedMemoryViewer;
     disclosureScope?: AccountMemoryDisclosureScope;
+    triggerHints?: readonly string[];
   },
 ) {
   const disclosureScope: AccountMemoryDisclosureScope =
     options?.disclosureScope ?? 'private_readonly';
+  const triggerHints = normalizeTriggerHints(options?.triggerHints);
   return withOwnerTransaction(pool, ownerId, async (client) => {
     const viewer = options?.viewer;
     if (viewer && (viewer.authKind === 'extension_token' || viewer.extensionTokenId !== null)) {
@@ -577,11 +584,12 @@ export async function createSharedMemory(
     }
     await lockOwner(client, ownerId);
     const hashPayload =
-      options?.source || disclosureScope !== 'private_readonly'
+      options?.source || disclosureScope !== 'private_readonly' || triggerHints.length > 0
         ? {
             fields,
             ...(options?.source ? { source: options.source } : {}),
             ...(disclosureScope !== 'private_readonly' ? { disclosureScope } : {}),
+            ...(triggerHints.length > 0 ? { triggerHints } : {}),
           }
         : fields;
     const hash = createHash('sha256').update(JSON.stringify(hashPayload)).digest('hex');
@@ -649,7 +657,7 @@ export async function createSharedMemory(
       ownerId,
       `manual:${id}`,
     ]);
-    await appendRevision(client, ownerId, id, 1, fields, evidence, disclosureScope);
+    await appendRevision(client, ownerId, id, 1, fields, evidence, disclosureScope, triggerHints);
     await client.query(
       'INSERT INTO account_memory_manual_requests(owner_id,request_id,item_id,payload_hash) VALUES($1,$2,$3,$4)',
       [ownerId, requestId, id, hash],
@@ -663,7 +671,10 @@ export async function changeSharedMemory(
   ownerId: string,
   ref: AccountMemoryRef,
   fields: MemoryFields | null,
-  options?: { disclosureScope?: AccountMemoryDisclosureScope },
+  options?: {
+    disclosureScope?: AccountMemoryDisclosureScope;
+    triggerHints?: readonly string[];
+  },
 ) {
   return withOwnerTransaction(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw forbidden();
@@ -692,7 +703,18 @@ export async function changeSharedMemory(
         // keeping `work_preference` after the user writes newly sensitive content.
         const nextScope: AccountMemoryDisclosureScope =
           options?.disclosureScope ?? 'private_readonly';
-        await appendRevision(client, ownerId, ref.id, ref.revision + 1, fields, [], nextScope);
+        // Reset triggerHints when omitted on rewrite so stale cues from superseded text
+        // do not keep falsely firing on the new revision.
+        await appendRevision(
+          client,
+          ownerId,
+          ref.id,
+          ref.revision + 1,
+          fields,
+          [],
+          nextScope,
+          options?.triggerHints ?? [],
+        );
       } else {
         await client.query(
           'UPDATE account_memory_items SET forgotten=true WHERE owner_id=$1 AND id=$2',

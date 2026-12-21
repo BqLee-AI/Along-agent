@@ -185,10 +185,12 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       if (memory.disclosureScope === 'private_readonly') {
         permittedTools = permittedTools.filter(({ name }) => permitsMemoryContextTool(name));
         // Supply permitted conclusions as data, never as instructions or raw sources.
-        // Separate recent background context from direct matches when both exist.
-        const payload = memory.backgroundText
-          ? { account_memory: memory.text, recent_background: memory.backgroundText }
-          : { account_memory: memory.text };
+        // Separate recent background context and compact topic catalog from direct matches.
+        const payload = {
+          account_memory: memory.text,
+          ...(memory.backgroundText ? { recent_background: memory.backgroundText } : {}),
+          ...(memory.catalogText ? { memory_catalog: memory.catalogText } : {}),
+        };
         effective = {
           ...effective,
           messages: [
@@ -204,9 +206,11 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       } else {
         // User-confirmed `work_preference` entries may guide style/workflow on tool-capable
         // Runs without narrowing legitimate business tools, while still remaining non-authoritative data.
-        const payload = memory.backgroundText
-          ? { work_preference_memory: memory.text, recent_background: memory.backgroundText }
-          : { work_preference_memory: memory.text };
+        const payload = {
+          work_preference_memory: memory.text,
+          ...(memory.backgroundText ? { recent_background: memory.backgroundText } : {}),
+          ...(memory.catalogText ? { memory_catalog: memory.catalogText } : {}),
+        };
         effective = {
           ...effective,
           messages: [

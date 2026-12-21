@@ -2,10 +2,16 @@ import type { Pool, PoolClient } from 'pg';
 import { withOwnerTransaction } from '../../db/transaction.js';
 import { createOfficeLearning } from '../office-connectors/public.js';
 import type { AccountInferenceBinding } from '../model-providers/public.js';
-import { localOffice, type LocalOffice } from './account-evidence.js';
+import {
+  eligibleLocalEvidence,
+  localOffice,
+  type LocalOffice,
+} from './account-evidence.js';
 import {
   assertCurrentMemoryRows,
+  currentRows,
   memoryCandidates,
+  resolveBotMemoryScope,
   verifyCurrentMemoryRows,
   type SharedMemoryScope,
 } from './account-recall.js';
@@ -14,7 +20,11 @@ import {
   type AccountMemoryDisclosureScope,
   type AccountMemoryRef,
 } from './account-store.js';
-import { RUN_MEMORY_FREEZE_LIMIT, RUN_RECENT_BACKGROUND_LIMIT } from './budget.js';
+import {
+  RUN_MEMORY_CATALOG_LIMIT,
+  RUN_MEMORY_FREEZE_LIMIT,
+  RUN_RECENT_BACKGROUND_LIMIT,
+} from './budget.js';
 
 type RunAddress = { ownerId: string; runId: string };
 type FrozenMemory = {
@@ -24,6 +34,8 @@ type FrozenMemory = {
   refs: AccountMemoryRef[];
   /** Number of leading entries in `refs` that came from direct lexical matches; the remainder are recent background context. */
   matchedCount?: number;
+  /** Compact local-only topic directory refs (category/title/scope only) for catalog-guided recall. */
+  catalogRefs?: AccountMemoryRef[];
   /** Omitted in pre-Phase-2A rows; always fail-closed to 'private_readonly'. */
   disclosureScope?: AccountMemoryDisclosureScope;
 };
@@ -57,7 +69,9 @@ export async function freezeAccountMemoryForRun(
   if (!matched.bindingEpoch) return;
   const combined = [...matched.rows];
   const matchedCount = Math.min(combined.length, runSelectionLimit);
-  if (combined.length < RUN_RECENT_BACKGROUND_LIMIT && PERSONAL_CONTEXT_HINT.test(input.query)) {
+  const personalHint = PERSONAL_CONTEXT_HINT.test(input.query);
+  let recentRows: typeof matched.rows | null = null;
+  if (combined.length > 0 || personalHint) {
     const recent = await memoryCandidates(
       client,
       input,
@@ -65,22 +79,39 @@ export async function freezeAccountMemoryForRun(
       office,
       scopeFilter ? { disclosureScope: scopeFilter } : undefined,
     );
-    const seen = new Set(combined.map((row) => row.id));
-    for (const row of recent.rows) {
-      if (combined.length >= RUN_RECENT_BACKGROUND_LIMIT) break;
-      if (!seen.has(row.id)) {
-        seen.add(row.id);
-        combined.push(row);
+    recentRows = recent.rows;
+    if (combined.length < RUN_RECENT_BACKGROUND_LIMIT && personalHint) {
+      const seen = new Set(combined.map((row) => row.id));
+      for (const row of recentRows) {
+        if (combined.length >= RUN_RECENT_BACKGROUND_LIMIT) break;
+        if (!seen.has(row.id)) {
+          seen.add(row.id);
+          combined.push(row);
+        }
       }
     }
   }
   if (!combined.length) return;
+  const primarySlice = combined.slice(0, runSelectionLimit);
+  const primaryIds = new Set(primarySlice.map((row) => row.id));
+  // Build a compact, scope-filtered local-only topic catalog (no remote office calls)
+  // so the model can see eligible topic titles even when phrasing has low lexical overlap.
+  const catalogRefs = (recentRows ?? [])
+    .filter(
+      (row) =>
+        !primaryIds.has(row.id) &&
+        (!row.evidence.length ||
+          row.evidence.some((source) => source.kind === 'chat' || source.kind === 'webpage')),
+    )
+    .slice(0, RUN_MEMORY_CATALOG_LIMIT)
+    .map(({ id, revision }) => ({ id, revision }));
   const frozen: FrozenMemory = {
     botId: input.botId,
     binding: destinationOf(input.binding),
     bindingEpoch: matched.bindingEpoch,
-    refs: combined.slice(0, runSelectionLimit).map(({ id, revision }) => ({ id, revision })),
+    refs: primarySlice.map(({ id, revision }) => ({ id, revision })),
     matchedCount,
+    ...(catalogRefs.length > 0 ? { catalogRefs } : {}),
     ...(scopeFilter ? { disclosureScope: scopeFilter } : {}),
   };
   await client.query(
@@ -105,6 +136,45 @@ export async function hasAccountMemoryForRun(client: PoolClient, { ownerId, runI
   return rowCount === 1;
 }
 
+async function readVerifiedCatalogRows(
+  client: PoolClient,
+  ownerId: string,
+  scope: {
+    ownerId: string;
+    botId: string;
+    binding: AccountInferenceBinding;
+    bindingEpoch?: string;
+    requiredDisclosureScope?: AccountMemoryDisclosureScope;
+  },
+  catalogRefs: readonly AccountMemoryRef[],
+  office: LocalOffice,
+) {
+  if (!catalogRefs.length) return [];
+  const { settings, bindingEpoch, allowed } = await resolveBotMemoryScope(client, scope);
+  if (!allowed || (scope.bindingEpoch && scope.bindingEpoch !== bindingEpoch)) return [];
+  const fetched = await currentRows(client, ownerId, catalogRefs);
+  const localOnly = fetched.flatMap((row) => {
+    if (!row) return [];
+    if (scope.requiredDisclosureScope && row.disclosure_scope !== scope.requiredDisclosureScope)
+      return [];
+    const localEvidence = row.evidence.filter(
+      (source) => source.kind === 'chat' || source.kind === 'webpage',
+    );
+    if (row.evidence.length && !localEvidence.length) return [];
+    return [{ ...row, evidence: localEvidence }];
+  });
+  const eligible = await eligibleLocalEvidence(
+    client,
+    ownerId,
+    localOnly.flatMap((row) => row.evidence),
+    settings,
+    office,
+  );
+  return localOnly.filter(
+    (row) => !row.evidence.length || row.evidence.some((source) => eligible.has(source)),
+  );
+}
+
 export async function assertAccountMemoryScopeForRun(
   client: PoolClient,
   address: RunAddress,
@@ -114,17 +184,19 @@ export async function assertAccountMemoryScopeForRun(
   if (!frozen) return null;
   const disclosureScope: AccountMemoryDisclosureScope =
     frozen.disclosureScope ?? 'private_readonly';
-  await assertCurrentMemoryRows(
-    client,
-    {
-      ownerId: address.ownerId,
-      ...frozen,
-      ...(disclosureScope === 'work_preference'
-        ? { requiredDisclosureScope: 'work_preference' as const }
-        : {}),
-    },
-    office,
-  );
+  const scope = {
+    ownerId: address.ownerId,
+    ...frozen,
+    ...(disclosureScope === 'work_preference'
+      ? { requiredDisclosureScope: 'work_preference' as const }
+      : {}),
+  };
+  await assertCurrentMemoryRows(client, scope, office);
+  if (frozen.catalogRefs?.length) {
+    // Re-check every frozen catalog ref at handoff time so a title forgotten or downgraded
+    // after prompt assembly cannot slip out to the provider.
+    await assertCurrentMemoryRows(client, { ...scope, refs: frozen.catalogRefs }, office);
+  }
   return disclosureScope;
 }
 
@@ -153,17 +225,47 @@ async function verifiedRunRows(
         ? { requiredDisclosureScope: 'work_preference' as const }
         : {}),
     };
+    const primaryRows = await assertCurrentMemoryRows(client, scope, office);
+    const needsRemoteOffice = primaryRows.some(
+      (row) =>
+        row.evidence.length > 0 &&
+        !row.evidence.some((source) => source.kind === 'chat' || source.kind === 'webpage'),
+    );
+    const catalogRefs = frozen.catalogRefs ?? [];
+    const catalogRows =
+      !needsRemoteOffice && catalogRefs.length
+        ? await readVerifiedCatalogRows(client, address.ownerId, scope, catalogRefs, office)
+        : [];
     return {
       scope,
       disclosureScope,
       matchedCount: frozen.matchedCount ?? frozen.refs.length,
-      rows: await assertCurrentMemoryRows(client, scope, office),
+      rows: primaryRows,
+      catalogRefs,
+      catalogRows,
+      needsRemoteOffice,
     };
   });
   if (!snapshot) return null;
   const rows = await verifyCurrentMemoryRows(pool, snapshot.scope, snapshot.rows, office);
+  // If remote office checks ran, revalidate both primary rows and catalog rows in one final
+  // local transaction afterwards so no post-remote forget/downgrade can leak into catalogText.
+  const catalogRows =
+    snapshot.needsRemoteOffice && snapshot.catalogRefs.length > 0
+      ? await withOwnerTransaction(pool, address.ownerId, async (client) => {
+          await assertCurrentMemoryRows(client, snapshot.scope, office);
+          return readVerifiedCatalogRows(
+            client,
+            address.ownerId,
+            snapshot.scope,
+            snapshot.catalogRefs,
+            office,
+          );
+        })
+      : snapshot.catalogRows;
   return {
     rows,
+    catalogRows,
     refs: snapshot.scope.refs,
     matchedCount: snapshot.matchedCount,
     disclosureScope: snapshot.disclosureScope,
@@ -182,16 +284,23 @@ export async function readAccountMemoryForRun(
 ) {
   const verified = await verifiedRunRows(pool, address, office);
   if (!verified) return null;
-  const { rows, refs, matchedCount, disclosureScope } = verified;
+  const { rows, catalogRows, refs, matchedCount, disclosureScope } = verified;
   const project = (list: typeof rows) =>
     JSON.stringify(
       list.map(({ category, title, summary, scope }) => ({ category, title, summary, scope })),
     );
   const matchedRows = rows.slice(0, matchedCount);
   const backgroundRows = rows.slice(matchedCount);
+  const catalogText =
+    catalogRows.length > 0
+      ? JSON.stringify(
+          catalogRows.map(({ category, title, scope }) => ({ category, title, scope })),
+        )
+      : null;
   return {
     text: project(matchedRows),
     backgroundText: backgroundRows.length > 0 ? project(backgroundRows) : null,
+    catalogText,
     refs,
     disclosureScope,
   };

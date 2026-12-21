@@ -1164,4 +1164,241 @@ import {
     expect(resR1.items.map((i) => i.ref.id)).toContain(r1Acc.id);
     expect(resR1.items.map((i) => i.ref.id)).toContain(r1Note.id);
   });
+
+  test('Gen-3 pure-PG retrieval: trigger_hints task-card hits & rewrite reset, dynamic IDF ranking, R9 hard-negative rejection, and scoped memory_catalog', async () => {
+    const { userId: ownerId, sessionId } = await seedAdmittedSession(db.pool);
+    const { id: provId } = await createProvider(db.pool, ownerId, 'Gen3 Prov');
+    await updateProvider(db.pool, ownerId, provId, { base_url: 'https://gen3.test/v1' });
+    const model = { provider_id: provId, model_id: 'gen3-model' };
+    await addModel(db.pool, ownerId, provId, model.model_id);
+    await setDefault(db.pool, ownerId, model);
+
+    const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+    await memory.account.saveSettings(ownerId, {
+      expectedRevision: 0,
+      chat: false,
+      office: false,
+      model,
+    });
+
+    // Seed ubiquitous "sand" rows sharing high-DF words ("家里", "评审", "个人")
+    for (let i = 0; i < 8; i++) {
+      await memory.createManual(ownerId, {
+        category: 'project',
+        content: `家里日常维护与个人例行评审记录 #${i + 1}`,
+        idempotencyKey: randomUUID(),
+      });
+      await memory.account.create(ownerId, randomUUID(), {
+        category: 'project',
+        title: `日常事项 #${i + 1}`,
+        scope: '个人家里事务',
+        summary: `家里日常维护与个人例行评审记录 #${i + 1}`,
+      });
+    }
+
+    // 1. Trigger-hint task-card recall on zero-lexical-overlap query (both stores)
+    const allergyAcc = await memory.account.create(
+      ownerId,
+      randomUUID(),
+      {
+        category: 'preference',
+        title: '饮食过敏史',
+        scope: '餐饮安全',
+        summary: '对花生和海鲜严重过敏，不能碰虾蟹贝类。',
+      },
+      { triggerHints: ['聚餐点菜', '饮食忌口', '外卖过敏'] },
+    );
+    const allergyNote = await memory.createManual(ownerId, {
+      category: 'preference',
+      content: '对花生和海鲜严重过敏，不能碰虾蟹贝类。',
+      triggerHints: ['聚餐点菜', '饮食忌口'],
+      idempotencyKey: randomUUID(),
+    });
+
+    const hintHit = await memory.searchUnified(ownerId, { query: '今晚聚餐点菜有什么饮食忌口' });
+    expect(hintHit.items).toHaveLength(1);
+    expect(hintHit.items[0]?.refs).toContainEqual({
+      store: 'account',
+      id: allergyAcc.id,
+      revision: allergyAcc.revision,
+    });
+    expect(hintHit.items[0]?.refs).toContainEqual({
+      store: 'note',
+      id: allergyNote.id,
+      revision: allergyNote.revision,
+    });
+
+    // Rewriting account memory WITHOUT triggerHints resets stale cues (fail-closed)
+    await memory.account.change(ownerId, allergyAcc, {
+      category: 'preference',
+      title: '饮食习惯更新',
+      scope: '餐饮',
+      summary: '最近改吃清淡蒸煮。',
+    });
+    const afterReset = await memory.searchUnified(ownerId, {
+      query: '今晚聚餐点菜有什么饮食忌口',
+      allowedStores: ['account'],
+    });
+    expect(afterReset.items).toEqual([]);
+
+    // 2. Dynamic IDF + coverage floor rejects R9-style single stray sand-word false positives
+    await memory.createManual(ownerId, {
+      category: 'preference',
+      content: '家里养了两只布偶猫叫年糕和团子，出差要约上门喂猫。',
+      idempotencyKey: randomUUID(),
+    });
+    await memory.account.create(ownerId, randomUUID(), {
+      category: 'person',
+      title: '家里两只猫',
+      scope: '家庭生活',
+      summary: '家里养了两只布偶猫叫年糕和团子，出差要约上门喂猫。',
+    });
+    const dogNegative = await memory.searchUnified(ownerId, {
+      query: '家里养的拉布拉多犬什么时候去打狂犬疫苗',
+    });
+    expect(dogNegative.items).toEqual([]);
+
+    // Dynamic IDF ranks rare "gold" term ("税号") above high-DF "sand" terms ("家里")
+    const rareGold = await memory.createManual(ownerId, {
+      category: 'project',
+      content: '星河智算科技税号 91310115MA1K49882X',
+      idempotencyKey: randomUUID(),
+    });
+    const idfRes = await memory.searchUnified(ownerId, {
+      query: '家里 税号',
+      allowedStores: ['note'],
+    });
+    expect(idfRes.items[0]?.ref.id).toBe(rareGold.id);
+
+    // 3. Scope-safe memory_catalog: tool-capable Run only sees work_preference catalog titles,
+    //    never private_readonly titles; read-only Run sees eligible private catalog titles.
+    const wpPrimary = await memory.account.create(
+      ownerId,
+      randomUUID(),
+      {
+        category: 'preference',
+        title: '汇报结构偏好',
+        scope: '对外演示',
+        summary: '对外汇报先讲结论再展开细节。',
+      },
+      { disclosureScope: 'work_preference' },
+    );
+    const wpCatalog = await memory.account.create(
+      ownerId,
+      randomUUID(),
+      {
+        category: 'preference',
+        title: '代码注释规范',
+        scope: '工程协作',
+        summary: '复杂并发锁序必须写设计原因注释。',
+      },
+      { disclosureScope: 'work_preference' },
+    );
+    // Add 3 newer work_preference entries so `recent_background` (limit 4 including primary)
+    // fills up and `wpCatalog` overflows cleanly into `memory_catalog`.
+    for (let i = 0; i < 3; i++) {
+      await memory.account.create(
+        ownerId,
+        randomUUID(),
+        {
+          category: 'preference',
+          title: `通用协作习惯 #${i + 1}`,
+          scope: '团队协作',
+          summary: `日常工作偏好记录 #${i + 1}。`,
+        },
+        { disclosureScope: 'work_preference' },
+      );
+    }
+    const privateCatalog = await memory.account.create(ownerId, randomUUID(), {
+      category: 'person',
+      title: '绝密私人体检指标',
+      scope: '个人隐私健康',
+      summary: '私密体检复查记录，绝不能漏给工具型任务。',
+    });
+
+    let capturedWorkPrefPayload = '';
+    const transport: ModelTransportFactory = async () => ({
+      measure: measureSdkContext,
+      model: async function* (request, _tools, _signal, authorize) {
+        const msg = request.messages.find(
+          (m) =>
+            typeof m.content === 'string' && m.content.startsWith('{"work_preference_memory":'),
+        );
+        capturedWorkPrefPayload = msg ? String(msg.content) : '';
+        await authorize?.(() => {});
+        yield {
+          type: 'complete',
+          reply: {
+            message: {
+              content: null,
+              tool_calls: [
+                {
+                  id: 'fin_gen3',
+                  type: 'function',
+                  function: {
+                    name: 'finish_goal',
+                    arguments: JSON.stringify({
+                      status: 'completed',
+                      outcomes: [{ description: 'done', status: 'achieved', receipt_refs: [] }],
+                      clarification: null,
+                      answer: 'ok',
+                    }),
+                  },
+                },
+              ],
+            },
+            usage: { total_tokens: 15 },
+          },
+        };
+      },
+    });
+    const driver = createRunDriver(db.pool);
+    try {
+      const convId = await createFixtureConversation(db.pool, ownerId, { modelSelection: model });
+      const started = await startConversationRun(
+        {
+          pool: db.pool,
+          runDriver: driver,
+          timeContext: loadTimeContext('fixture-v1'),
+          modelTransport: transport,
+          harness: {
+            maxIterations: 4,
+            maxTokens: 8000,
+            contextPolicy: createContextPolicy({ completionCap: 512, model: model.model_id }),
+          },
+        },
+        ownerId,
+        randomUUID(),
+        {
+          conversation_id: convId,
+          execution: 'harness',
+          authorization_revision: 'delegation/1',
+          raw_text: '按我的对外汇报结构偏好，帮我搜索一下行业最新报告',
+        },
+        randomUUID(),
+        sessionId,
+      );
+      expect(await waitTerminal(ownerId, started.runId)).toBe('done');
+      expect(capturedWorkPrefPayload).toContain(wpPrimary.id ? '对外汇报先讲结论' : '');
+      expect(capturedWorkPrefPayload).toContain('"memory_catalog"');
+      expect(capturedWorkPrefPayload).toContain('代码注释规范');
+      expect(capturedWorkPrefPayload).not.toContain('绝密私人体检指标');
+
+      // Downgrading a frozen catalog item mid-run must fail handoff recheck with STATE_CONFLICT.
+      await memory.account.change(ownerId, wpCatalog, {
+        category: 'preference',
+        title: '代码注释规范',
+        scope: '工程协作',
+        summary: '改为含私人内容的版本。',
+      });
+      await expect(
+        withOwnerTransaction(db.pool, ownerId, (client) =>
+          assertAccountMemoryScopeForRun(client, { ownerId, runId: started.runId }),
+        ),
+      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+      expect(privateCatalog.id).toBeTruthy();
+    } finally {
+      await driver.shutdown();
+    }
+  });
 });

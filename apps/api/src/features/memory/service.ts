@@ -27,7 +27,7 @@ import {
   type MemorySemanticConfig,
 } from './recall/semantic.js';
 import { validateMemoryRevisions, validateReadSource } from './recall/authorization.js';
-import { extractLexicalQuery } from './recall/lexical.js';
+import { extractLexicalQuery, normalizeTriggerHints } from './recall/lexical.js';
 import type {
   MemoryCategory,
   MemoryRecallResult,
@@ -79,13 +79,17 @@ interface AccountMemoryManagement {
       source?: ManualMemorySource;
       viewer?: SharedMemoryViewer;
       disclosureScope?: AccountMemoryDisclosureScope;
+      triggerHints?: readonly string[];
     },
   ): Promise<AccountMemoryRef>;
   change(
     ownerId: string,
     ref: AccountMemoryRef,
     fields: MemoryFields | null,
-    options?: { disclosureScope?: AccountMemoryDisclosureScope },
+    options?: {
+      disclosureScope?: AccountMemoryDisclosureScope;
+      triggerHints?: readonly string[];
+    },
   ): Promise<AccountMemoryRef>;
 }
 
@@ -117,6 +121,7 @@ export interface RememberInput {
   content: string;
   idempotencyKey: string;
   expiresAt?: string | null;
+  triggerHints?: readonly string[];
 }
 export interface CompactInput extends RememberInput {
   summaryId: string;
@@ -126,11 +131,13 @@ export interface CorrectionInput {
   messageIds: string[];
   content: string;
   expiresAt?: string | null;
+  triggerHints?: readonly string[];
   expectedRevision: number;
 }
 interface ManualInput {
   category: MemoryCategory;
   content: string;
+  triggerHints?: readonly string[];
 }
 export interface ManualCreateInput extends ManualInput {
   idempotencyKey: string;
@@ -223,10 +230,11 @@ function validateManualInput(input: ManualInput): void {
     throw validationError('invalid manual memory input');
   }
 }
-function manualRevision({ content, category }: ManualInput): MemoryRevisionInput {
+function manualRevision({ content, category, triggerHints }: ManualInput): MemoryRevisionInput {
   return {
     content,
     category,
+    triggerHints: normalizeTriggerHints(triggerHints),
     sourceKind: 'manual',
     conversationId: null,
     messageIds: [],
@@ -315,18 +323,17 @@ export function createMemoryService({
     if (kind === 'compact' && (!('summaryId' in input) || !isUuid(input.summaryId)))
       throw validationError('invalid memory request');
     const summaryId = kind === 'compact' ? (input as CompactInput).summaryId : null;
-    const hash = createHash('sha256')
-      .update(
-        JSON.stringify([
-          kind,
-          input.conversationId,
-          input.messageIds,
-          input.content,
-          input.expiresAt ?? null,
-          summaryId,
-        ]),
-      )
-      .digest('hex');
+    const triggerHints = normalizeTriggerHints(input.triggerHints);
+    const hashTuple = [
+      kind,
+      input.conversationId,
+      input.messageIds,
+      input.content,
+      input.expiresAt ?? null,
+      summaryId,
+      ...(triggerHints.length > 0 ? [triggerHints] : []),
+    ];
+    const hash = createHash('sha256').update(JSON.stringify(hashTuple)).digest('hex');
     const existing = await replay(client, ownerId, input.idempotencyKey, hash);
     if (existing) return existing;
     await sources.validate(client, {
@@ -339,7 +346,14 @@ export function createMemoryService({
     return insertMemory(
       client,
       ownerId,
-      { ...input, sourceKind: kind, summaryId, expiresAt: input.expiresAt ?? null, category: null },
+      {
+        ...input,
+        triggerHints,
+        sourceKind: kind,
+        summaryId,
+        expiresAt: input.expiresAt ?? null,
+        category: null,
+      },
       { key: input.idempotencyKey, hash },
     );
   }
@@ -347,9 +361,14 @@ export function createMemoryService({
     validateOwner(ownerId);
     validateManualInput(input);
     validateIdempotencyKey(input.idempotencyKey);
-    const hash = createHash('sha256')
-      .update(JSON.stringify(['manual', input.category, input.content]))
-      .digest('hex');
+    const triggerHints = normalizeTriggerHints(input.triggerHints);
+    const hashTuple = [
+      'manual',
+      input.category,
+      input.content,
+      ...(triggerHints.length > 0 ? [triggerHints] : []),
+    ];
+    const hash = createHash('sha256').update(JSON.stringify(hashTuple)).digest('hex');
     return withOwnerTransaction(pool, ownerId, async (client) => {
       const existing = await replay(client, ownerId, input.idempotencyKey, hash);
       if (existing) return existing;
@@ -461,44 +480,93 @@ export function createMemoryService({
         lexical.terms.length > 0;
       let offset = 0;
       for (;;) {
-        // Exact identifier hits form a strict primary tier (`id_hits DESC`) so ordinary
-        // terms can never outrank an exact identifier. `exactPhrase` only boosts rows that
-        // already matched structured criteria (unless no structured terms exist, e.g. 1-char CJK).
+        // Gen-3 pure-PG scoring: exact identifier hits stay strict tier 0 (`id_hits DESC`).
+        // Ordinary terms use per-owner smooth IDF (`ln((N+1)/(df+1)) + 1`) with separate
+        // task-card (`category + trigger_hints`, 2.5x) and body (`content`, 1.0x) channels,
+        // exact trigger-hint containment (+120), and an IDF coverage gate on long queries
+        // (>=4 terms) so single stray high-DF words cannot pollute hard negative queries.
         const result: { rows: Row[] } = await client.query<Row>(
-          `WITH scored AS (
-            SELECT ${projection}, m.updated_at AS sort_updated_at,
-              CASE WHEN cardinality($2::text[]) > 0
-                THEN coalesce((SELECT count(*)::integer FROM unnest($2::text[]) p WHERE r.content ~* p), 0)
-                ELSE 0 END AS id_hits,
-              (
-                CASE WHEN cardinality($3::text[]) > 0
-                  THEN coalesce((SELECT count(*) * 60 FROM unnest($3::text[]) p WHERE r.content ~* p), 0)
-                  ELSE 0 END +
-                CASE WHEN cardinality($4::text[]) > 0
-                  THEN coalesce((
-                    SELECT CASE WHEN count(*) >= $7::int THEN count(*) * 20 ELSE 0 END
-                    FROM unnest($4::text[]) t WHERE strpos(lower(r.content), t) > 0
-                  ), 0)
-                  ELSE 0 END
-              )::integer AS base_score
+          `WITH active_rows AS (
+            SELECT ${projection},
+                   m.updated_at AS sort_updated_at,
+                   lower(coalesce(r.category, '') || ' ' || array_to_string(r.trigger_hints, ' ')) AS card_text,
+                   lower(r.content) AS body_text
             ${join}
             WHERE m.owner_id=$1 AND m.status='active'
               AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
           ),
+          corpus AS (
+            SELECT count(*)::double precision AS total_docs FROM active_rows
+          ),
+          term_idf AS (
+            SELECT t AS term,
+                   ln((corpus.total_docs + 1.0) / (
+                     coalesce((
+                       SELECT count(*)::double precision FROM active_rows a
+                       WHERE strpos(a.card_text, t) > 0 OR strpos(a.body_text, t) > 0
+                     ), 0.0) + 1.0
+                   )) + 1.0 AS idf
+            FROM unnest($4::text[]) AS t
+            CROSS JOIN corpus
+          ),
+          query_idf AS (
+            SELECT coalesce(sum(idf), 0.0) AS total_idf FROM term_idf
+          ),
+          scored AS (
+            SELECT a.*,
+              CASE WHEN cardinality($2::text[]) > 0
+                THEN coalesce((
+                  SELECT count(*)::integer FROM unnest($2::text[]) p
+                  WHERE a.content ~* p OR a.card_text ~* p
+                ), 0)
+                ELSE 0 END AS id_hits,
+              CASE WHEN cardinality($3::text[]) > 0
+                THEN coalesce((
+                  SELECT sum(CASE WHEN a.card_text ~* p THEN 80 WHEN a.content ~* p THEN 40 ELSE 0 END)::integer
+                  FROM unnest($3::text[]) p
+                ), 0)
+                ELSE 0 END AS short_score,
+              CASE WHEN cardinality(a.trigger_hints) > 0 AND $9::text <> ''
+                THEN coalesce((
+                  SELECT count(*)::integer * 120
+                  FROM unnest(a.trigger_hints) h
+                  WHERE length(h) >= 2 AND strpos($9::text, lower(h)) > 0
+                ), 0)
+                ELSE 0 END AS hint_score,
+              CASE WHEN cardinality($4::text[]) > 0
+                THEN coalesce((
+                  SELECT CASE
+                    WHEN count(*) >= $7::int
+                      AND (
+                        cardinality($4::text[]) < 4
+                        OR sum(ti.idf) >= (SELECT total_idf FROM query_idf) * 0.20
+                        OR count(*) FILTER (WHERE strpos(a.card_text, ti.term) > 0) >= 2
+                      )
+                    THEN round(sum(
+                      CASE WHEN strpos(a.card_text, ti.term) > 0 THEN ti.idf * 25.0 ELSE ti.idf * 10.0 END
+                    ))::integer
+                    ELSE 0 END
+                  FROM term_idf ti
+                  WHERE strpos(a.card_text, ti.term) > 0 OR strpos(a.body_text, ti.term) > 0
+                ), 0)
+                ELSE 0 END AS term_score
+            FROM active_rows a
+          ),
           ranked AS (
             SELECT *,
               (
-                base_score +
+                short_score + hint_score + term_score +
                 CASE
-                  WHEN $5::text IS NOT NULL AND ($8::boolean IS FALSE OR id_hits > 0 OR base_score > 0)
-                       AND strpos(lower(content), $5) > 0
-                    THEN 40
+                  WHEN $5::text IS NOT NULL
+                       AND ($8::boolean IS FALSE OR id_hits > 0 OR short_score > 0 OR hint_score > 0 OR term_score > 0)
+                       AND (strpos(card_text, $5) > 0 OR strpos(body_text, $5) > 0)
+                    THEN CASE WHEN strpos(card_text, $5) > 0 THEN 40 ELSE 20 END
                   ELSE 0
                 END
               )::integer AS score
             FROM scored
           )
-          SELECT id,owner_id,status,revision,content,category,source_kind,conversation_id,message_ids,summary_id,expires_at,created_at,updated_at
+          SELECT id,owner_id,status,revision,content,category,trigger_hints,source_kind,conversation_id,message_ids,summary_id,expires_at,created_at,updated_at
           FROM ranked
           WHERE id_hits > 0 OR score > 0
           ORDER BY id_hits DESC, score DESC, sort_updated_at DESC, id ASC
@@ -512,6 +580,7 @@ export function createMemoryService({
             offset,
             lexical.minTermMatches,
             hasStructuredTerms,
+            lexical.normalizedQuery,
           ],
         );
         for (const row of result.rows) {

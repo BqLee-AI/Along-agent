@@ -15,6 +15,8 @@ export interface BenchmarkMemorySeed {
   summary: string;
   /** Stored verbatim in R3 so both stores hold the same factual claim. */
   r3Content: string;
+  /** Concise scenario cues ("task-card" trigger hints) that a learning LLM emits at write time. */
+  triggerHints?: string[];
 }
 
 export type QueryBucket =
@@ -101,6 +103,7 @@ export const TARGET_MEMORIES: BenchmarkMemorySeed[] = [
     scope: 'Along 项目研发协作',
     summary: '后端主栈偏好 Go 和 PostgreSQL，负责 Along 项目的 PR review 和 CI 门禁维护。',
     r3Content: '后端主栈偏好 Go 和 PostgreSQL，负责 Along 项目的 PR review 和 CI 门禁维护。',
+    triggerHints: ['代码合并审查', '后端数据库', '编程语言偏好', 'CI 门禁'],
   },
   {
     key: 'tgt_ui_ai_okr',
@@ -121,6 +124,7 @@ export const TARGET_MEMORIES: BenchmarkMemorySeed[] = [
     scope: '个人餐饮安全',
     summary: '对花生和海鲜严重过敏，任何含花生酱、虾蟹贝类的食物都不能碰。',
     r3Content: '对花生和海鲜严重过敏，任何含花生酱、虾蟹贝类的食物都不能碰。',
+    triggerHints: ['聚餐点菜', '饮食忌口', '外卖禁忌', 'food allergies'],
   },
   {
     key: 'tgt_travel_train',
@@ -131,6 +135,7 @@ export const TARGET_MEMORIES: BenchmarkMemorySeed[] = [
     scope: '国内跨城差旅',
     summary: '国内出差 5 小时内首选高铁二等座靠窗位，坚决不坐红眼航班。',
     r3Content: '国内出差 5 小时内首选高铁二等座靠窗位，坚决不坐红眼航班。',
+    triggerHints: ['买票', '跨城交通', '订车票', 'business travel'],
   },
   {
     key: 'tgt_wed_sync',
@@ -141,6 +146,7 @@ export const TARGET_MEMORIES: BenchmarkMemorySeed[] = [
     scope: '核心团队固定会议',
     summary: '每周三下午两点召开研发同步会，统一对齐下周发布节奏与阻塞项。',
     r3Content: '每周三下午两点召开研发同步会，统一对齐下周发布节奏与阻塞项。',
+    triggerHints: ['固定例会', '周会时间', '研发例会'],
   },
   {
     key: 'tgt_invoice_title',
@@ -151,6 +157,7 @@ export const TARGET_MEMORIES: BenchmarkMemorySeed[] = [
     scope: '差旅与采购开票',
     summary: '报销发票抬头统一开「星河智算科技有限公司」，税号 91310115MA1K49882X。',
     r3Content: '报销发票抬头统一开「星河智算科技有限公司」，税号 91310115MA1K49882X。',
+    triggerHints: ['开票信息', '报销抬头', '税号', 'reimbursement receipts'],
   },
   {
     key: 'tgt_cats',
@@ -161,6 +168,7 @@ export const TARGET_MEMORIES: BenchmarkMemorySeed[] = [
     scope: '个人家庭生活',
     summary: '家里养了两只布偶猫叫年糕和团子，出差超过两天要提前约上门喂猫。',
     r3Content: '家里养了两只布偶猫叫年糕和团子，出差超过两天要提前约上门喂猫。',
+    triggerHints: ['宠物寄养', '离家喂猫', '宠物安排', 'pet feeding'],
   },
   {
     key: 'tgt_email_decision',
@@ -171,6 +179,7 @@ export const TARGET_MEMORIES: BenchmarkMemorySeed[] = [
     scope: '跨部门协作流程',
     summary: '所有跨部门重要决策必须邮件留痕并抄送相关负责人，不以口头约定为准。',
     r3Content: '所有跨部门重要决策必须邮件留痕并抄送相关负责人，不以口头约定为准。',
+    triggerHints: ['跨组拍板', '正式通知', '邮件抄送'],
   },
   {
     key: 'tgt_friday_freeze',
@@ -181,6 +190,7 @@ export const TARGET_MEMORIES: BenchmarkMemorySeed[] = [
     scope: '研发排期纪律',
     summary: '周五下午四点后不接临时需求也不做生产发布，紧急故障除外。',
     r3Content: '周五下午四点后不接临时需求也不做生产发布，紧急故障除外。',
+    triggerHints: ['临近周末新活', '周末封版', 'deployment cutoff'],
   },
   {
     key: 'tgt_desk_setup',
@@ -191,6 +201,7 @@ export const TARGET_MEMORIES: BenchmarkMemorySeed[] = [
     scope: '个人办公设备',
     summary: '主力机是 MacBook Pro 外接 4K 显示器，所有 IDE 和终端固定使用深色模式。',
     r3Content: '主力机是 MacBook Pro 外接 4K 显示器，所有 IDE 和终端固定使用深色模式。',
+    triggerHints: ['屏幕主题配色', '暗黑界面', '电脑外观'],
   },
   {
     key: 'tgt_caffeine_limit',
@@ -201,6 +212,7 @@ export const TARGET_MEMORIES: BenchmarkMemorySeed[] = [
     scope: '个人作息与饮品',
     summary: '对咖啡因比较敏感，下午三点之后不喝美式和浓缩，否则晚上会失眠。',
     r3Content: '对咖啡因比较敏感，下午三点之后不喝美式和浓缩，否则晚上会失眠。',
+    triggerHints: ['提神饮品', '晚上入睡', '傍晚喝咖啡'],
   },
   {
     key: 'tgt_vegan_teammate',
@@ -211,6 +223,7 @@ export const TARGET_MEMORIES: BenchmarkMemorySeed[] = [
     scope: '团队聚餐安排',
     summary: '核心算法同事小陈严格不吃任何动物制品，订团建餐厅必须有纯素菜品。',
     r3Content: '核心算法同事小陈严格不吃任何动物制品，订团建餐厅必须有纯素菜品。',
+    triggerHints: ['团建忌口', '订餐厅素食', 'plant-based meals'],
   },
   {
     key: 'tgt_along_2026',
@@ -221,6 +234,7 @@ export const TARGET_MEMORIES: BenchmarkMemorySeed[] = [
     scope: '年度架构升级',
     summary: '年度多租户安全升级项目代号 ALONG-2026，第一阶段已完成 Postgres RLS 隔离。',
     r3Content: '年度多租户安全升级项目代号 ALONG-2026，第一阶段已完成 Postgres RLS 隔离。',
+    triggerHints: ['多租户数据隔离', '安全架构升级'],
   },
   // Recent control group (top 1–3 newest) used ONLY to quantify recent-fallback inflation.
   {

@@ -111,28 +111,10 @@ async function normalizeTextsInPg(
   return new Map(rows.map((r) => [r.raw, r.norm]));
 }
 
-const ownerAccountSearchSql = `WITH matched AS (
+const ownerAccountSearchSql = `WITH active_rows AS (
   SELECT ${revisionProjection}, scope.kind,
-    CASE WHEN cardinality($2::text[]) > 0
-      THEN coalesce((SELECT count(*)::integer FROM unnest($2::text[]) p
-                     WHERE (r.title || ' ' || r.scope || ' ' || r.summary) ~* p), 0)
-      ELSE 0 END AS id_hits,
-    (
-      CASE WHEN cardinality($3::text[]) > 0
-        THEN coalesce((SELECT sum(CASE WHEN (r.title || ' ' || r.scope) ~* p THEN 80
-                                       WHEN r.summary ~* p THEN 40 ELSE 0 END)
-                       FROM unnest($3::text[]) p), 0)
-        ELSE 0 END +
-      CASE WHEN cardinality($4::text[]) > 0
-        THEN coalesce((SELECT CASE WHEN count(*) FILTER (
-                         WHERE strpos(lower(r.title || ' ' || r.scope || ' ' || r.summary), term) > 0
-                       ) >= $9::int
-                       THEN sum(CASE WHEN strpos(lower(r.title || ' ' || r.scope), term) > 0 THEN 30
-                                     WHEN strpos(lower(r.summary), term) > 0 THEN 10 ELSE 0 END)
-                       ELSE 0 END
-                       FROM unnest($4::text[]) term), 0)
-        ELSE 0 END
-    )::integer AS base_score
+    lower(r.title || ' ' || r.scope || ' ' || array_to_string(r.trigger_hints, ' ')) AS card_text,
+    lower(r.summary) AS body_text
   ${currentRevision}
   CROSS JOIN LATERAL (
     SELECT CASE WHEN jsonb_array_length(r.evidence)=0 THEN 0
@@ -144,6 +126,65 @@ const ownerAccountSearchSql = `WITH matched AS (
   WHERE m.owner_id=$1 AND NOT m.forgotten AND scope.kind IS NOT NULL
     AND ($8::text IS NULL OR r.disclosure_scope=$8)
 ),
+corpus AS (
+  SELECT count(*)::double precision AS total_docs FROM active_rows
+),
+term_idf AS (
+  SELECT t AS term,
+    ln((corpus.total_docs + 1.0) / (
+      coalesce((
+        SELECT count(*)::double precision FROM active_rows a
+        WHERE strpos(a.card_text, t) > 0 OR strpos(a.body_text, t) > 0
+      ), 0.0) + 1.0
+    )) + 1.0 AS idf
+  FROM unnest($4::text[]) AS t
+  CROSS JOIN corpus
+),
+query_idf AS (
+  SELECT coalesce(sum(idf), 0.0) AS total_idf FROM term_idf
+),
+matched AS (
+  SELECT a.*,
+    CASE WHEN cardinality($2::text[]) > 0
+      THEN coalesce((
+        SELECT count(*)::integer FROM unnest($2::text[]) p
+        WHERE (a.title || ' ' || a.scope || ' ' || array_to_string(a.trigger_hints, ' ') || ' ' || a.summary) ~* p
+      ), 0)
+      ELSE 0 END AS id_hits,
+    (
+      CASE WHEN cardinality($3::text[]) > 0
+        THEN coalesce((
+          SELECT sum(CASE WHEN a.card_text ~* p THEN 80 WHEN a.summary ~* p THEN 40 ELSE 0 END)
+          FROM unnest($3::text[]) p
+        ), 0)
+        ELSE 0 END +
+      CASE WHEN cardinality(a.trigger_hints) > 0 AND $11::text <> ''
+        THEN coalesce((
+          SELECT count(*)::integer * 120
+          FROM unnest(a.trigger_hints) h
+          WHERE length(h) >= 2 AND strpos($11::text, lower(h)) > 0
+        ), 0)
+        ELSE 0 END +
+      CASE WHEN cardinality($4::text[]) > 0
+        THEN coalesce((
+          SELECT CASE
+            WHEN count(*) >= $9::int
+              AND (
+                cardinality($4::text[]) < 4
+                OR sum(ti.idf) >= (SELECT total_idf FROM query_idf) * 0.20
+                OR count(*) FILTER (WHERE strpos(a.card_text, ti.term) > 0) >= 2
+              )
+            THEN round(sum(
+              CASE WHEN strpos(a.card_text, ti.term) > 0 THEN ti.idf * 25.0 ELSE ti.idf * 10.0 END
+            ))
+            ELSE 0 END
+          FROM term_idf ti
+          WHERE strpos(a.card_text, ti.term) > 0 OR strpos(a.body_text, ti.term) > 0
+        ), 0)
+        ELSE 0 END
+    )::integer AS base_score
+  FROM active_rows a
+),
 scored AS (
   SELECT *,
     (
@@ -151,8 +192,8 @@ scored AS (
       CASE
         WHEN $5::text IS NOT NULL AND ($10::boolean IS FALSE OR id_hits > 0 OR base_score > 0) THEN
           CASE
-            WHEN strpos(lower(title || ' ' || scope), $5) > 0 THEN 40
-            WHEN strpos(lower(summary), $5) > 0 THEN 20
+            WHEN strpos(card_text, $5) > 0 THEN 40
+            WHEN strpos(body_text, $5) > 0 THEN 20
             ELSE 0
           END
         ELSE 0
@@ -161,12 +202,12 @@ scored AS (
   FROM matched
 ),
 ranked AS (
-  SELECT id,revision,category,title,summary,scope,disclosure_scope,evidence,created_at,id_hits,user_score,
+  SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,id_hits,user_score,
     row_number() OVER (PARTITION BY kind ORDER BY id_hits DESC, user_score DESC, created_at DESC, id) AS n
   FROM scored
   WHERE id_hits > 0 OR user_score > 0
 )
-SELECT id,revision,category,title,summary,scope,disclosure_scope,evidence,created_at,id_hits,user_score
+SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,id_hits,user_score
 FROM ranked
 WHERE n <= ${ACCOUNT_CANDIDATE_WINDOW}
 ORDER BY id_hits DESC, user_score DESC, created_at DESC, id`;
@@ -192,30 +233,51 @@ function isInaccessible(error: unknown): boolean {
   );
 }
 
-function scoreContentLocally(content: string, query: string): { idHits: number; score: number } {
+function scoreContentLocally(
+  content: string,
+  query: string,
+  cardExtras?: { cardText?: string; triggerHints?: readonly string[] },
+): { idHits: number; score: number } {
   const lex = extractLexicalQuery(query);
-  const lower = content.toLowerCase();
+  const card = (cardExtras?.cardText ?? '').toLowerCase();
+  const body = content.toLowerCase();
+  const full = card ? `${card} ${body}` : body;
   let idHits = 0;
   for (const p of lex.identifierPatterns) {
-    if (new RegExp(p, 'i').test(content)) idHits++;
+    if (new RegExp(p, 'i').test(full)) idHits++;
   }
   let base = 0;
   for (const p of lex.shortTokenPatterns) {
-    if (new RegExp(p, 'i').test(content)) base += 60;
+    const re = new RegExp(p, 'i');
+    if (card && re.test(card)) base += 80;
+    else if (re.test(content)) base += 40;
+  }
+  if (cardExtras?.triggerHints?.length && lex.normalizedQuery) {
+    for (const h of cardExtras.triggerHints) {
+      if (h.length >= 2 && lex.normalizedQuery.includes(h.toLowerCase())) base += 120;
+    }
   }
   let termHits = 0;
+  let termPoints = 0;
   for (const t of lex.terms) {
-    if (lower.includes(t)) termHits++;
+    if (card && card.includes(t)) {
+      termHits++;
+      termPoints += 50;
+    } else if (body.includes(t)) {
+      termHits++;
+      termPoints += 20;
+    }
   }
-  if (termHits >= lex.minTermMatches) base += termHits * 20;
+  if (termHits >= lex.minTermMatches) base += termPoints;
   const hasStructured =
     lex.identifierPatterns.length > 0 || lex.shortTokenPatterns.length > 0 || lex.terms.length > 0;
   if (
     lex.exactPhrase &&
     (!hasStructured || idHits > 0 || base > 0) &&
-    lower.includes(lex.exactPhrase)
-  )
-    base += 40;
+    (card.includes(lex.exactPhrase) || body.includes(lex.exactPhrase))
+  ) {
+    base += card.includes(lex.exactPhrase) ? 40 : 20;
+  }
   return { idHits, score: base };
 }
 
@@ -240,7 +302,11 @@ function projectAccountCandidate(
       sourceSummary: { kind: accountSourceKind(row), readable: true },
     };
   }
-  const fallback = scoreContentLocally(`${row.title} ${row.scope} ${row.summary}`, query);
+  const cardText = [row.title, row.scope, ...(row.trigger_hints ?? [])].filter(Boolean).join(' ');
+  const fallback = scoreContentLocally(row.summary, query, {
+    cardText,
+    triggerHints: row.trigger_hints,
+  });
   const effectiveIdHits = meta?.idHits ?? fallback.idHits;
   const effectiveScore = meta?.userScore ?? fallback.score;
   return {
@@ -267,13 +333,18 @@ function projectNoteCandidate(
     revision: number;
     content: string;
     category: string | null;
+    triggerHints?: readonly string[];
     sourceKind: 'explicit' | 'compact' | 'manual';
     updatedAt: string;
     match?: 'literal' | 'semantic' | 'unfiltered';
   },
   query: string,
 ): UnifiedMemoryCandidate {
-  const { idHits, score } = scoreContentLocally(row.content, query);
+  const cardText = [row.category ?? '', ...(row.triggerHints ?? [])].filter(Boolean).join(' ');
+  const { idHits, score } = scoreContentLocally(row.content, query, {
+    cardText,
+    triggerHints: row.triggerHints,
+  });
   const matchKind: MemoryMatchKind =
     idHits > 0 ? 'exact_id' : row.match === 'semantic' ? 'semantic' : 'literal';
   const ref: MemoryAuthorityRef = { store: 'note', id: row.id, revision: row.revision };
@@ -479,6 +550,7 @@ export async function readUnifiedMemoryCandidates(
           input.disclosureScope ?? null,
           lex.minTermMatches,
           hasStructured,
+          lex.normalizedQuery,
         ],
       );
       const eligible = await eligibleLocalEvidence(
@@ -574,6 +646,7 @@ export async function readUnifiedMemoryCandidates(
               revision: row.revision,
               content: row.content,
               category: row.category,
+              triggerHints: row.trigger_hints,
               sourceKind: row.source_kind,
               updatedAt: row.updated_at.toISOString(),
             },

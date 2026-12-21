@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { extractLexicalQuery } from './lexical.js';
+import { extractLexicalQuery, normalizeTriggerHints } from './lexical.js';
 
 describe('extractLexicalQuery', () => {
   test('extracts exact compound identifiers with whole-token boundaries', () => {
@@ -67,5 +67,29 @@ describe('extractLexicalQuery', () => {
     const techNoAnswer = extractLexicalQuery('PostgreSQL MVCC 原理是什么');
     expect(techNoAnswer.terms).toEqual(['postgresql', 'mvcc']);
     expect(techNoAnswer.minTermMatches).toBe(2);
+  });
+
+  test('splits conversational CJK fillers cleanly, raises minTermMatches on long queries, and normalizes trigger hints', () => {
+    const wine = extractLexicalQuery('我平时喜欢喝什么牌子的红酒或者威士忌');
+    expect(wine.terms).toContain('红酒');
+    expect(wine.terms).toContain('威士');
+    expect(wine.terms).not.toContain('我平');
+    expect(wine.terms).not.toContain('时喜');
+    expect(wine.terms).not.toContain('酒或');
+    expect(wine.minTermMatches).toBe(2);
+
+    const plate = extractLexicalQuery('我的汽车车牌号是多少');
+    expect(plate.minTermMatches).toBe(2);
+
+    const hints = normalizeTriggerHints([
+      '  聚餐点菜  ',
+      '饮食忌口',
+      '聚餐点菜',
+      'a',
+      'PR 评审',
+      'pr 评审',
+      '',
+    ]);
+    expect(hints).toEqual(['聚餐点菜', '饮食忌口', 'PR 评审']);
   });
 });

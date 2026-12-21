@@ -86,30 +86,15 @@ export async function resolveBotMemoryScope(client: PoolClient, input: SharedMem
 // office evidence cannot consume that entire window.
 // Candidate eligibility is determined strictly by the user's query (`id_hits > 0 OR user_score > 0`).
 // Exact identifier matches (`id_hits`) form a strict primary ranking tier above ordinary terms.
-// Bot role/introduction terms act only as a bounded tie-breaker (`<= 5` points) computed
-// AFTER user-query filtering so persona prose neither invents relevance nor scans non-matching rows.
-const candidatesSql = `WITH matched AS (
+// Gen-3 pure-PG scoring computes per-owner smooth IDF over active rows, splits task-card
+// (`title + scope + trigger_hints`, 2.5x) from body (`summary`, 1.0x), rewards exact trigger-hint
+// matches (+120), and enforces an IDF coverage floor on long queries (>=4 terms) to reject
+// single stray background words. Bot role/introduction terms act only as a bounded tie-breaker
+// (`<= 5` points) computed AFTER user-query filtering.
+const candidatesSql = `WITH active_rows AS (
   SELECT ${revisionProjection}, scope.kind,
-    CASE WHEN cardinality($3::text[]) > 0
-      THEN coalesce((SELECT count(*)::integer FROM unnest($3::text[]) p
-                     WHERE (r.title || ' ' || r.scope || ' ' || r.summary) ~* p), 0)
-      ELSE 0 END AS id_hits,
-    (
-      CASE WHEN cardinality($4::text[]) > 0
-        THEN coalesce((SELECT sum(CASE WHEN (r.title || ' ' || r.scope) ~* p THEN 80
-                                       WHEN r.summary ~* p THEN 40 ELSE 0 END)
-                       FROM unnest($4::text[]) p), 0)
-        ELSE 0 END +
-      CASE WHEN cardinality($5::text[]) > 0
-        THEN coalesce((SELECT CASE WHEN count(*) FILTER (
-                         WHERE strpos(lower(r.title || ' ' || r.scope || ' ' || r.summary), term) > 0
-                       ) >= $10::int
-                       THEN sum(CASE WHEN strpos(lower(r.title || ' ' || r.scope), term) > 0 THEN 30
-                                     WHEN strpos(lower(r.summary), term) > 0 THEN 10 ELSE 0 END)
-                       ELSE 0 END
-                       FROM unnest($5::text[]) term), 0)
-        ELSE 0 END
-    )::integer AS base_score
+    lower(r.title || ' ' || r.scope || ' ' || array_to_string(r.trigger_hints, ' ')) AS card_text,
+    lower(r.summary) AS body_text
   ${currentRevision}
   CROSS JOIN LATERAL (
     SELECT CASE WHEN jsonb_array_length(r.evidence)=0 THEN 0
@@ -121,6 +106,65 @@ const candidatesSql = `WITH matched AS (
   WHERE m.owner_id=$1 AND NOT m.forgotten AND scope.kind IS NOT NULL
     AND ($12::text IS NULL OR r.disclosure_scope=$12)
 ),
+corpus AS (
+  SELECT count(*)::double precision AS total_docs FROM active_rows
+),
+term_idf AS (
+  SELECT t AS term,
+    ln((corpus.total_docs + 1.0) / (
+      coalesce((
+        SELECT count(*)::double precision FROM active_rows a
+        WHERE strpos(a.card_text, t) > 0 OR strpos(a.body_text, t) > 0
+      ), 0.0) + 1.0
+    )) + 1.0 AS idf
+  FROM unnest($5::text[]) AS t
+  CROSS JOIN corpus
+),
+query_idf AS (
+  SELECT coalesce(sum(idf), 0.0) AS total_idf FROM term_idf
+),
+matched AS (
+  SELECT a.*,
+    CASE WHEN cardinality($3::text[]) > 0
+      THEN coalesce((
+        SELECT count(*)::integer FROM unnest($3::text[]) p
+        WHERE (a.title || ' ' || a.scope || ' ' || array_to_string(a.trigger_hints, ' ') || ' ' || a.summary) ~* p
+      ), 0)
+      ELSE 0 END AS id_hits,
+    (
+      CASE WHEN cardinality($4::text[]) > 0
+        THEN coalesce((
+          SELECT sum(CASE WHEN a.card_text ~* p THEN 80 WHEN a.summary ~* p THEN 40 ELSE 0 END)
+          FROM unnest($4::text[]) p
+        ), 0)
+        ELSE 0 END +
+      CASE WHEN cardinality(a.trigger_hints) > 0 AND $13::text <> ''
+        THEN coalesce((
+          SELECT count(*)::integer * 120
+          FROM unnest(a.trigger_hints) h
+          WHERE length(h) >= 2 AND strpos($13::text, lower(h)) > 0
+        ), 0)
+        ELSE 0 END +
+      CASE WHEN cardinality($5::text[]) > 0
+        THEN coalesce((
+          SELECT CASE
+            WHEN count(*) >= $10::int
+              AND (
+                cardinality($5::text[]) < 4
+                OR sum(ti.idf) >= (SELECT total_idf FROM query_idf) * 0.20
+                OR count(*) FILTER (WHERE strpos(a.card_text, ti.term) > 0) >= 2
+              )
+            THEN round(sum(
+              CASE WHEN strpos(a.card_text, ti.term) > 0 THEN ti.idf * 25.0 ELSE ti.idf * 10.0 END
+            ))
+            ELSE 0 END
+          FROM term_idf ti
+          WHERE strpos(a.card_text, ti.term) > 0 OR strpos(a.body_text, ti.term) > 0
+        ), 0)
+        ELSE 0 END
+    )::integer AS base_score
+  FROM active_rows a
+),
 scored AS (
   SELECT *,
     (
@@ -128,8 +172,8 @@ scored AS (
       CASE
         WHEN $6::text IS NOT NULL AND ($11::boolean IS FALSE OR id_hits > 0 OR base_score > 0) THEN
           CASE
-            WHEN strpos(lower(title || ' ' || scope), $6) > 0 THEN 40
-            WHEN strpos(lower(summary), $6) > 0 THEN 20
+            WHEN strpos(card_text, $6) > 0 THEN 40
+            WHEN strpos(body_text, $6) > 0 THEN 20
             ELSE 0
           END
         ELSE 0
@@ -138,11 +182,11 @@ scored AS (
   FROM matched
 ),
 ranked AS (
-  SELECT id,revision,category,title,summary,scope,disclosure_scope,evidence,created_at,id_hits,
+  SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,id_hits,
     (user_score +
       CASE WHEN $2::boolean IS TRUE AND cardinality($7::text[]) > 0
         THEN least(5, coalesce((SELECT count(*) FROM unnest($7::text[]) b
-                                WHERE strpos(lower(title || ' ' || scope || ' ' || summary), b) > 0), 0))::integer
+                                WHERE strpos(card_text || ' ' || body_text, b) > 0), 0))::integer
         ELSE 0 END
     )::integer AS score,
     row_number() OVER (
@@ -151,13 +195,13 @@ ranked AS (
         (user_score +
           CASE WHEN $2::boolean IS TRUE AND cardinality($7::text[]) > 0
             THEN least(5, coalesce((SELECT count(*) FROM unnest($7::text[]) b
-                                    WHERE strpos(lower(title || ' ' || scope || ' ' || summary), b) > 0), 0))::integer
+                                    WHERE strpos(card_text || ' ' || body_text, b) > 0), 0))::integer
             ELSE 0 END
         ) DESC, created_at DESC, id
     ) AS n
   FROM scored
   WHERE ($2::boolean IS FALSE OR id_hits > 0 OR user_score > 0)
-) SELECT id,revision,category,title,summary,scope,disclosure_scope,evidence,created_at FROM ranked
+) SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at FROM ranked
   WHERE n <= ${candidateLimit} ORDER BY id_hits DESC, score DESC, created_at DESC, id`;
 
 export async function memoryCandidates(
@@ -193,6 +237,7 @@ export async function memoryCandidates(
     userLex?.minTermMatches ?? 1,
     hasStructuredTerms,
     options?.disclosureScope ?? null,
+    userLex?.normalizedQuery ?? '',
   ]);
   const eligible = await eligibleLocalEvidence(
     client,

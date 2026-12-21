@@ -31,6 +31,7 @@ export interface MemoryRecord {
   content: string;
   sourceKind: 'explicit' | 'compact' | 'manual';
   category: MemoryCategory | null;
+  triggerHints?: string[];
   summaryId: string | null;
   revision: number;
   status: 'active' | 'stopped';

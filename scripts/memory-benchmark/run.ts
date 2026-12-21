@@ -846,17 +846,23 @@ async function runSuiteRAndLatency(pool: Pool) {
     const r3Saved = await memory.createManual(ownerA, {
       category: seed.r3Category,
       content: seed.r3Content,
+      ...(seed.triggerHints ? { triggerHints: seed.triggerHints } : {}),
       idempotencyKey: randomUUID(),
     });
     await pool.query('UPDATE r3_memories SET updated_at=$1 WHERE id=$2', [ts, r3Saved.id]);
     r3IdToKey.set(r3Saved.id, seed.key);
 
-    const accRef = await memory.account.create(ownerA, randomUUID(), {
-      category: seed.accountCategory,
-      title: seed.title,
-      scope: seed.scope,
-      summary: seed.summary,
-    });
+    const accRef = await memory.account.create(
+      ownerA,
+      randomUUID(),
+      {
+        category: seed.accountCategory,
+        title: seed.title,
+        scope: seed.scope,
+        summary: seed.summary,
+      },
+      seed.triggerHints ? { triggerHints: seed.triggerHints } : undefined,
+    );
     await pool.query(
       'UPDATE account_memory_revisions SET created_at=$1 WHERE owner_id=$2 AND item_id=$3 AND revision=$4',
       [ts, ownerA, accRef.id, accRef.revision],
