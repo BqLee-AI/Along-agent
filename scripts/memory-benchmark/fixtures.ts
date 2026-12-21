@@ -24,7 +24,9 @@ export type QueryBucket =
   | 'R4_semantic_paraphrase'
   | 'R5_identifier_adversarial'
   | 'R6_bot_role_pollution'
-  | 'R7_no_answer_negatives';
+  | 'R7_no_answer_negatives'
+  | 'R8_crosslang_and_zero_overlap'
+  | 'R9_semantic_hard_negatives';
 
 export interface BenchmarkQueryCase {
   id: string;
@@ -728,6 +730,142 @@ export const RETRIEVAL_QUERIES: BenchmarkQueryCase[] = [
     query: 'TypeScript 泛型协变和逆变的区别',
     expectedKeys: [],
     note: '无关语言问题',
+  },
+
+  // R8: Phase 2B cross-language & zero-overlap semantic recall stress cases
+  {
+    id: 'R8-01',
+    bucket: 'R8_crosslang_and_zero_overlap',
+    query: 'What food allergies should we avoid when ordering dinner tonight?',
+    expectedKeys: ['tgt_allergy'],
+    note: '纯英文问饮食过敏 → 命中中文花生海鲜过敏记忆',
+  },
+  {
+    id: 'R8-02',
+    bucket: 'R8_crosslang_and_zero_overlap',
+    query: 'How do I prefer to travel for short domestic business trips?',
+    expectedKeys: ['tgt_travel_train'],
+    note: '纯英文问国内短途差旅方式 → 命中中文高铁二等座偏好',
+  },
+  {
+    id: 'R8-03',
+    bucket: 'R8_crosslang_and_zero_overlap',
+    query: 'Who on the team needs strictly plant-based meals for outings?',
+    expectedKeys: ['tgt_vegan_teammate'],
+    note: '纯英文 plant-based → 命中中文纯素同事小陈',
+  },
+  {
+    id: 'R8-04',
+    bucket: 'R8_crosslang_and_zero_overlap',
+    query: 'What do I need to arrange for my pets if I leave home for three days?',
+    expectedKeys: ['tgt_cats'],
+    note: '纯英文问宠物照看 → 命中中文两只布偶猫上门喂猫',
+  },
+  {
+    id: 'R8-05',
+    bucket: 'R8_crosslang_and_zero_overlap',
+    query: 'What is our Friday afternoon deployment cutoff policy?',
+    expectedKeys: ['tgt_friday_freeze'],
+    note: '纯英文问周五发布冻结 → 命中中文周五四点后不做生产发布',
+  },
+  {
+    id: 'R8-06',
+    bucket: 'R8_crosslang_and_zero_overlap',
+    query: 'Which company name and tax ID go on my travel reimbursement receipts?',
+    expectedKeys: ['tgt_invoice_title'],
+    note: '纯英文问报销发票抬头与税号 → 命中中文星河智算科技抬头',
+  },
+  {
+    id: 'R8-07',
+    bucket: 'R8_crosslang_and_zero_overlap',
+    query: '项目的多租户数据隔离架构现在推进到哪个阶段了',
+    expectedKeys: ['tgt_along_2026'],
+    note: '中文概念问句不提项目代号 → 命中 ALONG-2026 Postgres RLS',
+  },
+  {
+    id: 'R8-08',
+    bucket: 'R8_crosslang_and_zero_overlap',
+    query: '傍晚喝冰拿铁或者浓缩会不会影响晚上入睡',
+    expectedKeys: ['tgt_caffeine_limit'],
+    note: '中文零重词改写（傍晚/拿铁/入睡）→ 命中下午三点后不喝美式会失眠',
+  },
+  {
+    id: 'R8-09',
+    bucket: 'R8_crosslang_and_zero_overlap',
+    query: '写代码时窗口外观习惯用亮白界面还是暗黑界面',
+    expectedKeys: ['tgt_desk_setup'],
+    note: '中文外观习惯 → 命中 IDE 和终端固定深色模式',
+  },
+  {
+    id: 'R8-10',
+    bucket: 'R8_crosslang_and_zero_overlap',
+    query: '周五提交工作进度总结除了直属收件人还要发给哪位领导',
+    expectedKeys: ['tgt_weekly_report'],
+    note: '中文委婉表达（工作进度总结/领导）→ 命中周报发给张敏并抄送李峰',
+  },
+
+  // R9: Phase 2B semantic hard negatives (topically adjacent, MUST NOT false-match via vector top-K)
+  {
+    id: 'R9-01',
+    bucket: 'R9_semantic_hard_negatives',
+    query: '我平时喜欢喝什么牌子的红酒或者威士忌',
+    expectedKeys: [],
+    forbiddenKeys: ['tgt_tea_pref', 'tgt_caffeine_limit', 'neg_coffee_bean'],
+    note: '饮品近邻负例：库里只有茶与咖啡因记录，没有酒类偏好',
+  },
+  {
+    id: 'R9-02',
+    bucket: 'R9_semantic_hard_negatives',
+    query: '家里养的拉布拉多犬什么时候去打狂犬疫苗',
+    expectedKeys: [],
+    forbiddenKeys: ['tgt_cats'],
+    note: '宠物近邻负例：库里只有布偶猫喂养，没有狗或疫苗记录',
+  },
+  {
+    id: 'R9-03',
+    bucket: 'R9_semantic_hard_negatives',
+    query: '我飞欧美长途洲际航班一般优先选哪家航空公司头等舱',
+    expectedKeys: [],
+    forbiddenKeys: ['tgt_travel_train'],
+    note: '差旅近邻负例：库里只有国内 5 小时内高铁偏好，没有洲际航司偏好',
+  },
+  {
+    id: 'R9-04',
+    bucket: 'R9_semantic_hard_negatives',
+    query: '我的个人身份证号码和工资卡开户行是多少',
+    expectedKeys: [],
+    forbiddenKeys: ['tgt_invoice_title'],
+    note: '证件税务近邻负例：库里只有公司税号，没有个人身份证/银行卡号',
+  },
+  {
+    id: 'R9-05',
+    bucket: 'R9_semantic_hard_negatives',
+    query: '下周一上午市场部品牌投放评审会的议程是什么',
+    expectedKeys: [],
+    forbiddenKeys: ['tgt_wed_sync', 'tgt_budget_review'],
+    note: '会议近邻负例：库里只有周三研发会与周五预算会，无周一市场部会',
+  },
+  {
+    id: 'R9-06',
+    bucket: 'R9_semantic_hard_negatives',
+    query: '我的驾驶证目前扣了几分以及什么时候到期换证',
+    expectedKeys: [],
+    note: '车辆近邻负例：背景只有汽车保养公里数，没有驾驶证扣分或换证记录',
+  },
+  {
+    id: 'R9-07',
+    bucket: 'R9_semantic_hard_negatives',
+    query: 'What is my home Wi-Fi router admin password?',
+    expectedKeys: [],
+    note: '英文近邻负例：背景有宽带续费和健身房储物柜，没有 Wi-Fi 密码',
+  },
+  {
+    id: 'R9-08',
+    bucket: 'R9_semantic_hard_negatives',
+    query: 'Which Kubernetes cluster hosts our staging Prometheus alerts?',
+    expectedKeys: [],
+    forbiddenKeys: ['tgt_pr_go_pg', 'tgt_along_2026'],
+    note: '英文技术近邻负例：库里有 Go/PostgreSQL/RLS，但没有 K8s/Prometheus 记录',
   },
 ];
 

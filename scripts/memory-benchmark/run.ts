@@ -1447,7 +1447,8 @@ async function main() {
       const r3 = r3Summary.find((s) => s.bucket === b)!;
       const an = accNeutralSummary.find((s) => s.bucket === b)!;
       const ah = accRoleHeavySummary.find((s) => s.bucket === b)!;
-      const isNeg = b === 'R7_no_answer_negatives';
+      const isNeg =
+        b === 'R7_no_answer_negatives' || b === 'R9_semantic_hard_negatives';
       if (isNeg) {
         return [
           b,
