@@ -1,0 +1,411 @@
+{
+  "version": "0084",
+  "tables": ["mcp_servers", "mcp_server_tool_snapshots"],
+  "row_security": {
+    "exempt": [],
+    "policies": [
+      {
+        "tables": ["mcp_servers", "mcp_server_tool_snapshots"],
+        "expression": "(owner_id = (NULLIF(current_setting('app.current_owner_id'::text, true), ''::text))::uuid)"
+      }
+    ]
+  },
+  "columns": [
+    {
+      "table": "mcp_server_tool_snapshots",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "mcp_server_tool_snapshots",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "mcp_server_tool_snapshots",
+      "name": "server_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "mcp_server_tool_snapshots",
+      "name": "catalog_revision",
+      "type": "int4",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "mcp_server_tool_snapshots",
+      "name": "grant_revision",
+      "type": "int4",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "mcp_server_tool_snapshots",
+      "name": "tools_json",
+      "type": "jsonb",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "mcp_server_tool_snapshots",
+      "name": "catalog_sha256",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "mcp_server_tool_snapshots",
+      "name": "synced_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "mcp_servers",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "mcp_servers",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "mcp_servers",
+      "name": "slug",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "mcp_servers",
+      "name": "display_name",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "mcp_servers",
+      "name": "endpoint_url",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "mcp_servers",
+      "name": "auth_kind",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "mcp_servers",
+      "name": "auth_header_name",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "mcp_servers",
+      "name": "credential_ciphertext",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "mcp_servers",
+      "name": "status",
+      "type": "text",
+      "required": true,
+      "default": "'active'::text"
+    },
+    {
+      "table": "mcp_servers",
+      "name": "revision",
+      "type": "int4",
+      "required": true,
+      "default": "1"
+    },
+    {
+      "table": "mcp_servers",
+      "name": "grant_revision",
+      "type": "int4",
+      "required": true,
+      "default": "1"
+    },
+    {
+      "table": "mcp_servers",
+      "name": "latest_catalog_revision",
+      "type": "int4",
+      "required": true,
+      "default": "0"
+    },
+    {
+      "table": "mcp_servers",
+      "name": "last_synced_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "mcp_servers",
+      "name": "last_sync_error_code",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "mcp_servers",
+      "name": "created_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "mcp_servers",
+      "name": "updated_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "mcp_servers",
+      "name": "deleted_at",
+      "type": "timestamptz",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "constraints": [
+    {
+      "table": "mcp_server_tool_snapshots",
+      "name": "mcp_server_tool_snapshots_catalog_revision_check",
+      "type": "c",
+      "columns": ["catalog_revision"],
+      "expression": "(catalog_revision >= 1)"
+    },
+    {
+      "table": "mcp_server_tool_snapshots",
+      "name": "mcp_server_tool_snapshots_catalog_sha256_check",
+      "type": "c",
+      "columns": ["catalog_sha256"],
+      "expression": "(catalog_sha256 ~ '^[a-f0-9]{64}$'::text)"
+    },
+    {
+      "table": "mcp_server_tool_snapshots",
+      "name": "mcp_server_tool_snapshots_grant_revision_check",
+      "type": "c",
+      "columns": ["grant_revision"],
+      "expression": "(grant_revision >= 1)"
+    },
+    {
+      "table": "mcp_server_tool_snapshots",
+      "name": "mcp_server_tool_snapshots_owner_id_server_id_catalog_revisi_key",
+      "type": "u",
+      "columns": ["owner_id", "server_id", "catalog_revision"],
+      "expression": null
+    },
+    {
+      "table": "mcp_server_tool_snapshots",
+      "name": "mcp_server_tool_snapshots_owner_id_server_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "server_id"],
+      "expression": null,
+      "target": "mcp_servers",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "mcp_server_tool_snapshots",
+      "name": "mcp_server_tool_snapshots_pkey",
+      "type": "p",
+      "columns": ["id"],
+      "expression": null
+    },
+    {
+      "table": "mcp_server_tool_snapshots",
+      "name": "mcp_server_tool_snapshots_tools_json_check",
+      "type": "c",
+      "columns": ["tools_json"],
+      "expression": "(jsonb_typeof(tools_json) = 'array'::text)"
+    },
+    {
+      "table": "mcp_servers",
+      "name": "mcp_servers_auth_kind_check",
+      "type": "c",
+      "columns": ["auth_kind"],
+      "expression": "(auth_kind = ANY (ARRAY['none'::text, 'bearer'::text, 'header'::text]))"
+    },
+    {
+      "table": "mcp_servers",
+      "name": "mcp_servers_check",
+      "type": "c",
+      "columns": ["auth_kind", "auth_header_name"],
+      "expression": "(((auth_kind = 'none'::text) AND (auth_header_name IS NULL)) OR ((auth_kind = 'bearer'::text) AND (auth_header_name = 'authorization'::text)) OR ((auth_kind = 'header'::text) AND (auth_header_name IS NOT NULL) AND ((char_length(auth_header_name) >= 1) AND (char_length(auth_header_name) <= 128))))"
+    },
+    {
+      "table": "mcp_servers",
+      "name": "mcp_servers_check1",
+      "type": "c",
+      "columns": ["auth_kind", "credential_ciphertext", "status"],
+      "expression": "(((auth_kind = 'none'::text) AND (credential_ciphertext IS NULL)) OR ((auth_kind <> 'none'::text) AND ((status = 'deleted'::text) OR ((credential_ciphertext IS NOT NULL) AND (octet_length(credential_ciphertext) > 0)))))"
+    },
+    {
+      "table": "mcp_servers",
+      "name": "mcp_servers_check2",
+      "type": "c",
+      "columns": ["status", "deleted_at", "credential_ciphertext"],
+      "expression": "(((status = 'deleted'::text) AND (deleted_at IS NOT NULL) AND (credential_ciphertext IS NULL)) OR ((status <> 'deleted'::text) AND (deleted_at IS NULL)))"
+    },
+    {
+      "table": "mcp_servers",
+      "name": "mcp_servers_display_name_check",
+      "type": "c",
+      "columns": ["display_name"],
+      "expression": "((char_length(display_name) >= 1) AND (char_length(display_name) <= 120))"
+    },
+    {
+      "table": "mcp_servers",
+      "name": "mcp_servers_endpoint_url_check",
+      "type": "c",
+      "columns": ["endpoint_url"],
+      "expression": "((char_length(endpoint_url) >= 8) AND (char_length(endpoint_url) <= 2048))"
+    },
+    {
+      "table": "mcp_servers",
+      "name": "mcp_servers_grant_revision_check",
+      "type": "c",
+      "columns": ["grant_revision"],
+      "expression": "(grant_revision >= 1)"
+    },
+    {
+      "table": "mcp_servers",
+      "name": "mcp_servers_last_sync_error_code_check",
+      "type": "c",
+      "columns": ["last_sync_error_code"],
+      "expression": "((last_sync_error_code IS NULL) OR ((char_length(last_sync_error_code) >= 1) AND (char_length(last_sync_error_code) <= 64)))"
+    },
+    {
+      "table": "mcp_servers",
+      "name": "mcp_servers_latest_catalog_revision_check",
+      "type": "c",
+      "columns": ["latest_catalog_revision"],
+      "expression": "(latest_catalog_revision >= 0)"
+    },
+    {
+      "table": "mcp_servers",
+      "name": "mcp_servers_owner_id_fkey",
+      "type": "f",
+      "columns": ["owner_id"],
+      "expression": null,
+      "target": "users",
+      "target_columns": ["id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "mcp_servers",
+      "name": "mcp_servers_owner_id_id_key",
+      "type": "u",
+      "columns": ["owner_id", "id"],
+      "expression": null
+    },
+    {
+      "table": "mcp_servers",
+      "name": "mcp_servers_owner_id_slug_key",
+      "type": "u",
+      "columns": ["owner_id", "slug"],
+      "expression": null
+    },
+    {
+      "table": "mcp_servers",
+      "name": "mcp_servers_pkey",
+      "type": "p",
+      "columns": ["id"],
+      "expression": null
+    },
+    {
+      "table": "mcp_servers",
+      "name": "mcp_servers_revision_check",
+      "type": "c",
+      "columns": ["revision"],
+      "expression": "(revision >= 1)"
+    },
+    {
+      "table": "mcp_servers",
+      "name": "mcp_servers_slug_check",
+      "type": "c",
+      "columns": ["slug"],
+      "expression": "((slug ~ '^[a-z0-9](?:[a-z0-9_-]{0,30}[a-z0-9])?$'::text) AND (POSITION(('__'::text) IN (slug)) = 0))"
+    },
+    {
+      "table": "mcp_servers",
+      "name": "mcp_servers_status_check",
+      "type": "c",
+      "columns": ["status"],
+      "expression": "(status = ANY (ARRAY['active'::text, 'disabled'::text, 'deleted'::text]))"
+    }
+  ],
+  "alter_constraints": [
+    {
+      "table": "security_audit_events",
+      "name": "security_audit_events_event_type_check",
+      "type": "c",
+      "columns": ["event_type"],
+      "expression": "(event_type = ANY (ARRAY['auth.sign_in'::text, 'auth.sign_out'::text, 'auth.sign_up'::text, 'auth.password_change'::text, 'auth.password_reset'::text, 'auth.session_revoke'::text, 'auth.invitation'::text, 'auth.extension_token'::text, 'account.status_change'::text, 'credential.model_provider'::text, 'credential.feishu'::text, 'credential.tencent_docs'::text, 'credential.email'::text, 'credential.wechat'::text, 'credential.mcp_server'::text, 'credential.key_rotation'::text, 'billing.subscription_change'::text, 'entitlement.override_change'::text]))"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "mcp_server_tool_snapshots",
+      "name": "mcp_server_tool_snapshots_owner_server_rev_idx",
+      "unique": false,
+      "method": "btree",
+      "plain": true,
+      "keys": ["owner_id", "server_id", "catalog_revision"],
+      "options": [0, 0, 3],
+      "predicate": null
+    },
+    {
+      "table": "mcp_servers",
+      "name": "mcp_servers_owner_status_idx",
+      "unique": false,
+      "method": "btree",
+      "plain": true,
+      "keys": ["owner_id", "status", "created_at", "id"],
+      "options": [0, 0, 0, 0],
+      "predicate": null
+    }
+  ],
+  "functions": [
+    {
+      "name": "mcp_server_tool_snapshots_reject_mutation",
+      "arguments": "",
+      "volatility": "v",
+      "strict": false,
+      "result": "trigger"
+    }
+  ],
+  "triggers": [
+    {
+      "table": "mcp_server_tool_snapshots",
+      "name": "mcp_server_tool_snapshots_no_update_delete",
+      "type": 27,
+      "function": "mcp_server_tool_snapshots_reject_mutation"
+    }
+  ]
+}

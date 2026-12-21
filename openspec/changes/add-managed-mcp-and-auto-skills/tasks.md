@@ -4,11 +4,11 @@
 
 ## 2. 平台出站与本人服务管理
 
-- [ ] 先用真实受控 HTTP 服务记录连接和派发，覆盖地址、DNS、重定向、取消及模型接入例外隔离；抽离 `apps/api/src/platform/net/outbound-fetch.ts`，两类消费者共用并回归模型传输。平台不得反向导入 `features/`，`packages/contracts` 保持 zod-only，`packages/time-core` 零外部依赖（D1/D8）。
-- [ ] 用新增迁移、密钥环与配额实现服务管理和显式同步。PG16 验证跨账户、扩展令牌、并发超额、凭据换址、停用删除、过期同步、分页与容量失败不发布半份目录；`tools/list` 覆盖 `description` 的 8192/8193 个 UTF-16 码元边界（D6/D8）。
-- [ ] 新迁移为 `mcp_servers`、`mcp_server_tool_snapshots` 设置非空 `owner_id`、`ENABLE/FORCE ROW LEVEL SECURITY` 和 `owner_isolation` 双向策略，以 `(owner_id, server_id)` 复合外键绑定服务。PG16 以 `along_app` 验证缺失、空及错误 owner 不可越权读写；验证复合外键阻止跨租户挂接，`along_worker` 的系统路径按原归属定位（D6/D8）。
-- [ ] 回收默认宽授权，覆盖先初始化角色、后初始化角色及重复初始化。检查 `along_app`、`along_worker` 的有效权限：服务表按 §2 区分管理与密文轮换，快照表仅 `SELECT, INSERT`，无 `UPDATE/DELETE/TRUNCATE`；另用有表权限的受控身份实测 `BEFORE UPDATE OR DELETE` 触发器拒绝变更（D6）。
-- [ ] 新迁移保留 0080 全部事件并扩展 `security_audit_events_event_type_check` 及 `SecurityAuditEventType`。验证凭据写入、替换、清除和删除同事务追加脱敏 `credential.mcp_server`，审计失败全回滚，实际重封只记 `credential.key_rotation`、试运行零写入（D6/D8）。
+- [x] 先用真实受控 HTTP 服务记录连接和派发，覆盖地址、DNS、重定向、取消及模型接入例外隔离；抽离 `apps/api/src/platform/net/outbound-fetch.ts`，两类消费者共用并回归模型传输。平台不得反向导入 `features/`，`packages/contracts` 保持 zod-only，`packages/time-core` 零外部依赖（D1/D8）。
+- [x] 用新增迁移、密钥环与配额实现服务管理和显式同步。PG16 验证跨账户、扩展令牌、并发超额、凭据换址、停用删除、过期同步、分页与容量失败不发布半份目录；`tools/list` 覆盖 `description` 的 8192/8193 个 UTF-16 码元边界（D6/D8）。
+- [x] 新迁移为 `mcp_servers`、`mcp_server_tool_snapshots` 设置非空 `owner_id`、`ENABLE/FORCE ROW LEVEL SECURITY` 和 `owner_isolation` 双向策略，以 `(owner_id, server_id)` 复合外键绑定服务。PG16 以 `along_app` 验证缺失、空及错误 owner 不可越权读写；验证复合外键阻止跨租户挂接，`along_worker` 的系统路径按原归属定位（D6/D8）。
+- [x] 回收默认宽授权，覆盖先初始化角色、后初始化角色及重复初始化。检查 `along_app`、`along_worker` 的有效权限：服务表按 §2 区分管理与密文轮换，快照表仅 `SELECT, INSERT`，无 `UPDATE/DELETE/TRUNCATE`；另用有表权限的受控身份实测 `BEFORE UPDATE OR DELETE` 触发器拒绝变更（D6）。
+- [x] 新迁移保留 0080 全部事件并扩展 `security_audit_events_event_type_check` 及 `SecurityAuditEventType`。验证凭据写入、替换、清除和删除同事务追加脱敏 `credential.mcp_server`，审计失败全回滚，实际重封只记 `credential.key_rotation`、试运行零写入（D6/D8）。
 
 ## 3. Bot 绑定与只读执行
 

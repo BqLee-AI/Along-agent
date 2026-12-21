@@ -88,6 +88,8 @@ export function resolveApiRateLimitPolicy(
     return { scope: 'office', dimension: 'owner', limit: 30, windowSeconds: 60 };
   if (within(pathname, '/api/v1/connectors'))
     return { scope: 'connectors', dimension: 'owner', limit: 30, windowSeconds: 60 };
+  if (within(pathname, '/api/v1/mcp-servers'))
+    return { scope: 'mcp-servers', dimension: 'owner', limit: 30, windowSeconds: 60 };
   if (within(pathname, '/api/v1/auth/extension-tokens'))
     return { scope: 'auth:extension-tokens', dimension: 'owner', limit: 10, windowSeconds: 900 };
   return { scope: 'owner:write', dimension: 'owner', limit: 120, windowSeconds: 60 };
