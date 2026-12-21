@@ -2149,6 +2149,181 @@ import {
       expect(bbUnified.items).toHaveLength(1);
       expect(bbUnified.items[0]?.ref.id).toBe(bbM7.id);
       expect(bbUnified.items[0]?.title).toBe('最新目标M7');
+
+      // Refactor equivalence regressions:
+      // (1) P1: In `readSharedMemory`, when remote partial revocation downgrades M1 so 5
+      //     candidates pass remote check (M2..M5 + M1), forgetting one Top-4 item before final
+      //     revalidation must still return 4 items (promoting M1 rather than truncating to 3).
+      let forgotDuringRemote = false;
+      const top4Ids: string[] = [];
+      {
+        const { rows: syncRows } = await db.pool.query<{ id: string }>(
+          `SELECT m.id FROM account_memory_items m
+           JOIN account_memory_revisions r ON (r.owner_id,r.item_id,r.revision)=(m.owner_id,m.id,m.current_revision)
+           WHERE m.owner_id=$1 AND r.title LIKE '同步方案 #%' ORDER BY r.created_at DESC`,
+          [rankOwner.userId],
+        );
+        for (const r of syncRows) top4Ids.push(r.id);
+      }
+      const raceForgetOffice: RecallOffice = {
+        eligibleLocalEvidence: async (_c, _o, docs) => [...docs],
+        verifyLocalEvidence: async () => true,
+        verifyEvidence: async (_o, source) => {
+          if (source.sourceId === 'doc-rank-a') {
+            if (!forgotDuringRemote && top4Ids[0]) {
+              forgotDuringRemote = true;
+              await db.pool.query(
+                `UPDATE account_memory_items SET forgotten=true WHERE owner_id=$1 AND id=$2`,
+                [rankOwner.userId, top4Ids[0]],
+              );
+            }
+            return 'ineligible';
+          }
+          return 'eligible';
+        },
+      };
+      const afterRaceForget = await readSharedMemory(
+        db.pool,
+        {
+          ownerId: rankOwner.userId,
+          botId: rankBotId,
+          binding: rankBinding,
+          query: 'XQ-4792 同步',
+        },
+        raceForgetOffice,
+      );
+      expect(afterRaceForget.entries).toHaveLength(4);
+      expect(afterRaceForget.entries.some((e) => e.title === '备忘条目')).toBe(true);
+
+      // (2) P2: Sub-millisecond PostgreSQL `timestamptz` order is preserved on equal-score rows
+      const subMs = await seedAccountFixture(memory, { label: 'SubMs' });
+      const subOlder = await memory.account.create(subMs.owner.userId, randomUUID(), {
+        category: 'project',
+        title: '精微时间测试',
+        scope: '时序',
+        summary: '微秒精度排序验证条目甲',
+      });
+      const subNewer = await memory.account.create(subMs.owner.userId, randomUUID(), {
+        category: 'project',
+        title: '精微时间测试',
+        scope: '时序',
+        summary: '微秒精度排序验证条目乙',
+      });
+      await db.pool.query(
+        `UPDATE account_memory_revisions SET created_at='2026-06-01T12:00:00.123100Z' WHERE owner_id=$1 AND item_id=$2`,
+        [subMs.owner.userId, subOlder.id],
+      );
+      await db.pool.query(
+        `UPDATE account_memory_revisions SET created_at='2026-06-01T12:00:00.123900Z' WHERE owner_id=$1 AND item_id=$2`,
+        [subMs.owner.userId, subNewer.id],
+      );
+      const subMsRes = await readSharedMemory(db.pool, {
+        ownerId: subMs.owner.userId,
+        botId: subMs.botId,
+        binding: subMs.binding,
+        query: '精微时间测试',
+      });
+      expect(subMsRes.entries.map((e) => e.id).slice(0, 2)).toEqual([subNewer.id, subOlder.id]);
+
+      // (3) P2: Backfill `refs[]` ordering preserves exact-ID relevance over plain timestamp
+      // when BOTH account refs enter via Phase 1b backfill (`directHit: false`).
+      const bf = await seedAccountFixture(memory, { label: 'BackfillRef' });
+      const bfSharedSummary = '季度合同交付节点为周五下午三点。';
+      const bfNote = await memory.createManual(bf.owner.userId, {
+        category: 'project',
+        content: bfSharedSummary,
+        triggerHints: ['XQ-4792'],
+        idempotencyKey: randomUUID(),
+      });
+      // Seed 5 higher-scoring `XQ-4792` account rows so `limit=1` (`fetchLimit=5`) fills
+      // Phase 1a Account direct hits and pushes `bfAccWithId` strictly into Phase 1b backfill.
+      for (let i = 1; i <= 5; i++) {
+        await memory.account.create(
+          bf.owner.userId,
+          randomUUID(),
+          {
+            category: 'project',
+            title: `XQ-4792 优先事项 #${i}`,
+            scope: '项目',
+            summary: `XQ-4792 独立高优事项 #${i}`,
+          },
+          { triggerHints: ['XQ-4792'] },
+        );
+      }
+      const bfAccWithId = await memory.account.create(bf.owner.userId, randomUUID(), {
+        category: 'project',
+        title: 'XQ-4792 交付',
+        scope: '项目',
+        summary: bfSharedSummary,
+      });
+      const bfAccNoId = await memory.account.create(bf.owner.userId, randomUUID(), {
+        category: 'project',
+        title: '普通交付',
+        scope: '项目',
+        summary: bfSharedSummary,
+      });
+      await db.pool.query(
+        `UPDATE account_memory_revisions SET created_at='2025-01-01T00:00:00Z' WHERE owner_id=$1 AND item_id=$2`,
+        [bf.owner.userId, bfAccWithId.id],
+      );
+      await db.pool.query(
+        `UPDATE account_memory_revisions SET created_at='2026-07-01T00:00:00Z' WHERE owner_id=$1 AND item_id=$2`,
+        [bf.owner.userId, bfAccNoId.id],
+      );
+      const bfRes = await readUnifiedMemoryCandidates(
+        db.pool,
+        conversationMemorySources,
+        async () => ({
+          completeness: 'degraded' as const,
+          candidateOnly: true as const,
+          items: [
+            {
+              ...bfNote,
+              match: 'literal' as const,
+              idHits: 1,
+              lexicalScore: 500,
+            },
+          ],
+        }),
+        {
+          ownerId: bf.owner.userId,
+          query: 'XQ-4792',
+          allowedStores: ['note', 'account'],
+          limit: 1,
+        },
+      );
+      expect(bfRes.items[0]?.ref.id).toBe(bfNote.id);
+      const accRefs = bfRes.items[0]?.refs.filter((r) => r.store === 'account') ?? [];
+      expect(accRefs.map((r) => r.id)).toEqual([bfAccWithId.id, bfAccNoId.id]);
+
+      // (4) P2: Optional semantic direct hit without SQL score still receives local fallback score (> 1)
+      const semNote = await memory.createManual(bf.owner.userId, {
+        category: 'project',
+        content: 'Alpha beta checklist item for quarterly review.',
+        idempotencyKey: randomUUID(),
+      });
+      const semRes = await readUnifiedMemoryCandidates(
+        db.pool,
+        conversationMemorySources,
+        async () => ({
+          completeness: 'degraded' as const,
+          candidateOnly: true as const,
+          items: [
+            {
+              ...semNote,
+              match: 'semantic' as const,
+            },
+          ],
+        }),
+        {
+          ownerId: bf.owner.userId,
+          query: 'alpha beta gamma delta epsilon zeta omega theta iota kappa lambda',
+          allowedStores: ['note'],
+        },
+      );
+      expect(semRes.items).toHaveLength(1);
+      expect(semRes.items[0]?.matchKind).toBe('semantic');
+      expect(semRes.items[0]?.score).toBe(40);
     } finally {
       await driver.shutdown();
     }

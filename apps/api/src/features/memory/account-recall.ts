@@ -104,6 +104,7 @@ export async function resolveBotMemoryScope(client: PoolClient, input: SharedMem
 // reads immediately stop trusting `trigger_hints` while still allowing valid core facts to recall.
 const candidatesSql = `WITH active_rows AS (
   SELECT ${revisionProjection}, scope.kind,
+    to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_us,
     lower(r.title || ' ' || r.scope || ' ' || array_to_string(r.trigger_hints, ' ')) AS card_text,
     lower(r.title || ' ' || r.scope) AS core_card_text,
     lower(r.summary) AS body_text
@@ -171,7 +172,7 @@ scored AS (
   FROM matched
 ),
 ranked AS (
-  SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,
+  SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,created_at_us,
     id_hits,user_score,core_id_hits,core_user_score,
     CASE WHEN $2::boolean IS TRUE AND cardinality($7::text[]) > 0
       THEN least(${LEXICAL_SCORING.botTiebreakCap}, coalesce((SELECT count(*) FROM unnest($7::text[]) b
@@ -199,11 +200,13 @@ ranked AS (
     ) AS n
   FROM scored
   WHERE ($2::boolean IS FALSE OR id_hits > 0 OR user_score > 0)
-) SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,
+) SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,created_at_us,
          id_hits,user_score,core_id_hits,core_user_score,bot_tiebreak,core_bot_tiebreak FROM ranked
   WHERE n <= ${candidateLimit} ORDER BY id_hits DESC, score DESC, created_at DESC, id`;
 
 export type ScoredAccountCandidateRow = MemoryRow & {
+  /** Microsecond-precision UTC timestamp string preserving PostgreSQL `timestamptz` order. */
+  created_at_us: string;
   id_hits: number;
   user_score: number;
   core_id_hits: number;
@@ -215,6 +218,7 @@ export type ScoredAccountCandidateRow = MemoryRow & {
 };
 
 export type PartialScoredAccountRow = MemoryRow & {
+  created_at_us?: string;
   id_hits?: number;
   user_score?: number;
   core_id_hits?: number;
@@ -224,14 +228,31 @@ export type PartialScoredAccountRow = MemoryRow & {
   totalEvidenceCount?: number;
 };
 
+export function compareCreatedAtDesc(
+  a: { created_at: Date; created_at_us?: string },
+  b: { created_at: Date; created_at_us?: string },
+): number {
+  if (a.created_at_us && b.created_at_us) {
+    if (b.created_at_us !== a.created_at_us) return b.created_at_us > a.created_at_us ? 1 : -1;
+    return 0;
+  }
+  return b.created_at.getTime() - a.created_at.getTime();
+}
+
 function compareScoredAccountCandidates(
-  a: Pick<ScoredAccountCandidateRow, 'id_hits' | 'user_score' | 'bot_tiebreak' | 'created_at' | 'id'>,
-  b: Pick<ScoredAccountCandidateRow, 'id_hits' | 'user_score' | 'bot_tiebreak' | 'created_at' | 'id'>,
+  a: Pick<
+    ScoredAccountCandidateRow,
+    'id_hits' | 'user_score' | 'bot_tiebreak' | 'created_at' | 'created_at_us' | 'id'
+  >,
+  b: Pick<
+    ScoredAccountCandidateRow,
+    'id_hits' | 'user_score' | 'bot_tiebreak' | 'created_at' | 'created_at_us' | 'id'
+  >,
 ): number {
   return (
     b.id_hits - a.id_hits ||
     b.user_score + b.bot_tiebreak - (a.user_score + a.bot_tiebreak) ||
-    b.created_at.getTime() - a.created_at.getTime() ||
+    compareCreatedAtDesc(a, b) ||
     a.id.localeCompare(b.id)
   );
 }
@@ -370,16 +391,19 @@ export async function verifyAccountCandidates<T extends PartialScoredAccountRow>
   rows: readonly T[];
   maxSelect: number;
   enforceCoreOnPartialRevocation: boolean;
+  /** Sort input by `compare` before scanning when upstream ordering differs (e.g., Unified Bot-scope). */
+  presortInput?: boolean;
+  /** Slice returned array to `maxSelect` when downgraded; keep false when caller performs final tx revalidation before slicing. */
+  truncateToMaxSelect?: boolean;
   verifyOffice: ReturnType<typeof evidenceVerifier>;
   compare: (a: T, b: T) => number;
   cacheKey: (row: T) => string;
   verifiedCache: Map<string, MemoryEvidence[]>;
 }): Promise<{ passed: T[]; hadUnavailable: boolean; anyDowngraded: boolean }> {
-  // Align direct-hit input order to `compare` so every subsequent unverified row is a
-  // provable upper bound under `compare` for branch-and-bound early stopping.
-  const ordered = opts.enforceCoreOnPartialRevocation
-    ? [...opts.rows].sort(opts.compare)
-    : opts.rows;
+  const ordered =
+    opts.enforceCoreOnPartialRevocation && opts.presortInput
+      ? [...opts.rows].sort(opts.compare)
+      : opts.rows;
   const passed: T[] = [];
   let hadUnavailable = false;
   let anyDowngraded = false;
@@ -441,7 +465,11 @@ export async function verifyAccountCandidates<T extends PartialScoredAccountRow>
 
   if (opts.enforceCoreOnPartialRevocation && anyDowngraded) {
     passed.sort(opts.compare);
-    return { passed: passed.slice(0, opts.maxSelect), hadUnavailable, anyDowngraded };
+    return {
+      passed: opts.truncateToMaxSelect ? passed.slice(0, opts.maxSelect) : passed,
+      hadUnavailable,
+      anyDowngraded,
+    };
   }
   return { passed, hadUnavailable, anyDowngraded };
 }

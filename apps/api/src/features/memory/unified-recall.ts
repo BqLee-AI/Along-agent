@@ -11,6 +11,7 @@ import {
   type RecallOffice,
 } from './account-evidence.js';
 import {
+  compareCreatedAtDesc,
   currentRows,
   memoryCandidates,
   ownerAccountCandidates,
@@ -27,6 +28,8 @@ import {
 } from './account-store.js';
 import { ACCOUNT_CANDIDATE_WINDOW, RUN_RECENT_BACKGROUND_LIMIT } from './budget.js';
 import { validateReadSource } from './recall/authorization.js';
+import { extractLexicalQuery, triggerHintMatches } from './recall/lexical.js';
+import { LEXICAL_SCORING } from './recall/scoring.js';
 import {
   currentRevisionJoin,
   memoryRevisionProjection,
@@ -145,8 +148,64 @@ function isInaccessible(error: unknown): boolean {
   );
 }
 
+/**
+ * Local fallback scorer used ONLY when a candidate arrives without PostgreSQL IDF scores
+ * (i.e., optional semantic-adapter direct hits and Phase 1b backfill refs for `refs[]` ordering).
+ * SQL-scored direct hits always bypass this function.
+ */
+function scoreContentLocally(
+  content: string,
+  query: string,
+  cardExtras?: { cardText?: string; triggerHints?: readonly string[] },
+): { idHits: number; score: number } {
+  const lex = extractLexicalQuery(query);
+  const card = (cardExtras?.cardText ?? '').toLowerCase();
+  const body = content.toLowerCase();
+  const full = card ? `${card} ${body}` : body;
+  let idHits = 0;
+  for (const p of lex.identifierPatterns) {
+    if (new RegExp(p, 'i').test(full)) idHits++;
+  }
+  let base = 0;
+  for (const p of lex.shortTokenPatterns) {
+    const re = new RegExp(p, 'i');
+    if (card && re.test(card)) base += LEXICAL_SCORING.shortCardPoints;
+    else if (re.test(content)) base += LEXICAL_SCORING.shortBodyPoints;
+  }
+  if (cardExtras?.triggerHints?.length && lex.normalizedQuery) {
+    for (const h of cardExtras.triggerHints) {
+      if (triggerHintMatches(lex.normalizedQuery, h)) base += LEXICAL_SCORING.triggerHintPoints;
+    }
+  }
+  let termHits = 0;
+  let termPoints = 0;
+  for (const t of lex.terms) {
+    if (card && card.includes(t)) {
+      termHits++;
+      termPoints += 50;
+    } else if (body.includes(t)) {
+      termHits++;
+      termPoints += 20;
+    }
+  }
+  if (termHits >= lex.minTermMatches) base += termPoints;
+  const hasStructured =
+    lex.identifierPatterns.length > 0 || lex.shortTokenPatterns.length > 0 || lex.terms.length > 0;
+  if (
+    lex.exactPhrase &&
+    (!hasStructured || idHits > 0 || base > 0) &&
+    (card.includes(lex.exactPhrase) || body.includes(lex.exactPhrase))
+  ) {
+    base += card.includes(lex.exactPhrase)
+      ? LEXICAL_SCORING.exactPhraseCardPoints
+      : LEXICAL_SCORING.exactPhraseBodyPoints;
+  }
+  return { idHits, score: base };
+}
+
 function projectAccountCandidate(
   row: MemoryRow,
+  query: string,
   meta?: { idHits?: number; userScore?: number; background?: boolean },
 ): UnifiedMemoryCandidate {
   const ref: MemoryAuthorityRef = { store: 'account', id: row.id, revision: row.revision };
@@ -165,8 +224,15 @@ function projectAccountCandidate(
       sourceSummary: { kind: accountSourceKind(row), readable: true },
     };
   }
-  const effectiveIdHits = meta?.idHits ?? 0;
-  const effectiveScore = meta?.userScore ?? 0;
+  const fallback =
+    meta?.idHits === undefined || meta?.userScore === undefined
+      ? scoreContentLocally(row.summary, query, {
+          cardText: [row.title, row.scope, ...(row.trigger_hints ?? [])].filter(Boolean).join(' '),
+          triggerHints: row.trigger_hints,
+        })
+      : null;
+  const effectiveIdHits = meta?.idHits ?? fallback!.idHits;
+  const effectiveScore = meta?.userScore ?? fallback!.score;
   return {
     ref,
     refs: [ref],
@@ -185,19 +251,30 @@ function projectAccountCandidate(
   };
 }
 
-function projectNoteCandidate(row: {
-  id: string;
-  revision: number;
-  content: string;
-  category: string | null;
-  sourceKind: 'explicit' | 'compact' | 'manual';
-  updatedAt: string;
-  match?: 'literal' | 'semantic' | 'unfiltered';
-  idHits?: number;
-  lexicalScore?: number;
-}): UnifiedMemoryCandidate {
-  const idHits = row.idHits ?? 0;
-  const score = row.lexicalScore ?? 0;
+function projectNoteCandidate(
+  row: {
+    id: string;
+    revision: number;
+    content: string;
+    category: string | null;
+    triggerHints?: readonly string[];
+    sourceKind: 'explicit' | 'compact' | 'manual';
+    updatedAt: string;
+    match?: 'literal' | 'semantic' | 'unfiltered';
+    idHits?: number;
+    lexicalScore?: number;
+  },
+  query: string,
+): UnifiedMemoryCandidate {
+  const fallback =
+    row.idHits === undefined || row.lexicalScore === undefined
+      ? scoreContentLocally(row.content, query, {
+          cardText: (row.triggerHints ?? []).join(' '),
+          triggerHints: row.triggerHints,
+        })
+      : null;
+  const idHits = row.idHits ?? fallback!.idHits;
+  const score = row.lexicalScore ?? fallback!.score;
   const matchKind: MemoryMatchKind =
     idHits > 0 ? 'exact_id' : row.match === 'semantic' ? 'semantic' : 'literal';
   const ref: MemoryAuthorityRef = { store: 'note', id: row.id, revision: row.revision };
@@ -326,7 +403,7 @@ export async function readUnifiedMemoryCandidates(
   const compareAccountRows = (a: ScoredAccountRow, b: ScoredAccountRow) =>
     (b.id_hits ?? 0) - (a.id_hits ?? 0) ||
     (b.user_score ?? 0) - (a.user_score ?? 0) ||
-    b.created_at.getTime() - a.created_at.getTime() ||
+    compareCreatedAtDesc(a, b) ||
     a.id.localeCompare(b.id);
 
   async function runRemoteOfficeChecks<T extends ScoredAccountRow>(
@@ -334,10 +411,13 @@ export async function readUnifiedMemoryCandidates(
     maxSelect: number,
     options?: { enforceCoreOnPartialRevocation?: boolean },
   ): Promise<T[]> {
+    const direct = Boolean(options?.enforceCoreOnPartialRevocation);
     const { passed, hadUnavailable } = await verifyAccountCandidates({
       rows,
       maxSelect,
-      enforceCoreOnPartialRevocation: Boolean(options?.enforceCoreOnPartialRevocation),
+      enforceCoreOnPartialRevocation: direct,
+      presortInput: direct,
+      truncateToMaxSelect: direct,
       verifyOffice,
       compare: compareAccountRows,
       cacheKey: (row) => refKey({ store: 'account', id: row.id, revision: row.revision }),
@@ -357,7 +437,7 @@ export async function readUnifiedMemoryCandidates(
     else if (noteResult.completeness === 'degraded' && completeness === 'complete')
       completeness = 'degraded';
     for (const item of noteResult.items) {
-      initialDirect.push(projectNoteCandidate(item));
+      initialDirect.push(projectNoteCandidate(item, query));
     }
   } else {
     omittedStores.push({ store: 'note', reason: 'policy_blocked' });
@@ -413,7 +493,7 @@ export async function readUnifiedMemoryCandidates(
           coreUserScore: row.core_user_score ?? 0,
         });
         initialDirect.push(
-          projectAccountCandidate(row, { idHits: row.id_hits, userScore: row.user_score }),
+          projectAccountCandidate(row, query, { idHits: row.id_hits, userScore: row.user_score }),
         );
       }
     }
@@ -475,14 +555,18 @@ export async function readUnifiedMemoryCandidates(
       });
       for (const row of noteMatches) {
         addToPool(
-          projectNoteCandidate({
-            id: row.id,
-            revision: row.revision,
-            content: row.content,
-            category: row.category,
-            sourceKind: row.source_kind,
-            updatedAt: row.updated_at.toISOString(),
-          }),
+          projectNoteCandidate(
+            {
+              id: row.id,
+              revision: row.revision,
+              content: row.content,
+              category: row.category,
+              triggerHints: row.trigger_hints,
+              sourceKind: row.source_kind,
+              updatedAt: row.updated_at.toISOString(),
+            },
+            query,
+          ),
           false,
           row.dedup_key,
         );
@@ -545,7 +629,7 @@ export async function readUnifiedMemoryCandidates(
         if (accountBindingEpoch === null) accountBindingEpoch = preBackfill.epoch;
         const checked = await runRemoteOfficeChecks(preBackfill.rows, preBackfill.rows.length);
         for (const row of checked) {
-          addToPool(projectAccountCandidate(row), false, row.dedup_key);
+          addToPool(projectAccountCandidate(row, query), false, row.dedup_key);
         }
       }
     }
@@ -642,7 +726,7 @@ export async function readUnifiedMemoryCandidates(
       const checkedBg = await runRemoteOfficeChecks(distinctPreBg, RUN_RECENT_BACKGROUND_LIMIT);
       for (const row of checkedBg) {
         bgPool.push({
-          candidate: projectAccountCandidate(row, { background: true }),
+          candidate: projectAccountCandidate(row, query, { background: true }),
           dedupKey: row.dedup_key,
         });
       }
