@@ -1,6 +1,6 @@
 # 27. 记忆层统一读取、工具边界与演进设计
 
-> 状态说明：本文覆盖 Phase 2 正式设计（`Proposed` 与 `Deferred` 项未经实施批准不视为已落地）。文中 `Observed` 现状基于仓库源码及离线基线评测脚本 [scripts/memory-benchmark/](../../scripts/memory-benchmark/) 的实测结果。
+> 状态说明：本文覆盖 Phase 2 正式设计（`Proposed` 与 `Deferred` 项未经实施批准不视为已落地）。文中 `Observed` 现状基于仓库源码及离线基线评测（独立拆分于 `chore/memory-benchmark` 分支）的实测结果。
 
 ## 1. 结论与范围
 
@@ -21,7 +21,7 @@ Phase 2 的核心判断有四条：
 
 ## 2. 现状与问题（Observed）
 
-当前运行链存在两条相互隔离的记忆路径（均已通过 [scripts/memory-benchmark/run.ts](../../scripts/memory-benchmark/run.ts) 在 PostgreSQL 16 上复现）：
+当前运行链存在两条相互隔离的记忆路径（均已通过离线基线评测在 PostgreSQL 16 上复现）：
 
 ```text
 用户请求

@@ -53,6 +53,39 @@ import {
     await db?.close();
   });
 
+  async function seedAccountFixture(
+    memory: ReturnType<typeof createMemoryService>,
+    opts: { label: string; chat?: boolean; office?: boolean; role?: string },
+  ) {
+    const owner = await seedAdmittedSession(db.pool);
+    const { id: provider_id } = await createProvider(db.pool, owner.userId, `${opts.label} Prov`);
+    await updateProvider(db.pool, owner.userId, provider_id, {
+      base_url: `https://${opts.label.toLowerCase()}.example.test/v1`,
+    });
+    const model = { provider_id, model_id: `${opts.label.toLowerCase()}-model` };
+    await addModel(db.pool, owner.userId, provider_id, model.model_id);
+    const settings = await memory.account.saveSettings(owner.userId, {
+      expectedRevision: 0,
+      chat: opts.chat ?? false,
+      office: opts.office ?? false,
+      model,
+    });
+    const botId = await seedPersonalBot(db.pool, owner.userId, {
+      modelSelection: model,
+      ...(opts.role ? { config: { role: opts.role } } : {}),
+    });
+    const binding = await withOwnerTransaction(db.pool, owner.userId, (client) =>
+      resolveSelection(client, owner.userId, model),
+    );
+    const {
+      rows: [epochs],
+    } = await db.pool.query<{ chat_epoch: string | null; office_epoch: string | null }>(
+      'SELECT chat_epoch, office_epoch FROM account_memory_settings WHERE owner_id=$1',
+      [owner.userId],
+    );
+    return { owner, model, settings, botId, binding, epochs: epochs! };
+  }
+
   async function waitTerminal(ownerId: string, runId: string) {
     const deadline = Date.now() + 8_000;
     while (Date.now() < deadline) {
@@ -1390,23 +1423,11 @@ import {
 
     // R3: Multi-topic conjunction query ("预算或税号") must recall BOTH distinct topics across
     // Note, Owner-scope Account, and Bot-scope Account without minTermMatches blocking single-topic rows
-    const r3Owner = await seedAdmittedSession(db.pool);
-    const r3Provider = await createProvider(db.pool, r3Owner.userId, 'R3 Provider');
-    await updateProvider(db.pool, r3Owner.userId, r3Provider.id, {
-      base_url: 'https://r3.example.test/v1',
-    });
-    const r3Model = { provider_id: r3Provider.id, model_id: 'r3-model' };
-    await addModel(db.pool, r3Owner.userId, r3Provider.id, r3Model.model_id);
-    await memory.account.saveSettings(r3Owner.userId, {
-      expectedRevision: 0,
-      chat: false,
-      office: false,
-      model: r3Model,
-    });
-    const r3BotId = await seedPersonalBot(db.pool, r3Owner.userId, { modelSelection: r3Model });
-    const r3Binding = await withOwnerTransaction(db.pool, r3Owner.userId, (client) =>
-      resolveSelection(client, r3Owner.userId, r3Model),
-    );
+    const {
+      owner: r3Owner,
+      botId: r3BotId,
+      binding: r3Binding,
+    } = await seedAccountFixture(memory, { label: 'R3' });
     const budgetNote = await memory.createManual(r3Owner.userId, {
       category: 'project',
       content: '年度预算为 50 万元。',
@@ -1631,29 +1652,14 @@ import {
 
       // F2b: Mixed-source (chat + office) catalog entry must fail closed once chat consent
       //      is disabled, NEVER substituting unverified office evidence.
-      const mixedOwner = await seedAdmittedSession(db.pool);
-      const { id: mixProv } = await createProvider(db.pool, mixedOwner.userId, 'Mixed Cat Prov');
-      await updateProvider(db.pool, mixedOwner.userId, mixProv, { base_url: 'https://mix.test/v1' });
-      const mixModel = { provider_id: mixProv, model_id: 'mix-model' };
-      await addModel(db.pool, mixedOwner.userId, mixProv, mixModel.model_id);
-      const savedMixSettings = await memory.account.saveSettings(mixedOwner.userId, {
-        expectedRevision: 0,
-        chat: true,
-        office: true,
-        model: mixModel,
-      });
       const {
-        rows: [mixEpochs],
-      } = await db.pool.query<{ chat_epoch: string; office_epoch: string }>(
-        'SELECT chat_epoch, office_epoch FROM account_memory_settings WHERE owner_id=$1',
-        [mixedOwner.userId],
-      );
-      const mixBotId = await seedPersonalBot(db.pool, mixedOwner.userId, {
-        modelSelection: mixModel,
-      });
-      const mixBinding = await withOwnerTransaction(db.pool, mixedOwner.userId, (client) =>
-        resolveSelection(client, mixedOwner.userId, mixModel),
-      );
+        owner: mixedOwner,
+        model: mixModel,
+        settings: savedMixSettings,
+        epochs: mixEpochs,
+        botId: mixBotId,
+        binding: mixBinding,
+      } = await seedAccountFixture(memory, { label: 'Mix', chat: true, office: true });
       const {
         rows: [mixConv],
       } = await db.pool.query<{ id: string }>(
@@ -1762,23 +1768,11 @@ import {
 
       // R1: Partial source revocation across A/B/C learning sources must drop inherited trigger hints
       // once prior support set shrinks (so A's unique hint 'XQ-4792' cannot survive into rev 3).
-      const revOwner = await seedAdmittedSession(db.pool);
-      const revProvider = await createProvider(db.pool, revOwner.userId, 'Rev Provider');
-      await updateProvider(db.pool, revOwner.userId, revProvider.id, {
-        base_url: 'https://rev.example.test/v1',
-      });
-      const revModel = { provider_id: revProvider.id, model_id: 'rev-model' };
-      await addModel(db.pool, revOwner.userId, revProvider.id, revModel.model_id);
-      await memory.account.saveSettings(revOwner.userId, {
-        expectedRevision: 0,
-        chat: true,
-        office: false,
-        model: revModel,
-      });
-      const revBotId = await seedPersonalBot(db.pool, revOwner.userId, { modelSelection: revModel });
-      const revBinding = await withOwnerTransaction(db.pool, revOwner.userId, (client) =>
-        resolveSelection(client, revOwner.userId, revModel),
-      );
+      const {
+        owner: revOwner,
+        botId: revBotId,
+        binding: revBinding,
+      } = await seedAccountFixture(memory, { label: 'Rev', chat: true });
       const learnFromChat = async (text: string, triggerHints: string[]) => {
         const convId = randomUUID();
         const msgId = randomUUID();
@@ -1971,31 +1965,12 @@ import {
       // When M1 has [officeA, officeB] with hint 'XQ-4792' + weak body '同步', revoking officeA
       // remotely must strip M1's ID-hint tier so strong title hits (M2..M5) outrank M1 and M1
       // cannot keep a top-4 slot via the revoked hint.
-      const rankOwner = await seedAdmittedSession(db.pool);
-      const rankProvider = await createProvider(db.pool, rankOwner.userId, 'Rank Provider');
-      await updateProvider(db.pool, rankOwner.userId, rankProvider.id, {
-        base_url: 'https://rank.example.test/v1',
-      });
-      const rankModel = { provider_id: rankProvider.id, model_id: 'rank-model' };
-      await addModel(db.pool, rankOwner.userId, rankProvider.id, rankModel.model_id);
-      await memory.account.saveSettings(rankOwner.userId, {
-        expectedRevision: 0,
-        chat: false,
-        office: true,
-        model: rankModel,
-      });
-      const rankBotId = await seedPersonalBot(db.pool, rankOwner.userId, {
-        modelSelection: rankModel,
-      });
-      const rankBinding = await withOwnerTransaction(db.pool, rankOwner.userId, (client) =>
-        resolveSelection(client, rankOwner.userId, rankModel),
-      );
       const {
-        rows: [rankEpochs],
-      } = await db.pool.query<{ office_epoch: string }>(
-        'SELECT office_epoch FROM account_memory_settings WHERE owner_id=$1',
-        [rankOwner.userId],
-      );
+        owner: rankOwner,
+        botId: rankBotId,
+        binding: rankBinding,
+        epochs: rankEpochs,
+      } = await seedAccountFixture(memory, { label: 'Rank', office: true });
       const m1Id = randomUUID();
       await db.pool.query(
         `INSERT INTO account_memory_items(id, owner_id, topic_key, current_revision, forgotten)
@@ -2099,32 +2074,12 @@ import {
       // tiebreak skew): limit=1 -> fetchLimit=5; M1 has revoked ID hint, M2..M6 carry a
       // Bot role keyword (bot_tiebreak=1) with older timestamps, and M7 is the newest row
       // without the Bot keyword (bot_tiebreak=0). Unified must still return M7 as #1!
-      const bbOwner = await seedAdmittedSession(db.pool);
-      const bbProvider = await createProvider(db.pool, bbOwner.userId, 'BB Provider');
-      await updateProvider(db.pool, bbOwner.userId, bbProvider.id, {
-        base_url: 'https://bb.example.test/v1',
-      });
-      const bbModel = { provider_id: bbProvider.id, model_id: 'bb-model' };
-      await addModel(db.pool, bbOwner.userId, bbProvider.id, bbModel.model_id);
-      await memory.account.saveSettings(bbOwner.userId, {
-        expectedRevision: 0,
-        chat: false,
-        office: true,
-        model: bbModel,
-      });
-      const bbBotId = await seedPersonalBot(db.pool, bbOwner.userId, {
-        modelSelection: bbModel,
-        config: { role: '财务审计专家' },
-      });
-      const bbBinding = await withOwnerTransaction(db.pool, bbOwner.userId, (client) =>
-        resolveSelection(client, bbOwner.userId, bbModel),
-      );
       const {
-        rows: [bbEpochs],
-      } = await db.pool.query<{ office_epoch: string }>(
-        'SELECT office_epoch FROM account_memory_settings WHERE owner_id=$1',
-        [bbOwner.userId],
-      );
+        owner: bbOwner,
+        botId: bbBotId,
+        binding: bbBinding,
+        epochs: bbEpochs,
+      } = await seedAccountFixture(memory, { label: 'BB', office: true, role: '财务审计专家' });
       const bbM1Id = randomUUID();
       await db.pool.query(
         `INSERT INTO account_memory_items(id, owner_id, topic_key, current_revision, forgotten)

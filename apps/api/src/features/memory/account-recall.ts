@@ -33,7 +33,15 @@ import {
   ACCOUNT_OVERVIEW_LIMIT,
   PUBLIC_MEMORY_RECALL_LIMIT,
 } from './budget.js';
-import { extractLexicalQuery, sqlTriggerHintMatches } from './recall/lexical.js';
+import { extractLexicalQuery } from './recall/lexical.js';
+import {
+  LEXICAL_SCORING,
+  sqlExactPhraseBonus,
+  sqlIdfTermScore,
+  sqlShortTokenScore,
+  sqlSmoothIdfCtes,
+  sqlTriggerHintScore,
+} from './recall/scoring.js';
 
 export type SharedMemoryScope = {
   ownerId: string;
@@ -110,23 +118,7 @@ const candidatesSql = `WITH active_rows AS (
   WHERE m.owner_id=$1 AND NOT m.forgotten AND scope.kind IS NOT NULL
     AND ($12::text IS NULL OR r.disclosure_scope=$12)
 ),
-corpus AS (
-  SELECT count(*)::double precision AS total_docs FROM active_rows
-),
-term_idf AS (
-  SELECT t AS term,
-    ln((corpus.total_docs + 1.0) / (
-      coalesce((
-        SELECT count(*)::double precision FROM active_rows a
-        WHERE strpos(a.card_text, t) > 0 OR strpos(a.body_text, t) > 0
-      ), 0.0) + 1.0
-    )) + 1.0 AS idf
-  FROM unnest($5::text[]) AS t
-  CROSS JOIN corpus
-),
-query_idf AS (
-  SELECT coalesce(sum(idf), 0.0) AS total_idf FROM term_idf
-),
+${sqlSmoothIdfCtes('$5')},
 matched AS (
   SELECT a.*,
     CASE WHEN cardinality($3::text[]) > 0
@@ -142,61 +134,13 @@ matched AS (
       ), 0)
       ELSE 0 END AS core_id_hits,
     (
-      CASE WHEN cardinality($4::text[]) > 0
-        THEN coalesce((
-          SELECT sum(CASE WHEN a.card_text ~* p THEN 80 WHEN a.summary ~* p THEN 40 ELSE 0 END)
-          FROM unnest($4::text[]) p
-        ), 0)
-        ELSE 0 END +
-      CASE WHEN cardinality(a.trigger_hints) > 0 AND $13::text <> ''
-        THEN coalesce((
-          SELECT count(*)::integer * 120
-          FROM unnest(a.trigger_hints) h
-          WHERE ${sqlTriggerHintMatches('$13::text', 'h')}
-        ), 0)
-        ELSE 0 END +
-      CASE WHEN cardinality($5::text[]) > 0
-        THEN coalesce((
-          SELECT CASE
-            WHEN count(*) >= $10::int
-              AND (
-                cardinality($5::text[]) < 4
-                OR sum(ti.idf) >= (SELECT total_idf FROM query_idf) * 0.20
-                OR count(*) FILTER (WHERE strpos(a.card_text, ti.term) > 0) >= 2
-              )
-            THEN round(sum(
-              CASE WHEN strpos(a.card_text, ti.term) > 0 THEN ti.idf * 18.0 ELSE ti.idf * 10.0 END
-            ))
-            ELSE 0 END
-          FROM term_idf ti
-          WHERE strpos(a.card_text, ti.term) > 0 OR strpos(a.body_text, ti.term) > 0
-        ), 0)
-        ELSE 0 END
+      ${sqlShortTokenScore({ shortParam: '$4', cardExpr: 'a.card_text', bodyExpr: 'a.summary' })} +
+      ${sqlTriggerHintScore({ queryParam: '$13', hintsExpr: 'a.trigger_hints' })} +
+      ${sqlIdfTermScore({ termsParam: '$5', minMatchesParam: '$10', cardExpr: 'a.card_text', bodyExpr: 'a.body_text' })}
     )::integer AS base_score,
     (
-      CASE WHEN cardinality($4::text[]) > 0
-        THEN coalesce((
-          SELECT sum(CASE WHEN a.core_card_text ~* p THEN 80 WHEN a.summary ~* p THEN 40 ELSE 0 END)
-          FROM unnest($4::text[]) p
-        ), 0)
-        ELSE 0 END +
-      CASE WHEN cardinality($5::text[]) > 0
-        THEN coalesce((
-          SELECT CASE
-            WHEN count(*) >= $10::int
-              AND (
-                cardinality($5::text[]) < 4
-                OR sum(ti.idf) >= (SELECT total_idf FROM query_idf) * 0.20
-                OR count(*) FILTER (WHERE strpos(a.core_card_text, ti.term) > 0) >= 2
-              )
-            THEN round(sum(
-              CASE WHEN strpos(a.core_card_text, ti.term) > 0 THEN ti.idf * 18.0 ELSE ti.idf * 10.0 END
-            ))
-            ELSE 0 END
-          FROM term_idf ti
-          WHERE strpos(a.core_card_text, ti.term) > 0 OR strpos(a.body_text, ti.term) > 0
-        ), 0)
-        ELSE 0 END
+      ${sqlShortTokenScore({ shortParam: '$4', cardExpr: 'a.core_card_text', bodyExpr: 'a.summary' })} +
+      ${sqlIdfTermScore({ termsParam: '$5', minMatchesParam: '$10', cardExpr: 'a.core_card_text', bodyExpr: 'a.body_text' })}
     )::integer AS core_base_score
   FROM active_rows a
 ),
@@ -204,27 +148,25 @@ scored AS (
   SELECT *,
     (
       base_score +
-      CASE
-        WHEN $6::text IS NOT NULL AND ($11::boolean IS FALSE OR id_hits > 0 OR base_score > 0) THEN
-          CASE
-            WHEN strpos(card_text, $6) > 0 THEN 40
-            WHEN strpos(body_text, $6) > 0 THEN 20
-            ELSE 0
-          END
-        ELSE 0
-      END
+      ${sqlExactPhraseBonus({
+        phraseParam: '$6',
+        hasStructuredParam: '$11',
+        idHitsExpr: 'id_hits',
+        baseScoreExpr: 'base_score',
+        cardExpr: 'card_text',
+        bodyExpr: 'body_text',
+      })}
     )::integer AS user_score,
     (
       core_base_score +
-      CASE
-        WHEN $6::text IS NOT NULL AND ($11::boolean IS FALSE OR core_id_hits > 0 OR core_base_score > 0) THEN
-          CASE
-            WHEN strpos(core_card_text, $6) > 0 THEN 40
-            WHEN strpos(body_text, $6) > 0 THEN 20
-            ELSE 0
-          END
-        ELSE 0
-      END
+      ${sqlExactPhraseBonus({
+        phraseParam: '$6',
+        hasStructuredParam: '$11',
+        idHitsExpr: 'core_id_hits',
+        baseScoreExpr: 'core_base_score',
+        cardExpr: 'core_card_text',
+        bodyExpr: 'body_text',
+      })}
     )::integer AS core_user_score
   FROM matched
 ),
@@ -232,16 +174,16 @@ ranked AS (
   SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,
     id_hits,user_score,core_id_hits,core_user_score,
     CASE WHEN $2::boolean IS TRUE AND cardinality($7::text[]) > 0
-      THEN least(5, coalesce((SELECT count(*) FROM unnest($7::text[]) b
+      THEN least(${LEXICAL_SCORING.botTiebreakCap}, coalesce((SELECT count(*) FROM unnest($7::text[]) b
                               WHERE strpos(card_text || ' ' || body_text, b) > 0), 0))::integer
       ELSE 0 END AS bot_tiebreak,
     CASE WHEN $2::boolean IS TRUE AND cardinality($7::text[]) > 0
-      THEN least(5, coalesce((SELECT count(*) FROM unnest($7::text[]) b
+      THEN least(${LEXICAL_SCORING.botTiebreakCap}, coalesce((SELECT count(*) FROM unnest($7::text[]) b
                               WHERE strpos(core_card_text || ' ' || body_text, b) > 0), 0))::integer
       ELSE 0 END AS core_bot_tiebreak,
     (user_score +
       CASE WHEN $2::boolean IS TRUE AND cardinality($7::text[]) > 0
-        THEN least(5, coalesce((SELECT count(*) FROM unnest($7::text[]) b
+        THEN least(${LEXICAL_SCORING.botTiebreakCap}, coalesce((SELECT count(*) FROM unnest($7::text[]) b
                                 WHERE strpos(card_text || ' ' || body_text, b) > 0), 0))::integer
         ELSE 0 END
     )::integer AS score,
@@ -250,7 +192,7 @@ ranked AS (
       ORDER BY id_hits DESC,
         (user_score +
           CASE WHEN $2::boolean IS TRUE AND cardinality($7::text[]) > 0
-            THEN least(5, coalesce((SELECT count(*) FROM unnest($7::text[]) b
+            THEN least(${LEXICAL_SCORING.botTiebreakCap}, coalesce((SELECT count(*) FROM unnest($7::text[]) b
                                     WHERE strpos(card_text || ' ' || body_text, b) > 0), 0))::integer
             ELSE 0 END
         ) DESC, created_at DESC, id
@@ -272,6 +214,16 @@ export type ScoredAccountCandidateRow = MemoryRow & {
   totalEvidenceCount: number;
 };
 
+export type PartialScoredAccountRow = MemoryRow & {
+  id_hits?: number;
+  user_score?: number;
+  core_id_hits?: number;
+  core_user_score?: number;
+  bot_tiebreak?: number;
+  core_bot_tiebreak?: number;
+  totalEvidenceCount?: number;
+};
+
 function compareScoredAccountCandidates(
   a: Pick<ScoredAccountCandidateRow, 'id_hits' | 'user_score' | 'bot_tiebreak' | 'created_at' | 'id'>,
   b: Pick<ScoredAccountCandidateRow, 'id_hits' | 'user_score' | 'bot_tiebreak' | 'created_at' | 'id'>,
@@ -284,22 +236,23 @@ function compareScoredAccountCandidates(
   );
 }
 
-export async function memoryCandidates(
+/**
+ * Shared Account Store SQL retrieval + local evidence filtering + immediate partial-revocation
+ * hint downgrade used by both Bot-scope (`memoryCandidates`) and Owner-scope (`ownerAccountCandidates`).
+ */
+async function queryAccountMemoryCandidates(
   client: PoolClient,
-  input: SharedMemoryScope,
-  query: string | undefined,
-  office: LocalOffice,
-  options?: { disclosureScope?: AccountMemoryDisclosureScope },
-): Promise<{ rows: ScoredAccountCandidateRow[]; bindingEpoch: string | null }> {
-  const { bot, settings, bindingEpoch, allowed } = await resolveBotMemoryScope(client, input);
-  if (!allowed) return { rows: [], bindingEpoch: null };
-  const hasQuery = query !== undefined;
-  const userLex = hasQuery ? extractLexicalQuery(query) : null;
-  const botLex = hasQuery
-    ? extractLexicalQuery(`${bot.config.role} ${bot.config.introduction} ${bot.config.name}`, {
-        maxTerms: 20,
-      })
-    : null;
+  params: {
+    ownerId: string;
+    settings: Awaited<ReturnType<typeof readSettings>>;
+    query: string | undefined;
+    botLexTerms?: readonly string[];
+    disclosureScope?: AccountMemoryDisclosureScope;
+    office: LocalOffice;
+  },
+): Promise<ScoredAccountCandidateRow[]> {
+  const hasQuery = params.query !== undefined;
+  const userLex = hasQuery ? extractLexicalQuery(params.query!) : null;
   const hasStructuredTerms =
     (userLex?.identifierPatterns.length ?? 0) > 0 ||
     (userLex?.shortTokenPatterns.length ?? 0) > 0 ||
@@ -307,27 +260,27 @@ export async function memoryCandidates(
   const { rows } = await client.query<Omit<ScoredAccountCandidateRow, 'totalEvidenceCount'>>(
     candidatesSql,
     [
-      input.ownerId,
+      params.ownerId,
       hasQuery,
       userLex?.identifierPatterns ?? [],
       userLex?.shortTokenPatterns ?? [],
       userLex?.terms ?? [],
       userLex?.exactPhrase ?? null,
-      botLex?.terms ?? [],
-      settings?.chat_epoch ?? null,
-      settings?.office_epoch ?? null,
+      params.botLexTerms ?? [],
+      params.settings?.chat_epoch ?? null,
+      params.settings?.office_epoch ?? null,
       userLex?.minTermMatches ?? 1,
       hasStructuredTerms,
-      options?.disclosureScope ?? null,
+      params.disclosureScope ?? null,
       userLex?.normalizedQuery ?? '',
     ],
   );
   const eligible = await eligibleLocalEvidence(
     client,
-    input.ownerId,
+    params.ownerId,
     rows.flatMap((row) => row.evidence),
-    settings,
-    office,
+    params.settings,
+    params.office,
   );
   let downgraded = false;
   const filtered: ScoredAccountCandidateRow[] = [];
@@ -360,10 +313,137 @@ export async function memoryCandidates(
   if (downgraded && hasQuery) {
     filtered.sort(compareScoredAccountCandidates);
   }
-  return {
-    rows: filtered,
-    bindingEpoch,
-  };
+  return filtered;
+}
+
+export async function memoryCandidates(
+  client: PoolClient,
+  input: SharedMemoryScope,
+  query: string | undefined,
+  office: LocalOffice,
+  options?: { disclosureScope?: AccountMemoryDisclosureScope },
+): Promise<{ rows: ScoredAccountCandidateRow[]; bindingEpoch: string | null }> {
+  const { bot, settings, bindingEpoch, allowed } = await resolveBotMemoryScope(client, input);
+  if (!allowed) return { rows: [], bindingEpoch: null };
+  const botLexTerms =
+    query !== undefined
+      ? extractLexicalQuery(`${bot.config.role} ${bot.config.introduction} ${bot.config.name}`, {
+          maxTerms: 20,
+        }).terms
+      : [];
+  const rows = await queryAccountMemoryCandidates(client, {
+    ownerId: input.ownerId,
+    settings,
+    query,
+    botLexTerms,
+    disclosureScope: options?.disclosureScope,
+    office,
+  });
+  return { rows, bindingEpoch };
+}
+
+export async function ownerAccountCandidates(
+  client: PoolClient,
+  input: {
+    ownerId: string;
+    query: string;
+    disclosureScope?: AccountMemoryDisclosureScope;
+  },
+  office: LocalOffice,
+): Promise<ScoredAccountCandidateRow[]> {
+  const settings = await readSettings(client, input.ownerId);
+  return queryAccountMemoryCandidates(client, {
+    ownerId: input.ownerId,
+    settings,
+    query: input.query,
+    disclosureScope: input.disclosureScope,
+    office,
+  });
+}
+
+/**
+ * Shared remote office evidence verification with exact branch-and-bound early stopping and
+ * partial-revocation core-score downgrading. Used by both `readShared()` and `unified-recall.ts`
+ * so both paths enforce identical revocation and ranking guarantees.
+ */
+export async function verifyAccountCandidates<T extends PartialScoredAccountRow>(opts: {
+  rows: readonly T[];
+  maxSelect: number;
+  enforceCoreOnPartialRevocation: boolean;
+  verifyOffice: ReturnType<typeof evidenceVerifier>;
+  compare: (a: T, b: T) => number;
+  cacheKey: (row: T) => string;
+  verifiedCache: Map<string, MemoryEvidence[]>;
+}): Promise<{ passed: T[]; hadUnavailable: boolean; anyDowngraded: boolean }> {
+  // Align direct-hit input order to `compare` so every subsequent unverified row is a
+  // provable upper bound under `compare` for branch-and-bound early stopping.
+  const ordered = opts.enforceCoreOnPartialRevocation
+    ? [...opts.rows].sort(opts.compare)
+    : opts.rows;
+  const passed: T[] = [];
+  let hadUnavailable = false;
+  let anyDowngraded = false;
+
+  const downgradeRow = (row: T): T => ({
+    ...row,
+    trigger_hints: [],
+    id_hits: row.core_id_hits,
+    user_score: row.core_user_score,
+    ...(row.core_bot_tiebreak !== undefined ? { bot_tiebreak: row.core_bot_tiebreak } : {}),
+  });
+
+  for (let i = 0; i < ordered.length; i++) {
+    const row = ordered[i]!;
+    const key = opts.cacheKey(row);
+    const totalCount = row.totalEvidenceCount ?? row.evidence.length;
+    const cached = opts.verifiedCache.get(key);
+    let survivingSources: MemoryEvidence[] | null = null;
+    if (cached !== undefined) {
+      survivingSources = cached;
+    } else {
+      const local = row.evidence.filter((e) => e.kind === 'chat' || e.kind === 'webpage');
+      const check =
+        local.length || !row.evidence.length
+          ? { sources: local, unavailable: [] }
+          : await opts.verifyOffice(row.evidence);
+      if (check.unavailable.length) hadUnavailable = true;
+      if (!row.evidence.length || check.sources.length) {
+        survivingSources = check.sources;
+      }
+    }
+
+    if (survivingSources !== null) {
+      if (
+        opts.enforceCoreOnPartialRevocation &&
+        totalCount > 0 &&
+        survivingSources.length < totalCount
+      ) {
+        if ((row.core_id_hits ?? 0) <= 0 && (row.core_user_score ?? 0) <= 0) {
+          continue;
+        }
+        anyDowngraded = true;
+        opts.verifiedCache.set(key, survivingSources);
+        passed.push(downgradeRow(row));
+      } else {
+        opts.verifiedCache.set(key, survivingSources);
+        passed.push(row);
+      }
+    }
+
+    if (passed.length >= opts.maxSelect) {
+      if (!opts.enforceCoreOnPartialRevocation || !anyDowngraded) break;
+      const nextRow = ordered[i + 1];
+      if (!nextRow) break;
+      const topSoFar = [...passed].sort(opts.compare);
+      if (opts.compare(topSoFar[opts.maxSelect - 1]!, nextRow) <= 0) break;
+    }
+  }
+
+  if (opts.enforceCoreOnPartialRevocation && anyDowngraded) {
+    passed.sort(opts.compare);
+    return { passed: passed.slice(0, opts.maxSelect), hadUnavailable, anyDowngraded };
+  }
+  return { passed, hadUnavailable, anyDowngraded };
 }
 
 type CurrentMemoryRow = MemoryRow & { revision_at: string };
@@ -398,62 +478,24 @@ async function readShared(
   const { rows } = await withOwnerTransaction(pool, input.ownerId, (client) =>
     memoryCandidates(client, input, query, office),
   );
-  let status: SharedMemoryStatus = 'available';
   const verify = evidenceVerifier(input.ownerId, office);
   const verified: Verified = new Map();
-  const selected: ScoredAccountCandidateRow[] = [];
   const limit = query === undefined ? overviewLimit : selectionLimit;
-  let remoteDowngraded = false;
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i]!;
-    const local = row.evidence.filter(
-      (source) => source.kind === 'chat' || source.kind === 'webpage',
-    );
-    const check =
-      local.length || !row.evidence.length
-        ? { sources: local, unavailable: [] }
-        : await verify(row.evidence);
-    if (check.unavailable.length) status = 'partial';
-    if (!row.evidence.length || check.sources.length) {
-      let effectiveRow = row;
-      // If remote/local verification left fewer verified sources than the revision carries,
-      // reject hint-only matches immediately and downgrade surviving candidates to core scores
-      // so revoked-source hints cannot keep an inflated rank tier or crowd out valid facts.
-      if (
-        query !== undefined &&
-        row.totalEvidenceCount > 0 &&
-        check.sources.length < row.totalEvidenceCount
-      ) {
-        if (row.core_id_hits <= 0 && row.core_user_score <= 0) {
-          continue;
-        }
-        remoteDowngraded = true;
-        effectiveRow = {
-          ...row,
-          trigger_hints: [],
-          id_hits: row.core_id_hits,
-          user_score: row.core_user_score,
-          bot_tiebreak: row.core_bot_tiebreak,
-        };
-      }
-      verified.set(row.id, check.sources);
-      selected.push(effectiveRow);
-    }
-    if (selected.length >= limit) {
-      if (query === undefined || !remoteDowngraded) break;
-      // Branch-and-bound early stop: once the `limit`-th highest effective score in `selected`
-      // already beats or ties the next unverified row's upper-bound score, no later row can
-      // displace any top-`limit` candidate.
-      const nextRow = rows[i + 1];
-      if (!nextRow) break;
-      const topSoFar = [...selected].sort(compareScoredAccountCandidates);
-      if (compareScoredAccountCandidates(topSoFar[limit - 1]!, nextRow) <= 0) break;
-    }
-  }
+  const {
+    passed: selected,
+    hadUnavailable,
+    anyDowngraded: remoteDowngraded,
+  } = await verifyAccountCandidates({
+    rows,
+    maxSelect: limit,
+    enforceCoreOnPartialRevocation: query !== undefined,
+    verifyOffice: verify,
+    compare: compareScoredAccountCandidates,
+    cacheKey: (row) => row.id,
+    verifiedCache: verified,
+  });
+  const status: SharedMemoryStatus = hadUnavailable ? 'partial' : 'available';
   if (!selected.length) return { rows: [], status };
-  if (query !== undefined && remoteDowngraded) {
-    selected.sort(compareScoredAccountCandidates);
-  }
   const selectedById = new Map(selected.map((row) => [row.id, row]));
   return withOwnerTransaction(pool, input.ownerId, async (client) => {
     const { settings, allowed } = await resolveBotMemoryScope(client, input);

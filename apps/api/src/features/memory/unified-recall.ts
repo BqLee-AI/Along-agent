@@ -10,7 +10,14 @@ import {
   evidenceVerifier,
   type RecallOffice,
 } from './account-evidence.js';
-import { currentRows, memoryCandidates, resolveBotMemoryScope } from './account-recall.js';
+import {
+  currentRows,
+  memoryCandidates,
+  ownerAccountCandidates,
+  resolveBotMemoryScope,
+  verifyAccountCandidates,
+  type PartialScoredAccountRow,
+} from './account-recall.js';
 import {
   currentRevision,
   readSettings,
@@ -20,11 +27,6 @@ import {
 } from './account-store.js';
 import { ACCOUNT_CANDIDATE_WINDOW, RUN_RECENT_BACKGROUND_LIMIT } from './budget.js';
 import { validateReadSource } from './recall/authorization.js';
-import {
-  extractLexicalQuery,
-  sqlTriggerHintMatches,
-  triggerHintMatches,
-} from './recall/lexical.js';
 import {
   currentRevisionJoin,
   memoryRevisionProjection,
@@ -96,13 +98,7 @@ export type ScoredNoteRecallItem = MemoryRecallResult['items'][number] & {
 export type ScoredNoteRecallResult = Omit<MemoryRecallResult, 'items'> & {
   items: ScoredNoteRecallItem[];
 };
-type ScoredAccountRow = MemoryRow & {
-  id_hits?: number;
-  user_score?: number;
-  core_id_hits?: number;
-  core_user_score?: number;
-  totalEvidenceCount?: number;
-};
+type ScoredAccountRow = PartialScoredAccountRow;
 
 // Single PostgreSQL-authoritative dedup normalization (locale-independent):
 //   1. Unicode NFKC (PostgreSQL built-in UTF-8 table)
@@ -128,153 +124,6 @@ async function normalizeTextsInPg(
   return new Map(rows.map((r) => [r.raw, r.norm]));
 }
 
-const ownerAccountSearchSql = `WITH active_rows AS (
-  SELECT ${revisionProjection}, scope.kind,
-    lower(r.title || ' ' || r.scope || ' ' || array_to_string(r.trigger_hints, ' ')) AS card_text,
-    lower(r.title || ' ' || r.scope) AS core_card_text,
-    lower(r.summary) AS body_text
-  ${currentRevision}
-  CROSS JOIN LATERAL (
-    SELECT CASE WHEN jsonb_array_length(r.evidence)=0 THEN 0
-                WHEN bool_or(e->>'kind' IN ('chat','webpage') AND e->>'epoch'='manual') THEN 0
-                WHEN bool_or(e->>'kind'='chat' AND e->>'epoch'=$6) THEN 1
-                WHEN bool_or(e->>'kind'='office' AND e->>'epoch'=$7) THEN 2 END AS kind
-    FROM jsonb_array_elements(r.evidence) e
-  ) scope
-  WHERE m.owner_id=$1 AND NOT m.forgotten AND scope.kind IS NOT NULL
-    AND ($8::text IS NULL OR r.disclosure_scope=$8)
-),
-corpus AS (
-  SELECT count(*)::double precision AS total_docs FROM active_rows
-),
-term_idf AS (
-  SELECT t AS term,
-    ln((corpus.total_docs + 1.0) / (
-      coalesce((
-        SELECT count(*)::double precision FROM active_rows a
-        WHERE strpos(a.card_text, t) > 0 OR strpos(a.body_text, t) > 0
-      ), 0.0) + 1.0
-    )) + 1.0 AS idf
-  FROM unnest($4::text[]) AS t
-  CROSS JOIN corpus
-),
-query_idf AS (
-  SELECT coalesce(sum(idf), 0.0) AS total_idf FROM term_idf
-),
-matched AS (
-  SELECT a.*,
-    CASE WHEN cardinality($2::text[]) > 0
-      THEN coalesce((
-        SELECT count(*)::integer FROM unnest($2::text[]) p
-        WHERE (a.title || ' ' || a.scope || ' ' || array_to_string(a.trigger_hints, ' ') || ' ' || a.summary) ~* p
-      ), 0)
-      ELSE 0 END AS id_hits,
-    CASE WHEN cardinality($2::text[]) > 0
-      THEN coalesce((
-        SELECT count(*)::integer FROM unnest($2::text[]) p
-        WHERE (a.title || ' ' || a.scope || ' ' || a.summary) ~* p
-      ), 0)
-      ELSE 0 END AS core_id_hits,
-    (
-      CASE WHEN cardinality($3::text[]) > 0
-        THEN coalesce((
-          SELECT sum(CASE WHEN a.card_text ~* p THEN 80 WHEN a.summary ~* p THEN 40 ELSE 0 END)
-          FROM unnest($3::text[]) p
-        ), 0)
-        ELSE 0 END +
-      CASE WHEN cardinality(a.trigger_hints) > 0 AND $11::text <> ''
-        THEN coalesce((
-          SELECT count(*)::integer * 120
-          FROM unnest(a.trigger_hints) h
-          WHERE ${sqlTriggerHintMatches('$11::text', 'h')}
-        ), 0)
-        ELSE 0 END +
-      CASE WHEN cardinality($4::text[]) > 0
-        THEN coalesce((
-          SELECT CASE
-            WHEN count(*) >= $9::int
-              AND (
-                cardinality($4::text[]) < 4
-                OR sum(ti.idf) >= (SELECT total_idf FROM query_idf) * 0.20
-                OR count(*) FILTER (WHERE strpos(a.card_text, ti.term) > 0) >= 2
-              )
-            THEN round(sum(
-              CASE WHEN strpos(a.card_text, ti.term) > 0 THEN ti.idf * 18.0 ELSE ti.idf * 10.0 END
-            ))
-            ELSE 0 END
-          FROM term_idf ti
-          WHERE strpos(a.card_text, ti.term) > 0 OR strpos(a.body_text, ti.term) > 0
-        ), 0)
-        ELSE 0 END
-    )::integer AS base_score,
-    (
-      CASE WHEN cardinality($3::text[]) > 0
-        THEN coalesce((
-          SELECT sum(CASE WHEN a.core_card_text ~* p THEN 80 WHEN a.summary ~* p THEN 40 ELSE 0 END)
-          FROM unnest($3::text[]) p
-        ), 0)
-        ELSE 0 END +
-      CASE WHEN cardinality($4::text[]) > 0
-        THEN coalesce((
-          SELECT CASE
-            WHEN count(*) >= $9::int
-              AND (
-                cardinality($4::text[]) < 4
-                OR sum(ti.idf) >= (SELECT total_idf FROM query_idf) * 0.20
-                OR count(*) FILTER (WHERE strpos(a.core_card_text, ti.term) > 0) >= 2
-              )
-            THEN round(sum(
-              CASE WHEN strpos(a.core_card_text, ti.term) > 0 THEN ti.idf * 18.0 ELSE ti.idf * 10.0 END
-            ))
-            ELSE 0 END
-          FROM term_idf ti
-          WHERE strpos(a.core_card_text, ti.term) > 0 OR strpos(a.body_text, ti.term) > 0
-        ), 0)
-        ELSE 0 END
-    )::integer AS core_base_score
-  FROM active_rows a
-),
-scored AS (
-  SELECT *,
-    (
-      base_score +
-      CASE
-        WHEN $5::text IS NOT NULL AND ($10::boolean IS FALSE OR id_hits > 0 OR base_score > 0) THEN
-          CASE
-            WHEN strpos(card_text, $5) > 0 THEN 40
-            WHEN strpos(body_text, $5) > 0 THEN 20
-            ELSE 0
-          END
-        ELSE 0
-      END
-    )::integer AS user_score,
-    (
-      core_base_score +
-      CASE
-        WHEN $5::text IS NOT NULL AND ($10::boolean IS FALSE OR core_id_hits > 0 OR core_base_score > 0) THEN
-          CASE
-            WHEN strpos(core_card_text, $5) > 0 THEN 40
-            WHEN strpos(body_text, $5) > 0 THEN 20
-            ELSE 0
-          END
-        ELSE 0
-      END
-    )::integer AS core_user_score
-  FROM matched
-),
-ranked AS (
-  SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,
-    id_hits,user_score,core_id_hits,core_user_score,
-    row_number() OVER (PARTITION BY kind ORDER BY id_hits DESC, user_score DESC, created_at DESC, id) AS n
-  FROM scored
-  WHERE id_hits > 0 OR user_score > 0
-)
-SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,
-       id_hits,user_score,core_id_hits,core_user_score
-FROM ranked
-WHERE n <= ${ACCOUNT_CANDIDATE_WINDOW}
-ORDER BY id_hits DESC, user_score DESC, created_at DESC, id`;
-
 function accountSourceKind(
   row: MemoryRow,
 ): UnifiedMemoryCandidate['sourceSummary']['kind'] {
@@ -296,57 +145,8 @@ function isInaccessible(error: unknown): boolean {
   );
 }
 
-function scoreContentLocally(
-  content: string,
-  query: string,
-  cardExtras?: { cardText?: string; triggerHints?: readonly string[] },
-): { idHits: number; score: number } {
-  const lex = extractLexicalQuery(query);
-  const card = (cardExtras?.cardText ?? '').toLowerCase();
-  const body = content.toLowerCase();
-  const full = card ? `${card} ${body}` : body;
-  let idHits = 0;
-  for (const p of lex.identifierPatterns) {
-    if (new RegExp(p, 'i').test(full)) idHits++;
-  }
-  let base = 0;
-  for (const p of lex.shortTokenPatterns) {
-    const re = new RegExp(p, 'i');
-    if (card && re.test(card)) base += 80;
-    else if (re.test(content)) base += 40;
-  }
-  if (cardExtras?.triggerHints?.length && lex.normalizedQuery) {
-    for (const h of cardExtras.triggerHints) {
-      if (triggerHintMatches(lex.normalizedQuery, h)) base += 120;
-    }
-  }
-  let termHits = 0;
-  let termPoints = 0;
-  for (const t of lex.terms) {
-    if (card && card.includes(t)) {
-      termHits++;
-      termPoints += 50;
-    } else if (body.includes(t)) {
-      termHits++;
-      termPoints += 20;
-    }
-  }
-  if (termHits >= lex.minTermMatches) base += termPoints;
-  const hasStructured =
-    lex.identifierPatterns.length > 0 || lex.shortTokenPatterns.length > 0 || lex.terms.length > 0;
-  if (
-    lex.exactPhrase &&
-    (!hasStructured || idHits > 0 || base > 0) &&
-    (card.includes(lex.exactPhrase) || body.includes(lex.exactPhrase))
-  ) {
-    base += card.includes(lex.exactPhrase) ? 40 : 20;
-  }
-  return { idHits, score: base };
-}
-
 function projectAccountCandidate(
   row: MemoryRow,
-  query: string,
   meta?: { idHits?: number; userScore?: number; background?: boolean },
 ): UnifiedMemoryCandidate {
   const ref: MemoryAuthorityRef = { store: 'account', id: row.id, revision: row.revision };
@@ -365,13 +165,8 @@ function projectAccountCandidate(
       sourceSummary: { kind: accountSourceKind(row), readable: true },
     };
   }
-  const cardText = [row.title, row.scope, ...(row.trigger_hints ?? [])].filter(Boolean).join(' ');
-  const fallback = scoreContentLocally(row.summary, query, {
-    cardText,
-    triggerHints: row.trigger_hints,
-  });
-  const effectiveIdHits = meta?.idHits ?? fallback.idHits;
-  const effectiveScore = meta?.userScore ?? fallback.score;
+  const effectiveIdHits = meta?.idHits ?? 0;
+  const effectiveScore = meta?.userScore ?? 0;
   return {
     ref,
     refs: [ref],
@@ -390,31 +185,19 @@ function projectAccountCandidate(
   };
 }
 
-function projectNoteCandidate(
-  row: {
-    id: string;
-    revision: number;
-    content: string;
-    category: string | null;
-    triggerHints?: readonly string[];
-    sourceKind: 'explicit' | 'compact' | 'manual';
-    updatedAt: string;
-    match?: 'literal' | 'semantic' | 'unfiltered';
-    idHits?: number;
-    lexicalScore?: number;
-  },
-  query: string,
-): UnifiedMemoryCandidate {
-  const cardText = (row.triggerHints ?? []).join(' ');
-  const fallback =
-    row.idHits === undefined || row.lexicalScore === undefined
-      ? scoreContentLocally(row.content, query, {
-          cardText,
-          triggerHints: row.triggerHints,
-        })
-      : null;
-  const idHits = row.idHits ?? fallback!.idHits;
-  const score = row.lexicalScore ?? fallback!.score;
+function projectNoteCandidate(row: {
+  id: string;
+  revision: number;
+  content: string;
+  category: string | null;
+  sourceKind: 'explicit' | 'compact' | 'manual';
+  updatedAt: string;
+  match?: 'literal' | 'semantic' | 'unfiltered';
+  idHits?: number;
+  lexicalScore?: number;
+}): UnifiedMemoryCandidate {
+  const idHits = row.idHits ?? 0;
+  const score = row.lexicalScore ?? 0;
   const matchKind: MemoryMatchKind =
     idHits > 0 ? 'exact_id' : row.match === 'semantic' ? 'semantic' : 'literal';
   const ref: MemoryAuthorityRef = { store: 'note', id: row.id, revision: row.revision };
@@ -551,82 +334,16 @@ export async function readUnifiedMemoryCandidates(
     maxSelect: number,
     options?: { enforceCoreOnPartialRevocation?: boolean },
   ): Promise<T[]> {
-    // Ensure direct-hit input order strictly matches `compareAccountRows` (without
-    // Bot-scope `bot_tiebreak` skew from `memoryCandidates`) so every subsequent row
-    // is a true upper bound under Unified ranking for branch-and-bound early stopping.
-    const ordered = options?.enforceCoreOnPartialRevocation
-      ? [...rows].sort(compareAccountRows)
-      : rows;
-    const passed: T[] = [];
-    let anyDowngraded = false;
-    for (let i = 0; i < ordered.length; i++) {
-      const row = ordered[i]!;
-      const key = refKey({ store: 'account', id: row.id, revision: row.revision });
-      const totalCount = row.totalEvidenceCount ?? row.evidence.length;
-      const cached = verifiedAccountEvidence.get(key);
-      if (cached !== undefined) {
-        if (
-          options?.enforceCoreOnPartialRevocation &&
-          totalCount > 0 &&
-          cached.length < totalCount
-        ) {
-          if ((row.core_id_hits ?? 0) <= 0 && (row.core_user_score ?? 0) <= 0) {
-            continue;
-          }
-          anyDowngraded = true;
-          passed.push({
-            ...row,
-            trigger_hints: [],
-            id_hits: row.core_id_hits,
-            user_score: row.core_user_score,
-          });
-        } else {
-          passed.push(row);
-        }
-      } else {
-        const local = row.evidence.filter((e) => e.kind === 'chat' || e.kind === 'webpage');
-        const check =
-          local.length || !row.evidence.length
-            ? { sources: local, unavailable: [] }
-            : await verifyOffice(row.evidence);
-        if (check.unavailable.length) completeness = 'incomplete';
-        if (!row.evidence.length || check.sources.length) {
-          if (
-            options?.enforceCoreOnPartialRevocation &&
-            totalCount > 0 &&
-            check.sources.length < totalCount
-          ) {
-            // Verified source subset is smaller than the revision's full evidence list:
-            // stop trusting `trigger_hints` immediately while keeping valid core matches.
-            if ((row.core_id_hits ?? 0) <= 0 && (row.core_user_score ?? 0) <= 0) {
-              continue;
-            }
-            anyDowngraded = true;
-            verifiedAccountEvidence.set(key, check.sources);
-            passed.push({
-              ...row,
-              trigger_hints: [],
-              id_hits: row.core_id_hits,
-              user_score: row.core_user_score,
-            });
-          } else {
-            verifiedAccountEvidence.set(key, check.sources);
-            passed.push(row);
-          }
-        }
-      }
-      if (passed.length >= maxSelect) {
-        if (!options?.enforceCoreOnPartialRevocation || !anyDowngraded) break;
-        const nextRow = ordered[i + 1];
-        if (!nextRow) break;
-        const topSoFar = [...passed].sort(compareAccountRows);
-        if (compareAccountRows(topSoFar[maxSelect - 1]!, nextRow) <= 0) break;
-      }
-    }
-    if (options?.enforceCoreOnPartialRevocation && anyDowngraded) {
-      passed.sort(compareAccountRows);
-      return passed.slice(0, maxSelect);
-    }
+    const { passed, hadUnavailable } = await verifyAccountCandidates({
+      rows,
+      maxSelect,
+      enforceCoreOnPartialRevocation: Boolean(options?.enforceCoreOnPartialRevocation),
+      verifyOffice,
+      compare: compareAccountRows,
+      cacheKey: (row) => refKey({ store: 'account', id: row.id, revision: row.revision }),
+      verifiedCache: verifiedAccountEvidence,
+    });
+    if (hadUnavailable) completeness = 'incomplete';
     return passed;
   }
 
@@ -640,16 +357,13 @@ export async function readUnifiedMemoryCandidates(
     else if (noteResult.completeness === 'degraded' && completeness === 'complete')
       completeness = 'degraded';
     for (const item of noteResult.items) {
-      initialDirect.push(projectNoteCandidate(item, query));
+      initialDirect.push(projectNoteCandidate(item));
     }
   } else {
     omittedStores.push({ store: 'note', reason: 'policy_blocked' });
   }
 
   if (requestedStores.has('account')) {
-    const lex = extractLexicalQuery(query);
-    const hasStructured =
-      lex.identifierPatterns.length > 0 || lex.shortTokenPatterns.length > 0 || lex.terms.length > 0;
     const preAccount = await withOwnerTransaction(pool, input.ownerId, async (client) => {
       if (!(await isActiveOwner(client, input.ownerId, { lock: 'share' }))) throw forbidden();
       if (input.botScope) {
@@ -669,72 +383,19 @@ export async function readUnifiedMemoryCandidates(
         }
         return { blocked: null, epoch: res.bindingEpoch, rows: res.rows as ScoredAccountRow[] };
       }
-      const settings = await readSettings(client, input.ownerId);
-      const { rows } = await client.query<
-        MemoryRow & {
-          id_hits: number;
-          user_score: number;
-          core_id_hits: number;
-          core_user_score: number;
-        }
-      >(ownerAccountSearchSql, [
-        input.ownerId,
-        lex.identifierPatterns,
-        lex.shortTokenPatterns,
-        lex.terms,
-        lex.exactPhrase,
-        settings?.chat_epoch ?? null,
-        settings?.office_epoch ?? null,
-        input.disclosureScope ?? null,
-        lex.minTermMatches,
-        hasStructured,
-        lex.normalizedQuery,
-      ]);
-      const eligible = await eligibleLocalEvidence(
+      const rows = await ownerAccountCandidates(
         client,
-        input.ownerId,
-        rows.flatMap((row) => row.evidence),
-        settings,
+        {
+          ownerId: input.ownerId,
+          query,
+          ...(input.disclosureScope ? { disclosureScope: input.disclosureScope } : {}),
+        },
         office,
       );
-      let downgraded = false;
-      const filtered: ScoredAccountRow[] = [];
-      for (const row of rows) {
-        const totalEvidenceCount = row.evidence.length;
-        if (!totalEvidenceCount) {
-          filtered.push({ ...row, totalEvidenceCount: 0 });
-          continue;
-        }
-        const evidence = row.evidence.filter((source) => eligible.has(source));
-        if (!evidence.length) continue;
-        if (evidence.length < totalEvidenceCount) {
-          downgraded = true;
-          if (row.core_id_hits <= 0 && row.core_user_score <= 0) continue;
-          filtered.push({
-            ...row,
-            evidence,
-            trigger_hints: [],
-            id_hits: row.core_id_hits,
-            user_score: row.core_user_score,
-            totalEvidenceCount,
-          });
-          continue;
-        }
-        filtered.push({ ...row, evidence, totalEvidenceCount });
-      }
-      if (downgraded) {
-        filtered.sort(
-          (a, b) =>
-            (b.id_hits ?? 0) - (a.id_hits ?? 0) ||
-            (b.user_score ?? 0) - (a.user_score ?? 0) ||
-            b.created_at.getTime() - a.created_at.getTime() ||
-            a.id.localeCompare(b.id),
-        );
-      }
       return {
         blocked: null,
         epoch: null,
-        rows: filtered,
+        rows: rows as ScoredAccountRow[],
       };
     });
 
@@ -752,7 +413,7 @@ export async function readUnifiedMemoryCandidates(
           coreUserScore: row.core_user_score ?? 0,
         });
         initialDirect.push(
-          projectAccountCandidate(row, query, { idHits: row.id_hits, userScore: row.user_score }),
+          projectAccountCandidate(row, { idHits: row.id_hits, userScore: row.user_score }),
         );
       }
     }
@@ -814,18 +475,14 @@ export async function readUnifiedMemoryCandidates(
       });
       for (const row of noteMatches) {
         addToPool(
-          projectNoteCandidate(
-            {
-              id: row.id,
-              revision: row.revision,
-              content: row.content,
-              category: row.category,
-              triggerHints: row.trigger_hints,
-              sourceKind: row.source_kind,
-              updatedAt: row.updated_at.toISOString(),
-            },
-            query,
-          ),
+          projectNoteCandidate({
+            id: row.id,
+            revision: row.revision,
+            content: row.content,
+            category: row.category,
+            sourceKind: row.source_kind,
+            updatedAt: row.updated_at.toISOString(),
+          }),
           false,
           row.dedup_key,
         );
@@ -888,7 +545,7 @@ export async function readUnifiedMemoryCandidates(
         if (accountBindingEpoch === null) accountBindingEpoch = preBackfill.epoch;
         const checked = await runRemoteOfficeChecks(preBackfill.rows, preBackfill.rows.length);
         for (const row of checked) {
-          addToPool(projectAccountCandidate(row, query), false, row.dedup_key);
+          addToPool(projectAccountCandidate(row), false, row.dedup_key);
         }
       }
     }
@@ -985,7 +642,7 @@ export async function readUnifiedMemoryCandidates(
       const checkedBg = await runRemoteOfficeChecks(distinctPreBg, RUN_RECENT_BACKGROUND_LIMIT);
       for (const row of checkedBg) {
         bgPool.push({
-          candidate: projectAccountCandidate(row, query, { background: true }),
+          candidate: projectAccountCandidate(row, { background: true }),
           dedupKey: row.dedup_key,
         });
       }

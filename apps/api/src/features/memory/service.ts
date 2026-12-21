@@ -27,11 +27,14 @@ import {
   type MemorySemanticConfig,
 } from './recall/semantic.js';
 import { validateMemoryRevisions, validateReadSource } from './recall/authorization.js';
+import { extractLexicalQuery, normalizeTriggerHints } from './recall/lexical.js';
 import {
-  extractLexicalQuery,
-  normalizeTriggerHints,
-  sqlTriggerHintMatches,
-} from './recall/lexical.js';
+  sqlExactPhraseBonus,
+  sqlIdfTermScore,
+  sqlShortTokenScore,
+  sqlSmoothIdfCtes,
+  sqlTriggerHintScore,
+} from './recall/scoring.js';
 import type {
   MemoryCategory,
   MemoryRecallResult,
@@ -504,23 +507,7 @@ export function createMemoryService({
             WHERE m.owner_id=$1 AND m.status='active'
               AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
           ),
-          corpus AS (
-            SELECT count(*)::double precision AS total_docs FROM active_rows
-          ),
-          term_idf AS (
-            SELECT t AS term,
-                   ln((corpus.total_docs + 1.0) / (
-                     coalesce((
-                       SELECT count(*)::double precision FROM active_rows a
-                       WHERE strpos(a.card_text, t) > 0 OR strpos(a.body_text, t) > 0
-                     ), 0.0) + 1.0
-                   )) + 1.0 AS idf
-            FROM unnest($4::text[]) AS t
-            CROSS JOIN corpus
-          ),
-          query_idf AS (
-            SELECT coalesce(sum(idf), 0.0) AS total_idf FROM term_idf
-          ),
+          ${sqlSmoothIdfCtes('$4')},
           scored AS (
             SELECT a.*,
               CASE WHEN cardinality($2::text[]) > 0
@@ -529,49 +516,25 @@ export function createMemoryService({
                   WHERE a.content ~* p OR a.card_text ~* p
                 ), 0)
                 ELSE 0 END AS id_hits,
-              CASE WHEN cardinality($3::text[]) > 0
-                THEN coalesce((
-                  SELECT sum(CASE WHEN a.card_text ~* p THEN 80 WHEN a.content ~* p THEN 40 ELSE 0 END)::integer
-                  FROM unnest($3::text[]) p
-                ), 0)
-                ELSE 0 END AS short_score,
-              CASE WHEN cardinality(a.trigger_hints) > 0 AND $9::text <> ''
-                THEN coalesce((
-                  SELECT count(*)::integer * 120
-                  FROM unnest(a.trigger_hints) h
-                  WHERE ${sqlTriggerHintMatches('$9::text', 'h')}
-                ), 0)
-                ELSE 0 END AS hint_score,
-              CASE WHEN cardinality($4::text[]) > 0
-                THEN coalesce((
-                  SELECT CASE
-                    WHEN count(*) >= $7::int
-                      AND (
-                        cardinality($4::text[]) < 4
-                        OR sum(ti.idf) >= (SELECT total_idf FROM query_idf) * 0.20
-                        OR count(*) FILTER (WHERE strpos(a.card_text, ti.term) > 0) >= 2
-                      )
-                    THEN round(sum(
-                      CASE WHEN strpos(a.card_text, ti.term) > 0 THEN ti.idf * 18.0 ELSE ti.idf * 10.0 END
-                    ))::integer
-                    ELSE 0 END
-                  FROM term_idf ti
-                  WHERE strpos(a.card_text, ti.term) > 0 OR strpos(a.body_text, ti.term) > 0
-                ), 0)
-                ELSE 0 END AS term_score
+              (
+                ${sqlShortTokenScore({ shortParam: '$3', cardExpr: 'a.card_text', bodyExpr: 'a.content' })} +
+                ${sqlTriggerHintScore({ queryParam: '$9', hintsExpr: 'a.trigger_hints' })} +
+                ${sqlIdfTermScore({ termsParam: '$4', minMatchesParam: '$7', cardExpr: 'a.card_text', bodyExpr: 'a.body_text' })}
+              )::integer AS base_score
             FROM active_rows a
           ),
           ranked AS (
             SELECT *,
               (
-                short_score + hint_score + term_score +
-                CASE
-                  WHEN $5::text IS NOT NULL
-                       AND ($8::boolean IS FALSE OR id_hits > 0 OR short_score > 0 OR hint_score > 0 OR term_score > 0)
-                       AND (strpos(card_text, $5) > 0 OR strpos(body_text, $5) > 0)
-                    THEN CASE WHEN strpos(card_text, $5) > 0 THEN 40 ELSE 20 END
-                  ELSE 0
-                END
+                base_score +
+                ${sqlExactPhraseBonus({
+                  phraseParam: '$5',
+                  hasStructuredParam: '$8',
+                  idHitsExpr: 'id_hits',
+                  baseScoreExpr: 'base_score',
+                  cardExpr: 'card_text',
+                  bodyExpr: 'body_text',
+                })}
               )::integer AS score
             FROM scored
           )
