@@ -92,10 +92,42 @@ describe('extractLexicalQuery', () => {
     ]);
     expect(hints).toEqual(['聚餐点菜', '饮食忌口', 'PR 评审']);
 
-    // F8: single-character words like 和/与/跟/或 must not break real CJK compounds
+    // F8 & R3: single-character conjunctions preserve real CJK compounds while splitting
+    // multi-topic joins cleanly so cross-conjunction bigrams never inflate minTermMatches
     for (const word of ['跟进', '求和', '饱和', '和平']) {
       expect(extractLexicalQuery(word).terms).toContain(word);
     }
+    expect(extractLexicalQuery('客户跟进记录').terms).toContain('跟进');
+    expect(extractLexicalQuery('维护世界和平稳定').terms).toContain('和平');
+    expect(extractLexicalQuery('预算或税号')).toMatchObject({
+      terms: ['预算', '税号'],
+      minTermMatches: 1,
+    });
+    expect(extractLexicalQuery('预算和税号')).toMatchObject({
+      terms: ['预算', '税号'],
+      minTermMatches: 1,
+    });
+    expect(extractLexicalQuery('财务与法务')).toMatchObject({
+      terms: ['财务', '法务'],
+      minTermMatches: 1,
+    });
+    expect(extractLexicalQuery('跟进和汇报')).toMatchObject({
+      terms: ['跟进', '汇报'],
+      minTermMatches: 1,
+    });
+    expect(extractLexicalQuery('求和或求差')).toMatchObject({
+      terms: ['求和', '求差'],
+      minTermMatches: 1,
+    });
+
+    // Stop-filtered queries keep normalizedQuery for trigger-only recall with no normal terms
+    expect(extractLexicalQuery('什么时候')).toMatchObject({
+      normalizedQuery: '什么时候',
+      exactPhrase: null,
+      identifiers: [],
+      shortTokens: [],
+      terms: [],
+    });
 
     // F4: triggerHintMatches enforces ASCII boundaries while keeping CJK substring matches
     expect(triggerHintMatches('xq-47920 档案', 'XQ-4792')).toBe(false);

@@ -206,10 +206,34 @@ export const sqlTriggerHintMatches = (queryParam: string, hintExpr: string) =>
 // Split CJK runs at structural particles, conversational wrappers, and interrogative
 // fillers before extracting sliding 2-grams so cross-boundary artifacts like "理是"
 // ("原理是什么"), "我平" ("我平时"), or "酒或" ("红酒或者") are never emitted as terms.
-// Keep single-character content words like 和/与/跟/或 intact so real words (跟进/求和/和平)
-// are never destroyed.
+// Keep single-character content words like 和/与/跟/或 intact here; standalone conjunction
+// splitting is handled separately by `splitCjkConjunctions` using word segmentation so
+// real compounds ("跟进", "饱和", "和平", "参与") stay intact while multi-topic joins
+// ("预算或税号", "财务与法务") still split cleanly without inflating `minTermMatches`.
 const CJK_SPLIT_PHRASES =
   /(?:什么时候|是什么|什么是|有什么|有哪些|怎么样|为什么|是多少|一般|平时|通常|经常|喜欢|或者|以及|目前|现在|已经|如果|的话|可以|不会|怎么|如何|哪里|哪家|哪位|哪个|哪些|哪支|什么|还是|是不是|有没有|应该|比较|有点|除了|还要|请问|帮我|一下|还有|都有|关于|知道|了解|记住|记得|我的|你的|我们|你们|这个|那个|[的了呢吗啊吧嘛])/gu;
+
+const CJK_CONJUNCTION_CHARS = new Set(['和', '与', '跟', '或']);
+const cjkWordSegmenter = new Intl.Segmenter('zh', { granularity: 'word' });
+
+function splitCjkConjunctions(segment: string): string[] {
+  if (segment.length < 5) return [segment];
+  const words = [...cjkWordSegmenter.segment(segment)].map(({ segment: w }) => w);
+  const parts: string[] = [];
+  let buffer = '';
+  let remaining = segment.length;
+  for (const word of words) {
+    remaining -= word.length;
+    if (CJK_CONJUNCTION_CHARS.has(word) && buffer.length >= 2 && remaining >= 2) {
+      parts.push(buffer);
+      buffer = '';
+    } else {
+      buffer += word;
+    }
+  }
+  if (buffer) parts.push(buffer);
+  return parts;
+}
 
 export function extractLexicalQuery(raw: string, options?: { maxTerms?: number }): LexicalQuery {
   const maxTerms = options?.maxTerms ?? 40;
@@ -242,16 +266,18 @@ export function extractLexicalQuery(raw: string, options?: { maxTerms?: number }
         continue;
       }
       if (CJK_RUN_PATTERN.test(token)) {
-        for (const segment of token.split(CJK_SPLIT_PHRASES)) {
-          const chars = Array.from(segment);
-          if (chars.length <= 1) continue;
-          for (let i = 1; i < chars.length; i++) {
-            const bigram = chars[i - 1]! + chars[i]!;
-            if (CJK_STOP_BIGRAMS.has(bigram)) continue;
-            if (!termSet.has(bigram)) {
-              termSet.add(bigram);
-              terms.push(bigram);
-              cjkTermCount++;
+        for (const rawSegment of token.split(CJK_SPLIT_PHRASES)) {
+          for (const segment of splitCjkConjunctions(rawSegment)) {
+            const chars = Array.from(segment);
+            if (chars.length <= 1) continue;
+            for (let i = 1; i < chars.length; i++) {
+              const bigram = chars[i - 1]! + chars[i]!;
+              if (CJK_STOP_BIGRAMS.has(bigram)) continue;
+              if (!termSet.has(bigram)) {
+                termSet.add(bigram);
+                terms.push(bigram);
+                cjkTermCount++;
+              }
             }
           }
         }

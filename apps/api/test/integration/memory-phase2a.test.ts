@@ -11,9 +11,11 @@ import {
 import {
   assertAccountMemoryScopeForRun,
   createMemoryService,
+  enqueueLearningMessage,
   freezeAccountMemoryForRun,
   hasAccountMemoryForRun,
   readAccountMemoryForRun,
+  runAccountMemoryLearning,
   syncDefaultAccountMemoryGrant,
   validateMemoryRevisions,
   verifyAccountMemoryForRun,
@@ -1320,7 +1322,8 @@ import {
     expect((await memory.searchUnified(ownerId, { query: 'Pro' })).items).toEqual([]);
     expect((await memory.searchUnified(ownerId, { query: 'Google' })).items).toEqual([]);
 
-    // F8: Single-char conjunctions no longer break CJK words like 跟进, and both stores match consistently
+    // F8 & trigger-only dual-store parity (verified separately per store with distinct
+    // contents so cross-store dedup cannot mask a miss in either store)
     const followNote = await memory.createManual(ownerId, {
       category: 'project',
       content: '客户合同事项待处理',
@@ -1334,22 +1337,139 @@ import {
         category: 'project',
         title: '合同待办',
         scope: '销售',
-        summary: '客户合同事项待处理',
+        summary: '销售报价单确认进展',
       },
       { triggerHints: ['跟进'] },
     );
-    const followRes = await memory.searchUnified(ownerId, { query: '跟进' });
-    expect(followRes.items).toHaveLength(1);
-    expect(followRes.items[0]?.refs).toContainEqual({
-      store: 'note',
-      id: followNote.id,
-      revision: followNote.revision,
+    const followNoteOnly = await memory.searchUnified(ownerId, {
+      query: '跟进',
+      allowedStores: ['note'],
     });
-    expect(followRes.items[0]?.refs).toContainEqual({
-      store: 'account',
-      id: followAcc.id,
-      revision: followAcc.revision,
+    expect(followNoteOnly.items.map((item) => item.ref.id)).toContain(followNote.id);
+    const followAccOnly = await memory.searchUnified(ownerId, {
+      query: '跟进',
+      allowedStores: ['account'],
     });
+    expect(followAccOnly.items.map((item) => item.ref.id)).toContain(followAcc.id);
+
+    // Stop-filtered trigger-only query ("什么时候" -> 0 lexical terms) must still hit both stores independently
+    const triggerOnlyNote = await memory.createManual(ownerId, {
+      category: 'preference',
+      content: '工作日晨会固定十点半开始',
+      triggerHints: ['什么时候'],
+      idempotencyKey: randomUUID(),
+    });
+    const triggerOnlyAcc = await memory.account.create(
+      ownerId,
+      randomUUID(),
+      {
+        category: 'preference',
+        title: '每周例会',
+        scope: '日常协作',
+        summary: '每周例会安排在周五下午三点',
+      },
+      { triggerHints: ['什么时候'] },
+    );
+    expect(
+      (
+        await memory.searchUnified(ownerId, {
+          query: '什么时候',
+          allowedStores: ['note'],
+        })
+      ).items.map((item) => item.ref.id),
+    ).toContain(triggerOnlyNote.id);
+    expect(
+      (
+        await memory.searchUnified(ownerId, {
+          query: '什么时候',
+          allowedStores: ['account'],
+        })
+      ).items.map((item) => item.ref.id),
+    ).toContain(triggerOnlyAcc.id);
+
+    // R3: Multi-topic conjunction query ("预算或税号") must recall BOTH distinct topics across
+    // Note, Owner-scope Account, and Bot-scope Account without minTermMatches blocking single-topic rows
+    const r3Owner = await seedAdmittedSession(db.pool);
+    const r3Provider = await createProvider(db.pool, r3Owner.userId, 'R3 Provider');
+    await updateProvider(db.pool, r3Owner.userId, r3Provider.id, {
+      base_url: 'https://r3.example.test/v1',
+    });
+    const r3Model = { provider_id: r3Provider.id, model_id: 'r3-model' };
+    await addModel(db.pool, r3Owner.userId, r3Provider.id, r3Model.model_id);
+    await memory.account.saveSettings(r3Owner.userId, {
+      expectedRevision: 0,
+      chat: false,
+      office: false,
+      model: r3Model,
+    });
+    const r3BotId = await seedPersonalBot(db.pool, r3Owner.userId, { modelSelection: r3Model });
+    const r3Binding = await withOwnerTransaction(db.pool, r3Owner.userId, (client) =>
+      resolveSelection(client, r3Owner.userId, r3Model),
+    );
+    const budgetNote = await memory.createManual(r3Owner.userId, {
+      category: 'project',
+      content: '年度预算为 50 万元。',
+      idempotencyKey: randomUUID(),
+    });
+    const taxNote = await memory.createManual(r3Owner.userId, {
+      category: 'project',
+      content: '公司税号为指定编号。',
+      idempotencyKey: randomUUID(),
+    });
+    const budgetAcc = await memory.account.create(r3Owner.userId, randomUUID(), {
+      category: 'project',
+      title: '年度预算',
+      scope: '财务',
+      summary: '年度预算为 50 万元。',
+    });
+    const taxAcc = await memory.account.create(r3Owner.userId, randomUUID(), {
+      category: 'project',
+      title: '企业税号',
+      scope: '财务',
+      summary: '公司税号为指定编号。',
+    });
+    const r3NoteIds = (
+      await memory.searchUnified(r3Owner.userId, {
+        query: '预算或税号',
+        allowedStores: ['note'],
+      })
+    ).items.map((item) => item.ref.id);
+    expect(r3NoteIds).toEqual(expect.arrayContaining([budgetNote.id, taxNote.id]));
+    const r3OwnerAccIds = (
+      await memory.searchUnified(r3Owner.userId, {
+        query: '预算或税号',
+        allowedStores: ['account'],
+      })
+    ).items.map((item) => item.ref.id);
+    expect(r3OwnerAccIds).toEqual(expect.arrayContaining([budgetAcc.id, taxAcc.id]));
+    const r3BotAccIds = (
+      await memory.searchUnified(r3Owner.userId, {
+        query: '预算或税号',
+        allowedStores: ['account'],
+        botScope: { botId: r3BotId, binding: r3Binding },
+      })
+    ).items.map((item) => item.ref.id);
+    expect(r3BotAccIds).toEqual(expect.arrayContaining([budgetAcc.id, taxAcc.id]));
+
+    // R2: Explicit self-referential profile questions ("你认识我吗？", "帮我梳理今天最重要的三件事")
+    // MUST still freeze personal account memories even with zero lexical overlap against stored facts
+    for (const personalQ of ['你认识我吗？', '你知道我什么？', '帮我梳理今天最重要的三件事']) {
+      const pRunId = randomUUID();
+      await withOwnerTransaction(db.pool, r3Owner.userId, (client) =>
+        freezeAccountMemoryForRun(client, {
+          ownerId: r3Owner.userId,
+          runId: pRunId,
+          botId: r3BotId,
+          binding: r3Binding,
+          query: personalQ,
+        }),
+      );
+      expect(
+        await withOwnerTransaction(db.pool, r3Owner.userId, (client) =>
+          hasAccountMemoryForRun(client, { ownerId: r3Owner.userId, runId: pRunId }),
+        ),
+      ).toBe(true);
+    }
 
     // F7: Technical questions containing "memory" / "profile" / "计划" must NOT freeze personal context
     for (const techQ of [
@@ -1638,6 +1758,112 @@ import {
           ),
         ),
       ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+
+      // R1: Partial source revocation across A/B/C learning sources must drop inherited trigger hints
+      // once prior support set shrinks (so A's unique hint 'XQ-4792' cannot survive into rev 3).
+      const revOwner = await seedAdmittedSession(db.pool);
+      const revProvider = await createProvider(db.pool, revOwner.userId, 'Rev Provider');
+      await updateProvider(db.pool, revOwner.userId, revProvider.id, {
+        base_url: 'https://rev.example.test/v1',
+      });
+      const revModel = { provider_id: revProvider.id, model_id: 'rev-model' };
+      await addModel(db.pool, revOwner.userId, revProvider.id, revModel.model_id);
+      await memory.account.saveSettings(revOwner.userId, {
+        expectedRevision: 0,
+        chat: true,
+        office: false,
+        model: revModel,
+      });
+      const revBotId = await seedPersonalBot(db.pool, revOwner.userId, { modelSelection: revModel });
+      const learnFromChat = async (text: string, triggerHints: string[]) => {
+        const convId = randomUUID();
+        const msgId = randomUUID();
+        await withOwnerTransaction(db.pool, revOwner.userId, async (client) => {
+          await client.query(
+            `INSERT INTO conversations(id, owner_id, bot_id) VALUES ($1, $2, $3)`,
+            [convId, revOwner.userId, revBotId],
+          );
+          await client.query(
+            `INSERT INTO messages(id, owner_id, conversation_id, role, content) VALUES ($1, $2, $3, 'user', $4)`,
+            [msgId, revOwner.userId, convId, text],
+          );
+          await enqueueLearningMessage(client, {
+            ownerId: revOwner.userId,
+            conversationId: convId,
+            messageId: msgId,
+          });
+        });
+        const factory: ModelTransportFactory = async () => ({
+          measure: measureSdkContext,
+          model: async function* (_req, _tools, _signal, authorize) {
+            await authorize!(() => {});
+            yield {
+              type: 'complete',
+              reply: {
+                message: {
+                  tool_calls: [],
+                  content: JSON.stringify({
+                    memories: [
+                      {
+                        key: 'starlight-sync',
+                        category: 'project',
+                        title: '星辰同步机制',
+                        scope: '项目协作',
+                        summary: '星辰项目采用周三同步机制。',
+                        triggerHints,
+                        citations: [{ paragraphId: 'message', quote: text }],
+                      },
+                    ],
+                  }),
+                },
+                usage: { total_tokens: 20 },
+              },
+            };
+          },
+        });
+        await runAccountMemoryLearning(db.pool, { factory });
+        return { convId, msgId };
+      };
+      // Source A contributes unique hint 'XQ-4792'
+      const sourceA = await learnFromChat('星辰项目编号 XQ-4792 周三同步', ['XQ-4792']);
+      // Source B confirms equivalent fact with '周三例会' -> both A & B intact, rev 2 keeps both hints
+      await learnFromChat('星辰项目周三例会同步确认', ['周三例会']);
+      expect(
+        (
+          await memory.searchUnified(revOwner.userId, {
+            query: 'XQ-4792',
+            allowedStores: ['account'],
+          })
+        ).items,
+      ).toHaveLength(1);
+      // Revoke Source A (delete conversation A and its messages), keeping Source B valid
+      await db.pool.query('DELETE FROM messages WHERE conversation_id=$1 AND owner_id=$2', [
+        sourceA.convId,
+        revOwner.userId,
+      ]);
+      await db.pool.query('DELETE FROM conversations WHERE id=$1 AND owner_id=$2', [
+        sourceA.convId,
+        revOwner.userId,
+      ]);
+      // Source C confirms equivalent fact with '项目同步' -> prior support shrank (A gone),
+      // so rev 3 must NOT inherit A's unique hint 'XQ-4792'
+      await learnFromChat('星辰项目同步机制保持周三', ['项目同步']);
+      expect(
+        (
+          await memory.searchUnified(revOwner.userId, {
+            query: 'XQ-4792',
+            allowedStores: ['account'],
+          })
+        ).items,
+      ).toEqual([]);
+      expect(
+        (
+          await memory.searchUnified(revOwner.userId, {
+            query: '项目同步',
+            allowedStores: ['account'],
+          })
+        ).items,
+      ).toHaveLength(1);
     } finally {
       await driver.shutdown();
     }

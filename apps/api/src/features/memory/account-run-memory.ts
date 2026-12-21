@@ -45,11 +45,11 @@ type FrozenMemory = {
 const runSelectionLimit = RUN_MEMORY_FREEZE_LIMIT;
 
 // Only pull recent general memories as fallback when the user is explicitly referencing
-// themselves, their personal preferences, or stored memories; standalone technical nouns
-// like "memory fragmentation", "Spring profile", or "PostgreSQL 查询计划" must NOT trigger
-// spurious personal memory freezing or catalog attachment.
+// themselves, their personal preferences, direct profile/priority questions, or stored
+// memories; standalone technical nouns like "memory fragmentation", "Spring profile", or
+// "PostgreSQL 查询计划" must NOT trigger spurious personal memory freezing or catalog attachment.
 const PERSONAL_CONTEXT_HINT =
-  /(?:共享记忆|长期记忆|记得我|记住我|你对我|对我|关于我|了解我|我的|我是|我在|我有|我之前|我最近|我平时|偏好|习惯|\b(?:my|me|about me|remember me|my memory|my profile|my background)\b)/i;
+  /(?:共享记忆|长期记忆|记得我|记住我|认识我|知道我|你对我|对我|关于我|了解我|我的|我是|我在|我有|我之前|我最近|我平时|偏好|习惯|(?:今天|今日|本周|近期|手头)(?:的)?(?:最重要的?|最关键的?|核心的?)?(?:三件事|几件事|重点|优先级|事项|计划|安排)|\b(?:my|me|about me|remember me|know about me|my memory|my profile|my background)\b)/i;
 
 export async function freezeAccountMemoryForRun(
   client: PoolClient,

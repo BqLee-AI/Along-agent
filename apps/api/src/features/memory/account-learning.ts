@@ -425,10 +425,17 @@ async function applyJudgment(
     const supports = equivalent
       ? effective.filter((source) => source !== sameSource).slice(-7)
       : [];
-    // Only inherit prior trigger hints when at least one prior supporting source remains
-    // effective; if all old sources were revoked, never carry their derived cues forward.
+    // Without per-hint source provenance, only inherit prior trigger hints when every
+    // prior supporting source remains intact and kept in `supports`. If any prior source
+    // was revoked, unavailable, or evicted from the support window, drop inherited cues
+    // so revoked-source-only hints cannot survive into the new revision.
+    const allPriorSourcesIntact =
+      previous.evidence.length > 0 &&
+      check.unavailable.length === 0 &&
+      effective.length === previous.evidence.length &&
+      supports.length === previous.evidence.length - (sameSource ? 1 : 0);
     const nextHints =
-      equivalent && supports.length > 0
+      equivalent && supports.length > 0 && allPriorSourcesIntact
         ? normalizeTriggerHints([...(triggerHints ?? []), ...(previous.trigger_hints ?? [])])
         : normalizeTriggerHints(triggerHints);
     await appendRevision(
