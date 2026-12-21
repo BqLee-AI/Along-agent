@@ -22,7 +22,8 @@
 `executeAttempt` 将强类型 `session.operations` 交给 `executeRuntimeLoop`，不再使用进程间管道。HTTP 消息、控制和补读见 [conversations API](../api/conversations/conversations_routes.md)，迁移原因和兼容范围见 [Harness 迁移合同](../../openspec/changes/archive/2026-12-07-migrate-production-harness-to-typescript/)。
 
 - Harness 组织上下文、模型请求与下一动作；系统规则和可信时间上下文由宿主提供，用户消息、工具正文、摘要与外部材料均不授予权限。模型使用本人冻结的模型接入及受控出站，正文实际增量由流式接收和有界持久批次投影，工具参数完整后才允许执行。
-- 每轮最多执行一个工具提议；多提议整批不预约，由模型在原额度内重新选择。函数历史保留 `assistant.tool_calls` 和对应 `role=tool` 的 `tool_call_id`，容量压力整对投影，不造假函数历史（见 [18](18-r2a-harness-context.md)）。下一步以真实观察为依据。
+- 单项按原工具语义执行。只读批的上限 `MAX_PARALLEL_READ_CALLS` 为 6；最终 `permittedTools` 至少有两个不同的 `parallelSafe` 工具才开启 `parallel_tool_calls`。`measureSdkContext` 和 `doStream` 采用同一目录、开关和完整序列化口径；资格收窄改变请求时重新计量。
+- 多提议须本步允许并行、各项独立且均获准并行、调用 ID 不重复、参数完整合法、合计不超过 64 引用。写入、批准、独占工具、`finish_goal` 不得混批。非法批零预约、零执行，反馈模型在原预算内纠正，不截取前几项串行执行。
 - `finish_goal` 负责结构化结果（见 [20 §6.3](20-goal-scoped-delegation.md#63-目标结果不是-run-done)）。无效参数或不合格收据返回 `accepted:false / INVALID_GOAL_RESULT`，一般只允许在原预算内修正结果，禁止重做已发生效果。缺写后新读证据不能把文件效果说成已验证。
 
 ### 2.1 累计预算与独立容量
@@ -37,9 +38,13 @@
 
 实际 usage 缺失保持 unknown；估算不能填成真实 usage。已知累计耗尽停止后续动作，单次请求仍可能令累计超限，额度不是账单硬上限。已耗尽预算报 `BUDGET_EXCEEDED`，容量、窗口及输出 length 问题报 `HARNESS_CONTEXT_LIMIT`，不执行残缺函数。等待期间不重置原预算和 next_call_no。`bootstrap/harness-services.ts` 管理部署参数及默认值。
 
+一次完整模型回复只计一次 iteration 和实际 usage，非法批也不退还。k 个合格读占 k 个连续槽和 k 个引用。按[上下文保护集](18-r2a-harness-context.md)先呈现新观察；`projectOldest()` 选择最老、整组已见且可缩减的观察组，将一个 assistant 与全部对应 tool 一次改为有序数据观察。可回取项保留原版本、来源与省略范围，失败、冲突和必要全文保持完整；无法容纳时明确失败，不删引用或留下半组函数。
+
 ## 3. 事件词汇与内部快照
 
 外部仅用 stream-protocol 七词 `thread.started/message.delta/card.proposed/approval_required/thread.completed/thread.failed/thread.cancelled`。内部 `harness_snapshot` 保存在只追加 `run_checkpoints`，现役 `snapshot v4` 包含受控 R3 上下文、工具结果引用、`next_call_no`、累计 usage、等待引用和必要运行状态。会话核对引用归属、已有接受结果、冻结上下文及计数单调性，快照不能提升权限。敏感快照经 conversations 的 `snapshot-storage.ts` 保护，不以普通日志记录提示词、原始响应、凭据或工具参数。
+
+批读沿用 v4，不增加必填字段。带函数的 `HarnessModelMessageSchema` 允许 1–6 项，`native_state.pending_model.tool_calls` 允许 0–6 项且须匹配最新已接受回复；原始模型回复上限与可执行批上限分离。每个调用保留一个单元，`units.length === tool_refs.length` 且逐下标观察 ID 相同。首单元含原 `assistant.tool_calls` 和首条 tool，其余单元依次含对应 `tool_call_id` 的 tool。严格核对连续组的数量、身份和顺序。旧单调用 v4 无须转换；写新批前所有恢复端须能读多调用，回退不能让旧解析器接手含批等待点。
 
 历史 `snapshot 1/2/3`、旧 `v6/v7`、`pause/1`、`pause-memory/1` 不能用于继续；返回 `409 STATE_CONFLICT`（不存在或跨 owner 为 `404 NOT_FOUND`）。显式停止、孤儿收尾和可写状态下的拒绝保留退役终态处理（`goal_result = NULL`、`stream_protocol_version = 'retired'`），不伪造 v2 委托事实或改写历史行，不解除 `legacy_history_bots` 只读保护。批准的当前决议单独读取，原接受结果不是当前批准状态。
 
@@ -56,6 +61,8 @@ attempt: running → done | failed | fenced_out
 
 ## 5. ToolGateway 交互
 
+`reserveToolBatch` 整批消费一个 `nextPermit`，使用 `deferOnPause: true`。预约提交后才在预约事务外有界并发 `invokeTool`（至多六项），共用 `sessionSignal`。停止提交立即中断全部在途 IO；每项接受与交接复核资格，不接受或披露迟到结果。即使异常也等待全部任务落定并释放资源，不以首个返回推进执行。按原提议下标合入 `toolRefs`、观察与函数消息，而非按返回时间或 UUID 排序；已接受失败保留其真实分类，未收齐不能拼半批快照。
+
 先持久预约，再执行；本地事务失败沿原引用处理，已接受结果只读回，非事务 unknown 停止且不重发。网关采用冻结产品范围与当前授权交集，`TOOL_DENIED`/`TOOL_FORBIDDEN` 禁止后续业务动作；完整规则见 [04 §3](04-five-seams-contract.md#3-toolgateway稳定调用身份本地原子结果与审计)。接受结果是 `tool_invocations` 的事实，工具审计是 `tool_calls` 的只追加记录。
 
 任务/偏好/简报等事实经所属模块公共用例读取。回答创建和执行进度只根据实际记录及收据，不根据要求的 N 条、标题中的 k/N 或历史助手承诺推断。`list_tasks` 默认活动状态且有界，不含 fired/missed/cancelled；空或非空只证明这次查询范围，不能据此否认历史回执、重复创建或承诺自动续建。历史收据不在本次上下文时说明本次无法核实，只有用户确需历史证据才做相应只读核实。已创建、已执行与通知受理分别报告，部分完成和缺证据明确区分。
@@ -66,6 +73,7 @@ attempt: running → done | failed | fenced_out
 - 文档或浏览器批准提议接受后，保存快照并原子进入等待，正常挂起不产生 completed。当前决议由真实原批准取得；pending 不继续，approved 仅授权原绑定动作，文档 rejected 原子终结 Run 为 cancelled（无新 attempt、无文件写入）。拒绝早于挂起也不能绕行。提醒独立批准由 `/api/v1/approvals/*` 单事务接口处理，不再经 Harness task 批准挂起恢复。
 - 仅最后有效批准等待点可显式 resume；同点并发、换键或丢回答不多启动，不重放旧 started/delta 或原提议调用。文档继续执行唯一 apply 后新读；浏览器继续释放原绑定请求，不能重新模拟原操作。
 - 普通安全点 pause/continue 与批准 resume 分离，手动及自动 compact 依赖这一机制（见 [23](23-r3-short-term-memory-and-compact.md)）。两者均非任意 checkpoint 自动恢复。
+- 暂停先于预约提交，整批零槽并保留完整 `pending_model`；继续时复验原提议，不重复请求模型或扣费。预约先提交则待整批合入后再暂停，显式停止不等安全点。两类恢复均从冻结上下文和全 Run 接受账重建来源限制与研究证据，不因正文已投影或混有其他工具重做调用。
 - 断开订阅不等于停止：server-owned 按原预算继续；request-bound 按冻结连接合同收尾。显式停止是持久控制动作。未知外部效果不能靠重启、换键或新 Run 重发。
 
 ## 7. 不可变 Run 配置

@@ -16,11 +16,15 @@ AgentRuntime、ToolGateway、Scheduler、Notifier 和连接凭据管理是单体
 
 唯一生产循环是 Bun 进程内 TypeScript Harness。Run 采用 `delegation/1`、`compact-memory/1`、`harness/v8`、`snapshot v4`，向可信 `session.operations` 请求模型、工具、快照、等待及终结。业务模块持有真实领域条件，不在工具内建立第二套 Agent 循环。身份、资源、预算在接纳时冻结其范围，每次新动作仍受当前资格约束。运行、预算与恢复见 [09](09-agent-runtime-and-checkpoint.md)，委托见 [20](20-goal-scoped-delegation.md)。
 
+按来源组合工具时，Harness 负责按本步有效目录计量、检查完整提议、组织独立读及按原序合入；ToolGateway 负责定义策略、锁内预约、执行前复验和逐项接受。模型只能提议，不能指定安全等级、并行资格或声称已清除来源限制。
+
 ## 3. ToolGateway（稳定调用身份、本地原子结果与审计）
 
 ```text
 reserveToolInvocation(pool, trustedContext, {callKey, toolId, args})
   -> 持久预约 invocationId
+reserveToolBatch(pool, trustedContext, inputs, {deferOnPause: true})
+  -> 单事务返回与输入同序的 invocationIds，或整批暂停
 invokeTool(pool, trustedContext, {invocationId, toolId, args})
   -> 校验运行绑定、当前授权及参数
   -> 原接受结果重放，或按可信执行分类执行并接受结果
@@ -46,6 +50,10 @@ invokeTool(pool, trustedContext, {invocationId, toolId, args})
 
 不是所有工具都对每个 Run 开放。已退役的 `propose_task`、`request_cancel_task` 不注册；独立提醒批准接口仍走原单事务确认/拒绝合同。`finish_goal` 是控制出口而非业务副作用工具。工具参数、结果和执行分类以代码与共享 contracts 为准。
 
+组合策略由 `definitions.ts` 逐项声明：`policyClass` 分 L0 本人只读、L1 受控公开读、L2 本人受控写、L3 批准或特殊隔离；`parallelSafe` 单独决定能否入批；`producesTaint` 标记观察来源。三者不改变 `local/read_only/non_transactional` 的提交语义。首批仅允许工作区 list/grep/read、任务 list/get、复查列表、简报和偏好读取并行。记忆及来源回取、连接器、公开出站和全部写入仍单步；`browser_use`、`browser_download_public_csv` 各自要求唯一业务工具，不能因执行分类为只读就混用。
+
+`deriveRunTaint(client, context, states)` 归并冻结输入、memory 复验投影及同 Run 全部 attempt 的已接受观察。模型目录、预约和执行共用[来源限制](20-goal-scoped-delegation.md#3-自主澄清授权升级与硬拒绝)，在当前资格内只能收窄。仅预约不算已读；在途批结束前不能开始下一动作。来源集合不是新授权、持久状态或客户端参数。
+
 提醒输入区分原时间表达 `raw_time_text`、独立事项 `note`、`occurrence:'once'` 和可选 `timezone_hint`；严格 elapsed 另含 `time_kind:'elapsed'` 和正整数 `duration_seconds`，不得直接传入定案 UTC 或 owner。`list_tasks` 的 limit 为 1–50（默认 20），默认活动状态而非历史全量，分页参数不授予只读受限 Bot。具体时间、接续与直接创建见 [20](20-goal-scoped-delegation.md)。
 
 工作区 list/grep/read 仅使用登记内规范相对路径；全文读取保留 BOM、CRLF、原字节 hash 和版本。编辑提议和直接替换都引用同 Run 原完整读取。完整工具结果超限不截断为伪全文；文档提议还须满足完整确认 HTTP body 再序列化（含 JSON 转义、冻结预览、hash 等）的 131072-byte 上限。
@@ -53,6 +61,7 @@ invokeTool(pool, trustedContext, {invocationId, toolId, args})
 ### 3.2 预约、重放与原子接受
 
 - 预约在效果前独立提交，`(run_id, call_key)` 唯一，绑定首次时间上下文、工具及原始参数摘要。带版本 domain 的 SHA-256 对象键排序、数组顺序和字符串不改；缺省和显式默认值可以不同。不以参数 hash、provider call ID、request ID 或 attempt ID 代替逻辑动作身份。新动作才分新 slot；同引用改工具或参数为 `STATE_CONFLICT`。
+- 批读共用一个安全点许可。按 attempt、Run、原提议顺序的 invocation 加锁，锁内核对无未决前批、当前资格、暂停、各项绑定和 64 引用余量。自下一连续 `harness/N` 起按下标一次提交全部预约，任一冲突不留前缀；暂停先提交则不占槽。整批原样重取返回原 ID，不重复效果。批内各项分别接受和审计，不承诺跨来源同一时刻的快照。
 - 本地 `reserved → completed`：锁序 attempt → Run → invocation，沿公共用例核验最新执行资格，与取消/终结串行。领域写入（含批准创建）、接受结果及只追加审计由同一事务提交；任一步失败回滚，预约保留。证实本地效果已回滚时，可另接受脱敏失败。提交回答丢失查原引用，不补造动作。
 - 只读外部 IO 采用短事务资格检查、事务外读取、短事务首次接受；不持 Run 锁等待网络。并发首次接受只能选定一个安全快照，取消或失权时不交付迟到私有结果。新引用才刷新数据。
 - 已接受结果不可覆写或删除。重放当前资格允许时返回原安全结果，不重新归一、执行或生成批准；批准当前状态另由所属用例读取。撤权可遮蔽历史、不改事实，恢复权限仍读原结果；最初 accepted denied 不因放权而执行。
@@ -80,9 +89,12 @@ PG lease 认领、预期状态版本 fencing 和取消优先，详见 [08](08-sc
 
 真实模型、飞书、腾讯文档及邮箱接入由各自模块拥有连接配置、安全存储、目的地与授权范围；业务引用不携带明文凭据。工具只经预定处理器访问有权资源，不能由模型指定任意连接 secret 或任意 MCP 服务。当前连接、允许学习、模型出站及执行资格是独立事实；撤销后不从历史输出、派生内容或缓存绕过限制。
 
+公开搜索的当次出站许可不由预约替代。私有来源出现后，自由参数搜索与研究不得发出请求；已获准的 Learn 只从本轮原用户指令独立取词，直接读页只接受原指令的完整公开 HTTPS 链接。两者不为飞书私有读取 Run 新增权限。记忆召回若经外部编码器发送自由文本，也必须遵守出站限制。
+
 ## 7. 跨模块数据规则
 
 - 模块所有权、ID-first、公共 DTO、读取投影及受控事务见 [02](02-modular-monolith-and-split-triggers.md)。D1 检查实现导入边界，SQL 所有权仍需审查。outbox 是状态可变的可靠异步交付记录，不等同于只追加 task_events。
+- 账号记忆的冻结修订、披露范围、绑定与来源复验归 memory。网关只消费范围和是否含可撤权办公证据的只读投影，不直接查询记忆私表、不在 Run 锁内等待远端核验。执行资格与未交付 SSE 的披露资格分别裁决。
 - `agent_runs`、`run_attempts`、`run_checkpoints` 记录执行与只追加事实，`tool_invocations` 记录稳定调用及结果，`tool_calls` 记录提交审计，关联字段、约束和所有权见 [Schema](../schema/conversation-and-runs-schema.md)。历史已接受结果和快照不因恢复或升级回写。
 - Run 冻结模型、Agent/Bot/技能配置、实际工具、上下文及时间规则；批准和提醒冻结展示版本及真实时间字段。SSE 只投影共享 stream-protocol 合法事件。缺依赖、规则或容量时如实拒绝，不用另一执行器或新时间规则偷偷代替。
 
