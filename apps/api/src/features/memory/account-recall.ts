@@ -91,9 +91,13 @@ export async function resolveBotMemoryScope(client: PoolClient, input: SharedMem
 // matches (+120), and enforces an IDF coverage floor on long queries (>=4 terms) to reject
 // single stray background words. Bot role/introduction terms act only as a bounded tie-breaker
 // (`<= 5` points) computed AFTER user-query filtering.
+// We also compute hint-free `core_id_hits` / `core_user_score` (`title + scope + summary` only)
+// in the same query so that whenever ANY source on a mixed-source revision has been revoked,
+// reads immediately stop trusting `trigger_hints` while still allowing valid core facts to recall.
 const candidatesSql = `WITH active_rows AS (
   SELECT ${revisionProjection}, scope.kind,
     lower(r.title || ' ' || r.scope || ' ' || array_to_string(r.trigger_hints, ' ')) AS card_text,
+    lower(r.title || ' ' || r.scope) AS core_card_text,
     lower(r.summary) AS body_text
   ${currentRevision}
   CROSS JOIN LATERAL (
@@ -131,6 +135,12 @@ matched AS (
         WHERE (a.title || ' ' || a.scope || ' ' || array_to_string(a.trigger_hints, ' ') || ' ' || a.summary) ~* p
       ), 0)
       ELSE 0 END AS id_hits,
+    CASE WHEN cardinality($3::text[]) > 0
+      THEN coalesce((
+        SELECT count(*)::integer FROM unnest($3::text[]) p
+        WHERE (a.title || ' ' || a.scope || ' ' || a.summary) ~* p
+      ), 0)
+      ELSE 0 END AS core_id_hits,
     (
       CASE WHEN cardinality($4::text[]) > 0
         THEN coalesce((
@@ -162,7 +172,32 @@ matched AS (
           WHERE strpos(a.card_text, ti.term) > 0 OR strpos(a.body_text, ti.term) > 0
         ), 0)
         ELSE 0 END
-    )::integer AS base_score
+    )::integer AS base_score,
+    (
+      CASE WHEN cardinality($4::text[]) > 0
+        THEN coalesce((
+          SELECT sum(CASE WHEN a.core_card_text ~* p THEN 80 WHEN a.summary ~* p THEN 40 ELSE 0 END)
+          FROM unnest($4::text[]) p
+        ), 0)
+        ELSE 0 END +
+      CASE WHEN cardinality($5::text[]) > 0
+        THEN coalesce((
+          SELECT CASE
+            WHEN count(*) >= $10::int
+              AND (
+                cardinality($5::text[]) < 4
+                OR sum(ti.idf) >= (SELECT total_idf FROM query_idf) * 0.20
+                OR count(*) FILTER (WHERE strpos(a.core_card_text, ti.term) > 0) >= 2
+              )
+            THEN round(sum(
+              CASE WHEN strpos(a.core_card_text, ti.term) > 0 THEN ti.idf * 18.0 ELSE ti.idf * 10.0 END
+            ))
+            ELSE 0 END
+          FROM term_idf ti
+          WHERE strpos(a.core_card_text, ti.term) > 0 OR strpos(a.body_text, ti.term) > 0
+        ), 0)
+        ELSE 0 END
+    )::integer AS core_base_score
   FROM active_rows a
 ),
 scored AS (
@@ -178,11 +213,32 @@ scored AS (
           END
         ELSE 0
       END
-    )::integer AS user_score
+    )::integer AS user_score,
+    (
+      core_base_score +
+      CASE
+        WHEN $6::text IS NOT NULL AND ($11::boolean IS FALSE OR core_id_hits > 0 OR core_base_score > 0) THEN
+          CASE
+            WHEN strpos(core_card_text, $6) > 0 THEN 40
+            WHEN strpos(body_text, $6) > 0 THEN 20
+            ELSE 0
+          END
+        ELSE 0
+      END
+    )::integer AS core_user_score
   FROM matched
 ),
 ranked AS (
-  SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,id_hits,user_score,
+  SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,
+    id_hits,user_score,core_id_hits,core_user_score,
+    CASE WHEN $2::boolean IS TRUE AND cardinality($7::text[]) > 0
+      THEN least(5, coalesce((SELECT count(*) FROM unnest($7::text[]) b
+                              WHERE strpos(card_text || ' ' || body_text, b) > 0), 0))::integer
+      ELSE 0 END AS bot_tiebreak,
+    CASE WHEN $2::boolean IS TRUE AND cardinality($7::text[]) > 0
+      THEN least(5, coalesce((SELECT count(*) FROM unnest($7::text[]) b
+                              WHERE strpos(core_card_text || ' ' || body_text, b) > 0), 0))::integer
+      ELSE 0 END AS core_bot_tiebreak,
     (user_score +
       CASE WHEN $2::boolean IS TRUE AND cardinality($7::text[]) > 0
         THEN least(5, coalesce((SELECT count(*) FROM unnest($7::text[]) b
@@ -201,8 +257,20 @@ ranked AS (
     ) AS n
   FROM scored
   WHERE ($2::boolean IS FALSE OR id_hits > 0 OR user_score > 0)
-) SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,id_hits,user_score FROM ranked
+) SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,
+         id_hits,user_score,core_id_hits,core_user_score,bot_tiebreak,core_bot_tiebreak FROM ranked
   WHERE n <= ${candidateLimit} ORDER BY id_hits DESC, score DESC, created_at DESC, id`;
+
+export type ScoredAccountCandidateRow = MemoryRow & {
+  id_hits: number;
+  user_score: number;
+  core_id_hits: number;
+  core_user_score: number;
+  bot_tiebreak: number;
+  core_bot_tiebreak: number;
+  /** Total evidence count persisted on this revision before local/remote revocation filtering. */
+  totalEvidenceCount: number;
+};
 
 export async function memoryCandidates(
   client: PoolClient,
@@ -210,7 +278,7 @@ export async function memoryCandidates(
   query: string | undefined,
   office: LocalOffice,
   options?: { disclosureScope?: AccountMemoryDisclosureScope },
-) {
+): Promise<{ rows: ScoredAccountCandidateRow[]; bindingEpoch: string | null }> {
   const { bot, settings, bindingEpoch, allowed } = await resolveBotMemoryScope(client, input);
   if (!allowed) return { rows: [], bindingEpoch: null };
   const hasQuery = query !== undefined;
@@ -224,23 +292,24 @@ export async function memoryCandidates(
     (userLex?.identifierPatterns.length ?? 0) > 0 ||
     (userLex?.shortTokenPatterns.length ?? 0) > 0 ||
     (userLex?.terms.length ?? 0) > 0;
-  const { rows } = await client.query<MemoryRow & { id_hits?: number; user_score?: number }>(
+  const { rows } = await client.query<Omit<ScoredAccountCandidateRow, 'totalEvidenceCount'>>(
     candidatesSql,
     [
-    input.ownerId,
-    hasQuery,
-    userLex?.identifierPatterns ?? [],
-    userLex?.shortTokenPatterns ?? [],
-    userLex?.terms ?? [],
-    userLex?.exactPhrase ?? null,
-    botLex?.terms ?? [],
-    settings?.chat_epoch ?? null,
-    settings?.office_epoch ?? null,
-    userLex?.minTermMatches ?? 1,
-    hasStructuredTerms,
-    options?.disclosureScope ?? null,
-    userLex?.normalizedQuery ?? '',
-  ]);
+      input.ownerId,
+      hasQuery,
+      userLex?.identifierPatterns ?? [],
+      userLex?.shortTokenPatterns ?? [],
+      userLex?.terms ?? [],
+      userLex?.exactPhrase ?? null,
+      botLex?.terms ?? [],
+      settings?.chat_epoch ?? null,
+      settings?.office_epoch ?? null,
+      userLex?.minTermMatches ?? 1,
+      hasStructuredTerms,
+      options?.disclosureScope ?? null,
+      userLex?.normalizedQuery ?? '',
+    ],
+  );
   const eligible = await eligibleLocalEvidence(
     client,
     input.ownerId,
@@ -248,12 +317,45 @@ export async function memoryCandidates(
     settings,
     office,
   );
+  let downgraded = false;
+  const filtered: ScoredAccountCandidateRow[] = [];
+  for (const row of rows) {
+    const totalEvidenceCount = row.evidence.length;
+    if (!totalEvidenceCount) {
+      filtered.push({ ...row, totalEvidenceCount: 0 });
+      continue;
+    }
+    const evidence = row.evidence.filter((source) => eligible.has(source));
+    if (!evidence.length) continue;
+    if (evidence.length < totalEvidenceCount) {
+      // At least one supporting source on this revision was revoked locally; stop trusting
+      // `trigger_hints` immediately while keeping valid facts that still match core fields.
+      downgraded = true;
+      if (hasQuery && row.core_id_hits <= 0 && row.core_user_score <= 0) continue;
+      filtered.push({
+        ...row,
+        evidence,
+        trigger_hints: [],
+        id_hits: row.core_id_hits,
+        user_score: row.core_user_score,
+        bot_tiebreak: row.core_bot_tiebreak,
+        totalEvidenceCount,
+      });
+      continue;
+    }
+    filtered.push({ ...row, evidence, totalEvidenceCount });
+  }
+  if (downgraded && hasQuery) {
+    filtered.sort(
+      (a, b) =>
+        b.id_hits - a.id_hits ||
+        b.user_score + b.bot_tiebreak - (a.user_score + a.bot_tiebreak) ||
+        b.created_at.getTime() - a.created_at.getTime() ||
+        a.id.localeCompare(b.id),
+    );
+  }
   return {
-    rows: rows.flatMap((row) => {
-      if (!row.evidence.length) return [row];
-      const evidence = row.evidence.filter((source) => eligible.has(source));
-      return evidence.length ? [{ ...row, evidence }] : [];
-    }),
+    rows: filtered,
     bindingEpoch,
   };
 }
@@ -293,7 +395,7 @@ async function readShared(
   let status: SharedMemoryStatus = 'available';
   const verify = evidenceVerifier(input.ownerId, office);
   const verified: Verified = new Map();
-  const selected: MemoryRow[] = [];
+  const selected: ScoredAccountCandidateRow[] = [];
   const limit = query === undefined ? overviewLimit : selectionLimit;
   for (const row of rows) {
     const local = row.evidence.filter(
@@ -305,12 +407,24 @@ async function readShared(
         : await verify(row.evidence);
     if (check.unavailable.length) status = 'partial';
     if (!row.evidence.length || check.sources.length) {
+      // If remote/local verification left fewer verified sources than the revision carries,
+      // reject hint-only matches immediately while keeping facts that match core fields.
+      if (
+        query !== undefined &&
+        row.totalEvidenceCount > 0 &&
+        check.sources.length < row.totalEvidenceCount &&
+        row.core_id_hits <= 0 &&
+        row.core_user_score <= 0
+      ) {
+        continue;
+      }
       verified.set(row.id, check.sources);
       selected.push(row);
     }
     if (selected.length === limit) break;
   }
   if (!selected.length) return { rows: [], status };
+  const selectedById = new Map(selected.map((row) => [row.id, row]));
   return withOwnerTransaction(pool, input.ownerId, async (client) => {
     const { settings, allowed } = await resolveBotMemoryScope(client, input);
     if (!allowed) return { rows: [], status };
@@ -323,11 +437,19 @@ async function readShared(
       office,
     );
     return {
-      rows: current.filter(
-        (row): row is CurrentMemoryRow =>
-          !!row &&
-          (!row.evidence.length || verified.get(row.id)!.some((source) => eligible.has(source))),
-      ),
+      rows: current.filter((row): row is CurrentMemoryRow => {
+        if (!row) return false;
+        if (!row.evidence.length) return true;
+        const surviving = verified.get(row.id)!.filter((source) => eligible.has(source));
+        if (!surviving.length) return false;
+        if (query !== undefined && surviving.length < row.evidence.length) {
+          const candidate = selectedById.get(row.id);
+          if (candidate && candidate.core_id_hits <= 0 && candidate.core_user_score <= 0) {
+            return false;
+          }
+        }
+        return true;
+      }),
       status,
     };
   });

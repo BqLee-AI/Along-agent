@@ -96,7 +96,13 @@ export type ScoredNoteRecallItem = MemoryRecallResult['items'][number] & {
 export type ScoredNoteRecallResult = Omit<MemoryRecallResult, 'items'> & {
   items: ScoredNoteRecallItem[];
 };
-type ScoredAccountRow = MemoryRow & { id_hits?: number; user_score?: number };
+type ScoredAccountRow = MemoryRow & {
+  id_hits?: number;
+  user_score?: number;
+  core_id_hits?: number;
+  core_user_score?: number;
+  totalEvidenceCount?: number;
+};
 
 // Single PostgreSQL-authoritative dedup normalization (locale-independent):
 //   1. Unicode NFKC (PostgreSQL built-in UTF-8 table)
@@ -125,6 +131,7 @@ async function normalizeTextsInPg(
 const ownerAccountSearchSql = `WITH active_rows AS (
   SELECT ${revisionProjection}, scope.kind,
     lower(r.title || ' ' || r.scope || ' ' || array_to_string(r.trigger_hints, ' ')) AS card_text,
+    lower(r.title || ' ' || r.scope) AS core_card_text,
     lower(r.summary) AS body_text
   ${currentRevision}
   CROSS JOIN LATERAL (
@@ -162,6 +169,12 @@ matched AS (
         WHERE (a.title || ' ' || a.scope || ' ' || array_to_string(a.trigger_hints, ' ') || ' ' || a.summary) ~* p
       ), 0)
       ELSE 0 END AS id_hits,
+    CASE WHEN cardinality($2::text[]) > 0
+      THEN coalesce((
+        SELECT count(*)::integer FROM unnest($2::text[]) p
+        WHERE (a.title || ' ' || a.scope || ' ' || a.summary) ~* p
+      ), 0)
+      ELSE 0 END AS core_id_hits,
     (
       CASE WHEN cardinality($3::text[]) > 0
         THEN coalesce((
@@ -193,7 +206,32 @@ matched AS (
           WHERE strpos(a.card_text, ti.term) > 0 OR strpos(a.body_text, ti.term) > 0
         ), 0)
         ELSE 0 END
-    )::integer AS base_score
+    )::integer AS base_score,
+    (
+      CASE WHEN cardinality($3::text[]) > 0
+        THEN coalesce((
+          SELECT sum(CASE WHEN a.core_card_text ~* p THEN 80 WHEN a.summary ~* p THEN 40 ELSE 0 END)
+          FROM unnest($3::text[]) p
+        ), 0)
+        ELSE 0 END +
+      CASE WHEN cardinality($4::text[]) > 0
+        THEN coalesce((
+          SELECT CASE
+            WHEN count(*) >= $9::int
+              AND (
+                cardinality($4::text[]) < 4
+                OR sum(ti.idf) >= (SELECT total_idf FROM query_idf) * 0.20
+                OR count(*) FILTER (WHERE strpos(a.core_card_text, ti.term) > 0) >= 2
+              )
+            THEN round(sum(
+              CASE WHEN strpos(a.core_card_text, ti.term) > 0 THEN ti.idf * 18.0 ELSE ti.idf * 10.0 END
+            ))
+            ELSE 0 END
+          FROM term_idf ti
+          WHERE strpos(a.core_card_text, ti.term) > 0 OR strpos(a.body_text, ti.term) > 0
+        ), 0)
+        ELSE 0 END
+    )::integer AS core_base_score
   FROM active_rows a
 ),
 scored AS (
@@ -209,16 +247,30 @@ scored AS (
           END
         ELSE 0
       END
-    )::integer AS user_score
+    )::integer AS user_score,
+    (
+      core_base_score +
+      CASE
+        WHEN $5::text IS NOT NULL AND ($10::boolean IS FALSE OR core_id_hits > 0 OR core_base_score > 0) THEN
+          CASE
+            WHEN strpos(core_card_text, $5) > 0 THEN 40
+            WHEN strpos(body_text, $5) > 0 THEN 20
+            ELSE 0
+          END
+        ELSE 0
+      END
+    )::integer AS core_user_score
   FROM matched
 ),
 ranked AS (
-  SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,id_hits,user_score,
+  SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,
+    id_hits,user_score,core_id_hits,core_user_score,
     row_number() OVER (PARTITION BY kind ORDER BY id_hits DESC, user_score DESC, created_at DESC, id) AS n
   FROM scored
   WHERE id_hits > 0 OR user_score > 0
 )
-SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,id_hits,user_score
+SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,
+       id_hits,user_score,core_id_hits,core_user_score
 FROM ranked
 WHERE n <= ${ACCOUNT_CANDIDATE_WINDOW}
 ORDER BY id_hits DESC, user_score DESC, created_at DESC, id`;
@@ -458,6 +510,7 @@ export async function readUnifiedMemoryCandidates(
   const office = input.office ?? createOfficeLearning(pool);
   const verifyOffice = evidenceVerifier(input.ownerId, office);
   const verifiedAccountEvidence = new Map<string, MemoryRow['evidence']>();
+  const accountDirectCoreScores = new Map<string, { coreIdHits: number; coreUserScore: number }>();
 
   const candidatePoolMap = new Map<string, PooledCandidate>();
   const addToPool = (
@@ -490,12 +543,23 @@ export async function readUnifiedMemoryCandidates(
   async function runRemoteOfficeChecks<T extends ScoredAccountRow>(
     rows: readonly T[],
     maxSelect: number,
+    options?: { enforceCoreOnPartialRevocation?: boolean },
   ): Promise<T[]> {
     const passed: T[] = [];
     for (const row of rows) {
       const key = refKey({ store: 'account', id: row.id, revision: row.revision });
+      const totalCount = row.totalEvidenceCount ?? row.evidence.length;
       const cached = verifiedAccountEvidence.get(key);
       if (cached !== undefined) {
+        if (
+          options?.enforceCoreOnPartialRevocation &&
+          totalCount > 0 &&
+          cached.length < totalCount &&
+          (row.core_id_hits ?? 0) <= 0 &&
+          (row.core_user_score ?? 0) <= 0
+        ) {
+          continue;
+        }
         passed.push(row);
         if (passed.length >= maxSelect) break;
         continue;
@@ -507,8 +571,23 @@ export async function readUnifiedMemoryCandidates(
           : await verifyOffice(row.evidence);
       if (check.unavailable.length) completeness = 'incomplete';
       if (!row.evidence.length || check.sources.length) {
-        verifiedAccountEvidence.set(key, check.sources);
-        passed.push(row);
+        if (options?.enforceCoreOnPartialRevocation && totalCount > 0 && check.sources.length < totalCount) {
+          // Verified source subset is smaller than the revision's full evidence list:
+          // stop trusting `trigger_hints` immediately while keeping valid core matches.
+          if ((row.core_id_hits ?? 0) <= 0 && (row.core_user_score ?? 0) <= 0) {
+            continue;
+          }
+          verifiedAccountEvidence.set(key, check.sources);
+          passed.push({
+            ...row,
+            trigger_hints: [],
+            id_hits: row.core_id_hits,
+            user_score: row.core_user_score,
+          });
+        } else {
+          verifiedAccountEvidence.set(key, check.sources);
+          passed.push(row);
+        }
       }
       if (passed.length >= maxSelect) break;
     }
@@ -555,22 +634,26 @@ export async function readUnifiedMemoryCandidates(
         return { blocked: null, epoch: res.bindingEpoch, rows: res.rows as ScoredAccountRow[] };
       }
       const settings = await readSettings(client, input.ownerId);
-      const { rows } = await client.query<MemoryRow & { id_hits: number; user_score: number }>(
-        ownerAccountSearchSql,
-        [
-          input.ownerId,
-          lex.identifierPatterns,
-          lex.shortTokenPatterns,
-          lex.terms,
-          lex.exactPhrase,
-          settings?.chat_epoch ?? null,
-          settings?.office_epoch ?? null,
-          input.disclosureScope ?? null,
-          lex.minTermMatches,
-          hasStructured,
-          lex.normalizedQuery,
-        ],
-      );
+      const { rows } = await client.query<
+        MemoryRow & {
+          id_hits: number;
+          user_score: number;
+          core_id_hits: number;
+          core_user_score: number;
+        }
+      >(ownerAccountSearchSql, [
+        input.ownerId,
+        lex.identifierPatterns,
+        lex.shortTokenPatterns,
+        lex.terms,
+        lex.exactPhrase,
+        settings?.chat_epoch ?? null,
+        settings?.office_epoch ?? null,
+        input.disclosureScope ?? null,
+        lex.minTermMatches,
+        hasStructured,
+        lex.normalizedQuery,
+      ]);
       const eligible = await eligibleLocalEvidence(
         client,
         input.ownerId,
@@ -578,14 +661,44 @@ export async function readUnifiedMemoryCandidates(
         settings,
         office,
       );
+      let downgraded = false;
+      const filtered: ScoredAccountRow[] = [];
+      for (const row of rows) {
+        const totalEvidenceCount = row.evidence.length;
+        if (!totalEvidenceCount) {
+          filtered.push({ ...row, totalEvidenceCount: 0 });
+          continue;
+        }
+        const evidence = row.evidence.filter((source) => eligible.has(source));
+        if (!evidence.length) continue;
+        if (evidence.length < totalEvidenceCount) {
+          downgraded = true;
+          if (row.core_id_hits <= 0 && row.core_user_score <= 0) continue;
+          filtered.push({
+            ...row,
+            evidence,
+            trigger_hints: [],
+            id_hits: row.core_id_hits,
+            user_score: row.core_user_score,
+            totalEvidenceCount,
+          });
+          continue;
+        }
+        filtered.push({ ...row, evidence, totalEvidenceCount });
+      }
+      if (downgraded) {
+        filtered.sort(
+          (a, b) =>
+            (b.id_hits ?? 0) - (a.id_hits ?? 0) ||
+            (b.user_score ?? 0) - (a.user_score ?? 0) ||
+            b.created_at.getTime() - a.created_at.getTime() ||
+            a.id.localeCompare(b.id),
+        );
+      }
       return {
         blocked: null,
         epoch: null,
-        rows: rows.flatMap((row) => {
-          if (!row.evidence.length) return [row];
-          const evidence = row.evidence.filter((source) => eligible.has(source));
-          return evidence.length ? [{ ...row, evidence }] : [];
-        }),
+        rows: filtered,
       };
     });
 
@@ -593,8 +706,15 @@ export async function readUnifiedMemoryCandidates(
     if (preAccount.blocked) {
       markAccountOmitted(preAccount.blocked);
     } else if (preAccount.rows.length > 0) {
-      const checked = await runRemoteOfficeChecks(preAccount.rows, fetchLimit);
+      const checked = await runRemoteOfficeChecks(preAccount.rows, fetchLimit, {
+        enforceCoreOnPartialRevocation: true,
+      });
       for (const row of checked) {
+        const key = refKey({ store: 'account', id: row.id, revision: row.revision });
+        accountDirectCoreScores.set(key, {
+          coreIdHits: row.core_id_hits ?? 0,
+          coreUserScore: row.core_user_score ?? 0,
+        });
         initialDirect.push(
           projectAccountCandidate(row, query, { idHits: row.id_hits, userScore: row.user_score }),
         );
@@ -847,6 +967,7 @@ export async function readUnifiedMemoryCandidates(
   //          waiting on note locks and prevents lock-order inversion deadlocks.
   // -------------------------------------------------------------------------
   const validAccountRefs = new Set<string>();
+  const downgradedAccountScores = new Map<string, { coreIdHits: number; coreUserScore: number }>();
   const validNoteRefs = new Set<string>();
   const allPooledCandidates = [...candidatePoolMap.values()];
   const allAccountRefs = [
@@ -899,6 +1020,7 @@ export async function readUnifiedMemoryCandidates(
 
       let bindingMismatch = false;
       const validAcc: string[] = [];
+      const downgradedAcc: Array<{ key: string; coreIdHits: number; coreUserScore: number }> = [];
       if (uniqueAccRefs.length > 0) {
         let settings;
         if (input.botScope) {
@@ -936,7 +1058,22 @@ export async function readUnifiedMemoryCandidates(
             if (!row) continue;
             if (input.disclosureScope && row.disclosure_scope !== input.disclosureScope) continue;
             const verifiedSources = verifiedAccountEvidence.get(meta.key) ?? [];
-            if (row.evidence.length && !verifiedSources.some((s) => eligible.has(s))) continue;
+            const surviving = verifiedSources.filter((s) => eligible.has(s));
+            if (row.evidence.length && !surviving.length) continue;
+            // If any source on this revision was revoked before or during Phase 2, stop
+            // honoring hint-only matches immediately and downgrade surviving direct hits to
+            // their hint-free core scores.
+            if (row.evidence.length > 0 && surviving.length < row.evidence.length) {
+              const core = accountDirectCoreScores.get(meta.key);
+              if (core) {
+                if (core.coreIdHits <= 0 && core.coreUserScore <= 0) continue;
+                downgradedAcc.push({
+                  key: meta.key,
+                  coreIdHits: core.coreIdHits,
+                  coreUserScore: core.coreUserScore,
+                });
+              }
+            }
             validAcc.push(meta.key);
           }
         }
@@ -968,15 +1105,39 @@ export async function readUnifiedMemoryCandidates(
         }
       }
 
-      return { bindingMismatch, validAcc, validNotes };
+      return { bindingMismatch, validAcc, downgradedAcc, validNotes };
     });
 
     if (finalLocal.bindingMismatch) {
       markAccountOmitted('binding_mismatch');
     } else {
       for (const k of finalLocal.validAcc) validAccountRefs.add(k);
+      for (const d of finalLocal.downgradedAcc) {
+        downgradedAccountScores.set(d.key, {
+          coreIdHits: d.coreIdHits,
+          coreUserScore: d.coreUserScore,
+        });
+      }
     }
     for (const k of finalLocal.validNotes) validNoteRefs.add(k);
+  }
+
+  // Apply any concurrent Phase-2 partial-revocation core-score downgrades before Phase 3 sorting.
+  if (downgradedAccountScores.size > 0) {
+    for (const entry of allPooledCandidates) {
+      if (!entry.directHit || entry.candidate.ref.store !== 'account') continue;
+      const core = downgradedAccountScores.get(refKey(entry.candidate.ref));
+      if (!core) continue;
+      entry.candidate = {
+        ...entry.candidate,
+        matchKind: core.coreIdHits > 0 ? 'exact_id' : 'literal',
+        rankTier: core.coreIdHits > 0 ? 0 : 1,
+        score:
+          core.coreIdHits > 0
+            ? 1000 * core.coreIdHits + core.coreUserScore
+            : Math.max(core.coreUserScore, 1),
+      };
+    }
   }
 
   // -------------------------------------------------------------------------

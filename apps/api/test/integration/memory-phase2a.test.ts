@@ -15,6 +15,7 @@ import {
   freezeAccountMemoryForRun,
   hasAccountMemoryForRun,
   readAccountMemoryForRun,
+  readSharedMemory,
   runAccountMemoryLearning,
   syncDefaultAccountMemoryGrant,
   validateMemoryRevisions,
@@ -1775,6 +1776,9 @@ import {
         model: revModel,
       });
       const revBotId = await seedPersonalBot(db.pool, revOwner.userId, { modelSelection: revModel });
+      const revBinding = await withOwnerTransaction(db.pool, revOwner.userId, (client) =>
+        resolveSelection(client, revOwner.userId, revModel),
+      );
       const learnFromChat = async (text: string, triggerHints: string[]) => {
         const convId = randomUUID();
         const msgId = randomUUID();
@@ -1828,6 +1832,7 @@ import {
       const sourceA = await learnFromChat('星辰项目编号 XQ-4792 周三同步', ['XQ-4792']);
       // Source B confirms equivalent fact with '周三例会' -> both A & B intact, rev 2 keeps both hints
       await learnFromChat('星辰项目周三例会同步确认', ['周三例会']);
+      // Both Owner-scope and Bot-scope recall hit via 'XQ-4792' while A & B are both valid
       expect(
         (
           await memory.searchUnified(revOwner.userId, {
@@ -1836,6 +1841,26 @@ import {
           })
         ).items,
       ).toHaveLength(1);
+      expect(
+        (
+          await memory.searchUnified(revOwner.userId, {
+            query: 'XQ-4792',
+            allowedStores: ['account'],
+            botScope: { botId: revBotId, binding: revBinding },
+          })
+        ).items,
+      ).toHaveLength(1);
+      expect(
+        (
+          await readSharedMemory(db.pool, {
+            ownerId: revOwner.userId,
+            botId: revBotId,
+            binding: revBinding,
+            query: 'XQ-4792',
+          })
+        ).entries,
+      ).toHaveLength(1);
+
       // Revoke Source A (delete conversation A and its messages), keeping Source B valid
       await db.pool.query('DELETE FROM messages WHERE conversation_id=$1 AND owner_id=$2', [
         sourceA.convId,
@@ -1845,8 +1870,67 @@ import {
         sourceA.convId,
         revOwner.userId,
       ]);
+
+      // IMMEDIATELY after revoking A (BEFORE Source C ever runs):
+      // 1) 'XQ-4792' (hint-only match) must return 0 hits across Owner-scope, Bot-scope, and readSharedMemory;
+      // 2) The valid fact still supported by Source B MUST still recall via its core summary/title!
+      expect(
+        (
+          await memory.searchUnified(revOwner.userId, {
+            query: 'XQ-4792',
+            allowedStores: ['account'],
+          })
+        ).items,
+      ).toEqual([]);
+      expect(
+        (
+          await memory.searchUnified(revOwner.userId, {
+            query: 'XQ-4792',
+            allowedStores: ['account'],
+            botScope: { botId: revBotId, binding: revBinding },
+          })
+        ).items,
+      ).toEqual([]);
+      expect(
+        (
+          await readSharedMemory(db.pool, {
+            ownerId: revOwner.userId,
+            botId: revBotId,
+            binding: revBinding,
+            query: 'XQ-4792',
+          })
+        ).entries,
+      ).toEqual([]);
+      expect(
+        (
+          await memory.searchUnified(revOwner.userId, {
+            query: '星辰项目 周三同步',
+            allowedStores: ['account'],
+          })
+        ).items,
+      ).toHaveLength(1);
+      expect(
+        (
+          await memory.searchUnified(revOwner.userId, {
+            query: '星辰项目 周三同步',
+            allowedStores: ['account'],
+            botScope: { botId: revBotId, binding: revBinding },
+          })
+        ).items,
+      ).toHaveLength(1);
+      expect(
+        (
+          await readSharedMemory(db.pool, {
+            ownerId: revOwner.userId,
+            botId: revBotId,
+            binding: revBinding,
+            query: '星辰项目 周三同步',
+          })
+        ).entries,
+      ).toHaveLength(1);
+
       // Source C confirms equivalent fact with '项目同步' -> prior support shrank (A gone),
-      // so rev 3 must NOT inherit A's unique hint 'XQ-4792'
+      // so rev 3 must NOT inherit A's unique hint 'XQ-4792', while '项目同步' recalls rev 3
       await learnFromChat('星辰项目同步机制保持周三', ['项目同步']);
       expect(
         (
@@ -1859,8 +1943,26 @@ import {
       expect(
         (
           await memory.searchUnified(revOwner.userId, {
+            query: 'XQ-4792',
+            allowedStores: ['account'],
+            botScope: { botId: revBotId, binding: revBinding },
+          })
+        ).items,
+      ).toEqual([]);
+      expect(
+        (
+          await memory.searchUnified(revOwner.userId, {
             query: '项目同步',
             allowedStores: ['account'],
+          })
+        ).items,
+      ).toHaveLength(1);
+      expect(
+        (
+          await memory.searchUnified(revOwner.userId, {
+            query: '项目同步',
+            allowedStores: ['account'],
+            botScope: { botId: revBotId, binding: revBinding },
           })
         ).items,
       ).toHaveLength(1);
