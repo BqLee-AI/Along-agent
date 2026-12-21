@@ -68,12 +68,14 @@ export const sqlIdfTermScore = (opts: {
   minMatchesParam: string;
   cardExpr: string;
   bodyExpr: string;
+  /** Optional SQL boolean param that disables the long-query IDF coverage floor for disjunctive topic-bag queries. */
+  disableCoverageGateParam?: string;
 }) => `CASE WHEN cardinality(${opts.termsParam}::text[]) > 0
   THEN coalesce((
     SELECT CASE
       WHEN count(*) >= ${opts.minMatchesParam}::int
         AND (
-          cardinality(${opts.termsParam}::text[]) < ${LEXICAL_SCORING.longQueryMinTerms}
+          ${opts.disableCoverageGateParam ? `${opts.disableCoverageGateParam}::boolean IS TRUE OR ` : ''}cardinality(${opts.termsParam}::text[]) < ${LEXICAL_SCORING.longQueryMinTerms}
           OR sum(ti.idf) >= (SELECT total_idf FROM query_idf) * ${LEXICAL_SCORING.longQueryIdfCoverageRatio}
           OR count(*) FILTER (WHERE strpos(${opts.cardExpr}, ti.term) > 0) >= ${LEXICAL_SCORING.longQueryCardHitsBypass}
         )

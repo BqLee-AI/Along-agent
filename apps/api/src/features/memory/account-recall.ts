@@ -137,11 +137,11 @@ matched AS (
     (
       ${sqlShortTokenScore({ shortParam: '$4', cardExpr: 'a.card_text', bodyExpr: 'a.summary' })} +
       ${sqlTriggerHintScore({ queryParam: '$13', hintsExpr: 'a.trigger_hints' })} +
-      ${sqlIdfTermScore({ termsParam: '$5', minMatchesParam: '$10', cardExpr: 'a.card_text', bodyExpr: 'a.body_text' })}
+      ${sqlIdfTermScore({ termsParam: '$5', minMatchesParam: '$10', cardExpr: 'a.card_text', bodyExpr: 'a.body_text', disableCoverageGateParam: '$14' })}
     )::integer AS base_score,
     (
       ${sqlShortTokenScore({ shortParam: '$4', cardExpr: 'a.core_card_text', bodyExpr: 'a.summary' })} +
-      ${sqlIdfTermScore({ termsParam: '$5', minMatchesParam: '$10', cardExpr: 'a.core_card_text', bodyExpr: 'a.body_text' })}
+      ${sqlIdfTermScore({ termsParam: '$5', minMatchesParam: '$10', cardExpr: 'a.core_card_text', bodyExpr: 'a.body_text', disableCoverageGateParam: '$14' })}
     )::integer AS core_base_score
   FROM active_rows a
 ),
@@ -269,10 +269,18 @@ async function queryAccountMemoryCandidates(
     query: string | undefined;
     botLexTerms?: readonly string[];
     disclosureScope?: AccountMemoryDisclosureScope;
+    /**
+     * `'question'` (default) enforces Gen-3 multi-term / IDF coverage floors for natural-language
+     * user queries. `'topic_bag'` is used by `readSharedMemory()` callers (`bots/opening.ts` and
+     * `proactive-service/tick.ts`) that pass concatenated multi-topic keyword bags where any
+     * single matching topic term is relevant while still ranking by dynamic IDF and card weights.
+     */
+    matchMode?: 'question' | 'topic_bag';
     office: LocalOffice;
   },
 ): Promise<ScoredAccountCandidateRow[]> {
   const hasQuery = params.query !== undefined;
+  const isTopicBag = params.matchMode === 'topic_bag';
   const userLex = hasQuery ? extractLexicalQuery(params.query!) : null;
   const hasStructuredTerms =
     (userLex?.identifierPatterns.length ?? 0) > 0 ||
@@ -290,10 +298,11 @@ async function queryAccountMemoryCandidates(
       params.botLexTerms ?? [],
       params.settings?.chat_epoch ?? null,
       params.settings?.office_epoch ?? null,
-      userLex?.minTermMatches ?? 1,
+      isTopicBag ? 1 : (userLex?.minTermMatches ?? 1),
       hasStructuredTerms,
       params.disclosureScope ?? null,
       userLex?.normalizedQuery ?? '',
+      isTopicBag,
     ],
   );
   const eligible = await eligibleLocalEvidence(
@@ -342,7 +351,10 @@ export async function memoryCandidates(
   input: SharedMemoryScope,
   query: string | undefined,
   office: LocalOffice,
-  options?: { disclosureScope?: AccountMemoryDisclosureScope },
+  options?: {
+    disclosureScope?: AccountMemoryDisclosureScope;
+    matchMode?: 'question' | 'topic_bag';
+  },
 ): Promise<{ rows: ScoredAccountCandidateRow[]; bindingEpoch: string | null }> {
   const { bot, settings, bindingEpoch, allowed } = await resolveBotMemoryScope(client, input);
   if (!allowed) return { rows: [], bindingEpoch: null };
@@ -358,6 +370,7 @@ export async function memoryCandidates(
     query,
     botLexTerms,
     disclosureScope: options?.disclosureScope,
+    matchMode: options?.matchMode,
     office,
   });
   return { rows, bindingEpoch };
@@ -504,7 +517,13 @@ async function readShared(
   office: RecallOffice,
 ) {
   const { rows } = await withOwnerTransaction(pool, input.ownerId, (client) =>
-    memoryCandidates(client, input, query, office),
+    memoryCandidates(
+      client,
+      input,
+      query,
+      office,
+      query !== undefined ? { matchMode: 'topic_bag' } : undefined,
+    ),
   );
   const verify = evidenceVerifier(input.ownerId, office);
   const verified: Verified = new Map();
