@@ -4,6 +4,7 @@ import {
 } from '@along/contracts';
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import { permitsNewInvocation } from './run-policy.js';
 import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
 import { consumePlanQuota } from '../../features/entitlements/public.js';
 import { isActiveOwner } from '../../features/identity/public.js';
@@ -79,16 +80,17 @@ export function invokeBrowserResearch(pool: Pool, ctx: ToolContext, input: Invoc
   const key = process.env.DEEPSEEK_SEARCH_API_KEY?.trim();
   let prepared: { plan: Plan; key: string } | ToolResult = denied;
 
-  async function authorized(client: PoolClient): Promise<boolean> {
+  async function authorized(client: PoolClient, replay = false): Promise<boolean> {
     return (
       ctx.authorizationRevision === 'delegation/1' &&
       !ctx.feishuDocx &&
       ctx.allowlist.includes(toolId) &&
       !ctx.signal?.aborted &&
       (await lockToolRunBinding(client, ctx)).canExecute &&
-      botScopeAllows(await lockRunBotScope(client, ctx), toolId) &&
       (await isActiveOwner(client, ctx.ownerId, { lock: 'share' })) &&
-      (await lockUsableRunModel(client, ctx.ownerId, ctx.runId)) !== null
+      (replay || (await permitsNewInvocation(client, ctx, toolId, input.invocationId))) &&
+      (await lockUsableRunModel(client, ctx.ownerId, ctx.runId)) !== null &&
+      botScopeAllows(await lockRunBotScope(client, ctx), toolId)
     );
   }
 
@@ -148,7 +150,7 @@ export function invokeBrowserResearch(pool: Pool, ctx: ToolContext, input: Invoc
     input,
     async () => ('plan' in prepared ? dispatch(prepared.plan, prepared.key) : prepared),
     async (client) => ((await authorized(client)) ? undefined : denied),
-    authorized,
+    async (client) => authorized(client, true),
     async (client) => {
       const { rows: recorded } = await client.query<{
         invocation_id: string;

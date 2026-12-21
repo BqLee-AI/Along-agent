@@ -15,6 +15,8 @@ import {
   isCurrentWorkspaceWritablePath,
 } from '../../../features/workspaces/public.js';
 import { forbidden, stateConflict } from '../../../platform/errors.js';
+import { botScopeAllows, lockRunBotScope } from '../../../features/bots/public.js';
+import { permitsNewInvocation } from '../run-policy.js';
 import { withRunTransaction } from '../../execution/driver/ownership.js';
 import type { ReservationInput, ToolContext } from '../contracts.js';
 import { readRunDocumentEvidence } from '../evidence/run-evidence.js';
@@ -74,21 +76,16 @@ export async function reserveInvocation(
       return { invocationId: row.invocation_id };
     }
     if (!binding.canExecute) throw stateConflict('Run/attempt cannot reserve new tool execution');
+    // Check the frozen ceiling, current authority and all accepted sources before
+    // reading targets, freezing any write content or binding an approval.
+    // Policy may lock the memory owner; never hold Bot FOR SHARE while waiting for it.
     if (
-      ctx.allowlist.includes('browser_search_public_web') ||
-      ctx.allowlist.includes('browser_research_public_web')
-    ) {
-      // Under the Run lock, an existing slot fixes which branch may execute.
-      // Exact slot replays above are not new reservations.
-      const prior = await client.query(
-        `SELECT 1 FROM tool_invocations WHERE run_id=$1 AND (
-           $2='browser_search_public_web' OR tool_id='browser_search_public_web'
-           OR (($2='browser_research_public_web') <> (tool_id='browser_research_public_web'))
-         ) LIMIT 1`,
-        [ctx.runId, input.toolId],
-      );
-      if (prior.rowCount) throw forbidden('public web research cannot mix with other tools');
-    }
+      !ctx.allowlist.includes(input.toolId) ||
+      !(await permitsNewInvocation(client, ctx, input.toolId))
+    )
+      throw forbidden('tool outside current Run authority');
+    const scope = await lockRunBotScope(client, ctx);
+    if (!botScopeAllows(scope, input.toolId)) throw forbidden('tool outside current Run authority');
     // Pause registration takes the same attempt -> Run locks, so the
     // reservation and pause request have a single ordering.
     if (options?.deferOnPause) {
@@ -144,8 +141,7 @@ export async function reserveInvocation(
         );
         if (canonicalJson(selected) !== canonicalJson(approval.workspace_grant)) throw forbidden();
       } else if (input.toolId === 'workspace_create') {
-        if (!ctx.allowlist.includes(input.toolId) || input.executionKind !== 'non_transactional')
-          throw forbidden();
+        if (input.executionKind !== 'non_transactional') throw forbidden();
         const args = WorkspaceCreateInputSchema.parse(input.args);
         selected = await resolveCurrentFrozenWorkspaceGrant(
           client,
@@ -242,6 +238,7 @@ export async function reserveInvocation(
           ...(replaces ? { replaces_invocation_id: replaces } : {}),
         };
       } else throw forbidden();
+      if (!botScopeAllows(scope, input.toolId, selected.workspace_id)) throw forbidden();
     }
     const invocationId = randomUUID();
     if (input.toolId === 'workspace_apply_replace')

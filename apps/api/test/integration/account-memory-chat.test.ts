@@ -22,6 +22,7 @@ import { streamRun } from '../../src/features/conversations/run-event-response.j
 import { configureWorkspaceRegistry } from '../../src/features/workspaces/public.js';
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { createIntegrationDatabase, databaseUrl, seedAdmittedSession } from './setup.js';
+import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
 
 (databaseUrl ? test : test.skip)(
   'a fresh delegated chat uses the current shared revision and rechecks it at provider handoff',
@@ -66,7 +67,10 @@ import { createIntegrationDatabase, databaseUrl, seedAdmittedSession } from './s
               message.content.startsWith('{"account_memory":'),
           );
           summaries.push(String(material?.content));
-          expect(tools.map((tool) => tool.name)).not.toContain('learn_docs_search');
+          const names = tools.map((tool) => tool.name);
+          expect(names).toContain('learn_docs_search');
+          expect(names).not.toContain('browser_search_public_web');
+          expect(names).not.toContain('browser_research_public_web');
           if (summaries.length === 1) {
             beforeHandoff.resolve();
             await resume.promise;
@@ -236,15 +240,12 @@ import { createIntegrationDatabase, databaseUrl, seedAdmittedSession } from './s
           const next = pending.shift();
           const names = tools.map(({ name }) => name);
           if (advisory) {
-            for (const name of [
-              'create_reminder',
-              'cancel_reminder',
-              'workspace_read',
-              'workspace_replace',
-              'browser_search_public_web',
-              'remember_memory',
-            ])
-              expect(names).not.toContain(name);
+            // Private conclusions do not authorize free egress. Local tools remain
+            // available, but the advice-only request below must produce no effects.
+            expect(names).not.toContain('browser_search_public_web');
+            expect(names).not.toContain('browser_research_public_web');
+            expect(names).toContain('create_reminder');
+            expect(names).toContain('learn_docs_search');
           }
           if (next) expect(names).toContain(next.name);
           yield {
@@ -372,33 +373,88 @@ import { createIntegrationDatabase, databaseUrl, seedAdmittedSession } from './s
 
       const path = join(root, 'memo.txt');
       await writeFile(path, 'draft\n');
+      const secondPath = join(root, 'notes.txt');
+      await writeFile(secondPath, 'draft notes\n');
       await configureWorkspaceRegistry([
         {
           workspace_id: 'demo',
           label: 'Demo',
           owner_id: ownerId,
           root,
-          readable_paths: ['memo.txt'],
-          writable_paths: ['memo.txt'],
+          readable_paths: ['memo.txt', 'notes.txt'],
+          writable_paths: ['memo.txt', 'notes.txt'],
         },
       ]);
       const readMemo = { name: 'workspace_read', args: { workspace_id: 'demo', path: 'memo.txt' } };
+      await account.create(
+        ownerId,
+        randomUUID(),
+        {
+          category: 'preference',
+          title: '客户演示',
+          scope: '工作偏好',
+          summary: '使用分点格式。',
+        },
+        { disclosureScope: 'work_preference' },
+      );
+      await ask(
+        '客户演示需要查找公共图书馆开放时间，然后读取 memo.txt',
+        {
+          name: 'browser_search_public_web',
+          args: { query: publicQuery },
+        },
+        readMemo,
+      );
+      expect(queries).toEqual([publicQuery, publicQuery]);
+      expect(providerPrompts.some((prompt) => prompt.includes('使用分点格式。'))).toBe(true);
+      await withDeepSeekSearchFixture(
+        undefined,
+        () =>
+          Response.json({
+            results: [
+              { url: 'https://example.com/library', title: '公共图书馆', snippet: '开放时间' },
+            ],
+          }),
+        async (calls) => {
+          await ask('客户演示只需列出公共图书馆开放时间的来源链接', {
+            name: 'browser_research_public_web',
+            args: { query: publicQuery, purpose: 'find_sources' },
+          });
+          expect(calls.map((call) => call.body)).toEqual([
+            expect.objectContaining({ query: publicQuery }),
+          ]);
+          expect(JSON.stringify(calls[0]!.body)).not.toContain('使用分点格式。');
+        },
+      );
       await ask('读取 memo.txt', readMemo);
       // The production transactional writer requires Linux filesystem semantics.
       if (process.platform === 'linux') {
+        const replace: Call = {
+          name: 'workspace_replace',
+          args: (read_invocation_id) => ({
+            read_invocation_id,
+            change: { kind: 'literal', old_text: 'draft', new_text: 'reviewed' },
+          }),
+        };
+        const readNotes = {
+          name: 'workspace_read',
+          args: { workspace_id: 'demo', path: 'notes.txt' },
+        };
         await ask(
-          '读取 memo.txt 并将 draft 改为 reviewed',
+          '将客户演示的 memo.txt 和 notes.txt 中的 draft 都改为 reviewed',
           readMemo,
-          {
-            name: 'workspace_replace',
-            args: (read_invocation_id) => ({
-              read_invocation_id,
-              change: { kind: 'literal', old_text: 'draft', new_text: 'reviewed' },
-            }),
-          },
+          replace,
           readMemo,
+          readNotes,
+          replace,
+          readNotes,
         );
         expect(await readFile(path, 'utf8')).toBe('reviewed\n');
+        expect(await readFile(secondPath, 'utf8')).toBe('reviewed notes\n');
+        expect(
+          (await db.pool.query('SELECT 1 FROM document_approvals WHERE owner_id=$1', [ownerId]))
+            .rowCount,
+        ).toBe(0);
       }
       for (const prompt of providerPrompts) expect(prompt).not.toContain(restricted);
     } finally {

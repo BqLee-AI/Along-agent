@@ -223,7 +223,7 @@ async function validateResearchCompletion(
   referenced: readonly InvocationSnapshot[],
 ): Promise<void> {
   const research = 'browser_research_public_web';
-  if (states.length === 0 || states.some((row) => row.tool_id !== research)) return;
+  if (!states.some((row) => row.tool_id === research)) return;
   if (!botScopeAllows(await lockRunBotScope(client, context), research))
     throw stateConflict('public web research authorization revoked');
   // Use acceptance order, not reservation order, and never let later searches
@@ -236,7 +236,8 @@ async function validateResearchCompletion(
      ORDER BY accepted_at, invocation_id LIMIT 1`,
     [context.ownerId, context.conversationId, context.runId, research],
   );
-  const discovery = rows[0]?.purpose === 'find_sources';
+  const discovery =
+    rows[0]?.purpose === 'find_sources' && states.every((row) => row.tool_id === research);
   // This is a Run-level provenance floor, not a semantic check of each claim.
   const supported = referenced.some(({ tool_id, result }) => {
     if (tool_id !== research || result.status !== 'ok' || result.result.kind !== research)
@@ -244,7 +245,7 @@ async function validateResearchCompletion(
     const { action, items } = result.result;
     return discovery
       ? items.length > 0
-      : action === 'read' && items.some((item) => item.page !== null);
+      : action === 'read' && items.some((item) => Boolean(item.page?.text.trim()));
   });
   if (!supported)
     throw new MissingResearchEvidence(

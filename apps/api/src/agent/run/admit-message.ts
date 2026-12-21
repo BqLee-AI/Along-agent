@@ -5,6 +5,7 @@ import type { PoolClient } from 'pg';
 import {
   CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT,
   chatMessageLimit,
+  decodeChatMessage,
   encodeChatMessage,
   TrustedExecutionContextSchema,
 } from '@along/contracts';
@@ -338,7 +339,9 @@ export async function startConversationRun(
           });
         }
         const feishuUrl =
-          allowedTools.has('feishu_docx_read') && sessionId ? suppliedFeishuUrl : null;
+          !fromExtension && !input.browser_use && allowedTools.has('feishu_docx_read') && sessionId
+            ? suppliedFeishuUrl
+            : null;
         const feishuConfig = feishuUrl ? loadFeishuBotDocxConfiguration() : null;
         const feishuDocx =
           feishuConfig &&
@@ -360,16 +363,13 @@ export async function startConversationRun(
         const explicitReminderIntent = Boolean(
           input.page_context &&
           (hasExplicitPositiveReminderDirective(text) ||
-            (Boolean(input.clarification_of_run_id) &&
-              reminderDate.source.kind === 'clarification')),
+            (reminderDate.source.kind === 'clarification' &&
+              reminderDate.originalText &&
+              hasExplicitPositiveReminderDirective(
+                decodeChatMessage(reminderDate.originalText)?.instruction ??
+                  reminderDate.originalText,
+              ))),
         );
-        if (fromExtension || input.page_context) {
-          allowlist = narrowExtensionAllowlist(allowlist, {
-            fromExtension,
-            hasPageContext: Boolean(input.page_context),
-            explicitReminderIntent,
-          });
-        }
         if (
           input.clarification_of_run_id &&
           !targetContinuation &&
@@ -419,7 +419,6 @@ export async function startConversationRun(
           reminderSourceKind: reminderDate.source.kind,
           hasSkill: Boolean(skill),
           hasWechatTask: wechatTask !== null,
-          workspaceSet,
           allowedTools,
           botConfig: bot.config,
         });

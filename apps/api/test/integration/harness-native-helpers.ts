@@ -500,7 +500,7 @@ export function defineNativeSuite(title: string, register: (ctx: NativeSuiteCont
               // Intentionally disregard the new catalog to check that native never dispatches it.
               calls = [searchCall];
             } else if (requests.length === 2 && kind === 'websearchempty') {
-              // Neither an empty result nor a stale tool choice can reopen ordinary tools.
+              // An empty public result still permits independent local work, not a second search.
               calls = [ordinaryCall];
             } else if (requests.length === 1 && kind === 'websearchmixed') {
               // Intentionally violate the single-call protocol while both tools are offered.
@@ -612,37 +612,49 @@ export function defineNativeSuite(title: string, register: (ctx: NativeSuiteCont
             });
             return;
           }
-          if (kind === 'browser' || kind === 'browserinvented' || kind === 'browserdisabled') {
-            const observation = findModelObservation(body.messages, browserObservation);
+          if (['browser', 'browserinvented', 'browserembedded', 'browserdisabled'].includes(kind)) {
+            const observation = findModelObservation(
+              body.messages.slice().reverse(),
+              browserObservation,
+            );
             const allowed = body.tools?.some(
               (tool) => tool.function.name === 'browser_read_public_page',
             );
             const call =
               allowed && requests.length === 1
-                ? {
-                    name: 'browser_read_public_page',
-                    arguments: JSON.stringify({
-                      url: kind === 'browserinvented' ? `${browserUrl}?extra=1` : browserUrl,
-                    }),
-                  }
-                : {
-                    name: 'finish_goal',
-                    arguments: JSON.stringify({
-                      status: observation?.result.status === 'ok' ? 'completed' : 'blocked',
-                      outcomes: [
-                        {
-                          description: '读取网页',
-                          status: observation?.result.status === 'ok' ? 'achieved' : 'blocked',
-                          receipt_refs: [],
-                        },
-                      ],
-                      clarification: null,
-                      answer:
-                        observation?.result.status === 'ok'
-                          ? observation.result.result.text
-                          : '未能读取网页',
-                    }),
-                  };
+                ? { name: 'get_user_prefs', arguments: '{}' }
+                : allowed && requests.length === 2
+                  ? {
+                      name: 'browser_read_public_page',
+                      arguments: JSON.stringify({
+                        url: kind === 'browserinvented' ? `${browserUrl}?extra=1` : browserUrl,
+                      }),
+                    }
+                  : kind === 'browserembedded' &&
+                      requests.length === 3 &&
+                      observation?.result.status === 'ok'
+                    ? {
+                        name: 'browser_read_public_page',
+                        arguments: JSON.stringify({ url: observation.result.result.text }),
+                      }
+                    : {
+                        name: 'finish_goal',
+                        arguments: JSON.stringify({
+                          status: observation?.result.status === 'ok' ? 'completed' : 'blocked',
+                          outcomes: [
+                            {
+                              description: '读取网页',
+                              status: observation?.result.status === 'ok' ? 'achieved' : 'blocked',
+                              receipt_refs: [],
+                            },
+                          ],
+                          clarification: null,
+                          answer:
+                            observation?.result.status === 'ok'
+                              ? observation.result.result.text
+                              : '未能读取网页',
+                        }),
+                      };
             sendModelSse(res, {
               message: {
                 content: null,
@@ -657,27 +669,29 @@ export function defineNativeSuite(title: string, register: (ctx: NativeSuiteCont
           const learnCase = learnCases.find((scenario) => scenario.kind === kind);
           if (learnCase) {
             const observed = findModelObservation(body.messages, LearnObservation);
-            if (requests.length > 2 && observed?.result.error.code !== learnCase.code)
+            if (requests.length > 3 && observed?.result.error.code !== learnCase.code)
               throw new Error('expected the accepted Microsoft Learn observation');
             const call =
               requests.length === 1
-                ? { name: 'learn_docs_search', arguments: '{}' }
-                : {
-                    name: 'finish_goal',
-                    arguments: JSON.stringify({
-                      status: 'blocked',
-                      outcomes: [
-                        { description: '查询公开文档', status: 'blocked', receipt_refs: [] },
-                      ],
-                      clarification: null,
-                      answer: learnCase.answer,
-                    }),
-                  };
+                ? { name: 'get_user_prefs', arguments: '{}' }
+                : requests.length === 2
+                  ? { name: 'learn_docs_search', arguments: '{}' }
+                  : {
+                      name: 'finish_goal',
+                      arguments: JSON.stringify({
+                        status: 'blocked',
+                        outcomes: [
+                          { description: '查询公开文档', status: 'blocked', receipt_refs: [] },
+                        ],
+                        clarification: null,
+                        answer: learnCase.answer,
+                      }),
+                    };
             sendModelSse(res, {
               message: {
-                content: requests.length === 2 ? JSON.stringify({ query: learnCase.query }) : null,
+                content: requests.length === 3 ? JSON.stringify({ query: learnCase.query }) : null,
                 tool_calls:
-                  requests.length === 2
+                  requests.length === 3
                     ? []
                     : [
                         {

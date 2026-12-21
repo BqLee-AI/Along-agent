@@ -5,7 +5,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { WorkspaceGrant } from '@along/contracts';
+import { CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT, type WorkspaceGrant } from '@along/contracts';
+import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
 import type { ConversationDeps } from '../../src/agent/execution/contracts.js';
 import type { HarnessServices } from '../../src/agent/execution/contracts.js';
@@ -101,6 +102,7 @@ maybe('delegated conversation workspace admission against PostgreSQL', () => {
       frozen_context: {
         workspaceGrants: WorkspaceGrant[];
         trustedExecutionContext: { workspaces: Array<{ workspace_id: string }> };
+        publicWebSearchGrant?: string;
       };
       tools_allowlist: string[];
     }>('SELECT frozen_context, tools_allowlist FROM agent_runs WHERE id=$1', [runId]);
@@ -130,6 +132,103 @@ maybe('delegated conversation workspace admission against PostgreSQL', () => {
     expect(JSON.stringify(view)).not.toContain(z.root);
     expect(JSON.stringify(view)).not.toContain('registration_digest');
     expect(JSON.stringify(view)).not.toContain('foreign');
+  });
+
+  it.each([
+    { name: 'implicit workspace and search', selected: false, kind: 'search' },
+    { name: 'explicit workspace and search', selected: true, kind: 'search' },
+    { name: 'implicit workspace and research', selected: false, kind: 'research' },
+    { name: 'explicit workspace and research', selected: true, kind: 'research' },
+    { name: 'workspace and direct page read', selected: true, kind: 'page' },
+  ])('freezes combined capabilities: $name', async ({ selected, kind }) => {
+    const owner = await seedAdmittedSession(database.pool);
+    await configureWorkspaceRegistry([
+      { ...(await registration(owner.userId, 'notes')), output_directories: [''] },
+    ]);
+    await configureTestModel(database.pool, owner.userId, 'admission-test-model');
+    const conversation_id = await createFixtureConversation(database.pool, owner.userId);
+    await database.pool.query(
+      `UPDATE personal_bots
+       SET config=jsonb_set(config,'{tool_ids}',(config->'tool_ids') || $2::jsonb)
+       WHERE id=(SELECT bot_id FROM conversations WHERE id=$1)`,
+      [
+        conversation_id,
+        JSON.stringify([CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT, 'browser_read_public_page']),
+      ],
+    );
+    const env = {
+      DEEPSEEK_SEARCH_API_KEY: kind === 'research' ? 'fixture-search-key' : '',
+      WEB_SEARCH_URL: 'https://search.example.invalid/search',
+      WEB_SEARCH_FREE_URL: '',
+      WEB_SEARCH_BAIDU_URL: '',
+      BROWSER_RUNNER_SOCKET: '/unused-for-admission',
+    };
+    const previous = Object.keys(env).map((key) => [key, process.env[key]] as const);
+    Object.assign(process.env, env);
+    const driver = createRunDriver(database.pool);
+    const received =
+      Promise.withResolvers<Parameters<NonNullable<ConversationDeps['runHarness']>>[0]['start']>();
+    try {
+      const run = await startConversationRun(
+        {
+          ...deps,
+          runDriver: driver,
+          async runHarness({ start }) {
+            received.resolve(start);
+          },
+        },
+        owner.userId,
+        randomUUID(),
+        {
+          ...body,
+          conversation_id,
+          ...(selected ? { workspace_ids: ['notes'] } : {}),
+          raw_text:
+            kind === 'page'
+              ? 'Read https://example.com/facts and save a new summary; remind me in ten minutes.'
+              : 'Research public facts, save a new summary, then remind me in ten minutes.',
+        },
+        null,
+      );
+      expect(run.serverOwned).toBe(true);
+      const row = await stored(run.runId);
+      expect(row.frozen_context.workspaceGrants.map((grant) => grant.workspace_id)).toEqual([
+        'notes',
+      ]);
+      const publicTool =
+        kind === 'page'
+          ? 'browser_read_public_page'
+          : kind === 'research'
+            ? 'browser_research_public_web'
+            : 'browser_search_public_web';
+      expect(row.tools_allowlist).toEqual(
+        expect.arrayContaining([
+          publicTool,
+          'workspace_create',
+          'workspace_read',
+          'workspace_propose_replace',
+          'create_reminder',
+        ]),
+      );
+      expect(row.frozen_context.publicWebSearchGrant).toBe(
+        kind === 'page' ? undefined : CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT,
+      );
+      const start = await received.promise;
+      expect(start.tools.map((tool) => tool.name)).toEqual(
+        expect.arrayContaining([
+          publicTool,
+          'workspace_create',
+          'workspace_read',
+          'create_reminder',
+        ]),
+      );
+    } finally {
+      await driver.shutdown();
+      for (const [key, value] of previous) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 
   (configuredStorage() ? it : it.skip)(

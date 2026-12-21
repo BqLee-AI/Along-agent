@@ -9,7 +9,7 @@ import { seedContext } from './tool-invocations-probe.js';
 import { createIntegrationDatabase, databaseUrl, type IntegrationDatabase } from './setup.js';
 
 const maybe = databaseUrl ? describe : describe.skip;
-const toolId = 'internal.read-probe';
+const toolId = 'get_user_prefs';
 const args = { path: 'memo.txt' };
 const observation = (value: string): ToolResult => ({
   status: 'ok',

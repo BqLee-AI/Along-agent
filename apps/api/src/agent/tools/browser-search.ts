@@ -3,6 +3,7 @@ import {
   type BrowserSearchPublicWebPayload,
 } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
+import { permitsNewInvocation } from './run-policy.js';
 import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
 import { lockToolRunBinding } from '../../features/conversations/public.js';
 import { consumePlanQuota } from '../../features/entitlements/public.js';
@@ -63,15 +64,16 @@ export function invokeBrowserSearch(pool: Pool, ctx: ToolContext, input: Invocat
   let quota: 'personal_limit' | 'platform_limit' | undefined;
   let mayDispatch = false;
   let claimed = false;
-  async function authorized(client: PoolClient): Promise<boolean> {
+  async function authorized(client: PoolClient, replay = false): Promise<boolean> {
     return (
       ctx.authorizationRevision === 'delegation/1' &&
       !ctx.feishuDocx &&
       ctx.allowlist.includes(toolId) &&
       !ctx.signal?.aborted &&
       (await lockToolRunBinding(client, ctx)).canExecute &&
-      botScopeAllows(await lockRunBotScope(client, ctx), toolId) &&
-      (await lockUsableRunModel(client, ctx.ownerId, ctx.runId)) !== null
+      (replay || (await permitsNewInvocation(client, ctx, toolId, input.invocationId))) &&
+      (await lockUsableRunModel(client, ctx.ownerId, ctx.runId)) !== null &&
+      botScopeAllows(await lockRunBotScope(client, ctx), toolId)
     );
   }
   return executeReadOnlyInvocation(
@@ -145,7 +147,8 @@ export function invokeBrowserSearch(pool: Pool, ctx: ToolContext, input: Invocat
       return result.success ? { status: 'ok', result: result.data } : unavailable;
     },
     async (client) => ((await authorized(client)) ? undefined : denied),
-    authorized,
+    // Replaying a paid result must check disclosure rights, not reacquire egress.
+    async (client) => authorized(client, true),
     async (client) => {
       mayDispatch = Boolean(backend && args.success && (await authorized(client)));
       // The once-only permit (and any charge) must survive a database crash

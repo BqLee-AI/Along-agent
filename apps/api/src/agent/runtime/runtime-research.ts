@@ -17,6 +17,7 @@ function protocolError(message: string): never {
 
 export class RuntimeResearch {
   private started = false;
+  private mixed = false;
   private purpose: Purpose | undefined;
   private readonly sources = new Map<string, Item>();
   private readonly sourceUrls = new Set<string>();
@@ -64,9 +65,17 @@ export class RuntimeResearch {
   }
 
   restore(observation: HarnessObservation): void {
-    if (observation.view !== 'full' || observation.tool_id !== 'browser_research_public_web')
+    if (observation.tool_id !== 'browser_research_public_web') {
+      this.recordOtherTool();
+      return;
+    }
+    if (observation.view !== 'full')
       protocolError('a research receipt must be a full same-Run observation');
     this.accept(observation.invocation_id, observation.result);
+  }
+
+  recordOtherTool(): void {
+    this.mixed = true;
   }
 
   accept(
@@ -110,7 +119,7 @@ export class RuntimeResearch {
         }
         for (const item of items) {
           this.readUrls.add(item.url);
-          if (item.page !== null) this.pageReceipts.add(id);
+          if (item.page?.text.trim()) this.pageReceipts.add(id);
         }
       }
       if (items.length) this.sourceReceipts.add(id);
@@ -120,7 +129,7 @@ export class RuntimeResearch {
 
   missingEvidence(goal: GoalResult): string | null {
     if (!this.active || goal.status !== 'completed') return null;
-    const findingSources = this.purpose === 'find_sources';
+    const findingSources = !this.mixed && this.purpose === 'find_sources';
     const evidence = findingSources ? this.sourceReceipts : this.pageReceipts;
     for (const { receipt_refs } of goal.outcomes) {
       for (const id of receipt_refs) if (evidence.has(id)) return null;
@@ -130,19 +139,22 @@ export class RuntimeResearch {
       : 'Completed verification must reference an accepted read receipt with actual page text.';
   }
 
-  finishGuidance(): string {
+  finishGuidance(researchAvailable = true): string {
     const limits =
       'If evidence is insufficient or the budget or tool availability prevents another useful action, call finish_goal with partial coverage, or blocked if nothing requested was achieved. State what was read, what is only a search summary, and what remains unverified.';
-    if (
-      this.purpose !== 'find_sources' &&
-      this.readUrls.size < 6 &&
-      this.readUrls.size < this.sourceUrls.size
-    ) {
+    if (!this.mixed && this.purpose === 'find_sources') {
+      return `Pure source discovery can finish with accepted receipts that returned sources. ${limits}`;
+    }
+    if (researchAvailable && this.readUrls.size < 6 && this.readUrls.size < this.sourceUrls.size) {
       const read =
         'If material facts still need verification and another useful action is available, read relevant unread candidates with browser_research_public_web using accepted source IDs.';
       if (!this.pageReceipts.size) return `Verification still needs page text. ${read} ${limits}`;
-      return `${read} Otherwise call finish_goal using the accepted page receipts, which only support the facts they cover. ${limits}`;
+      return `${read} Otherwise continue authorized remaining steps or call finish_goal using the accepted page receipts, which only support the facts they cover. ${limits}`;
     }
-    return `Call finish_goal using the actual research receipts. A completed verification must reference page text that supports the verified facts; search summaries and unsuccessful reads are not verified facts. ${limits}`;
+    const followup =
+      researchAvailable && this.readUrls.size < 6 && !this.pageReceipts.size
+        ? ' If search and page attempts remain, use a targeted public follow-up query to locate another useful source, then read it.'
+        : '';
+    return `Continue authorized remaining steps or call finish_goal using the actual research receipts. A completed verification or mixed research goal must reference page text that supports the verified facts; search summaries and unsuccessful reads are not verified facts.${followup} ${limits}`;
   }
 }

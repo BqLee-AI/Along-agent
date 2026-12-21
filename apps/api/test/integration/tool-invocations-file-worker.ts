@@ -12,6 +12,7 @@ const input = z
     runId: z.string().uuid(),
     attemptId: z.string().uuid(),
     invocationId: z.string().uuid(),
+    toolId: z.string(),
     path: z.string(),
     mode: z.enum(['reserved', 'permitted', 'effected', 'success', 'not_applied']),
   })
@@ -23,7 +24,7 @@ const ctx = {
   runId: input.runId,
   attemptId: input.attemptId,
   requestId: `file-probe-${input.mode}`,
-  allowlist: ['internal.file-probe'],
+  allowlist: [input.toolId],
   authorizationRevision: 'delegation/1' as const,
   workspaceGrants: [],
   confirmedTimezone: 'Asia/Shanghai',
@@ -47,7 +48,7 @@ try {
     ctx,
     {
       invocationId: input.invocationId,
-      toolId: 'internal.file-probe',
+      toolId: input.toolId,
       args: { action: 'append-fsync' },
     },
     {

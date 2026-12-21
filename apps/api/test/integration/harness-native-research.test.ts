@@ -132,9 +132,12 @@ defineNativeSuite(
               expect(initialTools).toContain(researchTool);
               expect(initialTools).not.toContain(searchTool);
               for (const followup of requests.slice(1)) {
-                expect(followup.tools?.map((tool) => tool.function.name).sort()).toEqual(
-                  [researchTool, 'finish_goal'].sort(),
+                const names = followup.tools?.map((tool) => tool.function.name);
+                expect(names).toEqual(
+                  expect.arrayContaining([researchTool, 'get_user_prefs', 'finish_goal']),
                 );
+                expect(names).not.toContain('set_user_timezone');
+                expect(names).not.toContain('cancel_reminder');
               }
               const searched = latestResearchObservation(requests[simple ? 1 : 2]!.messages)!;
               expect(searched.result.result).toMatchObject({
@@ -250,7 +253,7 @@ defineNativeSuite(
       }
     }, 30_000);
 
-    it('offers search on authorized plain messages and dispatches only a first, sole search choice', async () => {
+    it('allows one authorized search, then local steps without a second dispatch', async () => {
       const socketRoot = await mkdtemp(join(tmpdir(), 'along-search-'));
       const socket = join(socketRoot, 'runner.sock');
       const originalSocket = process.env.BROWSER_RUNNER_SOCKET;
@@ -490,7 +493,11 @@ defineNativeSuite(
         expect(
           calls[0]?.messages.some((message) => message.content?.includes(privateHistory)),
         ).toBe(true);
-        expect(toolNames(calls[1])).toEqual(['finish_goal']);
+        expect(toolNames(calls[1])).toEqual(
+          expect.arrayContaining(['get_user_prefs', 'finish_goal']),
+        );
+        expect(toolNames(calls[1])).not.toContain(searchTool);
+        expect(toolNames(calls[1])).not.toContain('set_user_timezone');
         const observation = findModelObservation(calls[1]!.messages, searchObservation);
         expect(observation?.result).toMatchObject({
           status: 'ok',
@@ -609,8 +616,12 @@ defineNativeSuite(
           const requests = modelRequests.get(message.id)!;
           const empty = scenario.kind === 'websearchempty';
           expect(requests).toHaveLength(empty ? 3 : 2);
-          for (const request of requests.slice(1))
-            expect(toolNames(request)).toEqual(['finish_goal']);
+          for (const request of requests.slice(1)) {
+            expect(toolNames(request)).toEqual(
+              expect.arrayContaining(['get_user_prefs', 'finish_goal']),
+            );
+            expect(toolNames(request)).not.toContain(searchTool);
+          }
           expect(
             findModelObservation(requests[1]!.messages, searchObservation)?.result,
           ).toMatchObject(scenario.outcome);
@@ -621,7 +632,16 @@ defineNativeSuite(
                 [started(events).run_id],
               )
             ).rows,
-          ).toEqual([{ tool_id: searchTool }]);
+          ).toEqual(
+            empty
+              ? expect.arrayContaining([{ tool_id: searchTool }, { tool_id: 'get_user_prefs' }])
+              : [{ tool_id: searchTool }],
+          );
+          if (empty) {
+            expect(
+              findModelObservation(requests[2]!.messages, PrefsObservation)?.result.status,
+            ).toBe('ok');
+          }
           sent.push(searchQueries[scenario.kind]!);
           expect(sentQueries).toEqual(sent);
           expect(fetchedPages).toEqual(readPages);
@@ -678,7 +698,8 @@ defineNativeSuite(
           const events = frames(await response.text());
           const requests = modelRequests.get(message.id)!;
           expect(requests).toHaveLength(2);
-          expect(toolNames(requests[1])).toEqual(['finish_goal']);
+          expect(toolNames(requests[1])).toContain('get_user_prefs');
+          expect(toolNames(requests[1])).not.toContain(searchTool);
           return {
             observation: findModelObservation(requests[1]!.messages, searchObservation)?.result,
             terminal: events.at(-1),

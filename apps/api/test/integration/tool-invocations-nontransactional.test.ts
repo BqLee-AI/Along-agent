@@ -232,7 +232,7 @@ maybe('durable invocation real non-transactional boundary', () => {
   for (const failureMode of ['throw', 'return'] as const) {
     it(`local domain failure (${failureMode}) rolls back an actual approval then persists only sanitized failed and never executes again`, async () => {
       const ctx = await seedContext(database.pool);
-      const input = { toolId: 'internal.local-probe', args: { secret: 'not-for-storage' } };
+      const input = { toolId: 'remember_memory', args: { secret: 'not-for-storage' } };
       const { invocationId } = await reserveInvocation(database.pool, ctx, {
         ...input,
         callKey: 'domain-failure',

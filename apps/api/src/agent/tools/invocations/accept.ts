@@ -14,6 +14,8 @@ import {
 import { ApplicationError, forbidden, notFound, stateConflict } from '../../../platform/errors.js';
 import type { InvocationInput, ToolContext, ToolOutcome, ToolResult } from '../contracts.js';
 import { parseResult, resultKind } from '../result-schema.js';
+import { permitsNewInvocation } from '../run-policy.js';
+import { assertAccountMemoryScopeForRun } from '../../../features/memory/public.js';
 import { ReadRunObservationInputSchema } from '../schemas.js';
 import {
   readAcceptedInvocationResult,
@@ -295,7 +297,15 @@ export async function gate(
     return denyInvocation(client, ctx, row);
   if (!ctx.allowlist.includes(row.tool_id))
     return denyInvocation(client, ctx, row, permissionDenied, denialMode);
-  // A previously issued permit may still be reconciled without granting another effect.
+  // Both fresh policy and replay disclosure can take the owner lock. Do this before
+  // liveBotAllows or source validation locks the Bot, matching configuration writers.
+  if (row.state === 'completed') await assertAccountMemoryScopeForRun(client, ctx);
+  if (row.state === 'reserved') {
+    if (!canExecute) return denyInvocation(client, ctx, row);
+    if (!(await permitsNewInvocation(client, ctx, row.tool_id, row.invocation_id)))
+      return denyInvocation(client, ctx, row, denied, denialMode);
+  }
+  // An unknown effect may only be reconciled, never dispatched again.
   if (row.state !== 'unknown' && !(await liveBotAllows(client, ctx, row)))
     return denyInvocation(client, ctx, row, permissionDenied, denialMode);
   if (
@@ -335,6 +345,5 @@ export async function gate(
     await audit(client, ctx, row, 'replayed', result);
     return { ...result, invocationId: row.invocation_id, replayed: true };
   }
-  if (row.state === 'reserved' && !canExecute) return denyInvocation(client, ctx, row);
   return null;
 }

@@ -15,7 +15,7 @@ import {
   reserveInvocation,
 } from '../../src/agent/tools/invocations/invocations.js';
 import { createIntegrationDatabase, databaseUrl, type IntegrationDatabase } from './setup.js';
-import { seedContext, fileLines } from './tool-invocations-probe.js';
+import { seedContext, fileLines, toolId } from './tool-invocations-probe.js';
 import { appendFileEffect } from './tool-invocations-file-effect.js';
 import { createRunDriver, RunDriver } from '../../src/agent/execution/driver/driver.js';
 
@@ -149,7 +149,7 @@ maybe('Run ownership PostgreSQL session', () => {
       ).rejects.toThrow();
       const reservation = {
         callKey: 'owned',
-        toolId: 'internal.file-probe',
+        toolId,
         args: { action: 'append-fsync' },
         executionKind: 'non_transactional' as const,
       };

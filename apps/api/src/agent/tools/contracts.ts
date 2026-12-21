@@ -5,6 +5,7 @@ import type {
   BrowserApprovalPayload,
   BrowserUsePayload,
   HarnessApprovalDecision,
+  HarnessR3Context,
   BrowserDownloadPublicCsvPayload,
   BrowserReadPublicPagePayload,
   BrowserResearchPublicWebPayload,
@@ -108,7 +109,7 @@ export interface ToolContext {
   workspaceGrants?: WorkspaceGrant[];
   feishuDocx?: { connectionId: string; sessionId: string; url: string } | FeishuBotDocxGrant;
   formLearnQuery?: (signal: AbortSignal) => Promise<string | null>;
-  browserInputText?: string;
+  r3Context?: HarnessR3Context;
   browserApproval?: Extract<HarnessApprovalDecision, { kind: 'browser' }>;
   documentEdit?: {
     base_read_invocation_id: string;

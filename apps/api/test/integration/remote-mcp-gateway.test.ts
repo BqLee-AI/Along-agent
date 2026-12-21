@@ -260,18 +260,17 @@ test('ordinary Runs search attempt-formed queries with frozen scopes, immutable 
       expect(requests.length).toBe(count);
     }
     const unknownCtx = await admit();
-    const unknownRef = await reserveToolInvocation(db.pool, unknownCtx, {
-      callKey: 'unknown',
-      toolId: 'microsoft_docs_fetch',
-      args: {},
+    const unregistered = { callKey: 'unknown', toolId: 'microsoft_docs_fetch', args: {} };
+    await expect(reserveToolInvocation(db.pool, unknownCtx, unregistered)).rejects.toMatchObject({
+      errorCode: 'FORBIDDEN',
     });
+    await expect(
+      invokeTool(db.pool, unknownCtx, { ...unregistered, invocationId: firstSlot.invocationId }),
+    ).rejects.toMatchObject({ errorCode: 'FORBIDDEN' });
     expect(
-      await invokeTool(db.pool, unknownCtx, {
-        ...unknownRef,
-        toolId: 'microsoft_docs_fetch',
-        args: {},
-      }),
-    ).toMatchObject({ status: 'denied' });
+      (await db.pool.query('SELECT 1 FROM tool_invocations WHERE run_id=$1', [unknownCtx.runId]))
+        .rowCount,
+    ).toBe(0);
     expect(requests.length).toBe(count);
     expect(formedQueries).toBe(1);
     const canceled = await admit();

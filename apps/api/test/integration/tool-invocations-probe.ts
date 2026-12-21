@@ -12,7 +12,9 @@ import type { ToolContext } from '../../src/agent/tools/contracts.js';
 import type { IntegrationDatabase } from './setup.js';
 import type { WorkspaceGrant } from '@along/contracts';
 
-export const toolId = 'internal.file-probe';
+// Exercise the ledger below handler dispatch with a real granted identity. Only
+// the injected coordinator performs the fsync; no test-only tool enters policy.
+export const toolId = 'list_tasks';
 export const args = { action: 'append-fsync' };
 const worker = fileURLToPath(new URL('./tool-invocations-file-worker.ts', import.meta.url));
 const phaseSchema = z.object({ phase: z.string() });
@@ -31,12 +33,6 @@ export async function seedContext(
   ]);
   await admitTestUser(pool, ownerId);
   await createFixtureConversation(pool, ownerId, { id: conversationId });
-  await pool.query(
-    `UPDATE personal_bots b
-     SET config = jsonb_set(b.config, '{tool_ids}', (b.config->'tool_ids') || $2::jsonb)
-     FROM conversations c WHERE c.id=$1 AND b.id=c.bot_id`,
-    [conversationId, JSON.stringify([toolId, 'internal.local-probe', 'internal.read-probe'])],
-  );
   await pool.query(
     "INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,budget_max_iterations,budget_max_tokens,frozen_context) VALUES($1,$2,$3,'probe','chat',1,100,$4)",
     [
@@ -60,7 +56,7 @@ export async function seedContext(
     runId,
     attemptId,
     requestId: randomUUID(),
-    allowlist: [toolId, 'internal.local-probe'],
+    allowlist: [toolId, 'remember_memory'],
     authorizationRevision: 'delegation/1',
     confirmedTimezone: 'Asia/Shanghai',
     anchorReceivedAtUtc: '2026-10-17T00:00:00Z',
@@ -97,6 +93,7 @@ export async function runChild(
       INVOCATION_PROBE_INPUT: JSON.stringify({
         connectionString: database.connectionString,
         ...ctx,
+        toolId,
         invocationId,
         path,
         mode,

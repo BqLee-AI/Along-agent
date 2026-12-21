@@ -2,7 +2,10 @@ import { httpStatusForError } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { withOwnerRead } from '../../../db/transaction.js';
 import { isDeepStrictEqual } from 'node:util';
-import { ApplicationError } from '../../../platform/errors.js';
+import { ApplicationError, forbidden } from '../../../platform/errors.js';
+import { botScopeAllows, lockRunBotScope } from '../../../features/bots/public.js';
+import { withRunTransaction } from '../../execution/driver/ownership.js';
+import { permitsNewInvocation } from '../run-policy.js';
 import {
   createMemoryService,
   type MemoryService,
@@ -17,7 +20,11 @@ import {
 } from '../../../features/conversations/public.js';
 import { TOOL_INPUT_SCHEMAS } from '../schemas.js';
 import type { MemoryRecallPayload, ToolContext, ToolOutcome, ToolResult } from '../contracts.js';
-import { executeLocalInvocation, executeReadOnlyInvocation } from '../invocations/invocations.js';
+import {
+  executeLocalInvocation,
+  executeReadOnlyInvocation,
+  lockToolRunBinding,
+} from '../invocations/invocations.js';
 import { readMemorySourceForRecall } from '../invocations/accepted-result.js';
 import { workspaceDenied } from '../handler-common.js';
 
@@ -88,11 +95,25 @@ export function invokeMemoryRecall(
         ),
       );
       const compactMemory = binding.rows[0]?.profile === 'compact-memory/1';
-      memory = createMemoryService({
-        pool,
-        sources: conversationMemorySources,
-        ...(compactMemory ? { semantic: loadMemorySemanticConfig(process.env) } : {}),
-      });
+      const semantic = compactMemory ? loadMemorySemanticConfig(process.env) : undefined;
+      if (semantic) {
+        // Literal lookup and index maintenance can yield between qualification
+        // and query encoding. Start each request under the locks, never await IO there.
+        semantic.fetch = async (url, init) => {
+          const pending = await withRunTransaction(pool, ctx.ownership, async (client) => {
+            if (
+              !(await lockToolRunBinding(client, ctx)).canExecute ||
+              !(await permitsNewInvocation(client, ctx, input.toolId, input.invocationId)) ||
+              !botScopeAllows(await lockRunBotScope(client, ctx), input.toolId)
+            )
+              throw forbidden('memory encoder no longer permitted');
+            init.signal?.throwIfAborted();
+            return { response: fetch(url, init) };
+          });
+          return pending.response;
+        };
+      }
+      memory = createMemoryService({ pool, sources: conversationMemorySources, semantic });
       const result = await memory.recall(frozen.ownerId, parsed.data, ctx.signal, compactMemory);
       const items: MemoryRecallPayload['items'] = [];
       let bytes = 0;

@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { BrowserReadPublicPagePayloadSchema } from '@along/contracts';
+import { BrowserReadPublicPagePayloadSchema, decodeChatMessage } from '@along/contracts';
 import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
 import { lockToolRunBinding } from '../../features/conversations/public.js';
 import { withRunTransaction } from '../execution/driver/ownership.js';
@@ -7,6 +7,7 @@ import type { InvocationInput, ToolContext, ToolResult } from './contracts.js';
 import { executeReadOnlyInvocation } from './invocations/invocations.js';
 import { TOOL_INPUT_SCHEMAS } from './schemas.js';
 import { hasBrowserLink } from './browser-links.js';
+import { permitsNewInvocation } from './run-policy.js';
 import {
   browserRunnerConfigured,
   postBrowserRunner,
@@ -38,13 +39,14 @@ export async function readPublicPage(ctx: ToolContext, url: string, signal: Abor
 
 export async function invokeBrowserRead(pool: Pool, ctx: ToolContext, input: InvocationInput) {
   const args = TOOL_INPUT_SCHEMAS.browser_read_public_page.safeParse(input.args);
-  async function authorized(client: PoolClient): Promise<boolean> {
+  async function authorized(client: PoolClient, dispatch = false): Promise<boolean> {
     return (
       ctx.authorizationRevision === 'delegation/1' &&
       !ctx.feishuDocx &&
       ctx.allowlist.includes(toolId) &&
       !ctx.signal?.aborted &&
       (await lockToolRunBinding(client, ctx)).canExecute &&
+      (!dispatch || (await permitsNewInvocation(client, ctx, toolId, input.invocationId))) &&
       botScopeAllows(await lockRunBotScope(client, ctx), toolId)
     );
   }
@@ -53,7 +55,12 @@ export async function invokeBrowserRead(pool: Pool, ctx: ToolContext, input: Inv
     ctx,
     input,
     async () => {
-      if (!args.success || !hasBrowserLink(ctx.browserInputText ?? '', args.data.url)) {
+      const original = ctx.r3Context?.input;
+      const content = original?.type === 'user' ? original.content : '';
+      if (
+        !args.success ||
+        !hasBrowserLink(decodeChatMessage(content)?.instruction ?? content, args.data.url)
+      ) {
         return {
           status: 'denied',
           error: { code: 'TOOL_INPUT_INVALID', message: '请使用本条消息中的完整 HTTPS 链接。' },
@@ -64,7 +71,7 @@ export async function invokeBrowserRead(pool: Pool, ctx: ToolContext, input: Inv
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
       // Wrap the promise so the transaction releases its authority locks before I/O completes.
       const dispatch = await withRunTransaction(pool, ctx.ownership, async (client) => {
-        if (!(await authorized(client))) return null;
+        if (!(await authorized(client, true))) return null;
         signal.throwIfAborted();
         return { response: readPublicPage(ctx, args.data.url, signal) };
       }).catch((error: unknown) => {
@@ -78,6 +85,6 @@ export async function invokeBrowserRead(pool: Pool, ctx: ToolContext, input: Inv
     async (client) => {
       if (!(await authorized(client))) return denied;
     },
-    authorized,
+    (client) => authorized(client),
   );
 }

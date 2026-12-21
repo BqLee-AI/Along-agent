@@ -42,10 +42,7 @@ import { createPauseHandlers } from './pause.js';
 import { guardHarnessStart, loadHarnessSession } from './load.js';
 import { createSnapshotValidator } from './snapshot.js';
 import { buildHarnessStart } from './context.js';
-import {
-  authorizePrivateOutput,
-  persistAttemptOutput,
-} from '../execution/result/private-output.js';
+import { authorizePrivateOutput, stageAttemptOutput } from '../execution/result/private-output.js';
 
 export const sessionAborts = new Map<string, Set<AbortController>>();
 
@@ -74,6 +71,7 @@ type ReplySource =
 type AcceptReply<T> = (reply: T) => undefined;
 
 export interface HarnessSessionOperations {
+  permitsTool?(name: string): Promise<boolean>;
   measureContext(input: HarnessModelInput): Promise<HarnessContextMeasurement>;
   startModel(
     input: HarnessModelInput & { model_ref: string },
@@ -371,8 +369,12 @@ export async function createHarnessSession(
     }
     const { event, privateOutput } = await guarded(async (client) => {
       await assertActionAuthority(client);
-      return persistAttemptOutput(client, context, () =>
-        appendEvent(client, context, 'message.delta', { ...eventPayload(context), delta }),
+      const privateOutput = await authorizePrivateOutput(client, context);
+      return stageAttemptOutput(
+        client,
+        context,
+        privateOutput,
+        await appendEvent(client, context, 'message.delta', { ...eventPayload(context), delta }),
       );
     });
     await send(event, privateOutput);
@@ -406,6 +408,7 @@ export async function createHarnessSession(
     });
 
   const operations: HarnessSessionOperations = {
+    permitsTool: modelHandlers.permitsTool,
     measureContext: async (input) => {
       // Validate model input bounds before entering runDirect/DB transactions or row locks.
       const validated = validateModelInput(input);

@@ -25,7 +25,7 @@ import type {
   ToolOutcome,
   ToolPayload,
 } from '../../src/agent/tools/contracts.js';
-import { seedContext } from './tool-invocations-probe.js';
+import { seedContext, toolId as probeTool } from './tool-invocations-probe.js';
 import { createIntegrationDatabase, databaseUrl, type IntegrationDatabase } from './setup.js';
 
 const maybe = databaseUrl ? describe : describe.skip;
@@ -421,11 +421,15 @@ maybe('immutable accepted context sources', () => {
         limit: 1,
       };
       const deniedInput = {
-        ...(await reserveToolInvocation(database.pool, f.ctx, {
-          callKey: 'old-denied',
-          toolId: 'read_run_observation',
-          args: deniedArgs,
-        })),
+        ...(await reserveToolInvocation(
+          database.pool,
+          { ...f.ctx, allowlist: [...f.ctx.allowlist, 'read_run_observation'] },
+          {
+            callKey: 'old-denied',
+            toolId: 'read_run_observation',
+            args: deniedArgs,
+          },
+        )),
         toolId: 'read_run_observation',
         args: deniedArgs,
       };
@@ -477,13 +481,8 @@ maybe('immutable accepted context sources', () => {
 
   it('keeps zero-write conflict identities and accepted failed/denied outcomes intact', async () => {
     const f = await fresh();
-    const toolId = 'internal.context-conflict';
+    const toolId = probeTool;
     f.ctx.allowlist = [...f.ctx.allowlist, toolId];
-    await database.pool.query(
-      `UPDATE personal_bots b SET config=jsonb_set(b.config,'{tool_ids}',(b.config->'tool_ids') || to_jsonb($2::text))
-       FROM conversations c WHERE c.id=$1 AND b.id=c.bot_id`,
-      [f.ctx.conversationId, toolId],
-    );
     const args = {};
     const conflictInput = {
       ...(await reserveInvocation(database.pool, f.ctx, {

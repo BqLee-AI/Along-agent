@@ -3,7 +3,7 @@ import { HarnessR3SnapshotSchema, type GoalResult, type HarnessUsage } from '@al
 import type { ThreadEvent } from '@along/stream-protocol';
 import { ApplicationError, stateConflict } from '../../../platform/errors.js';
 import type { AttemptEnvironment } from '../../runtime/state.js';
-import { persistAttemptOutput } from './private-output.js';
+import { authorizePrivateOutput, stageAttemptOutput } from './private-output.js';
 import { MissingResearchEvidence, validateGoalResult } from './goal-result.js';
 import { finishFollowupGoal } from './followup-goal.js';
 import { commitTerminal } from './commit.js';
@@ -42,6 +42,9 @@ export function createFinishHandlers(
     )
       throw new ApplicationError(429, 'BUDGET_EXCEEDED', '本轮推理预算用完，已停下。');
     const result = await guarded(async (client) => {
+      // Even cancellation text may disclose memory. Acquire its owner lock before
+      // research evidence takes Bot FOR SHARE, and keep both through the terminal write.
+      const privateOutput = await authorizePrivateOutput(client, context);
       let goal: GoalResult;
       try {
         goal = context.followup
@@ -61,9 +64,11 @@ export function createFinishHandlers(
           };
         throw error;
       }
-      // A supplied cancellation goal also contains model-controlled text.
-      return persistAttemptOutput(client, context, () =>
-        commitTerminal(client, context, goal.status === 'cancelled' ? 'cancelled' : 'done', {
+      return stageAttemptOutput(
+        client,
+        context,
+        privateOutput,
+        await commitTerminal(client, context, goal.status === 'cancelled' ? 'cancelled' : 'done', {
           ...eventPayload(context),
           ...(goal.status === 'cancelled'
             ? { reason: 'harness_cancelled' }
@@ -132,17 +137,18 @@ export function createFinishHandlers(
                   http_status: request.error?.code === 'BUDGET_EXCEEDED' ? 429 : 500,
                 },
               };
-      return persistAttemptOutput(
+      const privateOutput =
+        request.outcome === 'done' && (await authorizePrivateOutput(client, context));
+      return stageAttemptOutput(
         client,
         context,
-        () =>
-          commitTerminal(client, context, request.outcome, {
-            ...payload,
-            ...(context.authorizationRevision || context.compactControl
-              ? { usage: attemptState.cumulative }
-              : {}),
-          }),
-        request.outcome === 'done',
+        privateOutput,
+        await commitTerminal(client, context, request.outcome, {
+          ...payload,
+          ...(context.authorizationRevision || context.compactControl
+            ? { usage: attemptState.cumulative }
+            : {}),
+        }),
       );
     });
     attemptState.stopped = true;

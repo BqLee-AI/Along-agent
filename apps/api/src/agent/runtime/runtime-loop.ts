@@ -113,14 +113,10 @@ export async function executeRuntimeLoop(
   for (const observation of state.observations) {
     const { tool_id, invocation_id } = observation;
     if (tool_id === 'browser_search_public_web') {
-      if (state.observations.length !== 1) protocolError('exclusive search receipt conflict');
+      if (searchedPublicWeb) protocolError('repeated search receipt conflict');
       searchedPublicWeb = true;
     }
-    if (tool_id === 'browser_research_public_web') {
-      if (!research.active && observation !== state.observations[0])
-        protocolError('exclusive research receipt conflict');
-      research.restore(observation);
-    } else if (research.active) protocolError('exclusive research receipt conflict');
+    research.restore(observation);
     if (observation.view === 'projected' || observation.result.status === 'ok')
       accepted.add(invocation_id);
     else if (observation.result.status === 'unknown') bootstrapFailure = 'TOOL_EFFECT_UNKNOWN';
@@ -135,6 +131,14 @@ export async function executeRuntimeLoop(
   const message = (role: 'system' | 'user' | 'assistant', content: string) => {
     context.protectedMessages.push({ role, content });
   };
+  const researchGuidance = async () =>
+    research.finishGuidance(
+      budget.canStartModel &&
+        toolRefs.length < 64 &&
+        (ops.permitsTool
+          ? await ops.permitsTool('browser_research_public_web')
+          : toolNames.has('browser_research_public_web')),
+    );
   const finish = async (code?: string) => {
     await ops.finish({
       outcome: code ? 'failed' : 'done',
@@ -273,7 +277,7 @@ export async function executeRuntimeLoop(
         'system',
         'The previous prose has not finished this goal. ' +
           (research.active && !state.closingGoal && !state.hardDenied
-            ? research.finishGuidance()
+            ? await researchGuidance()
             : 'Review the actual requested outcomes and accepted receipts; call finish_goal now with a truthful structured result. Do not repeat accepted effects.'),
       );
       continue;
@@ -307,7 +311,7 @@ export async function executeRuntimeLoop(
       message(
         'system',
         correction
-          ? research.finishGuidance()
+          ? await researchGuidance()
           : 'Correct only the structured result using the accepted receipts; no further business actions are allowed. The original iteration/token budget still applies.',
       );
       continue;
@@ -322,32 +326,18 @@ export async function executeRuntimeLoop(
       continue;
     }
     const isResearch = name === 'browser_research_public_web';
-    if (research.active && !isResearch) {
-      message(
-        'system',
-        "Public web research is this Run's sole business tool. The proposed call was not executed. Continue with browser_research_public_web only if evidence is still needed, or call finish_goal.",
-      );
-      continue;
-    }
     if (!toolNames.has(name)) return finish('TOOL_DENIED');
-    if (searchedPublicWeb) {
+    if (name === 'browser_search_public_web' && searchedPublicWeb) {
       message(
         'system',
-        "Public web search was this Run's sole business tool. The proposed call was not executed. Call finish_goal only, using the actual search outcome.",
+        'Public web search can be called at most once in this Run. The proposed search was not executed. Continue with the remaining authorized steps or finish_goal using the actual search outcome.',
       );
       continue;
     }
-    if (name === 'browser_search_public_web' && toolRefs.length) {
+    if (ops.permitsTool && !(await ops.permitsTool(name))) {
       message(
         'system',
-        'Public web search is only available as the first and sole business tool. The proposed search was not executed. Continue without public web search.',
-      );
-      continue;
-    }
-    if (isResearch && !research.active && toolRefs.length) {
-      message(
-        'system',
-        'Public web research must be the first and sole business tool. The proposed call was not executed. Continue without public web research.',
+        'The proposed tool is no longer available for this Run under its current source and authorization restrictions. The call was not executed. Continue only with the currently offered tools, or call finish_goal with truthful partial/blocked outcomes.',
       );
       continue;
     }
@@ -384,6 +374,7 @@ export async function executeRuntimeLoop(
     if (outcome.invocationId !== id) protocolError('tool reply changed invocation');
     if (outcome.status === 'unknown') return finish('TOOL_EFFECT_UNKNOWN');
     if (isResearch) research.accept(id, outcome, args);
+    else research.recordOtherTool();
     state.nextCall++;
     toolRefs.push(id);
     if (name === 'browser_search_public_web') searchedPublicWeb = true;

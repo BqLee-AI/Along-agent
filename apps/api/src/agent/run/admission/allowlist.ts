@@ -86,9 +86,11 @@ export const EXTENSION_MINIMAL_TOOL_ALLOWLIST: ReadonlySet<string> = new Set<str
 export const PAGE_CONTEXT_SAFE_TOOL_IDS: ReadonlySet<string> = new Set<string>([
   'list_tasks',
   'get_task',
+  'list_followups',
   'read_brief_cards',
   'get_user_prefs',
   'read_run_observation',
+  'learn_docs_search',
 ]);
 
 export function narrowExtensionAllowlist(
@@ -194,7 +196,6 @@ export function resolveBrowserAndSearchAllowlist(
     reminderSourceKind: string;
     hasSkill: boolean;
     hasWechatTask: boolean;
-    workspaceSet: WorkspaceGrantSet;
     allowedTools: ReadonlySet<string>;
     botConfig: Parameters<typeof botScopeAllows>[0];
   },
@@ -248,9 +249,9 @@ export function resolveBrowserAndSearchAllowlist(
     !input.files &&
     browserRunnerConfigured() &&
     allowedTools.has('browser_read_public_page');
-  // An untrusted page may inform the answer, but this Run cannot use its
-  // contents to drive other capabilities.
-  if (browserRead) allowlist = ['browser_read_public_page'];
+  // A direct public read can collaborate with already granted local tools.
+  // Accepted external observations narrow subsequent effects at the Run policy boundary.
+  if (browserRead) allowlist = [...allowlist, 'browser_read_public_page'];
   const searchBackend = webSearchBackend();
   const browserSearch =
     serverOwned &&
@@ -260,8 +261,6 @@ export function resolveBrowserAndSearchAllowlist(
     !options.suppliedFeishuUrl &&
     !input.files &&
     !input.page_context &&
-    !input.workspace_ids &&
-    options.workspaceSet.grants.length === 0 &&
     !input.news_edition_id &&
     !input.card_ref &&
     !input.clarification_of_run_id &&

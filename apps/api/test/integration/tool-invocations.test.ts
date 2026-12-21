@@ -5,6 +5,10 @@ import { admitTestUser } from './setup.js';
 import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { configureWorkspaceRegistry } from '../../src/features/workspaces/public.js';
 import type { GoalResult } from '@along/contracts';
 import type { Pool } from 'pg';
 import type { ConversationDeps } from '../../src/agent/execution/contracts.js';
@@ -349,6 +353,15 @@ maybe('persistent tool invocation identity and local results', () => {
       return { ctx, input: await reserve(ctx, 'search/1', toolId, searchArgs) };
     }
     try {
+      const stale = await openSearch();
+      const prefs = await reserve(stale.ctx, 'private', 'get_user_prefs', {});
+      expect((await invokeTool(pool, stale.ctx, prefs)).status).toBe('ok');
+      expect(await invokeTool(pool, stale.ctx, stale.input)).toMatchObject({
+        status: 'denied',
+        error: { code: 'TOOL_FORBIDDEN' },
+      });
+      expect(outbound).toBe(0);
+      expect((await readSearchBudget(pool, ownerId, false)).personal.used).toBe(0);
       const { ctx, input } = await openSearch();
       const first = invokeTool(pool, ctx, input);
       const duplicate = { ...ctx, requestId: randomUUID() };
@@ -452,6 +465,7 @@ maybe('persistent tool invocation identity and local results', () => {
     owners: RunOwnership[],
     toolId = searchTool,
     purpose?: 'find_sources' | 'verify_facts',
+    instruction = query,
   ) {
     const context = Promise.withResolvers<ToolContext>();
     const deps: ConversationDeps = {
@@ -490,7 +504,7 @@ maybe('persistent tool invocation identity and local results', () => {
         conversation_id: conversationId,
         execution: 'harness',
         authorization_revision: 'delegation/1',
-        raw_text: query,
+        raw_text: instruction,
       },
       randomUUID(),
     );
@@ -504,6 +518,249 @@ maybe('persistent tool invocation identity and local results', () => {
     };
   }
 
+  it('refuses a stale research reservation after a private observation, before any charge or IO', async () => {
+    const owners: RunOwnership[] = [];
+    const ownerId = await searchActor();
+    try {
+      await withDeepSeekSearchFixture(
+        undefined,
+        () => Response.json({ results: [candidate(1)] }),
+        async (calls) => {
+          const { ctx, input } = await openSearch(ownerId, '公开信息', owners, researchTool);
+          // A narrower catalog must not hide the private observation from a previous proposal.
+          const local = { ...ctx, allowlist: ['get_user_prefs'] };
+          const prefs = await reserve(local, 'prefs', 'get_user_prefs', {});
+          expect(await invokeTool(pool, local, prefs)).toMatchObject({ status: 'ok' });
+          await expect(reserve(ctx, 'again', researchTool, input.args)).rejects.toMatchObject({
+            errorCode: 'FORBIDDEN',
+          });
+          const stale = await invokeTool(pool, ctx, input);
+          expect(calls).toEqual([]);
+          expect(stale.status).toBe('denied');
+          expect(
+            (await pool.query('SELECT 1 FROM web_research_dispatches WHERE run_id=$1', [ctx.runId]))
+              .rowCount,
+          ).toBe(0);
+        },
+      );
+    } finally {
+      await Promise.all(owners.map((owner) => owner.close()));
+    }
+  });
+
+  it('retains public data restrictions across attempts while permitting local reads and exact replay', async () => {
+    const owners: RunOwnership[] = [];
+    const ownerId = await searchActor();
+    try {
+      await withDeepSeekSearchFixture(
+        undefined,
+        () => Response.json({ results: [] }),
+        async (calls) => {
+          const { ctx, input } = await openSearch(ownerId, '公开信息', owners, researchTool);
+          const first = await invokeTool(pool, ctx, input);
+          expect(first.status).toBe('ok');
+          const attemptId = randomUUID();
+          await withTransaction(pool, async (client) => {
+            await client.query("UPDATE run_attempts SET status='fenced_out' WHERE id=$1", [
+              ctx.attemptId,
+            ]);
+            await client.query(
+              `INSERT INTO run_attempts(id,owner_id,run_id,attempt_no,status,lease_token)
+               VALUES($1,$2,$3,2,'running',$4)`,
+              [attemptId, ctx.ownerId, ctx.runId, ctx.ownership!.token],
+            );
+          });
+          const current = { ...ctx, attemptId };
+          const local = {
+            ...current,
+            allowlist: ['set_user_timezone', 'cancel_reminder', 'remember_memory'],
+          };
+          expect(ctx.allowlist).toEqual(expect.arrayContaining(local.allowlist));
+          for (const tool of local.allowlist) {
+            await expect(reserve(local, tool, tool, {})).rejects.toMatchObject({
+              errorCode: 'FORBIDDEN',
+            });
+          }
+          const prefs = await reserve(current, 'prefs', 'get_user_prefs', {});
+          expect(await invokeTool(pool, current, prefs)).toMatchObject({ status: 'ok' });
+          expect(await invokeTool(pool, current, input)).toEqual({ ...first, replayed: true });
+          expect(calls).toHaveLength(1);
+        },
+      );
+    } finally {
+      await Promise.all(owners.map((owner) => owner.close()));
+    }
+  });
+
+  it('blocks a pre-reserved encoder query after private settings enter the Run', async () => {
+    const ctx = await fresh();
+    const local = { ...ctx, allowlist: ['get_user_prefs', 'recall_memories'] };
+    const requests: string[] = [];
+    const encoder = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(request) {
+        requests.push(await request.text());
+        return new Response(null, { status: 503 });
+      },
+    });
+    const config = {
+      MEMORY_ENCODER_URL: encoder.url.origin,
+      MEMORY_ENCODER_BINDING_SHA256: 'a'.repeat(64),
+      MEMORY_ENCODER_DEADLINE_MS: '1000',
+    };
+    const old = Object.keys(config).map((key) => [key, process.env[key]] as const);
+    try {
+      Object.assign(process.env, config);
+      const recall = await reserve(local, 'encoder', 'recall_memories', {
+        query: 'private user settings',
+      });
+      const prefs = await reserve(local, 'prefs', 'get_user_prefs', {});
+      expect(await invokeTool(pool, local, prefs)).toMatchObject({ status: 'ok' });
+      const result = await invokeTool(pool, local, recall);
+      expect(requests).toEqual([]);
+      expect(result.status).toBe('denied');
+    } finally {
+      for (const [key, value] of old) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      await encoder.stop(true);
+    }
+  });
+
+  // The production exclusive writer requires Linux directory and file handles.
+  it.skipIf(process.platform !== 'linux')(
+    'verifies public evidence, exclusive creation, fresh read and scheduled reminder independently',
+    async () => {
+      const owners: RunOwnership[] = [];
+      const ownerId = await searchActor();
+      const root = await mkdtemp(join(tmpdir(), 'along-research-output-'));
+      const fact = 'Official release: November 18.';
+      try {
+        await mkdir(join(root, 'out'));
+        await writeFile(join(root, 'memo.txt'), 'draft');
+        await configureWorkspaceRegistry([
+          {
+            owner_id: ownerId,
+            workspace_id: 'docs',
+            label: 'Docs',
+            root,
+            readable_paths: ['memo.txt'],
+            writable_paths: ['memo.txt'],
+            output_directories: ['out'],
+          },
+        ]);
+        await withDeepSeekSearchFixture(
+          undefined,
+          ({ url }) =>
+            url.endsWith('/fetch')
+              ? Response.json({ title: 'Release', content: fact })
+              : Response.json({ results: [candidate(1)] }),
+          async (calls) => {
+            const { ctx, input } = await openSearch(
+              ownerId,
+              '公开模型 发布记录',
+              owners,
+              researchTool,
+              'find_sources',
+              `查证公开模型发布日期，保存摘要到 out/report.txt，${args.raw_time_text} 提醒我核对报告`,
+            );
+            const search = researchResults(await invokeTool(pool, ctx, input));
+            const call = async (slot: string, tool: string, data: object) =>
+              invokeTool(pool, ctx, await reserve(ctx, slot, tool, data));
+            const page = await call('page', researchTool, {
+              sources: [search.items[0]!.source_id],
+            });
+            expect(researchResults(page).items[0]?.page?.text).toBe(fact);
+            const create = await call('create', 'workspace_create', {
+              workspace_id: 'docs',
+              output_directory: 'out',
+              filename: 'report.txt',
+              content: fact,
+            });
+            expect(create).toMatchObject({ status: 'ok', result: { kind: 'create_applied' } });
+            const read = await call('verify', 'workspace_read', {
+              workspace_id: 'docs',
+              path: 'out/report.txt',
+            });
+            expect(read).toMatchObject({ status: 'ok', result: { kind: 'read', content: fact } });
+            expect(await readFile(join(root, 'out/report.txt'), 'utf8')).toBe(fact);
+            const task = await call('reminder', 'create_reminder', { ...args, note: '核对报告' });
+            const taskId = taskOf(task).task_id;
+            expect(
+              (
+                await pool.query(
+                  `SELECT e.type,o.command->>'kind' AS command FROM tasks t
+           JOIN task_events e ON e.task_id=t.id JOIN outbox o ON o.task_id=t.id
+           WHERE t.owner_id=$1 AND t.id=$2`,
+                  [ownerId, taskId],
+                )
+              ).rows,
+            ).toEqual([{ type: 'created', command: 'schedule' }]);
+            expect(await effects(ownerId)).toMatchObject({
+              tasks: 1,
+              task_events: 1,
+              outbox: 1,
+              approvals: 0,
+            });
+            // Dispatch and acceptance are separate audit facts. Count actual
+            // acceptances by identity, not incidental coordinator transitions.
+            const accepted = await pool.query(
+              `SELECT c.invocation_id FROM tool_calls c JOIN tool_invocations i USING(invocation_id)
+               WHERE c.run_id=$1 AND c.record_kind='accepted' AND i.state='completed' AND i.outcome_kind='success'`,
+              [ctx.runId],
+            );
+            const refs = [page, create, read, task].map((receipt) => receipt.invocationId);
+            expect(accepted.rows.map((row) => row.invocation_id).sort()).toEqual(
+              [input.invocationId, ...refs].sort(),
+            );
+            const validate = (omit?: string) =>
+              withTransaction(pool, (client) =>
+                validateGoalResult(client, ctx, {
+                  status: 'completed',
+                  answer: fact,
+                  clarification: null,
+                  outcomes: [
+                    {
+                      description: '查证、保存、核对和提醒',
+                      status: 'achieved',
+                      receipt_refs: refs.filter((id) => id !== omit),
+                    },
+                  ],
+                }),
+              );
+            await expect(validate(page.invocationId)).rejects.toBeInstanceOf(
+              MissingResearchEvidence,
+            );
+            await expect(validate(read.invocationId)).rejects.toMatchObject({
+              errorCode: 'STATE_CONFLICT',
+            });
+            await expect(validate(task.invocationId)).rejects.toMatchObject({
+              errorCode: 'STATE_CONFLICT',
+            });
+            await expect(validate()).resolves.toMatchObject({ status: 'completed' });
+            const baseline = await call('memo', 'workspace_read', {
+              workspace_id: 'docs',
+              path: 'memo.txt',
+            });
+            await expect(
+              reserve(ctx, 'overwrite', 'workspace_replace', {
+                read_invocation_id: baseline.invocationId,
+                change: { kind: 'literal', old_text: 'draft', new_text: 'untrusted' },
+              }),
+            ).rejects.toMatchObject({ errorCode: 'FORBIDDEN' });
+            expect(await readFile(join(root, 'memo.txt'), 'utf8')).toBe('draft');
+            expect(calls).toHaveLength(2);
+          },
+        );
+      } finally {
+        await Promise.all(owners.map((owner) => owner.close()));
+        await configureWorkspaceRegistry([]);
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
   it('replays an accepted DeepSeek failure without retrying or charging Baidu', async () => {
     const ownerId = await searchActor();
     const query = '公开模型 服务状态';
@@ -779,9 +1036,8 @@ maybe('persistent tool invocation identity and local results', () => {
             researchTool,
             'find_sources',
           );
-          await expect(reserve(ctx, 'business', 'get_user_prefs', {})).rejects.toMatchObject({
-            errorCode: 'FORBIDDEN',
-          });
+          // A pending slot is not an observation. Actual private reads are covered by
+          // the stale-reservation test above; a different backend remains forbidden.
           await expect(
             reserve(ctx, 'legacy', searchTool, { query: initialQuery }),
           ).rejects.toMatchObject({

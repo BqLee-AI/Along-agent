@@ -159,17 +159,19 @@ async function assertCurrentCatalogRows(
   catalogRefs: readonly AccountMemoryRef[],
   office: LocalOffice,
 ) {
-  if (!catalogRefs.length) return [];
+  if (!catalogRefs.length) return { rows: [], hasOfficeEvidence: false };
   const { settings, bindingEpoch, allowed } = await resolveBotMemoryScope(client, scope);
   if (!allowed || (scope.bindingEpoch && scope.bindingEpoch !== bindingEpoch)) {
     throw stateConflict('shared memory destination changed');
   }
   const fetched = await currentRows(client, ownerId, catalogRefs);
+  let hasOfficeEvidence = false;
   const localPrepared = fetched.map((row) => {
     if (!row) throw stateConflict('shared memory catalog revision unavailable');
     if (scope.requiredDisclosureScope && row.disclosure_scope !== scope.requiredDisclosureScope) {
       throw stateConflict('shared memory catalog disclosure scope changed');
     }
+    hasOfficeEvidence ||= row.evidence.some((source) => source.kind === 'office');
     const localEvidence = row.evidence.filter(
       (source) => source.kind === 'chat' || source.kind === 'webpage',
     );
@@ -190,14 +192,15 @@ async function assertCurrentCatalogRows(
       throw stateConflict('shared memory catalog local source unavailable');
     }
   }
-  return localPrepared;
+  return { rows: localPrepared, hasOfficeEvidence };
 }
 
+/** Minimal source projection after locked revalidation of every frozen reference. */
 export async function assertAccountMemoryScopeForRun(
   client: PoolClient,
   address: RunAddress,
   office: LocalOffice = localOffice,
-): Promise<AccountMemoryDisclosureScope | null> {
+): Promise<{ disclosureScope: AccountMemoryDisclosureScope; hasOfficeEvidence: boolean } | null> {
   const frozen = await readFrozen(client, address);
   if (!frozen) return null;
   const disclosureScope: AccountMemoryDisclosureScope =
@@ -209,11 +212,18 @@ export async function assertAccountMemoryScopeForRun(
       ? { requiredDisclosureScope: 'work_preference' as const }
       : {}),
   };
-  await assertCurrentMemoryRows(client, scope, office);
-  if (frozen.catalogRefs?.length) {
-    await assertCurrentCatalogRows(client, address.ownerId, scope, frozen.catalogRefs, office);
-  }
-  return disclosureScope;
+  const primary = await assertCurrentMemoryRows(client, scope, office);
+  const catalog = await assertCurrentCatalogRows(
+    client,
+    address.ownerId,
+    scope,
+    frozen.catalogRefs ?? [],
+    office,
+  );
+  return {
+    disclosureScope,
+    hasOfficeEvidence: primary.hasOfficeEvidence || catalog.hasOfficeEvidence,
+  };
 }
 
 export async function assertAccountMemoryForRun(
@@ -241,7 +251,7 @@ async function verifiedRunRows(
         ? { requiredDisclosureScope: 'work_preference' as const }
         : {}),
     };
-    const primaryRows = await assertCurrentMemoryRows(client, scope, office);
+    const { rows: primaryRows } = await assertCurrentMemoryRows(client, scope, office);
     const needsRemoteOffice = primaryRows.some(
       (row) =>
         row.evidence.length > 0 &&
@@ -250,7 +260,7 @@ async function verifiedRunRows(
     const catalogRefs = frozen.catalogRefs ?? [];
     const catalogRows =
       !needsRemoteOffice && catalogRefs.length
-        ? await assertCurrentCatalogRows(client, address.ownerId, scope, catalogRefs, office)
+        ? (await assertCurrentCatalogRows(client, address.ownerId, scope, catalogRefs, office)).rows
         : [];
     return {
       scope,
@@ -271,13 +281,15 @@ async function verifiedRunRows(
     snapshot.needsRemoteOffice && snapshot.catalogRefs.length > 0
       ? await withOwnerTransaction(pool, address.ownerId, async (client) => {
           await assertCurrentMemoryRows(client, snapshot.scope, office);
-          return assertCurrentCatalogRows(
-            client,
-            address.ownerId,
-            snapshot.scope,
-            snapshot.catalogRefs,
-            office,
-          );
+          return (
+            await assertCurrentCatalogRows(
+              client,
+              address.ownerId,
+              snapshot.scope,
+              snapshot.catalogRefs,
+              office,
+            )
+          ).rows;
         })
       : snapshot.catalogRows;
   return {

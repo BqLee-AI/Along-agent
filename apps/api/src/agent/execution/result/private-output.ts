@@ -30,15 +30,13 @@ export async function authorizePrivateOutput(client: PoolClient, context: RunCon
   return !!context.authorizationRevision && (await assertAccountMemoryForRun(client, context));
 }
 
-/** Persist under the caller's attempt fence; delivery rechecks authority separately. */
-export async function persistAttemptOutput(
+/** Stage the event under the same attempt fence as authorization; delivery rechecks separately. */
+export async function stageAttemptOutput(
   client: PoolClient,
   context: RunContext,
-  writeEvent: () => Promise<ThreadEvent>,
-  mayDisclosePrivateOutput = true,
+  privateOutput: boolean,
+  event: ThreadEvent,
 ) {
-  const privateOutput = mayDisclosePrivateOutput && (await authorizePrivateOutput(client, context));
-  const event = await writeEvent();
   if (privateOutput)
     await stagePrivateDisclosure(
       client,
