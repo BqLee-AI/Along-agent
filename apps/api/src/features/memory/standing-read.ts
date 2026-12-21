@@ -2,11 +2,7 @@ import type { PoolClient } from 'pg';
 import { forbidden, notReady } from '../../platform/errors.js';
 import type { OfficeLearning } from '../office-connectors/public.js';
 import { eligibleLocalEvidence, type LocalOffice } from './account-evidence.js';
-import {
-  currentRows,
-  memoryCandidates,
-  type SharedMemoryScope,
-} from './account-recall.js';
+import { currentRows, memoryCandidates, type SharedMemoryScope } from './account-recall.js';
 import { STANDING_MEMORY_FREEZE_LIMIT } from './budget.js';
 import {
   currentRevision,

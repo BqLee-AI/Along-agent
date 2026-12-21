@@ -37,12 +37,12 @@ Phase 2 的核心判断有四条：
 
 ### 已证实的四大结构性问题
 
-| 问题 | 实测现象（Observed） | 根因 |
-| --- | --- | --- |
-| **双库双向不可见** | 关闭自动学习时，仅写入显式库的事实在账号注入 0 命中；仅写入账号库的唯一编号在 `recall_memories` 工具 0 命中 | 两条读写路径各自查询独立表，没有统一的受控只读编排层 |
-| **工具型任务个性化缺失** | 带业务工具的请求（如「按我平时习惯查竞品」「把演示要点写到工作区」）在 `full_tools` 下账号记忆注入率为 0% | 现有隔离是二元开关：要么注入并剥离全部外部/写入工具，要么整条记忆不注入 |
-| **命名与预算口径割裂** | `r3_` 阶段代号同时覆盖压缩上下文和显式记忆；显式记忆占 `/api/v1/memories` 根路由，账号记忆在子路径；冻结上限在代码与文档中混用 4 / 5 / 8 | 历史阶段演进叠加，缺少统一的领域口径与披露预算合同 |
-| **纯语义零重叠缺口** | P0/P1 修复词法后，R1/R2/R3/R5 显著提升，但真正零词面重叠的语义改写（如「高铁二等座 → 去上海买什么票」「两只布偶猫 → 宠物寄养」）与跨语言概念查询仍为 0 命中 | 词法与 2-gram 无法跨越无共同字面的语义鸿沟 |
+| 问题                     | 实测现象（Observed）                                                                                                                                        | 根因                                                                    |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| **双库双向不可见**       | 关闭自动学习时，仅写入显式库的事实在账号注入 0 命中；仅写入账号库的唯一编号在 `recall_memories` 工具 0 命中                                                 | 两条读写路径各自查询独立表，没有统一的受控只读编排层                    |
+| **工具型任务个性化缺失** | 带业务工具的请求（如「按我平时习惯查竞品」「把演示要点写到工作区」）在 `full_tools` 下账号记忆注入率为 0%                                                   | 现有隔离是二元开关：要么注入并剥离全部外部/写入工具，要么整条记忆不注入 |
+| **命名与预算口径割裂**   | `r3_` 阶段代号同时覆盖压缩上下文和显式记忆；显式记忆占 `/api/v1/memories` 根路由，账号记忆在子路径；冻结上限在代码与文档中混用 4 / 5 / 8                    | 历史阶段演进叠加，缺少统一的领域口径与披露预算合同                      |
+| **纯语义零重叠缺口**     | P0/P1 修复词法后，R1/R2/R3/R5 显著提升，但真正零词面重叠的语义改写（如「高铁二等座 → 去上海买什么票」「两只布偶猫 → 宠物寄养」）与跨语言概念查询仍为 0 命中 | 词法与 2-gram 无法跨越无共同字面的语义鸿沟                              |
 
 ---
 
@@ -93,7 +93,10 @@ export interface UnifiedMemoryRecallResult {
   /** 区分相关命中与近期兜底背景，调用方不得把 recentBackground 伪装成相关事实。 */
   recentBackground: UnifiedMemoryCandidate[];
   completeness: 'complete' | 'degraded' | 'incomplete';
-  omittedStores: Array<{ store: MemoryStoreKind; reason: 'policy_blocked' | 'binding_mismatch' | 'unavailable' }>;
+  omittedStores: Array<{
+    store: MemoryStoreKind;
+    reason: 'policy_blocked' | 'binding_mismatch' | 'unavailable';
+  }>;
 }
 ```
 
@@ -131,13 +134,13 @@ export interface UnifiedMemoryRecallResult {
 
 ### 4.3 命名、路由与物理表收敛
 
-| 层次 | 现状命名 | 统一目标命名 | 迁移策略 |
-| --- | --- | --- | --- |
-| **文档与领域术语** | R3 上下文 / R3 短期记忆 / 账号共享认识 | **会话压缩上下文** / **显式记忆** / **账号共享记忆** | 已在 Phase 1 启动，Phase 2 同步全部设计与 OpenSpec 说明 |
-| **代码内部符号** | `R3_MEMORY_TOOL_IDS`、`r3-context.ts` | `MEMORY_TOOL_IDS`、`compact-context.ts` | 内部逐步替换，保留 wire tool ID（`remember_memory` / `recall_memories` / `read_memory_source`）不变 |
-| **持久化快照字段** | `frozen_context.r3_context` | 兼容读取 `r3_context`，协议升级时再切 `compact_context` | 禁止破坏已落盘历史 Run 读取 |
-| **HTTP 路由** | `/api/v1/memories`（显式）与 `/api/v1/memories/account`（账号） | 新增统一只读查询端点 `/api/v1/memories/search`（走 `readUnifiedMemoryCandidates`）；管理写路由保持职责清晰（显式便签与账号记忆分开管理或按 `scope` 明确区分），变更同步 OpenSpec 与前端 | 避免无收益的破坏性改路径 |
-| **物理数据库表** | `r3_memories*`、`account_memory_*` | **本阶段保持分表** | 物理合表前置门槛见下方 |
+| 层次               | 现状命名                                                        | 统一目标命名                                                                                                                                                                            | 迁移策略                                                                                            |
+| ------------------ | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| **文档与领域术语** | R3 上下文 / R3 短期记忆 / 账号共享认识                          | **会话压缩上下文** / **显式记忆** / **账号共享记忆**                                                                                                                                    | 已在 Phase 1 启动，Phase 2 同步全部设计与 OpenSpec 说明                                             |
+| **代码内部符号**   | `R3_MEMORY_TOOL_IDS`、`r3-context.ts`                           | `MEMORY_TOOL_IDS`、`compact-context.ts`                                                                                                                                                 | 内部逐步替换，保留 wire tool ID（`remember_memory` / `recall_memories` / `read_memory_source`）不变 |
+| **持久化快照字段** | `frozen_context.r3_context`                                     | 兼容读取 `r3_context`，协议升级时再切 `compact_context`                                                                                                                                 | 禁止破坏已落盘历史 Run 读取                                                                         |
+| **HTTP 路由**      | `/api/v1/memories`（显式）与 `/api/v1/memories/account`（账号） | 新增统一只读查询端点 `/api/v1/memories/search`（走 `readUnifiedMemoryCandidates`）；管理写路由保持职责清晰（显式便签与账号记忆分开管理或按 `scope` 明确区分），变更同步 OpenSpec 与前端 | 避免无收益的破坏性改路径                                                                            |
+| **物理数据库表**   | `r3_memories*`、`account_memory_*`                              | **本阶段保持分表**                                                                                                                                                                      | 物理合表前置门槛见下方                                                                              |
 
 **物理合表前置证明门槛（满足全部条件前不合表）**：必须书面证明单表模型能无损表达并迁移：① 显式来源（conversation/message/summary）与办公学习证据（version/permissionVersion/epoch）；② 停止召回（保留正文可审计）与彻底遗忘（擦除正文但保留 `suppressed_sources` 指纹）；③ `r3_memory_revisions` 不可变触发器与 `account_memory_items` 主题归并键；④ `0074` RLS 策略、升级基线与停机回滚演练。
 
@@ -167,8 +170,8 @@ export interface UnifiedMemoryRecallResult {
 
 ## 6. 分阶段实施与验证
 
-| 阶段 | 交付内容 | 独立验证标准 |
-| --- | --- | --- |
-| **Phase 1（已完成）** | 意图路由冲突修复、共享 `lexical.ts`（编号边界/短词/多词/人设降权）、批量锁序修复、内部常量去 `R3`、离线 Benchmark | 37 项记忆单测+集成测试全绿；`oxlint`、`build:api`、`depcruise` 0 违规；Benchmark A1 6/6 全通、R2 显式记忆 0%→100%、强人设 MRR 0.156→1.0、S1 0 泄漏 |
-| **Phase 2A** | `readUnifiedMemoryCandidates` 与 `GET /api/v1/memories/search` 统一只读编排、`items`/`recentBackground` 在搜索与 Run 投影中显式分离、统一预算常量、显式 `disclosure_scope`（`private_readonly` vs `work_preference`）及默认授权 `binding_epoch` 对齐 | 统一搜索跨库命中且 `limit=1` 去重保留全部权威引用；`private_readonly` 在全工具 Run 中 0 外泄；`work_preference` 在工具型 Run 生效且不剥离合法工具；持锁等待跨有效期、运行中降级撤权、旧快照 fail-closed 与默认授权复验全部通过 |
-| **Phase 2B（按需）** | 只读 Run 跨库自动注入显式便签、外部检索与私人记忆两步隔离执行、对应 OpenSpec 变更；独立留出集评测 + 异步 `pgvector` 混合检索实验（满足 §5.2 全部 7 条门槛后开启） | 独立留出集 A/B 报告证明混合检索净增益、误报受控、P95 延迟满足预算且降级状态如实上报 |
+| 阶段                  | 交付内容                                                                                                                                                                                                                                             | 独立验证标准                                                                                                                                                                                                                   |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Phase 1（已完成）** | 意图路由冲突修复、共享 `lexical.ts`（编号边界/短词/多词/人设降权）、批量锁序修复、内部常量去 `R3`、离线 Benchmark                                                                                                                                    | 37 项记忆单测+集成测试全绿；`oxlint`、`build:api`、`depcruise` 0 违规；Benchmark A1 6/6 全通、R2 显式记忆 0%→100%、强人设 MRR 0.156→1.0、S1 0 泄漏                                                                             |
+| **Phase 2A**          | `readUnifiedMemoryCandidates` 与 `GET /api/v1/memories/search` 统一只读编排、`items`/`recentBackground` 在搜索与 Run 投影中显式分离、统一预算常量、显式 `disclosure_scope`（`private_readonly` vs `work_preference`）及默认授权 `binding_epoch` 对齐 | 统一搜索跨库命中且 `limit=1` 去重保留全部权威引用；`private_readonly` 在全工具 Run 中 0 外泄；`work_preference` 在工具型 Run 生效且不剥离合法工具；持锁等待跨有效期、运行中降级撤权、旧快照 fail-closed 与默认授权复验全部通过 |
+| **Phase 2B（按需）**  | 只读 Run 跨库自动注入显式便签、外部检索与私人记忆两步隔离执行、对应 OpenSpec 变更；独立留出集评测 + 异步 `pgvector` 混合检索实验（满足 §5.2 全部 7 条门槛后开启）                                                                                    | 独立留出集 A/B 报告证明混合检索净增益、误报受控、P95 延迟满足预算且降级状态如实上报                                                                                                                                            |

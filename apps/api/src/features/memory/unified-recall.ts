@@ -5,11 +5,7 @@ import { ApplicationError, forbidden, isUuid, validationError } from '../../plat
 import { isActiveOwner } from '../identity/public.js';
 import { lockOwner, type AccountInferenceBinding } from '../model-providers/public.js';
 import { createOfficeLearning } from '../office-connectors/public.js';
-import {
-  eligibleLocalEvidence,
-  evidenceVerifier,
-  type RecallOffice,
-} from './account-evidence.js';
+import { eligibleLocalEvidence, evidenceVerifier, type RecallOffice } from './account-evidence.js';
 import {
   compareCreatedAtDesc,
   currentRows,
@@ -127,9 +123,7 @@ async function normalizeTextsInPg(
   return new Map(rows.map((r) => [r.raw, r.norm]));
 }
 
-function accountSourceKind(
-  row: MemoryRow,
-): UnifiedMemoryCandidate['sourceSummary']['kind'] {
+function accountSourceKind(row: MemoryRow): UnifiedMemoryCandidate['sourceSummary']['kind'] {
   if (!row.evidence.length) return 'manual';
   if (row.evidence.some((e) => e.kind === 'chat' && e.epoch === 'manual')) return 'explicit_chat';
   if (row.evidence.some((e) => e.kind === 'webpage')) return 'webpage';
@@ -239,9 +233,7 @@ function projectAccountCandidate(
     matchKind: effectiveIdHits > 0 ? 'exact_id' : 'literal',
     rankTier: effectiveIdHits > 0 ? 0 : 1,
     score:
-      effectiveIdHits > 0
-        ? 1000 * effectiveIdHits + effectiveScore
-        : Math.max(effectiveScore, 1),
+      effectiveIdHits > 0 ? 1000 * effectiveIdHits + effectiveScore : Math.max(effectiveScore, 1),
     title: row.title,
     scope: row.scope || null,
     content: row.summary,
@@ -373,11 +365,7 @@ export async function readUnifiedMemoryCandidates(
   const accountDirectCoreScores = new Map<string, { coreIdHits: number; coreUserScore: number }>();
 
   const candidatePoolMap = new Map<string, PooledCandidate>();
-  const addToPool = (
-    candidate: UnifiedMemoryCandidate,
-    directHit: boolean,
-    dedupKey: string,
-  ) => {
+  const addToPool = (candidate: UnifiedMemoryCandidate, directHit: boolean, dedupKey: string) => {
     const key = refKey(candidate.ref);
     const existing = candidatePoolMap.get(key);
     if (existing) {
@@ -459,7 +447,11 @@ export async function readUnifiedMemoryCandidates(
           input.disclosureScope ? { disclosureScope: input.disclosureScope } : undefined,
         );
         if (!res.bindingEpoch) {
-          return { blocked: 'binding_mismatch' as const, epoch: null, rows: [] as ScoredAccountRow[] };
+          return {
+            blocked: 'binding_mismatch' as const,
+            epoch: null,
+            rows: [] as ScoredAccountRow[],
+          };
         }
         return { blocked: null, epoch: res.bindingEpoch, rows: res.rows as ScoredAccountRow[] };
       }

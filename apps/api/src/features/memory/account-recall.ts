@@ -631,10 +631,7 @@ export async function assertCurrentMemoryRows(
   );
   return rows.map((row, index) => {
     if (!row) throw stateConflict('shared memory revision unavailable');
-    if (
-      input.requiredDisclosureScope &&
-      row.disclosure_scope !== input.requiredDisclosureScope
-    )
+    if (input.requiredDisclosureScope && row.disclosure_scope !== input.requiredDisclosureScope)
       throw stateConflict('shared memory disclosure scope changed');
     if (!row.evidence.length) return row;
     const sources = evidence[index]!.filter((source) => eligible.has(source));

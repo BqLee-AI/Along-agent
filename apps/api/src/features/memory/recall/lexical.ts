@@ -154,7 +154,12 @@ export function normalizeTriggerHints(raw?: readonly string[] | null): string[] 
   const result: string[] = [];
   for (const item of raw) {
     if (typeof item !== 'string') continue;
-    const cleaned = item.normalize('NFKC').replace(/\s+/g, ' ').trim().slice(0, MAX_TRIGGER_HINT_LENGTH).trim();
+    const cleaned = item
+      .normalize('NFKC')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, MAX_TRIGGER_HINT_LENGTH)
+      .trim();
     if (cleaned.length < 2) continue;
     const key = cleaned.toLowerCase();
     if (seen.has(key)) continue;
@@ -312,9 +317,7 @@ export function extractLexicalQuery(raw: string, options?: { maxTerms?: number }
     lowered.length > 0 &&
     (boundedTerms.length > 0 ||
       (boundedShortTokens.length === 0 && !hadRawTokens && lowered.length <= 24) ||
-      (boundedShortTokens.length === 0 &&
-        lowered.length === 1 &&
-        CJK_RUN_PATTERN.test(lowered)))
+      (boundedShortTokens.length === 0 && lowered.length === 1 && CJK_RUN_PATTERN.test(lowered)))
       ? lowered
       : null;
 

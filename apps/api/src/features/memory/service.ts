@@ -35,12 +35,7 @@ import {
   sqlSmoothIdfCtes,
   sqlTriggerHintScore,
 } from './recall/scoring.js';
-import type {
-  MemoryCategory,
-  MemoryRecallResult,
-  MemoryRecord,
-  MemorySources,
-} from './types.js';
+import type { MemoryCategory, MemoryRecallResult, MemoryRecord, MemorySources } from './types.js';
 export type { MemoryRecallResult } from './types.js';
 import {
   changeSharedMemory,
