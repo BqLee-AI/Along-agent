@@ -551,10 +551,16 @@ export async function readUnifiedMemoryCandidates(
     maxSelect: number,
     options?: { enforceCoreOnPartialRevocation?: boolean },
   ): Promise<T[]> {
+    // Ensure direct-hit input order strictly matches `compareAccountRows` (without
+    // Bot-scope `bot_tiebreak` skew from `memoryCandidates`) so every subsequent row
+    // is a true upper bound under Unified ranking for branch-and-bound early stopping.
+    const ordered = options?.enforceCoreOnPartialRevocation
+      ? [...rows].sort(compareAccountRows)
+      : rows;
     const passed: T[] = [];
     let anyDowngraded = false;
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i]!;
+    for (let i = 0; i < ordered.length; i++) {
+      const row = ordered[i]!;
       const key = refKey({ store: 'account', id: row.id, revision: row.revision });
       const totalCount = row.totalEvidenceCount ?? row.evidence.length;
       const cached = verifiedAccountEvidence.get(key);
@@ -611,7 +617,7 @@ export async function readUnifiedMemoryCandidates(
       }
       if (passed.length >= maxSelect) {
         if (!options?.enforceCoreOnPartialRevocation || !anyDowngraded) break;
-        const nextRow = rows[i + 1];
+        const nextRow = ordered[i + 1];
         if (!nextRow) break;
         const topSoFar = [...passed].sort(compareAccountRows);
         if (compareAccountRows(topSoFar[maxSelect - 1]!, nextRow) <= 0) break;

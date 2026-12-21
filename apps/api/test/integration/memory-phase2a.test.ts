@@ -2094,6 +2094,106 @@ import {
       );
       expect(afterPartialUnified.items[4]?.title).toBe('备忘条目');
       expect(afterPartialUnified.items[4]?.matchKind).toBe('literal');
+
+      // Unified Bot-scope branch-and-bound regression (> fetchLimit candidates with Bot
+      // tiebreak skew): limit=1 -> fetchLimit=5; M1 has revoked ID hint, M2..M6 carry a
+      // Bot role keyword (bot_tiebreak=1) with older timestamps, and M7 is the newest row
+      // without the Bot keyword (bot_tiebreak=0). Unified must still return M7 as #1!
+      const bbOwner = await seedAdmittedSession(db.pool);
+      const bbProvider = await createProvider(db.pool, bbOwner.userId, 'BB Provider');
+      await updateProvider(db.pool, bbOwner.userId, bbProvider.id, {
+        base_url: 'https://bb.example.test/v1',
+      });
+      const bbModel = { provider_id: bbProvider.id, model_id: 'bb-model' };
+      await addModel(db.pool, bbOwner.userId, bbProvider.id, bbModel.model_id);
+      await memory.account.saveSettings(bbOwner.userId, {
+        expectedRevision: 0,
+        chat: false,
+        office: true,
+        model: bbModel,
+      });
+      const bbBotId = await seedPersonalBot(db.pool, bbOwner.userId, {
+        modelSelection: bbModel,
+        config: { role: '财务审计专家' },
+      });
+      const bbBinding = await withOwnerTransaction(db.pool, bbOwner.userId, (client) =>
+        resolveSelection(client, bbOwner.userId, bbModel),
+      );
+      const {
+        rows: [bbEpochs],
+      } = await db.pool.query<{ office_epoch: string }>(
+        'SELECT office_epoch FROM account_memory_settings WHERE owner_id=$1',
+        [bbOwner.userId],
+      );
+      const bbM1Id = randomUUID();
+      await db.pool.query(
+        `INSERT INTO account_memory_items(id, owner_id, topic_key, current_revision, forgotten)
+         VALUES ($1, $2, 'bb:m1', 1, false)`,
+        [bbM1Id, bbOwner.userId],
+      );
+      await db.pool.query(
+        `INSERT INTO account_memory_revisions(owner_id, item_id, revision, category, title, summary, scope, disclosure_scope, trigger_hints, evidence, created_at)
+         VALUES ($1, $2, 1, 'project', '记录一', '普通同步事项', '常规', 'private_readonly', $3, $4, '2026-05-05T00:00:00Z')`,
+        [
+          bbOwner.userId,
+          bbM1Id,
+          ['XQ-4792'],
+          JSON.stringify([
+            {
+              kind: 'office',
+              sourceId: 'doc-rank-a',
+              version: 'v1',
+              permissionVersion: 'p1',
+              epoch: bbEpochs!.office_epoch,
+              sourceKey: 'office:doc-rank-a:v1:p1',
+              observedAt: new Date().toISOString(),
+            },
+            {
+              kind: 'office',
+              sourceId: 'doc-rank-b',
+              version: 'v1',
+              permissionVersion: 'p1',
+              epoch: bbEpochs!.office_epoch,
+              sourceKey: 'office:doc-rank-b:v1:p1',
+              observedAt: new Date().toISOString(),
+            },
+          ]),
+        ],
+      );
+      // M2..M6 carry Bot role word '审计' (bot_tiebreak > 0) and older timestamps than M7
+      for (let i = 2; i <= 6; i++) {
+        const created = await memory.account.create(bbOwner.userId, randomUUID(), {
+          category: 'project',
+          title: `记录${i}`,
+          scope: '常规',
+          summary: `审计同步事项 #${i}`,
+        });
+        await db.pool.query(
+          `UPDATE account_memory_revisions SET created_at=$1 WHERE owner_id=$2 AND item_id=$3`,
+          [`2026-05-0${7 - i}T00:00:00Z`, bbOwner.userId, created.id],
+        );
+      }
+      // M7 has NO Bot role word (bot_tiebreak = 0) but the NEWEST timestamp -> must win #1 in Unified
+      const bbM7 = await memory.account.create(bbOwner.userId, randomUUID(), {
+        category: 'project',
+        title: '最新目标M7',
+        scope: '常规',
+        summary: '普通同步事项最新',
+      });
+      await db.pool.query(
+        `UPDATE account_memory_revisions SET created_at='2026-06-01T00:00:00Z' WHERE owner_id=$1 AND item_id=$2`,
+        [bbOwner.userId, bbM7.id],
+      );
+      const bbUnified = await memory.searchUnified(bbOwner.userId, {
+        query: 'XQ-4792 同步',
+        allowedStores: ['account'],
+        botScope: { botId: bbBotId, binding: bbBinding },
+        office: partialRevokedOffice,
+        limit: 1,
+      });
+      expect(bbUnified.items).toHaveLength(1);
+      expect(bbUnified.items[0]?.ref.id).toBe(bbM7.id);
+      expect(bbUnified.items[0]?.title).toBe('最新目标M7');
     } finally {
       await driver.shutdown();
     }
