@@ -88,16 +88,19 @@
 
 ### 4.2 平台级环境变量配置合同
 
-新增 6 个可选环境变量（全部缺省时语义检索关闭，纯词法运行，保持 100% 向后兼容）：
+默认推荐接入国内零成本的 **硅基流动（SiliconFlow）`BAAI/bge-m3`**（原生 1024 维、支持中英跨语言与 8,192 上下文），协议保持标准 OpenAI-compatible `/v1/embeddings`，可随时无改代码切换 OpenAI / 通义 / 豆包 / 私有 TEI 或 Ollama。
+
+新增 7 个可选环境变量（全部缺省时语义检索关闭，纯词法运行，保持 100% 向后兼容）：
 
 | 环境变量 | 必填（开启时） | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `MEMORY_EMBEDDING_BASE_URL` | 是 | — | OpenAI-compatible 基地址（如 `https://api.openai.com/v1` 或内网 TEI/vLLM 网关），校验合法 `http/https` 且拒绝凭证嵌入 URL |
-| `MEMORY_EMBEDDING_API_KEY` | 否 | `""` | Bearer 鉴权密钥（自托管内网端点允许为空）；严禁打日志或入库 |
-| `MEMORY_EMBEDDING_MODEL` | 是 | — | 模型标识（如 `text-embedding-3-small`、`BAAI/bge-m3`、`text-embedding-v3`） |
-| `MEMORY_EMBEDDING_DIMENSIONS` | 否 | `1024` | 固定匹配表定义 `1024`；若配置非 `1024` 启动阶段即 fail-fast 报错，防止维度错位写入 |
+| `MEMORY_EMBEDDING_BASE_URL` | 是 | — | OpenAI-compatible 基地址（硅基流动为 `https://api.siliconflow.cn/v1`），校验合法 `http/https` 且拒绝凭证嵌入 URL |
+| `MEMORY_EMBEDDING_API_KEY` | 否 | `""` | Bearer 鉴权密钥（硅基流动需填写 API Key；自托管内网端点允许为空）；严禁打日志或入库 |
+| `MEMORY_EMBEDDING_MODEL` | 是 | — | 模型标识（默认推荐 `BAAI/bge-m3`，高并发可切 `Pro/BAAI/bge-m3`） |
+| `MEMORY_EMBEDDING_DIMENSIONS` | 否 | `1024` | 固定匹配表定义 `1024`；若配置非 `1024` 启动阶段即 fail-fast 报错，并在响应侧强制校验返回向量长度精确为 `1024` |
+| `MEMORY_EMBEDDING_SEND_DIMENSIONS` | 否 | `false` | 是否在请求体中附带 `dimensions` 字段：原生 1024 维模型（如 `BAAI/bge-m3`）默认不传，避免非 Matryoshka 端点报 400；使用需裁剪维度的模型（如 `text-embedding-3-small` 裁到 1024）时设为 `true` |
 | `MEMORY_EMBEDDING_QUERY_TIMEOUT_MS` | 否 | `800` | 在线查询单次编码超时（ms），超时立即降级纯词法 |
-| `MEMORY_EMBEDDING_MIN_SIMILARITY` | 否 | `0.42` | 实验起步值（见 §4.5 校准方式），低于该余弦相似度的向量候选直接丢弃 |
+| `MEMORY_EMBEDDING_MIN_SIMILARITY` | 否 | `0.42` | 实验起步值（见 §4.6 校准方式），低于该余弦相似度的向量候选直接丢弃 |
 
 **Profile 标识计算**：`embedding_profile = sha256(JSON.stringify([baseUrlOrigin, model, dimensions])).slice(0, 32)`。切换模型或端点时 `embedding_profile` 自动变化，新旧向量自然隔离，不会把不同向量空间的余弦距离混在一起比较。
 
@@ -109,6 +112,7 @@ export interface MemoryEmbeddingConfig {
   apiKey: string | null;
   model: string;
   dimensions: 1024;
+  sendDimensions: boolean;
   profile: string;
   queryTimeoutMs: number;
   indexTimeoutMs: number; // 默认 8000ms，供后台批量索引
@@ -118,7 +122,7 @@ export interface MemoryEmbeddingConfig {
 export interface MemoryEmbeddingClient {
   readonly profile: string;
   readonly dimensions: 1024;
-  /** 批量编码（后台索引单批最多 16 条，单条截断至 1500 chars），返回 L2 归一化 Float32Array。 */
+  /** 批量编码（后台索引单批最多 16 条，按 CJK≈1 / Latin≈0.25 估算截断至 1024 tokens），返回 L2 归一化 Float32Array。 */
   embedBatch(
     texts: readonly string[],
     options: { purpose: 'query' | 'document'; signal?: AbortSignal },
@@ -126,8 +130,8 @@ export interface MemoryEmbeddingClient {
 }
 ```
 
-- **标准请求体**：`POST ${baseUrl}/embeddings`，JSON `{ model, input, dimensions: 1024, encoding_format: 'float' }`；响应按 `data[i].index` 排序校验长度精确等于 `1024`、全部有限浮点数，并在客户端做一次 L2 归一化（`||v||₂ = 1`），保证不同供应商是否预归一化都不影响 `<=>` 余弦距离。
-- **熔断与退避**：在线 `purpose: 'query'` 路径**零重试**（超时 800ms 直接降级词法），连续失败达到阈值（例如 5 次 / 30 秒内）触发短时半开熔断（30 秒内跳过远端调用直接降级，避免把每个查询都卡 800ms）；后台 `purpose: 'document'` 索引复用现有 `platform/scheduling/fairness.ts` 退避机制。
+- **标准请求体**：`POST ${baseUrl}/embeddings`，JSON `{ model, input, encoding_format: 'float', ...(sendDimensions ? { dimensions: 1024 } : {}) }`；响应按 `data[i].index` 排序校验长度精确等于 `1024`、全部有限浮点数，并在客户端做一次 L2 归一化（`||v||₂ = 1`），保证不同供应商是否预归一化都不影响 `<=>` 余弦距离。
+- **免费档限流适配、熔断与退避**：针对硅基流动免费档可能触发的 RPM/TPM 限流（HTTP 429），在线 `purpose: 'query'` 路径**零重试**（超时 800ms 或遇 429 立即降级词法），连续失败 5 次 / 30 秒内触发 30 秒半开熔断；后台 `purpose: 'document'` 索引采用每批最多 16 条合并请求以节省 RPM，并复用现有 `platform/scheduling/fairness.ts` 指数退避，同时尊重响应头 `Retry-After`。
 
 ### 4.4 数据库 Schema、索引与 RLS（拟议迁移 `0083_memory_hybrid_embeddings.sql`）
 
