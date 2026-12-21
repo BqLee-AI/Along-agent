@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { normalizeTriggerHints } from '../recall/lexical.js';
 import type { MemoryRecord } from '../types.js';
 
 export type MemoryRevisionRow = {
@@ -9,6 +10,7 @@ export type MemoryRevisionRow = {
   content: string;
   source_kind: MemoryRecord['sourceKind'];
   category: MemoryRecord['category'];
+  trigger_hints: string[];
   summary_id: string | null;
   revision: number;
   status: MemoryRecord['status'];
@@ -24,11 +26,12 @@ export type MemoryRevisionInput = Pick<
   sourceKind: MemoryRecord['sourceKind'];
   summaryId: string | null;
   category: MemoryRecord['category'];
+  triggerHints?: readonly string[];
   expiresAt: string | Date | null;
 };
 
 export const memoryRevisionProjection = `m.id, m.owner_id, r.conversation_id, r.message_ids, r.content,
-  r.source_kind, r.category, r.summary_id, r.revision, m.status, r.expires_at, m.created_at, m.updated_at`;
+  r.source_kind, r.category, r.trigger_hints, r.summary_id, r.revision, m.status, r.expires_at, m.created_at, m.updated_at`;
 export const currentRevisionJoin = `FROM r3_memories m JOIN r3_memory_revisions r
   ON r.owner_id=m.owner_id AND r.memory_id=m.id AND r.revision=m.current_revision`;
 
@@ -41,6 +44,7 @@ export function memoryRecord(row: MemoryRevisionRow): MemoryRecord {
     content: row.content,
     sourceKind: row.source_kind,
     category: row.category,
+    ...(row.trigger_hints?.length ? { triggerHints: row.trigger_hints } : {}),
     summaryId: row.summary_id,
     revision: row.revision,
     status: row.status,
@@ -86,8 +90,8 @@ export async function insertMemoryRevision(
   input: MemoryRevisionInput,
 ): Promise<void> {
   await client.query(
-    `INSERT INTO r3_memory_revisions(owner_id,memory_id,revision,conversation_id,message_ids,content,source_kind,summary_id,expires_at,category)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    `INSERT INTO r3_memory_revisions(owner_id,memory_id,revision,conversation_id,message_ids,content,source_kind,summary_id,expires_at,category,trigger_hints)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
     [
       ownerId,
       memoryId,
@@ -99,6 +103,7 @@ export async function insertMemoryRevision(
       input.summaryId,
       input.expiresAt,
       input.category,
+      normalizeTriggerHints(input.triggerHints),
     ],
   );
 }

@@ -20,7 +20,12 @@ describe('isAccountMemoryAdvice', () => {
   test('routes personal profile and daily priority questions to account memory advice', () => {
     expect(isAccountMemoryAdvice('你对我有哪些认识')).toBe(true);
     expect(isAccountMemoryAdvice('你记住我什么？')).toBe(true);
+    expect(isAccountMemoryAdvice('你记得我吗？')).toBe(true);
     expect(isAccountMemoryAdvice('根据共享记忆，你对我有哪些认识？')).toBe(true);
+    expect(isAccountMemoryAdvice('客户演示怎么开头？')).toBe(true);
+    expect(isAccountMemoryAdvice('客户演示，怎么开头？')).toBe(true);
+    expect(isAccountMemoryAdvice('我的客户演示应该怎么开场？')).toBe(true);
+    expect(isAccountMemoryAdvice('根据我的记忆，客户演示怎么开头？')).toBe(true);
     expect(isAccountMemoryAdvice('帮我梳理今天最重要的三件事')).toBe(true);
     expect(isAccountMemoryAdvice('结合我的共享记忆，帮我梳理一下今天最重要的三件事')).toBe(true);
     expect(isAccountMemoryAdvice('What do you remember about me?')).toBe(true);
@@ -47,6 +52,12 @@ describe('isAccountMemoryAdvice', () => {
     expect(isAccountMemoryAdvice('帮我记住我的时区偏好')).toBe(false);
     expect(isAccountMemoryAdvice('Remember I prefer concise answers')).toBe(false);
     expect(isAccountMemoryAdvice('请忘掉我之前的项目安排')).toBe(false);
+    expect(isAccountMemoryAdvice('客户演示怎么开头？顺便搜索竞品资料')).toBe(false);
+    expect(isAccountMemoryAdvice('按我平时的客户演示习惯，帮我查找一下最新行业数据')).toBe(false);
+    expect(isAccountMemoryAdvice('三分钟后提醒我准备客户演示')).toBe(false);
+    expect(isAccountMemoryAdvice('把客户演示要点存入记忆，怎么开场？')).toBe(false);
+    expect(isAccountMemoryAdvice('帮我查天气，怎么准备？')).toBe(false);
+    expect(isAccountMemoryAdvice('帮我记着客户演示，怎么开场？')).toBe(false);
   });
 });
 
@@ -54,6 +65,7 @@ describe('isDirectAnswerEligible', () => {
   test('requires both a positively vetted read-only advice prompt and a read-only tool surface', () => {
     const withWriteTools = [{ name: 'finish_goal' }, { name: 'write_workspace_file' }];
     expect(isDirectAnswerEligible(fakeStart('你对我有哪些认识'))).toBe(true);
+    expect(isDirectAnswerEligible(fakeStart('你记得我吗？'))).toBe(true);
     expect(
       isDirectAnswerEligible(fakeStart('结合我的共享记忆，帮我梳理一下今天最重要的三件事')),
     ).toBe(true);

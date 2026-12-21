@@ -52,10 +52,16 @@ export function createMemoryController(service: MemoryService | undefined, acces
     )
     .post(
       '/api/v1/memories/account',
-      async ({ actor, service, body: { requestId: key, source, ...fields }, requestId }) =>
+      async ({
+        actor,
+        service,
+        body: { requestId: key, source, disclosureScope, ...fields },
+        requestId,
+      }) =>
         okEnvelope(
           await service.account.create(actor.ownerId, key, fields, {
             ...(source ? { source } : {}),
+            ...(disclosureScope ? { disclosureScope } : {}),
             viewer: {
               sessionId: actor.sessionId,
               extensionTokenId: actor.extensionTokenId ?? null,
@@ -85,7 +91,7 @@ export function createMemoryController(service: MemoryService | undefined, acces
         actor,
         service,
         path,
-        body: { expectedRevision: revision, ...fields },
+        body: { expectedRevision: revision, disclosureScope, ...fields },
         requestId,
       }) =>
         okEnvelope(
@@ -93,6 +99,7 @@ export function createMemoryController(service: MemoryService | undefined, acces
             actor.ownerId,
             { id: literalUuidAt(path, 5, 'memory not found'), revision },
             fields,
+            disclosureScope ? { disclosureScope } : undefined,
           ),
           requestId,
         ),
@@ -118,6 +125,52 @@ export function createMemoryController(service: MemoryService | undefined, acces
         body: account.AccountMemoryForgetSchema,
         response: responses(account.AccountMemoryRefSchema),
       },
+    )
+    .get(
+      '/api/v1/memories/search',
+      async ({ service, actor, request, requestId }) => {
+        const params = new URL(request.url).searchParams;
+        const allowedKeys = new Set(['q', 'limit', 'stores', 'disclosureScope']);
+        if (
+          [...params.keys()].some((key) => !allowedKeys.has(key)) ||
+          [...allowedKeys].some((key) => params.getAll(key).length > 1)
+        )
+          throw validationError('invalid memory search query');
+        const q = params.get('q')?.trim() ?? '';
+        if (!q || q.length > 500) throw validationError('invalid memory search query');
+        const limitRaw = params.get('limit');
+        if (limitRaw !== null && !/^[1-9][0-9]*$/.test(limitRaw))
+          throw validationError('invalid memory search limit');
+        const storesRaw = params.get('stores');
+        let allowedStores: ('note' | 'account')[] | undefined;
+        if (storesRaw !== null) {
+          const parsed = storesRaw
+            .split(',')
+            .map((part) => part.trim())
+            .filter(Boolean);
+          if (!parsed.length || parsed.some((s) => s !== 'note' && s !== 'account'))
+            throw validationError('invalid memory stores filter');
+          allowedStores = [...new Set(parsed)] as ('note' | 'account')[];
+        }
+        const scopeRaw = params.get('disclosureScope');
+        if (
+          scopeRaw !== null &&
+          scopeRaw !== 'private_readonly' &&
+          scopeRaw !== 'work_preference'
+        ) {
+          throw validationError('invalid disclosure scope filter');
+        }
+        return okEnvelope(
+          await service.searchUnified(actor.ownerId, {
+            query: q,
+            ...(limitRaw !== null ? { limit: Number(limitRaw) } : {}),
+            ...(allowedStores ? { allowedStores } : {}),
+            ...(scopeRaw ? { disclosureScope: scopeRaw } : {}),
+          }),
+          requestId,
+        );
+      },
+      { response: responses(account.UnifiedMemorySearchResponseSchema) },
     )
     .get(
       '/api/v1/memories',

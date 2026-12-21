@@ -33,19 +33,42 @@ export async function validateMemoryRevisions(
   items: { id: string; revision: number }[],
 ): Promise<void> {
   if (!isUuid(ownerId)) throw validationError('invalid owner');
-  const ordered = [...items].sort((a, b) => a.id.localeCompare(b.id));
-  for (const item of ordered) {
+  if (items.length === 0) return;
+  const normalized = items.map((item) => {
     if (!isUuid(item.id) || !Number.isSafeInteger(item.revision) || item.revision < 1)
       throw validationError('invalid memory revision');
-    const { rows } = await client.query<ReadSource & { revision: number }>(
-      `SELECT r.revision,r.source_kind,r.conversation_id,r.message_ids,r.summary_id FROM r3_memories m
-       JOIN r3_memory_revisions r ON r.owner_id=m.owner_id AND r.memory_id=m.id AND r.revision=m.current_revision
-       WHERE m.owner_id=$1 AND m.id=$2 AND m.status='active' AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
-       FOR UPDATE OF m`,
-      [ownerId, item.id],
-    );
-    const row = rows[0];
-    if (!row || row.revision !== item.revision) throw stateConflict('memory candidate changed');
-    await validateReadSource(client, sources, ownerId, row);
+    return { id: item.id.toLowerCase(), revision: item.revision };
+  });
+  const ordered = [...normalized].sort((a, b) => a.id.localeCompare(b.id));
+  const uniqueIds = [...new Set(ordered.map((item) => item.id))];
+  // Acquire identity row locks in deterministic ID order BEFORE reading current revision
+  // or evaluating `expires_at > clock_timestamp()`, so waiting on a lock across an expiry
+  // boundary cannot observe a stale pre-wait expiry predicate.
+  const locked = await client.query<{ id: string }>(
+    `SELECT id FROM r3_memories WHERE owner_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE`,
+    [ownerId, uniqueIds],
+  );
+  if (locked.rows.length !== uniqueIds.length) throw stateConflict('memory candidate changed');
+  const { rows } = await client.query<
+    ReadSource & { id: string; status: string; revision: number; unexpired: boolean }
+  >(
+    `SELECT m.id,m.status,r.revision,r.source_kind,r.conversation_id,r.message_ids,r.summary_id,
+            (r.expires_at IS NULL OR r.expires_at > clock_timestamp()) AS unexpired
+     FROM r3_memories m
+     JOIN r3_memory_revisions r ON r.owner_id=m.owner_id AND r.memory_id=m.id AND r.revision=m.current_revision
+     WHERE m.owner_id=$1 AND m.id=ANY($2::uuid[])
+     ORDER BY m.id`,
+    [ownerId, uniqueIds],
+  );
+  const byId = new Map(rows.map((row) => [row.id.toLowerCase(), row]));
+  const validatedSources = new Set<string>();
+  for (const item of ordered) {
+    const row = byId.get(item.id);
+    if (!row || row.status !== 'active' || !row.unexpired || row.revision !== item.revision)
+      throw stateConflict('memory candidate changed');
+    if (!validatedSources.has(item.id)) {
+      await validateReadSource(client, sources, ownerId, row);
+      validatedSources.add(item.id);
+    }
   }
 }

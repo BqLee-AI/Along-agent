@@ -17,15 +17,31 @@ import {
 } from './account-evidence.js';
 import {
   currentRevision,
+  effectiveBindingEpoch,
   qualifiedBot,
   readSettings,
   resolveDefaultBinding,
   revisionProjection,
   sameBinding,
+  type AccountMemoryDisclosureScope,
   type AccountMemoryRef,
   type MemoryEvidence,
   type MemoryRow,
 } from './account-store.js';
+import {
+  ACCOUNT_CANDIDATE_WINDOW,
+  ACCOUNT_OVERVIEW_LIMIT,
+  PUBLIC_MEMORY_RECALL_LIMIT,
+} from './budget.js';
+import { extractLexicalQuery } from './recall/lexical.js';
+import {
+  LEXICAL_SCORING,
+  sqlExactPhraseBonus,
+  sqlIdfTermScore,
+  sqlShortTokenScore,
+  sqlSmoothIdfCtes,
+  sqlTriggerHintScore,
+} from './recall/scoring.js';
 
 export type SharedMemoryScope = {
   ownerId: string;
@@ -36,12 +52,13 @@ export type SharedMemoryStatus = 'available' | 'partial';
 export type ExactMemoryScope = SharedMemoryScope & {
   refs: readonly AccountMemoryRef[];
   bindingEpoch?: string;
+  requiredDisclosureScope?: AccountMemoryDisclosureScope;
 };
-export const selectionLimit = 4;
-const candidateLimit = 24;
-const overviewLimit = 20;
+export const selectionLimit = PUBLIC_MEMORY_RECALL_LIMIT;
+const candidateLimit = ACCOUNT_CANDIDATE_WINDOW;
+const overviewLimit = ACCOUNT_OVERVIEW_LIMIT;
 
-async function botScope(client: PoolClient, input: SharedMemoryScope) {
+export async function resolveBotMemoryScope(client: PoolClient, input: SharedMemoryScope) {
   if (!(await isActiveOwner(client, input.ownerId, { lock: 'share' }))) throw forbidden();
   await lockOwner(client, input.ownerId);
   let destinationAllowed = true;
@@ -66,79 +83,408 @@ async function botScope(client: PoolClient, input: SharedMemoryScope) {
   return {
     bot,
     settings,
+    effectiveBinding,
+    bindingEpoch: effectiveBindingEpoch(input.ownerId, settings, effectiveBinding),
     allowed: destinationAllowed && (!input.binding || sameBinding(input.binding, effectiveBinding)),
   };
-}
-
-function terms(value: string) {
-  const result = new Set<string>();
-  for (const term of value
-    .slice(0, 1200)
-    .normalize('NFKC')
-    .toLowerCase()
-    .match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+|[\p{L}\p{N}_-]+/gu) ?? []) {
-    if (/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+$/u.test(term)) {
-      const characters = Array.from(term);
-      for (let i = 1; i < characters.length; i++) result.add(characters[i - 1]! + characters[i]!);
-    } else if (term.length > 2) result.add(term);
-  }
-  return [...result].slice(0, 40);
 }
 
 // Ignore obsolete consent epochs before ranking or limiting. Reserve independent candidate
 // capacity for local facts (including explicit manual chat/webpage memories) so unreadable
 // office evidence cannot consume that entire window.
-const candidatesSql = `WITH ranked AS (
-  SELECT ${revisionProjection}, rank.score,
-    row_number() OVER (PARTITION BY scope.kind ORDER BY rank.score DESC,r.created_at DESC,m.id) AS n
+// Candidate eligibility is determined strictly by the user's query (`id_hits > 0 OR user_score > 0`).
+// Exact identifier matches (`id_hits`) form a strict primary ranking tier above ordinary terms.
+// Gen-3 pure-PG scoring computes per-owner smooth IDF over active rows, splits task-card
+// (`title + scope + trigger_hints`, 1.8x) from body (`summary`, 1.0x), rewards exact trigger-hint
+// matches (+120), and enforces an IDF coverage floor on long queries (>=4 terms) to reject
+// single stray background words. Bot role/introduction terms act only as a bounded tie-breaker
+// (`<= 5` points) computed AFTER user-query filtering.
+// We also compute hint-free `core_id_hits` / `core_user_score` (`title + scope + summary` only)
+// in the same query so that whenever ANY source on a mixed-source revision has been revoked,
+// reads immediately stop trusting `trigger_hints` while still allowing valid core facts to recall.
+const candidatesSql = `WITH active_rows AS (
+  SELECT ${revisionProjection}, scope.kind,
+    to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_us,
+    lower(r.title || ' ' || r.scope || ' ' || array_to_string(r.trigger_hints, ' ')) AS card_text,
+    lower(r.title || ' ' || r.scope) AS core_card_text,
+    lower(r.summary) AS body_text
   ${currentRevision}
   CROSS JOIN LATERAL (
     SELECT CASE WHEN jsonb_array_length(r.evidence)=0 THEN 0
                 WHEN bool_or(e->>'kind' IN ('chat','webpage') AND e->>'epoch'='manual') THEN 0
-                WHEN bool_or(e->>'kind'='chat' AND e->>'epoch'=$3) THEN 1
-                WHEN bool_or(e->>'kind'='office' AND e->>'epoch'=$4) THEN 2 END AS kind
+                WHEN bool_or(e->>'kind'='chat' AND e->>'epoch'=$8) THEN 1
+                WHEN bool_or(e->>'kind'='office' AND e->>'epoch'=$9) THEN 2 END AS kind
     FROM jsonb_array_elements(r.evidence) e
   ) scope
-  CROSS JOIN LATERAL (
-    SELECT coalesce(sum(CASE WHEN strpos(lower(r.title || ' ' || r.scope),term)>0 THEN 3
-                        WHEN strpos(lower(r.summary),term)>0 THEN 1 ELSE 0 END),0)::integer AS score
-    FROM unnest($2::text[]) term
-  ) rank
-  WHERE m.owner_id=$1 AND NOT m.forgotten AND scope.kind IS NOT NULL AND ($2 IS NULL OR rank.score>0)
-) SELECT id,revision,category,title,summary,scope,evidence,created_at FROM ranked
-  WHERE n <= ${candidateLimit} ORDER BY score DESC,created_at DESC,id`;
+  WHERE m.owner_id=$1 AND NOT m.forgotten AND scope.kind IS NOT NULL
+    AND ($12::text IS NULL OR r.disclosure_scope=$12)
+),
+${sqlSmoothIdfCtes('$5')},
+matched AS (
+  SELECT a.*,
+    CASE WHEN cardinality($3::text[]) > 0
+      THEN coalesce((
+        SELECT count(*)::integer FROM unnest($3::text[]) p
+        WHERE (a.title || ' ' || a.scope || ' ' || array_to_string(a.trigger_hints, ' ') || ' ' || a.summary) ~* p
+      ), 0)
+      ELSE 0 END AS id_hits,
+    CASE WHEN cardinality($3::text[]) > 0
+      THEN coalesce((
+        SELECT count(*)::integer FROM unnest($3::text[]) p
+        WHERE (a.title || ' ' || a.scope || ' ' || a.summary) ~* p
+      ), 0)
+      ELSE 0 END AS core_id_hits,
+    (
+      ${sqlShortTokenScore({ shortParam: '$4', cardExpr: 'a.card_text', bodyExpr: 'a.summary' })} +
+      ${sqlTriggerHintScore({ queryParam: '$13', hintsExpr: 'a.trigger_hints' })} +
+      ${sqlIdfTermScore({ termsParam: '$5', minMatchesParam: '$10', cardExpr: 'a.card_text', bodyExpr: 'a.body_text', disableCoverageGateParam: '$14' })}
+    )::integer AS base_score,
+    (
+      ${sqlShortTokenScore({ shortParam: '$4', cardExpr: 'a.core_card_text', bodyExpr: 'a.summary' })} +
+      ${sqlIdfTermScore({ termsParam: '$5', minMatchesParam: '$10', cardExpr: 'a.core_card_text', bodyExpr: 'a.body_text', disableCoverageGateParam: '$14' })}
+    )::integer AS core_base_score
+  FROM active_rows a
+),
+scored AS (
+  SELECT *,
+    (
+      base_score +
+      ${sqlExactPhraseBonus({
+        phraseParam: '$6',
+        hasStructuredParam: '$11',
+        idHitsExpr: 'id_hits',
+        baseScoreExpr: 'base_score',
+        cardExpr: 'card_text',
+        bodyExpr: 'body_text',
+      })}
+    )::integer AS user_score,
+    (
+      core_base_score +
+      ${sqlExactPhraseBonus({
+        phraseParam: '$6',
+        hasStructuredParam: '$11',
+        idHitsExpr: 'core_id_hits',
+        baseScoreExpr: 'core_base_score',
+        cardExpr: 'core_card_text',
+        bodyExpr: 'body_text',
+      })}
+    )::integer AS core_user_score
+  FROM matched
+),
+ranked AS (
+  SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,created_at_us,
+    id_hits,user_score,core_id_hits,core_user_score,
+    CASE WHEN $2::boolean IS TRUE AND cardinality($7::text[]) > 0
+      THEN least(${LEXICAL_SCORING.botTiebreakCap}, coalesce((SELECT count(*) FROM unnest($7::text[]) b
+                              WHERE strpos(card_text || ' ' || body_text, b) > 0), 0))::integer
+      ELSE 0 END AS bot_tiebreak,
+    CASE WHEN $2::boolean IS TRUE AND cardinality($7::text[]) > 0
+      THEN least(${LEXICAL_SCORING.botTiebreakCap}, coalesce((SELECT count(*) FROM unnest($7::text[]) b
+                              WHERE strpos(core_card_text || ' ' || body_text, b) > 0), 0))::integer
+      ELSE 0 END AS core_bot_tiebreak,
+    (user_score +
+      CASE WHEN $2::boolean IS TRUE AND cardinality($7::text[]) > 0
+        THEN least(${LEXICAL_SCORING.botTiebreakCap}, coalesce((SELECT count(*) FROM unnest($7::text[]) b
+                                WHERE strpos(card_text || ' ' || body_text, b) > 0), 0))::integer
+        ELSE 0 END
+    )::integer AS score,
+    row_number() OVER (
+      PARTITION BY kind
+      ORDER BY id_hits DESC,
+        (user_score +
+          CASE WHEN $2::boolean IS TRUE AND cardinality($7::text[]) > 0
+            THEN least(${LEXICAL_SCORING.botTiebreakCap}, coalesce((SELECT count(*) FROM unnest($7::text[]) b
+                                    WHERE strpos(card_text || ' ' || body_text, b) > 0), 0))::integer
+            ELSE 0 END
+        ) DESC, created_at DESC, id
+    ) AS n
+  FROM scored
+  WHERE ($2::boolean IS FALSE OR id_hits > 0 OR user_score > 0)
+) SELECT id,revision,category,title,summary,scope,disclosure_scope,trigger_hints,evidence,created_at,created_at_us,
+         id_hits,user_score,core_id_hits,core_user_score,bot_tiebreak,core_bot_tiebreak FROM ranked
+  WHERE n <= ${candidateLimit} ORDER BY id_hits DESC, score DESC, created_at DESC, id`;
+
+export type ScoredAccountCandidateRow = MemoryRow & {
+  /** Microsecond-precision UTC timestamp string preserving PostgreSQL `timestamptz` order. */
+  created_at_us: string;
+  id_hits: number;
+  user_score: number;
+  core_id_hits: number;
+  core_user_score: number;
+  bot_tiebreak: number;
+  core_bot_tiebreak: number;
+  /** Total evidence count persisted on this revision before local/remote revocation filtering. */
+  totalEvidenceCount: number;
+};
+
+export type PartialScoredAccountRow = MemoryRow & {
+  created_at_us?: string;
+  id_hits?: number;
+  user_score?: number;
+  core_id_hits?: number;
+  core_user_score?: number;
+  bot_tiebreak?: number;
+  core_bot_tiebreak?: number;
+  totalEvidenceCount?: number;
+};
+
+export function compareCreatedAtDesc(
+  a: { created_at: Date; created_at_us?: string },
+  b: { created_at: Date; created_at_us?: string },
+): number {
+  if (a.created_at_us && b.created_at_us) {
+    if (b.created_at_us !== a.created_at_us) return b.created_at_us > a.created_at_us ? 1 : -1;
+    return 0;
+  }
+  return b.created_at.getTime() - a.created_at.getTime();
+}
+
+function compareScoredAccountCandidates(
+  a: Pick<
+    ScoredAccountCandidateRow,
+    'id_hits' | 'user_score' | 'bot_tiebreak' | 'created_at' | 'created_at_us' | 'id'
+  >,
+  b: Pick<
+    ScoredAccountCandidateRow,
+    'id_hits' | 'user_score' | 'bot_tiebreak' | 'created_at' | 'created_at_us' | 'id'
+  >,
+): number {
+  return (
+    b.id_hits - a.id_hits ||
+    b.user_score + b.bot_tiebreak - (a.user_score + a.bot_tiebreak) ||
+    compareCreatedAtDesc(a, b) ||
+    a.id.localeCompare(b.id)
+  );
+}
+
+/**
+ * Shared Account Store SQL retrieval + local evidence filtering + immediate partial-revocation
+ * hint downgrade used by both Bot-scope (`memoryCandidates`) and Owner-scope (`ownerAccountCandidates`).
+ */
+async function queryAccountMemoryCandidates(
+  client: PoolClient,
+  params: {
+    ownerId: string;
+    settings: Awaited<ReturnType<typeof readSettings>>;
+    query: string | undefined;
+    botLexTerms?: readonly string[];
+    disclosureScope?: AccountMemoryDisclosureScope;
+    /**
+     * `'question'` (default) enforces Gen-3 multi-term / IDF coverage floors for natural-language
+     * user queries. `'topic_bag'` is used by `readSharedMemory()` callers (`bots/opening.ts` and
+     * `proactive-service/tick.ts`) that pass concatenated multi-topic keyword bags where any
+     * single matching topic term is relevant while still ranking by dynamic IDF and card weights.
+     */
+    matchMode?: 'question' | 'topic_bag';
+    office: LocalOffice;
+  },
+): Promise<ScoredAccountCandidateRow[]> {
+  const hasQuery = params.query !== undefined;
+  const isTopicBag = params.matchMode === 'topic_bag';
+  const userLex = hasQuery ? extractLexicalQuery(params.query!) : null;
+  const hasStructuredTerms =
+    (userLex?.identifierPatterns.length ?? 0) > 0 ||
+    (userLex?.shortTokenPatterns.length ?? 0) > 0 ||
+    (userLex?.terms.length ?? 0) > 0;
+  const { rows } = await client.query<Omit<ScoredAccountCandidateRow, 'totalEvidenceCount'>>(
+    candidatesSql,
+    [
+      params.ownerId,
+      hasQuery,
+      userLex?.identifierPatterns ?? [],
+      userLex?.shortTokenPatterns ?? [],
+      userLex?.terms ?? [],
+      userLex?.exactPhrase ?? null,
+      params.botLexTerms ?? [],
+      params.settings?.chat_epoch ?? null,
+      params.settings?.office_epoch ?? null,
+      isTopicBag ? 1 : (userLex?.minTermMatches ?? 1),
+      hasStructuredTerms,
+      params.disclosureScope ?? null,
+      userLex?.normalizedQuery ?? '',
+      isTopicBag,
+    ],
+  );
+  const eligible = await eligibleLocalEvidence(
+    client,
+    params.ownerId,
+    rows.flatMap((row) => row.evidence),
+    params.settings,
+    params.office,
+  );
+  let downgraded = false;
+  const filtered: ScoredAccountCandidateRow[] = [];
+  for (const row of rows) {
+    const totalEvidenceCount = row.evidence.length;
+    if (!totalEvidenceCount) {
+      filtered.push({ ...row, totalEvidenceCount: 0 });
+      continue;
+    }
+    const evidence = row.evidence.filter((source) => eligible.has(source));
+    if (!evidence.length) continue;
+    if (evidence.length < totalEvidenceCount) {
+      // At least one supporting source on this revision was revoked locally; stop trusting
+      // `trigger_hints` immediately while keeping valid facts that still match core fields.
+      downgraded = true;
+      if (hasQuery && row.core_id_hits <= 0 && row.core_user_score <= 0) continue;
+      filtered.push({
+        ...row,
+        evidence,
+        trigger_hints: [],
+        id_hits: row.core_id_hits,
+        user_score: row.core_user_score,
+        bot_tiebreak: row.core_bot_tiebreak,
+        totalEvidenceCount,
+      });
+      continue;
+    }
+    filtered.push({ ...row, evidence, totalEvidenceCount });
+  }
+  if (downgraded && hasQuery) {
+    filtered.sort(compareScoredAccountCandidates);
+  }
+  return filtered;
+}
 
 export async function memoryCandidates(
   client: PoolClient,
   input: SharedMemoryScope,
   query: string | undefined,
   office: LocalOffice,
-) {
-  const { bot, settings, allowed } = await botScope(client, input);
+  options?: {
+    disclosureScope?: AccountMemoryDisclosureScope;
+    matchMode?: 'question' | 'topic_bag';
+  },
+): Promise<{ rows: ScoredAccountCandidateRow[]; bindingEpoch: string | null }> {
+  const { bot, settings, bindingEpoch, allowed } = await resolveBotMemoryScope(client, input);
   if (!allowed) return { rows: [], bindingEpoch: null };
-  const { rows } = await client.query<MemoryRow>(candidatesSql, [
-    input.ownerId,
-    query === undefined
-      ? null
-      : terms(`${query} ${bot.config.role} ${bot.config.introduction} ${bot.config.name}`),
-    settings?.chat_epoch ?? null,
-    settings?.office_epoch ?? null,
-  ]);
-  const eligible = await eligibleLocalEvidence(
-    client,
-    input.ownerId,
-    rows.flatMap((row) => row.evidence),
+  const botLexTerms =
+    query !== undefined
+      ? extractLexicalQuery(`${bot.config.role} ${bot.config.introduction} ${bot.config.name}`, {
+          maxTerms: 20,
+        }).terms
+      : [];
+  const rows = await queryAccountMemoryCandidates(client, {
+    ownerId: input.ownerId,
     settings,
+    query,
+    botLexTerms,
+    disclosureScope: options?.disclosureScope,
+    matchMode: options?.matchMode,
     office,
-  );
-  return {
-    rows: rows.flatMap((row) => {
-      if (!row.evidence.length) return [row];
-      const evidence = row.evidence.filter((source) => eligible.has(source));
-      return evidence.length ? [{ ...row, evidence }] : [];
-    }),
-    bindingEpoch: settings?.binding_epoch ?? (allowed && input.binding ? 'default' : null),
-  };
+  });
+  return { rows, bindingEpoch };
+}
+
+export async function ownerAccountCandidates(
+  client: PoolClient,
+  input: {
+    ownerId: string;
+    query: string;
+    disclosureScope?: AccountMemoryDisclosureScope;
+  },
+  office: LocalOffice,
+): Promise<ScoredAccountCandidateRow[]> {
+  const settings = await readSettings(client, input.ownerId);
+  return queryAccountMemoryCandidates(client, {
+    ownerId: input.ownerId,
+    settings,
+    query: input.query,
+    disclosureScope: input.disclosureScope,
+    office,
+  });
+}
+
+/**
+ * Shared remote office evidence verification with exact branch-and-bound early stopping and
+ * partial-revocation core-score downgrading. Used by both `readShared()` and `unified-recall.ts`
+ * so both paths enforce identical revocation and ranking guarantees.
+ */
+export async function verifyAccountCandidates<T extends PartialScoredAccountRow>(opts: {
+  rows: readonly T[];
+  maxSelect: number;
+  enforceCoreOnPartialRevocation: boolean;
+  /** Sort input by `compare` before scanning when upstream ordering differs (e.g., Unified Bot-scope). */
+  presortInput?: boolean;
+  /** Slice returned array to `maxSelect` when downgraded; keep false when caller performs final tx revalidation before slicing. */
+  truncateToMaxSelect?: boolean;
+  verifyOffice: ReturnType<typeof evidenceVerifier>;
+  compare: (a: T, b: T) => number;
+  cacheKey: (row: T) => string;
+  verifiedCache: Map<string, MemoryEvidence[]>;
+}): Promise<{ passed: T[]; hadUnavailable: boolean; anyDowngraded: boolean }> {
+  const ordered =
+    opts.enforceCoreOnPartialRevocation && opts.presortInput
+      ? [...opts.rows].sort(opts.compare)
+      : opts.rows;
+  const passed: T[] = [];
+  let hadUnavailable = false;
+  let anyDowngraded = false;
+
+  const downgradeRow = (row: T): T => ({
+    ...row,
+    trigger_hints: [],
+    id_hits: row.core_id_hits,
+    user_score: row.core_user_score,
+    ...(row.core_bot_tiebreak !== undefined ? { bot_tiebreak: row.core_bot_tiebreak } : {}),
+  });
+
+  for (let i = 0; i < ordered.length; i++) {
+    const row = ordered[i]!;
+    const key = opts.cacheKey(row);
+    const totalCount = row.totalEvidenceCount ?? row.evidence.length;
+    const cached = opts.verifiedCache.get(key);
+    let survivingSources: MemoryEvidence[] | null = null;
+    if (cached !== undefined) {
+      survivingSources = cached;
+    } else {
+      const local = row.evidence.filter((e) => e.kind === 'chat' || e.kind === 'webpage');
+      const check =
+        local.length || !row.evidence.length
+          ? { sources: local, unavailable: [] }
+          : await opts.verifyOffice(row.evidence);
+      if (check.unavailable.length) hadUnavailable = true;
+      if (!row.evidence.length || check.sources.length) {
+        survivingSources = check.sources;
+      }
+    }
+
+    if (survivingSources !== null) {
+      if (
+        opts.enforceCoreOnPartialRevocation &&
+        totalCount > 0 &&
+        survivingSources.length < totalCount
+      ) {
+        if ((row.core_id_hits ?? 0) <= 0 && (row.core_user_score ?? 0) <= 0) {
+          continue;
+        }
+        anyDowngraded = true;
+        opts.verifiedCache.set(key, survivingSources);
+        passed.push(downgradeRow(row));
+      } else {
+        opts.verifiedCache.set(key, survivingSources);
+        passed.push(row);
+      }
+    }
+
+    if (passed.length >= opts.maxSelect) {
+      if (!opts.enforceCoreOnPartialRevocation || !anyDowngraded) break;
+      const nextRow = ordered[i + 1];
+      if (!nextRow) break;
+      const topSoFar = [...passed].sort(opts.compare);
+      if (opts.compare(topSoFar[opts.maxSelect - 1]!, nextRow) <= 0) break;
+    }
+  }
+
+  if (opts.enforceCoreOnPartialRevocation && anyDowngraded) {
+    passed.sort(opts.compare);
+    return {
+      passed: opts.truncateToMaxSelect ? passed.slice(0, opts.maxSelect) : passed,
+      hadUnavailable,
+      anyDowngraded,
+    };
+  }
+  return { passed, hadUnavailable, anyDowngraded };
 }
 
 type CurrentMemoryRow = MemoryRow & { revision_at: string };
@@ -171,31 +517,35 @@ async function readShared(
   office: RecallOffice,
 ) {
   const { rows } = await withOwnerTransaction(pool, input.ownerId, (client) =>
-    memoryCandidates(client, input, query, office),
+    memoryCandidates(
+      client,
+      input,
+      query,
+      office,
+      query !== undefined ? { matchMode: 'topic_bag' } : undefined,
+    ),
   );
-  let status: SharedMemoryStatus = 'available';
   const verify = evidenceVerifier(input.ownerId, office);
   const verified: Verified = new Map();
-  const selected: MemoryRow[] = [];
   const limit = query === undefined ? overviewLimit : selectionLimit;
-  for (const row of rows) {
-    const local = row.evidence.filter(
-      (source) => source.kind === 'chat' || source.kind === 'webpage',
-    );
-    const check =
-      local.length || !row.evidence.length
-        ? { sources: local, unavailable: [] }
-        : await verify(row.evidence);
-    if (check.unavailable.length) status = 'partial';
-    if (!row.evidence.length || check.sources.length) {
-      verified.set(row.id, check.sources);
-      selected.push(row);
-    }
-    if (selected.length === limit) break;
-  }
+  const {
+    passed: selected,
+    hadUnavailable,
+    anyDowngraded: remoteDowngraded,
+  } = await verifyAccountCandidates({
+    rows,
+    maxSelect: limit,
+    enforceCoreOnPartialRevocation: query !== undefined,
+    verifyOffice: verify,
+    compare: compareScoredAccountCandidates,
+    cacheKey: (row) => row.id,
+    verifiedCache: verified,
+  });
+  const status: SharedMemoryStatus = hadUnavailable ? 'partial' : 'available';
   if (!selected.length) return { rows: [], status };
+  const selectedById = new Map(selected.map((row) => [row.id, row]));
   return withOwnerTransaction(pool, input.ownerId, async (client) => {
-    const { settings, allowed } = await botScope(client, input);
+    const { settings, allowed } = await resolveBotMemoryScope(client, input);
     if (!allowed) return { rows: [], status };
     const current = await currentRows(client, input.ownerId, selected);
     const eligible = await eligibleLocalEvidence(
@@ -205,12 +555,41 @@ async function readShared(
       settings,
       office,
     );
+    let finalDowngraded = false;
+    const survivingEntries: Array<{ row: CurrentMemoryRow; rank: ScoredAccountCandidateRow }> = [];
+    for (const row of current) {
+      if (!row) continue;
+      const candidate = selectedById.get(row.id)!;
+      if (!row.evidence.length) {
+        survivingEntries.push({ row, rank: candidate });
+        continue;
+      }
+      const surviving = verified.get(row.id)!.filter((source) => eligible.has(source));
+      if (!surviving.length) continue;
+      if (query !== undefined && surviving.length < row.evidence.length) {
+        if (candidate.core_id_hits <= 0 && candidate.core_user_score <= 0) {
+          continue;
+        }
+        finalDowngraded = true;
+        survivingEntries.push({
+          row,
+          rank: {
+            ...candidate,
+            trigger_hints: [],
+            id_hits: candidate.core_id_hits,
+            user_score: candidate.core_user_score,
+            bot_tiebreak: candidate.core_bot_tiebreak,
+          },
+        });
+        continue;
+      }
+      survivingEntries.push({ row, rank: candidate });
+    }
+    if (query !== undefined && (remoteDowngraded || finalDowngraded)) {
+      survivingEntries.sort((a, b) => compareScoredAccountCandidates(a.rank, b.rank));
+    }
     return {
-      rows: current.filter(
-        (row): row is CurrentMemoryRow =>
-          !!row &&
-          (!row.evidence.length || verified.get(row.id)!.some((source) => eligible.has(source))),
-      ),
+      rows: survivingEntries.slice(0, limit).map(({ row }) => row),
       status,
     };
   });
@@ -255,8 +634,8 @@ export async function assertCurrentMemoryRows(
   office: LocalOffice,
   verified?: Verified,
 ) {
-  const { settings, allowed } = await botScope(client, input);
-  if (!allowed || (input.bindingEpoch && input.bindingEpoch !== settings?.binding_epoch))
+  const { settings, bindingEpoch, allowed } = await resolveBotMemoryScope(client, input);
+  if (!allowed || (input.bindingEpoch && input.bindingEpoch !== bindingEpoch))
     throw stateConflict('shared memory destination changed');
   const rows = await currentRows(client, input.ownerId, input.refs);
   const evidence = rows.map((row) =>
@@ -271,6 +650,8 @@ export async function assertCurrentMemoryRows(
   );
   return rows.map((row, index) => {
     if (!row) throw stateConflict('shared memory revision unavailable');
+    if (input.requiredDisclosureScope && row.disclosure_scope !== input.requiredDisclosureScope)
+      throw stateConflict('shared memory disclosure scope changed');
     if (!row.evidence.length) return row;
     const sources = evidence[index]!.filter((source) => eligible.has(source));
     if (!sources.length) throw stateConflict('shared memory source unavailable');

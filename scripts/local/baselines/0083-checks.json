@@ -1,0 +1,36 @@
+{
+  "version": "0083",
+  "tables": [],
+  "columns": [
+    {
+      "table": "account_memory_revisions",
+      "name": "trigger_hints",
+      "type": "_text",
+      "required": true,
+      "default": "'{}'::text[]"
+    },
+    {
+      "table": "r3_memory_revisions",
+      "name": "trigger_hints",
+      "type": "_text",
+      "required": true,
+      "default": "'{}'::text[]"
+    }
+  ],
+  "constraints": [
+    {
+      "table": "account_memory_revisions",
+      "name": "account_memory_revisions_trigger_hints_check",
+      "type": "c",
+      "columns": ["trigger_hints"],
+      "expression": "((cardinality(trigger_hints) <= 8) AND (array_position(trigger_hints, NULL::text) IS NULL))"
+    },
+    {
+      "table": "r3_memory_revisions",
+      "name": "r3_memory_revisions_trigger_hints_check",
+      "type": "c",
+      "columns": ["trigger_hints"],
+      "expression": "((cardinality(trigger_hints) <= 8) AND (array_position(trigger_hints, NULL::text) IS NULL))"
+    }
+  ]
+}

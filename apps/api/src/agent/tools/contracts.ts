@@ -38,8 +38,12 @@ export const DELEGATION_WORKSPACE_WRITE_TOOL_IDS = [
 ] as const;
 export const DELEGATION_WORKSPACE_CREATE_TOOL_IDS = ['workspace_create'] as const;
 export const CONTEXT_TOOL_IDS = ['read_run_observation'] as const;
-export const R3_MEMORY_TOOL_IDS = ['remember_memory', 'recall_memories'] as const;
-export const R3_MEMORY_SOURCE_TOOL_ID = 'read_memory_source' as const;
+export const MEMORY_TOOL_IDS = ['remember_memory', 'recall_memories'] as const;
+export const MEMORY_SOURCE_TOOL_ID = 'read_memory_source' as const;
+/** @deprecated Historical R3 milestone alias; use `MEMORY_TOOL_IDS`. */
+export const R3_MEMORY_TOOL_IDS = MEMORY_TOOL_IDS;
+/** @deprecated Historical R3 milestone alias; use `MEMORY_SOURCE_TOOL_ID`. */
+export const R3_MEMORY_SOURCE_TOOL_ID = MEMORY_SOURCE_TOOL_ID;
 export const DELEGATION_TOOL_IDS = [
   'get_user_prefs',
   'set_user_timezone',
@@ -61,8 +65,8 @@ export type ToolId =
   | (typeof DELEGATION_WORKSPACE_READ_TOOL_IDS)[number]
   | (typeof DELEGATION_WORKSPACE_WRITE_TOOL_IDS)[number]
   | (typeof DELEGATION_WORKSPACE_CREATE_TOOL_IDS)[number]
-  | (typeof R3_MEMORY_TOOL_IDS)[number]
-  | typeof R3_MEMORY_SOURCE_TOOL_ID
+  | (typeof MEMORY_TOOL_IDS)[number]
+  | typeof MEMORY_SOURCE_TOOL_ID
   | 'feishu_docx_read'
   | 'learn_docs_search'
   | 'browser_read_public_page'

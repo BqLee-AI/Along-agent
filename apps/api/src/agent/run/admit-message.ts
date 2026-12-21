@@ -8,7 +8,6 @@ import {
   encodeChatMessage,
   TrustedExecutionContextSchema,
 } from '@along/contracts';
-import { findReminderDirective } from '@along/time-core';
 import { assertWritableHistory } from '../../db/legacy-history.js';
 import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import { lockPersonalBot } from '../../features/bots/public.js';
@@ -61,7 +60,11 @@ import { executeRuntimeCompact } from '../compact/runtime-compact.js';
 import type { ConversationDeps, RunContext, StartResult } from '../execution/contracts.js';
 import { withRunTransaction, type RunOwnership } from '../execution/driver/ownership.js';
 import { buildHarnessStart, unavailable } from '../runtime/context.js';
-import { isAccountMemoryAdvice, permitsMemoryContextTool } from '../runtime/memory-tool-scope.js';
+import {
+  isAccountMemoryAdvice,
+  isBlockingReminderDirective,
+  permitsMemoryContextTool,
+} from '../runtime/memory-tool-scope.js';
 import {
   appendDelegationAndMemoryTools,
   buildInitialAllowlist,
@@ -560,8 +563,10 @@ export async function startConversationRun(
         );
         // Route from the accepted request, before consulting memory. A Bot-role
         // match must never suppress actionable grants. A read-only Bot already has
-        // a compatible tool set. On a tool-capable Bot, require an advice-only
-        // request. Search eligibility is a grant, not evidence of search intent.
+        // a compatible tool set. On a tool-capable Bot, full private account memory
+        // requires an advice-only request; actionable tool tasks may consult ONLY
+        // user-confirmed `work_preference` entries so business tools stay available
+        // while `private_readonly` facts remain isolated from external tool channels.
         if (
           sessionId !== null &&
           !suppliedFeishuUrl &&
@@ -578,15 +583,29 @@ export async function startConversationRun(
           !browserUse &&
           !hasBrowserLink &&
           !downloadRequested &&
-          findReminderDirective(text) < 0 &&
-          !CANCEL_INTENT.test(text) &&
-          (allowlist.every(permitsMemoryContextTool) || isAccountMemoryAdvice(text))
+          !isBlockingReminderDirective(text) &&
+          !CANCEL_INTENT.test(text)
         ) {
-          await freezeAccountMemoryForRun(
-            client,
-            { ownerId, runId, botId: bot.id, query: text, binding: selected },
-            deps.officeLearning,
-          );
+          if (allowlist.every(permitsMemoryContextTool) || isAccountMemoryAdvice(text)) {
+            await freezeAccountMemoryForRun(
+              client,
+              { ownerId, runId, botId: bot.id, query: text, binding: selected },
+              deps.officeLearning,
+            );
+          } else {
+            await freezeAccountMemoryForRun(
+              client,
+              {
+                ownerId,
+                runId,
+                botId: bot.id,
+                query: text,
+                binding: selected,
+                disclosureScope: 'work_preference',
+              },
+              deps.officeLearning,
+            );
+          }
         }
         if (wechatTask !== null)
           await freezeRunWechat(client, { ownerId, runId, botName: bot.config.name });

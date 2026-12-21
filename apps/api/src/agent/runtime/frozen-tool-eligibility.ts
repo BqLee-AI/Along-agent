@@ -5,8 +5,8 @@ import {
   DELEGATION_WORKSPACE_READ_TOOL_IDS,
   DELEGATION_WORKSPACE_WRITE_TOOL_IDS,
   DELEGATION_WORKSPACE_CREATE_TOOL_IDS,
-  R3_MEMORY_TOOL_IDS,
-  R3_MEMORY_SOURCE_TOOL_ID,
+  MEMORY_TOOL_IDS,
+  MEMORY_SOURCE_TOOL_ID,
 } from '../tools/contracts.js';
 
 const delegationTools: readonly string[] = [
@@ -38,7 +38,7 @@ export function supportsFrozenTools(run: RunRow): boolean {
         !frozen.feishuDocx) ||
       (name === 'browser_use' && !!frozen.browserUse) ||
       delegationTools.includes(name) ||
-      (R3_MEMORY_TOOL_IDS as readonly string[]).includes(name) ||
-      name === R3_MEMORY_SOURCE_TOOL_ID,
+      (MEMORY_TOOL_IDS as readonly string[]).includes(name) ||
+      name === MEMORY_SOURCE_TOOL_ID,
   );
 }

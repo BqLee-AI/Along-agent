@@ -27,7 +27,16 @@ import {
   type MemorySemanticConfig,
 } from './recall/semantic.js';
 import { validateMemoryRevisions, validateReadSource } from './recall/authorization.js';
-import type { MemoryCategory, MemoryRecord, MemorySources } from './types.js';
+import { extractLexicalQuery, normalizeTriggerHints } from './recall/lexical.js';
+import {
+  sqlExactPhraseBonus,
+  sqlIdfTermScore,
+  sqlShortTokenScore,
+  sqlSmoothIdfCtes,
+  sqlTriggerHintScore,
+} from './recall/scoring.js';
+import type { MemoryCategory, MemoryRecallResult, MemoryRecord, MemorySources } from './types.js';
+export type { MemoryRecallResult } from './types.js';
 import {
   changeSharedMemory,
   createSharedMemory,
@@ -46,11 +55,19 @@ import type {
   AccountMemorySettings,
 } from './account-model.js';
 import type {
+  AccountMemoryDisclosureScope,
   AccountMemoryRef,
   ManualMemorySource,
   MemoryFields,
   SharedMemoryViewer,
 } from './account-store.js';
+import { TOOL_RECALL_FALLBACK_LIMIT } from './budget.js';
+import {
+  readUnifiedMemoryCandidates,
+  type ScoredNoteRecallResult,
+  type UnifiedMemoryRecallInput,
+  type UnifiedMemoryRecallResult,
+} from './unified-recall.js';
 
 interface AccountMemoryManagement {
   settings(ownerId: string): Promise<AccountMemorySettings>;
@@ -61,12 +78,21 @@ interface AccountMemoryManagement {
     ownerId: string,
     key: string,
     fields: MemoryFields,
-    options?: { source?: ManualMemorySource; viewer?: SharedMemoryViewer },
+    options?: {
+      source?: ManualMemorySource;
+      viewer?: SharedMemoryViewer;
+      disclosureScope?: AccountMemoryDisclosureScope;
+      triggerHints?: readonly string[];
+    },
   ): Promise<AccountMemoryRef>;
   change(
     ownerId: string,
     ref: AccountMemoryRef,
     fields: MemoryFields | null,
+    options?: {
+      disclosureScope?: AccountMemoryDisclosureScope;
+      triggerHints?: readonly string[];
+    },
   ): Promise<AccountMemoryRef>;
 }
 
@@ -86,7 +112,8 @@ function createAccountMemoryManagement(pool: Pool): AccountMemoryManagement {
     detail: (ownerId: string, id: string) => readAccountMemoryDetail(pool, ownerId, id),
     create: (ownerId, key, fields, options) =>
       createSharedMemory(pool, ownerId, key, fields, options),
-    change: (ownerId, ref, fields) => changeSharedMemory(pool, ownerId, ref, fields),
+    change: (ownerId, ref, fields, options) =>
+      changeSharedMemory(pool, ownerId, ref, fields, options),
   };
 }
 export type { MemorySemanticConfig } from './recall/semantic.js';
@@ -97,6 +124,7 @@ export interface RememberInput {
   content: string;
   idempotencyKey: string;
   expiresAt?: string | null;
+  triggerHints?: readonly string[];
 }
 export interface CompactInput extends RememberInput {
   summaryId: string;
@@ -106,22 +134,19 @@ export interface CorrectionInput {
   messageIds: string[];
   content: string;
   expiresAt?: string | null;
+  triggerHints?: readonly string[];
   expectedRevision: number;
 }
 interface ManualInput {
   category: MemoryCategory;
   content: string;
+  triggerHints?: readonly string[];
 }
 export interface ManualCreateInput extends ManualInput {
   idempotencyKey: string;
 }
 export interface ManualCorrectionInput extends ManualInput {
   expectedRevision: number;
-}
-export interface MemoryRecallResult {
-  items: (MemoryRecord & { match: 'literal' | 'semantic' | 'unfiltered' })[];
-  completeness: 'degraded' | 'incomplete';
-  candidateOnly: true;
 }
 export interface MemoryService {
   account: AccountMemoryManagement;
@@ -149,6 +174,10 @@ export interface MemoryService {
     signal?: AbortSignal,
     allowUnfiltered?: boolean,
   ): Promise<MemoryRecallResult>;
+  searchUnified(
+    ownerId: string,
+    input: Omit<UnifiedMemoryRecallInput, 'ownerId'>,
+  ): Promise<UnifiedMemoryRecallResult>;
   validateRecallInTransaction(
     client: PoolClient,
     ownerId: string,
@@ -204,10 +233,11 @@ function validateManualInput(input: ManualInput): void {
     throw validationError('invalid manual memory input');
   }
 }
-function manualRevision({ content, category }: ManualInput): MemoryRevisionInput {
+function manualRevision({ content, category, triggerHints }: ManualInput): MemoryRevisionInput {
   return {
     content,
     category,
+    triggerHints: normalizeTriggerHints(triggerHints),
     sourceKind: 'manual',
     conversationId: null,
     messageIds: [],
@@ -296,18 +326,17 @@ export function createMemoryService({
     if (kind === 'compact' && (!('summaryId' in input) || !isUuid(input.summaryId)))
       throw validationError('invalid memory request');
     const summaryId = kind === 'compact' ? (input as CompactInput).summaryId : null;
-    const hash = createHash('sha256')
-      .update(
-        JSON.stringify([
-          kind,
-          input.conversationId,
-          input.messageIds,
-          input.content,
-          input.expiresAt ?? null,
-          summaryId,
-        ]),
-      )
-      .digest('hex');
+    const triggerHints = normalizeTriggerHints(input.triggerHints);
+    const hashTuple = [
+      kind,
+      input.conversationId,
+      input.messageIds,
+      input.content,
+      input.expiresAt ?? null,
+      summaryId,
+      ...(triggerHints.length > 0 ? [triggerHints] : []),
+    ];
+    const hash = createHash('sha256').update(JSON.stringify(hashTuple)).digest('hex');
     const existing = await replay(client, ownerId, input.idempotencyKey, hash);
     if (existing) return existing;
     await sources.validate(client, {
@@ -320,7 +349,14 @@ export function createMemoryService({
     return insertMemory(
       client,
       ownerId,
-      { ...input, sourceKind: kind, summaryId, expiresAt: input.expiresAt ?? null, category: null },
+      {
+        ...input,
+        triggerHints,
+        sourceKind: kind,
+        summaryId,
+        expiresAt: input.expiresAt ?? null,
+        category: null,
+      },
       { key: input.idempotencyKey, hash },
     );
   }
@@ -328,9 +364,14 @@ export function createMemoryService({
     validateOwner(ownerId);
     validateManualInput(input);
     validateIdempotencyKey(input.idempotencyKey);
-    const hash = createHash('sha256')
-      .update(JSON.stringify(['manual', input.category, input.content]))
-      .digest('hex');
+    const triggerHints = normalizeTriggerHints(input.triggerHints);
+    const hashTuple = [
+      'manual',
+      input.category,
+      input.content,
+      ...(triggerHints.length > 0 ? [triggerHints] : []),
+    ];
+    const hash = createHash('sha256').update(JSON.stringify(hashTuple)).digest('hex');
     return withOwnerTransaction(pool, ownerId, async (client) => {
       const existing = await replay(client, ownerId, input.idempotencyKey, hash);
       if (existing) return existing;
@@ -408,12 +449,12 @@ export function createMemoryService({
       }
     });
   }
-  async function recall(
+  async function recallInternal(
     ownerId: string,
     input: { query: string; limit?: number },
     signal?: AbortSignal,
     allowUnfiltered = true,
-  ): Promise<MemoryRecallResult> {
+  ): Promise<ScoredNoteRecallResult> {
     validateOwner(ownerId);
     const limit = input.limit ?? 20;
     if (
@@ -425,45 +466,145 @@ export function createMemoryService({
       limit > 100
     )
       throw validationError('invalid memory query');
-    const identifier = input.query.match(/[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)+/)?.[0] ?? null;
-    const pattern = identifier ? `(^|[^A-Za-z0-9_-])${identifier}([^A-Za-z0-9_-]|$)` : null;
-    const literal = await withOwnerTransaction(pool, ownerId, async (client) => {
-      const items: MemoryRecord[] = [];
-      // Exact identifiers take precedence even when embedded in a longer natural-language query.
-      for (const phase of pattern ? [0, 1] : [1]) {
-        if (
-          phase === 1 &&
-          identifier &&
-          input.query.trim().toLowerCase() === identifier.toLowerCase()
-        )
-          continue;
-        let after: string | null = null;
-        for (;;) {
-          const result: { rows: Row[] } = await client.query<Row>(
-            `SELECT ${projection} ${join}
-            WHERE m.owner_id=$1 AND m.status='active' AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
-            AND (($4::int=0 AND r.content ~* $5) OR
-              ($4::int=1 AND strpos(lower(r.content), lower($2)) > 0 AND ($5::text IS NULL OR r.content !~* $5)))
-            AND ($3::uuid IS NULL OR m.id > $3::uuid) ORDER BY m.id LIMIT 100`,
-            [ownerId, input.query, after, phase, pattern],
-          );
-          for (const row of result.rows) {
-            try {
-              await checkSource(client, ownerId, row);
-            } catch (error) {
-              if (inaccessible(error)) continue;
-              throw error;
-            }
-            items.push(record(row));
-            if (items.length === limit) return items;
+    const lexical = extractLexicalQuery(input.query);
+    const hasLexicalCriteria =
+      lexical.identifierPatterns.length > 0 ||
+      lexical.shortTokenPatterns.length > 0 ||
+      lexical.terms.length > 0 ||
+      lexical.exactPhrase !== null ||
+      lexical.normalizedQuery.length >= 2;
+
+    type ScoredRow = Row & { id_hits: number; score: number };
+    async function searchLiteralInClient(
+      client: PoolClient,
+    ): Promise<Array<MemoryRecord & { idHits: number; lexicalScore: number }>> {
+      if (!hasLexicalCriteria) return [];
+      const matched: Array<MemoryRecord & { idHits: number; lexicalScore: number }> = [];
+      const seenIds = new Set<string>();
+      const hasStructuredTerms =
+        lexical.identifierPatterns.length > 0 ||
+        lexical.shortTokenPatterns.length > 0 ||
+        lexical.terms.length > 0;
+      let offset = 0;
+      for (;;) {
+        // Gen-3 pure-PG scoring: exact identifier hits stay strict tier 0 (`id_hits DESC`).
+        // Ordinary terms use per-owner smooth IDF (`ln((N+1)/(df+1)) + 1`) with separate
+        // task-card (`trigger_hints`, 1.8x) and body (`content`, 1.0x) channels,
+        // boundary-safe trigger-hint containment (+120), and an IDF coverage gate on long
+        // queries (>=4 terms) so single stray high-DF words cannot pollute hard negatives.
+        const result: { rows: ScoredRow[] } = await client.query<ScoredRow>(
+          `WITH active_rows AS (
+            SELECT ${projection},
+                   m.updated_at AS sort_updated_at,
+                   lower(array_to_string(r.trigger_hints, ' ')) AS card_text,
+                   lower(r.content) AS body_text
+            ${join}
+            WHERE m.owner_id=$1 AND m.status='active'
+              AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
+          ),
+          ${sqlSmoothIdfCtes('$4')},
+          scored AS (
+            SELECT a.*,
+              CASE WHEN cardinality($2::text[]) > 0
+                THEN coalesce((
+                  SELECT count(*)::integer FROM unnest($2::text[]) p
+                  WHERE a.content ~* p OR a.card_text ~* p
+                ), 0)
+                ELSE 0 END AS id_hits,
+              (
+                ${sqlShortTokenScore({ shortParam: '$3', cardExpr: 'a.card_text', bodyExpr: 'a.content' })} +
+                ${sqlTriggerHintScore({ queryParam: '$9', hintsExpr: 'a.trigger_hints' })} +
+                ${sqlIdfTermScore({ termsParam: '$4', minMatchesParam: '$7', cardExpr: 'a.card_text', bodyExpr: 'a.body_text' })}
+              )::integer AS base_score
+            FROM active_rows a
+          ),
+          ranked AS (
+            SELECT *,
+              (
+                base_score +
+                ${sqlExactPhraseBonus({
+                  phraseParam: '$5',
+                  hasStructuredParam: '$8',
+                  idHitsExpr: 'id_hits',
+                  baseScoreExpr: 'base_score',
+                  cardExpr: 'card_text',
+                  bodyExpr: 'body_text',
+                })}
+              )::integer AS score
+            FROM scored
+          )
+          SELECT id,owner_id,status,revision,content,category,trigger_hints,source_kind,conversation_id,message_ids,summary_id,expires_at,created_at,updated_at,id_hits,score
+          FROM ranked
+          WHERE id_hits > 0 OR score > 0
+          ORDER BY id_hits DESC, score DESC, sort_updated_at DESC, id ASC
+          LIMIT 100 OFFSET $6`,
+          [
+            ownerId,
+            lexical.identifierPatterns,
+            lexical.shortTokenPatterns,
+            lexical.terms,
+            lexical.exactPhrase,
+            offset,
+            lexical.minTermMatches,
+            hasStructuredTerms,
+            lexical.normalizedQuery,
+          ],
+        );
+        for (const row of result.rows) {
+          if (seenIds.has(row.id)) continue;
+          try {
+            await checkSource(client, ownerId, row);
+          } catch (error) {
+            if (inaccessible(error)) continue;
+            throw error;
           }
-          if (result.rows.length < 100) break;
-          after = result.rows[result.rows.length - 1]!.id;
+          seenIds.add(row.id);
+          matched.push({ ...record(row), idHits: row.id_hits, lexicalScore: row.score });
+          if (matched.length === limit) return matched;
         }
+        if (result.rows.length < 100) break;
+        offset += result.rows.length;
       }
-      return items;
-    });
-    const items: MemoryRecallResult['items'] = literal.map((item) => ({
+      return matched;
+    }
+
+    async function loadRecentFallbackInClient(client: PoolClient): Promise<MemoryRecord[]> {
+      const recent: MemoryRecord[] = [];
+      const seenIds = new Set<string>();
+      const fallbackLimit = Math.min(limit, TOOL_RECALL_FALLBACK_LIMIT);
+      let offset = 0;
+      while (recent.length < fallbackLimit) {
+        const page = await client.query<Row>(
+          `SELECT ${projection} ${join}
+          WHERE m.owner_id=$1 AND m.status='active'
+            AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
+          ORDER BY m.updated_at DESC, m.id LIMIT 100 OFFSET $2`,
+          [ownerId, offset],
+        );
+        for (const row of page.rows) {
+          if (seenIds.has(row.id)) continue;
+          try {
+            await checkSource(client, ownerId, row);
+            seenIds.add(row.id);
+            recent.push(record(row));
+            if (recent.length === fallbackLimit) break;
+          } catch (error) {
+            if (!inaccessible(error)) throw error;
+          }
+        }
+        if (page.rows.length < 100) break;
+        offset += page.rows.length;
+      }
+      return recent;
+    }
+
+    // Keep candidate reading (which may take FOR SHARE on conversation/message sources) in a
+    // separate transaction from final `validateRecallInTransaction` (which locks `r3_memories`
+    // FOR UPDATE first, then checks sources), preserving the repo's cross-table lock order.
+    const literal = await withOwnerTransaction(pool, ownerId, (client) =>
+      searchLiteralInClient(client),
+    );
+    const items: ScoredNoteRecallResult['items'] = literal.map((item) => ({
       ...item,
       match: 'literal',
     }));
@@ -490,37 +631,32 @@ export function createMemoryService({
     }
     signal?.throwIfAborted();
     if (allowUnfiltered && items.length === 0 && completeness === 'degraded') {
-      const recent = await withOwnerTransaction(pool, ownerId, async (client) => {
-        const result: MemoryRecord[] = [];
-        let offset = 0;
-        while (result.length < Math.min(limit, 5)) {
-          const page = await client.query<Row>(
-            `SELECT ${projection} ${join}
-            WHERE m.owner_id=$1 AND m.status='active'
-              AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
-            ORDER BY m.updated_at DESC, m.id LIMIT 100 OFFSET $2`,
-            [ownerId, offset],
-          );
-          for (const row of page.rows) {
-            try {
-              await checkSource(client, ownerId, row);
-              result.push(record(row));
-              if (result.length === Math.min(limit, 5)) break;
-            } catch (error) {
-              if (!inaccessible(error)) throw error;
-            }
-          }
-          if (page.rows.length < 100) break;
-          offset += page.rows.length;
-        }
-        return result;
-      });
+      const recent = await withOwnerTransaction(pool, ownerId, (client) =>
+        loadRecentFallbackInClient(client),
+      );
       items.push(...recent.map((item) => ({ ...item, match: 'unfiltered' as const })));
     }
     await withOwnerTransaction(pool, ownerId, (client) =>
       validateRecallInTransaction(client, ownerId, items),
     );
     return { items, completeness, candidateOnly: true };
+  }
+  async function recall(
+    ownerId: string,
+    input: { query: string; limit?: number },
+    signal?: AbortSignal,
+    allowUnfiltered = true,
+  ): Promise<MemoryRecallResult> {
+    const res = await recallInternal(ownerId, input, signal, allowUnfiltered);
+    return {
+      ...res,
+      items: res.items.map((item) => {
+        const copy = { ...item };
+        delete copy.idHits;
+        delete copy.lexicalScore;
+        return copy;
+      }),
+    };
   }
   /** Caller holds its delivery/accept transaction until commit; no network I/O. */
   async function validateRecallInTransaction(
@@ -638,6 +774,13 @@ export function createMemoryService({
     rememberCompactInTransaction,
     list,
     recall,
+    searchUnified: (ownerId: string, input: Omit<UnifiedMemoryRecallInput, 'ownerId'>) =>
+      readUnifiedMemoryCandidates(
+        pool,
+        sources,
+        (owner, req, signal) => recallInternal(owner, req, signal, false),
+        { ...input, ownerId },
+      ),
     validateRecallInTransaction,
     rebuildIndex,
     get,

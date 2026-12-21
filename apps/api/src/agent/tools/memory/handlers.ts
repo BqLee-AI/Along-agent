@@ -8,6 +8,7 @@ import {
   type MemoryService,
   loadMemorySemanticConfig,
   saveRecallReceipt,
+  TOOL_RECALL_MAX_BYTES,
   validateRecallReceipt,
 } from '../../../features/memory/public.js';
 import {
@@ -106,7 +107,7 @@ export function invokeMemoryRecall(
           updated_at: item.updatedAt,
         };
         const size = Buffer.byteLength(JSON.stringify(projected), 'utf8') + 1;
-        if (bytes + size > 220_000) break;
+        if (bytes + size > TOOL_RECALL_MAX_BYTES) break;
         bytes += size;
         items.push(projected);
         revisions.push({ id: item.id, revision: item.revision });

@@ -1,4 +1,3 @@
-import { findReminderDirective } from '@along/time-core';
 import {
   GoalResultSchema,
   HarnessObservationSchema,
@@ -10,6 +9,7 @@ import type { ToolInvokeReply } from './tools.js';
 import type { ToolResult } from '../tools/contracts.js';
 import {
   hasMemoryWriteDirective,
+  isBlockingReminderDirective,
   isDirectMemoryProfileQuestion,
   permitsMemoryContextTool,
 } from './memory-tool-scope.js';
@@ -86,7 +86,7 @@ export function isDirectAnswerEligible(
   if (!input || input.type !== 'user') return false;
   const text = input.content.normalize('NFKC').trim();
   if (!text) return false;
-  if (findReminderDirective(text) !== -1 || hasMemoryWriteDirective(text)) return false;
+  if (isBlockingReminderDirective(text) || hasMemoryWriteDirective(text)) return false;
   const tools = Array.isArray(start.tools) ? start.tools : [];
   return (
     isDirectMemoryProfileQuestion(text) && tools.every(({ name }) => permitsMemoryContextTool(name))
