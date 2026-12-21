@@ -28,6 +28,7 @@
 ## 资料、连接与浏览器
 
 - [受管文档任务](design/14-r1-document-task-loop.md)、[纪要与任务表](design/24-native-office-delivery.md)、[办公与只读连接器](design/connectors-and-office.md)：资料来源、写入许可与交付核对，固定 Learn 检索与受控远程 MCP 提案的边界。
+- [多模态附件与代码沙箱](design/27-multimodal-attachments-and-code-sandbox.md)：聊天图片与办公文档受控解析、分页回取及无外网代码沙箱产物交付。
 - [通用浏览器操作](design/26-general-browser-use.md)、[侧边栏与配对](design/browser-extension.md)：区分服务端沙箱、用户标签页和扩展令牌。
 
 ## 主动服务与后台工作
