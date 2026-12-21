@@ -914,10 +914,15 @@ describe('/api/v1/mcp-servers CRUD, S+C+O, credential binding, quota, audit and 
       expect((await inFlight).status).toBe(409);
       expect(db.snapshots).toHaveLength(1);
     } finally {
-      server.closeAllConnections();
-      await new Promise<void>((resolve, reject) =>
-        server.close((err) => (err ? reject(err) : resolve())),
+      const closed = new Promise<void>((resolve, reject) =>
+        server.close((error) =>
+          error && (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING'
+            ? reject(error)
+            : resolve(),
+        ),
       );
+      server.closeAllConnections();
+      await closed;
     }
   });
 
@@ -961,10 +966,15 @@ describe('/api/v1/mcp-servers CRUD, S+C+O, credential binding, quota, audit and 
       // Lock contention skipped error-code write-back without disturbing concurrent writer state.
       expect(db.servers.get(created.id)?.last_sync_error_code).toBeNull();
     } finally {
-      server.closeAllConnections();
-      await new Promise<void>((resolve, reject) =>
-        server.close((err) => (err ? reject(err) : resolve())),
+      const closed = new Promise<void>((resolve, reject) =>
+        server.close((error) =>
+          error && (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING'
+            ? reject(error)
+            : resolve(),
+        ),
       );
+      server.closeAllConnections();
+      await closed;
     }
   });
 });

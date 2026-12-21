@@ -51,10 +51,16 @@ async function startMcpServer(
     seenMethods,
     seenHeaders,
     close: async () => {
-      server.closeAllConnections();
-      await new Promise<void>((resolve, reject) =>
-        server.close((err) => (err ? reject(err) : resolve())),
+      // Initiate server.close() before closeAllConnections() so Bun on Linux does not report ERR_SERVER_NOT_RUNNING.
+      const closed = new Promise<void>((resolve, reject) =>
+        server.close((error) =>
+          error && (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING'
+            ? reject(error)
+            : resolve(),
+        ),
       );
+      server.closeAllConnections();
+      await closed;
     },
   };
 }

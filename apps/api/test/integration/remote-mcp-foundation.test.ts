@@ -684,10 +684,15 @@ suite(
           ).startsWith('v1:k2:'),
         ).toBe(true);
       } finally {
-        server.closeAllConnections();
-        await new Promise<void>((resolve, reject) =>
-          server.close((err) => (err ? reject(err) : resolve())),
+        const closed = new Promise<void>((resolve, reject) =>
+          server.close((error) =>
+            error && (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING'
+              ? reject(error)
+              : resolve(),
+          ),
         );
+        server.closeAllConnections();
+        await closed;
       }
     });
   },

@@ -24,10 +24,16 @@ async function startServer(
     port: addr.port,
     origin: `http://127.0.0.1:${addr.port}`,
     close: async () => {
-      server.closeAllConnections();
-      await new Promise<void>((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve())),
+      // Initiate server.close() before closeAllConnections() so Bun on Linux does not report ERR_SERVER_NOT_RUNNING.
+      const closed = new Promise<void>((resolve, reject) =>
+        server.close((error) =>
+          error && (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING'
+            ? reject(error)
+            : resolve(),
+        ),
       );
+      server.closeAllConnections();
+      await closed;
     },
   };
 }
