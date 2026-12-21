@@ -272,6 +272,18 @@ export type ScoredAccountCandidateRow = MemoryRow & {
   totalEvidenceCount: number;
 };
 
+function compareScoredAccountCandidates(
+  a: Pick<ScoredAccountCandidateRow, 'id_hits' | 'user_score' | 'bot_tiebreak' | 'created_at' | 'id'>,
+  b: Pick<ScoredAccountCandidateRow, 'id_hits' | 'user_score' | 'bot_tiebreak' | 'created_at' | 'id'>,
+): number {
+  return (
+    b.id_hits - a.id_hits ||
+    b.user_score + b.bot_tiebreak - (a.user_score + a.bot_tiebreak) ||
+    b.created_at.getTime() - a.created_at.getTime() ||
+    a.id.localeCompare(b.id)
+  );
+}
+
 export async function memoryCandidates(
   client: PoolClient,
   input: SharedMemoryScope,
@@ -346,13 +358,7 @@ export async function memoryCandidates(
     filtered.push({ ...row, evidence, totalEvidenceCount });
   }
   if (downgraded && hasQuery) {
-    filtered.sort(
-      (a, b) =>
-        b.id_hits - a.id_hits ||
-        b.user_score + b.bot_tiebreak - (a.user_score + a.bot_tiebreak) ||
-        b.created_at.getTime() - a.created_at.getTime() ||
-        a.id.localeCompare(b.id),
-    );
+    filtered.sort(compareScoredAccountCandidates);
   }
   return {
     rows: filtered,
@@ -397,7 +403,9 @@ async function readShared(
   const verified: Verified = new Map();
   const selected: ScoredAccountCandidateRow[] = [];
   const limit = query === undefined ? overviewLimit : selectionLimit;
-  for (const row of rows) {
+  let remoteDowngraded = false;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
     const local = row.evidence.filter(
       (source) => source.kind === 'chat' || source.kind === 'webpage',
     );
@@ -407,23 +415,45 @@ async function readShared(
         : await verify(row.evidence);
     if (check.unavailable.length) status = 'partial';
     if (!row.evidence.length || check.sources.length) {
+      let effectiveRow = row;
       // If remote/local verification left fewer verified sources than the revision carries,
-      // reject hint-only matches immediately while keeping facts that match core fields.
+      // reject hint-only matches immediately and downgrade surviving candidates to core scores
+      // so revoked-source hints cannot keep an inflated rank tier or crowd out valid facts.
       if (
         query !== undefined &&
         row.totalEvidenceCount > 0 &&
-        check.sources.length < row.totalEvidenceCount &&
-        row.core_id_hits <= 0 &&
-        row.core_user_score <= 0
+        check.sources.length < row.totalEvidenceCount
       ) {
-        continue;
+        if (row.core_id_hits <= 0 && row.core_user_score <= 0) {
+          continue;
+        }
+        remoteDowngraded = true;
+        effectiveRow = {
+          ...row,
+          trigger_hints: [],
+          id_hits: row.core_id_hits,
+          user_score: row.core_user_score,
+          bot_tiebreak: row.core_bot_tiebreak,
+        };
       }
       verified.set(row.id, check.sources);
-      selected.push(row);
+      selected.push(effectiveRow);
     }
-    if (selected.length === limit) break;
+    if (selected.length >= limit) {
+      if (query === undefined || !remoteDowngraded) break;
+      // Branch-and-bound early stop: once the `limit`-th highest effective score in `selected`
+      // already beats or ties the next unverified row's upper-bound score, no later row can
+      // displace any top-`limit` candidate.
+      const nextRow = rows[i + 1];
+      if (!nextRow) break;
+      const topSoFar = [...selected].sort(compareScoredAccountCandidates);
+      if (compareScoredAccountCandidates(topSoFar[limit - 1]!, nextRow) <= 0) break;
+    }
   }
   if (!selected.length) return { rows: [], status };
+  if (query !== undefined && remoteDowngraded) {
+    selected.sort(compareScoredAccountCandidates);
+  }
   const selectedById = new Map(selected.map((row) => [row.id, row]));
   return withOwnerTransaction(pool, input.ownerId, async (client) => {
     const { settings, allowed } = await resolveBotMemoryScope(client, input);
@@ -436,20 +466,41 @@ async function readShared(
       settings,
       office,
     );
-    return {
-      rows: current.filter((row): row is CurrentMemoryRow => {
-        if (!row) return false;
-        if (!row.evidence.length) return true;
-        const surviving = verified.get(row.id)!.filter((source) => eligible.has(source));
-        if (!surviving.length) return false;
-        if (query !== undefined && surviving.length < row.evidence.length) {
-          const candidate = selectedById.get(row.id);
-          if (candidate && candidate.core_id_hits <= 0 && candidate.core_user_score <= 0) {
-            return false;
-          }
+    let finalDowngraded = false;
+    const survivingEntries: Array<{ row: CurrentMemoryRow; rank: ScoredAccountCandidateRow }> = [];
+    for (const row of current) {
+      if (!row) continue;
+      const candidate = selectedById.get(row.id)!;
+      if (!row.evidence.length) {
+        survivingEntries.push({ row, rank: candidate });
+        continue;
+      }
+      const surviving = verified.get(row.id)!.filter((source) => eligible.has(source));
+      if (!surviving.length) continue;
+      if (query !== undefined && surviving.length < row.evidence.length) {
+        if (candidate.core_id_hits <= 0 && candidate.core_user_score <= 0) {
+          continue;
         }
-        return true;
-      }),
+        finalDowngraded = true;
+        survivingEntries.push({
+          row,
+          rank: {
+            ...candidate,
+            trigger_hints: [],
+            id_hits: candidate.core_id_hits,
+            user_score: candidate.core_user_score,
+            bot_tiebreak: candidate.core_bot_tiebreak,
+          },
+        });
+        continue;
+      }
+      survivingEntries.push({ row, rank: candidate });
+    }
+    if (query !== undefined && (remoteDowngraded || finalDowngraded)) {
+      survivingEntries.sort((a, b) => compareScoredAccountCandidates(a.rank, b.rank));
+    }
+    return {
+      rows: survivingEntries.slice(0, limit).map(({ row }) => row),
       status,
     };
   });

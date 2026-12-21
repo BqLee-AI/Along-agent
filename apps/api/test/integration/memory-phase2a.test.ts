@@ -1956,7 +1956,7 @@ import {
             allowedStores: ['account'],
           })
         ).items,
-      ).toHaveLength(1);
+      ).toMatchObject([{ ref: { store: 'account', revision: 3 } }]);
       expect(
         (
           await memory.searchUnified(revOwner.userId, {
@@ -1965,7 +1965,135 @@ import {
             botScope: { botId: revBotId, binding: revBinding },
           })
         ).items,
-      ).toHaveLength(1);
+      ).toMatchObject([{ ref: { store: 'account', revision: 3 } }]);
+
+      // Remote partial-revocation ranking regression on `readSharedMemory` + `searchUnified`:
+      // When M1 has [officeA, officeB] with hint 'XQ-4792' + weak body '同步', revoking officeA
+      // remotely must strip M1's ID-hint tier so strong title hits (M2..M5) outrank M1 and M1
+      // cannot keep a top-4 slot via the revoked hint.
+      const rankOwner = await seedAdmittedSession(db.pool);
+      const rankProvider = await createProvider(db.pool, rankOwner.userId, 'Rank Provider');
+      await updateProvider(db.pool, rankOwner.userId, rankProvider.id, {
+        base_url: 'https://rank.example.test/v1',
+      });
+      const rankModel = { provider_id: rankProvider.id, model_id: 'rank-model' };
+      await addModel(db.pool, rankOwner.userId, rankProvider.id, rankModel.model_id);
+      await memory.account.saveSettings(rankOwner.userId, {
+        expectedRevision: 0,
+        chat: false,
+        office: true,
+        model: rankModel,
+      });
+      const rankBotId = await seedPersonalBot(db.pool, rankOwner.userId, {
+        modelSelection: rankModel,
+      });
+      const rankBinding = await withOwnerTransaction(db.pool, rankOwner.userId, (client) =>
+        resolveSelection(client, rankOwner.userId, rankModel),
+      );
+      const {
+        rows: [rankEpochs],
+      } = await db.pool.query<{ office_epoch: string }>(
+        'SELECT office_epoch FROM account_memory_settings WHERE owner_id=$1',
+        [rankOwner.userId],
+      );
+      const m1Id = randomUUID();
+      await db.pool.query(
+        `INSERT INTO account_memory_items(id, owner_id, topic_key, current_revision, forgotten)
+         VALUES ($1, $2, 'rank:m1', 1, false)`,
+        [m1Id, rankOwner.userId],
+      );
+      await db.pool.query(
+        `INSERT INTO account_memory_revisions(owner_id, item_id, revision, category, title, summary, scope, disclosure_scope, trigger_hints, evidence)
+         VALUES ($1, $2, 1, 'project', '备忘条目', '常规同步记录说明', '杂项', 'private_readonly', $3, $4)`,
+        [
+          rankOwner.userId,
+          m1Id,
+          ['XQ-4792'],
+          JSON.stringify([
+            {
+              kind: 'office',
+              sourceId: 'doc-rank-a',
+              version: 'v1',
+              permissionVersion: 'p1',
+              epoch: rankEpochs!.office_epoch,
+              sourceKey: 'office:doc-rank-a:v1:p1',
+              observedAt: new Date().toISOString(),
+            },
+            {
+              kind: 'office',
+              sourceId: 'doc-rank-b',
+              version: 'v1',
+              permissionVersion: 'p1',
+              epoch: rankEpochs!.office_epoch,
+              sourceKey: 'office:doc-rank-b:v1:p1',
+              observedAt: new Date().toISOString(),
+            },
+          ]),
+        ],
+      );
+      for (let i = 1; i <= 4; i++) {
+        await memory.account.create(rankOwner.userId, randomUUID(), {
+          category: 'project',
+          title: `同步方案 #${i}`,
+          scope: '同步机制',
+          summary: `核心同步策略说明 #${i}`,
+        });
+      }
+      const allEligibleOffice: RecallOffice = {
+        eligibleLocalEvidence: async (_c, _o, docs) => [...docs],
+        verifyLocalEvidence: async () => true,
+        verifyEvidence: async () => 'eligible',
+      };
+      const partialRevokedOffice: RecallOffice = {
+        eligibleLocalEvidence: async (_c, _o, docs) => [...docs],
+        verifyLocalEvidence: async () => true,
+        verifyEvidence: async (_o, source) =>
+          source.sourceId === 'doc-rank-a' ? 'ineligible' : 'eligible',
+      };
+      // Baseline (both docs eligible): M1 wins #1 via exact ID hint 'XQ-4792'
+      const beforePartial = await readSharedMemory(
+        db.pool,
+        {
+          ownerId: rankOwner.userId,
+          botId: rankBotId,
+          binding: rankBinding,
+          query: 'XQ-4792 同步',
+        },
+        allEligibleOffice,
+      );
+      expect(beforePartial.entries[0]?.title).toBe('备忘条目');
+
+      // After doc-rank-a is remotely revoked (doc-rank-b still eligible):
+      // M1 loses its ID-hint tier, gets re-sorted below all 4 strong title hits,
+      // and cannot crowd any of the 4 strong title hits out of PUBLIC_MEMORY_RECALL_LIMIT (4).
+      const afterPartialShared = await readSharedMemory(
+        db.pool,
+        {
+          ownerId: rankOwner.userId,
+          botId: rankBotId,
+          binding: rankBinding,
+          query: 'XQ-4792 同步',
+        },
+        partialRevokedOffice,
+      );
+      expect(afterPartialShared.entries).toHaveLength(4);
+      expect(afterPartialShared.entries.every((e) => e.title.startsWith('同步方案 #'))).toBe(true);
+      expect(afterPartialShared.entries.some((e) => e.title === '备忘条目')).toBe(false);
+
+      // Same ranking downgrade holds in `searchUnified` (top 4 are strong title hits, M1 ranked 5th)
+      const afterPartialUnified = await memory.searchUnified(rankOwner.userId, {
+        query: 'XQ-4792 同步',
+        allowedStores: ['account'],
+        botScope: { botId: rankBotId, binding: rankBinding },
+        office: partialRevokedOffice,
+        limit: 5,
+      });
+      expect(afterPartialUnified.items).toHaveLength(5);
+      expect(afterPartialUnified.items.slice(0, 4).every((i) => i.title?.startsWith('同步方案 #'))).toBe(
+        true,
+      );
+      expect(afterPartialUnified.items[4]?.title).toBe('备忘条目');
+      expect(afterPartialUnified.items[4]?.matchKind).toBe('literal');
     } finally {
       await driver.shutdown();
     }

@@ -540,13 +540,21 @@ export async function readUnifiedMemoryCandidates(
     }
   };
 
+  const compareAccountRows = (a: ScoredAccountRow, b: ScoredAccountRow) =>
+    (b.id_hits ?? 0) - (a.id_hits ?? 0) ||
+    (b.user_score ?? 0) - (a.user_score ?? 0) ||
+    b.created_at.getTime() - a.created_at.getTime() ||
+    a.id.localeCompare(b.id);
+
   async function runRemoteOfficeChecks<T extends ScoredAccountRow>(
     rows: readonly T[],
     maxSelect: number,
     options?: { enforceCoreOnPartialRevocation?: boolean },
   ): Promise<T[]> {
     const passed: T[] = [];
-    for (const row of rows) {
+    let anyDowngraded = false;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!;
       const key = refKey({ store: 'account', id: row.id, revision: row.revision });
       const totalCount = row.totalEvidenceCount ?? row.evidence.length;
       const cached = verifiedAccountEvidence.get(key);
@@ -554,30 +562,12 @@ export async function readUnifiedMemoryCandidates(
         if (
           options?.enforceCoreOnPartialRevocation &&
           totalCount > 0 &&
-          cached.length < totalCount &&
-          (row.core_id_hits ?? 0) <= 0 &&
-          (row.core_user_score ?? 0) <= 0
+          cached.length < totalCount
         ) {
-          continue;
-        }
-        passed.push(row);
-        if (passed.length >= maxSelect) break;
-        continue;
-      }
-      const local = row.evidence.filter((e) => e.kind === 'chat' || e.kind === 'webpage');
-      const check =
-        local.length || !row.evidence.length
-          ? { sources: local, unavailable: [] }
-          : await verifyOffice(row.evidence);
-      if (check.unavailable.length) completeness = 'incomplete';
-      if (!row.evidence.length || check.sources.length) {
-        if (options?.enforceCoreOnPartialRevocation && totalCount > 0 && check.sources.length < totalCount) {
-          // Verified source subset is smaller than the revision's full evidence list:
-          // stop trusting `trigger_hints` immediately while keeping valid core matches.
           if ((row.core_id_hits ?? 0) <= 0 && (row.core_user_score ?? 0) <= 0) {
             continue;
           }
-          verifiedAccountEvidence.set(key, check.sources);
+          anyDowngraded = true;
           passed.push({
             ...row,
             trigger_hints: [],
@@ -585,11 +575,51 @@ export async function readUnifiedMemoryCandidates(
             user_score: row.core_user_score,
           });
         } else {
-          verifiedAccountEvidence.set(key, check.sources);
           passed.push(row);
         }
+      } else {
+        const local = row.evidence.filter((e) => e.kind === 'chat' || e.kind === 'webpage');
+        const check =
+          local.length || !row.evidence.length
+            ? { sources: local, unavailable: [] }
+            : await verifyOffice(row.evidence);
+        if (check.unavailable.length) completeness = 'incomplete';
+        if (!row.evidence.length || check.sources.length) {
+          if (
+            options?.enforceCoreOnPartialRevocation &&
+            totalCount > 0 &&
+            check.sources.length < totalCount
+          ) {
+            // Verified source subset is smaller than the revision's full evidence list:
+            // stop trusting `trigger_hints` immediately while keeping valid core matches.
+            if ((row.core_id_hits ?? 0) <= 0 && (row.core_user_score ?? 0) <= 0) {
+              continue;
+            }
+            anyDowngraded = true;
+            verifiedAccountEvidence.set(key, check.sources);
+            passed.push({
+              ...row,
+              trigger_hints: [],
+              id_hits: row.core_id_hits,
+              user_score: row.core_user_score,
+            });
+          } else {
+            verifiedAccountEvidence.set(key, check.sources);
+            passed.push(row);
+          }
+        }
       }
-      if (passed.length >= maxSelect) break;
+      if (passed.length >= maxSelect) {
+        if (!options?.enforceCoreOnPartialRevocation || !anyDowngraded) break;
+        const nextRow = rows[i + 1];
+        if (!nextRow) break;
+        const topSoFar = [...passed].sort(compareAccountRows);
+        if (compareAccountRows(topSoFar[maxSelect - 1]!, nextRow) <= 0) break;
+      }
+    }
+    if (options?.enforceCoreOnPartialRevocation && anyDowngraded) {
+      passed.sort(compareAccountRows);
+      return passed.slice(0, maxSelect);
     }
     return passed;
   }
