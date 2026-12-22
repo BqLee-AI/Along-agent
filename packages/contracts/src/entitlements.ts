@@ -53,7 +53,7 @@ export const PLAN_CATALOG = {
     maxConcurrentRuns: 1,
     maxBrowserSessionsPerMonth: 10,
     dailyWebSearchLimit: 10,
-    proactiveServiceEnabled: false,
+    proactiveServiceEnabled: true,
     standingTasksEnabled: true,
     accountMemoryLearningEnabled: true,
   },
