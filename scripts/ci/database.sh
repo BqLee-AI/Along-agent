@@ -104,6 +104,7 @@ runtime_names=(
   scheduler-schedule.test.ts
   tasks-cancel.test.ts
   scheduler-recovery.test.ts
+  recurring-fence.test.ts
   tool-invocations-workspace.test.ts
 )
 for test in "${runtime_tests[@]}"; do runtime_names+=("${test##*/}"); done

@@ -61,10 +61,7 @@ export function deriveRunTaint(
     }
     // Reuse the admission boundary to narrow advice Runs. A non-advice request
     // is not a grant; actual goal, destination and approval checks still apply.
-    if (
-      memoryDisclosureScope === 'private_readonly' &&
-      context.authorizationRevision === 'delegation/1'
-    ) {
+    if (context.authorizationRevision === 'delegation/1') {
       const instruction = message?.instruction ?? input.content;
       adviceOnly = !instruction.trim() || isAccountMemoryAdvice(instruction);
       reminderRequested = !adviceOnly && hasExplicitPositiveReminderDirective(instruction);
@@ -127,6 +124,12 @@ export function permitsRunTool(name: string, run: RunPolicy, invocationId?: stri
     if (run.adviceOnly || !policy.localDelivery) return false;
     if (policy.localDelivery === 'personal-reminder' && !run.reminderRequested) return false;
   }
+  if (
+    name === 'create_recurring_reminder' &&
+    taint.has('external_untrusted') &&
+    !run.reminderRequested
+  )
+    return false;
   if (
     taint.has('external_untrusted') &&
     policy.policyClass === 'L2' &&

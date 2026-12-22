@@ -19,6 +19,7 @@ import {
 } from '../../src/features/notifications/service.js';
 import {
   createIntegrationDatabase,
+  setFixtureFireTime,
   databaseUrl,
   type IntegrationDatabase,
   seedApproval,
@@ -92,9 +93,7 @@ maybe('scheduler schedule/claim/send', () => {
     expect(detail.schedule_receipt).toBe(`sched:${taskId}`);
 
     // Nudge fire_at into the past (deterministic; no sleep).
-    await pool.query("UPDATE tasks SET fire_at_utc = now() - interval '10 seconds' WHERE id = $1", [
-      taskId,
-    ]);
+    await setFixtureFireTime(pool, taskId, 10);
 
     // Claim: lease row appears with this worker as owner.
     await driveClaimUntilLeased(pool, taskId, 'worker-test-1');

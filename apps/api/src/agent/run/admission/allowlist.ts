@@ -71,8 +71,12 @@ export const EXTENSION_MINIMAL_TOOL_ALLOWLIST: ReadonlySet<string> = new Set<str
   'set_user_timezone',
   'create_reminder',
   'cancel_reminder',
+  'create_recurring_reminder',
+  'update_recurring_reminder',
+  'cancel_recurring_reminder',
   'list_tasks',
   'get_task',
+  'list_recurring_reminders',
   'list_followups',
   'read_brief_cards',
   'read_run_observation',
@@ -86,6 +90,7 @@ export const EXTENSION_MINIMAL_TOOL_ALLOWLIST: ReadonlySet<string> = new Set<str
 export const PAGE_CONTEXT_SAFE_TOOL_IDS: ReadonlySet<string> = new Set<string>([
   'list_tasks',
   'get_task',
+  'list_recurring_reminders',
   'list_followups',
   'read_brief_cards',
   'get_user_prefs',
@@ -109,7 +114,8 @@ export function narrowExtensionAllowlist(
     next = next.filter(
       (tool) =>
         PAGE_CONTEXT_SAFE_TOOL_IDS.has(tool) ||
-        (options.explicitReminderIntent && tool === 'create_reminder'),
+        (options.explicitReminderIntent &&
+          (tool === 'create_reminder' || tool === 'create_recurring_reminder')),
     );
   }
   return next;
@@ -176,6 +182,7 @@ export function narrowPrivateSourceAllowlist(
   // reply without granting silent write or free-form egress authority.
   const privateReadTools: Partial<Record<string, true>> = {
     list_tasks: true,
+    list_recurring_reminders: true,
     get_task: true,
     list_followups: true,
     read_brief_cards: true,

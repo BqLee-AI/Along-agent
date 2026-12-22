@@ -161,6 +161,7 @@ export * from './conversations.js';
 export * from './followup-notices.js';
 export * from './chat-files.js';
 export * from './approvals.js';
+export * from './recurring-reminders.js';
 export * from './goals.js';
 export * from './model-providers.js';
 export * from './remote-mcp.js';

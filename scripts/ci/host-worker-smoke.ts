@@ -3,7 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { confirmApproval } from '../../apps/api/src/features/approvals/reminder/confirm.js';
 import { getApprovalDetail } from '../../apps/api/src/features/approvals/reminder/service.js';
 import { requestCancel } from '../../apps/api/src/features/tasks/public.js';
-import { createIntegrationDatabase, seedApproval } from '../../apps/api/test/integration/setup.js';
+import {
+  createIntegrationDatabase,
+  seedApproval,
+  setFixtureFireTime,
+} from '../../apps/api/test/integration/setup.js';
 import { hostSmokeCommand } from './host-smoke-fixtures.js';
 
 const database = await createIntegrationDatabase();
@@ -23,10 +27,7 @@ try {
   const due = await createReminder();
   const overdue = await createReminder();
   const cancelled = await createReminder();
-  await database.pool.query(
-    "UPDATE tasks SET fire_at_utc=now()-interval '20 minutes' WHERE id=$1",
-    [overdue.id],
-  );
+  await setFixtureFireTime(database.pool, overdue.id, 1200);
   await requestCancel(database, cancelled.ownerId, cancelled.id, {
     idempotency_key: randomUUID(),
   });

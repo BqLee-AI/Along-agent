@@ -242,6 +242,28 @@ import {
       ]) {
         expect(permitsRunTool(name, withPage)).toBe(false);
       }
+      // Revocable office provenance must deny reservation before any sequence,
+      // task, exception or outgoing notification could be written.
+      for (const toolId of [
+        'create_recurring_reminder',
+        'update_recurring_reminder',
+        'cancel_recurring_reminder',
+      ]) {
+        const slot = reserveToolInvocation(db.pool, context, { toolId, callKey: toolId, args: {} });
+        if (
+          mixed ||
+          (toolId !== 'create_recurring_reminder' && disclosureScope !== 'work_preference')
+        )
+          await expect(slot).rejects.toMatchObject({ errorCode: 'FORBIDDEN' });
+        else await expect(slot).resolves.toMatchObject({ invocationId: expect.any(String) });
+      }
+      if (mixed) {
+        const { rows } = await db.pool.query<{ count: number }>(
+          'SELECT count(*)::int AS count FROM recurring_reminder_series WHERE owner_id=$1',
+          [ownerId],
+        );
+        expect(rows[0]!.count).toBe(0);
+      }
       for (const toolId of ['create_reminder', 'remember_memory']) {
         const slot = reserveToolInvocation(db.pool, context, { toolId, callKey: toolId, args: {} });
         if (mixed || (!disclosureScope && toolId === 'remember_memory'))

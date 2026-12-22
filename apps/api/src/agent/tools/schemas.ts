@@ -10,6 +10,7 @@ import {
   ReadMemorySourceInputSchema,
   ResearchSourceIdSchema,
   WebResearchPurposeSchema,
+  RecurringCommandSchema,
 } from '@along/contracts';
 
 import { TASK_STATES } from './contracts.js';
@@ -135,8 +136,28 @@ export const RecallMemoriesInputSchema = z
   .object({ query: z.string().trim().min(1).max(500) })
   .strict();
 
+// Reuse the domain's strict command shapes, dropping only the host-assigned key.
+// The original user quote proves which request supplied the proposed scope.
+const [create, replace, pause, resume, stop, skip, override] = RecurringCommandSchema.options;
+const recurringSource = { source_quote: z.string().trim().min(1).max(8192) };
+const recurringCreate = create.omit({ idempotency_key: true }).extend(recurringSource);
+const recurringUpdate = z.union([
+  replace.omit({ idempotency_key: true }).extend(recurringSource),
+  pause.omit({ idempotency_key: true }).extend(recurringSource),
+  resume.omit({ idempotency_key: true }).extend(recurringSource),
+  override.omit({ idempotency_key: true }).extend(recurringSource),
+]);
+const recurringCancel = z.union([
+  stop.omit({ idempotency_key: true }).extend(recurringSource),
+  skip.omit({ idempotency_key: true }).extend(recurringSource),
+]);
+
 export const TOOL_INPUT_SCHEMAS = {
   create_reminder: CreateReminderInputSchema,
+  list_recurring_reminders: z.object({}).strict(),
+  create_recurring_reminder: recurringCreate,
+  update_recurring_reminder: recurringUpdate,
+  cancel_recurring_reminder: recurringCancel,
   list_tasks: ListTasksInputSchema,
   get_task: TaskIdInputSchema,
   cancel_reminder: CancelReminderInputSchema,

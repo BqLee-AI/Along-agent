@@ -27,6 +27,7 @@ import {
 } from '../../src/features/notifications/service.js';
 import {
   createIntegrationDatabase,
+  setFixtureFireTime,
   databaseUrl,
   seedApproval,
   type IntegrationDatabase,
@@ -75,15 +76,12 @@ suite('invited account qualification and independent delivery locking', () => {
       idempotency_key: randomUUID(),
     });
     await runSchedulePhase(pool);
-    const { rows } = await pool.query<{ fire_at_utc: Date }>(
-      "UPDATE tasks SET fire_at_utc=date_trunc('milliseconds',now()-interval '10 seconds') WHERE id=$1 RETURNING fire_at_utc",
-      [confirmed.task_id],
-    );
+    const armed = await setFixtureFireTime(pool, confirmed.task_id, 10);
     await runClaimPhase(pool, randomUUID());
     return {
       ownerId,
       taskId: confirmed.task_id,
-      idempotencyKey: sendKeyFor(confirmed.task_id, rows[0]!.fire_at_utc.toISOString()),
+      idempotencyKey: sendKeyFor(confirmed.task_id, armed.fire_at_utc.toISOString()),
     };
   }
   async function state(notice: InAppNotice) {

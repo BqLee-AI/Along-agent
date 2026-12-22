@@ -367,6 +367,28 @@ export async function readAcceptedInvocationResult(
     )
       throw stateConflict('invalid accepted workspace creation evidence');
   }
+  if (result.status === 'ok' && result.result.kind === 'recurring_reminder_changed') {
+    const action = result.result.action;
+    const expected =
+      action === 'create'
+        ? 'create_recurring_reminder'
+        : action === 'stop' || action === 'skip'
+          ? 'cancel_recurring_reminder'
+          : 'update_recurring_reminder';
+    const frozen = row.frozen_context as { authorizationRevision?: unknown } | null;
+    if (
+      row.tool_id !== expected ||
+      row.approval_id !== null ||
+      frozen?.authorizationRevision !== 'delegation/1'
+    )
+      throw stateConflict('invalid accepted recurring reminder change');
+  }
+  if (
+    result.status === 'ok' &&
+    result.result.kind === 'recurring_reminders_listed' &&
+    row.tool_id !== 'list_recurring_reminders'
+  )
+    throw stateConflict('invalid accepted recurring reminder list');
   if (result.status === 'ok' && result.result.kind === 'task_created') {
     const payload = result.result;
     const frozen = row.frozen_context as { authorizationRevision?: unknown } | null;

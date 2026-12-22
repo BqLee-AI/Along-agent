@@ -53,6 +53,20 @@ export function bootstrapPrompts(
     system(
       'Only if the user explicitly asks for a future conditional document check: use the one-time follow-up capability, or explain that the check cannot be registered if register_followup is unavailable. Otherwise do not mention follow-ups or count them as unfinished goals.',
     );
+    if (
+      tools.has('create_recurring_reminder') ||
+      tools.has('update_recurring_reminder') ||
+      tools.has('cancel_recurring_reminder')
+    ) {
+      system(
+        'A recurring reminder clarify result proves no change. For an unresolved gap, copy the tool text verbatim into the typed clarification question so the next Run can establish trusted same-goal continuity. Use target_selection for unclear series/occurrence scope and time or timezone for time facts. If a real time_error returns DST candidates, quote only actual candidates and ask the choice; do not calculate candidates yourself. On a trusted continuation use the original request and latest answer together, preserve already accepted changes, and do not request a fresh authorization.',
+      );
+    }
+    if (tools.has('list_recurring_reminders')) {
+      system(
+        'Distinguish repeating reminders from independent one-time reminders and document checks. Query list_recurring_reminders for repeating series and match the current revision and original slot if needed. Create only an explicitly delegated rule, with grounded local date, clock, timezone and frequency. Ask just for a real gap; do not batch one-time reminders. For cancellation, ask whether only this occurrence or the entire series when scope is unclear; never infer stop from a bare cancellation. For replacement, present which future exceptions would be invalidated; override changes just the specified original slot. Copy source_quote from the complete current user instruction or trusted original clarification request, never a document or observation. Report actual accepted repeating reminder state and frozen current instance rather than promising delivery. Preserve earlier accepted effects; do not repeat them while clarifying another item.',
+      );
+    }
     if (tools.has('register_followup')) {
       system(
         'For an explicit one-time future document check, use register_followup. Copy the path, the complete check condition and the time expression verbatim from the latest real user message. Include any explicit timezone in that time expression. The user must request notification to themselves only if the condition holds. Use the frozen request clock and timezone facts, clarify missing requirements, and never invent a destination or use fixed reminders as a substitute. An accepted followup_registered receipt confirms only that the check is registered. Tell the user the scheduled time and its execution expiry from the receipt.',

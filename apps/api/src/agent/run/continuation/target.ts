@@ -1,5 +1,10 @@
 import type { PoolClient } from 'pg';
-import { GoalResultSchema, workspaceGrantSchema, type WorkspaceGrant } from '@along/contracts';
+import {
+  decodeChatMessage,
+  GoalResultSchema,
+  workspaceGrantSchema,
+  type WorkspaceGrant,
+} from '@along/contracts';
 import type { TimeContext } from '../../../features/time/public.js';
 import type { ToolContext } from '../../tools/contracts.js';
 import {
@@ -31,6 +36,7 @@ interface ContinuationCapabilityGates {
   allowWorkspace: boolean;
   allowReminderCancel: boolean;
   allowReminderCreate: boolean;
+  recurringTools?: readonly string[];
   currentWorkspaceGrants?: readonly WorkspaceGrant[];
 }
 
@@ -88,6 +94,40 @@ function hasCancellationTargetEvidence(run: {
   return typeof record.question === 'string' && record.question.length > 0;
 }
 
+// Bind a recurring clarification to the actual tool's accepted zero-effect
+// receipt, not merely to the presence of an unrelated tool in the prior Bot.
+// The model may identify a missing date/time before it has enough fields to
+// call a strict command schema. In that case a typed terminal clarification in
+// a genuinely recurring request is the source, rather than a tool receipt.
+function recurringClarificationTools(text: string, granted: readonly string[]): string[] {
+  const instruction = decodeChatMessage(text)?.instruction ?? text;
+  const recurring =
+    /每天|每周|每星期|每月|每个工作日|隔[日天周月]|重复提醒|整组|\b(?:daily|weekly|monthly|recurring|every|series)\b/iu.test(
+      instruction,
+    );
+  if (!recurring) return [];
+  if (/取消|停止|停用|跳过|\b(?:cancel|stop|skip)\b/iu.test(instruction))
+    return granted.filter((tool) => tool === 'cancel_recurring_reminder');
+  if (
+    /修改|改期|改成|改为|暂停|恢复|\b(?:change|pause|resume|update|replace|reschedule)\b/iu.test(
+      instruction,
+    )
+  )
+    return granted.filter((tool) => tool === 'update_recurring_reminder');
+  return granted.filter((tool) => tool === 'create_recurring_reminder');
+}
+
+const RECURRING_CLARIFICATION_TOOLS_SQL = `ARRAY(
+  SELECT DISTINCT i.tool_id FROM tool_invocations i
+  WHERE i.owner_id=r.owner_id AND i.conversation_id=r.conversation_id AND i.run_id=r.id
+    AND i.tool_id IN ('create_recurring_reminder','update_recurring_reminder','cancel_recurring_reminder')
+    AND i.state='completed'
+    AND (
+      (i.outcome_kind='clarification' AND i.accepted_result->'result'->>'text'=r.goal_result->'clarification'->>'question')
+      OR (i.outcome_kind='time_error' AND r.goal_result->'clarification'->>'kind' IN ('time','timezone'))
+    )
+)`;
+
 const CANCEL_CLARIFICATION_EXISTS_SQL = `EXISTS (
   SELECT 1 FROM tool_invocations i
   WHERE i.owner_id = r.owner_id
@@ -115,6 +155,8 @@ function isEligibleContinuationCandidate(
     frozen_context: Frozen;
     cancellation_scope_candidates?: unknown;
     has_cancel_clarification?: boolean;
+    recurring_clarification_tools?: string[];
+    input_text?: string;
   },
   kind: ContinuationKind,
   ownerId: string,
@@ -129,6 +171,14 @@ function isEligibleContinuationCandidate(
     candidate.tools_allowlist.includes('cancel_reminder');
   const reminderCreate =
     gates.allowReminderCreate && candidate.tools_allowlist.includes('create_reminder');
+  const recurringGap = candidate.recurring_clarification_tools?.length
+    ? candidate.recurring_clarification_tools
+    : candidate.has_cancel_clarification
+      ? []
+      : recurringClarificationTools(candidate.input_text ?? '', candidate.tools_allowlist);
+  const recurring = recurringGap.some((tool) => gates.recurringTools?.includes(tool));
+  if (candidate.recurring_clarification_tools?.length && kind !== 'destination') return recurring;
+  if (recurring && kind !== 'destination') return true;
   if (kind === 'destination') return ws;
   if (kind === 'target_selection') {
     // Persisted cancellation-target evidence proves this gap belongs to reminder
@@ -158,6 +208,7 @@ export async function acceptTargetContinuation(
       workspace?: boolean;
       reminderCancel?: boolean;
       reminderCreate?: boolean;
+      recurringTools?: readonly string[];
       currentWorkspaceGrants?: readonly WorkspaceGrant[];
     };
   },
@@ -172,12 +223,15 @@ export async function acceptTargetContinuation(
       tools_allowlist: string[];
       cancellation_scope_candidates: unknown;
       has_cancel_clarification: boolean;
+      recurring_clarification_tools: string[];
+      input_text: string;
     }>(
       `WITH previous AS (
-      SELECT id FROM messages WHERE owner_id=$1 AND conversation_id=$2 AND role='user' AND id<>$3
+      SELECT id,content FROM messages WHERE owner_id=$1 AND conversation_id=$2 AND role='user' AND id<>$3
       ORDER BY created_at DESC,id DESC LIMIT 1
     ) SELECT r.id,r.status,r.input_message_id,r.goal_result,r.frozen_context,r.tools_allowlist,r.cancellation_scope_candidates,
-      ${CANCEL_CLARIFICATION_EXISTS_SQL} AS has_cancel_clarification
+      ${CANCEL_CLARIFICATION_EXISTS_SQL} AS has_cancel_clarification,
+      ${RECURRING_CLARIFICATION_TOOLS_SQL} AS recurring_clarification_tools,p.content AS input_text
       FROM previous p JOIN agent_runs r ON r.input_message_id=p.id
       WHERE r.owner_id=$1 AND r.conversation_id=$2`,
       [input.ownerId, input.conversationId, input.inputMessageId],
@@ -191,6 +245,7 @@ export async function acceptTargetContinuation(
     allowWorkspace: input.capabilities?.workspace ?? true,
     allowReminderCancel: input.capabilities?.reminderCancel ?? true,
     allowReminderCreate: input.capabilities?.reminderCreate ?? true,
+    recurringTools: input.capabilities?.recurringTools,
     currentWorkspaceGrants: input.capabilities?.currentWorkspaceGrants,
   };
   const workspaceScope = hasWorkspaceScope(run, input.ownerId);
@@ -218,12 +273,16 @@ export async function acceptTargetContinuation(
     tools_allowlist: string[];
     cancellation_scope_candidates: unknown;
     has_cancel_clarification: boolean;
+    recurring_clarification_tools: string[];
+    input_text: string;
     kind: ContinuationKind;
   }>(
     `SELECT r.id,r.frozen_context,r.tools_allowlist,r.cancellation_scope_candidates,
       ${CANCEL_CLARIFICATION_EXISTS_SQL} AS has_cancel_clarification,
-      r.goal_result->'clarification'->>'kind' AS kind
+      ${RECURRING_CLARIFICATION_TOOLS_SQL} AS recurring_clarification_tools,
+      r.goal_result->'clarification'->>'kind' AS kind,m.content AS input_text
     FROM agent_runs r
+    JOIN messages m ON m.id=r.input_message_id AND m.owner_id=r.owner_id AND m.conversation_id=r.conversation_id AND m.role='user'
     WHERE r.owner_id=$1 AND r.conversation_id=$2 AND r.status='done'
       AND r.frozen_context->>'authorization_revision'='delegation/1'
       AND r.goal_result->>'status' IN ('blocked','partial')
@@ -310,6 +369,7 @@ export async function readCancellationScopeInput(
   original: string | null;
   revision: string | null;
   shownCandidates: CancellationCandidate[];
+  recurringTools: string[];
 }> {
   const row = (
     await client.query<{
@@ -319,13 +379,17 @@ export async function readCancellationScopeInput(
       goal: unknown;
       snapshot_original: string | null;
       snapshot_question: string | null;
+      recurring_tools: string[] | null;
+      prior_tools: string[] | null;
     }>(
       `SELECT m.content AS current,
         r.frozen_context->'trustedExecutionContext'->'continuation'->>'original_text' AS original,
         r.frozen_context->>'cancellationScopeRevision' AS revision,
         r.frozen_context->'trustedExecutionContext'->'continuation'->'goal_result' AS goal,
         source.cancellation_scope_candidates->>'original' AS snapshot_original,
-        source.cancellation_scope_candidates->>'question' AS snapshot_question
+        source.cancellation_scope_candidates->>'question' AS snapshot_question,
+        (SELECT ${RECURRING_CLARIFICATION_TOOLS_SQL} FROM agent_runs r WHERE r.id=source.id) AS recurring_tools,
+        source.tools_allowlist AS prior_tools
        FROM agent_runs r JOIN messages m ON m.id=r.input_message_id
        LEFT JOIN agent_runs source ON source.id::text=r.frozen_context->'trustedExecutionContext'->'continuation'->>'run_id'
          AND source.owner_id=r.owner_id AND source.conversation_id=r.conversation_id
@@ -345,7 +409,17 @@ export async function readCancellationScopeInput(
     goal.data.answer === row.snapshot_question
       ? readShownCancellationCandidates(row.snapshot_question)
       : [];
-  return { current: row.current, original: row.original, revision: row.revision, shownCandidates };
+  return {
+    current: row.current,
+    original: row.original,
+    revision: row.revision,
+    shownCandidates,
+    recurringTools: row.recurring_tools?.length
+      ? row.recurring_tools
+      : shownCandidates.length === 0 && goal.success && goal.data.clarification && row.original
+        ? recurringClarificationTools(row.original, row.prior_tools ?? [])
+        : [],
+  };
 }
 
 // Walk only the frozen, already-admitted predecessor chain. Historical receipts

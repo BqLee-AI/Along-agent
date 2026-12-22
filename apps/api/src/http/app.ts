@@ -297,7 +297,7 @@ export function createApp(deps: AppDeps) {
         }),
       )
       .use(createSkillController(deps.pool, access))
-      .use(createTaskController({ pool: deps.pool }, access))
+      .use(createTaskController({ pool: deps.pool, timeContext }, access))
       .use(createMemoryController(deps.memoryService, access))
       .use(createFeishuController(deps.pool, access))
       .use(createOfficeLearningController(deps.officeLearning ?? null, access))

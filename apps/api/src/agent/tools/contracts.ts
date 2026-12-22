@@ -19,6 +19,8 @@ import type {
   FollowupRegisteredPayload,
   FollowupListedPayload,
   FollowupCancelledPayload,
+  RecurringReminder,
+  RecurringCommand,
 } from '@along/contracts';
 import type {
   WorkspaceGrant,
@@ -57,6 +59,10 @@ export const DELEGATION_TOOL_IDS = [
   'list_tasks',
   'get_task',
   'cancel_reminder',
+  'list_recurring_reminders',
+  'create_recurring_reminder',
+  'update_recurring_reminder',
+  'cancel_recurring_reminder',
   'read_brief_cards',
   'read_run_observation',
 ] as const;
@@ -193,6 +199,9 @@ export interface TaskDetailPayload {
     fire_at_local_text: string;
     timezone_id: string;
     state: string;
+    series_id?: string;
+    series_revision?: number;
+    series_slot_key?: string;
   };
 }
 export interface ReminderCancelledPayload {
@@ -213,6 +222,10 @@ export interface BriefPayload {
     body_text: string;
     source_refs: string[];
     presentation_version: string;
+    state?: string;
+    series_id?: string;
+    series_revision?: number;
+    series_slot_key?: string;
   }[];
 }
 export interface PrefsPayload {
@@ -293,6 +306,12 @@ export type ToolPayload =
   | FollowupRegisteredPayload
   | FollowupListedPayload
   | FollowupCancelledPayload
+  | { kind: 'recurring_reminders_listed'; items: RecurringReminder[] }
+  | {
+      kind: 'recurring_reminder_changed';
+      action: RecurringCommand['action'];
+      reminder: RecurringReminder;
+    }
   | BriefPayload
   | PrefsPayload
   | TimezoneSettingPayload

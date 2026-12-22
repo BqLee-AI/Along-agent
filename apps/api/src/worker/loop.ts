@@ -14,7 +14,7 @@ import { runSchedulePhase } from '../features/tasks/public.js';
 import { runClaimPhase } from '../features/tasks/public.js';
 import { runSendPhase } from '../features/tasks/public.js';
 import { runAckPhase } from '../features/tasks/public.js';
-import { runMissedPhase } from '../features/tasks/public.js';
+import { advanceRecurringReminders, runMissedPhase } from '../features/tasks/public.js';
 import { createLocalInAppProvider } from '../features/notifications/public.js';
 import { runIdentityMailTick } from '../features/identity/public.js';
 import { runStorageGcTick } from '../features/storage/public.js';
@@ -91,6 +91,9 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
     await runPhase('send', () => runSendPhase(pool, provider));
     await runPhase('ack', () => runAckPhase(pool));
     await runPhase('missed', () => runMissedPhase(pool));
+    // Start a fresh transaction: delivery must never acquire a series lock under a task lock.
+    const time = options.timeContext;
+    if (time) await runPhase('recurring', () => advanceRecurringReminders(pool, time));
     if (schedulerTicks.hasSubscribers) schedulerTicks.publish({ workerId, success });
   }
 

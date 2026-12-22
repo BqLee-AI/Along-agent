@@ -11,6 +11,7 @@ import {
   readRunTimezoneSettings,
   readRunCreatedReminders,
   readRunCancelledReminders,
+  readRunRecurringChanges,
   readRunInterruptionEvidence,
   readRunGoalDocumentEvidence,
   validateCreateResolutionEvidence,
@@ -376,6 +377,14 @@ export async function validateGoalResult(
     )
       throw stateConflict('goal omits an accepted reminder creation');
   }
+  for (const invocationId of await readRunRecurringChanges(client, context)) {
+    if (
+      !goal.outcomes.some(
+        (item) => item.status === 'achieved' && item.receipt_refs.includes(invocationId),
+      )
+    )
+      throw stateConflict('goal omits an accepted recurring reminder change');
+  }
   const cancellations = await readRunCancelledReminders(client, context);
   for (const cancellation of cancellations) {
     if (!goal.outcomes.some((item) => item.receipt_refs.includes(cancellation.invocation_id)))
@@ -424,6 +433,15 @@ export async function validateGoalResult(
   if (
     goal.status === 'blocked' &&
     goal.clarification?.kind === 'target_selection' &&
+    !states.some(
+      (row) =>
+        row.outcome_kind === 'clarification' &&
+        [
+          'create_recurring_reminder',
+          'update_recurring_reminder',
+          'cancel_recurring_reminder',
+        ].includes(row.tool_id),
+    ) &&
     cancellations.length === 0 &&
     creations.length === 0 &&
     settings.length === 0 &&
@@ -481,6 +499,7 @@ export async function interruptedGoalResult(
     settings,
     creations,
     cancellations,
+    recurringChanges,
     documents,
     memories,
     hasUnknown: unknown,
@@ -525,6 +544,15 @@ export async function interruptedGoalResult(
       description: `已记录提醒：${privateCopies ? creation.task_id : (creation.original_note ?? creation.task_id)}`,
       status: 'achieved' as const,
       receipt_refs: [creation.invocation_id],
+    })),
+  );
+  // A sequence mutation is an accepted local effect; it is not proof of
+  // scheduling, notification delivery or completion of a revocation.
+  outcomes.push(
+    ...recurringChanges.map((invocationId) => ({
+      description: '已接受重复提醒变更',
+      status: 'achieved' as const,
+      receipt_refs: [invocationId],
     })),
   );
   outcomes.push(

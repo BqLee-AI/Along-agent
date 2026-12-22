@@ -42,7 +42,18 @@ export function TaskSummary({ task, compact = false }: { task: TaskDetail; compa
         <div className="min-w-0 rounded-2xl border border-separator/85 bg-muted/25 p-3.5">
           <h3 className="text-xs font-medium text-muted-foreground">创建来源</h3>
           <div className="mt-1.5">
-            {task.source_approval_id ? (
+            {task.series_id ? (
+              <div className="space-y-1 text-xs text-muted-foreground">
+                <p className="text-foreground">重复提醒 · 第 {task.series_revision} 版</p>
+                <p>此详情仅代表本次实例，取消仅跳过本次。</p>
+                <Link
+                  href="/tasks?tab=recurring"
+                  className="text-primary underline underline-offset-4"
+                >
+                  管理重复提醒
+                </Link>
+              </div>
+            ) : task.source_approval_id ? (
               <Button
                 variant="glass"
                 color="default"
@@ -158,6 +169,7 @@ export function TaskContent({
           key={task.task_id}
           taskId={task.task_id}
           state={task.state}
+          recurring={Boolean(task.series_id)}
           meResult={meResult}
           syncVersion={syncVersion}
           onStateChange={onStateChange}
@@ -177,6 +189,18 @@ export function TaskContent({
                 <dt className="inline text-muted-foreground">kind: </dt>
                 <dd className="inline">{task.kind}</dd>
               </div>
+              {task.series_id && (
+                <>
+                  <div>
+                    <dt className="inline text-muted-foreground">series_id: </dt>
+                    <dd className="inline select-text">{task.series_id}</dd>
+                  </div>
+                  <div>
+                    <dt className="inline text-muted-foreground">series_slot_key: </dt>
+                    <dd className="inline select-text">{task.series_slot_key}</dd>
+                  </div>
+                </>
+              )}
               <div>
                 <dt className="inline text-muted-foreground">state_version: </dt>
                 <dd className="inline">{task.state_version}</dd>

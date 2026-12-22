@@ -30,7 +30,12 @@ import { loadTimeContext } from '../../src/features/time/public.js';
 import { streamRun } from '../../src/features/conversations/run-event-response.js';
 import { configureWorkspaceRegistry } from '../../src/features/workspaces/public.js';
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
-import { createIntegrationDatabase, databaseUrl, seedAdmittedSession } from './setup.js';
+import {
+  createIntegrationDatabase,
+  databaseUrl,
+  seedAdmittedSession,
+  setFixtureFireTime,
+} from './setup.js';
 import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
 
 (databaseUrl ? test : test.skip)(
@@ -791,9 +796,7 @@ import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
       // Deleting the originating memory does not cancel the actual reminder.
       // Exercise the actual scheduled in-app receipt after deletion (no wall-clock waits).
       await runSchedulePhase(db.pool);
-      await db.pool.query("UPDATE tasks SET fire_at_utc=now()-interval '10 seconds' WHERE id=$1", [
-        task!.id,
-      ]);
+      await setFixtureFireTime(db.pool, task!.id, 10);
       await driveClaimUntilLeased(db.pool, task!.id, 'private-derived');
       await driveSendUntilFired(db.pool, createLocalInAppProvider(receivePool), task!.id, ownerId);
       const { rows: notices } = await db.pool.query(

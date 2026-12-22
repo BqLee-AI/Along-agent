@@ -21,6 +21,9 @@ export const TaskListSchema = z.object({
   next_cursor: z.string().nullable(),
 });
 export const TaskDetailSchema = TaskItemSchema.extend({
+  series_id: z.string().uuid().optional(),
+  series_revision: z.number().int().positive().optional(),
+  series_slot_key: z.string().optional(),
   kind: z.string(),
   state_version: z.number(),
   recreated_from: z.string().nullable(),

@@ -44,4 +44,13 @@ BEGIN
     EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.message_attachments TO along_app', target_schema);
     EXECUTE format('GRANT SELECT ON TABLE %I.message_attachments TO along_worker', target_schema);
   END IF;
+  IF to_regclass(format('%I.recurring_reminder_series', target_schema)) IS NOT NULL THEN
+    EXECUTE format('REVOKE ALL ON TABLE %I.recurring_reminder_series, %I.recurring_reminder_exceptions, %I.recurring_reminder_requests FROM along_app, along_worker', target_schema, target_schema, target_schema);
+    EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.recurring_reminder_series, %I.recurring_reminder_exceptions, %I.recurring_reminder_requests TO along_app', target_schema, target_schema, target_schema);
+    EXECUTE format('GRANT UPDATE (revision, note, rule, state, error, current_task_id, cursor_wall_time, updated_at) ON %I.recurring_reminder_series TO along_app', target_schema);
+    EXECUTE format('GRANT UPDATE (kind, status, wall_time, fold, predecessor_task_id, next_generation, task_id) ON %I.recurring_reminder_exceptions TO along_app', target_schema);
+    EXECUTE format('GRANT SELECT ON TABLE %I.recurring_reminder_series, %I.recurring_reminder_exceptions TO along_worker', target_schema, target_schema);
+    EXECUTE format('GRANT UPDATE (state, error, current_task_id, cursor_wall_time, updated_at) ON %I.recurring_reminder_series TO along_worker', target_schema);
+    EXECUTE format('GRANT UPDATE (status, task_id) ON %I.recurring_reminder_exceptions TO along_worker', target_schema);
+  END IF;
 END $$;

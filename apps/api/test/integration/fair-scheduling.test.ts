@@ -30,6 +30,7 @@ import { createFixtureConversation, seedFixtureBot } from '../helpers/bot-conver
 import { configureTestModel, controlledModelDeps } from '../helpers/model-selection.js';
 import {
   createIntegrationDatabase,
+  setFixtureFireTime,
   databaseUrl,
   seedAdmittedSession,
   seedApproval,
@@ -139,10 +140,8 @@ import {
       [a, b],
     );
     await runSchedulePhase(pool);
-    await pool.query(
-      `UPDATE tasks SET fire_at_utc=now()-CASE WHEN owner_id=$1 THEN interval '20 seconds' ELSE interval '5 seconds' END`,
-      [a],
-    );
+    for (const task of (await pool.query('SELECT id,owner_id FROM tasks')).rows)
+      await setFixtureFireTime(pool, task.id, task.owner_id === a ? 20 : 5);
     expect(
       owners(await withTransaction(pool, (client) => listClaimCandidates(client, 'fair', 2))),
     ).toEqual([a, b]);

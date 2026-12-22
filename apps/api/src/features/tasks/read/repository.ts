@@ -7,6 +7,9 @@ export interface TaskRow {
   kind: string;
   source_approval_id: string | null;
   source_invocation_id: string | null;
+  series_id: string | null;
+  series_revision: number | null;
+  series_slot_key: string | null;
   recreated_from_task_id: string | null;
   fire_at_utc: Date;
   wall_time: string;
@@ -43,7 +46,8 @@ export interface TaskListFilter {
 
 export async function listTasks(client: PoolClient, filter: TaskListFilter): Promise<TaskRow[]> {
   const params: unknown[] = [filter.ownerId];
-  const where: string[] = ['owner_id = $1'];
+  // A recurring instance is visible by ID and in the brief, not as a standalone list entry.
+  const where: string[] = ['owner_id = $1', 'series_id IS NULL'];
   if (filter.status !== 'all') {
     params.push(filter.status);
     where.push(`state = $${params.length}`);

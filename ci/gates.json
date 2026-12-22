@@ -118,7 +118,8 @@
           "apps/api/test/contracts/workspace.test.ts",
           "apps/api/test/contracts/harness-context-consumer.test.ts",
           "apps/api/test/contracts/context-observation.test.ts",
-          "apps/api/test/contracts/timezone-delegation.test.ts"
+          "apps/api/test/contracts/timezone-delegation.test.ts",
+          "apps/api/test/contracts/recurring-reminders.test.ts"
         ],
         "consumer_cases": [
           "D8.approval.local",
@@ -160,7 +161,9 @@
           "D8.timezone-local-cancel-accepted",
           "D8.timezone-http-cancel-accepted",
           "D8.timezone-local-unsupported",
-          "D8.timezone-http-unsupported"
+          "D8.timezone-http-unsupported",
+          "D8.recurring-reminders.local",
+          "D8.recurring-reminders.http"
         ]
       }
     },
@@ -170,7 +173,10 @@
       "owner": "#8",
       "enforced_by": {
         "job": "database",
-        "evidence": ["apps/api/test/integration/scheduler-fault.test.ts"]
+        "evidence": [
+          "apps/api/test/integration/scheduler-fault.test.ts",
+          "apps/api/test/integration/recurring-fence.test.ts"
+        ]
       }
     },
     "D10": {

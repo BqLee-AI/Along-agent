@@ -38,6 +38,9 @@ export const TaskCardSchema = z
   .object({
     ...CardBase,
     kind: z.literal('task'),
+    series_id: z.string().uuid().optional(),
+    series_revision: z.number().int().positive().optional(),
+    series_slot_key: z.string().optional(),
     status: z.string().min(1).max(40),
     fire_at_local: z.string().min(1).max(60),
     timezone_id: z.string(),

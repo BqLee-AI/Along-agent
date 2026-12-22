@@ -15,6 +15,10 @@ export interface ToolBriefCards {
     body_text: string;
     source_refs: string[];
     presentation_version: string;
+    state: string;
+    series_id?: string;
+    series_revision?: number;
+    series_slot_key?: string;
   }[];
 }
 
@@ -40,6 +44,14 @@ export async function readToolBriefCards(
       body_text: `${row.wall_time}（${row.timezone_id}）`,
       source_refs: [row.id],
       presentation_version: 'v1',
+      state: row.state,
+      ...(row.series_id !== null
+        ? {
+            series_id: row.series_id,
+            series_revision: row.series_revision!,
+            series_slot_key: row.series_slot_key!,
+          }
+        : {}),
     })),
   };
 }

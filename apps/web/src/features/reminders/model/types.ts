@@ -26,6 +26,9 @@ export type TaskListItem = z.infer<typeof TaskListItemSchema>;
 export const TaskDetailSchema = z
   .object({
     ...taskRecordShape,
+    series_id: z.string().uuid().optional(),
+    series_revision: z.number().int().positive().optional(),
+    series_slot_key: z.string().optional(),
     kind: z.string(),
     state_version: z.number(),
     recreated_from: z.string().nullable(),

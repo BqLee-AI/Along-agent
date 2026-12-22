@@ -1,0 +1,495 @@
+{
+  "version": "0087",
+  "tables": [
+    "recurring_reminder_series",
+    "recurring_reminder_exceptions",
+    "recurring_reminder_requests"
+  ],
+  "row_security": {
+    "exempt": [],
+    "policies": [
+      {
+        "tables": [
+          "recurring_reminder_series",
+          "recurring_reminder_exceptions",
+          "recurring_reminder_requests"
+        ],
+        "expression": "(owner_id = (NULLIF(current_setting('app.current_owner_id'::text, true), ''::text))::uuid)"
+      }
+    ]
+  },
+  "columns": [
+    {
+      "table": "recurring_reminder_exceptions",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_exceptions",
+      "name": "series_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_exceptions",
+      "name": "series_revision",
+      "type": "int4",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_exceptions",
+      "name": "original_slot_wall_time",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_exceptions",
+      "name": "kind",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_exceptions",
+      "name": "status",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_exceptions",
+      "name": "wall_time",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_exceptions",
+      "name": "fold",
+      "type": "text",
+      "required": true,
+      "default": "'none'::text"
+    },
+    {
+      "table": "recurring_reminder_exceptions",
+      "name": "predecessor_task_id",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_exceptions",
+      "name": "next_generation",
+      "type": "int4",
+      "required": true,
+      "default": "1"
+    },
+    {
+      "table": "recurring_reminder_exceptions",
+      "name": "task_id",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_requests",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_requests",
+      "name": "idempotency_key",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_requests",
+      "name": "command",
+      "type": "jsonb",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_requests",
+      "name": "result",
+      "type": "jsonb",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_series",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_series",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_series",
+      "name": "revision",
+      "type": "int4",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_series",
+      "name": "note",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_series",
+      "name": "rule",
+      "type": "jsonb",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_series",
+      "name": "state",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_series",
+      "name": "error",
+      "type": "jsonb",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_series",
+      "name": "current_task_id",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_series",
+      "name": "cursor_wall_time",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_series",
+      "name": "source_invocation_id",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "recurring_reminder_series",
+      "name": "created_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "recurring_reminder_series",
+      "name": "updated_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "tasks",
+      "name": "series_id",
+      "type": "uuid",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "tasks",
+      "name": "series_revision",
+      "type": "int4",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "tasks",
+      "name": "series_slot_key",
+      "type": "text",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "constraints": [
+    {
+      "table": "recurring_reminder_exceptions",
+      "name": "recurring_reminder_exceptions_fold_check",
+      "type": "c",
+      "columns": ["fold"],
+      "expression": "(fold = ANY (ARRAY['first'::text, 'second'::text, 'none'::text]))"
+    },
+    {
+      "table": "recurring_reminder_exceptions",
+      "name": "recurring_reminder_exceptions_kind_check",
+      "type": "c",
+      "columns": ["kind"],
+      "expression": "(kind = ANY (ARRAY['skip'::text, 'override'::text, 'restore'::text]))"
+    },
+    {
+      "table": "recurring_reminder_exceptions",
+      "name": "recurring_reminder_exceptions_next_generation_check",
+      "type": "c",
+      "columns": ["next_generation"],
+      "expression": "(next_generation >= 1)"
+    },
+    {
+      "table": "recurring_reminder_exceptions",
+      "name": "recurring_reminder_exceptions_owner_id_predecessor_task_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "predecessor_task_id"],
+      "expression": null,
+      "target": "tasks",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "recurring_reminder_exceptions",
+      "name": "recurring_reminder_exceptions_owner_id_series_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "series_id"],
+      "expression": null,
+      "target": "recurring_reminder_series",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "recurring_reminder_exceptions",
+      "name": "recurring_reminder_exceptions_owner_id_task_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "task_id"],
+      "expression": null,
+      "target": "tasks",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "recurring_reminder_exceptions",
+      "name": "recurring_reminder_exceptions_pkey",
+      "type": "p",
+      "columns": ["series_id", "series_revision", "original_slot_wall_time"],
+      "expression": null
+    },
+    {
+      "table": "recurring_reminder_exceptions",
+      "name": "recurring_reminder_exceptions_series_revision_check",
+      "type": "c",
+      "columns": ["series_revision"],
+      "expression": "(series_revision >= 1)"
+    },
+    {
+      "table": "recurring_reminder_exceptions",
+      "name": "recurring_reminder_exceptions_status_check",
+      "type": "c",
+      "columns": ["status"],
+      "expression": "(status = ANY (ARRAY['pending'::text, 'materialized'::text, 'settled'::text]))"
+    },
+    {
+      "table": "recurring_reminder_requests",
+      "name": "recurring_reminder_requests_owner_id_fkey",
+      "type": "f",
+      "columns": ["owner_id"],
+      "expression": null,
+      "target": "users",
+      "target_columns": ["id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "recurring_reminder_requests",
+      "name": "recurring_reminder_requests_pkey",
+      "type": "p",
+      "columns": ["owner_id", "idempotency_key"],
+      "expression": null
+    },
+    {
+      "table": "recurring_reminder_series",
+      "name": "recurring_reminder_series_owner_id_current_task_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "current_task_id"],
+      "expression": null,
+      "target": "tasks",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "recurring_reminder_series",
+      "name": "recurring_reminder_series_owner_id_fkey",
+      "type": "f",
+      "columns": ["owner_id"],
+      "expression": null,
+      "target": "users",
+      "target_columns": ["id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "recurring_reminder_series",
+      "name": "recurring_reminder_series_owner_id_id_key",
+      "type": "u",
+      "columns": ["owner_id", "id"],
+      "expression": null
+    },
+    {
+      "table": "recurring_reminder_series",
+      "name": "recurring_reminder_series_owner_id_source_invocation_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "source_invocation_id"],
+      "expression": null,
+      "target": "tool_invocations",
+      "target_columns": ["owner_id", "invocation_id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "recurring_reminder_series",
+      "name": "recurring_reminder_series_pkey",
+      "type": "p",
+      "columns": ["id"],
+      "expression": null
+    },
+    {
+      "table": "recurring_reminder_series",
+      "name": "recurring_reminder_series_revision_check",
+      "type": "c",
+      "columns": ["revision"],
+      "expression": "(revision >= 1)"
+    },
+    {
+      "table": "recurring_reminder_series",
+      "name": "recurring_reminder_series_rule_check",
+      "type": "c",
+      "columns": ["rule"],
+      "expression": "(jsonb_typeof(rule) = 'object'::text)"
+    },
+    {
+      "table": "recurring_reminder_series",
+      "name": "recurring_reminder_series_source_invocation_id_key",
+      "type": "u",
+      "columns": ["source_invocation_id"],
+      "expression": null
+    },
+    {
+      "table": "recurring_reminder_series",
+      "name": "recurring_reminder_series_state_check",
+      "type": "c",
+      "columns": ["state"],
+      "expression": "(state = ANY (ARRAY['active'::text, 'paused'::text, 'stopped'::text, 'completed'::text, 'schedule_error'::text]))"
+    },
+    {
+      "table": "tasks",
+      "name": "tasks_owner_id_uniq",
+      "type": "u",
+      "columns": ["owner_id", "id"],
+      "expression": null
+    },
+    {
+      "table": "tasks",
+      "name": "tasks_series_owner_fk",
+      "type": "f",
+      "columns": ["owner_id", "series_id"],
+      "expression": null,
+      "target": "recurring_reminder_series",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "tasks",
+      "name": "tasks_series_slot_uniq",
+      "type": "u",
+      "columns": ["series_id", "series_slot_key"],
+      "expression": null
+    },
+    {
+      "table": "tool_invocations",
+      "name": "tool_invocations_owner_invocation_uniq",
+      "type": "u",
+      "columns": ["owner_id", "invocation_id"],
+      "expression": null
+    }
+  ],
+  "baseline_checks": [
+    {
+      "table": "tasks",
+      "name": "tasks_source_xor_check",
+      "expression": "(num_nonnulls(source_approval_id, source_invocation_id, series_id) <= 1)"
+    }
+  ],
+  "additional_checks": [
+    {
+      "table": "tasks",
+      "name": "tasks_series_fields_check",
+      "expression": "((num_nonnulls(series_id, series_revision, series_slot_key) = ANY (ARRAY[0, 3])) AND ((series_revision IS NULL) OR (series_revision >= 1)))"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "recurring_reminder_series",
+      "name": "recurring_reminder_series_state_idx",
+      "method": "btree",
+      "unique": false,
+      "plain": true,
+      "keys": ["state", "updated_at", "id"],
+      "options": [0, 0, 0],
+      "predicate": null
+    }
+  ],
+  "functions": [
+    {
+      "name": "tasks_guard_frozen_fields",
+      "arguments": "",
+      "result": "trigger",
+      "volatility": "v",
+      "strict": false
+    }
+  ],
+  "triggers": [
+    {
+      "table": "tasks",
+      "name": "tasks_frozen_fields_guard",
+      "type": 19,
+      "function": "tasks_guard_frozen_fields"
+    }
+  ],
+  "alter_triggers": [
+    {
+      "table": "tasks",
+      "name": "tasks_creation_source_required",
+      "type": 23,
+      "function": "tasks_require_creation_source",
+      "columns": ["source_approval_id", "source_invocation_id", "series_id"]
+    }
+  ]
+}

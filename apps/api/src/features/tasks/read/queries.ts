@@ -48,6 +48,9 @@ export interface TaskListItem {
 }
 
 export interface TaskDetail extends TaskListItem {
+  series_id?: string;
+  series_revision?: number;
+  series_slot_key?: string;
   kind: string;
   state_version: number;
   recreated_from: string | null;
@@ -148,6 +151,13 @@ export async function getTaskDetail(
     const notifications = await getTaskNotifications(client, ownerId, taskId);
     return {
       ...taskListItem(row),
+      ...(row.series_id !== null
+        ? {
+            series_id: row.series_id,
+            series_revision: row.series_revision!,
+            series_slot_key: row.series_slot_key!,
+          }
+        : {}),
       kind: row.kind,
       state_version: row.state_version,
       recreated_from: row.recreated_from_task_id,

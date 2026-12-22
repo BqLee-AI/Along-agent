@@ -22,6 +22,16 @@ import {
 } from '../../src/agent/execution/result/goal-result.js';
 import { acceptTargetContinuation } from '../../src/agent/run/continuation/target.js';
 import { createTaskWithinTransaction } from '../../src/features/tasks/create.js';
+import {
+  applyRecurringReminder,
+  cancelTaskWithinTransaction,
+  listRecurringReminders,
+  lockTaskCreationScope,
+} from '../../src/features/tasks/public.js';
+import { createCancelTaskApproval } from '../../src/features/approvals/reminder/create.js';
+import { confirmApproval, getApprovalDetail } from '../../src/features/approvals/public.js';
+import { withOwnerTransaction } from '../../src/db/transaction.js';
+import { createApp } from '../../src/http/app.js';
 import { runSchedulePhase } from '../../src/features/tasks/scheduler/schedule.js';
 import { runCancelPhase } from '../../src/features/tasks/scheduler/cancel-phase.js';
 
@@ -454,6 +464,242 @@ describe('direct reminder accepted facts', () => {
       if (pending) await pending.catch(() => undefined);
     }
   });
+  async function recurringFixture(ctx: ToolContext) {
+    const series = await withOwnerTransaction(db.pool, ctx.ownerId, (client) =>
+      applyRecurringReminder(
+        client,
+        ctx.ownerId,
+        {
+          action: 'create',
+          idempotency_key: randomUUID(),
+          note: '核对账单',
+          rule: {
+            start_local_date: '2027-11-04',
+            time: '09:20',
+            timezone_id: 'Asia/Shanghai',
+            frequency: 'daily',
+            fold: 'ask',
+          },
+        },
+        ctx.timeContext,
+      ),
+    );
+    const id = series.current!.task_id;
+    return { series, id, input: await cancelInput(id) };
+  }
+
+  async function recurringAfter(ctx: ToolContext, seriesId: string) {
+    return withOwnerTransaction(db.pool, ctx.ownerId, async (client) =>
+      (await listRecurringReminders(client, ctx.ownerId)).items.find(
+        (s) => s.series_id === seriesId,
+      ),
+    );
+  }
+
+  it('clarifies an unspecified recurring cancellation', async () => {
+    const ctx = await fresh(['cancel_reminder'], '取消核对账单');
+    const { input } = await recurringFixture(ctx);
+    const before = await counts(ctx);
+    expect(
+      (await call(ctx, 'recurring/ambiguous', input, 'cancel_reminder')).outcome,
+    ).toMatchObject({
+      status: 'ok',
+      result: { kind: 'clarify', reason: 'TARGET_SCOPE_UNCLEAR' },
+    });
+    expect(await counts(ctx)).toEqual(before);
+  });
+
+  it('accepts an explicit single occurrence and replays only the original task', async () => {
+    const ctx = await fresh(
+      ['cancel_reminder'],
+      '请只取消核对账单2027年11月4日09:20时区Asia/Shanghai的提醒',
+    );
+    const { series, id, input } = await recurringFixture(ctx);
+    const accepted = await call(ctx, 'recurring/one', input, 'cancel_reminder');
+    expect(accepted.outcome).toMatchObject({
+      status: 'ok',
+      result: { kind: 'reminder_cancelled', task_id: id, state: 'cancel_pending' },
+    });
+    const next = await recurringAfter(ctx, series.series_id);
+    expect(next).toMatchObject({
+      state: 'active',
+      exceptions: [
+        { kind: 'skip', original_slot_wall_time: series.current!.original_slot_wall_time },
+      ],
+    });
+    expect(next?.current?.task_id).not.toBe(id);
+    expect(
+      await invokeTool(db.pool, ctx, {
+        ...accepted.binding,
+        toolId: 'cancel_reminder',
+        args: input,
+      }),
+    ).toEqual({ ...accepted.outcome, replayed: true });
+    expect(await recurringAfter(ctx, series.series_id)).toEqual(next);
+  });
+
+  it('HTTP and conversation cancellation serialize on the creation scope without retargeting', async () => {
+    const ctx = await fresh(
+      ['cancel_reminder'],
+      '请只取消核对账单2027年11月4日09:20时区Asia/Shanghai的提醒',
+    );
+    const { series, id, input } = await recurringFixture(ctx);
+    const body = { idempotency_key: randomUUID() };
+    const app = createApp({
+      pool: db.pool,
+      timeContext: ctx.timeContext,
+      apiRateLimitEnabled: false,
+      resolveActor: async () => ({
+        ownerId: ctx.ownerId,
+        sessionId: null,
+        displayName: 'test',
+        timezoneId: null,
+      }),
+    });
+    const cancelHttp = () =>
+      app.handle(
+        new Request(`http://localhost/api/v1/tasks/${id}/actions/cancel`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        }),
+      );
+    const barrier = await db.pool.connect();
+    let outcome:
+      | Promise<[PromiseSettledResult<Response>, PromiseSettledResult<{ outcome: ToolOutcome }>]>
+      | undefined;
+    try {
+      await barrier.query('BEGIN');
+      const pid = (await barrier.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+      await lockTaskCreationScope(barrier, ctx.ownerId);
+      outcome = Promise.allSettled([
+        cancelHttp(),
+        call(ctx, 'recurring/race', input, 'cancel_reminder'),
+      ]);
+      let blocked = false;
+      // PostgreSQL reports both waiters even when the first queued waiter
+      // blocks the second. Neither path may hold a task lock while waiting.
+      for (let i = 0; i < 500 && !blocked; i++) {
+        blocked = (
+          await db.pool.query(
+            `
+          WITH RECURSIVE waiters(pid) AS (
+            SELECT $1::int UNION
+            SELECT a.pid FROM pg_stat_activity a JOIN waiters w ON w.pid=ANY(pg_blocking_pids(a.pid))
+          ) SELECT count(*) >= 3 AS blocked FROM waiters
+        `,
+            [pid],
+          )
+        ).rows[0].blocked;
+      }
+      expect(blocked).toBe(true);
+      // Neither waiter may lock the task before the creation scope.
+      await barrier.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE NOWAIT', [id]);
+      await barrier.query('COMMIT');
+      const [http, chat] = await outcome;
+      expect(chat?.status).toBe('fulfilled');
+      if (chat?.status !== 'fulfilled') throw new Error('conversation did not settle normally');
+      const result = chat.value.outcome;
+      expect(http?.status).toBe('fulfilled');
+      if (http?.status !== 'fulfilled')
+        throw new Error('HTTP cancellation did not settle normally');
+      if (http.value.status === 200) {
+        expect(await http.value.json()).toMatchObject({ data: { task_id: id, duplicate: false } });
+        expect(result).toMatchObject({
+          status: 'ok',
+          result: { kind: 'clarify', reason: 'STATE_CONFLICT' },
+        });
+        const replay = await cancelHttp();
+        expect(replay.status).toBe(200);
+        expect(await replay.json()).toMatchObject({ data: { task_id: id, duplicate: true } });
+      } else {
+        expect(http.value.status).toBe(409);
+        expect(result).toMatchObject({
+          status: 'ok',
+          result: { kind: 'reminder_cancelled', task_id: id },
+        });
+      }
+      const next = await recurringAfter(ctx, series.series_id);
+      expect(next?.exceptions).toHaveLength(1);
+      expect(next?.current?.task_id).not.toBe(id);
+      expect(next?.current?.state).toBe('saved');
+    } finally {
+      await barrier.query('ROLLBACK');
+      barrier.release();
+      if (outcome) await outcome;
+    }
+  });
+
+  it('rejects primitive cancellation and old approval creation for recurring instances', async () => {
+    const ctx = await fresh(['cancel_reminder']);
+    const { series, id } = await recurringFixture(ctx);
+    const before = await counts(ctx);
+    for (const expectedSeriesId of [undefined, randomUUID()]) {
+      await expectApplicationRejection(
+        withOwnerTransaction(db.pool, ctx.ownerId, (client) =>
+          cancelTaskWithinTransaction(client, {
+            ownerId: ctx.ownerId,
+            taskId: id,
+            reason: null,
+            idempotencyKey: randomUUID(),
+            expectedSeriesId,
+          }),
+        ),
+        { errorCode: 'STATE_CONFLICT' },
+      );
+    }
+    const {
+      rows: [task],
+    } = await db.pool.query('SELECT * FROM tasks WHERE id=$1', [id]);
+    await expectApplicationRejection(
+      withOwnerTransaction(db.pool, ctx.ownerId, (client) =>
+        createCancelTaskApproval(client, {
+          ownerId: ctx.ownerId,
+          conversationId: ctx.conversationId,
+          targetTaskId: id,
+          expectedStateVersion: task.state_version,
+          originalText: '取消核对账单',
+          wallTime: task.wall_time,
+          timezoneId: task.timezone_id,
+          fold: task.fold,
+          offsetSeconds: task.resolved_utc_offset_seconds,
+          fireAtUtc: task.fire_at_utc.toISOString().replace(/\.\d{3}Z$/, 'Z'),
+          tzdbVersion: task.tzdb_version,
+        }),
+      ),
+      { errorCode: 'STATE_CONFLICT' },
+    );
+    expect(await counts(ctx)).toEqual(before);
+    expect(await recurringAfter(ctx, series.series_id)).toEqual(series);
+  });
+
+  it('a historical pending approval cannot cancel a series instance or be consumed', async () => {
+    const ctx = await fresh(['cancel_reminder']);
+    const { series, id } = await recurringFixture(ctx);
+    const approved = await seedApproval(db.pool, { ownerId: ctx.ownerId });
+    // Model a persisted old approval that references a series instance despite
+    // the creation guard. Confirmation still requires the primitive assertion.
+    await db.pool.query(
+      "UPDATE approvals SET kind='cancel_task',target_task_id=$2,expected_state_version=1 WHERE id=$1",
+      [approved.id, id],
+    );
+    const { detail } = await getApprovalDetail({ pool: db.pool }, ctx.ownerId, approved.id);
+    const before = await counts(ctx);
+    await expectApplicationRejection(
+      confirmApproval({ pool: db.pool }, ctx.ownerId, approved.id, {
+        presentation_hash: detail.presentation_hash,
+        seen_content: detail.echo_text,
+        idempotency_key: randomUUID(),
+      }),
+      { errorCode: 'STATE_CONFLICT' },
+    );
+    expect(
+      (await getApprovalDetail({ pool: db.pool }, ctx.ownerId, approved.id)).detail.status,
+    ).toBe('pending');
+    expect(await recurringAfter(ctx, series.series_id)).toEqual(series);
+    expect(await counts(ctx)).toEqual(before);
+  });
+
   it('does not cancel a task identified only by a model-selected ID', async () => {
     const ctx = await fresh(['create_reminder', 'cancel_reminder']);
     const created = await call(ctx, 'create/target');

@@ -588,7 +588,9 @@ export class DeploymentDatabase {
               (verify.additional_checks !== undefined &&
                 !Array.isArray(verify.additional_checks)) ||
               (verify.alter_columns !== undefined && !Array.isArray(verify.alter_columns)) ||
-              (verify.alter_constraints !== undefined && !Array.isArray(verify.alter_constraints))
+              (verify.alter_constraints !== undefined &&
+                !Array.isArray(verify.alter_constraints)) ||
+              (verify.alter_triggers !== undefined && !Array.isArray(verify.alter_triggers))
             )
               fail('migration_inventory_invalid');
             if (version === ROW_SECURITY || verify.row_security !== undefined) {
@@ -807,7 +809,22 @@ export class DeploymentDatabase {
               constraint,
             ),
           );
-          await this.#verifyAdditional({ ...migration.verify, columns, constraints }, later, last);
+          // A later migration may broaden a trigger's event/column coverage while
+          // retaining its identity. Validate the definition applicable to the ledger.
+          const triggers = (migration.verify.triggers ?? []).map((trigger) =>
+            manifests.reduce(
+              (current, manifest) =>
+                (manifest.alter_triggers ?? []).find(
+                  (change) => change.table === current.table && change.name === current.name,
+                ) ?? current,
+              trigger,
+            ),
+          );
+          await this.#verifyAdditional(
+            { ...migration.verify, columns, constraints, triggers },
+            later,
+            last,
+          );
           if (migration.version === LEGACY_HISTORY_CONVERGENCE) await this.#verifyLegacyHistory();
         }
       } catch (error) {

@@ -67,6 +67,13 @@ function taskEntry(row: BriefTaskRow): CardEntry {
       time_basis: row.time_basis,
       display_version: row.display_version,
       ref: { task_id: row.id },
+      ...(row.series_id !== null
+        ? {
+            series_id: row.series_id,
+            series_revision: row.series_revision!,
+            series_slot_key: row.series_slot_key!,
+          }
+        : {}),
     },
   };
 }

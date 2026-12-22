@@ -87,16 +87,19 @@ export function cancellationScopeIncludes(
   candidates: CancellationCandidate[],
   targetId: string,
   shownCandidates: readonly CancellationCandidate[] = [],
+  singleOccurrenceOnly = false,
 ): boolean {
   if (!note) return false;
   const text = markNote(current, note);
   if (
+    !singleOccurrenceOnly &&
     candidates.length === 1 &&
     candidates[0]!.id === targetId &&
     isUnspecifiedSameNoteCancellation(current, note)
   )
     return true;
   if (
+    !singleOccurrenceOnly &&
     text &&
     /^(?:请|帮我|请帮我|麻烦)?(?:取消|删除|删掉)(?:(?:名叫|名称为|名为)?\0(?:的)?(?:所有|全部)(?:提醒|事项)|(?:所有|全部)(?:名叫|名称为|名为)?\0(?:的)?(?:提醒|事项))$/u.test(
       text,
@@ -110,7 +113,7 @@ export function cancellationScopeIncludes(
     .match(
       /^(?:请|帮我|请帮我|麻烦)?(?:取消|删除|删掉)?第([一二两三四五六七八九十]|1\d|20|[1-9])条(?:提醒|事项)?$/u,
     );
-  if (ordinal) {
+  if (ordinal && !singleOccurrenceOnly) {
     const chinese: Record<string, number> = {
       一: 1,
       二: 2,
@@ -140,6 +143,7 @@ export function cancellationScopeIncludes(
   }
   const normalizedCurrent = current.replace(/[\s“”‘’"'。！!，,、]/gu, '');
   if (
+    !singleOccurrenceOnly &&
     previousWasTargetRequest &&
     /^(?:请|帮我|请帮我|麻烦)?(?:取消|删除|删掉)?(?:全部|所有)(?:提醒|事项)?$/u.test(
       normalizedCurrent,
@@ -148,8 +152,13 @@ export function cancellationScopeIncludes(
     return true;
   const idSelection =
     text?.match(
-      /^(?:请|帮我|请帮我|麻烦)?(?:取消|删除|删掉)(?:名叫|名称为|名为)?\0(?:的)?(?:编号|ID)([0-9a-f-]{36})(?:那条|这条|的)?(?:提醒|事项)?$/iu,
+      /^(?:请只|请|帮我|请帮我|麻烦)?只?(?:取消|删除|删掉)(?:名叫|名称为|名为)?\0(?:的)?(?:编号|ID)([0-9a-f-]{36})(?:那条|这条|这次|本次|这期|本期|的)?(?:提醒|事项)?$/iu,
     ) ??
+    (singleOccurrenceOnly
+      ? normalizedCurrent.match(
+          /^(?:请|帮我|请帮我|麻烦)?只?(?:取消|删除|删掉)(?:编号|ID)([0-9a-f-]{36})(?:那条|这条|这次|本次|这期|本期|的)?(?:提醒|事项)?$/iu,
+        )
+      : null) ??
     (previousWasTargetRequest
       ? normalizedCurrent.match(
           /^(?:请|帮我|请帮我|麻烦)?(?:取消|删除|删掉)?(?:编号|ID)([0-9a-f-]{36})(?:那条|这条|的)?(?:提醒|事项)?$/iu,
