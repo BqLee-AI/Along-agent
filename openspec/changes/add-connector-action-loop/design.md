@@ -6,7 +6,26 @@
 
 - 对话通过 `propose_email_send`、`propose_feishu_calendar_event`、`propose_feishu_doc_write` 创建本地提案。按 attempt、Run、invocation 锁序复验范围，来源绑定真实已接受证据，提案、工具接受结果和审计同事务。只读 `email_search_read` 则按短事务检查、事务外读取、短事务接受处理。
 - 常事由 `standing-tasks` 在接受运行结果时调用相同提案用例；按常事 Run 与本次结果内序号唯一，对话按原 invocation 唯一。重放回同一批准，不能靠模型自报键决定身份。源 Run 正常结束不触发执行或要求复活；停止、撤权、策略变更后旧资格不再有效。
-- #397 的 `external_untrusted` 与 `revocable_private` 可以同时成立。由宿主从冻结来源及接受记录重建，目录、预约、调用和结果披露均依当前资格裁决；不能凭模型声明、摘要、换 attempt 或重新绑定消除限制。没有共享分级时按来源保守执行同样限制。冻结提案是受原权限约束的私有记录，不是把可撤资料复制到长期记忆或工作区的许可。
+- 沿用 #402 的多来源集合：本人连接的外部邮件、文档、日历同时产生 `external_untrusted`（E）和 `revocable_private`（R），不是二选一。对话由 `deriveRunTaint` 从冻结上下文和全 Run 已接受观察取并集，常事从冻结来源与本次材料按同一规则归并；保留已有 `private_local`（P）。摘要、压缩、重放、换 attempt 或重新绑定不减标签。目录、预约、调用与披露累加所有限制：材料不能授予行动，撤权后不得披露；仅允许本合同约束的独立私有提案，不得借此写工作区、长期记忆或直接外发。
+
+## 提案回执不挂起 Run
+
+`agent/tools/invocations/run-state.ts` 的 `approval_ref` 只表示 `task | document | browser`，`agent/execution/result/goal-result.ts` 会阻止未解决的 `approval_pending` 被报为完成。三种提议工具成功的事实是**已创建一条待本人核对的独立外部行动提案**。同事务写入 `pending` 和独立提案回执：`accepted_result` 中以 `approval_kind = 'external_action'`、`approval_id` 定位提案；调用账为 `state = 'completed'`、`outcome_kind = 'success'`，`tool_invocations.approval_id` 与 `approval_ref` 均为空。重放返回原创建事实，当前决议与效果另查本人可见投影。
+
+不新增第四种 `approval_ref`，不因提案产生 `approval_pending`、批准等待或恢复用 checkpoint，不阻塞源 Run 正常终结。常事亦不创建挂起点。后续确认、拒绝、过期和上游回执只更新独立行动账，不恢复或改写原 Run。其他工具的真实挂起与终结校验保持不变。
+
+`finish_goal` 以本 Run 已接受的 `invocation_id` 作为 `receipt_refs`，服务端只允许该回执证明「提案已创建」。只要求拟案时可报 `completed`；若目标还要求实际发信、建日程或改文档，只有提案时分别记录拟案 `achieved`、外部效果 `not_done`，报 `partial`，不得把提案 ID、本人决议或工具成功当作执行证据。外部效果的 `unknown` 也不反写为工具调用未知。
+
+## 跨 Run 的业务动作关联
+
+来源唯一键解决同一次调用重放，不能识别下一次运行仍在处理同一件事。`approvals` 在 `external_action_approvals` 冻结 `action_correlation_key`，按 `(owner_id, action_correlation_key)` 建非唯一索引。宿主依据已核验的业务事实，按动作种类、稳定的业务账户或资源命名空间和下列自然身份确定键，不接收模型自报键：
+
+- 回复邮件按原邮件的稳定标识，按线程处理的委托用稳定线程 ID；更新日程按目标日历与事件 ID，改稿按目标文档与基线版本。创建日程、主动发信等尚无上游目标 ID 时用稳定的来源事项及动作，例如常事持续跟踪的同一事项，而非每期运行 ID。
+- 同一事项沿用原关联依据，重试、编辑措辞、换 Run、invocation、槽位、批准 ID 或授权代次都不得换键。自动路径无可靠身份时不建案，只保留获准的私人产出并提示本人核对。本人明确发起的独立新委托没有自然身份时，按可追溯的本人指令与动作区分；不是给原动作重试换键。**不做全局收件人加正文 hash 去重**，相同内容不等于同一动作。
+
+原调用幂等重放只回原关联。新建、编辑替换、领取写许可、记录未知及登记解除均先按下述 `lockOwner` 串行，同一事务在锁后重查关联项，不能只靠先查后插。已有同键 `dispatching` 或未解除 `unknown` 时，禁止同一动作另建提案或发放另一许可，包括未知前已排队的其他提案。命中时只报告需核对原项，不生成新批准或成功回执。常事据实记录阻断原因，不把它当无变化或自动改用别的键。
+
+本人在 Web 核对原 `unknown` 项和上游事实，确认无在途且未生效后，才可按原批准 ID、关联键、本人和核对依据追加解除结论。解除只针对这一项；同键仍有未解除项则继续阻断。解除后须新提案、新批准，旧许可及被拦下的旧提案不复活。查不到、不确定、已生效或仅重连均不能登记为未生效；匹配的成功回执只按原项收尾，不授权重复行动。
 
 ## 独立写授权与迁移
 

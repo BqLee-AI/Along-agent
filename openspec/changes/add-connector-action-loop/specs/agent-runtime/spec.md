@@ -26,6 +26,20 @@
 
 ## ADDED Requirements
 
+### Requirement: 独立外部行动提案不挂起或恢复源 Run
+
+运行时 SHALL 将外部行动提议工具成功限定为「已创建一条待本人核对的独立外部行动提案」。不扩展或复用 `approval_ref`（`task | document | browser`），不因该提案挂起、建立批准 checkpoint 或恢复同一 Run。对话和常事均保留 #402 的来源并集：本人连接的邮件、文档、日历同时贡献 E（外部不可信）和 R（可撤私有），不能二选一。
+
+#### Scenario: 源 Run 正常结束后本人再核对（A1/D8/D10）
+
+- **WHEN** 本人只要求拟定回复、日程或文档改动，`propose_email_send`、`propose_feishu_calendar_event` 或 `propose_feishu_doc_write` 已返回独立回执，且其他目标均已满足
+- **THEN** 源 Run 可正常 `completed`，无批准等待或恢复用 checkpoint；之后本人确认、拒绝、提案到期或外部结果未知均不恢复或改写源 Run，不改变其他工具已有的挂起要求
+
+#### Scenario: 拟案成功不代表外部目标达成（A2/D8/D10）
+
+- **WHEN** 本人要求实际发信、创建日程或写入文档，终结时只有本 Run 的提案创建回执
+- **THEN** 服务端拒绝据此声称外部目标已执行；用 `receipt_refs` 引用原 invocation 只证明拟案，拟案 `achieved`、执行 `not_done` 时为 `partial`。只有独立执行账的匹配上游回执可证明实际执行
+
 ### Requirement: 常事只能在冻结策略内产出待本人核对的行动
 
 常事 SHALL 仅在本人显式启用 `actionProposalPolicy` 后按确认的动作集合与连接代次接受结构化 `action_proposals`。定时运行和试跑都不调用写工具、不消费批准。见 `docs/design/proactive-and-oversight.md`「常事行动提案」。
@@ -38,7 +52,7 @@
 #### Scenario: 真实依据与独立记录（A1/D8/D10）
 
 - **WHEN** 开启回复提案的常事读到需回复的邮件，覆盖和引用核验通过并满足既有交付条件
-- **THEN** 同事务分别记录运行结果、私人 Markdown 草稿和逐项 `pending`，关联同一常事 Run；重复接受不增项。本人可从详情查看依据和决议，私人草稿投递不表示已获批准或已发信
+- **THEN** 经业务关联检查允许的新提案与运行结果、私人 Markdown 草稿在同事务分别记录，关联同一常事 Run；重复接受不增项。同一事项存在未解除的未知效果时记录阻断而非另建提案。本人可从详情查看依据和决议，私人草稿投递不表示已获批准或已发信
 
 #### Scenario: 伪造证据与故障回滚（D8/A3）
 
