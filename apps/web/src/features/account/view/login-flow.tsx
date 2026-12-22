@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import type { AuthStatus } from '@along/contracts';
 import {
   ArrowLeft,
   ArrowRight,
@@ -27,6 +28,7 @@ import { Brand } from '@/shared/ui/brand';
 import { instant, useReducedContentMotion } from '@/shared/ui/content-motion';
 import { ThemeToggle } from '@/shared/ui/theme-toggle';
 import { validateSignInIdentifier, type SignInMethod } from '../model/account-operation';
+import { readClientRegistrationStatus, registrationOpen } from '../model/registration';
 import { useAccountOperation } from '../viewmodel/use-account-operation';
 import { AccountDiagnostics, AccountMaintenance } from './account-support';
 
@@ -58,12 +60,14 @@ export function LoginFlow({
   const [showPassword, setShowPassword] = useState(false);
   const [stepError, setStepError] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [registrationStatus, setRegistrationStatus] = useState<AuthStatus | null>(null);
 
   const identifierRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
   const errorRef = useRef<HTMLDivElement>(null);
   const successRef = useRef<HTMLDivElement>(null);
   const hasInteracted = useRef(false);
+  const footerRef = useRef<HTMLElement>(null);
 
   const stepTransition = reduced ? instant : { duration: 0.24, ease: STEP_EASE };
   const subtleTransition = reduced ? instant : { duration: 0.18, ease: STEP_EASE };
@@ -86,6 +90,37 @@ export function LoginFlow({
   useEffect(() => {
     if (state.workspacePending) successRef.current?.focus();
   }, [state.workspacePending]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    async function readRegistrationStatus() {
+      try {
+        const status = await readClientRegistrationStatus(controller.signal);
+        if (!controller.signal.aborted) setRegistrationStatus(status);
+      } catch {
+        // Registration discovery is optional and must never interrupt sign-in.
+      }
+    }
+    // The registration link belongs to the footer; defer its independent status read
+    // until the footer is visible, without involving the identifier/password steps.
+    const footer = footerRef.current;
+    const observer =
+      footer && typeof window.IntersectionObserver === 'function'
+        ? new window.IntersectionObserver((entries) => {
+            if (controller.signal.aborted || !entries.some((entry) => entry.isIntersecting)) return;
+            observer?.disconnect();
+            void readRegistrationStatus();
+          })
+        : null;
+    if (observer && footer) observer.observe(footer);
+    else if (footer) void readRegistrationStatus();
+    return () => {
+      observer?.disconnect();
+      controller.abort();
+    };
+  }, []);
+
+  const canRegister = registrationOpen(registrationStatus);
 
   function switchMethod(nextMethod: SignInMethod) {
     if (locked || nextMethod === method) return;
@@ -668,7 +703,7 @@ export function LoginFlow({
       </div>
 
       {/* Subtle outer footer beneath the sign-in card. */}
-      <footer className="space-y-3 px-2">
+      <footer ref={footerRef} className="space-y-3 px-2">
         <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-secondary-foreground">
           <button
             type="button"
@@ -684,6 +719,18 @@ export function LoginFlow({
               aria-hidden="true"
             />
           </button>
+
+          {canRegister ? (
+            <p className="flex flex-wrap items-center gap-1">
+              <span>还没有账户？</span>
+              <WorkspaceLink
+                href="/sign-up"
+                className="along-control inline-flex min-h-9 items-center rounded-full px-2 font-medium text-brand-ink hover:bg-(--along-selection)/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              >
+                创建账户
+              </WorkspaceLink>
+            </p>
+          ) : null}
 
           <ThemeToggle className="rounded-full! bg-surface/65" />
         </div>
@@ -701,7 +748,14 @@ export function LoginFlow({
               <div className="grid gap-3 sm:grid-cols-3">
                 <div className="space-y-1">
                   <p className="font-medium text-foreground">关于登录账号</p>
-                  <p>用户名不区分大小写。受邀者可通过邮件链接设置账户；本实例不开放公众注册。</p>
+                  <p>
+                    用户名不区分大小写。受邀者可通过邮件链接设置账户。
+                    {canRegister
+                      ? '新用户也可注册并验证邮箱。'
+                      : registrationStatus?.registration_mode === 'invite_only'
+                        ? '本实例不开放公众注册。'
+                        : ''}
+                  </p>
                 </div>
                 <div className="space-y-1">
                   <p className="font-medium text-foreground">密码与自动填充</p>

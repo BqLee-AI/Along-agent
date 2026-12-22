@@ -8,6 +8,7 @@ import {
   Copy,
   FolderKanban,
   Globe,
+  History,
   KeyRound,
   LoaderCircle,
   LogOut,
@@ -28,8 +29,11 @@ import { Dialog } from '@lorelum/lumen-ui/components/dialog';
 import WorkspaceLink from '@/shell/view/workspace-link';
 import { loginHref } from '@/shared/session/navigation';
 import type { Me } from '@/shared/session/identity';
+import { PageHeading } from '@/shared/ui/page';
 import { UserAvatar } from '@/shared/ui/workspace-icons';
 import { useAccountOperation } from '../viewmodel/use-account-operation';
+import { planNames, readEntitlements } from '@/features/billing/model/billing';
+import { AccountAuditLog } from './account-audit-log';
 import AccountDashboard from './account-dashboard';
 import { AccountProfileForm } from './account-profile-form';
 import { AccountSearchBudget } from './account-search-budget';
@@ -42,6 +46,7 @@ export type AccountPanelSection =
   | 'contact'
   | 'password'
   | 'sessions'
+  | 'audit'
   | 'admin'
   | 'deletion'
   | 'sign-out';
@@ -97,6 +102,13 @@ const SECTION_META: Record<AccountPanelSection, SectionMeta> = {
     tone: 'neutral',
     widthClass: 'max-w-[620px]!',
   },
+  audit: {
+    title: '安全审计记录',
+    subtitle: '按时间查看本账户的安全事件',
+    icon: History,
+    tone: 'neutral',
+    widthClass: 'max-w-[660px]!',
+  },
   admin: {
     title: '管理员设置',
     subtitle: '发送成员邀请并管理本实例账户',
@@ -132,7 +144,8 @@ function resolveInitialSection(
     requested === 'search-budget' ||
     requested === 'contact' ||
     requested === 'password' ||
-    requested === 'sessions'
+    requested === 'sessions' ||
+    requested === 'audit'
   ) {
     return requested;
   }
@@ -484,6 +497,31 @@ export function AccountOverview(props: {
   return <AccountOverviewContent key={props.actor.user.id} {...props} />;
 }
 
+function CurrentPlanBadge() {
+  const [name, setName] = useState<string | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    void readEntitlements(controller.signal).then(
+      (data) => {
+        if (!controller.signal.aborted) setName(planNames[data.planCode]);
+      },
+      () => setName(null),
+    );
+    return () => controller.abort();
+  }, []);
+  if (!name) return null;
+  return (
+    <WorkspaceLink
+      href="/billing"
+      aria-label={`当前套餐：${name}，查看套餐与用量`}
+      className="along-control inline-flex min-h-6 items-center gap-1 rounded-full border border-separator bg-surface/80 px-2.5 text-xs text-secondary-foreground hover:border-brand/50 hover:text-brand-ink focus-visible:outline-2 focus-visible:outline-ring"
+    >
+      {name}
+      <ArrowUpRight aria-hidden="true" className="size-3" />
+    </WorkspaceLink>
+  );
+}
+
 function AccountOverviewContent({
   actor,
   account,
@@ -539,7 +577,9 @@ function AccountOverviewContent({
   const name = actor.user.display_name;
   const initial = name.slice(0, 1).toUpperCase();
   const timezoneSummary = actor.confirmed_timezone ?? '未设置时区';
-  const workspaceCount = workspaces === null ? null : workspaces.length;
+  // Older local registrations have no source; cloud workspaces are managed in Materials.
+  const localWorkspaces = workspaces?.filter((workspace) => workspace.source !== 'cloud') ?? null;
+  const workspaceCount = localWorkspaces?.length ?? null;
   const workspaceBadge =
     workspaceCount === null ? '暂不可用' : workspaceCount > 0 ? `${workspaceCount} 个` : '未登记';
   const workspaceSubtitle =
@@ -562,15 +602,7 @@ function AccountOverviewContent({
 
   return (
     <div className="along-stagger w-full min-w-0 max-w-3xl space-y-6 pb-4 [overflow-wrap:anywhere]">
-      {/* Page title row */}
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 tabIndex={-1} className="type-title-lg text-foreground focus:outline-none">
-            账户
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">管理个人档案、授权工作区与账户安全</p>
-        </div>
-      </div>
+      <PageHeading title="账户" description="管理个人档案、授权工作区与账户安全" />
 
       {/* Elevated identity hero card */}
       <section
@@ -621,6 +653,7 @@ function AccountOverviewContent({
                     临时身份
                   </span>
                 ) : null}
+                <CurrentPlanBadge />
               </div>
 
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-secondary-foreground">
@@ -730,6 +763,12 @@ function AccountOverviewContent({
               title="会话管理"
               description="查看并撤销其他设备或全部登录会话"
               onClick={() => openSection('sessions')}
+            />
+            <SecurityRow
+              icon={History}
+              title="安全审计记录"
+              description="查看登录、凭据与订阅变更记录"
+              onClick={() => openSection('audit')}
             />
           </div>
         </section>
@@ -867,8 +906,10 @@ function AccountOverviewContent({
                 ) : null}
 
                 {activeSection === 'workspace' ? (
-                  <WorkspacePanelContent workspaces={workspaces} />
+                  <WorkspacePanelContent workspaces={localWorkspaces} />
                 ) : null}
+
+                {activeSection === 'audit' && signed ? <AccountAuditLog /> : null}
 
                 {activeSection === 'search-budget' && signed ? (
                   <AccountSearchBudget key={actor.user.id} csrfToken={csrfToken} />
