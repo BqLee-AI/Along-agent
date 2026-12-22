@@ -4,10 +4,10 @@
 
 Along SHALL 通过 `channels` 模块统一提供本人微信绑定、测试发送、连接状态和解绑，并对既有 `/api/v1/channels/wechat` 入口与存量 `news_wechat_bindings` 保持前向兼容。新闻订阅 SHALL 独立校验订阅开关与已确认的本人绑定代次，并在每期发送取得一次许可前复验该代次。见 `docs/design/25-daily-news-briefing.md` §2 与 `docs/design/channels-and-im.md` §2–§3。
 
-#### Scenario: 扫码后激活微信投递并兼容存量代次（A1/D8）
+#### Scenario: 扫码后激活微信投递并兼容存量代次且不静默开启双向入站（A1/D8）
 
 - **WHEN** 本人扫码确认并向刚连接的微信助手发送一次「绑定」，或已有安装升级携带历史活跃 `news_wechat_bindings`
-- **THEN** Along 在 `channels` 中建立或无损映射不可复用的 `binding_id` 并加密保存凭据，后续简报使用该代次发送，既有订阅无需重新配对
+- **THEN** Along 在 `channels` 中建立或无损映射不可复用的 `binding_id` 并加密保存凭据，后续简报使用该代次按单写者切流规则发送，既有订阅无需重新配对，且存量单向绑定绝不自动开启双向入站执行
 
 #### Scenario: 关闭网页后仍收到每日简报（A1/A3）
 

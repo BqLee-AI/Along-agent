@@ -28,7 +28,7 @@
 
 ### Requirement: 分开呈现常事产出与投递事实
 
-系统 SHALL 独立记录私人产出与投递结果，并将常事的外部通道投递收口至 `channels` 统一引擎（确定性 `client_id`、不可复用绑定代次、短事务一次许可与按能力分级的回执核对）。只有真实接收证据才可标为通道受理（`accepted`），排队、站内记录和通道受理不证明手机实收或用户已读。可能已发送但无接收事实时标为结果未知（`unknown`），支持查重的通道仅核对原投递，不支持查重的通道保持 `unknown`，绝不盲重发。本人微信沿统一通道授权与撤销合同（`docs/design/08-scheduler-and-delivery.md` §6–7、`docs/design/channels-and-im.md` §2）。
+系统 SHALL 独立记录私人产出与投递结果，并将常事的外部通道投递按单写者协议收口至 `channels` 统一引擎（确定性 `client_id`、不可复用绑定代次与短事务一次许可）。只有真实接收证据才可标为通道受理（`accepted`），排队、站内记录和通道受理不证明手机实收或用户已读。可能已发送但无接收事实时标为结果未知（`unknown`），不支持按 `client_id` 查重的通道（如腾讯 iLink）直接保持 `unknown` 且不建空转反查调度，绝不盲重发。本人微信沿统一通道授权与撤销合同（`docs/design/08-scheduler-and-delivery.md` §6–7、`docs/design/channels-and-im.md` §2–§3）。
 
 #### Scenario: 排队、受理与实收有别（D10/A1）
 
