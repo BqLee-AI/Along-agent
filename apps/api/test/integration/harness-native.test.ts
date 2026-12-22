@@ -294,7 +294,7 @@ defineNativeSuite('production native streaming, turns, and browser boundaries', 
     ).toBe(403);
   });
 
-  it('offers public browser reads only to granted Bots and rejects a model-modified URL', async () => {
+  it('keeps granted original URLs after private reads but rejects page links and model-added parameters', async () => {
     const socketRoot = await mkdtemp(join(tmpdir(), 'along-browser-'));
     const path = join(socketRoot, 'runner.sock');
     const dispatched: unknown[] = [];
@@ -307,7 +307,7 @@ defineNativeSuite('production native streaming, turns, and browser boundaries', 
           kind: 'browser_read_public_page',
           url: 'https://example.com/final',
           title: 'Example page',
-          text: 'A real observation from the controlled runner.',
+          text: 'https://example.com/only-in-page',
           truncated: false,
         });
       },
@@ -315,7 +315,13 @@ defineNativeSuite('production native streaming, turns, and browser boundaries', 
     process.env.BROWSER_RUNNER_SOCKET = path;
     ctx.browserRunDriver = createRunDriver(ctx.database.pool);
     try {
-      for (const kind of ['browser', 'browserinvented', 'browserdisabled'] as const) {
+      for (const kind of [
+        'browser',
+        'browserinvented',
+        'browserembedded',
+        'browserdisabled',
+      ] as const) {
+        dispatched.length = 0;
         const { headers, conversationId } = await actor();
         if (kind !== 'browserdisabled') {
           await ctx.database.pool.query(
@@ -345,23 +351,36 @@ defineNativeSuite('production native streaming, turns, and browser boundaries', 
         expect(
           calls[0]?.tools?.some((tool) => tool.function.name === 'browser_read_public_page'),
         ).toBe(kind !== 'browserdisabled');
-        if (kind === 'browser') {
+        if (kind !== 'browserdisabled') {
+          expect(calls[1]?.tools?.map((tool) => tool.function.name)).toContain(
+            'browser_read_public_page',
+          );
           expect(
-            findModelObservation(calls[1]!.messages, browserObservation)?.result,
+            calls[1]?.messages.some(
+              (message) => message.role === 'tool' && message.content.includes('get_user_prefs'),
+            ),
+          ).toBe(true);
+        }
+        if (kind === 'browser' || kind === 'browserembedded') {
+          expect(
+            findModelObservation(calls[2]!.messages, browserObservation)?.result,
           ).toMatchObject({
             status: 'ok',
             result: { url: 'https://example.com/final' },
           });
         }
-        if (kind === 'browserinvented') {
+        if (kind === 'browserinvented' || kind === 'browserembedded') {
           expect(
-            findModelObservation(calls[1]!.messages, browserObservation)?.result,
+            findModelObservation(calls.at(-1)!.messages.slice().reverse(), browserObservation)
+              ?.result,
           ).toMatchObject({
             status: 'denied',
             error: { code: 'TOOL_INPUT_INVALID' },
           });
         }
-        expect(dispatched).toEqual([{ url: browserUrl }]);
+        expect(dispatched).toEqual(
+          kind === 'browser' || kind === 'browserembedded' ? [{ url: browserUrl }] : [],
+        );
       }
     } finally {
       await ctx.browserRunDriver.shutdown();

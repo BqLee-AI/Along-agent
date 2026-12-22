@@ -1,8 +1,7 @@
 import { findReminderDirective } from '@along/time-core';
 
-// A model allowed to read an account conclusion is not thereby allowed to copy it
-// into a new persistent note, search query, workspace file, or delivery channel.
-// These local reads neither accept free-form output nor publish a second copy.
+// This narrow surface selects the recall scope and direct-answer eligibility only.
+// It is not the execution policy for Runs with an already frozen memory projection.
 const localReads: Record<string, true> = {
   finish_goal: true,
   get_user_prefs: true,

@@ -1,6 +1,18 @@
-import type { BrowserResearchPublicWebPayload, GoalResult } from '@along/contracts';
+import type {
+  BrowserResearchPublicWebPayload,
+  GoalResult,
+  HarnessModelReply,
+  HarnessObservation,
+  HarnessR3ContextStart,
+} from '@along/contracts';
 import { expect, test } from 'bun:test';
 import { RuntimeResearch } from '../src/agent/runtime/runtime-research.js';
+import { executeRuntimeLoop } from '../src/agent/runtime/runtime-loop.js';
+import { RuntimeState } from '../src/agent/runtime/runtime-state.js';
+import type { HarnessSessionOperations } from '../src/agent/runtime/session.js';
+import { selectDelegationToolDefinitions } from '../src/agent/tools/catalog.js';
+import type { ToolResult } from '../src/agent/tools/contracts.js';
+import { toolDefinition } from '../src/agent/tools/definitions.js';
 
 const tool = 'browser_research_public_web';
 const searchId = '00000000-0000-4000-8000-000000000001';
@@ -99,6 +111,362 @@ test('locks discovery purpose at the first successful search and needs a nonempt
   ]);
   research.accept(laterSearchId, later.result, { query: 'official release notes' });
   expect(research.missingEvidence(completed(laterSearchId))).toBeNull();
+});
+
+const prefsId = '00000000-0000-4000-8000-000000000004';
+const inputId = '00000000-0000-4000-8000-000000000005';
+const prefs = {
+  view: 'full',
+  invocation_id: prefsId,
+  tool_id: 'get_user_prefs',
+  result: {
+    status: 'ok',
+    result: {
+      kind: 'prefs',
+      timezone_id: 'Asia/Shanghai',
+      alias_version: 'v1',
+      quiet_hours: null,
+      locale: null,
+    },
+  },
+} satisfies HarnessObservation;
+
+test('restores mixed discovery as requiring body evidence regardless of other receipt position', () => {
+  for (const prior of [true, false]) {
+    const research = new RuntimeResearch();
+    const search = observation(searchId, 'search', [candidate], 'find_sources');
+    const read = observation(readId, 'read', [{ ...candidate, page }]);
+    for (const saved of prior ? [prefs, search] : [search, prefs]) research.restore(saved);
+    expect(research.missingEvidence(completed(searchId, prefsId))).toContain('actual page text');
+    research.restore(read);
+    expect(research.missingEvidence(completed(readId, prefsId))).toBeNull();
+  }
+});
+
+function proposal(name: string, args: unknown) {
+  return {
+    content: null,
+    tool_calls: [
+      {
+        type: 'function' as const,
+        id: `call-${name}`,
+        function: { name, arguments: JSON.stringify(args) },
+      },
+    ],
+  };
+}
+
+function startWith(
+  businessTools: string[],
+  observations: HarnessObservation[] = [],
+  pending: HarnessModelReply['message'] | null = null,
+): HarnessR3ContextStart {
+  const context = {
+    manifest: { message_ids: [] },
+    messages: [],
+    summary: null,
+    input: {
+      type: 'user' as const,
+      message_id: inputId,
+      content: 'Find release evidence and check my timezone.',
+    },
+  };
+  return {
+    protocol: 'harness/v8',
+    type: 'start',
+    tools: selectDelegationToolDefinitions(businessTools, []),
+    trusted_context: {
+      version: 1,
+      authorization_revision: 'delegation/1',
+      execution_lifecycle: 'server-owned',
+      input_message_id: inputId,
+      received_at_utc: '2026-12-14T00:00:00Z',
+      request_anchor_utc: '2026-12-14T00:00:00Z',
+      continuation: null,
+      timezone: {
+        timezone_id: 'Asia/Shanghai',
+        source: 'preference',
+        reference: inputId,
+      },
+      time_capabilities: { elapsed_revision: null, wall_rules: null },
+      workspaces: [],
+    },
+    r3_context: observations.length ? null : context,
+    snapshot: observations.length
+      ? {
+          version: 4,
+          original_manifest: context.manifest,
+          original_summary: null,
+          context,
+          tool_refs: observations.map(({ invocation_id }) => invocation_id),
+          next_call_no: observations.length + 1,
+          usage: { iterations: observations.length + 1, tokens: 10 },
+          waiting: null,
+          native_state: {
+            protected_messages: [{ role: 'user', content: context.input.content }],
+            history_index: 0,
+            units: observations.map((observation) => ({
+              observation,
+              entries: [{ role: 'user', content: JSON.stringify(observation) }],
+              seen: true,
+              projected: false,
+            })),
+            hard_denied: '',
+            closing_goal: false,
+            pending_model: pending,
+          },
+        }
+      : null,
+    observations,
+    approval: null,
+    context_policy: {
+      revision: 'r2a/1',
+      completion_cap: 100,
+      model_window_tokens: 1000,
+      reserve_tokens: 10,
+      input_meter: 'verified',
+      meter_revision: 'fixture/1',
+      model_binding: { model: 'fixture', adapter_revision: 'fixture/1' },
+    },
+    budget: { max_iterations: 10, max_tokens: 1000 },
+  };
+}
+
+function loopOps(
+  replies: HarnessModelReply['message'][],
+  results: { invocation_id: string; tool_id: string; result: ToolResult }[],
+) {
+  const reserved: string[] = [];
+  const finished: GoalResult[] = [];
+  const messages: string[] = [];
+  const failed: unknown[] = [];
+  const ops: HarnessSessionOperations = {
+    pauseProbe: async () => ({ pending: false }),
+    pausePoint: async () => ({ paused: false }),
+    measureContext: async () => ({
+      wire_bytes: 100,
+      http_bytes: 100,
+      input_meter: { quality: 'verified', input_tokens: 10, meter_revision: 'fixture/1' },
+      output_ceiling: 100,
+      limit_reason: null,
+    }),
+    startModel: async (input, accept) => {
+      messages.push(...input.messages.map(({ content }) => content ?? ''));
+      const message = replies.shift();
+      if (!message) throw new Error('unexpected model request');
+      accept({ type: 'complete', reply: { message, usage: { total_tokens: 10 } } });
+    },
+    nextModel: async () => {
+      throw new Error('unexpected delta');
+    },
+    emitDelta: async () => ({ accepted: true }),
+    reserveTool: async ({ tool_id }) => {
+      reserved.push(tool_id);
+      const result = results[0];
+      if (!result || result.tool_id !== tool_id) throw new Error('unexpected reservation');
+      return { invocation_id: result.invocation_id };
+    },
+    invokeTool: async ({ invocation_id }, accept) => {
+      const result = results.shift()!;
+      expect(invocation_id).toBe(result.invocation_id);
+      accept({ ...result.result, invocationId: invocation_id, replayed: false });
+    },
+    readContextSource: async () => {
+      throw new Error('unexpected source read');
+    },
+    writeSnapshot: async () => {
+      throw new Error('unexpected snapshot');
+    },
+    suspend: async () => {
+      throw new Error('unexpected suspension');
+    },
+    finishGoal: async ({ goal_result }) => {
+      finished.push(goal_result);
+      return { accepted: true };
+    },
+    finish: async (result) => {
+      failed.push(result);
+      return { accepted: true };
+    },
+  };
+  return { ops, reserved, finished, messages, failed };
+}
+
+test('restored mixed Run corrects stale research and summary-only completion before truthful partial result', async () => {
+  const search = observation(searchId, 'search', [candidate], 'find_sources');
+  const start = startWith(
+    [tool, prefs.tool_id],
+    [search, prefs],
+    proposal(tool, { sources: [candidate.source_id] }),
+  );
+  const partial: GoalResult = {
+    status: 'partial',
+    outcomes: [
+      { description: 'Timezone checked', status: 'achieved', receipt_refs: [prefsId] },
+      { description: 'Release date unverified', status: 'not_done', receipt_refs: [] },
+    ],
+    clarification: null,
+    answer: 'Timezone checked; release unverified.',
+  };
+  const fixture = loopOps(
+    [proposal('finish_goal', completed(searchId, prefsId)), proposal('finish_goal', partial)],
+    [],
+  );
+  fixture.ops.permitsTool = async (name) => name !== tool;
+  await executeRuntimeLoop(new RuntimeState(start), start, fixture.ops);
+  const feedback = fixture.messages.join('\n');
+  expect(feedback).toContain('no longer available');
+  expect(feedback).toContain('actual page text');
+  expect(feedback).not.toContain('read relevant unread candidates');
+  expect(fixture.finished).toEqual([partial]);
+  expect(fixture.reserved).toEqual([]);
+  expect(fixture.failed).toEqual([]);
+});
+
+test('live research obtains page evidence before private read, then corrects an omitted research receipt', async () => {
+  const search = observation(searchId, 'search', [candidate], 'find_sources');
+  const read = observation(readId, 'read', [{ ...candidate, page }]);
+  const start = startWith([tool, prefs.tool_id]);
+  const goal = completed(readId, prefsId);
+  const fixture = loopOps(
+    [
+      proposal(tool, { query: 'release', purpose: 'find_sources' }),
+      proposal(tool, { sources: [candidate.source_id] }),
+      proposal(prefs.tool_id, {}),
+      proposal(tool, { query: 'release date' }),
+      proposal('finish_goal', completed(prefsId)),
+      proposal('finish_goal', goal),
+    ],
+    [search, read, prefs],
+  );
+  fixture.ops.permitsTool = async (name) =>
+    name !== tool || !fixture.reserved.includes(prefs.tool_id);
+  await executeRuntimeLoop(new RuntimeState(start), start, fixture.ops);
+  expect(fixture.reserved).toEqual([tool, tool, prefs.tool_id]);
+  expect(fixture.finished).toEqual([goal]);
+  expect(fixture.messages.join('\n')).toContain('no longer available');
+  expect(fixture.messages.join('\n')).toContain('actual page text');
+  expect(fixture.failed).toEqual([]);
+});
+
+for (const restored of [false, true]) {
+  test(`a frozen context loader preserves ${restored ? 'restored' : 'live'} link discovery`, async () => {
+    const loader = 'fixture_context_loader';
+    const toolPolicyContext = {
+      frozenToolPolicies: new Map([
+        [loader, { ...toolDefinition('get_user_prefs'), contextOnly: true }],
+      ]),
+    };
+    const loaded = { ...prefs, tool_id: loader };
+    const search = observation(searchId, 'search', [candidate], 'find_sources');
+    const goal = completed(searchId);
+    const start = startWith([tool, prefs.tool_id], restored ? [loaded, search] : []);
+    start.tools = start.tools.map((definition) =>
+      definition.name === prefs.tool_id ? { ...definition, name: loader } : definition,
+    );
+    const fixture = loopOps(
+      [
+        ...(restored
+          ? []
+          : [proposal(loader, {}), proposal(tool, { query: 'release', purpose: 'find_sources' })]),
+        proposal('finish_goal', goal),
+        proposal('finish_goal', {
+          status: 'blocked',
+          outcomes: [{ description: 'Evidence unavailable', status: 'not_done', receipt_refs: [] }],
+          clarification: null,
+          answer: 'Evidence unavailable.',
+        }),
+      ],
+      restored ? [] : [loaded, search],
+    );
+    await executeRuntimeLoop(new RuntimeState(start), start, fixture.ops, { toolPolicyContext });
+    expect(fixture.finished).toEqual([goal]);
+    expect(fixture.reserved).toEqual(restored ? [] : [loader, tool]);
+  });
+}
+
+test('a frozen context loader does not itself satisfy source discovery or verification', () => {
+  const loader = 'fixture_context_loader';
+  const context = {
+    frozenToolPolicies: new Map([
+      [loader, { ...toolDefinition('get_user_prefs'), contextOnly: true }],
+    ]),
+  };
+  const discovery = new RuntimeResearch(context);
+  discovery.restore({ ...prefs, tool_id: loader });
+  discovery.restore(observation(searchId, 'search', [candidate], 'find_sources'));
+  expect(discovery.missingEvidence(completed(prefsId))).toContain('receipt that returned sources');
+
+  const verification = new RuntimeResearch(context);
+  verification.restore({ ...prefs, tool_id: loader });
+  verification.restore(observation(searchId, 'search', [candidate]));
+  expect(verification.missingEvidence(completed(prefsId))).toContain('actual page text');
+  expect(verification.missingEvidence(completed(searchId, prefsId))).toContain('actual page text');
+});
+
+test('unresolved frozen tool identity in a restored ledger cannot reach the model', async () => {
+  const unknown = 'fixture_unknown_loader';
+  const saved = { ...prefs, tool_id: unknown };
+  const start = startWith([tool, prefs.tool_id], [saved]);
+  const fixture = loopOps([proposal('finish_goal', completed(prefsId))], []);
+  await expect(executeRuntimeLoop(new RuntimeState(start), start, fixture.ops)).rejects.toThrow(
+    'unresolved tool policy',
+  );
+  expect(fixture.finished).toEqual([]);
+  expect(fixture.messages).toEqual([]);
+});
+
+test('an advertised tool without a frozen identity cannot be reserved', async () => {
+  const unknown = 'fixture_unknown_loader';
+  const saved = { ...prefs, tool_id: unknown };
+  const live = startWith([prefs.tool_id]);
+  live.tools = live.tools.map((definition) =>
+    definition.name === prefs.tool_id ? { ...definition, name: unknown } : definition,
+  );
+  const proposed = loopOps([proposal(unknown, {})], [saved]);
+  await executeRuntimeLoop(new RuntimeState(live), live, proposed.ops);
+  expect(proposed.reserved).toEqual([]);
+  expect(proposed.failed).toMatchObject([{ error: { code: 'TOOL_DENIED' } }]);
+});
+
+test('ordinary search permits a later local read but not a second search', async () => {
+  const name = 'browser_search_public_web';
+  const search = {
+    view: 'full',
+    invocation_id: searchId,
+    tool_id: name,
+    result: {
+      status: 'ok',
+      result: {
+        kind: name,
+        items: [{ url: candidate.url, title: candidate.title, snippet: candidate.snippet, page }],
+      },
+    },
+  } satisfies HarnessObservation;
+  const start = startWith([name, prefs.tool_id]);
+  const goal = completed(searchId, prefsId);
+  const fixture = loopOps(
+    [
+      proposal(name, { query: 'release' }),
+      proposal(name, { query: 'release news' }),
+      proposal(prefs.tool_id, {}),
+      proposal('finish_goal', goal),
+      proposal('finish_goal', {
+        status: 'partial',
+        outcomes: [
+          { description: 'Release evidence', status: 'achieved', receipt_refs: [searchId] },
+          { description: 'Timezone not read', status: 'not_done', receipt_refs: [] },
+        ],
+        clarification: null,
+        answer: 'Release evidence found but timezone not read.',
+      }),
+    ],
+    [search, prefs],
+  );
+  await executeRuntimeLoop(new RuntimeState(start), start, fixture.ops);
+  expect(fixture.reserved).toEqual([name, prefs.tool_id]);
+  expect(fixture.finished).toEqual([goal]);
+  expect(fixture.failed).toEqual([]);
 });
 
 test('rejects mismatched receipt identity, requested sources, and restored lineage', () => {

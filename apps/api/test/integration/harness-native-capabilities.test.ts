@@ -106,15 +106,21 @@ defineNativeSuite(
         });
 
         const requests = modelRequests.get(id);
-        expect(requests).toHaveLength(3);
-        const [choice, queryRequest, followup] = requests ?? [];
-        if (!choice || !queryRequest || !followup)
+        expect(requests).toHaveLength(4);
+        const [choice, afterPrefs, queryRequest, followup] = requests ?? [];
+        if (!choice || !afterPrefs || !queryRequest || !followup)
           throw new Error('missing Learn provider requests');
         expect(parseR3Visible(choice.messages).history).toContainEqual({
           role: 'user',
           content: prior.raw_text,
         });
         expect(choice.tools?.map((tool) => tool.function.name)).toContain('learn_docs_search');
+        expect(afterPrefs.tools?.map((tool) => tool.function.name)).toContain('learn_docs_search');
+        expect(
+          afterPrefs.messages.some(
+            (message) => message.role === 'tool' && message.content.includes('get_user_prefs'),
+          ),
+        ).toBe(true);
         expect(queryRequest.model).toBe(choice.model);
         expect(queryRequest.messages).toEqual([
           { role: 'system', content: expect.stringContaining('Microsoft Learn') },
@@ -127,19 +133,19 @@ defineNativeSuite(
         expect(queryRequest.max_tokens).toBeLessThanOrEqual(256);
         const expectedResult = { status: scenario.outcome, error: { code: scenario.code } };
         expect(
-          followup.messages.find(
+          followup.messages.findLast(
             (message) => message.role === 'assistant' && 'tool_calls' in message,
           ),
         ).toMatchObject({
           tool_calls: [
             {
-              id: 'provider-learn-1',
+              id: 'provider-learn-2',
               function: { name: 'learn_docs_search', arguments: '{}' },
             },
           ],
         });
         const observation = followup.messages.findLast((message) => message.role === 'tool');
-        expect(observation).toMatchObject({ role: 'tool', tool_call_id: 'provider-learn-1' });
+        expect(observation).toMatchObject({ role: 'tool', tool_call_id: 'provider-learn-2' });
         expect(observation && JSON.parse(observation.content)).toMatchObject({
           tool_id: 'learn_docs_search',
           result: expectedResult,
@@ -161,10 +167,11 @@ defineNativeSuite(
           goal_result: { status: 'blocked', answer: scenario.answer },
         });
         const invocations = await ctx.database.pool.query(
-          'SELECT tool_id, state, outcome_kind, accepted_result FROM tool_invocations WHERE run_id=$1',
+          'SELECT tool_id, state, outcome_kind, accepted_result FROM tool_invocations WHERE run_id=$1 ORDER BY call_key',
           [run.run_id],
         );
         expect(invocations.rows).toMatchObject([
+          { tool_id: 'get_user_prefs', state: 'completed', outcome_kind: 'success' },
           {
             tool_id: 'learn_docs_search',
             state: 'completed',

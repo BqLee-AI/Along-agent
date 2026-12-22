@@ -1070,7 +1070,10 @@ describe('direct reminder accepted facts', () => {
   }
   it('keeps settings-only frozen runs unable to create', async () => {
     const ctx = await fresh(['set_user_timezone']);
-    expect((await call(ctx, 'create/1')).outcome).toMatchObject({ status: 'denied' });
+    await expect(call(ctx, 'create/1')).rejects.toMatchObject({ errorCode: 'FORBIDDEN' });
+    expect(
+      (await db.pool.query('SELECT 1 FROM tool_invocations WHERE run_id=$1', [ctx.runId])).rowCount,
+    ).toBe(0);
     expect(await counts(ctx)).toEqual({ approvals: 0, tasks: 0, task_events: 0, outbox: 0 });
   });
   it('uses accepted same-run timezone over admission and explicit timezone over both without changing saved preference', async () => {

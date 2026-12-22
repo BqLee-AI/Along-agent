@@ -1,5 +1,4 @@
-import type { PoolClient } from 'pg';
-import { decodeChatMessage, type HarnessUsage } from '@along/contracts';
+import type { HarnessUsage } from '@along/contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { ApplicationError, forbidden, stateConflict } from '../../platform/errors.js';
 import { invokeTool, reserveToolInvocation } from '../tools/gateway.js';
@@ -8,8 +7,6 @@ import type { ToolOutcome, ToolPayload } from '../tools/contracts.js';
 import { appendEvent } from '../../features/conversations/public.js';
 import { DelegatedWorkspaceReadInputSchema } from '../tools/schemas.js';
 import { formLearnQuery } from './learn-query.js';
-import { assertAccountMemoryScopeForRun } from '../../features/memory/public.js';
-import { permitsMemoryContextTool } from './memory-tool-scope.js';
 import {
   approvalAuthorizesActions,
   assertActionsUnblocked,
@@ -37,13 +34,6 @@ export function createToolHandlers(
     conversation_id: context.conversationId,
     run_id: context.runId,
   });
-  async function checkMemoryScope(client: PoolClient, tool: string) {
-    if (!context.personalBot || !context.authorizationRevision) return;
-    const scope = await assertAccountMemoryScopeForRun(client, context);
-    if (scope === 'private_readonly' && !permitsMemoryContextTool(tool)) {
-      throw forbidden('shared memory does not authorize transferring facts through another tool');
-    }
-  }
   async function approvalEvents(
     payload: Extract<ToolPayload, { kind: 'approval' | 'document_approval' | 'browser_approval' }>,
   ): Promise<void> {
@@ -103,7 +93,6 @@ export function createToolHandlers(
     }
     await guarded(async (client) => {
       await assertActionAuthority(client);
-      await checkMemoryScope(client, request.tool_id);
       const states = await readRunInvocationStates(client, context);
       assertActionsUnblocked(states, initial.snapshot?.tool_refs);
       const accepted = states.filter((row) => row.state === 'completed').length;
@@ -138,7 +127,6 @@ export function createToolHandlers(
       throw stateConflict('resume consumes stored observations without reinvoking them');
     await guarded(async (client) => {
       await assertActionAuthority(client);
-      await checkMemoryScope(client, request.tool_id);
       const states = await readRunInvocationStates(client, context);
       assertActionsUnblocked(states, initial.snapshot?.tool_refs, request.invocation_id);
     });
@@ -151,12 +139,6 @@ export function createToolHandlers(
         ...(initial.approval?.kind === 'browser' ? { browserApproval: initial.approval } : {}),
         ...(request.tool_id === 'learn_docs_search'
           ? { formLearnQuery: (signal: AbortSignal) => formLearnQuery(environment, signal) }
-          : {}),
-        ...(request.tool_id === 'browser_read_public_page'
-          ? {
-              browserInputText:
-                decodeChatMessage(context.inputText)?.instruction ?? context.inputText,
-            }
           : {}),
       },
       {

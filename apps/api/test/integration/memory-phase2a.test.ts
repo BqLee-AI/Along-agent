@@ -3,7 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
+import { reserveToolInvocation } from '../../src/agent/tools/gateway.js';
+import { deriveRunTaint, permitsRunTool } from '../../src/agent/tools/run-policy.js';
 import { withOwnerTransaction } from '../../src/db/transaction.js';
+import { getPersonalBot, updatePersonalBot } from '../../src/features/bots/public.js';
 import {
   conversationMemorySources,
   createContextPolicy,
@@ -100,6 +103,276 @@ import {
       }
       throw new Error('run timed out');
     }
+
+    test.each([
+      { name: 'pure local preference', disclosureScope: 'work_preference', mixed: null },
+      { name: 'legacy local preference', disclosureScope: undefined, mixed: null },
+      { name: 'mixed primary', disclosureScope: undefined, mixed: 'primary' },
+      { name: 'mixed recent background', disclosureScope: undefined, mixed: 'background' },
+      { name: 'mixed catalog', disclosureScope: undefined, mixed: 'catalog' },
+    ] as const)('locked memory authority projection: $name', async ({ disclosureScope, mixed }) => {
+      const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+      const { owner, botId, binding, epochs, model } = await seedAccountFixture(memory, {
+        label: 'Projection',
+        office: true,
+      });
+      const ownerId = owner.userId;
+      const conversationId = randomUUID();
+      await db.pool.query(
+        'INSERT INTO conversations(id, owner_id, bot_id, title) VALUES ($1,$2,$3,$4)',
+        [conversationId, ownerId, botId, 'Projection'],
+      );
+      const { runId, context } = await startConversationRun(
+        {
+          pool: db.pool,
+          timeContext: loadTimeContext('fixture-v1'),
+          harness: {
+            maxIterations: 8,
+            maxTokens: 8000,
+            contextPolicy: createContextPolicy({ completionCap: 512, model: model.model_id }),
+          },
+          modelTransport: async () => {
+            throw new Error('unexpected model dispatch');
+          },
+        },
+        ownerId,
+        randomUUID(),
+        { conversation_id: conversationId, raw_text: '三分钟后提醒我核对报告' },
+        randomUUID(),
+      );
+      if (!context) throw new Error('missing projection Run');
+      const local = await memory.account.create(
+        ownerId,
+        randomUUID(),
+        { category: 'preference', title: 'Style', summary: 'Concise responses', scope: 'Work' },
+        { disclosureScope: 'work_preference' },
+      );
+      const mixedId = randomUUID();
+      if (mixed) {
+        await db.pool.query(
+          `INSERT INTO account_memory_items(id, owner_id, topic_key, current_revision, forgotten)
+           VALUES ($1, $2, 'mixed-projection', 1, false)`,
+          [mixedId, ownerId],
+        );
+        await db.pool.query(
+          `INSERT INTO account_memory_revisions(owner_id, item_id, revision, category, title, summary, scope, disclosure_scope, evidence)
+           VALUES ($1, $2, 1, 'project', 'Mixed', 'Mixed source summary', 'Work', 'private_readonly', $3)`,
+          [
+            ownerId,
+            mixedId,
+            JSON.stringify([
+              {
+                kind: 'webpage',
+                title: 'Local support',
+                url: 'https://example.test/local',
+                epoch: 'manual',
+                sourceKey: 'webpage:local',
+                observedAt: '2026-01-01T00:00:00Z',
+              },
+              {
+                kind: 'office',
+                sourceId: 'mixed-office',
+                version: 'v1',
+                permissionVersion: 'p1',
+                epoch: epochs.office_epoch,
+                sourceKey: 'office:mixed-office:v1:p1',
+                observedAt: '2026-01-01T00:00:00Z',
+              },
+            ]),
+          ],
+        );
+      }
+      const mixedRef = { id: mixedId, revision: 1 };
+      const office: RecallOffice = {
+        // The local webpage supports this revision, but office evidence is no longer
+        // eligible. Classification must still account for the original office provenance.
+        eligibleLocalEvidence: async () => [],
+        verifyLocalEvidence: async () => false,
+        verifyEvidence: async () => 'ineligible',
+      };
+      const scope = await withOwnerTransaction(db.pool, ownerId, async (client) => {
+        expect(await assertAccountMemoryScopeForRun(client, { ownerId, runId }, office)).toBeNull();
+        const { rows } = await client.query<{ binding_epoch: string }>(
+          'SELECT binding_epoch FROM account_memory_settings WHERE owner_id=$1',
+          [ownerId],
+        );
+        await client.query(
+          'INSERT INTO account_memory_run_context(run_id, owner_id, refs) VALUES ($1, $2, $3)',
+          [
+            runId,
+            ownerId,
+            {
+              botId,
+              binding,
+              bindingEpoch: rows[0]!.binding_epoch,
+              refs: mixed === 'primary' || mixed === 'background' ? [local, mixedRef] : [local],
+              matchedCount: mixed === 'background' ? 1 : mixed === 'primary' ? 2 : 1,
+              ...(mixed === 'catalog' ? { catalogRefs: [mixedRef] } : {}),
+              ...(disclosureScope ? { disclosureScope } : {}),
+            },
+          ],
+        );
+        return assertAccountMemoryScopeForRun(client, { ownerId, runId }, office);
+      });
+      expect(scope).toEqual({
+        disclosureScope: disclosureScope ?? 'private_readonly',
+        hasOfficeEvidence: mixed !== null,
+      });
+
+      const sources = deriveRunTaint(context, [], scope);
+      for (const name of ['browser_search_public_web', 'browser_research_public_web']) {
+        expect(permitsRunTool(name, sources)).toBe(!mixed && disclosureScope === 'work_preference');
+      }
+      const withPage = { ...sources, taint: new Set(sources.taint).add('external_untrusted') };
+      for (const name of [
+        'workspace_create',
+        'workspace_propose_replace',
+        'workspace_apply_replace',
+        'create_reminder',
+      ]) {
+        expect(permitsRunTool(name, withPage)).toBe(!mixed);
+      }
+      for (const name of [
+        'workspace_replace',
+        'cancel_reminder',
+        'cancel_followup',
+        'set_user_timezone',
+        'remember_memory',
+        'register_followup',
+      ]) {
+        expect(permitsRunTool(name, withPage)).toBe(false);
+      }
+      for (const toolId of ['create_reminder', 'remember_memory']) {
+        const slot = reserveToolInvocation(db.pool, context, { toolId, callKey: toolId, args: {} });
+        if (mixed || (!disclosureScope && toolId === 'remember_memory'))
+          await expect(slot).rejects.toMatchObject({ errorCode: 'FORBIDDEN' });
+        else await expect(slot).resolves.toMatchObject({ invocationId: expect.any(String) });
+      }
+      if (disclosureScope === 'work_preference') {
+        // An absent preference alone contributes the same empty source set.
+        // A prior verified binding must still fail closed, even before Bot locks.
+        await withOwnerTransaction(db.pool, ownerId, async (client) => {
+          await client.query('SAVEPOINT removed_projection');
+          await client.query('DELETE FROM account_memory_run_context WHERE run_id=$1', [runId]);
+          await expect(
+            assertAccountMemoryScopeForRun(client, {
+              ownerId,
+              runId,
+              requiredMemoryScope: disclosureScope,
+            }),
+          ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+          await client.query('ROLLBACK TO SAVEPOINT removed_projection');
+        });
+      }
+      // A changed frozen revision must refuse the projection, not become 'no memory'.
+      await memory.account.change(ownerId, local, null);
+      await expect(
+        withOwnerTransaction(db.pool, ownerId, (client) =>
+          assertAccountMemoryScopeForRun(client, { ownerId, runId }, office),
+        ),
+      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+    });
+
+    test('a frozen work_preference reservation waits behind Bot revocation without a deadlock', async () => {
+      const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+      const { owner, botId, model } = await seedAccountFixture(memory, { label: 'LockOrder' });
+      const { userId: ownerId, sessionId } = owner;
+      const bot = await getPersonalBot(db.pool, ownerId, botId);
+      await memory.account.create(
+        ownerId,
+        randomUUID(),
+        { category: 'preference', title: '客户演示', summary: '先讲版本变化', scope: '客户演示' },
+        { disclosureScope: 'work_preference' },
+      );
+      const conversationId = randomUUID();
+      await db.pool.query(
+        'INSERT INTO conversations(id, owner_id, bot_id, title) VALUES ($1,$2,$3,$4)',
+        [conversationId, ownerId, botId, 'Lock order'],
+      );
+      const { context } = await startConversationRun(
+        {
+          pool: db.pool,
+          timeContext: loadTimeContext('fixture-v1'),
+          harness: {
+            maxIterations: 8,
+            maxTokens: 8000,
+            contextPolicy: createContextPolicy({ completionCap: 512, model: model.model_id }),
+          },
+          modelTransport: async () => {
+            throw new Error('unexpected model dispatch');
+          },
+        },
+        ownerId,
+        randomUUID(),
+        {
+          conversation_id: conversationId,
+          raw_text: '按我平时的客户演示习惯，帮我查找一下最新行业数据',
+        },
+        randomUUID(),
+        sessionId,
+      );
+      if (!context) throw new Error('missing tool Run');
+      const toolId = 'get_user_prefs';
+      expect(context.allowlist).toContain(toolId);
+      expect(bot.config.tool_ids).toContain(toolId);
+      expect(
+        await withOwnerTransaction(db.pool, ownerId, (client) =>
+          assertAccountMemoryScopeForRun(client, context),
+        ),
+      ).toEqual({ disclosureScope: 'work_preference', hasOfficeEvidence: false });
+
+      // Queue the writer first on the real exclusive owner lock. Only release once PG
+      // sees both waiters: a reservation already holding Bot FOR SHARE now deadlocks.
+      const contenders: Promise<unknown>[] = [];
+      let results: PromiseSettledResult<unknown>[];
+      try {
+        await withOwnerTransaction(db.pool, ownerId, async (client) => {
+          await lockOwner(client, ownerId);
+          async function waitForQueue(size: number) {
+            const deadline = Date.now() + 5_000;
+            do {
+              const { rows } = await client.query(
+                `SELECT pid FROM pg_locks WHERE locktype='advisory' AND NOT granted
+                   AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`,
+              );
+              if (rows.length === size) return;
+              await delay(10);
+            } while (Date.now() < deadline);
+            throw new Error(`expected ${size} owner lock waiters`);
+          }
+          const actor = {
+            ownerId,
+            sessionId,
+            displayName: 'Seed User',
+            timezoneId: 'Asia/Shanghai',
+          };
+          contenders.push(
+            updatePersonalBot(db.pool, actor, botId, bot.revision, {
+              ...bot.config,
+              tool_ids: bot.config.tool_ids.filter((id) => id !== toolId),
+            }),
+          );
+          await waitForQueue(1);
+          contenders.push(
+            reserveToolInvocation(db.pool, context, { toolId, callKey: 'prefs', args: {} }),
+          );
+          await waitForQueue(2);
+        });
+      } finally {
+        results = await Promise.allSettled(contenders);
+      }
+      for (const result of results) {
+        if (result.status === 'rejected') expect(result.reason.code).not.toBe('40P01');
+      }
+      expect(results).toMatchObject([
+        { status: 'fulfilled', value: { revision: bot.revision + 1 } },
+        { status: 'rejected', reason: { errorCode: 'FORBIDDEN' } },
+      ]);
+      expect(
+        (await db.pool.query('SELECT 1 FROM tool_invocations WHERE run_id=$1', [context.runId]))
+          .rowCount,
+      ).toBe(0);
+    });
 
     test('unified recall merges both stores, deduplicates refs, separates recent background, and isolates owners', async () => {
       const owner = await seedAdmittedSession(db.pool);
@@ -467,7 +740,10 @@ import {
         const beforeDowngrade = await withOwnerTransaction(db.pool, ownerId, (client) =>
           assertAccountMemoryScopeForRun(client, { ownerId, runId: started.runId }),
         );
-        expect(beforeDowngrade).toBe('work_preference');
+        expect(beforeDowngrade).toEqual({
+          disclosureScope: 'work_preference',
+          hasOfficeEvidence: false,
+        });
 
         // Correcting WITHOUT explicit disclosureScope MUST fail-closed back to private_readonly (NEW-P1-3).
         const implicitReset = await memory.account.change(ownerId, workPref, {
@@ -775,7 +1051,7 @@ import {
           ],
         );
         const scope = await assertAccountMemoryScopeForRun(client, { ownerId, runId: legacyRunId });
-        expect(scope).toBe('private_readonly');
+        expect(scope).toEqual({ disclosureScope: 'private_readonly', hasOfficeEvidence: false });
       });
 
       // 3. Mid-run downgrade while model handoff is paused blocks provider authorization before sending

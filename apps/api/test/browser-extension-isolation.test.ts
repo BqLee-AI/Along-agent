@@ -164,6 +164,50 @@ describe('Harness webpage prompt-injection isolation', () => {
     ).toBe(true);
   });
 
+  test('attached page allows eligible read-only collaboration without free search or implicit effects', () => {
+    const allowedReads = [
+      'list_tasks',
+      'get_task',
+      'list_followups',
+      'read_brief_cards',
+      'get_user_prefs',
+      'read_run_observation',
+      'learn_docs_search',
+    ];
+    const raw = [
+      ...allowedReads,
+      'workspace_read',
+      'workspace_create',
+      'workspace_replace',
+      'browser_search_public_web',
+      'browser_research_public_web',
+      'browser_read_public_page',
+      'feishu_docx_read',
+      'set_user_timezone',
+      'remember_memory',
+      'recall_memories',
+      'read_memory_source',
+      'register_followup',
+      'cancel_followup',
+      'cancel_reminder',
+      'create_reminder',
+    ];
+    expect(
+      narrowExtensionAllowlist(raw, {
+        fromExtension: true,
+        hasPageContext: true,
+        explicitReminderIntent: false,
+      }),
+    ).toEqual(allowedReads);
+    expect(
+      narrowExtensionAllowlist(raw, {
+        fromExtension: true,
+        hasPageContext: true,
+        explicitReminderIntent: true,
+      }),
+    ).toEqual([...allowedReads, 'create_reminder']);
+  });
+
   test('P1-2: final extension allowlist narrowing strips download, workspace, connector, and unknown tools', () => {
     const raw = [
       'get_user_prefs',

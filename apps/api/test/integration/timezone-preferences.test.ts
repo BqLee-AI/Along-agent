@@ -265,7 +265,12 @@ maybe('delegation personal timezone transactions', () => {
 
   it('does not grant legacy runs a new tool or accept a caller-spoofed delegation revision', async () => {
     const legacy = await fresh(false);
-    const input = await reserve(legacy, 'legacy/1', { timezone_id: null });
+    await expectApplicationRejection(reserve(legacy, 'legacy/1', { timezone_id: null }), {
+      status: 403,
+    });
+    // A valid legacy read slot cannot be repurposed into a timezone write either.
+    const read = await reserve(legacy, 'legacy/read', {}, 'get_user_prefs');
+    const input = { ...read, toolId: 'set_user_timezone', args: { timezone_id: null } };
     expect(await invokeTool(pool, legacy, input)).toMatchObject({ status: 'denied' });
     expect(await timezone(legacy)).toBe('Asia/Shanghai');
     const spoofed = { ...legacy, authorizationRevision: 'delegation/1' as const };

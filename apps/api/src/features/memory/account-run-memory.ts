@@ -131,10 +131,15 @@ async function readFrozen(client: PoolClient, { ownerId, runId }: RunAddress) {
   return rows[0]?.refs ?? null;
 }
 
-export async function hasAccountMemoryForRun(client: PoolClient, { ownerId, runId }: RunAddress) {
+export async function hasAccountMemoryForRun(
+  client: PoolClient,
+  { ownerId, runId }: RunAddress,
+  scope?: AccountMemoryDisclosureScope,
+) {
   const { rowCount } = await client.query(
-    'SELECT 1 FROM account_memory_run_context WHERE run_id=$1 AND owner_id=$2',
-    [runId, ownerId],
+    `SELECT 1 FROM account_memory_run_context WHERE run_id=$1 AND owner_id=$2
+     AND ($3::text IS NULL OR COALESCE(refs->>'disclosureScope','private_readonly')=$3)`,
+    [runId, ownerId, scope ?? null],
   );
   return rowCount === 1;
 }
@@ -159,17 +164,19 @@ async function assertCurrentCatalogRows(
   catalogRefs: readonly AccountMemoryRef[],
   office: LocalOffice,
 ) {
-  if (!catalogRefs.length) return [];
+  if (!catalogRefs.length) return { rows: [], hasOfficeEvidence: false };
   const { settings, bindingEpoch, allowed } = await resolveBotMemoryScope(client, scope);
   if (!allowed || (scope.bindingEpoch && scope.bindingEpoch !== bindingEpoch)) {
     throw stateConflict('shared memory destination changed');
   }
   const fetched = await currentRows(client, ownerId, catalogRefs);
+  let hasOfficeEvidence = false;
   const localPrepared = fetched.map((row) => {
     if (!row) throw stateConflict('shared memory catalog revision unavailable');
     if (scope.requiredDisclosureScope && row.disclosure_scope !== scope.requiredDisclosureScope) {
       throw stateConflict('shared memory catalog disclosure scope changed');
     }
+    hasOfficeEvidence ||= row.evidence.some((source) => source.kind === 'office');
     const localEvidence = row.evidence.filter(
       (source) => source.kind === 'chat' || source.kind === 'webpage',
     );
@@ -190,15 +197,27 @@ async function assertCurrentCatalogRows(
       throw stateConflict('shared memory catalog local source unavailable');
     }
   }
-  return localPrepared;
+  return { rows: localPrepared, hasOfficeEvidence };
 }
 
+export interface AccountMemoryRunScope {
+  readonly disclosureScope: AccountMemoryDisclosureScope;
+  readonly hasOfficeEvidence: boolean;
+}
+
+/** Minimal source projection after locked revalidation of every frozen reference. */
 export async function assertAccountMemoryScopeForRun(
   client: PoolClient,
-  address: RunAddress,
+  address: RunAddress & { requiredMemoryScope?: AccountMemoryDisclosureScope },
   office: LocalOffice = localOffice,
-): Promise<AccountMemoryDisclosureScope | null> {
+): Promise<AccountMemoryRunScope | null> {
   const frozen = await readFrozen(client, address);
+  // Loss of the frozen projection is not equivalent to a Run that never had one.
+  if (
+    address.requiredMemoryScope &&
+    (!frozen || (frozen.disclosureScope ?? 'private_readonly') !== address.requiredMemoryScope)
+  )
+    throw stateConflict('shared memory disclosure scope changed');
   if (!frozen) return null;
   const disclosureScope: AccountMemoryDisclosureScope =
     frozen.disclosureScope ?? 'private_readonly';
@@ -209,11 +228,18 @@ export async function assertAccountMemoryScopeForRun(
       ? { requiredDisclosureScope: 'work_preference' as const }
       : {}),
   };
-  await assertCurrentMemoryRows(client, scope, office);
-  if (frozen.catalogRefs?.length) {
-    await assertCurrentCatalogRows(client, address.ownerId, scope, frozen.catalogRefs, office);
-  }
-  return disclosureScope;
+  const primary = await assertCurrentMemoryRows(client, scope, office);
+  const catalog = await assertCurrentCatalogRows(
+    client,
+    address.ownerId,
+    scope,
+    frozen.catalogRefs ?? [],
+    office,
+  );
+  return {
+    disclosureScope,
+    hasOfficeEvidence: primary.hasOfficeEvidence || catalog.hasOfficeEvidence,
+  };
 }
 
 export async function assertAccountMemoryForRun(
@@ -241,7 +267,7 @@ async function verifiedRunRows(
         ? { requiredDisclosureScope: 'work_preference' as const }
         : {}),
     };
-    const primaryRows = await assertCurrentMemoryRows(client, scope, office);
+    const { rows: primaryRows } = await assertCurrentMemoryRows(client, scope, office);
     const needsRemoteOffice = primaryRows.some(
       (row) =>
         row.evidence.length > 0 &&
@@ -250,7 +276,7 @@ async function verifiedRunRows(
     const catalogRefs = frozen.catalogRefs ?? [];
     const catalogRows =
       !needsRemoteOffice && catalogRefs.length
-        ? await assertCurrentCatalogRows(client, address.ownerId, scope, catalogRefs, office)
+        ? (await assertCurrentCatalogRows(client, address.ownerId, scope, catalogRefs, office)).rows
         : [];
     return {
       scope,
@@ -271,13 +297,15 @@ async function verifiedRunRows(
     snapshot.needsRemoteOffice && snapshot.catalogRefs.length > 0
       ? await withOwnerTransaction(pool, address.ownerId, async (client) => {
           await assertCurrentMemoryRows(client, snapshot.scope, office);
-          return assertCurrentCatalogRows(
-            client,
-            address.ownerId,
-            snapshot.scope,
-            snapshot.catalogRefs,
-            office,
-          );
+          return (
+            await assertCurrentCatalogRows(
+              client,
+              address.ownerId,
+              snapshot.scope,
+              snapshot.catalogRefs,
+              office,
+            )
+          ).rows;
         })
       : snapshot.catalogRows;
   return {

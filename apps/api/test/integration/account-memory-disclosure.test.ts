@@ -156,7 +156,11 @@ const nextAnswer = '可以先问听众最关心什么。';
           }
           expect(pending).toMatchObject({ status: 'done', goal_result: null });
           expect(sent[0]?.messages).toContain(memoryText);
-          expect(sent[0]?.tools).not.toContain('learn_docs_search');
+          // Learn forms its own isolated query. Private memory only bars
+          // model-controlled egress; it must still be masked on revocation below.
+          expect(sent[0]?.tools).toContain('learn_docs_search');
+          expect(sent[0]?.tools).not.toContain('browser_search_public_web');
+          expect(sent[0]?.tools).not.toContain('browser_research_public_web');
           const revoke = () =>
             account.saveSettings(ownerId, {
               expectedRevision: settings.revision,

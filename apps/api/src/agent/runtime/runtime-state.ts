@@ -207,13 +207,15 @@ export class RuntimeState {
         );
         if (observation.tool_id === 'feishu_docx_read')
           return { ...unit, entries: [observationEntry(unit.observation)] };
-        if (observation.tool_id === 'browser_research_public_web')
+        if (observation.tool_id === 'browser_research_public_web') {
+          requireCompatible(observation.view === 'full' && !unit.projected);
           return {
             observation,
             entries: [observationEntry(observation)],
             seen: unit.seen,
             projected: false,
           };
+        }
         return { ...unit };
       });
     } else {

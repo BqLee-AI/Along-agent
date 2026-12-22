@@ -2,7 +2,7 @@ import type { PoolClient } from 'pg';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { stagePrivateDisclosure } from '../../../features/conversations/public.js';
 import {
-  assertAccountMemoryForRun,
+  assertAccountMemoryScopeForRun,
   hasAccountMemoryForRun,
 } from '../../../features/memory/public.js';
 import { requireCurrentFeishuBotAuthority } from '../../tools/invocations/accepted-result.js';
@@ -25,20 +25,23 @@ export async function hasPrivateOutput(
 export async function authorizePrivateOutput(client: PoolClient, context: RunContext) {
   if (context.feishuDocx && (await hasPrivateOutput(client, context))) {
     await requireCurrentFeishuBotAuthority(client, context);
-    return true;
+    return { privateOutput: true, memory: null };
   }
-  return !!context.authorizationRevision && (await assertAccountMemoryForRun(client, context));
+  const memory = context.authorizationRevision
+    ? await assertAccountMemoryScopeForRun(client, context)
+    : null;
+  // The terminal receipt needs the verified disclosure scope, not a second
+  // memory read (nor an inference from whether the run's output is private).
+  return { privateOutput: memory !== null, memory };
 }
 
-/** Persist under the caller's attempt fence; delivery rechecks authority separately. */
-export async function persistAttemptOutput(
+/** Stage the event under the same attempt fence as authorization; delivery rechecks separately. */
+export async function stageAttemptOutput(
   client: PoolClient,
   context: RunContext,
-  writeEvent: () => Promise<ThreadEvent>,
-  mayDisclosePrivateOutput = true,
+  privateOutput: boolean,
+  event: ThreadEvent,
 ) {
-  const privateOutput = mayDisclosePrivateOutput && (await authorizePrivateOutput(client, context));
-  const event = await writeEvent();
   if (privateOutput)
     await stagePrivateDisclosure(
       client,

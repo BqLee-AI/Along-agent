@@ -165,7 +165,10 @@ maybe('read-only accepted invocation bootstrap', () => {
   it('masks revoked tools without rewriting accepted facts or upgrading an originally denied result', async () => {
     const ctx = await fresh();
     const prefs = await accepted(ctx);
-    const denied = await accepted({ ...ctx, allowlist: [] });
+    const proposal = { toolId: 'get_user_prefs', args: {}, callKey: randomUUID() };
+    const input = { ...proposal, ...(await reserveToolInvocation(pool, ctx, proposal)) };
+    const denied = { ...input, outcome: await invokeTool(pool, { ...ctx, allowlist: [] }, input) };
+    expect(denied.outcome).toMatchObject({ status: 'denied', error: { code: 'TOOL_DENIED' } });
     const client = await pool.connect();
     try {
       expect(

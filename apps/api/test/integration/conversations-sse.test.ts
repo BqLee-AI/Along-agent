@@ -557,7 +557,15 @@ maybe('conversation SSE, idempotency, cursor, revocation, and disconnect contrac
     if (!started.context) throw new Error('expected a fresh run');
     const ctx = { ...started.context, allowlist: ['list_tasks'] };
     const args = { timezone_id: 'Asia/Shanghai' };
-    const { invocationId } = await reserveToolInvocation(pool, ctx, {
+    await expect(
+      reserveToolInvocation(pool, ctx, {
+        callKey: 'deny/1',
+        toolId: 'set_user_timezone',
+        args,
+      }),
+    ).rejects.toMatchObject({ errorCode: 'FORBIDDEN' });
+    // A previously valid slot must still be denied and audited if the scope narrows.
+    const { invocationId } = await reserveToolInvocation(pool, started.context, {
       callKey: 'deny/1',
       toolId: 'set_user_timezone',
       args,

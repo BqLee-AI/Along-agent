@@ -648,15 +648,19 @@ export async function assertCurrentMemoryRows(
     settings,
     office,
   );
-  return rows.map((row, index) => {
+  let hasOfficeEvidence = false;
+  const current = rows.map((row, index) => {
     if (!row) throw stateConflict('shared memory revision unavailable');
     if (input.requiredDisclosureScope && row.disclosure_scope !== input.requiredDisclosureScope)
       throw stateConflict('shared memory disclosure scope changed');
     if (!row.evidence.length) return row;
+    // Preserve original provenance even when only a subset of sources remains eligible.
+    hasOfficeEvidence ||= row.evidence.some((source) => source.kind === 'office');
     const sources = evidence[index]!.filter((source) => eligible.has(source));
     if (!sources.length) throw stateConflict('shared memory source unavailable');
     return { ...row, evidence: sources };
   });
+  return { rows: current, hasOfficeEvidence };
 }
 
 export async function assertSharedMemory(
@@ -695,8 +699,10 @@ export async function verifyCurrentMemoryRows(
     verified.set(row.id, sources);
   }
   return checkedOffice
-    ? withOwnerTransaction(pool, input.ownerId, (client) =>
-        assertCurrentMemoryRows(client, input, office, verified),
+    ? withOwnerTransaction(
+        pool,
+        input.ownerId,
+        async (client) => (await assertCurrentMemoryRows(client, input, office, verified)).rows,
       )
     : snapshot;
 }
@@ -709,8 +715,8 @@ export async function verifySharedMemory(
   office: RecallOffice = createOfficeLearning(pool),
 ) {
   if (!input.refs.length) return;
-  const snapshot = await withOwnerTransaction(pool, input.ownerId, (client) =>
+  const { rows } = await withOwnerTransaction(pool, input.ownerId, (client) =>
     assertCurrentMemoryRows(client, input, office),
   );
-  await verifyCurrentMemoryRows(pool, input, snapshot, office);
+  await verifyCurrentMemoryRows(pool, input, rows, office);
 }

@@ -2,6 +2,8 @@ import type { Pool, PoolClient } from 'pg';
 import { httpStatusForError } from '@along/contracts';
 import { searchMicrosoftLearn } from '../../../features/remote-mcp/public.js';
 import { lockToolRunBinding } from '../../../features/conversations/public.js';
+import { botScopeAllows, lockRunBotScope } from '../../../features/bots/public.js';
+import { permitsNewInvocation } from '../run-policy.js';
 import { ApplicationError } from '../../../platform/errors.js';
 import { withRunTransaction } from '../../execution/driver/ownership.js';
 import type { InvocationInput, ToolContext, ToolResult } from '../contracts.js';
@@ -14,13 +16,15 @@ const denied: ToolResult = {
 };
 
 export async function invokeLearnDocsSearch(pool: Pool, ctx: ToolContext, input: InvocationInput) {
-  async function authorized(client: PoolClient) {
+  async function authorized(client: PoolClient, dispatch = false) {
     return (
       ctx.authorizationRevision === 'delegation/1' &&
       !ctx.feishuDocx &&
       ctx.allowlist.includes('learn_docs_search') &&
       !ctx.signal?.aborted &&
-      (await lockToolRunBinding(client, ctx)).canExecute
+      (await lockToolRunBinding(client, ctx)).canExecute &&
+      (!dispatch || (await permitsNewInvocation(client, ctx, input.toolId, input.invocationId))) &&
+      botScopeAllows(await lockRunBotScope(client, ctx), input.toolId)
     );
   }
   return executeReadOnlyInvocation(
@@ -53,7 +57,7 @@ export async function invokeLearnDocsSearch(pool: Pool, ctx: ToolContext, input:
         signal: frozen.signal,
         authorized: (enqueue) =>
           withRunTransaction(pool, ctx.ownership, async (client) => {
-            if (!(await authorized(client))) return false;
+            if (!(await authorized(client, true))) return false;
             enqueue();
             return true;
           }),
@@ -69,7 +73,7 @@ export async function invokeLearnDocsSearch(pool: Pool, ctx: ToolContext, input:
     async (client) => {
       if (!(await authorized(client))) return denied;
     },
-    authorized,
+    (client) => authorized(client),
   ).catch((error: unknown) => {
     if (error instanceof ApplicationError && httpStatusForError(error.code) === 403)
       return { ...denied, invocationId: input.invocationId, replayed: false };

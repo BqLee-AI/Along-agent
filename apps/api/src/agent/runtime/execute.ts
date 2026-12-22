@@ -130,7 +130,7 @@ export async function executeAttempt(
           new RuntimeState(start, { directAnswerEligible }),
           start,
           session.operations,
-          { directAnswerEligible },
+          { directAnswerEligible, toolPolicyContext: context },
         );
       }
     })();

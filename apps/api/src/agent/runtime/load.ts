@@ -12,6 +12,7 @@ import type { ConversationDeps, RunContext } from '../execution/contracts.js';
 import { withRunTransaction } from '../execution/driver/ownership.js';
 import { decodeRunSnapshot, lockRun } from '../../features/conversations/public.js';
 import { lockRunBotScope } from '../../features/bots/public.js';
+import { assertAccountMemoryScopeForRun } from '../../features/memory/public.js';
 import { assertBotPromptScope } from './bot-prompt-scope.js';
 import { readSnapshot } from './restore-snapshot.js';
 import { readRunApprovalDecision } from '../execution/load-approval-decision.js';
@@ -38,6 +39,12 @@ export async function guardHarnessStart(
 ): Promise<void> {
   await withRunTransaction(pool, context.ownership, async (client) => {
     await lockRun(client, context);
+    // Pin the expected disclosure level, never an authorization result. Restoring
+    // an attempt revalidates before any Bot lock or delivery of old observations.
+    if (context.authorizationRevision && !context.compactControl) {
+      const memory = await assertAccountMemoryScopeForRun(client, context);
+      if (memory) context.requiredMemoryScope = memory.disclosureScope;
+    }
     await assertContextSourcesAuthorized(client, { ...context, signal }, snapshot?.tool_refs ?? []);
     if (context.personalBot)
       await assertBotPromptScope(client, context, await lockRunBotScope(client, context));
@@ -81,6 +88,8 @@ export async function loadHarnessSession(
       resume?.checkpoint_id,
     );
     if (supplied.ownership) context.ownership = supplied.ownership;
+    // Resolved by the host from the Run's frozen bindings, not the model snapshot.
+    if (supplied.frozenToolPolicies) context.frozenToolPolicies = supplied.frozenToolPolicies;
     const compact =
       pausedResume?.source === 'runtime'
         ? await readConsumedCompactContinuation(client, context)

@@ -47,6 +47,7 @@ export { runAccountMemoryLearning } from './account-learning.js';
 export {
   assertAccountMemoryForRun,
   assertAccountMemoryScopeForRun,
+  type AccountMemoryRunScope,
   freezeAccountMemoryForRun,
   hasAccountMemoryForRun,
   readAccountMemoryForRun,

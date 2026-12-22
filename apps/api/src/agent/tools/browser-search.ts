@@ -3,6 +3,7 @@ import {
   type BrowserSearchPublicWebPayload,
 } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
+import { permitsNewInvocation } from './run-policy.js';
 import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
 import { lockToolRunBinding } from '../../features/conversations/public.js';
 import { consumePlanQuota } from '../../features/entitlements/public.js';
@@ -63,15 +64,19 @@ export function invokeBrowserSearch(pool: Pool, ctx: ToolContext, input: Invocat
   let quota: 'personal_limit' | 'platform_limit' | undefined;
   let mayDispatch = false;
   let claimed = false;
-  async function authorized(client: PoolClient): Promise<boolean> {
+  // Same-transaction callbacks inherit gate()'s locked decision; every outbound
+  // request (including a candidate page read) has a new authorization boundary.
+  async function authorized(client: PoolClient, stage: 'gated' | 'dispatch'): Promise<boolean> {
     return (
       ctx.authorizationRevision === 'delegation/1' &&
       !ctx.feishuDocx &&
       ctx.allowlist.includes(toolId) &&
       !ctx.signal?.aborted &&
       (await lockToolRunBinding(client, ctx)).canExecute &&
-      botScopeAllows(await lockRunBotScope(client, ctx), toolId) &&
-      (await lockUsableRunModel(client, ctx.ownerId, ctx.runId)) !== null
+      (stage === 'gated' ||
+        (await permitsNewInvocation(client, ctx, toolId, input.invocationId))) &&
+      (await lockUsableRunModel(client, ctx.ownerId, ctx.runId)) !== null &&
+      botScopeAllows(await lockRunBotScope(client, ctx), toolId)
     );
   }
   return executeReadOnlyInvocation(
@@ -93,7 +98,7 @@ export function invokeBrowserSearch(pool: Pool, ctx: ToolContext, input: Invocat
       // Recheck live authorization after the reservation COMMIT. Start the
       // request while the authorization locks hold, then await it outside.
       const dispatch = await withRunTransaction(pool, ctx.ownership, async (client) => {
-        if (!(await authorized(client)) || ctx.signal?.aborted) return null;
+        if (!(await authorized(client, 'dispatch')) || ctx.signal?.aborted) return null;
         const result =
           backend.kind === 'deepseek'
             ? searchDeepSeek(backend.key, args.data.query, ctx.signal)
@@ -114,7 +119,7 @@ export function invokeBrowserSearch(pool: Pool, ctx: ToolContext, input: Invocat
           ctx.signal ? [ctx.signal, readTimeout, pageTimeout] : [readTimeout, pageTimeout],
         );
         const read = await withRunTransaction(pool, ctx.ownership, async (client) => {
-          if (!(await authorized(client))) return null;
+          if (!(await authorized(client, 'dispatch'))) return null;
           if (signal.aborted) return { result: null };
           const result =
             backend.kind === 'deepseek'
@@ -144,10 +149,10 @@ export function invokeBrowserSearch(pool: Pool, ctx: ToolContext, input: Invocat
       });
       return result.success ? { status: 'ok', result: result.data } : unavailable;
     },
-    async (client) => ((await authorized(client)) ? undefined : denied),
-    authorized,
+    async (client) => ((await authorized(client, 'gated')) ? undefined : denied),
+    (client) => authorized(client, 'gated'),
     async (client) => {
-      mayDispatch = Boolean(backend && args.success && (await authorized(client)));
+      mayDispatch = Boolean(backend && args.success && (await authorized(client, 'gated')));
       // The once-only permit (and any charge) must survive a database crash
       // after dispatch. This transaction commits before outbound requests.
       await client.query('SET LOCAL synchronous_commit = on');
