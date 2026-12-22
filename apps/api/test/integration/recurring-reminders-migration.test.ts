@@ -144,7 +144,8 @@ maybe('0087 recurring reminder database guards (PG16)', () => {
   }, 30_000);
 
   it('enforces one slot generation and successor across competing transactions and keeps events append-only', async () => {
-    const db = await createIsolatedSchemaDatabase(databaseUrl!, { beforeMigration: '0086' });
+    // The helper excludes its upper bound; exercise the schema immediately after 0087.
+    const db = await createIsolatedSchemaDatabase(databaseUrl!, { beforeMigration: '0088' });
     try {
       const o = await owner(db.pool),
         s = await series(db.pool, o);

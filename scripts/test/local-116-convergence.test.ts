@@ -2108,4 +2108,42 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
       { databasePrefix: 'attachments_0086' },
     );
   }, 90_000);
+
+  it('upgrades 0086 to 0087 and detects drift in recurring reminder isolation', async () => {
+    await isolatedAtRepoVersion(
+      connectionString!,
+      '0086',
+      async (url) => {
+        await deployment(url, async (db) => {
+          expect(await db.classify()).toMatchObject({
+            kind: 'supported',
+            version: '0086',
+            reason: 'explicit_upgrade_required',
+          });
+          await expect(db.initialize()).rejects.toMatchObject({
+            code: 'explicit_upgrade_required',
+          });
+          expect((await db.upgrade()).version).toBe('0087');
+          expect(await db.classify()).toMatchObject({
+            kind: 'supported',
+            version: '0087',
+            reason: 'target_schema_verified',
+          });
+        });
+        await sql(url, async (client) => {
+          await client.query(
+            'ALTER TABLE recurring_reminder_exceptions NO FORCE ROW LEVEL SECURITY',
+          );
+        });
+        await deployment(url, async (db) => {
+          expect(await db.classify()).toMatchObject({
+            kind: 'unknown',
+            version: '0087',
+            reason: 'baseline_row_security_mismatch',
+          });
+        });
+      },
+      { databasePrefix: 'recurring_0087' },
+    );
+  }, 90_000);
 });
