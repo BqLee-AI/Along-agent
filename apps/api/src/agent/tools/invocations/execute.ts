@@ -34,8 +34,9 @@ export async function executeLocalInvocation(
   validateBeforeReplay?: (client: PoolClient, accepted: ToolResult) => Promise<boolean>,
 ): Promise<ToolOutcome> {
   return withRunTransaction(pool, ctx.ownership, async (client) => {
-    const { row, canExecute } = await loadInvocation(client, ctx, input);
-    const gated = await gate(client, ctx, row, input, canExecute, validateBeforeReplay);
+    const locked = await loadInvocation(client, ctx, input);
+    const { row } = locked;
+    const gated = await gate(client, ctx, locked, input, validateBeforeReplay);
     if (gated) return gated;
     if (row.execution_kind === 'non_transactional' || row.state !== 'reserved')
       throw stateConflict('invocation requires non-transactional coordinator');
@@ -77,13 +78,13 @@ export async function executeReadOnlyInvocation(
   prepareRead?: (client: PoolClient) => Promise<'unknown' | void>,
 ): Promise<ToolOutcome> {
   const qualified = await withRunTransaction(pool, ctx.ownership, async (client) => {
-    const { row, canExecute } = await loadInvocation(client, ctx, input);
+    const locked = await loadInvocation(client, ctx, input);
+    const { row } = locked;
     const gated = await gate(
       client,
       ctx,
-      row,
+      locked,
       input,
-      canExecute,
       validateBeforeReplay,
       prepareRead ? 'audit' : 'complete-reservation',
     );
@@ -112,11 +113,16 @@ export async function executeReadOnlyInvocation(
     observed = failed;
   }
   return withRunTransaction(pool, ctx.ownership, async (client) => {
-    const { row, canExecute } = await loadInvocation(client, ctx, input);
-    // Revalidate before replay, too: a read which was already in flight must
-    // not disclose its peer's accepted content after cancellation/revocation.
-    if (!canExecute || ctx.signal?.aborted) return denyInvocation(client, ctx, row);
-    const gated = await gate(client, ctx, row, input, canExecute, validateBeforeReplay);
+    const locked = await loadInvocation(client, ctx, input);
+    const { row } = locked;
+    // A late replay must not disclose a peer's result. Only reserved batch
+    // denials need the gate to distinguish a permission stop from cancellation.
+    if (
+      !locked.canExecute &&
+      !(locked.permissionStopped && row.state === 'reserved' && row.frozen_context.parallelBatch)
+    )
+      return denyInvocation(client, ctx, row);
+    const gated = await gate(client, ctx, locked, input, validateBeforeReplay);
     if (gated) return gated;
     await executionContext(client, ctx, row);
     const replacement = await validateBeforeAccept?.(client, observed);
@@ -177,8 +183,9 @@ export async function executeNonTransactionalInvocation(
 ): Promise<ToolOutcome> {
   let permitPrepared = false;
   const dispatch = await withRunTransaction(pool, ctx.ownership, async (client) => {
-    const { row, canExecute } = await loadInvocation(client, ctx, input);
-    const gated = await gate(client, ctx, row, input, canExecute);
+    const locked = await loadInvocation(client, ctx, input);
+    const { row } = locked;
+    const gated = await gate(client, ctx, locked, input);
     if (gated) return { outcome: gated };
     if (row.execution_kind !== 'non_transactional')
       throw stateConflict('invocation is not non-transactional');

@@ -423,6 +423,7 @@ export async function readObjectBytes(
 export async function readStoredBytes(
   object: Pick<StoredObject, 'status' | 'storage_key' | 'sha256' | 'byte_size'>,
   expected?: { version_sha256: string; byte_size: string },
+  signal?: AbortSignal,
 ) {
   if (object.status !== 'committed') throw notFound();
   // Check the caller's frozen version against storage metadata before fetching;
@@ -432,7 +433,7 @@ export async function readStoredBytes(
     (expected.version_sha256 !== object.sha256 || expected.byte_size !== object.byte_size)
   )
     throw new Error('Stored object version mismatch');
-  const bytes = await requiredStorage().get(object.storage_key);
+  const bytes = await requiredStorage().get(object.storage_key, signal);
   if (bytes.length !== Number(object.byte_size) || digest(bytes) !== object.sha256)
     throw new Error('Stored object integrity mismatch');
   return bytes;

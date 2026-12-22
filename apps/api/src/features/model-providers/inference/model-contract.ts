@@ -20,15 +20,19 @@ export const upstreamModelStatuses = new WeakMap<
   number
 >();
 
+// The trusted runtime computes this option from the final offered catalog.
+// Non-agent consumers (e.g. compact and probe) keep the single-call default.
+type ProviderOptions = { reasoning_effort?: 'none'; parallel_tool_calls?: boolean };
+
 export type ModelStepTransport = (
-  request: HarnessModelInput & { type: 'model'; reasoning_effort?: 'none' },
+  request: HarnessModelInput & ProviderOptions & { type: 'model' },
   tools: readonly HarnessTool[],
   signal: AbortSignal,
   authorizeDispatch?: AuthorizeDispatch,
 ) => AsyncGenerator<HarnessModelStep, void, unknown>;
 
 export type ModelContextMeasurement = (
-  request: HarnessModelInput & { type: 'measure_context'; reasoning_effort?: 'none' },
+  request: HarnessModelInput & ProviderOptions & { type: 'measure_context' },
   tools: readonly HarnessTool[],
   policy: ContextPolicy,
 ) => HarnessContextMeasurement | Promise<HarnessContextMeasurement>;

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
-import { once } from 'node:events';
+import { allowsParallelReads } from '../../src/agent/tools/parallel-reads.js';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -26,6 +26,7 @@ import {
   type WorkspaceRegistration,
 } from '../../src/features/workspaces/public.js';
 import {
+  closeHarnessServer,
   createHarnessConsumer,
   jsonBody,
   listen,
@@ -40,7 +41,8 @@ type ModelMessage = z.infer<typeof HarnessModelMessageSchema>;
 const RequestBody = z.object({
   messages: z.array(HarnessModelMessageSchema),
   stream: z.literal(true),
-  parallel_tool_calls: z.literal(false),
+  parallel_tool_calls: z.boolean(),
+  tools: z.array(z.object({ function: z.object({ name: z.string() }) })),
   max_tokens: z.number().int().positive(),
 });
 const LiveObservation = z.object({
@@ -63,6 +65,7 @@ interface Scenario {
   projections: Set<string>;
   requests: ModelMessage[][];
   requestBytes: number[];
+  firstBatch: string[];
 }
 let fixture: HarnessConsumer;
 let provider: Server;
@@ -105,6 +108,22 @@ function nextReply(messages: ModelMessage[], scenario: Scenario): HarnessModelRe
     if (live.success) scenario.results.set(live.data.invocationId, live.data.result);
   }
   const step = scenario.step++;
+  if (step === 0) {
+    const calls = Array.from({ length: 3 }, (_, index) => ({
+      id: randomUUID(),
+      type: 'function' as const,
+      function: {
+        name: 'workspace_read',
+        arguments: JSON.stringify({
+          workspace_id: scenario.workspaceId,
+          path: `source-${index}.txt`,
+        }),
+      },
+    }));
+    scenario.firstBatch = calls.map(({ id }) => id);
+    scenario.step = 3;
+    return { message: { content: null, tool_calls: calls }, usage: { total_tokens: 5 } };
+  }
   let name: string;
   let args: Record<string, unknown>;
   if (step < 6) {
@@ -243,16 +262,18 @@ beforeAll(async () => {
     void (async () => {
       const raw = await jsonBody(req);
       const body = RequestBody.parse(raw);
-      for (const [index, message] of body.messages.entries()) {
-        if (message.role === 'tool') {
-          const previous = body.messages[index - 1];
-          if (!previous || !('tool_calls' in previous)) throw new Error('orphan tool result');
-          expect(previous.tool_calls[0]!.id).toBe(message.tool_call_id);
-        }
+      expect(body.parallel_tool_calls).toBe(
+        allowsParallelReads(body.tools.map((tool) => tool.function.name)),
+      );
+      for (let index = 0; index < body.messages.length; index++) {
+        const message = body.messages[index]!;
+        if (message.role === 'tool') throw new Error('orphan tool result');
         if ('tool_calls' in message) {
-          const next = body.messages[index + 1];
-          if (!next || next.role !== 'tool') throw new Error('orphan assistant function call');
-          expect(next.tool_call_id).toBe(message.tool_calls[0]!.id);
+          for (const call of message.tool_calls) {
+            const next = body.messages[++index];
+            if (!next || next.role !== 'tool') throw new Error('orphan assistant function call');
+            expect(next.tool_call_id).toBe(call.id);
+          }
         }
       }
       const marker = /contextCase:([\w-]+)/.exec(
@@ -262,6 +283,15 @@ beforeAll(async () => {
       if (!scenario) throw new Error('missing context consumer scenario');
       scenario.requests.push(body.messages);
       scenario.requestBytes.push(Buffer.byteLength(JSON.stringify(raw), 'utf8'));
+      if (scenario.step === 0) expect(body.parallel_tool_calls).toBe(true);
+      if (scenario.step === 3) {
+        const assistant = body.messages.find(
+          (message) => 'tool_calls' in message && message.tool_calls.length === 3,
+        );
+        expect(assistant).toMatchObject({
+          tool_calls: scenario.firstBatch.map((id) => expect.objectContaining({ id })),
+        });
+      }
       // Change current storage only after all six original reads were accepted.
       if (scenario.step === 6)
         await writeFile(join(scenario.root, 'source-0.txt'), scenario.current);
@@ -290,12 +320,7 @@ afterAll(async () => {
   try {
     await fixture?.close();
   } finally {
-    if (provider?.listening) {
-      const closed = once(provider, 'close');
-      provider.closeAllConnections();
-      provider.close();
-      await closed;
-    }
+    if (provider) await closeHarnessServer(provider);
     await configureWorkspaceRegistry([]);
     await Promise.all(
       [...scenarios.values()].map((scenario) =>
@@ -334,6 +359,7 @@ async function contextConsumer(mode: ConsumerMode): Promise<void> {
     projections: new Set(),
     requests: [],
     requestBytes: [],
+    firstBatch: [],
   };
   scenarios.set(scenario.id, scenario);
   const paths = originals.map((_, index) => `source-${index}.txt`);
@@ -366,17 +392,18 @@ async function contextConsumer(mode: ConsumerMode): Promise<void> {
   ).toEqual([]);
   const run = started(events);
   const approvalId = pending(events);
-  expect(scenario.requests).toHaveLength(11);
+  expect(scenario.requests).toHaveLength(9);
   const waiting = await actor.view(run.conversation_id, run.run_id);
   expect(waiting).toMatchObject({ status: 'suspended_approval', attempt_no: 1, can_resume: false });
   if (!waiting.waiting) throw new Error('missing original approval wait');
   const acceptedBefore = (
     await fixture.database.pool.query<{
       invocation_id: string;
+      call_key: string;
       tool_id: string;
       accepted_result: unknown;
     }>(
-      'SELECT invocation_id,tool_id,accepted_result FROM tool_invocations WHERE run_id=$1 ORDER BY call_key',
+      'SELECT invocation_id,call_key,tool_id,accepted_result FROM tool_invocations WHERE run_id=$1 ORDER BY call_key',
       [run.run_id],
     )
   ).rows;
@@ -390,6 +417,11 @@ async function contextConsumer(mode: ConsumerMode): Promise<void> {
     );
   });
   expect(originalReads).toHaveLength(6);
+  expect(originalReads.slice(0, 3).map((row) => row.call_key)).toEqual([
+    'harness/1',
+    'harness/2',
+    'harness/3',
+  ]);
   for (const read of originalReads) {
     expect(read.accepted_result).toMatchObject({
       status: 'ok',
@@ -402,6 +434,19 @@ async function contextConsumer(mode: ConsumerMode): Promise<void> {
     originals.reduce((bytes, content) => bytes + Buffer.byteLength(content), 0),
   ).toBeGreaterThan(1048576);
   expect(scenario.projections.has(scenario.sourceId)).toBe(true);
+  expect(
+    originalReads.slice(0, 3).every((row) => scenario.projections.has(row.invocation_id)),
+  ).toBe(true);
+  expect(
+    scenario.requests
+      .at(-1)!
+      .some((message) =>
+        message.role === 'tool'
+          ? scenario.firstBatch.includes(message.tool_call_id)
+          : 'tool_calls' in message &&
+            message.tool_calls.some((call) => scenario.firstBatch.includes(call.id)),
+      ),
+  ).toBe(false);
   const source = acceptedBefore.find((row) => row.invocation_id === scenario.sourceId);
   expect(source?.accepted_result).toMatchObject({
     status: 'ok',
@@ -427,6 +472,10 @@ async function contextConsumer(mode: ConsumerMode): Promise<void> {
   const snapshotsBefore = await snapshotRows();
   const refs = acceptedBefore.map((row) => row.invocation_id);
   expect(new Set(snapshotsBefore.at(-1)!.tool_refs)).toEqual(new Set(refs));
+  expect(snapshotsBefore.at(-1)!.tool_refs.slice(0, 3)).toEqual(
+    originalReads.slice(0, 3).map((row) => row.invocation_id),
+  );
+  expect(snapshotsBefore.at(-1)!.usage).toEqual({ iterations: 9, tokens: 45 });
   expect(await readFile(join(root, 'brief.md'), 'utf8')).toBe(scenario.initial);
   const detailResponse = await fixture.request(actor, `/api/v1/document-approvals/${approvalId}`);
   expect(detailResponse.status).toBe(200);
@@ -453,7 +502,7 @@ async function contextConsumer(mode: ConsumerMode): Promise<void> {
     ),
   ).toMatchObject({ status: 'approved', duplicate: false });
   expect(await readFile(join(root, 'brief.md'), 'utf8')).toBe(scenario.initial);
-  expect(scenario.requests).toHaveLength(11);
+  expect(scenario.requests).toHaveLength(9);
   const resumed = await (
     await actor.resume(run.conversation_id, run.run_id, {
       checkpoint_id: waiting.waiting.checkpoint_id,
@@ -470,15 +519,16 @@ async function contextConsumer(mode: ConsumerMode): Promise<void> {
   expect(await readFile(join(root, 'brief.md'), 'utf8')).toBe(
     scenario.initial.replace('PENDING', scenario.replacement),
   );
-  expect(scenario.requests).toHaveLength(14);
+  expect(scenario.requests).toHaveLength(12);
   expect(scenario.requestBytes.every((bytes) => bytes <= 1048576)).toBe(true);
   const acceptedAfter = (
     await fixture.database.pool.query<{
       invocation_id: string;
+      call_key: string;
       tool_id: string;
       accepted_result: unknown;
     }>(
-      'SELECT invocation_id,tool_id,accepted_result FROM tool_invocations WHERE run_id=$1 ORDER BY call_key',
+      'SELECT invocation_id,call_key,tool_id,accepted_result FROM tool_invocations WHERE run_id=$1 ORDER BY call_key',
       [run.run_id],
     )
   ).rows;
@@ -507,7 +557,7 @@ async function contextConsumer(mode: ConsumerMode): Promise<void> {
     await actor.message(body)
   ).events;
   expect(await fixture.facts(actor.ownerId)).toEqual(frozen);
-  expect(scenario.requests).toHaveLength(14);
+  expect(scenario.requests).toHaveLength(12);
 }
 
 for (const mode of ['local', 'http'] as const) {

@@ -149,6 +149,8 @@
           "D8.delegated-workspace-unknown.http",
           "D8.context.local",
           "D8.context.http",
+          "D8.parallel-read.local",
+          "D8.parallel-read.http",
           "D8.timezone-local-save-clear",
           "D8.timezone-http-save-clear",
           "D8.timezone-local-single-use-context",

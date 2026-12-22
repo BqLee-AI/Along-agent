@@ -24,7 +24,7 @@ export interface ContextSourceMetadata {
   state: string;
   result_version: number | null;
   outcome_kind: string | null;
-  frozen_context: { workspaceGrant?: unknown; feishuDocx?: unknown };
+  frozen_context: { workspaceGrant?: unknown; feishuDocx?: unknown; parallelBatch?: unknown };
   result_status: string | null;
   kind: string | null;
   source: unknown;
@@ -145,16 +145,19 @@ export async function authorizeContextSource(
   row: ContextSourceMetadata,
   scope?: BotScope,
 ): Promise<void> {
+  if (ctx.signal?.aborted || !ctx.allowlist.includes(row.tool_id)) throw forbidden();
+  // A denied batch receipt has no workspace content to disclose. Keep the
+  // refusal in snapshots after revocation; still reauthorize every actual read.
+  if (
+    row.frozen_context.parallelBatch &&
+    row.outcome_kind === 'denied' &&
+    row.result_status === 'denied'
+  )
+    return;
   const workspace = workspaceGrantSchema.safeParse(row.frozen_context.workspaceGrant);
   if (
-    ctx.signal?.aborted ||
-    !ctx.allowlist.includes(row.tool_id) ||
-    (scope &&
-      !botScopeAllows(
-        scope,
-        row.tool_id,
-        workspace.success ? workspace.data.workspace_id : undefined,
-      ))
+    scope &&
+    !botScopeAllows(scope, row.tool_id, workspace.success ? workspace.data.workspace_id : undefined)
   )
     throw forbidden();
   if (row.tool_id.startsWith('workspace_')) {

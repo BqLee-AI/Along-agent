@@ -3,7 +3,6 @@ import { configureTestModel, controlledModelDeps } from '../helpers/model-select
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import { z } from 'zod';
 import {
@@ -29,7 +28,14 @@ import {
   seedAdmittedSession as seedSession,
   type IntegrationDatabase,
 } from '../integration/setup.js';
-import { frames, jsonBody, listen, sendModelSse, started } from '../helpers/harness-consumer.js';
+import {
+  closeHarnessServer,
+  frames,
+  jsonBody,
+  listen,
+  sendModelSse,
+  started,
+} from '../helpers/harness-consumer.js';
 
 const Body = z.object({ messages: z.array(HarnessModelMessageSchema) });
 const Observation = z.object({
@@ -187,13 +193,7 @@ beforeAll(async () => {
   base = await listen(apiServer);
 }, 30000);
 afterAll(async () => {
-  for (const server of [apiServer, modelServer])
-    if (server?.listening) {
-      const closed = once(server, 'close');
-      server.closeAllConnections();
-      server.close();
-      await closed;
-    }
+  for (const server of [apiServer, modelServer]) if (server) await closeHarnessServer(server);
   await database?.close();
   expect(providerErrors).toEqual([]);
 }, 30000);

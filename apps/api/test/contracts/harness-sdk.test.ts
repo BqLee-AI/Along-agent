@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
+import { allowsParallelReads } from '../../src/agent/tools/parallel-reads.js';
 import { createServer, type Server } from 'node:http';
 import { z } from 'zod';
 import { HarnessModelMessageSchema } from '@along/contracts';
@@ -11,6 +11,7 @@ import {
   updateProvider,
 } from '../../src/features/model-providers/public.js';
 import {
+  closeHarnessServer,
   createHarnessConsumer,
   findModelObservation,
   frames,
@@ -24,7 +25,7 @@ import {
 const ModelBody = z.object({
   model: z.literal('sdk-stream-fixture'),
   stream: z.literal(true),
-  parallel_tool_calls: z.literal(false),
+  parallel_tool_calls: z.boolean(),
   messages: z.array(HarnessModelMessageSchema),
   tools: z.array(z.object({ function: z.object({ name: z.string() }) })),
 });
@@ -56,6 +57,9 @@ beforeAll(async () => {
       if (req.method !== 'POST' || req.url !== '/v1/chat/completions')
         throw new Error('unexpected provider endpoint');
       const body = ModelBody.parse(await jsonBody(req));
+      expect(body.parallel_tool_calls).toBe(
+        allowsParallelReads(body.tools.map((tool) => tool.function.name)),
+      );
       requests.push(body);
       if (requests.length === 1) {
         expect(body.tools.some((tool) => tool.function.name === 'get_user_prefs')).toBe(true);
@@ -153,12 +157,7 @@ afterAll(async () => {
   try {
     await fixture?.close();
   } finally {
-    if (provider?.listening) {
-      const closed = once(provider, 'close');
-      provider.closeAllConnections();
-      provider.close();
-      await closed;
-    }
+    if (provider) await closeHarnessServer(provider);
     if (allowedOriginSet) {
       if (originalAllowedOrigins === undefined)
         delete process.env.MODEL_PROVIDER_ALLOWED_LOCAL_ORIGINS;

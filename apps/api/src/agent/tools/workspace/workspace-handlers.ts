@@ -297,9 +297,10 @@ export function invokeWorkspaceRead(
               grant,
               path,
               mcpArgs.literal,
+              frozen.signal,
             );
           if (toolId === 'workspace_read')
-            return backend.readWorkspaceFile(client, frozen.ownerId, grant, path);
+            return backend.readWorkspaceFile(client, frozen.ownerId, grant, path, frozen.signal);
           throw new WorkspaceDeniedError();
         });
         const observed = { ...result, workspace_id: grant.workspace_id };

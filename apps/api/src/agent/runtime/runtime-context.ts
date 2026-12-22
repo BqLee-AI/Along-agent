@@ -277,25 +277,45 @@ export class RuntimeContext {
 
   async projectOldest(): Promise<boolean> {
     if (!this.options.toolNames.has('read_run_observation')) return false;
-    for (const unit of this.units) {
-      const original = unit.observation;
-      if (
-        !unit.seen ||
-        unit.projected ||
-        original.view !== 'full' ||
-        original.result.status !== 'ok'
-      )
-        continue;
-      const { kind } = original.result.result;
-      if (kind !== 'read' && kind !== 'search' && kind !== 'list' && kind !== 'context_slice')
-        continue;
-      const projected = await this.readSource(original, 'projected');
-      if (projected.view !== 'projected') continue;
-      if (projected.source.kind !== kind) throw invalidSource();
-      // Drop the entire assistant/tool pair, never one side of it.
-      unit.observation = projected;
-      unit.projected = true;
-      unit.entries = [observationEntry(projected)];
+    for (let index = 0; index < this.units.length;) {
+      const first = this.units[index]!;
+      const entry = first.entries[0];
+      const count =
+        entry?.role === 'assistant' && 'tool_calls' in entry ? entry.tool_calls.length : 1;
+      const group = this.units.slice(index, index + count);
+      index += count;
+      // A new result must be shown to the model before any member of its
+      // function group may be replaced by ordinary observation data.
+      if (group.length !== count || group.some((unit) => !unit.seen)) continue;
+      const prepared: HarnessObservation[] = [];
+      let changed = false;
+      for (const unit of group) {
+        const original = unit.observation;
+        let view = original;
+        if (!unit.projected && original.view === 'full' && original.result.status === 'ok') {
+          const { kind } = original.result.result;
+          if (kind === 'read' || kind === 'search' || kind === 'list' || kind === 'context_slice') {
+            const projected = await this.readSource(original, 'projected');
+            if (projected.view === 'projected') {
+              if (projected.source.kind !== kind) throw invalidSource();
+              view = projected;
+              changed = true;
+            }
+          }
+        }
+        prepared.push(view);
+      }
+      if (!changed) continue;
+      // Prepare every view first: a failed lookup must leave the complete
+      // assistant + tool group untouched, including non-projectable facts.
+      const entries = prepared.map((observation) => [observationEntry(observation)]);
+      for (let i = 0; i < group.length; i++) {
+        const unit = group[i]!;
+        const observation = prepared[i]!;
+        unit.observation = observation;
+        unit.projected = observation.view === 'projected';
+        unit.entries = entries[i]!;
+      }
       return true;
     }
     return false;

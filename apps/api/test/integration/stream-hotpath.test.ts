@@ -16,6 +16,7 @@ import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { getRunView } from '../../src/agent/run/public.js';
 import * as gateway from '../../src/agent/tools/gateway.js';
+import { readRunContextSource } from '../../src/agent/tools/invocations/context-query.js';
 import { SignalHub, notifyAuthRevoked } from '../../src/db/signal-hub.js';
 import { onAfterCommit, withTransaction } from '../../src/db/transaction.js';
 import {
@@ -304,6 +305,19 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
         }
         const approvalId = outcome.result.approval.approval_id;
 
+        const units = await withTransaction(db.pool, async (client) => {
+          const result: HarnessR3Snapshot['native_state']['units'] = [];
+          for (const invocationId of [readReserved.invocationId, reserved.invocationId]) {
+            const observation = await readRunContextSource(client, context, invocationId, 'full');
+            result.push({
+              observation,
+              entries: [{ role: 'user', content: JSON.stringify(observation) }],
+              seen: true,
+              projected: false,
+            });
+          }
+          return result;
+        });
         const checkpointId = randomUUID();
         const snapshot: HarnessR3Snapshot = {
           version: 4,
@@ -322,7 +336,7 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
           native_state: {
             protected_messages: [],
             history_index: 0,
-            units: [],
+            units,
             hard_denied: '',
             closing_goal: false,
             pending_model: null,

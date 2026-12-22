@@ -1,26 +1,23 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { createServer, type Server, type RequestListener, type ServerResponse } from 'node:http';
-import { httpStatusForError } from '@along/contracts';
+import { httpStatusForError, type HarnessTool } from '@along/contracts';
+import { allowsParallelReads } from '../src/agent/tools/parallel-reads.js';
+import { createContextPolicy } from '../src/features/conversations/public.js';
+import { closeHarnessServer } from './helpers/harness-consumer.js';
 import { createLocalFixtureModelTransport } from './helpers/local-fixture-model.js';
 import { loadHarnessServices } from '../src/bootstrap/harness-services.js';
 import { failEnvelope } from '../src/http/errors.js';
 import { ApplicationError } from '../src/platform/errors.js';
 import {
   createConfiguredSdkStep,
+  measureSdkContext,
+  serializeSdkRequest,
   type SdkStepNetwork,
 } from '../src/features/model-providers/public.js';
 
 const servers: Server[] = [];
 afterEach(async () => {
-  await Promise.all(
-    servers.splice(0).map(
-      (server) =>
-        new Promise<void>((resolve) => {
-          server.closeAllConnections();
-          server.close(() => resolve());
-        }),
-    ),
-  );
+  await Promise.all(servers.splice(0).map(closeHarnessServer));
 });
 
 async function provider(listener: RequestListener): Promise<string> {
@@ -71,6 +68,56 @@ async function rejected(baseUrl: string): Promise<ApplicationError> {
 }
 
 describe('harness incremental model HTTP transport', () => {
+  test.each([
+    [['finish_goal', 'workspace_replace', 'read_run_observation'], false],
+    [['finish_goal', 'workspace_read', 'workspace_read'], false],
+    [['workspace_read', 'get_user_prefs', 'finish_goal'], true],
+  ] as const)('meters and dispatches the same body for catalog %j', async (names, expected) => {
+    const captured = Promise.withResolvers<string>();
+    const baseUrl = await provider((req, res) => {
+      void (async () => {
+        const parts: Buffer[] = [];
+        for await (const bytes of req) parts.push(Buffer.from(bytes));
+        captured.resolve(Buffer.concat(parts).toString());
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write(chunk({ content: 'ok' }));
+        complete(res);
+      })();
+    });
+    const tools: HarnessTool[] = [...new Set(names)].map((name) => ({
+      name,
+      description: name,
+      risk: 'low',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    }));
+    const parallel_tool_calls = allowsParallelReads(names);
+    expect(parallel_tool_calls).toBe(expected);
+    const input = {
+      messages: [{ role: 'user' as const, content: 'hello' }],
+      remaining_tokens: 8000,
+      max_output_tokens: 512,
+      parallel_tool_calls,
+    };
+    const model = 'contract-model';
+    const measurement = { ...input, type: 'measure_context' as const };
+    const body = await serializeSdkRequest(model, measurement, tools);
+    const measured = await measureSdkContext(
+      measurement,
+      tools,
+      createContextPolicy({ model, completionCap: 512 }),
+    );
+    const steps = await Array.fromAsync(
+      createLocalFixtureModelTransport({ baseUrl, model })(
+        { ...input, type: 'model' },
+        tools,
+        new AbortController().signal,
+      ),
+    );
+    expect(steps.at(-1)).toMatchObject({ type: 'complete' });
+    expect(await captured.promise).toBe(body);
+    expect(JSON.parse(body).parallel_tool_calls).toBe(expected);
+    expect(measured.http_bytes).toBe(Buffer.byteLength(body, 'utf8'));
+  });
   test('freezes model and credential at transport creation', async () => {
     const captured = Promise.withResolvers<{ model: string; authorization?: string }>();
     const baseUrl = await provider((req, res) => {

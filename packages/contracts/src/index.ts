@@ -9,6 +9,7 @@ export type { Health } from './health.js';
 export {
   HARNESS_CONTEXT_PROTOCOL_VERSION,
   HARNESS_MAX_FRAME_BYTES,
+  MAX_PARALLEL_READ_CALLS,
   ExecutionKindSchema,
   RunStatusSchema,
   HarnessUsageSchema,
