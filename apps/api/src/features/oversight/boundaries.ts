@@ -15,8 +15,6 @@ import { readBrowserExtensionBoundary } from '../identity/public.js';
 import { readCurrentWorkspaceBoundary } from '../workspaces/public.js';
 import { readAvailable } from './timeline.js';
 
-const memoryEntry = '/memories';
-const proactiveEntry = '/memories';
 const officeStates: Readonly<Record<string, string>> = {
   connected: '已连接',
   disconnected: '未连接',
@@ -128,19 +126,20 @@ export async function readBoundaries(
       href: '/channels',
     });
   else unavailable.push('微信连接');
+  // These scopes follow the default model. '/' shows status without a separate management link.
   if (memory)
     items.push(
       {
         id: 'memory-chat',
         label: '对话记忆学习',
         state: memory.chat ? '已授权' : '未授权',
-        href: memoryEntry,
+        href: '/',
       },
       {
         id: 'memory-office',
         label: '办公资料记忆学习',
         state: memory.office ? '已授权所选范围' : '未授权',
-        href: memoryEntry,
+        href: '/',
       },
     );
   else unavailable.push('记忆学习');
@@ -148,7 +147,7 @@ export async function readBoundaries(
     items.push({
       id: 'proactive',
       label: '主动服务',
-      href: proactiveEntry,
+      href: '/',
       state: !proactive.enabled
         ? '未启用'
         : proactive.channel === 'wechat'
@@ -220,7 +219,7 @@ export async function readBoundaries(
             id: 'memory-model',
             label: '记忆学习模型出站',
             state: '',
-            href: memoryEntry,
+            href: '/models',
           },
           memory.learningEnabled,
           memory.binding,
@@ -235,7 +234,7 @@ export async function readBoundaries(
             id: 'proactive-model',
             label: '主动服务模型出站',
             state: '',
-            href: proactiveEntry,
+            href: '/models',
           },
           proactive.enabled,
           proactive.binding,

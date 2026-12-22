@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { act, createElement } from 'react';
 import { ModelCatalogProvider } from '../src/features/model-settings/viewmodel/model-catalog-context';
 import { withTestDom } from './helpers/dom';
-import { okEnvelope } from './helpers/envelopes';
+import { errorEnvelope, okEnvelope } from './helpers/envelopes';
 
 const ownerId = '11111111-1111-4111-8111-111111111111';
 const accountItemId = '22222222-2222-4222-8222-222222222222';
@@ -104,6 +104,8 @@ test('unified memory view groups account and legacy memories by semantic dimensi
       expect(container.textContent).not.toContain('原有记忆');
       expect(container.textContent).not.toContain('账号共享记忆');
       expect(container.textContent).not.toContain('学习与模型授权');
+      expect(container.querySelector('button[aria-label="学习与主动服务设置"]')).toBeNull();
+      expect(document.body.querySelector('[data-testid="memory-learning-dialog"]')).toBeNull();
 
       // Dimension tile filters cleanly to 项目 only.
       const projectTile = [...container.querySelectorAll('button')].find((item) =>
@@ -121,6 +123,50 @@ test('unified memory view groups account and legacy memories by semantic dimensi
       expect(createButton).toBeDefined();
       await act(async () => createButton!.click());
       expect(document.body.querySelector('[data-testid="memory-create-dialog"]')).not.toBeNull();
+    },
+  );
+});
+
+test('refresh retries unavailable learning settings and replaces both unverified messages', async () => {
+  let reads = 0;
+  await withTestDom(
+    {
+      url: 'http://web.test/memories',
+      fetch: (input: RequestInfo | URL) => {
+        switch (new URL(String(input), window.location.href).pathname) {
+          case '/api/v1/memories/account/settings':
+            if (++reads === 1) return errorEnvelope(500, 'INTERNAL_ERROR');
+            return envelope({
+              revision: 2,
+              chat: true,
+              office: false,
+              binding: { provider_id: ownerId, model_id: 'test', version_id: accountItemId },
+            });
+          case '/api/v1/memories':
+          case '/api/v1/memories/account':
+            return envelope({ items: [], nextCursor: null });
+          case '/api/v1/office/learning':
+            return envelope({ configured: false, roots: [] });
+          default:
+            throw new Error(`Unexpected request: ${input}`);
+        }
+      },
+    },
+    async ({ dom }) => {
+      // Base UI's dialog portal must bind after withTestDom installs the document.
+      const { default: MemoriesScreen } =
+        await import('../src/features/memories/view/memories-screen');
+      const { container } = await dom.mount(createElement(MemoriesScreen));
+      expect(container.textContent).toContain('学习状态暂不可核验');
+      expect(container.textContent).toContain('暂无法核验自动学习设置');
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[aria-label="刷新记忆"]')!.click(),
+      );
+      expect(reads).toBe(2);
+      expect(container.textContent).toContain('对话自动沉淀中');
+      expect(container.textContent).toContain('已授权来源的要点会自动沉淀');
+      expect(container.textContent).not.toContain('学习状态暂不可核验');
+      expect(container.textContent).not.toContain('暂无法核验自动学习设置');
     },
   );
 });
@@ -205,9 +251,11 @@ test('memory overview and empty state stay honest when learning is disabled, unb
 
         expect(overview!.textContent).toContain(scenario.expectedBadge);
         expect(overview!.textContent).not.toContain('自动沉淀中');
+        expect(overview!.textContent).not.toContain('右上角设置');
 
         expect(emptyState!.textContent).toContain(scenario.expectedEmptyCopy);
         expect(emptyState!.textContent).not.toContain('自动沉淀');
+        expect(emptyState!.textContent).not.toContain('右上角设置');
         expect(emptyState!.textContent).not.toContain('扫码连接飞书');
         expect(emptyState!.querySelector('a[href="/connectors?app=feishu"]')).toBeNull();
         for (const forbidden of scenario.forbiddenEmpty) {

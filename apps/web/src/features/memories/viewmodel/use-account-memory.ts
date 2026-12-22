@@ -3,10 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useHistoryPage } from '@/shared/http/use-page';
 import {
-  accountCategories,
   createAccountMemory,
   readAccountTopics,
-  type AccountMemoryFields,
+  type AccountMemoryDraft,
   type AccountMemoryTopic,
 } from '../model/account-memory';
 
@@ -38,7 +37,7 @@ export function useAccountMemory() {
     setAdding(!adding);
   }
 
-  async function create(fields: AccountMemoryFields) {
+  async function create(fields: AccountMemoryDraft) {
     if (request.current) return;
     const abort = new AbortController();
     request.current = abort;
@@ -65,14 +64,5 @@ export function useAccountMemory() {
     }
   }
 
-  // Withdrawn topics have no displayable title or category.
-  const groups = new Map<string, AccountMemoryTopic[]>();
-  for (const item of state.items) {
-    const label = item.topic ? accountCategories[item.topic.category] : '来源待核验或已撤回';
-    const members = groups.get(label);
-    if (members) members.push(item);
-    else groups.set(label, [item]);
-  }
-
-  return { adding, busy, saved, error, state, read, isPaginated, groups, toggleEditor, create };
+  return { adding, busy, saved, error, state, read, isPaginated, toggleEditor, create };
 }

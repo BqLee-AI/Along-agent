@@ -88,23 +88,6 @@ export async function memoryWriteOptions(signal: AbortSignal) {
   return writeOptions(me.csrf_token, signal);
 }
 
-export async function createMemory(
-  input: ManualMemoryInput & { idempotencyKey: string },
-  signal: AbortSignal,
-) {
-  const result = ManualMemorySchema.parse(
-    await readEnvelope(await api.api.v1.memories.post(input, await memoryWriteOptions(signal))),
-  );
-  if (
-    result.category !== input.category ||
-    result.content !== input.content ||
-    result.revision !== 1 ||
-    result.status !== 'active'
-  )
-    throw new Error('添加回执与提交内容不匹配，未确认保存结果。');
-  return result;
-}
-
 export async function correctManualMemory(
   memory: ManualMemory,
   input: ManualMemoryInput,
