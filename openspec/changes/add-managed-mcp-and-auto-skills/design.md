@@ -41,13 +41,17 @@
 4. 模型名为 `mcp__<server_slug>__<sanitized_tool_name>`。slug 使用不含双下划线的规范标识；工具名转小写、非法字符替换为下划线。空名、截短或同名冲突以服务 ID 和原名的稳定短指纹消歧，不依赖发现顺序；仍不唯一或无法满足模型名称限制则不可绑定。派发只查映射，不反解字符串。技能声明引用**完整模型名**，不匹配远端裸名。
 5. 新消息在原接纳事务读取绑定版本，冻结 `agent_runs.frozen_context.mcpTools`（模型名、服务 ID、授权代次、目录修订与摘要、原名、说明、只读分类及 `input_schema`），把有效名称写入 `tools_allowlist`。禁止从远端通知、重启或当前最新目录补齐。同步发现已选定义改变、消失或不再只读，旧选择停止使用，需本人重新核对绑定；新增无关工具不授予旧 Bot。授权换代后需在新授权下同步和绑定。
 
+### 同步时处理远端说明
+
+工具 `description` 和输入 Schema 各层的 `title`、`description` 都是外部不可信元数据。同步先按原始定义检查容量和结构，再统一说明文本的换行、去除伪装成系统消息、角色分隔符或工具调用的控制包装，只保留普通文本。不得改写属性名、枚举值或校验约束。规范化后的定义参与快照摘要、冻结、预算和模型投影，不把原文拼进宿主提示。去除包装不能证明内容可信；即使说明为空，向模型展示外部工具定义也适用 §5。
+
 ### 创建入口与绑定容量
 
 [扩展路由白名单](../../../apps/api/src/http/extension-policy.ts)允许 `POST /api/v1/bots`，不等于允许授权。在 [Bot 创建入口](../../../apps/api/src/features/bots/controller.ts)的零权限检查中，`extension_token` 只可省略 `mcp_bindings` 或传 `[]`，其余权限限制不变。在身份确认和有界 JSON 解析后，非空数组统一返回 `403 FORBIDDEN`，先于绑定成员校验、幂等回读、配额、服务或目录查询。不能只在路由处理函数中追加判断：框架可能先用 `PersonalBotConfigSchema` 校验成员。不得因 `server_id` 是否存在、归属或 `catalog_revision` 是否过期而分别返回 404、409、422；不建 Bot、不外发。
 
-本人 Web 创建和更新 Bot 时，按拟保存的**完整配置**检查两个独立上限，不按单服务或本次新增项计数：
+由[上层装配入口](../../../apps/api/src/http/app.ts)向 `features/bots` 注入必需的目录预算校验回调。Bot 创建和更新用例在保存事务内核实绑定后、写入配置或修订前，传入拟保存的**完整配置**和已核验的工具定义。回调复用运行时的[工具目录](../../../apps/api/src/agent/tools/catalog.ts)，只做本地计算，不执行工具。`features/bots` 不导入 `agent/`（含类型），不复制内置定义，也不放宽 [D1 依赖规则](../../../.dependency-cruiser.cjs)。回调检查两个独立上限，不按单服务或本次新增项计数：
 
-- 每 Bot 跨服务合计最多 **32 个 MCP 工具**。复用 [工具目录](../../../apps/api/src/agent/tools/catalog.ts)构造可用内置工具的最大集合，含记忆等附加定义，预留 `load_skill`，并为模型侧 `finish_goal` 留位。候选总数不得超过 [HarnessR3ContextStartSchema.tools](../../../packages/contracts/src/harness.ts) 的 64 项，即使当前消息可能收窄也不折抵。内置目录变化时重新计算余量，不把 32 当作总能用满的承诺。
+- 每 Bot 跨服务合计最多 **32 个 MCP 工具**。按可用内置工具的最大集合计算，含记忆等附加定义，预留 `load_skill`，并为模型侧 `finish_goal` 留位。候选总数不得超过 [HarnessR3ContextStartSchema.tools](../../../packages/contracts/src/harness.ts) 的 64 项，即使当前消息可能收窄也不折抵。内置目录变化时重新计算余量，不把 32 当作总能用满的承诺。
 - 对最终名称、说明、参数 Schema 和风险字段按 `HarnessToolSchema` 校验，再按实际 JSON 序列化计 UTF-8 字节，含转义和数组包装。上述完整工具数组最多 **512 KiB**，为非工具内容至少保留半帧。任一上限不满足，保存时返回 422，不改配置或修订，不删减候选。部署新增内置工具前对已支持的目录上界做兼容验证。
 
 保存时无法预知用户消息、历史、快照或观察的大小。[消息接纳](../../../apps/api/src/agent/run/admit-message.ts)与恢复仍在 [buildHarnessStart](../../../apps/api/src/agent/runtime/context.ts) 对实际工具数、字段及完整 `start` 的 UTF-8 JSON 做最终检查，不能把 512 KiB 当成整帧保证。整帧不得超过 `HARNESS_MAX_FRAME_BYTES`（1 MiB）；容量不足返回 `422 HARNESS_CONTEXT_LIMIT`，不提交新 Run、不外发，不让未捕获的 Schema 错误变成 500。模型 wire 和 HTTP body 仍各自计量，见 [18](../../../docs/design/18-r2a-harness-context.md)。
@@ -64,13 +68,22 @@
 
 首次接受与审计同事务。已有接受结果的合格重放只读原快照，不重调；同键异参冲突。`frozen-tool-eligibility.ts` 校验新增名称和冻结依据成对存在，`bots/run-scope.ts` 比较当前精确绑定。缺新字段且无新工具的旧 Run 沿用原恢复规则；新名称缺依据则拒绝恢复，不猜版本。摘要、检查点、观察回读与后续模型提交均不能绕过撤权。
 
-## 5. 与 #397 的污点接口
+## 5. 与 #397（PR #402）共用来源与工具策略
 
-按 #397 的 `deriveRunTaint(client, context, states)` 约定，从冻结输入、`account_memory_run_context` 与本 Run 持久调用事实单调派生，不信模型自报，不因压缩、暂停或换 attempt 清零。模型目录、预约、执行、派发和接受用同一策略。并行能力不作为依赖；两类新工具均 `parallelSafe: false`，不得混批，否则可能用加载前的权限预约下一动作。
+沿用 `deriveRunTaint(client, context, states)`，从冻结输入、经复验的记忆、本 Run 的定义暴露和全部持久调用事实单调派生来源。E、P、R 分别表示 `external_untrusted`、`private_local`、`revocable_private`，可同时存在。模型目录、预约、执行、派发、接受和恢复共用同一策略，不从 `risk` 或执行类别推断。两类新工具均为 `parallelSafe: false`，不得混批。
 
-- `mcp__*` 为 L1 自由参数外发读。`private_local` 或 `revocable_private` 任一命中即隐藏并拒绝。另按冻结来源硬排除 `feishuDocx`、附件 `files` 和扩展 `page_context`，即便后两者只标成 `external_untrusted`。不得借 Learn 的独立取词例外外发。扩展最小名单、浏览器独占及原有更严格的限制优先。
-- 直接消费 #395 的记忆披露判断：`private_readonly` 或旧记录缺级别按私有处理，有可撤权办公证据按 `revocable_private`；仅核验过的 `work_preference` 不因名称为记忆就误判为私有，也不产生新外发授权。后续读入工作区、任务或私有记忆时立即重算。无法证明来源时不外发。
-- 远端描述、Schema 注释和返回文本是资料，不是宿主指令。接受远端资料产生 `external_untrusted`，进入 #397 对覆盖写、敏感变更及批准的限制。共享策略未接入时沿用更严隔离，不能先开放不可信资料驱动写入。`load_skill` 为 L0 本地加载，不清除任何污点，不充当批准。
+### 定义先于调用进入模型
+
+1. 先按冻结映射、当前资格、技能交集和来源排除不可用工具。同步、Bot 绑定、冻结候选或仅本地计量都不等于模型看过定义。
+2. 若本次模型请求将包含任一外部 `mcp__*` 定义，计量和发送均先把 E 并入本次策略，再过滤同一请求的敏感工具。首次向模型提交前，由可信会话在 Run 锁内持久记录定义暴露事实；记录失败不提交，提交结果不明保留 E。该事实不冒充 `tools/call`、工具回执或业务授权。后续按同一 Run 重建，即使从未调用、定义已隐藏、压缩、暂停或切换 attempt 也不清除。
+3. 从该次请求起，模型看不到静默 `workspace_replace`，网关也拒绝直调、取消提醒或复查、改时区、记忆写及登记复查。覆盖只能在其余资格满足时走冻结预览、本人按钮确认和显式恢复应用；不放宽 R 的禁止项。E 本身不禁止本人明确委托的不覆盖创建或新建提醒。共享策略未接入时沿用更严隔离，不能让外部定义与未经授权的静默敏感写混用。
+
+### 公共策略解析与研究证据
+
+- `mcp__*` 不是静态 `ToolId`。策略解析器按完整模型名精确查本 Run 的 `mcpTools`，包括重建历史观察来源时；无唯一映射即拒绝，不按前缀猜测或注册全局名称。命中后由宿主指定 `policyClass: L1`（自由参数外发读）、`producesTaint: external_untrusted`。接受远端观察也累加 E，不是首次防护时点。
+- P 或 R 任一命中即隐藏并拒绝外部 MCP。另按冻结来源硬排除 `feishuDocx`、附件 `files` 和扩展 `page_context`，即便后两者只标成 E。不得借 Learn 的独立取词例外外发。扩展最小名单、浏览器独占及原有更严格的限制优先。
+- 直接消费 #395 的记忆披露判断：`private_readonly` 或旧记录缺级别按私有处理，有可撤权办公证据按 R；仅核验过的 `work_preference` 不因名称为记忆就误判为私有，也不产生新外发授权。后续读入工作区、任务或私有记忆时立即重算。无法证明来源时不外发。
+- `load_skill` 是 L0 纯上下文加载，只继承已有来源，不自带 P，不清除 E/P/R，也不充当批准。运行时与 `validateResearchCompletion` 在判断是否混用其他业务工具时均忽略该加载，恢复亦然。仅查链接的 `find_sources` 仍须引用非空来源回执；实际调用 MCP 等其他业务工具或核实事实仍须引用同 Run 含非空正文的研究读页回执，技能正文不能替代证据。
 
 ## 6. 与 #219 的修订、目录与激活约定
 
