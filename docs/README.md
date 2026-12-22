@@ -22,18 +22,18 @@
 
 ## 时间、提醒与回执
 
-- [提醒闭环](design/03-v0-vertical-slice.md)、[时间归一](design/05-time-core.md)、[批准与确认](design/06-approvals-confirmation-gate.md)：从原话到冻结内容和正式任务。
+- [提醒闭环](design/03-v0-vertical-slice.md)、[时间归一与重复提醒提案](design/05-time-core.md)、[批准与确认](design/06-approvals-confirmation-gate.md)：从原话到冻结内容、单次实例、跨期改期与截止条件。
 - [事件账](design/07-task-events-ledger.md)、[调度与投递](design/08-scheduler-and-delivery.md)：为什么取消优先，如何区分排期、触发和回执。
 
 ## 资料、连接与浏览器
 
-- [受管文档任务](design/14-r1-document-task-loop.md)、[纪要与任务表](design/24-native-office-delivery.md)、[办公与只读连接器](design/connectors-and-office.md)：资料来源、写入许可与交付核对，固定 Learn 检索与受控远程 MCP 提案的边界。
+- [受管文档任务](design/14-r1-document-task-loop.md)、[纪要与任务表](design/24-native-office-delivery.md)、[办公与连接器](design/connectors-and-office.md)：资料来源、独立写授权提案、审批摘要披露与单次执行回执，固定 Learn 检索与受控远程 MCP 提案的边界。
 - [多模态附件与代码沙箱](design/28-multimodal-attachments-and-code-sandbox.md)：聊天图片与办公文档受控解析、分页回取及无外网代码沙箱产物交付。
 - [通用浏览器操作](design/26-general-browser-use.md)、[侧边栏与配对](design/browser-extension.md)：区分服务端沙箱、用户标签页和扩展令牌。
 
 ## 主动服务与后台工作
 
-- [主动事项、常事与行迹](design/proactive-and-oversight.md)：查看触发依据、执行结果、暂停与用量边界。
+- [主动事项、常事与行迹](design/proactive-and-oversight.md)：查看触发依据、私人草稿与行动提案的区别、暂停与用量边界。
 - [每日新闻简报](design/25-daily-news-briefing.md)：订阅时间、来源采集、历史快照与微信投递。
 - [统一外推通道与 IM 双向触达](design/channels-and-im.md)：通道绑定代次、一次许可与回执、提醒外推栅栏与微信私聊双向闭环。
 

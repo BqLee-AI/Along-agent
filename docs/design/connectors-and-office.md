@@ -1,4 +1,4 @@
-# 办公资料与只读连接器
+# 办公资料、邮箱与外部行动
 
 先确定使用哪一种身份、读取哪一份资料、结果发往哪里。连接成功只建立身份关系；资源权限、后台学习、模型披露和外部写入分别判断。
 
@@ -40,6 +40,29 @@
 [IMAP 客户端](../../apps/api/src/features/email-connectors/imap/client.ts)使用 `EXAMINE` 和 `BODY.PEEK`，不修改阅读标记、不移动或发送邮件。上限为回看 30 天、20 封邮件，单封正文只读取有界片段。截断与无匹配是不同结果。
 
 [常事读取](../../apps/api/src/features/email-connectors/standing.ts)在连接、登录和读取前检查资格，读取后再核实暂停和撤权。文件夹标识与 `UIDVALIDITY` 参与复核；身份失效时不能把旧编号当作同一邮件。
+
+## 外部行动（#400 提案）
+
+提案将「能读什么」「能提出什么」「这一次允许执行什么」分开。只读 IMAP、飞书个人资料和机器人授权不自动升级。既有腾讯纪要提交仍走自己的空间与回执合同。
+
+### 邮箱与飞书分开授予写用途
+
+- `email_search_read` 和获准的主动评估按[常事读取](../../apps/api/src/features/email-connectors/standing.ts)的文件夹、版本与上限读取，跨文件夹共用连接额度。邮件头、主题及正文只是证据。`assertReadOnlyImapCommand` 仍拒绝任何 IMAP 写，不因确认按钮放宽。
+- 本人另配 SMTPS 或强制 STARTTLS 的发信身份，独立启停和撤销 `write_grant_revision`。复用 `emailCredentialKey`，密文绑定本人、写用途、连接、发件身份、主机、端口和 TLS 模式，不能借用 IMAP 密文。逐一检查解析地址，拒绝非公网目标，固定合格地址并核验证书，禁止降级。`propose_email_send` 只能提案。私人回复草稿不是远端 `email_draft`；后者也须专门的写能力和批准，SMTP 不能保存远端草稿。
+- 本人飞书 OAuth 与设备授权按 `calendar_write`、`document_write` 分别申请、撤销和换代，不混用学习目的、机器人或另一个用户身份。`propose_feishu_calendar_event` 由 [time-core](05-time-core.md) 确定起止与时区；`propose_feishu_doc_write` 绑定具体文档和改动位置。更新前核对基线，不能保证条件更新时不覆盖。
+
+SMTP 写密文与 IMAP 分开轮换，重封不改变授权代次。飞书写授权独立保存，不成为学习根目录或主动评估来源。写入前如需刷新凭据，仅在许可前、事务外完成；写请求不得复用遇重连会刷新并重试的学习读取流程。
+
+### 从预览到核对
+
+1. `external_action_approvals` 冻结本人、对话或常事 Run、来源证据、目标连接及写授权代次、动作、完整目标和正文、预览版本、摘要与期限。发信含全部实际收件人，日历含邀请影响，改稿含基线及前后内容。不得用摘要替代全文。每项分别决定，不承诺跨系统全有或全无。
+2. 本人打开 Web 详情，核对后按按钮。沿用[精确批准](06-approvals-confirmation-gate.md) §11 的完整所见与版本校验，逐字比对 `seen_content` 并复算 `presentation_hash`。`external_action_decisions` 只追加；同键同请求回原决议，异参冲突。确认只记录 `approved`，不在事务内发送。消息、链接、模型、后台任务和旧批准均不能代替本人。
+3. 执行者在独立短事务复验期限、暂停、来源、连接、用途和 `grant_revision`，以 CAS 占用一次许可。仅明确收到提交成功的执行者才能在事务外调用。`dispatching` 中断按 `unknown`，不自动重发；明确拒收与未知分开。仅与原动作匹配的上游回执 ID 支持 `executed`，不表示对方实收或阅读。
+4. 结果未知时只核对原动作，找不到不当作失败。无在途调用且本人核实未生效后才允许另起提案，旧许可不恢复。来源撤权后遮蔽内容，只保留可披露的步骤事实。
+
+只有有效待批项可编辑，替换后须重新核对。等待期间过期先记为已过期再返回 410。后台暂停时新确认返回 409，仍可拒绝，执行者不领取新动作。外部通道仅通过批准公共投影取得摘要；在线核验在事务外完成，通知许可前复验批准仍待确认、未过期且来源和目标授权仍有效。任一失效或无法核实均跳过，不发替代提示。
+
+Phase 2 的 Gmail、Google Calendar 和 Microsoft 365 Graph Mail/Calendar 需独立 OAuth2 范围与真实回执证据。复用现有[邮件只读边界](../../apps/api/src/features/email-connectors/provider.ts)和办公连接器的用途授权，写入不另设批准协议。
 
 ## Microsoft Learn：固定公开检索
 
