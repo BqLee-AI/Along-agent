@@ -437,11 +437,35 @@ function webhook(
         },
       };
       const settingsPath = '/api/v1/proactive-service/settings';
-      expect(await view(owner)).toMatchObject({ planCode: 'free', usage: { personalBots: 0 } });
+      expect(await view(owner)).toMatchObject({
+        planCode: 'free',
+        limits: { proactiveServiceEnabled: true },
+        usage: { personalBots: 0 },
+      });
+      // Free includes proactive service by default; an explicit override still blocks it with 403.
+      const disabledOverride = await request(admin, '/api/v1/admin/entitlement-overrides', {
+        ownerId: owner.userId,
+        overrides: { proactiveServiceEnabled: false },
+        reason: 'verify feature gate enforcement',
+      });
+      expect(disabledOverride.status).toBe(200);
+      const disabledOverrideId = z
+        .object({ id: z.string().uuid() })
+        .parse(disabledOverride.data).id;
       expect(await request(owner, settingsPath, settings)).toMatchObject({
         status: 403,
         error: { details: { reason: 'PLAN_UPGRADE_REQUIRED' } },
       });
+      expect(
+        (
+          await request(
+            admin,
+            `/api/v1/admin/entitlement-overrides/${disabledOverrideId}/revoke`,
+            {},
+          )
+        ).status,
+      ).toBe(200);
+      expect((await request(owner, settingsPath, settings)).status).toBe(200);
       const checkout = { mode: 'subscription', subscription: sub };
       expect(
         (await webhook(app, 'evt_bad', 'checkout.session.completed', now - 70, checkout, true))
@@ -472,7 +496,14 @@ function webhook(
       expect(replay.sort()).toEqual(['duplicate', 'duplicate', 'processed']);
       for (const table of ['billing_subscription_events', 'security_audit_events']) {
         expect(
-          (await db.pool.query(`SELECT FROM ${table} WHERE owner_id=$1`, [owner.userId])).rowCount,
+          (
+            await db.pool.query(
+              table === 'security_audit_events'
+                ? "SELECT FROM security_audit_events WHERE owner_id=$1 AND event_type='billing.subscription_change'"
+                : `SELECT FROM ${table} WHERE owner_id=$1`,
+              [owner.userId],
+            )
+          ).rowCount,
         ).toBe(1);
       }
       async function deliver(
@@ -528,6 +559,13 @@ function webhook(
         status: 429,
         error: { code: 'BUDGET_EXCEEDED', details: { current: 5 } },
       });
+      const pausedOverride = await request(admin, '/api/v1/admin/entitlement-overrides', {
+        ownerId: owner.userId,
+        overrides: { proactiveServiceEnabled: false },
+        reason: 'pause proactive during downgrade gate test',
+      });
+      expect(pausedOverride.status).toBe(200);
+      const pausedOverrideId = z.object({ id: z.string().uuid() }).parse(pausedOverride.data).id;
       await proactive.tick();
       expect(reads).toBe(0);
       expect(
@@ -537,6 +575,10 @@ function webhook(
           ])
         ).rows,
       ).toEqual([{ enabled: true }]);
+      expect(
+        (await request(admin, `/api/v1/admin/entitlement-overrides/${pausedOverrideId}/revoke`, {}))
+          .status,
+      ).toBe(200);
       await deliver(
         'evt_restore',
         'customer.subscription.created',

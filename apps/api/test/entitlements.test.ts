@@ -42,7 +42,7 @@ test('default self-hosted users have no plan caps, even without a billing schema
 test('free without a subscription; trial, cancellation and grace use exclusive end instants', () => {
   expect(applyEntitlementPolicy(free, [], now)).toMatchObject({
     planCode: 'free',
-    limits: { maxPersonalBots: 3, proactiveServiceEnabled: false },
+    limits: { maxPersonalBots: 3, proactiveServiceEnabled: true },
   });
   for (const billing_status of ['active', 'trialing'] as const) {
     expect(applyEntitlementPolicy({ ...pro, billing_status }, [], now)).toMatchObject({
@@ -109,11 +109,16 @@ test('retired keys in stored override JSON cannot invalidate or expand entitleme
 
 test('combined admission denies disabled features before checking resource capacity', async () => {
   process.env.BILLING_ENABLED = 'true';
-  const client = { query: async () => ({ rows: [free] }) } as unknown as PoolClient;
+  const disabledProactiveClient = {
+    query: async (sql: string) =>
+      sql.includes('account_entitlement_overrides')
+        ? { rows: [{ overrides: { proactiveServiceEnabled: false }, expires_at: null }] }
+        : { rows: [free] },
+  } as unknown as PoolClient;
   const exhausted = () => Promise.resolve(2);
   await expect(
     assertFeatureAndResourceQuota(
-      client,
+      disabledProactiveClient,
       'owner',
       'proactiveServiceEnabled',
       'maxStandingTasks',
@@ -122,7 +127,7 @@ test('combined admission denies disabled features before checking resource capac
   ).rejects.toMatchObject({ code: 403, details: { feature_key: 'proactiveServiceEnabled' } });
   await expect(
     assertFeatureAndResourceQuota(
-      client,
+      disabledProactiveClient,
       'owner',
       'standingTasksEnabled',
       'maxStandingTasks',
@@ -133,7 +138,7 @@ test('combined admission denies disabled features before checking resource capac
     details: { quota_key: 'maxStandingTasks', limit: 2, current: 2 },
   });
   await assertFeatureAndResourceQuota(
-    client,
+    disabledProactiveClient,
     'owner',
     'standingTasksEnabled',
     'maxStandingTasks',
@@ -143,7 +148,12 @@ test('combined admission denies disabled features before checking resource capac
 
 test('disabled feature differs from exhausted storage, and the exact byte cap fits', async () => {
   process.env.BILLING_ENABLED = 'true';
-  const client = { query: async () => ({ rows: [free] }) } as unknown as PoolClient;
+  const client = {
+    query: async (sql: string) =>
+      sql.includes('account_entitlement_overrides')
+        ? { rows: [{ overrides: { proactiveServiceEnabled: false }, expires_at: null }] }
+        : { rows: [free] },
+  } as unknown as PoolClient;
   await expect(
     assertFeatureEnabled(client, 'owner', 'proactiveServiceEnabled'),
   ).rejects.toMatchObject({
