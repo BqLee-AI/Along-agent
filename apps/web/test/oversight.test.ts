@@ -335,7 +335,13 @@ test('timeline groups only consecutive completed quiet checks and distinguishes 
             id: 'proactive',
             label: '主动服务',
             state: '未启用',
-            href: '/memories?section=proactive',
+            href: '/',
+          },
+          {
+            id: 'proactive-model',
+            label: '主动服务模型出站',
+            state: '未授权后台模型',
+            href: '/models',
           },
         ],
         unavailable: [],
@@ -357,9 +363,14 @@ test('timeline groups only consecutive completed quiet checks and distinguishes 
       expect(list()?.textContent).toContain('结果未知');
       expect(container.textContent).not.toContain('masked detail');
       expect(container.querySelector('a[href="/forbidden"]')).toBeNull();
-      expect(container.querySelector('a[aria-label="管理主动服务"]')?.getAttribute('href')).toBe(
-        '/memories?section=proactive',
+      const proactive = [...container.querySelectorAll('h3')].find(
+        (title) => title.textContent === '主动服务',
       );
+      expect(proactive?.closest('li')?.textContent).toContain('未启用');
+      expect(container.querySelector('a[aria-label="管理主动服务"]')).toBeNull();
+      expect(
+        container.querySelector('a[aria-label="管理主动服务模型出站"]')?.getAttribute('href'),
+      ).toBe('/models');
       expect(
         container.querySelector('section[aria-labelledby="background-usage-title"]'),
       ).toBeNull();

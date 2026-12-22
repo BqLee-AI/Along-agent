@@ -4,13 +4,11 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   BookOpen,
   Brain,
-  CheckCircle2,
   ExternalLink,
   LoaderCircle,
   MessageSquareText,
   Pencil,
   Plus,
-  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -31,10 +29,9 @@ import {
   changeAccountMemory,
   readAccountMemory,
   type AccountMemoryDetail,
+  type AccountMemoryDraft,
   type AccountMemoryFields,
-  type AccountMemorySettings,
   type AccountMemoryTopic,
-  type saveAccountMemorySettings,
 } from '../model/account-memory';
 import {
   correctManualMemory,
@@ -47,9 +44,8 @@ import {
   type ManualMemoryInput,
   type Memory,
 } from '../model/memory';
-import { AccountMemoryFieldsForm } from './account-memory-fields';
-import { MemoryLearningForm } from './memory-learning-form';
-import { ProactiveSettings } from '@/features/proactive-service/view/proactive-settings';
+import type { SelectedMemoryTarget } from '../viewmodel/use-memory-browser';
+import { AccountMemoryFieldsForm, DisclosureBadge } from './account-memory-fields';
 
 const statusLabels: Record<AccountMemoryTopic['status'], string> = {
   available: '生效中',
@@ -68,10 +64,6 @@ const manualCategoryOptions = Object.entries(manualCategoryLabels).map(([value, 
   label,
 }));
 
-export type SelectedMemoryTarget =
-  | { kind: 'account'; item: AccountMemoryTopic }
-  | { kind: 'legacy'; item: Memory };
-
 export function MemoryCreateDialog({
   open,
   busy,
@@ -84,7 +76,7 @@ export function MemoryCreateDialog({
   busy: boolean;
   error: string | null;
   defaultCategory?: AccountMemoryFields['category'];
-  onSave: (fields: AccountMemoryFields) => void;
+  onSave: (fields: AccountMemoryDraft) => void;
   onClose: () => void;
 }) {
   const popupRef = useRef<HTMLDivElement>(null);
@@ -116,7 +108,7 @@ export function MemoryCreateDialog({
                 新建记忆
               </Dialog.Title>
               <Dialog.Description className="mt-0.5 text-xs text-muted-foreground">
-                记录你的项目、人物、目标、偏好或职责，供所有本人 Bot 共享理解
+                新建账号共享记忆，记录你的项目、人物、目标、偏好或职责
               </Dialog.Description>
             </div>
           </div>
@@ -150,126 +142,6 @@ export function MemoryCreateDialog({
               />
             ) : null}
             {error ? <ErrorNotice message={error} /> : null}
-          </div>
-        </div>
-      </Dialog.Content>
-    </Dialog>
-  );
-}
-
-export function MemoryLearningDialog({
-  open,
-  settings,
-  readError,
-  saveError,
-  busy,
-  saved,
-  onRetry,
-  onSave,
-  onClose,
-}: {
-  open: boolean;
-  settings: AccountMemorySettings | null;
-  readError: string | null;
-  saveError: string | null;
-  busy: boolean;
-  saved: boolean;
-  onRetry: () => void;
-  onSave: (input: Parameters<typeof saveAccountMemorySettings>[0]) => void;
-  onClose: () => void;
-}) {
-  const popupRef = useRef<HTMLDivElement>(null);
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (!next && !busy) onClose();
-      }}
-    >
-      <Dialog.Content
-        material="panel"
-        data-testid="memory-learning-dialog"
-        ref={popupRef}
-        initialFocus={() => popupRef.current}
-        showCloseButton={false}
-        className="flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-xl! flex-col gap-0 overflow-hidden! rounded-[24px] border border-border p-0 shadow-xl outline-none focus-visible:outline-none"
-      >
-        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-separator/85 bg-(--along-sidebar) px-5 py-4 sm:px-6">
-          <div className="flex min-w-0 items-center gap-3">
-            <span
-              className="grid size-10 shrink-0 place-items-center rounded-2xl bg-(--along-selection) text-brand-ink shadow-2xs"
-              aria-hidden="true"
-            >
-              <SlidersHorizontal className="size-4.5" strokeWidth={1.9} />
-            </span>
-            <div className="min-w-0">
-              <Dialog.Title className="text-base! font-semibold text-foreground">
-                学习与模型授权
-              </Dialog.Title>
-              <Dialog.Description className="mt-0.5 text-xs text-muted-foreground">
-                控制允许沉淀记忆的来源与用于提炼摘要的模型
-              </Dialog.Description>
-            </div>
-          </div>
-          <Dialog.Close
-            aria-label="关闭学习与模型授权"
-            render={
-              <Button
-                color="default"
-                variant="clear"
-                size="icon"
-                className="size-8 shrink-0 rounded-full"
-              />
-            }
-          >
-            <X className="size-4" aria-hidden="true" />
-          </Dialog.Close>
-        </header>
-
-        <div
-          id="memory-learning-settings"
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-5 sm:px-6"
-        >
-          <div className="space-y-4">
-            {settings ? (
-              <MemoryLearningForm
-                key={settings.revision}
-                settings={settings}
-                busy={busy}
-                save={onSave}
-              />
-            ) : readError ? (
-              <ErrorNotice message={readError}>
-                <Button type="button" variant="glass" size="sm" onClick={onRetry}>
-                  重试读取授权
-                </Button>
-              </ErrorNotice>
-            ) : open ? (
-              <div
-                role="status"
-                className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground"
-              >
-                <LoaderCircle className="along-spinner size-4 text-brand-ink" aria-hidden="true" />
-                正在读取学习授权…
-              </div>
-            ) : null}
-
-            {saveError ? <ErrorNotice message={saveError} /> : null}
-            {saved ? (
-              <p
-                role="status"
-                className="along-toast-enter inline-flex items-center gap-1.5 rounded-full bg-(--along-selection) px-3.5 py-1.5 text-xs font-medium text-brand-ink"
-              >
-                <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
-                学习授权已保存。
-              </p>
-            ) : null}
-
-            {open ? (
-              <div className="border-t border-separator/80 pt-4">
-                <ProactiveSettings authorizationRevision={settings?.revision ?? 0} />
-              </div>
-            ) : null}
           </div>
         </div>
       </Dialog.Content>
@@ -364,12 +236,12 @@ function EvidenceItem({
 }
 
 function AccountDetailBody({
-  item,
+  id,
   onDetailLoaded,
   onChanged,
   onClose,
 }: {
-  item: AccountMemoryTopic;
+  id: string;
   onDetailLoaded?: (detail: AccountMemoryDetail) => void;
   onChanged: (notice: string) => void;
   onClose: () => void;
@@ -390,7 +262,7 @@ function AccountDetailBody({
     const abort = new AbortController();
     setLoading(true);
     setError(null);
-    void readAccountMemory(item.id, abort.signal).then(
+    void readAccountMemory(id, abort.signal).then(
       (data) => {
         if (!abort.signal.aborted) {
           setDetail(data);
@@ -411,9 +283,9 @@ function AccountDetailBody({
       },
     );
     return () => abort.abort();
-  }, [item.id, reload]);
+  }, [id, reload]);
 
-  async function save(fields: AccountMemoryFields | null) {
+  async function save(fields: AccountMemoryDraft | null) {
     if (!detail || error || loading || mutation.current) return;
     const abort = new AbortController();
     mutation.current = abort;
@@ -477,6 +349,10 @@ function AccountDetailBody({
 
       {/* Summary & Scope Card */}
       <div className="rounded-2xl border border-separator/85 bg-muted/25 p-4">
+        <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          账号共享记忆 · v{current.revision}
+          <DisclosureBadge disclosureScope={current.disclosureScope} />
+        </div>
         <p className="whitespace-pre-wrap text-sm leading-6 text-foreground">
           {current.fields?.summary ?? '来源已撤回或暂无法核验，原摘要不予展示。'}
         </p>
@@ -527,6 +403,7 @@ function AccountDetailBody({
                     {formatLocalTime(entry.createdAt) ?? entry.createdAt}
                   </time>
                 </div>
+                <DisclosureBadge disclosureScope={entry.disclosureScope} />
                 {idx > 0 ? (
                   entry.fields ? (
                     <div className="space-y-1.5 text-foreground/90">
@@ -572,6 +449,7 @@ function AccountDetailBody({
           <AccountMemoryFieldsForm
             key={`${detail.id}:${detail.revision}:${current.status}:${current.fields ? 'visible' : 'hidden'}`}
             initial={current.fields ?? undefined}
+            revision={current}
             busy={busy || loading || Boolean(error)}
             onSave={(fields) => void save(fields)}
           />
@@ -895,6 +773,7 @@ function LegacyDetailBody({
       const updated = await correctMemory(memory, source, controller.signal);
       if (!controller.signal.aborted) {
         setReadback(updated);
+        onMemoryLoadedRef.current?.(updated);
         setAction(null);
         onChanged('记忆已更正。');
       }
@@ -1088,13 +967,16 @@ export function MemoryDetailDialog({
     detail: AccountMemoryDetail;
   } | null>(null);
   const [liveLegacyMemory, setLiveLegacyMemory] = useState<Memory | null>(null);
+  const [noteReadError, setNoteReadError] = useState(false);
+  const [noteRetry, setNoteRetry] = useState(0);
   // Include status and topic visibility so a same-revision source withdrawal
   // immediately invalidates cached verified detail instead of leaking stale content.
   const accountFreshnessKey =
     target?.kind === 'account'
-      ? `${target.item.id}:${target.item.revision}:${target.item.status}:${target.item.topic ? 'visible' : 'hidden'}`
+      ? `${target.id}:${target.item?.revision}:${target.item?.status}:${target.item?.topic ? 'visible' : 'hidden'}`
       : null;
-  const legacyId = target?.kind === 'legacy' ? target.item.id : null;
+  const legacyId = target?.kind === 'legacy' ? target.id : null;
+  const fetchNote = target?.kind === 'legacy' && !target.item;
 
   useEffect(() => {
     setLiveAccountDetail(null);
@@ -1102,21 +984,33 @@ export function MemoryDetailDialog({
 
   useEffect(() => {
     setLiveLegacyMemory(null);
-  }, [legacyId]);
+    setNoteReadError(false);
+    if (!legacyId || !fetchNote) return;
+    const abort = new AbortController();
+    void readMemory(legacyId, abort.signal).then(
+      (note) => {
+        if (!abort.signal.aborted) setLiveLegacyMemory(note);
+      },
+      () => {
+        if (!abort.signal.aborted) setNoteReadError(true);
+      },
+    );
+    return () => abort.abort();
+  }, [legacyId, fetchNote, noteRetry]);
 
   const currentAccountRevision =
     target?.kind === 'account' &&
     accountFreshnessKey !== null &&
     liveAccountDetail?.key === accountFreshnessKey &&
-    liveAccountDetail.detail.id === target.item.id
+    liveAccountDetail.detail.id === target.id
       ? liveAccountDetail.detail.revisions[0]
       : null;
 
   const currentLegacy =
     target?.kind === 'legacy'
       ? liveLegacyMemory &&
-        liveLegacyMemory.id === target.item.id &&
-        liveLegacyMemory.revision >= target.item.revision
+        liveLegacyMemory.id === target.id &&
+        (!target.item || liveLegacyMemory.revision >= target.item.revision)
         ? liveLegacyMemory
         : target.item
       : null;
@@ -1127,7 +1021,9 @@ export function MemoryDetailDialog({
     target?.kind === 'account'
       ? currentAccountRevision
         ? (currentAccountRevision.fields?.title ?? statusLabels[currentAccountRevision.status])
-        : (target.item.topic?.title ?? statusLabels[target.item.status])
+        : target.item
+          ? (target.item.topic?.title ?? statusLabels[target.item.status])
+          : '账号共享记忆'
       : currentLegacy
         ? currentLegacy.content.slice(0, 28) + (currentLegacy.content.length > 28 ? '…' : '')
         : '记忆详情';
@@ -1137,13 +1033,11 @@ export function MemoryDetailDialog({
         ? currentAccountRevision.fields
           ? accountCategories[currentAccountRevision.fields.category]
           : '待核验'
-        : target.item.topic
+        : target.item?.topic
           ? accountCategories[target.item.topic.category]
-          : '待核验'
-      : currentLegacy
-        ? currentLegacy.sourceKind === 'manual'
-          ? manualCategoryLabels[currentLegacy.category]
-          : '对话沉淀'
+          : null
+      : target?.kind === 'legacy'
+        ? '显式便签'
         : null;
 
   return (
@@ -1181,7 +1075,9 @@ export function MemoryDetailDialog({
                 ) : null}
               </div>
               <Dialog.Description className="mt-0.5 text-xs text-muted-foreground">
-                查看判断依据、修订历史，或随时纠正与遗忘
+                {target?.kind === 'legacy'
+                  ? '查看便签内容与来源，或更正、停止使用'
+                  : '查看判断依据、修订历史，或随时纠正与遗忘'}
               </Dialog.Description>
             </div>
           </div>
@@ -1204,7 +1100,7 @@ export function MemoryDetailDialog({
           {target?.kind === 'account' && accountFreshnessKey ? (
             <AccountDetailBody
               key={accountFreshnessKey}
-              item={target.item}
+              id={target.id}
               onDetailLoaded={(detail) => {
                 setLiveAccountDetail({ key: accountFreshnessKey, detail });
                 onAccountDetailVerified?.(detail);
@@ -1213,13 +1109,32 @@ export function MemoryDetailDialog({
               onClose={onClose}
             />
           ) : target?.kind === 'legacy' ? (
-            <LegacyDetailBody
-              key={target.item.id}
-              item={target.item}
-              onMemoryLoaded={setLiveLegacyMemory}
-              onChanged={(msg, stoppedId) => onChanged(msg, stoppedId)}
-              onClose={onClose}
-            />
+            currentLegacy?.status === 'stopped' ? (
+              <p role="status">这条显式便签已停止使用。</p>
+            ) : currentLegacy ? (
+              <LegacyDetailBody
+                key={target.id}
+                item={currentLegacy}
+                onMemoryLoaded={setLiveLegacyMemory}
+                onChanged={onChanged}
+                onClose={onClose}
+              />
+            ) : noteReadError ? (
+              <ErrorNotice message="暂时无法读取这条显式便签。">
+                <Button
+                  type="button"
+                  variant="glass"
+                  size="sm"
+                  onClick={() => setNoteRetry((n) => n + 1)}
+                >
+                  重新读取
+                </Button>
+              </ErrorNotice>
+            ) : (
+              <p role="status" className="type-body-sm text-muted-foreground">
+                正在读取显式便签…
+              </p>
+            )
           ) : null}
         </div>
       </Dialog.Content>

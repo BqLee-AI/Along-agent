@@ -171,8 +171,11 @@ const origin = process.env.APP_ORIGIN ?? 'http://localhost:3000';
       expect(response.data).toMatchObject({
         boundaries: {
           items: expect.arrayContaining([
-            expect.objectContaining({ id: 'memory-model', state }),
-            expect.objectContaining({ id: 'proactive-model', state }),
+            expect.objectContaining({ id: 'memory-chat', href: '/' }),
+            expect.objectContaining({ id: 'memory-office', href: '/' }),
+            expect.objectContaining({ id: 'proactive', href: '/' }),
+            expect.objectContaining({ id: 'memory-model', state, href: '/models' }),
+            expect.objectContaining({ id: 'proactive-model', state, href: '/models' }),
           ]),
         },
       });
