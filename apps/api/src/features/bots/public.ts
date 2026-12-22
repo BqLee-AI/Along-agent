@@ -1,16 +1,30 @@
+import type { FrozenMcpTool } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { assertWritableHistory } from '../../db/legacy-history.js';
 import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
-import { forbidden, notFound, stateConflict, unauthorized } from '../../platform/errors.js';
+import {
+  forbidden,
+  notFound,
+  notReady,
+  stateConflict,
+  unauthorized,
+} from '../../platform/errors.js';
 import { createFirstBotConversation } from '../conversations/first-conversation.js';
 import { assertWithinResourceQuota } from '../entitlements/public.js';
 import { isActiveOwner, lockViewerAccess, type Actor } from '../identity/public.js';
 import { lockOwner, resolveSelection } from '../model-providers/public.js';
+import { validateBotMcpBindingsInTx } from '../remote-mcp/public.js';
 import { listAssignedSkills, validateAssignedSkills } from '../skills/public.js';
 import { resolveAvailableWorkspaceGrants, WorkspaceDeniedError } from '../workspaces/public.js';
 import type { PersonalBot, PersonalBotConfig } from './schemas.js';
 
 export type { PersonalBot, PersonalBotConfig } from './schemas.js';
+
+/** Injected by upper app assembly to enforce tool catalog count and 512 KiB JSON limits without importing `agent/`. */
+export type BotToolCatalogBudgetValidator = (input: {
+  config: PersonalBotConfig;
+  mcpTools: readonly FrozenMcpTool[];
+}) => void;
 
 type BotRow = Omit<PersonalBot, 'read_only'> & { read_only: boolean };
 
@@ -151,7 +165,16 @@ export async function createPersonalBot(
   actor: Actor,
   config: PersonalBotConfig,
   key: string | null = null,
+  validateToolCatalogBudget?: BotToolCatalogBudgetValidator,
 ) {
+  // Reject non-empty MCP bindings from extension tokens before any idempotency replay or DB resource read.
+  if (
+    actor.authKind === 'extension_token' &&
+    config.mcp_bindings &&
+    config.mcp_bindings.length > 0
+  ) {
+    throw forbidden('extension tokens can only create zero-privilege personal Bots');
+  }
   const { ownerId } = actor;
   return withOwnerTransaction(pool, actor.ownerId, async (client) => {
     if (
@@ -195,6 +218,12 @@ export async function createPersonalBot(
     await assertWithinResourceQuota(client, ownerId, 'maxPersonalBots', countPersonalBots);
     await validateConfigGrants(client, ownerId, config);
     await validateAssignedSkills(client, ownerId, config.skill_ids ?? []);
+    const mcpTools = await validateBotMcpBindingsInTx(client, ownerId, config.mcp_bindings ?? []);
+    if (validateToolCatalogBudget) {
+      validateToolCatalogBudget({ config, mcpTools });
+    } else if (mcpTools.length > 0) {
+      throw notReady('bot tool catalog budget validator unavailable');
+    }
     const { rows } = await client.query<PersonalBot>(
       'INSERT INTO personal_bots (owner_id, config) VALUES ($1,$2) RETURNING id, revision, config',
       [ownerId, config],
@@ -218,11 +247,12 @@ export async function updatePersonalBot(
   revision: number,
   config: PersonalBotConfig,
   preserveAvatar = false,
+  validateToolCatalogBudget?: BotToolCatalogBudgetValidator,
 ) {
   return withOwnerTransaction(pool, actor.ownerId, async (client) => {
     if (!(await lockViewerAccess(client, actor.ownerId, actor.sessionId)))
       throw forbidden('owner authorization revoked');
-    // Match message admission: identity, model owner, then Bot.
+    // Match message admission: identity, model owner, then Bot, then mcp_servers (sorted by id).
     await lockOwner(client, actor.ownerId);
     const current = await client.query<Pick<PersonalBot, 'revision' | 'config'>>(
       'SELECT revision, config FROM personal_bots WHERE owner_id=$1 AND id=$2 FOR UPDATE',
@@ -238,6 +268,16 @@ export async function updatePersonalBot(
       config.skill_ids ?? [],
       current.rows[0].config.skill_ids ?? [],
     );
+    const mcpTools = await validateBotMcpBindingsInTx(
+      client,
+      actor.ownerId,
+      config.mcp_bindings ?? [],
+    );
+    if (validateToolCatalogBudget) {
+      validateToolCatalogBudget({ config, mcpTools });
+    } else if (mcpTools.length > 0) {
+      throw notReady('bot tool catalog budget validator unavailable');
+    }
     const avatar = current.rows[0].config.avatar;
     if (preserveAvatar && avatar !== undefined) config = { ...config, avatar };
     const { rows } = await client.query<PersonalBot>(

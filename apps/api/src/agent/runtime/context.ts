@@ -14,10 +14,12 @@ import { ApplicationError, stateConflict } from '../../platform/errors.js';
 import { omitRetainedDocxObservations } from '../tools/invocations/context-source.js';
 import { readRunContextObservations } from '../tools/invocations/context-query.js';
 import {
+  projectFrozenMcpToolDefinition,
   selectDelegationToolDefinitions,
   R3_COMPACT_MEMORY_TOOL_DEFINITIONS,
   R3_MEMORY_SOURCE_TOOL_DEFINITION,
 } from '../tools/catalog.js';
+import { buildFrozenMcpToolPolicies } from '../tools/definitions.js';
 import type { ConversationDeps, RunContext } from '../execution/contracts.js';
 import { readRunContextPolicy } from '../../features/conversations/public.js';
 import { withRunTransaction, type RunOwnership } from '../execution/driver/ownership.js';
@@ -195,6 +197,13 @@ export async function contextOf(
     ...(frozen.feishuDocx ? { feishuDocx: frozen.feishuDocx } : {}),
     ...(frozen.browserDownloadBlock ? { browserDownloadBlock: frozen.browserDownloadBlock } : {}),
     ...(frozen.followup ? { followup: frozen.followup } : {}),
+    ...(frozen.mcpTools?.length
+      ? {
+          mcpTools: frozen.mcpTools,
+          frozenToolPolicies: buildFrozenMcpToolPolicies(frozen.mcpTools),
+        }
+      : {}),
+    ...(deps.remoteMcpOptions ? { remoteMcpOptions: deps.remoteMcpOptions } : {}),
     ...(frozen.authorization_revision
       ? {
           authorizationRevision: frozen.authorization_revision,
@@ -240,10 +249,18 @@ export function buildHarnessStart(
   compactPreview?: HarnessR3ContextStart['compact_preview'],
 ): HarnessR3ContextStart {
   if (!context.contextPolicy || !context.r3Context) throw unavailable();
-  const extraTools = [...R3_COMPACT_MEMORY_TOOL_DEFINITIONS, R3_MEMORY_SOURCE_TOOL_DEFINITION];
+  const mcpToolDefinitions = (context.mcpTools ?? []).map(projectFrozenMcpToolDefinition);
+  const extraTools = [
+    ...R3_COMPACT_MEMORY_TOOL_DEFINITIONS,
+    R3_MEMORY_SOURCE_TOOL_DEFINITION,
+    ...mcpToolDefinitions,
+  ];
   const tools: HarnessR3ContextStart['tools'] = context.compactControl
     ? []
     : selectDelegationToolDefinitions(context.allowlist, extraTools);
+  if (tools.length > 64) {
+    throw new ApplicationError(422, 'HARNESS_CONTEXT_LIMIT', '工具上下文超过安全范围，已停下。');
+  }
   if (!context.compactControl && !context.trustedExecutionContext)
     throw stateConflict('delegated trusted context required');
   const c = context.contextPolicy;
@@ -289,5 +306,17 @@ export function buildHarnessStart(
   };
   if (Buffer.byteLength(JSON.stringify(start), 'utf8') > HARNESS_MAX_FRAME_BYTES)
     throw new ApplicationError(422, 'HARNESS_CONTEXT_LIMIT', '工具上下文超过安全范围，已停下。');
-  return HarnessR3ContextStartSchema.parse(start);
+  const parsed = HarnessR3ContextStartSchema.safeParse(start);
+  if (!parsed.success) {
+    // Convert schema-level tool/context size overflows into 422 HARNESS_CONTEXT_LIMIT rather than 500.
+    const isSizeLimit = parsed.error.issues.some(
+      (issue) =>
+        issue.code === 'too_big' && (issue.path[0] === 'tools' || issue.path[0] === 'r3_context'),
+    );
+    if (isSizeLimit) {
+      throw new ApplicationError(422, 'HARNESS_CONTEXT_LIMIT', '工具上下文超过安全范围，已停下。');
+    }
+    throw parsed.error;
+  }
+  return parsed.data;
 }

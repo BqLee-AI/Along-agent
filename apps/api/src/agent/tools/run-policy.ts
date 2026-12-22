@@ -1,5 +1,6 @@
 import { decodeChatMessage } from '@along/contracts';
 import type { PoolClient } from 'pg';
+import { hasRunExternalToolExposure } from '../../features/conversations/public.js';
 import {
   assertAccountMemoryScopeForRun,
   loadMemorySemanticConfig,
@@ -9,10 +10,10 @@ import { forbidden } from '../../platform/errors.js';
 import { isAccountMemoryAdvice } from '../runtime/memory-tool-scope.js';
 import { hasExplicitPositiveReminderDirective } from '../run/admission/allowlist.js';
 import type { RunTaint, RunToolPolicyContext, ToolContext } from './contracts.js';
-import { resolveRunToolPolicy } from './definitions.js';
+import { isToolId, resolveRunToolPolicy } from './definitions.js';
 import { readRunInvocationStates, type RunInvocationState } from './invocations/run-state.js';
 
-interface RunPolicy {
+export interface RunPolicy {
   readonly context: RunToolPolicyContext;
   readonly states: readonly RunInvocationState[];
   readonly taint: ReadonlySet<RunTaint>;
@@ -20,26 +21,37 @@ interface RunPolicy {
   readonly hasOfficeEvidence: boolean;
   readonly adviceOnly: boolean;
   readonly reminderRequested: boolean;
+  readonly externalToolDefinitionExposed: boolean;
+  readonly hasRestrictedEgressSource: boolean;
 }
 
-/** Pure union of frozen inputs, verified memory and the complete Run ledger, never only the visible attempt. */
+/** Pure union of frozen inputs, verified memory, durable definition exposure and the complete Run ledger. */
 export function deriveRunTaint(
-  context: RunToolPolicyContext & Pick<ToolContext, 'r3Context' | 'authorizationRevision'>,
+  context: RunToolPolicyContext &
+    Pick<ToolContext, 'r3Context' | 'authorizationRevision' | 'feishuDocx'>,
   states: readonly RunInvocationState[],
   memory: AccountMemoryRunScope | null,
+  options?: { externalToolDefinitionExposed?: boolean },
 ): RunPolicy {
   const taint = new Set<RunTaint>();
   const input = context.r3Context?.input;
   const memoryDisclosureScope = memory?.disclosureScope ?? null;
   const hasOfficeEvidence = memory?.hasOfficeEvidence ?? false;
+  const externalToolDefinitionExposed = options?.externalToolDefinitionExposed === true;
+  if (externalToolDefinitionExposed) taint.add('external_untrusted');
   let adviceOnly = true;
   let reminderRequested = false;
+  let hasRestrictedEgressSource = Boolean(context.feishuDocx);
   if (input?.type === 'user') {
-    if (input.page_context) taint.add('external_untrusted');
+    if (input.page_context) {
+      taint.add('external_untrusted');
+      hasRestrictedEgressSource = true;
+    }
     const message = decodeChatMessage(input.content);
     if (message?.files_to_analyze_as_data.length) {
       taint.add('external_untrusted');
       taint.add('private_local');
+      hasRestrictedEgressSource = true;
     }
     // Reuse the admission boundary to narrow advice Runs. A non-advice request
     // is not a grant; actual goal, destination and approval checks still apply.
@@ -68,6 +80,8 @@ export function deriveRunTaint(
     hasOfficeEvidence,
     adviceOnly,
     reminderRequested,
+    externalToolDefinitionExposed,
+    hasRestrictedEgressSource,
   };
 }
 
@@ -76,7 +90,8 @@ export function deriveRunTaint(
 export async function readRunPolicy(client: PoolClient, context: ToolContext): Promise<RunPolicy> {
   const states = await readRunInvocationStates(client, context);
   const memory = await assertAccountMemoryScopeForRun(client, context);
-  return deriveRunTaint(context, states, memory);
+  const externalToolDefinitionExposed = await hasRunExternalToolExposure(client, context);
+  return deriveRunTaint(context, states, memory, { externalToolDefinitionExposed });
 }
 
 /** Only narrows permission. Bot grants and argument/target checks remain mandatory. */
@@ -87,10 +102,17 @@ export function permitsRunTool(name: string, run: RunPolicy, invocationId?: stri
     name !== 'recall_memories' || !!loadMemorySemanticConfig(process.env),
   );
   if (!policy) return false;
-  const { taint, memoryDisclosureScope, hasOfficeEvidence, states } = run;
+  const { taint, memoryDisclosureScope, hasOfficeEvidence, states, hasRestrictedEgressSource } =
+    run;
   const revocable = hasOfficeEvidence || taint.has('revocable_private');
   const privateMemory = memoryDisclosureScope === 'private_readonly';
-  if ((revocable || privateMemory || taint.has('private_local')) && policy.freeFormEgress)
+  if (
+    (revocable ||
+      privateMemory ||
+      taint.has('private_local') ||
+      (hasRestrictedEgressSource && !isToolId(name))) &&
+    policy.freeFormEgress
+  )
     return false;
   const writes = policy.policyClass === 'L2' || policy.createsPersistentCopy;
   // R forbids even a frozen preview. P alone may be a file read, not a memory restriction.

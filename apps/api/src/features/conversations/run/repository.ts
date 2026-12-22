@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from 'pg';
 import { assertWritableHistory } from '../../../db/legacy-history.js';
 import type {
   ExecutionKind,
+  FrozenMcpTool,
   RunView,
   CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT,
   WorkspaceGrant,
@@ -70,6 +71,7 @@ export interface FrozenContext {
   compactCompletionCap?: number;
   trustedExecutionContext?: TrustedExecutionContext;
   followup?: FollowupRunScope;
+  mcpTools?: FrozenMcpTool[];
 }
 export interface LockedRun {
   run: RunRow;

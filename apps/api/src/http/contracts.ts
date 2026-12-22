@@ -6,7 +6,8 @@ import type { ConversationDeps } from '../agent/execution/contracts.js';
 import type { MemoryService } from '../features/memory/public.js';
 import type { OfficeLearning } from '../features/office-connectors/public.js';
 import type { EmailConnectorService } from '../features/email-connectors/public.js';
-import type { RemoteMcpService } from '../features/remote-mcp/public.js';
+import type { BotToolCatalogBudgetValidator } from '../features/bots/public.js';
+import type { RemoteMcpService, RemoteMcpServiceOptions } from '../features/remote-mcp/public.js';
 import type { ProactiveService } from '../features/proactive-service/public.js';
 import type { StandingTasksService } from '../features/standing-tasks/public.js';
 import type { ActivityProjection } from '../features/oversight/public.js';
@@ -37,6 +38,10 @@ export interface AppDeps {
   officeLearning?: OfficeLearning | undefined;
   emailConnector?: EmailConnectorService | undefined;
   remoteMcp?: RemoteMcpService | undefined;
+  /** Test-only outbound policy/transport DI for managed MCP runtime execution; never populated from user input or env. */
+  remoteMcpOptions?: RemoteMcpServiceOptions | undefined;
+  /** Optional DI override for Bot tool catalog budget validation (defaults to runtime catalog validator). */
+  validateBotToolCatalogBudget?: BotToolCatalogBudgetValidator | undefined;
   proactiveService?: ProactiveService | undefined;
   standingTasks?: StandingTasksService | undefined;
   activityProjections?: readonly ActivityProjection[];

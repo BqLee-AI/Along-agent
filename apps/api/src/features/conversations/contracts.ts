@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from 'pg';
 import type {
   ContextPolicy,
   ExecutionKind,
+  FrozenMcpTool,
   HarnessR3Context,
   WorkspaceGrant,
   TrustedExecutionContext,
@@ -59,4 +60,5 @@ export interface RunContext {
   executionProfile?: 'compact-memory/1';
   r3Context?: HarnessR3Context;
   trustedExecutionContext?: TrustedExecutionContext;
+  mcpTools?: readonly FrozenMcpTool[];
 }

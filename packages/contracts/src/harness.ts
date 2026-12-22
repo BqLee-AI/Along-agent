@@ -16,6 +16,11 @@ import {
   TrustedExecutionContextSchema,
 } from './goals.js';
 import { MessagePageContextSchema, PageContextSchema } from './page-context.js';
+import {
+  McpModelToolNameSchema,
+  McpOriginalToolNameSchema,
+  McpServerSlugSchema,
+} from './remote-mcp.js';
 
 export const HARNESS_CONTEXT_PROTOCOL_VERSION = 'harness/v8' as const;
 export const HARNESS_MAX_FRAME_BYTES = 1024 * 1024;
@@ -260,6 +265,46 @@ export const LearnDocsSearchPayloadSchema = z
     message: 'Microsoft Learn search payload exceeds 65536 UTF-8 bytes',
   });
 export type LearnDocsSearchPayload = z.infer<typeof LearnDocsSearchPayloadSchema>;
+
+export const REMOTE_MCP_MAX_TEXT_BYTES = 65_536;
+
+export const RemoteMcpResultPayloadSchema = z
+  .object({
+    kind: z.literal('remote_mcp_result'),
+    source: z
+      .object({
+        server_id: uuid,
+        server_slug: McpServerSlugSchema,
+        catalog_revision: positive,
+        tool_name: McpOriginalToolNameSchema,
+        model_name: McpModelToolNameSchema,
+      })
+      .strict(),
+    fetched_at: z.string().length(24).datetime({ precision: 3 }),
+    content: z
+      .array(
+        z
+          .object({
+            type: z.literal('text'),
+            text: boundedUtf8(REMOTE_MCP_MAX_TEXT_BYTES),
+          })
+          .strict(),
+      )
+      .max(64),
+  })
+  .strict()
+  .refine(
+    (payload) => {
+      let totalBytes = 0;
+      for (const block of payload.content) {
+        totalBytes += utf8.encode(block.text).byteLength;
+        if (totalBytes > REMOTE_MCP_MAX_TEXT_BYTES) return false;
+      }
+      return true;
+    },
+    { message: 'remote MCP text blocks exceed 65536 UTF-8 bytes' },
+  );
+export type RemoteMcpResultPayload = z.infer<typeof RemoteMcpResultPayloadSchema>;
 
 const PublicWebPageSchema = z
   .object({
@@ -567,6 +612,7 @@ export const HarnessToolPayloadSchema = z.union([
   HarnessMemorySourceSchema,
   feishuDocxReadSchema,
   LearnDocsSearchPayloadSchema,
+  RemoteMcpResultPayloadSchema,
   BrowserReadPublicPagePayloadSchema,
   BrowserDownloadPublicCsvPayloadSchema,
   BrowserUsePayloadSchema,

@@ -45,6 +45,7 @@ import {
   suppliedFeishuDocxUrl,
 } from '../../features/office-connectors/public.js';
 import { freezeRunWechat } from '../../features/run-result-wechat/public.js';
+import { freezeBotMcpToolsForRun } from '../../features/remote-mcp/public.js';
 import { lockAdmittedSkill } from '../../features/skills/public.js';
 import { utcSecondIso } from '../../features/time/public.js';
 import { resolveAvailableWorkspaceGrants } from '../../features/workspaces/public.js';
@@ -61,6 +62,7 @@ import { executeRuntimeCompact } from '../compact/runtime-compact.js';
 import type { ConversationDeps, RunContext, StartResult } from '../execution/contracts.js';
 import { withRunTransaction, type RunOwnership } from '../execution/driver/ownership.js';
 import { buildHarnessStart, unavailable } from '../runtime/context.js';
+import { buildFrozenMcpToolPolicies } from '../tools/definitions.js';
 import {
   isAccountMemoryAdvice,
   isBlockingReminderDirective,
@@ -431,6 +433,25 @@ export async function startConversationRun(
           browserSearch,
         } = browserAndSearch;
 
+        // Freeze eligible managed MCP bindings under the already-held Bot FOR SHARE lock
+        // (locking mcp_servers in sorted id order). Hard-exclude extension, page_context,
+        // feishuDocx, attached files, browser_use, and browser_download runs.
+        const mcpEligible =
+          !fromExtension &&
+          !input.page_context &&
+          !feishuDocx &&
+          !input.files &&
+          !browserUse &&
+          !downloadRequested &&
+          Boolean(bot.config.mcp_bindings?.length);
+        const frozenMcpTools = mcpEligible
+          ? await freezeBotMcpToolsForRun(client, ownerId, bot.config.mcp_bindings ?? [])
+          : [];
+        if (frozenMcpTools.length > 0) {
+          allowlist = [...allowlist, ...frozenMcpTools.map((tool) => tool.model_name)];
+        }
+        const frozenToolPolicies = buildFrozenMcpToolPolicies(frozenMcpTools);
+
         const configuredModel = bot.config.model_selection;
         const selected = await resolveSelection(client, ownerId, configuredModel ?? undefined);
         const modelContextPolicy = policyForSelectedModel(deps.harness.contextPolicy, selected);
@@ -526,6 +547,7 @@ export async function startConversationRun(
             : {}),
           ...(browserDownloadBlock ? { browserDownloadBlock } : {}),
           ...(browserUse ? { browserUse } : {}),
+          ...(frozenMcpTools.length > 0 ? { mcpTools: frozenMcpTools } : {}),
           ...((!targetContinuation || targetContinuation.createdArtifactReadAllowed) &&
           workspaceSet.grants.some((grant) => (grant.output_directories?.length ?? 0) > 0)
             ? { createdArtifactReadRevision: 'owner-created/1' as const }
@@ -646,6 +668,9 @@ export async function startConversationRun(
           workspaceGrants: workspaceSet.grants,
           ...(feishuDocx ? { feishuDocx } : {}),
           ...(browserDownloadBlock ? { browserDownloadBlock } : {}),
+          ...(frozenMcpTools.length > 0 ? { mcpTools: frozenMcpTools } : {}),
+          ...(frozenToolPolicies ? { frozenToolPolicies } : {}),
+          ...(deps.remoteMcpOptions ? { remoteMcpOptions: deps.remoteMcpOptions } : {}),
           authorizationRevision: 'delegation/1',
           trustedExecutionContext,
           timeContext: deps.timeContext,

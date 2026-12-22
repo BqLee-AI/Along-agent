@@ -19,6 +19,7 @@ import type {
   OfficeLearning,
 } from '../../features/office-connectors/public.js';
 import type { ProactiveService } from '../../features/proactive-service/public.js';
+import type { RemoteMcpServiceOptions } from '../../features/remote-mcp/public.js';
 
 export interface HarnessServices {
   maxIterations: number;
@@ -35,6 +36,7 @@ export interface RunContext extends Omit<RunFacts, 'ownership'>, RunToolPolicyCo
   feishuDocx?: { connectionId: string; sessionId: string; url: string } | FeishuBotDocxGrant;
   ownership?: RunOwnership;
   followup?: FollowupRunScope;
+  remoteMcpOptions?: RemoteMcpServiceOptions | undefined;
 }
 
 export type ContinueCompact = (
@@ -57,6 +59,7 @@ export interface ConversationDeps {
   runHarness?: (options: { start: HarnessR3ContextStart; signal: AbortSignal }) => Promise<void>;
   modelTransport?: ModelTransportFactory;
   officeLearning?: OfficeLearning | undefined;
+  remoteMcpOptions?: RemoteMcpServiceOptions | undefined;
   runDriver?: {
     acquire(runId: string, waitForLock?: boolean): Promise<RunOwnership>;
     release(

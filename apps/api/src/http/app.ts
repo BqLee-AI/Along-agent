@@ -33,6 +33,7 @@ import {
 import { createApprovalController, approvalWriteScopes } from '../features/approvals/controller.js';
 import { createFollowupNoticeController } from '../features/followups/controller.js';
 import { botWriteScopes, createBotController } from '../features/bots/controller.js';
+import { validateBotToolCatalogBudget } from '../agent/tools/catalog.js';
 import { createTaskController, taskWriteScopes } from '../features/tasks/controller.js';
 import { createMemoryController, memoryWriteScopes } from '../features/memory/controller.js';
 import { syncDefaultAccountMemoryGrantInTx } from '../features/memory/public.js';
@@ -94,7 +95,9 @@ export function createApp(deps: AppDeps) {
   const timeContext = deps.timeContext ?? loadTimeContext(deps.tzdbVersion);
   const emailConnector =
     deps.emailConnector ?? (deps.pool ? createEmailConnectorService(deps.pool) : undefined);
-  const remoteMcp = deps.remoteMcp ?? (deps.pool ? createRemoteMcpService(deps.pool) : undefined);
+  const remoteMcp =
+    deps.remoteMcp ??
+    (deps.pool ? createRemoteMcpService(deps.pool, deps.remoteMcpOptions) : undefined);
   const writeScopes = [
     '/api/v1/billing',
     '/api/v1/admin/entitlement-overrides',
@@ -287,7 +290,12 @@ export function createApp(deps: AppDeps) {
       )
       .use(createApprovalController({ pool: deps.pool, timeContext }, access))
       .use(createFollowupNoticeController(deps.pool, access))
-      .use(createBotController(deps.pool, access))
+      .use(
+        createBotController(deps.pool, access, {
+          validateToolCatalogBudget:
+            deps.validateBotToolCatalogBudget ?? validateBotToolCatalogBudget,
+        }),
+      )
       .use(createSkillController(deps.pool, access))
       .use(createTaskController({ pool: deps.pool }, access))
       .use(createMemoryController(deps.memoryService, access))
@@ -333,6 +341,7 @@ export function createApp(deps: AppDeps) {
             modelTransport: deps.modelTransport,
             officeLearning: deps.officeLearning,
             proactiveService: deps.proactiveService,
+            remoteMcpOptions: deps.remoteMcpOptions,
           },
           access,
         ),

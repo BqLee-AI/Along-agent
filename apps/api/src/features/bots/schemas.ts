@@ -1,6 +1,7 @@
 import {
   AvatarDataUrlSchema,
   ModelSelectionSchema,
+  PersonalBotMcpBindingsSchema,
   ReadOnlyHistorySchema,
   workspaceSummarySchema,
 } from '@along/contracts';
@@ -21,7 +22,11 @@ export const PersonalBotConfigSchema = z
           .string()
           .min(1)
           .max(128)
-          .regex(/^[a-z][a-z0-9_]*$/),
+          .regex(/^[a-z][a-z0-9_]*$/)
+          .refine(
+            (id) => !id.startsWith('mcp__') && id !== 'load_skill',
+            'reserved tool identifier cannot be granted via tool_ids',
+          ),
       )
       .refine((ids) => new Set(ids).size === ids.length),
     workspace_ids: z
@@ -36,6 +41,7 @@ export const PersonalBotConfigSchema = z
       )
       .refine((ids) => new Set(ids).size === ids.length)
       .optional(),
+    mcp_bindings: PersonalBotMcpBindingsSchema.optional(),
   })
   .strict();
 export const UpdatePersonalBotSchema = PersonalBotConfigSchema.extend({ revision });

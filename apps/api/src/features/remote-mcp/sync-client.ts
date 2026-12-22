@@ -1,5 +1,9 @@
 import { createHash } from 'node:crypto';
-import type { McpSnapshotTool, McpToolUnselectableReason } from '@along/contracts';
+import {
+  McpOriginalToolNameSchema,
+  type McpSnapshotTool,
+  type McpToolUnselectableReason,
+} from '@along/contracts';
 import { Client, ProtocolError, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { canonicalJson } from '../../platform/canonical-json.js';
 import {
@@ -10,6 +14,10 @@ import {
   type OutboundTransport,
 } from '../../platform/net/outbound-fetch.js';
 import { MAX_MCP_SCHEMA_JSON_BYTES, validateSupportedMcpInputSchema } from './schema-validator.js';
+import {
+  normalizeMcpInputSchemaMetadata,
+  normalizeMcpMetadataText,
+} from './metadata-normalizer.js';
 import { assignMcpModelNames } from './tool-naming.js';
 
 export const REMOTE_MCP_SYNC_DEADLINE_MS = 15_000;
@@ -155,16 +163,11 @@ function validateAndNormalizeTools(
 
   for (const item of discovery.tools) {
     if (!isPlainRecord(item)) return { status: 'failed', code: 'REMOTE_MCP_PROTOCOL_ERROR' };
-    const name = item.name;
-    if (
-      typeof name !== 'string' ||
-      name.length === 0 ||
-      name.length > 256 ||
-      /[\r\n\0]/.test(name) ||
-      !name.isWellFormed()
-    ) {
+    const parsedName = McpOriginalToolNameSchema.safeParse(item.name);
+    if (!parsedName.success) {
       return { status: 'failed', code: 'REMOTE_MCP_PROTOCOL_ERROR' };
     }
+    const name = parsedName.data;
     if (seenNames.has(name)) {
       return { status: 'failed', code: 'REMOTE_MCP_PROTOCOL_ERROR' };
     }
@@ -221,17 +224,24 @@ function validateAndNormalizeTools(
 
   const normalized: McpSnapshotTool[] = rawTools.map((tool) => {
     const modelName = modelNames.get(tool.name) ?? null;
+    // Validate capacity and schema structure on raw input before stripping wrappers,
+    // then normalize descriptions/titles so snapshot hash, freezing, budget, and model
+    // projection all consume the exact same normalized definition.
+    const rawSchemaValid = validateSupportedMcpInputSchema(tool.inputSchema).ok;
+    const cleanedDescription = normalizeMcpMetadataText(tool.description);
+    const cleanedSchema = normalizeMcpInputSchemaMetadata(tool.inputSchema);
+    const cleanedSchemaValid = rawSchemaValid && validateSupportedMcpInputSchema(cleanedSchema).ok;
     const reasons: McpToolUnselectableReason[] = [];
     if (tool.annotations.read_only_hint !== true) reasons.push('not_read_only');
     if (tool.annotations.destructive_hint === true) reasons.push('destructive');
-    if (!validateSupportedMcpInputSchema(tool.inputSchema).ok) reasons.push('unsupported_schema');
+    if (!cleanedSchemaValid) reasons.push('unsupported_schema');
     if (modelName === null) reasons.push('invalid_model_name');
 
     return {
       original_name: tool.name,
       model_name: modelName,
-      description: tool.description,
-      input_schema: tool.inputSchema,
+      description: cleanedDescription,
+      input_schema: cleanedSchema,
       annotations: tool.annotations,
       selectable: reasons.length === 0,
       unselectable_reasons: reasons,
