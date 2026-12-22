@@ -1,8 +1,27 @@
 ## ADDED Requirements
 
-### Requirement: 工具静态策略与 Run 来源共同裁决
+### Requirement: 冻结工具身份与授权特征
 
-网关 SHALL 对每个注册工具明确 L0 本人只读、L1 受控公开读、L2 本人受控写或 L3 批准及特殊隔离的策略类别、独立并行资格和观察来源。模型目录、新预约、执行及出站前 SHALL 共用同一规则，从可信冻结事实和本 Run 接受账单调归并 `external_untrusted`、`private_local`、`revocable_private`，取各限制交集；不得从模型声明、工具风险文案或单独的只读执行分类取得授权。见 [design/04 §3](../../../../../docs/design/04-five-seams-contract.md)。
+网关 SHALL 按本 Run 冻结工具身份解析宿主策略：内置工具精确查静态表，动态工具精确查本 Run 冻结映射。每项策略 SHALL 显式声明 `policyClass`、`parallelSafe`、`producesTaint: ReadonlySet<RunTaint>` 以及三个布尔特征：自由参数外发 `freeFormEgress`、产生持久副本 `createsPersistentCopy`、纯上下文加载 `contextOnly`。类别、只读属性或远端自报不得替代这些特征。未知身份或不完整策略一律拒绝。
+
+#### Scenario: 动态名称不是授权（A2/D6/D8）
+
+- **WHEN** 模型提交内置 ID 或动态完整名称，或尝试使用仅前缀相符、其他 Run 的映射、同名改版或冲突名称
+- **THEN** 内置项只认静态定义；动态项只认本 Run 唯一绑定的服务、原名、目录修订和 Schema，并复验当前资格。不能按名称猜测或用最新目录替换；无法解析的工具不入目录、零预约零派发，恢复和终结不能跳过未知账目
+
+#### Scenario: 多来源观察与派生结果（A2/D6/D8）
+
+- **WHEN** 本人提交附件、读取可撤权的外部邮件，或工具处理多个可信绑定的输入并回取结果
+- **THEN** 本人附件接纳冻结即为 `external_untrusted` 与 `private_local`，可撤权外部邮件观察同时贡献 `external_untrusted` 与 `revocable_private`；固定集合与可信输入及原观察来源取并集，沙箱输出再加 `external_untrusted`。模型声称已脱敏、空集合、回取或恢复均不能去掉已有标签
+
+#### Scenario: 读写分类不能替代影响判断（A2/D8）
+
+- **WHEN** 含 `private_local` 或 `revocable_private` 的 Run 请求只读但可自由传参的外部 MCP，或含 `revocable_private` 的 Run 尝试生成批准预览、沙箱下载产物或其他持久副本
+- **THEN** 前者按 `freeFormEgress` 拒绝且零出站；后者按 `createsPersistentCopy` 在写入前拒绝且无副本，不得仅隐藏下载入口。即使工具不属 L3 或已获普通批准也不得绕过
+
+### Requirement: 工具策略、Run 来源与记忆披露共同裁决
+
+网关 SHALL 对每个工具明确 L0 本人只读、L1 受控公开读、L2 本人受控写或 L3 批准及特殊隔离的策略类别。模型目录、新预约、执行、出站及接受前 SHALL 共用同一规则，从可信冻结事实和本 Run 接受账单调归并 `external_untrusted`、`private_local`、`revocable_private`。原始 `disclosureScope` 与 `hasOfficeEvidence` SHALL 独立于来源集合保留并复验，披露限制、来源限制、冻结与当前资格取交集；不得从污点反推披露范围或以集合未变跳过复验。见 [design/04 §3](../../../../../docs/design/04-five-seams-contract.md)。
 
 #### Scenario: 本人资料阻断自由参数出站（A2/D6/D8）
 
@@ -19,10 +38,24 @@
 - **WHEN** 冻结记忆包含直接命中、近期背景或目录，范围为 `work_preference`、`private_readonly` 或旧记录未标范围
 - **THEN** 完整复验原绑定、范围、修订及来源后，仅含本人确认的纯本地 `work_preference` 不新增 `private_local` 或 `revocable_private`，不因此阻断已获准的公开搜索、研究或外部 MCP；偏好仅作风格参考，不得作为搜索词、MCP 参数或业务授权来源。纯本地 `private_readonly`（含缺范围的旧记录）增加 `private_local`；任一 `office` 证据增加 `revocable_private`，即使另有本地依据也不得降级。其他来源的限制仍生效；复验失败直接拒绝，不得当成无记忆继续
 
+### Requirement: 私人记忆仅在本人明确委托内派生写入
+
+网关 SHALL 仅允许合法绑定、复验证实纯本地的 `private_readonly` 账号记忆在本人明确委托下派生写入本人受管工作区或创建本人提醒，仍须满足原目标、资源、时间和批准条件。系统 SHALL 禁止通过自由参数、公开搜索或研究、外部 MCP、外部投递通道带出私人资料。含可撤权办公证据时禁止任何持久化业务写入和副本。见 [design/27 §4.2](../../../../../docs/design/27-memory-layer-unification.md#42-工具型任务使用长期记忆的安全边界)。
+
+#### Scenario: 本人本地交付与原记忆删除（A1/D6/D8/D10）
+
+- **WHEN** 本人明确要求依据纯本地私人记忆写入合格工作区和创建本人提醒，或仅要求建议并未委托写入
+- **THEN** 前者按真实接受回执告知本人删除原记忆不会自动回撤工作区写入或取消提醒，删除后不再召回原记忆；后者零写入。两者均不得再存长期记忆或借提醒向外部通道投递私人内容
+
+#### Scenario: 相同来源集合不能掩盖披露变化（A2/D6/D8）
+
+- **WHEN** 已读工作区的 Run 同时注入工作偏好，随后原记忆被遗忘或披露范围降级，即使 `private_local` 仍来自工作区
+- **THEN** 交接、恢复或执行发现原冻结披露事实不再成立即拒绝，不得仅比较来源集合或当成从未绑定记忆继续
+
 #### Scenario: 撤权来源不落第二份持久副本（A2/D6/D8/D9）
 
 - **WHEN** 已读 `feishu_docx_read` 或记忆带可撤权办公依据，即使还混有公开页面或已获普通工作区写权
-- **THEN** 禁止工作区创建、直接替换、冻结提议和应用以及长期记忆写，不得借提醒或其他通道导出。撤权后不从观察回取、历史或尚未交付的 SSE 披露，既成接受事实不改写
+- **THEN** 禁止工作区创建、直接替换、冻结提议和应用以及长期记忆写，不得借提醒、复查、沙箱或其他通道持久化或导出。撤权后不从观察回取、历史或尚未交付的 SSE 披露，既成接受事实不改写
 
 ### Requirement: 外部资料不能驱动敏感影响
 
@@ -99,7 +132,7 @@
 
 ### Requirement: 核实完成须引用已取得的正文
 
-系统 SHALL 对本 Run 只要调用过 `browser_research_public_web` 的 `completed` 结果执行研究证据验证，不得因其他工具存在或模型省略研究引用而跳过。首次成功搜索按接受顺序冻结用途，默认核实事实，之后搜索不得降低要求。仅纯链接发现 `find_sources` 可引用返回非空来源的已接受研究回执完成；核实或复合研究 SHALL 引用本 Run 已接受且含真实正文或节选的研究读页回执。摘要不算正文，尚未核实范围须明确说明。
+系统 SHALL 对本 Run 只要调用过 `browser_research_public_web` 的 `completed` 结果执行研究证据验证，不得因其他工具存在或模型省略研究引用而跳过。首次成功搜索按接受顺序冻结用途，默认核实事实，之后搜索不得降低要求。仅纯链接发现 `find_sources` 可引用返回非空来源的已接受研究回执完成。运行时与终结校验 SHALL 按冻结策略排除控制出口和 `contextOnly` 纯加载后判断是否混有其他业务工具；核实或复合研究 SHALL 引用本 Run 已接受且含真实正文或节选的研究读页回执。摘要不算正文，尚未核实范围须明确说明。
 
 #### Scenario: 只有摘要或取页没有返回正文（A1/D8/D10）
 
@@ -118,5 +151,5 @@
 
 #### Scenario: 只找链接与事后改用途（D8/D10）
 
-- **WHEN** 只找链接的首个成功搜索声明 `find_sources`，或先核实再尝试用后续搜索改为只找链接
-- **THEN** 前者须引用实际返回来源的成功回执；后者仍须引用含正文的成功读页，不能用空结果或后来的用途降低证据要求
+- **WHEN** 首次成功搜索声明 `find_sources`，研究之外仅加载 `contextOnly` 的 `load_skill`，或再调用普通只读工具；另有先核实再尝试改为只找链接的请求
+- **THEN** 仅加载上下文仍可凭非空研究来源回执完成，加载本身不作证据；混入普通业务读取或首次用途为核实则必须引用含正文的成功读页。后续改用途或加载技能不能降低要求

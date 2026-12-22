@@ -50,9 +50,17 @@ invokeTool(pool, trustedContext, {invocationId, toolId, args})
 
 不是所有工具都对每个 Run 开放。已退役的 `propose_task`、`request_cancel_task` 不注册；独立提醒批准接口仍走原单事务确认/拒绝合同。`finish_goal` 是控制出口而非业务副作用工具。工具参数、结果和执行分类以代码与共享 contracts 为准。
 
-组合策略由 `definitions.ts` 逐项声明：`policyClass` 分 L0 本人只读、L1 受控公开读、L2 本人受控写、L3 批准或特殊隔离；`parallelSafe` 单独决定能否入批；`producesTaint` 标记观察来源。三者不改变 `local/read_only/non_transactional` 的提交语义。首批仅允许工作区 list/grep/read、任务 list/get、复查列表、简报和偏好读取并行。记忆及来源回取、连接器、公开出站和全部写入仍单步；`browser_use`、`browser_download_public_csv` 各自要求唯一业务工具，不能因执行分类为只读就混用。
+网关按本 Run 冻结的工具身份解析组合策略。内置工具按精确 ID 查 `definitions.ts` 静态表；动态工具按完整模型名查本 Run 冻结的唯一映射，绑定服务、原工具名、目录修订与输入 Schema，使用宿主声明的策略。不得按前缀猜权限、反解远端名、用最新目录替换冻结项或接受远端自报的安全特征。未知、冲突、缺失策略或映射不符均拒绝，不回退到通用工具。
 
-`deriveRunTaint(client, context, states)` 归并冻结输入、memory 复验投影及同 Run 全部 attempt 的已接受观察。模型目录、预约和执行共用[来源限制](20-goal-scoped-delegation.md#3-自主澄清授权升级与硬拒绝)，在当前资格内只能收窄。仅预约不算已读；在途批结束前不能开始下一动作。来源集合不是新授权、持久状态或客户端参数。
+`policyClass` 分 L0 本人只读、L1 受控公开读、L2 本人受控写、L3 批准或特殊隔离；`parallelSafe` 单独决定并行资格。类别不替代以下特征，也不改变 `local/read_only/non_transactional` 的提交语义：
+
+- `producesTaint: ReadonlySet<RunTaint>` 是观察贡献的来源集合。网关把固定来源与可信输入、原观察继承的来源取并集，不覆盖已有标签。本人附件同时贡献 E（外部不可信）和 P（本人私有），可撤权外部资料同时贡献 E 和 R（可撤权私有）。
+- `freeFormEgress` 表示可将自由参数发往外部，外部 MCP 即使只读也属于此类；`createsPersistentCopy` 表示可留下独立业务副本，含批准预览、文件、提醒与可下载产物。两者均在产生影响前裁决，不能等接受结果后再拦截。
+- `contextOnly` 仅标记不取业务证据、不执行外部动作的纯上下文加载（如 `load_skill`）。只在判断 `find_sources` 是否混合业务调用时排除它，不免除权限、计量、来源或审计检查。普通只读工具不因此豁免。
+
+首批仅允许工作区 list/grep/read、任务 list/get、复查列表、简报和偏好读取并行。记忆及来源回取、连接器、公开出站和全部写入仍单步；`browser_use`、`browser_download_public_csv` 各自要求唯一业务工具，不能因执行分类为只读就混用。
+
+`deriveRunTaint(client, context, states)` 归并冻结输入、memory 复验投影及同 Run 全部 attempt 的已接受观察。原始 `disclosureScope` 另行保留。模型目录、预约、执行与出站前将[来源限制](20-goal-scoped-delegation.md#3-自主澄清授权升级与硬拒绝)、[记忆披露限制](27-memory-layer-unification.md#42-工具型任务使用长期记忆的安全边界)和冻结、当前资格取交集。P/R 均阻断自由参数外发；R 禁止持久副本，纯本地 `private_readonly` 的派生写入仅限本人明确委托的本人受管工作区与本人提醒。仅预约不算已读；在途批结束前不能开始下一动作。来源集合不是新授权、持久状态或客户端参数。
 
 提醒输入区分原时间表达 `raw_time_text`、独立事项 `note`、`occurrence:'once'` 和可选 `timezone_hint`；严格 elapsed 另含 `time_kind:'elapsed'` 和正整数 `duration_seconds`，不得直接传入定案 UTC 或 owner。`list_tasks` 的 limit 为 1–50（默认 20），默认活动状态而非历史全量，分页参数不授予只读受限 Bot。具体时间、接续与直接创建见 [20](20-goal-scoped-delegation.md)。
 

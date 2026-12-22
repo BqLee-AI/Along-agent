@@ -57,7 +57,7 @@
 
 [账号记忆披露范围](27-memory-layer-unification.md#42-工具型任务使用长期记忆的安全边界)决定可注入内容，不单独证明来源。须完整复验冻结主项、近期背景和目录引用的原修订、绑定、范围及来源证据；复验失败即拒绝，不当成无记忆放行。
 
-仅含本人确认的纯本地 `work_preference` 时，不新增 `private_local` 或 `revocable_private`，不因此阻断已获准的公开搜索、研究或外部 MCP。工作偏好仅作风格参考，不得作为搜索词、MCP 参数或业务授权来源。纯本地 `private_readonly`（含旧记录缺范围）标 `private_local`；任一共享记忆含 `office` 证据即标 `revocable_private`，不能因也有本地证据而降级。其他来源的限制始终保留。
+原始 `disclosureScope` 与来源限制独立生效。仅含本人确认的纯本地 `work_preference` 时，不新增 `private_local` 或 `revocable_private`，不因此阻断已获准的公开搜索、研究或外部 MCP。工作偏好仅作风格参考，不得作为搜索词、MCP 参数或业务授权来源。纯本地 `private_readonly`（含旧记录缺范围）标 `private_local`，只允许在本人明确委托下派生写入本人受管工作区或创建本人提醒，不得外发。须告知删除原记忆不会自动回撤文件或取消提醒。任一共享记忆含 `office` 证据即标 `revocable_private`，禁止持久副本，不能因也有本地证据而降级。其他来源的限制始终保留。
 
 ### 4.1 时区事实与优先级
 
@@ -100,7 +100,7 @@ DST 重复时提供真实规则候选，Web 携带完整原文、实际候选时
 - unknown 保留不可确定效果并停止，不用 completed/partial 掩盖；明确停止为 cancelled，既成和未知效果仍保留。
 - Run 结束、工具 completed、批准 pending/approved 或模型正文均不等于目标完成；预算或异常终结如实保留已接受事实。
 
-只要本 Run 调用过 `browser_research_public_web`，`validateResearchCompletion` 就须在接受 completed 前核对研究证据，不能只看模型选择引用的工具。首次成功搜索按接受顺序固定用途。仅纯链接发现 `find_sources` 可用非空来源回执；核实或混合研究必须引用同 Run 成功 `read` 且有非空正文的研究回执，节选只证明覆盖部分。摘要、空页、其他 Run 或写入回执均不能替代。先取证再使用私有资料；缺证据且已不能出站时如实报告 partial 或 blocked。
+只要本 Run 调用过 `browser_research_public_web`，`validateResearchCompletion` 就须在接受 completed 前核对研究证据，不能只看模型选择引用的工具。首次成功搜索按接受顺序固定用途。仅纯链接发现 `find_sources` 可用非空来源回执；纯上下文加载（`contextOnly`）不算混合业务调用，也不提供研究证据。核实或混合研究必须引用同 Run 成功 `read` 且有非空正文的研究回执，节选只证明覆盖部分。摘要、空页、其他 Run 或写入回执均不能替代。先取证再使用私有资料；缺证据且已不能出站时如实报告 partial 或 blocked。
 
 文件 verified 要求已接受写入后的独立新全文读；原观察片段、内容碰巧相同或其他文件的读都不是证据。创建撞名后改名须在目标结果关联真实原用户消息、明确零写冲突、同冻结资格目录内真实创建及新读；服务端核对先后、版本与字节。是否允许改名及是否同一自然语言目标仍属模型语义理解；相同目录、相同内容或消息引用不独立证明它，不消除 unknown。结果校验只能阻止伪造收据、掩盖已知未决等错误，无法证明模型没有遗漏自然语言目标。
 
