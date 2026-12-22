@@ -12,4 +12,4 @@
 - [x] 2.3 D9/A3：在真实锁屏障下注入停机、旧租约、改期、取消单次与整组停止；自 `cancel_pending` 提交至原定时间加 15 分钟后至少两个 tick，原实例实际调用 0、正对照 1，破零写 `security_events.cancel_breach`。跨多期恢复无历史补跑。
 - [x] 2.4 D6/D8/D10/A1/A2：进程内与签名 HTTP 双跑；隔离 PG16、正式编译镜像、真实 Web 会话和 CSRF/Origin 创建工作日提醒、跳过一次、改期、停止，核对真实任务、事件和回执。跨 owner 403/404 零副作用，文案扫描无必达承诺。
 - [x] 2.5 D3/D4/D8/D9/A3：覆盖提前挤出与延期跨游标后重启、次数耗尽仍等例外、截止日内外、HTTP 与对话取消竞争、缺失锁断言、同名分页与简报不重列、L0 并行只读和可撤私有材料零导出。
-- [ ] 2.6 在 PR 留存各门变红、转绿和真实路径证据，通过 `bun run verify` 及相关集成门后执行 `openspec archive add-recurring-reminders`。仅此块完成用 `Refs #400`。
+- [x] 2.6 在 PR 留存各门变红、转绿和真实路径证据，通过 `bun run verify` 及相关集成门后执行 `openspec archive add-recurring-reminders`。仅此块完成用 `Refs #400`。
