@@ -12,8 +12,8 @@ import { ApplicationError, notFound, notReady, stateConflict } from '../../platf
 import { runBounded } from '../../platform/scheduling/fairness.js';
 import { assertStorageBytesAllowed, isBillingEnabled } from '../entitlements/public.js';
 import {
+  clientStorageCategories,
   configuredStorage,
-  storageCategories,
   storageKey,
   type ObjectStorage,
   type StorageCategory,
@@ -40,7 +40,8 @@ const allowedTypes = new Set([
 ]);
 export const uploadSchema = z
   .strictObject({
-    category: z.enum(storageCategories),
+    // Clients may never reserve internal server-only categories such as `sandbox_artifact`.
+    category: z.enum(clientStorageCategories),
     filename: z
       .string()
       .trim()
@@ -130,7 +131,10 @@ async function allocate(
 async function insertPending(
   client: PoolClient,
   ownerId: string,
-  input: Omit<Upload, 'filename'> & { filename: string | undefined },
+  input: Omit<Upload, 'filename' | 'category'> & {
+    category: StorageCategory;
+    filename: string | undefined;
+  },
   creditBytes = 0,
 ) {
   await allocate(client, ownerId, input.byte_size, input.category, creditBytes);
@@ -189,6 +193,7 @@ async function findObject(client: PoolClient, ownerId: string, id: string) {
 export async function commitUpload(pool: Pool, ownerId: string, id: string) {
   const storage = requiredStorage();
   const object = await withOwnerRead(pool, ownerId, (client) => findObject(client, ownerId, id));
+  if (object.category === 'sandbox_artifact') throw notFound();
   if (object.status !== 'pending') throw stateConflict('upload is not pending');
   const head = await storage.head(object.storage_key);
   if (
@@ -207,8 +212,12 @@ export async function commitUpload(pool: Pool, ownerId: string, id: string) {
 export async function downloadUrl(pool: Pool, ownerId: string, id: string) {
   const storage = requiredStorage();
   const object = await withOwnerRead(pool, ownerId, (client) => findObject(client, ownerId, id));
-  // Drafts and browser artifacts have additional live disclosure checks in their own routes.
-  if (object.status !== 'committed' || (object.bound && object.category !== 'workspace_file'))
+  // Drafts, browser artifacts, and sandbox artifacts require live route-level authorization.
+  if (
+    object.category === 'sandbox_artifact' ||
+    object.status !== 'committed' ||
+    (object.bound && object.category !== 'workspace_file')
+  )
     throw notFound();
   return {
     download_url: storage.presignGet(
@@ -432,6 +441,81 @@ export async function reserveStoredBytes(
   return { id, sha256, byteSize };
 }
 
+/**
+ * Stage a server-side pending object outside any business DB transaction (uses `reservationPool`
+ * so S3 uploads never hold business row locks). If `storage.put` fails after reserving quota,
+ * immediately retires the pending row and returns `pending_bytes`.
+ */
+export async function stagePendingBytes(
+  pool: Pool,
+  ownerId: string,
+  category: StorageCategory,
+  bytes: Buffer,
+  contentType: string,
+  { filename, creditBytes, expectedSha256 }: StoreOptions = {},
+): Promise<{ id: string; sha256: string; byteSize: number }> {
+  const storage = requiredStorage();
+  const sha256 = digest(bytes);
+  if (expectedSha256 !== undefined && sha256 !== expectedSha256)
+    throw new Error('Invalid frozen document target');
+  const byteSize = bytes.length;
+  const { id, key } = await withOwnerTransaction(reservationPool(pool), ownerId, (tx) =>
+    insertPending(
+      tx,
+      ownerId,
+      { category, filename, content_type: contentType, byte_size: byteSize, sha256 },
+      creditBytes,
+    ),
+  );
+  try {
+    await storage.put(key, bytes, contentType, sha256);
+  } catch (error) {
+    // Best-effort immediate retirement on upload failure; GC remains the durable fallback.
+    await releasePendingObjects(pool, ownerId, [id]).catch(() => undefined);
+    throw error;
+  }
+  return { id, sha256, byteSize };
+}
+
+/**
+ * Idempotently retire pending objects outside business row locks and refund `pending_bytes`.
+ * Locks `stored_objects` rows in sorted UUID order before updating `owner_storage_usage` so
+ * concurrent commits/GC cannot deadlock; already-committed objects are never touched.
+ */
+export async function releasePendingObjects(
+  pool: Pool,
+  ownerId: string,
+  ids: readonly string[],
+): Promise<void> {
+  const uniqueSorted = [...new Set(ids)].sort();
+  if (!uniqueSorted.length) return;
+  await withOwnerTransaction(reservationPool(pool), ownerId, async (tx) => {
+    await tx.query(
+      `SELECT id FROM stored_objects
+       WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND status='pending'
+       ORDER BY id FOR UPDATE`,
+      [ownerId, uniqueSorted],
+    );
+    const { rows } = await tx.query<{ bytes: string | null }>(
+      `WITH retired AS (
+         UPDATE stored_objects SET status='deleted',deleted_at=now()
+         WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND status='pending'
+         RETURNING byte_size
+       )
+       SELECT sum(byte_size)::text AS bytes FROM retired`,
+      [ownerId, uniqueSorted],
+    );
+    const bytes = rows[0]?.bytes;
+    if (bytes && BigInt(bytes) > 0n) {
+      await tx.query(
+        `UPDATE owner_storage_usage SET pending_bytes=pending_bytes-$2,updated_at=now()
+         WHERE owner_id=$1`,
+        [ownerId, bytes],
+      );
+    }
+  });
+}
+
 async function commitPending(
   client: PoolClient,
   ownerId: string,
@@ -440,13 +524,23 @@ async function commitPending(
   etag: string | null,
 ) {
   if (!ids.length) return;
+  // PostgreSQL does not guarantee UPDATE ... WHERE id = ANY(...) lock order;
+  // explicitly lock all target rows in deterministic sorted UUID order first.
+  const sortedIds = [...new Set(ids)].sort();
+  if (sortedIds.length !== ids.length) throw stateConflict('duplicate storage object id');
+  await client.query(
+    `SELECT id FROM stored_objects
+     WHERE owner_id=$1 AND id=ANY($2::uuid[])
+     ORDER BY id FOR UPDATE`,
+    [ownerId, sortedIds],
+  );
   const { rows } = await client.query<{ byte_size: string }>(
     `UPDATE stored_objects SET status='committed',committed_at=now(),bound=$3,etag=$4
      WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND status='pending' AND expires_at>clock_timestamp()
      RETURNING byte_size`,
-    [ownerId, ids, bound, etag],
+    [ownerId, sortedIds, bound, etag],
   );
-  if (rows.length !== ids.length)
+  if (rows.length !== sortedIds.length)
     throw stateConflict(
       bound ? 'internal storage reservation expired' : 'upload expired or already committed',
     );
@@ -455,7 +549,7 @@ async function commitPending(
   await client.query(
     `UPDATE owner_storage_usage SET pending_bytes=pending_bytes-$2,committed_bytes=committed_bytes+$2,
      object_count=object_count+$3,updated_at=now() WHERE owner_id=$1`,
-    [ownerId, size, ids.length],
+    [ownerId, size, sortedIds.length],
   );
 }
 

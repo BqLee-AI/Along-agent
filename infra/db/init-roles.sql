@@ -77,4 +77,14 @@ BEGIN
       target_schema
     );
   END IF;
+  IF to_regclass(format('%I.run_artifacts', target_schema)) IS NOT NULL THEN
+    EXECUTE format('REVOKE ALL ON TABLE %I.run_artifacts FROM along_app, along_worker', target_schema);
+    EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.run_artifacts TO along_app', target_schema);
+    EXECUTE format('GRANT SELECT ON TABLE %I.run_artifacts TO along_worker', target_schema);
+  END IF;
+  IF to_regclass(format('%I.run_chart_inspections', target_schema)) IS NOT NULL THEN
+    EXECUTE format('REVOKE ALL ON TABLE %I.run_chart_inspections FROM along_app, along_worker', target_schema);
+    EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.run_chart_inspections TO along_app', target_schema);
+    EXECUTE format('GRANT SELECT ON TABLE %I.run_chart_inspections TO along_worker', target_schema);
+  END IF;
 END $$;

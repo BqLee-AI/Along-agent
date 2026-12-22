@@ -29,6 +29,7 @@ import {
   R3InputAttachmentSchema,
 } from './attachments.js';
 import { RecurringReminderSchema } from './recurring-reminders.js';
+import { SandboxArtifactViewSchema, SandboxRunPayloadSchema } from './sandbox.js';
 
 export const HARNESS_CONTEXT_PROTOCOL_VERSION = 'harness/v8' as const;
 export const HARNESS_MAX_FRAME_BYTES = 1024 * 1024;
@@ -81,6 +82,8 @@ export const HarnessContextMeasurementSchema = z
       ),
     output_ceiling: safe,
     limit_reason: z.enum(['budget', 'context']).nullable(),
+    /** Present and true ONLY when this serialized provider HTTP request actually carries image parts. */
+    has_image_parts: z.literal(true).optional(),
   })
   .strict();
 
@@ -650,6 +653,7 @@ export const HarnessToolPayloadSchema = z.union([
   BrowserSearchPublicWebPayloadSchema,
   BrowserResearchPublicWebPayloadSchema,
   AttachmentSlicePayloadSchema,
+  SandboxRunPayloadSchema,
   taskCreatedSchema,
   z.object({ kind: z.literal('effect_evidence'), evidence_ref: small }).strict(),
   z
@@ -1239,6 +1243,7 @@ export const RunViewSchema = z
     status: RunStatusSchema,
     browser_report: BrowserReportSchema.optional(),
     browser_use: z.literal(true).optional(),
+    sandbox_artifacts: z.array(SandboxArtifactViewSchema).max(64).optional(),
     wechat_delivery: z
       .enum(['pending', 'unbound', 'sending', 'accepted', 'failed', 'unknown', 'skipped'])
       .optional(),

@@ -212,17 +212,18 @@ API 容器 (role=api|all)
   ▼
 code-runner 容器 (profile: sandbox)
   ├─ network_mode: none   (无网卡、无 DNS、无公网、无内网、无 DB、无 169.254.169.254)
-  ├─ read_only: true / USER non-root (UID 10003) / cap_drop: [ALL] / no-new-privileges:true
-  ├─ 专用 seccomp profile / init: true / mem_limit (如 512m~1g) / cpus (如 1~2) / pids_limit (如 64~128)
-  ├─ 启动校验 SANDBOX_RUNNER_AUTH_SECRET 后立即 delete process.env.SANDBOX_RUNNER_AUTH_SECRET
-  ├─ 预装锁定版本只读运行时：Python 3.12 (pandas/numpy/openpyxl/python-docx/pypdf/matplotlib/pillow) + Node 24
-  └─ 单次作业隔离执行器：
-       ├─ 独立临时根目录 /tmp/jobs/<job_id>/ (tmpfs, nosuid, nodev)
-       ├─ /work/in  (0500/0400 只读输入，禁止子进程写入，总大小 <= 32 MiB)
-       ├─ /work/out (0700 有界输出目录，总大小 <= 20 MiB，最多 10 文件，逐项 lstat/realpath 拒绝 symlink 与路径穿越)
-       ├─ 独立进程组 (detached: true)，净化子进程 env（仅 PATH/HOME/MPLCONFIGDIR=/tmp/...，零密钥）
-       ├─ 作业级硬超时（默认 30s，上限 60s）或收到取消信号 -> process.kill(-pid, 'SIGKILL')
-       └─ 作业结束立即 rm -rf 清理工作目录；清理失败 -> 容器非零退出触发重启，绝不遗留脏态
+  ├─ read_only: true / cap_drop: [ALL] / cap_add: [SETUID, SETGID, CHOWN, KILL]（仅控制进程持有，无 DAC_OVERRIDE / SYS_ADMIN）
+  ├─ 控制面 Unix socket 经专用共享 GID（0660）仅暴露给 API；作业子进程通过 setpriv 降至独立非 root UID/GID 10003，清空附加组、no-new-privileges:true、CapEff=0
+  ├─ 专用 seccomp profile / init: true / mem_limit (1g) / cpus (2) / pids_limit (128)
+  ├─ 启动校验 ≥32B SANDBOX_RUNNER_AUTH_SECRET（缺失即拒绝启动，零免密回落）后立即 delete process.env.SANDBOX_RUNNER_AUTH_SECRET
+  ├─ 预装锁定版本只读运行时：Python 3.11 (pandas/numpy/openpyxl/python-docx/pypdf/matplotlib/pillow) + Node 24
+  └─ 单次作业隔离执行器（concurrency: 1）：
+       ├─ 独立临时根目录 /tmp/jobs/<job_id>/ (tmpfs, nosuid, nodev, noexec, 256m)
+       ├─ /work/in  (0:10003, 目录 0550 / 文件 0440，内核强制只读，禁止子进程写入或 chmod)
+       ├─ /work/out (10003:10003, 0700；回收前先终结全部 uid=10003 进程再用 CAP_CHOWN 收回所有权，总大小 <= 20 MiB，最多 10 文件，逐项 lstat/O_NOFOLLOW 拒绝 symlink、FIFO 与硬链接)
+       ├─ 独立进程组 (detached: true)，净化子进程 env（仅 PATH/HOME/TMPDIR/MPLCONFIGDIR=/tmp/...，零密钥）
+       ├─ 作业级硬超时（默认 30s，上限 60s）或收到取消信号 -> 进程组与 /proc uid=10003 全量 SIGKILL
+       └─ 作业结束立即收回所有权并清理工作目录；清理或进程回收失败 -> 容器非零退出触发重启，绝不遗留脏态
 ```
 
 #### Socket 控制面协议（对标 `browser-runner/http.mjs` + `auth.mjs`）

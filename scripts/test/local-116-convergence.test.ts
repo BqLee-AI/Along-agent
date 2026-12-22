@@ -1966,7 +1966,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
       });
 
       // Verify full 0085 baseline classification passes (reporting explicit_upgrade_required
-      // now that 0087 is the target), FORCE RLS is still enabled on personal_bots,
+      // now that 0088 is the target), FORCE RLS is still enabled on personal_bots,
       // and both owners' historical Bots were cleaned in-place.
       await deployment(adminDbUrl.toString(), async (db) => {
         expect(await db.classify()).toMatchObject({
@@ -2148,5 +2148,102 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
       },
       { databasePrefix: 'recurring_0087' },
     );
+  }, 90_000);
+
+  it('upgrades 0087 to 0088, cleans inert sandbox_run under non-BYPASSRLS, and detects drift in run_artifacts RLS', async () => {
+    const ownerRole = `mig0088_owner_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
+    try {
+      await isolatedAtRepoVersion(
+        connectionString!,
+        '0087',
+        async (url) => {
+          const owner = randomUUID();
+          const botId = randomUUID();
+          await sql(url, async (client) => {
+            await client.query('INSERT INTO users(id,auth_email) VALUES($1,$2)', [
+              owner,
+              `${owner}@fixture.test`,
+            ]);
+            await client.query(`SELECT set_config('app.current_owner_id', $1, false)`, [owner]);
+            await client.query(
+              'INSERT INTO personal_bots(id,owner_id,config) VALUES($1,$2,$3::jsonb)',
+              [
+                botId,
+                owner,
+                JSON.stringify({
+                  name: 'Legacy Sandbox Bot',
+                  introduction: '',
+                  role: '',
+                  instructions: '',
+                  model_selection: null,
+                  tool_ids: ['list_tasks', 'sandbox_run', 'get_user_prefs'],
+                  workspace_ids: [],
+                }),
+              ],
+            );
+            await client.query(
+              `CREATE ROLE ${ownerRole} NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS LOGIN PASSWORD 'pw'`,
+            );
+            await client.query(`GRANT USAGE, CREATE ON SCHEMA public TO ${ownerRole}`);
+            await client.query(`ALTER TABLE personal_bots OWNER TO ${ownerRole}`);
+            await client.query(`ALTER TABLE stored_objects OWNER TO ${ownerRole}`);
+            await client.query(`ALTER TABLE tool_invocations OWNER TO ${ownerRole}`);
+            await client.query(`ALTER TABLE schema_migrations OWNER TO ${ownerRole}`);
+            await client.query(`GRANT SELECT, REFERENCES ON agent_runs TO ${ownerRole}`);
+            await client.query(`GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO ${ownerRole}`);
+          });
+          const ownerUrl = new URL(url);
+          ownerUrl.username = ownerRole;
+          ownerUrl.password = 'pw';
+          const { readFile } = await import('node:fs/promises');
+          const migration0088 = await readFile(
+            new URL('../../infra/migrations/0088_sandbox_artifacts.sql', import.meta.url),
+            'utf8',
+          );
+          await sql(ownerUrl.toString(), async (client) => {
+            await client.query(migration0088);
+          });
+          await deployment(url, async (db) => {
+            expect(await db.classify()).toMatchObject({
+              kind: 'supported',
+              version: '0088',
+              reason: 'target_schema_verified',
+            });
+          });
+          await sql(url, async (client) => {
+            const bot = (
+              await client.query('SELECT revision, config FROM personal_bots WHERE id=$1', [botId])
+            ).rows[0];
+            expect(bot.revision).toBe(2);
+            expect(bot.config.tool_ids).toEqual(['list_tasks', 'get_user_prefs']);
+            const rls = (
+              await client.query(
+                `SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class
+                 WHERE relname IN ('personal_bots','run_artifacts','run_chart_inspections')
+                   AND relnamespace='public'::regnamespace ORDER BY relname`,
+              )
+            ).rows;
+            expect(rls).toEqual([
+              { relname: 'personal_bots', relrowsecurity: true, relforcerowsecurity: true },
+              { relname: 'run_artifacts', relrowsecurity: true, relforcerowsecurity: true },
+              { relname: 'run_chart_inspections', relrowsecurity: true, relforcerowsecurity: true },
+            ]);
+            await client.query('ALTER TABLE run_artifacts NO FORCE ROW LEVEL SECURITY');
+          });
+          await deployment(url, async (db) => {
+            expect(await db.classify()).toMatchObject({
+              kind: 'unknown',
+              version: '0088',
+              reason: 'baseline_row_security_mismatch',
+            });
+          });
+        },
+        { databasePrefix: 'sandbox_0088' },
+      );
+    } finally {
+      await sql(connectionString!, async (client) => {
+        await client.query(`DROP ROLE IF EXISTS "${ownerRole}"`);
+      });
+    }
   }, 90_000);
 });

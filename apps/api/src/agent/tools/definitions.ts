@@ -49,6 +49,17 @@ const definitions: Record<ToolId, ResolvedToolPolicy> = {
     parallelSafe: true,
     producesTaint: new Set(['external_untrusted', 'private_local']),
   },
+  // No localDelivery/computeOnly: R and private_readonly deny the entire tool via permitsRunTool.
+  // Output inherits mounted input sources (via frozen_context.sandboxInputSources) plus E.
+  sandbox_run: {
+    executionKind: 'non_transactional',
+    policyClass: 'L3',
+    parallelSafe: false,
+    producesTaint: new Set(['external_untrusted']),
+    freeFormEgress: false,
+    createsPersistentCopy: true,
+    contextOnly: false,
+  },
   read_memory_source: { ...localRead, parallelSafe: false, executionKind: 'local' },
   recall_memories: { ...localRecall, freeFormEgress: true },
   browser_search_public_web: { ...publicRead, freeFormEgress: true, oncePerRun: true },

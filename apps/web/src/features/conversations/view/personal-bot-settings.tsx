@@ -123,6 +123,13 @@ const toolGroups = [
     },
   },
   {
+    title: '代码与文件沙箱',
+    Icon: Cpu,
+    tools: {
+      sandbox_run: '允许在无外网隔离沙箱中运行 Python/Node 处理本轮附件或授权资料并导出文件',
+    },
+  },
+  {
     title: '记忆与运行记录',
     Icon: Brain,
     tools: {

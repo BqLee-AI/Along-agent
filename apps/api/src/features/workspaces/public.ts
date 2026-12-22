@@ -53,4 +53,5 @@ export {
   isCurrentWorkspaceWritablePath,
   readCurrentWorkspaceBoundary,
 } from './cloud/grant.js';
+export { findCloudFile, verifiedCloudBytes } from './cloud/files.js';
 export { WORKSPACE_MAX_RESULT_BYTES, directChild } from './read/result.js';

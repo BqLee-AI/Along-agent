@@ -76,6 +76,7 @@ test('storage keys are scoped by both strict UUIDs and the closed category set',
     'browser_artifact',
     'proactive_draft',
     'standing_draft',
+    'sandbox_artifact',
   ]);
   for (const category of storageCategories) {
     expect(storageKey(owner, category, object)).toBe(`owners/${owner}/${category}/${object}`);

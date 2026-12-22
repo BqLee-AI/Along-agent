@@ -168,5 +168,21 @@ export {
   loadRunTurnImages,
   readRunAttachmentSlice,
   hasRunBoundDocumentAttachment,
+  hasRunBoundAttachment,
+  loadRunAttachmentBytes,
 } from './attachments/service.js';
 export type { LoadedTurnImage, PreparedAttachment } from './attachments/service.js';
+export {
+  validateSandboxArtifact,
+  type ValidatedSandboxArtifact,
+  type ArtifactRejectionReason,
+} from './artifacts/validate.js';
+export {
+  insertRunArtifacts,
+  listRunArtifactsByRunIds,
+  listInspectedChartArtifactIds,
+  recordChartInspection,
+  toRunArtifactView,
+} from './artifacts/repository.js';
+export type { RunArtifactRow, NewRunArtifact } from './artifacts/repository.js';
+export { downloadRunArtifact, loadRunChartImageForInspection } from './artifacts/service.js';

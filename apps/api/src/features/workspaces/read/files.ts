@@ -185,6 +185,7 @@ export async function readWorkspaceBytes(
   relative: string,
   write = false,
   authorizedCreatedPaths: AuthorizedCreatedPath[] = [],
+  maxBytes?: number,
 ): Promise<WorkspaceFileBytes> {
   const target = await checkedTarget(ownerId, grant, relative, write, authorizedCreatedPaths);
   const handle = await open(
@@ -199,6 +200,9 @@ export async function readWorkspaceBytes(
       workspaceIdentity(stat) !== workspaceIdentity(target.stat)
     )
       throw new WorkspaceDeniedError();
+    if (maxBytes !== undefined && stat.size > BigInt(maxBytes)) {
+      throw new WorkspaceDeniedError();
+    }
     if (
       !write &&
       !selected(ownerId, grant).readable_paths.includes(relative) &&

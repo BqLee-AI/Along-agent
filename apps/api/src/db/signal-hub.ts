@@ -13,6 +13,7 @@ export type WakeTopic = 'followups' | 'bot_openings';
 export type SignalMessage =
   | { k: 'run'; id: string }
   | { k: 'cancel'; id: string }
+  | { k: 'bot_changed'; owner: string; bot: string }
   | { k: 'owner_disabled'; owner: string }
   | { k: 'wake'; topic: WakeTopic }
   | {
@@ -111,6 +112,9 @@ function parseSignal(raw: string | undefined): SignalMessage | null {
     if ((msg.k === 'run' || msg.k === 'cancel') && typeof msg.id === 'string') {
       return { k: msg.k, id: normalizeId(msg.id) };
     }
+    if (msg.k === 'bot_changed' && typeof msg.owner === 'string' && typeof msg.bot === 'string') {
+      return { k: 'bot_changed', owner: normalizeId(msg.owner), bot: normalizeId(msg.bot) };
+    }
     if (msg.k === 'owner_disabled' && typeof msg.owner === 'string') {
       return { k: 'owner_disabled', owner: normalizeId(msg.owner) };
     }
@@ -138,6 +142,13 @@ function parseSignal(raw: string | undefined): SignalMessage | null {
 function normalizeMessage(message: SignalMessage): SignalMessage {
   if (message.k === 'run' || message.k === 'cancel') {
     return { k: message.k, id: normalizeId(message.id) };
+  }
+  if (message.k === 'bot_changed') {
+    return {
+      k: 'bot_changed',
+      owner: normalizeId(message.owner),
+      bot: normalizeId(message.bot),
+    };
   }
   if (message.k === 'owner_disabled') {
     return { k: 'owner_disabled', owner: normalizeId(message.owner) };
@@ -191,6 +202,7 @@ function revocationMatches(
 export class SignalHub {
   private readonly runListeners = new Map<string, Set<RunListener>>();
   private readonly cancelListeners = new Map<string, Set<() => void>>();
+  private readonly botChangedListeners = new Map<string, Set<() => void>>();
   private readonly ownerDisabledListeners = new Map<string, Set<() => void>>();
   private readonly wakeListeners = new Map<WakeTopic, Set<() => void>>();
   private readonly revokeListeners = new Map<string, Set<RevokeListener>>();
@@ -234,6 +246,7 @@ export class SignalHub {
     let total = 0;
     for (const set of this.runListeners.values()) total += set.size;
     for (const set of this.cancelListeners.values()) total += set.size;
+    for (const set of this.botChangedListeners.values()) total += set.size;
     for (const set of this.ownerDisabledListeners.values()) total += set.size;
     for (const set of this.wakeListeners.values()) total += set.size;
     for (const set of this.revokeListeners.values()) total += set.size;
@@ -393,6 +406,25 @@ export class SignalHub {
     };
   }
 
+  subscribeBotChanged(botId: string, onChanged: () => void): () => void {
+    const key = normalizeId(botId);
+    let set = this.botChangedListeners.get(key);
+    if (!set) {
+      set = new Set();
+      this.botChangedListeners.set(key, set);
+    }
+    set.add(onChanged);
+    this.onListenerAdded();
+    return () => {
+      const bucket = this.botChangedListeners.get(key);
+      if (bucket) {
+        bucket.delete(onChanged);
+        if (bucket.size === 0) this.botChangedListeners.delete(key);
+      }
+      this.onListenerRemoved();
+    };
+  }
+
   subscribeOwnerDisabled(ownerId: string, onDisabled: () => void): () => void {
     const key = normalizeId(ownerId);
     let set = this.ownerDisabledListeners.get(key);
@@ -472,6 +504,11 @@ export class SignalHub {
       if (runs) for (const listener of [...runs]) listener.wake();
       return;
     }
+    if (message.k === 'bot_changed') {
+      const listeners = this.botChangedListeners.get(message.bot);
+      if (listeners) for (const fn of [...listeners]) fn();
+      return;
+    }
     if (message.k === 'owner_disabled') {
       const listeners = this.ownerDisabledListeners.get(message.owner);
       if (listeners) for (const fn of [...listeners]) fn();
@@ -502,6 +539,9 @@ export class SignalHub {
   private wakeAllSubscribers(): void {
     this.wakeAllRuns();
     for (const listeners of this.cancelListeners.values()) {
+      for (const fn of [...listeners]) fn();
+    }
+    for (const listeners of this.botChangedListeners.values()) {
       for (const fn of [...listeners]) fn();
     }
     for (const listeners of this.ownerDisabledListeners.values()) {
@@ -729,6 +769,15 @@ export function notifyRunChanged(client: PoolClient, runId: string): Promise<voi
 /** Notify local and remote execution drivers/subscribers that a Run cancellation committed. */
 export function notifyRunCancelled(client: PoolClient, runId: string): Promise<void> {
   return emitTransactionalSignal(client, { k: 'cancel', id: runId });
+}
+
+/** Notify local and remote in-flight sandbox jobs that a Bot config update committed. */
+export function notifyBotChanged(
+  client: PoolClient,
+  ownerId: string,
+  botId: string,
+): Promise<void> {
+  return emitTransactionalSignal(client, { k: 'bot_changed', owner: ownerId, bot: botId });
 }
 
 /** Notify local and remote execution drivers that an owner account was deactivated. */

@@ -2,6 +2,7 @@ import type { FrozenMcpTool } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { assertWritableHistory } from '../../db/legacy-history.js';
 import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
+import { notifyBotChanged } from '../../db/signal-hub.js';
 import {
   forbidden,
   notFound,
@@ -285,6 +286,8 @@ export async function updatePersonalBot(
        RETURNING id, revision, config`,
       [actor.ownerId, botId, config],
     );
+    // Wake in-flight sandbox jobs on any instance after COMMIT so revoked tools abort promptly.
+    await notifyBotChanged(client, actor.ownerId, botId);
     return rows[0]!;
   });
 }

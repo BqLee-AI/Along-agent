@@ -75,13 +75,43 @@ export function discardAfterCommit(client: PoolClient): void {
  * `COMMIT` on an already-aborted transaction with `command === 'ROLLBACK'` instead
  * of rejecting, so checking the command prevents firing local hooks after rollback.
  */
+export type TransactionOutcome = 'committed' | 'rolled_back' | 'uncertain_commit';
+export interface TransactionOptions {
+  /** Distinguish definite ROLLBACK from an uncertain COMMIT or failed ROLLBACK. */
+  onOutcome?: (outcome: TransactionOutcome) => void;
+}
+
+/** Raised when PostgreSQL answers COMMIT with command='ROLLBACK' (definitively aborted). */
+export class TransactionAbortedBeforeCommitError extends Error {
+  constructor(readonly command: string) {
+    super(`PostgreSQL transaction aborted before commit (command=${command})`);
+    this.name = 'TransactionAbortedBeforeCommitError';
+  }
+}
+
+/**
+ * True only when PostgreSQL itself explicitly returned a non-connection ERROR/ROLLBACK
+ * response on COMMIT (e.g., 23505/40001 or command='ROLLBACK'), proving no commit occurred.
+ * Connection drops (08*), shutdowns (57P*), and local driver timeouts remain uncertain.
+ */
+export function isDefiniteCommitAbort(error: unknown): boolean {
+  if (error instanceof TransactionAbortedBeforeCommitError) return true;
+  return (
+    error instanceof DatabaseError &&
+    error.severity === 'ERROR' &&
+    typeof error.code === 'string' &&
+    !error.code.startsWith('08') &&
+    !error.code.startsWith('57P')
+  );
+}
+
 export async function commitTransaction(client: PoolClient): Promise<void> {
   try {
     const outcome = await client.query('COMMIT');
     if (typeof outcome?.command === 'string' && outcome.command !== 'COMMIT') {
       discardAfterCommit(client);
       await compensateRollback(client);
-      throw new Error(`PostgreSQL transaction aborted before commit (command=${outcome.command})`);
+      throw new TransactionAbortedBeforeCommitError(outcome.command);
     }
   } finally {
     rollbackCallbacks.delete(client);
@@ -135,25 +165,51 @@ export async function withSessionClient<T>(
 }
 
 // A caller-supplied session must be idle (not inside another transaction).
-async function transaction<T>(db: Pool | PoolClient, begin: string, fn: Work<T>): Promise<T> {
+async function transaction<T>(
+  db: Pool | PoolClient,
+  begin: string,
+  fn: Work<T>,
+  options?: TransactionOptions,
+): Promise<T> {
   const ownerId = getDbOwner();
   const borrowed = 'release' in db;
   const client = borrowed ? db : await db.connect();
   let discard = false;
   try {
-    await client.query(begin);
-    if (ownerId !== undefined) await setTransactionOwner(client, ownerId);
-    const result = await fn(client);
-    await commitTransaction(client);
-    return result;
-  } catch (error) {
     try {
-      await rollbackTransaction(client);
-    } catch {
-      // A connection whose transaction state is unknown must never serve the next owner.
-      discard = true;
+      await client.query(begin);
+    } catch (error) {
+      options?.onOutcome?.('rolled_back');
+      throw error;
     }
-    throw error;
+    let result: T;
+    try {
+      if (ownerId !== undefined) await setTransactionOwner(client, ownerId);
+      result = await fn(client);
+    } catch (error) {
+      try {
+        await rollbackTransaction(client);
+        options?.onOutcome?.('rolled_back');
+      } catch {
+        // A connection whose transaction state is unknown must never serve the next owner.
+        discard = true;
+        options?.onOutcome?.('uncertain_commit');
+      }
+      throw error;
+    }
+    try {
+      await commitTransaction(client);
+      options?.onOutcome?.('committed');
+      return result;
+    } catch (error) {
+      if (isDefiniteCommitAbort(error)) {
+        options?.onOutcome?.('rolled_back');
+      } else {
+        discard = true;
+        options?.onOutcome?.('uncertain_commit');
+      }
+      throw error;
+    }
   } finally {
     if (!borrowed) client.release(discard);
   }
@@ -174,8 +230,9 @@ export function withTransaction<T>(
   pool: Pool | PoolClient,
   fn: Work<T>,
   isolation?: keyof typeof beginStatements,
+  options?: TransactionOptions,
 ): Promise<T> {
-  return transaction(pool, isolation ? beginStatements[isolation] : 'BEGIN', fn);
+  return transaction(pool, isolation ? beginStatements[isolation] : 'BEGIN', fn, options);
 }
 
 export function withOwnerTransaction<T>(

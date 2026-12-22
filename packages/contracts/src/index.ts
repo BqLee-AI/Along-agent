@@ -170,6 +170,7 @@ export * from './oversight.js';
 export * from './extension.js';
 export * from './page-context.js';
 export * from './attachments.js';
+export * from './sandbox.js';
 export {
   SEARCH_BUDGET_MAX_SETTING,
   SearchBudgetSettingsSchema,

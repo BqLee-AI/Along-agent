@@ -2,7 +2,8 @@ import { createHash, createHmac } from 'node:crypto';
 import { isIP } from 'node:net';
 import { isUuid, UpstreamHttpError } from '../errors.js';
 
-export const storageCategories = [
+/** Categories accepted from authenticated client presigned upload/commit routes. */
+export const clientStorageCategories = [
   'avatar',
   'attachment',
   'workspace_file',
@@ -10,6 +11,10 @@ export const storageCategories = [
   'proactive_draft',
   'standing_draft',
 ] as const;
+
+/** All storage categories including server-only internal categories (`sandbox_artifact`). */
+export const storageCategories = [...clientStorageCategories, 'sandbox_artifact'] as const;
+export type ClientStorageCategory = (typeof clientStorageCategories)[number];
 export type StorageCategory = (typeof storageCategories)[number];
 
 export function storageKey(ownerId: string, category: StorageCategory, objectId: string): string {

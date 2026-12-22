@@ -3,6 +3,8 @@ export {
   storageBytesUsed,
   uploadSchema,
   storeBytes,
+  stagePendingBytes,
+  releasePendingObjects,
   reserveStoredBytes,
   commitStoredBytes,
   readStoredBytes,
