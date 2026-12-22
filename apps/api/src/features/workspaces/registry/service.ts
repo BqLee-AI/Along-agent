@@ -184,6 +184,7 @@ function summary(item: WorkspaceRegistration): WorkspaceSummary {
     ...(item.output_directories === undefined
       ? {}
       : { output_directories: [...item.output_directories] }),
+    source: 'local',
   };
 }
 /** Count only current, owner-scoped registrations whose root is still accessible. */
@@ -274,8 +275,11 @@ export function getWorkspaceMcpConfiguration(
   authorizedCreatedPaths: AuthorizedCreatedPath[] = [],
 ): string {
   const item = selected(ownerId, grant);
+  // Strip API-only `source` so the MCP child server's strict host-registration allowlist accepts it.
+  const registrationSummary = summary(item);
+  delete registrationSummary.source;
   return JSON.stringify({
-    registration: { ...summary(item), owner_id: item.owner_id, root: item.root },
+    registration: { ...registrationSummary, owner_id: item.owner_id, root: item.root },
     grant,
     authorizedCreatedPaths,
   });

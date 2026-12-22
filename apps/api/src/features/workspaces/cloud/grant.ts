@@ -114,6 +114,7 @@ function cloudSummary(row: CloudWorkspace): WorkspaceSummary {
     readable_paths: row.paths,
     writable_paths: row.paths,
     output_directories: [''],
+    source: 'cloud',
   };
 }
 
