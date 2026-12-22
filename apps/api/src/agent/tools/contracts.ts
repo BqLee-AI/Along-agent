@@ -4,6 +4,7 @@ import type { FeishuBotDocxGrant } from '../../features/office-connectors/public
 import type {
   BrowserApprovalPayload,
   BrowserUsePayload,
+  FrozenMcpTool,
   HarnessApprovalDecision,
   HarnessR3Context,
   BrowserDownloadPublicCsvPayload,
@@ -11,6 +12,7 @@ import type {
   BrowserResearchPublicWebPayload,
   BrowserSearchPublicWebPayload,
   LearnDocsSearchPayload,
+  RemoteMcpResultPayload,
 } from '@along/contracts';
 import type {
   FollowupRegisteredPayload,
@@ -26,6 +28,7 @@ import type {
 } from '@along/contracts';
 import type { RunOwnership } from '../execution/driver/ownership.js';
 import type { AccountMemoryDisclosureScope } from '../../features/memory/public.js';
+import type { RemoteMcpServiceOptions } from '../../features/remote-mcp/public.js';
 import type { z } from 'zod';
 
 export const DELEGATION_WORKSPACE_READ_TOOL_IDS = [
@@ -127,6 +130,8 @@ export interface ToolContext extends RunToolPolicyContext {
   workspaceGrant?: WorkspaceGrant | null;
   workspaceGrants?: WorkspaceGrant[];
   feishuDocx?: { connectionId: string; sessionId: string; url: string } | FeishuBotDocxGrant;
+  mcpTools?: readonly FrozenMcpTool[];
+  remoteMcpOptions?: RemoteMcpServiceOptions | undefined;
   formLearnQuery?: (signal: AbortSignal) => Promise<string | null>;
   r3Context?: HarnessR3Context;
   browserApproval?: Extract<HarnessApprovalDecision, { kind: 'browser' }>;
@@ -295,6 +300,7 @@ export type ToolPayload =
   | MemorySourcePayload
   | FeishuDocxPayload
   | LearnDocsSearchPayload
+  | RemoteMcpResultPayload
   | BrowserReadPublicPagePayload
   | BrowserDownloadPublicCsvPayload
   | BrowserSearchPublicWebPayload

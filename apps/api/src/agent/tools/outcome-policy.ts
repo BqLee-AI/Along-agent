@@ -27,6 +27,10 @@ export function classifyToolOutcome(
 ): Exclude<OutcomeClassification, 'unresolved'> {
   if (outcome === 'ok') return 'success';
   if (outcome !== 'failed') return outcome;
+  // Managed remote MCP tools are Phase 1 read-only external observations; completed
+  // operational failures (timeout/service/protocol/too_large) return to the model as
+  // recoverable failure observations rather than aborting the Run or claiming success.
+  if (toolId.startsWith('mcp__')) return 'recoverable_read_failure';
   switch (toolId) {
     case 'browser_research_public_web':
       return 'recoverable_research_failure';

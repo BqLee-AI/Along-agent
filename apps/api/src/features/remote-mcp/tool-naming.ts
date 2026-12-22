@@ -4,6 +4,10 @@ export const MAX_MCP_MODEL_TOOL_NAME_LENGTH = 64;
 
 const MODEL_NAME_PATTERN = /^mcp__[a-z0-9](?:[a-z0-9_-]{0,30}[a-z0-9])?__[a-z0-9_-]+$/;
 
+export function isMcpModelToolName(name: string): boolean {
+  return name.length <= MAX_MCP_MODEL_TOOL_NAME_LENGTH && MODEL_NAME_PATTERN.test(name);
+}
+
 function stableFingerprint(serverId: string, originalName: string): string {
   return createHash('sha256')
     .update(`${serverId}\0${originalName}`, 'utf8')

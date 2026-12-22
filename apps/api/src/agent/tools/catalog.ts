@@ -1,7 +1,16 @@
 // Public model-facing tool descriptors. Runtime input validators stay private
 // to the gateway in schemas.ts; shared tool IDs and enums belong to contracts.ts.
-import { WebResearchPurposeSchema } from '@along/contracts';
+import {
+  CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT,
+  HarnessToolSchema,
+  REMOTE_MCP_MAX_BOUND_TOOLS_PER_BOT,
+  WebResearchPurposeSchema,
+  type FrozenMcpTool,
+  type HarnessTool,
+} from '@along/contracts';
+import { ApplicationError } from '../../platform/errors.js';
 import { canPaginateTaskList, TASK_STATES } from './contracts.js';
+import { GOAL_CONTROL_TOOL } from './goal-control.js';
 
 const workspaceParameters = (
   properties: Record<string, unknown>,
@@ -426,10 +435,10 @@ export const DELEGATION_TOOL_DEFINITIONS = [
 /** Select active model-facing tool descriptors matching the Run allowlist and capabilities. */
 export function selectDelegationToolDefinitions(
   allowlist: readonly string[],
-  extraTools: ReadonlyArray<(typeof DELEGATION_TOOL_DEFINITIONS)[number]>,
-) {
+  extraTools: ReadonlyArray<HarnessTool>,
+): HarnessTool[] {
   const paginatedTasks = canPaginateTaskList(allowlist);
-  const selected: Array<(typeof DELEGATION_TOOL_DEFINITIONS)[number]> = [];
+  const selected: HarnessTool[] = [];
   for (const catalog of [DELEGATION_TOOL_DEFINITIONS, extraTools]) {
     for (const tool of catalog) {
       if (!allowlist.includes(tool.name)) continue;
@@ -441,4 +450,109 @@ export function selectDelegationToolDefinitions(
     }
   }
   return selected;
+}
+
+export const BOT_CATALOG_MAX_MCP_TOOLS = REMOTE_MCP_MAX_BOUND_TOOLS_PER_BOT;
+export const BOT_CATALOG_MAX_TOTAL_TOOLS = 64;
+export const BOT_CATALOG_MAX_JSON_BYTES = 512 * 1024; // 524,288 bytes
+
+/** Reserved descriptor slot for on-demand skill loading so Bot save budgets account for it upfront. */
+export const LOAD_SKILL_RESERVED_TOOL_DEFINITION: HarnessTool = {
+  name: 'load_skill',
+  description:
+    '按冻结候选目录中的精确名称按需加载一条本人已分配的文本技能正文。仅在本轮任务需要该技能步骤时调用。',
+  risk: 'low',
+  parameters: workspaceParameters({ name: { type: 'string', minLength: 1, maxLength: 128 } }, [
+    'name',
+  ]),
+};
+
+export function projectFrozenMcpToolDefinition(tool: FrozenMcpTool): HarnessTool {
+  return {
+    name: tool.model_name,
+    description: tool.description,
+    risk: 'low',
+    parameters: tool.input_schema,
+  };
+}
+
+const R3_MEMORY_EXTRA_TOOLS: readonly HarnessTool[] = [
+  ...R3_COMPACT_MEMORY_TOOL_DEFINITIONS,
+  R3_MEMORY_SOURCE_TOOL_DEFINITION,
+];
+
+/**
+ * Validates the complete tool catalog budget for a Bot config before saving.
+ * Injected from upper app assembly into `features/bots` so Bot validation and
+ * runtime share one tool definition source (`selectDelegationToolDefinitions`)
+ * without violating D1 boundaries.
+ */
+export function validateBotToolCatalogBudget(
+  input: {
+    config: { tool_ids: readonly string[] };
+    mcpTools: readonly FrozenMcpTool[];
+  },
+  options?: { builtInDefinitions?: readonly HarnessTool[] },
+): number {
+  if (input.mcpTools.length > BOT_CATALOG_MAX_MCP_TOOLS) {
+    throw new ApplicationError(
+      422,
+      'VALIDATION_ERROR',
+      `Bot cannot bind more than ${BOT_CATALOG_MAX_MCP_TOOLS} MCP tools`,
+      { reason: 'MCP_TOOL_LIMIT_EXCEEDED' },
+    );
+  }
+
+  const allowedBuiltInIds = new Set(input.config.tool_ids);
+  if (allowedBuiltInIds.has(CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT)) {
+    allowedBuiltInIds.add('browser_search_public_web');
+    allowedBuiltInIds.add('browser_research_public_web');
+  }
+  const allowlist = [...allowedBuiltInIds];
+
+  // Reuse runtime's exact descriptor selector (including restricted vs paginated list_tasks)
+  // unless a test explicitly supplies synthetic built-in definitions to probe the 64/65 cap.
+  const selectedBuiltIns = options?.builtInDefinitions
+    ? options.builtInDefinitions.filter((tool) => allowedBuiltInIds.has(tool.name))
+    : selectDelegationToolDefinitions(allowlist, R3_MEMORY_EXTRA_TOOLS);
+  const projectedMcpTools = input.mcpTools.map(projectFrozenMcpToolDefinition);
+
+  // Reserve both load_skill and finish_goal so total candidates never exceed the 64-tool
+  // start/model ceiling even before message-time narrowing or future skill assignment.
+  const fullCatalog: HarnessTool[] = [
+    ...selectedBuiltIns,
+    LOAD_SKILL_RESERVED_TOOL_DEFINITION,
+    GOAL_CONTROL_TOOL,
+    ...projectedMcpTools,
+  ];
+
+  if (fullCatalog.length > BOT_CATALOG_MAX_TOTAL_TOOLS) {
+    throw new ApplicationError(
+      422,
+      'VALIDATION_ERROR',
+      `Bot tool catalog exceeds ${BOT_CATALOG_MAX_TOTAL_TOOLS} total tools`,
+      { reason: 'TOOL_CATALOG_COUNT_EXCEEDED' },
+    );
+  }
+
+  for (const tool of fullCatalog) {
+    const checked = HarnessToolSchema.safeParse(tool);
+    if (!checked.success) {
+      throw new ApplicationError(422, 'VALIDATION_ERROR', 'invalid tool catalog descriptor', {
+        reason: 'INVALID_TOOL_DESCRIPTOR',
+      });
+    }
+  }
+
+  const serializedBytes = Buffer.byteLength(JSON.stringify(fullCatalog), 'utf8');
+  if (serializedBytes > BOT_CATALOG_MAX_JSON_BYTES) {
+    throw new ApplicationError(
+      422,
+      'VALIDATION_ERROR',
+      `Bot tool catalog exceeds ${BOT_CATALOG_MAX_JSON_BYTES} UTF-8 bytes`,
+      { reason: 'TOOL_CATALOG_SIZE_EXCEEDED' },
+    );
+  }
+
+  return serializedBytes;
 }

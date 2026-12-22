@@ -185,6 +185,13 @@ export async function accept(
       (row.tool_id === 'browser_research_public_web')
   )
     throw stateConflict('invalid public web research tool');
+  if (
+    result.status === 'ok' &&
+    ((result.result.kind === 'remote_mcp_result') !== row.tool_id.startsWith('mcp__') ||
+      (result.result.kind === 'remote_mcp_result' &&
+        result.result.source.model_name !== row.tool_id))
+  )
+    throw stateConflict('invalid remote mcp observation tool');
   // Research normalizes NULs at the provider boundary. Keep its receipts
   // queryable even when ordinary page text contains the literal "\u0000".
   let serialized = logical;

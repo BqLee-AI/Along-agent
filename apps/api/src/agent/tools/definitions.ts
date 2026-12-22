@@ -1,3 +1,4 @@
+import type { FrozenMcpTool } from '@along/contracts';
 import type { RunTaint, RunToolPolicyContext, ToolDefinition, ToolId } from './contracts.js';
 
 type ResolvedToolPolicy = Omit<ToolDefinition, 'producesTaint'> & {
@@ -78,6 +79,51 @@ const definitions: Record<ToolId, ResolvedToolPolicy> = {
   },
   browser_download_public_csv: { ...publicRead, policyClass: 'L3', createsPersistentCopy: true },
 };
+
+export const REMOTE_MCP_TOOL_POLICY: ResolvedToolPolicy = {
+  executionKind: 'read_only',
+  policyClass: 'L1',
+  parallelSafe: false,
+  producesTaint: new Set<RunTaint>(['external_untrusted']),
+  freeFormEgress: true,
+  createsPersistentCopy: false,
+  contextOnly: false,
+};
+
+/**
+ * Builds the exact per-Run frozen policy map for managed remote MCP tools.
+ * Built-in tool IDs and `finish_goal` are never permitted in this dynamic map.
+ */
+export function buildFrozenMcpToolPolicies(
+  mcpTools?: readonly FrozenMcpTool[],
+): ReadonlyMap<string, ToolDefinition> | undefined {
+  if (!mcpTools || mcpTools.length === 0) return undefined;
+  const map = new Map<string, ToolDefinition>();
+  for (const tool of mcpTools) {
+    if (
+      tool.classification !== 'read_only' ||
+      !tool.model_name.startsWith('mcp__') ||
+      tool.model_name === 'finish_goal' ||
+      isToolId(tool.model_name) ||
+      map.has(tool.model_name)
+    ) {
+      continue;
+    }
+    map.set(tool.model_name, REMOTE_MCP_TOOL_POLICY);
+  }
+  return map.size > 0 ? map : undefined;
+}
+
+export function findFrozenMcpTool(
+  mcpTools: readonly FrozenMcpTool[] | undefined,
+  toolId: string,
+): FrozenMcpTool | null {
+  if (!mcpTools?.length || !toolId.startsWith('mcp__') || isToolId(toolId)) return null;
+  const matches = mcpTools.filter(
+    (tool) => tool.model_name === toolId && tool.classification === 'read_only',
+  );
+  return matches.length === 1 ? matches[0]! : null;
+}
 
 export function isToolId(name: string): name is ToolId {
   return Object.hasOwn(definitions, name);

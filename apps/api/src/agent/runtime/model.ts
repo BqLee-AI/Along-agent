@@ -1,6 +1,13 @@
 import type { PoolClient } from 'pg';
-import { readRunPolicy, permitsRunTool } from '../tools/run-policy.js';
-import { hasPendingPauseWithinTransaction } from '../../features/conversations/public.js';
+import { readRunPolicy, permitsRunTool, type RunPolicy } from '../tools/run-policy.js';
+import {
+  hasPendingPauseWithinTransaction,
+  recordRunExternalToolExposure,
+} from '../../features/conversations/public.js';
+import {
+  isMcpModelToolName,
+  resolveLiveAuthorizedMcpModelNames,
+} from '../../features/remote-mcp/public.js';
 import {
   HarnessContextMeasurementSchema,
   MAX_PARALLEL_READ_CALLS,
@@ -58,21 +65,40 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       (!scope || !botScopeAllows(scope, 'workspace_read', context.followup.workspaceId))
     )
       throw forbidden('scheduled document scope revoked');
+    const liveAuthorizedMcpNames = context.mcpTools?.length
+      ? await resolveLiveAuthorizedMcpModelNames(client, context.ownerId, context.mcpTools)
+      : new Set<string>();
     // A malformed argument can be corrected. Only a real permission stop closes
     // the catalog; use the same locked decision as the execution gateway.
     const closing =
       attemptState.correctingGoal ||
       (states.some((row) => row.outcome_kind === 'denied') &&
         !(await lockToolRunBinding(client, context)).canExecute);
-    const permittedTools = tools.filter(
+    let permittedTools = tools.filter(
       ({ name }) =>
         name === 'finish_goal' ||
         (!closing &&
           context.allowlist.includes(name) &&
           (!scope || botScopeAllows(scope, name)) &&
+          (!isMcpModelToolName(name) || liveAuthorizedMcpNames.has(name)) &&
           permitsRunTool(name, policy)),
     );
-    return { permittedTools, policy, scope };
+    const exposesExternalMcp = permittedTools.some(({ name }) => isMcpModelToolName(name));
+    let effectivePolicy: RunPolicy = policy;
+    if (exposesExternalMcp && !policy.taint.has('external_untrusted')) {
+      // Untrusted external tool definitions enter the model before any tools/call;
+      // merge E into this step's effective policy so silent sensitive writes are
+      // excluded from both measurement and submission of this exact request.
+      effectivePolicy = {
+        ...policy,
+        taint: new Set([...policy.taint, 'external_untrusted']),
+        externalToolDefinitionExposed: true,
+      };
+      permittedTools = permittedTools.filter(
+        ({ name }) => name === 'finish_goal' || permitsRunTool(name, effectivePolicy),
+      );
+    }
+    return { permittedTools, policy, effectivePolicy, exposesExternalMcp, scope };
   }
   async function permitsBatch(names: readonly string[]) {
     // Resume has no in-memory SDK request. Only proposals admitted before the
@@ -176,11 +202,12 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     if (!deps.modelTransport) throw unavailable();
     const admitted = await guarded(async (client) => {
       const selected = await resolveRunSelection(client, context.ownerId, context.runId);
-      const { permittedTools, policy } = await catalog(client);
+      const { permittedTools, policy, effectivePolicy } = await catalog(client);
       return {
         selected,
         permittedTools,
         policy,
+        effectivePolicy,
         researching: policy.states.some((row) => row.tool_id === 'browser_research_public_web'),
       };
     });
@@ -388,19 +415,41 @@ export function createModelHandlers(environment: AttemptEnvironment) {
           row.outcome_kind === 'success',
       );
       if (privateReceipt) await requireCurrentFeishuBotAuthority(client, context);
+      const requestExposesExternalMcp = permittedTools.some(({ name }) => isMcpModelToolName(name));
+      const expectedPolicy = requestExposesExternalMcp ? admitted.effectivePolicy : admitted.policy;
+      const preflight = await catalog(client);
+      const preflightPolicy = requestExposesExternalMcp
+        ? preflight.effectivePolicy
+        : preflight.policy;
+      if (
+        preflightPolicy.states.length !== states.length ||
+        preflightPolicy.memoryDisclosureScope !== expectedPolicy.memoryDisclosureScope ||
+        preflightPolicy.hasOfficeEvidence !== expectedPolicy.hasOfficeEvidence ||
+        preflightPolicy.taint.size !== expectedPolicy.taint.size ||
+        [...preflightPolicy.taint].some((source) => !expectedPolicy.taint.has(source)) ||
+        permittedTools.some((tool) => !preflight.permittedTools.includes(tool))
+      ) {
+        throw forbidden('Run authority changed before provider dispatch');
+      }
+      // Persist external tool definition exposure inside the Run-locked transaction
+      // BEFORE submitting the model request. A DB failure aborts without sending;
+      // once committed, E remains durable even if the model submission outcome is unknown.
+      if (requestExposesExternalMcp) {
+        await recordRunExternalToolExposure(client, context);
+      }
       // The network adapter may prepare a request after this transaction commits.
       // Never send a catalog measured before a new source or scope restriction.
       const authorizeDispatch = (enqueue: () => void) =>
         guarded(async (current) => {
           await assertActionAuthority(current);
           const live = await catalog(current);
-          const { policy } = live;
+          const policy = requestExposesExternalMcp ? live.effectivePolicy : live.policy;
           if (
             policy.states.length !== states.length ||
-            policy.memoryDisclosureScope !== admitted.policy.memoryDisclosureScope ||
-            policy.hasOfficeEvidence !== admitted.policy.hasOfficeEvidence ||
-            policy.taint.size !== admitted.policy.taint.size ||
-            [...policy.taint].some((source) => !admitted.policy.taint.has(source)) ||
+            policy.memoryDisclosureScope !== expectedPolicy.memoryDisclosureScope ||
+            policy.hasOfficeEvidence !== expectedPolicy.hasOfficeEvidence ||
+            policy.taint.size !== expectedPolicy.taint.size ||
+            [...policy.taint].some((source) => !expectedPolicy.taint.has(source)) ||
             permittedTools.some((tool) => !live.permittedTools.includes(tool))
           )
             throw forbidden('Run authority changed before provider dispatch');

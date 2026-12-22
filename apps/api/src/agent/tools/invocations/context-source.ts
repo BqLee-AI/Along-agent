@@ -8,11 +8,13 @@ import {
 } from '@along/contracts';
 import { ApplicationError, forbidden } from '../../../platform/errors.js';
 import { botScopeAllows, lockRunBotScope, type BotScope } from '../../../features/bots/public.js';
+import { isFrozenMcpToolAuthorizedInTx } from '../../../features/remote-mcp/public.js';
 import { assertToolRunBinding } from '../../../features/conversations/public.js';
 import { assertCurrentWorkspaceGrant } from '../../../features/workspaces/public.js';
 import { isActiveOwner } from '../../../features/identity/public.js';
 import { hydrateWorkspaceReadResult, requireCurrentFeishuBotAuthority } from './accepted-result.js';
 import type { ToolContext } from '../contracts.js';
+import { findFrozenMcpTool } from '../definitions.js';
 
 export function contextSourceCorrupt(): ApplicationError {
   return new ApplicationError(422, 'HARNESS_PROTOCOL_ERROR', '原接受工具来源缺失或损坏。');
@@ -189,6 +191,14 @@ export async function authorizeContextSource(
     )
       throw contextSourceCorrupt();
     await assertCurrentWorkspaceGrant(client, ctx.ownerId, grant);
+  }
+  if (row.tool_id.startsWith('mcp__')) {
+    const frozenTool = findFrozenMcpTool(ctx.mcpTools, row.tool_id);
+    if (!frozenTool) throw forbidden();
+    // Skip live server checks only for read-only release inspection (when scope is omitted).
+    if (scope && !(await isFrozenMcpToolAuthorizedInTx(client, ctx.ownerId, frozenTool))) {
+      throw forbidden('managed mcp authorization revoked');
+    }
   }
 }
 

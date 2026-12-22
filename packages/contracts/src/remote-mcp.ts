@@ -83,8 +83,20 @@ export const McpToolUnselectableReasonSchema = z.enum([
 ]);
 export type McpToolUnselectableReason = z.infer<typeof McpToolUnselectableReasonSchema>;
 
+const unpairedSurrogatePattern =
+  /(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]|[\uD800-\uDBFF](?:$|[^\uDC00-\uDFFF])/;
+
+export const McpOriginalToolNameSchema = z
+  .string()
+  .min(1)
+  .max(256)
+  .refine(
+    (value) => !/[\r\n\0]/.test(value) && !unpairedSurrogatePattern.test(value),
+    'invalid mcp tool name',
+  );
+
 export const McpSnapshotToolSchema = z.strictObject({
-  original_name: z.string().min(1).max(256),
+  original_name: McpOriginalToolNameSchema,
   model_name: z.string().min(1).max(64).nullable(),
   description: z.string().max(8192),
   input_schema: z.record(z.unknown()),
@@ -140,3 +152,44 @@ export const McpServerSyncResultSchema = z.strictObject({
   snapshot: McpToolSnapshotViewSchema,
 });
 export type McpServerSyncResult = z.infer<typeof McpServerSyncResultSchema>;
+
+export const REMOTE_MCP_MAX_BOUND_TOOLS_PER_BOT = 32;
+
+export const PersonalBotMcpBindingSchema = z.strictObject({
+  server_id: uuid.transform((id) => id.toLowerCase()),
+  catalog_revision: z.number().int().positive().max(2_147_483_647),
+  allowed_tools: z
+    .array(McpOriginalToolNameSchema)
+    .min(1)
+    .max(REMOTE_MCP_MAX_BOUND_TOOLS_PER_BOT)
+    .refine((names) => new Set(names).size === names.length, 'duplicate allowed mcp tool'),
+});
+export type PersonalBotMcpBinding = z.infer<typeof PersonalBotMcpBindingSchema>;
+
+export const PersonalBotMcpBindingsSchema = z
+  .array(PersonalBotMcpBindingSchema)
+  .max(REMOTE_MCP_MAX_BOUND_TOOLS_PER_BOT)
+  .refine(
+    (bindings) => new Set(bindings.map((binding) => binding.server_id)).size === bindings.length,
+    'duplicate mcp server binding',
+  );
+
+export const McpModelToolNameSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^mcp__[a-z0-9](?:[a-z0-9_-]{0,30}[a-z0-9])?__[a-z0-9_-]+$/);
+
+export const FrozenMcpToolSchema = z.strictObject({
+  model_name: McpModelToolNameSchema,
+  server_id: uuid,
+  server_slug: McpServerSlugSchema,
+  grant_revision: z.number().int().positive(),
+  catalog_revision: z.number().int().positive(),
+  catalog_sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  original_name: McpOriginalToolNameSchema,
+  description: z.string().max(8192),
+  classification: z.literal('read_only'),
+  input_schema: z.record(z.unknown()),
+});
+export type FrozenMcpTool = z.infer<typeof FrozenMcpToolSchema>;

@@ -1,9 +1,48 @@
-import { CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT } from '@along/contracts';
+import {
+  CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT,
+  type FrozenMcpTool,
+  type PersonalBotMcpBinding,
+} from '@along/contracts';
 import type { PoolClient } from 'pg';
 import { forbidden } from '../../platform/errors.js';
 
 type Binding = { ownerId: string; conversationId: string; runId: string };
-export type BotScope = { tool_ids: string[]; workspace_ids: string[]; skill_ids?: string[] };
+export type BotScope = {
+  tool_ids: string[];
+  workspace_ids: string[];
+  skill_ids?: string[];
+  mcp_bindings?: PersonalBotMcpBinding[];
+  /** Model names from this Run's frozen mcpTools that still match current Bot mcp_bindings exactly. */
+  allowed_mcp_tool_names?: string[];
+};
+
+function computeAllowedMcpToolNames(
+  frozenMcpTools: unknown,
+  currentBindings: readonly PersonalBotMcpBinding[] | undefined,
+): string[] {
+  if (!Array.isArray(frozenMcpTools) || !currentBindings?.length) return [];
+  const allowed: string[] = [];
+  for (const raw of frozenMcpTools) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Partial<FrozenMcpTool>;
+    if (
+      typeof item.model_name !== 'string' ||
+      typeof item.server_id !== 'string' ||
+      typeof item.catalog_revision !== 'number' ||
+      typeof item.original_name !== 'string'
+    ) {
+      continue;
+    }
+    const matched = currentBindings.some(
+      (binding) =>
+        binding.server_id.toLowerCase() === item.server_id!.toLowerCase() &&
+        binding.catalog_revision === item.catalog_revision &&
+        binding.allowed_tools.includes(item.original_name!),
+    );
+    if (matched) allowed.push(item.model_name);
+  }
+  return allowed;
+}
 
 /** Keep the current range stable through the caller's local effect or disclosure decision. */
 export async function lockRunBotScope(
@@ -16,6 +55,7 @@ export async function lockRunBotScope(
     frozen_web_search_grant: string | null;
     frozen_browser_download: boolean;
     frozen_browser_use: boolean;
+    frozen_mcp_tools: unknown;
     config: BotScope;
   }>(
     `SELECT c.bot_id, r.frozen_context->'personalBot'->>'id' AS frozen_bot_id,
@@ -24,6 +64,7 @@ export async function lockRunBotScope(
                      false) AS frozen_browser_download,
             COALESCE(r.frozen_context ? 'browserUse' AND r.tools_allowlist ? 'browser_use',
                      false) AS frozen_browser_use,
+            r.frozen_context->'mcpTools' AS frozen_mcp_tools,
             b.config
        FROM agent_runs r
        JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
@@ -44,13 +85,22 @@ export async function lockRunBotScope(
       (id !== 'browser_download_public_csv' || row.frozen_browser_download) &&
       (id !== 'browser_use' || row.frozen_browser_use),
   );
-  return toolIds.length === row.config.tool_ids.length
-    ? row.config
-    : { ...row.config, tool_ids: toolIds };
+  const allowedMcpToolNames = computeAllowedMcpToolNames(
+    row.frozen_mcp_tools,
+    row.config.mcp_bindings,
+  );
+  return {
+    ...row.config,
+    tool_ids: toolIds,
+    ...(allowedMcpToolNames.length > 0 ? { allowed_mcp_tool_names: allowedMcpToolNames } : {}),
+  };
 }
 
 /** Run-level checks still enforce the frozen allowlist and grants independently. */
 export function botScopeAllows(scope: BotScope, toolId: string, workspaceId?: string): boolean {
+  if (toolId.startsWith('mcp__')) {
+    return Boolean(scope.allowed_mcp_tool_names?.includes(toolId));
+  }
   // Neither the old per-message grant nor the raw-text grant permits contextual egress.
   const grant =
     toolId === 'browser_search_public_web' || toolId === 'browser_research_public_web'

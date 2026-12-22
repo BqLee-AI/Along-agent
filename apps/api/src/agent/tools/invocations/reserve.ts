@@ -17,9 +17,10 @@ import {
 } from '../../../features/workspaces/public.js';
 import { forbidden, stateConflict } from '../../../platform/errors.js';
 import { botScopeAllows, lockRunBotScope, type BotScope } from '../../../features/bots/public.js';
+import { isFrozenMcpToolAuthorizedInTx } from '../../../features/remote-mcp/public.js';
 import { permitsRunTool, readRunPolicy } from '../run-policy.js';
 import { isActiveOwner } from '../../../features/identity/public.js';
-import { isToolId, resolveRunToolPolicy } from '../definitions.js';
+import { findFrozenMcpTool, isToolId, resolveRunToolPolicy } from '../definitions.js';
 import { allowsParallelReads, validParallelRead } from '../parallel-reads.js';
 import { withRunTransaction } from '../../execution/driver/ownership.js';
 import type { ReservationInput, ToolContext } from '../contracts.js';
@@ -260,6 +261,18 @@ async function insertReservation(
     (ctx.authorizationRevision !== 'delegation/1' || !!ctx.feishuDocx)
   )
     throw forbidden();
+  if (input.toolId.startsWith('mcp__')) {
+    const frozenTool = findFrozenMcpTool(ctx.mcpTools, input.toolId);
+    if (
+      ctx.authorizationRevision !== 'delegation/1' ||
+      Boolean(ctx.feishuDocx) ||
+      !frozenTool ||
+      input.executionKind !== 'read_only' ||
+      !(await isFrozenMcpToolAuthorizedInTx(client, ctx.ownerId, frozenTool))
+    ) {
+      throw forbidden('managed mcp tool outside current Run authority');
+    }
+  }
   let selected: ToolContext['workspaceGrant'] = null;
   let documentEdit: ToolContext['documentEdit'];
   let documentCreate: ToolContext['documentCreate'];

@@ -1,0 +1,97 @@
+{
+  "version": "0085",
+  "tables": ["run_external_tool_exposures"],
+  "row_security": {
+    "exempt": [],
+    "policies": [
+      {
+        "tables": ["run_external_tool_exposures"],
+        "expression": "(owner_id = (NULLIF(current_setting('app.current_owner_id'::text, true), ''::text))::uuid)"
+      }
+    ]
+  },
+  "columns": [
+    {
+      "table": "run_external_tool_exposures",
+      "name": "run_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "run_external_tool_exposures",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "run_external_tool_exposures",
+      "name": "exposed_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    }
+  ],
+  "constraints": [
+    {
+      "table": "run_external_tool_exposures",
+      "name": "run_external_tool_exposures_pkey",
+      "type": "p",
+      "columns": ["run_id"],
+      "expression": null
+    },
+    {
+      "table": "run_external_tool_exposures",
+      "name": "run_external_tool_exposures_run_id_owner_id_fkey",
+      "type": "f",
+      "columns": ["run_id", "owner_id"],
+      "expression": null,
+      "target": "agent_runs",
+      "target_columns": ["id", "owner_id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    }
+  ],
+  "alter_constraints": [
+    {
+      "table": "personal_bots",
+      "name": "personal_bot_config_shape",
+      "type": "c",
+      "columns": ["config"],
+      "expression": "personal_bot_mcp_config_valid(config)"
+    }
+  ],
+  "functions": [
+    {
+      "name": "personal_bot_mcp_bindings_valid",
+      "arguments": "jsonb",
+      "volatility": "i",
+      "strict": true,
+      "result": "boolean"
+    },
+    {
+      "name": "personal_bot_mcp_config_valid",
+      "arguments": "jsonb",
+      "volatility": "i",
+      "strict": true,
+      "result": "boolean"
+    },
+    {
+      "name": "run_external_tool_exposures_reject_mutation",
+      "arguments": "",
+      "volatility": "v",
+      "strict": false,
+      "result": "trigger"
+    }
+  ],
+  "triggers": [
+    {
+      "table": "run_external_tool_exposures",
+      "name": "run_external_tool_exposures_no_update_delete",
+      "type": 27,
+      "function": "run_external_tool_exposures_reject_mutation"
+    }
+  ]
+}

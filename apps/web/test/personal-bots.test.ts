@@ -801,3 +801,140 @@ it.each([
     }
   },
 );
+
+describe('Bot MCP bindings backward compatibility in Web model and settings', () => {
+  it('parses mixed /api/v1/bots responses containing plain, empty, and non-empty mcp_bindings and preserves mcp_bindings when editing name in PersonalBotSettings', async () => {
+    const serverId = '66666666-6666-4666-8666-666666666666';
+    const bindings = [
+      {
+        server_id: serverId,
+        catalog_revision: 3,
+        allowed_tools: ['docs_search', 'docs_fetch'],
+      },
+    ];
+    const botWithEmptyMcp: PersonalBot = {
+      id: a,
+      revision: 1,
+      config: { name: 'Empty MCP', ...scope, mcp_bindings: [] },
+    };
+    const botWithBindings: PersonalBot = {
+      id: b,
+      revision: 2,
+      config: { name: 'Bound MCP', ...scope, avatar: smallJpegAvatar, mcp_bindings: bindings },
+    };
+
+    const listClient = createBrowserApi(async (input) => {
+      if (String(input) === '/api/v1/bots?format=avatars-v1') {
+        return ok({
+          format: 'avatars-v1',
+          items: [botA, botWithEmptyMcp, botWithBindings],
+        });
+      }
+      throw new Error(`unexpected request: ${String(input)}`);
+    });
+    const list = await readBots(null, signal(), listClient);
+    expect(list.items).toEqual([botA, botWithEmptyMcp, botWithBindings]);
+
+    // Verify saveBot and PersonalBotSettings edit preserve mcp_bindings verbatim without clearing them.
+    const browser = new Window({ url: `${base}/conversations` });
+    Object.assign(browser.HTMLElement.prototype, { attachEvent() {}, detachEvent() {} });
+    const dom = createDomHarness();
+    dom.installWindow(browser);
+    const submittedBodies: Array<Record<string, unknown>> = [];
+    let savedBot: PersonalBot | null = null;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(typeof input === 'string' ? input : input.toString(), base);
+        const method = init?.method ?? 'GET';
+        if (url.pathname === '/api/v1/me') return ok(me);
+        if (url.pathname === '/api/v1/model-providers')
+          return ok({ items: [], default_selection: null });
+        if (url.pathname === '/api/v1/workspaces') return ok({ items: [] });
+        if (url.pathname === '/api/v1/skills') return ok({ items: [], next_cursor: null });
+        if (url.pathname === '/api/v1/browser-use/config') return ok({ enabled: false });
+        if (url.pathname === `/api/v1/bots/${b}` && method === 'GET') {
+          return ok({ ...botWithBindings, format: 'avatars-v1' });
+        }
+        if (url.pathname === `/api/v1/bots/${b}` && method === 'POST') {
+          const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          submittedBodies.push(parsed);
+          return ok({
+            format: 'avatars-v1',
+            id: b,
+            revision: 3,
+            config: {
+              ...botWithBindings.config,
+              name: parsed.name,
+            },
+          });
+        }
+        throw new Error(`unexpected request: ${method} ${url.pathname}`);
+      }) as typeof fetch;
+
+      const { PersonalBotSettings } =
+        await import('../src/features/conversations/view/personal-bot-settings');
+      await act(async () => {
+        root.render(
+          createElement(ModelCatalogProvider, {
+            children: createElement(PersonalBotSettings, {
+              bot: botWithBindings,
+              inDialog: false,
+              onClose: () => {},
+              onSaved: (next) => {
+                savedBot = next;
+              },
+            }),
+          }),
+        );
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+
+      const nameInput = container.querySelector<HTMLInputElement>('input[id$="-name"]');
+      expect(nameInput).not.toBeNull();
+      await act(async () => {
+        nameInput!.focus();
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(nameInput!), 'value')!.set!.call(
+          nameInput,
+          'Renamed Bound MCP',
+        );
+        nameInput!.dispatchEvent(new window.Event('input', { bubbles: true }));
+        nameInput!.dispatchEvent(new window.KeyboardEvent('keyup', { bubbles: true }));
+        nameInput!.blur();
+      });
+
+      const form = container.querySelector('form');
+      expect(form).not.toBeNull();
+      await act(async () => {
+        form!.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+
+      expect(submittedBodies).toHaveLength(1);
+      expect(submittedBodies[0]).toMatchObject({
+        revision: 2,
+        name: 'Renamed Bound MCP',
+        mcp_bindings: bindings,
+      });
+      expect(savedBot).toMatchObject({
+        id: b,
+        revision: 3,
+        config: {
+          name: 'Renamed Bound MCP',
+          mcp_bindings: bindings,
+        },
+      });
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      await dom.cleanup();
+    }
+  });
+});

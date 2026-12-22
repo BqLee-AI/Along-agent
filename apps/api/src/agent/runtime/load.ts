@@ -89,7 +89,8 @@ export async function loadHarnessSession(
     );
     if (supplied.ownership) context.ownership = supplied.ownership;
     // Resolved by the host from the Run's frozen bindings, not the model snapshot.
-    if (supplied.frozenToolPolicies) context.frozenToolPolicies = supplied.frozenToolPolicies;
+    if (supplied.frozenToolPolicies && !context.frozenToolPolicies)
+      context.frozenToolPolicies = supplied.frozenToolPolicies;
     const compact =
       pausedResume?.source === 'runtime'
         ? await readConsumedCompactContinuation(client, context)

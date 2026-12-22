@@ -48,6 +48,10 @@ export {
   insertRun,
 } from './run/repository.js';
 export {
+  hasRunExternalToolExposure,
+  recordRunExternalToolExposure,
+} from './run/external-tool-exposure.js';
+export {
   readRunEventCursor,
   appendCheckpoint,
   listConversationEvents,
