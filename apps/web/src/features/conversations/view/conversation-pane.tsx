@@ -89,6 +89,7 @@ function OrdinaryConversation({
     toolIds: bot.config.tool_ids,
     workspaceIds: bot.config.workspace_ids,
     skillIds: bot.config.skill_ids,
+    modelSelection: bot.config.model_selection,
     onMessageAdmitted,
   });
   const { entries, blockedRuns, needsAction } = useConversationPresentation(task);
@@ -298,7 +299,7 @@ function OrdinaryConversation({
                       task.active ||
                       creatingConversation ||
                       toolsBlockedByNews ||
-                      Boolean(task.files.length)
+                      Boolean(task.files.length || task.attachments.length)
                     }
                     onClick={() => {
                       task.setIntent('document');
@@ -317,7 +318,7 @@ function OrdinaryConversation({
                       task.active ||
                       creatingConversation ||
                       toolsBlockedByNews ||
-                      Boolean(task.files.length || task.skill)
+                      Boolean(task.files.length || task.attachments.length || task.skill)
                     }
                     onClick={() => {
                       task.setIntent('browser');
@@ -411,6 +412,7 @@ function OrdinaryConversation({
                     ) : null}
                     <ConversationReplies
                       task={task}
+                      conversationId={selected?.conversationId ?? conversationId}
                       replyRuns={replyRuns}
                       standingConversationId={
                         readOnly ? undefined : (selected?.conversationId ?? conversationId)

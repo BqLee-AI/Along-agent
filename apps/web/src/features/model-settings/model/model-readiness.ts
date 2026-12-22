@@ -48,6 +48,19 @@ export function resolveModelReadiness(
   return { status: 'no_provider' };
 }
 
+export function resolveModelImageInput(
+  snapshot: ModelCatalogSnapshot,
+  botSelection?: ModelSelection | null,
+): boolean | null {
+  const selection = botSelection ?? snapshot.default_selection;
+  if (!selection) return null;
+  const provider = snapshot.items.find(
+    (item) => item.id === selection.provider_id && canSetDefault(item, selection.model_id),
+  );
+  if (!provider) return null;
+  return provider.model_parameters?.[selection.model_id]?.image_input ?? null;
+}
+
 /**
  * Deterministic pre-admission 409 conflicts thrown by `resolveSelection` before any Run or
  * message transaction commits. Safe to treat as cleanly rejected (no uncertain send lock).

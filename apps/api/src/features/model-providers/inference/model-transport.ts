@@ -1,3 +1,4 @@
+import { ATTACHMENT_IMAGE_ESTIMATED_TOKENS } from '@along/contracts';
 import type { ModelTransportFactory } from './model-contract.js';
 import { createConfiguredSdkStep } from './sdk-step.js';
 import { measureSdkContext } from './sdk-context.js';
@@ -26,14 +27,21 @@ export const createUserModelTransport: ModelTransportFactory = async (config, di
       request,
       tools,
       policy,
-      (body) =>
-        policy.meter_revision === ESTIMATED_METER_REVISION
-          ? {
-              quality: 'estimated',
-              input_tokens: Math.ceil(Buffer.byteLength(body, 'utf8') / 3),
-              meter_revision: ESTIMATED_METER_REVISION,
-            }
-          : { quality: 'unavailable', input_tokens: null, meter_revision: 'unavailable/1' },
+      (body, _policy, images) => {
+        if (policy.meter_revision !== ESTIMATED_METER_REVISION) {
+          return { quality: 'unavailable', input_tokens: null, meter_revision: 'unavailable/1' };
+        }
+        const imageCount = images?.imageCount ?? 0;
+        const textBytes = Math.max(
+          0,
+          Buffer.byteLength(body, 'utf8') - (images?.imageBase64Bytes ?? 0),
+        );
+        return {
+          quality: 'estimated',
+          input_tokens: Math.ceil(textBytes / 3) + imageCount * ATTACHMENT_IMAGE_ESTIMATED_TOKENS,
+          meter_revision: ESTIMATED_METER_REVISION,
+        };
+      },
       config.image_input === true,
     );
   },

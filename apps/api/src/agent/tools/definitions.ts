@@ -42,6 +42,12 @@ const definitions: Record<ToolId, ResolvedToolPolicy> = {
   read_brief_cards: localRead,
   get_user_prefs: localRead,
   read_run_observation: { ...localRead, parallelSafe: false, producesTaint: inherited },
+  read_attachment_slice: {
+    ...localRead,
+    policyClass: 'L0',
+    parallelSafe: true,
+    producesTaint: new Set(['external_untrusted', 'private_local']),
+  },
   read_memory_source: { ...localRead, parallelSafe: false, executionKind: 'local' },
   recall_memories: { ...localRecall, freeFormEgress: true },
   browser_search_public_web: { ...publicRead, freeFormEgress: true, oncePerRun: true },

@@ -1,6 +1,7 @@
 // Conversation HTTP contracts (issue #9): docs/api/conversations.
 import { z } from 'zod';
 import {
+  ATTACHMENT_MAX_COUNT,
   BrowserUseUrlSchema,
   ChatFilesSchema,
   chatMessageLimit,
@@ -24,6 +25,14 @@ export const SendMessageBodySchema = z
       .optional(),
     raw_text: z.string().min(1).max(chatMessageLimit),
     files: ChatFilesSchema.optional(),
+    attachment_ids: z
+      .array(z.string().uuid())
+      .min(1)
+      .max(ATTACHMENT_MAX_COUNT)
+      .refine((ids) => new Set(ids).size === ids.length, {
+        message: 'attachment_ids must not contain duplicate IDs',
+      })
+      .optional(),
     page_context: PageContextSchema.optional(),
     browser_use: z.object({ url: BrowserUseUrlSchema }).strict().optional(),
     news_edition_id: z.string().uuid().optional(),
@@ -45,6 +54,7 @@ export const SendMessageBodySchema = z
       !input.browser_use ||
       (!input.skill &&
         !input.files &&
+        !input.attachment_ids &&
         !input.workspace_ids &&
         !input.card_ref &&
         !input.news_edition_id &&
@@ -57,7 +67,8 @@ export const SendMessageBodySchema = z
   .refine(
     (input) =>
       !input.files ||
-      (!input.workspace_ids &&
+      (!input.attachment_ids &&
+        !input.workspace_ids &&
         !input.clarification_of_run_id &&
         Boolean(input.raw_text.trim()) &&
         encodeChatMessage(input.raw_text, input.files).length <= chatMessageLimit),
@@ -68,11 +79,31 @@ export const SendMessageBodySchema = z
   )
   .refine(
     (input) =>
-      !input.page_context ||
-      (!input.browser_use && !input.files && !input.news_edition_id && !input.workspace_ids),
+      !input.attachment_ids ||
+      (!input.files &&
+        !input.browser_use &&
+        !input.page_context &&
+        !input.news_edition_id &&
+        !input.workspace_ids &&
+        !input.clarification_of_run_id &&
+        Boolean(input.raw_text.trim())),
     {
       message:
-        'page_context cannot be combined with files, workspaces, news editions, or browser_use',
+        'attachment_ids cannot be combined with files, browser_use, page_context, news_edition_id, workspaces, or clarification replies and requires non-empty raw_text',
+      path: ['attachment_ids'],
+    },
+  )
+  .refine(
+    (input) =>
+      !input.page_context ||
+      (!input.browser_use &&
+        !input.files &&
+        !input.attachment_ids &&
+        !input.news_edition_id &&
+        !input.workspace_ids),
+    {
+      message:
+        'page_context cannot be combined with files, attachments, workspaces, news editions, or browser_use',
       path: ['page_context'],
     },
   );

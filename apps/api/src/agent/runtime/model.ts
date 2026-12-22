@@ -2,7 +2,9 @@ import type { PoolClient } from 'pg';
 import { readRunPolicy, permitsRunTool, type RunPolicy } from '../tools/run-policy.js';
 import {
   hasPendingPauseWithinTransaction,
+  loadRunTurnImages,
   recordRunExternalToolExposure,
+  type LoadedTurnImage,
 } from '../../features/conversations/public.js';
 import {
   isMcpModelToolName,
@@ -117,6 +119,8 @@ export function createModelHandlers(environment: AttemptEnvironment) {
   // actual model dispatch always performs live readAccountMemoryForRun before enqueue so remote
   // source revocation between measurement and dispatch can never be bypassed.
   let measuredRunMemory: { value: Awaited<ReturnType<typeof readAccountMemoryForRun>> } | undefined;
+  // Ephemeral in-memory normalized image parts for the current turn only (never written to DB/snapshot).
+  let cachedTurnImages: LoadedTurnImage[] | undefined;
   async function closeModel(): Promise<void> {
     modelController.abort();
     const current = attemptState.modelStream;
@@ -215,11 +219,40 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     let { permittedTools } = admitted;
     if (!selected) throw stateConflict('legacy Run model binding unavailable');
     if (selected.model_id !== context.contextPolicy.model_binding.model) throw unavailable();
-    const transport = await deps.modelTransport(selected, {
-      runId: context.runId,
-      attemptId: context.attemptId,
-      operation: 'model',
-    });
+    // Respect admission-frozen image_input capability so pause/resume never changes meaning.
+    const effectiveImageInput =
+      context.modelImageInput !== undefined ? context.modelImageInput : selected.image_input;
+    const currentInput =
+      !context.compactControl && context.r3Context?.input.type === 'user'
+        ? context.r3Context.input
+        : null;
+    const turnImageAttachmentIds =
+      currentInput?.attachments
+        ?.filter((att) => att.kind === 'image')
+        .map((att) => att.attachment_id) ?? [];
+    if (turnImageAttachmentIds.length > 0 && effectiveImageInput !== true) {
+      throw new ApplicationError(
+        422,
+        'UNSUPPORTED_MODALITY',
+        '当前绑定模型不支持图片输入，已中止发送。',
+      );
+    }
+    if (turnImageAttachmentIds.length > 0 && !cachedTurnImages) {
+      cachedTurnImages = await loadRunTurnImages(environment.pool, {
+        ownerId: context.ownerId,
+        conversationId: context.conversationId,
+        runId: context.runId,
+        attachmentIds: turnImageAttachmentIds,
+      });
+    }
+    const transport = await deps.modelTransport(
+      { ...selected, image_input: effectiveImageInput },
+      {
+        runId: context.runId,
+        attemptId: context.attemptId,
+        operation: 'model',
+      },
+    );
     let effective = withBotInstructions(request, context.personalBot);
     let memory: Awaited<ReturnType<typeof readAccountMemoryForRun>> = null;
     if (context.authorizationRevision && context.personalBot && !context.compactControl) {
@@ -327,12 +360,33 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     // Meter the exact SDK option after every catalog change, including the
     // finish-only restriction below. Compact and probe never opt in.
     let parallelToolCalls = allowsParallelReads(permittedTools.map(({ name }) => name));
+    const turnImageParts = cachedTurnImages?.length
+      ? cachedTurnImages.map(({ mediaType, data, filename }) => ({ mediaType, data, filename }))
+      : undefined;
+    const resolveTurnImageIndex = (messages: typeof effective.messages): number | undefined => {
+      if (!turnImageParts?.length || !currentInput) return undefined;
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const msg = messages[i];
+        if (msg?.role === 'user' && msg.content === currentInput.content) return i;
+      }
+      return undefined;
+    };
+    const turnImageOptionsFor = (messages: typeof effective.messages) =>
+      turnImageParts
+        ? {
+            turnImages: turnImageParts,
+            ...(resolveTurnImageIndex(messages) !== undefined
+              ? { turnImagesMessageIndex: resolveTurnImageIndex(messages) }
+              : {}),
+          }
+        : {};
     let measurement = await transport.measure(
       {
         ...effective,
         type: 'measure_context',
         ...reasoningOption,
         parallel_tool_calls: parallelToolCalls,
+        ...turnImageOptionsFor(effective.messages),
       },
       permittedTools,
       context.contextPolicy,
@@ -368,6 +422,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
           type: 'measure_context',
           ...reasoningOption,
           parallel_tool_calls: parallelToolCalls,
+          ...turnImageOptionsFor(effective.messages),
         },
         permittedTools,
         context.contextPolicy,
@@ -476,6 +531,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
                 type: 'model',
                 ...reasoningOption,
                 parallel_tool_calls: parallelToolCalls,
+                ...turnImageOptionsFor(effective.messages),
               },
               permittedTools,
               modelSignal,

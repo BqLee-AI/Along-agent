@@ -22,7 +22,8 @@ export async function readObservationPage(
     status: 'ok',
     result: { kind: 'operation_error', path: '', reason: 'unsupported_source' },
   };
-  if (metadata.tool_id === 'feishu_docx_read') return unsupported;
+  if (metadata.tool_id === 'feishu_docx_read' || metadata.tool_id === 'read_attachment_slice')
+    return unsupported;
   const observation = await readRunContextSource(client, ctx, args.source_invocation_id, 'full');
   if (observation.view !== 'full') throw contextSourceCorrupt();
   const accepted = observation.result;

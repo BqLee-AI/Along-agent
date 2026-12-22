@@ -2,9 +2,16 @@ import {
   HARNESS_MAX_FRAME_BYTES,
   type MessagePageContext,
   type PageContext,
+  type R3HistoryAttachment,
+  type R3InputAttachment,
 } from '@along/contracts';
 import type { PoolClient } from 'pg';
 import { ApplicationError, notFound, stateConflict } from '../../../platform/errors.js';
+import {
+  listAttachmentsByMessageIds,
+  toR3HistoryAttachment,
+  toR3InputAttachment,
+} from '../attachments/repository.js';
 import { readCompactView } from './compact-store.js';
 
 const MAX_MANIFEST_MESSAGES = 4096;
@@ -17,6 +24,7 @@ type Message = {
   role: 'user' | 'assistant';
   content: string;
   page_context?: MessagePageContext;
+  attachments?: R3HistoryAttachment[];
 };
 export interface R3Context {
   manifest: { message_ids: string[] };
@@ -27,6 +35,7 @@ export interface R3Context {
     message_id: string;
     content: string;
     page_context?: PageContext;
+    attachments?: R3InputAttachment[];
   };
 }
 export interface R3ControlContext extends Omit<R3Context, 'input'> {
@@ -236,29 +245,42 @@ async function freezeContext(
       [ownerId, conversationId, ids],
     )
   ).rows;
+  const attachmentsByMessage = await listAttachmentsByMessageIds(
+    client,
+    ownerId,
+    conversationId,
+    ids,
+  );
   const inputRow = userMessageId ? rows.pop() : undefined;
-  const messages: Message[] = rows.map((row) => ({
-    message_id: row.message_id,
-    role: row.role,
-    content: row.content,
-    // Keep only non-executable provenance metadata in historical turns; never re-inject old webpage bodies.
-    ...(row.page_context
-      ? {
-          page_context: {
-            mode: row.page_context.mode,
-            title: row.page_context.title,
-            url: row.page_context.url,
-            truncated: row.page_context.truncated,
-          },
-        }
-      : {}),
-  }));
+  const messages: Message[] = rows.map((row) => {
+    const historyAttachments = attachmentsByMessage.get(row.message_id);
+    return {
+      message_id: row.message_id,
+      role: row.role,
+      content: row.content,
+      // Keep only non-executable provenance metadata in historical turns; never re-inject old webpage bodies or image bytes.
+      ...(row.page_context
+        ? {
+            page_context: {
+              mode: row.page_context.mode,
+              title: row.page_context.title,
+              url: row.page_context.url,
+              truncated: row.page_context.truncated,
+            },
+          }
+        : {}),
+      ...(historyAttachments?.length
+        ? { attachments: historyAttachments.map(toR3HistoryAttachment) }
+        : {}),
+    };
+  });
   if (
     messages.length !== historyIds.length ||
     (userMessageId &&
       (!inputRow || inputRow.message_id !== userMessageId || inputRow.role !== 'user'))
   )
     throw stateConflict('R3 message binding unavailable');
+  const inputAttachments = inputRow ? attachmentsByMessage.get(inputRow.message_id) : undefined;
   const shared = {
     manifest: { message_ids: manifestIds },
     summary: view.summary
@@ -279,6 +301,9 @@ async function freezeContext(
           message_id: inputRow.message_id,
           content: executionInputText ?? inputRow.content,
           ...(inputRow.page_context ? { page_context: inputRow.page_context } : {}),
+          ...(inputAttachments?.length
+            ? { attachments: inputAttachments.map(toR3InputAttachment) }
+            : {}),
         },
       }
     : { ...shared, input: { type: 'compact_control' } };

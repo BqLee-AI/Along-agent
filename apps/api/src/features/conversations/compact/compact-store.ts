@@ -1,3 +1,9 @@
+import {
+  MessagePageContextSchema,
+  PageContextSchema,
+  R3HistoryAttachmentSchema,
+  R3InputAttachmentSchema,
+} from '@along/contracts';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { PoolClient } from 'pg';
@@ -45,13 +51,21 @@ const frozenContextSchema = z
             message_id: z.string().uuid(),
             role: z.enum(['user', 'assistant']),
             content: z.string(),
+            page_context: MessagePageContextSchema.optional(),
+            attachments: z.array(R3HistoryAttachmentSchema).max(5).optional(),
           })
           .strict(),
       )
       .max(4096),
     input: z.discriminatedUnion('type', [
       z
-        .object({ type: z.literal('user'), message_id: z.string().uuid(), content: z.string() })
+        .object({
+          type: z.literal('user'),
+          message_id: z.string().uuid(),
+          content: z.string(),
+          page_context: PageContextSchema.optional(),
+          attachments: z.array(R3InputAttachmentSchema).max(5).optional(),
+        })
         .strict(),
       z.object({ type: z.literal('compact_control') }).strict(),
     ]),

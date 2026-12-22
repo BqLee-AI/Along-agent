@@ -17,6 +17,7 @@ export function requestHashOf(input: {
   conversationId: string | undefined;
   text: string;
   hasFiles?: boolean;
+  attachmentIds?: string[];
   timezone: string | null;
   fold: string;
   workspaceIds?: string[];
@@ -34,6 +35,10 @@ export function requestHashOf(input: {
     input.fold,
   ];
   if (input.hasFiles) material.push({ files: true });
+  // Preserve submitted attachment order: reordering images/documents changes user intent,
+  // so reusing an Idempotency-Key with reordered attachment_ids must return 409 STATE_CONFLICT.
+  if (input.attachmentIds !== undefined)
+    material.push({ attachment_ids: [...input.attachmentIds] });
   if (input.pageContext)
     material.push({
       page_context: [

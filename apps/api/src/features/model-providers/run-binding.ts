@@ -9,6 +9,7 @@ export type ResolvedSelection = ModelSelection & {
   version_id: string;
   context_window_tokens: number | null;
   max_output_tokens: number | null;
+  image_input: boolean | null;
 };
 export type RunSelectionView = ModelSelection & { state: 'available'; provider_name: string };
 
@@ -51,9 +52,11 @@ export async function resolveSelection(
   const model = await client.query<{
     context_window_tokens: number | null;
     max_output_tokens: number | null;
+    image_input: boolean | null;
   }>(
     `SELECT context_window_tokens::float8 AS context_window_tokens,
-            max_output_tokens::float8 AS max_output_tokens
+            max_output_tokens::float8 AS max_output_tokens,
+            image_input
        FROM model_provider_models WHERE provider_id = $1 AND model_id = $2`,
     [selected.provider_id, selected.model_id],
   );

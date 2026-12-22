@@ -21,9 +21,18 @@ import {
   McpOriginalToolNameSchema,
   McpServerSlugSchema,
 } from './remote-mcp.js';
+import {
+  AttachmentSliceCoverageSchema,
+  AttachmentSlicePayloadSchema,
+  DocumentAttachmentKindSchema,
+  R3HistoryAttachmentSchema,
+  R3InputAttachmentSchema,
+} from './attachments.js';
 
 export const HARNESS_CONTEXT_PROTOCOL_VERSION = 'harness/v8' as const;
 export const HARNESS_MAX_FRAME_BYTES = 1024 * 1024;
+/** Independent HTTP body limit ONLY for provider requests containing authorized image parts. */
+export const HARNESS_MAX_MULTIMODAL_HTTP_BYTES = 4 * 1024 * 1024;
 // The provider envelope admits up to 64 proposals so oversized batches can
 // be charged and corrected; only this many reads may enter execution or v4.
 export const MAX_PARALLEL_READ_CALLS = 6;
@@ -619,6 +628,7 @@ export const HarnessToolPayloadSchema = z.union([
   BrowserApprovalPayloadSchema,
   BrowserSearchPublicWebPayloadSchema,
   BrowserResearchPublicWebPayloadSchema,
+  AttachmentSlicePayloadSchema,
   taskCreatedSchema,
   z.object({ kind: z.literal('effect_evidence'), evidence_ref: small }).strict(),
   z
@@ -685,6 +695,22 @@ const projectedSource = z
         path: z.string().optional(),
         version: sourceVersion.optional(),
         byte_length: safe.optional(),
+      })
+      .strict(),
+    z
+      .object({
+        result_version: z.literal(1),
+        omitted: z.literal(true),
+        kind: z.literal('attachment_slice'),
+        attachment_id: uuid,
+        sha256: sourceVersion,
+        document_kind: DocumentAttachmentKindSchema,
+        parse_status: z.enum(['ready', 'no_extractable_text']),
+        coverage: AttachmentSliceCoverageSchema,
+        content_total: safe,
+        has_more: z.boolean(),
+        untrusted_source: z.literal('user_attachment'),
+        note: z.string().max(512).optional(),
       })
       .strict(),
   ])
@@ -821,6 +847,7 @@ const r3Message = z
     role: z.enum(['user', 'assistant']),
     content: text,
     page_context: MessagePageContextSchema.optional(),
+    attachments: z.array(R3HistoryAttachmentSchema).max(5).optional(),
   })
   .strict();
 const r3Summary = r3SummaryRef.extend({ text, message_ids: z.array(uuid).max(4096) }).strict();
@@ -836,6 +863,7 @@ export const HarnessR3ContextSchema = z
           message_id: uuid,
           content: text,
           page_context: PageContextSchema.optional(),
+          attachments: z.array(R3InputAttachmentSchema).max(5).optional(),
         })
         .strict(),
       z.object({ type: z.literal('compact_control') }).strict(),

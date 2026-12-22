@@ -31,6 +31,7 @@ import { withOwnerRead, withOwnerTransaction } from '../../../db/transaction.js'
 import { getRunSelections } from '../../model-providers/public.js';
 import { requirePersonalBot } from '../../bots/public.js';
 import { listRunWechatStatuses } from '../../run-result-wechat/public.js';
+import { listAttachmentsByMessageIds, toAttachmentView } from '../attachments/repository.js';
 
 async function requireEligibleHistoryOwner(pool: Pool, ownerId: string): Promise<void> {
   await withOwnerRead(pool, ownerId, async (client) => {
@@ -185,19 +186,26 @@ export async function getConversationMessages(
   await requireHistoryConversation(pool, ownerId, conversationId, hideForeignExistence);
   const { limit, cursor: raw } = parsed.data;
   const cursor = cursorOf(raw, 'messages', ownerId, conversationId);
-  const rows = await withOwnerRead(pool, ownerId, (client) =>
-    listMessageHistory(client, { ownerId, conversationId, cursor, limit }),
-  );
-  const items = rows.slice(0, limit).map((row) => ({
-    message_id: row.message_id,
-    role: row.role,
-    content: row.content,
-    created_at: row.created_at,
-    ...(row.source_run_id ? { source_run_id: row.source_run_id } : {}),
-    ...(row.reply_run_id ? { reply_run_id: row.reply_run_id } : {}),
-    ...(row.skill ? { skill: row.skill } : {}),
-    ...(row.page_context ? { page_context: row.page_context } : {}),
-  }));
+  const { rows, attachmentsByMessage } = await withOwnerRead(pool, ownerId, async (client) => {
+    const pageRows = await listMessageHistory(client, { ownerId, conversationId, cursor, limit });
+    const messageIds = pageRows.slice(0, limit).map((row) => row.message_id);
+    const grouped = await listAttachmentsByMessageIds(client, ownerId, conversationId, messageIds);
+    return { rows: pageRows, attachmentsByMessage: grouped };
+  });
+  const items = rows.slice(0, limit).map((row) => {
+    const attachments = attachmentsByMessage.get(row.message_id);
+    return {
+      message_id: row.message_id,
+      role: row.role,
+      content: row.content,
+      created_at: row.created_at,
+      ...(row.source_run_id ? { source_run_id: row.source_run_id } : {}),
+      ...(row.reply_run_id ? { reply_run_id: row.reply_run_id } : {}),
+      ...(row.skill ? { skill: row.skill } : {}),
+      ...(row.page_context ? { page_context: row.page_context } : {}),
+      ...(attachments?.length ? { attachments: attachments.map(toAttachmentView) } : {}),
+    };
+  });
   const last = items.at(-1);
   return {
     items,

@@ -72,6 +72,9 @@ export interface FrozenContext {
   trustedExecutionContext?: TrustedExecutionContext;
   followup?: FollowupRunScope;
   mcpTools?: FrozenMcpTool[];
+  /** Frozen model vision capability at admission; pause/resume never re-interprets live metadata. */
+  modelImageInput?: boolean | null;
+  hasDocumentAttachments?: boolean;
 }
 export interface LockedRun {
   run: RunRow;

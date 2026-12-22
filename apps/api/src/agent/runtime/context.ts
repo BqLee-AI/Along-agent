@@ -204,6 +204,7 @@ export async function contextOf(
         }
       : {}),
     ...(deps.remoteMcpOptions ? { remoteMcpOptions: deps.remoteMcpOptions } : {}),
+    ...(frozen.modelImageInput !== undefined ? { modelImageInput: frozen.modelImageInput } : {}),
     ...(frozen.authorization_revision
       ? {
           authorizationRevision: frozen.authorization_revision,
@@ -234,7 +235,9 @@ export function readSnapshotObservations(
   options?: { inspectOnly: true },
 ) {
   return readRunContextObservations(client, context, snapshot.tool_refs, {
-    project: context.allowlist.includes('read_run_observation'),
+    project:
+      context.allowlist.includes('read_run_observation') ||
+      context.allowlist.includes('read_attachment_slice'),
     ...options,
   });
 }

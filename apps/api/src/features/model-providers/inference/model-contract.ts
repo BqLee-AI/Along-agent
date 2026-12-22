@@ -20,9 +20,22 @@ export const upstreamModelStatuses = new WeakMap<
   number
 >();
 
-// The trusted runtime computes this option from the final offered catalog.
+/** Ephemeral in-memory image attachment part resolved by reference for the current turn only. */
+export interface InMemoryImagePart {
+  mediaType: 'image/png' | 'image/jpeg' | 'image/webp';
+  /** Base64-encoded normalized image bytes (<= 512 KiB raw); never persisted to DB or snapshot. */
+  data: string;
+  filename?: string;
+}
+
+// The trusted runtime computes parallel_tool_calls from the final offered catalog.
 // Non-agent consumers (e.g. compact and probe) keep the single-call default.
-type ProviderOptions = { reasoning_effort?: 'none'; parallel_tool_calls?: boolean };
+type ProviderOptions = {
+  reasoning_effort?: 'none';
+  parallel_tool_calls?: boolean;
+  turnImages?: readonly InMemoryImagePart[];
+  turnImagesMessageIndex?: number;
+};
 
 export type ModelStepTransport = (
   request: HarnessModelInput & ProviderOptions & { type: 'model' },

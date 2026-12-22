@@ -2,6 +2,7 @@ import type { CreatedApproval } from '../../features/approvals/public.js';
 import type { TimeContext, TimeFailure } from '../../features/time/public.js';
 import type { FeishuBotDocxGrant } from '../../features/office-connectors/public.js';
 import type {
+  AttachmentSlicePayload,
   BrowserApprovalPayload,
   BrowserUsePayload,
   FrozenMcpTool,
@@ -78,7 +79,8 @@ export type ToolId =
   | 'browser_download_public_csv'
   | 'browser_use'
   | 'browser_search_public_web'
-  | 'browser_research_public_web';
+  | 'browser_research_public_web'
+  | 'read_attachment_slice';
 
 /** Shared capability predicate for paginated `list_tasks` parameters (`after_task_id`, `future_only`). */
 export function canPaginateTaskList(allowlist: readonly string[]): boolean {
@@ -305,6 +307,7 @@ export type ToolPayload =
   | BrowserDownloadPublicCsvPayload
   | BrowserSearchPublicWebPayload
   | BrowserResearchPublicWebPayload
+  | AttachmentSlicePayload
   | EvidencePayload
   | WorkspaceResult;
 export type ToolResult =

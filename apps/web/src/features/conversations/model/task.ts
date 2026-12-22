@@ -127,6 +127,7 @@ export function buildAdmissionMessageBody({
   intent,
   idempotencyKey,
   files = [],
+  attachmentIds = [],
   skill = null,
   pendingNewsEditionId = null,
   workspaceId = '',
@@ -141,6 +142,7 @@ export function buildAdmissionMessageBody({
   intent: TaskIntent;
   idempotencyKey: string;
   files?: readonly ChatFile[];
+  attachmentIds?: readonly string[];
   skill?: { id: string; revision: number } | null;
   pendingNewsEditionId?: string | null;
   workspaceId?: string;
@@ -152,7 +154,11 @@ export function buildAdmissionMessageBody({
 }): Record<string, unknown> {
   return {
     raw_text: text,
-    ...(files.length ? { files } : {}),
+    ...(attachmentIds.length
+      ? { attachment_ids: [...attachmentIds] }
+      : files.length
+        ? { files }
+        : {}),
     ...(skill ? { skill: { id: skill.id, revision: skill.revision } } : {}),
     conversation_id: conversationId,
     ...(pendingNewsEditionId ? { news_edition_id: pendingNewsEditionId } : {}),

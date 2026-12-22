@@ -39,4 +39,9 @@ BEGIN
     EXECUTE format('REVOKE ALL ON TABLE %I.run_external_tool_exposures FROM along_app, along_worker', target_schema);
     EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.run_external_tool_exposures TO along_app, along_worker', target_schema);
   END IF;
+  IF to_regclass(format('%I.message_attachments', target_schema)) IS NOT NULL THEN
+    EXECUTE format('REVOKE ALL ON TABLE %I.message_attachments FROM along_app, along_worker', target_schema);
+    EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.message_attachments TO along_app', target_schema);
+    EXECUTE format('GRANT SELECT ON TABLE %I.message_attachments TO along_worker', target_schema);
+  END IF;
 END $$;

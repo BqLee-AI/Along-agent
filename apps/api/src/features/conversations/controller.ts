@@ -21,6 +21,7 @@ import {
   requestRuntimeCompactPause,
 } from '../../agent/run/public.js';
 import {
+  downloadMessageAttachment,
   getConversationBot,
   getConversationList,
   getConversationMessages,
@@ -71,12 +72,14 @@ export function createConversationController(deps: ConversationDeps, access: Htt
       async ({ actor, request, body, requestId }) => {
         if (
           actor.authKind === 'extension_token' &&
-          (body.workspace_ids !== undefined || body.browser_use !== undefined)
+          (body.workspace_ids !== undefined ||
+            body.browser_use !== undefined ||
+            body.attachment_ids !== undefined)
         ) {
           throw new ApplicationError(
             403,
             'FORBIDDEN',
-            'extension token cannot invoke workspace or interactive browser authority',
+            'extension token cannot invoke workspace, attachment, or interactive browser authority',
             { reason: 'EXTENSION_SCOPE_DENIED' },
           );
         }
@@ -172,6 +175,29 @@ export function createConversationController(deps: ConversationDeps, access: Htt
           requestId,
         ),
       { response: responses(model.ConversationMessagePageSchema) },
+    )
+    .get(
+      '/api/v1/conversations/:id/messages/:messageId/attachments/:attachmentId',
+      async ({ actor, path }) => {
+        const convId = literalUuidAt(path, 3, 'attachment not found');
+        const messageId = literalUuidAt(path, 5, 'attachment not found');
+        const attachmentId = literalUuidAt(path, 7, 'attachment not found');
+        const downloaded = await downloadMessageAttachment(requirePool(deps), {
+          ownerId: actor.ownerId,
+          conversationId: convId,
+          messageId,
+          attachmentId,
+        });
+        return new Response(new Uint8Array(downloaded.bytes), {
+          headers: {
+            'content-type': downloaded.contentType,
+            'content-disposition': downloaded.contentDisposition,
+            'x-content-type-options': 'nosniff',
+            'cache-control': 'private, no-store',
+          },
+        });
+      },
+      { response: errorResponses },
     )
     .get(
       '/api/v1/conversations/:id/runs',

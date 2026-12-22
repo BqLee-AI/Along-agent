@@ -27,6 +27,7 @@ import {
   revokeBrowserExtensionToken,
 } from '../extension/tokens.js';
 import { interactiveBrowserQualified } from '../../../platform/browser-qualification.js';
+import { storageEnabled } from '../../storage/public.js';
 
 export function createMeController(access: HttpAccess, interactiveBrowserConfigured: boolean) {
   return new Elysia({ name: 'me', strictPath: true }).get(
@@ -46,6 +47,7 @@ export function createMeController(access: HttpAccess, interactiveBrowserConfigu
           (await interactiveBrowserQualified({ ownerId: actor.ownerId }))
             ? { interactive_browser_enabled: true }
             : {}),
+          ...(storageEnabled() ? { storage_enabled: true } : {}),
         },
         access.requestId(request),
       );

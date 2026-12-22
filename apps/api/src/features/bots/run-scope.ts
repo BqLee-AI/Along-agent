@@ -56,6 +56,7 @@ export async function lockRunBotScope(
     frozen_browser_download: boolean;
     frozen_browser_use: boolean;
     frozen_mcp_tools: unknown;
+    frozen_attachment_slice: boolean;
     config: BotScope;
   }>(
     `SELECT c.bot_id, r.frozen_context->'personalBot'->>'id' AS frozen_bot_id,
@@ -65,6 +66,11 @@ export async function lockRunBotScope(
             COALESCE(r.frozen_context ? 'browserUse' AND r.tools_allowlist ? 'browser_use',
                      false) AS frozen_browser_use,
             r.frozen_context->'mcpTools' AS frozen_mcp_tools,
+            COALESCE(r.tools_allowlist ? 'read_attachment_slice' AND EXISTS (
+              SELECT 1 FROM message_attachments ma
+              WHERE ma.owner_id=r.owner_id AND ma.conversation_id=r.conversation_id
+                AND ma.message_id=r.input_message_id AND ma.kind IN ('pdf','xlsx','docx','csv')
+            ), false) AS frozen_attachment_slice,
             b.config
        FROM agent_runs r
        JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
@@ -78,13 +84,20 @@ export async function lockRunBotScope(
   if (row.frozen_bot_id && row.frozen_bot_id !== row.bot_id)
     throw forbidden('Run Bot binding changed');
   // A grant added later cannot expand an existing Run's frozen authority.
-  const toolIds = row.config.tool_ids.filter(
+  const filtered = row.config.tool_ids.filter(
     (id) =>
       (id !== CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT ||
         row.frozen_web_search_grant === CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT) &&
       (id !== 'browser_download_public_csv' || row.frozen_browser_download) &&
-      (id !== 'browser_use' || row.frozen_browser_use),
+      (id !== 'browser_use' || row.frozen_browser_use) &&
+      (id !== 'read_attachment_slice' || row.frozen_attachment_slice),
   );
+  // L0 read_attachment_slice is scoped to Runs that actually froze document attachments on admission,
+  // so existing Bots can paginate user-uploaded office docs without widening non-attachment Runs.
+  const toolIds =
+    row.frozen_attachment_slice && !filtered.includes('read_attachment_slice')
+      ? [...filtered, 'read_attachment_slice']
+      : filtered;
   const allowedMcpToolNames = computeAllowedMcpToolNames(
     row.frozen_mcp_tools,
     row.config.mcp_bindings,

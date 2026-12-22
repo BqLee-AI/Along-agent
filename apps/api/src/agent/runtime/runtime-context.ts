@@ -1,6 +1,7 @@
 import {
   HARNESS_CONTEXT_PROTOCOL_VERSION,
   HARNESS_MAX_FRAME_BYTES,
+  HARNESS_MAX_MULTIMODAL_HTTP_BYTES,
   type ContextPolicy,
   type HarnessContextMeasurement,
   type HarnessObservation,
@@ -39,6 +40,8 @@ export interface RuntimeContextOptions {
   protectedMessages: RuntimeModelMessage[];
   historyMessages: RuntimeModelMessage[];
   units: RuntimeContextUnit[];
+  /** True only when the current turn's frozen input carries authorized image attachments. */
+  hasTurnImages?: boolean;
 }
 
 const DOCX_EXCERPT_BYTES = 8192;
@@ -171,8 +174,13 @@ export class RuntimeContext {
       const unit = this.units[i]!;
       const original = unit.observation;
       if (!unit.projected) continue;
-      if (original.view !== 'projected' || !this.options.toolNames.has('read_run_observation'))
-        throw invalidSource();
+      if (original.view !== 'projected') throw invalidSource();
+      const canRestore =
+        original.source.kind === 'attachment_slice'
+          ? this.options.toolNames.has('read_attachment_slice') ||
+            this.options.toolNames.has('read_run_observation')
+          : this.options.toolNames.has('read_run_observation');
+      if (!canRestore) throw invalidSource();
       const full = await this.readSource(original, 'full');
       if (
         full.view !== 'full' ||
@@ -254,9 +262,13 @@ export class RuntimeContext {
           output = ceiling;
           continue;
         }
+        // Keep pure-text requests strictly bounded to 1 MiB; only requests carrying
+        // authorized image parts may use the independent 4 MiB multimodal HTTP ceiling.
+        const httpLimit = this.options.hasTurnImages
+          ? HARNESS_MAX_MULTIMODAL_HTTP_BYTES
+          : HARNESS_MAX_FRAME_BYTES;
         const tooLarge =
-          measured.wire_bytes > HARNESS_MAX_FRAME_BYTES ||
-          measured.http_bytes > HARNESS_MAX_FRAME_BYTES;
+          measured.wire_bytes > HARNESS_MAX_FRAME_BYTES || measured.http_bytes > httpLimit;
         if (tooLarge && output > 1) {
           output = 1;
           continue;
@@ -276,7 +288,10 @@ export class RuntimeContext {
   }
 
   async projectOldest(): Promise<boolean> {
-    if (!this.options.toolNames.has('read_run_observation')) return false;
+    const canProjectObs = this.options.toolNames.has('read_run_observation');
+    const canProjectAttachment =
+      this.options.toolNames.has('read_attachment_slice') || canProjectObs;
+    if (!canProjectObs && !canProjectAttachment) return false;
     for (let index = 0; index < this.units.length;) {
       const first = this.units[index]!;
       const entry = first.entries[0];
@@ -294,7 +309,15 @@ export class RuntimeContext {
         let view = original;
         if (!unit.projected && original.view === 'full' && original.result.status === 'ok') {
           const { kind } = original.result.result;
-          if (kind === 'read' || kind === 'search' || kind === 'list' || kind === 'context_slice') {
+          const projectable =
+            kind === 'attachment_slice'
+              ? canProjectAttachment
+              : canProjectObs &&
+                (kind === 'read' ||
+                  kind === 'search' ||
+                  kind === 'list' ||
+                  kind === 'context_slice');
+          if (projectable) {
             const projected = await this.readSource(original, 'projected');
             if (projected.view === 'projected') {
               if (projected.source.kind !== kind) throw invalidSource();
