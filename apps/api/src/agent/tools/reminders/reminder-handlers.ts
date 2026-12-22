@@ -6,7 +6,8 @@ import {
   readActiveSameNoteTasks,
   readCancelTaskCandidate,
   readToolTaskList,
-  cancelTaskWithinTransaction,
+  readOccurrenceCancellationCandidates,
+  cancelReminderWithinTransaction,
   createTaskWithinTransaction,
   lockTaskCreationScope,
 } from '../../../features/tasks/public.js';
@@ -309,7 +310,7 @@ export async function runListTasks(
   }
   if ('after_task_id' in parsed.data && typeof parsed.data.after_task_id === 'string') {
     const cursor = await readCancelTaskCandidate(client, ctx.ownerId, parsed.data.after_task_id);
-    if (!cursor)
+    if (!cursor || cursor.series_id !== null)
       return {
         payload: {
           kind: 'clarify',
@@ -353,6 +354,13 @@ export async function runGetTask(
         fire_at_local_text: task.wall_time,
         timezone_id: task.timezone_id,
         state: task.state,
+        ...(task.series_id !== null
+          ? {
+              series_id: task.series_id,
+              series_revision: task.series_revision!,
+              series_slot_key: task.series_slot_key!,
+            }
+          : {}),
       },
     },
   };
@@ -390,7 +398,39 @@ export async function runCancelReminder(
     };
   }
   const scope = await readCancellationScopeInput(client, ctx);
-  if (scope.revision === 'scope/1') {
+  if (task.series_id) {
+    // A series instance is never selected just because it is the only task
+    // bearing a name or belongs to a batch. An explicit date or ID must bind
+    // this occurrence before the shared cancellation router takes row locks.
+    await lockTaskCreationScope(client, ctx.ownerId);
+    const candidates = await readOccurrenceCancellationCandidates(
+      client,
+      ctx.ownerId,
+      task.id,
+      task.original_note,
+    );
+    if (
+      !cancellationScopeIncludes(
+        scope.current,
+        scope.original,
+        task.original_note,
+        candidates,
+        task.id,
+        [],
+        true,
+      )
+    ) {
+      return {
+        status: 'ok',
+        result: {
+          kind: 'clarify',
+          reason: 'TARGET_SCOPE_UNCLEAR',
+          phrase_key: 'TARGET_SCOPE_UNCLEAR',
+          text: `未取消。请明确仅取消哪一次（日期、时间或编号），还是停止整组重复提醒。实例：${task.wall_time} ${task.timezone_id}（编号 ${task.id}）`,
+        },
+      };
+    }
+  } else if (scope.revision === 'scope/1') {
     await lockTaskCreationScope(client, ctx.ownerId);
     const candidates = await readActiveSameNoteTasks(client, ctx.ownerId, task.original_note);
     const batch =
@@ -440,12 +480,16 @@ export async function runCancelReminder(
   }
   await client.query('SAVEPOINT cancel_reminder');
   try {
-    const result = await cancelTaskWithinTransaction(client, {
-      ownerId: ctx.ownerId,
-      taskId: task.id,
-      reason: null,
-      idempotencyKey: invocationId,
-    });
+    const result = await cancelReminderWithinTransaction(
+      client,
+      {
+        ownerId: ctx.ownerId,
+        taskId: task.id,
+        reason: null,
+        idempotencyKey: invocationId,
+      },
+      ctx.timeContext,
+    );
     await client.query('RELEASE SAVEPOINT cancel_reminder');
     return { status: 'ok', result: { kind: 'reminder_cancelled', ...result } };
   } catch (error) {

@@ -50,7 +50,17 @@ export interface RunGoalDocumentEvidence {
 
 type RunBinding = Pick<ToolContext, 'ownerId' | 'conversationId' | 'runId'>;
 
-type ReceiptTool = 'create_reminder' | 'cancel_reminder' | 'remember_memory' | 'set_user_timezone';
+const recurringWriteTools = [
+  'create_recurring_reminder',
+  'update_recurring_reminder',
+  'cancel_recurring_reminder',
+] as const;
+type ReceiptTool =
+  | 'create_reminder'
+  | 'cancel_reminder'
+  | 'remember_memory'
+  | 'set_user_timezone'
+  | (typeof recurringWriteTools)[number];
 
 async function readCompletedReceipts(
   client: PoolClient,
@@ -93,6 +103,22 @@ export async function readRunCreatedReminders(client: PoolClient, binding: RunBi
   return readCreatedReminders(client, binding);
 }
 
+export async function readRunRecurringChanges(client: PoolClient, binding: RunBinding) {
+  await assertToolRunBinding(client, binding);
+  return readRecurringChanges(client, binding);
+}
+
+async function readRecurringChanges(client: PoolClient, binding: RunBinding, rows?: ReceiptRow[]) {
+  const changes: string[] = [];
+  for (const row of rows ?? (await readCompletedReceipts(client, binding, recurringWriteTools))) {
+    if (!recurringWriteTools.some((tool) => tool === row.tool_id)) continue;
+    const result = await readAcceptedInvocationResult(client, binding, row);
+    if (result.status === 'ok' && result.result.kind === 'recurring_reminder_changed')
+      changes.push(row.invocation_id);
+  }
+  return changes;
+}
+
 export async function readRunCancelledReminders(client: PoolClient, binding: RunBinding) {
   await assertToolRunBinding(client, binding);
   return readCancelledReminders(client, binding);
@@ -103,7 +129,9 @@ export async function readRunReminderTimeErrors(
   binding: RunBinding,
 ): Promise<NonNullable<RunView['reminder_time_errors']>> {
   await assertToolRunBinding(client, binding);
-  return readReminderTimeErrors(client, binding);
+  // Run views expose both reminder kinds; legacy date continuation reads only
+  // the original one-time receipt family.
+  return readReminderTimeErrors(client, binding, true);
 }
 
 async function readCreatedReminders(
@@ -155,7 +183,9 @@ export async function readRunInterruptionEvidence(client: PoolClient, binding: R
     'create_reminder',
     'cancel_reminder',
     'remember_memory',
+    ...recurringWriteTools,
   ]);
+  const recurringChanges = await readRecurringChanges(client, binding, receipts);
   const settings = await readTimezoneSettings(client, binding, receipts);
   const creations = await readCreatedReminders(client, binding, receipts);
   const cancellations = await readCancelledReminders(client, binding, receipts);
@@ -173,6 +203,7 @@ export async function readRunInterruptionEvidence(client: PoolClient, binding: R
     settings,
     creations,
     cancellations,
+    recurringChanges,
     documents,
     memories,
   };

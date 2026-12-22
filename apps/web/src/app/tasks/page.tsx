@@ -3,6 +3,7 @@ import { ClipboardCheck } from 'lucide-react';
 import type { PageQuery } from '@/shared/session/navigation';
 import { RemindersScreen } from '@/features/reminders/view/reminders-screen';
 import { TaskSegmentNav } from '@/features/reminders/view/task-segment-nav';
+import { RecurringScreen } from '@/features/reminders/view/recurring-screen';
 import { StandingTasksScreen } from '@/features/standing-tasks/view/standing-tasks-screen';
 import { standingHref, type ReplyReference } from '@/features/standing-tasks/model/standing-task';
 import { PageHeading } from '@/shared/ui/page';
@@ -35,15 +36,20 @@ function parseStandingPrefillParams(query: PageQuery): {
 export default async function TasksPage({ searchParams }: { searchParams: Promise<PageQuery> }) {
   const query = await searchParams;
   const tab = first(query.tab);
-  const activeTab = tab === 'standing' ? 'standing' : 'reminders';
+  const activeTab = tab === 'standing' || tab === 'recurring' ? tab : 'reminders';
   const status = first(query.status);
   const { prefillReference, prefillRef } =
     activeTab === 'standing' ? parseStandingPrefillParams(query) : {};
   const segments = [
     {
       id: 'reminders' as const,
-      label: '提醒',
+      label: '一次性提醒',
       href: status ? `/tasks?${new URLSearchParams({ status })}` : '/tasks',
+    },
+    {
+      id: 'recurring' as const,
+      label: '重复提醒',
+      href: `/tasks?${new URLSearchParams({ tab: 'recurring', ...(status ? { status } : {}) })}`,
     },
     {
       id: 'standing' as const,
@@ -78,6 +84,8 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
             prefillReference={prefillReference}
             prefillRef={prefillRef}
           />
+        ) : activeTab === 'recurring' ? (
+          <RecurringScreen />
         ) : (
           <RemindersScreen query={query} />
         )}

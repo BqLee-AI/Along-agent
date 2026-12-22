@@ -45,6 +45,44 @@ const workspaceReplacement = workspaceParameters(
   },
   ['read_invocation_id', 'change'],
 );
+const recurringRule = workspaceParameters(
+  {
+    start_local_date: { type: 'string', format: 'date' },
+    time: { type: 'string', pattern: '^(?:[01]\\d|2[0-3]):[0-5]\\d$' },
+    timezone_id: { type: 'string' },
+    frequency: { enum: ['daily', 'weekly', 'monthly'] },
+    interval: { type: 'integer', minimum: 1 },
+    weekdays: {
+      type: 'array',
+      items: { type: 'integer', minimum: 1, maximum: 7 },
+      minItems: 1,
+      maxItems: 7,
+      uniqueItems: true,
+    },
+    day: { type: 'integer', minimum: 1, maximum: 31 },
+    count: { type: 'integer', minimum: 1 },
+    until_local_date: { type: 'string', format: 'date' },
+    fold: { enum: ['ask', 'first', 'second'] },
+    skip_nonexistent: { type: 'boolean' },
+  },
+  ['start_local_date', 'time', 'timezone_id', 'frequency', 'fold'],
+);
+const recurringSource = { source_quote: { type: 'string', minLength: 1, maxLength: 8192 } };
+const recurringTarget = {
+  series_id: { type: 'string', format: 'uuid' },
+  revision: { type: 'integer', minimum: 1 },
+  ...recurringSource,
+};
+const recurringTargetRequired = ['action', 'series_id', 'revision', 'source_quote'];
+const recurringDefinition = {
+  note: { type: 'string', minLength: 1, maxLength: 2000 },
+  rule: recurringRule,
+};
+const recurringSlot = {
+  type: 'string',
+  description: '冻结当地日期时间 YYYY-MM-DDTHH:mm:ss，不是 UTC',
+};
+
 const LIST_TASKS_BASE_DESCRIPTION =
   '读取当前用户提醒任务；默认只列活动任务，不是全量历史。saved/pending_schedule表示确认后等待后台调度，无需重复确认或手动排期；cancel_pending表示取消已提交、禁止后续新触发请求，等撤销回执不需重新取消，但不代表能撤回已发出通知。scheduled/cancelled只按实际回执状态报告。';
 
@@ -281,6 +319,70 @@ export const DELEGATION_TOOL_DEFINITIONS = [
       },
       ['raw_time_text', 'note', 'occurrence'],
     ),
+  },
+  {
+    name: 'list_recurring_reminders',
+    description: '查本人重复提醒、修订、当前实例及例外；区别于单次提醒和文档复查。',
+    risk: 'low' as const,
+    parameters: workspaceParameters({}),
+  },
+  {
+    name: 'create_recurring_reminder',
+    description:
+      '仅按明确委托建重复规则，不批建单次。核实当地日期、时刻、时区和频率，缺则问。周一=1，工作日1–5；截止日与次数互斥。fold 默认 ask，选次或跳过须明确同意。',
+    risk: 'medium' as const,
+    parameters: workspaceParameters(
+      { action: { const: 'create' }, ...recurringDefinition, ...recurringSource },
+      ['action', 'note', 'rule', 'source_quote'],
+    ),
+  },
+  {
+    name: 'update_recurring_reminder',
+    description:
+      '先查序列核对修订和范围。整组替换须说明失效的未来例外；单次改期按冻结时区指定原槽和新时刻。范围或 DST 不明先问。',
+    risk: 'medium' as const,
+    parameters: {
+      type: 'object',
+      oneOf: [
+        workspaceParameters(
+          { ...recurringTarget, action: { const: 'replace' }, ...recurringDefinition },
+          [...recurringTargetRequired, 'note', 'rule'],
+        ),
+        workspaceParameters(
+          { ...recurringTarget, action: { enum: ['pause', 'resume'] } },
+          recurringTargetRequired,
+        ),
+        workspaceParameters(
+          {
+            ...recurringTarget,
+            action: { const: 'override' },
+            original_slot_wall_time: recurringSlot,
+            wall_time: recurringSlot,
+            fold: { enum: ['first', 'second'] },
+          },
+          [...recurringTargetRequired, 'original_slot_wall_time', 'wall_time'],
+        ),
+      ],
+    },
+  },
+  {
+    name: 'cancel_recurring_reminder',
+    description:
+      '先查目标和修订。skip 跳过指定原槽，stop 永停整组；范围不清必须问。受理不等于撤销完成。',
+    risk: 'medium' as const,
+    parameters: {
+      type: 'object',
+      oneOf: [
+        workspaceParameters(
+          { ...recurringTarget, action: { const: 'stop' } },
+          recurringTargetRequired,
+        ),
+        workspaceParameters(
+          { ...recurringTarget, action: { const: 'skip' }, original_slot_wall_time: recurringSlot },
+          [...recurringTargetRequired, 'original_slot_wall_time'],
+        ),
+      ],
+    },
   },
   {
     name: 'register_followup',

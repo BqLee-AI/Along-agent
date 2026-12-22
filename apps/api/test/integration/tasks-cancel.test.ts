@@ -18,6 +18,7 @@ import { withTransaction } from '../../src/db/transaction.js';
 import { runSchedulePhase } from '../../src/features/tasks/scheduler/schedule.js';
 import {
   createIntegrationDatabase,
+  setFixtureFireTime,
   databaseUrl,
   type IntegrationDatabase,
   seedApproval,
@@ -142,9 +143,7 @@ maybe('tasks cancel', () => {
   it('fresh worker revokes PG queue and lease, persists one receipt and one cancelled event', async () => {
     const { taskId, ownerId } = await confirmTask(pool);
     await scheduleTask(pool, taskId, ownerId);
-    await pool.query("UPDATE tasks SET fire_at_utc = now() - interval '10 seconds' WHERE id = $1", [
-      taskId,
-    ]);
+    await setFixtureFireTime(pool, taskId, 10);
     for (let i = 0; i < 15; i += 1) {
       await runClaimPhase(pool, 'cancel-restart-worker');
       const { rows } = await pool.query('SELECT task_id FROM task_leases WHERE task_id = $1', [

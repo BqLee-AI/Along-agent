@@ -165,6 +165,7 @@ export function BriefSections({
                         <p className="type-title-sm text-foreground">{item.title}</p>
                       )}
                       {item.status && <Badge variant="glass">{item.status}</Badge>}
+                      {item.seriesId && <Badge variant="glass">重复提醒</Badge>}
                     </div>
                     {item.time && (
                       <p className="inline-flex items-center gap-1 text-xs tabular-nums text-muted-foreground">

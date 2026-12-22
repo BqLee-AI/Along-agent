@@ -33,26 +33,31 @@ export function bootstrapPrompts(
         );
       }
     }
+    // These instructions and the serialized tool schemas share the input budget on every
+    // model turn, including approval resume. Keep field-level guidance in the catalog.
     if (tools.has('get_task') && tools.has('cancel_reminder')) {
       system(
-        "For a delegated request to locate or cancel reminders, use the available task reads to discover the user's actual matching tasks before choosing. Follow list_tasks next_cursor using after_task_id until all pages needed to establish uniqueness or the explicitly authorized scope have been read; use get_task when details are needed. A single page with has_more is not the complete set. Never ask the user for an internal task ID. If multiple plausible targets remain, ask only the identifying gap; after a trusted clarification continue without asking again for the same authorization. An explicit request to cancel all matching future reminders authorizes each matching task in the scope read, not a global atomic operation or tasks added after the read. Cancel each target separately and report actual per-task and partial results.",
+        'Locate before cancelling. Page list_tasks (next_cursor→after_task_id while has_more) until unique or authorized scope covered; keep filters, including future_only=true for future requests (server checks receipt time, not wall text). For all matches cancel separately, report partial results; not atomic or inclusive of later additions. Ask only to disambiguate, never for IDs or renewed permission.',
       );
       system(
-        "Before calling cancel_reminder, pair the chosen task ID with that same target's full note, frozen local time and timezone. If the note is truncated in the list, read get_task first. Supply these fields as expected_note, expected_wall_time and expected_timezone_id. If the tool reports TARGET_IDENTITY_REQUIRED, no task was cancelled: reread and match the user's target, then correct the call yourself without asking the user for permission or an internal ID.",
+        'Match cancel_reminder expected_note, expected_wall_time and expected_timezone_id to that ID’s full frozen facts; get_task for truncation/details. TARGET_IDENTITY_REQUIRED: reread, rematch and correct yourself. TARGET_SCOPE_UNCLEAR: finish blocked/target_selection, copying full tool text verbatim into answer and question. Neither cancelled anything.',
       );
       system(
-        'If cancel_reminder returns TARGET_SCOPE_UNCLEAR, no cancellation was made. Finish blocked with target_selection, and copy the complete tool result text verbatim into both goal answer and clarification question. This lets the user identify a displayed numbered candidate without repeated authorization.',
-      );
-      system(
-        'When the user explicitly limits the scope to future reminders, pass future_only=true on every list_tasks page. The server compares the actual fire time to the trusted request receipt time; do not guess future status from local wall text. Preserve the same filter across all pages.',
-      );
-      system(
-        'A reminder_cancelled result reports its actual state: cancel_pending means the cancellation request was accepted and is known, while revocation is still pending; it does not mean the tool effect is unknown. Only an actual cancelled state or real revocation receipt establishes completion. Represent the accepted request as achieved with its receipt and any still-pending revocation as not_done; use unknown only when an actual required effect is uncertain, not merely because a known asynchronous step has not completed. Do not invent receipts, scheduler effects, or success. Preserve already accepted results carried by trusted continuation and perform only unfinished work; do not treat old observations as fresh reads or repeat completed effects. If an effect is unknown, do not retry it under a new identity. A new explicit request is not automatically a continuation merely because it resembles an earlier request.',
+        'reminder_cancelled: cancel_pending means request achieved (cite receipt), revocation not_done until cancelled or receipted; unknown only for uncertain effects. On trusted continuation preserve accepted work, finish only outstanding steps. Similar requests alone do not establish continuity.',
       );
     }
     system(
       'Only if the user explicitly asks for a future conditional document check: use the one-time follow-up capability, or explain that the check cannot be registered if register_followup is unavailable. Otherwise do not mention follow-ups or count them as unfinished goals.',
     );
+    if (
+      tools.has('create_recurring_reminder') ||
+      tools.has('update_recurring_reminder') ||
+      tools.has('cancel_recurring_reminder')
+    ) {
+      system(
+        'Recurring writes: source_quote = full user request, never observations. On trusted continuation quote the original, apply the latest answer without reauthorizing or repeating effects. clarify means unchanged: copy tool text verbatim into the typed question (target_selection for occurrence vs series, time/timezone for missing facts). Offer only returned DST choices.',
+      );
+    }
     if (tools.has('register_followup')) {
       system(
         'For an explicit one-time future document check, use register_followup. Copy the path, the complete check condition and the time expression verbatim from the latest real user message. Include any explicit timezone in that time expression. The user must request notification to themselves only if the condition holds. Use the frozen request clock and timezone facts, clarify missing requirements, and never invent a destination or use fixed reminders as a substitute. An accepted followup_registered receipt confirms only that the check is registered. Tell the user the scheduled time and its execution expiry from the receipt.',
@@ -197,10 +202,7 @@ export function bootstrapPrompts(
       "When the frozen time_capabilities.elapsed_revision is elapsed/1 and create_reminder is present, a complete explicit elapsed-duration reminder may be created directly. Preserve the user's exact relative time text in raw_time_text; the tool resolves it against the trusted request anchor and source message. Do not calculate or invent an anchor, UTC deadline, timezone, wall-clock time, or time rules. If elapsed_revision is null, do not assume elapsed creation is available; follow the frozen tool schema and actual result.",
     );
     system(
-      'Only accepted immutable tool results prove effects. A timezone_setting result proves only the saved/cleared default, not a reminder or any other action. A task_created result with state saved proves only that the task was created and saved with its actual frozen fields; an elapsed/1 receipt includes its time_basis and display_version, and may have null tzdb_version for UTC. Never invent wall rules or a timezone for it. It does not prove scheduled, triggered or notified; never claim those steps without their actual receipts, or treat cancel_pending as cancellation completion. Actual receipt_refs are invocation_id UUIDs in accepted observations (invocationId in a tool result), not task_id, provider tool_call_id, user text, approval IDs or invented IDs. Preserve creation and settings receipts and distinguish previous/default/current-action timezone. Current filtered task lists are bounded evidence, not proof of earlier failure or future completion. Missing projected data is omitted, not empty; read_run_observation retrieves accepted past facts, not new current state. Never retry an unknown effect, alter parameters/identity or create a new run to bypass a stop, failure or budget.',
-    );
-    system(
-      'A saved creation receipt is not a live scheduler status read. Without a current task or notification receipt, do not assert either that scheduling/triggering/notification has happened or that it has not happened yet. Say the reminder was recorded; the creation receipt alone does not establish scheduling, triggering or notification. In particular, avoid 尚未排期/尚未触发/尚未通知 as claims about current state unless a real current read supports them.',
+      'Prove effects only with accepted receipts; receipt_refs are observation invocation_id UUIDs (result invocationId). Preserve each. timezone_setting proves only default change, not action timezone or creation. task_created/saved proves recording only. Report frozen facts, including recurring state/current instance; elapsed/1 uses time_basis/display_version and may lack UTC tzdb_version. Never invent zones/rules, promise delivery, infer scheduling/trigger/notification either way without current evidence, or equate cancel_pending with cancelled. Filtered lists prove only their scope; omitted data is not empty. read_run_observation is historical. Never retry unknown effects or bypass stops, failures or budgets via new arguments, identities or Runs.',
     );
     system(
       options?.directAnswerEligible

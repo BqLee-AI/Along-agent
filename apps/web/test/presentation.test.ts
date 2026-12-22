@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { describeApproval, describeCard } from '../src/features/reminders/model/presentation';
 import type { ApprovalDetail } from '@along/contracts';
-import type { BriefCard } from '../src/features/brief/model/types';
+import { BriefCardSchema, type BriefCard } from '../src/features/brief/model/types';
 
 describe('D2 display projection', () => {
   const card: BriefCard & { fire_at_utc: string } = {
@@ -21,6 +21,25 @@ describe('D2 display projection', () => {
     expect(describeCard(mutated)).toEqual(before);
     expect(before.time).toBe('2026-10-17 09:20');
     expect(before.status).toBe('已排期');
+  });
+
+  it('marks a materialized recurring reminder without changing its detail link or frozen time', () => {
+    const seriesId = '22222222-2222-4222-8222-222222222222';
+    const recurring = describeCard(
+      BriefCardSchema.parse({
+        ...card,
+        status: 'cancel_pending',
+        series_id: seriesId,
+        series_revision: 2,
+        series_slot_key: '2:2026-10-17T09:20:00:1',
+      }),
+    );
+    expect(recurring).toMatchObject({
+      seriesId,
+      time: card.fire_at_local,
+      href: `/tasks/${card.ref!.task_id}`,
+      status: '取消中',
+    });
   });
 
   it('keeps approval display off the UTC snapshot', () => {

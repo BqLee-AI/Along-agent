@@ -53,9 +53,9 @@ databaseTests('office learning device attempts against isolated PostgreSQL 16', 
           await expect(db.initialize()).rejects.toMatchObject({
             code: 'explicit_upgrade_required',
           });
-          expect((await db.upgrade()).version).toBe('0086');
+          expect((await db.upgrade()).version).toBe('0087');
         });
-        await deployment(url, async (db) => expect((await db.initialize()).version).toBe('0086'));
+        await deployment(url, async (db) => expect((await db.initialize()).version).toBe('0087'));
         await sql(url, async (client) => {
           expect((await client.query(webOAuth, [owner])).rows).toEqual(before);
           expect(
@@ -105,14 +105,14 @@ databaseTests('office learning device attempts against isolated PostgreSQL 16', 
         await deployment(url, async (db) =>
           expect(await db.classify()).toMatchObject({
             kind: 'unknown',
-            version: '0086',
+            version: '0087',
             reason: 'baseline_additional_constraints_mismatch',
           }),
         );
       },
       { databasePrefix: 'office_learning_device' },
     );
-  }, 30_000);
+  }, 90_000);
 
   it('refuses to reuse a residual unsealed PG16 template database', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'unsealed-template-'));

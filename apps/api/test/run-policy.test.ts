@@ -139,6 +139,55 @@ test('attached files freeze E and P before any tool, and quoted actions cannot g
   }
 });
 
+test('recurring reminder reads are L0; sensitive writes cannot export revocable or external data', () => {
+  const list = resolveRunToolPolicy(null, 'list_recurring_reminders');
+  expect(list).toMatchObject({
+    executionKind: 'read_only',
+    policyClass: 'L0',
+    parallelSafe: true,
+    createsPersistentCopy: false,
+  });
+  const office = deriveRunTaint({}, [receipt('feishu_docx_read')], null);
+  const external = deriveRunTaint({}, [receipt('browser_read_public_page')], null);
+  const local = deriveRunTaint({}, [receipt('list_tasks')], null);
+  for (const name of [
+    'create_recurring_reminder',
+    'update_recurring_reminder',
+    'cancel_recurring_reminder',
+  ]) {
+    expect(resolveRunToolPolicy(null, name)).toMatchObject({
+      executionKind: 'local',
+      policyClass: 'L2',
+      parallelSafe: false,
+    });
+    expect(permitsRunTool(name, local)).toBe(true);
+    expect(permitsRunTool(name, office)).toBe(false);
+    expect(permitsRunTool(name, external)).toBe(false);
+  }
+  expect(permitsRunTool('list_recurring_reminders', office)).toBe(true);
+  expect(permitsRunTool('list_recurring_reminders', external)).toBe(true);
+  const delegated = deriveRunTaint(
+    {
+      authorizationRevision: 'delegation/1',
+      r3Context: {
+        manifest: { message_ids: [] },
+        messages: [],
+        summary: null,
+        input: {
+          type: 'user',
+          message_id: '07000000-0000-4000-8000-000000000001',
+          content: '从2027-01-04起每个工作日提醒我核对报告',
+        },
+      },
+    },
+    [receipt('browser_read_public_page')],
+    null,
+  );
+  expect(permitsRunTool('create_recurring_reminder', delegated)).toBe(true);
+  expect(permitsRunTool('update_recurring_reminder', delegated)).toBe(false);
+  expect(permitsRunTool('cancel_recurring_reminder', delegated)).toBe(false);
+});
+
 test('E limits silent actions without turning local creation into a blanket write grant', () => {
   const policy = deriveRunTaint({}, [receipt('browser_read_public_page')], null);
   for (const id of [

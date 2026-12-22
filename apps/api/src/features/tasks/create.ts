@@ -5,7 +5,15 @@ import { appendTaskEvent } from './task-event-ledger.js';
 
 export type TaskCreationSource =
   | { approvalId: string; invocationId?: never }
-  | { invocationId: string; approvalId?: never };
+  | { invocationId: string; approvalId?: never }
+  | {
+      seriesId: string;
+      revision: number;
+      slotKey: string;
+      predecessor: string | null;
+      approvalId?: never;
+      invocationId?: never;
+    };
 
 export interface ElapsedTimeBasis {
   kind: 'elapsed';
@@ -74,11 +82,14 @@ export async function createTaskWithinTransaction(
   await lockTaskCreationScope(client, input.ownerId);
   await requireFutureFireTime(client, input.fireAtUtc);
   const taskId = randomUUID();
+  const series = 'seriesId' in input.source ? input.source : null;
   const { rows } = await client.query<{ fire_at_utc: Date }>(
     `INSERT INTO tasks (id, owner_id, kind, source_approval_id, source_invocation_id,
        fire_at_utc, wall_time, timezone_id, fold, resolved_utc_offset_seconds,
-       tzdb_version, occurrence, state, state_version, original_note, time_basis, display_version)
-     VALUES ($1,$2,'notify_only',$3,$4,$5,$6,$7,$8,$9,$10,'once','saved',1,$11,$12::jsonb,$13)
+       tzdb_version, occurrence, state, state_version, original_note, time_basis, display_version,
+       series_id, series_revision, series_slot_key, recreated_from_task_id)
+     VALUES ($1,$2,'notify_only',$3,$4,$5,$6,$7,$8,$9,$10,'once','saved',1,$11,$12::jsonb,$13,
+             $14,$15,$16,$17)
      RETURNING fire_at_utc`,
     [
       taskId,
@@ -94,6 +105,10 @@ export async function createTaskWithinTransaction(
       input.originalNote,
       input.timeBasis ? JSON.stringify(input.timeBasis) : null,
       input.timeBasis ? (input.displayVersion ?? 'elapsed/1') : null,
+      series?.seriesId ?? null,
+      series?.revision ?? null,
+      series?.slotKey ?? null,
+      series?.predecessor ?? null,
     ],
   );
   const fireAtUtc = rows[0]!.fire_at_utc.toISOString();

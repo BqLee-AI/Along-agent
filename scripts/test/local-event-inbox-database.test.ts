@@ -21,7 +21,7 @@ async function originalFacts(client: pg.Client) {
     'messages', (SELECT jsonb_agg(jsonb_build_object('opening_display_content', null, 'reply_run_id', null) || to_jsonb(x) ORDER BY id) FROM messages x),
     'runs', (SELECT jsonb_agg(to_jsonb(x) ORDER BY id) FROM agent_runs x),
     'approvals', (SELECT jsonb_agg(jsonb_build_object('decided_at', null) || to_jsonb(x) ORDER BY id) FROM approvals x),
-    'tasks', (SELECT jsonb_agg(to_jsonb(x) ORDER BY id) FROM tasks x),
+    'tasks', (SELECT jsonb_agg(jsonb_build_object('series_id',null,'series_revision',null,'series_slot_key',null) || to_jsonb(x) ORDER BY id) FROM tasks x),
     'outbox', (SELECT jsonb_agg(to_jsonb(x) ORDER BY id) FROM outbox x),
     'tool_invocations', (SELECT jsonb_agg(to_jsonb(x) ORDER BY invocation_id) FROM tool_invocations x),
     'identity_mail', (SELECT jsonb_agg(to_jsonb(x) ORDER BY id) FROM identity_mail_deliveries x),
@@ -191,7 +191,7 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
         });
         expect(await db.inspectEventCutover('0052')).toEqual({ version: '0052', ...inventory });
         await expect(db.initialize()).rejects.toMatchObject({ code: 'explicit_upgrade_required' });
-        expect((await db.upgrade()).version).toBe('0086');
+        expect((await db.upgrade()).version).toBe('0087');
         expect(await db.inspectEventCutover('0055')).toEqual({ version: '0055', ...inventory });
       });
       const queued = randomUUID();
@@ -237,6 +237,7 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
           '0084',
           '0085',
           '0086',
+          '0087',
         ]);
         await client.query(
           `INSERT INTO agent_event_inbox(id,owner_id,conversation_id,source,source_key,payload_hash,run_id,handed_off_at,rejected_at,rejection_reason)
@@ -256,8 +257,8 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
       ].sort((left, right) => left.id.localeCompare(right.id));
       for (let restart = 0; restart < 2; restart++) {
         await deployment(url, async (db) => {
-          expect((await db.initialize()).version).toBe('0086');
-          expect((await db.upgrade()).version).toBe('0086');
+          expect((await db.initialize()).version).toBe('0087');
+          expect((await db.upgrade()).version).toBe('0087');
           expect(await db.inspectEventCutover('0055')).toEqual({
             version: '0055',
             ...inventory,
@@ -300,7 +301,7 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
         expect(await originalFacts(client)).toEqual(before);
         await client.query('DROP EVENT TRIGGER cutover_index_failure');
       });
-      await deployment(url, async (db) => expect((await db.upgrade()).version).toBe('0086'));
+      await deployment(url, async (db) => expect((await db.upgrade()).version).toBe('0087'));
       await sql(url, async (client) => expect(await originalFacts(client)).toEqual(before));
     });
   }, 90_000);
@@ -330,7 +331,7 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
       await sql(url, (client) =>
         client.query("DELETE FROM schema_migrations WHERE version='0053'"),
       );
-      await deployment(url, async (db) => expect((await db.upgrade()).version).toBe('0086'));
+      await deployment(url, async (db) => expect((await db.upgrade()).version).toBe('0087'));
       await sql(url, (client) =>
         client.query(`ALTER TABLE agent_followups DROP CONSTRAINT agent_followups_check;
         ALTER TABLE agent_followups ADD CONSTRAINT agent_followups_check CHECK (expires_at >= due_at)`),
@@ -338,7 +339,7 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
       await deployment(url, async (db) =>
         expect(await db.classify()).toMatchObject({
           kind: 'unknown',
-          version: '0086',
+          version: '0087',
           reason: 'baseline_additional_constraints_mismatch',
         }),
       );
@@ -352,7 +353,7 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
       await deployment(url, async (db) =>
         expect(await db.classify()).toMatchObject({
           kind: 'unknown',
-          version: '0086',
+          version: '0087',
           reason: 'baseline_additional_indexes_mismatch',
         }),
       );

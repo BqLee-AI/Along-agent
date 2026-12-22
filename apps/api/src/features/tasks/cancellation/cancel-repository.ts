@@ -3,6 +3,7 @@
 import type { PoolClient } from 'pg';
 
 export interface CancelTaskRow {
+  series_id: string | null;
   id: string;
   owner_id: string;
   state: string;
@@ -14,7 +15,7 @@ export async function lockTaskForCancel(
   taskId: string,
 ): Promise<CancelTaskRow | null> {
   const { rows } = await client.query<CancelTaskRow>(
-    `SELECT id, owner_id, state, state_version FROM tasks
+    `SELECT id, owner_id, state, state_version, series_id FROM tasks
      WHERE id = $1 FOR UPDATE`,
     [taskId],
   );

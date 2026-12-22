@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { createServer } from 'node:http';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { TaskSummary } from '../src/features/reminders/view/task-content';
 import type { Server } from 'node:http';
 import { once } from 'node:events';
 import {
@@ -67,6 +70,17 @@ it('preserves elapsed basis and accepts legacy task records without inventing on
     notifications: [],
   };
   expect(TaskDetailSchema.parse(detail).time_basis).toEqual(time_basis);
+  const recurring = {
+    ...detail,
+    series_id: otherId,
+    series_revision: 2,
+    series_slot_key: '2:2026-11-01T01:30:00:1',
+  };
+  expect(TaskDetailSchema.parse(recurring)).toEqual(recurring);
+  const html = renderToStaticMarkup(
+    createElement(TaskSummary, { task: TaskDetailSchema.parse(recurring) }),
+  );
+  expect(html).toContain('href="/tasks?tab=recurring"');
   expect(
     TaskDetailSchema.safeParse({ ...detail, time_basis: { ...time_basis, revision: 'elapsed/2' } })
       .success,

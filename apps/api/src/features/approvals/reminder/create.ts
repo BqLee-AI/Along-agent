@@ -4,6 +4,8 @@
 // confirm.ts (single sanctioned cross-module transaction).
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import { readCancelTaskCandidate } from '../../tasks/public.js';
+import { notFound, stateConflict } from '../../../platform/errors.js';
 import {
   computePresentationHash,
   PRESENTATION_VERSION_FIRST_V2,
@@ -143,6 +145,11 @@ export async function createCancelTaskApproval(
   client: Pick<Pool | PoolClient, 'query'>,
   input: CancelTaskApprovalInput,
 ): Promise<CreatedApproval> {
+  // Series identity is frozen; do not issue or replay a legacy approval
+  // for a series occurrence, nor route it from under an approval row lock.
+  const target = await readCancelTaskCandidate(client, input.ownerId, input.targetTaskId);
+  if (!target) throw notFound('task not found');
+  if (target.series_id) throw stateConflict('重复提醒实例不支持旧式取消批准');
   const existing = await client.query<{
     id: string;
     original_text: string | null;

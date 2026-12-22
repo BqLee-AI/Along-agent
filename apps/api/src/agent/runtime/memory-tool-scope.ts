@@ -6,6 +6,7 @@ const localReads: Record<string, true> = {
   finish_goal: true,
   get_user_prefs: true,
   list_tasks: true,
+  list_recurring_reminders: true,
   get_task: true,
   list_followups: true,
   read_brief_cards: true,

@@ -189,8 +189,8 @@ databaseTests('0042 personal Bot cutover against isolated PG16', () => {
       }
 
       await deployment(url, async (database) => {
-        expect((await database.upgrade()).version).toBe('0086');
-        expect((await database.initialize()).version).toBe('0086');
+        expect((await database.upgrade()).version).toBe('0087');
+        expect((await database.initialize()).version).toBe('0087');
       });
       const drift = new pg.Client({ connectionString: url });
       await drift.connect();
@@ -220,7 +220,7 @@ databaseTests('0042 personal Bot cutover against isolated PG16', () => {
           'attempts', (SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM run_attempts a),
           'checkpoints', (SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM run_checkpoints p),
           'approvals', (SELECT jsonb_agg(jsonb_build_object('decided_at', null) || to_jsonb(a) ORDER BY id) FROM approvals a),
-          'tasks', (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM tasks t),
+          'tasks', (SELECT jsonb_agg(to_jsonb(t)-ARRAY['series_id','series_revision','series_slot_key'] ORDER BY id) FROM tasks t),
           'events', (SELECT jsonb_agg(to_jsonb(e) ORDER BY id) FROM task_events e),
           'outbox', (SELECT jsonb_agg(to_jsonb(o) ORDER BY id) FROM outbox o)
         ) AS value`)
@@ -342,7 +342,7 @@ databaseTests('0042 personal Bot cutover against isolated PG16', () => {
       });
       expect(committedMarkers.map(({ owner_id }) => owner_id)).toEqual([owner, otherOwner].sort());
       await deployment(url, async (db) => {
-        expect((await db.upgrade(preserve)).version).toBe('0086');
+        expect((await db.upgrade(preserve)).version).toBe('0087');
         expect(await db.blockingWaitingRuns([wait, unknownRun])).toEqual([unknownRun]);
       });
       await sql(url, async (client) => {
@@ -391,7 +391,7 @@ databaseTests('0042 personal Bot cutover against isolated PG16', () => {
       await deployment(url, async (db) => {
         expect(await db.classify()).toMatchObject({
           kind: 'unknown',
-          version: '0086',
+          version: '0087',
           reason: 'baseline_legacy_history_mismatch',
         });
       });
@@ -406,7 +406,7 @@ databaseTests('0042 personal Bot cutover against isolated PG16', () => {
           const result = upgrade
             ? await db.upgrade({ preserveLegacyHistory: true })
             : await db.initialize();
-          expect(result).toMatchObject({ kind: 'supported', version: '0086' });
+          expect(result).toMatchObject({ kind: 'supported', version: '0087' });
         });
         await sql(url, async (client) => {
           expect((await client.query('SELECT * FROM legacy_history_bots')).rows).toEqual([]);

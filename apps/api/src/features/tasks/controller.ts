@@ -1,22 +1,86 @@
 import { Elysia } from 'elysia';
-import type { Pool } from 'pg';
+import {
+  RecurringCommandSchema,
+  RecurringReminderListSchema,
+  RecurringReminderSchema,
+} from '@along/contracts';
+import type { PoolClient } from 'pg';
+import { withOwnerTransaction } from '../../db/transaction.js';
+import { forbidden, notReady, validationError } from '../../platform/errors.js';
+import { lockViewerAccess, type Actor } from '../identity/public.js';
+import type { TimeContext } from '../time/public.js';
+import type { CancelDeps } from './public.js';
 import type { HttpAccess } from '../../http/access.js';
 import { queryOf } from '../../http/access.js';
 import { okEnvelope } from '../../http/errors.js';
 import { responses } from '../../http/model.js';
 import { literalUuidAt } from '../../http/request/path.js';
-import { requestCancel, getTaskDetail, getTaskEvents, listTasksForOwner } from './public.js';
+import {
+  requestCancel,
+  getTaskDetail,
+  getTaskEvents,
+  listTasksForOwner,
+  applyRecurringReminder,
+  listRecurringReminders,
+} from './public.js';
 import * as model from './model.js';
-export const taskWriteScopes = ['/api/v1/tasks'] as const;
+const recurringPath = '/api/v1/recurring-reminders';
+export const taskWriteScopes = ['/api/v1/tasks', recurringPath] as const;
 function taskId(path: string) {
   return literalUuidAt(path, 3, 'task not found');
 }
-export function createTaskController(deps: { pool: Pool | null }, access: HttpAccess) {
+export function createTaskController(
+  deps: CancelDeps & { timeContext: TimeContext },
+  access: HttpAccess,
+) {
+  const expectedOrigin = URL.parse(process.env.APP_ORIGIN ?? 'http://localhost:3000')?.origin;
+  const parse = access.parser();
+  function viewer(actor: Actor) {
+    const { ownerId, sessionId } = actor;
+    if (!sessionId || actor.authKind === 'extension_token') throw forbidden('请先登录 Along。');
+    const { pool } = deps;
+    if (!pool) throw notReady('database unavailable');
+    return <T>(work: (client: PoolClient) => Promise<T>) =>
+      withOwnerTransaction(pool, ownerId, async (client) => {
+        // Session revocation/deactivation and disclosure or mutation must not race.
+        if (!(await lockViewerAccess(client, ownerId, sessionId))) throw forbidden();
+        return work(client);
+      });
+  }
   return new Elysia({ name: 'tasks', strictPath: true })
     .resolve({ as: 'local' }, async ({ request }) => ({
       actor: await access.requireActor(request),
       requestId: access.requestId(request),
     }))
+    .get(
+      recurringPath,
+      async ({ actor, requestId }) =>
+        okEnvelope(
+          await viewer(actor)((client) => listRecurringReminders(client, actor.ownerId)),
+          requestId,
+        ),
+      { response: responses(RecurringReminderListSchema) },
+    )
+    .post(
+      recurringPath,
+      async ({ actor, request, requestId }) => {
+        const transaction = viewer(actor);
+        if (!expectedOrigin || request.headers.get('origin') !== expectedOrigin)
+          throw forbidden('Origin mismatch');
+        // Parse explicitly after session and Origin admission; the common parser enforces CSRF
+        // and the body limit before taking transaction locks.
+        const parsed = RecurringCommandSchema.safeParse(await parse({ request }));
+        if (!parsed.success)
+          throw validationError(parsed.error.issues[0]?.message ?? '请核对重复提醒设置。');
+        return okEnvelope(
+          await transaction((client) =>
+            applyRecurringReminder(client, actor.ownerId, parsed.data, deps.timeContext),
+          ),
+          requestId,
+        );
+      },
+      { parse: 'none', response: responses(RecurringReminderSchema) },
+    )
     .get(
       '/api/v1/tasks',
       async ({ actor, request, requestId }) =>

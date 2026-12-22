@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Pool, type PoolClient } from 'pg';
 import { createPool } from '../../src/db/pool.js';
+import { withTransaction } from '../../src/db/transaction.js';
 import { computePresentationHash } from '../../src/features/approvals/reminder/presentation.js';
 import {
   seedSession as seedLegacySession,
@@ -139,6 +140,24 @@ export async function createIntegrationDatabase(): Promise<IntegrationDatabase> 
     }
     throw error;
   }
+}
+
+/** Only for isolated scheduler fixtures. The table lock and trigger change end together;
+ * no production operation or concurrent test sees an unfrozen task. */
+export async function setFixtureFireTime(pool: Pool, taskId: string, secondsAgo: number) {
+  return withTransaction(pool, async (client) => {
+    await client.query('ALTER TABLE tasks DISABLE TRIGGER tasks_frozen_fields_guard');
+    const {
+      rows: [row],
+    } = await client.query<{ fire_at_utc: Date; state_version: number }>(
+      `UPDATE tasks SET fire_at_utc=date_trunc('milliseconds',clock_timestamp()-make_interval(secs=>$2))
+       WHERE id=$1 RETURNING fire_at_utc,state_version`,
+      [taskId, secondsAgo],
+    );
+    await client.query('ALTER TABLE tasks ENABLE TRIGGER tasks_frozen_fields_guard');
+    if (!row) throw new Error('missing scheduler fixture');
+    return row;
+  });
 }
 
 export interface SeedApproval {

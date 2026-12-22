@@ -160,6 +160,20 @@ describe('independent cancellation scope', () => {
     ).toBe(true);
   });
 
+  test('series occurrence scope rejects batch, note-only and ambiguous date selection', () => {
+    const id = '12345678-1234-4234-8234-123456789abc';
+    const target = { ...candidates[0]!, id };
+    const select = (text: string, matches = [target], original: string | null = null) =>
+      cancellationScopeIncludes(text, original, '同名提醒', matches, id, [], true);
+    expect(select('取消同名提醒')).toBe(false);
+    expect(select('取消同名提醒的全部提醒')).toBe(false);
+    expect(select('全部', [target], '取消同名提醒')).toBe(false);
+    expect(select('不要取消同名提醒11月4日那条')).toBe(false);
+    expect(select('取消同名提醒11月4日那条', [target, candidates[0]!])).toBe(false);
+    expect(select('取消同名提醒11月4日那条')).toBe(true);
+    expect(select(`只取消编号${id}这次提醒`, [target, candidates[0]!])).toBe(true);
+  });
+
   test('an explicitly supplied full task ID selects exactly that candidate', () => {
     const id = '12345678-1234-4234-8234-123456789abc';
     const options = [

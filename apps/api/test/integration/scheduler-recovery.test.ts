@@ -28,6 +28,7 @@ import {
 } from '../../src/features/notifications/service.js';
 import {
   createIntegrationDatabase,
+  setFixtureFireTime,
   databaseUrl,
   seedAdmittedSession,
   seedApproval,
@@ -75,19 +76,15 @@ maybe('scheduler one-shot recovery with independent PostgreSQL intake', () => {
     expect((await getTaskDetail({ pool }, seed.ownerId, confirmed.task_id)).state).toBe(
       'scheduled',
     );
-    const { rows } = await pool.query<{ fire_at_utc: Date; state_version: number }>(
-      `UPDATE tasks SET fire_at_utc = date_trunc('milliseconds', now() - interval '10 seconds')
-       WHERE id = $1 RETURNING fire_at_utc, state_version`,
-      [confirmed.task_id],
-    );
-    const fireAtUtc = rows[0]!.fire_at_utc.toISOString();
+    const armed = await setFixtureFireTime(pool, confirmed.task_id, 10);
+    const fireAtUtc = armed.fire_at_utc.toISOString();
     await runClaimPhase(pool, `recovery-${randomUUID()}`);
     const task = {
       taskId: confirmed.task_id,
       ownerId: seed.ownerId,
       idempotencyKey: sendKeyFor(confirmed.task_id, fireAtUtc),
       fireAtUtc,
-      expectedStateVersion: rows[0]!.state_version,
+      expectedStateVersion: armed.state_version,
     };
     expect((await sendRow(task)).status).toBe('dispatched');
     return task;
@@ -147,10 +144,9 @@ maybe('scheduler one-shot recovery with independent PostgreSQL intake', () => {
   }
 
   async function pastWindowFixture(task: ArmedTask): Promise<void> {
-    const fireAtUtc = new Date(Date.now() - 16 * 60_000).toISOString();
+    const fireAtUtc = (await setFixtureFireTime(pool, task.taskId, 960)).fire_at_utc.toISOString();
     task.fireAtUtc = fireAtUtc;
     task.idempotencyKey = sendKeyFor(task.taskId, fireAtUtc);
-    await pool.query('UPDATE tasks SET fire_at_utc = $2 WHERE id = $1', [task.taskId, fireAtUtc]);
     await pool.query(
       `UPDATE outbox SET idempotency_key = $2,
          command = jsonb_set(jsonb_set(command, '{fire_at_utc}', to_jsonb($3::text)),

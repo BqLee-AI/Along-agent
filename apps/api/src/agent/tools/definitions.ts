@@ -37,6 +37,7 @@ const definitions: Record<ToolId, ResolvedToolPolicy> = {
   workspace_grep: localRead,
   workspace_read: localRead,
   list_tasks: localRead,
+  list_recurring_reminders: localRead,
   get_task: localRead,
   list_followups: localRead,
   read_brief_cards: localRead,
@@ -56,6 +57,11 @@ const definitions: Record<ToolId, ResolvedToolPolicy> = {
   learn_docs_search: publicRead,
   create_reminder: { ...localWrite, localDelivery: 'personal-reminder' },
   cancel_reminder: { ...localWrite, createsPersistentCopy: false },
+  // A new delegated reminder may use local private facts, but rule replacement
+  // and cancellation cannot follow untrusted evidence into sensitive writes.
+  create_recurring_reminder: { ...localWrite, localDelivery: 'personal-reminder' },
+  update_recurring_reminder: localWrite,
+  cancel_recurring_reminder: { ...localWrite, createsPersistentCopy: false },
   set_user_timezone: localWrite,
   register_followup: localWrite,
   cancel_followup: { ...localWrite, createsPersistentCopy: false },

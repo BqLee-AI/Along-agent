@@ -8,6 +8,7 @@ type RunBinding = { ownerId: string; conversationId: string; runId: string };
 export async function readReminderTimeErrors(
   client: PoolClient,
   binding: RunBinding,
+  includeRecurring = false,
 ): Promise<NonNullable<RunView['reminder_time_errors']>> {
   const { rows } = await client.query<{
     invocation_id: string;
@@ -20,8 +21,10 @@ export async function readReminderTimeErrors(
   }>(
     `SELECT invocation_id,tool_id,result_version,outcome_kind,approval_id,accepted_result,frozen_context
      FROM tool_invocations WHERE owner_id=$1 AND conversation_id=$2 AND run_id=$3
-       AND tool_id='create_reminder' AND state='completed' ORDER BY accepted_at,invocation_id`,
-    [binding.ownerId, binding.conversationId, binding.runId],
+       AND (tool_id='create_reminder' OR ($4 AND tool_id IN
+         ('create_recurring_reminder','update_recurring_reminder'))) AND state='completed'
+       ORDER BY accepted_at,invocation_id`,
+    [binding.ownerId, binding.conversationId, binding.runId, includeRecurring],
   );
   const errors: NonNullable<RunView['reminder_time_errors']> = [];
   for (const row of rows) {

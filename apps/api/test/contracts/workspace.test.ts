@@ -325,6 +325,7 @@ beforeAll(async () => {
               literal: 'Decision',
             }).message.tool_calls,
             ...tool('list_tasks', {}).message.tool_calls,
+            ...tool('list_recurring_reminders', {}).message.tool_calls,
           );
           scenario.parallelReads.push(...batch.message.tool_calls.map(({ id }) => id));
           sendModelSse(res, batch);
@@ -336,7 +337,7 @@ beforeAll(async () => {
         expect(body.messages[assistant]).toMatchObject({
           tool_calls: scenario.parallelReads.map((id) => expect.objectContaining({ id })),
         });
-        const observations = body.messages.slice(assistant + 1, assistant + 4).map((message, i) => {
+        const observations = body.messages.slice(assistant + 1, assistant + 5).map((message, i) => {
           if (message.role !== 'tool') throw new Error('missing batch result');
           expect(message.tool_call_id).toBe(scenario.parallelReads![i]);
           const result = HarnessObservationSchema.parse(JSON.parse(message.content));
@@ -348,7 +349,11 @@ beforeAll(async () => {
           'workspace_read',
           'workspace_grep',
           'list_tasks',
+          'list_recurring_reminders',
         ]);
+        expect(observations[3]!.result).toMatchObject({
+          result: { kind: 'recurring_reminders_listed', items: [] },
+        });
         expect(observations[0]!.result).toMatchObject({
           result: { kind: 'read', content: scenario.source },
         });
@@ -476,7 +481,7 @@ for (const mode of ['local', 'http'] as const) {
   test(`D8.parallel-read.${mode}`, async () => {
     const { actor, scenario, body } = await setupDelegated(mode);
     scenario.parallelReads = [];
-    body.raw_text = `workspaceCase:${scenario.id} Read the dated source, find Decision in the sources directory, and list my tasks.`;
+    body.raw_text = `workspaceCase:${scenario.id} Read the dated source, find Decision in the sources directory, and list my tasks and recurring reminders.`;
     const events = await (await actor.message(body)).events;
     expect(events.filter((event) => event.type === 'thread.failed')).toEqual([]);
     const completed = events.filter((event) => event.type === 'thread.completed');
@@ -489,12 +494,14 @@ for (const mode of ['local', 'http'] as const) {
       [run.run_id],
     );
     expect(rows).toEqual(
-      ['workspace_read', 'workspace_grep', 'list_tasks'].map((tool_id, index) => ({
-        call_key: `harness/${index + 1}`,
-        tool_id,
-        state: 'completed',
-        outcome_kind: 'success',
-      })),
+      ['workspace_read', 'workspace_grep', 'list_tasks', 'list_recurring_reminders'].map(
+        (tool_id, index) => ({
+          call_key: `harness/${index + 1}`,
+          tool_id,
+          state: 'completed',
+          outcome_kind: 'success',
+        }),
+      ),
     );
     expect(scenario.requests).toHaveLength(2);
   }, 30_000);

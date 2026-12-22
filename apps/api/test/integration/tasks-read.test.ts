@@ -22,6 +22,14 @@ import {
   listTasksForOwner,
 } from '../../src/features/tasks/read/queries.js';
 import {
+  readActiveSameNoteTasks,
+  readRepeatedNotesMentioned,
+  readToolTaskList,
+} from '../../src/features/tasks/read/tools.js';
+import { getBrief } from '../../src/features/brief/service.js';
+import { readToolBriefCards } from '../../src/features/brief/tool-query.js';
+import { loadTimeContext } from '../../src/features/time/context.js';
+import {
   admitTestUser,
   createIntegrationDatabase,
   databaseUrl,
@@ -98,6 +106,112 @@ maybe('tasks read routes', () => {
       cursor: first.next_cursor ?? undefined,
     });
     expect(second.items).toHaveLength(1);
+  });
+
+  it('separates recurring instances before list pagination and same-note grouping', async () => {
+    const owner = randomUUID();
+    const standalone = await seedTask(pool, owner);
+    const series = randomUUID();
+    const instance = randomUUID();
+    const slot = '1:2026-10-17T08:00:00:1';
+    const note = '明天 9:20 喝水';
+    await pool.query(
+      `INSERT INTO recurring_reminder_series (id,owner_id,revision,note,rule,state)
+       VALUES($1,$2,1,$3,$4,'active')`,
+      [
+        series,
+        owner,
+        note,
+        JSON.stringify({
+          start_local_date: '2026-10-17',
+          time: '08:00',
+          timezone_id: 'Asia/Shanghai',
+          frequency: 'daily',
+          fold: 'ask',
+        }),
+      ],
+    );
+    await pool.query(
+      `INSERT INTO tasks (id,owner_id,state,fire_at_utc,wall_time,timezone_id,fold,
+        resolved_utc_offset_seconds,tzdb_version,original_note,series_id,series_revision,series_slot_key)
+       VALUES ($1,$2,'cancel_pending','2026-10-17T00:00Z','2026-10-17T08:00:00','Asia/Shanghai',0,28800,'fixture-v1',$3,$4,1,$5)`,
+      [instance, owner, note, series, slot],
+    );
+
+    const first = await listTasksForOwner({ pool }, owner, { limit: '1' });
+    expect(first.items.map((item) => item.task_id)).toEqual([standalone]);
+    expect(first.next_cursor).toBeNull();
+    expect(TaskDetailSchema.parse(await getTaskDetail({ pool }, owner, instance))).toMatchObject({
+      task_id: instance,
+      fire_at_local: '2026-10-17T08:00:00',
+      state: 'cancel_pending',
+      series_id: series,
+      series_revision: 1,
+      series_slot_key: slot,
+    });
+
+    const client = await pool.connect();
+    try {
+      expect(await readToolTaskList(client, owner, { limit: 1, paginate: true })).toMatchObject({
+        tasks: [{ task_id: standalone }],
+        has_more: false,
+        next_cursor: null,
+      });
+      await expect(
+        readToolTaskList(client, owner, { limit: 1, after_task_id: instance }),
+      ).rejects.toThrow('invalid task cursor');
+      expect(await readActiveSameNoteTasks(client, owner, note)).toMatchObject([
+        { id: standalone },
+      ]);
+      expect(await readRepeatedNotesMentioned(client, owner, `取消${note}`)).toEqual([]);
+      const timeContext = loadTimeContext('fixture-v1');
+      const brief = await getBrief(
+        { pool, timeContext, tzdbVersion: 'fixture-v1' },
+        owner,
+        'UTC',
+        { date: '2026-10-17' },
+        'req-series',
+      );
+      expect(brief.cards).toMatchObject([
+        {
+          kind: 'task',
+          ref: { task_id: instance },
+          status: 'cancel_pending',
+          fire_at_local: '2026-10-17T08:00:00',
+          series_id: series,
+          series_revision: 1,
+          series_slot_key: slot,
+        },
+        { kind: 'task', ref: { task_id: standalone } },
+      ]);
+      expect(
+        await readToolBriefCards(client, owner, { date: '2026-10-17' }, timeContext),
+      ).toMatchObject({
+        cards: [
+          {
+            card_id: instance,
+            state: 'cancel_pending',
+            series_id: series,
+            series_revision: 1,
+            series_slot_key: slot,
+          },
+          { card_id: standalone },
+        ],
+      });
+      expect(
+        (
+          await getBrief(
+            { pool, timeContext, tzdbVersion: 'fixture-v1' },
+            owner,
+            'UTC',
+            { date: '2026-10-18' },
+            'req-future',
+          )
+        ).cards,
+      ).toEqual([]);
+    } finally {
+      client.release();
+    }
   });
 
   it('detail exposes frozen fields without conversion', async () => {
@@ -232,10 +346,11 @@ maybe('tasks read routes', () => {
     expect(first.notifications).toEqual(expect.arrayContaining(expected));
     expect(await getTaskDetail({ pool }, owner, taskId)).toEqual(first);
     expect(await snapshot()).toEqual(before);
-    await pool.query(
-      "UPDATE tasks SET fire_at_utc = fire_at_utc + interval '2 hours' WHERE id = $1",
-      [taskId],
-    );
+    await expect(
+      pool.query("UPDATE tasks SET fire_at_utc = fire_at_utc + interval '2 hours' WHERE id = $1", [
+        taskId,
+      ]),
+    ).rejects.toMatchObject({ code: '23514' });
     expect((await getTaskDetail({ pool }, owner, taskId)).notifications).toEqual(
       first.notifications,
     );

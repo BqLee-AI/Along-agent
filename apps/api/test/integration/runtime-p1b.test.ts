@@ -44,6 +44,7 @@ import { startWakeablePoller } from '../../src/worker/wakeable-poller.js';
 import { createFixtureConversation, seedFixtureBot } from '../helpers/bot-conversation.js';
 import {
   createIntegrationDatabase,
+  setFixtureFireTime,
   databaseUrl,
   seedAdmittedSession,
   seedApproval,
@@ -491,11 +492,7 @@ const timeContext = loadTimeContext('fixture-v1');
         idempotency_key: randomUUID(),
       });
       await runSchedulePhase(db.pool);
-      await db.pool.query(
-        `UPDATE tasks SET fire_at_utc = date_trunc('milliseconds', now() - interval '10 seconds')
-         WHERE id = $1`,
-        [confirmed.task_id],
-      );
+      await setFixtureFireTime(db.pool, confirmed.task_id, 10);
 
       const singleConnWorkerPool = createPool({
         connectionString: db.connectionString,

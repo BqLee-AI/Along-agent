@@ -6,7 +6,7 @@ import Link from '@/shell/view/workspace-link';
 import { instant, pillSpring, useReducedContentMotion } from '@/shared/ui/content-motion';
 
 export type TaskSegmentItem = {
-  id: 'reminders' | 'standing';
+  id: 'reminders' | 'recurring' | 'standing';
   label: string;
   href: string;
 };

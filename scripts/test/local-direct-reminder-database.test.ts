@@ -18,7 +18,7 @@ databaseTests('direct reminder source schema admission against PG16', () => {
   });
 
   async function isolatedAtLatest(action: (url: string) => Promise<void>) {
-    await isolatedAtRepoVersion(connectionString!, '0086', action, {
+    await isolatedAtRepoVersion(connectionString!, '0087', action, {
       databasePrefix: 'direct_reminder',
       useLatestDirectory: true,
     });
@@ -106,13 +106,13 @@ databaseTests('direct reminder source schema admission against PG16', () => {
           await expect(database.initialize()).rejects.toMatchObject({
             code: 'explicit_upgrade_required',
           });
-          expect((await database.upgrade()).version).toBe('0086');
+          expect((await database.upgrade()).version).toBe('0087');
         });
         await sql(url, async (client) => {
           expect(
             (
               await client.query(
-                "SELECT to_jsonb(t)-ARRAY['source_invocation_id','time_basis','display_version'] AS value FROM tasks t WHERE id=$1",
+                "SELECT to_jsonb(t)-ARRAY['source_invocation_id','time_basis','display_version','series_id','series_revision','series_slot_key'] AS value FROM tasks t WHERE id=$1",
                 [taskId],
               )
             ).rows[0].value,
@@ -133,7 +133,7 @@ databaseTests('direct reminder source schema admission against PG16', () => {
           expect(
             (
               await client.query(
-                `SELECT to_jsonb(t)-ARRAY['source_invocation_id','time_basis','display_version','state','state_version','schedule_receipt']
+                `SELECT to_jsonb(t)-ARRAY['source_invocation_id','time_basis','display_version','series_id','series_revision','series_slot_key','state','state_version','schedule_receipt']
               AS value FROM tasks t WHERE id=$1`,
                 [taskId],
               )
@@ -166,8 +166,8 @@ databaseTests('direct reminder source schema admission against PG16', () => {
           }
         });
         await deployment(url, async (database) => {
-          expect(await database.classify()).toMatchObject({ kind: 'supported', version: '0086' });
-          expect((await database.initialize()).version).toBe('0086');
+          expect(await database.classify()).toMatchObject({ kind: 'supported', version: '0087' });
+          expect((await database.initialize()).version).toBe('0087');
         });
       },
       { databasePrefix: 'direct_reminder' },
@@ -195,13 +195,13 @@ databaseTests('direct reminder source schema admission against PG16', () => {
             version: '0023',
             reason: 'explicit_upgrade_required',
           });
-          expect((await database.upgrade()).version).toBe('0086');
+          expect((await database.upgrade()).version).toBe('0087');
         });
         await sql(url, async (client) => {
           expect(
             (
               await client.query(
-                "SELECT to_jsonb(t)-ARRAY['time_basis','display_version'] AS value FROM tasks t WHERE id=$1",
+                "SELECT to_jsonb(t)-ARRAY['time_basis','display_version','series_id','series_revision','series_slot_key'] AS value FROM tasks t WHERE id=$1",
                 [taskId],
               )
             ).rows[0].value,
@@ -507,34 +507,24 @@ databaseTests('direct reminder source schema admission against PG16', () => {
             directTaskId,
             randomUUID(),
           ]),
-        ).rejects.toMatchObject({ code: '23503', constraint: 'tasks_source_invocation_id_fkey' });
+        ).rejects.toMatchObject({ code: '23514' });
         await expect(
           client.query('UPDATE tasks SET source_invocation_id=$2 WHERE id=$1', [
             secondDirectTaskId,
             invocationId,
           ]),
-        ).rejects.toMatchObject({ code: '23505', constraint: 'tasks_source_invocation_id_uniq' });
+        ).rejects.toMatchObject({ code: '23514' });
         expect(
           (await client.query('SELECT jsonb_agg(to_jsonb(t) ORDER BY id) AS value FROM tasks t'))
             .rows[0].value,
         ).toEqual(before);
         const replacementInvocationId = await seedInvocation(client, ownerId);
-        await client.query(
-          'UPDATE tasks SET source_approval_id=NULL,source_invocation_id=$2 WHERE id=$1',
-          [approvalTaskId, replacementInvocationId],
-        );
-        expect(
-          (
-            await client.query(
-              'SELECT source_approval_id,source_invocation_id FROM tasks WHERE id=$1',
-              [approvalTaskId],
-            )
-          ).rows[0],
-        ).toEqual({ source_approval_id: null, source_invocation_id: replacementInvocationId });
-        await client.query(
-          'UPDATE tasks SET source_approval_id=$2,source_invocation_id=NULL WHERE id=$1',
-          [approvalTaskId, approvalId],
-        );
+        await expect(
+          client.query(
+            'UPDATE tasks SET source_approval_id=NULL,source_invocation_id=$2 WHERE id=$1',
+            [approvalTaskId, replacementInvocationId],
+          ),
+        ).rejects.toMatchObject({ code: '23514' });
         expect(
           (await client.query('SELECT jsonb_agg(to_jsonb(t) ORDER BY id) AS value FROM tasks t'))
             .rows[0].value,
@@ -548,7 +538,9 @@ databaseTests('direct reminder source schema admission against PG16', () => {
            FROM pg_trigger t WHERE t.tgrelid='tasks'::regclass AND t.tgname='tasks_creation_source_required'`,
             )
           ).rows,
-        ).toEqual([{ type: 23, columns: ['source_approval_id', 'source_invocation_id'] }]);
+        ).toEqual([
+          { type: 23, columns: ['source_approval_id', 'source_invocation_id', 'series_id'] },
+        ]);
         expect(
           (
             await client.query(
@@ -608,6 +600,19 @@ databaseTests('direct reminder source schema admission against PG16', () => {
       FOR EACH ROW EXECUTE FUNCTION tasks_require_creation_source()`,
     ],
     ['changed source function volatility', 'ALTER FUNCTION tasks_require_creation_source() STABLE'],
+    [
+      'missing series source update column',
+      `DROP TRIGGER tasks_creation_source_required ON tasks;
+      CREATE TRIGGER tasks_creation_source_required BEFORE INSERT OR UPDATE OF source_approval_id, source_invocation_id ON tasks
+      FOR EACH ROW EXECUTE FUNCTION tasks_require_creation_source()`,
+    ],
+    ['disabled frozen guard', 'ALTER TABLE tasks DISABLE TRIGGER tasks_frozen_fields_guard'],
+    ['missing generation uniqueness', 'ALTER TABLE tasks DROP CONSTRAINT tasks_series_slot_uniq'],
+    ['missing series fields check', 'ALTER TABLE tasks DROP CONSTRAINT tasks_series_fields_check'],
+    [
+      'unforced recurring owner security',
+      'ALTER TABLE recurring_reminder_series NO FORCE ROW LEVEL SECURITY',
+    ],
     ['unstamped source schema', "DELETE FROM schema_migrations WHERE version='0023'"],
     ['missing elapsed column', 'ALTER TABLE tasks DROP COLUMN time_basis CASCADE'],
     ['required tzdb', 'ALTER TABLE tasks ALTER COLUMN tzdb_version SET NOT NULL'],
@@ -634,7 +639,9 @@ databaseTests('direct reminder source schema admission against PG16', () => {
         'triggers',(SELECT jsonb_agg(jsonb_build_array(tgname,tgtype,tgenabled,tgattr::text,tgfoid) ORDER BY tgname)
           FROM pg_trigger WHERE tgrelid='tasks'::regclass AND NOT tgisinternal),
         'functions',(SELECT jsonb_agg(jsonb_build_array(oid,proname,provolatile,proisstrict,prosecdef,proconfig,prosrc) ORDER BY proname)
-          FROM pg_proc WHERE oid IN (to_regprocedure('public.tasks_require_creation_source()'),to_regprocedure('public.tasks_guard_elapsed_basis()')))) AS value`;
+          FROM pg_proc WHERE oid IN (to_regprocedure('public.tasks_require_creation_source()'),to_regprocedure('public.tasks_guard_elapsed_basis()'),to_regprocedure('public.tasks_guard_frozen_fields()'))),
+        'recurring_security',(SELECT jsonb_agg(jsonb_build_array(relname,relrowsecurity,relforcerowsecurity) ORDER BY relname)
+          FROM pg_class WHERE relnamespace='public'::regnamespace AND relname IN ('recurring_reminder_series','recurring_reminder_exceptions','recurring_reminder_requests'))) AS value`;
         let before: unknown;
         await sql(url, async (client) => {
           await client.query(mutation);

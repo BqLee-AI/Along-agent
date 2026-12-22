@@ -8,6 +8,10 @@ import {
   runGetTask,
   runCancelReminder,
 } from './reminders/reminder-handlers.js';
+import {
+  runListRecurringReminders,
+  runRecurringReminderCommand,
+} from './reminders/recurring-handlers.js';
 import { runRegisterFollowup, runListFollowups, runCancelFollowup } from './followups.js';
 import { runReadBriefCards, runGetUserPrefs, runSetUserTimezone } from './preference-handlers.js';
 import {
@@ -56,6 +60,36 @@ export const handlers: Record<ToolId, Handler> = {
   ),
   cancel_reminder: local((_pool, client, ctx, input) =>
     runCancelReminder(client, ctx, input.args, input.invocationId),
+  ),
+  list_recurring_reminders: local((_pool, client, ctx, input) =>
+    runListRecurringReminders(client, ctx, input.args),
+  ),
+  create_recurring_reminder: local((_pool, client, ctx, input) =>
+    runRecurringReminderCommand(
+      client,
+      ctx,
+      'create_recurring_reminder',
+      input.args,
+      input.invocationId,
+    ),
+  ),
+  update_recurring_reminder: local((_pool, client, ctx, input) =>
+    runRecurringReminderCommand(
+      client,
+      ctx,
+      'update_recurring_reminder',
+      input.args,
+      input.invocationId,
+    ),
+  ),
+  cancel_recurring_reminder: local((_pool, client, ctx, input) =>
+    runRecurringReminderCommand(
+      client,
+      ctx,
+      'cancel_recurring_reminder',
+      input.args,
+      input.invocationId,
+    ),
   ),
   register_followup: local((_pool, client, ctx, input) =>
     runRegisterFollowup(client, ctx, input.args),

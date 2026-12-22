@@ -31,6 +31,7 @@ export interface CardView {
   warning: string | null;
   frozenTimezone: string | null;
   timeBasis: ElapsedTimeBasis | null;
+  seriesId?: string;
 }
 
 export function describeCard(card: BriefCard): CardView {
@@ -62,6 +63,7 @@ export function describeCard(card: BriefCard): CardView {
     warning: card.kind === 'text' ? '这条内容暂时无法结构化展示。' : null,
     frozenTimezone: isTask ? (card.timezone_id ?? null) : null,
     timeBasis: isTask ? (card.time_basis ?? null) : null,
+    ...(isTask && card.series_id ? { seriesId: card.series_id } : {}),
   };
 }
 

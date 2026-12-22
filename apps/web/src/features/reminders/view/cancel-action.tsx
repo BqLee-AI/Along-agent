@@ -12,6 +12,7 @@ import { useCancelReminder, type CancelSyncVersion } from '../viewmodel/use-canc
 export default function CancelAction({
   taskId,
   state: initialState,
+  recurring = false,
   meResult,
   syncVersion,
   onStateChange,
@@ -19,6 +20,7 @@ export default function CancelAction({
 }: {
   taskId: string;
   state: string;
+  recurring?: boolean;
   meResult: ApiResult<Me>;
   syncVersion?: CancelSyncVersion;
   onStateChange?: (state: string, scheduleReceipt?: string | null) => void;
@@ -45,7 +47,8 @@ export default function CancelAction({
           取消这条提醒
         </h2>
         <p className="mt-2 text-sm leading-[22px] text-muted-foreground">
-          只取消此提醒；已经发生的通知不会撤回。提交取消不等于调度器已经确认取消。
+          {recurring ? '只跳过本次重复提醒，不停止整组。' : '只取消此提醒；'}
+          已经发生的通知不会撤回。提交取消不等于调度器已经确认取消。
         </p>
       </div>
       <p role="status" className="text-sm leading-[22px]">
@@ -111,7 +114,11 @@ export default function CancelAction({
       {controller.error ? <ResourceError error={controller.error} returnTo={returnTo} /> : null}
       {confirming && controller.canCancel ? (
         <div className="along-reveal space-y-4">
-          <p>确定取消这条冻结时间为当前详情所示的提醒？</p>
+          <p>
+            {recurring
+              ? '确定仅跳过当前详情所示的这次重复提醒？'
+              : '确定取消这条冻结时间为当前详情所示的提醒？'}
+          </p>
           <div className="flex flex-wrap gap-4">
             <Button variant="glass" color="default" onClick={() => setConfirming(false)}>
               保留提醒

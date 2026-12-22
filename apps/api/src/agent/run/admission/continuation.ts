@@ -59,7 +59,15 @@ export async function resolveAdmissionContinuation(
   const canContinueReminderCreate = allowlist.includes('create_reminder');
   const canContinueWorkspace =
     allowlist.includes('workspace_read') && !fromExtension && workspaceSet.grants.length > 0;
+  const recurringTools = allowlist.filter((tool) =>
+    [
+      'create_recurring_reminder',
+      'update_recurring_reminder',
+      'cancel_recurring_reminder',
+    ].includes(tool),
+  );
   const continuationCapabilities = {
+    recurringTools,
     workspace: canContinueWorkspace,
     reminderCancel: canContinueReminderCancel,
     reminderCreate: canContinueReminderCreate,
@@ -67,7 +75,7 @@ export async function resolveAdmissionContinuation(
   };
 
   let targetContinuation = input.clarification_of_run_id
-    ? ((canContinueReminderCancel || canContinueWorkspace
+    ? ((canContinueReminderCancel || canContinueWorkspace || recurringTools.length
         ? await acceptTargetContinuation(client, {
             ownerId,
             conversationId,
@@ -126,6 +134,27 @@ export async function resolveAdmissionContinuation(
     targetContinuation =
       (await acceptTargetContinuation(client, { ...sourceInput, kind: 'time' })) ??
       (await acceptTargetContinuation(client, { ...sourceInput, kind: 'timezone' }));
+  }
+
+  if (!targetContinuation && input.clarification_of_run_id && recurringTools.length) {
+    // Unlike one-time relative dates, a recurring command carries a fixed local
+    // anchor; only a matching recurring clarification can take this path.
+    const recurringInput = {
+      ownerId,
+      conversationId,
+      inputMessageId: userMessageId,
+      sourceRunId: input.clarification_of_run_id,
+      timeContext,
+      capabilities: {
+        recurringTools,
+        workspace: false,
+        reminderCancel: false,
+        reminderCreate: false,
+      },
+    };
+    targetContinuation =
+      (await acceptTargetContinuation(client, { ...recurringInput, kind: 'time' })) ??
+      (await acceptTargetContinuation(client, { ...recurringInput, kind: 'timezone' }));
   }
 
   if (targetContinuation?.workspaceGrants && !fromExtension) {

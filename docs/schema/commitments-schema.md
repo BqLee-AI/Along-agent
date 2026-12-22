@@ -28,7 +28,7 @@
 
 ## `tasks`
 
-0004、0023、0026：正式单次提醒归 tasks，`kind=notify_only`、`occurrence=once`。`owner_id` 与批准为逻辑关联；`source_invocation_id` 是 UNIQUE、RESTRICT FK。新建或显式更新来源时要求 `source_approval_id` 与 `source_invocation_id` 恰有一个非空，历史双空行不回填来源，仍可正常更新状态。直接调用在授权充足时与批准分支共用 `createTaskWithinTransaction`，写同一组 saved task、created 事件及 schedule outbox；直接工具的接受结果/审计或批准消费也须随调用方事务提交。
+0004、0023、0026、0087：正式提醒实例归 tasks，`kind=notify_only`、`occurrence=once`。`owner_id` 与批准为逻辑关联；`source_invocation_id` 是 UNIQUE、RESTRICT FK。新建或显式更新来源时要求批准、调用、序列三个来源恰有一个非空，历史无来源行不回填，仍可正常更新状态。直接调用、批准分支及重复提醒的实例共用 `createTaskWithinTransaction`，写同一组 saved task、created 事件及 schedule outbox；直接工具的接受结果/审计、批准消费或序列进度也须随调用方事务提交。owner、来源、冻结时间与原文、前驱和序列身份不得改写。
 
 | 关键字段/约束                                                                                    | 作用                                                                                                    |
 | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
@@ -39,6 +39,15 @@
 | `UNIQUE(id,fire_at_utc)`                                                                         | 落实 `UNIQUE(task_id,fire_at)` 合同                                                                     |
 
 `tasks` 状态：`saved → pending_schedule → scheduled → fired | missed`；未排期任务过窗也可 `missed`。活跃分支允许 `cancel_pending → cancelled`。必须有登记回执才可 scheduled、有撤销回执才可 cancelled；取消提交即作废排队重试，不等外部撤销完成。超过 15min 不补发，按真实回执及窗口收尾；查询对账不制造回执。`(owner_id,state)`、`fire_at_utc`、`(owner_id,fire_at_utc)` 为扫描索引。冻结时间不因旅行、时区配置或规则更新而重算。
+
+## 重复提醒序列与例外
+
+0087 新增 tasks 所有的 `recurring_reminder_series`（owner、规则、note、修订、原槽游标、当前实例、状态、阻断原因及可选创建工具调用）和 `recurring_reminder_exceptions`（原槽例外）。序列为 `active|paused|stopped|completed|schedule_error`；停止不可逆，后续规则错误不等于自然结束。创建调用只绑定序列，不复制到实例。
+
+- `tasks.series_id/series_revision/series_slot_key` 三列同时空或非空；复合 owner FK 关联序列。`UNIQUE(series_id,series_slot_key)` 防同修订同原槽同代次重复物化；`recreated_from_task_id` 保证撤下后重建的直接后继唯一。旧任务时间和身份保持冻结。
+- 例外主键为 `(series_id,series_revision,original_slot_wall_time)`，保存 `skip|override|restore`、`pending|materialized|settled`、改后当地时刻、fold、前驱、下一代次及当前例外任务。未核销改期独立于普通槽游标，按有效 UTC 与普通槽合并；只有匹配的实际当前实例终结才核销。暂停及被挤出后仍需安排的原槽保存重建前驱和代次，不事后改变旧任务。
+- `recurring_reminder_requests` 以 `(owner_id,idempotency_key)` 唯一绑定已接受命令及结果；同键同请求回放原结果，异请求冲突。写者按 owner 创建范围、序列、task、outbox 顺序加锁；实例进度、取消、例外、后继任务及对应事件/命令同事务提交。
+- 三张序列表启用并强制 owner RLS；同 owner 外键保护实例、前驱及调用关联。应用仅获管理所需写权限，worker 仅获推进所需权限，均不授历史删除。已物化任务使用原有 outbox、租约和通知接收事实，不新增事件词。
 
 ## `task_events`
 

@@ -24,6 +24,7 @@ import {
 } from '../../src/features/notifications/service.js';
 import {
   createIntegrationDatabase,
+  setFixtureFireTime,
   databaseUrl,
   type IntegrationDatabase,
   seedApproval,
@@ -61,9 +62,7 @@ async function scheduleAndArm(pool: Pool, taskId: string, ownerId: string): Prom
     const detail = await getTaskDetail({ pool }, ownerId, taskId);
     if (detail.state === 'scheduled') break;
   }
-  await pool.query("UPDATE tasks SET fire_at_utc = now() - interval '10 seconds' WHERE id = $1", [
-    taskId,
-  ]);
+  await setFixtureFireTime(pool, taskId, 10);
 }
 
 maybe('scheduler fault injection (F1/F2, D9)', () => {
@@ -220,9 +219,7 @@ maybe('scheduler fault injection (F1/F2, D9)', () => {
     );
     expect(Number(breaches[0]?.n)).toBeGreaterThanOrEqual(1);
 
-    await pool.query("UPDATE tasks SET fire_at_utc = now() - interval '20 minutes' WHERE id = $1", [
-      taskId,
-    ]);
+    await setFixtureFireTime(pool, taskId, 1200);
     await runMissedPhase(pool);
     await runClaimPhase(pool, 'worker-f2-past-window');
     await runSendPhase(pool, observingProvider);
@@ -345,9 +342,7 @@ maybe('scheduler fault injection (F1/F2, D9)', () => {
     const { taskId, ownerId } = await confirmTask(pool);
     await scheduleAndArm(pool, taskId, ownerId);
     // Force the fire instant 20 minutes into the past (past the window).
-    await pool.query("UPDATE tasks SET fire_at_utc = now() - interval '20 minutes' WHERE id = $1", [
-      taskId,
-    ]);
+    await setFixtureFireTime(pool, taskId, 1200);
     await runMissedPhase(pool);
     const detail = await getTaskDetail({ pool }, ownerId, taskId);
     expect(detail.state).toBe('missed');
@@ -362,10 +357,8 @@ maybe('scheduler fault injection (F1/F2, D9)', () => {
   for (const state of ['saved', 'pending_schedule']) {
     it(`terminates a never-scheduled ${state} task after the window without invoking a provider`, async () => {
       const { taskId, ownerId } = await confirmTask(pool);
-      await pool.query(
-        "UPDATE tasks SET state = $2, fire_at_utc = now() - interval '20 minutes' WHERE id = $1",
-        [taskId, state],
-      );
+      await pool.query('UPDATE tasks SET state=$2 WHERE id=$1', [taskId, state]);
+      await setFixtureFireTime(pool, taskId, 1200);
       let calls = 0;
       const noSend: InAppProvider = async () => {
         calls += 1;
@@ -409,9 +402,7 @@ maybe('scheduler fault injection (F1/F2, D9)', () => {
 
   it('recovers historical failed schedule commands without reopening or duplicating events', async () => {
     const { taskId, ownerId } = await confirmTask(pool);
-    await pool.query("UPDATE tasks SET fire_at_utc = now() - interval '20 minutes' WHERE id = $1", [
-      taskId,
-    ]);
+    await setFixtureFireTime(pool, taskId, 1200);
     // Exact old-worker residue: command is terminal, task was never registered.
     await pool.query("UPDATE outbox SET status = 'failed_deadline' WHERE task_id = $1", [taskId]);
     for (let tick = 0; tick < 3; tick += 1) {
@@ -436,9 +427,7 @@ maybe('scheduler fault injection (F1/F2, D9)', () => {
 
   it('preserves a committed cancellation when an unscheduled task is already past its window', async () => {
     const { taskId, ownerId } = await confirmTask(pool);
-    await pool.query("UPDATE tasks SET fire_at_utc = now() - interval '20 minutes' WHERE id = $1", [
-      taskId,
-    ]);
+    await setFixtureFireTime(pool, taskId, 1200);
     await requestCancel({ pool }, ownerId, taskId, { idempotency_key: randomUUID() });
     await Promise.all([runSchedulePhase(pool), runMissedPhase(pool)]);
     expect((await getTaskDetail({ pool }, ownerId, taskId)).state).toBe('cancel_pending');
@@ -456,9 +445,7 @@ maybe('scheduler fault injection (F1/F2, D9)', () => {
 
   it('rolls back unscheduled deadline state and queue when the missed event cannot commit', async () => {
     const { taskId } = await confirmTask(pool);
-    await pool.query("UPDATE tasks SET fire_at_utc = now() - interval '20 minutes' WHERE id = $1", [
-      taskId,
-    ]);
+    await setFixtureFireTime(pool, taskId, 1200);
     await pool.query(
       `CREATE FUNCTION fail_unscheduled_missed() RETURNS trigger LANGUAGE plpgsql AS $$
        BEGIN IF NEW.task_id = '${taskId}'::uuid AND NEW.type = 'missed'

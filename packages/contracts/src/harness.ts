@@ -28,6 +28,7 @@ import {
   R3HistoryAttachmentSchema,
   R3InputAttachmentSchema,
 } from './attachments.js';
+import { RecurringReminderSchema } from './recurring-reminders.js';
 
 export const HARNESS_CONTEXT_PROTOCOL_VERSION = 'harness/v8' as const;
 export const HARNESS_MAX_FRAME_BYTES = 1024 * 1024;
@@ -481,6 +482,19 @@ export const HarnessToolPayloadSchema = z.union([
   followupCancelled,
   z
     .object({
+      kind: z.literal('recurring_reminders_listed'),
+      items: z.array(RecurringReminderSchema),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('recurring_reminder_changed'),
+      action: z.enum(['create', 'replace', 'pause', 'resume', 'stop', 'skip', 'override']),
+      reminder: RecurringReminderSchema,
+    })
+    .strict(),
+  z
+    .object({
       kind: z.literal('approval'),
       approval: z
         .object({
@@ -535,6 +549,9 @@ export const HarnessToolPayloadSchema = z.union([
           fire_at_local_text: small,
           timezone_id: small,
           state: small,
+          series_id: uuid.optional(),
+          series_revision: z.number().int().positive().optional(),
+          series_slot_key: small.optional(),
         })
         .strict(),
     })
@@ -563,6 +580,10 @@ export const HarnessToolPayloadSchema = z.union([
               body_text: payloadText,
               source_refs: z.array(small).max(10),
               presentation_version: small,
+              state: small.optional(),
+              series_id: uuid.optional(),
+              series_revision: z.number().int().positive().optional(),
+              series_slot_key: small.optional(),
             })
             .strict(),
         )

@@ -85,6 +85,9 @@ maybe('owned tool query-client projections', () => {
       expect(await readCancelTaskCandidate(client, ownerId, taskId)).toEqual({
         id: taskId,
         owner_id: ownerId,
+        series_id: null,
+        series_revision: null,
+        series_slot_key: null,
         state: 'saved',
         state_version: 7,
         wall_time: '2026-11-02 09:20',
@@ -277,6 +280,7 @@ maybe('owned tool query-client projections', () => {
             body_text: '2026-11-02 10:00（Europe/Paris）',
             source_refs: [later],
             presentation_version: 'v1',
+            state: 'fired',
           },
           {
             card_id: earlier,
@@ -285,6 +289,7 @@ maybe('owned tool query-client projections', () => {
             body_text: '2026-11-02 08:00（Asia/Shanghai）',
             source_refs: [earlier],
             presentation_version: 'v1',
+            state: 'missed',
           },
         ],
       });
