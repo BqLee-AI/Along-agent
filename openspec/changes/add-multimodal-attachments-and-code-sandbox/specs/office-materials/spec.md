@@ -2,7 +2,7 @@
 
 ### Requirement: 常见办公文档的服务端受控解析与有界低信任摘要
 
-在完整保留资料页纯前端 5 列任务 CSV 统计/对比面板（#158）与受管工作区严格 UTF-8 文本基线不变的前提下，系统 SHALL 为聊天二进制附件提供服务端受控办公文档解析能力，支持 PDF（文字层与页码索引）、XLSX（多 Sheet、维度与缓存值/公式文本）、DOCX（标题、段落与表格）及任意列 UTF-8/BOM CSV。解析器 SHALL 强制校验文件魔数与解压展开上限、禁用 XML 外部实体与 DTD，并执行单文档内存与时间硬上限；纯扫描图片或无文字层 PDF SHALL 如实标记为 `no_extractable_text` 而不伪装为空文档或隐式调用外部 OCR。初始注入模型上下文的解析结果 SHALL 仅为有界低信任摘要与预览，默认隶属 `external_untrusted` + `private_local`（E + P）双污点数据并显式标注截断状态与覆盖范围，完整区间通过只读切片工具分页回取。设计见 [design/27](../../../../../docs/design/27-multimodal-attachments-and-code-sandbox.md) §4.3 与 [design/24](../../../../../docs/design/24-native-office-delivery.md) §1–§2。
+在完整保留资料页纯前端 5 列任务 CSV 统计/对比面板（#158）与受管工作区严格 UTF-8 文本基线不变的前提下，系统 SHALL 为聊天二进制附件提供服务端受控办公文档解析能力，支持 PDF（文字层与页码索引）、XLSX（多 Sheet、维度与缓存值/公式文本）、DOCX（标题、段落与表格）及任意列 UTF-8/BOM CSV。解析器 SHALL 强制校验文件魔数与解压展开上限、禁用 XML 外部实体与 DTD，并执行单文档内存与时间硬上限；纯扫描图片或无文字层 PDF SHALL 如实标记为 `no_extractable_text` 而不伪装为空文档或隐式调用外部 OCR。初始注入模型上下文的解析结果 SHALL 仅为有界低信任摘要与预览，默认隶属 `{E, P}`（`external_untrusted` + `private_local`）多来源集合并显式标注截断状态与覆盖范围，完整区间通过只读切片工具分页回取。设计见 [design/28](../../../../../docs/design/28-multimodal-attachments-and-code-sandbox.md) §4.3 与 [design/24](../../../../../docs/design/24-native-office-delivery.md) §1–§2。
 
 #### Scenario: 多格式真实办公文档解析与任意列 CSV 兼容（D8/D10）
 

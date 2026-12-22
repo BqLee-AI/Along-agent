@@ -2,7 +2,7 @@
 
 ### Requirement: 聊天二进制附件的对象存储原子绑定与 owner 隔离下载
 
-系统 SHALL 复用既有对象存储两阶段上传（`category: 'attachment'` 预约、预签名 PUT 与提交）在消息接纳单事务内原子认领本人已提交且未绑定的附件对象（`attachment_ids`，每条消息 1–5 个），持久化不可变 `message_attachments` 关联并将 `stored_objects.bound` 置为 `true`；`attachment_ids` SHALL 与既有纯文本内联 `files` 信封互斥，并按客户端提交原顺序纳入入站幂等请求哈希（换序视为不同请求意图）。系统 SHALL 提供独立的 owner-only 附件下载路由并强制实时鉴权与安全下载头（`Content-Disposition: attachment`、`X-Content-Type-Options: nosniff`、`Cache-Control: private, no-store`），同时保持通用对象存储下载入口对已绑定附件的阻断。未配置对象存储时 SHALL 返回 `503 NOT_READY` 并隐藏 Web 二进制上传入口，不破坏无对象存储的本地部署及既有纯文本 `files` 兼容合同。设计见 [design/27](../../../../../docs/design/27-multimodal-attachments-and-code-sandbox.md) §4.1、§5.1。
+系统 SHALL 复用既有对象存储两阶段上传（`category: 'attachment'` 预约、预签名 PUT 与提交）在消息接纳单事务内原子认领本人已提交且未绑定的附件对象（`attachment_ids`，每条消息 1–5 个），持久化不可变 `message_attachments` 关联并将 `stored_objects.bound` 置为 `true`；`attachment_ids` SHALL 与既有纯文本内联 `files` 信封互斥，并按客户端提交原顺序纳入入站幂等请求哈希（换序视为不同请求意图）。系统 SHALL 提供独立的 owner-only 附件下载路由并强制实时鉴权与安全下载头（`Content-Disposition: attachment`、`X-Content-Type-Options: nosniff`、`Cache-Control: private, no-store`），同时保持通用对象存储下载入口对已绑定附件的阻断。未配置对象存储时 SHALL 返回 `503 NOT_READY` 并隐藏 Web 二进制上传入口，不破坏无对象存储的本地部署及既有纯文本 `files` 兼容合同。设计见 [design/28](../../../../../docs/design/28-multimodal-attachments-and-code-sandbox.md) §4.1、§5.1。
 
 #### Scenario: 正常认领、重复复用拒绝与跨账号隔离（D6/D8）
 
@@ -21,7 +21,7 @@
 
 ### Requirement: 沙箱交付产物的 owner-only 下载回执与历史只读恢复
 
-系统 SHALL 将沙箱工具已接受的合法文件产物与 Run 及工具调用绑定为不可变 `run_artifacts` 记录，并通过专用 owner-only 路由（`GET /api/v1/conversations/runs/:runId/artifacts/:artifactId`）按当前账户、会话与 Run 归属实时鉴权后以安全附件方式提供下载，禁止活动或脚本类内容同源内联渲染。历史读取与重开原会话 SHALL 只读展示已接受产物入口与图表安全预览，不因刷新或重开重新执行沙箱代码。设计见 [design/27](../../../../../docs/design/27-multimodal-attachments-and-code-sandbox.md) §4.5、§5.3。
+系统 SHALL 将沙箱工具已接受的合法文件产物与 Run 及工具调用绑定为不可变 `run_artifacts` 记录，并通过专用 owner-only 路由（`GET /api/v1/conversations/runs/:runId/artifacts/:artifactId`）按当前账户、会话与 Run 归属实时鉴权后以安全附件方式提供下载，禁止活动或脚本类内容同源内联渲染。历史读取与重开原会话 SHALL 只读展示已接受产物入口与图表安全预览，不因刷新或重开重新执行沙箱代码。设计见 [design/28](../../../../../docs/design/28-multimodal-attachments-and-code-sandbox.md) §4.5、§5.3。
 
 #### Scenario: 本人重复下载已接受产物与刷新恢复（D6/D8）
 
@@ -33,7 +33,7 @@
 - **WHEN** 其他账户携带真实 `runId`/`artifactId` 请求下载，或本人以其他 Run 的 `runId` 拼接该 `artifactId` 访问
 - **THEN** 服务端拒绝请求且不泄露产物存在性、文件名或签名下载地址
 
-#### Scenario: 未接受、取消或回滚产物不可见（D8/D9）
+#### Scenario: 未接受、取消或回滚产物不可见且 Pending 释放（D8/D9）
 
-- **WHEN** 沙箱已向对象存储预留产物字节，但在接受事务提交前 Run 被取消、撤权或数据库事务回滚
-- **THEN** 不写入 `run_artifacts` 也不向会话或下载路由暴露任何产物入口，预留对象由回滚清理与存储 GC 异步回收
+- **WHEN** 沙箱已通过 `features/storage` 事务外预留并上传 pending 产物，但在接受短事务提交前 Run 被取消、撤权或接受事务明确回滚，或接受 COMMIT 响应丢失后进程崩溃
+- **THEN** 未提交时不写入 `run_artifacts` 也不向会话或下载路由暴露任何产物入口；明确未提交时释放业务锁后经 `features/storage` 显式释放 pending 预约并退还 `pending_bytes`，COMMIT 不明或崩溃遗留由重读持久账及既有存储 GC 兜底回收

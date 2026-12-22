@@ -1,4 +1,4 @@
-# 27. 多模态聊天输入、原生办公文档解析与无外网代码沙箱
+# 28. 多模态聊天输入、原生办公文档解析与无外网代码沙箱
 
 > 状态说明：本文对应 Issue #399 的 Stage 1 正式技术设计（`Proposed` 与 `Deferred` 项在实施与验收完成前不视为已交付）。文中 `Observed` 现状基于仓库主干源码核对。
 
@@ -10,7 +10,7 @@ Along-agent 当前已具备完整的 owner 隔离对象存储（[storage/service
 
 1. **分两阶段独立交付价值，Phase 1 不阻塞于 Phase 2**：Phase 1 先打通「对象存储附件认领 → 视觉能力协商与按引用送模 → PDF/XLSX/DOCX/任意 CSV 受控解析与 `read_attachment_slice` 分页回取」；Phase 2 在复用 Phase 1 附件引用与对象存储绑定模型之上，交付独立无外网 `apps/code-runner` 代码沙箱与 `sandbox_artifact` 原子产物回执闭环。
 2. **对象存储为唯一二进制载体，Postgres 与快照零图片 base64**：图片与二进制办公文档经既有两阶段预签名直传落入 S3 兼容桶；`messages`、`run_checkpoints`、`r3_context_freezes` 与 `snapshot v4` 仅存不可变附件引用与安全元数据。仅当轮请求由可信会话按引用装配多模态 part，历史轮次图片自动退化为占位，避免数据库与上下文帧膨胀。
-3. **能力不足直接拒绝、零静默降级，污点边界对齐 #397**：模型 `image_input !== true` 时在接纳期直接返回 `422 UNSUPPORTED_MODALITY`，零模型出站、不把图片 base64 喂给纯文本模型；含附件消息不入账号记忆学习队列；本人上传的二进制附件接纳冻结即默认叠加 **E + P**（`external_untrusted` + `private_local`）双污点，覆盖图片、文档摘要、切片与沙箱派生物（落地前复用既有 `narrowPrivateSourceAllowlist`，#397 合入后统一接入 E + P 策略矩阵）；命中 `revocable_private`（R）污点的 Run 禁止通过 `sandbox_run` 生成持久 `sandbox_artifact`，沙箱输出继承全部输入污点并叠加 `external_untrusted`（E）。
+3. **能力不足直接拒绝、零静默降级，多来源集合边界对齐 #397 / PR #402**：模型 `image_input !== true` 时在接纳期直接返回 `422 UNSUPPORTED_MODALITY`，零模型出站、不把图片 base64 喂给纯文本模型；含附件消息不入账号记忆学习队列；本人上传的二进制附件接纳冻结即默认向本 Run 来源集合加入 **`{E, P}`**（`external_untrusted` + `private_local`，覆盖图片、文档摘要、切片与沙箱派生物；落地前复用既有 `narrowPrivateSourceAllowlist`，#397 / PR #402 合入后统一接入多来源集合策略矩阵）；Run 来源集合命中 `revocable_private`（R）时禁止通过 `sandbox_run` 生成持久 `sandbox_artifact`，沙箱全部输出继承全部可信输入来源集合并叠加 `external_untrusted`（E）。
 4. **代码沙箱严守 default-deny egress 与单次即毁，严守 #158 与工作区基线零回归**：`apps/code-runner` 固定 `network_mode: none`（不配任何公网或出口伴随容器），默认关闭、禁止扩展来源与宿主机回落，产物仅以 owner-only 下载回执交付而不自动覆写工作区或外发；完整保留 [24-native-office-delivery.md](24-native-office-delivery.md)（#158）纯前端 5 列任务 CSV 面板、旧纯文本 `files` 信封及 [14-r1-document-task-loop.md](14-r1-document-task-loop.md) 受管工作区严格 UTF-8 精准替换合同。
 
 本阶段**不做**沙箱联网装包或开放网络出口、持久化交互容器/SSH、microVM（Firecracker/gVisor/Kata）、音视频多模态输入、PPTX 深度排版渲染、独立 OCR 服务及沙箱产物自动写回工作区或外发外部渠道；不修改已合并 `infra/migrations/`、`task_events` 只追加边界、S0 冻结别名及 [待决清单](../prd/04-acceptance-open-questions.md)。
@@ -57,8 +57,8 @@ Along-agent 当前已具备完整的 owner 隔离对象存储（[storage/service
 1. **安全内核 5 条与跨账号隔离不可削弱**：不触碰确认单事务、`time-core` 纯函数、`task_events` 只追加、取消赢过一切及冻结展示规则；附件、切片与沙箱产物全链路强制 owner + conversation + Run 隔离并由 PostgreSQL RLS 兜底。
 2. **诚实能力协商与零静默降级**：未配置对象存储返回 `503 NOT_READY`；模型 `image_input !== true` 提交图片直接返回 `422 UNSUPPORTED_MODALITY`；纯扫描件 PDF 如实标注 `no_extractable_text`；未部署沙箱服务返回类型化不可用，绝不回落宿主机执行。
 3. **二进制与状态分层存储**：大二进制与图片原字节驻留对象存储，Postgres 仅存元数据、引用与有界摘要；纯文本 1 MiB 门禁不被放宽，历史轮次图片不反复重传。
-4. **防提示词注入与防数据外泄（协同 #397）**：本人上传附件同时具备不可信注入面与本人私密资料属性，接纳冻结即默认叠加 **E + P**（`external_untrusted` + `private_local`）双污点，覆盖图片、摘要、切片及沙箱派生物；含附件消息不入账号记忆学习队列；命中 `revocable_private`（R）污点的 Run 禁止通过 `sandbox_run` 产生持久 `sandbox_artifact`，沙箱输出继承输入污点并叠加 E，同时阻断静默写文件/取消提醒与带私有数据自由出站。
-5. **一次许可、全局锁序、取消优先与原子可见性**：`sandbox_run` 采用 `execution_kind = 'non_transactional'`，派发前短事务与接受短事务严格遵守全局锁序 `attempt → Run → invocation`；先提交 `reserved → unknown` 持久一次许可后才在事务外执行沙箱，不持 DB 锁阻塞取消；取消先提交则强杀进程组且拒收迟到产物；产物字节与 `run_artifacts` + `tool_invocations` 在 `unknown → completed` 同一事务内原子发布，回滚对象由 `onRollback` + GC 清理；派发后不确定状态保持 `unknown` 且不自动重跑。
+4. **防提示词注入与防数据外泄（对齐 #397 / PR #402 多来源集合模型）**：本人上传附件同时具备不可信注入面与本人私密资料属性，接纳冻结即默认向本 Run 来源集合加入 **`{E, P}`**（`external_untrusted` + `private_local`，非互斥集合，覆盖图片、摘要、切片及沙箱派生物）；含附件消息不入账号记忆学习队列；Run 来源集合含 `revocable_private`（R）时禁止通过 `sandbox_run` 产生持久 `sandbox_artifact`，沙箱输出继承全部可信输入来源集合并叠加 `E`，同时阻断静默写文件/取消提醒与带私有数据自由出站。
+5. **并发槽先于一次许可、全局锁序、取消优先与存储生命周期闭环**：`sandbox_run` 采用 `execution_kind = 'non_transactional'`，必须**先取得按 owner 有界并发槽，再做最终授权复验并提交 `reserved → unknown` 一次许可**（避免消耗不可重派许可后长期排队制造虚假 `unknown`）；派发前短事务与接受短事务均严格遵守全局锁序 `attempt → Run → invocation`；沙箱在事务外执行，不持 DB 锁阻塞取消，取消先提交则强杀进程组且拒收迟到产物；产物经 `features/storage` 扩展的原生事务外 pending 预约接口上传至 S3，接受短事务内通过 `commitStoredBytes` 绑定并转正式用量，明确未提交时显式释放 pending 预约，COMMIT 响应不明时重读持久 `tool_invocations` 账并由既有 `runStorageGcTick` 兜底回收。
 6. **既有能力零回归**：#158 资料页纯前端 5 列任务 CSV 统计/对比与 `POST /api/v1/model-providers/actions/summarize-notes`、旧纯文本 `files` 信封及 `workspace_read` UTF-8 精准替换基线保持完全兼容。
 
 ---
@@ -186,18 +186,18 @@ Postgres (messages / message_attachments / r3_context_freezes / run_checkpoints)
     }
     ```
   - 返回合同与可投影类型：返回 `kind: 'attachment_slice'`（包含 `attachment_id`、`sha256`、`locator/coverage`、`content`、`content_total`、`has_more: boolean` 与不可信数据标注）；单次已接受结果硬上限 **16 KiB**；对 `no_extractable_text` 文档返回类型化只读说明（不编造空文本或错误猜测）。
-  - **纳入 `projectOldest()` 与 `snapshot v4` 恢复（比照 `context_slice`）**：
-    - 扩展 `HarnessObservationSchema`、[context-source.ts](../../apps/api/src/agent/tools/invocations/context-source.ts)（`readContextSourceMetadata` + `assertContextSourcesAuthorized`）与 [runtime-context.ts](../../apps/api/src/agent/runtime/runtime-context.ts)（`projectOldest()`），支持 `attachment_slice` 在容量压力下剥离 `content` 字段并保留 `{ kind: 'attachment_slice', attachment_id, sha256, coverage, content_total, has_more, omitted: true }`；与 `context_slice` 一致，禁止 `read_run_observation` 对 `attachment_slice` 递归再切片（如需重看被投影区间，可通过 `restoreBootstrap` 在预算内回填或重新调用 `read_attachment_slice`）。
+  - **纳入 `projectOldest()` 与 `snapshot v4` 恢复（叠加于 `#402` 批函数组主合同之上，比照 `context_slice`）**：
+    - 在 OpenSpec 中作为独立 `ADDED Requirement`（不与 `#402` 共同 `MODIFIED` 同一主 Requirement，避免按任意顺序归档时互相覆盖）扩展 `HarnessObservationSchema`、[context-source.ts](../../apps/api/src/agent/tools/invocations/context-source.ts)（`readContextSourceMetadata` + `assertContextSourcesAuthorized`）与 [runtime-context.ts](../../apps/api/src/agent/runtime/runtime-context.ts)（`projectOldest()`），支持 `attachment_slice` 在容量压力下剥离 `content` 字段并保留 `{ kind: 'attachment_slice', attachment_id, sha256, coverage, content_total, has_more, omitted: true }`；与 `context_slice` 一致，禁止 `read_run_observation` 对 `attachment_slice` 递归再切片（如需重看被投影区间，可通过 `restoreBootstrap` 在预算内回填或重新调用 `read_attachment_slice`）。
     - 在 `snapshot v4` 暂停或批准恢复时，`assertContextSourcesAuthorized` 复核当前 owner、conversation、Run、附件绑定及 Bot 范围后再决定是否披露或回填。
-    - 当 #397 启用 L0 只读并行时，同批 `assistant + N*tool`（含 `read_attachment_slice`）作为一个原子组在 `projectOldest()` 中整体降级为数据层观察，绝不拆分工具调用对，兼容历史单调用 `snapshot v4` 读取。
+    - 当 `#397` / PR `#402` 启用 L0 只读并行时，含 `read_attachment_slice` 的并行批直接沿用 `#402` 的批函数组整体降级与 `units.length === tool_refs.length` 逐项身份对应合同，绝不拆分工具调用对，兼容历史单调用 `snapshot v4` 读取。
   - 执行语义：沿用 [tool-gateway](../../openspec/specs/tool-gateway/spec.md) 事务外只读读取、短事务资格核验、首次接受不可变重放与取消优先合同；跨 owner 或跨 Run 借用 `attachment_id` 直接拒绝且不泄露存在性。
 
-#### 3. E + P 双污点与记忆学习隔离（与 #397 对齐）
+#### 3. `{E, P}` 多来源集合与记忆学习隔离（与 #397 / PR #402 对齐）
 
 - **不入共享记忆学习**：`admit-message.ts` 对 `input.attachment_ids?.length` 保持与现有 `!input.files` 一致的排除条件，含二进制附件的用户消息绝不调用 `enqueueLearningMessage`。
-- **本人上传附件默认叠加 E + P 双污点**：用户上传的文件既可能来自外部并内嵌提示词注入（`external_untrusted`，**E**），也可能包含用户本人的合同、财务报表或私密截图（`private_local`，**P**）。因此只要 Run 接纳并冻结 `message_attachments`，即默认同时具备 **E + P** 双污点，完整覆盖图片、文档初始摘要、`read_attachment_slice` 切片以及 `sandbox_run` 派生物：
-  - **#397 合入前**：`narrowPrivateSourceAllowlist` 将 `hasAttachments: Boolean(input.attachment_ids?.length)` 与 `hasFiles` 同等处理，仅开放低风险只读工具集合 + `read_attachment_slice`（以及 Phase 2 显式授权后的无外网 `sandbox_run`），同时阻断静默写工作区/取消提醒/改时区/写记忆与自由参数公网搜索出站。
-  - **#397 合入后**：接入 `deriveRunTaint` 确定性派生，冻结附件直接置位 `external_untrusted`（E）与 `private_local`（P），由 #397 静态策略矩阵统一裁决——既阻断 E 驱动静默 L2 写入（须走精确冻结批准），也阻断 P 经自由参数公网搜索/研究外泄。
+- **本人上传附件默认加入 `{E, P}` 来源集合**：对齐 `#402` 的非互斥多来源集合模型（`E = external_untrusted`、`P = private_local`、`R = revocable_private`），用户上传的文件既可能来自外部并内嵌提示词注入（`E`），也可能包含用户本人的合同、财务报表或私密截图（`P`）。因此只要 Run 接纳并冻结 `message_attachments`，即默认向本 Run 来源集合加入 **`{E, P}`**，完整覆盖图片、文档初始摘要、`read_attachment_slice` 切片以及 `sandbox_run` 派生物：
+  - **#397 / PR #402 合入前**：`narrowPrivateSourceAllowlist` 将 `hasAttachments: Boolean(input.attachment_ids?.length)` 与 `hasFiles` 同等处理，仅开放低风险只读工具集合 + `read_attachment_slice`（以及 Phase 2 显式授权后的无外网 `sandbox_run`），同时阻断静默写工作区/取消提醒/改时区/写记忆与自由参数公网搜索出站。
+  - **#397 / PR #402 合入后**：接入 `deriveRunTaint` 多来源集合确定性派生，冻结附件与 `read_attachment_slice`（`producesTaint: {E, P}`）直接置位 `E` 与 `P`，由 #397 / PR #402 策略矩阵统一裁决——既阻断 `E` 驱动静默 L2 写入（须走精确冻结批准），也阻断 `P` 经自由参数公网搜索/研究外泄。
 
 ---
 
@@ -244,8 +244,8 @@ code-runner 容器 (profile: sandbox)
 - **扩展、未部署与 `revocable_private`（R）阻断**：
   - `fromExtension === true` 在入口与 `EXTENSION_MINIMAL_TOOL_ALLOWLIST` 双重硬拒绝 `sandbox_run`。
   - 未配置 `SANDBOX_RUNNER_SOCKET` / 沙箱服务不可达时，返回类型化不可用错误（如 `sandbox_unavailable`），**严禁回落到 API 宿主机进程直接执行 Python 或 Node**。
-  - **命中 `revocable_private`（R）阻断持久导出**：若本 Run 已读取可撤权办公来源（如 `feishu_docx_read` 或含可撤权 `office` 证据的共享记忆，命中 #397 的 `revocable_private` 污点），禁止 `sandbox_run` 生成或持久化任何 `sandbox_artifact`（派发前与接受事务双重校验，防止可撤权源正文经脚本加工后落地为不受撤权遮蔽的永久 S3 下载产物）。
-  - **输出污点传播**：`sandbox_run` 全部输出（`stdout`、`stderr` 与合法产物引用）无条件继承本 Run 全部输入污点（如附件带来的 E + P、工作区带来的 P）并叠加 `external_untrusted`（**E**）。
+  - **命中 `revocable_private`（R）阻断持久导出**：若本 Run 来源集合包含 `revocable_private`（`R`，如已读 `feishu_docx_read` 或含可撤权 `office` 证据的共享记忆），禁止 `sandbox_run` 生成或持久化任何 `sandbox_artifact`（派发前与接受事务双重校验，防止可撤权源正文经脚本加工后落地为不受撤权遮蔽的永久 S3 下载产物）。
+  - **多来源集合传播（对齐 #397 / PR #402）**：`sandbox_run` 全部输出（`stdout`、`stderr` 与合法产物引用）无条件继承全部可信输入来源集合（如冻结附件带来的 `{E, P}`、工作区带来的 `{P}` 以及 Run 已累计的来源集合）并叠加 `external_untrusted`（**`E`**）。
 
 #### 2. 工具入参、输入来源与资源配额
 
@@ -266,19 +266,22 @@ interface SandboxRunInput {
   - 按 owner 并发上限默认 **1**（通过 PG session/transaction 级隔离控制或专用并发槽保证同 owner 不并排打满沙箱）。
   - 单 Run 累计调用上限默认 **6 次**（与 `tool_invocations` 持久账本绑定，批准恢复或暂停续跑不重置）。
 
-#### 3. 非事务一次许可、全局锁序与产物原子落盘
+#### 3. 并发槽先行、非事务一次许可与 `features/storage` 原生 Pending 产物生命周期
 
 - **允许产物类型白名单**：仅允许 `image/png`、`image/jpeg`、`text/csv`、`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`、`application/vnd.openxmlformats-officedocument.wordprocessingml.document`、`application/pdf`、`application/json`、`text/markdown`、`text/plain`。
 - **强魔数校验与危险类型禁令**：API 收到 runner 返回的 `/work/out` 文件后，按文件字节重新验证真实魔数与扩展名匹配；**明确拒绝** HTML、SVG、JavaScript、可执行二进制及未知魔数文件；单次作业产物总数 ≤ **10 个**、总大小 ≤ **20 MiB**。
-- **非事务一次许可（`reserved → unknown → completed`）与全局锁序（`attempt → Run → invocation`）**：
+- **为什么不能跨事务复用 `reserveStoredBytes` 的 `onRollback`**：核对 [storage/service.ts](../../apps/api/src/features/storage/service.ts) 可知，`reserveStoredBytes(pool, client, ...)` 将 `onRollback` 回调绑定在调用方已开启的单个业务 `PoolClient` 上并在该调用内执行 `storage.put`；而沙箱接受短事务严禁在持有 `attempt → Run → invocation` 行锁期间等待 S3 网络上传，因此不能在事务外先调用依赖单连接 `onRollback` 的旧接口再指望它感知后续接受事务的回滚。本方案扩展 `features/storage` 提供**原生事务外 pending 预约与显式释放公共入口**（`stagePendingBytes` 与 `releasePendingObjects`），复现并沿用同一张 `stored_objects` 表、同一份 `owner_storage_usage` 配额账与既有 `commitStoredBytes` / `runStorageGcTick`，不自建第二套配额或 GC。
+- **完整执行序列（并发槽先行 → `reserved → unknown` 一次许可 → 事务外执行与 pending 上传 → `unknown → completed` 短事务绑定）**：
   严格复用 [execute.ts](../../apps/api/src/agent/tools/invocations/execute.ts)（`executeNonTransactionalInvocation`）与 [tool-binding.ts](../../apps/api/src/features/conversations/run/tool-binding.ts) 的全局锁序约定（永远先锁 `run_attempts`、再锁 `agent_runs`、最后锁 `tool_invocations`，避免与终结/取消写者死锁）：
-  1. **派发前短事务（取得唯一一次许可）**：经 `loadInvocation` 按全局锁序 **`attempt → Run → invocation`**（`run_attempts FOR UPDATE` → `agent_runs FOR UPDATE` → `tool_invocations FOR UPDATE`）加锁，核验 `execution_kind = 'non_transactional'`、`state = 'reserved'`、active owner、有效 attempt、未取消、当前 Bot 范围允许 `sandbox_run`、单 Run 调用次数（≤ 6）、输入来源授权以及 `revocable_private`（R）导出禁令；在同一事务内将 `tool_invocations.state` 从 `reserved` 持久更新为 **`unknown`** 并写入只追加 `tool_calls(record_kind = 'dispatch')`。**只有该事务确认 COMMIT 成功，当前执行栈才获得唯一一次派发资格**；若 COMMIT 明确报错回滚，行仍保持 `reserved`；若 COMMIT 响应丢失（提交结果不明），绝不凭猜测派发，必须重读持久 `tool_invocations` 账以真实持久状态为准（`reserved` 方可重判、`unknown` 则停机且绝不盲重派）。
-  2. **事务外执行与按 owner 并发保护**：提交释放所有 DB 行锁后，获取按 owner 并发槽（PG session-level advisory lock 或等价并发控制，默认并发 1），通过 Unix socket + HMAC 向 `apps/code-runner` 派发作业；Run 取消或执行权丢失时立即 abort 并在 socket 发送 `POST /jobs/:jobId/kill` 强杀进程组。
-  3. **产物预留上传**：作业返回并逐文件通过白名单与魔数校验后（若本 Run 命中 R 污点则不允许任何产物进入预留），调用 `reserveStoredBytes(category: 'sandbox_artifact')` 将合法产物写入 S3 并注册 `onRollback` 清理回调。
-  4. **接受短事务（原子发布与撤权/取消裁决）**：再次经 `loadInvocation` 按全局锁序 **`attempt → Run → invocation`** 加锁，核验 `tool_invocations.state = 'unknown'` 并复核当前取消状态、执行权、Bot 范围与 R 污点：
-     - 若取消、失去执行权或 Bot 撤权已先提交，或触发 R 污点导出禁令 → 绝不写入 `run_artifacts`、不对外披露迟到产物，事务回滚触发 `onRollback` 将预留对象标为 `deleted` 并释放 `pending_bytes`，由 `runStorageGcTick` 异步清理物理对象。
-     - 否则在**同一事务**内：`commitStoredBytes` 置 `stored_objects.status = 'committed', bound = true` → 插入 `run_artifacts` → 将 `tool_invocations.state` 从 `unknown` 更新为 `completed` 并写 `tool_calls(record_kind = 'accepted')`。
-  5. **失联、崩溃与 COMMIT 响应不明语义**：若步骤 1 一次许可已提交，但在步骤 2–4 期间进程崩溃或 runner 失联，`tool_invocations` 保持 `state = 'unknown'` 且禁止自动重跑；凡步骤 1 或步骤 4 发生数据库 COMMIT 响应丢失（结果不明），均不得假设特定状态，必须重读持久 `tool_invocations` 账以真实持久状态为准：`reserved` 说明许可未提交可按当前资格重判、`unknown` 说明已进入不确定状态须停机且绝不盲重派、`completed` 说明接受已成功提交可直接读取原接受结果与既有 `run_artifacts`（绝不重复执行）。
+  1. **先取得按 owner 有界并发槽（未消耗一次许可）**：在进入派发前短事务之前，先获取按 owner 的有界并发槽（PG session-level advisory lock 或等价有界并发槽，默认并发 1，受 `sessionSignal`/排队超时约束）。若获取并发槽期间超时、取消或触发并发上限拒绝，`tool_invocations` 仍保持 `reserved`（不消耗不可重派的一次许可，避免长期排队制造虚假 `unknown`）。
+  2. **派发前短事务（最终授权复验 + `reserved → unknown` 一次许可）**：持有并发槽后，经 `loadInvocation` 按全局锁序 **`attempt → Run → invocation`**（`run_attempts FOR UPDATE` → `agent_runs FOR UPDATE` → `tool_invocations FOR UPDATE`）加锁，执行最终授权复验（`execution_kind = 'non_transactional'`、`state = 'reserved'`、active owner、有效 attempt、未取消、当前 Bot 范围允许 `sandbox_run`、单 Run 调用次数 ≤ 6、冻结输入源实时资格以及 `revocable_private`（R）导出禁令）；在同一短事务内将 `tool_invocations.state` 从 `reserved` 持久更新为 **`unknown`** 并写入只追加 `tool_calls(record_kind = 'dispatch')`。**只有该事务确认 COMMIT 成功，当前执行栈才获得唯一一次派发资格**；若 COMMIT 明确报错回滚，行仍保持 `reserved` 并释放并发槽；若 COMMIT 响应丢失（提交结果不明），绝不凭猜测派发，释放并发槽前/重入时必须重读持久 `tool_invocations` 账以真实持久状态为准（`reserved` 方可重判、`unknown` 则停机且绝不盲重派）。
+  3. **事务外执行与进程组强杀**：提交释放所有 DB 行锁后（仍持有步骤 1 的 owner 并发槽），通过 Unix socket + HMAC 向 `apps/code-runner` 派发作业；Run 取消或执行权丢失时立即 abort 并在 socket 发送 `POST /jobs/:jobId/kill` 强杀进程组。无论成功、失败或取消，作业结束后在 `finally` 释放 owner 并发槽。
+  4. **事务外 pending 产物预留与上传（`features/storage` 公共入口）**：作业返回并逐文件通过白名单与魔数校验后（若本 Run 来源集合含 `R` 则禁止任何产物进入预约），在无业务行锁状态下调用 `features/storage` 新增公共入口 `stagePendingBytes(pool, ownerId, 'sandbox_artifact', bytes, contentType, options)`——通过独立 `reservationPool` 短事务写入 `stored_objects(status='pending', expires_at)` 并计入 `owner_storage_usage.pending_bytes`，释放 DB 连接后向 S3 执行 `put`，返回可归属的 pending 对象引用 `{ id, sha256, byteSize }`。若多文件上传中途失败，立即调用 `releasePendingObjects` 释放已创建的 pending 对象。
+  5. **接受短事务（`attempt → Run → invocation` 原子绑定转正式用量）**：开启接受短事务，经 `loadInvocation` 按全局锁序 **`attempt → Run → invocation`** 加锁，核验 `tool_invocations.state = 'unknown'` 并复核当前取消状态、执行权、Bot 范围与 `R` 来源约束：
+     - 若取消、失去执行权或 Bot 撤权已先提交，或触发 `R` 来源导出禁令 → 不调用 `commitStoredBytes`、不写入 `run_artifacts`、不对外披露迟到产物；释放业务事务后立即调用 `releasePendingObjects(pool, ownerId, pendingIds)` 显式退休 pending 对象并退还 `pending_bytes`（物理键由既有 `runStorageGcTick` 异步清理）。
+     - 否则在**同一短事务**内调用 `features/storage` 公共入口 `commitStoredBytes(client, ownerId, pendingIds)`（原子校验 `status='pending' AND expires_at > clock_timestamp()`、置 `status='committed', bound=true` 并将 `pending_bytes` 转为 `committed_bytes` 与 `object_count`）→ 插入 `run_artifacts` → 将 `tool_invocations.state` 从 `unknown` 更新为 `completed` 并写 `tool_calls(record_kind = 'accepted')`。
+     - 若接受短事务因数据库错误明确回滚（确认未提交），在业务锁释放后立即调用 `releasePendingObjects(pool, ownerId, pendingIds)` 显式释放预约。
+  6. **失联、崩溃与 COMMIT 响应不明语义**：若步骤 2 一次许可已提交，但在步骤 3–5 期间进程崩溃或 runner 失联，`tool_invocations` 保持 `state = 'unknown'` 且禁止自动重跑；凡步骤 2 或步骤 5 发生数据库 COMMIT 响应丢失（结果不明），均不得猜测状态或盲目释放/重派，必须重读持久 `tool_invocations` 账以真实持久状态为准：`reserved` 说明许可未提交可按当前资格重判、`unknown` 说明已进入不确定状态须停机且绝不盲重派（遗留 pending 对象由 `expires_at` 与既有 `runStorageGcTick` 兜底退还配额并清理物理对象）、`completed` 说明接受与对象绑定已成功提交可直接读取原接受结果与既有 `run_artifacts`。
 - **下载路由与可选视觉核验**：
   - 新增 `GET /api/v1/conversations/runs/:runId/artifacts/:artifactId`：实时核验 `actor.ownerId`、Run 归属与 `run_artifacts` 绑定，校验 `sha256` 后以 `Content-Disposition: attachment`、`X-Content-Type-Options: nosniff`、`Cache-Control: private, no-store` 返回。
   - Web 助手气泡提供安全图表预览（通过受控 Blob/下载流渲染 PNG/JPEG）与产物下载链接；不自动覆写工作区，也不自动发往飞书/邮件/微信。
@@ -348,7 +351,7 @@ interface SandboxRunInput {
     - `FOREIGN KEY (owner_id, conversation_id, run_id, invocation_id) REFERENCES tool_invocations (owner_id, conversation_id, run_id, invocation_id) ON DELETE RESTRICT`
     - `FOREIGN KEY (owner_id, object_id) REFERENCES stored_objects (owner_id, id) ON DELETE RESTRICT`
   - 索引：`(owner_id, run_id, created_at, id)`，支持 Run 详情与历史只读投影。
-- **原子性与 GC 闭环**：预留对象在事务提交前若因取消、撤权、并发冲突或 DB 错误回滚，`onRollback` 立即退休预留记录并释放 `pending_bytes`，剩余物理键由既有 `runStorageGcTick` 异步删除。
+- **原子性与 Pending 释放/GC 闭环**：产物经 `features/storage` 公共入口 `stagePendingBytes` 在事务外预留并上传至 S3，仅在接受短事务内经 `commitStoredBytes` 与 `run_artifacts` 原子转入正式用量（不把 S3 IO 塞进持锁接受事务）；若校验失败、取消/撤权或接受短事务明确未提交（回滚），释放业务锁后立即经 `releasePendingObjects` 显式退休 pending 对象并释放 `pending_bytes`；若 COMMIT 响应不明或进程崩溃遗留 pending，重读持久 `tool_invocations` 账裁决并由 `expires_at` + 既有 `runStorageGcTick` 兜底回收，不自建第二套配额或 GC。
 
 ---
 
@@ -373,10 +376,10 @@ interface SandboxRunInput {
 ### 6.2 与关联 Issue 的显式协作边界
 
 - **承接 #158（[24-native-office-delivery.md](24-native-office-delivery.md)）**：#158 交付的浏览器端确定性 5 列任务 CSV 单表统计/两版对比与 `summarize-notes` 保持完整独立不回归；#399 在服务端对话链路提供通用办公文档解析（PDF/XLSX/DOCX/任意 CSV）、多模态视觉输入与无外网代码计算产物交付，补齐 #158 明确列为非目标的通用文件处理与历史可下载产物能力。
-- **对齐 #397（Run 级污点分级授权与只读并行）**：
-  - **附件默认 E + P**：本人上传二进制附件接纳冻结即同时置位 `external_untrusted`（E）与 `private_local`（P），覆盖图片、文档摘要、切片和沙箱派生物。
-  - **`read_attachment_slice`**：声明为 `L0` 本地只读、`parallelSafe: true`；在 #397 合入前按单调用顺序执行，合入后参与并行只读批次并随 `assistant + N*tool` 整组在 `projectOldest()` 降级与 `snapshot v4` 恢复。
-  - **`sandbox_run`**：声明为 `execution_kind = 'non_transactional'`、`parallelSafe: false`；当 Run 命中 `revocable_private`（R）时禁止 `sandbox_run` 生成或持久化 `sandbox_artifact`；沙箱全部输出（`stdout`/`stderr`/产物）继承全部输入污点并无条件叠加 `external_untrusted`（E），不允许借沙箱“洗白”污点去驱动静默写工作区或自由外发。
+- **对齐 #397 / PR #402（非互斥多来源集合策略矩阵与只读并行）**：
+  - **附件默认 `{E, P}`**：本人上传二进制附件接纳冻结即向本 Run 来源集合加入 `external_untrusted`（E）与 `private_local`（P），覆盖图片、文档摘要、切片和沙箱派生物。
+  - **`read_attachment_slice`**：声明为 `L0` 本地只读、`parallelSafe: true`、`producesTaint: {E, P}`；在 #397 / PR #402 合入前按单调用顺序执行，合入后参与并行只读批次并叠加在 `#402` 的 `assistant + N*tool` 批函数组投影主合同之上完成 `projectOldest()` 降级与 `snapshot v4` 恢复（通过独立 `ADDED` 规范解耦，避免归档覆盖冲突）。
+  - **`sandbox_run`**：声明为 `execution_kind = 'non_transactional'`、`parallelSafe: false`；当 Run 来源集合含 `revocable_private`（R）时禁止 `sandbox_run` 生成或持久化 `sandbox_artifact`；沙箱全部输出（`stdout`/`stderr`/产物）继承全部可信输入来源集合并无条件叠加 `external_untrusted`（E），不允许借沙箱“洗白”来源集合去驱动静默写工作区或自由外发。
 
 ---
 

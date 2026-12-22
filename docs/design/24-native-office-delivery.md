@@ -1,6 +1,6 @@
 # 24. 原生会话资料处理与交付
 
-用户在对话页选择本地文件，生成并下载报告。浏览器内的[资料处理包](../../packages/office-materials/README.md)负责确定性 5 列任务 CSV 统计与对比，远端资料另走[办公连接器](connectors-and-office.md)。需要在对话中直接上传图片、解析多格式办公文档（PDF/XLSX/DOCX/任意列 CSV）或在无外网代码沙箱生成可追溯下载产物时，另走[多模态附件与代码沙箱](27-multimodal-attachments-and-code-sandbox.md)（#399）；该演进完整保留本页纯前端任务表对比面板不回归。
+用户在对话页选择本地文件，生成并下载报告。浏览器内的[资料处理包](../../packages/office-materials/README.md)负责确定性 5 列任务 CSV 统计与对比，远端资料另走[办公连接器](connectors-and-office.md)。需要在对话中直接上传图片、解析多格式办公文档（PDF/XLSX/DOCX/任意列 CSV）或在无外网代码沙箱生成可追溯下载产物时，另走[多模态附件与代码沙箱](28-multimodal-attachments-and-code-sandbox.md)（#399）；该演进完整保留本页纯前端任务表对比面板不回归。
 
 ## 1. 为什么不做办公 Run
 
