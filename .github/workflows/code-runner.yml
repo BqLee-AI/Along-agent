@@ -50,15 +50,17 @@ jobs:
             test -S /run/along-sandbox/runner.sock
           '
           docker run --rm --network none --user 10001:10001 --group-add 10004 \
+            --tmpfs /tmp:rw,mode=1777 \
             -v "$PWD:/repo:ro" \
             -v along-sandbox-ci_sandbox_runner_socket:/run/along-sandbox:ro \
-            -w /repo \
+            -w /tmp \
+            -e TMPDIR=/tmp \
             -e SANDBOX_RUNNER_AUTH_SECRET="$SECRET" \
             -e SANDBOX_RUNNER_SOCKET=/run/along-sandbox/runner.sock \
             oven/bun:1.4.2 \
             bun --input-type=module -e "
               import { randomUUID } from 'node:crypto';
-              import { executeSandboxJob } from './apps/api/src/platform/code-runner-client.ts';
+              import { executeSandboxJob } from '/repo/apps/api/src/platform/code-runner-client.ts';
               const res = await executeSandboxJob(
                 { job_id: randomUUID(), runtime: 'node', code: 'console.log(42)', timeout_ms: 5000, inputs: [] },
                 AbortSignal.timeout(10_000),
