@@ -2,6 +2,8 @@
 
 import { useEffect, useId, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import Link from 'next/link';
+import { useOptionalModelCatalog } from '@/features/model-settings/viewmodel/model-catalog-context';
+import { resolveModelReadiness } from '@/features/model-settings/model/model-readiness';
 import {
   ArrowRight,
   ArrowUpRight,
@@ -22,6 +24,7 @@ import { Button } from '@lorelum/lumen-ui/components/button';
 import { Dialog } from '@lorelum/lumen-ui/components/dialog';
 import { Input } from '@lorelum/lumen-ui/components/input';
 import { Label } from '@lorelum/lumen-ui/components/label';
+import { formatBytes } from '@/shared/format/bytes';
 import { readEnvelope } from '@/shared/http/client';
 import { api, writeOptions } from '@/shared/http/eden';
 import { MeSchema } from '@/shared/session/identity';
@@ -40,12 +43,6 @@ const summaryResult = z.object({ summary: z.string() });
 
 type Report = { analysis: OfficeAnalysis | null; notes: string };
 type ToolDialogKind = 'office-summary' | 'task-compare' | null;
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
 
 function download(filename: string, type: string, text: string) {
   const url = URL.createObjectURL(new Blob([text], { type: `${type};charset=utf-8` }));
@@ -334,13 +331,61 @@ function TaskComparisonForm() {
   );
 }
 
+function CopySummaryButton({ summary }: { summary: string }) {
+  const [feedback, setFeedback] = useState<'copied' | 'failed' | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const attempt = useRef(0);
+  useEffect(
+    () => () => {
+      attempt.current++;
+      window.clearTimeout(timer.current);
+    },
+    [],
+  );
+
+  async function copy() {
+    // Clipboard writes may settle out of order or after the report has been cleared.
+    const current = ++attempt.current;
+    window.clearTimeout(timer.current);
+    try {
+      await navigator.clipboard.writeText(summary);
+      if (current !== attempt.current) return;
+      setFeedback('copied');
+    } catch {
+      if (current !== attempt.current) return;
+      setFeedback('failed');
+    }
+    timer.current = window.setTimeout(() => setFeedback(null), 1800);
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => void copy()}
+      aria-live="polite"
+      className="along-control inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+    >
+      {feedback === 'copied' ? (
+        <Check className="size-3 text-brand-ink" aria-hidden="true" />
+      ) : (
+        <Copy className="size-3" aria-hidden="true" />
+      )}
+      {feedback === 'copied' ? '已复制' : feedback === 'failed' ? '复制失败，请手动复制' : '复制'}
+    </button>
+  );
+}
+
 function OfficeForm() {
+  const modelCatalog = useOptionalModelCatalog();
+  const modelReady =
+    !modelCatalog ||
+    modelCatalog.state !== 'ready' ||
+    resolveModelReadiness(modelCatalog.snapshot).status === 'ready';
   const [notesFile, setNotesFile] = useState<File | null>(null);
   const [tasksFile, setTasksFile] = useState<File | null>(null);
   const [cutoff, setCutoff] = useState('');
   const [report, setReport] = useState<Report | null>(null);
   const [summary, setSummary] = useState('');
-  const [copiedSummary, setCopiedSummary] = useState(false);
   const [error, setError] = useState('');
   const [pending, setPending] = useState<'files' | 'summary' | null>(null);
   const current = useRef<AbortController | null>(null);
@@ -398,6 +443,7 @@ function OfficeForm() {
   }
 
   async function summarize(notes: string) {
+    if (!modelReady) return;
     const request = begin('summary');
     const { signal } = request;
     try {
@@ -412,17 +458,6 @@ function OfficeForm() {
       if (!signal.aborted) setError(failure instanceof Error ? failure.message : '纪要摘要失败。');
     } finally {
       if (!signal.aborted) setPending(null);
-    }
-  }
-
-  async function copySummary() {
-    if (!summary || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
-    try {
-      await navigator.clipboard.writeText(summary);
-      setCopiedSummary(true);
-      setTimeout(() => setCopiedSummary(false), 1800);
-    } catch {
-      // Ignore clipboard failures in restricted environments.
     }
   }
 
@@ -513,7 +548,7 @@ function OfficeForm() {
             </dl>
           ) : (
             <p role="status" className="text-xs font-medium text-brand-ink">
-              纪要已载入完成，可直接下载报告或调用模型生成摘要。
+              纪要已在本地载入，可直接下载报告。
             </p>
           )}
 
@@ -555,7 +590,19 @@ function OfficeForm() {
             <div className="space-y-3 border-t border-separator/70 pt-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs text-secondary-foreground">
-                  需要提炼要点？可显式发送给默认模型生成摘要。
+                  {modelReady ? (
+                    '需要提炼要点？可显式发送给默认模型生成摘要。'
+                  ) : (
+                    <>
+                      默认模型不可用，请先配置模型再生成 AI 纪要摘要。{' '}
+                      <Link
+                        href="/models"
+                        className="font-medium text-brand-ink underline underline-offset-4 hover:opacity-80"
+                      >
+                        前往配置模型
+                      </Link>
+                    </>
+                  )}
                 </p>
                 {pending === 'summary' ? (
                   <button
@@ -572,7 +619,7 @@ function OfficeForm() {
                 ) : (
                   <button
                     type="button"
-                    disabled={!!summary}
+                    disabled={!modelReady || !!summary}
                     onClick={() => void summarize(report.notes)}
                     className="along-control inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-brand px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
                   >
@@ -585,18 +632,7 @@ function OfficeForm() {
                 <div className="space-y-2 rounded-xl border border-separator/80 bg-surface p-3.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-medium text-muted-foreground">模型摘要</span>
-                    <button
-                      type="button"
-                      onClick={() => void copySummary()}
-                      className="along-control inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
-                    >
-                      {copiedSummary ? (
-                        <Check className="size-3 text-brand-ink" aria-hidden="true" />
-                      ) : (
-                        <Copy className="size-3" aria-hidden="true" />
-                      )}
-                      {copiedSummary ? '已复制' : '复制'}
-                    </button>
+                    <CopySummaryButton summary={summary} />
                   </div>
                   <p
                     role="status"
@@ -755,7 +791,7 @@ export function OfficeMaterials() {
           data-testid="materials-tool-dialog"
           initialFocus={false}
           showCloseButton={false}
-          className={`max-h-[86dvh] w-[calc(100vw-2rem)] ${meta?.widthClass ?? 'max-w-[580px]!'} flex-col gap-0 overflow-hidden! rounded-[24px] border border-border/85 p-0 shadow-2xl outline-none`}
+          className={`along-dialog-surface along-dialog-form max-h-[86dvh] w-[calc(100vw-2rem)] ${meta?.widthClass ?? 'max-w-[580px]!'} flex-col gap-0 overflow-hidden! rounded-[24px] border border-border/85 p-0 shadow-2xl`}
         >
           {meta && activeTool ? (
             <>

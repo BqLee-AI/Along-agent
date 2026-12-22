@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { AppShell as LumenAppShell } from '@lorelum/lumen-ui/pro/app-shell';
 import { Tooltip } from '@lorelum/lumen-ui/components/tooltip';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import { PersonalBotListProvider } from '@/features/conversations/viewmodel/personal-bot-list-context';
 import PersonalBotPane from '@/features/conversations/view/personal-bot-pane';
 import { isSettingsPath } from '@/features/capabilities/model/capabilities';
@@ -24,11 +24,13 @@ import { ModelCatalogProvider } from '@/features/model-settings/viewmodel/model-
 import { SettingsPanel } from '@/features/capabilities/view/settings-panel';
 import { ErrorNotice } from '@/shared/ui/page';
 import {
+  drawerVariants,
   instant,
-  panelVariants,
   pillSpring,
+  softSpring,
   useReducedContentMotion,
 } from '@/shared/ui/content-motion';
+import { FrozenRoute } from '@/shared/ui/frozen-route';
 import { headerIconClass } from '@/shared/ui/header-icon';
 import { HintTooltip } from '@/shared/ui/hint-tooltip';
 import { ThemeToggle } from '@/shared/ui/theme-toggle';
@@ -52,10 +54,11 @@ const workspaceHints: Record<keyof typeof icons, string> = {
   memory: '查看并管理从对话和飞书自动沉淀的长期认识。',
   profile: '查看个人资料、Bot 列表与当前工作区概况。',
 };
-const animateWorkspace = panelVariants(false, true);
-const instantWorkspace = panelVariants(true, true);
+const animateWorkspace = drawerVariants(false);
+const instantWorkspace = drawerVariants(true);
+
 const workspaceItemClass =
-  'along-control type-label-sm relative flex min-h-16 w-full flex-col items-center justify-center gap-1 rounded-control text-secondary-foreground hover:bg-(--along-selection)/60 focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:font-semibold aria-[current=page]:text-brand-ink lg:min-h-14';
+  'along-control type-label-sm relative flex min-h-16 w-full flex-col items-center justify-center gap-1 rounded-full text-secondary-foreground/85 hover:bg-surface/65 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:font-semibold aria-[current=page]:text-foreground lg:min-h-8 lg:w-auto lg:flex-row lg:gap-1.5 lg:px-3 lg:py-1.5';
 
 export function AppShell({
   children,
@@ -165,7 +168,7 @@ export function AppShell({
               <motion.section
                 id="assistant-workspace"
                 aria-label="助理工作区"
-                className={`w-full min-h-0 min-w-0 flex-col overflow-hidden bg-background motion-reduce:transform-none! motion-reduce:opacity-100! lg:w-[min(27.5rem,42vw)] lg:shrink-0 lg:border-s lg:border-separator ${
+                className={`along-workspace-drawer w-full min-h-0 min-w-0 flex-col overflow-hidden motion-reduce:transform-none! motion-reduce:opacity-100! lg:my-2.5 lg:me-2.5 lg:w-[min(36rem,48vw)] lg:shrink-0 lg:rounded-[28px] ${
                   location.workspaceOpen
                     ? 'flex!'
                     : 'pointer-events-none absolute inset-0 z-[1] motion-reduce:hidden! lg:start-auto'
@@ -176,45 +179,32 @@ export function AppShell({
                 animate={location.workspaceOpen ? 'shown' : 'hidden'}
                 variants={reduced ? instantWorkspace : animateWorkspace}
               >
-                <header className="flex min-h-14 shrink-0 items-center justify-end px-4 lg:justify-between lg:border-b lg:border-separator">
-                  <span className="type-label-sm hidden text-secondary-foreground lg:inline">
-                    工作区
-                  </span>
+                <header className="flex min-h-16 shrink-0 items-center justify-end px-5 lg:min-h-[4.25rem]">
                   <div className="along-floating-surface flex rounded-full lg:hidden">
                     <ThemeToggle />
                     {settingsLink}
                   </div>
-                  <HintTooltip
-                    title="收起工作区"
-                    description="折叠右侧面板，回到专注对话视图。"
-                    side="left"
-                  >
-                    <button
-                      type="button"
-                      aria-label="收起工作区"
-                      className={`${headerIconClass} max-lg:hidden`}
-                      onClick={switchSurface}
-                    >
-                      <X className="size-4" aria-hidden="true" />
-                    </button>
-                  </HintTooltip>
                 </header>
                 <div
-                  className="@container/workspace min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-5 pb-12 outline-none sm:px-6 [&_h1[tabindex='-1']]:outline-none"
+                  className="@container/workspace min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pt-2 pb-12 outline-none sm:px-7 [&_h1[tabindex='-1']]:outline-none"
                   data-testid="workspace-body"
                   tabIndex={-1}
                 >
                   {settingsOpen ? null : (
-                    <div key={pathname} className="along-page-enter mx-auto w-full max-w-[41rem]">
+                    <FrozenRoute scope="workspace" routeKey={pathname}>
                       {children}
-                    </div>
+                    </FrozenRoute>
                   )}
                 </div>
               </motion.section>
             </LumenAppShell.Main>
             <nav
               aria-label="工作区工具"
-              className="z-10 grid auto-cols-fr grid-flow-col shrink-0 border-separator bg-surface max-lg:rounded-t-2xl max-lg:border-t max-lg:px-1 max-lg:pb-[env(safe-area-inset-bottom)] lg:flex lg:w-16 lg:flex-col lg:gap-1 lg:border-s lg:px-1.5 lg:py-3"
+              className={`z-20 grid auto-cols-fr grid-flow-col shrink-0 border-separator/50 bg-surface/90 backdrop-blur-xl max-lg:rounded-t-2xl max-lg:border-t max-lg:px-1 max-lg:pb-[env(safe-area-inset-bottom)] ${
+                location.workspaceOpen
+                  ? 'lg:fixed lg:top-5.5 lg:right-[1.875rem] lg:flex lg:w-[calc(min(36rem,48vw)-2.5rem)] lg:flex-row lg:items-center lg:justify-between lg:gap-2 lg:border-0 lg:bg-transparent lg:p-0 lg:backdrop-blur-none'
+                  : 'lg:my-auto lg:me-3 lg:flex lg:w-14 lg:flex-col lg:items-center lg:gap-1 lg:rounded-[28px] lg:border lg:border-(--along-light-rim) lg:bg-(--along-floating-fill) lg:px-1.5 lg:py-2.5 lg:shadow-[inset_0_1px_0_var(--along-light-rim),0_12px_32px_-16px_rgba(24,48,35,0.2)] lg:backdrop-blur-xl'
+              }`}
             >
               <button
                 type="button"
@@ -226,52 +216,122 @@ export function AppShell({
                 <MessageSquareText className="size-5" aria-hidden="true" />
                 聊天
               </button>
-              {ownerId && <FollowupNoticesControl key={ownerId} className={workspaceItemClass} />}
-              {workspaceItems.map((item) => {
-                const Icon = icons[item.icon];
-                const current = location.workspaceOpen && active === item.href;
-                return (
-                  <HintTooltip
-                    key={item.href}
-                    title={item.label}
-                    description={workspaceHints[item.icon]}
-                    side="left"
-                  >
-                    <WorkspaceLink
-                      href={item.href === '/' ? '/?surface=workspace' : item.href}
-                      scroll={false}
-                      aria-controls="assistant-workspace"
-                      aria-current={current ? 'page' : undefined}
-                      data-workspace-return={active === item.href ? '' : undefined}
-                      className={`along-mobile-nav-item ${workspaceItemClass}`}
-                      onNavigate={(event) => {
-                        if (!current || !window.matchMedia('(min-width: 1024px)').matches) return;
-                        event.preventDefault();
-                        switchSurface();
-                      }}
+              <div
+                className={
+                  location.workspaceOpen
+                    ? 'contents lg:flex lg:shrink-0 lg:items-center lg:gap-0.5 lg:rounded-full lg:border lg:border-(--along-light-rim) lg:bg-(--along-floating-fill) lg:p-1 lg:shadow-[inset_0_1px_0_var(--along-light-rim),0_6px_20px_-10px_rgba(24,48,35,0.16)] lg:backdrop-blur-xl'
+                    : 'contents'
+                }
+              >
+                {workspaceItems.map((item) => {
+                  const Icon = icons[item.icon];
+                  const current = location.workspaceOpen && active === item.href;
+                  return (
+                    <HintTooltip
+                      key={item.href}
+                      title={item.label}
+                      description={workspaceHints[item.icon]}
+                      side={location.workspaceOpen ? 'bottom' : 'left'}
                     >
-                      {current ? (
-                        <motion.span
-                          layoutId="along-workspace-rail-pill"
-                          transition={reduced ? instant : pillSpring}
+                      <WorkspaceLink
+                        href={item.href === '/' ? '/?surface=workspace' : item.href}
+                        scroll={false}
+                        aria-controls="assistant-workspace"
+                        aria-current={current ? 'page' : undefined}
+                        data-workspace-return={active === item.href ? '' : undefined}
+                        className={`along-mobile-nav-item ${
+                          location.workspaceOpen
+                            ? workspaceItemClass
+                            : 'along-control type-label-sm relative flex min-h-16 w-full flex-col items-center justify-center gap-0.5 rounded-2xl text-secondary-foreground/85 hover:bg-surface/80 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=page]:font-semibold aria-[current=page]:text-brand-ink lg:min-h-11 lg:w-11'
+                        }`}
+                        onNavigate={(event) => {
+                          if (!current || !window.matchMedia('(min-width: 1024px)').matches) return;
+                          event.preventDefault();
+                          switchSurface();
+                        }}
+                      >
+                        {current ? (
+                          <motion.span
+                            layoutId="along-workspace-rail-pill"
+                            transition={reduced ? instant : pillSpring}
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-0 hidden rounded-full bg-surface shadow-[inset_0_1px_0_var(--along-light-rim),0_2px_10px_-4px_rgba(24,48,35,0.2)] dark:bg-surface/95 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_4px_14px_-6px_rgba(0,0,0,0.7)] lg:block"
+                          />
+                        ) : null}
+                        <Icon
+                          className={`relative z-10 size-5 transition-transform duration-150 ${
+                            location.workspaceOpen ? 'lg:hidden' : 'lg:size-[17px]'
+                          }`}
                           aria-hidden="true"
-                          className="pointer-events-none absolute inset-0 hidden rounded-control bg-(--along-selection) lg:block"
+                        />
+                        <span
+                          className={`relative z-10 whitespace-nowrap ${
+                            location.workspaceOpen ? 'lg:text-[13px]' : 'lg:text-[10px]'
+                          }`}
                         >
-                          <span className="absolute inset-e-0 top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-full bg-brand" />
-                        </motion.span>
-                      ) : null}
-                      <Icon
-                        className="relative z-10 size-5 transition-transform duration-150 lg:size-[18px]"
-                        aria-hidden="true"
-                      />
-                      <span className="relative z-10">{item.label}</span>
-                    </WorkspaceLink>
-                  </HintTooltip>
-                );
-              })}
-              <div className="mt-auto mb-8 hidden flex-col items-center gap-1 lg:flex">
-                <ThemeToggle />
-                {settingsLink}
+                          {item.label}
+                        </span>
+                      </WorkspaceLink>
+                    </HintTooltip>
+                  );
+                })}
+              </div>
+              <div
+                className={
+                  location.workspaceOpen
+                    ? 'contents lg:flex lg:shrink-0 lg:items-center lg:gap-2'
+                    : 'contents'
+                }
+              >
+                <div
+                  className={
+                    location.workspaceOpen
+                      ? 'contents lg:flex lg:items-center lg:gap-0.5 lg:rounded-full lg:border lg:border-(--along-light-rim) lg:bg-(--along-floating-fill) lg:p-1 lg:shadow-[inset_0_1px_0_var(--along-light-rim),0_6px_20px_-10px_rgba(24,48,35,0.16)] lg:backdrop-blur-xl'
+                      : 'contents lg:mt-1 lg:flex lg:flex-col lg:items-center lg:gap-1 lg:border-t lg:border-separator/45 lg:pt-2'
+                  }
+                >
+                  {ownerId && (
+                    <FollowupNoticesControl
+                      key={ownerId}
+                      className={
+                        location.workspaceOpen
+                          ? `${headerIconClass} max-lg:min-h-16 max-lg:w-full max-lg:rounded-none`
+                          : 'along-control type-label-sm relative flex min-h-16 w-full flex-col items-center justify-center gap-0.5 rounded-2xl text-secondary-foreground/85 hover:bg-surface/80 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring lg:size-9 lg:min-h-9 lg:w-9 lg:rounded-full'
+                      }
+                    />
+                  )}
+                  <div className="hidden lg:contents">
+                    <ThemeToggle />
+                    {settingsLink}
+                  </div>
+                </div>
+                <AnimatePresence initial={false}>
+                  {location.workspaceOpen ? (
+                    <motion.div
+                      key="workspace-close-btn"
+                      initial={reduced ? false : { opacity: 0, scale: 0.84 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      exit={reduced ? undefined : { opacity: 0, scale: 0.84 }}
+                      transition={reduced ? instant : softSpring}
+                      className="hidden shrink-0 lg:block"
+                    >
+                      <HintTooltip
+                        title="收起工作区"
+                        description="折叠右侧面板，回到专注对话视图。"
+                        side="bottom"
+                      >
+                        <button
+                          type="button"
+                          aria-label="收起工作区"
+                          className="along-glass-circle inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-secondary-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                          onClick={switchSurface}
+                        >
+                          <X className="size-4" aria-hidden="true" />
+                        </button>
+                      </HintTooltip>
+                    </motion.div>
+                  ) : null}
+                </AnimatePresence>
               </div>
             </nav>
             {settingsOpen ? (

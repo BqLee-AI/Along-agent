@@ -12,7 +12,9 @@ import { Message } from '@lorelum/lumen-ui/pro/message';
 import { Popup } from '@lorelum/lumen-ui/components/popup';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { Info } from 'lucide-react';
+import { motion } from 'motion/react';
 import { BotAvatar, UserAvatar } from '@/shared/ui/workspace-icons';
+import { dockSpring, instant, useReducedContentMotion } from '@/shared/ui/content-motion';
 import { modelSelectionLabel, runStatusLabel, type RunTranscript } from '../model/conversation-run';
 import { archivedReceiptMessages } from '../model/presentation';
 import type { ConversationTask } from '../viewmodel/use-conversation-task';
@@ -21,11 +23,13 @@ import { CopyReplyButton } from './copy-reply-button';
 import { ReplyStandingTaskAction } from '@/features/standing-tasks/view/standing-task-editor-loader';
 import { BrowserReplyFiles } from './browser-reply-files';
 
-const messageLayoutClass = 'flex-row items-start gap-2.5 sm:gap-3.5';
+const messageLayoutClass = 'flex-row items-start gap-2.5 sm:gap-3';
 const avatarClass = 'size-7 sm:size-8';
 const bubbleClass = 'type-body-md min-w-0 [overflow-wrap:anywhere] sm:type-body-lg';
-const userBubbleClass = `${bubbleClass} self-start! rounded-2xl! rounded-br-md! bg-(--along-user-bubble)! px-4! py-2.5!`;
-const assistantBubbleClass = `${bubbleClass} bg-transparent! px-0!`;
+// Avatars are top-aligned (items-start), so each bubble's sharper corner sits at the top edge
+// facing its avatar (top-right for user, top-left for assistant).
+const userBubbleClass = `${bubbleClass} along-user-bubble self-start! rounded-[20px]! rounded-tr-[6px]! bg-transparent! px-4! py-2.5!`;
+const assistantBubbleClass = `${bubbleClass} along-assistant-bubble rounded-[20px]! rounded-tl-[6px]! px-4.5! py-3.5!`;
 
 function UserMessage({
   content,
@@ -262,7 +266,7 @@ function ReplyActions({
   const completed = goal?.outcomes.filter((outcome) => outcome.status === 'achieved').length;
   return (
     <div
-      className={`along-hover-actions flex flex-wrap items-center gap-1${feedback ? ' along-feedback' : ''}`}
+      className={`along-hover-actions along-reply-actions-pill inline-flex w-fit flex-wrap items-center gap-0.5 rounded-full p-0.5${feedback ? ' along-feedback' : ''}`}
     >
       <CopyReplyButton text={text} />
       {run ? (
@@ -270,9 +274,9 @@ function ReplyActions({
           <Popup.Trigger
             type="button"
             aria-label="本次运行信息"
-            className="along-control inline-flex size-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring max-lg:size-11"
+            className="along-control inline-flex size-7.5 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted/85 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring max-lg:size-11"
           >
-            <Info className="size-4" aria-hidden="true" />
+            <Info className="size-3.5" aria-hidden="true" />
           </Popup.Trigger>
           <Popup.Content
             material="panel"
@@ -386,20 +390,14 @@ function UserBubble({
   skill,
   pageContext,
   avatar,
-  reveal = false,
 }: {
   content: string;
   skill?: MessageHistoryItem['skill'];
   pageContext?: MessageHistoryItem['page_context'];
   avatar?: string | null;
-  reveal?: boolean;
 }) {
   return (
-    <Message
-      from="user"
-      className={`${messageLayoutClass} justify-end${reveal ? ' along-msg-enter' : ''}`}
-      data-message-role="user"
-    >
+    <Message from="user" className={`${messageLayoutClass} justify-end`} data-message-role="user">
       <Message.Content variant="bubble" className={userBubbleClass}>
         <UserMessage content={content} skill={skill} pageContext={pageContext} />
       </Message.Content>
@@ -544,12 +542,23 @@ export function StreamingMessage({
   reportRunId?: string;
   browserFileRunId?: string;
 }) {
+  const reduced = useReducedContentMotion();
   return (
     <section id="run-reply" className="min-w-0 space-y-6" aria-label="当前回复">
       {original !== null ? (
-        <UserBubble content={original} skill={skill} avatar={userAvatar} reveal />
+        <motion.div
+          initial={reduced ? false : { opacity: 0, y: 10, scale: 0.985 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={reduced ? instant : dockSpring}
+        >
+          <UserBubble content={original} skill={skill} avatar={userAvatar} />
+        </motion.div>
       ) : null}
-      <div className="along-msg-enter">
+      <motion.div
+        initial={reduced ? false : { opacity: 0, y: 10, scale: 0.988 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={reduced ? instant : dockSpring}
+      >
         <AssistantReply
           botId={botId}
           avatar={botAvatar}
@@ -595,7 +604,7 @@ export function StreamingMessage({
           ) : null}
           {!streaming && research ? <PublicWebResearch receipt={research} /> : null}
         </AssistantReply>
-      </div>
+      </motion.div>
     </section>
   );
 }

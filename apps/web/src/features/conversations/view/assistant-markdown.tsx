@@ -35,7 +35,12 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
         ),
         table: ({ children }) => (
           <div className="max-w-full overflow-x-auto" tabIndex={0} role="region" aria-label="表格">
-            <Table variant="plain">{children}</Table>
+            <Table
+              variant="plain"
+              className="w-full [&_td]:align-top [&_td]:whitespace-normal! [&_td]:[overflow-wrap:break-word] [&_td:first-child]:min-w-20 [&_td:first-child]:break-keep [&_td:first-child]:[overflow-wrap:normal] [&_th]:whitespace-nowrap"
+            >
+              {children}
+            </Table>
           </div>
         ),
       }}
