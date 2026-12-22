@@ -1,6 +1,7 @@
 import {
   HarnessObservationSchema,
   HARNESS_MAX_FRAME_BYTES,
+  HARNESS_MAX_MULTIMODAL_HTTP_BYTES,
   type ContextPolicy,
   type HarnessContextMeasurement,
   type HarnessTool,
@@ -11,7 +12,15 @@ import type { ModelContextMeasurement, ModelStepTransport } from './model-contra
 
 type Candidate = Parameters<ModelStepTransport>[0] | Parameters<ModelContextMeasurement>[0];
 type InputMeter = HarnessContextMeasurement['input_meter'];
-export type SdkInputMeter = (body: string, policy: ContextPolicy) => InputMeter;
+export interface SdkImageMeterMeta {
+  imageCount: number;
+  imageBase64Bytes: number;
+}
+export type SdkInputMeter = (
+  body: string,
+  policy: ContextPolicy,
+  images?: SdkImageMeterMeta,
+) => InputMeter;
 export type SdkFetch = (...args: Parameters<typeof fetch>) => Promise<Response>;
 
 export function createSdkModel(
@@ -37,19 +46,52 @@ export function createSdkModel(
   }).chatModel(model);
 }
 
-export function sdkCallOptions(
+export function sdkCallOptionsWithMeta(
   request: Candidate,
   tools: readonly HarnessTool[],
   browserImages = false,
-): LanguageModelV2CallOptions {
+): { options: LanguageModelV2CallOptions; imageMeta: SdkImageMeterMeta } {
   const prompt: LanguageModelV2CallOptions['prompt'] = [];
-  for (const message of request.messages) {
+  const turnImages = browserImages ? (request.turnImages ?? []) : [];
+  let targetUserIndex = -1;
+  if (turnImages.length > 0) {
+    if (
+      request.turnImagesMessageIndex !== undefined &&
+      request.messages[request.turnImagesMessageIndex]?.role === 'user'
+    ) {
+      targetUserIndex = request.turnImagesMessageIndex;
+    } else {
+      for (let i = request.messages.length - 1; i >= 0; i--) {
+        if (request.messages[i]?.role === 'user') {
+          targetUserIndex = i;
+          break;
+        }
+      }
+    }
+  }
+  let imageCount = 0;
+  let imageBase64Bytes = 0;
+
+  for (let i = 0; i < request.messages.length; i++) {
+    const message = request.messages[i]!;
     if (message.role === 'system') {
       prompt.push({ role: 'system', content: message.content });
       continue;
     }
     if (message.role === 'user') {
-      prompt.push({ role: 'user', content: [{ type: 'text', text: message.content }] });
+      if (i === targetUserIndex && turnImages.length > 0) {
+        const parts: Array<
+          { type: 'text'; text: string } | { type: 'file'; mediaType: string; data: string }
+        > = [{ type: 'text', text: message.content }];
+        for (const img of turnImages) {
+          parts.push({ type: 'file', mediaType: img.mediaType, data: img.data });
+          imageCount++;
+          imageBase64Bytes += Buffer.byteLength(img.data, 'utf8');
+        }
+        prompt.push({ role: 'user', content: parts });
+      } else {
+        prompt.push({ role: 'user', content: [{ type: 'text', text: message.content }] });
+      }
       continue;
     }
     if (message.role === 'tool') {
@@ -82,7 +124,9 @@ export function sdkCallOptions(
         ],
       });
       // A Chromium screenshot is an image part, never base64 fed to a text model.
-      if (image && browserImages)
+      if (image && browserImages) {
+        imageCount++;
+        imageBase64Bytes += Buffer.byteLength(image, 'utf8');
         prompt.push({
           role: 'user',
           content: [
@@ -90,6 +134,7 @@ export function sdkCallOptions(
             { type: 'file', mediaType: 'image/png', data: image },
           ],
         });
+      }
       continue;
     }
     prompt.push({
@@ -115,28 +160,42 @@ export function sdkCallOptions(
     });
   }
   return {
-    prompt,
-    maxOutputTokens: request.max_output_tokens,
-    ...(request.reasoning_effort
-      ? { providerOptions: { 'openai-compatible': { reasoningEffort: request.reasoning_effort } } }
-      : {}),
-    tools: tools.map((tool) => ({
-      type: 'function',
-      name: tool.name,
-      description: tool.description,
-      inputSchema: tool.parameters,
-    })),
-  } as LanguageModelV2CallOptions;
+    options: {
+      prompt,
+      maxOutputTokens: request.max_output_tokens,
+      ...(request.reasoning_effort
+        ? {
+            providerOptions: { 'openai-compatible': { reasoningEffort: request.reasoning_effort } },
+          }
+        : {}),
+      tools: tools.map((tool) => ({
+        type: 'function',
+        name: tool.name,
+        description: tool.description,
+        inputSchema: tool.parameters,
+      })),
+    } as LanguageModelV2CallOptions,
+    imageMeta: { imageCount, imageBase64Bytes },
+  };
+}
+
+export function sdkCallOptions(
+  request: Candidate,
+  tools: readonly HarnessTool[],
+  browserImages = false,
+): LanguageModelV2CallOptions {
+  return sdkCallOptionsWithMeta(request, tools, browserImages).options;
 }
 
 /** Ask the SDK to serialize without allowing an outbound request. */
-export async function serializeSdkRequest(
+export async function serializeSdkRequestWithMeta(
   model: string,
   request: Candidate,
   tools: readonly HarnessTool[],
   browserImages = false,
-): Promise<string> {
+): Promise<{ body: string; imageMeta: SdkImageMeterMeta }> {
   let body: string | undefined;
+  const { options, imageMeta } = sdkCallOptionsWithMeta(request, tools, browserImages);
   const capture: SdkFetch = async (_url, init) => {
     if (typeof init?.body !== 'string') throw new Error('SDK body is not text');
     body = init.body;
@@ -149,12 +208,21 @@ export async function serializeSdkRequest(
       undefined,
       capture,
       request.parallel_tool_calls,
-    ).doStream(sdkCallOptions(request, tools, browserImages));
+    ).doStream(options);
   } catch {
     if (body === undefined) throw new Error('SDK request serialization failed');
   }
   if (body === undefined) throw new Error('SDK request serialization failed');
-  return body;
+  return { body, imageMeta };
+}
+
+export async function serializeSdkRequest(
+  model: string,
+  request: Candidate,
+  tools: readonly HarnessTool[],
+  browserImages = false,
+): Promise<string> {
+  return (await serializeSdkRequestWithMeta(model, request, tools, browserImages)).body;
 }
 
 /** Local only: no network, durable usage, or model iteration. */
@@ -165,10 +233,19 @@ export async function measureSdkContext(
   meter?: SdkInputMeter,
   browserImages = false,
 ): Promise<HarnessContextMeasurement> {
-  const body = await serializeSdkRequest(policy.model_binding.model, request, tools, browserImages);
+  const { body, imageMeta } = await serializeSdkRequestWithMeta(
+    policy.model_binding.model,
+    request,
+    tools,
+    browserImages,
+  );
   const httpBytes = Buffer.byteLength(body, 'utf8');
+  // Pure-text HTTP bodies, logical frames, and v4 snapshots strictly stay <= 1 MiB.
+  // Only provider HTTP bodies carrying authorized image parts use the 4 MiB multimodal ceiling.
+  const httpLimit =
+    imageMeta.imageCount > 0 ? HARNESS_MAX_MULTIMODAL_HTTP_BYTES : HARNESS_MAX_FRAME_BYTES;
   // Measure the canonical in-process logical model input (without obsolete cross-process
-  // frame fields); serialized provider HTTP body bytes are metered independently above.
+  // frame fields or ephemeral image bytes); serialized provider HTTP body bytes are metered above.
   const wireBytes = Buffer.byteLength(
     JSON.stringify({
       type: 'model',
@@ -184,7 +261,7 @@ export async function measureSdkContext(
     meter_revision: 'unavailable/1',
   };
   if (meter && policy.input_meter !== 'unavailable') {
-    const measured = meter(body, policy);
+    const measured = meter(body, policy, imageMeta);
     if (
       measured.meter_revision === policy.meter_revision &&
       measured.quality !== 'unavailable' &&
@@ -215,7 +292,7 @@ export async function measureSdkContext(
     (remaining === 0 || (input.quality === 'verified' && p !== null && remaining - p < 1));
   const tooLarge =
     wireBytes > HARNESS_MAX_FRAME_BYTES ||
-    httpBytes > HARNESS_MAX_FRAME_BYTES ||
+    httpBytes > httpLimit ||
     request.messages.length > 256 ||
     ceiling < 1;
   return {

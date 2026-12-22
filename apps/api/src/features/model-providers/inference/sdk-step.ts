@@ -1,11 +1,15 @@
-import { HARNESS_MAX_FRAME_BYTES, HarnessModelReplySchema } from '@along/contracts';
+import {
+  HARNESS_MAX_FRAME_BYTES,
+  HARNESS_MAX_MULTIMODAL_HTTP_BYTES,
+  HarnessModelReplySchema,
+} from '@along/contracts';
 import {
   reportedModelUsage,
   upstreamModelStatuses,
   type ModelStepTransport,
 } from './model-contract.js';
 import {
-  serializeSdkRequest,
+  serializeSdkRequestWithMeta,
   createSdkModel,
   sdkCallOptions,
   type SdkFetch,
@@ -105,8 +109,15 @@ function createModelTransport(config: SdkStepConfig, network: SdkStepNetwork): M
   return async function* (request, tools, signal, authorizeDispatch) {
     if (request.remaining_tokens === 0)
       throw new ApplicationError(400008, 'BUDGET_EXCEEDED', 'harness token budget exhausted');
-    const body = await serializeSdkRequest(model, request, tools, browserImages);
-    if (Buffer.byteLength(body, 'utf8') > HARNESS_MAX_FRAME_BYTES) throw contextLimit();
+    const { body, imageMeta } = await serializeSdkRequestWithMeta(
+      model,
+      request,
+      tools,
+      browserImages,
+    );
+    const httpLimit =
+      imageMeta.imageCount > 0 ? HARNESS_MAX_MULTIMODAL_HTTP_BYTES : HARNESS_MAX_FRAME_BYTES;
+    if (Buffer.byteLength(body, 'utf8') > httpLimit) throw contextLimit();
     const state: UsageState = { usage: null, sawContent: false, callOrder: [] };
     const transportAbort = new AbortController();
     const transportSignal = AbortSignal.any([signal, transportAbort.signal]);

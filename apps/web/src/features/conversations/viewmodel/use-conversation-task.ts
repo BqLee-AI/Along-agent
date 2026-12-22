@@ -16,6 +16,7 @@ import type {
   DocumentApprovalDetail,
   ConversationRunHistoryItem,
   MessageHistoryItem,
+  ModelSelection,
   RunView,
   SkillMetadata,
   WorkspaceSummary,
@@ -82,9 +83,17 @@ import {
 } from '@/features/approvals/model/inline-document';
 import { useConversationApprovalResults } from '@/features/approvals/viewmodel/use-conversation-approval-results';
 import { readChatFiles } from '../model/chat-files';
+import {
+  deleteUnboundChatAttachment,
+  isBinaryOnlyChatFile,
+  uploadChatAttachment,
+  validateAttachmentBatchCounts,
+  type StagedChatAttachment,
+} from '../model/chat-attachments';
 import { browserStartUrl, browserToolId, postBrowserTask } from '../model/browser-task';
 import type { BrowserCommand, BrowserTaskState } from '../model/browser-task';
 import { useBrowserEnabled } from './use-browser-enabled';
+import { useMultimodalCapabilities } from './use-multimodal-capabilities';
 import { useConversationComposer } from './use-conversation-composer';
 import { useConversationNavigationGuard } from './use-conversation-navigation-guard';
 import { useWorkspaceRegistration } from './use-workspace-registration';
@@ -124,6 +133,12 @@ export interface ConversationTask {
   fileBlockedReason: string | null;
   addFiles: (files: readonly File[]) => Promise<void>;
   removeFile: (index: number) => void;
+  storageEnabled: boolean;
+  modelImageInput: boolean | null;
+  attachments: readonly StagedChatAttachment[];
+  uploadingAttachments: boolean;
+  addAttachments: (files: readonly File[]) => Promise<void>;
+  removeAttachment: (index: number) => void;
   intent: TaskIntent;
   setIntent: (value: TaskIntent) => void;
   browserAllowed: boolean;
@@ -153,6 +168,7 @@ export interface ConversationTask {
   liveReply: boolean;
   liveOriginal: string | null;
   liveSkill: ChosenSkill | null;
+  liveAttachments: readonly StagedChatAttachment[];
   run: RunView | null;
   selected: Identity | null;
   error: string | null;
@@ -218,6 +234,7 @@ export function useConversationTask({
   toolIds,
   workspaceIds,
   skillIds,
+  modelSelection,
   onMessageAdmitted,
 }: {
   botId: string;
@@ -229,6 +246,7 @@ export function useConversationTask({
   toolIds: readonly string[];
   workspaceIds: readonly string[];
   skillIds?: readonly string[];
+  modelSelection?: ModelSelection | null;
   onMessageAdmitted?: () => void;
 }): ConversationTask {
   const onMessageAdmittedRef = useRef(onMessageAdmitted);
@@ -257,8 +275,17 @@ export function useConversationTask({
   const documentAllowed =
     workspaceIds.length > 0 && toolIds.some((tool) => tool.startsWith('workspace_'));
   const browserAllowed = useBrowserEnabled(!readOnly && toolIds.includes(browserToolId));
+  const { storageEnabled, modelImageInput } = useMultimodalCapabilities(modelSelection, !readOnly);
   const [browserUrl, setBrowserUrl] = useState('');
   const [files, setFiles] = useState<ChatFile[]>([]);
+  const [attachments, setAttachments] = useState<StagedChatAttachment[]>([]);
+  const [uploadingAttachments, setUploadingAttachments] = useState(false);
+  const [liveAttachments, setLiveAttachments] = useState<StagedChatAttachment[]>([]);
+  const attachmentsRef = useRef<StagedChatAttachment[]>([]);
+  attachmentsRef.current = attachments;
+  const liveAttachmentsRef = useRef<StagedChatAttachment[]>([]);
+  liveAttachmentsRef.current = liveAttachments;
+  const attachmentUpload = useRef<AbortController | null>(null);
   const [fileError, setFileError] = useState<ConversationTask['fileError']>(null);
   const [readingFiles, setReadingFiles] = useState(false);
   const fileRead = useRef<AbortController | null>(null);
@@ -273,16 +300,185 @@ export function useConversationTask({
     return () => window.clearTimeout(timeout);
   }, [fileError]);
 
-  function clearFiles() {
+  function revokeAttachmentPreviews(
+    items: readonly StagedChatAttachment[],
+    keepUrls?: ReadonlySet<string>,
+  ) {
+    for (const item of items) {
+      if (item.previewUrl && !keepUrls?.has(item.previewUrl)) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+    }
+  }
+
+  /** Object IDs currently held by an uncertain pending send awaiting same-key idempotent retry. */
+  function pendingSendAttachmentIds(): Set<string> {
+    const parsed = z.array(z.string().uuid()).safeParse(pendingSend.current?.body.attachment_ids);
+    return new Set(parsed.success ? parsed.data : []);
+  }
+
+  function abandonUnboundAttachments(
+    items: readonly StagedChatAttachment[],
+    csrf: string | null = meRef.current?.csrf_token ?? null,
+  ) {
+    if (!items.length) return;
+    const protectedIds = pendingSendAttachmentIds();
+    for (const item of items) {
+      // Never delete an object that may still be claimed by an uncertain send's same-key retry.
+      if (protectedIds.has(item.objectId)) continue;
+      void deleteUnboundChatAttachment(item.objectId, csrf);
+    }
+  }
+
+  function replaceLiveAttachments(next: StagedChatAttachment[]) {
+    const keep = new Set(next.map((item) => item.previewUrl).filter(Boolean) as string[]);
+    revokeAttachmentPreviews(liveAttachmentsRef.current, keep);
+    liveAttachmentsRef.current = next;
+    setLiveAttachments(next);
+  }
+
+  function clearAttachments(options?: { keepPreviews?: boolean; deleteUnbound?: boolean }) {
+    attachmentUpload.current?.abort();
+    attachmentUpload.current = null;
+    setUploadingAttachments(false);
+    const current = attachmentsRef.current;
+    if (!options?.keepPreviews) revokeAttachmentPreviews(current);
+    if (options?.deleteUnbound) abandonUnboundAttachments(current);
+    attachmentsRef.current = [];
+    setAttachments([]);
+  }
+
+  function clearFiles(options?: { deleteUnboundAttachments?: boolean }) {
     fileRead.current?.abort();
     fileRead.current = null;
     setReadingFiles(false);
     setFiles([]);
+    clearAttachments({ deleteUnbound: options?.deleteUnboundAttachments });
     setFileError(null);
   }
 
+  async function addAttachments(incoming: readonly File[]) {
+    if (
+      !incoming.length ||
+      attachmentUpload.current ||
+      fileRead.current ||
+      busyRef.current ||
+      sendUncertain
+    )
+      return;
+    if (!storageEnabled) {
+      setFileError({ message: '当前部署未启用对象存储，暂不支持上传图片或办公文档。' });
+      return;
+    }
+    if (files.length > 0) {
+      setFileError({
+        message: '图片或办公文档附件不能与旧版内联文本文件同时发送，请先移除已有文件。',
+      });
+      return;
+    }
+    if (intent === 'browser') {
+      setFileError({ message: '浏览器任务不能添加附件。' });
+      return;
+    }
+    if (intent === 'document') {
+      setFileError({ message: '使用已登记资料时不能添加附件，请切换到普通对话后再添加。' });
+      return;
+    }
+    if (pendingNewsEditionId) {
+      setFileError({ message: '附上新闻简报的首条消息不能同时添加附件。' });
+      return;
+    }
+    try {
+      validateAttachmentBatchCounts(attachmentsRef.current, incoming);
+    } catch (error) {
+      setFileError({ message: error instanceof Error ? error.message : '附件校验失败。' });
+      return;
+    }
+    const upload = new AbortController();
+    const uploadConversationId = conversationRef.current;
+    const uploadVersion = selectionVersion.current;
+    attachmentUpload.current = upload;
+    setUploadingAttachments(true);
+    setFileError(null);
+    const uploaded: StagedChatAttachment[] = [];
+    let batchCsrf: string | null = meRef.current?.csrf_token ?? null;
+    const isStale = () =>
+      !mounted.current ||
+      upload.signal.aborted ||
+      attachmentUpload.current !== upload ||
+      conversationRef.current !== uploadConversationId ||
+      selectionVersion.current !== uploadVersion;
+    try {
+      const me = await loadMe(upload.signal);
+      batchCsrf = me.csrf_token;
+      if (isStale()) return;
+      for (const file of incoming) {
+        if (isStale()) break;
+        const staged = await uploadChatAttachment(file, me.csrf_token, upload.signal);
+        if (isStale()) {
+          void deleteUnboundChatAttachment(staged.objectId, me.csrf_token);
+          break;
+        }
+        if (staged.kind === 'image') {
+          staged.previewUrl = URL.createObjectURL(file);
+        }
+        uploaded.push(staged);
+      }
+      if (isStale()) {
+        revokeAttachmentPreviews(uploaded);
+        abandonUnboundAttachments(uploaded, batchCsrf);
+        return;
+      }
+      const next = [...attachmentsRef.current, ...uploaded];
+      attachmentsRef.current = next;
+      setAttachments(next);
+      setIntent('chat');
+      setAmbiguousProposal(null);
+      setFoldChoice('');
+    } catch (error) {
+      // Check abort & conversation/selection identity before staging partial results (P2-1).
+      if (isStale()) {
+        revokeAttachmentPreviews(uploaded);
+        abandonUnboundAttachments(uploaded, batchCsrf);
+        return;
+      }
+      if (uploaded.length) {
+        const next = [...attachmentsRef.current, ...uploaded];
+        attachmentsRef.current = next;
+        setAttachments(next);
+      }
+      setFileError({ message: error instanceof Error ? error.message : '附件上传失败。' });
+    } finally {
+      if (attachmentUpload.current === upload) {
+        attachmentUpload.current = null;
+        if (mounted.current) setUploadingAttachments(false);
+      }
+    }
+  }
+
   async function addFiles(incoming: readonly File[]) {
-    if (!incoming.length || fileRead.current || busyRef.current || sendUncertain) return;
+    if (
+      !incoming.length ||
+      fileRead.current ||
+      attachmentUpload.current ||
+      busyRef.current ||
+      sendUncertain
+    )
+      return;
+    // Route drag-and-drop binary files (images / PDF / XLSX / DOCX) to storage upload when enabled.
+    if (
+      storageEnabled &&
+      (attachmentsRef.current.length > 0 || incoming.some(isBinaryOnlyChatFile))
+    ) {
+      await addAttachments(incoming);
+      return;
+    }
+    if (attachmentsRef.current.length > 0) {
+      setFileError({
+        message: '已添加图片或办公文档附件，不能与旧版内联文本文件同时发送；请先移除已有附件。',
+      });
+      return;
+    }
     if (intent === 'browser') {
       setFileError({ message: '浏览器任务不能添加本地文件。' });
       return;
@@ -702,6 +898,7 @@ export function useConversationTask({
         );
         setLiveOriginal(null);
         setLiveSkill(null);
+        replaceLiveAttachments([]);
       }
       setRuns(history);
       setHistoryReady(true);
@@ -848,7 +1045,9 @@ export function useConversationTask({
         const rejected =
           skillConflict ||
           modelConflict !== null ||
-          (failure instanceof ApiReadError && [400, 401, 403, 404, 422].includes(failure.status));
+          (failure instanceof ApiReadError &&
+            ([400, 401, 403, 404, 422].includes(failure.status) ||
+              (failure.status === 503 && failure.code === 'NOT_READY')));
         setError(
           modelConflict
             ? { modelConflictKind: modelConflict }
@@ -863,6 +1062,7 @@ export function useConversationTask({
             setSendRetryEligible(false);
             setLiveReply(false);
             setLiveOriginal(null);
+            replaceLiveAttachments([]);
           }
         }
       }
@@ -900,12 +1100,15 @@ export function useConversationTask({
   );
   const fileBlockedReason = readingFiles
     ? '正在读取文件。'
-    : filePayloadLength && filePayloadLength + JSON.stringify(input).length - 2 > chatMessageLimit
-      ? '消息和文件内容超出单条消息的容量。'
-      : null;
+    : uploadingAttachments
+      ? '正在上传附件。'
+      : filePayloadLength && filePayloadLength + JSON.stringify(input).length - 2 > chatMessageLimit
+        ? '消息和文件内容超出单条消息的容量。'
+        : null;
+  const hasAnyFiles = files.length > 0 || attachments.length > 0;
   const clarificationSourceId = clarificationContinuationSourceId({
     intent,
-    filesCount: files.length,
+    filesCount: files.length + attachments.length,
     selectedRunId: selected?.runId,
     run,
   });
@@ -924,18 +1127,18 @@ export function useConversationTask({
         ? '此部署或 Bot 未启用浏览器任务。'
         : !browserUrlForAdmission
           ? '请输入公开 HTTPS 地址（不含登录凭据，使用默认端口）。'
-          : files.length || skill || pendingNewsEditionId || clarificationReply || ambiguousProposal
+          : hasAnyFiles || skill || pendingNewsEditionId || clarificationReply || ambiguousProposal
             ? '浏览器任务不能同时附带文件、技能、简报或补充原任务。'
             : null;
   const blockedBeforeAdmission =
     fileBlockedReason ??
     scopeBlockedReason ??
     browserBlockedReason ??
-    (intent === 'document' && files.length
-      ? '使用已登记资料时不能同时附带本地文件，请先移除附件或切换到普通对话。'
+    (intent === 'document' && hasAnyFiles
+      ? '使用已登记资料时不能同时附带本地文件或附件，请先移除附件或切换到普通对话。'
       : null) ??
-    (pendingNewsEditionId && (intent !== 'chat' || files.length)
-      ? '附上新闻简报的首条消息需要使用普通对话，且不能添加本地文件。'
+    (pendingNewsEditionId && (intent !== 'chat' || hasAnyFiles)
+      ? '附上新闻简报的首条消息需要使用普通对话，且不能添加本地文件或附件。'
       : null);
   const eligibility = blockedBeforeAdmission
     ? { allowed: false, reason: blockedBeforeAdmission }
@@ -1045,7 +1248,7 @@ export function useConversationTask({
       setError('请切换到普通对话后再使用 /compact。');
       return;
     }
-    if (command && files.length && !retry) {
+    if (command && (files.length || attachments.length) && !retry) {
       setFileError({ message: '请移除附件后再使用 /compact。' });
       return;
     }
@@ -1089,6 +1292,7 @@ export function useConversationTask({
             intent,
             idempotencyKey: crypto.randomUUID(),
             files,
+            attachmentIds: attachments.map((item) => item.objectId),
             skill,
             pendingNewsEditionId,
             workspaceId,
@@ -1124,13 +1328,20 @@ export function useConversationTask({
       const submittedMessage = encodeChatMessage(submittedText, sentFiles);
       const submittedSkill = SkillSelectionSchema.safeParse(pending.body.skill).data;
       const submittedSkillName = pending.skillName;
+      const submittedAttachmentIds = z
+        .array(z.string().uuid())
+        .safeParse(pending.body.attachment_ids);
+      const sentAttachmentIds = submittedAttachmentIds.success ? submittedAttachmentIds.data : [];
+      const submittedAttachmentsSnapshot = attachments.slice();
       const sameDraft =
         input === submittedText &&
         files.length === sentFiles.length &&
         files.every((file, index) => {
           const sent = sentFiles[index];
           return file.name === sent?.name && file.text === sent.text;
-        });
+        }) &&
+        attachments.length === sentAttachmentIds.length &&
+        attachments.every((item, index) => item.objectId === sentAttachmentIds[index]);
       await stream(
         '/api/v1/conversations/messages',
         pending.body,
@@ -1151,8 +1362,15 @@ export function useConversationTask({
             );
           }
           if (sameDraft) {
+            replaceLiveAttachments(submittedAttachmentsSnapshot);
             setInput('');
-            clearFiles();
+            fileRead.current?.abort();
+            fileRead.current = null;
+            setReadingFiles(false);
+            setFiles([]);
+            // Objects are now bound by server admission; hand preview URLs off to liveAttachments.
+            clearAttachments({ keepPreviews: true, deleteUnbound: false });
+            setFileError(null);
           }
           setClarificationReplyTo(null);
           setAdmitting(false);
@@ -1519,6 +1737,10 @@ export function useConversationTask({
     return () => {
       mounted.current = false;
       fileRead.current?.abort();
+      attachmentUpload.current?.abort();
+      revokeAttachmentPreviews(attachmentsRef.current);
+      revokeAttachmentPreviews(liveAttachmentsRef.current);
+      abandonUnboundAttachments(attachmentsRef.current);
       selectionVersion.current++;
       streamRef.current?.abort();
       followRef.current?.abort();
@@ -1553,6 +1775,9 @@ export function useConversationTask({
     conversationRef.current = conversationId;
     eventsRef.current = [];
     cursors.current.clear();
+    // Clean up explicitly abandoned draft attachments BEFORE clearing pendingSend so
+    // any attachment held by an uncertain send (awaiting same-key retry) stays protected.
+    clearFiles({ deleteUnboundAttachments: true });
     pendingSend.current = null;
     pendingStorage.current = null;
     busyRef.current = false;
@@ -1567,7 +1792,6 @@ export function useConversationTask({
     setRun(null);
     setInput('');
     setSkill(null);
-    clearFiles();
     setIntent(initialIntent ?? 'chat');
     setBrowserUrl('');
     setHistoryReady(false);
@@ -1581,6 +1805,7 @@ export function useConversationTask({
     setLiveReply(false);
     setLiveOriginal(null);
     setLiveSkill(null);
+    replaceLiveAttachments([]);
     setError(null);
     setReadError(null);
     setRetryResume(null);
@@ -1868,6 +2093,21 @@ export function useConversationTask({
       setFiles((draft) => draft.filter((_, i) => i !== index));
       setFileError(null);
     },
+    storageEnabled,
+    modelImageInput,
+    attachments,
+    uploadingAttachments,
+    addAttachments,
+    removeAttachment: (index) => {
+      if (attachmentUpload.current || busyRef.current || sendUncertain) return;
+      const target = attachmentsRef.current[index];
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      if (target) abandonUnboundAttachments([target]);
+      const next = attachmentsRef.current.filter((_, i) => i !== index);
+      attachmentsRef.current = next;
+      setAttachments(next);
+      setFileError(null);
+    },
     setInput: (text) => {
       setInput(text);
       setAmbiguousProposal(null);
@@ -1875,7 +2115,7 @@ export function useConversationTask({
     },
     intent,
     setIntent: (next) => {
-      if (next !== 'chat') clearFiles();
+      if (next !== 'chat') clearFiles({ deleteUnboundAttachments: true });
       if (next === 'browser') {
         setSkill(null);
         setClarificationReplyTo(null);
@@ -1916,6 +2156,7 @@ export function useConversationTask({
     liveReply,
     liveOriginal,
     liveSkill,
+    liveAttachments,
     run,
     selected,
     error:

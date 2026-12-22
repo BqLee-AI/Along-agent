@@ -154,3 +154,19 @@ export {
   CONTEXT_ADAPTER_REVISION,
   UNAVAILABLE_METER_REVISION,
 } from './run/context-policy.js';
+export { classifyAttachmentMime, isDocumentAttachmentKind } from './attachments/constants.js';
+export {
+  insertMessageAttachments,
+  listAttachmentsByMessageIds,
+  toAttachmentView,
+} from './attachments/repository.js';
+export type { MessageAttachmentRow, NewMessageAttachment } from './attachments/repository.js';
+export {
+  prepareAttachmentsForAdmission,
+  materializeClaimedAttachments,
+  downloadMessageAttachment,
+  loadRunTurnImages,
+  readRunAttachmentSlice,
+  hasRunBoundDocumentAttachment,
+} from './attachments/service.js';
+export type { LoadedTurnImage, PreparedAttachment } from './attachments/service.js';

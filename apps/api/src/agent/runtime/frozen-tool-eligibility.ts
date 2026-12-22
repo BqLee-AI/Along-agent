@@ -65,7 +65,12 @@ export function supportsFrozenTools(run: RunRow): boolean {
   const frozenMcpNames = validateFrozenMcpTools(
     frozen.mcpTools,
     run.tools_allowlist,
-    Boolean(frozen.feishuDocx || frozen.browserUse || frozen.browserDownload),
+    Boolean(
+      frozen.feishuDocx ||
+      frozen.browserUse ||
+      frozen.browserDownload ||
+      frozen.hasDocumentAttachments,
+    ),
   );
   if (frozenMcpNames === null) return false;
 
@@ -83,6 +88,7 @@ export function supportsFrozenTools(run: RunRow): boolean {
         frozen.browserDownload.input_message_id === run.input_message_id &&
         !frozen.feishuDocx) ||
       (name === 'browser_use' && !!frozen.browserUse) ||
+      (name === 'read_attachment_slice' && !!frozen.hasDocumentAttachments) ||
       delegationTools.includes(name) ||
       (MEMORY_TOOL_IDS as readonly string[]).includes(name) ||
       name === MEMORY_SOURCE_TOOL_ID,

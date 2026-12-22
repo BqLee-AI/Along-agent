@@ -53,9 +53,9 @@ databaseTests('office learning device attempts against isolated PostgreSQL 16', 
           await expect(db.initialize()).rejects.toMatchObject({
             code: 'explicit_upgrade_required',
           });
-          expect((await db.upgrade()).version).toBe('0085');
+          expect((await db.upgrade()).version).toBe('0086');
         });
-        await deployment(url, async (db) => expect((await db.initialize()).version).toBe('0085'));
+        await deployment(url, async (db) => expect((await db.initialize()).version).toBe('0086'));
         await sql(url, async (client) => {
           expect((await client.query(webOAuth, [owner])).rows).toEqual(before);
           expect(
@@ -105,7 +105,7 @@ databaseTests('office learning device attempts against isolated PostgreSQL 16', 
         await deployment(url, async (db) =>
           expect(await db.classify()).toMatchObject({
             kind: 'unknown',
-            version: '0085',
+            version: '0086',
             reason: 'baseline_additional_constraints_mismatch',
           }),
         );

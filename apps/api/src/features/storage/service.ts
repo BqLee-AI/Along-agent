@@ -242,6 +242,93 @@ export async function storageUsage(pool: Pool, ownerId: string) {
   };
 }
 
+export interface ClaimedAttachmentObject {
+  id: string;
+  storage_key: string;
+  original_filename: string | null;
+  content_type: string;
+  byte_size: number;
+  sha256: string;
+}
+
+// Atomically bind committed unbound attachment objects inside the admitting message
+// transaction and return them in the caller's exact submitted order. Any missing,
+// foreign, uncommitted, wrong-category, or already-bound ID rolls back with 404.
+export async function claimAttachmentObjects(
+  client: PoolClient,
+  ownerId: string,
+  ids: readonly string[],
+): Promise<ClaimedAttachmentObject[]> {
+  if (!ids.length || new Set(ids).size !== ids.length) throw notFound();
+  const { rows } = await client.query<{
+    id: string;
+    storage_key: string;
+    original_filename: string | null;
+    content_type: string;
+    byte_size: string;
+    sha256: string;
+  }>(
+    `UPDATE stored_objects SET bound=true
+     WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND category='attachment' AND status='committed' AND NOT bound
+     RETURNING id,storage_key,original_filename,content_type,byte_size,sha256`,
+    [ownerId, ids],
+  );
+  if (rows.length !== ids.length) throw notFound();
+  const byId = new Map(
+    rows.map((row) => [
+      row.id,
+      {
+        id: row.id,
+        storage_key: row.storage_key,
+        original_filename: row.original_filename,
+        content_type: row.content_type,
+        byte_size: Number(row.byte_size),
+        sha256: row.sha256,
+      },
+    ]),
+  );
+  return ids.map((id) => byId.get(id)!);
+}
+
+/** Read committed, unbound attachment metadata for pre-transaction parsing without mutating bound. */
+export async function readUnboundAttachmentObjects(
+  client: PoolClient,
+  ownerId: string,
+  ids: readonly string[],
+): Promise<ClaimedAttachmentObject[]> {
+  if (!ids.length || new Set(ids).size !== ids.length) return [];
+  const { rows } = await client.query<{
+    id: string;
+    storage_key: string;
+    original_filename: string | null;
+    content_type: string;
+    byte_size: string;
+    sha256: string;
+  }>(
+    `SELECT id,storage_key,original_filename,content_type,byte_size,sha256
+     FROM stored_objects
+     WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND category='attachment' AND status='committed' AND NOT bound`,
+    [ownerId, ids],
+  );
+  const byId = new Map(
+    rows.map((row) => [
+      row.id,
+      {
+        id: row.id,
+        storage_key: row.storage_key,
+        original_filename: row.original_filename,
+        content_type: row.content_type,
+        byte_size: Number(row.byte_size),
+        sha256: row.sha256,
+      },
+    ]),
+  );
+  return ids.flatMap((id) => {
+    const found = byId.get(id);
+    return found ? [found] : [];
+  });
+}
+
 // Binding and generic deletion compete on the same row. Referenced bytes can only
 // be retired by the feature replacing/removing their reference in this transaction.
 export async function claimWorkspaceObject(client: PoolClient, ownerId: string, id: string) {

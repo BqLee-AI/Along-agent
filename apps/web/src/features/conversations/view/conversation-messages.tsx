@@ -4,6 +4,7 @@ import { memo, useMemo, type ReactNode } from 'react';
 import {
   decodeChatMessage,
   isAllowedPageContextUrl,
+  type MessageAttachmentView,
   type MessageHistoryItem,
   type PublicWebResearchReceipt,
   type RunView,
@@ -11,11 +12,12 @@ import {
 import { Message } from '@lorelum/lumen-ui/pro/message';
 import { Popup } from '@lorelum/lumen-ui/components/popup';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
-import { Info } from 'lucide-react';
+import { Download, FileText, Info } from 'lucide-react';
 import { motion } from 'motion/react';
 import { BotAvatar, UserAvatar } from '@/shared/ui/workspace-icons';
 import { dockSpring, instant, useReducedContentMotion } from '@/shared/ui/content-motion';
 import { modelSelectionLabel, runStatusLabel, type RunTranscript } from '../model/conversation-run';
+import { messageAttachmentDownloadUrl, type StagedChatAttachment } from '../model/chat-attachments';
 import { archivedReceiptMessages } from '../model/presentation';
 import type { ConversationTask } from '../viewmodel/use-conversation-task';
 import { AssistantMarkdown } from './assistant-markdown';
@@ -31,14 +33,44 @@ const bubbleClass = 'type-body-md min-w-0 [overflow-wrap:anywhere] sm:type-body-
 const userBubbleClass = `${bubbleClass} along-user-bubble self-start! rounded-[20px]! rounded-tr-[6px]! bg-transparent! px-4! py-2.5!`;
 const assistantBubbleClass = `${bubbleClass} along-assistant-bubble rounded-[20px]! rounded-tl-[6px]! px-4.5! py-3.5!`;
 
+function formatAttachmentSize(byteSize: number): string {
+  if (byteSize >= 1024 * 1024) return `${(byteSize / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(byteSize / 1024))} KB`;
+}
+
+function attachmentSubtitle(attachment: MessageAttachmentView): string {
+  const parts: string[] = [
+    attachment.kind.toUpperCase(),
+    formatAttachmentSize(attachment.byte_size),
+  ];
+  if (attachment.kind === 'image' && attachment.width && attachment.height) {
+    parts.push(`${attachment.width}×${attachment.height}`);
+  }
+  if (attachment.page_count != null) parts.push(`${attachment.page_count} 页`);
+  const sheetCount = attachment.sheet_count ?? attachment.sheet_names?.length;
+  if (sheetCount) parts.push(`${sheetCount} 个工作表`);
+  if (attachment.row_count != null) parts.push(`${attachment.row_count} 行`);
+  if (attachment.parse_status === 'no_extractable_text') parts.push('扫描件/无可提取文本');
+  if (attachment.parse_status === 'failed') parts.push('解析失败');
+  return parts.join(' · ');
+}
+
 function UserMessage({
   content,
   skill,
   pageContext,
+  attachments,
+  stagedAttachments,
+  conversationId,
+  messageId,
 }: {
   content: string;
   skill?: MessageHistoryItem['skill'];
   pageContext?: MessageHistoryItem['page_context'];
+  attachments?: readonly MessageAttachmentView[];
+  stagedAttachments?: readonly StagedChatAttachment[];
+  conversationId?: string;
+  messageId?: string;
 }) {
   const attached = decodeChatMessage(content);
   const safeUrl = pageContext && isAllowedPageContextUrl(pageContext.url) ? pageContext.url : null;
@@ -75,6 +107,81 @@ function UserMessage({
           )}
           <p className="truncate text-[11px] text-muted-foreground">{pageContext.url}</p>
         </div>
+      ) : null}
+      {attachments?.length ? (
+        <ul
+          aria-label="消息附件"
+          data-testid="message-attachments"
+          className="mb-2 flex flex-wrap gap-2 text-xs"
+        >
+          {attachments.map((att) => {
+            const downloadUrl =
+              conversationId && messageId
+                ? messageAttachmentDownloadUrl(conversationId, messageId, att.attachment_id)
+                : null;
+            return (
+              <li
+                key={att.attachment_id}
+                className="flex min-w-0 max-w-full items-center gap-2 rounded-xl border border-separator/80 bg-background/75 p-2"
+              >
+                {att.kind === 'image' && downloadUrl ? (
+                  <img
+                    src={downloadUrl}
+                    alt={att.filename}
+                    loading="lazy"
+                    className="size-12 shrink-0 rounded-lg border border-separator/50 object-cover"
+                  />
+                ) : (
+                  <FileText aria-hidden="true" className="size-5 shrink-0 text-brand-ink" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="max-w-48 truncate font-medium" title={att.filename}>
+                    {att.filename}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">{attachmentSubtitle(att)}</p>
+                </div>
+                {downloadUrl ? (
+                  <a
+                    href={downloadUrl}
+                    download={att.filename}
+                    aria-label={`下载 ${att.filename}`}
+                    className="along-control inline-flex size-7 shrink-0 items-center justify-center rounded-full text-brand-ink hover:bg-muted"
+                  >
+                    <Download className="size-3.5" aria-hidden="true" />
+                  </a>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+      {!attachments?.length && stagedAttachments?.length ? (
+        <ul aria-label="已发送附件" className="mb-2 flex flex-wrap gap-2 text-xs">
+          {stagedAttachments.map((att) => (
+            <li
+              key={att.objectId}
+              className="flex min-w-0 max-w-full items-center gap-2 rounded-xl border border-separator/80 bg-background/75 p-2"
+            >
+              {att.kind === 'image' && att.previewUrl ? (
+                <img
+                  src={att.previewUrl}
+                  alt={att.filename}
+                  className="size-12 shrink-0 rounded-lg border border-separator/50 object-cover"
+                />
+              ) : (
+                <FileText aria-hidden="true" className="size-5 shrink-0 text-brand-ink" />
+              )}
+              <div className="min-w-0">
+                <p className="max-w-48 truncate font-medium" title={att.filename}>
+                  {att.filename}
+                </p>
+                <p className="text-[11px] uppercase text-muted-foreground">
+                  {att.kind} · {formatAttachmentSize(att.byteSize)}
+                </p>
+              </div>
+            </li>
+          ))}
+        </ul>
       ) : null}
       {attached?.files_to_analyze_as_data.length ? (
         <ul aria-label="附件" className="mb-1 space-y-1 text-xs">
@@ -389,17 +496,33 @@ function UserBubble({
   content,
   skill,
   pageContext,
+  attachments,
+  stagedAttachments,
+  conversationId,
+  messageId,
   avatar,
 }: {
   content: string;
   skill?: MessageHistoryItem['skill'];
   pageContext?: MessageHistoryItem['page_context'];
+  attachments?: readonly MessageAttachmentView[];
+  stagedAttachments?: readonly StagedChatAttachment[];
+  conversationId?: string;
+  messageId?: string;
   avatar?: string | null;
 }) {
   return (
     <Message from="user" className={`${messageLayoutClass} justify-end`} data-message-role="user">
       <Message.Content variant="bubble" className={userBubbleClass}>
-        <UserMessage content={content} skill={skill} pageContext={pageContext} />
+        <UserMessage
+          content={content}
+          skill={skill}
+          pageContext={pageContext}
+          attachments={attachments}
+          stagedAttachments={stagedAttachments}
+          conversationId={conversationId}
+          messageId={messageId}
+        />
       </Message.Content>
       <UserAvatar avatar={avatar} className={avatarClass} />
     </Message>
@@ -444,6 +567,7 @@ function AssistantReply({
 
 export const MessageRow = memo(function MessageRow({
   message,
+  conversationId,
   standingConversationId,
   botId,
   botAvatar,
@@ -456,6 +580,7 @@ export const MessageRow = memo(function MessageRow({
   browserFileRunId,
 }: {
   message: MessageHistoryItem;
+  conversationId?: string;
   standingConversationId?: string;
   botId: string;
   botAvatar?: string;
@@ -475,6 +600,9 @@ export const MessageRow = memo(function MessageRow({
             content={message.content}
             skill={message.skill}
             pageContext={message.page_context}
+            attachments={message.attachments}
+            conversationId={conversationId ?? standingConversationId}
+            messageId={message.message_id}
             avatar={userAvatar}
           />
           {receipt ? <div className="mt-2 space-y-1 text-right">{receipt}</div> : null}
@@ -516,6 +644,7 @@ export function StreamingMessage({
   userAvatar,
   original,
   skill,
+  stagedAttachments,
   text,
   streaming,
   answerFinal = false,
@@ -531,6 +660,7 @@ export function StreamingMessage({
   userAvatar?: string | null;
   original: string | null;
   skill?: MessageHistoryItem['skill'];
+  stagedAttachments?: readonly StagedChatAttachment[];
   text: string;
   streaming: boolean;
   /** A saved goal answer is durable; it is no longer a partial stream. */
@@ -551,7 +681,12 @@ export function StreamingMessage({
           animate={{ opacity: 1, y: 0, scale: 1 }}
           transition={reduced ? instant : dockSpring}
         >
-          <UserBubble content={original} skill={skill} avatar={userAvatar} />
+          <UserBubble
+            content={original}
+            skill={skill}
+            stagedAttachments={stagedAttachments}
+            avatar={userAvatar}
+          />
         </motion.div>
       ) : null}
       <motion.div
@@ -611,6 +746,7 @@ export function StreamingMessage({
 
 export function ConversationReplies({
   task,
+  conversationId,
   replyRuns,
   standingConversationId,
   botId,
@@ -631,7 +767,9 @@ export function ConversationReplies({
     | 'streaming'
     | 'reading'
     | 'wechatReceipts'
-  >;
+  > &
+    Partial<Pick<ConversationTask, 'liveAttachments'>>;
+  conversationId?: string;
   replyRuns: ReadonlyMap<string, string>;
   standingConversationId?: string;
   botId: string;
@@ -750,6 +888,7 @@ export function ConversationReplies({
               <MessageRow
                 key={message.message_id}
                 message={message}
+                conversationId={conversationId}
                 standingConversationId={standingConversationId}
                 botId={botId}
                 botAvatar={message.role === 'assistant' ? botAvatar : undefined}
@@ -790,6 +929,7 @@ export function ConversationReplies({
           facts={transcript ?? undefined}
           original={task.liveOriginal}
           skill={task.liveSkill ?? undefined}
+          stagedAttachments={task.liveAttachments}
           text={replyText || (liveReport ? reportSummary(liveReport) : '')}
           streaming={task.streaming}
           answerFinal={Boolean(goalResult)}

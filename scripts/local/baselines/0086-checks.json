@@ -1,0 +1,235 @@
+{
+  "version": "0086",
+  "tables": ["message_attachments"],
+  "row_security": {
+    "exempt": [],
+    "policies": [
+      {
+        "tables": ["message_attachments"],
+        "expression": "(owner_id = (NULLIF(current_setting('app.current_owner_id'::text, true), ''::text))::uuid)"
+      }
+    ]
+  },
+  "columns": [
+    {
+      "table": "message_attachments",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "message_attachments",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "message_attachments",
+      "name": "conversation_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "message_attachments",
+      "name": "message_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "message_attachments",
+      "name": "object_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "message_attachments",
+      "name": "position",
+      "type": "int2",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "message_attachments",
+      "name": "filename",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "message_attachments",
+      "name": "content_type",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "message_attachments",
+      "name": "byte_size",
+      "type": "int8",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "message_attachments",
+      "name": "sha256",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "message_attachments",
+      "name": "kind",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "message_attachments",
+      "name": "parse_status",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "message_attachments",
+      "name": "extracted_meta",
+      "type": "jsonb",
+      "required": true,
+      "default": "'{}'::jsonb"
+    },
+    {
+      "table": "message_attachments",
+      "name": "created_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    }
+  ],
+  "constraints": [
+    {
+      "table": "message_attachments",
+      "name": "message_attachments_byte_size_check",
+      "type": "c",
+      "columns": ["byte_size"],
+      "expression": "(byte_size >= 0)"
+    },
+    {
+      "table": "message_attachments",
+      "name": "message_attachments_content_type_check",
+      "type": "c",
+      "columns": ["content_type"],
+      "expression": "((char_length(content_type) >= 1) AND (char_length(content_type) <= 200))"
+    },
+    {
+      "table": "message_attachments",
+      "name": "message_attachments_extracted_meta_check",
+      "type": "c",
+      "columns": ["extracted_meta"],
+      "expression": "(jsonb_typeof(extracted_meta) = 'object'::text)"
+    },
+    {
+      "table": "message_attachments",
+      "name": "message_attachments_filename_check",
+      "type": "c",
+      "columns": ["filename"],
+      "expression": "((char_length(filename) >= 1) AND (char_length(filename) <= 255))"
+    },
+    {
+      "table": "message_attachments",
+      "name": "message_attachments_kind_check",
+      "type": "c",
+      "columns": ["kind"],
+      "expression": "(kind = ANY (ARRAY['image'::text, 'pdf'::text, 'xlsx'::text, 'docx'::text, 'csv'::text]))"
+    },
+    {
+      "table": "message_attachments",
+      "name": "message_attachments_message_id_position_key",
+      "type": "u",
+      "columns": ["message_id", "position"],
+      "expression": null
+    },
+    {
+      "table": "message_attachments",
+      "name": "message_attachments_owner_id_conversation_id_message_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "conversation_id", "message_id"],
+      "expression": null,
+      "target": "messages",
+      "target_columns": ["owner_id", "conversation_id", "id"],
+      "delete_action": "r",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "message_attachments",
+      "name": "message_attachments_owner_id_object_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "object_id"],
+      "expression": null,
+      "target": "stored_objects",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "r",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "message_attachments",
+      "name": "message_attachments_owner_id_object_id_key",
+      "type": "u",
+      "columns": ["owner_id", "object_id"],
+      "expression": null
+    },
+    {
+      "table": "message_attachments",
+      "name": "message_attachments_parse_status_check",
+      "type": "c",
+      "columns": ["parse_status"],
+      "expression": "(parse_status = ANY (ARRAY['ready'::text, 'no_extractable_text'::text, 'failed'::text, 'not_applicable'::text]))"
+    },
+    {
+      "table": "message_attachments",
+      "name": "message_attachments_pkey",
+      "type": "p",
+      "columns": ["id"],
+      "expression": null
+    },
+    {
+      "table": "message_attachments",
+      "name": "message_attachments_position_check",
+      "type": "c",
+      "columns": ["position"],
+      "expression": "((\"position\" >= 0) AND (\"position\" < 5))"
+    },
+    {
+      "table": "message_attachments",
+      "name": "message_attachments_sha256_check",
+      "type": "c",
+      "columns": ["sha256"],
+      "expression": "(sha256 ~ '^[a-f0-9]{64}$'::text)"
+    },
+    {
+      "table": "messages",
+      "name": "messages_owner_conversation_id_uniq",
+      "type": "u",
+      "columns": ["owner_id", "conversation_id", "id"],
+      "expression": null
+    }
+  ],
+  "indexes": [
+    {
+      "table": "message_attachments",
+      "name": "message_attachments_owner_conv_msg_idx",
+      "unique": false,
+      "method": "btree",
+      "plain": true,
+      "keys": ["owner_id", "conversation_id", "message_id", "\"position\""],
+      "options": [0, 0, 0, 0],
+      "predicate": null
+    }
+  ]
+}

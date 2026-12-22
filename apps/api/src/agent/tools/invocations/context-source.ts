@@ -9,7 +9,10 @@ import {
 import { ApplicationError, forbidden } from '../../../platform/errors.js';
 import { botScopeAllows, lockRunBotScope, type BotScope } from '../../../features/bots/public.js';
 import { isFrozenMcpToolAuthorizedInTx } from '../../../features/remote-mcp/public.js';
-import { assertToolRunBinding } from '../../../features/conversations/public.js';
+import {
+  assertToolRunBinding,
+  hasRunBoundDocumentAttachment,
+} from '../../../features/conversations/public.js';
 import { assertCurrentWorkspaceGrant } from '../../../features/workspaces/public.js';
 import { isActiveOwner } from '../../../features/identity/public.js';
 import { hydrateWorkspaceReadResult, requireCurrentFeishuBotAuthority } from './accepted-result.js';
@@ -67,6 +70,7 @@ export async function readContextSourceMetadata(
            'matches_total',CASE WHEN jsonb_typeof(p->'matches')='array' THEN jsonb_array_length(p->'matches') END,
            'failures_total',CASE WHEN jsonb_typeof(p->'failures')='array' THEN jsonb_array_length(p->'failures') END)
          WHEN 'context_slice' THEN p-ARRAY['content','items']
+         WHEN 'attachment_slice' THEN p-'content'
          ELSE NULL END AS source,
        CASE WHEN coalesce(accepted_result->>'encoding','') NOT IN ('feishu-aead/1','feishu-aead/2')
          AND (accepted_result ? 'encoding' OR accepted_result ? 'data')
@@ -74,7 +78,7 @@ export async function readContextSourceMetadata(
        CASE WHEN p->>'kind'='context_slice' THEN
          CASE WHEN jsonb_typeof(p->'content')='string' THEN char_length(p->>'content')
            WHEN jsonb_typeof(p->'items')='array' THEN jsonb_array_length(p->'items') END END AS slice_length,
-       coalesce((CASE WHEN p->>'kind' IN ('read','list','search','context_slice')
+       coalesce((CASE WHEN p->>'kind' IN ('read','list','search','context_slice','attachment_slice')
          THEN (accepted_result - ARRAY['status','result'])='{}'::jsonb ELSE true END) AND CASE p->>'kind'
          WHEN 'read' THEN jsonb_typeof(p->'content')='string'
          WHEN 'list' THEN jsonb_typeof(p->'entries')='array' AND jsonb_typeof(p->'failures')='array'
@@ -96,6 +100,8 @@ export async function readContextSourceMetadata(
            CASE WHEN p->>'source_kind'='read' THEN
              p->>'field'='content' AND p->>'unit'='unicode_scalar' AND jsonb_typeof(p->'content')='string' AND NOT (p ? 'items')
            ELSE p->>'unit'='items' AND jsonb_typeof(p->'items')='array' AND NOT (p ? 'content') END
+         WHEN 'attachment_slice' THEN
+           jsonb_typeof(p->'content')='string' AND jsonb_typeof(p->'attachment_id')='string' AND jsonb_typeof(p->'sha256')='string'
          ELSE true END,false) AS shape_valid
      FROM tool_invocations CROSS JOIN LATERAL (SELECT accepted_result->'result' AS p) AS payload
      WHERE invocation_id=ANY($1::uuid[]) AND owner_id=$2 AND conversation_id=$3 AND run_id=$4`,
@@ -132,6 +138,10 @@ export async function readContextSourceMetadata(
           row.source = source;
           row.slice_length = items.length;
         }
+      } else if (payload.kind === 'attachment_slice') {
+        const { content, ...source } = payload;
+        void content;
+        row.source = source;
       }
     } catch {
       row.shape_valid = false;
@@ -199,6 +209,27 @@ export async function authorizeContextSource(
     if (scope && !(await isFrozenMcpToolAuthorizedInTx(client, ctx.ownerId, frozenTool))) {
       throw forbidden('managed mcp authorization revoked');
     }
+  }
+  if (row.tool_id === 'read_attachment_slice' && row.result_status === 'ok') {
+    if (
+      row.kind !== 'attachment_slice' ||
+      !row.source ||
+      typeof row.source !== 'object' ||
+      !('attachment_id' in row.source) ||
+      !('sha256' in row.source) ||
+      typeof row.source.attachment_id !== 'string' ||
+      typeof row.source.sha256 !== 'string'
+    ) {
+      throw contextSourceCorrupt();
+    }
+    const bound = await hasRunBoundDocumentAttachment(client, {
+      ownerId: ctx.ownerId,
+      conversationId: ctx.conversationId,
+      runId: ctx.runId,
+      attachmentId: row.source.attachment_id,
+      expectedSha256: row.source.sha256,
+    });
+    if (!bound) throw forbidden('attachment observation authorization revoked');
   }
 }
 

@@ -55,7 +55,9 @@ export function createSnapshotValidator(context: RunContext, state: SnapshotStat
     )
       throw stateConflict('snapshot must retain delivered Run invocations in slot order');
     const observations = await readRunContextObservations(client, context, snapshot.tool_refs, {
-      project: context.allowlist.includes('read_run_observation'),
+      project:
+        context.allowlist.includes('read_run_observation') ||
+        context.allowlist.includes('read_attachment_slice'),
     });
     if (snapshot.native_state.units.length !== snapshot.tool_refs.length)
       throw stateConflict('snapshot must retain each accepted observation');

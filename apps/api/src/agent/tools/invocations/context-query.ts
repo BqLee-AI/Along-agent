@@ -38,12 +38,13 @@ export async function readRunContextObservations(
     await authorizeContextSource(client, ctx, row, scope);
     if (row.result_version !== 1 || !row.shape_valid) throw contextSourceCorrupt();
     await authorizeSliceOrigin(client, ctx, row, scope, metadata);
-    if (
-      options.project &&
-      ctx.allowlist.includes('read_run_observation') &&
-      row.result_status === 'ok' &&
-      ['read', 'list', 'search', 'context_slice'].includes(row.kind ?? '')
-    ) {
+    const canProjectKind =
+      row.kind === 'attachment_slice'
+        ? ctx.allowlist.includes('read_attachment_slice') ||
+          ctx.allowlist.includes('read_run_observation')
+        : ctx.allowlist.includes('read_run_observation') &&
+          ['read', 'list', 'search', 'context_slice'].includes(row.kind ?? '');
+    if (options.project && row.result_status === 'ok' && canProjectKind) {
       if (row.outcome_kind !== 'success') throw contextSourceCorrupt();
       const view = HarnessObservationSchema.safeParse({
         view: 'projected',

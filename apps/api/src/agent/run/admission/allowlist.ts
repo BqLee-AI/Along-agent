@@ -164,10 +164,16 @@ export function appendDelegationAndMemoryTools(
 
 export function narrowPrivateSourceAllowlist(
   allowlist: readonly string[],
-  options: { hasFeishuDocx: boolean; hasFiles: boolean },
+  options: {
+    hasFeishuDocx: boolean;
+    hasFiles: boolean;
+    hasAttachments?: boolean;
+    hasDocumentAttachments?: boolean;
+  },
 ): string[] {
-  if (!options.hasFeishuDocx && !options.hasFiles) return [...allowlist];
-  // Private source text may inform the reply without granting tools new authority.
+  if (!options.hasFeishuDocx && !options.hasFiles && !options.hasAttachments) return [...allowlist];
+  // Private source text and user-uploaded binary attachments ({E, P}) may inform the
+  // reply without granting silent write or free-form egress authority.
   const privateReadTools: Partial<Record<string, true>> = {
     list_tasks: true,
     get_task: true,
@@ -179,6 +185,7 @@ export function narrowPrivateSourceAllowlist(
   return [
     ...allowlist.filter((tool) => privateReadTools[tool] === true),
     ...(options.hasFeishuDocx ? ['feishu_docx_read'] : []),
+    ...(options.hasDocumentAttachments ? ['read_attachment_slice'] : []),
   ];
 }
 
@@ -219,6 +226,7 @@ export function resolveBrowserAndSearchAllowlist(
     !browserUse &&
     !options.suppliedFeishuUrl &&
     !input.files &&
+    !input.attachment_ids?.length &&
     !input.page_context &&
     !input.workspace_ids &&
     !input.news_edition_id &&
@@ -247,6 +255,7 @@ export function resolveBrowserAndSearchAllowlist(
     !downloadRequested &&
     !options.hasFeishuDocx &&
     !input.files &&
+    !input.attachment_ids?.length &&
     browserRunnerConfigured() &&
     allowedTools.has('browser_read_public_page');
   // A direct public read can collaborate with already granted local tools.
@@ -260,6 +269,7 @@ export function resolveBrowserAndSearchAllowlist(
     !hasBrowserLink &&
     !options.suppliedFeishuUrl &&
     !input.files &&
+    !input.attachment_ids?.length &&
     !input.page_context &&
     !input.news_edition_id &&
     !input.card_ref &&

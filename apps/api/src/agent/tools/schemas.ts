@@ -6,6 +6,7 @@ import { z } from 'zod';
 import {
   BrowserUseActionSchema,
   PublicWebSearchQuerySchema,
+  ReadAttachmentSliceInputSchema,
   ReadMemorySourceInputSchema,
   ResearchSourceIdSchema,
   WebResearchPurposeSchema,
@@ -173,6 +174,7 @@ export const TOOL_INPUT_SCHEMAS = {
   workspace_create: WorkspaceCreateInputSchema,
   workspace_apply_replace: WorkspaceApplyReplaceInputSchema,
   read_run_observation: ReadRunObservationInputSchema,
+  read_attachment_slice: ReadAttachmentSliceInputSchema,
   remember_memory: RememberMemoryInputSchema,
   recall_memories: RecallMemoriesInputSchema,
   read_memory_source: ReadMemorySourceInputSchema,

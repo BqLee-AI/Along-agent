@@ -9,6 +9,7 @@ export type { Health } from './health.js';
 export {
   HARNESS_CONTEXT_PROTOCOL_VERSION,
   HARNESS_MAX_FRAME_BYTES,
+  HARNESS_MAX_MULTIMODAL_HTTP_BYTES,
   MAX_PARALLEL_READ_CALLS,
   ExecutionKindSchema,
   RunStatusSchema,
@@ -167,6 +168,7 @@ export * from './skills.js';
 export * from './oversight.js';
 export * from './extension.js';
 export * from './page-context.js';
+export * from './attachments.js';
 export {
   SEARCH_BUDGET_MAX_SETTING,
   SearchBudgetSettingsSchema,

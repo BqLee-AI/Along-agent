@@ -22,13 +22,19 @@ import {
   getConversation,
   insertIdempotency,
   insertMessage,
+  insertMessageAttachments,
   insertMessagePageContext,
+  isDocumentAttachmentKind,
   listRunEvents,
+  materializeClaimedAttachments,
+  prepareAttachmentsForAdmission,
   requireOwnerRunCapacity,
   requirePool,
   SendMessageBodySchema,
   type IdempotencyRow,
+  type PreparedAttachment,
 } from '../../features/conversations/public.js';
+import { claimAttachmentObjects, storageEnabled } from '../../features/storage/public.js';
 import {
   isActiveOwner,
   lockViewerAccess,
@@ -54,6 +60,7 @@ import {
   ApplicationError,
   forbidden,
   notFound,
+  notReady,
   stateConflict,
   unauthorized,
   validationError,
@@ -122,6 +129,7 @@ export async function startConversationRun(
     conversationId: input.conversation_id,
     text: input.files ? requestContent : text,
     ...(input.files ? { hasFiles: true } : {}),
+    ...(input.attachment_ids ? { attachmentIds: input.attachment_ids } : {}),
     timezone,
     fold: input.fold_choice,
     ...(input.model_selection !== undefined ? { modelSelection: input.model_selection } : {}),
@@ -136,6 +144,14 @@ export async function startConversationRun(
   });
   const payloadHash = payloadHashOf(requestHash, input.card_ref);
   const pool = requirePool(deps);
+  if (input.attachment_ids?.length) {
+    if (fromExtension) {
+      throw forbidden('extension token cannot submit binary attachments');
+    }
+    if (!storageEnabled()) {
+      throw notReady('object storage unavailable');
+    }
+  }
   // Opening reads may need live source checks. Finish those before holding admission locks
   // so the first user reply sees the assistant message in its frozen conversation history.
   await ensureBotOpening(pool, ownerId, input.conversation_id, {
@@ -145,13 +161,19 @@ export async function startConversationRun(
   });
   if (await deps.proactiveService?.isMatterConversation(ownerId, input.conversation_id))
     throw stateConflict('请在此事项会话中提交反馈。');
+  const existingBeforePrepare = await withOwnerRead(pool, ownerId, (client) =>
+    findIdempotency(client, ownerId, key),
+  );
+  // Pre-validate image headers & parse office documents outside DB write locks so S3 IO
+  // and bounded parsing never hold conversation/owner/bot locks during admission.
+  let preparedAttachments = new Map<string, PreparedAttachment>();
+  if (input.attachment_ids?.length && !existingBeforePrepare) {
+    preparedAttachments = await prepareAttachmentsForAdmission(pool, ownerId, input.attachment_ids);
+  }
   const candidateRunId = randomUUID();
   const serverOwnedEligible = !!deps.runDriver;
   let ownership: RunOwnership | undefined;
-  if (
-    serverOwnedEligible &&
-    !(await withOwnerRead(pool, ownerId, (client) => findIdempotency(client, ownerId, key)))
-  ) {
+  if (serverOwnedEligible && !existingBeforePrepare) {
     try {
       ownership = await runWithDbOwner(ownerId, () => deps.runDriver!.acquire(candidateRunId));
     } catch (error) {
@@ -280,6 +302,39 @@ export async function startConversationRun(
           payloadHash,
         );
 
+        const configuredModel = bot.config.model_selection;
+        const selected = await resolveSelection(client, ownerId, configuredModel ?? undefined);
+        const modelContextPolicy = policyForSelectedModel(deps.harness.contextPolicy, selected);
+        const compactCompletionCap = Math.min(
+          deps.harness.compactCompletionCap ?? modelContextPolicy.completion_cap,
+          selected.max_output_tokens ?? Infinity,
+        );
+        if (
+          input.model_selection &&
+          (input.model_selection.provider_id !== selected.provider_id ||
+            input.model_selection.model_id !== selected.model_id)
+        )
+          throw stateConflict('message model selection conflicts with Bot settings');
+
+        const claimedAttachments = input.attachment_ids?.length
+          ? materializeClaimedAttachments(
+              await claimAttachmentObjects(client, ownerId, input.attachment_ids),
+              preparedAttachments,
+            )
+          : [];
+        const hasImageAttachments = claimedAttachments.some((item) => item.kind === 'image');
+        const hasDocumentAttachments = claimedAttachments.some((item) =>
+          isDocumentAttachmentKind(item.kind),
+        );
+        if (hasImageAttachments && selected.image_input !== true) {
+          // Reject before creating any message, Run, or model dispatch — never drop images silently.
+          throw new ApplicationError(
+            422,
+            'UNSUPPORTED_MODALITY',
+            '当前绑定模型不支持图片输入，请切换支持视觉输入的模型后重试。',
+          );
+        }
+
         const preferences = await readUserPreferences(client, ownerId);
         let confirmedTimezone = timezone ?? preferences?.timezone_id ?? null;
 
@@ -291,6 +346,14 @@ export async function startConversationRun(
           requestId,
           ...(skill ? { skill: { id: skill.id, revision: skill.revision, name: skill.name } } : {}),
         });
+        if (claimedAttachments.length) {
+          await insertMessageAttachments(client, {
+            ownerId,
+            conversationId: conversation.id,
+            messageId: userMessageId,
+            attachments: claimedAttachments,
+          });
+        }
         if (input.page_context) {
           await insertMessagePageContext(client, {
             ownerId,
@@ -321,12 +384,15 @@ export async function startConversationRun(
         });
 
         const suppliedFeishuUrl =
-          !input.files && !input.page_context ? suppliedFeishuDocxUrl(text) : null;
+          !input.files && !input.attachment_ids?.length && !input.page_context
+            ? suppliedFeishuDocxUrl(text)
+            : null;
         // Only an actual new user utterance can become learning evidence. Structured
-        // inputs may contain private attachments or material supplied by the application.
+        // inputs and binary attachments may contain private or untrusted material.
         if (
           !suppliedFeishuUrl &&
           !input.files &&
+          !input.attachment_ids?.length &&
           !input.page_context &&
           !input.news_edition_id &&
           !input.browser_use &&
@@ -361,6 +427,8 @@ export async function startConversationRun(
         allowlist = narrowPrivateSourceAllowlist(allowlist, {
           hasFeishuDocx: Boolean(feishuDocx),
           hasFiles: Boolean(input.files),
+          hasAttachments: claimedAttachments.length > 0,
+          hasDocumentAttachments,
         });
         const explicitReminderIntent = Boolean(
           input.page_context &&
@@ -435,12 +503,13 @@ export async function startConversationRun(
 
         // Freeze eligible managed MCP bindings under the already-held Bot FOR SHARE lock
         // (locking mcp_servers in sorted id order). Hard-exclude extension, page_context,
-        // feishuDocx, attached files, browser_use, and browser_download runs.
+        // feishuDocx, attached files/binary attachments, browser_use, and browser_download runs.
         const mcpEligible =
           !fromExtension &&
           !input.page_context &&
           !feishuDocx &&
           !input.files &&
+          !input.attachment_ids?.length &&
           !browserUse &&
           !downloadRequested &&
           Boolean(bot.config.mcp_bindings?.length);
@@ -451,20 +520,6 @@ export async function startConversationRun(
           allowlist = [...allowlist, ...frozenMcpTools.map((tool) => tool.model_name)];
         }
         const frozenToolPolicies = buildFrozenMcpToolPolicies(frozenMcpTools);
-
-        const configuredModel = bot.config.model_selection;
-        const selected = await resolveSelection(client, ownerId, configuredModel ?? undefined);
-        const modelContextPolicy = policyForSelectedModel(deps.harness.contextPolicy, selected);
-        const compactCompletionCap = Math.min(
-          deps.harness.compactCompletionCap ?? modelContextPolicy.completion_cap,
-          selected.max_output_tokens ?? Infinity,
-        );
-        if (
-          input.model_selection &&
-          (input.model_selection.provider_id !== selected.provider_id ||
-            input.model_selection.model_id !== selected.model_id)
-        )
-          throw stateConflict('message model selection conflicts with Bot settings');
         // Decouple R3 context freezing (enabled for all ordinary runs) from auto-compact
         // execution eligibility (strictly gated on server-owned driver supervision so
         // request-bound runs never enter an unrecoverable runtime paused state).
@@ -558,6 +613,8 @@ export async function startConversationRun(
           authorization_revision: 'delegation/1' as const,
           execution_lifecycle: serverOwned ? ('server-owned' as const) : ('request-bound' as const),
           trustedExecutionContext,
+          modelImageInput: selected.image_input,
+          ...(hasDocumentAttachments ? { hasDocumentAttachments: true } : {}),
         };
         const { r3Context, contextPolicy } = await initializeRun(
           client,
@@ -593,6 +650,7 @@ export async function startConversationRun(
           !suppliedFeishuUrl &&
           wechatTask === null &&
           !input.files &&
+          !input.attachment_ids?.length &&
           !input.page_context &&
           !input.card_ref &&
           !input.news_edition_id &&
@@ -674,6 +732,7 @@ export async function startConversationRun(
           authorizationRevision: 'delegation/1',
           trustedExecutionContext,
           timeContext: deps.timeContext,
+          modelImageInput: selected.image_input,
         };
         buildHarnessStart(runContext, null, [], null);
         return { conversationId: conversation.id, runId, context: runContext };

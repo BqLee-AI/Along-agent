@@ -5,9 +5,12 @@ import Link from '@/shell/view/workspace-link';
 import {
   ArrowUp,
   Bell,
+  FileText,
   Files,
   Globe,
+  Image as ImageIcon,
   MessageSquare,
+  Paperclip,
   Pause,
   Plus,
   RefreshCw,
@@ -40,6 +43,7 @@ import type { ConversationTask } from '@/features/conversations/viewmodel/use-co
 import { archivedReplyRuns, composerBlockedReason } from '../model/presentation';
 import { useComposerDisplay } from '../viewmodel/use-composer-display';
 import { chatFileAccept } from '../model/chat-files';
+import { chatBinaryAttachmentAccept } from '../model/chat-attachments';
 import { instant, softSpring, useReducedContentMotion } from '@/shared/ui/content-motion';
 import { AssistantMarkdown } from './assistant-markdown';
 
@@ -534,6 +538,14 @@ export function TaskComposer({
   const textarea = useComposerDisplay(task.input);
   const composing = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const attachmentInput = useRef<HTMLInputElement>(null);
+  const hasImageAttachment = task.attachments.some((item) => item.kind === 'image');
+  const imageCapabilityWarning =
+    hasImageAttachment && task.modelImageInput !== true
+      ? task.modelImageInput === false
+        ? '当前模型未启用图片输入（image_input），发送图片将被服务端拒绝；请先在模型设置中开启视觉能力或切换视觉模型，或移除图片附件。'
+        : '当前模型未声明支持图片输入（image_input），若模型不支持视觉，服务端将拒绝本次带图发送。'
+      : null;
   const skillValue = task.skill ? `${task.skill.id}:${task.skill.revision}` : '';
   const selectableSkills = task.readingSkills || task.skillReadError ? [] : task.availableSkills;
   const showPreviousSkill =
@@ -605,9 +617,57 @@ export function TaskComposer({
           void task.addFiles(files);
         }}
       />
+      {task.storageEnabled ? (
+        <input
+          ref={attachmentInput}
+          type="file"
+          accept={chatBinaryAttachmentAccept}
+          multiple
+          hidden
+          data-testid="chat-attachment-input"
+          onChange={(event) => {
+            const files = Array.from(event.currentTarget.files ?? []);
+            event.currentTarget.value = '';
+            void task.addAttachments(files);
+          }}
+        />
+      ) : null}
       {/* Notices can grow independently of the glass input. Never scroll the send row out of view. */}
       <div className="min-h-0 space-y-2.5 overflow-y-auto overscroll-contain not-has-[>:not(:empty)]:hidden">
         {children}
+        <AnimatePresence initial={false}>
+          {imageCapabilityWarning ? (
+            <motion.div
+              key="composer-image-capability-warning"
+              initial={reduced ? false : { opacity: 0, y: 6, scale: 0.985 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={reduced ? undefined : { opacity: 0, y: -4, scale: 0.985 }}
+              transition={reduced ? instant : softSpring}
+            >
+              <Alert
+                role="status"
+                color="warning"
+                variant="glass"
+                data-testid="image-input-warning"
+              >
+                <Alert.Content>
+                  <Alert.Title>图片输入能力提示</Alert.Title>
+                  <Alert.Description>
+                    <p>{imageCapabilityWarning}</p>
+                    <div className="mt-2">
+                      <Link
+                        href="/models"
+                        className="along-control inline-flex h-8 items-center rounded-full bg-brand px-3.5 text-xs font-medium text-primary-foreground no-underline! hover:opacity-92"
+                      >
+                        前往模型设置
+                      </Link>
+                    </div>
+                  </Alert.Description>
+                </Alert.Content>
+              </Alert>
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
         <AnimatePresence initial={false}>
           {task.fileError ? (
             <motion.div
@@ -768,6 +828,52 @@ export function TaskComposer({
         }}
       >
         <div className="max-h-[var(--along-tools-max,32dvh)] min-h-0 space-y-3 overflow-y-auto overscroll-contain empty:hidden">
+          {task.attachments.length ? (
+            <ul
+              aria-label="待发送附件"
+              data-testid="staged-attachments"
+              className="flex flex-wrap gap-2 px-0.5 pb-1"
+            >
+              {task.attachments.map((item, index) => (
+                <li
+                  key={item.objectId}
+                  className="along-pop-in flex min-w-0 max-w-full items-center gap-2 rounded-xl border border-separator/80 bg-muted/70 py-1 pl-1.5 pr-1 text-xs"
+                >
+                  {item.kind === 'image' && item.previewUrl ? (
+                    <img
+                      src={item.previewUrl}
+                      alt={item.filename}
+                      className="size-8 shrink-0 rounded-lg object-cover"
+                    />
+                  ) : item.kind === 'image' ? (
+                    <ImageIcon aria-hidden="true" className="ml-1 size-4 shrink-0 text-brand-ink" />
+                  ) : (
+                    <FileText aria-hidden="true" className="ml-1 size-4 shrink-0 text-brand-ink" />
+                  )}
+                  <div className="min-w-0">
+                    <p className="max-w-44 truncate font-medium" title={item.filename}>
+                      {item.filename}
+                    </p>
+                    <p className="text-[11px] uppercase text-muted-foreground">
+                      {item.kind} ·{' '}
+                      {item.byteSize >= 1024 * 1024
+                        ? `${(item.byteSize / (1024 * 1024)).toFixed(1)} MB`
+                        : `${Math.max(1, Math.round(item.byteSize / 1024))} KB`}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="along-control grid size-6 shrink-0 cursor-pointer place-items-center rounded-full hover:bg-background focus-visible:outline-2 focus-visible:outline-ring max-lg:size-9"
+                    disabled={task.active || task.uploadingAttachments}
+                    aria-label={`移除附件 ${item.filename}`}
+                    onClick={() => task.removeAttachment(index)}
+                  >
+                    <X aria-hidden="true" className="size-3" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
           {task.files.length ? (
             <ul aria-label="待发送文件" className="flex flex-wrap gap-1.5 px-0.5 pb-1">
               {task.files.map((file, index) => (
@@ -1104,13 +1210,33 @@ export function TaskComposer({
                 className="min-w-52 max-w-[calc(100vw-24px)]"
                 aria-label="对话工具"
               >
+                {task.storageEnabled ? (
+                  <Dropdown.Item
+                    className="min-h-8 max-lg:min-h-11 gap-3"
+                    disabled={
+                      task.intent === 'browser' ||
+                      task.intent === 'document' ||
+                      task.files.length > 0 ||
+                      task.uploadingAttachments
+                    }
+                    data-testid="upload-multimodal-attachment"
+                    onClick={() => attachmentInput.current?.click()}
+                  >
+                    <Paperclip className="size-4" aria-hidden="true" />
+                    上传图片或办公文档
+                  </Dropdown.Item>
+                ) : null}
                 <Dropdown.Item
                   className="min-h-8 max-lg:min-h-11 gap-3"
-                  disabled={task.intent === 'browser' || task.intent === 'document'}
+                  disabled={
+                    task.intent === 'browser' ||
+                    task.intent === 'document' ||
+                    task.attachments.length > 0
+                  }
                   onClick={() => fileInput.current?.click()}
                 >
                   <Files className="size-4" aria-hidden="true" />
-                  添加本地文件
+                  添加本地文本文件
                 </Dropdown.Item>
                 {(
                   [
@@ -1135,8 +1261,10 @@ export function TaskComposer({
                       className="min-h-8 max-lg:min-h-11 gap-3"
                       onClick={() => task.setIntent(value)}
                       disabled={
-                        (value === 'browser' && Boolean(task.files.length || task.skill)) ||
-                        (value === 'document' && Boolean(task.files.length))
+                        (value === 'browser' &&
+                          Boolean(task.files.length || task.attachments.length || task.skill)) ||
+                        (value === 'document' &&
+                          Boolean(task.files.length || task.attachments.length))
                       }
                     >
                       <Icon className="size-4" aria-hidden="true" />
@@ -1159,8 +1287,8 @@ export function TaskComposer({
             submitOnEnter={false}
             className="max-h-[var(--along-input-max,11rem)] min-h-9 min-w-0 flex-1 resize-none overflow-y-auto border-0 bg-transparent! px-1.5 py-1.5 text-[15px] leading-6 shadow-none! outline-none ring-0! placeholder:text-muted-foreground/80 focus-visible:ring-0"
             placeholder={
-              task.files.length
-                ? `告诉 ${botName} 怎样处理这些文件`
+              task.files.length || task.attachments.length
+                ? `告诉 ${botName} 怎样处理这些文件或图片`
                 : task.intent === 'document'
                   ? '你希望如何处理这些资料？'
                   : task.intent === 'reminder'

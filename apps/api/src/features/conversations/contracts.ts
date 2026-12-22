@@ -61,4 +61,5 @@ export interface RunContext {
   r3Context?: HarnessR3Context;
   trustedExecutionContext?: TrustedExecutionContext;
   mcpTools?: readonly FrozenMcpTool[];
+  modelImageInput?: boolean | null;
 }

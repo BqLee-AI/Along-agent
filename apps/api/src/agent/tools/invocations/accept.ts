@@ -1,4 +1,8 @@
-import { httpStatusForError } from '@along/contracts';
+import {
+  ATTACHMENT_SLICE_MAX_BYTES,
+  attachmentSliceResultBytes,
+  httpStatusForError,
+} from '@along/contracts';
 import type { PoolClient } from 'pg';
 import {
   readDocumentApprovalReceipt,
@@ -192,6 +196,11 @@ export async function accept(
         result.result.source.model_name !== row.tool_id))
   )
     throw stateConflict('invalid remote mcp observation tool');
+  if (
+    result.status === 'ok' &&
+    (result.result.kind === 'attachment_slice') !== (row.tool_id === 'read_attachment_slice')
+  )
+    throw stateConflict('invalid attachment slice tool');
   // Research normalizes NULs at the provider boundary. Keep its receipts
   // queryable even when ordinary page text contains the literal "\u0000".
   let serialized = logical;
@@ -231,6 +240,13 @@ export async function accept(
   if (logicalBytes > 240000) throw stateConflict('tool result exceeds safe snapshot bound');
   if (result.status === 'ok' && result.result.kind === 'context_slice' && logicalBytes > 16384)
     throw stateConflict('context page exceeds safe snapshot bound');
+  if (
+    result.status === 'ok' &&
+    result.result.kind === 'attachment_slice' &&
+    (logicalBytes > ATTACHMENT_SLICE_MAX_BYTES ||
+      attachmentSliceResultBytes(result.result) > ATTACHMENT_SLICE_MAX_BYTES)
+  )
+    throw stateConflict('attachment slice exceeds safe snapshot bound');
   await client.query(
     `UPDATE tool_invocations SET state = 'completed', outcome_kind = $2, result_version = 1,
        accepted_result = $3::jsonb, approval_id = $4, accepted_attempt_id = $5,

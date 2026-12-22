@@ -10,6 +10,7 @@ const localReads: Record<string, true> = {
   list_followups: true,
   read_brief_cards: true,
   read_run_observation: true,
+  read_attachment_slice: true,
 };
 export const permitsMemoryContextTool = (name: string) => Object.hasOwn(localReads, name);
 

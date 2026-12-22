@@ -19,6 +19,7 @@ import {
 } from './workspace/workspace-handlers.js';
 import { invokeMemorySource, invokeMemoryRecall, runRememberMemory } from './memory/handlers.js';
 import { invokeRunObservation } from './observations/handler.js';
+import { invokeAttachmentSlice } from './attachment-slice.js';
 import { invokeFeishuDocxRead } from './feishu/docx-read.js';
 import { invokeLearnDocsSearch } from './remote-mcp/learn-search.js';
 import { invokeBrowserRead } from './browser-read.js';
@@ -89,6 +90,7 @@ export const handlers: Record<ToolId, Handler> = {
   workspace_replace: invokeWorkspaceReplace,
   workspace_create: invokeWorkspaceCreate,
   read_run_observation: invokeRunObservation,
+  read_attachment_slice: invokeAttachmentSlice,
   read_memory_source: invokeMemorySource,
   recall_memories: invokeMemoryRecall,
   remember_memory: local(runRememberMemory),

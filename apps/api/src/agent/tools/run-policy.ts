@@ -53,6 +53,12 @@ export function deriveRunTaint(
       taint.add('private_local');
       hasRestrictedEgressSource = true;
     }
+    // User-uploaded binary attachments carry both prompt-injection risk (E) and private material (P).
+    if (input.attachments?.length) {
+      taint.add('external_untrusted');
+      taint.add('private_local');
+      hasRestrictedEgressSource = true;
+    }
     // Reuse the admission boundary to narrow advice Runs. A non-advice request
     // is not a grant; actual goal, destination and approval checks still apply.
     if (

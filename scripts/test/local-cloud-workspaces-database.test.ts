@@ -46,8 +46,8 @@ databaseTests('cloud workspace schema admission against PG16', () => {
         });
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({ kind: 'supported', version: '0078' });
-          expect((await db.upgrade()).version).toBe('0085');
-          expect((await db.initialize()).version).toBe('0085');
+          expect((await db.upgrade()).version).toBe('0086');
+          expect((await db.initialize()).version).toBe('0086');
         });
         await sql(url, async (client) => {
           expect((await client.query('SELECT * FROM stored_objects ORDER BY id')).rows).toEqual(
@@ -108,7 +108,7 @@ databaseTests('cloud workspace schema admission against PG16', () => {
         await deployment(url, async (db) => {
           expect(await db.classify()).toMatchObject({
             kind: 'unknown',
-            version: '0085',
+            version: '0086',
             reason: 'baseline_additional_constraints_mismatch',
           });
         });
