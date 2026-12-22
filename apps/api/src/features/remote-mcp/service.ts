@@ -110,6 +110,16 @@ interface McpSnapshotRow {
   synced_at: Date | string;
 }
 
+interface McpServerWithSnapshotRow extends McpServerRow {
+  snap_id: string | null;
+  snap_server_id: string | null;
+  snap_catalog_revision: number | null;
+  snap_grant_revision: number | null;
+  snap_tools_json: McpSnapshotTool[] | null;
+  snap_catalog_sha256: string | null;
+  snap_synced_at: Date | string | null;
+}
+
 function toIso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
@@ -267,25 +277,47 @@ export function createRemoteMcpService(
   return {
     async list(actor) {
       return withOwnerRead(pool, actor.ownerId, async (client) => {
-        const { rows } = await client.query<McpServerRow>(
-          `SELECT id, owner_id, slug, display_name, endpoint_url, auth_kind, auth_header_name,
-                  credential_ciphertext, status, revision, grant_revision, latest_catalog_revision,
-                  last_synced_at, last_sync_error_code, created_at, updated_at, deleted_at
-             FROM mcp_servers
-            WHERE owner_id = $1 AND status <> 'deleted'
-            ORDER BY created_at, id`,
+        // Composite LEFT JOIN hits UNIQUE (owner_id, server_id, catalog_revision) in a single
+        // query without N+1 round-trips; snap.catalog_revision >= 1 ensures unsynced rows
+        // (latest_catalog_revision = 0) yield NULL snapshot columns and never duplicate rows.
+        const { rows } = await client.query<McpServerWithSnapshotRow>(
+          `SELECT s.id, s.owner_id, s.slug, s.display_name, s.endpoint_url, s.auth_kind, s.auth_header_name,
+                  s.credential_ciphertext, s.status, s.revision, s.grant_revision, s.latest_catalog_revision,
+                  s.last_synced_at, s.last_sync_error_code, s.created_at, s.updated_at, s.deleted_at,
+                  snap.id AS snap_id, snap.server_id AS snap_server_id,
+                  snap.catalog_revision AS snap_catalog_revision, snap.grant_revision AS snap_grant_revision,
+                  snap.tools_json AS snap_tools_json, snap.catalog_sha256 AS snap_catalog_sha256,
+                  snap.synced_at AS snap_synced_at
+             FROM mcp_servers s
+             LEFT JOIN mcp_server_tool_snapshots snap
+               ON snap.owner_id = s.owner_id
+              AND snap.server_id = s.id
+              AND snap.catalog_revision = s.latest_catalog_revision
+            WHERE s.owner_id = $1 AND s.status <> 'deleted'
+            ORDER BY s.created_at, s.id`,
           [actor.ownerId],
         );
-        const items: McpServerView[] = [];
-        for (const row of rows) {
-          const snapshot = await readLatestSnapshot(
-            client,
-            actor.ownerId,
-            row.id,
-            row.latest_catalog_revision,
-          );
-          items.push(toServerView(row, snapshot));
-        }
+        const items = rows.map((row) => {
+          const snapshot: McpToolSnapshotView | null =
+            row.snap_id !== null &&
+            row.snap_server_id !== null &&
+            row.snap_catalog_revision !== null &&
+            row.snap_grant_revision !== null &&
+            row.snap_tools_json !== null &&
+            row.snap_catalog_sha256 !== null &&
+            row.snap_synced_at !== null
+              ? {
+                  id: row.snap_id,
+                  server_id: row.snap_server_id,
+                  catalog_revision: row.snap_catalog_revision,
+                  grant_revision: row.snap_grant_revision,
+                  catalog_sha256: row.snap_catalog_sha256,
+                  synced_at: toIso(row.snap_synced_at),
+                  tools: row.snap_tools_json,
+                }
+              : null;
+          return toServerView(row, snapshot);
+        });
         return { items };
       });
     },

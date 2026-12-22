@@ -72,8 +72,6 @@ BEGIN
     UNIQUE (owner_id, server_id, catalog_revision),
     FOREIGN KEY (owner_id, server_id) REFERENCES mcp_servers (owner_id, id)
   );
-  CREATE INDEX mcp_server_tool_snapshots_owner_server_rev_idx
-    ON mcp_server_tool_snapshots (owner_id, server_id, catalog_revision DESC);
 
   CREATE FUNCTION mcp_server_tool_snapshots_reject_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
   BEGIN

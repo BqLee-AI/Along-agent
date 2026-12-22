@@ -12,11 +12,8 @@ import {
   createBrowserExtensionToken,
   deriveCsrfToken,
 } from '../../src/features/identity/public.js';
-import {
-  createRemoteMcpService,
-  openMcpCredential,
-  sealMcpCredential,
-} from '../../src/features/remote-mcp/public.js';
+import { openMcpCredential, sealMcpCredential } from '../../src/features/remote-mcp/crypto.js';
+import { createRemoteMcpService } from '../../src/features/remote-mcp/public.js';
 import { createIsolatedSchemaDatabase, createRlsTestDatabase } from '../helpers/pg.js';
 import type { OutboundAddressPolicy } from '../../src/platform/net/outbound-fetch.js';
 import {
@@ -517,6 +514,26 @@ suite(
         const syncRes = await sendAs(user, `/api/v1/mcp-servers/${s1.id}/actions/sync`, 'POST', {});
         expect(syncRes.status).toBe(200);
         expect(lastAuthHeader).toBe('Bearer pg-secret-v2');
+
+        // List returns synced s1 (with joined snapshot) and unsynced second server (null snapshot) in creation order.
+        const listRes = await sendAs(user, '/api/v1/mcp-servers', 'GET');
+        expect(listRes.status).toBe(200);
+        const listed = (await listRes.json()) as {
+          data: {
+            items: Array<{
+              id: string;
+              latest_catalog_revision: number;
+              latest_snapshot: { catalog_revision: number; tools: unknown[] } | null;
+            }>;
+          };
+        };
+        expect(listed.data.items).toHaveLength(2);
+        expect(listed.data.items[0]?.id).toBe(s1.id);
+        expect(listed.data.items[0]?.latest_catalog_revision).toBe(1);
+        expect(listed.data.items[0]?.latest_snapshot?.catalog_revision).toBe(1);
+        expect(listed.data.items[0]?.latest_snapshot?.tools).toHaveLength(1);
+        expect(listed.data.items[1]?.latest_catalog_revision).toBe(0);
+        expect(listed.data.items[1]?.latest_snapshot).toBeNull();
 
         // Failed syncs (pagination, 33 tools, 8193 UTF-16 desc, >131 KiB SSE overflow) never publish partial snapshots.
         for (const [mode, expectedStatus] of [

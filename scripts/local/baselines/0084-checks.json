@@ -371,16 +371,6 @@
   ],
   "indexes": [
     {
-      "table": "mcp_server_tool_snapshots",
-      "name": "mcp_server_tool_snapshots_owner_server_rev_idx",
-      "unique": false,
-      "method": "btree",
-      "plain": true,
-      "keys": ["owner_id", "server_id", "catalog_revision"],
-      "options": [0, 0, 3],
-      "predicate": null
-    },
-    {
       "table": "mcp_servers",
       "name": "mcp_servers_owner_status_idx",
       "unique": false,

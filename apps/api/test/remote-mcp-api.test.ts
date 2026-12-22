@@ -62,6 +62,7 @@ function createInMemoryMcpPool() {
   let failNextAudit = false;
   let lockRowForNowait = false;
   let sawForUpdateNowait = false;
+  let snapshotSelectCount = 0;
 
   function makeClient(): PoolClient {
     let txOwner: string | null = null;
@@ -220,12 +221,36 @@ function createInMemoryMcpPool() {
         if (
           normalized.startsWith('SELECT') &&
           normalized.includes('FROM mcp_servers') &&
+          normalized.includes('LEFT JOIN mcp_server_tool_snapshots') &&
           normalized.includes("status <> 'deleted'")
         ) {
           const ownerId = params[0] as string;
           const rows = Array.from(servers.values())
             .filter((s) => s.owner_id === ownerId && s.status !== 'deleted')
-            .map((s) => ({ ...s }));
+            .sort(
+              (a, b) => a.created_at.getTime() - b.created_at.getTime() || a.id.localeCompare(b.id),
+            )
+            .map((s) => {
+              const snap =
+                s.latest_catalog_revision > 0
+                  ? snapshots.find(
+                      (sn) =>
+                        sn.owner_id === s.owner_id &&
+                        sn.server_id === s.id &&
+                        sn.catalog_revision === s.latest_catalog_revision,
+                    )
+                  : undefined;
+              return {
+                ...s,
+                snap_id: snap?.id ?? null,
+                snap_server_id: snap?.server_id ?? null,
+                snap_catalog_revision: snap?.catalog_revision ?? null,
+                snap_grant_revision: snap?.grant_revision ?? null,
+                snap_tools_json: snap?.tools_json ?? null,
+                snap_catalog_sha256: snap?.catalog_sha256 ?? null,
+                snap_synced_at: snap?.synced_at ?? null,
+              };
+            });
           return { rows, rowCount: rows.length };
         }
         if (normalized.startsWith('UPDATE mcp_servers SET display_name = $3')) {
@@ -333,6 +358,7 @@ function createInMemoryMcpPool() {
           return { rows: [{ ...snap }], rowCount: 1 };
         }
         if (normalized.includes('FROM mcp_server_tool_snapshots')) {
+          snapshotSelectCount += 1;
           const ownerId = params[0] as string;
           const serverId = params[1] as string;
           const rev = params[2] as number | undefined;
@@ -367,6 +393,9 @@ function createInMemoryMcpPool() {
     },
     get sawForUpdateNowait() {
       return sawForUpdateNowait;
+    },
+    getSnapshotSelectCount() {
+      return snapshotSelectCount;
     },
   };
 }
@@ -888,6 +917,26 @@ describe('/api/v1/mcp-servers CRUD, S+C+O, credential binding, quota, audit and 
       expect(synced.data.snapshot.catalog_revision).toBe(1);
       expect(synced.data.snapshot.tools).toHaveLength(1);
       expect(db.snapshots).toHaveLength(1);
+
+      // List returns joined latest_snapshot in one query without issuing per-server snapshot SELECTs.
+      const selectsBeforeList = db.getSnapshotSelectCount();
+      const listRes = await app.handle(
+        makeRequest('/api/v1/mcp-servers', { method: 'GET', sessionId: sessionA }),
+      );
+      expect(listRes.status).toBe(200);
+      const listed = (await listRes.json()) as {
+        data: {
+          items: Array<{
+            id: string;
+            latest_snapshot: { catalog_revision: number; tools: unknown[] } | null;
+          }>;
+        };
+      };
+      expect(listed.data.items).toHaveLength(1);
+      expect(listed.data.items[0]?.id).toBe(created.id);
+      expect(listed.data.items[0]?.latest_snapshot?.catalog_revision).toBe(1);
+      expect(listed.data.items[0]?.latest_snapshot?.tools).toHaveLength(1);
+      expect(db.getSnapshotSelectCount()).toBe(selectsBeforeList);
 
       // Start a 2nd sync, mutate server (disable) while tools/list is in flight -> stale sync returns 409 and does NOT publish snapshot #2!
       holdToolsList = () => {};
