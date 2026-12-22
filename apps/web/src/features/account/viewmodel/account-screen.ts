@@ -33,6 +33,7 @@ export async function loadAccountScreen(
       conversations: '原对话页面',
       approvals: '原提醒确认页面',
       'document-approvals': '原文档批准页面',
+      'external-action-approvals': '原外部行动批准页面',
       tasks: '原提醒任务页面',
       activity: '活动页面',
       account: '账户页面',

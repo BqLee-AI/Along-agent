@@ -54,3 +54,27 @@ export type {
   CreateDocumentApprovalInput,
 } from './document/document-evidence.js';
 export { readReleaseApprovalDetail } from './release-query.js';
+export { createExternalAction } from './external-actions/service.js';
+export { createExternalActionApprovalProjection } from './external-actions/projection.js';
+export {
+  createExternalActionWorker,
+  executeExternalAction,
+  recoverExternalAction,
+  acceptExternalActionReceipt,
+} from './external-actions/execution.js';
+export { createExecutorIdentity } from './external-actions/process-identity.js';
+export type { ExternalActionApprovalSummary } from '@along/contracts';
+export type {
+  ExternalActionDisclosurePreparation,
+  ExternalActionDelivery,
+} from './external-actions/projection.js';
+export type {
+  ExternalActionConfig,
+  ExternalActionCapability,
+  ExternalActionExecutor,
+  SourceAuthority,
+  TargetWriteAuthority,
+  CreateExternalActionInput,
+  ExternalActionDeps,
+  BoundUpstreamReceipt,
+} from './external-actions/store.js';

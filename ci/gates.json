@@ -99,8 +99,8 @@
     },
     "D8": {
       "status": "enforced",
-      "scope": "controlled-model current-tree production Bun/MCP; unified delegation/1 + harness/v8 local/signed-HTTP Run, document approval resume and atomic rejection, direct reminder creation and standalone reminder approval transaction/cancel receipt gate, bounded six-large-document context, original-observation retrieval, delegated workspace direct edit, independent readback, zero-write conflict, empty scope, unknown effects, cancellation, replay and strict public DTOs",
-      "owner": "#47, #62, #83, #121, #327",
+      "scope": "controlled-model current-tree production Bun/MCP; unified delegation/1 + harness/v8 local/signed-HTTP Run, document approval resume and atomic rejection, direct reminder creation and standalone reminder approval transaction/cancel receipt gate, bounded six-large-document context, original-observation retrieval, delegated workspace direct edit, independent readback, standalone external-action approval, single-use execution and disclosure revalidation with controlled upstream, zero-write conflict, empty scope, unknown effects, cancellation, replay and strict public DTOs",
+      "owner": "#47, #62, #83, #121, #327, #400",
       "remaining": {
         "status": "partial",
         "scope": "other external tool/connector seams; real-provider task quality, arbitrary crash recovery and generic external exactly-once"
@@ -119,7 +119,9 @@
           "apps/api/test/contracts/harness-context-consumer.test.ts",
           "apps/api/test/contracts/context-observation.test.ts",
           "apps/api/test/contracts/timezone-delegation.test.ts",
-          "apps/api/test/contracts/recurring-reminders.test.ts"
+          "apps/api/test/contracts/recurring-reminders.test.ts",
+          "apps/api/test/contracts/external-action-approvals.test.ts",
+          "apps/api/test/integration/external-action-execution-fault.test.ts"
         ],
         "consumer_cases": [
           "D8.approval.local",
@@ -163,7 +165,17 @@
           "D8.timezone-local-unsupported",
           "D8.timezone-http-unsupported",
           "D8.recurring-reminders.local",
-          "D8.recurring-reminders.http"
+          "D8.recurring-reminders.http",
+          "D8.external-action-approval.local",
+          "D8.external-action-approval.http",
+          "D8.external-action-frozen-presentation.local",
+          "D8.external-action-frozen-presentation.http",
+          "D8.external-action-session-expiry.local",
+          "D8.external-action-session-expiry.http",
+          "D8.external-action-execution.local",
+          "D8.external-action-execution.http",
+          "D8.external-action-disclosure.local",
+          "D8.external-action-disclosure.http"
         ]
       }
     },

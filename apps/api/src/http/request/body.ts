@@ -1,6 +1,5 @@
+import { MAX_HTTP_BODY_BYTES as MAX_BODY_BYTES } from '@along/contracts';
 import { ApplicationError, validationError } from '../../platform/errors.js';
-
-const MAX_BODY_BYTES = 131072;
 
 /** Signed webhooks must authenticate the exact bytes, with the same streaming cap as JSON. */
 export async function readRawBody(request: Request): Promise<Buffer | null> {

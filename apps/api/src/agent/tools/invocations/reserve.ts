@@ -115,8 +115,10 @@ async function reserveInvocations(
     // order, never UUID, timestamp or lexicographic slot order.
     const existing: Invocation[] = [];
     for (const input of reservations) {
+      // Key columns are immutable (0014 trigger); FOR NO KEY UPDATE stays compatible
+      // with FK KEY SHARE locks from external-action approval revisions.
       const result = await client.query(
-        'SELECT * FROM tool_invocations WHERE run_id = $1 AND call_key = $2 FOR UPDATE',
+        'SELECT * FROM tool_invocations WHERE run_id = $1 AND call_key = $2 FOR NO KEY UPDATE',
         [ctx.runId, input.callKey],
       );
       if (!result.rows[0]) continue;

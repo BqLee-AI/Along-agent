@@ -27,6 +27,7 @@ const conversationAdapters = [
 ];
 const featureAdapters = exactPaths([
   approvalController,
+  'apps/api/src/features/approvals/external-actions/controller.ts',
   ...conversationAdapters,
   'apps/api/src/features/billing/controller.ts',
   'apps/api/src/features/entitlements/controller.ts',

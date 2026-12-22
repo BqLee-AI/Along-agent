@@ -11,6 +11,7 @@ import type { RemoteMcpService, RemoteMcpServiceOptions } from '../features/remo
 import type { ProactiveService } from '../features/proactive-service/public.js';
 import type { StandingTasksService } from '../features/standing-tasks/public.js';
 import type { ActivityProjection } from '../features/oversight/public.js';
+import type { ExternalActionConfig } from '../features/approvals/public.js';
 import type {
   AccountService,
   InvitedAccountService,
@@ -45,5 +46,7 @@ export interface AppDeps {
   proactiveService?: ProactiveService | undefined;
   standingTasks?: StandingTasksService | undefined;
   activityProjections?: readonly ActivityProjection[];
+  /** Trusted registration only. No write adapter is registered in Part-2A production. */
+  externalActionConfig?: ExternalActionConfig;
   onDefaultModelChanged?: (client: PoolClient, ownerId: string) => Promise<void>;
 }

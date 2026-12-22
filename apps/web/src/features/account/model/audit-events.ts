@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { readEnvelope } from '@/shared/http/client';
 import { api } from '@/shared/http/eden';
 
-export const filters = ['全部', '登录与会话', '凭据与密钥', '订阅与权益'] as const;
+export const filters = ['全部', '登录与会话', '凭据与密钥', '订阅与权益', '审批'] as const;
 export type Filter = (typeof filters)[number];
 const events: Record<string, [string, Exclude<Filter, '全部'>]> = {
   'auth.sign_in': ['登录', '登录与会话'],
@@ -15,6 +15,8 @@ const events: Record<string, [string, Exclude<Filter, '全部'>]> = {
   'auth.password_reset': ['重置密码', '凭据与密钥'],
   'auth.extension_token': ['浏览器扩展令牌', '凭据与密钥'],
   'credential.model_provider': ['模型服务商凭据', '凭据与密钥'],
+  'credential.mcp_server': ['MCP 服务凭据', '凭据与密钥'],
+  'external_action.approval': ['外部行动批准', '审批'],
   'credential.feishu': ['飞书凭据', '凭据与密钥'],
   'credential.tencent_docs': ['腾讯文档凭据', '凭据与密钥'],
   'credential.email': ['邮箱凭据', '凭据与密钥'],
@@ -39,6 +41,20 @@ const actions = new Map(
     connect: '连接',
     disconnect: '断开连接',
     authorize: '授权',
+    propose: '创建提案',
+    confirm: '确认',
+    reject: '拒绝',
+    revise: '修改提案',
+    resolve_not_effective: '登记未生效核对',
+    permit: '记录一次写许可',
+    receipt: '记录上游回执',
+    receipt_conflict: '记录矛盾回执',
+    failed: '记录明确未受理',
+    unknown: '记录结果未知',
+    recover_unknown: '恢复未知结果记录',
+    transport_drained: '记录传输结束',
+    never_started: '记录未发起调用',
+    process_exit_verified: '记录原执行进程退出',
     resend: '重新发送',
     accept: '接受',
     accept_invitation: '接受邀请',
@@ -63,6 +79,8 @@ const resources = new Map(
     invitation: '邀请',
     extension_token: '扩展令牌',
     model_provider: '模型服务商',
+    mcp_server: 'MCP 服务',
+    external_action_approval: '外部行动批准',
     email_connection: '邮箱连接',
     feishu_bot: '飞书机器人',
     feishu_bot_connection: '飞书机器人连接',

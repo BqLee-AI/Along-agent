@@ -22,6 +22,10 @@ import {
   syncDefaultProactiveService,
 } from '../features/proactive-service/public.js';
 import { createStandingTasksService } from '../features/standing-tasks/public.js';
+import {
+  createExternalActionWorker,
+  type ExternalActionConfig,
+} from '../features/approvals/public.js';
 import { createOfficeLearning } from '../features/office-connectors/public.js';
 import { createEmailConnectorService } from '../features/email-connectors/public.js';
 import { startAccountWork } from '../worker/account-work.js';
@@ -83,6 +87,9 @@ export async function startApplication(): Promise<Application> {
     const registry = await loadWorkspaceRegistry();
     const timeContext = loadTimeContext(process.env.TZDB_VERSION);
     const harness = loadHarnessServices();
+    // Part-2A intentionally registers no writer. A learning/read grant is not
+    // external write authority; Part-2B must supply both explicit authority and executor.
+    const externalActionConfig: ExternalActionConfig = {};
     function services(pool: Pool | null) {
       const officeLearning = pool
         ? createOfficeLearning(pool, undefined, undefined, async (ownerId, purpose) => {
@@ -134,6 +141,7 @@ export async function startApplication(): Promise<Application> {
         emailConnector,
         proactiveService,
         standingTasks,
+        externalActionConfig,
       };
     }
     // Compose each service graph with its own pool, including nested dependencies.
@@ -190,7 +198,25 @@ export async function startApplication(): Promise<Application> {
       });
       if (pool && officeLearning) {
         let standingExecution: Promise<void> | undefined;
+        let externalActionExecution: Promise<void> | undefined;
+        const externalActions = createExternalActionWorker({ pool, config: externalActionConfig });
         const stopPhases = startAccountWork([
+          {
+            name: 'external-actions',
+            async run() {
+              // External I/O must not hold up unrelated account phases.
+              externalActionExecution ??= externalActions
+                .tick()
+                .catch((error: unknown) =>
+                  console.error('[worker] external action execution failed', {
+                    kind: error instanceof Error ? error.name : 'UNKNOWN',
+                  }),
+                )
+                .finally(() => {
+                  externalActionExecution = undefined;
+                });
+            },
+          },
           { name: 'office-learning', run: () => officeLearning.runDue() },
           {
             name: 'memory-learning',
@@ -224,8 +250,9 @@ export async function startApplication(): Promise<Application> {
             : []),
         ]);
         stopAccountWork = async () => {
+          externalActions.stop();
           await stopPhases();
-          await standingExecution;
+          await Promise.all([standingExecution, externalActionExecution]);
         };
         // Event-driven bot openings: wakes immediately on Bot creation / immediate retry
         // via PG NOTIFY and tracks nearest lease/backoff `available_at` with 15s idle fallback.

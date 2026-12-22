@@ -94,7 +94,7 @@ export function AppShell({
   const active =
     pathname === '/' || /^\/(document-approvals|news)(\/|$)/.test(pathname)
       ? '/'
-      : /^\/activity(?:\/|$)/.test(pathname)
+      : /^\/(?:activity|external-action-approvals)(?:\/|$)/.test(pathname)
         ? '/activity'
         : /^\/(tasks|approvals)(?:\/|$)/.test(pathname)
           ? '/tasks'
