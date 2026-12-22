@@ -2,7 +2,16 @@ import { useContext } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion } from 'motion/react';
 import { Select } from '@lorelum/lumen-ui/components/select';
-import { Cpu, FolderOpen, Laptop, MessagesSquare, Plug, Sparkles, UserRound } from 'lucide-react';
+import {
+  Cpu,
+  CreditCard,
+  FolderOpen,
+  Laptop,
+  MessagesSquare,
+  Plug,
+  Sparkles,
+  UserRound,
+} from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { instant, pillSpring, useReducedContentMotion } from '@/shared/ui/content-motion';
 import WorkspaceLink from '@/shell/view/workspace-link';
@@ -11,6 +20,7 @@ import { settingsGroups } from '../model/capabilities';
 
 const icons: Record<string, LucideIcon> = {
   '/account': UserRound,
+  '/billing': CreditCard,
   '/models': Cpu,
   '/materials': FolderOpen,
   '/skills': Sparkles,
