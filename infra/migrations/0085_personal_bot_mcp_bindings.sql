@@ -78,10 +78,11 @@ BEGIN
     IF NOT personal_bot_skill_config_valid((config - 'avatar') - 'mcp_bindings') THEN
       RETURN false;
     END IF;
-    -- Ordinary tool_ids must never grant reserved MCP prefixes, skill loaders, or control exits.
+    -- Ordinary tool_ids must never grant reserved MCP prefixes or the skill loader
+    -- (finish_goal remains allowed in tool_ids for existing Bot configs & smoke contracts).
     IF EXISTS (
       SELECT 1 FROM jsonb_array_elements_text(config->'tool_ids') AS tool(name)
-      WHERE name LIKE 'mcp\_\_%' ESCAPE '\' OR name IN ('load_skill', 'finish_goal')
+      WHERE name LIKE 'mcp\_\_%' ESCAPE '\' OR name = 'load_skill'
     ) THEN
       RETURN false;
     END IF;
@@ -99,11 +100,12 @@ BEGIN
   END;
   $$;
 
-  -- Strip reserved identifiers (`mcp__*`, `load_skill`, `finish_goal`) from historical
+  -- Strip reserved identifiers (`mcp__*`, `load_skill`) from historical
   -- Bot configs' `tool_ids` before installing the stricter CHECK constraint. Those strings
   -- never held runtime execution authority under pre-0085 rules; removing them preserves
-  -- all other fields, remaining tool_ids order, and historical Run frozen_context while
-  -- bumping revision on modified rows so stale clients cannot silently overwrite them.
+  -- all other fields, remaining tool_ids order (including `finish_goal`), and historical Run
+  -- frozen_context while bumping revision on modified rows so stale clients cannot silently
+  -- overwrite them.
   -- Temporarily lift FORCE RLS inside this atomic migration transaction so a plain
   -- non-BYPASSRLS table owner can clean cross-owner historical rows without setting
   -- app.current_owner_id, then restore FORCE RLS immediately before adding the CHECK.
@@ -120,7 +122,7 @@ BEGIN
           SELECT jsonb_agg(elem.value ORDER BY elem.ord)
           FROM jsonb_array_elements_text(config->'tool_ids') WITH ORDINALITY AS elem(value, ord)
           WHERE elem.value NOT LIKE 'mcp\_\_%' ESCAPE '\'
-            AND elem.value NOT IN ('load_skill', 'finish_goal')
+            AND elem.value <> 'load_skill'
         ),
         '[]'::jsonb
       ),
@@ -130,7 +132,7 @@ BEGIN
     SELECT 1
     FROM jsonb_array_elements_text(config->'tool_ids') AS tool(name)
     WHERE tool.name LIKE 'mcp\_\_%' ESCAPE '\'
-       OR tool.name IN ('load_skill', 'finish_goal')
+       OR tool.name = 'load_skill'
   );
 
   ALTER TABLE personal_bots FORCE ROW LEVEL SECURITY;

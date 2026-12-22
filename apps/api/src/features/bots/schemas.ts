@@ -24,7 +24,7 @@ export const PersonalBotConfigSchema = z
           .max(128)
           .regex(/^[a-z][a-z0-9_]*$/)
           .refine(
-            (id) => !id.startsWith('mcp__') && id !== 'load_skill' && id !== 'finish_goal',
+            (id) => !id.startsWith('mcp__') && id !== 'load_skill',
             'reserved tool identifier cannot be granted via tool_ids',
           ),
       )

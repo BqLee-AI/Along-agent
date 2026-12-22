@@ -1696,7 +1696,8 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
           skill_ids: [skillId],
         };
         // Pre-0085 personal_bot_config_shape allowed any /^[a-z][a-z0-9_]*$/ in tool_ids,
-        // including strings that become reserved in 0085 (`load_skill`, `finish_goal`, `mcp__*`).
+        // including strings that become reserved in 0085 (`load_skill`, `mcp__*`), while
+        // `finish_goal` remains explicitly allowed for existing Bot configs & smoke contracts.
         const historicalReservedConfig = {
           name: 'Historical Reserved Tool Bot',
           introduction: 'Pre-0085 bot with reserved strings in tool_ids',
@@ -1765,7 +1766,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
             revision: 2,
             config: {
               ...historicalReservedConfig,
-              tool_ids: ['workspace_read', 'list_tasks'],
+              tool_ids: ['workspace_read', 'list_tasks', 'finish_goal'],
             },
           });
           // Historical Run frozen_context remains untouched.
@@ -1880,9 +1881,9 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         name: 'Owner B Reserved Bot',
         introduction: '',
         role: '',
-        instructions: 'Keep list_tasks',
+        instructions: 'Keep list_tasks and finish_goal',
         model_selection: null,
-        tool_ids: ['finish_goal', 'list_tasks'],
+        tool_ids: ['mcp__owner_b__read', 'list_tasks', 'finish_goal'],
         workspace_ids: [],
       };
       await sql(adminDbUrl.toString(), async (client) => {
@@ -1986,7 +1987,7 @@ databaseTests('0024 history convergence against isolated PostgreSQL 16', () => {
         expect(byId.get(botB)).toEqual({
           id: botB,
           revision: 2,
-          config: { ...reservedConfigB, tool_ids: ['list_tasks'] },
+          config: { ...reservedConfigB, tool_ids: ['list_tasks', 'finish_goal'] },
         });
       });
     } finally {

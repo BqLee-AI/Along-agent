@@ -324,7 +324,7 @@ suite('Bot managed MCP bindings, extension 403 gate, and catalog/frame budgets o
         });
         expect(res.status).toBe(422);
       }
-      for (const reserved of ['mcp__docs_a__search', 'load_skill', 'finish_goal']) {
+      for (const reserved of ['mcp__docs_a__search', 'load_skill']) {
         const res = await callApi(app, owner, 'POST', '/api/v1/bots', {
           ...baseBotConfig,
           tool_ids: [reserved],
