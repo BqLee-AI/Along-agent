@@ -22,6 +22,7 @@ export const settingsGroups = [
     title: '通用',
     items: [
       { href: '/account', label: '账户' },
+      { href: '/billing', label: '套餐与用量' },
       { href: '/models', label: '模型' },
       { href: '/materials', label: '资料' },
     ],
