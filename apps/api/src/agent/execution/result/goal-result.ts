@@ -1,11 +1,8 @@
 import type { PoolClient } from 'pg';
 import { GoalResultSchema, HarnessToolResultSchema, type GoalResult } from '@along/contracts';
 import type { ToolContext } from '../../tools/contracts.js';
-import {
-  isRecoverableResearchFailure,
-  readRunInvocationStates,
-  type RunInvocationState,
-} from '../../tools/invocations/run-state.js';
+import { readRunInvocationStates } from '../../tools/invocations/run-state.js';
+import { classifyLedgerOutcome, researchToolRole } from '../../tools/outcome-policy.js';
 import {
   readInvocationSnapshots,
   type InvocationSnapshot,
@@ -24,6 +21,10 @@ import {
   readContinuationReceipts,
 } from '../../run/continuation/target.js';
 import { stateConflict } from '../../../platform/errors.js';
+import {
+  hasAccountMemoryForRun,
+  type AccountMemoryRunScope,
+} from '../../../features/memory/public.js';
 import { botScopeAllows, lockRunBotScope } from '../../../features/bots/public.js';
 import {
   readActiveSameNoteTasks,
@@ -219,11 +220,10 @@ export class MissingResearchEvidence extends Error {}
 async function validateResearchCompletion(
   client: PoolClient,
   context: ToolContext,
-  states: readonly RunInvocationState[],
+  mixed: boolean,
   referenced: readonly InvocationSnapshot[],
 ): Promise<void> {
   const research = 'browser_research_public_web';
-  if (!states.some((row) => row.tool_id === research)) return;
   if (!botScopeAllows(await lockRunBotScope(client, context), research))
     throw stateConflict('public web research authorization revoked');
   // Use acceptance order, not reservation order, and never let later searches
@@ -236,8 +236,7 @@ async function validateResearchCompletion(
      ORDER BY accepted_at, invocation_id LIMIT 1`,
     [context.ownerId, context.conversationId, context.runId, research],
   );
-  const discovery =
-    rows[0]?.purpose === 'find_sources' && states.every((row) => row.tool_id === research);
+  const discovery = rows[0]?.purpose === 'find_sources' && !mixed;
   // This is a Run-level provenance floor, not a semantic check of each claim.
   const supported = referenced.some(({ tool_id, result }) => {
     if (tool_id !== research || result.status !== 'ok' || result.result.kind !== research)
@@ -255,13 +254,43 @@ async function validateResearchCompletion(
     );
 }
 
+// Use accepted effects, not a model claim, approval preview or unresolved write.
+function withCopyNotice(
+  goal: GoalResult,
+  documents: RunGoalDocumentEvidence['effects'],
+  reminder: boolean,
+) {
+  const workspace = documents.some(({ status }) => status === 'applied' || status === 'verified');
+  if (!workspace && !reminder) return goal;
+  const notice =
+    workspace && reminder
+      ? '删除原记忆不会自动删除已写入的工作区内容，也不会自动取消已创建的提醒。请另行编辑或删除文件、取消提醒。'
+      : workspace
+        ? '删除原记忆不会自动删除已写入的工作区内容。请另行编辑或删除文件。'
+        : '删除原记忆不会自动取消已创建的提醒。请另行取消提醒。';
+  // Reserve space inside GoalResult's answer limit without splitting a surrogate pair.
+  const text = goal.answer
+    .slice(0, 1024 * 1024 - notice.length - 2)
+    .replace(/[\uD800-\uDBFF]$/u, '');
+  return { ...goal, answer: `${text}\n\n${notice}` };
+}
+
 export async function validateGoalResult(
   client: PoolClient,
   context: ToolContext,
   supplied: unknown,
+  memory: AccountMemoryRunScope | null = null,
 ): Promise<GoalResult> {
   const goal = GoalResultSchema.parse(supplied);
   const states = await readRunInvocationStates(client, context);
+  let hasResearch = false;
+  let mixed = false;
+  for (const row of states) {
+    const role = researchToolRole(context, row.tool_id);
+    if (role === null) throw stateConflict('unresolved tool policy in Run invocation ledger');
+    if (role === 'research') hasResearch = true;
+    if (role === 'business') mixed = true;
+  }
   const refs = [...new Set(goal.outcomes.flatMap((item) => item.receipt_refs))];
   const inherited = await inheritedGoal(client, context);
   const inheritedRefs = new Set(
@@ -368,29 +397,30 @@ export async function validateGoalResult(
     ),
   );
   if (
-    states.some((row) => row.state === 'unknown') &&
+    states.some((row) => classifyLedgerOutcome(row) === 'unknown') &&
     goal.status !== 'unknown' &&
     goal.status !== 'cancelled'
   )
     throw stateConflict('goal masks unknown tool effect');
   if (
     goal.status === 'completed' &&
-    states.some(
-      (row) =>
-        row.state !== 'completed' ||
-        (row.outcome_kind !== 'success' &&
-          !isRecoverableResearchFailure(row) &&
-          !(
-            row.outcome_kind === 'approval_pending' &&
-            (documents.resolvedApprovalInvocationIds.includes(row.invocation_id) ||
-              (row.approval_ref?.kind === 'browser' &&
-                releasedBrowserApprovals.has(row.approval_ref.approval_id)))
-          )),
-    )
+    states.some((row) => {
+      const outcome = classifyLedgerOutcome(row);
+      return (
+        outcome !== 'success' &&
+        outcome !== 'recoverable_research_failure' &&
+        !(
+          outcome === 'approval_pending' &&
+          (documents.resolvedApprovalInvocationIds.includes(row.invocation_id) ||
+            (row.approval_ref?.kind === 'browser' &&
+              releasedBrowserApprovals.has(row.approval_ref.approval_id)))
+        )
+      );
+    })
   )
     throw stateConflict('goal completion has unresolved or rejected actions');
-  if (goal.status === 'completed')
-    await validateResearchCompletion(client, context, states, accepted);
+  if (goal.status === 'completed' && hasResearch)
+    await validateResearchCompletion(client, context, mixed, accepted);
   if (
     goal.status === 'blocked' &&
     goal.clarification?.kind === 'target_selection' &&
@@ -435,7 +465,9 @@ export async function validateGoalResult(
       }
     }
   }
-  return goal;
+  return memory?.disclosureScope === 'private_readonly' && !memory.hasOfficeEvidence
+    ? withCopyNotice(goal, documents.effects, creations.length > 0)
+    : goal;
 }
 
 // Interruption is not a semantic reassessment of the user's goals: preserve
@@ -454,6 +486,11 @@ export async function interruptedGoalResult(
     hasUnknown: unknown,
   } = await readRunInterruptionEvidence(client, binding);
   const inherited = await inheritedGoal(client, binding);
+  // Interruption may follow revocation. Read only the frozen classification,
+  // never reopen private memory or echo a derived reminder's note.
+  const privateCopies =
+    (documents.length > 0 || creations.length > 0) &&
+    (await hasAccountMemoryForRun(client, binding, 'private_readonly'));
   const outcomes: GoalResult['outcomes'] = settings.map((setting) => ({
     description:
       setting.timezone_id === null
@@ -485,7 +522,7 @@ export async function interruptedGoalResult(
   );
   outcomes.push(
     ...creations.map((creation) => ({
-      description: `已记录提醒：${creation.original_note ?? creation.task_id}`,
+      description: `已记录提醒：${privateCopies ? creation.task_id : (creation.original_note ?? creation.task_id)}`,
       status: 'achieved' as const,
       receipt_refs: [creation.invocation_id],
     })),
@@ -526,7 +563,7 @@ export async function interruptedGoalResult(
     status: unknown ? 'unknown' : 'not_done',
     receipt_refs: [],
   });
-  return GoalResultSchema.parse({
+  const goal = GoalResultSchema.parse({
     status:
       status === 'cancelled'
         ? 'cancelled'
@@ -544,4 +581,5 @@ export async function interruptedGoalResult(
         '；',
       )}${outcomes.length > 1 ? '。' : ''}本轮执行已中断；已接受的效果不会回滚，刷新或重连不会重做。${unknown ? '存在效果未知的调用，不会自动重试。' : ''}`,
   });
+  return privateCopies ? withCopyNotice(goal, documents, creations.length > 0) : goal;
 }

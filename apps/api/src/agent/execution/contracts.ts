@@ -13,6 +13,7 @@ import type {
 } from '../../features/model-providers/public.js';
 import type { ContextPolicy, HarnessR3ContextStart } from '@along/contracts';
 import type { RunOwnership } from './driver/ownership.js';
+import type { RunToolPolicyContext } from '../tools/contracts.js';
 import type {
   FeishuBotDocxGrant,
   OfficeLearning,
@@ -30,7 +31,7 @@ export interface HarnessServices {
 }
 
 /** Runtime execution augments frozen conversation facts, never the reverse. */
-export interface RunContext extends Omit<RunFacts, 'ownership'> {
+export interface RunContext extends Omit<RunFacts, 'ownership'>, RunToolPolicyContext {
   feishuDocx?: { connectionId: string; sessionId: string; url: string } | FeishuBotDocxGrant;
   ownership?: RunOwnership;
   followup?: FollowupRunScope;

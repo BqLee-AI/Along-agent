@@ -25,6 +25,7 @@ import type {
   HarnessMemorySourceSchema,
 } from '@along/contracts';
 import type { RunOwnership } from '../execution/driver/ownership.js';
+import type { AccountMemoryDisclosureScope } from '../../features/memory/public.js';
 import type { z } from 'zod';
 
 export const DELEGATION_WORKSPACE_READ_TOOL_IDS = [
@@ -91,7 +92,25 @@ export const TASK_STATES = [
   'cancelled',
 ] as const;
 
-export interface ToolContext {
+export type RunTaint = 'private_local' | 'external_untrusted' | 'revocable_private';
+export interface ToolDefinition {
+  readonly executionKind: ExecutionKind;
+  readonly policyClass: 'L0' | 'L1' | 'L2' | 'L3';
+  readonly parallelSafe: boolean;
+  readonly producesTaint: ReadonlySet<RunTaint> | 'inherit';
+  readonly freeFormEgress: boolean;
+  readonly createsPersistentCopy: boolean;
+  readonly contextOnly: boolean;
+  readonly localDelivery?: 'workspace-create' | 'workspace-edit' | 'personal-reminder';
+  readonly oncePerRun?: true;
+}
+export interface RunToolPolicyContext {
+  /** Host bindings for this Run only, never a model-supplied or live remote catalog. */
+  frozenToolPolicies?: ReadonlyMap<string, ToolDefinition>;
+  requiredMemoryScope?: AccountMemoryDisclosureScope;
+}
+
+export interface ToolContext extends RunToolPolicyContext {
   ownerId: string;
   conversationId: string;
   runId: string;

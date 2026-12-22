@@ -12,6 +12,7 @@ import { RuntimeState } from '../src/agent/runtime/runtime-state.js';
 import type { HarnessSessionOperations } from '../src/agent/runtime/session.js';
 import { selectDelegationToolDefinitions } from '../src/agent/tools/catalog.js';
 import type { ToolResult } from '../src/agent/tools/contracts.js';
+import { toolDefinition } from '../src/agent/tools/definitions.js';
 
 const tool = 'browser_research_public_web';
 const searchId = '00000000-0000-4000-8000-000000000001';
@@ -346,6 +347,86 @@ test('live research obtains page evidence before private read, then corrects an 
   expect(fixture.messages.join('\n')).toContain('no longer available');
   expect(fixture.messages.join('\n')).toContain('actual page text');
   expect(fixture.failed).toEqual([]);
+});
+
+for (const restored of [false, true]) {
+  test(`a frozen context loader preserves ${restored ? 'restored' : 'live'} link discovery`, async () => {
+    const loader = 'fixture_context_loader';
+    const toolPolicyContext = {
+      frozenToolPolicies: new Map([
+        [loader, { ...toolDefinition('get_user_prefs'), contextOnly: true }],
+      ]),
+    };
+    const loaded = { ...prefs, tool_id: loader };
+    const search = observation(searchId, 'search', [candidate], 'find_sources');
+    const goal = completed(searchId);
+    const start = startWith([tool, prefs.tool_id], restored ? [loaded, search] : []);
+    start.tools = start.tools.map((definition) =>
+      definition.name === prefs.tool_id ? { ...definition, name: loader } : definition,
+    );
+    const fixture = loopOps(
+      [
+        ...(restored
+          ? []
+          : [proposal(loader, {}), proposal(tool, { query: 'release', purpose: 'find_sources' })]),
+        proposal('finish_goal', goal),
+        proposal('finish_goal', {
+          status: 'blocked',
+          outcomes: [{ description: 'Evidence unavailable', status: 'not_done', receipt_refs: [] }],
+          clarification: null,
+          answer: 'Evidence unavailable.',
+        }),
+      ],
+      restored ? [] : [loaded, search],
+    );
+    await executeRuntimeLoop(new RuntimeState(start), start, fixture.ops, { toolPolicyContext });
+    expect(fixture.finished).toEqual([goal]);
+    expect(fixture.reserved).toEqual(restored ? [] : [loader, tool]);
+  });
+}
+
+test('a frozen context loader does not itself satisfy source discovery or verification', () => {
+  const loader = 'fixture_context_loader';
+  const context = {
+    frozenToolPolicies: new Map([
+      [loader, { ...toolDefinition('get_user_prefs'), contextOnly: true }],
+    ]),
+  };
+  const discovery = new RuntimeResearch(context);
+  discovery.restore({ ...prefs, tool_id: loader });
+  discovery.restore(observation(searchId, 'search', [candidate], 'find_sources'));
+  expect(discovery.missingEvidence(completed(prefsId))).toContain('receipt that returned sources');
+
+  const verification = new RuntimeResearch(context);
+  verification.restore({ ...prefs, tool_id: loader });
+  verification.restore(observation(searchId, 'search', [candidate]));
+  expect(verification.missingEvidence(completed(prefsId))).toContain('actual page text');
+  expect(verification.missingEvidence(completed(searchId, prefsId))).toContain('actual page text');
+});
+
+test('unresolved frozen tool identity in a restored ledger cannot reach the model', async () => {
+  const unknown = 'fixture_unknown_loader';
+  const saved = { ...prefs, tool_id: unknown };
+  const start = startWith([tool, prefs.tool_id], [saved]);
+  const fixture = loopOps([proposal('finish_goal', completed(prefsId))], []);
+  await expect(executeRuntimeLoop(new RuntimeState(start), start, fixture.ops)).rejects.toThrow(
+    'unresolved tool policy',
+  );
+  expect(fixture.finished).toEqual([]);
+  expect(fixture.messages).toEqual([]);
+});
+
+test('an advertised tool without a frozen identity cannot be reserved', async () => {
+  const unknown = 'fixture_unknown_loader';
+  const saved = { ...prefs, tool_id: unknown };
+  const live = startWith([prefs.tool_id]);
+  live.tools = live.tools.map((definition) =>
+    definition.name === prefs.tool_id ? { ...definition, name: unknown } : definition,
+  );
+  const proposed = loopOps([proposal(unknown, {})], [saved]);
+  await executeRuntimeLoop(new RuntimeState(live), live, proposed.ops);
+  expect(proposed.reserved).toEqual([]);
+  expect(proposed.failed).toMatchObject([{ error: { code: 'TOOL_DENIED' } }]);
 });
 
 test('ordinary search permits a later local read but not a second search', async () => {

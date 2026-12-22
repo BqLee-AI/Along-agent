@@ -6,7 +6,12 @@ import {
 import { ApplicationError } from '../../platform/errors.js';
 import type { HarnessSessionOperations } from './session.js';
 import type { ToolInvokeReply } from './tools.js';
-import type { ToolResult } from '../tools/contracts.js';
+import type { RunToolPolicyContext, ToolResult } from '../tools/contracts.js';
+import {
+  classifyToolOutcome,
+  isRecoverableToolFailure,
+  researchToolRole,
+} from '../tools/outcome-policy.js';
 import {
   hasMemoryWriteDirective,
   isBlockingReminderDirective,
@@ -55,18 +60,6 @@ function approvalOf(
   return null;
 }
 
-function recoverableFailure(state: RuntimeState, tool: string, status: string): boolean {
-  return (
-    state.delegated &&
-    status === 'failed' &&
-    (tool === 'learn_docs_search' ||
-      tool === 'browser_read_public_page' ||
-      tool === 'browser_download_public_csv' ||
-      tool === 'browser_search_public_web' ||
-      tool === 'browser_research_public_web')
-  );
-}
-
 // Direct-stream auto-completion requires BOTH positive proof that the user prompt is a
 // pure read-only personal advice/profile question AND a strictly local read-only Run tool
 // surface. Any unavailable write request (e.g. "帮我把周报写到 weekly.md" on a read-only Bot)
@@ -97,7 +90,7 @@ export async function executeRuntimeLoop(
   state: RuntimeState,
   start: Start,
   ops: HarnessSessionOperations,
-  options?: { directAnswerEligible?: boolean },
+  options?: { directAnswerEligible?: boolean; toolPolicyContext?: RunToolPolicyContext },
 ): Promise<void> {
   const directAnswerEligible = options?.directAnswerEligible === true;
   const { budget, toolRefs, toolNames } = state;
@@ -107,7 +100,8 @@ export async function executeRuntimeLoop(
   if (continuation && 'receipts' in continuation) {
     for (const { invocation_id } of continuation.receipts) accepted.add(invocation_id);
   }
-  const research = new RuntimeResearch();
+  const toolPolicyContext = options?.toolPolicyContext ?? null;
+  const research = new RuntimeResearch(toolPolicyContext);
   let searchedPublicWeb = false;
   let bootstrapFailure: string | null = null;
   for (const observation of state.observations) {
@@ -119,13 +113,16 @@ export async function executeRuntimeLoop(
     research.restore(observation);
     if (observation.view === 'projected' || observation.result.status === 'ok')
       accepted.add(invocation_id);
-    else if (observation.result.status === 'unknown') bootstrapFailure = 'TOOL_EFFECT_UNKNOWN';
-    else if (
-      bootstrapFailure !== 'TOOL_EFFECT_UNKNOWN' &&
-      !recoverableFailure(state, tool_id, observation.result.status) &&
-      !(state.delegated && observation.result.status === 'denied' && state.restoredPause)
-    )
-      bootstrapFailure = observation.result.error.code;
+    else {
+      const outcome = classifyToolOutcome(tool_id, observation.result.status);
+      if (outcome === 'unknown') bootstrapFailure = 'TOOL_EFFECT_UNKNOWN';
+      else if (
+        bootstrapFailure !== 'TOOL_EFFECT_UNKNOWN' &&
+        !(state.delegated && isRecoverableToolFailure(outcome)) &&
+        !(state.delegated && outcome === 'denied' && state.restoredPause)
+      )
+        bootstrapFailure = observation.result.error.code;
+    }
   }
 
   const message = (role: 'system' | 'user' | 'assistant', content: string) => {
@@ -326,7 +323,8 @@ export async function executeRuntimeLoop(
       continue;
     }
     const isResearch = name === 'browser_research_public_web';
-    if (!toolNames.has(name)) return finish('TOOL_DENIED');
+    if (!toolNames.has(name) || researchToolRole(toolPolicyContext, name) === null)
+      return finish('TOOL_DENIED');
     if (name === 'browser_search_public_web' && searchedPublicWeb) {
       message(
         'system',
@@ -372,9 +370,9 @@ export async function executeRuntimeLoop(
       budget.acceptAuxiliaryUsage(reply.auxiliary_usage);
     }
     if (outcome.invocationId !== id) protocolError('tool reply changed invocation');
-    if (outcome.status === 'unknown') return finish('TOOL_EFFECT_UNKNOWN');
-    if (isResearch) research.accept(id, outcome, args);
-    else research.recordOtherTool();
+    const classification = classifyToolOutcome(name, outcome.status);
+    if (classification === 'unknown') return finish('TOOL_EFFECT_UNKNOWN');
+    if (research.recordTool(name)) research.accept(id, outcome, args);
     state.nextCall++;
     toolRefs.push(id);
     if (name === 'browser_search_public_web') searchedPublicWeb = true;
@@ -421,7 +419,7 @@ export async function executeRuntimeLoop(
       outcome.status !== 'ok' &&
       (!state.delegated || outcome.status === 'failed') &&
       !deferFailure &&
-      !recoverableFailure(state, name, outcome.status)
+      !(state.delegated && isRecoverableToolFailure(classification))
     ) {
       await checkpoint();
       return finish(outcome.error.code);

@@ -131,10 +131,15 @@ async function readFrozen(client: PoolClient, { ownerId, runId }: RunAddress) {
   return rows[0]?.refs ?? null;
 }
 
-export async function hasAccountMemoryForRun(client: PoolClient, { ownerId, runId }: RunAddress) {
+export async function hasAccountMemoryForRun(
+  client: PoolClient,
+  { ownerId, runId }: RunAddress,
+  scope?: AccountMemoryDisclosureScope,
+) {
   const { rowCount } = await client.query(
-    'SELECT 1 FROM account_memory_run_context WHERE run_id=$1 AND owner_id=$2',
-    [runId, ownerId],
+    `SELECT 1 FROM account_memory_run_context WHERE run_id=$1 AND owner_id=$2
+     AND ($3::text IS NULL OR COALESCE(refs->>'disclosureScope','private_readonly')=$3)`,
+    [runId, ownerId, scope ?? null],
   );
   return rowCount === 1;
 }
@@ -195,13 +200,24 @@ async function assertCurrentCatalogRows(
   return { rows: localPrepared, hasOfficeEvidence };
 }
 
+export interface AccountMemoryRunScope {
+  readonly disclosureScope: AccountMemoryDisclosureScope;
+  readonly hasOfficeEvidence: boolean;
+}
+
 /** Minimal source projection after locked revalidation of every frozen reference. */
 export async function assertAccountMemoryScopeForRun(
   client: PoolClient,
-  address: RunAddress,
+  address: RunAddress & { requiredMemoryScope?: AccountMemoryDisclosureScope },
   office: LocalOffice = localOffice,
-): Promise<{ disclosureScope: AccountMemoryDisclosureScope; hasOfficeEvidence: boolean } | null> {
+): Promise<AccountMemoryRunScope | null> {
   const frozen = await readFrozen(client, address);
+  // Loss of the frozen projection is not equivalent to a Run that never had one.
+  if (
+    address.requiredMemoryScope &&
+    (!frozen || (frozen.disclosureScope ?? 'private_readonly') !== address.requiredMemoryScope)
+  )
+    throw stateConflict('shared memory disclosure scope changed');
   if (!frozen) return null;
   const disclosureScope: AccountMemoryDisclosureScope =
     frozen.disclosureScope ?? 'private_readonly';

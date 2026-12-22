@@ -80,7 +80,9 @@ export function invokeBrowserResearch(pool: Pool, ctx: ToolContext, input: Invoc
   const key = process.env.DEEPSEEK_SEARCH_API_KEY?.trim();
   let prepared: { plan: Plan; key: string } | ToolResult = denied;
 
-  async function authorized(client: PoolClient, replay = false): Promise<boolean> {
+  // Preparation, acceptance and replay already passed gate() under these locks.
+  // Only dispatch opens a new transaction and needs a fresh Run decision.
+  async function authorized(client: PoolClient, stage: 'gated' | 'dispatch'): Promise<boolean> {
     return (
       ctx.authorizationRevision === 'delegation/1' &&
       !ctx.feishuDocx &&
@@ -88,7 +90,8 @@ export function invokeBrowserResearch(pool: Pool, ctx: ToolContext, input: Invoc
       !ctx.signal?.aborted &&
       (await lockToolRunBinding(client, ctx)).canExecute &&
       (await isActiveOwner(client, ctx.ownerId, { lock: 'share' })) &&
-      (replay || (await permitsNewInvocation(client, ctx, toolId, input.invocationId))) &&
+      (stage === 'gated' ||
+        (await permitsNewInvocation(client, ctx, toolId, input.invocationId))) &&
       (await lockUsableRunModel(client, ctx.ownerId, ctx.runId)) !== null &&
       botScopeAllows(await lockRunBotScope(client, ctx), toolId)
     );
@@ -98,7 +101,7 @@ export function invokeBrowserResearch(pool: Pool, ctx: ToolContext, input: Invoc
     // The permit transaction has committed. Recheck revocation and start each
     // request while holding authority locks, releasing them before awaiting I/O.
     const pending = await withRunTransaction(pool, ctx.ownership, async (client) => {
-      if (!(await authorized(client)) || ctx.signal?.aborted) return null;
+      if (!(await authorized(client, 'dispatch')) || ctx.signal?.aborted) return null;
       if (plan.action === 'search') {
         return {
           action: plan.action,
@@ -149,8 +152,8 @@ export function invokeBrowserResearch(pool: Pool, ctx: ToolContext, input: Invoc
     ctx,
     input,
     async () => ('plan' in prepared ? dispatch(prepared.plan, prepared.key) : prepared),
-    async (client) => ((await authorized(client)) ? undefined : denied),
-    async (client) => authorized(client, true),
+    async (client) => ((await authorized(client, 'gated')) ? undefined : denied),
+    (client) => authorized(client, 'gated'),
     async (client) => {
       const { rows: recorded } = await client.query<{
         invocation_id: string;
@@ -160,7 +163,7 @@ export function invokeBrowserResearch(pool: Pool, ctx: ToolContext, input: Invoc
         ctx.runId,
       ]);
       if (recorded.some((row) => row.invocation_id === input.invocationId)) return 'unknown';
-      if (!(await authorized(client))) return;
+      if (!(await authorized(client, 'gated'))) return;
       if (!key) {
         prepared = unavailable;
         return;

@@ -3,7 +3,7 @@
 import type { Pool } from 'pg';
 import type { ToolContext, ToolOutcome } from './contracts.js';
 import { reserveInvocation } from './invocations/invocations.js';
-import { isToolId, toolDefinition } from './definitions.js';
+import { isToolId, resolveRunToolPolicy } from './definitions.js';
 import { handlers } from './handlers.js';
 import { forbidden } from '../../platform/errors.js';
 
@@ -24,8 +24,10 @@ export function reserveToolInvocation(
   input: { callKey: string; toolId: string; args: unknown },
   options?: { deferOnPause: true },
 ): Promise<{ invocationId: string } | { pauseRequested: true }> {
-  if (!isToolId(input.toolId)) return Promise.reject(forbidden('unregistered tool'));
-  const reservation = { ...input, executionKind: toolDefinition(input.toolId).executionKind };
+  const policy = resolveRunToolPolicy(ctx, input.toolId);
+  // A frozen policy describes authority, not an executable handler.
+  if (!policy || !isToolId(input.toolId)) return Promise.reject(forbidden('unregistered tool'));
+  const reservation = { ...input, executionKind: policy.executionKind };
   return options
     ? reserveInvocation(pool, ctx, reservation, options)
     : reserveInvocation(pool, ctx, reservation);
@@ -36,6 +38,7 @@ export function invokeTool(
   ctx: ToolContext,
   input: { invocationId: string; toolId: string; args: unknown },
 ): Promise<ToolOutcome> {
-  if (!isToolId(input.toolId)) return Promise.reject(forbidden('unregistered tool'));
+  if (!isToolId(input.toolId) || !resolveRunToolPolicy(ctx, input.toolId))
+    return Promise.reject(forbidden('unregistered tool'));
   return handlers[input.toolId](pool, ctx, input);
 }

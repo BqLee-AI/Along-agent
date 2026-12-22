@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configureWorkspaceRegistry } from '../../src/features/workspaces/public.js';
 import type { GoalResult } from '@along/contracts';
-import type { Pool } from 'pg';
+import { Client, type Pool } from 'pg';
 import type { ConversationDeps } from '../../src/agent/execution/contracts.js';
 import { RunOwnership } from '../../src/agent/execution/driver/ownership.js';
 import {
@@ -517,6 +517,60 @@ maybe('persistent tool invocation identity and local results', () => {
       input: await reserve(ctx, 'search/1', toolId, { query, ...(purpose ? { purpose } : {}) }),
     };
   }
+
+  it('reads ledger and memory once per locked research stage, including a fresh dispatch check', async () => {
+    const owners: RunOwnership[] = [];
+    const ownerId = await searchActor();
+    try {
+      await withDeepSeekSearchFixture(
+        undefined,
+        () => Response.json({ results: [candidate(1)] }),
+        async (calls) => {
+          const { ctx, input } = await openSearch(ownerId, '公开信息', owners, researchTool);
+          // Count result sets on the actual owned PG connection, not helper calls or SQL text.
+          const connection = await ctx.ownership!.transaction(async (client) => {
+            if (!(client instanceof Client)) throw new Error('expected a PG session');
+            return client.connection;
+          });
+          const stages: { ledger: number; memory: number }[] = [];
+          function command({ text }: { text: string }) {
+            if (text === 'BEGIN') stages.push({ ledger: 0, memory: 0 });
+          }
+          function describeRows({ fields }: { fields: { name: string }[] }) {
+            const names = fields.map(({ name }) => name);
+            const stage = stages.at(-1)!;
+            if (
+              names.includes('outcome_kind') &&
+              names.includes('call_key') &&
+              !names.includes('args_hash')
+            )
+              stage.ledger++;
+            if (names.length === 1 && names[0] === 'refs') stage.memory++;
+          }
+          connection.on('commandComplete', command);
+          connection.on('rowDescription', describeRows);
+          try {
+            expect(await invokeTool(pool, ctx, input)).toMatchObject({
+              status: 'ok',
+              replayed: false,
+            });
+          } finally {
+            connection.off('commandComplete', command);
+            connection.off('rowDescription', describeRows);
+          }
+          expect(calls).toHaveLength(1);
+          // Qualification, outbound handoff and acceptance must each recheck; none may reuse another transaction.
+          expect(stages).toEqual([
+            { ledger: 1, memory: 1 },
+            { ledger: 1, memory: 1 },
+            { ledger: 1, memory: 1 },
+          ]);
+        },
+      );
+    } finally {
+      await Promise.all(owners.map((owner) => owner.close()));
+    }
+  });
 
   it('refuses a stale research reservation after a private observation, before any charge or IO', async () => {
     const owners: RunOwnership[] = [];

@@ -208,7 +208,7 @@ export async function createHarnessSession(
           if (
             pending &&
             ((!context.feishuDocx && !memoryVerified) ||
-              !(await authorizePrivateOutput(client, context)))
+              !(await authorizePrivateOutput(client, context)).privateOutput)
           )
             throw forbidden('private output authority unavailable');
           if (sessionSignal.aborted) throw stateConflict('harness attempt stopped');
@@ -369,7 +369,7 @@ export async function createHarnessSession(
     }
     const { event, privateOutput } = await guarded(async (client) => {
       await assertActionAuthority(client);
-      const privateOutput = await authorizePrivateOutput(client, context);
+      const { privateOutput } = await authorizePrivateOutput(client, context);
       return stageAttemptOutput(
         client,
         context,

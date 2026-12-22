@@ -1,0 +1,68 @@
+import { resolveRunToolPolicy } from './definitions.js';
+import type { RunToolPolicyContext, ToolResult } from './contracts.js';
+
+export type LedgerOutcome =
+  | 'success'
+  | 'approval_pending'
+  | 'clarification'
+  | 'time_error'
+  | 'denied'
+  | 'failed';
+
+export type OutcomeClassification =
+  | Exclude<LedgerOutcome, 'failed'>
+  | 'unknown'
+  | 'unresolved'
+  | 'failed'
+  | 'recoverable_read_failure'
+  | 'recoverable_research_failure';
+
+// Recovery after an accepted operational failure is distinct from proving the
+// goal complete. Only research has an independent later evidence requirement
+// that can supersede its earlier failed attempts. Approval resolution and hard
+// denial handling remain the responsibility of each consumer.
+export function classifyToolOutcome(
+  toolId: string,
+  outcome: ToolResult['status'] | LedgerOutcome,
+): Exclude<OutcomeClassification, 'unresolved'> {
+  if (outcome === 'ok') return 'success';
+  if (outcome !== 'failed') return outcome;
+  switch (toolId) {
+    case 'browser_research_public_web':
+      return 'recoverable_research_failure';
+    case 'learn_docs_search':
+    case 'browser_read_public_page':
+    case 'browser_download_public_csv':
+    case 'browser_search_public_web':
+      return 'recoverable_read_failure';
+    default:
+      return 'failed';
+  }
+}
+
+export function classifyLedgerOutcome(row: {
+  tool_id: string;
+  state: 'reserved' | 'unknown' | 'completed';
+  outcome_kind: LedgerOutcome | null;
+}): OutcomeClassification {
+  if (row.state === 'unknown') return 'unknown';
+  if (row.state !== 'completed' || row.outcome_kind === null) return 'unresolved';
+  return classifyToolOutcome(row.tool_id, row.outcome_kind);
+}
+
+export function isRecoverableToolFailure(outcome: OutcomeClassification): boolean {
+  return outcome === 'recoverable_read_failure' || outcome === 'recoverable_research_failure';
+}
+
+// Only explicitly classified context loaders and the control exit are exempt
+// from business mixing. Unknown identities cannot be assumed to be loaders.
+export function researchToolRole(
+  context: RunToolPolicyContext | null,
+  toolId: string,
+): 'research' | 'business' | 'context' | 'control' | null {
+  if (toolId === 'finish_goal') return 'control';
+  const policy = resolveRunToolPolicy(context, toolId);
+  if (!policy) return null;
+  if (toolId === 'browser_research_public_web') return 'research';
+  return policy.contextOnly ? 'context' : 'business';
+}

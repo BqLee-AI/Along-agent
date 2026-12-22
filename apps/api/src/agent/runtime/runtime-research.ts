@@ -4,7 +4,8 @@ import type {
   HarnessObservation,
 } from '@along/contracts';
 import { ApplicationError } from '../../platform/errors.js';
-import type { ToolResult } from '../tools/contracts.js';
+import type { RunToolPolicyContext, ToolResult } from '../tools/contracts.js';
+import { researchToolRole } from '../tools/outcome-policy.js';
 
 type Item = BrowserResearchPublicWebPayload['items'][number];
 type Purpose = NonNullable<BrowserResearchPublicWebPayload['purpose']>;
@@ -24,6 +25,8 @@ export class RuntimeResearch {
   private readonly readUrls = new Set<string>();
   private readonly sourceReceipts = new Set<string>();
   private readonly pageReceipts = new Set<string>();
+
+  constructor(private readonly toolPolicyContext: RunToolPolicyContext | null = null) {}
 
   get active(): boolean {
     return this.started;
@@ -65,17 +68,17 @@ export class RuntimeResearch {
   }
 
   restore(observation: HarnessObservation): void {
-    if (observation.tool_id !== 'browser_research_public_web') {
-      this.recordOtherTool();
-      return;
-    }
+    if (!this.recordTool(observation.tool_id)) return;
     if (observation.view !== 'full')
       protocolError('a research receipt must be a full same-Run observation');
     this.accept(observation.invocation_id, observation.result);
   }
 
-  recordOtherTool(): void {
-    this.mixed = true;
+  recordTool(toolId: string): boolean {
+    const role = researchToolRole(this.toolPolicyContext, toolId);
+    if (role === null) protocolError('unresolved tool policy in Run observation');
+    if (role === 'business') this.mixed = true;
+    return role === 'research';
   }
 
   accept(

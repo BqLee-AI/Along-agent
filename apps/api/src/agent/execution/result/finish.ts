@@ -44,12 +44,12 @@ export function createFinishHandlers(
     const result = await guarded(async (client) => {
       // Even cancellation text may disclose memory. Acquire its owner lock before
       // research evidence takes Bot FOR SHARE, and keep both through the terminal write.
-      const privateOutput = await authorizePrivateOutput(client, context);
+      const { privateOutput, memory } = await authorizePrivateOutput(client, context);
       let goal: GoalResult;
       try {
         goal = context.followup
           ? await finishFollowupGoal(client, context, context.followup, request.goal_result)
-          : await validateGoalResult(client, context, request.goal_result);
+          : await validateGoalResult(client, context, request.goal_result, memory);
       } catch (error) {
         const missingEvidence = error instanceof MissingResearchEvidence;
         if (
@@ -138,7 +138,7 @@ export function createFinishHandlers(
                 },
               };
       const privateOutput =
-        request.outcome === 'done' && (await authorizePrivateOutput(client, context));
+        request.outcome === 'done' && (await authorizePrivateOutput(client, context)).privateOutput;
       return stageAttemptOutput(
         client,
         context,

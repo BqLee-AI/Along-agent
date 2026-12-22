@@ -7,6 +7,7 @@ import {
 } from '../../src/agent/execution/result/goal-result.js';
 import type { ToolContext, ToolResult } from '../../src/agent/tools/contracts.js';
 import { freezeContext } from '../../src/agent/tools/invocations/binding.js';
+import { toolDefinition } from '../../src/agent/tools/definitions.js';
 import { withTransaction } from '../../src/db/transaction.js';
 import { insertRun, insertAttempt } from '../../src/features/conversations/run/repository.js';
 import { insertMessage } from '../../src/features/conversations/run/messages.js';
@@ -30,7 +31,11 @@ run(
       );
       const research = 'browser_research_public_web';
       const prefs = 'get_user_prefs';
+      const loader = 'fixture_context_loader';
       const ctx: ToolContext = {
+        frozenToolPolicies: new Map([
+          [loader, { ...toolDefinition('get_user_prefs'), contextOnly: true }],
+        ]),
         ownerId,
         conversationId,
         runId: randomUUID(),
@@ -69,11 +74,12 @@ run(
       // independent gateway reservation and taint-policy tests.
       let slot = 0;
       async function accepted(invocationId: string, tool: string, result: ToolResult) {
+        const outcome = result.status === 'ok' ? 'success' : result.status;
         await db.pool.query(
           `INSERT INTO tool_invocations(invocation_id,owner_id,conversation_id,run_id,call_key,
          first_attempt_id,first_request_id,tool_id,args_hash,args_bytes,execution_kind,frozen_context,
          state,outcome_kind,result_version,accepted_result,accepted_attempt_id,accepted_request_id,accepted_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,repeat('a',64),2,'read_only',$9,'completed','success',1,$10,$6,$7,clock_timestamp())`,
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,repeat('a',64),2,'read_only',$9,'completed',$10,1,$11,$6,$7,clock_timestamp())`,
           [
             invocationId,
             ownerId,
@@ -84,6 +90,7 @@ run(
             ctx.requestId,
             tool,
             freezeContext(ctx),
+            outcome,
             result,
           ],
         );
@@ -115,6 +122,20 @@ run(
           items: [{ ...item, page: null }],
         },
       });
+      await expect(validate(goal(searchId))).resolves.toEqual(goal(searchId));
+      const loaded: ToolResult = {
+        status: 'ok',
+        result: {
+          kind: 'prefs',
+          timezone_id: 'Asia/Shanghai',
+          alias_version: 'v1',
+          quiet_hours: null,
+          locale: null,
+        },
+      };
+      // A synthetic frozen loader is ledger context, not business evidence or a
+      // new registered tool. The terminal consumer need not dispatch it.
+      await accepted(randomUUID(), loader, loaded);
       await expect(validate(goal(searchId))).resolves.toEqual(goal(searchId));
       await accepted(readId, research, {
         status: 'ok',
@@ -150,6 +171,20 @@ run(
         MissingResearchEvidence,
       );
       await expect(validate(goal(readId, prefsId))).resolves.toEqual(goal(readId, prefsId));
+      const failed: ToolResult = {
+        status: 'failed',
+        error: { code: 'PROVIDER_UNAVAILABLE', message: 'Provider unavailable' },
+      };
+      // A failed research attempt is superseded by cited successful evidence;
+      // other recoverable read failures still prevent claiming full completion.
+      await accepted(randomUUID(), research, failed);
+      await expect(validate(goal(readId, prefsId))).resolves.toEqual(goal(readId, prefsId));
+      await accepted(randomUUID(), 'browser_search_public_web', failed);
+      await expect(validate(goal(readId, prefsId))).rejects.toThrow(
+        'unresolved or rejected actions',
+      );
+      await accepted(randomUUID(), 'fixture_unresolved_ledger_tool', loaded);
+      await expect(validate(goal(readId, prefsId))).rejects.toThrow('unresolved tool policy');
     } finally {
       await db.close();
     }

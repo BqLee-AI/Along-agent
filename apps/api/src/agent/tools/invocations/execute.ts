@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { withOwnerTransaction } from '../../../db/transaction.js';
 import { lockToolRunBinding as lockConversationToolBinding } from '../../../features/conversations/public.js';
 import { isActiveOwner } from '../../../features/identity/public.js';
+import { assertAccountMemoryScopeForRun } from '../../../features/memory/public.js';
+import { permitsNewInvocation } from '../run-policy.js';
 import { ApplicationError, stateConflict } from '../../../platform/errors.js';
 import { withRunTransaction } from '../../execution/driver/ownership.js';
 import type { InvocationInput, ToolContext, ToolOutcome, ToolResult } from '../contracts.js';
@@ -183,7 +185,7 @@ export async function executeNonTransactionalInvocation(
     const binding = { invocationId: row.invocation_id, argsHash: row.args_hash };
     if (row.state === 'unknown') {
       await audit(client, ctx, row, 'unknown', unknown);
-      return { outcome: null, permission: false, binding };
+      return { outcome: null, permission: false as const, binding };
     }
     const frozen = await executionContext(client, ctx, row);
     await capabilities.validateDispatch?.(client, frozen, binding);
@@ -192,7 +194,7 @@ export async function executeNonTransactionalInvocation(
     ]);
     await audit(client, ctx, row, 'dispatch', unknown);
     permitPrepared = true;
-    return { outcome: null, permission: true, binding };
+    return { outcome: null, permission: true as const, binding, row };
   }).catch((error: unknown) => {
     if (!permitPrepared) throw error;
     return { outcome: { ...unknown, invocationId: input.invocationId, replayed: false } };
@@ -203,7 +205,14 @@ export async function executeNonTransactionalInvocation(
     if (ctx.ownership) {
       await withRunTransaction(pool, ctx.ownership, async (client) => {
         const binding = await lockConversationToolBinding(client, ctx);
-        if (!binding.canExecute) throw stateConflict('Run cannot dispatch tool execution');
+        // The once-only dispatch marker is already committed. Recheck the current
+        // source restrictions before the actual effect, never retry on revocation.
+        if (
+          !binding.canExecute ||
+          !(await permitsNewInvocation(client, ctx, input.toolId, input.invocationId)) ||
+          !(await liveBotAllows(client, ctx, dispatch.row))
+        )
+          throw stateConflict('Run cannot dispatch tool execution');
       });
       ctx.signal?.throwIfAborted();
       ctx.ownership.signal.throwIfAborted();
@@ -250,6 +259,21 @@ export async function executeNonTransactionalInvocation(
     )
       throw stateConflict('workspace effect payload does not bind invocation/content');
   }
+  async function mayDiscloseEffect(client: PoolClient) {
+    // A revoked projection must hide the reply without undoing an external fact.
+    // Revalidate it before liveBotAllows takes the Bot lock.
+    try {
+      await assertAccountMemoryScopeForRun(client, ctx);
+      return true;
+    } catch (error) {
+      if (
+        error instanceof ApplicationError &&
+        (error.errorCode === 'STATE_CONFLICT' || error.errorCode === 'FORBIDDEN')
+      )
+        return false;
+      throw error;
+    }
+  }
   const accounted = await withOwnerTransaction(pool, ctx.ownerId, async (client) => {
     const { row, canExecute } = await loadInvocation(client, ctx, input, true);
     const disclose =
@@ -257,6 +281,7 @@ export async function executeNonTransactionalInvocation(
       (await isActiveOwner(client, ctx.ownerId)) &&
       ctx.allowlist.includes(row.tool_id) &&
       (await workspaceAuthorized(client, ctx, row)) &&
+      (await mayDiscloseEffect(client)) &&
       (await liveBotAllows(client, ctx, row)) &&
       (!row.tool_id.startsWith('workspace_') || (canExecute && !ctx.signal?.aborted));
     // Record external facts even after cancellation, but never disclose them
@@ -302,6 +327,7 @@ export async function executeNonTransactionalInvocation(
         row.state !== 'completed' ||
         !ctx.allowlist.includes(row.tool_id) ||
         !(await workspaceAuthorized(client, ctx, row)) ||
+        !(await mayDiscloseEffect(client)) ||
         !(await liveBotAllows(client, ctx, row))
       )
         return { ...permissionDenied, invocationId: row.invocation_id, replayed: false };

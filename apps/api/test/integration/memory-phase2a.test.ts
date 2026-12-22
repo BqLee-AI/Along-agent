@@ -219,22 +219,18 @@ import {
         hasOfficeEvidence: mixed !== null,
       });
 
-      const sources = await withOwnerTransaction(db.pool, ownerId, (client) =>
-        deriveRunTaint(client, context, []),
-      );
+      const sources = deriveRunTaint(context, [], scope);
       for (const name of ['browser_search_public_web', 'browser_research_public_web']) {
-        expect(permitsRunTool(name, sources, [])).toBe(
-          !mixed && disclosureScope === 'work_preference',
-        );
+        expect(permitsRunTool(name, sources)).toBe(!mixed && disclosureScope === 'work_preference');
       }
-      const withPage = new Set(sources).add('external_untrusted');
+      const withPage = { ...sources, taint: new Set(sources.taint).add('external_untrusted') };
       for (const name of [
         'workspace_create',
         'workspace_propose_replace',
         'workspace_apply_replace',
         'create_reminder',
       ]) {
-        expect(permitsRunTool(name, withPage, [])).toBe(!mixed);
+        expect(permitsRunTool(name, withPage)).toBe(!mixed);
       }
       for (const name of [
         'workspace_replace',
@@ -244,12 +240,29 @@ import {
         'remember_memory',
         'register_followup',
       ]) {
-        expect(permitsRunTool(name, withPage, [])).toBe(false);
+        expect(permitsRunTool(name, withPage)).toBe(false);
       }
       for (const toolId of ['create_reminder', 'remember_memory']) {
         const slot = reserveToolInvocation(db.pool, context, { toolId, callKey: toolId, args: {} });
-        if (mixed) await expect(slot).rejects.toMatchObject({ errorCode: 'FORBIDDEN' });
+        if (mixed || (!disclosureScope && toolId === 'remember_memory'))
+          await expect(slot).rejects.toMatchObject({ errorCode: 'FORBIDDEN' });
         else await expect(slot).resolves.toMatchObject({ invocationId: expect.any(String) });
+      }
+      if (disclosureScope === 'work_preference') {
+        // An absent preference alone contributes the same empty source set.
+        // A prior verified binding must still fail closed, even before Bot locks.
+        await withOwnerTransaction(db.pool, ownerId, async (client) => {
+          await client.query('SAVEPOINT removed_projection');
+          await client.query('DELETE FROM account_memory_run_context WHERE run_id=$1', [runId]);
+          await expect(
+            assertAccountMemoryScopeForRun(client, {
+              ownerId,
+              runId,
+              requiredMemoryScope: disclosureScope,
+            }),
+          ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+          await client.query('ROLLBACK TO SAVEPOINT removed_projection');
+        });
       }
       // A changed frozen revision must refuse the projection, not become 'no memory'.
       await memory.account.change(ownerId, local, null);
