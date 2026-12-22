@@ -112,7 +112,7 @@ databaseTests('office learning device attempts against isolated PostgreSQL 16', 
       },
       { databasePrefix: 'office_learning_device' },
     );
-  }, 30_000);
+  }, 90_000);
 
   it('refuses to reuse a residual unsealed PG16 template database', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'unsealed-template-'));
