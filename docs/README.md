@@ -33,7 +33,8 @@
 ## 主动服务与后台工作
 
 - [主动事项、常事与行迹](design/proactive-and-oversight.md)：查看触发依据、执行结果、暂停与用量边界。
-- [每日新闻简报](design/25-daily-news-briefing.md)：订阅时间、微信绑定与历史投递。
+- [每日新闻简报](design/25-daily-news-briefing.md)：订阅时间、来源采集、历史快照与微信投递。
+- [统一外推通道与 IM 双向触达](design/channels-and-im.md)：通道绑定代次、一次许可与回执、提醒外推栅栏与微信私聊双向闭环。
 
 ## 复现实验
 

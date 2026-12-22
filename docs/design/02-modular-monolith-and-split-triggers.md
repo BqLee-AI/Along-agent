@@ -4,30 +4,31 @@
 
 [功能目录](../../apps/api/src/features/)划分业务所有权，不要求每个目录都有独立控制器或表。按资源 ID 建立关联，调用者传递所需参数，拥有者核验本人身份与资源关系。控制器挂载见 [HTTP 索引](../api/README.md)，物理表归属见 [schema](../schema/README.md)。
 
-| 功能目录            | 持有的规则和结果                                       |
-| ------------------- | ------------------------------------------------------ |
-| `identity`          | 管理员、邀请、登录与会话、扩展配对、账户偏好和身份状态 |
-| `bots`              | 个人助理配置、头像、开场与可用范围                     |
-| `skills`            | 文本技能、导入、版本与分配                             |
-| `conversations`     | 会话归属、消息、历史分页、Run 持久事实与事件读取       |
-| `model-providers`   | 模型配置、凭据保护、出站与接纳时模型绑定               |
-| `memory`            | 本人记忆、账户共享范围、来源与召回                     |
-| `brief`             | 今日任务和待确认卡片的确定性只读聚合，不另建简报表     |
-| `time`              | 加载规则、提供可信时间上下文，计算交给 time-core       |
-| `approvals`         | 提醒与文档的冻结内容、决议、消费和冲突后继             |
-| `tasks`             | 提醒创建、取消、排期、触发与只追加事件账               |
-| `notifications`     | 通知来源核验、发送与回执                               |
-| `workspaces`        | 登记、授权、受控路径、MCP 读取与文件发布               |
-| `office-connectors` | 飞书文档和个人授权、腾讯文档空间与资料操作             |
-| `email-connectors`  | 只读 IMAP 连接与常事所用的邮件资料                     |
-| `remote-mcp`        | Microsoft Learn 公共资料查询                           |
-| `search-budget`     | 搜索预算配置与消耗约束                                 |
-| `news-briefings`    | 每日新闻订阅、排期、历史与微信接收绑定                 |
-| `run-result-wechat` | Bot 运行结果的微信投递                                 |
-| `followups`         | 一次性跟进、到期计划、结果与通知                       |
-| `proactive-service` | 主动评估、依据、发布、反馈与日历提示                   |
-| `standing-tasks`    | 常事定义、调度、执行与交付                             |
-| `oversight`         | 行迹投影、后台暂停与用量边界                           |
+| 功能目录            | 持有的规则和结果                                                        |
+| ------------------- | ----------------------------------------------------------------------- |
+| `identity`          | 管理员、邀请、登录与会话、扩展配对、账户偏好和身份状态                  |
+| `bots`              | 个人助理配置、头像、开场与可用范围                                      |
+| `skills`            | 文本技能、导入、版本与分配                                              |
+| `conversations`     | 会话归属、消息、历史分页、Run 持久事实与事件读取                        |
+| `model-providers`   | 模型配置、凭据保护、出站与接纳时模型绑定                                |
+| `memory`            | 本人记忆、账户共享范围、来源与召回                                      |
+| `brief`             | 今日任务和待确认卡片的确定性只读聚合，不另建简报表                      |
+| `time`              | 加载规则、提供可信时间上下文，计算交给 time-core                        |
+| `approvals`         | 提醒与文档的冻结内容、决议、消费和冲突后继                              |
+| `tasks`             | 提醒创建、取消、排期、触发与只追加事件账                                |
+| `notifications`     | 通知来源核验、发送与回执                                                |
+| `workspaces`        | 登记、授权、受控路径、MCP 读取与文件发布                                |
+| `office-connectors` | 飞书文档和个人授权、腾讯文档空间与资料操作                              |
+| `email-connectors`  | 只读 IMAP 连接与常事所用的邮件资料                                      |
+| `remote-mcp`        | Microsoft Learn 公共资料查询                                            |
+| `search-budget`     | 搜索预算配置与消耗约束                                                  |
+| `news-briefings`    | 每日新闻订阅、排期、采集与历史快照（微信绑定与投递委托 `channels`）     |
+| `run-result-wechat` | Bot 运行结果的当次微信投递委托与兼容状态（实际通道发送委托 `channels`） |
+| `channels`          | 统一外部通道绑定代次、外推偏好、一次许可与回执投影、IM 入站游标与去重   |
+| `followups`         | 一次性跟进、到期计划、结果与通知                                        |
+| `proactive-service` | 主动评估、依据、发布、反馈与日历提示                                    |
+| `standing-tasks`    | 常事定义、调度、执行与交付                                              |
+| `oversight`         | 行迹投影、后台暂停与用量边界                                            |
 
 [agent](../../apps/api/src/agent/)组织跨功能操作。`run/` 接纳消息、处理继续与取消，`execution/` 驱动与结算 attempt，`runtime/` 执行模型循环和可信会话，`tools/` 绑定调用身份并派发工具，`compact/` 组织摘要和上下文压缩。它们不能用模型判断替代资源拥有者的许可。
 
@@ -37,7 +38,7 @@
 - **接纳**：在接纳事务中检查 [模型绑定](../../apps/api/src/features/model-providers/run-binding.ts) 与调用范围。重放读取冻结选择，不按新的默认值重新选择。
 - **批准**：核验 owner、pending、有效期和 `presentation_hash` 后，创建分支写任务、created 事件和 outbox；取消分支调用 tasks 公共取消用例。两者都与消费在同一事务中提交或回滚，重复请求返回原目标，撤销仍需回执。
 - **工具**：[网关](../../apps/api/src/agent/tools/gateway.ts)先绑定逻辑调用，再按工具定义执行。事务内的本地效果、结果接受与审计保持一致；外部文件写入不在数据库回滚范围内。文档许可、实际效果与独立回读分别取证，见[资料任务](14-r1-document-task-loop.md)。
-- **异步**：需要事务后可靠推进的排期、撤销和通知命令在原事务写入 outbox。Worker 认领后检查版本、取消栅栏与回执。读请求、SSE 和普通同步调用不强制入队。
+- **异步**：需要事务后可靠推进的排期、撤销和通知命令在原事务写入 outbox。Worker 认领后检查版本、取消栅栏与回执。外部通道出站投递与 IM 常驻入站消费由 `worker/` 编排调用 `channels/public.ts` 与 `agent/run/public.ts`，保持 `features/` 不直接导入 `agent/`。读请求、SSE 和普通同步调用不强制入队。
 
 [依赖检查](../../.dependency-cruiser.cjs)限制跨所有者导入，含类型和再导出。公共入口与明确列出的窄入口例外不是存储访问豁免。SQL 表归属、owner 过滤、写锁顺序和原子性仍需评审与数据库测试。依据见 [ADR 0009](../adr/0009-cangjie-harness-ts-capabilities.md) 和 [ADR 0011](../adr/0011-inprocess-typescript-runtime.md)。
 

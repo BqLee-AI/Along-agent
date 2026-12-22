@@ -8,7 +8,7 @@
 
 同一镜像按 `ROLE=api|worker|all` 启动，all 在同进程运行 HTTP/SSE 与 worker 循环；api-only 不创建通知接收专用 pool。worker 在 `tasks/scheduler/` 中消费 schedule/cancel、认领 due task、持久许可、send、ACK 核对和 missed 收尾。纯策略不读当前时钟，当前时刻由调用方传入。现行轮询 30s，批次有界，非 SLA。
 
-outbox 和实际调度/发送命令以稳定幂等键关联，而非让每次重试成为新动作；send key 由 task_id 与冻结 fire_at_utc 生成。后台常事、跟进、独立产出与微信投递有各自的节律、领取和投递事实（[主动服务](proactive-and-oversight.md)），不借一次性提醒的事件账或调度运行模型。
+outbox 和实际调度/发送命令以稳定幂等键关联，而非让每次重试成为新动作；send key 由 task_id 与冻结 fire_at_utc 生成。提醒本地 `inapp` 通知与 `fired` 状态机保持完全独立；当用户显式开启提醒外推并绑定有效外部通道时，可选外推由 `features/channels/` 统一承接（见 [统一外推通道与 IM 双向触达](channels-and-im.md)），外部通道故障不阻塞本地接收。后台常事、跟进、独立产出与外部通道投递有各自的节律、领取和投递事实（[主动服务](proactive-and-oversight.md)），不借一次性提醒的事件账或调度运行模型。
 
 ## 2. PG lease 与 fencing
 
@@ -40,7 +40,7 @@ outbox 和实际调度/发送命令以稳定幂等键关联，而非让每次重
 
 ## 6. 诚实口径
 
-调度回执证明登记被接受、撤销回执证明本地队列撤销与栅栏核对完成。站内接收回执 `inapp:<notification-id>` 表示真实记录，并非设备送达、响铃或用户阅读。通知详情与行迹只投影存储证据，区分排队、已记录、已核验接收、失败、未知，不凭内部命令推断结果。私有任务产出与投递应分开记录；本人微信通道见 [新闻简报](25-daily-news-briefing.md) 与 [运行时](09-agent-runtime-and-checkpoint.md)。
+调度回执证明登记被接受、撤销回执证明本地队列撤销与栅栏核对完成。站内接收回执 `inapp:<notification-id>` 表示真实记录，并非设备送达、响铃或用户阅读；外部通道受理（`accepted`）同样只表示通道接口确认受理，不声称手机实收或用户已读。通知详情与行迹分别投影本地站内记录与外部通道状态，区分排队、已记录、通道已受理、失败、未知与已跳过，不凭内部命令推断结果。私有任务产出与投递应分开记录；统一外部通道与本人微信合同见 [统一外推通道与 IM 双向触达](channels-and-im.md)、[新闻简报](25-daily-news-briefing.md) 与 [运行时](09-agent-runtime-and-checkpoint.md)。
 
 ## 7. 一次性调用许可与取消栅栏
 
@@ -60,6 +60,7 @@ outbox 和实际调度/发送命令以稳定幂等键关联，而非让每次重
 - notifications 通过任务公开通知源读取冻结文案与版本，自己提交通知；不直读任务私有 repository，也不反向锁或更新 tasks/outbox。task 调用通知公共 `getReceivedInApp` 核对真实接收、完整绑定和 key，仅原子收尾 task→fired、唯一 fired 事件、send 结果。不以 provider 返回布尔值代替接收证据。
 - 接收与 fired 不原子，页面可能先见 sent、后见 fired。owner/task/fire/version 或 key 不匹配不通过栅栏。若接收后 worker 死亡，取消先于收尾提交，保留取消前真实历史通知，不追加 fired、不为零调用删除历史。
 - 超窗在任务锁内先核对有效 receipt：匹配则完成历史收尾，无事实才 missed/failed_deadline；终态后迟到记录仅保留真实事实，不复活任务或补发。
+- 若本人已显式开启提醒外推且存在有效通道绑定，`reconcileReceivedSend` 在提交 `fired` 同一事务中经 `channels/public.ts` 写入待发外推记录（绑定 `task_id`、冻结 `fire_at_utc`、`expected_state_version` 与 `binding_id`），不发外部网络请求；通道 Worker 取得外推一次许可前经 `tasks` 公共栅栏以 `FOR NO KEY UPDATE` 复验任务非 `cancel_pending/cancelled`、版本一致且未超过 15min 发送窗口，许可提交后、实际 HTTP 发送前再复查一次 15min 截止窗（已超窗直接收尾终态 `skipped` 且零出站、绝不回退 `pending`），取消后误发记录 `security_events.cancel_breach`，已发出请求后超时或崩溃收敛为 `unknown` 且不自动重发。该机制天然覆盖物化到 `tasks` 表的重复提醒实例（见 [统一外推通道与 IM 双向触达](channels-and-im.md) §4）。
 
 ## 9. 迁移与故障回归
 
