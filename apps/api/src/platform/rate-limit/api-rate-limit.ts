@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { withSystemClient } from '../../db/transaction.js';
 import { ApplicationError, notReady } from '../errors.js';
 import { chargeFixedWindow } from './fixed-window.js';
@@ -11,32 +11,71 @@ export interface ApiRateLimitPolicy {
   windowSeconds: number;
 }
 
-export async function consumeApiRateLimit(
-  pool: Pool | null,
+export interface EffectiveApiRateLimitPolicy extends ApiRateLimitPolicy {
+  enabled: boolean;
+}
+
+/**
+ * Resolve API rate-limit env flags and multiplier using the exact validation
+ * and floor semantics shared by HTTP routes and worker IM inbound admission.
+ */
+export function resolveEffectiveApiRateLimitPolicy<T extends ApiRateLimitPolicy>(
+  policy: T,
+  env: NodeJS.ProcessEnv = process.env,
+  enabledOverride?: boolean,
+): T & { enabled: boolean } {
+  const enabled = enabledOverride ?? !['false', '0'].includes(env.API_RATE_LIMIT_ENABLED ?? 'true');
+  const multiplier = Number(env.API_RATE_LIMIT_MULTIPLIER ?? 1);
+  if (
+    enabled &&
+    (!Number.isFinite(multiplier) || multiplier <= 0 || multiplier * 120 >= 2147483647)
+  )
+    throw new Error('Invalid API_RATE_LIMIT_MULTIPLIER');
+  const limit = enabled ? Math.max(1, Math.floor(policy.limit * multiplier)) : policy.limit;
+  return { ...policy, enabled, limit };
+}
+
+/**
+ * Charge an API rate-limit bucket inside the caller's existing PoolClient transaction.
+ * Follows chargeFixedWindow's contract: returns 0 when admitted, or positive seconds
+ * until window reset when rejected, letting callers commit rejected counts atomically.
+ * Database errors propagate directly so callers roll back rather than masking failures.
+ */
+export async function consumeApiRateLimitWithClient(
+  client: PoolClient,
   { scope, dimension, subject, limit, windowSeconds }: ApiRateLimitPolicy & { subject: string },
   key: string | Buffer | undefined = process.env.BETTER_AUTH_SECRET,
-): Promise<void> {
-  if (!pool || !key?.length) throw notReady('API rate limit unavailable');
+): Promise<number> {
+  if (!key?.length) throw notReady('API rate limit unavailable');
   const digest = createHmac('sha256', key)
     .update('api-rate-limit:v1:')
     .update(scope)
     .update('\0')
     .update(subject)
     .digest();
+  return chargeFixedWindow(
+    client,
+    {
+      action: scope,
+      dimension: dimension === 'owner' ? 'actor' : dimension,
+      digest,
+      seconds: windowSeconds,
+      limit,
+    },
+    'api-rate-limit:v1',
+  );
+}
+
+export async function consumeApiRateLimit(
+  pool: Pool | null,
+  policy: ApiRateLimitPolicy & { subject: string },
+  key: string | Buffer | undefined = process.env.BETTER_AUTH_SECRET,
+): Promise<void> {
+  if (!pool || !key?.length) throw notReady('API rate limit unavailable');
   const retryAfter = await withSystemClient(pool, (client) =>
-    chargeFixedWindow(
-      client,
-      {
-        action: scope,
-        dimension: dimension === 'owner' ? 'actor' : dimension,
-        digest,
-        seconds: windowSeconds,
-        limit,
-      },
-      'api-rate-limit:v1',
-    ),
-  ).catch(() => {
-    throw notReady('API rate limit unavailable');
+    consumeApiRateLimitWithClient(client, policy, key),
+  ).catch((error) => {
+    throw error instanceof ApplicationError ? error : notReady('API rate limit unavailable');
   });
   if (retryAfter)
     throw new ApplicationError(429, 'RATE_LIMITED', 'API rate limit exceeded', {

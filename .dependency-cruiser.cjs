@@ -32,6 +32,7 @@ const featureAdapters = exactPaths([
   'apps/api/src/features/entitlements/controller.ts',
   'apps/api/src/features/bots/controller.ts',
   'apps/api/src/features/brief/controller.ts',
+  'apps/api/src/features/channels/controller.ts',
   'apps/api/src/features/email-connectors/controller.ts',
   'apps/api/src/features/followups/controller.ts',
   'apps/api/src/features/identity/account/controller.ts',
@@ -107,6 +108,20 @@ module.exports = {
       comment: 'D1: platform networking MUST NOT import features, agent, http or bootstrap.',
       severity: 'error',
       from: { path: '^apps/api/src/platform/net/' },
+      to: { path: '^apps/api/src/(features|agent|http|bootstrap)/' },
+    },
+    {
+      name: 'platform-crypto-no-feature-imports',
+      comment: 'D1: platform crypto MUST NOT import features, agent, http or bootstrap.',
+      severity: 'error',
+      from: { path: '^apps/api/src/platform/crypto/' },
+      to: { path: '^apps/api/src/(features|agent|http|bootstrap)/' },
+    },
+    {
+      name: 'platform-rate-limit-no-feature-imports',
+      comment: 'D1: platform rate-limit MUST NOT import features, agent, http or bootstrap.',
+      severity: 'error',
+      from: { path: '^apps/api/src/platform/rate-limit/' },
       to: { path: '^apps/api/src/(features|agent|http|bootstrap)/' },
     },
     {

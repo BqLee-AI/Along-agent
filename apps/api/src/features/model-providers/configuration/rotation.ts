@@ -1,21 +1,12 @@
 import type { Pool } from 'pg';
 import {
+  credentialRotationCodec,
   rotateCredentialTable,
-  type CredentialCodec,
   type RotationOptions,
 } from '../../../platform/crypto/rotation.js';
-import { credentialKey, decryptCredential, encryptCredential } from './crypto.js';
+import { credentialKey } from './crypto.js';
 
-export function credentialRotationCodec(
-  key: () => Buffer,
-  ownerId: string,
-  purpose: string,
-): CredentialCodec {
-  return {
-    open: (ciphertext) => decryptCredential(key(), ownerId, purpose, ciphertext),
-    seal: (plaintext) => encryptCredential(key(), ownerId, purpose, plaintext),
-  };
-}
+export { credentialRotationCodec };
 
 export function rotateModelProviderCredentials(pool: Pool, options: RotationOptions) {
   return rotateCredentialTable<{

@@ -10,10 +10,10 @@
 
 ## 增量 1：统一通道绑定、平台密钥归属与确定性发送原语
 
-- [ ] 1.1 将通用凭据密钥装载与轮换编解码从 `features/model-providers` 下沉至 `apps/api/src/platform/crypto/`（保留 rollout 期 `MODEL_PROVIDER_ENCRYPTION_KEY` 回退与 `activeCredentialKey()` 主路径），并从 `http/access.ts` 抽出 `resolveEffectiveApiRateLimitPolicy` 与接收 `PoolClient` 的 `consumeApiRateLimitWithClient` 至 `platform/rate-limit/`。
-- [ ] 1.2 新增前向迁移（不修改已合并迁移），建立 `channel_bindings`（含 `UNIQUE (owner_id, id)` 与 `UNIQUE (owner_id, channel_kind, id)` 复合候选键）、`channel_pairings`、`channel_notification_preferences`、`channel_deliveries`、`channel_inbound_authorizations`、`channel_inbound_cursors`、`channel_inbound_messages`（含加密 `payload_ciphertext`、`rate_limit_charged_at`、处理租约与 `admit_deadline_at`），全部子表配置复合租户外键 `(owner_id, channel_kind, binding_id)` 与 owner 级 RLS；无损回填存量 `news_wechat_bindings` 原 `id` 代次且**不开启**双向入站授权。
-- [ ] 1.3 实现 `apps/api/src/features/channels/`（`public.ts`、`controller.ts`、`providers/wechat-ilink.ts`、`rotation.ts`），保持 `/api/v1/channels/wechat/*` 向后兼容、不建插件注册中心、不为 iLink 建空转回执查重调度；实现 `lockActiveChannelBinding` / `lockActiveInboundAuthorization`、确定性 `client_id`（`along-dlv-${delivery_id}`）、短事务一次许可、发前截止复查、5 分钟超时收敛 `unknown` 与 `rotateChannelCredentials`。
-- [ ] 1.4 **增量 1 验收（D1/D3/D8/D10）**：验证 `bun run depcruise` 零私有导入与零 `channels -> model-providers` 密钥依赖；验证复合租户外键阻止跨 owner 或错 `channel_kind` 引用；验证一次许可崩溃转 `unknown` 零重发、存量绑定迁移后默认仅单向。
+- [x] 1.1 将通用凭据密钥装载与轮换编解码从 `features/model-providers` 下沉至 `apps/api/src/platform/crypto/`（保留 rollout 期 `MODEL_PROVIDER_ENCRYPTION_KEY` 回退与 `activeCredentialKey()` 主路径），并从 `http/access.ts` 抽出 `resolveEffectiveApiRateLimitPolicy` 与接收 `PoolClient` 的 `consumeApiRateLimitWithClient` 至 `platform/rate-limit/`。
+- [x] 1.2 新增前向迁移（不修改已合并迁移），建立 `channel_bindings`（含 `UNIQUE (owner_id, id)` 与 `UNIQUE (owner_id, channel_kind, id)` 复合候选键）、`channel_pairings`、`channel_notification_preferences`、`channel_deliveries`、`channel_inbound_authorizations`、`channel_inbound_cursors`、`channel_inbound_messages`（含加密 `payload_ciphertext`、`rate_limit_charged_at`、处理租约与 `admit_deadline_at`），全部子表配置复合租户外键 `(owner_id, channel_kind, binding_id)` 与 owner 级 RLS；无损回填存量 `news_wechat_bindings` 原 `id` 代次且**不开启**双向入站授权。
+- [x] 1.3 实现 `apps/api/src/features/channels/`（`public.ts`、`controller.ts`、`providers/wechat-ilink.ts`、`rotation.ts`），保持 `/api/v1/channels/wechat/*` 向后兼容、不建插件注册中心、不为 iLink 建空转回执查重调度；实现 `lockActiveChannelBinding` / `lockActiveInboundAuthorization`、确定性 `client_id`（`along-dlv-${delivery_id}`）、短事务一次许可、发前截止复查、5 分钟超时收敛 `unknown` 与 `rotateChannelCredentials`。
+- [x] 1.4 **增量 1 验收（D1/D3/D8/D10）**：验证 `bun run depcruise` 零私有导入与零 `channels -> model-providers` 密钥依赖；验证复合租户外键阻止跨 owner 或错 `channel_kind` 引用；验证一次许可崩溃转 `unknown` 零重发、存量绑定迁移后默认仅单向。
 
 ## 增量 2：逐业务单写者切流存量 4 套微信投递与退出双写
 

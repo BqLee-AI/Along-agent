@@ -53,4 +53,28 @@ BEGIN
     EXECUTE format('GRANT UPDATE (state, error, current_task_id, cursor_wall_time, updated_at) ON %I.recurring_reminder_series TO along_worker', target_schema);
     EXECUTE format('GRANT UPDATE (status, task_id) ON %I.recurring_reminder_exceptions TO along_worker', target_schema);
   END IF;
+  IF to_regclass(format('%I.channel_bindings', target_schema)) IS NOT NULL THEN
+    EXECUTE format(
+      'REVOKE ALL ON TABLE %1$I.channel_bindings, %1$I.channel_pairings, %1$I.channel_notification_preferences, %1$I.channel_deliveries, %1$I.channel_inbound_authorizations, %1$I.channel_inbound_cursors, %1$I.channel_inbound_messages FROM along_app, along_worker',
+      target_schema
+    );
+    EXECUTE format(
+      'GRANT SELECT, INSERT, UPDATE ON TABLE %1$I.channel_bindings, %1$I.channel_notification_preferences, %1$I.channel_inbound_authorizations TO along_app',
+      target_schema
+    );
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %I.channel_pairings TO along_app', target_schema);
+    EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.channel_deliveries TO along_app', target_schema);
+    EXECUTE format('GRANT SELECT ON TABLE %1$I.channel_inbound_cursors, %1$I.channel_inbound_messages TO along_app', target_schema);
+    EXECUTE format(
+      'GRANT SELECT ON TABLE %1$I.channel_bindings, %1$I.channel_pairings, %1$I.channel_notification_preferences, %1$I.channel_inbound_authorizations TO along_worker',
+      target_schema
+    );
+    EXECUTE format('GRANT UPDATE (credential_ciphertext, status, updated_at) ON TABLE %I.channel_bindings TO along_worker', target_schema);
+    EXECUTE format('GRANT UPDATE (secret_ciphertext) ON TABLE %I.channel_pairings TO along_worker', target_schema);
+    EXECUTE format('GRANT UPDATE (active_conversation_id, default_bot_id, updated_at) ON TABLE %I.channel_inbound_authorizations TO along_worker', target_schema);
+    EXECUTE format(
+      'GRANT SELECT, INSERT, UPDATE ON TABLE %1$I.channel_deliveries, %1$I.channel_inbound_cursors, %1$I.channel_inbound_messages TO along_worker',
+      target_schema
+    );
+  END IF;
 END $$;
