@@ -23,4 +23,16 @@ BEGIN
   EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO along_app, along_worker', target_schema);
   EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT USAGE, SELECT ON SEQUENCES TO along_app, along_worker', target_schema);
   EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT EXECUTE ON FUNCTIONS TO along_app, along_worker', target_schema);
+
+  -- Preserve narrow least-privilege exceptions when init-roles.sql is run or re-run after migration 0084.
+  IF to_regclass(format('%I.mcp_servers', target_schema)) IS NOT NULL THEN
+    EXECUTE format('REVOKE ALL ON TABLE %I.mcp_servers FROM along_app, along_worker', target_schema);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE ON TABLE %I.mcp_servers TO along_app', target_schema);
+    EXECUTE format('GRANT SELECT ON TABLE %I.mcp_servers TO along_worker', target_schema);
+    EXECUTE format('GRANT UPDATE (credential_ciphertext) ON TABLE %I.mcp_servers TO along_worker', target_schema);
+  END IF;
+  IF to_regclass(format('%I.mcp_server_tool_snapshots', target_schema)) IS NOT NULL THEN
+    EXECUTE format('REVOKE ALL ON TABLE %I.mcp_server_tool_snapshots FROM along_app, along_worker', target_schema);
+    EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.mcp_server_tool_snapshots TO along_app, along_worker', target_schema);
+  END IF;
 END $$;

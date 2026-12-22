@@ -158,6 +158,7 @@ export * from './chat-files.js';
 export * from './approvals.js';
 export * from './goals.js';
 export * from './model-providers.js';
+export * from './remote-mcp.js';
 export * from './skills.js';
 export * from './oversight.js';
 export * from './extension.js';

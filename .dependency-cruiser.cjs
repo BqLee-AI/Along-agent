@@ -44,6 +44,7 @@ const featureAdapters = exactPaths([
   'apps/api/src/features/office-connectors/tencent-docs/controller.ts',
   'apps/api/src/features/oversight/controller.ts',
   'apps/api/src/features/proactive-service/controller.ts',
+  'apps/api/src/features/remote-mcp/controller.ts',
   'apps/api/src/features/skills/controller.ts',
   'apps/api/src/features/standing-tasks/controller.ts',
   'apps/api/src/features/storage/controller.ts',
@@ -100,6 +101,13 @@ module.exports = {
       severity: 'error',
       from: { path: '^apps/api/src/platform/object-storage/' },
       to: { path: '^apps/api/src/(features|http|bootstrap)/' },
+    },
+    {
+      name: 'platform-net-no-feature-imports',
+      comment: 'D1: platform networking MUST NOT import features, agent, http or bootstrap.',
+      severity: 'error',
+      from: { path: '^apps/api/src/platform/net/' },
+      to: { path: '^apps/api/src/(features|agent|http|bootstrap)/' },
     },
     {
       name: 'api-no-reverse-bootstrap',

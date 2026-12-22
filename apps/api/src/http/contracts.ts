@@ -6,6 +6,7 @@ import type { ConversationDeps } from '../agent/execution/contracts.js';
 import type { MemoryService } from '../features/memory/public.js';
 import type { OfficeLearning } from '../features/office-connectors/public.js';
 import type { EmailConnectorService } from '../features/email-connectors/public.js';
+import type { RemoteMcpService } from '../features/remote-mcp/public.js';
 import type { ProactiveService } from '../features/proactive-service/public.js';
 import type { StandingTasksService } from '../features/standing-tasks/public.js';
 import type { ActivityProjection } from '../features/oversight/public.js';
@@ -35,6 +36,7 @@ export interface AppDeps {
   memoryService?: MemoryService;
   officeLearning?: OfficeLearning | undefined;
   emailConnector?: EmailConnectorService | undefined;
+  remoteMcp?: RemoteMcpService | undefined;
   proactiveService?: ProactiveService | undefined;
   standingTasks?: StandingTasksService | undefined;
   activityProjections?: readonly ActivityProjection[];

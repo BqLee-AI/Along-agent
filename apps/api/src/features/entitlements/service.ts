@@ -77,6 +77,7 @@ type ResourceKey =
   | 'maxStandingTasks'
   | 'maxFeishuLearningRoots'
   | 'maxEmailConnections'
+  | 'maxMcpServers'
   | 'maxCloudWorkspaces'
   | 'maxExtensionTokens';
 

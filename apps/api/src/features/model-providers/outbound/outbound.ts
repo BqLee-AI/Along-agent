@@ -1,19 +1,18 @@
-import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import {
-  request as httpRequest,
-  type ClientRequest,
-  type IncomingMessage,
-  type RequestOptions,
-} from 'node:http';
-import { request as httpsRequest } from 'node:https';
-import { isPublicAddress } from '../../../platform/public-address.js';
+  OutboundError,
+  outboundFetchWithOptions,
+  type AuthorizeDispatch,
+  type OutboundAddressPolicy,
+  type OutboundFailure,
+  type OutboundTransport,
+} from '../../../platform/net/outbound-fetch.js';
 
-/** Recheck authority and call enqueue synchronously before releasing the authorization locks. */
-export type AuthorizeDispatch = (enqueue: () => void) => Promise<void>;
+export { OutboundError, type AuthorizeDispatch, type OutboundFailure };
 
-// Only literal private or loopback targets may be explicitly permitted; DNS
-// names, link-local addresses and metadata endpoints cannot enter this exception.
+// Only literal private or loopback targets may be explicitly permitted for model
+// providers; DNS names, link-local addresses and metadata endpoints cannot enter
+// this exception, and other features (such as remote MCP) must not inherit it.
 function isApprovedLocalOrigin(url: URL, address: string): boolean {
   const host = url.hostname.replace(/^\[|\]$/g, '');
   if (host !== address) return false;
@@ -44,8 +43,8 @@ function isApprovedLocalOrigin(url: URL, address: string): boolean {
   });
 }
 
-// A deployment may explicitly trust fake-IP DNS for exact HTTPS origins.
-// TLS still authenticates the original hostname; DNS answers are pinned below.
+// A deployment may explicitly trust fake-IP DNS for exact model-provider HTTPS origins.
+// TLS still authenticates the original hostname; DNS answers are pinned in platform/net.
 function isApprovedFakeDnsOrigin(url: URL, address: string): boolean {
   if (url.protocol !== 'https:' || isIP(url.hostname) !== 0 || isIP(address) !== 4) return false;
   const [a, b] = address.split('.').map(Number);
@@ -55,53 +54,25 @@ function isApprovedFakeDnsOrigin(url: URL, address: string): boolean {
     .some((entry) => entry.trim() === url.origin);
 }
 
-export type OutboundFailure =
-  | 'invalid_endpoint'
-  | 'blocked_address'
-  | 'timeout'
-  | 'connection'
-  | 'authentication'
-  | 'unsupported'
-  | 'incompatible';
-export class OutboundError extends Error {
-  constructor(public readonly category: OutboundFailure) {
-    super(category);
-  }
-}
-type OutboundTransport = {
-  resolve: (hostname: string) => Promise<{ address: string; family: number }[]>;
-  httpRequest: (
-    url: URL,
-    options: RequestOptions,
-    callback: (response: IncomingMessage) => void,
-  ) => ClientRequest;
-  httpsRequest: (
-    url: URL,
-    options: RequestOptions,
-    callback: (response: IncomingMessage) => void,
-  ) => ClientRequest;
+const modelProviderOutboundPolicy: OutboundAddressPolicy = {
+  allowHttpOrigin: isApprovedLocalOrigin,
+  allowNonPublicAddress: (url, address) =>
+    isApprovedLocalOrigin(url, address) || isApprovedFakeDnsOrigin(url, address),
 };
-
-const productionTransport: OutboundTransport = {
-  resolve: (hostname) => lookup(hostname, { all: true, verbatim: true }),
-  httpRequest,
-  httpsRequest,
-};
-
-const abortError = () => new DOMException('The operation was aborted', 'AbortError');
 
 /**
- * Fetch adapter for SDKs. Accepts standard string, URL or Request inputs and
- * RequestInit; URLs with credentials and all redirects are rejected. The
- * response and request bodies are streamed, and the signal remains effective
- * until the response body finishes or is cancelled.
+ * Fetch adapter for model provider SDKs, delegating pinned transport and redirect
+ * rejection to platform/net/outbound-fetch while keeping model-provider exceptions local.
  */
 export async function outboundFetch(
   input: string | URL | Request,
   init?: RequestInit,
   authorizeDispatch?: AuthorizeDispatch,
 ): Promise<Response> {
-  return outboundFetchForTest(input, init, productionTransport, authorizeDispatch);
+  return outboundFetchWithOptions(input, init, {
+    policy: modelProviderOutboundPolicy,
+    ...(authorizeDispatch ? { authorizeDispatch } : {}),
+  });
 }
 
 /** Test-only dependency seam; never select dependencies from external input. */
@@ -111,255 +82,11 @@ export async function outboundFetchForTest(
   transport: OutboundTransport,
   authorizeDispatch?: AuthorizeDispatch,
 ): Promise<Response> {
-  let request: Request;
-  let url: URL;
-  try {
-    request =
-      input instanceof Request ? new Request(input, init) : new Request(String(input), init);
-    url = new URL(request.url);
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
-      throw new Error();
-  } catch {
-    throw new OutboundError('invalid_endpoint');
-  }
-
-  const signal = request.signal;
-  if (signal.aborted) throw abortError();
-  const hostname = url.hostname.replace(/^\[|\]$/g, '');
-  // HTTP exposes credentials and prompts; only explicitly approved local targets may use it.
-  if (url.protocol === 'http:' && !isApprovedLocalOrigin(url, hostname)) {
-    throw new OutboundError('blocked_address');
-  }
-  const family = isIP(hostname);
-  let records: { address: string; family: number }[];
-  let abortLookup: (() => void) | undefined;
-  try {
-    const aborted = Promise.withResolvers<never>();
-    abortLookup = () => aborted.reject(abortError());
-    signal.addEventListener('abort', abortLookup, { once: true });
-    if (signal.aborted) abortLookup();
-    records = await Promise.race([
-      family ? Promise.resolve([{ address: hostname, family }]) : transport.resolve(hostname),
-      aborted.promise,
-    ]);
-  } catch {
-    if (signal.aborted) throw abortError();
-    throw new OutboundError('connection');
-  } finally {
-    if (abortLookup) signal.removeEventListener('abort', abortLookup);
-  }
-  if (
-    !records.length ||
-    records.some(
-      (record) =>
-        !isPublicAddress(record.address) &&
-        !isApprovedLocalOrigin(url, record.address) &&
-        !isApprovedFakeDnsOrigin(url, record.address),
-    )
-  ) {
-    throw new OutboundError('blocked_address');
-  }
-  const destination = records[0]!;
-  if (signal.aborted) throw abortError();
-  if (!authorizeDispatch) return sendRequest(request, url, transport, destination, signal);
-
-  // The SDK supplies a serialized string. Prepare any other guarded body before taking locks.
-  let body: string | Uint8Array | undefined;
-  try {
-    if (request.body) {
-      body =
-        typeof init?.body === 'string'
-          ? init.body
-          : new Uint8Array(
-              await new Response(
-                request.body.pipeThrough(new TransformStream(), { signal }),
-              ).arrayBuffer(),
-            );
-    }
-  } catch {
-    if (signal.aborted) throw abortError();
-    throw new OutboundError('connection');
-  }
-  if (signal.aborted) throw abortError();
-
-  const dispatchAbort = new AbortController();
-  const dispatchSignal = AbortSignal.any([signal, dispatchAbort.signal]);
-  let response: Promise<Response> | undefined;
-  try {
-    await authorizeDispatch(() => {
-      if (dispatchSignal.aborted) throw abortError();
-      response = sendRequest(request, url, transport, destination, dispatchSignal, body);
-      // The network can fail while the guard is still committing.
-      void response.catch(() => undefined);
-    });
-  } catch (error) {
-    dispatchAbort.abort();
-    throw error;
-  }
-  if (!response) throw new OutboundError('connection');
-  return response;
-}
-
-async function sendRequest(
-  request: Request,
-  url: URL,
-  transport: OutboundTransport,
-  destination: { address: string; family: number },
-  signal: AbortSignal,
-  serializedBody?: string | Uint8Array,
-): Promise<Response> {
-  const { promise, resolve, reject } = Promise.withResolvers<Response>();
-  try {
-    let settled = false;
-    let responseEnded = false;
-    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
-    const fail = (error: Error) => {
-      if (!settled) {
-        settled = true;
-        reject(error);
-      } else if (!responseEnded && streamController) {
-        responseEnded = true;
-        streamController.error(error);
-      }
-    };
-    const options: RequestOptions & { autoSelectFamily: boolean } = {
-      method: request.method,
-      headers: Object.fromEntries(request.headers.entries()),
-      agent: false,
-      autoSelectFamily: false,
-      lookup: (_name, _options, callback) =>
-        callback(null, destination.address, destination.family),
-    };
-    const req = (url.protocol === 'https:' ? transport.httpsRequest : transport.httpRequest)(
-      url,
-      options,
-      (res) => {
-        const status = res.statusCode ?? 0;
-        if (status >= 300 && status < 400) {
-          signal.removeEventListener('abort', abort);
-          res.destroy();
-          fail(new OutboundError('connection'));
-          return;
-        }
-        const headers = new Headers();
-        for (const [name, value] of Object.entries(res.headers)) {
-          if (Array.isArray(value)) for (const item of value) headers.append(name, item);
-          else if (value !== undefined) headers.set(name, value);
-        }
-        const noBody =
-          request.method === 'HEAD' || status === 204 || status === 205 || status === 304;
-        const body = noBody
-          ? null
-          : new ReadableStream<Uint8Array>({
-              start(controller) {
-                streamController = controller;
-                res.on('data', (chunk: Buffer) => {
-                  if (responseEnded) return;
-                  controller.enqueue(chunk);
-                  if ((controller.desiredSize ?? 0) <= 0) res.pause();
-                });
-                res.on('end', () => {
-                  if (responseEnded) return;
-                  responseEnded = true;
-                  signal.removeEventListener('abort', abort);
-                  controller.close();
-                });
-                res.on('error', () => {
-                  signal.removeEventListener('abort', abort);
-                  fail(signal.aborted ? abortError() : new OutboundError('connection'));
-                });
-                res.on('close', () => {
-                  if (!responseEnded) {
-                    signal.removeEventListener('abort', abort);
-                    fail(signal.aborted ? abortError() : new OutboundError('connection'));
-                  }
-                });
-              },
-              pull() {
-                res.resume();
-              },
-              cancel() {
-                responseEnded = true;
-                signal.removeEventListener('abort', abort);
-                res.destroy();
-                req.destroy();
-              },
-            });
-        if (noBody) {
-          responseEnded = true;
-          signal.removeEventListener('abort', abort);
-          res.on('error', () => {});
-          res.resume();
-        }
-        try {
-          const response = new Response(body, { status, statusText: res.statusMessage, headers });
-          settled = true;
-          resolve(response);
-        } catch {
-          res.destroy();
-          fail(new OutboundError('connection'));
-        }
-      },
-    );
-    const abort = () => {
-      fail(abortError());
-      req.destroy();
-    };
-    signal.addEventListener('abort', abort, { once: true });
-    if (signal.aborted) abort();
-    req.on('error', () => {
-      signal.removeEventListener('abort', abort);
-      fail(signal.aborted ? abortError() : new OutboundError('connection'));
-    });
-    // end(body) queues the entire prepared payload locally without awaiting socket I/O.
-    if (serializedBody !== undefined) req.end(serializedBody);
-    else if (!request.body) req.end();
-    else {
-      const reader = request.body.getReader();
-      void (async () => {
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (!req.write(value)) {
-              const drain = Promise.withResolvers<void>();
-              const cleanup = () => {
-                req.off('drain', onDrain);
-                req.off('error', onError);
-                req.off('close', onError);
-              };
-              const onDrain = () => {
-                cleanup();
-                drain.resolve();
-              };
-              const onError = () => {
-                cleanup();
-                drain.reject();
-              };
-              req.once('drain', onDrain);
-              req.once('error', onError);
-              req.once('close', onError);
-              await drain.promise;
-            }
-          }
-          req.end();
-        } catch {
-          fail(signal.aborted ? abortError() : new OutboundError('connection'));
-          req.destroy();
-        } finally {
-          reader.releaseLock();
-        }
-      })();
-      req.on('close', () => {
-        void reader.cancel().catch(() => {});
-      });
-    }
-    return await promise;
-  } catch (error) {
-    if (signal.aborted) throw abortError();
-    if (error instanceof OutboundError) throw error;
-    throw new OutboundError('connection');
-  }
+  return outboundFetchWithOptions(input, init, {
+    transport,
+    policy: modelProviderOutboundPolicy,
+    ...(authorizeDispatch ? { authorizeDispatch } : {}),
+  });
 }
 
 /** JSON calls use the same pinned transport as SDK calls. */

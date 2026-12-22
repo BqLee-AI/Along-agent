@@ -25,6 +25,7 @@ export const SecurityAuditEventType = z.enum([
   'credential.tencent_docs',
   'credential.email',
   'credential.wechat',
+  'credential.mcp_server',
   'credential.key_rotation',
   'billing.subscription_change',
   'entitlement.override_change',

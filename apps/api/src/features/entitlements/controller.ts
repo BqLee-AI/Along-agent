@@ -20,6 +20,7 @@ import { countPersonalSkills } from '../skills/public.js';
 import { countStandingTasks } from '../standing-tasks/public.js';
 import { countFeishuLearningRoots } from '../office-connectors/public.js';
 import { countEmailConnections } from '../email-connectors/public.js';
+import { countActiveMcpServers } from '../remote-mcp/public.js';
 import { countConcurrentRuns } from '../conversations/public.js';
 import { storageBytesUsed } from '../storage/public.js';
 import { countCloudWorkspaces } from '../workspaces/public.js';
@@ -56,6 +57,7 @@ export function createEntitlementsController(pool: Pool | null, access: HttpAcce
                 standingTasks: await countStandingTasks(client, ownerId),
                 feishuLearningRoots: await countFeishuLearningRoots(client, ownerId),
                 emailConnections: await countEmailConnections(client, ownerId),
+                mcpServers: await countActiveMcpServers(client, ownerId),
                 extensionTokens: await countExtensionTokens(client, ownerId),
                 concurrentRuns: await countConcurrentRuns(client, ownerId),
                 storageBytesUsed: await storageBytesUsed(client, ownerId),

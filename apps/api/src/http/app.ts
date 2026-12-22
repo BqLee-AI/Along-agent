@@ -46,6 +46,12 @@ import {
   emailConnectorWriteScope,
 } from '../features/email-connectors/controller.js';
 import { createEmailConnectorService } from '../features/email-connectors/public.js';
+import {
+  createRemoteMcpController,
+  isMcpServerPatch,
+  mcpServerWriteScope,
+} from '../features/remote-mcp/controller.js';
+import { createRemoteMcpService } from '../features/remote-mcp/public.js';
 import { createProactiveServiceController } from '../features/proactive-service/controller.js';
 import { syncDefaultProactiveServiceInTx } from '../features/proactive-service/public.js';
 import {
@@ -88,6 +94,7 @@ export function createApp(deps: AppDeps) {
   const timeContext = deps.timeContext ?? loadTimeContext(deps.tzdbVersion);
   const emailConnector =
     deps.emailConnector ?? (deps.pool ? createEmailConnectorService(deps.pool) : undefined);
+  const remoteMcp = deps.remoteMcp ?? (deps.pool ? createRemoteMcpService(deps.pool) : undefined);
   const writeScopes = [
     '/api/v1/billing',
     '/api/v1/admin/entitlement-overrides',
@@ -96,6 +103,7 @@ export function createApp(deps: AppDeps) {
     '/api/v1/office/tencent-docs',
     '/api/v1/office/learning',
     emailConnectorWriteScope,
+    mcpServerWriteScope,
     '/api/v1/proactive-service',
     standingTaskWriteScope,
     storageWriteScope,
@@ -192,6 +200,7 @@ export function createApp(deps: AppDeps) {
           (request.method === 'PUT' && pathname === '/api/v1/news/subscription') ||
           (request.method === 'DELETE' && pathname === '/api/v1/channels/wechat');
         const skillPatch = isSkillPatch(request.method, pathname);
+        const mcpServerPatch = isMcpServerPatch(request.method, pathname);
         const storageDelete =
           request.method === 'DELETE' && /^\/api\/v1\/storage\/objects\/[^/]+$/u.test(pathname);
         const workspaceDelete =
@@ -202,6 +211,7 @@ export function createApp(deps: AppDeps) {
           !storageDelete &&
           !workspaceDelete &&
           !skillPatch &&
+          !mcpServerPatch &&
           !searchBudgetWrite &&
           request.method !== 'GET' &&
           request.method !== 'POST'
@@ -212,6 +222,7 @@ export function createApp(deps: AppDeps) {
           storageDelete ||
           workspaceDelete ||
           skillPatch ||
+          mcpServerPatch ||
           searchBudgetWrite ||
           (request.method === 'POST' &&
             (pathname === modelSelectionWritePath ||
@@ -283,6 +294,7 @@ export function createApp(deps: AppDeps) {
       .use(createFeishuController(deps.pool, access))
       .use(createOfficeLearningController(deps.officeLearning ?? null, access))
       .use(createEmailConnectorController(emailConnector, access))
+      .use(createRemoteMcpController(remoteMcp, access))
       .use(createProactiveServiceController(deps.proactiveService ?? null, access))
       .use(
         createStandingTasksController(
