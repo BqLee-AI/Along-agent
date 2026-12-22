@@ -7,6 +7,9 @@ export const workspaceSummarySchema = z
     readable_paths: z.array(z.string()),
     writable_paths: z.array(z.string()),
     output_directories: z.array(z.string()).optional(),
+    // Explicit backend origin so hybrid UIs distinguish local host registrations from cloud workspaces
+    // without guessing by UUID format or path-shape heuristics.
+    source: z.enum(['local', 'cloud']).optional(),
   })
   .strict();
 export type WorkspaceSummary = z.infer<typeof workspaceSummarySchema>;
