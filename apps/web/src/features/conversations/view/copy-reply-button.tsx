@@ -15,7 +15,7 @@ export function CopyReplyButton({ text }: { text: string }) {
       aria-label={label}
       title={label}
       data-testid="copy-reply"
-      className="along-control inline-flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring max-lg:size-11"
+      className="along-control inline-flex size-7.5 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted/85 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring max-lg:size-11"
       onClick={() => {
         void navigator.clipboard.writeText(text).then(() => {
           setCopied(true);
@@ -25,9 +25,9 @@ export function CopyReplyButton({ text }: { text: string }) {
       }}
     >
       {copied ? (
-        <Check className="along-feedback size-4" aria-hidden="true" />
+        <Check className="along-feedback size-3.5" aria-hidden="true" />
       ) : (
-        <Copy className="size-4" aria-hidden="true" />
+        <Copy className="size-3.5" aria-hidden="true" />
       )}
     </button>
   );

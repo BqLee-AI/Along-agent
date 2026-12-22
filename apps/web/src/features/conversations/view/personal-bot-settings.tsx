@@ -28,6 +28,7 @@ import { Field } from '@lorelum/lumen-ui/components/field';
 import { Input } from '@lorelum/lumen-ui/components/input';
 import { Select } from '@lorelum/lumen-ui/components/select';
 import { Textarea } from '@lorelum/lumen-ui/components/textarea';
+import { canSetDefault } from '@/features/model-settings/model/model-config';
 import { useModelCatalog } from '@/features/model-settings/viewmodel/model-catalog-context';
 import { readSkills } from '@/features/skills/model/skill';
 import { useHistoryPage } from '@/shared/http/use-page';
@@ -36,6 +37,7 @@ import { AvatarPicker } from '@/shared/ui/avatar-picker';
 import { ErrorNotice } from '@/shared/ui/page';
 import { ReadControls } from '@/shared/ui/read-controls';
 import { BotAvatar } from '@/shared/ui/workspace-icons';
+import Link from '@/shell/view/workspace-link';
 import {
   readBot,
   saveBot,
@@ -306,6 +308,12 @@ export function PersonalBotSettings({
   const [readRevision, setReadRevision] = useState(0);
   const loading = Boolean(botId && !base && !readError);
   const [saving, setSaving] = useState(false);
+  const [dialogOpen, setDialogOpen] = useState(true);
+  const requestClose = () => {
+    if (request.current) return;
+    if (inDialog) setDialogOpen(false);
+    else onClose();
+  };
   const [error, setError] = useState<string | null>(null);
   const [preparingAvatar, setPreparingAvatar] = useState(false);
   const [avatarError, setAvatarError] = useState<string | null>(null);
@@ -415,7 +423,7 @@ export function PersonalBotSettings({
   const models =
     catalog.state === 'ready'
       ? catalog.snapshot.items
-          .filter((provider) => provider.enabled && provider.base_url)
+          .filter((provider) => canSetDefault(provider, null))
           .flatMap((provider) =>
             provider.models.map((model_id) => ({
               key: JSON.stringify([provider.id, model_id]),
@@ -647,9 +655,19 @@ export function PersonalBotSettings({
                 </Select>
                 {!modelValue && catalog.state === 'ready' ? (
                   <Field.Description className={fieldDescription}>
-                    {catalog.snapshot.default_selection
-                      ? `当前默认模型为 ${catalog.snapshot.default_selection.model_id}。`
-                      : '账户还未设置默认模型。可以先创建 Bot，配置模型后再发送消息。'}
+                    {catalog.snapshot.default_selection ? (
+                      `当前默认模型为 ${catalog.snapshot.default_selection.model_id}。`
+                    ) : (
+                      <>
+                        账户还未设置默认模型，可以先创建 Bot，配置模型后再发送消息。{' '}
+                        <Link
+                          href="/models"
+                          className="font-medium text-brand-ink underline underline-offset-4 hover:opacity-80"
+                        >
+                          前往配置模型
+                        </Link>
+                      </>
+                    )}
                   </Field.Description>
                 ) : null}
                 {catalog.state === 'loading' ? (
@@ -887,7 +905,7 @@ export function PersonalBotSettings({
                 color="default"
                 className="rounded-full px-4"
                 disabled={saving}
-                onClick={onClose}
+                onClick={requestClose}
               >
                 取消
               </Button>
@@ -933,15 +951,18 @@ export function PersonalBotSettings({
 
   return (
     <Dialog
-      open
+      open={dialogOpen}
       onOpenChange={(open) => {
-        if (!open && !request.current) onClose();
+        if (!open && !request.current) setDialogOpen(false);
+      }}
+      onOpenChangeComplete={(open) => {
+        if (!open) onClose();
       }}
     >
       <Dialog.Content
         material="panel"
         data-testid="bot-settings-panel"
-        className="along-pop-in flex max-h-[88dvh] w-[min(44rem,calc(100vw-2rem))] max-w-2xl flex-col overflow-hidden rounded-3xl border border-separator/90 p-0 shadow-2xl"
+        className="along-dialog-surface along-dialog-form flex max-h-[88dvh] w-[min(44rem,calc(100vw-2rem))] max-w-2xl flex-col gap-0 overflow-hidden rounded-3xl border border-separator/90 p-0 shadow-2xl"
       >
         <Dialog.Header className="along-account-hero shrink-0 border-b border-separator/70 px-6 py-4.5">
           <div className="flex items-center gap-3.5 pr-7">

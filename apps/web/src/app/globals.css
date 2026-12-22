@@ -62,7 +62,7 @@
   --along-motion-popup-enter: 200ms;
   --along-motion-popup-exit: 140ms;
   --along-motion-arrive: cubic-bezier(0.16, 1, 0.3, 1);
-  --along-motion-depart: cubic-bezier(0.32, 0, 0.67, 0);
+  --along-motion-depart: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 .along-record-list {
@@ -225,8 +225,340 @@
   background-color: var(--along-chat-base);
 }
 
+/* Transparent wrapper so the serene chat canvas and borderless sidebar share one continuous background. */
 .along-chat-surface {
-  background-color: var(--background);
+  background-color: transparent;
+}
+
+/* Edge-to-edge serene chat surface: zero outer card frame or dividing borders (Today / Apple Messages feel). */
+.along-chat-canvas {
+  background-color: transparent;
+}
+
+/* Right workspace sheet: luminous sage-to-apricot atmospheric wash floating gracefully on desktop. */
+.along-workspace-drawer {
+  background:
+    radial-gradient(ellipse 85% 42% at 50% 0%, var(--along-workspace-halo), transparent 62%),
+    linear-gradient(
+      166deg,
+      var(--along-workspace-top),
+      var(--along-workspace-base) 54%,
+      var(--along-workspace-end)
+    );
+}
+
+@media (width >= 64rem) {
+  .along-workspace-drawer {
+    border: 1px solid var(--along-light-rim);
+    box-shadow:
+      inset 0 1px 0 var(--along-light-rim),
+      0 2px 8px rgba(24, 48, 35, 0.04),
+      0 20px 48px -24px rgba(24, 48, 35, 0.16);
+  }
+
+  .dark .along-workspace-drawer {
+    border-color: rgba(255, 255, 255, 0.08);
+    background:
+      radial-gradient(
+        ellipse 85% 42% at 45% 0%,
+        color-mix(in oklab, var(--brand) 12%, transparent),
+        transparent 62%
+      ),
+      linear-gradient(166deg, #1c2220, #191b1a 56%, #221d18);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.07),
+      0 24px 56px -22px rgba(0, 0, 0, 0.78);
+  }
+}
+
+/* Cards inside the atmospheric workspace sheet float as pure Apple Liquid Glass over the gradient. */
+[data-testid='assistant-workspace'] :is(.along-record-list, .along-settings-surface) {
+  border-color: color-mix(in oklab, var(--along-light-rim) 92%, var(--separator) 18%);
+  background-color: color-mix(in oklab, var(--surface) 66%, transparent);
+  background-image: linear-gradient(
+    150deg,
+    rgba(255, 255, 255, 0.56) 0%,
+    rgba(255, 255, 255, 0.14) 45%,
+    rgba(255, 255, 255, 0.04) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.88),
+    inset 0 -0.5px 0 rgba(24, 48, 35, 0.06),
+    0 10px 28px -16px rgba(24, 48, 35, 0.18);
+  backdrop-filter: blur(24px) saturate(1.65);
+}
+
+.dark [data-testid='assistant-workspace'] :is(.along-record-list, .along-settings-surface) {
+  border-color: rgba(255, 255, 255, 0.12);
+  background-color: color-mix(in oklab, var(--surface) 58%, transparent);
+  background-image: linear-gradient(
+    150deg,
+    rgba(255, 255, 255, 0.1) 0%,
+    rgba(255, 255, 255, 0.025) 48%,
+    transparent 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset 0 -0.5px 0 rgba(0, 0, 0, 0.4),
+    0 14px 32px -16px rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(24px) saturate(1.6);
+}
+
+/* Dissolving borderless top bar so scrolling messages refract smoothly beneath floating glass. */
+.along-chat-header {
+  background: linear-gradient(
+    to bottom,
+    color-mix(in oklab, var(--along-chat-base) 76%, transparent) 48%,
+    color-mix(in oklab, var(--along-chat-base) 32%, transparent) 82%,
+    transparent
+  );
+  backdrop-filter: blur(20px) saturate(1.55);
+}
+
+/* Match the calibrated highlights across these glass shells without changing their tint or blur. */
+.along-glass-circle,
+.along-prompt-chip,
+.along-assistant-bubble {
+  box-shadow:
+    inset 0 1px 0 var(--along-specular, rgba(255, 255, 255, 0.92)),
+    inset 0 -0.5px 0 var(--along-bottom-edge),
+    var(--along-elevation);
+}
+
+.dark :is(.along-glass-circle, .along-prompt-chip, .along-assistant-bubble) {
+  --along-bottom-edge: rgba(0, 0, 0, 0.45);
+}
+
+/* Pure Apple Liquid Glass circular button. */
+.along-glass-circle {
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  background-color: color-mix(in oklab, var(--surface) 58%, transparent);
+  background-image: linear-gradient(
+    150deg,
+    rgba(255, 255, 255, 0.72) 0%,
+    rgba(255, 255, 255, 0.18) 52%,
+    rgba(255, 255, 255, 0.06) 100%
+  );
+  --along-bottom-edge: rgba(24, 48, 35, 0.08);
+  --along-elevation: 0 4px 14px -6px rgba(24, 48, 35, 0.18);
+  backdrop-filter: blur(24px) saturate(1.7);
+  transition:
+    background-color 160ms var(--along-motion-ease),
+    transform 180ms var(--along-motion-arrive),
+    box-shadow 180ms var(--along-motion-ease),
+    color 160ms var(--along-motion-ease);
+}
+
+.dark .along-glass-circle {
+  border-color: rgba(255, 255, 255, 0.14);
+  background-color: rgba(38, 40, 39, 0.56);
+  background-image: linear-gradient(
+    150deg,
+    rgba(255, 255, 255, 0.14) 0%,
+    rgba(255, 255, 255, 0.03) 52%,
+    transparent 100%
+  );
+  --along-specular: rgba(255, 255, 255, 0.2);
+  --along-elevation: 0 8px 20px -8px rgba(0, 0, 0, 0.72);
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .along-glass-circle:hover:not(:disabled) {
+    background-color: color-mix(in oklab, var(--surface) 78%, transparent);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.96),
+      0 8px 20px -8px rgba(24, 48, 35, 0.24);
+    transform: translateY(-0.5px);
+  }
+  .dark .along-glass-circle:hover:not(:disabled) {
+    border-color: rgba(255, 255, 255, 0.22);
+    background-color: rgba(52, 55, 53, 0.68);
+  }
+  .along-glass-circle:active:not(:disabled) {
+    transform: scale(0.95);
+  }
+}
+
+/* Soft horizontal fade divider inside the borderless sidebar. */
+.along-soft-divider {
+  height: 1px;
+  background: linear-gradient(
+    to right,
+    transparent,
+    color-mix(in oklab, var(--separator) 68%, transparent) 18%,
+    color-mix(in oklab, var(--separator) 68%, transparent) 82%,
+    transparent
+  );
+}
+
+.dark .along-soft-divider {
+  background: linear-gradient(
+    to right,
+    transparent,
+    rgba(255, 255, 255, 0.08) 18%,
+    rgba(255, 255, 255, 0.08) 82%,
+    transparent
+  );
+}
+
+/* Pure Apple Liquid Glass suggestion pill on the empty chat stage. */
+.along-prompt-chip {
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  background-color: color-mix(in oklab, var(--surface) 60%, transparent);
+  background-image: linear-gradient(
+    152deg,
+    rgba(255, 255, 255, 0.68) 0%,
+    rgba(255, 255, 255, 0.16) 50%,
+    rgba(255, 255, 255, 0.04) 100%
+  );
+  --along-bottom-edge: rgba(24, 48, 35, 0.06);
+  --along-elevation: 0 4px 14px -6px rgba(24, 48, 35, 0.16);
+  backdrop-filter: blur(22px) saturate(1.65);
+  transition:
+    background-color 180ms var(--along-motion-ease),
+    border-color 180ms var(--along-motion-ease),
+    box-shadow 220ms var(--along-motion-arrive),
+    transform 200ms var(--along-motion-arrive),
+    color 160ms var(--along-motion-ease);
+}
+
+.dark .along-prompt-chip {
+  border-color: rgba(255, 255, 255, 0.13);
+  background-color: rgba(38, 40, 39, 0.54);
+  background-image: linear-gradient(
+    152deg,
+    rgba(255, 255, 255, 0.12) 0%,
+    rgba(255, 255, 255, 0.025) 50%,
+    transparent 100%
+  );
+  --along-specular: rgba(255, 255, 255, 0.18);
+  --along-elevation: 0 8px 20px -10px rgba(0, 0, 0, 0.7);
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .along-prompt-chip:hover:not(:disabled) {
+    border-color: color-mix(in oklab, var(--brand) 30%, rgba(255, 255, 255, 0.85));
+    background-color: color-mix(in oklab, var(--surface) 78%, transparent);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.96),
+      0 10px 24px -12px rgba(24, 48, 35, 0.24);
+    transform: translateY(-1.5px);
+  }
+  .dark .along-prompt-chip:hover:not(:disabled) {
+    border-color: rgba(255, 255, 255, 0.22);
+    background-color: rgba(52, 56, 54, 0.68);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.22),
+      0 12px 26px -12px rgba(0, 0, 0, 0.82);
+  }
+  .along-prompt-chip:active:not(:disabled) {
+    transform: translateY(0) scale(0.972);
+  }
+}
+
+/* Vivid translucent emerald Liquid Glass user pill bubble. */
+.along-user-bubble {
+  border: 1px solid color-mix(in oklab, #fff 28%, var(--brand));
+  background: linear-gradient(
+    160deg,
+    color-mix(in oklab, var(--brand) 86%, #fff 14%),
+    var(--brand)
+  );
+  color: var(--primary-foreground);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 0 -0.5px 0 rgba(0, 0, 0, 0.14),
+    0 6px 18px -8px color-mix(in oklab, var(--brand) 55%, transparent);
+}
+
+.along-user-bubble a {
+  color: inherit;
+}
+
+.dark .along-user-bubble {
+  border-color: rgba(164, 223, 197, 0.24);
+  background: linear-gradient(160deg, rgba(44, 128, 90, 0.88), rgba(29, 96, 67, 0.92));
+  color: #f4fbf7;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 8px 22px -8px rgba(0, 0, 0, 0.7);
+}
+
+/* Pure Apple Liquid Glass card bubble for assistant replies. */
+.along-assistant-bubble {
+  border: 1px solid rgba(255, 255, 255, 0.74);
+  background-color: color-mix(in oklab, var(--surface) 74%, transparent);
+  background-image: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.62) 0%,
+    rgba(255, 255, 255, 0.18) 46%,
+    rgba(255, 255, 255, 0.05) 100%
+  );
+  --along-bottom-edge: rgba(24, 48, 35, 0.05);
+  --along-elevation: 0 10px 26px -16px rgba(24, 48, 35, 0.16);
+  backdrop-filter: blur(22px) saturate(1.55);
+}
+
+.dark .along-assistant-bubble {
+  border-color: rgba(255, 255, 255, 0.11);
+  background-color: rgba(34, 36, 35, 0.64);
+  background-image: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.1) 0%,
+    rgba(255, 255, 255, 0.02) 48%,
+    transparent 100%
+  );
+  --along-specular: rgba(255, 255, 255, 0.15);
+  --along-elevation: 0 12px 28px -14px rgba(0, 0, 0, 0.74);
+  backdrop-filter: blur(22px) saturate(1.5);
+}
+
+/* Floating Liquid Glass capsule around assistant reply actions. */
+.along-reply-actions-pill {
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  background-color: color-mix(in oklab, var(--surface) 64%, transparent);
+  background-image: linear-gradient(150deg, rgba(255, 255, 255, 0.6), transparent 60%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 6px 16px -8px rgba(24, 48, 35, 0.18);
+  backdrop-filter: blur(20px) saturate(1.6);
+}
+
+.dark .along-reply-actions-pill {
+  border-color: rgba(255, 255, 255, 0.14);
+  background-color: rgba(38, 40, 39, 0.62);
+  background-image: linear-gradient(150deg, rgba(255, 255, 255, 0.12), transparent 60%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 8px 18px -8px rgba(0, 0, 0, 0.72);
+}
+
+/* Soft glass squircle emblem for welcome / empty stages. */
+.along-welcome-emblem {
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  background-color: color-mix(in oklab, var(--surface) 64%, transparent);
+  background-image: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.76),
+    color-mix(in oklab, var(--along-selection) 42%, transparent)
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.94),
+    0 14px 32px -14px rgba(24, 48, 35, 0.22);
+  backdrop-filter: blur(22px) saturate(1.65);
+}
+
+.dark .along-welcome-emblem {
+  border-color: rgba(255, 255, 255, 0.15);
+  background-color: rgba(38, 42, 40, 0.58);
+  background-image: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.14),
+    color-mix(in oklab, var(--brand) 12%, transparent)
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 16px 34px -16px rgba(0, 0, 0, 0.78);
 }
 
 .along-workspace-surface {
@@ -254,61 +586,47 @@
 }
 
 .along-chat-sidebar {
-  border-inline-end: 1px solid color-mix(in oklab, var(--separator) 72%, transparent);
-  background:
-    radial-gradient(
-      ellipse 120% 34% at 20% 0%,
-      color-mix(in oklab, var(--brand) 6%, transparent),
-      transparent 72%
-    ),
-    var(--along-sidebar);
+  border-inline-end: 1px solid color-mix(in oklab, var(--separator) 42%, transparent);
+  background: transparent;
+}
+
+@media (width >= 64rem) {
+  .along-chat-sidebar {
+    border-inline-end-color: transparent;
+  }
 }
 
 .dark .along-chat-sidebar {
-  border-inline-end: 1px solid rgba(255, 255, 255, 0.06);
-  background:
-    radial-gradient(
-      ellipse 120% 34% at 20% 0%,
-      color-mix(in oklab, var(--brand) 9%, transparent),
-      transparent 70%
-    ),
-    var(--along-sidebar);
+  border-inline-end: 1px solid rgba(255, 255, 255, 0.05);
+  background: transparent;
 }
 
-/* Active Bot card in the left navigation rail. */
+@media (width >= 64rem) {
+  .dark .along-chat-sidebar {
+    border-inline-end-color: transparent;
+  }
+}
+
+/* Active Bot card in the left navigation rail: motion layoutId pill renders the active background. */
 .along-bot-card {
   transition:
-    background-color 160ms var(--along-motion-ease),
-    border-color 160ms var(--along-motion-ease),
-    box-shadow 200ms var(--along-motion-arrive),
-    transform 160ms var(--along-motion-arrive);
-}
-
-.along-bot-card[data-active='true'] {
-  border-color: color-mix(in oklab, var(--brand) 30%, var(--separator));
-  background: color-mix(in oklab, var(--surface) 92%, var(--brand) 8%);
-  box-shadow:
-    inset 0 1px 0 var(--along-light-rim),
-    0 6px 18px -14px var(--along-floating-shadow);
-}
-
-.dark .along-bot-card[data-active='true'] {
-  border-color: rgba(255, 255, 255, 0.09);
-  background: color-mix(in oklab, var(--surface) 88%, var(--brand) 12%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 10px 24px -16px rgba(0, 0, 0, 0.75);
+    background-color 180ms var(--along-motion-ease),
+    transform 180ms var(--along-motion-arrive),
+    color 160ms var(--along-motion-ease);
 }
 
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   .along-bot-card:hover:not([data-active='true']) {
-    background: color-mix(in oklab, var(--muted) 72%, transparent);
+    background: color-mix(in oklab, var(--surface) 58%, transparent);
+  }
+  .dark .along-bot-card:hover:not([data-active='true']) {
+    background: rgba(255, 255, 255, 0.05);
   }
   .along-bot-card:hover .along-bot-card-avatar {
     transform: scale(1.04);
   }
   .along-bot-card:active {
-    transform: scale(0.985);
+    transform: scale(0.982);
   }
 }
 
@@ -333,22 +651,6 @@
 
 .along-bot-tile[data-active='false'] .along-bot-tile-avatar {
   opacity: 0.78;
-}
-
-.along-bot-tile[data-active='true'] {
-  border-color: color-mix(in oklab, var(--brand) 30%, var(--separator));
-  background: color-mix(in oklab, var(--along-selection) 75%, var(--surface));
-  box-shadow:
-    inset 0 1px 0 var(--along-light-rim),
-    0 4px 12px -10px var(--along-floating-shadow);
-}
-
-.dark .along-bot-tile[data-active='true'] {
-  border-color: color-mix(in oklab, var(--brand) 28%, rgba(255, 255, 255, 0.08));
-  background: color-mix(in oklab, var(--brand) 14%, var(--surface));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 6px 16px -12px rgba(0, 0, 0, 0.8);
 }
 
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
@@ -612,28 +914,6 @@ a.along-workspace-card:hover {
     transition-duration: var(--along-motion-exit);
     transition-timing-function: var(--along-motion-depart);
   }
-
-  .along-bot-history {
-    opacity: 0;
-    translate: -4px 0;
-    transition:
-      opacity var(--along-motion-fast) var(--along-motion-ease),
-      translate var(--along-motion-fast) var(--along-motion-ease),
-      display var(--along-motion-fast) allow-discrete;
-  }
-
-  .along-bot-history:not([inert]) {
-    display: block;
-    opacity: 1;
-    translate: 0 0;
-  }
-
-  @starting-style {
-    .along-bot-history:not([inert]) {
-      opacity: 0;
-      translate: -4px 0;
-    }
-  }
 }
 
 .along-disclosure::details-content {
@@ -815,10 +1095,6 @@ a.along-workspace-card:hover {
   transition-property: opacity, scale, translate;
 }
 
-[data-slot='dialog-content'].along-wechat-dialog {
-  --along-dialog-scale: 0.96;
-}
-
 :is([data-slot='dialog-content'], [data-slot='alert-dialog-content']):is(
   [data-starting-style],
   [data-ending-style]
@@ -962,29 +1238,6 @@ a.along-workspace-card:hover {
     --along-motion-popup-enter: 0ms;
     --along-motion-popup-exit: 0ms;
   }
-
-  .along-spinner,
-  .along-pulse,
-  .along-toast-enter,
-  .along-reveal,
-  .along-page-enter,
-  .along-panel-switch,
-  .along-pop-in,
-  .along-bar-fill,
-  .along-feedback,
-  .along-stagger > *,
-  .along-login-stage::before,
-  .along-login-stage::after,
-  .along-login-progress-indeterminate,
-  .along-avatar-live::after,
-  .along-hero-aura::before,
-  .along-shimmer-text,
-  .along-stream-caret,
-  .along-msg-enter,
-  .along-composer-dock-enter,
-  .along-thinking-bars > span {
-    animation: none;
-  }
 }
 
 /* 中性底色区分导航与内容，Along 品牌绿用于主要操作和选中状态。 */
@@ -1015,7 +1268,7 @@ a.along-workspace-card:hover {
   --along-sidebar: #fafbf9;
   --along-selection: #e5f0e8;
   --along-user-bubble: #eef2ef;
-  --along-chat-base: #f0f4f1;
+  --along-chat-base: #f2f5f3;
   --along-workspace-top: #cee1d5;
   --along-workspace-base: #e8eee5;
   --along-workspace-end: #f4e5d2;
@@ -1025,40 +1278,76 @@ a.along-workspace-card:hover {
   --along-floating-shadow: #283b301c;
   --along-card-fill: #ffffff80;
   --along-glass-glint: #ffffff55;
+  --lumen-control-glass-sheen: linear-gradient(
+    180deg,
+    rgb(255 255 255 / 0.34) 0%,
+    rgb(255 255 255 / 0.06) 40%,
+    rgb(15 23 42 / 0.025) 100%
+  );
+  --focus-surface-light: 0.06;
+  --focus-shadow: 0 0 0 3px color-mix(in oklab, var(--brand) 16%, transparent);
 }
 
-/* 深色以中性灰为底，绿色用于交互状态。 */
+/* 深色以中性灰为底，绿色用于交互状态；收紧 Lumen UI 深色高光系数，还原通透克制的苹果暗色玻璃。 */
 .lumen-ui.lumen-ui.lumen-ui.dark {
   --background: #151515;
   --foreground: #ededed;
   --muted: #242424;
   --secondary: #303030;
   --surface: #212121;
-  --surface-control: #303030;
+  --surface-control: #2a2c2b;
   --material-panel-tint: var(--surface);
   --brand: #a4dfc5;
   --primary-foreground: #193529;
   --secondary-foreground: #d0d0d0;
   --muted-foreground: #ababab;
-  --border: #414141;
-  --separator: #333;
-  --input: #767676;
+  --border: #3a3d3b;
+  --separator: #2e312f;
+  --input: #6a6f6c;
   --popover: var(--surface);
   --brand-ink: #a4dfc5;
   --ring: var(--brand);
   --along-sidebar: #1c1c1c;
   --along-selection: #303a35;
   --along-user-bubble: var(--muted);
-  --along-chat-base: var(--background);
+  --along-chat-base: #141515;
   --along-workspace-top: #232323;
   --along-workspace-base: #1b1b1b;
   --along-workspace-end: var(--background);
   --along-workspace-halo: #292929;
-  --along-light-rim: #ffffff24;
-  --along-floating-fill: #262626e0;
-  --along-floating-shadow: #0005;
-  --along-card-fill: #232323d1;
-  --along-glass-glint: #ffffff0d;
+  --along-light-rim: rgba(255, 255, 255, 0.09);
+  --along-floating-fill: #242625cc;
+  --along-floating-shadow: #0006;
+  --along-card-fill: #212322b8;
+  --along-glass-glint: rgba(255, 255, 255, 0.05);
+  --lumen-edge-contour-rgb: 255 255 255;
+  --lumen-edge-contour-alpha: 0.13;
+  --lumen-edge-side-base: white;
+  --lumen-edge-side-alpha: 10%;
+  --lumen-control-glass-sheen: linear-gradient(
+    180deg,
+    rgb(255 255 255 / 0.04) 0%,
+    transparent 44%,
+    rgb(0 0 0 / 0.06) 100%
+  );
+  --focus-surface-light: 0.025;
+  --focus-shadow: 0 0 0 3px color-mix(in oklab, var(--brand) 20%, transparent);
+  --shadow-sm: 0 1px 4px rgb(0 0 0 / 0.28), 0 2px 8px -2px rgb(0 0 0 / 0.22);
+  --shadow-md: 0 4px 16px rgb(0 0 0 / 0.36), 0 10px 28px -6px rgb(0 0 0 / 0.32);
+  --shadow-lg: 0 8px 28px rgb(0 0 0 / 0.48), 0 20px 48px -10px rgb(0 0 0 / 0.42);
+}
+
+/* 暗色下压低 Lumen 材质顶部模糊白边，让边缘折射回归细腻 1px 苹果玻璃质感。 */
+.dark .lumen-material {
+  --lumen-edge-emphasis: 0.36;
+}
+
+.dark .lumen-material:has(> .lumen-material-focus[data-active]),
+.dark
+  [data-material-focus]:has(> .lumen-material-focus[data-active])
+  > [data-motion-highlight]
+  > .lumen-material {
+  --lumen-edge-emphasis: 0.65;
 }
 
 @layer components {
@@ -1116,65 +1405,66 @@ a.along-workspace-card:hover {
     width: 2.25rem;
     padding-inline: 0;
   }
+  /* 保持各配置弹窗的舒展高度，完整保留 Lumen UI 原生液态玻璃材质，不再压成哑光平底。 */
   :is(
       [data-testid='account-section-dialog'],
       [data-testid='provider-config-dialog'],
       [data-testid='custom-provider-dialog'],
       [data-testid='model-panel'],
-      [data-testid='materials-tool-dialog'],
+      .along-dialog-form,
       [data-testid='skill-editor-dialog'],
       [data-testid='memory-create-dialog'],
-      [data-testid='memory-learning-dialog'],
       [data-testid='memory-detail-dialog']
     )
     :is([data-slot='input-surface'], [data-slot='select-trigger']) {
     min-height: 2.75rem;
     height: 2.75rem;
-    border-radius: 0.875rem;
-    border: 1px solid color-mix(in oklab, var(--border) 72%, transparent);
-    background-color: color-mix(in oklab, var(--muted) 65%, var(--surface));
-    transition:
-      border-color var(--along-motion-fast) var(--along-motion-ease),
-      background-color var(--along-motion-fast) var(--along-motion-ease),
-      box-shadow var(--along-motion-fast) var(--along-motion-ease);
-  }
-  :is(
-      [data-testid='account-section-dialog'],
-      [data-testid='provider-config-dialog'],
-      [data-testid='custom-provider-dialog'],
-      [data-testid='model-panel'],
-      [data-testid='materials-tool-dialog'],
-      [data-testid='skill-editor-dialog'],
-      [data-testid='memory-create-dialog'],
-      [data-testid='memory-learning-dialog'],
-      [data-testid='memory-detail-dialog']
-    )
-    [data-slot='input-surface']:has(input:focus-visible) {
-    border-color: color-mix(in oklab, var(--brand) 70%, var(--border));
-    background-color: var(--surface);
-    box-shadow: 0 0 0 3px color-mix(in oklab, var(--brand) 14%, transparent);
   }
   [data-testid='skill-editor-dialog'] textarea.along-skill-textarea {
-    border-radius: 0.875rem;
-    border: 1px solid color-mix(in oklab, var(--border) 72%, transparent);
-    background-color: color-mix(in oklab, var(--muted) 65%, var(--surface));
+    border-radius: 1rem;
+    border: 1px solid rgba(255, 255, 255, 0.65);
+    background-color: color-mix(in oklab, var(--surface) 58%, transparent);
+    background-image: linear-gradient(
+      155deg,
+      rgba(255, 255, 255, 0.55) 0%,
+      rgba(255, 255, 255, 0.12) 48%,
+      transparent 100%
+    );
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.85),
+      0 2px 10px -6px rgba(24, 48, 35, 0.14);
+    backdrop-filter: blur(20px) saturate(1.55);
     transition:
       border-color var(--along-motion-fast) var(--along-motion-ease),
       background-color var(--along-motion-fast) var(--along-motion-ease),
       box-shadow var(--along-motion-fast) var(--along-motion-ease);
+  }
+  .dark [data-testid='skill-editor-dialog'] textarea.along-skill-textarea {
+    border-color: rgba(255, 255, 255, 0.14);
+    background-color: rgba(38, 40, 39, 0.54);
+    background-image: linear-gradient(
+      155deg,
+      rgba(255, 255, 255, 0.12) 0%,
+      rgba(255, 255, 255, 0.025) 48%,
+      transparent 100%
+    );
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.18),
+      0 6px 18px -8px rgba(0, 0, 0, 0.65);
   }
   [data-testid='skill-editor-dialog'] textarea.along-skill-textarea:focus-visible {
     outline: none;
-    border-color: color-mix(in oklab, var(--brand) 70%, var(--border));
-    background-color: var(--surface);
-    box-shadow: 0 0 0 3px color-mix(in oklab, var(--brand) 14%, transparent);
+    border-color: color-mix(in oklab, var(--brand) 65%, rgba(255, 255, 255, 0.75));
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.92),
+      0 0 0 3px color-mix(in oklab, var(--brand) 18%, transparent);
   }
   :is(
       [data-testid='account-section-dialog'],
       [data-testid='provider-config-dialog'],
       [data-testid='custom-provider-dialog'],
       [data-testid='model-panel'],
-      [data-testid='materials-tool-dialog'],
+      .along-dialog-form,
       [data-testid='skill-editor-dialog']
     )
     [data-slot='button'].along-account-cta {
@@ -1244,43 +1534,63 @@ a.along-workspace-card:hover {
   }
 }
 
+/* Pure Apple Liquid Glass composer pill with optical specular sheen & vibrant refraction. */
 .chat-composer[data-slot='prompt-input'] {
-  border: 1px solid color-mix(in oklab, var(--border) 92%, transparent);
-  border-radius: 1.5rem;
-  background: var(--surface);
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  border-radius: 1.75rem;
+  background-color: color-mix(in oklab, var(--surface) 62%, transparent) !important;
+  background-image: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.74) 0%,
+    rgba(255, 255, 255, 0.22) 48%,
+    rgba(255, 255, 255, 0.08) 100%
+  ) !important;
   box-shadow:
-    inset 0 1px 0 var(--along-light-rim),
-    0 8px 26px -18px var(--along-floating-shadow),
-    0 1px 2px var(--along-floating-shadow);
-  backdrop-filter: none;
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    inset 0 -0.5px 0 rgba(24, 48, 35, 0.08),
+    0 4px 14px -6px rgba(24, 48, 35, 0.1),
+    0 18px 40px -18px rgba(24, 48, 35, 0.18);
+  backdrop-filter: blur(28px) saturate(1.75);
   transition:
-    border-color 180ms var(--along-motion-ease),
-    box-shadow 220ms var(--along-motion-arrive),
-    background-color 180ms var(--along-motion-ease),
-    transform 220ms var(--along-motion-arrive);
+    border-color 220ms var(--along-motion-ease),
+    box-shadow 260ms var(--along-motion-arrive),
+    background-color 220ms var(--along-motion-ease);
 }
 
 .chat-composer[data-slot='prompt-input']:has(textarea:focus-visible) {
-  border-color: color-mix(in oklab, var(--brand) 52%, var(--border));
+  border-color: color-mix(in oklab, var(--brand) 42%, rgba(255, 255, 255, 0.92));
+  background-color: color-mix(in oklab, var(--surface) 74%, transparent) !important;
   box-shadow:
-    inset 0 1px 0 var(--along-light-rim),
-    0 0 0 3px color-mix(in oklab, var(--brand) 12%, transparent),
-    0 16px 36px -20px var(--along-floating-shadow);
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    inset 0 -0.5px 0 rgba(24, 48, 35, 0.08),
+    0 0 0 4px color-mix(in oklab, var(--brand) 12%, transparent),
+    0 22px 48px -18px rgba(24, 48, 35, 0.22);
 }
 
 .dark .chat-composer[data-slot='prompt-input'] {
-  background: color-mix(in oklab, var(--surface) 94%, var(--foreground) 6%);
+  border-color: rgba(255, 255, 255, 0.15);
+  background-color: rgba(36, 39, 38, 0.56) !important;
+  background-image: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.14) 0%,
+    rgba(255, 255, 255, 0.03) 48%,
+    rgba(255, 255, 255, 0.01) 100%
+  ) !important;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 14px 36px -20px rgba(0, 0, 0, 0.72);
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -0.5px 0 rgba(0, 0, 0, 0.5),
+    0 18px 42px -16px rgba(0, 0, 0, 0.82);
+  backdrop-filter: blur(28px) saturate(1.7);
 }
 
 .dark .chat-composer[data-slot='prompt-input']:has(textarea:focus-visible) {
-  border-color: color-mix(in oklab, var(--brand) 55%, var(--border));
+  border-color: color-mix(in oklab, var(--brand) 52%, rgba(255, 255, 255, 0.26));
+  background-color: rgba(44, 48, 46, 0.66) !important;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 0 0 3px color-mix(in oklab, var(--brand) 18%, transparent),
-    0 18px 40px -18px rgba(0, 0, 0, 0.8);
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -0.5px 0 rgba(0, 0, 0, 0.5),
+    0 0 0 4px color-mix(in oklab, var(--brand) 18%, transparent),
+    0 24px 50px -16px rgba(0, 0, 0, 0.88);
 }
 
 .chat-composer textarea:focus-visible {
@@ -1310,8 +1620,8 @@ a.along-workspace-card:hover {
 }
 
 .chat-composer .chat-composer-send {
-  background-color: var(--foreground);
-  color: var(--background);
+  background-color: var(--brand);
+  color: var(--primary-foreground);
   transition:
     background-color 160ms var(--along-motion-ease),
     transform 180ms var(--along-motion-arrive),
@@ -1319,8 +1629,20 @@ a.along-workspace-card:hover {
     box-shadow 180ms var(--along-motion-ease);
 }
 
+.chat-composer .chat-composer-send:disabled {
+  background-color: color-mix(in oklab, var(--foreground) 10%, transparent);
+  color: color-mix(in oklab, var(--foreground) 42%, transparent);
+  opacity: 1;
+}
+
+.dark .chat-composer .chat-composer-send:disabled {
+  background-color: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.48);
+  opacity: 1;
+}
+
 .chat-composer .chat-composer-send:not(:disabled) {
-  box-shadow: 0 4px 12px -6px color-mix(in oklab, var(--foreground) 45%, transparent);
+  box-shadow: 0 4px 14px -4px color-mix(in oklab, var(--brand) 58%, transparent);
 }
 
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
@@ -1334,12 +1656,34 @@ a.along-workspace-card:hover {
 
 /* Subtle bottom dissolve above the docked composer so scrolled messages glide beneath it. */
 .along-composer-veil {
+  /* Reserve the send row and space for notices on short screens. Motion owns dock position. */
+  --along-tools-max: clamp(2rem, 20dvh - 2rem, 8rem);
+  --along-input-max: clamp(2.25rem, 32dvh - 5rem, 10rem);
   background: linear-gradient(
     to top,
-    var(--background) 68%,
-    color-mix(in oklab, var(--background) 82%, transparent) 88%,
+    var(--along-chat-base) 56%,
+    color-mix(in oklab, var(--along-chat-base) 82%, transparent) 82%,
     transparent
   );
+}
+
+/* On very short screens let the header scroll out with the history, not over it. */
+.along-conversation-history .along-chat-header {
+  position: relative;
+}
+
+@media (height <= 30rem) {
+  /* In landscape keep a strip of history and room for both notices and attachments. */
+  .along-chat-header > div:first-child {
+    width: auto;
+    flex: 1;
+  }
+  .along-composer-veil {
+    /* Let a wrapping header scroll before it can push the send row under the bottom bar. */
+    flex-shrink: 0;
+    max-height: clamp(8.75rem, 100dvh - 10rem, 60dvh);
+    padding-block: 0.25rem max(0.25rem, env(safe-area-inset-bottom));
+  }
 }
 
 /* Breathing avatar ring while the assistant is thinking or streaming. */
@@ -1431,15 +1775,6 @@ a.along-workspace-card:hover {
   animation: along-caret-pulse 950ms ease-in-out infinite;
 }
 
-/* Snappy spring-out entrance for live messages and composer dock transitions. */
-.along-msg-enter {
-  animation: along-msg-rise 220ms var(--along-motion-arrive) backwards;
-}
-
-.along-composer-dock-enter {
-  animation: along-dock-settle 260ms var(--along-motion-arrive) backwards;
-}
-
 /* Desktop hover-reveal for assistant message actions; touch/keyboard always accessible. */
 .along-hover-actions {
   opacity: 1;
@@ -1511,28 +1846,6 @@ a.along-workspace-card:hover {
   }
 }
 
-@keyframes along-msg-rise {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes along-dock-settle {
-  from {
-    opacity: 0.7;
-    transform: translateY(-10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 /* 设置弹窗的遮罩与后层使用纯色合成，避免过渡期间逐帧重算背景模糊。 */
 :root:has(:is([data-testid='settings-panel'], [data-testid='bot-settings-panel']))
   *:not(
@@ -1544,64 +1857,64 @@ a.along-workspace-card:hover {
   backdrop-filter: none !important;
 }
 
+/* Keep the panel tint distinct from nested forms. Unmigrated dialogs use the same rules. */
 [data-testid='settings-panel'],
 [data-testid='bot-settings-panel'] {
-  background-color: var(--popover) !important;
+  --along-dialog-background: var(--popover);
 }
 [data-testid='email-onboarding-dialog'],
-[data-testid='extension-onboarding-dialog'],
-[data-testid='feishu-onboarding-dialog'],
-[data-testid='tencent-docs-onboarding-dialog'],
-[data-testid='wechat-onboarding-dialog'],
-[data-testid='account-section-dialog'],
-[data-testid='provider-config-dialog'],
-[data-testid='custom-provider-dialog'],
-[data-testid='model-panel'],
-[data-testid='materials-tool-dialog'],
-[data-testid='skill-editor-dialog'],
-[data-testid='reminder-detail-dialog'],
-[data-testid='memory-create-dialog'],
-[data-testid='memory-learning-dialog'],
-[data-testid='memory-detail-dialog'] {
+[data-testid='extension-onboarding-dialog'] {
   background-color: var(--surface) !important;
+}
+:is(
+  .along-dialog-surface,
+  [data-testid='feishu-onboarding-dialog'],
+  [data-testid='tencent-docs-onboarding-dialog'],
+  [data-testid='wechat-onboarding-dialog'],
+  [data-testid='account-section-dialog'],
+  [data-testid='provider-config-dialog'],
+  [data-testid='custom-provider-dialog'],
+  [data-testid='model-panel'],
+  [data-testid='skill-editor-dialog'],
+  [data-testid='reminder-detail-dialog'],
+  [data-testid='memory-create-dialog'],
+  [data-testid='memory-detail-dialog']
+) {
+  background-color: var(--along-dialog-background, var(--surface)) !important;
+
+  /* Only the focus trap container loses its ring, not its interactive descendants. */
+  &:focus {
+    outline: none !important;
+  }
 }
 /* 工作台自己管理滚动。弹层解除滚动锁定的瞬间，文档会短暂出现滚动条，把整个页面挤窄 8px 再弹回，所以这里固定为不滚动。 */
 :root:has([data-testid='workspace-shell']),
 :root:has([data-testid='workspace-shell']) body {
   overflow: hidden !important;
 }
-/* 面板容器只是焦点陷阱的落点，不是可操作控件，不需要聚焦环。 */
-[data-testid='settings-panel']:focus,
-[data-testid='settings-panel']:focus-visible,
-[data-testid='bot-settings-panel']:focus,
-[data-testid='bot-settings-panel']:focus-visible,
-[data-testid='feishu-onboarding-dialog']:focus,
-[data-testid='feishu-onboarding-dialog']:focus-visible,
-[data-testid='tencent-docs-onboarding-dialog']:focus,
-[data-testid='tencent-docs-onboarding-dialog']:focus-visible,
-[data-testid='wechat-onboarding-dialog']:focus,
-[data-testid='wechat-onboarding-dialog']:focus-visible,
-[data-testid='account-section-dialog']:focus,
-[data-testid='account-section-dialog']:focus-visible,
-[data-testid='provider-config-dialog']:focus,
-[data-testid='provider-config-dialog']:focus-visible,
-[data-testid='custom-provider-dialog']:focus,
-[data-testid='custom-provider-dialog']:focus-visible,
-[data-testid='model-panel']:focus,
-[data-testid='model-panel']:focus-visible,
-[data-testid='materials-tool-dialog']:focus,
-[data-testid='materials-tool-dialog']:focus-visible,
-[data-testid='skill-editor-dialog']:focus,
-[data-testid='skill-editor-dialog']:focus-visible,
-[data-testid='reminder-detail-dialog']:focus,
-[data-testid='reminder-detail-dialog']:focus-visible,
-[data-testid='memory-create-dialog']:focus,
-[data-testid='memory-create-dialog']:focus-visible,
-[data-testid='memory-learning-dialog']:focus,
-[data-testid='memory-learning-dialog']:focus-visible,
-[data-testid='memory-detail-dialog']:focus,
-[data-testid='memory-detail-dialog']:focus-visible {
-  outline: none !important;
+
+/* Keep this after all animation shorthands, including streaming and loading indicators. */
+@media (prefers-reduced-motion: reduce) {
+  .along-spinner,
+  .along-pulse,
+  .along-toast-enter,
+  .along-reveal,
+  .along-page-enter,
+  .along-panel-switch,
+  .along-pop-in,
+  .along-bar-fill,
+  .along-feedback,
+  .along-stagger > *,
+  .along-login-stage::before,
+  .along-login-stage::after,
+  .along-login-progress-indeterminate,
+  .along-avatar-live::after,
+  .along-hero-aura::before,
+  .along-shimmer-text,
+  .along-stream-caret,
+  .along-thinking-bars > span {
+    animation: none;
+  }
 }
 
 @layer base {

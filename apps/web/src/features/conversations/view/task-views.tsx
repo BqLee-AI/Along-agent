@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef } from 'react';
+import { useRef, type ReactNode } from 'react';
 import Link from '@/shell/view/workspace-link';
 import {
   ArrowUp,
@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type { GoalResult } from '@along/contracts';
+import { AnimatePresence, motion } from 'motion/react';
 import { Dropdown } from '@lorelum/lumen-ui/components/dropdown';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { PromptInput } from '@lorelum/lumen-ui/pro/prompt-input';
@@ -39,6 +40,7 @@ import type { ConversationTask } from '@/features/conversations/viewmodel/use-co
 import { archivedReplyRuns, composerBlockedReason } from '../model/presentation';
 import { useComposerDisplay } from '../viewmodel/use-composer-display';
 import { chatFileAccept } from '../model/chat-files';
+import { instant, softSpring, useReducedContentMotion } from '@/shared/ui/content-motion';
 import { AssistantMarkdown } from './assistant-markdown';
 
 export function ScopePaths({ title, paths }: { title: string; paths: readonly string[] }) {
@@ -518,7 +520,16 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
   );
 }
 
-export function TaskComposer({ task, botName }: { task: ConversationTask; botName: string }) {
+export function TaskComposer({
+  task,
+  botName,
+  children,
+}: {
+  task: ConversationTask;
+  botName: string;
+  children?: ReactNode;
+}) {
+  const reduced = useReducedContentMotion();
   const workspace = task.workspaces.find((item) => item.workspace_id === task.workspaceId);
   const textarea = useComposerDisplay(task.input);
   const composing = useRef(false);
@@ -578,7 +589,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
       });
   return (
     <section
-      className="flex max-h-[min(460px,calc(100dvh-14rem))] min-h-0 min-w-0 flex-col gap-2 overflow-y-auto p-1 text-sm leading-[22px]"
+      className="flex min-h-0 min-w-0 flex-col gap-2.5 text-sm leading-[22px] [@media(height<=30rem)]:gap-1"
       aria-label="对话输入"
       data-testid="chat-composer"
     >
@@ -594,147 +605,193 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
           void task.addFiles(files);
         }}
       />
-      {task.fileError ? (
-        <div className="along-feedback">
-          <ErrorNotice message={task.fileError.message} />
-        </div>
-      ) : null}
-      {task.error ? (
-        <div id="task-form-error" className="along-feedback">
-          <ErrorNotice message={task.error} />
-        </div>
-      ) : null}
-      {task.readError ? (
-        <div className="space-y-2">
-          <ErrorNotice message={`会话事实未完整读取，暂不能发送。${task.readError}`} />
-          <Button
-            variant="glass"
-            color="default"
-            disabled={task.reading}
-            onClick={() => void task.refresh()}
-          >
-            重新读取会话
-          </Button>
-        </div>
-      ) : null}
-      {task.sendUncertain ? (
-        <Alert role="alert" color="warning" variant="glass">
-          <Alert.Content>
-            <Alert.Title>
-              {task.sendRetryEligible ? '发送结果尚未确认' : '发送结果尚未确认（只读核对）'}
-            </Alert.Title>
-            <Alert.Description>
-              <p>
-                {task.sendRetryEligible
-                  ? '先读取历史核实，不要另开同目标任务。仅可显式重试同一原文与请求键。'
-                  : '存在遗留或不可安全重试的待确认发送记录。不会自动重发、改写授权范围或静默换键；请先读取当前会话历史核实原结果，核实前不要重复执行同一目标。'}
-              </p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {task.sendRetryEligible ? (
-                  <Button
-                    variant="glass"
-                    color="default"
-                    disabled={task.busy || task.effectsUnknown}
-                    onClick={() => void task.send(true)}
-                  >
-                    重试原发送（同键）
-                  </Button>
-                ) : null}
-                <Button
-                  type="button"
-                  variant="glass"
-                  color="default"
-                  disabled={task.reading}
-                  onClick={() => void task.refresh()}
-                >
-                  读取当前会话历史
-                </Button>
-              </div>
-            </Alert.Description>
-          </Alert.Content>
-        </Alert>
-      ) : null}
-      {task.compactStatus ? (
-        <div
-          className="space-y-2 text-sm"
-          role={task.compactStatus.message ? 'alert' : 'status'}
-          aria-live="polite"
-        >
-          <p>
-            {task.compactStatus.message ??
-              (task.compactStatus.phase === 'submitting'
-                ? '正在提交压缩请求…'
-                : task.compactStatus.phase === 'waiting'
-                  ? task.compactStatus.receipt?.status === 'published'
-                    ? '摘要已保存，正在等待后续处理与运行裁决…'
-                    : '压缩处理中，等待服务端状态…'
-                  : task.compactStatus.receipt?.status === 'no_content'
-                    ? '没有可压缩的历史。'
-                    : task.compactStatus.receipt?.status === 'failed'
-                      ? `压缩失败${task.compactStatus.receipt.error_code ? `：${task.compactStatus.receipt.error_code}` : '。'}`
-                      : task.compactStatus.receipt?.status === 'cancelled'
-                        ? '压缩已取消。'
-                        : '压缩已完成；运行状态以原运行记录为准。')}
-          </p>
-          {task.compactStatus.receipt?.candidate_status === 'failed' ? (
-            <p>部分记忆候选未能保存；已保存的摘要不会因此撤销。</p>
-          ) : null}
-          {task.compactStatus.phase === 'read_error' ? (
-            <Button type="button" variant="glass" color="default" onClick={task.refreshCompact}>
-              重新读取压缩状态
-            </Button>
-          ) : null}
-          {task.compactRetryAllowed ? (
-            <Button
-              type="button"
-              variant="glass"
-              color="default"
-              onClick={() => void task.retryCompact()}
+      {/* Notices can grow independently of the glass input. Never scroll the send row out of view. */}
+      <div className="min-h-0 space-y-2.5 overflow-y-auto overscroll-contain not-has-[>:not(:empty)]:hidden">
+        {children}
+        <AnimatePresence initial={false}>
+          {task.fileError ? (
+            <motion.div
+              key="composer-file-error"
+              initial={reduced ? false : { opacity: 0, y: 6, scale: 0.985 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={reduced ? undefined : { opacity: 0, y: -4, scale: 0.985 }}
+              transition={reduced ? instant : softSpring}
             >
-              重试原压缩请求（同键）
-            </Button>
-          ) : task.compactStatus.phase === 'uncertain' ? (
-            <p>请保留此会话并联系维护者核对；不会自动创建新的压缩请求。</p>
+              <ErrorNotice message={task.fileError.message} />
+            </motion.div>
           ) : null}
-        </div>
-      ) : null}
+        </AnimatePresence>
+        <AnimatePresence initial={false}>
+          {task.error ? (
+            <motion.div
+              key="composer-task-error"
+              id="task-form-error"
+              initial={reduced ? false : { opacity: 0, y: 6, scale: 0.985 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={reduced ? undefined : { opacity: 0, y: -4, scale: 0.985 }}
+              transition={reduced ? instant : softSpring}
+            >
+              <ErrorNotice message={task.error}>
+                {task.modelConflictKind ? (
+                  <Link
+                    href="/models"
+                    className="along-control inline-flex h-8 items-center rounded-full bg-brand px-3.5 text-xs font-medium text-primary-foreground no-underline! hover:opacity-92"
+                  >
+                    前往模型设置
+                  </Link>
+                ) : null}
+              </ErrorNotice>
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
+        <AnimatePresence initial={false}>
+          {task.readError ? (
+            <motion.div
+              key="composer-read-error"
+              initial={reduced ? false : { opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reduced ? undefined : { opacity: 0, y: -4 }}
+              transition={reduced ? instant : softSpring}
+              className="space-y-2"
+            >
+              <ErrorNotice message={`会话事实未完整读取，暂不能发送。${task.readError}`} />
+              <Button
+                variant="glass"
+                color="default"
+                disabled={task.reading}
+                onClick={() => void task.refresh()}
+              >
+                重新读取会话
+              </Button>
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
+        <AnimatePresence initial={false}>
+          {task.sendUncertain ? (
+            <motion.div
+              key="composer-send-uncertain"
+              initial={reduced ? false : { opacity: 0, y: 6, scale: 0.985 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={reduced ? undefined : { opacity: 0, y: -4, scale: 0.985 }}
+              transition={reduced ? instant : softSpring}
+            >
+              <Alert role="alert" color="warning" variant="glass">
+                <Alert.Content>
+                  <Alert.Title>
+                    {task.sendRetryEligible ? '发送结果尚未确认' : '发送结果尚未确认（只读核对）'}
+                  </Alert.Title>
+                  <Alert.Description>
+                    <p>
+                      {task.sendRetryEligible
+                        ? '先读取历史核实，不要另开同目标任务。仅可显式重试同一原文与请求键。'
+                        : '存在遗留或不可安全重试的待确认发送记录。不会自动重发、改写授权范围或静默换键；请先读取当前会话历史核实原结果，核实前不要重复执行同一目标。'}
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {task.sendRetryEligible ? (
+                        <Button
+                          variant="glass"
+                          color="default"
+                          disabled={task.busy || task.effectsUnknown}
+                          onClick={() => void task.send(true)}
+                        >
+                          重试原发送（同键）
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant="glass"
+                        color="default"
+                        disabled={task.reading}
+                        onClick={() => void task.refresh()}
+                      >
+                        读取当前会话历史
+                      </Button>
+                    </div>
+                  </Alert.Description>
+                </Alert.Content>
+              </Alert>
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
+        {task.compactStatus ? (
+          <div
+            className="space-y-2 text-sm"
+            role={task.compactStatus.message ? 'alert' : 'status'}
+            aria-live="polite"
+          >
+            <p>
+              {task.compactStatus.message ??
+                (task.compactStatus.phase === 'submitting'
+                  ? '正在提交压缩请求…'
+                  : task.compactStatus.phase === 'waiting'
+                    ? task.compactStatus.receipt?.status === 'published'
+                      ? '摘要已保存，正在等待后续处理与运行裁决…'
+                      : '压缩处理中，等待服务端状态…'
+                    : task.compactStatus.receipt?.status === 'no_content'
+                      ? '没有可压缩的历史。'
+                      : task.compactStatus.receipt?.status === 'failed'
+                        ? `压缩失败${task.compactStatus.receipt.error_code ? `：${task.compactStatus.receipt.error_code}` : '。'}`
+                        : task.compactStatus.receipt?.status === 'cancelled'
+                          ? '压缩已取消。'
+                          : '压缩已完成；运行状态以原运行记录为准。')}
+            </p>
+            {task.compactStatus.receipt?.candidate_status === 'failed' ? (
+              <p>部分记忆候选未能保存；已保存的摘要不会因此撤销。</p>
+            ) : null}
+            {task.compactStatus.phase === 'read_error' ? (
+              <Button type="button" variant="glass" color="default" onClick={task.refreshCompact}>
+                重新读取压缩状态
+              </Button>
+            ) : null}
+            {task.compactRetryAllowed ? (
+              <Button
+                type="button"
+                variant="glass"
+                color="default"
+                onClick={() => void task.retryCompact()}
+              >
+                重试原压缩请求（同键）
+              </Button>
+            ) : task.compactStatus.phase === 'uncertain' ? (
+              <p>请保留此会话并联系维护者核对；不会自动创建新的压缩请求。</p>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
       <PromptInput
         variant="glass"
         submitDisabled={!allowed}
-        className="chat-composer flex min-h-0 min-w-0 flex-col gap-1.5 px-3 py-2.5 sm:px-3.5 sm:py-3"
+        className="chat-composer flex min-h-0 min-w-0 shrink-0 flex-col gap-1.5 px-2.5 py-2 sm:px-3 sm:py-2"
         onSubmit={(event) => {
           event.preventDefault();
           if (allowed) void task.send();
         }}
       >
-        {task.files.length ? (
-          <ul
-            aria-label="待发送文件"
-            className="flex max-h-28 flex-wrap gap-1.5 overflow-auto px-0.5 pb-1"
-          >
-            {task.files.map((file, index) => (
-              <li
-                key={index}
-                className="along-pop-in flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-separator/80 bg-muted/70 pl-2.5 pr-1 text-xs"
-              >
-                <Files aria-hidden="true" className="size-3.5 shrink-0 text-brand-ink" />
-                <span className="truncate" title={file.name}>
-                  {file.name}
-                </span>
-                <button
-                  type="button"
-                  className="along-control grid size-6 shrink-0 cursor-pointer place-items-center rounded-full hover:bg-background focus-visible:outline-2 focus-visible:outline-ring max-lg:size-9"
-                  disabled={task.active}
-                  aria-label={`移除 ${file.name}`}
-                  onClick={() => task.removeFile(index)}
+        <div className="max-h-[var(--along-tools-max,32dvh)] min-h-0 space-y-3 overflow-y-auto overscroll-contain empty:hidden">
+          {task.files.length ? (
+            <ul aria-label="待发送文件" className="flex flex-wrap gap-1.5 px-0.5 pb-1">
+              {task.files.map((file, index) => (
+                <li
+                  key={index}
+                  className="along-pop-in flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-separator/80 bg-muted/70 pl-2.5 pr-1 text-xs"
                 >
-                  <X aria-hidden="true" className="size-3" />
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-        <div className="max-h-[32dvh] min-h-0 space-y-3 overflow-y-auto overscroll-contain">
+                  <Files aria-hidden="true" className="size-3.5 shrink-0 text-brand-ink" />
+                  <span className="truncate" title={file.name}>
+                    {file.name}
+                  </span>
+                  <button
+                    type="button"
+                    className="along-control grid size-6 shrink-0 cursor-pointer place-items-center rounded-full hover:bg-background focus-visible:outline-2 focus-visible:outline-ring max-lg:size-9"
+                    disabled={task.active}
+                    aria-label={`移除 ${file.name}`}
+                    onClick={() => task.removeFile(index)}
+                  >
+                    <X aria-hidden="true" className="size-3" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
           {task.intent !== 'browser' && (task.hasAssignedSkills || task.skill) ? (
             <div className="space-y-1 px-1 pb-1">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -805,39 +862,48 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
               ) : null}
             </div>
           ) : null}
-          {task.intent !== 'chat' ? (
-            <div className="flex flex-wrap items-center gap-2 px-0.5">
-              <span
-                className="along-pop-in inline-flex min-w-0 items-center gap-1.5 rounded-full border border-brand/35 bg-(--along-selection)/75 py-0.5 pl-2.5 pr-1 text-xs font-medium text-brand-ink"
-                data-testid="selected-tool"
+          <AnimatePresence initial={false}>
+            {task.intent !== 'chat' ? (
+              <motion.div
+                key={`tool-chip-${task.intent}`}
+                initial={reduced ? false : { opacity: 0, y: 6, scale: 0.94 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={reduced ? undefined : { opacity: 0, y: -4, scale: 0.94 }}
+                transition={reduced ? instant : softSpring}
+                className="flex flex-wrap items-center gap-2 px-0.5"
               >
-                {task.intent === 'reminder' ? (
-                  <Bell className="size-3.5" aria-hidden="true" />
-                ) : task.intent === 'browser' ? (
-                  <Globe className="size-3.5" aria-hidden="true" />
-                ) : (
-                  <Files className="size-3.5" aria-hidden="true" />
-                )}
-                {task.intent === 'reminder'
-                  ? '创建提醒'
-                  : task.intent === 'browser'
-                    ? '浏览器任务'
-                    : '处理资料'}
-                <Button
-                  type="button"
-                  variant="clear"
-                  color="default"
-                  size="icon"
-                  className="size-6 rounded-full"
-                  disabled={task.active}
-                  aria-label="移除工具，返回普通对话"
-                  onClick={() => task.setIntent('chat')}
+                <span
+                  className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-brand/35 bg-(--along-selection)/75 py-0.5 pl-2.5 pr-1 text-xs font-medium text-brand-ink"
+                  data-testid="selected-tool"
                 >
-                  <X className="size-3" aria-hidden="true" />
-                </Button>
-              </span>
-            </div>
-          ) : null}
+                  {task.intent === 'reminder' ? (
+                    <Bell className="size-3.5" aria-hidden="true" />
+                  ) : task.intent === 'browser' ? (
+                    <Globe className="size-3.5" aria-hidden="true" />
+                  ) : (
+                    <Files className="size-3.5" aria-hidden="true" />
+                  )}
+                  {task.intent === 'reminder'
+                    ? '创建提醒'
+                    : task.intent === 'browser'
+                      ? '浏览器任务'
+                      : '处理资料'}
+                  <Button
+                    type="button"
+                    variant="clear"
+                    color="default"
+                    size="icon"
+                    className="size-6 rounded-full"
+                    disabled={task.active}
+                    aria-label="移除工具，返回普通对话"
+                    onClick={() => task.setIntent('chat')}
+                  >
+                    <X className="size-3" aria-hidden="true" />
+                  </Button>
+                </span>
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
           {task.intent === 'browser' ? (
             <div className="space-y-1 px-1">
               <Label htmlFor="browser-start-url">起始公开 HTTPS 地址</Label>
@@ -1001,51 +1067,8 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
         <Label htmlFor="task-message" className="sr-only">
           发给 {botName} 的消息
         </Label>
-        <PromptInput.Textarea
-          ref={textarea}
-          id="task-message"
-          aria-label={`发给 ${botName} 的消息`}
-          rows={1}
-          autoSize={false}
-          submitOnEnter={false}
-          className="max-h-44 min-h-10 min-w-0 w-full resize-none border-0 bg-transparent! px-1.5 py-1 text-[15px] leading-6 shadow-none! outline-none ring-0! placeholder:text-muted-foreground/85 focus-visible:ring-0"
-          placeholder={
-            task.files.length
-              ? `告诉 ${botName} 怎样处理这些文件`
-              : task.intent === 'document'
-                ? '你希望如何处理这些资料？'
-                : task.intent === 'reminder'
-                  ? '你希望什么时候提醒什么？'
-                  : task.intent === 'browser'
-                    ? '你希望浏览器完成什么任务？'
-                    : `问问 ${botName}，或输入任何想法…`
-          }
-          value={task.input}
-          disabled={task.sendUncertain || task.admitting}
-          aria-describedby={`task-ai-note${blockedReason ? ' task-send-reason' : ''}${task.intent === 'reminder' && task.reminderAllowed ? ' task-help' : ''}${task.error ? ' task-form-error' : ''}`}
-          onChange={(event) => task.setInput(event.target.value)}
-          onCompositionStart={() => {
-            composing.current = true;
-          }}
-          onCompositionEnd={() => {
-            composing.current = false;
-          }}
-          onKeyDown={(event) => {
-            if (
-              shouldSubmitMessage({
-                key: event.key,
-                shiftKey: event.shiftKey,
-                isComposing: composing.current || event.nativeEvent.isComposing,
-                keyCode: event.nativeEvent.keyCode,
-              })
-            ) {
-              event.preventDefault();
-              if (allowed) event.currentTarget.form?.requestSubmit();
-            }
-          }}
-        />
-        <div className="flex min-w-0 shrink-0 items-center justify-between gap-2 pt-1">
-          <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 items-end gap-2">
+          <div className="flex shrink-0 items-center pb-0.5">
             <Dropdown>
               <HintTooltip
                 title="添加文件或切换工具"
@@ -1064,7 +1087,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
                       variant="clear"
                       color="default"
                       size="icon"
-                      className="chat-composer-tool size-8 shrink-0 rounded-full border-0 bg-none! shadow-none!"
+                      className="chat-composer-tool size-9 shrink-0 rounded-full border-0 bg-muted/65! shadow-none!"
                     />
                   }
                   disabled={task.active || Boolean(task.pendingNewsEditionId)}
@@ -1127,7 +1150,50 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
               </Dropdown.Content>
             </Dropdown>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <PromptInput.Textarea
+            ref={textarea}
+            id="task-message"
+            aria-label={`发给 ${botName} 的消息`}
+            rows={1}
+            autoSize={false}
+            submitOnEnter={false}
+            className="max-h-[var(--along-input-max,11rem)] min-h-9 min-w-0 flex-1 resize-none overflow-y-auto border-0 bg-transparent! px-1.5 py-1.5 text-[15px] leading-6 shadow-none! outline-none ring-0! placeholder:text-muted-foreground/80 focus-visible:ring-0"
+            placeholder={
+              task.files.length
+                ? `告诉 ${botName} 怎样处理这些文件`
+                : task.intent === 'document'
+                  ? '你希望如何处理这些资料？'
+                  : task.intent === 'reminder'
+                    ? '你希望什么时候提醒什么？'
+                    : task.intent === 'browser'
+                      ? '你希望浏览器完成什么任务？'
+                      : `和 ${botName} 聊天…`
+            }
+            value={task.input}
+            disabled={task.sendUncertain || task.admitting}
+            aria-describedby={`task-ai-note${blockedReason ? ' task-send-reason' : ''}${task.intent === 'reminder' && task.reminderAllowed ? ' task-help' : ''}${task.error ? ' task-form-error' : ''}`}
+            onChange={(event) => task.setInput(event.target.value)}
+            onCompositionStart={() => {
+              composing.current = true;
+            }}
+            onCompositionEnd={() => {
+              composing.current = false;
+            }}
+            onKeyDown={(event) => {
+              if (
+                shouldSubmitMessage({
+                  key: event.key,
+                  shiftKey: event.shiftKey,
+                  isComposing: composing.current || event.nativeEvent.isComposing,
+                  keyCode: event.nativeEvent.keyCode,
+                })
+              ) {
+                event.preventDefault();
+                if (allowed) event.currentTarget.form?.requestSubmit();
+              }
+            }}
+          />
+          <div className="flex shrink-0 items-center gap-1.5 pb-0.5">
             {showInterrupt ? (
               <HintTooltip
                 title={usePause ? (pausePending ? '正在暂停' : '在安全点暂停') : '停止当前回复'}
@@ -1143,7 +1209,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
                   size="icon"
                   variant="glass"
                   color="default"
-                  className="size-8 shrink-0 rounded-full"
+                  className="size-9 shrink-0 rounded-full"
                   disabled={
                     !task.selected || task.stopping || (usePause && (pausePending || task.reading))
                   }
@@ -1164,7 +1230,7 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
                 type="submit"
                 size="icon"
                 color="primary"
-                className="chat-composer-send size-8 shrink-0 rounded-full bg-none! shadow-none!"
+                className="chat-composer-send size-9 shrink-0 rounded-full bg-none! shadow-none!"
                 disabled={!allowed}
                 aria-label={
                   command
@@ -1181,42 +1247,47 @@ export function TaskComposer({ task, botName }: { task: ConversationTask; botNam
           </div>
         </div>
       </PromptInput>
-      {showReadRun || showStopFallback ? (
-        <div className="flex flex-wrap gap-2">
-          {showReadRun ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="clear"
-              color="default"
-              disabled={task.reading}
-              onClick={() => void task.refresh(true)}
-            >
-              {task.reading ? '正在读取…' : '读取最新状态'}
-            </Button>
-          ) : null}
-          {showStopFallback ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="clear"
-              color="default"
-              disabled={!task.selected || task.stopping}
-              onClick={() => void task.stop()}
-            >
-              {task.stopping ? '正在停止' : '停止此运行'}
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-      {blockedReason ? (
-        <p id="task-send-reason" className="px-1 text-xs leading-5 text-muted-foreground">
-          {blockedReason}
+      <div className="max-h-[max(1rem,12dvh)] shrink-0 space-y-2.5 overflow-y-auto overscroll-contain">
+        {showReadRun || showStopFallback ? (
+          <div className="flex flex-wrap gap-2">
+            {showReadRun ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="clear"
+                color="default"
+                disabled={task.reading}
+                onClick={() => void task.refresh(true)}
+              >
+                {task.reading ? '正在读取…' : '读取最新状态'}
+              </Button>
+            ) : null}
+            {showStopFallback ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="clear"
+                color="default"
+                disabled={!task.selected || task.stopping}
+                onClick={() => void task.stop()}
+              >
+                {task.stopping ? '正在停止' : '停止此运行'}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+        {blockedReason ? (
+          <p id="task-send-reason" className="px-1 text-xs leading-5 text-muted-foreground">
+            {blockedReason}
+          </p>
+        ) : null}
+        <p
+          id="task-ai-note"
+          className="px-1 text-center text-[11px] leading-4 text-muted-foreground/75"
+        >
+          内容由 AI 生成，仅供参考。
         </p>
-      ) : null}
-      <p id="task-ai-note" className="type-body-sm px-1 text-center text-muted-foreground">
-        内容由 AI 生成，仅供参考。
-      </p>
+      </div>
     </section>
   );
 }

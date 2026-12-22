@@ -30,10 +30,17 @@ export function draftFrom(provider: Provider | null): ProviderDraft {
     credentialAction: 'keep',
   };
 }
-export function isConfigured(provider: Provider): boolean {
-  return Boolean(provider.apiHost);
+type ProviderAddress = Pick<Provider, 'apiHost'> | Pick<ApiProvider, 'base_url'>;
+
+export function isConfigured<T extends ProviderAddress>(provider: T): boolean {
+  return Boolean(('apiHost' in provider ? provider.apiHost : provider.base_url)?.trim());
 }
-export function canSetDefault(provider: Provider, modelId: string | null): boolean {
+
+// Local endpoints may be keyless. A null model checks the provider as a whole.
+export function canSetDefault(
+  provider: ProviderAddress & Pick<Provider, 'enabled' | 'models'>,
+  modelId: string | null,
+): boolean {
   return (
     provider.enabled &&
     isConfigured(provider) &&

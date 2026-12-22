@@ -4,13 +4,21 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import { Bot, MessageSquareText, PanelLeft, Pencil, Plus, RefreshCw } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import Link from '@/shell/view/workspace-link';
 import type { ConversationLocation } from '@/shell/model/navigation';
 import { Brand } from '@/shared/ui/brand';
+import {
+  instant,
+  pillSpring,
+  softSpring,
+  useReducedContentMotion,
+} from '@/shared/ui/content-motion';
 import { BotAvatar, SectionIcon } from '@/shared/ui/workspace-icons';
 import { HintTooltip } from '@/shared/ui/hint-tooltip';
 import { ErrorNotice } from '@/shared/ui/page';
+import { AccountModelGuideBanner } from '@/features/model-settings/view/model-setup-guide';
 import {
   botHref,
   createBotConversation,
@@ -33,7 +41,7 @@ import { ConversationSidebar } from './conversation-sidebar';
 import { PersonalBotSettings } from './personal-bot-settings';
 
 const actionClass =
-  'along-control inline-flex min-h-8 min-w-8 items-center justify-center gap-1.5 rounded-control px-2 text-[13px] text-secondary-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 max-lg:min-h-11 max-lg:min-w-11';
+  'along-control inline-flex min-h-8 min-w-8 cursor-pointer items-center justify-center gap-1.5 rounded-full px-2.5 text-[13px] text-secondary-foreground hover:bg-muted/85 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 max-lg:min-h-11 max-lg:min-w-11';
 
 type Selection =
   | { key: string; bot: PersonalBot; conversationKind: ConversationKind | null; error: null }
@@ -54,6 +62,7 @@ export default function PersonalBotPane({
   sidebar: boolean;
 }) {
   const router = useRouter();
+  const reduced = useReducedContentMotion();
   const bots = usePersonalBotList();
   const [selection, setSelection] = useState<Selection | null>(null);
   const [retry, setRetry] = useState(0);
@@ -260,10 +269,10 @@ export default function PersonalBotPane({
                 aria-label="创建 Bot"
                 aria-expanded={creatingBot}
                 onClick={() => setEditor('create')}
-                className={`along-control inline-flex cursor-pointer items-center justify-center gap-1 rounded-full text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring ${
+                className={`along-control inline-flex cursor-pointer items-center justify-center gap-1 rounded-full text-xs font-medium text-secondary-foreground hover:bg-surface hover:text-foreground hover:shadow-xs focus-visible:outline-2 focus-visible:outline-ring ${
                   sidebarExpanded
-                    ? 'h-6.5 border border-separator/75 bg-surface/65 px-2 hover:border-brand/40'
-                    : 'size-8 border border-separator/80 bg-surface/80'
+                    ? 'h-7 bg-surface/75 px-2.5 shadow-[inset_0_1px_0_var(--along-light-rim),0_1px_3px_rgba(24,48,35,0.06)]'
+                    : 'size-8 bg-surface/75 shadow-[inset_0_1px_0_var(--along-light-rim),0_1px_3px_rgba(24,48,35,0.06)]'
                 }`}
               >
                 <Plus className="size-3.5 shrink-0 text-brand-ink" aria-hidden="true" />
@@ -279,7 +288,9 @@ export default function PersonalBotPane({
                 return (
                   <li key={item.id} className="relative flex justify-center">
                     {active ? (
-                      <span
+                      <motion.span
+                        layoutId="along-active-bot-rail-indicator"
+                        transition={reduced ? instant : pillSpring}
                         aria-hidden="true"
                         className="pointer-events-none absolute top-1/2 left-0 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-brand shadow-[0_0_8px_color-mix(in_oklab,var(--brand)_55%,transparent)]"
                       />
@@ -297,7 +308,15 @@ export default function PersonalBotPane({
                         onClick={creatingBot && active ? () => setEditor(null) : undefined}
                         className="along-bot-tile group relative flex size-10 items-center justify-center rounded-xl border border-transparent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                       >
-                        <div className="along-bot-tile-avatar relative shrink-0 rounded-full">
+                        {active ? (
+                          <motion.span
+                            layoutId="along-active-bot-rail-pill"
+                            transition={reduced ? instant : pillSpring}
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-0 rounded-xl border border-brand/25 bg-(--along-selection)/80 shadow-[inset_0_1px_0_var(--along-light-rim),0_4px_12px_-10px_var(--along-floating-shadow)] dark:border-white/10 dark:bg-surface/90"
+                          />
+                        ) : null}
+                        <div className="along-bot-tile-avatar relative z-10 shrink-0 rounded-full">
                           <BotAvatar
                             id={item.id}
                             avatar={item.config.avatar}
@@ -318,16 +337,24 @@ export default function PersonalBotPane({
                     aria-current={active ? 'page' : undefined}
                     data-active={active ? 'true' : 'false'}
                     onClick={creatingBot && active ? () => setEditor(null) : undefined}
-                    className={`along-bot-card group flex min-h-11 items-center gap-2.5 rounded-2xl border border-transparent px-2.5 py-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${
+                    className={`along-bot-card group relative flex min-h-12 items-center gap-2.5 rounded-[14px] px-2.5 py-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${
                       active ? 'text-foreground' : 'text-secondary-foreground hover:text-foreground'
                     }`}
                   >
+                    {active ? (
+                      <motion.span
+                        layoutId="along-active-bot-pill"
+                        transition={reduced ? instant : pillSpring}
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 rounded-[14px] bg-surface/95 shadow-[inset_0_1px_0_var(--along-light-rim),0_1px_2px_rgba(24,48,35,0.05),0_8px_20px_-14px_rgba(24,48,35,0.18)] dark:bg-surface/92 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.07),0_10px_24px_-16px_rgba(0,0,0,0.75)]"
+                      />
+                    ) : null}
                     <div
-                      className={`along-bot-card-avatar relative shrink-0 rounded-full ${active ? 'ring-2 ring-brand/35 ring-offset-1 ring-offset-(--along-sidebar)' : ''}`}
+                      className={`along-bot-card-avatar relative z-10 shrink-0 rounded-full ${active ? 'ring-2 ring-brand/35 ring-offset-1 ring-offset-surface' : ''}`}
                     >
                       <BotAvatar id={item.id} avatar={item.config.avatar} className="size-8" />
                     </div>
-                    <div className={`${sidebarLabel} min-w-0 flex-1`}>
+                    <div className={`${sidebarLabel} relative z-10 min-w-0 flex-1`}>
                       <div className="flex items-center gap-1.5">
                         <span
                           className={`truncate text-[13.5px] leading-5 ${active ? 'font-semibold text-foreground' : 'font-medium'}`}
@@ -343,7 +370,7 @@ export default function PersonalBotPane({
                     </div>
                     {active ? (
                       <span
-                        className="along-presence-dot hidden shrink-0 lg:inline-block"
+                        className="along-presence-dot relative z-10 hidden shrink-0 lg:inline-block"
                         aria-hidden="true"
                       />
                     ) : null}
@@ -374,14 +401,21 @@ export default function PersonalBotPane({
             </Button>
           ) : null}
         </nav>
-        {sidebar && historyBotId ? (
-          <div
-            inert={!sidebarExpanded}
-            className="along-bot-history hidden min-h-0 flex-1 overflow-clip border-t border-separator/55 pt-2"
-          >
-            <ConversationSidebar history={history} activeId={conversationId} />
-          </div>
-        ) : null}
+        <AnimatePresence initial={false}>
+          {sidebar && sidebarExpanded && historyBotId ? (
+            <motion.div
+              key="sidebar-history"
+              initial={reduced ? false : { opacity: 0, x: -8 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={reduced ? undefined : { opacity: 0, x: -8 }}
+              transition={reduced ? instant : softSpring}
+              className="hidden min-h-0 flex-1 overflow-clip pt-1 lg:block"
+            >
+              <div className="along-soft-divider mx-3 mb-2.5" aria-hidden="true" />
+              <ConversationSidebar history={history} activeId={conversationId} />
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
       </aside>
       {bot ? (
         <BotConversations
@@ -405,7 +439,10 @@ export default function PersonalBotPane({
         />
       ) : (
         <>
-          <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label="Bot 与对话">
+          <section
+            className="along-chat-canvas relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+            aria-label="Bot 与对话"
+          >
             <BotHeader
               actions={headerActions}
               bot={previewBot ?? undefined}
@@ -413,7 +450,7 @@ export default function PersonalBotPane({
                 previewBot && !previewBot.read_only ? () => setEditor(previewBot.id) : undefined
               }
             />
-            <div className="mx-auto flex min-h-0 w-full max-w-xl flex-1 flex-col justify-center gap-4 overflow-y-auto px-5 py-8">
+            <div className="mx-auto flex min-h-0 w-full max-w-xl flex-1 flex-col justify-center gap-5 overflow-y-auto px-5 py-10">
               {loading ? (
                 <p
                   role="status"
@@ -448,18 +485,58 @@ export default function PersonalBotPane({
                 </ErrorNotice>
               ) : null}
               {!loading && !error ? (
-                <div className="along-page-enter along-stagger mx-auto w-full max-w-md space-y-3 text-center">
-                  <SectionIcon icon={MessageSquareText} className="mx-auto size-12" />
-                  <h1 className="type-headline-md sm:type-headline-lg">欢迎来到 Along</h1>
-                  <p className="text-sm leading-6 text-secondary-foreground sm:text-base">
-                    {bots.state.items.length
-                      ? '选择一个 Bot，开始对话或继续之前的会话。'
-                      : bots.state.error
-                        ? '暂时无法读取 Bot，请在侧栏重试。'
-                        : bots.state.loaded
-                          ? '在侧栏创建你的第一个 Bot，即可开始对话。'
-                          : '正在读取你的 Bot…'}
-                  </p>
+                <div className="along-page-enter along-stagger mx-auto flex w-full max-w-md flex-col items-center gap-4 text-center">
+                  <div className="along-hero-aura">
+                    <div className="along-welcome-emblem grid size-16 place-items-center rounded-[20px]">
+                      <SectionIcon
+                        icon={MessageSquareText}
+                        className="size-8 bg-transparent! text-brand-ink"
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-2">
+                    <h1 className="type-headline-md sm:type-headline-lg tracking-[-0.025em]">
+                      欢迎来到 Along
+                    </h1>
+                    <p className="mx-auto max-w-sm text-sm leading-6 text-muted-foreground sm:text-[15px]">
+                      {bots.state.items.length
+                        ? '选一位助理，随时开启新对话或接着上次聊。'
+                        : bots.state.error
+                          ? '暂时无法读取 Bot，请在侧栏重试。'
+                          : bots.state.loaded
+                            ? '创建你的第一个专属助理，设定角色、模型与工具，马上开始对话。'
+                            : '正在读取你的 Bot…'}
+                    </p>
+                  </div>
+                  {bots.state.loaded && !bots.state.error && bots.state.items.length === 0 ? (
+                    <div className="pt-1">
+                      <Button
+                        type="button"
+                        color="primary"
+                        className="along-primary-action h-10! rounded-full px-5! shadow-[0_8px_22px_-10px_rgba(24,48,35,0.45)]"
+                        onClick={() => setEditor('create')}
+                      >
+                        <Plus className="size-4" aria-hidden="true" />
+                        创建第一个 Bot
+                      </Button>
+                    </div>
+                  ) : bots.state.items.length > 0 ? (
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      {bots.state.items.slice(0, 4).map((item) => (
+                        <Link
+                          key={item.id}
+                          href={botHref(item.id, null, initialIntent)}
+                          className="along-prompt-chip inline-flex items-center gap-2 rounded-full py-1.5 pl-2 pr-3.5 text-xs font-medium text-foreground/90 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                        >
+                          <BotAvatar id={item.id} avatar={item.config.avatar} className="size-6" />
+                          <span className="max-w-36 truncate">{item.config.name}</span>
+                        </Link>
+                      ))}
+                    </div>
+                  ) : null}
+                  <div className="w-full pt-2 text-left">
+                    <AccountModelGuideBanner compact />
+                  </div>
                 </div>
               ) : null}
             </div>
@@ -500,40 +577,42 @@ function BotHeader({
   onEditBot?: () => void;
 }) {
   return (
-    <header className="sticky top-0 z-10 flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-separator/45 bg-background/80 px-3 py-2 backdrop-blur-md sm:px-5">
-      <div className="flex min-w-0 items-center gap-2.5 max-sm:w-full">
+    <header className="along-chat-header sticky top-0 z-10 flex min-h-16 shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2.5 sm:px-6">
+      <div className="flex min-w-0 items-center gap-2 max-sm:w-full">
         {bot ? (
-          <>
-            <BotAvatar id={bot.id} avatar={bot.config.avatar} className="size-7.5 shadow-2xs" />
-            <div className="flex min-w-0 items-center gap-2">
-              <h1
-                className="min-w-0 truncate text-sm font-semibold tracking-tight"
-                title={bot.config.name}
+          <div className="along-floating-surface inline-flex min-w-0 items-center gap-2 rounded-full py-1 pl-1.5 pr-2">
+            <BotAvatar
+              id={bot.id}
+              avatar={bot.config.avatar}
+              className="size-7 shrink-0 shadow-[0_2px_6px_-2px_rgba(24,48,35,0.18)]"
+            />
+            <h1
+              className="min-w-0 truncate pr-1 text-[13.5px] font-semibold tracking-[-0.01em]"
+              title={bot.config.name}
+            >
+              {bot.config.name}
+            </h1>
+            {!bot.read_only && onEditBot ? (
+              <HintTooltip
+                title="编辑 Bot"
+                description="调整当前 Bot 的头像、角色说明、默认模型与授权范围。"
+                side="bottom"
               >
-                {bot.config.name}
-              </h1>
-              {!bot.read_only && onEditBot ? (
-                <HintTooltip
-                  title="编辑 Bot"
-                  description="调整当前 Bot 的头像、角色说明、默认模型与授权范围。"
-                  side="bottom"
+                <button
+                  type="button"
+                  aria-label="编辑 Bot"
+                  className="along-control inline-flex size-6.5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-muted/65 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  onClick={onEditBot}
                 >
-                  <button
-                    type="button"
-                    className="along-control inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-separator/75 bg-surface/70 px-2.5 text-xs font-medium text-muted-foreground hover:border-brand/35 hover:bg-muted/80 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                    onClick={onEditBot}
-                  >
-                    <Pencil className="size-3" aria-hidden="true" />
-                    编辑 Bot
-                  </button>
-                </HintTooltip>
-              ) : null}
-            </div>
-          </>
+                  <Pencil className="size-3" aria-hidden="true" />
+                </button>
+              </HintTooltip>
+            ) : null}
+          </div>
         ) : null}
       </div>
       <nav
-        className="along-floating-surface ml-auto flex max-w-full shrink-0 flex-wrap justify-end gap-0.5 rounded-full p-0.5 empty:hidden"
+        className="along-floating-surface ml-auto flex max-w-full shrink-0 flex-wrap justify-end gap-0.5 rounded-full p-1 empty:hidden"
         aria-label="Bot 与会话操作"
       >
         {children}
@@ -667,6 +746,7 @@ function BotConversations({
           newsEditionId={newsEditionId}
           creatingConversation={creating}
           header={header}
+          onEditBot={onOpenSettings}
           onMessageAdmitted={() => {
             // Check live refs at admission time (not send-start closure state) so loading
             // deeper history pages while a message is in flight is never discarded by a reset.
@@ -676,17 +756,26 @@ function BotConversations({
           }}
         />
       ) : (
-        <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label="当前 Bot">
+        <section
+          className="along-chat-canvas relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+          aria-label="当前 Bot"
+        >
           {header(false)}
           {awaitingOpening ? (
             <div className="min-h-0 flex-1" aria-busy="true" />
           ) : (
-            <div className="along-panel-switch mx-auto flex min-h-0 w-full max-w-xl flex-1 flex-col items-center justify-center gap-4 overflow-y-auto px-5 py-8 text-center">
+            <div className="along-panel-switch mx-auto flex min-h-0 w-full max-w-xl flex-1 flex-col items-center justify-center gap-5 overflow-y-auto px-5 py-10 text-center">
               <div className="along-hero-aura">
-                <BotAvatar id={bot.id} avatar={bot.config.avatar} className="size-14 shadow-xs" />
+                <BotAvatar
+                  id={bot.id}
+                  avatar={bot.config.avatar}
+                  className="size-16 shadow-[0_12px_28px_-12px_rgba(24,48,35,0.28)]"
+                />
               </div>
               <div className="space-y-1.5">
-                <h2 className="type-headline-md [overflow-wrap:anywhere]">{bot.config.name}</h2>
+                <h2 className="type-headline-md tracking-[-0.02em] [overflow-wrap:anywhere]">
+                  {bot.config.name}
+                </h2>
                 {bot.config.introduction ? (
                   <p className="mx-auto max-w-md whitespace-pre-wrap text-sm leading-6 text-muted-foreground [overflow-wrap:anywhere]">
                     {bot.config.introduction}
@@ -702,7 +791,7 @@ function BotConversations({
                   <Button
                     type="button"
                     color="primary"
-                    className="along-primary-action rounded-full px-5"
+                    className="along-primary-action h-10! rounded-full px-5! shadow-[0_8px_22px_-10px_rgba(24,48,35,0.45)]"
                     disabled={creating}
                     onClick={() => void create()}
                   >

@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { prepareHistoryNavigation } from '@/features/conversations/model/stream-navigation';
 import { isSettingsPath } from '@/features/capabilities/model/capabilities';
+import { focusRouteHeading } from '@/shared/ui/frozen-route';
 import { shellLocation, workspaceHref } from '../model/navigation';
 
 export function useWorkspaceShell() {
@@ -32,12 +33,17 @@ export function useWorkspaceShell() {
     const skip = settings || afterSettings.current;
     afterSettings.current = settings;
     if (skip || location.authPage) return;
-    const target = location.workspaceOpen
-      ? (document.querySelector<HTMLElement>('[data-testid="workspace-body"] h1[tabindex="-1"]') ??
-        document.querySelector<HTMLElement>('[data-testid="workspace-body"]'))
-      : Array.from(
-          document.querySelectorAll<HTMLElement>('[data-workspace-return], #mobile-chat-toggle'),
-        ).find((element) => element.getClientRects().length > 0);
+    if (location.workspaceOpen) {
+      const body = document.querySelector<HTMLElement>(
+        '#assistant-workspace [data-testid="workspace-body"]',
+      );
+      if (body)
+        return focusRouteHeading(body, '[data-workspace-module]:not([inert]) h1[tabindex="-1"]');
+      return;
+    }
+    const target = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-workspace-return], #mobile-chat-toggle'),
+    ).find((element) => element.getClientRects().length > 0);
     target?.focus({ preventScroll: true });
   }, [pathname, location.workspaceOpen, location.authPage]);
   const href = (target: string) => workspaceHref(target, selection);

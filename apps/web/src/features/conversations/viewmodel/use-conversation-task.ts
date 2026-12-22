@@ -35,6 +35,11 @@ import {
   skillCatalogChanged,
 } from '@/features/skills/model/skill';
 import {
+  modelAdmissionConflict,
+  modelAdmissionConflictMessage,
+  type ModelAdmissionConflictKind,
+} from '@/features/model-settings/model/model-readiness';
+import {
   collectRunTranscripts,
   consumeThreadStream,
   mergeThreadEvents,
@@ -151,6 +156,7 @@ export interface ConversationTask {
   run: RunView | null;
   selected: Identity | null;
   error: string | null;
+  modelConflictKind?: ModelAdmissionConflictKind | null;
   readError: string | null;
   busy: boolean;
   reading: boolean;
@@ -343,7 +349,10 @@ export function useConversationTask({
   const [selected, setSelected] = useState<Identity | null>(
     runId ? { conversationId, runId } : null,
   );
-  const [error, setError] = useState<string | null>(null);
+  // Store the rejection instead of a second flag that could survive a later unrelated error.
+  const [error, setError] = useState<
+    string | { modelConflictKind: ModelAdmissionConflictKind } | null
+  >(null);
   const [readError, setReadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [reading, setReading] = useState(true);
@@ -835,11 +844,15 @@ export function useConversationTask({
     } catch (failure) {
       if (mounted.current && !request.signal.aborted && version === selectionVersion.current) {
         const skillConflict = text !== undefined && skillAdmissionConflict(failure);
+        const modelConflict = text !== undefined ? modelAdmissionConflict(failure) : null;
         const rejected =
           skillConflict ||
+          modelConflict !== null ||
           (failure instanceof ApiReadError && [400, 401, 403, 404, 422].includes(failure.status));
         setError(
-          `${failure instanceof Error ? failure.message : '连接中断。'}${skillConflict ? ' 原请求未被接受；请刷新技能、改选版本，或选择不使用技能后再发送。' : rejected ? ' 原请求未被接受；请核对输入、权限或资源后明确提交。' : ' 请读取原运行事实；连接中断不等于完成或取消。'}`,
+          modelConflict
+            ? { modelConflictKind: modelConflict }
+            : `${failure instanceof Error ? failure.message : '连接中断。'}${skillConflict ? ' 原请求未被接受；请刷新技能、改选版本，或选择不使用技能后再发送。' : rejected ? ' 原请求未被接受；请核对输入、权限或资源后明确提交。' : ' 请读取原运行事实；连接中断不等于完成或取消。'}`,
         );
         if (text !== undefined && !selectedRef.current) {
           setSendUncertain(!rejected);
@@ -1905,7 +1918,11 @@ export function useConversationTask({
     liveSkill,
     run,
     selected,
-    error,
+    error:
+      error && typeof error === 'object'
+        ? modelAdmissionConflictMessage(error.modelConflictKind)
+        : error,
+    modelConflictKind: error && typeof error === 'object' ? error.modelConflictKind : null,
     readError,
     busy,
     reading,

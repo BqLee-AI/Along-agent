@@ -64,3 +64,8 @@ export function useModelCatalog(): Catalog {
   if (!catalog) throw new Error('ModelCatalogProvider is required');
   return catalog;
 }
+
+/** Optional variant for views rendered in isolated tests without ModelCatalogProvider. */
+export function useOptionalModelCatalog(): Catalog | null {
+  return useContext(ModelCatalogContext);
+}
