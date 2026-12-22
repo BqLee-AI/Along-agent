@@ -28,6 +28,7 @@ import {
   digestInvocationArgs,
   invocationSchema,
   liveBotAllows,
+  type LockedInvocation,
   permissionDenied,
   workspaceAuthorized,
   type Invocation,
@@ -257,9 +258,8 @@ export async function denyInvocation(
 export async function gate(
   client: PoolClient,
   ctx: ToolContext,
-  row: Invocation,
+  { row, canExecute, permissionStopped }: LockedInvocation,
   input: InvocationInput,
-  canExecute: boolean,
   validateReplay?: (client: PoolClient, result: ToolResult) => Promise<boolean>,
   denialMode: 'audit' | 'complete-reservation' = 'complete-reservation',
 ): Promise<ToolOutcome | null> {
@@ -268,14 +268,15 @@ export async function gate(
     !(await isActiveOwner(
       client,
       ctx.ownerId,
-      [
-        'create_reminder',
-        'cancel_reminder',
-        'register_followup',
-        'cancel_followup',
-        'browser_download_public_csv',
-        'browser_use',
-      ].includes(row.tool_id)
+      row.frozen_context.parallelBatch ||
+        [
+          'create_reminder',
+          'cancel_reminder',
+          'register_followup',
+          'cancel_followup',
+          'browser_download_public_csv',
+          'browser_use',
+        ].includes(row.tool_id)
         ? { lock: 'share' }
         : {},
     ))
@@ -293,8 +294,22 @@ export async function gate(
     await audit(client, ctx, row, 'denied', conflict, digest.argsHash);
     return { ...conflict, invocationId: row.invocation_id, replayed: false };
   }
-  if (!(await workspaceAuthorized(client, ctx, row)) || ctx.signal?.aborted)
-    return denyInvocation(client, ctx, row);
+  if (ctx.signal?.aborted) return denyInvocation(client, ctx, row);
+  // Never turn a late result into a receipt after stop. A live batch, however,
+  // must account for every reserved slot even when a peer lost permission.
+  const batch = row.state === 'reserved' && row.frozen_context.parallelBatch;
+  if (batch && !canExecute)
+    return denyInvocation(
+      client,
+      ctx,
+      row,
+      denied,
+      permissionStopped ? 'complete-reservation' : 'audit',
+    );
+  const authorized = await workspaceAuthorized(client, ctx, row);
+  if (ctx.signal?.aborted) return denyInvocation(client, ctx, row);
+  if (!authorized)
+    return denyInvocation(client, ctx, row, denied, batch ? 'complete-reservation' : 'audit');
   if (!ctx.allowlist.includes(row.tool_id))
     return denyInvocation(client, ctx, row, permissionDenied, denialMode);
   // Both fresh policy and replay disclosure can take the owner lock. Do this before

@@ -3,10 +3,12 @@ import { readRunPolicy, permitsRunTool } from '../tools/run-policy.js';
 import { hasPendingPauseWithinTransaction } from '../../features/conversations/public.js';
 import {
   HarnessContextMeasurementSchema,
+  MAX_PARALLEL_READ_CALLS,
   type HarnessContextMeasurement,
   type HarnessModelStep,
 } from '@along/contracts';
 import { ModelDeltaBatcher } from './delta-batch.js';
+import { allowsParallelReads } from '../tools/parallel-reads.js';
 import { ApplicationError, forbidden, stateConflict } from '../../platform/errors.js';
 import { resolveRunSelection } from '../../features/model-providers/public.js';
 import { readAccountMemoryForRun } from '../../features/memory/public.js';
@@ -72,6 +74,13 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     );
     return { permittedTools, policy, scope };
   }
+  async function permitsBatch(names: readonly string[]) {
+    // Resume has no in-memory SDK request. Only proposals admitted before the
+    // pause reach pending_model; check the narrowed catalog again on continue.
+    const current = offered ?? (await guarded((client) => catalog(client))).permittedTools;
+    const available = current.map(({ name }) => name);
+    return allowsParallelReads(available) && names.every((name) => available.includes(name));
+  }
   async function permitsTool(name: string) {
     // A paused model proposal may resume in another process with no live request.
     // This only enables corrective feedback; the gateway rechecks under its own locks.
@@ -110,7 +119,9 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         await guarded(assertActionAuthority);
         if (step.type === 'complete') {
           attemptState.latestModelMessage =
-            step.reply.message.tool_calls.length <= 1 ? step.reply.message : null;
+            step.reply.message.tool_calls.length <= MAX_PARALLEL_READ_CALLS
+              ? step.reply.message
+              : null;
           attemptState.modelToolCount = attemptState.delivered.size;
         } else attemptState.latestModelMessage = null;
         attemptState.cumulative.iterations++;
@@ -286,8 +297,16 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       ? ('none' as const)
       : undefined;
     const reasoningOption = reasoningEffort ? { reasoning_effort: reasoningEffort } : {};
+    // Meter the exact SDK option after every catalog change, including the
+    // finish-only restriction below. Compact and probe never opt in.
+    let parallelToolCalls = allowsParallelReads(permittedTools.map(({ name }) => name));
     let measurement = await transport.measure(
-      { ...effective, type: 'measure_context', ...reasoningOption },
+      {
+        ...effective,
+        type: 'measure_context',
+        ...reasoningOption,
+        parallel_tool_calls: parallelToolCalls,
+      },
       permittedTools,
       context.contextPolicy,
     );
@@ -304,6 +323,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
             2 * (inputTokens + context.contextPolicy.completion_cap) + Math.min(inputTokens, 6000)))
     ) {
       permittedTools = permittedTools.filter(({ name }) => name === 'finish_goal');
+      parallelToolCalls = false;
       effective = {
         ...effective,
         messages: [
@@ -316,7 +336,12 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         ],
       };
       measurement = await transport.measure(
-        { ...effective, type: 'measure_context', ...reasoningOption },
+        {
+          ...effective,
+          type: 'measure_context',
+          ...reasoningOption,
+          parallel_tool_calls: parallelToolCalls,
+        },
         permittedTools,
         context.contextPolicy,
       );
@@ -401,6 +426,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
                 ...effective,
                 type: 'model',
                 ...reasoningOption,
+                parallel_tool_calls: parallelToolCalls,
               },
               permittedTools,
               modelSignal,
@@ -420,5 +446,5 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     if (!scheduled) return { type: 'pause_requested' };
     return nextModelStep();
   }
-  return { close: closeModel, next, model, permitsTool };
+  return { close: closeModel, next, model, permitsTool, permitsBatch };
 }

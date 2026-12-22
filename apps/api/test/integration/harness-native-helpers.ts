@@ -2,7 +2,6 @@ import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { configureTestModel } from '../helpers/model-selection.js';
 import { afterAll, beforeAll, describe, expect } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { z } from 'zod';
@@ -27,6 +26,7 @@ import { createIntegrationDatabase, databaseUrl, type IntegrationDatabase } from
 import {
   findModelObservation,
   jsonBody,
+  closeHarnessServer,
   listen,
   sendModelSse,
 } from '../helpers/harness-consumer.js';
@@ -503,7 +503,7 @@ export function defineNativeSuite(title: string, register: (ctx: NativeSuiteCont
               // An empty public result still permits independent local work, not a second search.
               calls = [ordinaryCall];
             } else if (requests.length === 1 && kind === 'websearchmixed') {
-              // Intentionally violate the single-call protocol while both tools are offered.
+              // Public egress must never share a batch with a private read.
               calls = [searchCall, ordinaryCall];
             } else if (
               requests.length === 1 &&
@@ -1022,11 +1022,7 @@ export function defineNativeSuite(title: string, register: (ctx: NativeSuiteCont
     });
     afterAll(async () => {
       for (const running of [server, modelServer]) {
-        if (!running) continue;
-        const closed = once(running, 'close');
-        running.closeAllConnections();
-        running.close();
-        await closed;
+        if (running) await closeHarnessServer(running);
       }
       await database?.close();
     });

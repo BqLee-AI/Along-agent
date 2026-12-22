@@ -39,10 +39,8 @@ import { loadTimeContext } from '../../src/features/time/context.js';
 import { seedAdmittedSession as seedSession } from './setup.js';
 import type { SeededSession } from '../../src/features/identity/session/seed.js';
 import { createIntegrationDatabase, databaseUrl, type IntegrationDatabase } from './setup.js';
-import { executeReadOnlyInvocation } from '../../src/agent/tools/invocations/invocations.js';
 import { configureWorkspaceRegistry } from '../../src/features/workspaces/public.js';
 import { readRunContextSource } from '../../src/agent/tools/invocations/context-query.js';
-import { readWorkspaceFile } from '../../src/features/workspaces/read/files.js';
 import { DELEGATION_TOOL_IDS } from '../../src/agent/tools/contracts.js';
 
 const maybe = databaseUrl ? describe : describe.skip;
@@ -258,7 +256,12 @@ export async function readUnit(
   const observation = await withTransaction(pool, (client) =>
     readRunContextSource(client, context, invocationId, 'full'),
   );
-  return { entries: [], observation, seen: true, projected: false };
+  return {
+    entries: [{ role: 'user', content: JSON.stringify(observation) }],
+    observation,
+    seen: true,
+    projected: false,
+  };
 }
 
 export async function probe(session: HarnessSession): Promise<void> {
@@ -414,19 +417,15 @@ function buildAuthorityHelpers(state: {
         request('reserve', { call_key: 'harness/1', tool_id: 'workspace_read', args: readArgs }),
       ),
     );
-    const grant = context.workspaceGrants![0]!;
-    await executeReadOnlyInvocation(
-      state.database.pool,
-      { ...context, workspaceGrant: grant },
-      { invocationId: read.invocation_id, toolId: 'workspace_read', args: readArgs },
-      async () => ({
-        status: 'ok',
-        result: {
-          ...(await readWorkspaceFile(actor.userId, grant, 'brief.txt')),
-          workspace_id: grant.workspace_id,
-        },
-      }),
-    );
+    expect(
+      await frame(
+        request('invoke', {
+          invocation_id: read.invocation_id,
+          tool_id: 'workspace_read',
+          args: readArgs,
+        }),
+      ),
+    ).toMatchObject({ status: 'ok', result: { kind: 'read', content: 'Original brief.\n' } });
     const proposeArgs = {
       read_invocation_id: read.invocation_id,
       change: { kind: 'literal', old_text: 'Original', new_text: 'Updated' },

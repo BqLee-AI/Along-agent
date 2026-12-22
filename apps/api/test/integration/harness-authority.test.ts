@@ -34,6 +34,8 @@ import {
   executeReadOnlyInvocation,
 } from '../../src/agent/tools/invocations/invocations.js';
 import { readSnapshot } from '../../src/agent/runtime/restore-snapshot.js';
+import { executeRuntimeLoop } from '../../src/agent/runtime/runtime-loop.js';
+import { RuntimeState } from '../../src/agent/runtime/runtime-state.js';
 import { configureWorkspaceRegistry } from '../../src/features/workspaces/public.js';
 import { readWorkspaceFile } from '../../src/features/workspaces/read/files.js';
 import { DELEGATION_TOOL_IDS } from '../../src/agent/tools/contracts.js';
@@ -51,6 +53,181 @@ import {
 defineAuthoritySuite('harness durable authority against PostgreSQL', (ctx) => {
   const { createdDirs, fresh, request, acceptModelAnswer, invoke, waiting, legacyWaiting, resume } =
     ctx;
+
+  function readProposal(args = '{}') {
+    return ctx.scriptedModel([
+      {
+        type: 'complete',
+        reply: {
+          message: {
+            content: null,
+            tool_calls: ['list_tasks', 'get_user_prefs'].map((name, i) => ({
+              id: `read-${i}`,
+              type: 'function',
+              function: { name, arguments: i ? '{}' : args },
+            })),
+          },
+          usage: { total_tokens: 20 },
+        },
+      },
+    ]);
+  }
+
+  it('classifies malformed accepted batch arguments as a proposal conflict', async () => {
+    const fixture = await readProposal('{');
+    try {
+      await fixture.session.call(fixture.frame(8000));
+      await fixture.session.operations.pauseProbe({});
+      await expect(
+        fixture.session.operations.reserveToolBatch([
+          { call_key: 'harness/1', tool_id: 'list_tasks', args: {} },
+          { call_key: 'harness/2', tool_id: 'get_user_prefs', args: {} },
+        ]),
+      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+    } finally {
+      await fixture.session.close();
+    }
+  });
+
+  it('checkpoints the full batch and finishes TOOL_ERROR when a failed read commits before its peer preflight', async () => {
+    const fixture = await readProposal();
+    const { start, operations } = fixture.session;
+    const { pool } = ctx.database;
+    const committed = Promise.withResolvers<void>();
+    try {
+      await executeRuntimeLoop(
+        new RuntimeState(start),
+        start,
+        {
+          ...operations,
+          async invokeTool(input, accept, ...rest) {
+            // Commit a real domain failure before the peer enters the session.
+            // Both deliveries still go through the session and the gateway (first by replay).
+            if (input.tool_id === 'list_tasks') {
+              try {
+                await executeLocalInvocation(
+                  pool,
+                  fixture.context,
+                  {
+                    invocationId: input.invocation_id,
+                    toolId: input.tool_id,
+                    args: input.args,
+                  },
+                  async () => {
+                    throw new ToolExecutionError();
+                  },
+                );
+              } finally {
+                committed.resolve();
+              }
+            } else await committed.promise;
+            await operations.invokeTool(input, accept, ...rest);
+          },
+        },
+        { toolPolicyContext: fixture.context },
+      );
+      const rows = (
+        await pool.query(
+          'SELECT invocation_id,state,outcome_kind FROM tool_invocations WHERE run_id=$1 ORDER BY call_key',
+          [fixture.context.runId],
+        )
+      ).rows;
+      expect(rows).toMatchObject([
+        { state: 'completed', outcome_kind: 'failed' },
+        { state: 'completed', outcome_kind: 'success' },
+      ]);
+      const checkpoints = (
+        await pool.query(
+          "SELECT payload FROM run_checkpoints WHERE attempt_id=$1 AND kind='harness_snapshot'",
+          [fixture.context.attemptId],
+        )
+      ).rows;
+      expect(checkpoints).toEqual([
+        {
+          payload: expect.objectContaining({
+            tool_refs: rows.map((row) => row.invocation_id),
+            next_call_no: 3,
+          }),
+        },
+      ]);
+      expect(fixture.events.at(-1)).toMatchObject({
+        type: 'thread.failed',
+        payload: { error: { code: 'TOOL_ERROR' } },
+      });
+      expect(fixture.calls()).toBe(1);
+    } finally {
+      await fixture.session.close();
+    }
+  });
+
+  it('binds one safe-point permit to the complete ordered model proposal', async () => {
+    const first = { call_key: 'harness/1', tool_id: 'list_tasks', args: { limit: 3 } };
+    const second = { call_key: 'harness/2', tool_id: 'get_user_prefs', args: {} };
+    const inputs = [first, second];
+    const fixture = await ctx.scriptedModel([
+      {
+        type: 'complete',
+        reply: {
+          message: {
+            content: null,
+            tool_calls: inputs.map(({ tool_id, args }, i) => ({
+              id: `read-${i}`,
+              type: 'function',
+              function: { name: tool_id, arguments: JSON.stringify(args) },
+            })),
+          },
+          usage: { total_tokens: 20 },
+        },
+      },
+    ]);
+    const ops = fixture.session.operations;
+    try {
+      await fixture.session.call(fixture.frame(8000));
+      await ops.pauseProbe({});
+      await expect(ops.reserveTool(first)).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+      for (const invalid of [
+        [first],
+        [second, first],
+        [first, { ...second, call_key: 'harness/3' }],
+        [{ ...first, args: { limit: 4 } }, second],
+        [first, { ...second, tool_id: 'list_tasks' }],
+      ]) {
+        await ops.pauseProbe({});
+        await expect(ops.reserveToolBatch(invalid)).rejects.toMatchObject({
+          errorCode: 'STATE_CONFLICT',
+        });
+        await expect(ops.reserveToolBatch(inputs)).rejects.toMatchObject({
+          errorCode: 'STATE_CONFLICT',
+        });
+      }
+      expect(
+        (
+          await ctx.database.pool.query('SELECT 1 FROM tool_invocations WHERE run_id=$1', [
+            fixture.context.runId,
+          ])
+        ).rowCount,
+      ).toBe(0);
+      await ops.pauseProbe({});
+      const results = await Promise.allSettled([
+        ops.reserveToolBatch(inputs),
+        ops.reserveToolBatch(inputs),
+      ]);
+      expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+      expect(results.filter((result) => result.status === 'rejected')).toMatchObject([
+        { reason: { errorCode: 'STATE_CONFLICT' } },
+      ]);
+      expect(
+        (
+          await ctx.database.pool.query(
+            'SELECT call_key,tool_id FROM tool_invocations WHERE run_id=$1 ORDER BY call_key',
+            [fixture.context.runId],
+          )
+        ).rows,
+      ).toEqual(inputs.map(({ call_key, tool_id }) => ({ call_key, tool_id })));
+    } finally {
+      await fixture.session.close();
+    }
+  });
 
   it('reconstructs trusted input/grant/limits and rejects owner, cross-Run, and unknown-tool references without effects', async () => {
     const first = await fresh();
@@ -429,8 +606,14 @@ defineAuthoritySuite('harness durable authority against PostgreSQL', (ctx) => {
       },
     });
     await fixture.frame(request('snapshot', { context: snapshot }));
+    await expect(
+      fixture.frame(
+        request('snapshot', {
+          context: { ...snapshot, tool_refs: [randomUUID()] },
+        }),
+      ),
+    ).rejects.toThrow();
     for (const bad of [
-      { ...snapshot, tool_refs: [randomUUID()] },
       { ...snapshot, next_call_no: 1 },
       { ...snapshot, usage: { iterations: 1, tokens: 10 } },
       {

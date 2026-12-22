@@ -19,6 +19,9 @@ import { MessagePageContextSchema, PageContextSchema } from './page-context.js';
 
 export const HARNESS_CONTEXT_PROTOCOL_VERSION = 'harness/v8' as const;
 export const HARNESS_MAX_FRAME_BYTES = 1024 * 1024;
+// The provider envelope admits up to 64 proposals so oversized batches can
+// be charged and corrected; only this many reads may enter execution or v4.
+export const MAX_PARALLEL_READ_CALLS = 6;
 
 const uuid = z.string().uuid();
 const reference = z.string().min(1).max(128);
@@ -723,7 +726,7 @@ export const HarnessModelMessageSchema = z.union([
     .object({
       role: z.literal('assistant'),
       content: text,
-      tool_calls: z.array(modelToolCallSchema).length(1),
+      tool_calls: z.array(modelToolCallSchema).min(1).max(MAX_PARALLEL_READ_CALLS),
     })
     .strict(),
   z.object({ role: z.literal('tool'), tool_call_id: reference, content: text }).strict(),
@@ -749,7 +752,7 @@ const nativeStateSchema = z
     pending_model: z
       .object({
         content: text.nullable(),
-        tool_calls: z.array(modelToolCallSchema).max(1),
+        tool_calls: z.array(modelToolCallSchema).max(MAX_PARALLEL_READ_CALLS),
       })
       .strict()
       .nullable(),
@@ -844,6 +847,90 @@ export const HarnessR3SnapshotSchema = z
     }
     if (snapshot.native_state.history_index > snapshot.native_state.protected_messages.length) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'invalid protected history boundary' });
+    }
+    const { units, pending_model, protected_messages, history_index } = snapshot.native_state;
+    // Goal corrections can also leave a complete control pair in protected
+    // messages. Neither the history insertion point nor the end may split it.
+    for (let i = 0; i < protected_messages.length; i++) {
+      const first = protected_messages[i]!;
+      if (first.role === 'assistant' && 'tool_calls' in first) {
+        const calls = first.tool_calls;
+        if (
+          (history_index > i && history_index <= i + calls.length) ||
+          new Set(calls.map((call) => call.id)).size !== calls.length ||
+          calls.some((call, j) => {
+            const entry = protected_messages[i + j + 1];
+            return entry?.role !== 'tool' || entry.tool_call_id !== call.id;
+          })
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'invalid protected function group',
+          });
+          return;
+        }
+        i += calls.length;
+      } else if (first.role === 'tool') {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'orphan protected tool result' });
+        return;
+      }
+    }
+    if (
+      units.length !== snapshot.tool_refs.length ||
+      units.some(
+        (unit, index) =>
+          unit.observation.invocation_id !== snapshot.tool_refs[index] ||
+          unit.projected !== (unit.observation.view === 'projected'),
+      )
+    ) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'invalid observation partition' });
+      return;
+    }
+    // The assistant is stored once, in the first unit of its contiguous group.
+    // Data-only units remain readable after projection without inventing calls.
+    for (let i = 0; i < units.length;) {
+      const unit = units[i]!;
+      const first = unit.entries[0];
+      if (first?.role === 'user' && unit.entries.length === 1) {
+        i++;
+        continue;
+      }
+      if (first?.role !== 'assistant' || !('tool_calls' in first)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'missing function group' });
+        return;
+      }
+      const calls = first.tool_calls;
+      if (new Set(calls.map((call) => call.id)).size !== calls.length) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'duplicate function call ID' });
+        return;
+      }
+      for (let j = 0; j < calls.length; j++) {
+        const member = units[i + j];
+        const call = calls[j]!;
+        const offset = j === 0 ? 1 : 0;
+        const entry = member?.entries[offset];
+        if (
+          !member ||
+          member.projected ||
+          member.seen !== unit.seen ||
+          member.entries.length !== offset + 1 ||
+          member.observation.tool_id !== call.function.name ||
+          entry?.role !== 'tool' ||
+          entry.tool_call_id !== call.id
+        ) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'invalid function group member' });
+          return;
+        }
+      }
+      i += calls.length;
+    }
+    if (
+      pending_model &&
+      (snapshot.waiting ||
+        new Set(pending_model.tool_calls.map((call) => call.id)).size !==
+          pending_model.tool_calls.length)
+    ) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'invalid pending model' });
     }
   });
 export const HarnessModelReplySchema = z

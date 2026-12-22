@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
+import { allowsParallelReads } from '../../src/agent/tools/parallel-reads.js';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -18,6 +18,7 @@ import { createLocalFixtureModelTransport } from '../helpers/local-fixture-model
 import { configureWorkspaceRegistry } from '../../src/features/workspaces/public.js';
 import type { WorkspaceRegistration } from '../../src/features/workspaces/public.js';
 import {
+  closeHarnessServer,
   createHarnessConsumer,
   findModelObservation,
   jsonBody,
@@ -29,7 +30,8 @@ import type { ConsumerMode, HarnessConsumer } from '../helpers/harness-consumer.
 
 const ModelBody = z.object({
   messages: z.array(HarnessModelMessageSchema),
-  parallel_tool_calls: z.literal(false),
+  parallel_tool_calls: z.boolean(),
+  tools: z.array(z.object({ function: z.object({ name: z.string() }) })),
   stream: z.literal(true),
   stream_options: z.object({ include_usage: z.literal(true) }),
 });
@@ -213,6 +215,9 @@ beforeAll(async () => {
   modelServer = createServer((req, res) => {
     void (async () => {
       const body = ModelBody.parse(await jsonBody(req));
+      expect(body.parallel_tool_calls).toBe(
+        allowsParallelReads(body.tools.map((tool) => tool.function.name)),
+      );
       const marker = /createResolutionCase:([\w-]+)/.exec(
         body.messages.find((message) => message.content.includes('createResolutionCase:'))
           ?.content ?? '',
@@ -248,12 +253,7 @@ afterAll(async () => {
   try {
     await fixture?.close();
   } finally {
-    if (modelServer?.listening) {
-      const closed = once(modelServer, 'close');
-      modelServer.closeAllConnections();
-      modelServer.close();
-      await closed;
-    }
+    if (modelServer) await closeHarnessServer(modelServer);
     await configureWorkspaceRegistry([]);
     await Promise.all(
       [...scenarios.values()].map((scenario) =>

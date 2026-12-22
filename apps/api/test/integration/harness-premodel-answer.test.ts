@@ -453,7 +453,12 @@ maybe('harness trusted pre-model answer boundary and legacy routing checkpoints'
           const observation = await withTransaction(database.pool, (client) =>
             readRunContextSource(client, approvalRun.context!, invocationId, 'full'),
           );
-          return { entries: [], observation, seen: true, projected: false };
+          return {
+            entries: [{ role: 'user' as const, content: JSON.stringify(observation) }],
+            observation,
+            seen: true,
+            projected: false,
+          };
         };
         const units = await Promise.all([
           readUnit(readReserved.invocation_id),

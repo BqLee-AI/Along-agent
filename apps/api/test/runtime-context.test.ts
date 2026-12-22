@@ -1,12 +1,15 @@
 import { expect, test } from 'bun:test';
 import {
   HARNESS_MAX_FRAME_BYTES,
+  HarnessR3SnapshotSchema,
   type HarnessContextMeasurement,
   type HarnessObservation,
+  type HarnessR3ContextStart,
 } from '@along/contracts';
 import {
   RuntimeContext,
   modelObservationView,
+  observationEntry,
   type RuntimeContextBudget,
   type RuntimeModelMessage,
 } from '../src/agent/runtime/runtime-context.js';
@@ -105,7 +108,7 @@ function toolPair(id: string, observation: HarnessObservation): RuntimeModelMess
         {
           id,
           type: 'function',
-          function: { name: 'workspace_read', arguments: '{"path":"notes.md"}' },
+          function: { name: observation.tool_id, arguments: '{"path":"notes.md"}' },
         },
       ],
     },
@@ -180,6 +183,218 @@ test('projects the oldest seen pair under full-request pressure and keeps the ne
     ...newPair,
   ]);
 });
+
+function appendBatch(context: RuntimeContext, observations: HarnessObservation[]) {
+  const pairs = observations.map((observation, i) => toolPair(`batch-${i}`, observation));
+  const calls = pairs.map(([assistant], i) => {
+    if (assistant?.role !== 'assistant' || !('tool_calls' in assistant))
+      throw new Error(`invalid pair ${i}`);
+    return assistant.tool_calls[0]!;
+  });
+  observations.forEach((observation, i) =>
+    context.append(
+      observation,
+      i === 0
+        ? [{ role: 'assistant', content: '', tool_calls: calls }, pairs[i]![1]!]
+        : [pairs[i]![1]!],
+    ),
+  );
+}
+
+test('projects a seen read group together, including a full error, and leaves an unseen group intact', async () => {
+  const thirdId = '10000000-0000-4000-8000-000000000003';
+  const failed: HarnessObservation = {
+    view: 'full',
+    invocation_id: newId,
+    tool_id: 'workspace_read',
+    result: { status: 'failed', error: { code: 'READ_ERROR', message: 'read failed' } },
+  };
+  const reads = [read(oldId, 'older text'), failed, read(thirdId, 'third text')];
+  const requests: string[] = [];
+  const context = fixture({
+    measureContext: async ({ messages }) =>
+      messages.some((message) => message.role === 'tool' && message.tool_call_id === 'batch-0')
+        ? { ...measurement, output_ceiling: 0, limit_reason: 'context' }
+        : measurement,
+    readContextSource: async ({ invocation_id, view }, accept) => {
+      requests.push(`${view}:${invocation_id}`);
+      accept(projected(invocation_id));
+    },
+  });
+  appendBatch(context, reads);
+  await expect(context.measure(budget, true)).rejects.toMatchObject({
+    errorCode: 'HARNESS_CONTEXT_LIMIT',
+  });
+  expect(requests).toEqual([]);
+  context.markSeen();
+  const shown = await context.measure(budget, true);
+  expect(requests).toEqual([`projected:${oldId}`, `projected:${thirdId}`]);
+  const views = [projected(oldId), failed, projected(thirdId)];
+  expect(context.units.map((unit) => unit.observation)).toEqual(views);
+  expect(shown.candidate.messages).toEqual([
+    system,
+    history,
+    input,
+    ...views.map(observationEntry),
+  ]);
+  expect(context.units.map((unit) => unit.projected)).toEqual([true, false, true]);
+});
+
+test('a failed second source lookup leaves every original function group member intact', async () => {
+  const context = fixture({
+    readContextSource: async ({ invocation_id }, accept) => {
+      accept(projected(oldId));
+      expect([oldId, newId]).toContain(invocation_id);
+    },
+  });
+  appendBatch(context, [read(oldId, 'older text'), read(newId, 'newer text')]);
+  context.markSeen();
+  const before = structuredClone(context.units);
+  await expect(context.projectOldest()).rejects.toMatchObject({
+    errorCode: 'HARNESS_PROTOCOL_ERROR',
+  });
+  expect(context.units).toEqual(before);
+});
+
+for (const project of [false, true]) {
+  test(`a ${project ? 'projected' : 'full'} batch survives approval and pause with original references`, async () => {
+    const context = fixture({
+      readContextSource: async ({ invocation_id }, accept) => {
+        accept(projected(invocation_id));
+      },
+    });
+    const observations = [read(oldId, 'older text'), read(newId, 'newer text')];
+    appendBatch(context, observations);
+    context.markSeen();
+    const msgId = '10000000-0000-4000-8000-000000000010';
+    const initial: HarnessR3ContextStart = {
+      protocol: 'harness/v8',
+      type: 'start',
+      trusted_context: null,
+      r3_context: null,
+      context_policy: {
+        revision: 'r2a/1',
+        completion_cap: 100,
+        model_window_tokens: 1000,
+        reserve_tokens: 10,
+        input_meter: 'verified',
+        meter_revision: 'fixture/1',
+        model_binding: { model: 'fixture', adapter_revision: 'fixture/1' },
+      },
+      tools: [],
+      budget: { max_iterations: 8, max_tokens: 500 },
+      snapshot: {
+        version: 4,
+        original_manifest: { message_ids: [] },
+        original_summary: null,
+        context: {
+          manifest: { message_ids: [] },
+          summary: null,
+          messages: [],
+          input: { type: 'user', message_id: msgId, content: 'complete input' },
+        },
+        tool_refs: observations.map((observation) => observation.invocation_id),
+        next_call_no: 3,
+        usage: { iterations: 1, tokens: 20 },
+        waiting: null,
+        native_state: {
+          protected_messages: [system, input],
+          history_index: 1,
+          units: context.units,
+          hard_denied: '',
+          closing_goal: false,
+          pending_model: null,
+        },
+      },
+      observations,
+      approval: null,
+    };
+    const snapshot = initial.snapshot!;
+    const entry = context.units[0]!.entries[0]!;
+    if (entry.role !== 'assistant' || !('tool_calls' in entry)) throw new Error('missing batch');
+    const pending = { content: null, tool_calls: entry.tool_calls };
+    if (project) {
+      expect(await context.projectOldest()).toBe(true);
+      expect(context.rebuildMessages().slice(-2)).toEqual([
+        observationEntry(projected(oldId)),
+        observationEntry(projected(newId)),
+      ]);
+    }
+    const paused = HarnessR3SnapshotSchema.parse({
+      ...snapshot,
+      native_state: { ...snapshot.native_state, pending_model: pending },
+    });
+    const state = new RuntimeState({ ...initial, snapshot: paused });
+    expect(state.pendingModel).toEqual(pending);
+    expect(state.snapshot().native_state.units).toEqual(context.units);
+    const entries = context.units.flatMap((unit) => unit.entries);
+    expect(state.preview().messages.slice(-entries.length - 1)).toEqual([
+      ...entries,
+      { role: 'assistant', content: '', tool_calls: pending.tool_calls },
+    ]);
+    const approvalId = '10000000-0000-4000-8000-000000000011';
+    const proposeId = '10000000-0000-4000-8000-000000000012';
+    const proposal: HarnessObservation = {
+      view: 'full',
+      invocation_id: proposeId,
+      tool_id: 'workspace_propose_replace',
+      result: {
+        status: 'ok',
+        result: {
+          kind: 'document_approval',
+          approval: {
+            kind: 'document_replace',
+            approval_id: approvalId,
+            run_id: msgId,
+            conversation_id: msgId,
+            workspace_id: 'docs',
+            relative_path: 'notes.md',
+            base_read_invocation_id: oldId,
+            base_version: version,
+            new_version: 'b'.repeat(64),
+            exact_new_content: 'updated',
+            presentation_version: 'document_replace.v1',
+            presentation_hash: version,
+            preview: { before: 'older text', after: 'updated', body: 'review' },
+            replaces_approval_id: null,
+          },
+        },
+      },
+    };
+    const waiting = { invocation_id: proposeId, approval_id: approvalId };
+    const approvalSnapshot = HarnessR3SnapshotSchema.parse({
+      ...snapshot,
+      waiting,
+      next_call_no: 4,
+      tool_refs: [...snapshot.tool_refs, proposeId],
+      native_state: {
+        ...snapshot.native_state,
+        units: [
+          ...context.units,
+          {
+            observation: proposal,
+            entries: toolPair('proposal', proposal),
+            seen: false,
+            projected: false,
+          },
+        ],
+      },
+    });
+    const approved = new RuntimeState({
+      ...initial,
+      snapshot: approvalSnapshot,
+      observations: [...observations, proposal],
+      approval: {
+        kind: 'document',
+        approval_id: approvalId,
+        status: 'approved',
+        apply_invocation_id: null,
+      },
+    });
+    expect(approved.waiting).toEqual(waiting);
+    expect(approved.snapshot()).toEqual(approvalSnapshot);
+  });
+}
 
 test('restores bootstrap bodies newest-first without retaining a body that cannot fit', async () => {
   const requests: string[] = [];

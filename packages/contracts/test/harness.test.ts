@@ -42,7 +42,28 @@ const v4Snapshot = {
   native_state: {
     protected_messages: [],
     history_index: 0,
-    units: [],
+    units: [
+      {
+        entries: [{ role: 'user', content: 'Accepted proposal observation' }],
+        observation: {
+          view: 'full',
+          invocation_id: invocationId,
+          tool_id: 'workspace_read',
+          result: {
+            status: 'ok',
+            result: {
+              kind: 'read',
+              path: 'doc.md',
+              version: 'a'.repeat(64),
+              content: 'text',
+              byte_length: 4,
+            },
+          },
+        },
+        seen: true,
+        projected: false,
+      },
+    ],
     hard_denied: '',
     closing_goal: false,
     pending_model: null,
@@ -253,6 +274,7 @@ describe('harness/v8 executable contract', () => {
       tool_refs: [],
       next_call_no: 1,
       waiting: null,
+      native_state: { ...v4Snapshot.native_state, units: [] },
     };
     const summary = { id: invocationId, revision: '1', text: 'summary', message_ids: [] };
     // Stage 1: initial idle compact start
@@ -428,6 +450,7 @@ describe('literal memory and v8 memory source contract', () => {
         next_call_no: 1,
         usage: { iterations: 1, tokens: 42 },
         waiting: null,
+        native_state: { ...v4Snapshot.native_state, units: [] },
       },
       auto_compact: {
         window_tokens: 1024,

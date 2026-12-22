@@ -14,7 +14,13 @@ import {
 import { createFinishHandlers, type FinishGoalReply } from '../execution/result/finish.js';
 import { decodeCurrentSnapshot, decodePauseSnapshot } from './snapshot-codec.js';
 import { createModelHandlers, type ModelStartReply } from './model.js';
-import { createToolHandlers, type ToolInvokeReply, type ToolReserveReply } from './tools.js';
+import {
+  createToolHandlers,
+  type ToolInvokeReply,
+  type ToolReserveReply,
+  type ToolReservation,
+  type ToolBatchReply,
+} from './tools.js';
 import type { AttemptState } from './state.js';
 import type { PoolClient } from 'pg';
 import { lockViewerAccess, type ViewerAuthKind } from '../../features/identity/public.js';
@@ -72,6 +78,7 @@ type AcceptReply<T> = (reply: T) => undefined;
 
 export interface HarnessSessionOperations {
   permitsTool?(name: string): Promise<boolean>;
+  permitsBatch(names: readonly string[]): Promise<boolean>;
   measureContext(input: HarnessModelInput): Promise<HarnessContextMeasurement>;
   startModel(
     input: HarnessModelInput & { model_ref: string },
@@ -79,14 +86,12 @@ export interface HarnessSessionOperations {
   ): Promise<void>;
   nextModel(modelRef: string, accept: AcceptReply<HarnessModelStep>): Promise<void>;
   emitDelta(delta: string): Promise<{ accepted: true }>;
-  reserveTool(input: {
-    call_key: string;
-    tool_id: string;
-    args: Record<string, unknown>;
-  }): Promise<ToolReserveReply>;
+  reserveTool(input: ToolReservation): Promise<ToolReserveReply>;
+  reserveToolBatch(inputs: readonly ToolReservation[]): Promise<ToolBatchReply>;
   invokeTool(
     input: { invocation_id: string; tool_id: string; args: Record<string, unknown> },
     accept: AcceptReply<ToolInvokeReply>,
+    batchSignal?: AbortSignal,
   ): Promise<void>;
   readContextSource(
     input: { invocation_id: string; view: 'full' | 'projected' },
@@ -243,7 +248,7 @@ export async function createHarnessSession(
     modelController,
   };
   const modelHandlers = createModelHandlers(environment);
-  const toolHandlers = createToolHandlers(environment, send);
+  const toolHandlers = createToolHandlers(environment, send, modelHandlers.permitsBatch);
   const finishHandlers = createFinishHandlers(environment, send);
   const guardStart: HarnessSession['guardStart'] = (accept) =>
     guardHarnessStart(pool, context, initial.snapshot, sessionSignal, () => accept(start));
@@ -409,6 +414,7 @@ export async function createHarnessSession(
 
   const operations: HarnessSessionOperations = {
     permitsTool: modelHandlers.permitsTool,
+    permitsBatch: modelHandlers.permitsBatch,
     measureContext: async (input) => {
       // Validate model input bounds before entering runDirect/DB transactions or row locks.
       const validated = validateModelInput(input);
@@ -428,8 +434,10 @@ export async function createHarnessSession(
       transferDirect({ type: 'model_next' }, () => modelHandlers.next(modelRef), accept),
     emitDelta: (delta) => runDirect({ type: 'answer' }, () => emitDelta(delta)),
     reserveTool: (input) => runDirect({ type: 'reserve' }, () => toolHandlers.reserve(input)),
-    invokeTool: (input, accept) =>
-      transferDirect({ type: 'invoke' }, () => toolHandlers.invoke(input), accept),
+    reserveToolBatch: (inputs) =>
+      runDirect({ type: 'reserve' }, () => toolHandlers.reserveBatch(inputs)),
+    invokeTool: (input, accept, batchSignal) =>
+      transferDirect({ type: 'invoke' }, () => toolHandlers.invoke(input, batchSignal), accept),
     readContextSource: (input, accept) =>
       transferDirect(
         { type: 'context_source', invocation_id: input.invocation_id },

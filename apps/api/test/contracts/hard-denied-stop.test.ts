@@ -2,7 +2,6 @@ import { configureTestModel, controlledModelDeps } from '../helpers/model-select
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import { z } from 'zod';
 import {
@@ -24,6 +23,7 @@ import type { ToolContext } from '../../src/agent/tools/contracts.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
 import { createIntegrationDatabase, type IntegrationDatabase } from '../integration/setup.js';
 import {
+  closeHarnessServer,
   findModelObservation,
   frames,
   jsonBody,
@@ -156,13 +156,7 @@ beforeAll(async () => {
 }, 30_000);
 
 afterAll(async () => {
-  for (const server of [apiServer, modelServer]) {
-    if (!server?.listening) continue;
-    const closed = once(server, 'close');
-    server.closeAllConnections();
-    server.close();
-    await closed;
-  }
+  for (const server of [apiServer, modelServer]) if (server) await closeHarnessServer(server);
   await database?.close();
   expect(providerErrors).toEqual([]);
 }, 30_000);

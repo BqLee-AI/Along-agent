@@ -1,12 +1,15 @@
 import {
   GoalResultSchema,
+  MAX_PARALLEL_READ_CALLS,
+  type HarnessModelReply,
   HarnessObservationSchema,
   type HarnessR3ContextStart,
 } from '@along/contracts';
 import { ApplicationError } from '../../platform/errors.js';
 import type { HarnessSessionOperations } from './session.js';
-import type { ToolInvokeReply } from './tools.js';
-import type { RunToolPolicyContext, ToolResult } from '../tools/contracts.js';
+import type { ToolInvokeReply, ToolReservation } from './tools.js';
+import { validParallelRead } from '../tools/parallel-reads.js';
+import type { RunToolPolicyContext, ToolOutcome, ToolResult } from '../tools/contracts.js';
 import {
   classifyToolOutcome,
   isRecoverableToolFailure,
@@ -44,6 +47,69 @@ function parseObject(text: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+function readBatch(
+  calls: HarnessModelReply['message']['tool_calls'],
+  state: RuntimeState,
+  policy: RunToolPolicyContext | null,
+): ToolReservation[] | null {
+  if (
+    state.hardDenied ||
+    state.closingGoal ||
+    calls.length > MAX_PARALLEL_READ_CALLS ||
+    state.toolRefs.length + calls.length > 64 ||
+    new Set(calls.map((call) => call.id)).size !== calls.length
+  )
+    return null;
+  const allowlist = [...state.toolNames];
+  const inputs: ToolReservation[] = [];
+  for (const {
+    function: { name, arguments: raw },
+  } of calls) {
+    const args = parseObject(raw);
+    // Only closed, independently bound reads: no deferred result references
+    // or interpolation step exists between validation and dispatch.
+    if (
+      !args ||
+      !validParallelRead(name, args, allowlist) ||
+      researchToolRole(policy, name) !== 'business'
+    )
+      return null;
+    inputs.push({ call_key: `harness/${state.nextCall + inputs.length}`, tool_id: name, args });
+  }
+  return inputs;
+}
+
+async function invokeBatch(
+  ops: HarnessSessionOperations,
+  inputs: ToolReservation[],
+  ids: string[],
+) {
+  if (ids.length !== inputs.length || new Set(ids).size !== ids.length)
+    protocolError('invalid batch reservation');
+  // The admission cap bounds fan-out. Never unwind the session while another
+  // invocation still owns IO, or merge a prefix on a failed handoff.
+  const batch = new AbortController();
+  const settled = await Promise.allSettled(
+    inputs.map(({ tool_id, args }, i) =>
+      captureRuntimeReply<ToolInvokeReply>((accept) =>
+        ops.invokeTool({ invocation_id: ids[i]!, tool_id, args }, accept, batch.signal),
+      ).catch((error: unknown) => {
+        // Only transport/session exceptions cancel peers, never a ToolOutcome.
+        // Preserve the initiating error even if an earlier slot aborts later.
+        batch.abort(error);
+        throw error;
+      }),
+    ),
+  );
+  return settled.map((item, i) => {
+    if (item.status === 'rejected') throw batch.signal.reason;
+    const reply = item.value;
+    if ('auxiliary_usage' in reply || reply.invocationId !== ids[i] || approvalOf(reply))
+      protocolError('invalid parallel read reply');
+    return reply;
+  });
 }
 
 function approvalOf(
@@ -123,6 +189,28 @@ export async function executeRuntimeLoop(
       )
         bootstrapFailure = observation.result.error.code;
     }
+  }
+
+  // Ledger order follows proposals, not completion times. Keep permission
+  // stops and receipt eligibility identical for single calls and read groups.
+  function recordOutcome(tool_id: string, outcome: ToolOutcome, args: Record<string, unknown>) {
+    const { invocationId: invocation_id } = outcome;
+    if (research.recordTool(tool_id)) research.accept(invocation_id, outcome, args);
+    state.nextCall++;
+    toolRefs.push(invocation_id);
+    if (tool_id === 'browser_search_public_web') searchedPublicWeb = true;
+    if (outcome.status === 'ok') accepted.add(invocation_id);
+    else if (
+      state.delegated &&
+      outcome.status === 'denied' &&
+      ['TOOL_DENIED', 'TOOL_FORBIDDEN'].includes(outcome.error.code)
+    )
+      state.hardDenied = outcome.error.code;
+    const result =
+      outcome.status === 'ok'
+        ? { status: outcome.status, result: outcome.result }
+        : { status: outcome.status, error: outcome.error };
+    return HarnessObservationSchema.parse({ view: 'full', invocation_id, tool_id, result });
   }
 
   const message = (role: 'system' | 'user' | 'assistant', content: string) => {
@@ -228,15 +316,21 @@ export async function executeRuntimeLoop(
     }
     const { content, tool_calls } = model;
     if (budget.knownTokens > budget.maxTokens) return finish('BUDGET_EXCEEDED');
-    if (tool_calls.length > 1) {
+    if (tool_calls.length && budget.knownTokens >= budget.maxTokens)
+      return finish('BUDGET_EXCEEDED');
+    const batch = tool_calls.length > 1 ? readBatch(tool_calls, state, toolPolicyContext) : null;
+    if (
+      tool_calls.length > 1 &&
+      (!batch || !(await ops.permitsBatch(batch.map((input) => input.tool_id))))
+    ) {
+      // Invalid/oversize replies are charged, but never become executable pause state.
+      state.pendingModel = null;
       message(
         'system',
-        'Your last response proposed multiple tool calls despite the single-call protocol. None of those proposed calls was executed. Continue with exactly one tool call per response, using actual results before choosing the next action.',
+        'None of the proposed calls was executed. Use one currently offered call, or up to six independent eligible local reads with unique IDs and complete arguments. Never batch writes, approvals, external calls or finish_goal. Respect the remaining receipt limit; finish truthfully when no slots remain.',
       );
       continue;
     }
-    if (tool_calls.length && budget.knownTokens >= budget.maxTokens)
-      return finish('BUDGET_EXCEEDED');
     state.pendingModel = model;
     if (await pausePoint()) return;
     state.pendingModel = null;
@@ -280,10 +374,10 @@ export async function executeRuntimeLoop(
       continue;
     }
     const { name, arguments: raw } = call.function;
-    const assistant = { role: 'assistant' as const, content: content ?? '', tool_calls: [call] };
-    const toolEntry = (text: string) => ({
+    const assistant = { role: 'assistant' as const, content: content ?? '', tool_calls };
+    const toolEntry = (text: string, id = call.id) => ({
       role: 'tool' as const,
-      tool_call_id: call.id,
+      tool_call_id: id,
       content: text,
     });
     if (state.delegated && name === 'finish_goal') {
@@ -320,6 +414,32 @@ export async function executeRuntimeLoop(
           ? 'Goal completion is awaiting a valid structured result. The proposed business call was not executed. Call finish_goal only; preserve actual accepted receipts.'
           : `This Run stopped business actions after ${state.hardDenied}. The proposed tool call was not executed. Call finish_goal with truthful blocked/partial outcomes and preserve already accepted receipts.`,
       );
+      continue;
+    }
+    if (batch) {
+      const reservation = await ops.reserveToolBatch(batch);
+      if ('pause_requested' in reservation) {
+        state.pendingModel = model;
+        continue;
+      }
+      const replies = await invokeBatch(ops, batch, reservation.invocation_ids);
+      if (replies.some((reply) => reply.status === 'unknown')) return finish('TOOL_EFFECT_UNKNOWN');
+      let failure: string | undefined;
+      for (const [i, outcome] of replies.entries()) {
+        const { tool_id, args } = batch[i]!;
+        const observation = recordOutcome(tool_id, outcome, args);
+        const entry = toolEntry(
+          JSON.stringify(state.delegated ? observation : outcome),
+          tool_calls[i]!.id,
+        );
+        context.append(observation, i === 0 ? [assistant, entry] : [entry]);
+        if (outcome.status !== 'ok' && (!state.delegated || outcome.status === 'failed'))
+          failure ??= outcome.error.code;
+      }
+      if (failure) {
+        await checkpoint();
+        return finish(failure);
+      }
       continue;
     }
     const isResearch = name === 'browser_research_public_web';
@@ -372,29 +492,9 @@ export async function executeRuntimeLoop(
     if (outcome.invocationId !== id) protocolError('tool reply changed invocation');
     const classification = classifyToolOutcome(name, outcome.status);
     if (classification === 'unknown') return finish('TOOL_EFFECT_UNKNOWN');
-    if (research.recordTool(name)) research.accept(id, outcome, args);
-    state.nextCall++;
-    toolRefs.push(id);
-    if (name === 'browser_search_public_web') searchedPublicWeb = true;
+    const observation = recordOutcome(name, outcome, args);
     const deferFailure =
       name === 'feishu_docx_read' && outcome.status === 'failed' && state.protocol === 'harness/v8';
-    if (
-      state.delegated &&
-      outcome.status === 'denied' &&
-      ['TOOL_DENIED', 'TOOL_FORBIDDEN'].includes(outcome.error.code)
-    )
-      state.hardDenied = outcome.error.code;
-    if (outcome.status === 'ok') accepted.add(id);
-    const result =
-      outcome.status === 'ok'
-        ? { status: outcome.status, result: outcome.result }
-        : { status: outcome.status, error: outcome.error };
-    const observation = HarnessObservationSchema.parse({
-      view: 'full',
-      invocation_id: id,
-      tool_id: name,
-      result,
-    });
     const pending = approvalOf(outcome);
     if (
       pending &&

@@ -14,12 +14,7 @@ import { resumeConversationRun } from '../../src/agent/run/run-actions.js';
 import { createHarnessSession } from '../../src/agent/runtime/session.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
-import { executeReadOnlyInvocation } from '../../src/agent/tools/invocations/invocations.js';
-import {
-  configureWorkspaceRegistry,
-  getWorkspaceGrant,
-} from '../../src/features/workspaces/public.js';
-import { readWorkspaceFile } from '../../src/features/workspaces/read/files.js';
+import { configureWorkspaceRegistry } from '../../src/features/workspaces/public.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
 import { configureTestModel, controlledModelDeps } from '../helpers/model-selection.js';
 import {
@@ -58,7 +53,6 @@ maybe('delegated document rejection', () => {
         writable_paths: ['brief.txt'],
       },
     ]);
-    const grant = getWorkspaceGrant(actor.userId, 'documents');
     const deps = controlledModelDeps({
       pool,
       timeContext: loadTimeContext('fixture-v1'),
@@ -113,17 +107,15 @@ maybe('delegated document rejection', () => {
         args: readArgs,
       }),
     );
-    await executeReadOnlyInvocation(
-      pool,
-      context,
-      { invocationId: read.invocation_id, toolId: 'workspace_read', args: readArgs },
-      async () => ({
-        status: 'ok',
-        result: {
-          ...(await readWorkspaceFile(actor.userId, grant, 'brief.txt')),
-          workspace_id: 'documents',
-        },
-      }),
+    await session.operations.invokeTool(
+      { invocation_id: read.invocation_id, tool_id: 'workspace_read', args: readArgs },
+      (reply) => {
+        expect(reply).toMatchObject({
+          status: 'ok',
+          result: { kind: 'read', content: 'Original brief.\n' },
+        });
+        return undefined;
+      },
     );
     const args = {
       read_invocation_id: read.invocation_id,
@@ -159,7 +151,12 @@ maybe('delegated document rejection', () => {
       const obs = await withTransaction(pool, (client) =>
         readRunContextSource(client, context, invocationId, 'full'),
       );
-      return { entries: [], observation: obs, seen: true, projected: false };
+      return {
+        entries: [{ role: 'user' as const, content: JSON.stringify(obs) }],
+        observation: obs,
+        seen: true,
+        projected: false,
+      };
     };
     const units = await Promise.all([readObs(read.invocation_id), readObs(proposed.invocation_id)]);
     const checkpoint = z.object({ checkpoint_ref: z.string().uuid() }).parse(

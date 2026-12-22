@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
+import { allowsParallelReads } from '../../src/agent/tools/parallel-reads.js';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
@@ -10,6 +10,7 @@ import { z } from 'zod';
 import {
   DocumentApprovalReceiptSchema,
   HarnessModelMessageSchema,
+  HarnessObservationSchema,
   workspaceResultSchema,
 } from '@along/contracts';
 import type { HarnessModelReply, WorkspaceResult } from '@along/contracts';
@@ -18,6 +19,7 @@ import { createContextPolicy } from '../../src/features/conversations/public.js'
 import { configureWorkspaceRegistry } from '../../src/features/workspaces/public.js';
 import type { WorkspaceRegistration } from '../../src/features/workspaces/public.js';
 import {
+  closeHarnessServer,
   createHarnessConsumer,
   jsonBody,
   listen,
@@ -54,13 +56,14 @@ interface Scenario {
   omitGoalReadRefOnce?: boolean;
   splitGoalReadRef?: boolean;
   offeredTools?: string[][];
+  parallelReads?: string[];
 }
 const ModelBody = z.object({
   messages: z.array(HarnessModelMessageSchema),
   stream: z.literal(true),
   stream_options: z.object({ include_usage: z.literal(true) }),
-  parallel_tool_calls: z.boolean().optional(),
-  tools: z.array(z.object({ function: z.object({ name: z.string() }) })).optional(),
+  parallel_tool_calls: z.boolean(),
+  tools: z.array(z.object({ function: z.object({ name: z.string() }) })),
 });
 const ToolObservation = z.object({
   invocation_id: z.string().uuid(),
@@ -304,18 +307,75 @@ beforeAll(async () => {
       if (!scenario) throw new Error('missing workspace fixture identity');
       scenario.requests.push(body.messages);
       scenario.offeredTools ??= [];
-      scenario.offeredTools.push((body.tools ?? []).map((entry) => entry.function.name));
-      if (body.parallel_tool_calls === false) {
-        sendModelSse(res, await delegatedReply(body.messages, scenario));
-      } else {
-        // This provider defaults to parallel proposals, as the real file task
-        // endpoint did. Native must negotiate sequential calls, not discard one.
-        const parallel = tool('workspace_list', { path: '' });
-        parallel.message.tool_calls.push(
-          ...tool('workspace_read', { path: 'brief.md' }).message.tool_calls,
+      const names = body.tools.map((entry) => entry.function.name);
+      scenario.offeredTools.push(names);
+      expect(body.parallel_tool_calls).toBe(allowsParallelReads(names));
+      if (scenario.parallelReads) {
+        if (scenario.requests.length === 1) {
+          expect(body.parallel_tool_calls).toBe(true);
+          const batch = tool('workspace_read', {
+            workspace_id: scenario.workspaceId,
+            path: 'sources/deadline.md',
+          });
+          batch.message.content = null;
+          batch.message.tool_calls.push(
+            ...tool('workspace_grep', {
+              workspace_id: scenario.workspaceId,
+              path: 'sources',
+              literal: 'Decision',
+            }).message.tool_calls,
+            ...tool('list_tasks', {}).message.tool_calls,
+          );
+          scenario.parallelReads.push(...batch.message.tool_calls.map(({ id }) => id));
+          sendModelSse(res, batch);
+          return;
+        }
+        expect(scenario.requests).toHaveLength(2);
+        const assistant = body.messages.findIndex((message) => 'tool_calls' in message);
+        expect(assistant).toBeGreaterThanOrEqual(0);
+        expect(body.messages[assistant]).toMatchObject({
+          tool_calls: scenario.parallelReads.map((id) => expect.objectContaining({ id })),
+        });
+        const observations = body.messages.slice(assistant + 1, assistant + 4).map((message, i) => {
+          if (message.role !== 'tool') throw new Error('missing batch result');
+          expect(message.tool_call_id).toBe(scenario.parallelReads![i]);
+          const result = HarnessObservationSchema.parse(JSON.parse(message.content));
+          if (result.view !== 'full' || result.result.status !== 'ok')
+            throw new Error('missing successful full observation');
+          return result;
+        });
+        expect(observations.map(({ tool_id }) => tool_id)).toEqual([
+          'workspace_read',
+          'workspace_grep',
+          'list_tasks',
+        ]);
+        expect(observations[0]!.result).toMatchObject({
+          result: { kind: 'read', content: scenario.source },
+        });
+        expect(observations[1]!.result).toMatchObject({
+          result: {
+            kind: 'search',
+            matches: [expect.objectContaining({ path: 'sources/deadline.md' })],
+          },
+        });
+        sendModelSse(
+          res,
+          tool('finish_goal', {
+            status: 'completed',
+            outcomes: [
+              {
+                description: 'Read the source and task list',
+                status: 'achieved',
+                receipt_refs: observations.map(({ invocation_id }) => invocation_id),
+              },
+            ],
+            clarification: null,
+            answer: 'Read the source and task list.',
+          }),
         );
-        sendModelSse(res, parallel);
+        return;
       }
+      sendModelSse(res, await delegatedReply(body.messages, scenario));
     })().catch((error: unknown) => {
       modelErrors.push(error);
       res.writeHead(500, { 'content-type': 'application/json' });
@@ -345,12 +405,7 @@ afterAll(async () => {
   try {
     await fixture?.close();
   } finally {
-    if (modelServer?.listening) {
-      const closed = once(modelServer, 'close');
-      modelServer.closeAllConnections();
-      modelServer.close();
-      await closed;
-    }
+    if (modelServer) await closeHarnessServer(modelServer);
     await configureWorkspaceRegistry([]);
     await Promise.all(
       [...scenarios.values()].map((value) => rm(value.root, { recursive: true, force: true })),
@@ -418,6 +473,31 @@ async function setupDelegated(mode: ConsumerMode) {
 }
 
 for (const mode of ['local', 'http'] as const) {
+  test(`D8.parallel-read.${mode}`, async () => {
+    const { actor, scenario, body } = await setupDelegated(mode);
+    scenario.parallelReads = [];
+    body.raw_text = `workspaceCase:${scenario.id} Read the dated source, find Decision in the sources directory, and list my tasks.`;
+    const events = await (await actor.message(body)).events;
+    expect(events.filter((event) => event.type === 'thread.failed')).toEqual([]);
+    const completed = events.filter((event) => event.type === 'thread.completed');
+    expect(completed).toHaveLength(1);
+    expect(completed[0]!.payload).toMatchObject({ usage: { iterations: 2, tokens: 10 } });
+    const run = started(events);
+    const { rows } = await fixture.database.pool.query(
+      `SELECT call_key, tool_id, state, outcome_kind FROM tool_invocations
+       WHERE run_id=$1 ORDER BY call_key`,
+      [run.run_id],
+    );
+    expect(rows).toEqual(
+      ['workspace_read', 'workspace_grep', 'list_tasks'].map((tool_id, index) => ({
+        call_key: `harness/${index + 1}`,
+        tool_id,
+        state: 'completed',
+        outcome_kind: 'success',
+      })),
+    );
+    expect(scenario.requests).toHaveLength(2);
+  }, 30_000);
   test(`D8.delegated-create.${mode}`, async () => {
     const { actor, scenario, body } = await setupDelegated(mode);
     scenario.create = true;

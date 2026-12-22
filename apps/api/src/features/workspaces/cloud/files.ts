@@ -125,8 +125,10 @@ async function readCloudText(
   ownerId: string,
   grant: WorkspaceGrant,
   row: CloudReadRow,
+  signal?: AbortSignal,
   retry = true,
 ): Promise<WorkspaceReadResult | WorkspaceOperationError> {
+  signal?.throwIfAborted();
   const path = row.relative_path;
   // A single snapshot pairs the path/version and object metadata. Only retirement
   // or a missing physical key can indicate a concurrent replacement; integrity
@@ -135,7 +137,7 @@ async function readCloudText(
     if (!retry) return { kind: 'operation_error', path, reason: 'unreadable' } as const;
     const current = await findCloudReadRow(client, ownerId, grant, path);
     return current
-      ? readCloudText(client, ownerId, grant, current, false)
+      ? readCloudText(client, ownerId, grant, current, signal, false)
       : ({ kind: 'operation_error', path, reason: 'not_found' } as const);
   };
   if (row.status !== 'committed') return refresh();
@@ -151,8 +153,11 @@ async function readCloudText(
         byte_size: row.object_byte_size,
       },
       row,
+      signal,
     );
   } catch (error) {
+    // Cancellation is not an unreadable file; stop grep before the next GET.
+    signal?.throwIfAborted();
     if (error instanceof WorkspaceDeniedError) throw error;
     if (error instanceof UpstreamHttpError && error.status === 404) return refresh();
     return { kind: 'operation_error', path, reason: 'unreadable' };
@@ -176,10 +181,11 @@ export async function readCloudFile(
   ownerId: string,
   grant: WorkspaceGrant,
   relative: string,
+  signal?: AbortSignal,
 ): Promise<WorkspaceReadResult | WorkspaceOperationError> {
   const row = await findCloudReadRow(client, ownerId, grant, relative);
   return row
-    ? readCloudText(client, ownerId, grant, row)
+    ? readCloudText(client, ownerId, grant, row, signal)
     : { kind: 'operation_error', path: relative, reason: 'not_found' };
 }
 
@@ -189,6 +195,7 @@ export async function searchCloudFiles(
   grant: WorkspaceGrant,
   directory: string,
   literal: string,
+  signal?: AbortSignal,
 ) {
   utf8Bytes(literal);
   if (!literal) throw new WorkspaceDeniedError();
@@ -208,7 +215,7 @@ export async function searchCloudFiles(
   const matches: { path: string; line: number; text: string; version: string }[] = [];
   const failures: WorkspaceOperationError[] = [];
   for (const row of rows) {
-    const result = await readCloudText(client, ownerId, grant, row);
+    const result = await readCloudText(client, ownerId, grant, row, signal);
     if (result.kind === 'operation_error') {
       remaining -= Buffer.byteLength(JSON.stringify(result));
       if (remaining < 0) return overflow;

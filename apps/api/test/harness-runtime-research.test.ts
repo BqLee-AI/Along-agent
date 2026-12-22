@@ -241,6 +241,7 @@ function loopOps(
   const messages: string[] = [];
   const failed: unknown[] = [];
   const ops: HarnessSessionOperations = {
+    permitsBatch: async (names) => names.every((name) => reads.includes(name)),
     pauseProbe: async () => ({ pending: false }),
     pausePoint: async () => ({ paused: false }),
     measureContext: async () => ({
@@ -260,6 +261,12 @@ function loopOps(
       throw new Error('unexpected delta');
     },
     emitDelta: async () => ({ accepted: true }),
+    reserveToolBatch: async (inputs) => {
+      reserved.push(...inputs.map(({ tool_id }) => tool_id));
+      return {
+        invocation_ids: results.slice(0, inputs.length).map(({ invocation_id }) => invocation_id),
+      };
+    },
     reserveTool: async ({ tool_id }) => {
       reserved.push(tool_id);
       const result = results[0];
@@ -292,6 +299,171 @@ function loopOps(
   return { ops, reserved, finished, messages, failed };
 }
 
+const reads = [prefs.tool_id, 'list_tasks'];
+function batch(size: number) {
+  return {
+    content: null,
+    tool_calls: Array.from({ length: size }, (_, i) => ({
+      ...proposal(prefs.tool_id, {}).tool_calls[0]!,
+      id: `read-${i}`,
+    })),
+  };
+}
+function receipts(count: number) {
+  return Array.from({ length: count }, (_, i) => ({
+    ...prefs,
+    invocation_id: `00000000-0000-4000-8000-${String(i + 100).padStart(12, '0')}`,
+  }));
+}
+
+test('three independent reads overlap, but the next request observes proposal order and one charge', async () => {
+  const results = receipts(3);
+  const ids = results.map(({ invocation_id }) => invocation_id);
+  const goal = completed(...ids);
+  for (const serial of [false, true]) {
+    const start = startWith(reads);
+    const state = new RuntimeState(start);
+    const calls = batch(3).tool_calls;
+    const proposals = serial
+      ? calls.map((call) => ({ content: null, tool_calls: [call] }))
+      : [batch(3)];
+    const fixture = loopOps([...proposals, proposal('finish_goal', goal)], [...results]);
+    const order: string[] = [];
+    if (!serial) {
+      const last = Promise.withResolvers<void>();
+      fixture.ops.invokeTool = async ({ invocation_id }, accept) => {
+        if (invocation_id === ids[2]) last.resolve();
+        else await last.promise;
+        order.push(invocation_id);
+        accept({ ...prefs.result, invocationId: invocation_id, replayed: false });
+      };
+    }
+    await executeRuntimeLoop(state, start, fixture.ops);
+    expect(fixture.reserved).toEqual(Array(3).fill(prefs.tool_id));
+    expect(fixture.finished).toEqual([goal]);
+    expect(state.budget.usage()).toEqual(
+      serial ? { iterations: 4, tokens: 40 } : { iterations: 2, tokens: 20 },
+    );
+    expect(state.toolRefs).toEqual(ids);
+    expect(state.nextCall).toBe(4);
+    if (!serial) {
+      expect(order[0]).toBe(ids[2]);
+      expect(state.context.units.flatMap((unit) => unit.entries)).toMatchObject([
+        { role: 'assistant', tool_calls: calls },
+        ...calls.map(({ id }) => ({ role: 'tool', tool_call_id: id })),
+      ]);
+    }
+  }
+});
+
+test('batch validation rejects every member before reserving a prefix', async () => {
+  const first = batch(1).tool_calls[0]!;
+  for (const invalid of [
+    batch(7),
+    ...[
+      'finish_goal',
+      'workspace_replace',
+      'workspace_propose_replace',
+      tool,
+      'read_run_observation',
+      'unregistered',
+      'get_task',
+    ].map((name) => ({
+      content: null,
+      tool_calls: [first, ...proposal(name, {}).tool_calls],
+    })),
+    { content: null, tool_calls: [first, first] },
+    {
+      content: null,
+      tool_calls: [first, ...proposal(prefs.tool_id, { ref: first.id }).tool_calls],
+    },
+  ]) {
+    const start = startWith([
+      ...reads,
+      tool,
+      'get_task',
+      'read_run_observation',
+      'workspace_replace',
+      'workspace_propose_replace',
+    ]);
+    const fixture = loopOps([invalid, proposal('finish_goal', completed())], []);
+    await executeRuntimeLoop(new RuntimeState(start), start, fixture.ops);
+    expect(fixture.reserved).toEqual([]);
+    expect(fixture.finished).toEqual([completed()]);
+  }
+});
+
+test('six reads may reach 64 exactly; seven or an excess reference never enter a reservation', async () => {
+  for (const prior of [58, 59]) {
+    const all = receipts(prior + 6);
+    const start = startWith([...reads, 'workspace_read'], all.slice(0, prior));
+    start.budget.max_iterations = 80;
+    const six = batch(6);
+    six.tool_calls[3]!.function = {
+      name: 'workspace_read',
+      arguments: JSON.stringify({ workspace_id: 'docs', path: 'missing.txt' }),
+    };
+    const partial = {
+      ...all[prior + 3]!,
+      tool_id: 'workspace_read',
+      result: {
+        status: 'ok',
+        result: { kind: 'operation_error', path: 'missing.txt', reason: 'not_found' },
+      },
+    } as const;
+    const fixture = loopOps(
+      [six, proposal('finish_goal', completed())],
+      all.slice(prior).map((row, i) => (i === 3 ? partial : row)),
+    );
+    fixture.ops.permitsBatch = async () => true;
+    const state = new RuntimeState(start);
+    await executeRuntimeLoop(state, start, fixture.ops);
+    expect(state.toolRefs).toEqual(
+      all.slice(0, prior === 58 ? 64 : prior).map((r) => r.invocation_id),
+    );
+    expect(fixture.reserved).toHaveLength(prior === 58 ? 6 : 0);
+    if (prior === 58) expect(state.context.units[61]!.observation).toEqual(partial);
+  }
+});
+
+test('a permission stop in the middle preserves peers and rejects further business calls', async () => {
+  const start = startWith(reads);
+  const state = new RuntimeState(start);
+  const rows = receipts(3);
+  const denied = {
+    ...rows[1]!,
+    result: { status: 'denied', error: { code: 'TOOL_FORBIDDEN', message: 'denied' } },
+  } as const;
+  const goal = completed(rows[0]!.invocation_id, rows[2]!.invocation_id);
+  const fixture = loopOps(
+    [batch(3), batch(2), proposal('finish_goal', goal)],
+    [rows[0]!, denied, rows[2]!],
+  );
+  await executeRuntimeLoop(state, start, fixture.ops);
+  expect(state.hardDenied).toBe('TOOL_FORBIDDEN');
+  expect(state.context.units.map((unit) => unit.observation)).toEqual([rows[0], denied, rows[2]]);
+  expect(fixture.reserved).toEqual(Array(3).fill(prefs.tool_id));
+  expect(fixture.finished).toEqual([goal]);
+});
+
+test('a lost reply drains all siblings without writing a partial batch or starting another model', async () => {
+  const start = startWith(reads);
+  const state = new RuntimeState(start);
+  const fixture = loopOps([batch(2)], receipts(2));
+  let drained = false;
+  fixture.ops.invokeTool = async ({ invocation_id }, _accept, signal) => {
+    if (!invocation_id.endsWith('100')) throw new Error('lost reply');
+    const turn = Promise.withResolvers<void>();
+    setImmediate(turn.resolve);
+    await turn.promise;
+    drained = signal?.aborted === true;
+    throw new Error('peer stopped');
+  };
+  await expect(executeRuntimeLoop(state, start, fixture.ops)).rejects.toThrow('lost reply');
+  expect(drained).toBe(true);
+  expect(state.toolRefs).toEqual([]);
+  expect(state.context.units).toEqual([]);
+});
 test('restored mixed Run corrects stale research and summary-only completion before truthful partial result', async () => {
   const search = observation(searchId, 'search', [candidate], 'find_sources');
   const start = startWith(

@@ -3,7 +3,7 @@ import { configureTestModel, controlledModelDeps } from '../helpers/model-select
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
+import { allowsParallelReads } from '../../src/agent/tools/parallel-reads.js';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import { z } from 'zod';
 import {
@@ -41,6 +41,7 @@ import { readRunTimezoneSettings } from '../../src/agent/tools/evidence/run-evid
 import { loadTimeContext } from '../../src/features/time/context.js';
 import { createIntegrationDatabase, type IntegrationDatabase } from '../integration/setup.js';
 import {
+  closeHarnessServer,
   findModelObservation,
   frames,
   jsonBody,
@@ -66,7 +67,7 @@ type Kind =
 const ModelBodySchema = z.object({
   stream: z.literal(true),
   stream_options: z.object({ include_usage: z.literal(true) }),
-  parallel_tool_calls: z.literal(false),
+  parallel_tool_calls: z.boolean(),
   messages: z.array(HarnessModelMessageSchema),
   tools: z.array(
     z.object({
@@ -154,6 +155,9 @@ async function serveModel(res: ServerResponse, body: ModelBody): Promise<void> {
   const value = id ? scenarios.get(id) : undefined;
   if (!value) throw new Error('missing timezone scenario marker');
   const index = value.transcript.length;
+  expect(body.parallel_tool_calls).toBe(
+    allowsParallelReads(body.tools.map((tool) => tool.function.name)),
+  );
   value.transcript.push(body);
   const observation = findModelObservation(body.messages, ObservationSchema);
   if (observation) value.observations.push(observation);
@@ -363,13 +367,7 @@ afterAll(async () => {
       await Promise.allSettled([...executions]);
     }
   } finally {
-    for (const server of [apiServer, modelServer]) {
-      if (!server?.listening) continue;
-      const closed = once(server, 'close');
-      server.closeAllConnections();
-      server.close();
-      await closed;
-    }
+    for (const server of [apiServer, modelServer]) if (server) await closeHarnessServer(server);
     await database?.close();
   }
   expect(providerErrors).toEqual([]);

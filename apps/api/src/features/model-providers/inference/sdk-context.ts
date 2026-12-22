@@ -19,6 +19,7 @@ export function createSdkModel(
   model: string,
   apiKey: string | undefined,
   fetcher: SdkFetch,
+  parallelToolCalls = false,
 ): LanguageModelV2 {
   return createOpenAICompatible({
     name: 'harness',
@@ -32,7 +33,7 @@ export function createSdkModel(
         return fetcher(...args);
       },
     }),
-    transformRequestBody: (body) => ({ ...body, parallel_tool_calls: false }),
+    transformRequestBody: (body) => ({ ...body, parallel_tool_calls: parallelToolCalls }),
   }).chatModel(model);
 }
 
@@ -142,9 +143,13 @@ export async function serializeSdkRequest(
     throw new Error('local SDK serialization complete');
   };
   try {
-    await createSdkModel('https://measurement.invalid/v1', model, undefined, capture).doStream(
-      sdkCallOptions(request, tools, browserImages),
-    );
+    await createSdkModel(
+      'https://measurement.invalid/v1',
+      model,
+      undefined,
+      capture,
+      request.parallel_tool_calls,
+    ).doStream(sdkCallOptions(request, tools, browserImages));
   } catch {
     if (body === undefined) throw new Error('SDK request serialization failed');
   }

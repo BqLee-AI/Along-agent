@@ -1,7 +1,6 @@
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -24,7 +23,7 @@ import {
 import { configureWorkspaceRegistry } from '../../src/features/workspaces/public.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
 import { configureTestModel, controlledModelDeps } from '../helpers/model-selection.js';
-import { listen, sendModelSse } from '../helpers/harness-consumer.js';
+import { closeHarnessServer, listen, sendModelSse } from '../helpers/harness-consumer.js';
 import {
   createIntegrationDatabase,
   databaseUrl,
@@ -44,7 +43,7 @@ maybe('user pause and continue over HTTP', () => {
     await database?.close();
   });
 
-  async function fixture(maxIterations = 8) {
+  async function fixture(maxIterations = 8, pendingBatch = false) {
     const session = await seedAdmittedSession(database.pool);
     const foreign = await seedAdmittedSession(database.pool);
     await configureTestModel(database.pool, session.userId, 'fixture-transport-only');
@@ -63,24 +62,33 @@ maybe('user pause and continue over HTTP', () => {
         sendModelSse(res, {
           message: {
             content: null,
-            tool_calls: [
-              {
-                id: `fixture-${call}`,
-                type: 'function',
-                function:
-                  call === 1
-                    ? { name: 'get_user_prefs', arguments: '{}' }
-                    : {
-                        name: 'finish_goal',
-                        arguments: JSON.stringify({
-                          status: 'completed',
-                          outcomes: [{ description: '回答', status: 'achieved', receipt_refs: [] }],
-                          clarification: null,
-                          answer: '完成',
-                        }),
-                      },
-              },
-            ],
+            tool_calls:
+              pendingBatch && call === 2
+                ? ['get_user_prefs', 'list_tasks', 'get_user_prefs'].map((name, i) => ({
+                    id: `pending-${i}`,
+                    type: 'function' as const,
+                    function: { name, arguments: '{}' },
+                  }))
+                : [
+                    {
+                      id: `fixture-${call}`,
+                      type: 'function',
+                      function:
+                        call === 1
+                          ? { name: 'get_user_prefs', arguments: '{}' }
+                          : {
+                              name: 'finish_goal',
+                              arguments: JSON.stringify({
+                                status: 'completed',
+                                outcomes: [
+                                  { description: '回答', status: 'achieved', receipt_refs: [] },
+                                ],
+                                clarification: null,
+                                answer: '完成',
+                              }),
+                            },
+                    },
+                  ],
           },
           usage: { total_tokens: 5 },
         });
@@ -156,10 +164,7 @@ maybe('user pause and continue over HTTP', () => {
       release.resolve();
       await driver.shutdown();
       for (const server of [api, modelServer]) {
-        const closed = once(server, 'close');
-        server.closeAllConnections();
-        server.close();
-        await closed;
+        await closeHarnessServer(server);
       }
       throw new Error(`model barrier not reached: ${JSON.stringify({ runStatus, calls, events })}`);
     }
@@ -188,10 +193,7 @@ maybe('user pause and continue over HTTP', () => {
       release.resolve();
       await driver.shutdown();
       for (const server of [api, modelServer]) {
-        const closed = once(server, 'close');
-        server.closeAllConnections();
-        server.close();
-        await closed;
+        await closeHarnessServer(server);
       }
     };
     return {
@@ -319,6 +321,37 @@ maybe('user pause and continue over HTTP', () => {
     }
   }, 45000);
 
+  it('continues a charged three-read proposal without reissuing its model call or first slot', async () => {
+    const f = await fixture(3, true);
+    try {
+      const response = await f.post('pause', { reason: 'user', purpose: 'none' }, randomUUID());
+      const { pause_id } = z
+        .object({ data: z.object({ pause_id: z.string().uuid() }) })
+        .parse(await response.json()).data;
+      f.release.resolve();
+      await paused(f, pause_id);
+      const before = await f.invocations();
+      expect(before).toHaveLength(1);
+      const resumed = await f.post('continue', { pause_id }, randomUUID());
+      expect(resumed.status).toBe(200);
+      await resumed.text();
+      expect(await (await f.get()).json()).toMatchObject({ data: { status: 'done' } });
+      expect(f.calls()).toBe(3);
+      const rows = await database.pool.query(
+        `SELECT invocation_id,call_key,tool_id,state FROM tool_invocations WHERE run_id=$1 ORDER BY call_key`,
+        [f.run.runId],
+      );
+      expect(rows.rows).toMatchObject([
+        { ...before[0], call_key: 'harness/1' },
+        { call_key: 'harness/2', tool_id: 'get_user_prefs', state: 'completed' },
+        { call_key: 'harness/3', tool_id: 'list_tasks', state: 'completed' },
+        { call_key: 'harness/4', tool_id: 'get_user_prefs', state: 'completed' },
+      ]);
+    } finally {
+      await f.close();
+    }
+  }, 45000);
+
   it('continues an already generated final goal at the iteration limit', async () => {
     const f = await fixture(2);
     try {
@@ -426,12 +459,7 @@ maybe('user pause and continue over HTTP', () => {
     base = await listen(api);
   });
   afterAll(async () => {
-    if (api) {
-      const closed = once(api, 'close');
-      api.closeAllConnections();
-      api.close();
-      await closed;
-    }
+    if (api) await closeHarnessServer(api);
     await database?.close();
   });
   async function fresh(

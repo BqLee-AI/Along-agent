@@ -15,6 +15,7 @@ import {
   type RuntimeModelMessage,
 } from './runtime-context.js';
 import { bootstrapPrompts } from './runtime-prompts.js';
+import { isParallelRead } from '../tools/parallel-reads.js';
 
 type Start = HarnessR3ContextStart;
 type NativeState = HarnessR3Snapshot['native_state'];
@@ -205,6 +206,11 @@ export class RuntimeState {
             unit.observation.tool_id === observation.tool_id &&
             unit.projected === (unit.observation.view === 'projected'),
         );
+        // The v4 schema checks group shape, not host policy. Only static reads
+        // may share a group; special single-call renderers below replace one unit.
+        const first = unit.entries[0];
+        if (first?.role === 'assistant' && 'tool_calls' in first && first.tool_calls.length > 1)
+          requireCompatible(first.tool_calls.every((call) => isParallelRead(call.function.name)));
         if (observation.tool_id === 'feishu_docx_read')
           return { ...unit, entries: [observationEntry(unit.observation)] };
         if (observation.tool_id === 'browser_research_public_web') {

@@ -44,11 +44,16 @@ export function createSnapshotValidator(context: RunContext, state: SnapshotStat
       throw stateConflict('duplicate snapshot tool reference');
     states ??= await readRunInvocationStates(client, context);
     const accepted = states.filter((row) => row.state === 'completed');
+    const acceptedById = new Map(accepted.map((row) => [row.invocation_id, row]));
     if (
+      accepted.length !== states.length ||
       accepted.length !== snapshot.tool_refs.length ||
-      accepted.some((row) => !snapshot.tool_refs.includes(row.invocation_id))
+      snapshot.tool_refs.some(
+        (id, index) =>
+          acceptedById.get(id)?.call_key !== `harness/${index + 1}` || !state.delivered.has(id),
+      )
     )
-      throw stateConflict('snapshot must retain accepted Run invocations');
+      throw stateConflict('snapshot must retain delivered Run invocations in slot order');
     const observations = await readRunContextObservations(client, context, snapshot.tool_refs, {
       project: context.allowlist.includes('read_run_observation'),
     });
@@ -77,11 +82,7 @@ export function createSnapshotValidator(context: RunContext, state: SnapshotStat
           canonicalJson(state.latestModelMessage, 'invalid snapshot pending model'))
     )
       throw stateConflict('snapshot pending model differs from accepted response');
-    const next = accepted.reduce((max, row) => {
-      const match = /^harness\/([1-9]\d*)$/.exec(row.call_key);
-      if (!match) throw stateConflict('invalid harness invocation slot');
-      return Math.max(max, Number(match[1]) + 1);
-    }, 1);
+    const next = accepted.length + 1;
     if (snapshot.next_call_no !== next || snapshot.usage.iterations > context.maxIterations)
       throw stateConflict('snapshot usage or call counter conflict');
     const previous = await readLatestRunSnapshotPayload(client, context);

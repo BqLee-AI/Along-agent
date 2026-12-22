@@ -14,8 +14,21 @@ export function assertActionsUnblocked(
   states: readonly RunInvocationState[],
   restoredInvocations: readonly string[] | undefined,
   replayInvocation?: string,
+  batch?: ReadonlySet<string>,
 ): void {
-  if (states.some(hasBlockingInvocationFailure))
+  // A committed failure in this batch is consumed after the whole group drains.
+  // Unknown effects and failures outside this reservation remain blocking.
+  if (
+    states.some(
+      (row) =>
+        hasBlockingInvocationFailure(row) &&
+        !(
+          row.outcome_kind === 'failed' &&
+          row.state === 'completed' &&
+          batch?.has(row.invocation_id)
+        ),
+    )
+  )
     throw stateConflict('Run has unresolved tool effects');
   if (
     states.some(

@@ -20,10 +20,6 @@ import type { createSnapshotValidator } from './snapshot.js';
 interface PauseState {
   measuredForCompact: boolean;
   nextPermit: boolean;
-  readonly cumulative: { iterations: number; tokens: number | null };
-  readonly modelToolCount: number;
-  readonly delivered: Set<string>;
-  readonly latestModelMessage: unknown;
   stopped: boolean;
 }
 
@@ -129,18 +125,8 @@ export function createPauseHandlers(
       await assertActionAuthority(client);
       const snapshot = request.context;
       if (snapshot.waiting) throw stateConflict('pause cannot consume approval waiting');
-      if (
-        snapshot.native_state.pending_model &&
-        (state.modelToolCount !== state.delivered.size ||
-          canonicalJson(snapshot.native_state.pending_model, 'invalid pause pending model') !==
-            canonicalJson(state.latestModelMessage, 'invalid pause pending model'))
-      )
-        throw stateConflict('pause pending model call differs from accepted response');
-      if (
-        snapshot.usage.iterations !== state.cumulative.iterations ||
-        snapshot.usage.tokens !== state.cumulative.tokens
-      )
-        throw stateConflict('pause usage differs from accepted model steps');
+      // Both pause and approval use the same snapshot validator, including
+      // exact pending-model identity and complete delivered slot order.
       const states = await readRunInvocationStates(client, context);
       if (states.some((row) => row.state !== 'completed' || hasBlockingInvocationFailure(row)))
         throw stateConflict('pause requires all tool effects to be resolved');

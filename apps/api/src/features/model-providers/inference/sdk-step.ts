@@ -141,7 +141,7 @@ function createModelTransport(config: SdkStepConfig, network: SdkStepNetwork): M
       }
     };
     try {
-      const sdk = createSdkModel(baseUrl, model, apiKey, fetcher);
+      const sdk = createSdkModel(baseUrl, model, apiKey, fetcher, request.parallel_tool_calls);
       const result = await sdk.doStream({
         ...sdkCallOptions(request, tools, browserImages),
         abortSignal: transportSignal,

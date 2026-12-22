@@ -1,4 +1,4 @@
-import { workspaceGrantSchema } from '@along/contracts';
+import { MAX_PARALLEL_READ_CALLS, workspaceGrantSchema } from '@along/contracts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
@@ -27,6 +27,14 @@ export const frozenSchema = z
     aliasVersion: z.string(),
     available: z.boolean(),
     workspaceGrant: workspaceGrantSchema.nullable().optional(),
+    // Batch boundaries survive completed receipts and subsequent adjacent batches.
+    parallelBatch: z
+      .object({
+        firstCallNo: z.number().int().positive(),
+        size: z.number().int().min(2).max(MAX_PARALLEL_READ_CALLS),
+      })
+      .strict()
+      .optional(),
     documentApprovalId: z.string().uuid().optional(),
     authorizationRevision: z.literal('delegation/1').optional(),
     feishuDocx: z
@@ -133,17 +141,21 @@ export const permissionDenied: ToolResult = {
 export async function lockToolRunBinding(client: PoolClient, ctx: ToolContext) {
   const binding = await lockConversationToolBinding(client, ctx);
   if (!binding.canExecute || ctx.authorizationRevision !== 'delegation/1') return binding;
-  const result = await client.query<{ denied: boolean }>(
-    `SELECT EXISTS (
-       SELECT 1 FROM tool_invocations
+  // Unknown effects and inactive attempts are audit-only. Only a live permission
+  // stop can settle outstanding batch slots without executing their tools.
+  const result = await client.query<{ state: string }>(
+    `SELECT state FROM tool_invocations
        WHERE owner_id=$1 AND conversation_id=$2 AND run_id=$3
          AND (state='unknown' OR (state='completed'
            AND accepted_result->>'status'='denied'
            AND accepted_result->'error'->>'code' IN ('TOOL_FORBIDDEN','TOOL_DENIED')))
-     ) AS denied`,
+       ORDER BY (state='unknown') DESC LIMIT 1`,
     [ctx.ownerId, ctx.conversationId, ctx.runId],
   );
-  return { canExecute: !result.rows[0]!.denied };
+  return {
+    canExecute: !result.rows.length,
+    permissionStopped: result.rows[0]?.state === 'completed',
+  };
 }
 
 export function freezeContext(ctx: ToolContext): z.infer<typeof frozenSchema> {
@@ -244,12 +256,18 @@ export async function executionContext(
   };
 }
 
+export interface LockedInvocation {
+  row: Invocation;
+  canExecute: boolean;
+  permissionStopped?: boolean;
+}
+
 export async function loadInvocation(
   client: PoolClient,
   ctx: ToolContext,
   input: InvocationInput,
   acceptingExternalFact = false,
-): Promise<{ row: Invocation; canExecute: boolean }> {
+): Promise<LockedInvocation> {
   // Always lock Run/attempt binding BEFORE locking tool_invocations to preserve global lock order.
   const binding = await (
     acceptingExternalFact ? lockToolEffectAcceptanceBinding : lockToolRunBinding
@@ -259,7 +277,7 @@ export async function loadInvocation(
     [input.invocationId, ctx.ownerId, ctx.runId, ctx.conversationId],
   );
   if (!result.rows[0]) throw notFound('tool invocation not found');
-  return { row: invocationSchema.parse(result.rows[0]), canExecute: binding.canExecute };
+  return { row: invocationSchema.parse(result.rows[0]), ...binding };
 }
 
 export async function audit(

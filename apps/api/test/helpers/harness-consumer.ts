@@ -170,6 +170,18 @@ export function sendModelSse(res: ServerResponse, reply: HarnessModelReply): voi
   res.end('data: [DONE]\n\n');
 }
 
+export async function closeHarnessServer(server: Server): Promise<void> {
+  const closed = Promise.withResolvers<void>();
+  // Stop accepting connections before draining sockets, including keep-alive.
+  server.close((error) => {
+    if (error && (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING')
+      closed.reject(error);
+    else closed.resolve();
+  });
+  server.closeAllConnections();
+  await closed.promise;
+}
+
 export async function listen(server: Server): Promise<string> {
   const ready = once(server, 'listening');
   server.listen(0, '127.0.0.1');
@@ -631,11 +643,7 @@ export class HarnessConsumer {
       await Promise.allSettled([...this.executions]);
     } finally {
       for (const running of [this.server, this.modelServer]) {
-        if (!running?.listening) continue;
-        const closed = once(running, 'close');
-        running.closeAllConnections();
-        running.close();
-        await closed;
+        if (running) await closeHarnessServer(running);
       }
       await this.database.close();
     }

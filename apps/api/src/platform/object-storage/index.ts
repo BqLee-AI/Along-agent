@@ -27,7 +27,7 @@ export function storageKey(ownerId: string, category: StorageCategory, objectId:
 
 export interface ObjectStorage {
   put(key: string, bytes: Buffer, contentType: string, sha256: string): Promise<void>;
-  get(key: string): Promise<Buffer<ArrayBuffer>>;
+  get(key: string, signal?: AbortSignal): Promise<Buffer<ArrayBuffer>>;
   head(
     key: string,
   ): Promise<{ byteSize: number; etag: string | null; sha256: string | null } | null>;
@@ -157,6 +157,7 @@ class S3Storage implements ObjectStorage {
     extraHeaders: Record<string, string> = {},
     body?: Buffer,
     payloadHash = emptyHash,
+    signal?: AbortSignal,
   ): Promise<Response> {
     const config = this.config;
     const url = objectUrl(config, config.endpoint, key);
@@ -179,7 +180,9 @@ class S3Storage implements ObjectStorage {
         headers: { ...headers, authorization },
         body,
         redirect: 'error',
-        signal: AbortSignal.timeout(30_000),
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(30_000)])
+          : AbortSignal.timeout(30_000),
       });
     } catch {
       throw new Error('Object storage request failed');
@@ -227,8 +230,8 @@ class S3Storage implements ObjectStorage {
     if (!response.ok) throw new UpstreamHttpError(response.status);
   }
 
-  async get(key: string): Promise<Buffer<ArrayBuffer>> {
-    const response = await this.request('GET', key);
+  async get(key: string, signal?: AbortSignal): Promise<Buffer<ArrayBuffer>> {
+    const response = await this.request('GET', key, {}, undefined, emptyHash, signal);
     if (!response.ok) {
       await response.body?.cancel();
       throw new UpstreamHttpError(response.status);
