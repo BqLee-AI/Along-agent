@@ -11,5 +11,5 @@ export function literalUuidAt(path: string, index: number, message: string): str
   const end = path.indexOf('/', slash + 1);
   const value = path.slice(slash + 1, end === -1 ? undefined : end);
   if (!isUuid(value)) throw notFound(message);
-  return value;
+  return value.toLowerCase();
 }

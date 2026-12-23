@@ -31,6 +31,10 @@ import {
   modelSelectionWritePath,
 } from '../features/model-providers/http/controller.js';
 import { createApprovalController, approvalWriteScopes } from '../features/approvals/controller.js';
+import {
+  createExternalActionController,
+  externalActionWriteScope,
+} from '../features/approvals/external-actions/controller.js';
 import { createFollowupNoticeController } from '../features/followups/controller.js';
 import { botWriteScopes, createBotController } from '../features/bots/controller.js';
 import { validateBotToolCatalogBudget } from '../agent/tools/catalog.js';
@@ -113,6 +117,7 @@ export function createApp(deps: AppDeps) {
     workspaceWriteScope,
     ...modelProviderWriteScopes,
     ...approvalWriteScopes,
+    externalActionWriteScope,
     ...taskWriteScopes,
     ...memoryWriteScopes,
     ...oversightWriteScopes,
@@ -289,6 +294,7 @@ export function createApp(deps: AppDeps) {
         ),
       )
       .use(createApprovalController({ pool: deps.pool, timeContext }, access))
+      .use(createExternalActionController(deps.pool, deps.externalActionConfig ?? {}, access))
       .use(createFollowupNoticeController(deps.pool, access))
       .use(
         createBotController(deps.pool, access, {

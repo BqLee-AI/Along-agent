@@ -87,4 +87,12 @@ BEGIN
     EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.run_chart_inspections TO along_app', target_schema);
     EXECUTE format('GRANT SELECT ON TABLE %I.run_chart_inspections TO along_worker', target_schema);
   END IF;
+  IF to_regclass(format('%I.external_action_approvals', target_schema)) IS NOT NULL THEN
+    EXECUTE format('REVOKE ALL ON TABLE %I.external_action_approvals, %I.external_action_decisions FROM along_app, along_worker', target_schema, target_schema);
+    EXECUTE format('GRANT SELECT ON TABLE %I.external_action_approvals, %I.external_action_decisions TO along_app, along_worker', target_schema, target_schema);
+    EXECUTE format('GRANT INSERT (id, owner_id, source_kind, source_invocation_id, standing_run_id, source_action_ordinal, delegation_id, source_evidence, correlation_basis, action_correlation_key, target_connection_id, target_purpose, target_grant_revision, action_kind, frozen_action, presentation_version, presentation_hash, seen_content, replaces_approval_id, created_at, expires_at) ON %I.external_action_approvals TO along_app, along_worker', target_schema);
+    EXECUTE format('GRANT UPDATE (state) ON %I.external_action_approvals TO along_app', target_schema);
+    EXECUTE format('GRANT INSERT ON TABLE %I.external_action_decisions TO along_app', target_schema);
+    EXECUTE format('GRANT UPDATE (effect_state, permit_id, permitted_at, executor_instance_id, executor_process_identity, dispatch_ended_at, dispatch_end_reason, dispatch_end_evidence, upstream_receipt_id, upstream_receipt, effect_updated_at, blocked_by_approval_id, blocked_reason) ON %I.external_action_approvals TO along_worker', target_schema);
+  END IF;
 END $$;

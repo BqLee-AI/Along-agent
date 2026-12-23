@@ -369,8 +369,11 @@ export async function loadInvocation(
         ctx,
         options?.allowSelfUnknown ? { excludeUnknownInvocationId: input.invocationId } : undefined,
       );
+  // Use FOR NO KEY UPDATE: trigger 0014 forbids mutating (owner_id, invocation_id),
+  // so FK KEY SHARE locks taken when external-action approvals insert successors
+  // cannot deadlock with Runtime while waiting for lockOwner.
   const result = await client.query(
-    `SELECT * FROM tool_invocations WHERE invocation_id = $1 AND owner_id = $2 AND run_id = $3 AND conversation_id = $4 FOR UPDATE`,
+    `SELECT * FROM tool_invocations WHERE invocation_id = $1 AND owner_id = $2 AND run_id = $3 AND conversation_id = $4 FOR NO KEY UPDATE`,
     [input.invocationId, ctx.ownerId, ctx.runId, ctx.conversationId],
   );
   if (!result.rows[0]) throw notFound('tool invocation not found');
