@@ -36,8 +36,6 @@ import {
 } from '../schemas.js';
 import { SandboxRunInputSchema } from '@along/contracts';
 import {
-  canonicalJson,
-  digestInvocationArgs,
   freezeContext,
   invocationSchema,
   lockToolRunBinding,
@@ -45,7 +43,10 @@ import {
   type Invocation,
 } from './binding.js';
 import { assertDocumentTargetAvailable } from './document-target.js';
+import { canonicalJson, digestInvocationArgs } from './args.js';
 import { hasBlockingInvocationFailure } from './run-state.js';
+import { classifyLedgerOutcome } from '../outcome-policy.js';
+import { readRunSkillScope } from '../skill-scope.js';
 
 type ParallelBatch = NonNullable<Invocation['frozen_context']['parallelBatch']>;
 type DigestedReservation = ReservationInput & { argsHash: string; argsBytes: number };
@@ -156,7 +157,7 @@ async function reserveInvocations(
           (row) =>
             row.state !== 'completed' ||
             hasBlockingInvocationFailure(row) ||
-            row.outcome_kind === 'denied',
+            classifyLedgerOutcome(row) === 'denied',
         ) ||
         run.states.length + reservations.length > 64 ||
         parallelBatch!.firstCallNo !== run.states.length + 1 ||
@@ -209,17 +210,19 @@ async function reserveInvocations(
         throw forbidden('tool outside current Run authority');
     }
     const scope = await lockRunBotScope(client, ctx);
-    if (
-      batch &&
-      !existing.length &&
-      !allowsParallelReads(
-        ctx.allowlist.filter((name) => botScopeAllows(scope, name) && permitsRunTool(name, run)),
-      )
-    )
+    const skill = await readRunSkillScope(client, ctx, scope);
+    const allowed = ctx.allowlist.filter(
+      (name) => skill.allowedTools.has(name) && permitsRunTool(name, run),
+    );
+    if (batch && !existing.length && !allowsParallelReads(allowed))
       throw forbidden('parallel read authority unavailable');
-    for (const input of reservations) {
-      if (!botScopeAllows(scope, input.toolId))
+    for (let i = 0; i < reservations.length; i++) {
+      const input = reservations[i]!;
+      if (existing[i]?.state === 'completed') continue;
+      if (!skill.allowedTools.has(input.toolId))
         throw forbidden('tool outside current Run authority');
+      if (batch && !validParallelRead(input.toolId, input.args, allowed))
+        throw stateConflict('invalid narrowed parallel read arguments');
     }
     if (existing.length) {
       for (const row of existing) {

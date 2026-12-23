@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from 'pg';
 import { withOwnerRead } from '../../../db/transaction.js';
 import { isDeepStrictEqual } from 'node:util';
 import { ApplicationError, forbidden } from '../../../platform/errors.js';
-import { botScopeAllows, lockRunBotScope } from '../../../features/bots/public.js';
+import { currentSkillAllows } from '../skill-scope.js';
 import { withRunTransaction } from '../../execution/driver/ownership.js';
 import { permitsNewInvocation } from '../run-policy.js';
 import {
@@ -17,6 +17,7 @@ import {
 import {
   conversationMemorySources,
   readMemoryRunSource,
+  isActiveExecutionProfile,
 } from '../../../features/conversations/public.js';
 import { TOOL_INPUT_SCHEMAS } from '../schemas.js';
 import type { MemoryRecallPayload, ToolContext, ToolOutcome, ToolResult } from '../contracts.js';
@@ -94,7 +95,7 @@ export function invokeMemoryRecall(
           [frozen.runId, frozen.ownerId, frozen.conversationId],
         ),
       );
-      const compactMemory = binding.rows[0]?.profile === 'compact-memory/1';
+      const compactMemory = isActiveExecutionProfile(binding.rows[0]?.profile);
       const semantic = compactMemory ? loadMemorySemanticConfig(process.env) : undefined;
       if (semantic) {
         // Literal lookup and index maintenance can yield between qualification
@@ -104,7 +105,7 @@ export function invokeMemoryRecall(
             if (
               !(await lockToolRunBinding(client, ctx)).canExecute ||
               !(await permitsNewInvocation(client, ctx, input.toolId, input.invocationId)) ||
-              !botScopeAllows(await lockRunBotScope(client, ctx), input.toolId)
+              !(await currentSkillAllows(client, ctx, input.toolId))
             )
               throw forbidden('memory encoder no longer permitted');
             init.signal?.throwIfAborted();

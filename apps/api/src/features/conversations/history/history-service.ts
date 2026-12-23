@@ -24,6 +24,7 @@ import {
   listMessageHistory,
   listRunHistory,
   listRunResearchReceipts,
+  listRunToolUsage,
   type HistoryBoundary,
 } from './history-repository.js';
 import { isActiveOwner, readViewerAccess, type ViewerAuthKind } from '../../identity/public.js';
@@ -238,13 +239,23 @@ export async function getConversationRuns(
   const { limit, cursor: raw, run_id: runId } = parsed.data;
   const cursor = cursorOf(raw, 'runs', ownerId, conversationId);
   // Authorize and read report metadata in one snapshot, including on read-only connections.
-  const rows = await withOwnerTransaction(
+  const { rows, toolUsage } = await withOwnerTransaction(
     pool,
     ownerId,
     async (client) => {
       if (!(await readViewerAccess(client, ownerId, sessionId, extensionTokenId, authKind)))
         throw unauthorized();
-      return listRunHistory(client, { ownerId, conversationId, cursor, limit, runId });
+      const rows = await listRunHistory(client, { ownerId, conversationId, cursor, limit, runId });
+      const toolUsage =
+        parsed.data.format === 'tools-v1'
+          ? await listRunToolUsage(
+              client,
+              ownerId,
+              conversationId,
+              rows.slice(0, limit).map((row) => row.run_id),
+            )
+          : undefined;
+      return { rows, toolUsage };
     },
     'repeatable read read only',
   );
@@ -253,9 +264,9 @@ export async function getConversationRuns(
   const runIds = page.map((row) => row.run_id);
   const [selections, wechat, research] = await Promise.all([
     withOwnerRead(pool, ownerId, (client) => getRunSelections(client, ownerId, runIds)),
-    // The web's research format also carries the existing WeChat delivery status.
+    // New negotiated formats retain earlier WeChat and research projections.
     parsed.data.format ? listRunWechatStatuses(pool, ownerId, runIds) : undefined,
-    parsed.data.format === 'research-v1'
+    parsed.data.format === 'research-v1' || parsed.data.format === 'tools-v1'
       ? withOwnerRead(pool, ownerId, (client) =>
           listRunResearchReceipts(client, ownerId, conversationId, runIds),
         )
@@ -278,6 +289,7 @@ export async function getConversationRuns(
     ...(row.browser_report ? { browser_report: row.browser_report } : {}),
     ...(row.browser_use ? { browser_use: true as const } : {}),
     ...(research?.has(row.run_id) ? { public_web_research: research.get(row.run_id)! } : {}),
+    ...(toolUsage?.has(row.run_id) ? { tool_usage: toolUsage.get(row.run_id)! } : {}),
   }));
   const last = items.at(-1);
   return {

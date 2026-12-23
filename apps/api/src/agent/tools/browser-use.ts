@@ -1,6 +1,7 @@
 import { BrowserUsePayloadSchema, BrowserUseUrlSchema } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
-import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
+import { currentSkillAllows } from './skill-scope.js';
+import { permitsNewInvocation } from './run-policy.js';
 import {
   type BrowserActionClaim,
   type BrowserRunnerCommand,
@@ -48,7 +49,8 @@ export async function invokeBrowserUse(pool: Pool, ctx: ToolContext, input: Invo
       ctx.allowlist.includes(toolId) &&
       (await lockToolRunBinding(client, ctx)).canExecute &&
       (await isActiveOwner(client, ctx.ownerId, { lock: 'share' })) &&
-      botScopeAllows(await lockRunBotScope(client, ctx), toolId)
+      (await permitsNewInvocation(client, ctx, toolId, input.invocationId)) &&
+      (await currentSkillAllows(client, ctx, toolId))
     );
   }
   return executeReadOnlyInvocation(

@@ -1,12 +1,12 @@
 import {
   SKILL_FILE_MAX_BYTES,
   SkillDeleteResultSchema,
-  SkillDetailSchema,
-  SkillImportPreviewSchema,
-  SkillListPageSchema,
-  SkillMetadataSchema,
+  SkillToolsDetailSchema,
+  SkillToolsImportPreviewSchema,
+  SkillToolsListPageSchema,
+  SkillToolsMetadataSchema,
   type SkillDeleteResult,
-  type SkillDetail,
+  type SkillToolsDetail,
   type SkillInput,
 } from '@along/contracts';
 import { z } from 'zod';
@@ -16,7 +16,8 @@ import { MeSchema } from '@/shared/session/identity';
 
 export const skillCatalogChanged = 'along:personal-skills-changed';
 
-const BotSkillsSchema = z.object({ items: z.array(SkillMetadataSchema) }).strict();
+const toolQuery = { format: 'tools-v1' } as const;
+const BotSkillsSchema = z.object({ items: z.array(SkillToolsMetadataSchema) }).strict();
 const ErrorDetailsSchema = z.object({ fields: z.record(z.string()).optional() });
 const SkillRejectionSchema = z.object({
   reason: z.enum(['SKILL_NOT_ASSIGNED', 'SKILL_DISABLED', 'SKILL_REVISION_CHANGED']),
@@ -41,26 +42,34 @@ export async function readSkills(
   client: ApiClient = api,
 ) {
   const result = await client.api.v1.skills.get({
-    query: cursor === null ? {} : { cursor },
+    query: cursor === null ? toolQuery : { ...toolQuery, cursor },
     fetch: { signal },
   });
-  const page = SkillListPageSchema.parse(await readEnvelope(result));
+  const page = SkillToolsListPageSchema.parse(await readEnvelope(result));
   return { items: page.items, nextCursor: page.next_cursor };
 }
 
 export async function readBotSkills(botId: string, signal: AbortSignal, client: ApiClient = api) {
-  const result = await client.api.v1.bots({ botId }).skills.get({ fetch: { signal } });
+  const result = await client.api.v1
+    .bots({ botId })
+    .skills.get({ query: toolQuery, fetch: { signal } });
   return BotSkillsSchema.parse(await readEnvelope(result)).items;
 }
 
-async function readSkillDetail(result: JsonResult<SkillDetail>, id?: string) {
-  const skill = SkillDetailSchema.parse(await readEnvelope(result));
+async function readSkillDetail(
+  result: JsonResult<unknown>,
+  id?: string,
+): Promise<SkillToolsDetail> {
+  const skill = SkillToolsDetailSchema.parse(await readEnvelope(result));
   if (id && skill.id !== id) throw new Error('技能回执与原技能不匹配。');
   return skill;
 }
 
 export async function readSkill(id: string, signal: AbortSignal, client: ApiClient = api) {
-  return readSkillDetail(await client.api.v1.skills({ id }).get({ fetch: { signal } }), id);
+  return readSkillDetail(
+    await client.api.v1.skills({ id }).get({ query: toolQuery, fetch: { signal } }),
+    id,
+  );
 }
 
 async function skillWriteOptions(client: ApiClient, signal: AbortSignal, key?: string) {
@@ -79,7 +88,7 @@ export async function previewSkillImport(
     throw new Error('请选择非空且不超过 64 KiB 的 SKILL.md 文件。');
   const { headers } = await skillWriteOptions(client, signal);
   // Send original bytes so server-side UTF-8 validation can reject malformed files.
-  const response = await request('/api/v1/skills/actions/preview-import', {
+  const response = await request('/api/v1/skills/actions/preview-import?format=tools-v1', {
     method: 'POST',
     headers: { ...headers, 'content-type': 'text/markdown' },
     credentials: 'same-origin',
@@ -87,7 +96,7 @@ export async function previewSkillImport(
     signal,
     body: file,
   });
-  return SkillImportPreviewSchema.parse(await readEnvelope(response));
+  return SkillToolsImportPreviewSchema.parse(await readEnvelope(response));
 }
 
 export async function createSkill(
@@ -97,7 +106,7 @@ export async function createSkill(
   client: ApiClient = api,
 ) {
   const options = await skillWriteOptions(client, signal, key);
-  return readSkillDetail(await client.api.v1.skills.post(input, options));
+  return readSkillDetail(await client.api.v1.skills.post(input, { ...options, query: toolQuery }));
 }
 
 export async function updateSkill(
@@ -110,7 +119,7 @@ export async function updateSkill(
   const options = await skillWriteOptions(client, signal);
   const result = await client.api.v1
     .skills({ id })
-    .patch({ ...input, expected_revision: revision }, options);
+    .patch({ ...input, expected_revision: revision }, { ...options, query: toolQuery });
   return readSkillDetail(result, id);
 }
 
@@ -123,7 +132,7 @@ export async function disableSkill(
   const options = await skillWriteOptions(client, signal);
   const result = await client.api.v1
     .skills({ id })
-    .actions.disable.post({ expected_revision: revision }, options);
+    .actions.disable.post({ expected_revision: revision }, { ...options, query: toolQuery });
   return readSkillDetail(result, id);
 }
 
@@ -136,7 +145,7 @@ export async function enableSkill(
   const options = await skillWriteOptions(client, signal);
   const result = await client.api.v1
     .skills({ id })
-    .actions.enable.post({ expected_revision: revision }, options);
+    .actions.enable.post({ expected_revision: revision }, { ...options, query: toolQuery });
   return readSkillDetail(result, id);
 }
 

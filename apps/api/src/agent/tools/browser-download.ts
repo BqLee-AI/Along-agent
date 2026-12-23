@@ -1,7 +1,8 @@
 import { BrowserReportSchema } from '@along/contracts';
 import { analyzeOfficeCsv, OFFICE_CSV_BYTES, officeReport } from '@along/office-materials';
 import type { Pool, PoolClient } from 'pg';
-import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
+import { currentSkillAllows } from './skill-scope.js';
+import { permitsNewInvocation } from './run-policy.js';
 import { lockToolRunBinding } from '../../features/conversations/public.js';
 import { isActiveOwner } from '../../features/identity/public.js';
 import { stateConflict } from '../../platform/errors.js';
@@ -149,7 +150,8 @@ export async function invokeBrowserDownload(pool: Pool, ctx: ToolContext, input:
       !ctx.signal?.aborted &&
       (await lockToolRunBinding(client, ctx)).canExecute &&
       (await isActiveOwner(client, ctx.ownerId, { lock: 'share' })) &&
-      botScopeAllows(await lockRunBotScope(client, ctx), toolId)
+      (await permitsNewInvocation(client, ctx, toolId, input.invocationId)) &&
+      (await currentSkillAllows(client, ctx, toolId))
     );
   }
   return executeReadOnlyInvocation(

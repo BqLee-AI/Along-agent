@@ -1,5 +1,10 @@
-import { FrozenMcpToolSchema, type FrozenMcpTool } from '@along/contracts';
-import type { RunRow } from '../../features/conversations/public.js';
+import {
+  FrozenMcpToolSchema,
+  FrozenSkillCandidateSchema,
+  SkillAllowedToolsSchema,
+  type FrozenMcpTool,
+} from '@along/contracts';
+import { isActiveExecutionProfile, type RunRow } from '../../features/conversations/public.js';
 import { validateSupportedMcpInputSchema } from '../../features/remote-mcp/public.js';
 import {
   DELEGATION_TOOL_IDS,
@@ -56,7 +61,37 @@ function validateFrozenMcpTools(
 
 export function supportsFrozenTools(run: RunRow): boolean {
   const frozen = run.frozen_context;
-  if (!frozen || frozen.execution_profile !== 'compact-memory/1') return false;
+  if (!frozen || !isActiveExecutionProfile(frozen.execution_profile)) return false;
+  const catalog = frozen.skillCatalog;
+  const explicit = frozen.personalBot?.skill;
+  const declaration = explicit?.allowed_tools;
+  const hasCatalog = catalog !== undefined;
+  const skillProfile = frozen.execution_profile === 'compact-memory/skills/1';
+  if (skillProfile !== (hasCatalog || Boolean(declaration?.length))) return false;
+  if (hasCatalog) {
+    const parsed = FrozenSkillCandidateSchema.array().min(1).max(20).safeParse(catalog);
+    if (
+      !parsed.success ||
+      explicit ||
+      new Set(parsed.data.map((skill) => skill.id)).size !== parsed.data.length ||
+      frozen.feishuDocx ||
+      frozen.browserUse ||
+      frozen.browserDownload ||
+      frozen.hasDocumentAttachments
+    )
+      return false;
+  }
+  if (hasCatalog !== run.tools_allowlist.includes('load_skill')) return false;
+  if (declaration !== undefined) {
+    const parsed = SkillAllowedToolsSchema.safeParse(declaration);
+    if (
+      !parsed.success ||
+      !skillProfile ||
+      !parsed.data?.length ||
+      run.tools_allowlist.some((name) => !parsed.data!.includes(name))
+    )
+      return false;
+  }
   if (frozen.compactControl === true) return run.tools_allowlist.length === 0;
   if (frozen.authorization_revision !== 'delegation/1') return false;
   // User-identity Feishu grants are historical evidence only, not a restore capability.
@@ -77,6 +112,7 @@ export function supportsFrozenTools(run: RunRow): boolean {
   return run.tools_allowlist.every(
     (name) =>
       frozenMcpNames.has(name) ||
+      (name === 'load_skill' && hasCatalog) ||
       (name === 'feishu_docx_read' && !!frozen.feishuDocx) ||
       (name === 'learn_docs_search' && !frozen.feishuDocx) ||
       ((name === 'browser_read_public_page' ||

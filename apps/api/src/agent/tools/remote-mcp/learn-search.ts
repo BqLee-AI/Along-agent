@@ -2,7 +2,7 @@ import type { Pool, PoolClient } from 'pg';
 import { httpStatusForError } from '@along/contracts';
 import { searchMicrosoftLearn } from '../../../features/remote-mcp/public.js';
 import { lockToolRunBinding } from '../../../features/conversations/public.js';
-import { botScopeAllows, lockRunBotScope } from '../../../features/bots/public.js';
+import { currentSkillAllows } from '../skill-scope.js';
 import { permitsNewInvocation } from '../run-policy.js';
 import { ApplicationError } from '../../../platform/errors.js';
 import { withRunTransaction } from '../../execution/driver/ownership.js';
@@ -24,7 +24,7 @@ export async function invokeLearnDocsSearch(pool: Pool, ctx: ToolContext, input:
       !ctx.signal?.aborted &&
       (await lockToolRunBinding(client, ctx)).canExecute &&
       (!dispatch || (await permitsNewInvocation(client, ctx, input.toolId, input.invocationId))) &&
-      botScopeAllows(await lockRunBotScope(client, ctx), input.toolId)
+      (await currentSkillAllows(client, ctx, input.toolId))
     );
   }
   return executeReadOnlyInvocation(

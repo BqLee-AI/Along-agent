@@ -3,6 +3,7 @@ import type { PoolClient } from 'pg';
 import { stateConflict } from '../../../platform/errors.js';
 import { isActiveOwner } from '../../identity/public.js';
 import { lockRun } from '../run/repository.js';
+import { isServerOwnedLifecycle } from '../run/execution-profile.js';
 import type { CompactBinding } from './compact-eligibility.js';
 
 export async function insertCompactPause(
@@ -41,7 +42,7 @@ export async function assertCompactEligibility(
     !(await isActiveOwner(client, binding.ownerId, { lock: 'share' }))
   )
     throw stateConflict('compact Run is not eligible');
-  if (locked.run.frozen_context?.execution_lifecycle === 'server-owned') {
+  if (isServerOwnedLifecycle(locked.run.frozen_context?.execution_lifecycle)) {
     if (!binding.ownership) throw stateConflict('Run ownership required');
     await binding.ownership.assert(client, binding.runId, binding.attemptId);
   }

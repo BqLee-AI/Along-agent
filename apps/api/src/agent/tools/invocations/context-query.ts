@@ -8,6 +8,8 @@ import { ApplicationError } from '../../../platform/errors.js';
 import { lockRunBotScope } from '../../../features/bots/public.js';
 import type { ToolContext } from '../contracts.js';
 import { resultKind } from '../result-schema.js';
+import { readRunSkillScope } from '../skill-scope.js';
+import { assertAccountMemoryScopeForRun } from '../../../features/memory/public.js';
 import {
   readAcceptedInvocationResult,
   validateAcceptedMemoryObservation,
@@ -29,7 +31,9 @@ export async function readRunContextObservations(
 ): Promise<HarnessObservation[]> {
   if (!invocationIds.length) return [];
   // Release inspection runs on a read-only snapshot and never sends these observations.
+  if (!options.inspectOnly) await assertAccountMemoryScopeForRun(client, ctx);
   const scope = options.inspectOnly ? undefined : await lockRunBotScope(client, ctx);
+  if (scope) await readRunSkillScope(client, ctx, scope);
   const metadata = await readContextSourceMetadata(client, ctx, invocationIds);
   const observations: HarnessObservation[] = [];
   for (const invocationId of invocationIds) {

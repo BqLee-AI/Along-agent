@@ -1,6 +1,8 @@
 import { httpStatusForError } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
-import { botScopeAllows, lockRunBotScope } from '../../../features/bots/public.js';
+import { lockRunBotScope } from '../../../features/bots/public.js';
+import { readRunSkillScope } from '../skill-scope.js';
+import { assertAccountMemoryScopeForRun } from '../../../features/memory/public.js';
 import {
   callManagedMcpTool,
   isFrozenMcpToolAuthorizedInTx,
@@ -57,7 +59,9 @@ export async function invokeManagedMcpTool(
     if (dispatch && !(await permitsNewInvocation(client, ctx, input.toolId, input.invocationId))) {
       return false;
     }
-    if (!botScopeAllows(await lockRunBotScope(client, ctx), input.toolId)) return false;
+    if (!dispatch) await assertAccountMemoryScopeForRun(client, ctx);
+    const scope = await lockRunBotScope(client, ctx);
+    if (!(await readRunSkillScope(client, ctx, scope)).allowedTools.has(input.toolId)) return false;
     return isFrozenMcpToolAuthorizedInTx(client, ctx.ownerId, frozenTool!);
   }
 
@@ -92,7 +96,9 @@ export async function invokeManagedMcpTool(
         if (!(await permitsNewInvocation(client, ctx, input.toolId, input.invocationId))) {
           return null;
         }
-        if (!botScopeAllows(await lockRunBotScope(client, ctx), input.toolId)) return null;
+        const scope = await lockRunBotScope(client, ctx);
+        if (!(await readRunSkillScope(client, ctx, scope)).allowedTools.has(input.toolId))
+          return null;
         return readAuthorizedMcpDispatchTarget(client, ctx.ownerId, frozenTool);
       });
       if (!target) return denied;

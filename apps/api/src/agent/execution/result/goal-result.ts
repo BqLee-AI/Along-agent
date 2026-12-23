@@ -418,6 +418,7 @@ export async function validateGoalResult(
       return (
         outcome !== 'success' &&
         outcome !== 'recoverable_research_failure' &&
+        outcome !== 'recoverable_skill_input' &&
         !(
           outcome === 'approval_pending' &&
           (documents.resolvedApprovalInvocationIds.includes(row.invocation_id) ||

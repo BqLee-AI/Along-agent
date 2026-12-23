@@ -27,9 +27,7 @@ import {
 } from './accepted-result.js';
 import {
   audit,
-  canonicalJson,
   denied,
-  digestInvocationArgs,
   invocationSchema,
   liveBotAllows,
   type LockedInvocation,
@@ -38,6 +36,13 @@ import {
   type Invocation,
 } from './binding.js';
 import { assertContextSourceAuthorized } from './context-source.js';
+import { canonicalJson, digestInvocationArgs } from './args.js';
+import {
+  assertSkillLoadDisclosure,
+  readRunSkillScope,
+  verifySkillLoadedBody,
+} from '../skill-scope.js';
+import { lockRunBotScope } from '../../../features/bots/public.js';
 
 export interface InvocationSnapshot {
   invocation_id: string;
@@ -75,6 +80,15 @@ export async function readInvocationSnapshots(
     if (!(await workspaceAuthorized(client, ctx, row)))
       throw forbidden('workspace authorization revoked');
     const accepted = parseResult(await readAcceptedInvocationResult(client, ctx, row));
+    if (row.tool_id === 'load_skill' && accepted.status === 'ok') {
+      await assertAccountMemoryScopeForRun(client, ctx);
+      await assertSkillLoadDisclosure(
+        client,
+        ctx,
+        await lockRunBotScope(client, ctx),
+        invocationId,
+      );
+    }
     if (resultKind(accepted) !== row.outcome_kind)
       throw stateConflict('invalid accepted tool result');
     await validateAcceptedMemoryObservation(client, ctx, invocationId, accepted);
@@ -98,6 +112,34 @@ export async function accept(
 ): Promise<ToolResult> {
   const result = parseResult(value);
   if (result.status === 'unknown') throw stateConflict('unknown is not a completed tool result');
+  if (
+    result.status === 'ok' &&
+    (result.result.kind === 'skill_loaded') !== (row.tool_id === 'load_skill')
+  )
+    throw stateConflict('invalid skill loader observation tool');
+  if (result.status === 'ok' && result.result.kind === 'skill_loaded') {
+    const { skill } = result.result;
+    const digest = digestInvocationArgs({ name: skill.name });
+    const scope = await readRunSkillScope(client, ctx, await lockRunBotScope(client, ctx));
+    if (
+      row.execution_kind !== 'local' ||
+      row.args_hash !== digest.argsHash ||
+      row.args_bytes !== digest.argsBytes ||
+      !scope.allowedTools.has('load_skill') ||
+      !scope.catalog.some(
+        (candidate) =>
+          candidate.id === skill.id &&
+          candidate.revision === skill.revision &&
+          candidate.name === skill.name,
+      ) ||
+      (scope.active.length >= 3 &&
+        !scope.active.some(
+          (candidate) => candidate.id === skill.id && candidate.revision === skill.revision,
+        ))
+    )
+      throw stateConflict('skill receipt does not bind reserved call');
+    await verifySkillLoadedBody(client, ctx, result);
+  }
   if (
     result.status === 'ok' &&
     (result.result.kind === 'create_applied' ||
@@ -236,7 +278,12 @@ export async function accept(
         logical,
       ),
     });
-  } else if (row.tool_id !== 'browser_research_public_web' && logical.includes('\\u0000')) {
+  } else if (
+    row.tool_id !== 'browser_research_public_web' &&
+    // Only an odd run of backslashes followed by u0000 encodes an actual NUL.
+    // Literal text (e.g. code in a skill body) must remain queryable as JSONB.
+    /(?:^|[^\\])(?:\\\\)*\\u0000/.test(logical)
+  ) {
     serialized = JSON.stringify({
       encoding: 'json-base64/1',
       data: Buffer.from(logical, 'utf8').toString('base64'),

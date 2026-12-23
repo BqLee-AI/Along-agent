@@ -62,6 +62,20 @@ const RunHistoryRow = memo(function RunHistoryRow({
           )}
         </p>
         {research ? <PublicWebResearch receipt={research} /> : null}
+        {entry.history?.tool_usage?.length ? (
+          <section aria-label="实际工具使用" className="space-y-2 text-sm">
+            <h4 className="font-medium">实际工具使用</h4>
+            <ul className="space-y-1 [overflow-wrap:anywhere]">
+              {entry.history.tool_usage.map((usage) => (
+                <li key={usage.invocation_id}>
+                  {usage.kind === 'skill_loaded'
+                    ? `已加载技能：${usage.name} · 版本 ${usage.revision}`
+                    : `远程 MCP：${usage.model_name} · ${{ success: '成功', denied: '拒绝', failed: '失败' }[usage.outcome]}`}
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
         {(!isSelected || readOnly) && reply?.goal_result && !entry.history?.browser_report ? (
           <GoalResultPanel result={reply.goal_result} />
         ) : null}

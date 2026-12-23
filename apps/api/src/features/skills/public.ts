@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type {
   SkillDeleteResult,
-  SkillDetail,
+  FrozenSkillCandidate,
   SkillInput,
-  SkillMetadata,
   SkillSelection,
+  SkillToolsDetail,
+  SkillToolsMetadata,
 } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { withOwnerTransaction } from '../../db/transaction.js';
@@ -19,6 +20,7 @@ import {
 } from '../../platform/errors.js';
 import { assertWithinResourceQuota } from '../entitlements/public.js';
 import { lockViewerAccess, type Actor } from '../identity/public.js';
+import { parseSkillFile } from './import.js';
 
 type Queryable = Pick<PoolClient, 'query'>;
 type SkillRow = {
@@ -27,12 +29,30 @@ type SkillRow = {
   disabled_at: Date | null;
   deleted_at: Date | null;
 };
-type MetadataRow = Omit<SkillMetadata, 'disabled_at'> & { disabled_at: Date | null };
+type MetadataRow = Omit<SkillToolsMetadata, 'disabled_at'> & { disabled_at: Date | null };
 type DetailRow = MetadataRow & { body: string };
 
 const currentRevision = `FROM personal_skills s JOIN personal_skill_revisions r
   ON r.skill_id=s.id AND r.revision=s.current_revision`;
-const metadataFields = 's.id, r.revision, r.name, r.description, s.disabled_at';
+const metadataFields = 's.id, r.revision, r.name, r.description, r.allowed_tools, s.disabled_at';
+
+export function skillToolsFormat(format: string | string[] | undefined): boolean {
+  if (format === undefined) return false;
+  if (format !== 'tools-v1') throw validationError('invalid skill format');
+  return true;
+}
+
+// Explicit projection keeps the legacy strict reply schemas safe even when the
+// stored revision declares restrictions that an older client cannot display.
+export function skillToolsReply<T extends { allowed_tools: string[] | null }>(
+  skill: T,
+  full: boolean,
+) {
+  if (full) return skill;
+  const legacy: Omit<T, 'allowed_tools'> & { allowed_tools?: T['allowed_tools'] } = { ...skill };
+  delete legacy.allowed_tools;
+  return legacy;
+}
 
 export async function countPersonalSkills(client: PoolClient, ownerId: string): Promise<number> {
   const { rows } = await client.query<{ count: number }>(
@@ -90,14 +110,83 @@ export async function lockAdmittedSkill(
   client: Queryable,
   ownerId: string,
   selection: SkillSelection,
-): Promise<Pick<SkillDetail, 'id' | 'revision' | 'name' | 'body'>> {
+): Promise<Pick<SkillToolsDetail, 'id' | 'revision' | 'name' | 'body' | 'allowed_tools'>> {
   const row = await lockSkill(client, ownerId, selection.id, { includeDeleted: true });
   requireCurrent(row, selection.revision);
-  const { rows } = await client.query<{ name: string; body: string }>(
-    'SELECT name, body FROM personal_skill_revisions WHERE skill_id=$1 AND revision=$2',
-    [row.id, row.current_revision],
+  const { name, body, allowed_tools } = await readFrozenSkillRevision(
+    client,
+    ownerId,
+    row.id,
+    row.current_revision,
   );
-  return { id: row.id, revision: row.current_revision, ...rows[0]! };
+  return { id: row.id, revision: row.current_revision, name, body, allowed_tools };
+}
+
+// Lock parents in UUID order before reading immutable revisions or entering MCP locks.
+// A disabled/deleted/missing parent is not an eligible candidate even for historic revisions.
+export async function lockActiveSkillIds(
+  client: Queryable,
+  ownerId: string,
+  ids: readonly string[],
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const { rows } = await client.query<{ id: string }>(
+    `SELECT id FROM personal_skills
+     WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND disabled_at IS NULL AND deleted_at IS NULL
+     ORDER BY id FOR SHARE`,
+    [ownerId, ids],
+  );
+  return new Set(rows.map(({ id }) => id));
+}
+
+export async function freezeAssignedSkillCatalog(
+  client: Queryable,
+  ownerId: string,
+  ids: readonly string[],
+): Promise<FrozenSkillCandidate[]> {
+  const active = await lockActiveSkillIds(client, ownerId, ids);
+  if (!active.size) return [];
+  const { rows } = await client.query<FrozenSkillCandidate>(
+    `SELECT s.id, r.revision, r.name, r.description, r.allowed_tools ${currentRevision}
+     WHERE s.owner_id=$1 AND s.id=ANY($2::uuid[])
+     ORDER BY array_position($2::uuid[], s.id) LIMIT 20`,
+    [ownerId, ids.filter((id) => active.has(id.toLowerCase()))],
+  );
+  return rows;
+}
+
+// Permission checks need authoritative frozen metadata but must not fetch or disclose body.
+export async function readFrozenSkillMetadata(
+  client: Queryable,
+  ownerId: string,
+  id: string,
+  revision: number,
+): Promise<FrozenSkillCandidate> {
+  const { rows } = await client.query<FrozenSkillCandidate>(
+    `SELECT s.id, r.revision, r.name, r.description, r.allowed_tools
+     FROM personal_skills s JOIN personal_skill_revisions r ON r.skill_id=s.id
+     WHERE s.owner_id=$1 AND s.id=$2 AND r.revision=$3`,
+    [ownerId, id, revision],
+  );
+  if (!rows[0]) throw notFound('skill revision not found');
+  return rows[0];
+}
+
+// Caller holds the parent lock; revisions are immutable, so editing cannot change this lookup.
+export async function readFrozenSkillRevision(
+  client: Queryable,
+  ownerId: string,
+  id: string,
+  revision: number,
+): Promise<FrozenSkillCandidate & { body: string }> {
+  const { rows } = await client.query<FrozenSkillCandidate & { body: string }>(
+    `SELECT s.id, r.revision, r.name, r.description, r.allowed_tools, r.body
+     FROM personal_skills s JOIN personal_skill_revisions r ON r.skill_id=s.id
+     WHERE s.owner_id=$1 AND s.id=$2 AND r.revision=$3`,
+    [ownerId, id, revision],
+  );
+  if (!rows[0]) throw notFound('skill revision not found');
+  return rows[0];
 }
 
 // Edits do not revoke a Run's frozen version; disabling or deleting does.
@@ -131,7 +220,7 @@ export async function listAssignedSkills(
   client: Queryable,
   ownerId: string,
   ids: readonly string[],
-): Promise<SkillMetadata[]> {
+): Promise<SkillToolsMetadata[]> {
   if (ids.length === 0) return [];
   const { rows } = await client.query<MetadataRow>(
     `SELECT ${metadataFields} ${currentRevision}
@@ -146,7 +235,7 @@ export async function listPersonalSkills(
   db: Queryable,
   ownerId: string,
   query: Record<string, string | string[] | undefined>,
-): Promise<{ items: SkillMetadata[]; next_cursor: string | null }> {
+): Promise<{ items: SkillToolsMetadata[]; next_cursor: string | null }> {
   const { limit: rawLimit, cursor: rawCursor } = query;
   if (
     Object.keys(query).some((key) => key !== 'limit' && key !== 'cursor') ||
@@ -188,7 +277,7 @@ export async function getPersonalSkill(
   db: Queryable,
   ownerId: string,
   id: string,
-): Promise<SkillDetail> {
+): Promise<SkillToolsDetail> {
   const { rows } = await db.query<DetailRow>(
     `SELECT ${metadataFields}, r.body ${currentRevision}
      WHERE s.owner_id=$1 AND s.id=$2 AND s.deleted_at IS NULL`,
@@ -208,9 +297,9 @@ async function writeSkill<T>(pool: Pool, actor: Actor, apply: (client: PoolClien
 
 async function insertRevision(client: Queryable, id: string, revision: number, input: SkillInput) {
   await client.query(
-    `INSERT INTO personal_skill_revisions (skill_id, revision, name, description, body)
-     VALUES ($1,$2,$3,$4,$5)`,
-    [id, revision, input.name, input.description, input.body],
+    `INSERT INTO personal_skill_revisions (skill_id, revision, name, description, body, allowed_tools)
+     VALUES ($1,$2,$3,$4,$5,$6)`,
+    [id, revision, input.name, input.description, input.body, input.allowed_tools ?? null],
   );
 }
 
@@ -218,21 +307,27 @@ export async function createPersonalSkill(
   pool: Pool,
   actor: Actor,
   key: string,
-  input: SkillInput,
-  rawFile?: string,
-): Promise<SkillDetail> {
+  input: SkillInput | string,
+): Promise<SkillToolsDetail> {
   const ownerId = actor.ownerId;
   const hash = (
-    rawFile === undefined
-      ? createHash('sha256').update(JSON.stringify([input.name, input.description, input.body]))
-      : createHash('sha256').update('file\0').update(rawFile)
+    typeof input === 'string'
+      ? createHash('sha256').update('file\0').update(input)
+      : createHash('sha256').update(
+          JSON.stringify([
+            input.name,
+            input.description,
+            input.body,
+            ...(input.allowed_tools?.length ? [input.allowed_tools] : []),
+          ]),
+        )
   ).digest('hex');
   return writeSkill(pool, actor, async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
       `personal-skill:${ownerId}:${key}`,
     ]);
-    const { rows } = await client.query<SkillDetail & { request_hash: string }>(
-      `SELECT r.skill_id AS id, r.revision, r.name, r.description, r.body,
+    const { rows } = await client.query<SkillToolsDetail & { request_hash: string }>(
+      `SELECT r.skill_id AS id, r.revision, r.name, r.description, r.body, r.allowed_tools,
               NULL AS disabled_at, q.request_hash
        FROM personal_skill_requests q JOIN personal_skill_revisions r
          ON r.skill_id=q.skill_id AND r.revision=1
@@ -246,16 +341,26 @@ export async function createPersonalSkill(
         throw stateConflict('idempotency key reused for a different skill');
       return skill;
     }
+    // Compare the raw-file digest under the lock before strict new parsing. Previously
+    // accepted files may contain declarations that were ignored and are now invalid.
+    // Replaying such a file must return revision 1 with its actual stored NULL, not infer it.
+    const {
+      name,
+      description,
+      body,
+      allowed_tools = null,
+    } = typeof input === 'string' ? parseSkillFile(input) : input;
+    const normalized = { name, description, body, allowed_tools };
     await assertWithinResourceQuota(client, ownerId, 'maxPersonalSkills', countPersonalSkills);
     const id = randomUUID();
     await client.query('INSERT INTO personal_skills (id,owner_id) VALUES ($1,$2)', [id, ownerId]);
-    await insertRevision(client, id, 1, input);
+    await insertRevision(client, id, 1, normalized);
     await client.query(
       `INSERT INTO personal_skill_requests (owner_id,idempotency_key,request_hash,skill_id)
        VALUES ($1,$2,$3,$4)`,
       [ownerId, key, hash, id],
     );
-    return { ...input, id, revision: 1, disabled_at: null };
+    return { ...normalized, id, revision: 1, disabled_at: null };
   });
 }
 
@@ -265,17 +370,27 @@ export async function updatePersonalSkill(
   id: string,
   expectedRevision: number,
   input: SkillInput,
-): Promise<SkillDetail> {
+): Promise<SkillToolsDetail> {
   return writeSkill(pool, actor, async (client) => {
     const row = await lockSkill(client, actor.ownerId, id, { write: true });
     requireCurrent(row, expectedRevision);
     const revision = row.current_revision + 1;
-    await insertRevision(client, id, revision, input);
+    // Older editors omit the field. Only an explicit null or empty array clears it.
+    let allowed_tools = input.allowed_tools;
+    if (allowed_tools === undefined) {
+      const { rows } = await client.query<{ allowed_tools: string[] | null }>(
+        'SELECT allowed_tools FROM personal_skill_revisions WHERE skill_id=$1 AND revision=$2',
+        [row.id, row.current_revision],
+      );
+      allowed_tools = rows[0]!.allowed_tools;
+    }
+    const normalized = { ...input, allowed_tools };
+    await insertRevision(client, id, revision, normalized);
     await client.query('UPDATE personal_skills SET current_revision=$2 WHERE id=$1', [
       id,
       revision,
     ]);
-    return { ...input, id: row.id, revision, disabled_at: null };
+    return { ...normalized, id: row.id, revision, disabled_at: null };
   });
 }
 
@@ -284,7 +399,7 @@ export async function disablePersonalSkill(
   actor: Actor,
   id: string,
   expectedRevision: number,
-): Promise<SkillDetail> {
+): Promise<SkillToolsDetail> {
   return writeSkill(pool, actor, async (client) => {
     const row = await lockSkill(client, actor.ownerId, id, { write: true });
     requireCurrent(row, expectedRevision);
@@ -302,7 +417,7 @@ export async function enablePersonalSkill(
   actor: Actor,
   id: string,
   expectedRevision: number,
-): Promise<SkillDetail> {
+): Promise<SkillToolsDetail> {
   return writeSkill(pool, actor, async (client) => {
     const row = await lockSkill(client, actor.ownerId, id, { write: true });
     if (row.current_revision !== expectedRevision) throw revisionChanged(row);

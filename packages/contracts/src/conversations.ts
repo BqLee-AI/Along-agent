@@ -7,6 +7,7 @@ import {
   RunViewSchema,
 } from './harness.js';
 import { SkillMetadataSchema, SkillSelectionSchema } from './skills.js';
+import { McpModelToolNameSchema } from './remote-mcp.js';
 import { MessagePageContextSchema } from './page-context.js';
 import { MessageAttachmentViewSchema } from './attachments.js';
 
@@ -31,7 +32,7 @@ export const ConversationRunsQuerySchema = z
   .object({
     ...pageQuery,
     run_id: uuid.optional(),
-    format: z.enum(['wechat-v1', 'research-v1']).optional(),
+    format: z.enum(['wechat-v1', 'research-v1', 'tools-v1']).optional(),
   })
   .strict()
   .refine((query) => query.run_id === undefined || query.cursor === undefined, {
@@ -90,6 +91,26 @@ export const PublicWebResearchReceiptSchema = z
   .strict();
 export type PublicWebResearchReceipt = z.infer<typeof PublicWebResearchReceiptSchema>;
 
+// Negotiated owner-only metadata, never arguments, body, configuration or raw output.
+const acceptedToolUsage = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('skill_loaded'),
+      invocation_id: uuid,
+      name: SkillMetadataSchema.shape.name,
+      revision: SkillSelectionSchema.shape.revision,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('remote_mcp'),
+      invocation_id: uuid,
+      model_name: McpModelToolNameSchema,
+      outcome: z.enum(['success', 'denied', 'failed']),
+    })
+    .strict(),
+]);
+
 export const ConversationRunHistoryItemSchema = z
   .object({
     run_id: uuid,
@@ -103,6 +124,7 @@ export const ConversationRunHistoryItemSchema = z
     browser_report: RunViewSchema.shape.browser_report,
     browser_use: RunViewSchema.shape.browser_use,
     public_web_research: PublicWebResearchReceiptSchema.optional(),
+    tool_usage: z.array(acceptedToolUsage).optional(),
     original: z.discriminatedUnion('state', [
       z
         .object({

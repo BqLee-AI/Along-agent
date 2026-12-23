@@ -42,7 +42,9 @@ export interface Application {
 }
 
 /** Own one process's resources. Importing this module starts none of them. */
-export async function startApplication(): Promise<Application> {
+export async function startApplication(
+  options: Pick<AppDeps, 'remoteMcpOptions'> = {},
+): Promise<Application> {
   const role = parseRole(process.env.ROLE);
   const appPool = role === 'worker' ? null : createAppPool();
   // Separate budgets even with one DSN: background saturation must not block HTTP.
@@ -137,6 +139,8 @@ export async function startApplication(): Promise<Application> {
         runDriver,
         harness,
         modelTransport: createUserModelTransport,
+        // Programmatic fixture DI only; production main supplies no outbound exceptions.
+        remoteMcpOptions: options.remoteMcpOptions,
         officeLearning,
         emailConnector,
         proactiveService,

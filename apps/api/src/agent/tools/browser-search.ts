@@ -4,7 +4,7 @@ import {
 } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { permitsNewInvocation } from './run-policy.js';
-import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
+import { currentSkillAllows } from './skill-scope.js';
 import { lockToolRunBinding } from '../../features/conversations/public.js';
 import { consumePlanQuota } from '../../features/entitlements/public.js';
 import { lockUsableRunModel } from '../../features/model-providers/public.js';
@@ -76,7 +76,7 @@ export function invokeBrowserSearch(pool: Pool, ctx: ToolContext, input: Invocat
       (stage === 'gated' ||
         (await permitsNewInvocation(client, ctx, toolId, input.invocationId))) &&
       (await lockUsableRunModel(client, ctx.ownerId, ctx.runId)) !== null &&
-      botScopeAllows(await lockRunBotScope(client, ctx), toolId)
+      (await currentSkillAllows(client, ctx, toolId))
     );
   }
   return executeReadOnlyInvocation(

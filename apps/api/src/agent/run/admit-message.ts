@@ -52,7 +52,7 @@ import {
 } from '../../features/office-connectors/public.js';
 import { freezeRunWechat } from '../../features/run-result-wechat/public.js';
 import { freezeBotMcpToolsForRun } from '../../features/remote-mcp/public.js';
-import { lockAdmittedSkill } from '../../features/skills/public.js';
+import { freezeAssignedSkillCatalog, lockAdmittedSkill } from '../../features/skills/public.js';
 import { utcSecondIso } from '../../features/time/public.js';
 import { resolveAvailableWorkspaceGrants } from '../../features/workspaces/public.js';
 import { interactiveBrowserQualified } from '../../platform/browser-qualification.js';
@@ -228,8 +228,20 @@ export async function startConversationRun(
         if (!bot) throw notFound('Bot not found');
         if (input.skill && !bot.config.skill_ids?.includes(input.skill.id))
           throw stateConflict('所选技能已取消分配，请重新选择。', { reason: 'SKILL_NOT_ASSIGNED' });
-        const skill = input.skill
+        const admittedSkill = input.skill
           ? await lockAdmittedSkill(client, ownerId, input.skill)
+          : undefined;
+        // Retain the legacy frozen explicit shape unless a real restriction requires the new profile.
+        const skill = admittedSkill
+          ? {
+              id: admittedSkill.id,
+              revision: admittedSkill.revision,
+              name: admittedSkill.name,
+              body: admittedSkill.body,
+              ...(admittedSkill.allowed_tools?.length
+                ? { allowed_tools: admittedSkill.allowed_tools }
+                : {}),
+            }
           : undefined;
         const allowedWorkspaces = new Set(bot.config.workspace_ids);
         const allowedTools = new Set(bot.config.tool_ids);
@@ -510,6 +522,31 @@ export async function startConversationRun(
           browserSearch,
         } = browserAndSearch;
 
+        // Eligible ordinary turns discover skill metadata only. Parent skill locks
+        // precede all MCP locks; no selection is restored from a later live revision.
+        const skillCatalog =
+          !skill &&
+          !fromExtension &&
+          !input.page_context &&
+          !suppliedFeishuUrl &&
+          !feishuDocx &&
+          !input.files &&
+          !input.attachment_ids?.length &&
+          !input.news_edition_id &&
+          !input.card_ref &&
+          !input.clarification_of_run_id &&
+          !targetContinuation &&
+          !browserUse &&
+          !downloadRequested &&
+          wechatTask === null
+            ? await freezeAssignedSkillCatalog(client, ownerId, bot.config.skill_ids ?? [])
+            : [];
+        if (skillCatalog.length) allowlist = [...allowlist, 'load_skill'];
+        const skillProfile = skillCatalog.length > 0 || Boolean(skill?.allowed_tools?.length);
+        const executionProfile = skillProfile
+          ? ('compact-memory/skills/1' as const)
+          : ('compact-memory/1' as const);
+
         // Freeze eligible managed MCP bindings under the already-held Bot FOR SHARE lock
         // (locking mcp_servers in sorted id order). Hard-exclude extension, page_context,
         // feishuDocx, attached files/binary attachments, browser_use, and browser_download runs.
@@ -522,11 +559,18 @@ export async function startConversationRun(
           !browserUse &&
           !downloadRequested &&
           Boolean(bot.config.mcp_bindings?.length);
-        const frozenMcpTools = mcpEligible
+        let frozenMcpTools = mcpEligible
           ? await freezeBotMcpToolsForRun(client, ownerId, bot.config.mcp_bindings ?? [])
           : [];
         if (frozenMcpTools.length > 0) {
           allowlist = [...allowlist, ...frozenMcpTools.map((tool) => tool.model_name)];
+        }
+        // Explicit skill restrictions apply to the completed static + MCP union.
+        // Freeze descriptors/policies from the identical narrowed dynamic basis.
+        if (skill?.allowed_tools?.length) {
+          const restriction = new Set(skill.allowed_tools);
+          allowlist = allowlist.filter((tool) => restriction.has(tool));
+          frozenMcpTools = frozenMcpTools.filter((tool) => restriction.has(tool.model_name));
         }
         const frozenToolPolicies = buildFrozenMcpToolPolicies(frozenMcpTools);
         // Decouple R3 context freezing (enabled for all ordinary runs) from auto-compact
@@ -589,7 +633,8 @@ export async function startConversationRun(
             instructions: bot.config.instructions,
             ...(skill ? { skill } : {}),
           },
-          execution_profile: 'compact-memory/1' as const,
+          execution_profile: executionProfile,
+          ...(skillCatalog.length ? { skillCatalog } : {}),
           ...(autoCompactPolicy ? { autoCompactPolicy } : {}),
           compactCompletionCap,
           confirmedTimezone,
@@ -620,7 +665,12 @@ export async function startConversationRun(
             ? { createResolutionRevision: 'create-resolution/2' as const }
             : {}),
           authorization_revision: 'delegation/1' as const,
-          execution_lifecycle: serverOwned ? ('server-owned' as const) : ('request-bound' as const),
+          // Old orphan scanners select only the original server-owned lifecycle.
+          execution_lifecycle: serverOwned
+            ? skillProfile
+              ? ('server-owned-skills/1' as const)
+              : ('server-owned' as const)
+            : ('request-bound' as const),
           trustedExecutionContext,
           modelImageInput: selected.image_input,
           ...(hasDocumentAttachments ? { hasDocumentAttachments: true } : {}),
@@ -675,7 +725,10 @@ export async function startConversationRun(
           !isBlockingReminderDirective(text) &&
           !CANCEL_INTENT.test(text)
         ) {
-          if (allowlist.every(permitsMemoryContextTool) || isAccountMemoryAdvice(text)) {
+          if (
+            allowlist.every((tool) => tool === 'load_skill' || permitsMemoryContextTool(tool)) ||
+            isAccountMemoryAdvice(text)
+          ) {
             await freezeAccountMemoryForRun(
               client,
               { ownerId, runId, botId: bot.id, query: text, binding: selected },
@@ -725,7 +778,8 @@ export async function startConversationRun(
           maxIterations,
           maxTokens,
           execution: 'harness',
-          executionProfile: 'compact-memory/1',
+          executionProfile,
+          ...(skillCatalog.length ? { skillCatalog } : {}),
           userMessageId,
           allowlist,
           personalBot: frozenContext.personalBot,

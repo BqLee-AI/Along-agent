@@ -21,7 +21,7 @@ import {
   isDirectMemoryProfileQuestion,
   permitsMemoryContextTool,
 } from './memory-tool-scope.js';
-import { modelObservationView, RuntimeContext } from './runtime-context.js';
+import { modelObservationView, observationEntry, RuntimeContext } from './runtime-context.js';
 import { captureRuntimeReply, readRuntimeModel } from './runtime-model.js';
 import { RuntimeState } from './runtime-state.js';
 import { RuntimeResearch } from './runtime-research.js';
@@ -148,7 +148,8 @@ export function isDirectAnswerEligible(
   if (isBlockingReminderDirective(text) || hasMemoryWriteDirective(text)) return false;
   const tools = Array.isArray(start.tools) ? start.tools : [];
   return (
-    isDirectMemoryProfileQuestion(text) && tools.every(({ name }) => permitsMemoryContextTool(name))
+    isDirectMemoryProfileQuestion(text) &&
+    tools.every(({ name }) => name === 'load_skill' || permitsMemoryContextTool(name))
   );
 }
 
@@ -180,7 +181,11 @@ export async function executeRuntimeLoop(
     if (observation.view === 'projected' || observation.result.status === 'ok')
       accepted.add(invocation_id);
     else {
-      const outcome = classifyToolOutcome(tool_id, observation.result.status);
+      const outcome = classifyToolOutcome(
+        tool_id,
+        observation.result.status,
+        observation.result.error.code,
+      );
       if (outcome === 'unknown') bootstrapFailure = 'TOOL_EFFECT_UNKNOWN';
       else if (
         bootstrapFailure !== 'TOOL_EFFECT_UNKNOWN' &&
@@ -453,13 +458,35 @@ export async function executeRuntimeLoop(
       continue;
     }
     if (ops.permitsTool && !(await ops.permitsTool(name))) {
+      // Once a loaded skill with non-empty allowed_tools has narrowed the frozen
+      // catalog, treat a disallowed proposal as a permission stop. Unconstrained
+      // skills keep the same soft guidance used when no skill is loaded.
+      const narrowedByLoadedSkill = context.units.some(({ observation }) => {
+        if (
+          observation.tool_id !== 'load_skill' ||
+          observation.view !== 'full' ||
+          observation.result.status !== 'ok' ||
+          observation.result.result.kind !== 'skill_loaded'
+        )
+          return false;
+        const loaded = observation.result.result.skill;
+        const candidate = toolPolicyContext?.skillCatalog?.find(
+          (item) => item.id === loaded.id && item.revision === loaded.revision,
+        );
+        return Boolean(candidate?.allowed_tools?.length);
+      });
+      if (name === 'load_skill' || narrowedByLoadedSkill) return finish('TOOL_DENIED');
       message(
         'system',
         'The proposed tool is no longer available for this Run under its current source and authorization restrictions. The call was not executed. Continue only with the currently offered tools, or call finish_goal with truthful partial/blocked outcomes.',
       );
       continue;
     }
-    const args = isResearch ? research.arguments(raw) : parseObject(raw);
+    // Retain malformed load arguments as a schema-invalid object so the local
+    // loader records a correctable denial instead of treating it as protocol failure.
+    const args = isResearch
+      ? research.arguments(raw)
+      : (parseObject(raw) ?? (name === 'load_skill' ? { invalid_input: raw } : null));
     if (!args) {
       if (!isResearch) protocolError('invalid tool arguments');
       message(
@@ -490,7 +517,11 @@ export async function executeRuntimeLoop(
       budget.acceptAuxiliaryUsage(reply.auxiliary_usage);
     }
     if (outcome.invocationId !== id) protocolError('tool reply changed invocation');
-    const classification = classifyToolOutcome(name, outcome.status);
+    const classification = classifyToolOutcome(
+      name,
+      outcome.status,
+      outcome.status === 'ok' ? undefined : outcome.error.code,
+    );
     if (classification === 'unknown') return finish('TOOL_EFFECT_UNKNOWN');
     const observation = recordOutcome(name, outcome, args);
     const deferFailure =
@@ -513,7 +544,19 @@ export async function executeRuntimeLoop(
         : state.delegated
           ? modelObservationView(observation)
           : outcome;
-      context.append(observation, [assistant, toolEntry(JSON.stringify(body))]);
+      // A successful loader supplies bounded user steps, not arbitrary tool-output
+      // instructions. Use the same explicit framing on first delivery and restore.
+      const skillLoaded =
+        observation.view === 'full' &&
+        observation.tool_id === 'load_skill' &&
+        observation.result.status === 'ok' &&
+        observation.result.result.kind === 'skill_loaded';
+      context.append(
+        observation,
+        skillLoaded
+          ? [assistant, toolEntry(observationEntry(observation).content)]
+          : [assistant, toolEntry(JSON.stringify(body))],
+      );
     }
     if (
       outcome.status !== 'ok' &&

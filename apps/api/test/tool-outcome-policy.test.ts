@@ -52,6 +52,23 @@ test('completed recoverable failures do not block later actions, but remain fail
   }
 });
 
+test('only loader input errors are recoverable and the loader is context-only', () => {
+  expect(
+    classifyLedgerOutcome({ ...row('load_skill', 'denied'), error_code: 'TOOL_INPUT_INVALID' }),
+  ).toBe('recoverable_skill_input');
+  expect(
+    classifyLedgerOutcome({
+      ...row('mcp__example__read', 'denied'),
+      error_code: 'TOOL_INPUT_INVALID',
+    }),
+  ).toBe('denied');
+  expect(classifyLedgerOutcome({ ...row('load_skill', 'denied'), error_code: 'TOOL_DENIED' })).toBe(
+    'denied',
+  );
+  expect(researchToolRole(null, 'load_skill')).toBe('context');
+  expect(toolDefinition('load_skill').producesTaint.size).toBe(0);
+});
+
 test('reservation, approval, denial and successful observations remain distinct ledger states', () => {
   const tool = 'workspace_propose_replace';
   expect(classifyLedgerOutcome(row(tool, null, 'reserved'))).toBe('unresolved');

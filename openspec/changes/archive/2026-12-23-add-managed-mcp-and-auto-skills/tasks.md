@@ -1,6 +1,6 @@
 ## 1. 合同与评审
 
-- [ ] 评审三份 delta、两份领域设计与索引，核对 #219 未手选语义、#397 污点来源及 Phase 2 禁用边界。运行 `bunx --bun --no-install openspec validate add-managed-mcp-and-auto-skills --strict`、`bun scripts/check-docs-links.mjs` 和 `bun run format:check`。
+- [x] 评审三份 delta、两份领域设计与索引，核对 #219 未手选语义、#397 污点来源及 Phase 2 禁用边界。运行 `bunx --bun --no-install openspec validate add-managed-mcp-and-auto-skills --strict`、`bun scripts/check-docs-links.mjs` 和 `bun run format:check`。
 
 ## 2. 平台出站与本人服务管理
 
@@ -21,14 +21,14 @@
 
 ## 4. 技能目录、加载与权限
 
-- [ ] 新迁移保留旧修订和不可变触发器。更新导入预览、原文件与结构化保存、编辑、读取和重放合同；用现有个人技能测试验证旧请求哈希、错误声明、旧客户端编辑和版本并发（D6/D8）。
-- [ ] 用受控模型捕获计量和发送输入，覆盖未选、显式单选、同名、20 项上限、3 个加载名额与预算；对照仅有目录时公开搜索和 #395 记忆路由不变（D8）。
-- [ ] 落账本地加载，按接受事实重建激活集。覆盖多技能交集、仅余结束出口、强行调用、同调用重放、停用及移除与提交竞争、压缩和跨 attempt 恢复（D6/D8/D9）。
-- [ ] 验证 `load_skill` 不自带 P、不清除已有来源；在研究、恢复与完成校验中对照纯 `find_sources`、核实事实和实际混用 MCP，只有纯链接发现可凭非空来源回执完成（D8/D10）。
+- [x] 新迁移保留旧修订和不可变触发器。更新导入预览、原文件与结构化保存、编辑、读取和重放合同；用现有个人技能测试验证旧请求哈希、错误声明、旧客户端编辑和版本并发（D6/D8）。
+- [x] 用受控模型捕获计量和发送输入，覆盖未选、显式单选、同名、20 项上限、3 个加载名额与预算；对照仅有目录时公开搜索和 #395 记忆路由不变（D8）。
+- [x] 落账本地加载，按接受事实重建激活集。覆盖多技能交集、仅余结束出口、强行调用、同调用重放、停用及移除与提交竞争、压缩和跨 attempt 恢复（D6/D8/D9）。
+- [x] 验证 `load_skill` 不自带 P、不清除已有来源；在研究、恢复与完成校验中对照纯 `find_sources`、核实事实和实际混用 MCP，只有纯链接发现可凭非空来源回执完成（D8/D10）。
 
 ## 5. Web、验收与归档
 
-- [ ] 浏览器走通本人登记、同步、勾选、导入和编辑限制、按需加载、显式发送、撤权、历史只读；核对实际调用与失败，不回显凭据、不把目录项显示成已执行（A1/A2/D10）。同步实现对应的 API、schema 与操作说明。
-- [ ] 对以上行为先保留目标失败再通过的证据。PG16 新库及历史库升级演练，真实本地受控 HTTP MCP + 同进程 Harness + 签名 HTTP 消费者双跑，验证重启、停用新入口和前向恢复（A3/A4/D6/D8）。不以模拟请求替代连接、事务或浏览器证据。
-- [ ] 运行 `bun run depcruise`、`bun run verify`、`bun run test:integration`、`bun run test:contracts`。保留 D1 平台依赖和纯度、D2 冻结展示、D3–D5 唯一及只追加、D6 不可变、D7 空环境、D8 双跑、D9 取消零触发、D10 事实口径的门禁和变红证据。
-- [ ] 与 #219 的 `personal-skills` 归档口径对齐，避免重新引入无条件「未选择即无目录」。证据齐备后仅在收口变更执行 `openspec archive add-managed-mcp-and-auto-skills`，复核合并后的三份主规范并关联 `Closes #398`。
+- [x] 浏览器走通本人登记、同步、勾选、导入和编辑限制、按需加载、显式发送、撤权、历史只读；核对实际调用与失败，不回显凭据、不把目录项显示成已执行（A1/A2/D10）。同步实现对应的 API、schema 与操作说明。
+- [x] 对以上行为先保留目标失败再通过的证据。PG16 新库及历史库升级演练，真实本地受控 HTTP MCP + 同进程 Harness + 签名 HTTP 消费者双跑，验证重启、停用新入口和前向恢复（A3/A4/D6/D8）。不以模拟请求替代连接、事务或浏览器证据。
+- [x] 运行 `bun run depcruise`、`bun run verify`、`bun run test:integration`、`bun run test:contracts`。保留 D1 平台依赖和纯度、D2 冻结展示、D3–D5 唯一及只追加、D6 不可变、D7 空环境、D8 双跑、D9 取消零触发、D10 事实口径的门禁和变红证据。
+- [x] 与 #219 的 `personal-skills` 归档口径对齐，避免重新引入无条件「未选择即无目录」。证据齐备后仅在收口变更执行 `openspec archive add-managed-mcp-and-auto-skills`，复核合并后的三份主规范并关联 `Closes #398`。

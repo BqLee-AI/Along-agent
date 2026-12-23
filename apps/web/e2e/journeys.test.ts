@@ -646,4 +646,211 @@ describe('Web Playwright critical user journeys', () => {
       await context.close();
     }
   });
+
+  it('manages MCP and Skill declarations, binds only selectable tools, and restores actual tool usage', async () => {
+    const { context, page } = await harness.newPage();
+    const fixtureCredential = 'e2e-mcp-fixture';
+    const skillName = 'e2e-lookup';
+    try {
+      await page.goto(`${harness.info.webUrl}/connectors?app=mcp`);
+      await signInViaLoginForm(page, harness.info, '/connectors');
+      await page.getByRole('heading', { name: '远程 MCP 服务' }).waitFor();
+      await page.getByRole('button', { name: '注册 MCP 服务' }).click();
+      await page.getByLabel('服务标识').fill('e2e');
+      await page.getByLabel('显示名称').fill('E2E MCP');
+      await page.getByLabel('HTTPS 端点').fill(harness.info.mcpEndpoint);
+      await page.getByLabel('认证方式').selectOption('bearer');
+      await page.getByLabel('凭据', { exact: true }).fill(fixtureCredential);
+      await page.getByRole('button', { name: '注册服务', exact: true }).click();
+      await page.getByRole('button', { name: '保存配置' }).waitFor();
+      expect(await page.getByLabel(/凭据操作/).inputValue()).toBe('keep');
+      expect(await page.locator('input[type=password]').count()).toBe(0);
+
+      // Updating a display name leaves the encrypted credential in place; real sync
+      // succeeds only if the isolated MCP fixture receives that credential.
+      await page.getByLabel('显示名称').fill('E2E MCP renamed');
+      const concurrentUpdate = await page.evaluate(async () => {
+        const me = (await (await fetch('/api/v1/me')).json()) as { data: { csrf_token: string } };
+        const list = (await (await fetch('/api/v1/mcp-servers')).json()) as {
+          data: { items: Array<{ id: string; revision: number }> };
+        };
+        const server = list.data.items[0]!;
+        return (
+          await fetch(`/api/v1/mcp-servers/${server.id}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json', 'x-csrf-token': me.data.csrf_token },
+            body: JSON.stringify({
+              expected_revision: server.revision,
+              display_name: 'Concurrent change',
+              credential: { action: 'keep' },
+            }),
+          })
+        ).status;
+      });
+      expect(concurrentUpdate).toBe(200);
+      await page.getByRole('button', { name: '保存配置' }).click();
+      await page.getByRole('button', { name: '读取最新版本并保留草稿' }).waitFor();
+      expect(await page.getByLabel('显示名称').inputValue()).toBe('E2E MCP renamed');
+      await page.getByRole('button', { name: '读取最新版本并保留草稿' }).click();
+      await page.getByRole('heading', { name: /Concurrent change · 版本/ }).waitFor();
+      expect(await page.getByLabel('显示名称').inputValue()).toBe('E2E MCP renamed');
+      await page.getByRole('button', { name: '保存配置' }).click();
+      await page.getByRole('heading', { name: /E2E MCP renamed · 版本/ }).waitFor();
+      await page.getByRole('button', { name: '同步工具目录' }).click();
+      await page.getByText('lookup · 可选', { exact: true }).waitFor();
+      await page.getByText('mutate · 不可选', { exact: true }).waitFor();
+      expect(await page.locator('body').innerText()).not.toContain(fixtureCredential);
+
+      await page.goto(`${harness.info.webUrl}/skills`);
+      await page.getByRole('button', { name: '导入 SKILL.md' }).click();
+      await page.getByLabel('选择本地 SKILL.md 文件').setInputFiles({
+        name: 'SKILL.md',
+        mimeType: 'text/markdown',
+        buffer: Buffer.from(
+          `---\nname: ${skillName}\ndescription: Read isolated fixture data\nallowed-tools: mcp__e2e__lookup\n---\nUse the fixture lookup.`,
+        ),
+      });
+      await page.getByText('已解析，请核对下方字段后保存').waitFor();
+      expect(await page.getByLabel('允许的工具（可选）').inputValue()).toBe('mcp__e2e__lookup');
+      await page.getByRole('button', { name: '保存技能' }).click();
+      await page.getByRole('button', { name: `查看或编辑技能 ${skillName}` }).click();
+      expect(await page.getByLabel('允许的工具（可选）').inputValue()).toBe('mcp__e2e__lookup');
+      await page.getByRole('button', { name: '取消', exact: true }).click();
+
+      await openFreshConversation(page, harness.info);
+      await page.getByRole('button', { name: '编辑 Bot', exact: true }).click();
+      const editor = page.getByTestId('bot-settings-panel');
+      await editor.getByText('远程 MCP 工具', { exact: true }).click();
+      await editor.getByRole('checkbox', { name: /lookup/ }).check();
+      expect(await editor.getByRole('checkbox', { name: /mutate/ }).isDisabled()).toBe(true);
+      await editor.getByText('技能', { exact: true }).click();
+      await editor.getByRole('checkbox', { name: new RegExp(skillName) }).check();
+      await editor.getByRole('button', { name: '保存设置' }).click();
+      await editor.waitFor({ state: 'hidden' });
+
+      // No explicit Skill is selected: the model chooses only from assigned candidates.
+      await harness.control.queueTurns([
+        { toolCall: { name: 'load_skill', args: { name: skillName } } },
+        { toolCall: { name: 'mcp__e2e__lookup', args: {} } },
+        {
+          toolCall: {
+            name: 'finish_goal',
+            args: {
+              status: 'completed',
+              outcomes: [
+                { description: 'Lookup fixture data', status: 'achieved', receipt_refs: [] },
+              ],
+              clarification: null,
+              answer: 'E2E lookup completed',
+            },
+          },
+        },
+      ]);
+      await page.locator('#task-message').fill('Read the fixture lookup');
+      await page.getByTestId('send-message').click();
+      await page.getByText('E2E lookup completed', { exact: true }).waitFor();
+      const completed = await pollUntil(async () => {
+        const run = await harness.control.latestRun();
+        return run?.status === 'done' ? run : null;
+      }, 'MCP skill run completion');
+      const usage = await page.evaluate(async ({ conversation_id, id }) => {
+        const response = await fetch(
+          `/api/v1/conversations/${conversation_id}/runs?format=tools-v1`,
+        );
+        const data = (await response.json()) as {
+          data?: { items: Array<{ run_id: string; tool_usage?: unknown[] }> };
+        };
+        return data.data?.items.find((item) => item.run_id === id)?.tool_usage;
+      }, completed);
+      expect(usage).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ kind: 'skill_loaded', name: skillName, revision: 1 }),
+          expect.objectContaining({
+            kind: 'remote_mcp',
+            model_name: 'mcp__e2e__lookup',
+            outcome: 'success',
+          }),
+        ]),
+      );
+      // Reopen the persisted conversation/run explicitly, not the unsent composer URL.
+      await page.goto(
+        `${harness.info.webUrl}/conversations?bot_id=${harness.info.botId}&conversation_id=${completed.conversation_id}&run_id=${completed.id}`,
+      );
+      await page.getByText('E2E lookup completed', { exact: true }).waitFor();
+      const history = page.getByTestId('run-results');
+      const row = history.getByText(new RegExp(`运行 ${completed.id.slice(0, 8)}`));
+      await row.waitFor();
+      await row.click();
+      await history.getByText(`已加载技能：${skillName} · 版本 1`).waitFor();
+      await history.getByText('远程 MCP：mcp__e2e__lookup · 成功').waitFor();
+
+      // Explicit selection preserves its revision and does not create a loader
+      // receipt. A real MCP failure must be visible as such after reopening.
+      await openFreshConversation(page, harness.info);
+      await page
+        .getByRole('option', { name: `${skillName} · 版本 1` })
+        .waitFor({ state: 'attached' });
+      await page.getByLabel('本条消息的技能').selectOption({ label: `${skillName} · 版本 1` });
+      await harness.control.queueTurns([
+        { toolCall: { name: 'mcp__e2e__lookup', args: { fail: true } } },
+        {
+          toolCall: {
+            name: 'finish_goal',
+            args: {
+              status: 'blocked',
+              outcomes: [
+                { description: 'Lookup fixture data', status: 'not_done', receipt_refs: [] },
+              ],
+              clarification: null,
+              answer: 'E2E lookup unavailable',
+            },
+          },
+        },
+      ]);
+      await page.locator('#task-message').fill('Read the fixture lookup with the selected skill');
+      await page.getByTestId('send-message').click();
+      await page.getByText('E2E lookup unavailable', { exact: true }).waitFor();
+      const explicit = await pollUntil(async () => {
+        const run = await harness.control.latestRun();
+        return run && run.id !== completed.id && run.status === 'done' ? run : null;
+      }, 'explicit Skill run completion');
+      await page.goto(
+        `${harness.info.webUrl}/conversations?bot_id=${harness.info.botId}&conversation_id=${explicit.conversation_id}&run_id=${explicit.id}`,
+      );
+      await page.getByText('E2E lookup unavailable', { exact: true }).waitFor();
+      const failedHistory = page.getByTestId('run-results');
+      await failedHistory.getByText(new RegExp(`运行 ${explicit.id.slice(0, 8)}`)).click();
+      await failedHistory.getByText('远程 MCP：mcp__e2e__lookup · 失败').waitFor();
+      expect(await failedHistory.getByText(`已加载技能：${skillName} · 版本 1`).count()).toBe(0);
+
+      await page.goto(`${harness.info.webUrl}/connectors?app=mcp`);
+      await page.getByRole('button', { name: '查看详情' }).click();
+      await page.getByRole('button', { name: '停用服务' }).click();
+      await page.getByRole('button', { name: '启用服务' }).waitFor();
+      await openFreshConversation(page, harness.info);
+      await page.getByRole('button', { name: '编辑 Bot', exact: true }).click();
+      await editor.getByText('远程 MCP 工具', { exact: true }).click();
+      await editor.getByText(/已失效/).waitFor();
+      await editor.getByRole('button', { name: '移除绑定' }).click();
+      await editor.getByRole('button', { name: '保存设置' }).click();
+      await editor.waitFor({ state: 'hidden' });
+
+      await page.goto(`${harness.info.webUrl}/connectors?app=mcp`);
+      await page.getByRole('button', { name: '查看详情' }).click();
+      await page.getByRole('button', { name: '启用服务' }).click();
+      await page.getByRole('button', { name: '停用服务' }).waitFor();
+      await page.getByRole('button', { name: '删除服务' }).click();
+      await page.getByRole('button', { name: '确认删除' }).click();
+      await page.getByText('暂无已登记的 MCP 服务。').waitFor();
+
+      await page.goto(`${harness.info.webUrl}/skills`);
+      await page.getByRole('button', { name: `查看或编辑技能 ${skillName}` }).click();
+      await page.getByLabel('允许的工具（可选）').fill('');
+      await page.getByRole('button', { name: '保存技能' }).click();
+      await page.getByRole('button', { name: `查看或编辑技能 ${skillName}` }).click();
+      expect(await page.getByLabel('允许的工具（可选）').inputValue()).toBe('');
+    } finally {
+      await context.close();
+    }
+  });
 });

@@ -426,7 +426,7 @@ describe('WeChat receipt polling', () => {
       {
         intercept(url) {
           if (url.pathname.endsWith('/runs')) {
-            expect(url.searchParams.get('format')).toBe('research-v1');
+            expect(url.searchParams.get('format')).toBe('tools-v1');
             const cursor = url.searchParams.get('cursor');
             cursors.push(cursor);
             return cursor === null ? history([selected], 'second-page') : history([background]);

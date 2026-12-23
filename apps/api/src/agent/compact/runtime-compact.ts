@@ -26,7 +26,17 @@ import type { ConversationDeps, RunContext } from '../execution/contracts.js';
 import { assertBotPromptScope, withBotInstructions } from '../runtime/bot-prompt-scope.js';
 import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
 import {
+  resolveLiveAuthorizedMcpModelNames,
+  isMcpModelToolName,
+} from '../../features/remote-mcp/public.js';
+import { readRunSkillScope } from '../tools/skill-scope.js';
+import { readRunPolicy, permitsRunTool } from '../tools/run-policy.js';
+import { narrowListTasksDefinition } from '../tools/catalog.js';
+import { allowsParallelReads } from '../tools/parallel-reads.js';
+import {
   ActionKeySchema,
+  isActiveExecutionProfile,
+  isServerOwnedLifecycle,
   insertPauseSuccessor,
   activatePauseSuccessor,
   insertCompactPause,
@@ -114,8 +124,8 @@ export async function requestRuntimeCompactPause(
     if (
       !deps.runDriver ||
       locked.run.execution !== 'harness' ||
-      locked.run.frozen_context?.execution_lifecycle !== 'server-owned' ||
-      locked.run.frozen_context?.execution_profile !== 'compact-memory/1' ||
+      !isServerOwnedLifecycle(locked.run.frozen_context?.execution_lifecycle) ||
+      !isActiveExecutionProfile(locked.run.frozen_context?.execution_profile) ||
       locked.run.status !== 'running' ||
       locked.attempt.status !== 'running'
     )
@@ -234,7 +244,7 @@ export async function continueRuntimeCompact(
     async (client, locked) => {
       assertWritableHistory(locked.readOnly);
       if (
-        locked.run.frozen_context?.execution_profile !== 'compact-memory/1' ||
+        !isActiveExecutionProfile(locked.run.frozen_context?.execution_profile) ||
         locked.run.status !== 'paused'
       )
         throw stateConflict('compact continuation unavailable');
@@ -345,7 +355,7 @@ async function executeRuntimeCompactWork(
     const locked = await lockRun(client, context, false, false);
     if (
       locked.run.status !== 'paused' ||
-      locked.run.frozen_context?.execution_profile !== 'compact-memory/1'
+      !isActiveExecutionProfile(locked.run.frozen_context?.execution_profile)
     )
       return null;
     const row = (
@@ -372,6 +382,11 @@ async function executeRuntimeCompactWork(
     const selected = await resolveRunSelection(client, context.ownerId, context.runId);
     if (!selected || selected.model_id !== context.contextPolicy!.model_binding.model)
       throw stateConflict('frozen model binding unavailable');
+    // Restore accepted bodies only after the memory -> Bot -> skills lock order.
+    await readRunPolicy(client, context);
+    const scope = await lockRunBotScope(client, context);
+    await readRunSkillScope(client, context, scope);
+    await assertBotPromptScope(client, context, scope);
     const observations = await readSnapshotObservations(client, context, snapshot);
     return { pauseId: row.id, snapshot, selected, observations, purpose: row.purpose };
   });
@@ -531,15 +546,14 @@ async function executeRuntimeCompactWork(
             tx((client) =>
               assertCompactEligibility(client, binding, async (current) => {
                 await guard(current, frozen.coverageMessageIds);
+                await readRunPolicy(current, context);
+                const scope = await lockRunBotScope(current, context);
+                await readRunSkillScope(current, context, scope);
+                await assertBotPromptScope(current, context, scope);
                 await assertContextSourcesAuthorized(
                   current,
                   { ...context, signal },
                   snapshot.tool_refs,
-                );
-                await assertBotPromptScope(
-                  current,
-                  context,
-                  await lockRunBotScope(current, context),
                 );
                 signal.throwIfAborted();
                 enqueue();
@@ -555,14 +569,68 @@ async function executeRuntimeCompactWork(
             request.max_output_tokens === 0
           )
             throw stateConflict('compact continuation preview unavailable');
-          const scope = await tx((client) => lockRunBotScope(client, context));
-          const permittedTools = start.tools.filter((tool) => botScopeAllows(scope, tool.name));
+          // Compact preview must measure the continuation's actual restricted
+          // surface, not the original frozen tools or a freshly widened Bot.
+          const usesSkillScope = context.executionProfile === 'compact-memory/skills/1';
+          const { permittedTools, catalog, hasLoadedSkill } = await tx(async (client) => {
+            if (!usesSkillScope) {
+              const scope = await lockRunBotScope(client, context);
+              // Ordinary and unrestricted explicit Runs retain their original preview bytes.
+              return {
+                permittedTools: start.tools.filter((tool) => botScopeAllows(scope, tool.name)),
+                catalog: undefined,
+                hasLoadedSkill: false,
+              };
+            }
+            await lockRun(client, context, false, false);
+            const policy = await readRunPolicy(client, context);
+            const scope = await lockRunBotScope(client, context);
+            const skill = await readRunSkillScope(client, context, scope);
+            await assertBotPromptScope(client, context, scope);
+            const liveMcp = context.mcpTools?.length
+              ? await resolveLiveAuthorizedMcpModelNames(client, context.ownerId, context.mcpTools)
+              : new Set<string>();
+            let tools = start.tools.filter(
+              ({ name }) =>
+                skill.allowedTools.has(name) &&
+                (!isMcpModelToolName(name) || liveMcp.has(name)) &&
+                permitsRunTool(name, policy),
+            );
+            if (
+              tools.some(({ name }) => isMcpModelToolName(name)) &&
+              !policy.taint.has('external_untrusted')
+            ) {
+              const exposed = {
+                ...policy,
+                taint: new Set([...policy.taint, 'external_untrusted' as const]),
+                externalToolDefinitionExposed: true,
+              };
+              tools = tools.filter(({ name }) => permitsRunTool(name, exposed));
+            }
+            const names = tools.map(({ name }) => name);
+            return {
+              permittedTools: tools.map((tool) => narrowListTasksDefinition(tool, names)),
+              catalog: names.includes('load_skill') ? skill.catalog : undefined,
+              hasLoadedSkill: Boolean(context.skillCatalog?.length && skill.active.length),
+            };
+          });
+          const measuredTools = context.authorizationRevision
+            ? [...permittedTools, GOAL_CONTROL_TOOL]
+            : permittedTools;
           const measurement = HarnessContextMeasurementSchema.parse(
             await transport.measure(
-              { ...withBotInstructions(request, context.personalBot), type: 'measure_context' },
-              context.authorizationRevision
-                ? [...permittedTools, GOAL_CONTROL_TOOL]
-                : permittedTools,
+              {
+                ...withBotInstructions(request, context.personalBot, catalog, hasLoadedSkill),
+                type: 'measure_context',
+                ...(usesSkillScope
+                  ? {
+                      parallel_tool_calls: allowsParallelReads(
+                        measuredTools.map(({ name }) => name),
+                      ),
+                    }
+                  : {}),
+              },
+              measuredTools,
               context.contextPolicy!,
             ),
           );

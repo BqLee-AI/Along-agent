@@ -24,9 +24,10 @@ maybe('personal skills through native Harness and model transport', () => {
   let request: (method: string, path: string, body?: unknown, key?: string) => Promise<Response>;
   const received: {
     messages: { role: string; content: string }[];
-    tools: { function: { name: string } }[];
+    tools: { function: { name: string; parameters: { properties?: Record<string, unknown> } } }[];
   }[] = [];
   let beforeModel: (() => Promise<void>) | undefined;
+  const plannedCalls: { name: string; args: Record<string, unknown> }[] = [];
 
   beforeAll(async () => {
     db = await createIntegrationDatabase();
@@ -35,6 +36,7 @@ maybe('personal skills through native Harness and model transport', () => {
     provider = createServer((req, res) => {
       void (async () => {
         received.push((await jsonBody(req)) as (typeof received)[number]);
+        const planned = plannedCalls.shift();
         sendModelSse(res, {
           message: {
             content: null,
@@ -43,13 +45,15 @@ maybe('personal skills through native Harness and model transport', () => {
                 id: `finish-${randomUUID()}`,
                 type: 'function',
                 function: {
-                  name: 'finish_goal',
-                  arguments: JSON.stringify({
-                    status: 'completed',
-                    outcomes: [{ description: '整理周报', status: 'achieved', receipt_refs: [] }],
-                    clarification: null,
-                    answer: '完成',
-                  }),
+                  name: planned?.name ?? 'finish_goal',
+                  arguments: JSON.stringify(
+                    planned?.args ?? {
+                      status: 'completed',
+                      outcomes: [{ description: '整理周报', status: 'achieved', receipt_refs: [] }],
+                      clarification: null,
+                      answer: '完成',
+                    },
+                  ),
                 },
               },
             ],
@@ -97,8 +101,10 @@ maybe('personal skills through native Harness and model transport', () => {
 
   afterAll(async () => {
     if (provider) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      provider.close(() => resolve());
       provider.closeAllConnections();
-      await new Promise<void>((resolve) => provider.close(() => resolve()));
+      await promise;
     }
     await db?.close();
   });
@@ -106,8 +112,11 @@ maybe('personal skills through native Harness and model transport', () => {
   it('freezes selection and history, and enforces live revocation at actual dispatch', async () => {
     const createInput = { name: 'weekly-report', description: '写周报', body: firstBody };
     const created = await request('POST', '/skills', createInput, randomUUID());
-    expect(created.ok).toBe(true);
-    const { data: initial } = z.object({ data: SkillDetailSchema }).parse(await created.json());
+    const createdBody = await created.json();
+    expect({ status: created.status, body: created.ok ? undefined : createdBody }).toMatchObject({
+      status: 200,
+    });
+    const { data: initial } = z.object({ data: SkillDetailSchema }).parse(createdBody);
     const config = { ...fixtureBotConfig(owner.userId), tool_ids: [], skill_ids: [initial.id] };
     const { data: bot } = z
       .object({ data: z.object({ id: z.string() }) })
@@ -169,6 +178,10 @@ maybe('personal skills through native Harness and model transport', () => {
     expect(plain.ok).toBe(true);
     await plain.text();
     expect(JSON.stringify(received.at(-1)?.messages)).not.toContain(secondBody);
+    // Automatic discovery exposes only the frozen name and description.
+    expect(JSON.stringify(received.at(-1)?.messages)).toContain('weekly-report');
+    expect(received.at(-1)?.tools.map((tool) => tool.function.name)).toContain('load_skill');
+    expect(received.at(-2)?.tools.map((tool) => tool.function.name)).not.toContain('load_skill');
     const history = await request('GET', `/conversations/${conversation.conversation_id}/messages`);
     const { data: page } = z
       .object({ data: ConversationMessagePageSchema })
@@ -212,5 +225,93 @@ maybe('personal skills through native Harness and model transport', () => {
     expect(await rejected.json()).toMatchObject({
       error: { details: { reason: 'SKILL_NOT_ASSIGNED' } },
     });
+  }, 30000);
+
+  it('corrects invalid discovery, activates the frozen restriction, and narrows pagination and later model tools', async () => {
+    const skillResponse = await request(
+      'POST',
+      '/skills?format=tools-v1',
+      {
+        name: 'bounded-report',
+        description: 'Read task summaries',
+        body: 'bounded-report-body with literal \\u0000',
+        allowed_tools: ['list_tasks'],
+      },
+      randomUUID(),
+    );
+    const { data: skill } = z
+      .object({ data: z.object({ id: z.string(), revision: z.number() }) })
+      .parse(await skillResponse.json());
+    const config = {
+      ...fixtureBotConfig(owner.userId),
+      tool_ids: ['list_tasks', 'get_task', 'cancel_reminder'],
+      skill_ids: [skill.id],
+    };
+    const { data: bot } = z
+      .object({ data: z.object({ id: z.string() }) })
+      .parse(await (await request('POST', '/bots', config)).json());
+    const { data: conversation } = z
+      .object({ data: z.object({ conversation_id: z.string() }) })
+      .parse(
+        await (await request('POST', `/bots/${bot.id}/conversations`, {}, randomUUID())).json(),
+      );
+    plannedCalls.push(
+      { name: 'load_skill', args: { name: 'not-in-catalog' } },
+      { name: 'load_skill', args: { name: 'bounded-report' } },
+    );
+    const offset = received.length;
+    const response = await request(
+      'POST',
+      '/conversations/messages',
+      {
+        ...conversation,
+        raw_text: '整理周报',
+        execution: 'harness',
+        authorization_revision: 'delegation/1',
+      },
+      randomUUID(),
+    );
+    expect(response.ok).toBe(true);
+    const events = frames(await response.text());
+    expect(events.filter((event) => event.type === 'thread.failed')).toEqual([]);
+    const requests = received.slice(offset);
+    expect(requests.length).toBe(3);
+    expect(requests[0]?.tools.map(({ function: tool }) => tool.name)).toContain('load_skill');
+    expect(JSON.stringify(requests[0]?.messages)).not.toContain('bounded-report-body');
+    expect(JSON.stringify(requests[1]?.messages)).toContain('TOOL_INPUT_INVALID');
+    expect(JSON.stringify(requests[2]?.messages)).toContain('bounded-report-body');
+    expect(
+      requests[2]?.messages.some(({ content }) =>
+        content.includes('bounded-report-body with literal \\\\u0000'),
+      ),
+    ).toBe(true);
+    expect(requests[2]?.tools.map(({ function: tool }) => tool.name)).toEqual([
+      'list_tasks',
+      'finish_goal',
+    ]);
+    expect(requests[2]?.tools[0]?.function.parameters.properties).not.toHaveProperty(
+      'after_task_id',
+    );
+    const { rows } = await db.pool.query<{
+      state: string;
+      outcome_kind: string;
+      kind: string | null;
+      body: string | null;
+    }>(
+      `SELECT i.state, i.outcome_kind, i.accepted_result->'result'->>'kind' AS kind,
+         i.accepted_result->'result'->'skill'->>'body' AS body
+       FROM tool_invocations i JOIN agent_runs r ON r.id=i.run_id
+       WHERE r.conversation_id=$1 AND i.tool_id='load_skill' ORDER BY i.call_key`,
+      [conversation.conversation_id],
+    );
+    expect(rows).toEqual([
+      { state: 'completed', outcome_kind: 'denied', kind: null, body: null },
+      {
+        state: 'completed',
+        outcome_kind: 'success',
+        kind: 'skill_loaded',
+        body: 'bounded-report-body with literal \\u0000',
+      },
+    ]);
   }, 30000);
 });

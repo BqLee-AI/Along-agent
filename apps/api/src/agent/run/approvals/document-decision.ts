@@ -5,7 +5,7 @@ import {
   type DocumentApprovalActionResult,
 } from '@along/contracts';
 import { withOwnerTransaction } from '../../../db/transaction.js';
-import { notReady, validationError } from '../../../platform/errors.js';
+import { ApplicationError, notReady, validationError } from '../../../platform/errors.js';
 import {
   decideDocumentApprovalWithinTransaction,
   getDocumentApproval,
@@ -13,6 +13,8 @@ import {
 import { lockDocumentApprovalRun } from '../../../features/conversations/public.js';
 import { botScopeAllows, lockRunBotScope } from '../../../features/bots/public.js';
 import { terminateRejectedDocumentRun } from './reject-document.js';
+import { readRunSkillScope } from '../../tools/skill-scope.js';
+import { assertAccountMemoryScopeForRun } from '../../../features/memory/public.js';
 
 export async function confirmDocumentApproval(
   deps: { pool: Pool | null },
@@ -62,19 +64,26 @@ async function decideDocumentApproval(
     runId: located.run_id,
     workspaceGrant: located.workspace_grant,
   });
-  const canAuthorize =
-    action === 'reject'
-      ? authority.canAuthorize
-      : authority.canConfirm &&
-        botScopeAllows(
-          await lockRunBotScope(client, {
-            ownerId,
-            conversationId: located.conversation_id,
-            runId: located.run_id,
-          }),
-          'workspace_apply_replace',
-          located.workspace_grant.workspace_id,
-        );
+  let canAuthorize = authority.canAuthorize;
+  if (action === 'confirm') {
+    canAuthorize = false;
+    if (authority.canConfirm) {
+      const binding = { ownerId, conversationId: located.conversation_id, runId: located.run_id };
+      try {
+        await assertAccountMemoryScopeForRun(client, binding);
+        const scope = await lockRunBotScope(client, binding);
+        const skill = await readRunSkillScope(client, binding, scope);
+        // A button can resolve a pending proposal, not replenish tool authority.
+        canAuthorize =
+          skill.allowedTools.has('workspace_apply_replace') &&
+          botScopeAllows(scope, 'workspace_apply_replace', located.workspace_grant.workspace_id);
+      } catch (error) {
+        // Keep duplicate idempotent replays reachable after revocation; new confirms
+        // still fail closed at decideDocumentApprovalWithinTransaction with 409.
+        if (!(error instanceof ApplicationError && error.errorCode === 'FORBIDDEN')) throw error;
+      }
+    }
+  }
   const { result, conversationId, runId } = await decideDocumentApprovalWithinTransaction(
     client,
     ownerId,

@@ -1,6 +1,5 @@
 #!/usr/bin/env bun
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -478,6 +477,71 @@ async function main(): Promise<void> {
     // Local OpenAI-compatible SSE server controlled by Playwright journeys.
     modelServer = createServer(async (request, response) => {
       try {
+        // A dedicated, local read-only MCP fixture exercises real discovery and calls
+        // without network access outside this isolated test host.
+        if (request.method === 'POST' && request.url === '/mcp') {
+          const rpc = (await readJsonBody(request)) as {
+            id?: string | number;
+            method?: string;
+            params?: { arguments?: { fail?: boolean } };
+          };
+          if (request.headers.authorization !== 'Bearer e2e-mcp-fixture') {
+            sendJson(response, 401, { error: 'fixture authentication required' });
+            return;
+          }
+          if (rpc.method === 'notifications/initialized') {
+            response.writeHead(202);
+            response.end();
+            return;
+          }
+          if (rpc.method === 'tools/call' && rpc.params?.arguments?.fail) {
+            sendJson(response, 503, { error: 'fixture lookup unavailable' });
+            return;
+          }
+          const result =
+            rpc.method === 'initialize'
+              ? {
+                  protocolVersion: '2025-06-18',
+                  capabilities: { tools: {} },
+                  serverInfo: { name: 'e2e-mcp', version: '1' },
+                }
+              : rpc.method === 'tools/list'
+                ? {
+                    tools: [
+                      {
+                        name: 'lookup',
+                        description: 'Look up fixture data',
+                        inputSchema: {
+                          type: 'object',
+                          properties: { fail: { type: 'boolean' } },
+                          additionalProperties: false,
+                        },
+                        annotations: { readOnlyHint: true, destructiveHint: false },
+                      },
+                      {
+                        name: 'mutate',
+                        description: 'Unavailable write tool',
+                        inputSchema: {
+                          type: 'object',
+                          properties: {},
+                          additionalProperties: false,
+                        },
+                        annotations: { readOnlyHint: false, destructiveHint: true },
+                      },
+                    ],
+                  }
+                : rpc.method === 'tools/call'
+                  ? { content: [{ type: 'text', text: 'E2E MCP lookup receipt' }] }
+                  : null;
+          sendJson(
+            response,
+            200,
+            result
+              ? { jsonrpc: '2.0', id: rpc.id, result }
+              : { jsonrpc: '2.0', id: rpc.id, error: { code: -32601, message: 'unknown method' } },
+          );
+          return;
+        }
         if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
           sendJson(response, 404, { error: 'not found' });
           return;
@@ -709,12 +773,10 @@ async function main(): Promise<void> {
     });
     const apiUrl = `http://127.0.0.1:${apiPort}`;
     const webUrl = `http://127.0.0.1:${webPort}`;
-    const apiEntry = existsSync(join(REPO_ROOT, 'apps/api/dist/main.js'))
-      ? join(REPO_ROOT, 'apps/api/dist/main.js')
-      : join(REPO_ROOT, 'apps/api/src/main.ts');
+    const apiEntry = join(REPO_ROOT, 'scripts/ci/web-e2e-api.ts');
 
     await lifecycle.runInitStep(async (signal) => {
-      apiProc = Bun.spawn([process.execPath, '--no-env-file', apiEntry], {
+      apiProc = Bun.spawn([process.execPath, '--no-env-file', apiEntry, modelOrigin], {
         cwd: REPO_ROOT,
         env: {
           ...process.env,
@@ -843,6 +905,7 @@ async function main(): Promise<void> {
             botId,
             botName: E2E_BOT_NAME,
             workspaceId: E2E_WORKSPACE_ID,
+            mcpEndpoint: `${modelOrigin}/mcp`,
             credentials: {
               loginName: E2E_LOGIN_NAME,
               password: E2E_PASSWORD,

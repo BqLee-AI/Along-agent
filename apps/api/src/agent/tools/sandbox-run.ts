@@ -577,9 +577,13 @@ export async function invokeSandboxRun(
           });
       };
 
+      let killPromise: Promise<void> | undefined;
+      const triggerKill = () => {
+        killPromise ??= killSandboxJob(jobId, scope);
+      };
       const unsubBot = botRow ? hub.subscribeBotChanged(botRow.bot_id, triggerRecheck) : undefined;
       const onExternalAbort = () => {
-        void killSandboxJob(jobId, scope);
+        triggerKill();
       };
       execSignal.addEventListener('abort', onExternalAbort, { once: true });
 
@@ -698,7 +702,7 @@ export async function invokeSandboxRun(
           } satisfies EffectEvidence;
         }
         // Transport errors, aborts, or client timeouts do NOT prove termination -> keep `unknown`.
-        void killSandboxJob(jobId, scope);
+        triggerKill();
         return null;
       } finally {
         monitoring = false;
@@ -706,6 +710,9 @@ export async function invokeSandboxRun(
         unsubBot?.();
         execSignal.removeEventListener('abort', onExternalAbort);
         if (pendingCheck) await pendingCheck;
+        // Drain the bounded kill request so revocation/abort delivers termination
+        // before returning instead of racing caller teardown with a fire-and-forget fetch.
+        if (killPromise) await killPromise;
       }
     },
     prepareAccept: async (evidence) => {

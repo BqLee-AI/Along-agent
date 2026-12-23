@@ -1,7 +1,8 @@
 import {
   SKILL_FILE_MAX_BYTES,
   SkillImportPreviewSchema,
-  type SkillImportPreview,
+  SkillToolsImportPreviewSchema,
+  type SkillToolsImportPreview,
 } from '@along/contracts';
 import { parseDocument } from 'yaml';
 import type { z } from 'zod';
@@ -50,7 +51,7 @@ export async function readSkillFile(request: Request): Promise<string> {
   }
 }
 
-export function parseSkillFile(content: string): SkillImportPreview {
+export function parseSkillFile(content: string): SkillToolsImportPreview {
   const opening = /^\uFEFF?---[ \t]*\r?\n/.exec(content);
   if (!opening) throw invalidSkill('SKILL.md must start with YAML frontmatter');
   const close = /^---[ \t]*(?:\r?\n|$)/gm;
@@ -79,10 +80,14 @@ export function parseSkillFile(content: string): SkillImportPreview {
       throw invalidSkill('SKILL.md metadata keys must be text');
     extras.metadata = Object.fromEntries(extras.metadata);
   }
-  return parseSkillFields(SkillImportPreviewSchema, {
+  const preview = parseSkillFields(SkillImportPreviewSchema, {
     name: value.get('name'),
     description: value.get('description'),
     body: content.slice(closing.index + closing[0].length),
     extras,
+  });
+  return parseSkillFields(SkillToolsImportPreviewSchema, {
+    ...preview,
+    allowed_tools: preview.extras['allowed-tools']?.trim().split(/\s+/u).filter(Boolean) ?? null,
   });
 }

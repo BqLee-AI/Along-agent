@@ -3,12 +3,14 @@ import type {
   ContextPolicy,
   ExecutionKind,
   FrozenMcpTool,
+  FrozenSkillCandidate,
   HarnessR3Context,
   WorkspaceGrant,
   TrustedExecutionContext,
 } from '@along/contracts';
 import type { TimeContext } from '../time/public.js';
 import type { AutoCompactPolicy } from './compact/auto-compact-policy.js';
+import type { ActiveExecutionProfile } from './run/execution-profile.js';
 
 export interface ConversationDeps {
   pool: Pool | null;
@@ -49,7 +51,13 @@ export interface RunContext {
     revision: number;
     role: string;
     instructions: string;
-    skill?: { id: string; revision: number; name: string; body: string };
+    skill?: {
+      id: string;
+      revision: number;
+      name: string;
+      body: string;
+      allowed_tools?: string[] | null;
+    };
   };
   autoCompactPolicy?: AutoCompactPolicy;
   workspaceGrants?: WorkspaceGrant[];
@@ -57,7 +65,8 @@ export interface RunContext {
   contextPolicy?: ContextPolicy;
   compactCompletionCap?: number;
   authorizationRevision?: 'delegation/1';
-  executionProfile?: 'compact-memory/1';
+  executionProfile?: ActiveExecutionProfile;
+  skillCatalog?: readonly FrozenSkillCandidate[];
   r3Context?: HarnessR3Context;
   trustedExecutionContext?: TrustedExecutionContext;
   mcpTools?: readonly FrozenMcpTool[];

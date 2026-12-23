@@ -24,6 +24,7 @@ import {
   CancelRunBodySchema,
   commitRetiredCancellation,
   isActiveV2Run,
+  isActiveExecutionProfile,
   ResumeRunBodySchema,
   insertAttempt,
   readRunEventCursor,
@@ -381,7 +382,7 @@ export async function resumeConversationRun(
       if (
         run.execution !== 'harness' ||
         run.frozen_context?.authorization_revision !== 'delegation/1' ||
-        run.frozen_context?.execution_profile !== 'compact-memory/1' ||
+        !isActiveExecutionProfile(run.frozen_context?.execution_profile) ||
         run.status !== 'suspended_approval' ||
         run.waiting_checkpoint_id !== input.checkpoint_id ||
         !run.waiting_approval_id

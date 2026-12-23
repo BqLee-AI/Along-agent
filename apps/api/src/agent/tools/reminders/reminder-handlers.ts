@@ -22,6 +22,9 @@ import { PaginatedListTasksInputSchema, TOOL_INPUT_SCHEMAS } from '../schemas.js
 import { readRunTimezoneSettings } from '../evidence/run-evidence.js';
 import { ApplicationError } from '../../../platform/errors.js';
 import { canPaginateTaskList, type ToolContext, type ToolResult } from '../contracts.js';
+import { lockRunBotScope } from '../../../features/bots/public.js';
+import { readRunSkillScope } from '../skill-scope.js';
+import { permitsRunTool, readRunPolicy } from '../run-policy.js';
 import type { ToolExecution } from '../handler-common.js';
 
 const CLARIFY_TEXT: Record<string, string> = {
@@ -293,7 +296,12 @@ export async function runListTasks(
   ctx: ToolContext,
   args: unknown,
 ): Promise<ToolExecution> {
-  const paginate = canPaginateTaskList(ctx.allowlist);
+  // Use the live narrowed intersection, not capabilities lost after admission.
+  const policy = await readRunPolicy(client, ctx);
+  const skill = await readRunSkillScope(client, ctx, await lockRunBotScope(client, ctx));
+  const paginate = canPaginateTaskList(
+    ctx.allowlist.filter((name) => skill.allowedTools.has(name) && permitsRunTool(name, policy)),
+  );
   const parsed = (
     paginate ? PaginatedListTasksInputSchema : TOOL_INPUT_SCHEMAS.list_tasks
   ).safeParse(args ?? {});

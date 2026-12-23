@@ -923,7 +923,7 @@ export function TaskComposer({
                     }
                   }}
                 >
-                  <option value="">不使用技能</option>
+                  <option value="">由 Bot 按需加载（不指定技能）</option>
                   {showPreviousSkill && task.skill ? (
                     <option value={skillValue} disabled>
                       {task.skill.name} · 版本 {task.skill.revision}（待重新选择）

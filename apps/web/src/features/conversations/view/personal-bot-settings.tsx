@@ -31,6 +31,7 @@ import { Textarea } from '@lorelum/lumen-ui/components/textarea';
 import { canSetDefault } from '@/features/model-settings/model/model-config';
 import { useModelCatalog } from '@/features/model-settings/viewmodel/model-catalog-context';
 import { readSkills } from '@/features/skills/model/skill';
+import { McpBindingChoices } from './mcp-binding-choices';
 import { useHistoryPage } from '@/shared/http/use-page';
 import { prepareAvatar } from '@/shared/ui/avatar-image';
 import { AvatarPicker } from '@/shared/ui/avatar-picker';
@@ -854,13 +855,28 @@ export function PersonalBotSettings({
                 </PermissionSection>
 
                 <PermissionSection
+                  title="远程 MCP 工具"
+                  Icon={Globe}
+                  count={(draft.mcp_bindings ?? []).reduce(
+                    (sum, binding) => sum + binding.allowed_tools.length,
+                    0,
+                  )}
+                >
+                  <McpBindingChoices
+                    bindings={draft.mcp_bindings ?? []}
+                    onChange={(bindings) => setValue('mcp_bindings', bindings)}
+                  />
+                </PermissionSection>
+                <PermissionSection
                   title="技能"
                   Icon={FileText}
                   count={assignedSkills.length}
                   countLabel="已分配"
                 >
                   <p className={`${fieldDescription} px-2 py-1`}>
-                    分配后，可在对话中为单条消息选用。技能是文本指令，不授予工具或资料权限。
+                    分配后，Bot
+                    可按需加载技能，也可在对话中明确选择。技能不授予权限；非空工具声明仅限制 Bot
+                    已有工具。
                   </p>
                   <ScopeChoices
                     title="分配给此 Bot 的技能"
@@ -868,6 +884,9 @@ export function PersonalBotSettings({
                       ...skillOptions.map((item) => ({
                         id: item.id,
                         label: `${item.name} · 版本 ${item.revision}${item.disabled_at ? '（已停用，可移除）' : ''} · ${item.description}`,
+                        description: item.allowed_tools
+                          ? `限制工具：${item.allowed_tools.join(', ')}`
+                          : '继承 Bot 工具权限',
                       })),
                       ...missingSkills.map((id) => ({
                         id,

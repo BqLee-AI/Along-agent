@@ -36,6 +36,7 @@ export type E2eHostInfo = {
   botId: string;
   botName: string;
   workspaceId: string;
+  mcpEndpoint: string;
   credentials: {
     loginName: string;
     password: string;
@@ -177,7 +178,10 @@ async function launchChromiumBrowser(): Promise<{
   // On Linux CI, Playwright launches headless Chromium directly under Bun.
   // On Windows, Bun's stdio pipe differs from Node so bridge via launchServer.
   if (process.platform !== 'win32') {
-    const browser = await chromium.launch({ headless: true });
+    const browser = await chromium.launch({
+      headless: true,
+      executablePath: process.env.WEB_E2E_CHROMIUM_EXECUTABLE,
+    });
     return {
       browser,
       closeBrowser: () => browser.close(),
@@ -190,7 +194,8 @@ async function launchChromiumBrowser(): Promise<{
       '-e',
       `
         import { chromium } from 'playwright-core';
-        const server = await chromium.launchServer({ headless: true, timeout: 15000 });
+        // CI uses the pinned Playwright bundle; local isolated fixture runs may use an installed Chromium.
+        const server = await chromium.launchServer({ headless: true, timeout: 15000, executablePath: process.env.WEB_E2E_CHROMIUM_EXECUTABLE });
         console.log(server.wsEndpoint());
         process.stdin.resume();
         process.stdin.once('end', () => server.close());

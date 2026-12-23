@@ -32,6 +32,7 @@ import { invokeBrowserDownload } from './browser-download.js';
 import { invokeBrowserUse } from './browser-use.js';
 import { invokeBrowserSearch } from './browser-search.js';
 import { invokeBrowserResearch } from './browser-research.js';
+import { runLoadSkill } from './skill-scope.js';
 
 type Handler = (pool: Pool, context: ToolContext, input: InvocationInput) => Promise<ToolOutcome>;
 type LocalHandler = (
@@ -56,6 +57,7 @@ async function project(executed: Promise<ToolExecution>): Promise<ToolResult> {
 
 // Handlers depend on the invocation gate. Keep its static definitions independent of dispatch.
 export const handlers: Record<ToolId, Handler> = {
+  load_skill: local((_pool, client, ctx, input) => runLoadSkill(client, ctx, input.args)),
   create_reminder: local((_pool, client, ctx, input) =>
     runCreateReminder(client, ctx, input.args, input.invocationId),
   ),
