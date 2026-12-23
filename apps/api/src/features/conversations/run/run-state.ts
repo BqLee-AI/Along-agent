@@ -9,6 +9,11 @@ import { notifyRunChanged, notifyWakeTopic } from '../../../db/signal-hub.js';
 import { stateConflict } from '../../../platform/errors.js';
 import { appendCheckpoint } from './checkpoints.js';
 import { finishAttempt } from './repository.js';
+import {
+  isActiveExecutionProfile,
+  publicRunLifecycle,
+  type RunLifecycle,
+} from './execution-profile.js';
 import { insertMessage } from './messages.js';
 import type { RunContext } from '../contracts.js';
 
@@ -20,7 +25,7 @@ export async function appendEvent(
 ): Promise<ThreadEvent> {
   if (type === 'thread.started') {
     const authority = (
-      await client.query<{ lifecycle: 'request-bound' | 'server-owned' | null }>(
+      await client.query<{ lifecycle: RunLifecycle | null }>(
         `SELECT frozen_context->>'execution_lifecycle' AS lifecycle
          FROM agent_runs WHERE id=$1 AND owner_id=$2`,
         [context.runId, context.ownerId],
@@ -30,7 +35,7 @@ export async function appendEvent(
       ...(payload as Record<string, unknown>),
       stream_protocol_version: DELEGATION_THREAD_PROTOCOL_VERSION,
       authorization_revision: 'delegation/1',
-      execution_lifecycle: authority?.lifecycle ?? 'request-bound',
+      execution_lifecycle: publicRunLifecycle(authority?.lifecycle),
     };
   }
   const event = ThreadEventSchema.parse({
@@ -137,7 +142,7 @@ export async function commitTerminalFacts(
 /**
  * Canonical active SSE v2 terminal eligibility shared by explicit cancel,
  * orphan recovery, compact interruption, and document rejection termination.
- * Only active compact-memory/1 delegation/1 or compactControl Runs emit v2
+ * Only active compact-memory delegation/1 or compactControl Runs emit v2
  * goal_result terminals; retired historical profiles always use commitRetiredTerminal.
  */
 export function isActiveV2Run(
@@ -151,7 +156,8 @@ export function isActiveV2Run(
     | undefined,
 ): boolean {
   return (
-    frozen?.execution_profile === 'compact-memory/1' &&
+    !!frozen &&
+    isActiveExecutionProfile(frozen.execution_profile) &&
     (frozen.authorization_revision === 'delegation/1' || frozen.compactControl === true)
   );
 }

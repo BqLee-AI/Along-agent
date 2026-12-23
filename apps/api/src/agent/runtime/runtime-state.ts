@@ -244,7 +244,12 @@ export class RuntimeState {
           requireCompatible(first.tool_calls.every((call) => isParallelRead(call.function.name)));
         if (observation.tool_id === 'feishu_docx_read')
           return { ...unit, entries: [observationEntry(unit.observation)] };
-        if (observation.tool_id === 'browser_research_public_web') {
+        // Reconstruct the model view from the accepted skill body, never saved
+        // native message text. The loader can be absent from the current catalog.
+        if (
+          observation.tool_id === 'browser_research_public_web' ||
+          observation.tool_id === 'load_skill'
+        ) {
           requireCompatible(observation.view === 'full' && !unit.projected);
           return {
             observation,

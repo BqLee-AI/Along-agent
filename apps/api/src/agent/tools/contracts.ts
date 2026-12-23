@@ -6,6 +6,7 @@ import type {
   BrowserApprovalPayload,
   BrowserUsePayload,
   FrozenMcpTool,
+  FrozenSkillCandidate,
   HarnessApprovalDecision,
   HarnessR3Context,
   BrowserDownloadPublicCsvPayload,
@@ -15,6 +16,7 @@ import type {
   LearnDocsSearchPayload,
   RemoteMcpResultPayload,
   SandboxRunPayload,
+  SkillLoadedPayload,
 } from '@along/contracts';
 import type {
   FollowupRegisteredPayload,
@@ -88,7 +90,8 @@ export type ToolId =
   | 'browser_search_public_web'
   | 'browser_research_public_web'
   | 'read_attachment_slice'
-  | 'sandbox_run';
+  | 'sandbox_run'
+  | 'load_skill';
 
 /** Shared capability predicate for paginated `list_tasks` parameters (`after_task_id`, `future_only`). */
 export function canPaginateTaskList(allowlist: readonly string[]): boolean {
@@ -121,6 +124,8 @@ export interface RunToolPolicyContext {
   /** Host bindings for this Run only, never a model-supplied or live remote catalog. */
   frozenToolPolicies?: ReadonlyMap<string, ToolDefinition>;
   requiredMemoryScope?: AccountMemoryDisclosureScope;
+  /** Frozen skill directory for this Run, used to distinguish narrowing skills from unconstrained ones. */
+  skillCatalog?: readonly FrozenSkillCandidate[];
 }
 
 export interface ToolContext extends RunToolPolicyContext {
@@ -324,6 +329,7 @@ export type ToolPayload =
   | FeishuDocxPayload
   | LearnDocsSearchPayload
   | RemoteMcpResultPayload
+  | SkillLoadedPayload
   | BrowserReadPublicPagePayload
   | BrowserDownloadPublicCsvPayload
   | BrowserSearchPublicWebPayload

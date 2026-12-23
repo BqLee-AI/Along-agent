@@ -14,6 +14,7 @@ import {
 } from '../src/features/conversations/view/conversation-messages';
 import { RunStatusPanel, TaskComposer } from '../src/features/conversations/view/task-views';
 import type { ConversationTask } from '../src/features/conversations/viewmodel/use-conversation-task';
+import { useConversationPresentation } from '../src/features/conversations/viewmodel/use-conversation-presentation';
 import { RunResults } from '../src/features/conversations/view/run-results';
 
 const botName = 'Research Bot';
@@ -256,6 +257,26 @@ it('renders durable research in current and reopened chat without confusing a su
         created_at: created,
         ended_at: created,
         original: { state: 'legacy_unavailable' },
+        tool_usage: [
+          {
+            kind: 'skill_loaded',
+            invocation_id: '33333333-3333-4333-8333-333333333333',
+            name: 'weekly-report',
+            revision: 2,
+          },
+          {
+            kind: 'remote_mcp',
+            invocation_id: '44444444-4444-4444-8444-444444444444',
+            model_name: 'mcp__records__lookup',
+            outcome: 'success',
+          },
+          {
+            kind: 'remote_mcp',
+            invocation_id: '55555555-5555-4555-8555-555555555555',
+            model_name: 'mcp__records__lookup',
+            outcome: 'denied',
+          },
+        ],
         public_web_research: {
           provider: 'deepseek',
           search_attempts: 3,
@@ -326,18 +347,27 @@ it('renders durable research in current and reopened chat without confusing a su
   expect(renderReply(composerTask({ messages: [message] }))).not.toContain(
     'data-testid="public-web-research"',
   );
-  const resultProps = {
-    task: composerTask(),
-    entries: [{ runId, history }],
-    conversationId,
-    needsAction: false,
-  };
-  const unmatched = renderToStaticMarkup(createElement(RunResults, resultProps));
+  function HistoryResults({ researchInChat }: { researchInChat?: ReadonlySet<string> }) {
+    const task = composerTask({ runs: [history] });
+    const { entries, needsAction } = useConversationPresentation(task);
+    return createElement(RunResults, {
+      task,
+      entries,
+      needsAction,
+      conversationId,
+      researchInChat,
+    });
+  }
+  const unmatched = renderToStaticMarkup(createElement(HistoryResults));
   expect(unmatched).toContain('data-testid="public-web-research"');
+  expect(unmatched).toContain('已加载技能：weekly-report · 版本 2');
+  expect(unmatched).toContain('远程 MCP：mcp__records__lookup · 成功');
+  expect(unmatched).toContain('远程 MCP：mcp__records__lookup · 拒绝');
   const matched = renderToStaticMarkup(
-    createElement(RunResults, { ...resultProps, researchInChat: new Set([runId]) }),
+    createElement(HistoryResults, { researchInChat: new Set([runId]) }),
   );
   expect(matched).not.toContain('data-testid="public-web-research"');
+  expect(matched).toContain('已加载技能：weekly-report · 版本 2');
 });
 
 it('attaches a saved report to the live or reopened assistant reply', () => {

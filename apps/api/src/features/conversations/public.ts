@@ -1,5 +1,11 @@
 // Supported conversation facts and caller-owned transaction operations.
 export {
+  isActiveExecutionProfile,
+  isServerOwnedLifecycle,
+  publicRunLifecycle,
+} from './run/execution-profile.js';
+export type { ActiveExecutionProfile, RunLifecycle } from './run/execution-profile.js';
+export {
   countConcurrentRuns,
   requireOwnerRunCapacity,
   resolveOwnerRunLimit,

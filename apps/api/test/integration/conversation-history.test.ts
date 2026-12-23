@@ -505,6 +505,162 @@ maybe('owner-scoped read-only conversation history HTTP', () => {
     );
   });
 
+  it('negotiates frozen accepted skill and MCP usage without exposing candidate bodies or raw results', async () => {
+    const owner = await user(pool);
+    const other = await user(pool);
+    const cid = await conversation(pool, owner);
+    const at = '2026-10-28T09:00:00.123456Z';
+    const mid = await message(pool, owner, cid, 'history tool facts', at);
+    const runId = randomUUID();
+    const tool = 'mcp__history__search';
+    const unusedTool = 'mcp__history__unused';
+    const first = {
+      id: randomUUID(),
+      revision: 2,
+      name: 'accepted-skill',
+      description: 'accepted steps',
+      allowed_tools: null,
+    };
+    const unused = {
+      id: randomUUID(),
+      revision: 1,
+      name: 'unused-skill',
+      description: 'never loaded',
+      allowed_tools: null,
+    };
+    const serverId = randomUUID();
+    const mapping = (model_name: string, original_name: string) => ({
+      model_name,
+      original_name,
+      server_id: serverId,
+      server_slug: 'history',
+      catalog_revision: 1,
+      grant_revision: 1,
+      catalog_sha256: 'a'.repeat(64),
+      description: 'private catalog description',
+      input_schema: { type: 'object' },
+      classification: 'read_only',
+    });
+    await pool.query(
+      `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,status,budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id,created_at)
+       VALUES ($1,$2,$3,'assistant/r1','chat','running',10,8000,'harness',$4,$5,$6,$7)`,
+      [
+        runId,
+        owner,
+        cid,
+        JSON.stringify(['load_skill', tool, unusedTool]),
+        {
+          execution_profile: 'compact-memory/skills/1',
+          authorization_revision: 'delegation/1',
+          skillCatalog: [first, unused],
+          mcpTools: [mapping(tool, 'search'), mapping(unusedTool, 'unused')],
+        },
+        mid,
+        at,
+      ],
+    );
+    const attempt = randomUUID();
+    let slot = 0;
+    const insert = async (toolId: string, accepted: unknown, outcome: string | null) => {
+      const id = randomUUID();
+      await pool.query(
+        `INSERT INTO tool_invocations(invocation_id,owner_id,conversation_id,run_id,call_key,
+          first_attempt_id,first_request_id,tool_id,args_hash,args_bytes,execution_kind,frozen_context,
+          state,outcome_kind,result_version,accepted_result,accepted_attempt_id,accepted_request_id,accepted_at)
+         VALUES($1,$2,$3,$4,$5,$6,'history',$7,repeat('c',64),1,$8,'{}',
+           CASE WHEN $9::jsonb IS NULL THEN 'reserved' ELSE 'completed' END,
+           $10,CASE WHEN $9::jsonb IS NOT NULL THEN 1 END,$9::jsonb,
+           CASE WHEN $9::jsonb IS NOT NULL THEN $6::uuid END,
+           CASE WHEN $9::jsonb IS NOT NULL THEN 'history' END,
+           CASE WHEN $9::jsonb IS NOT NULL THEN now() END)`,
+        [
+          id,
+          owner,
+          cid,
+          runId,
+          `harness/${++slot}`,
+          attempt,
+          toolId,
+          toolId === 'load_skill' ? 'local' : 'read_only',
+          accepted,
+          outcome,
+        ],
+      );
+      return id;
+    };
+    const loaded = await insert(
+      'load_skill',
+      {
+        status: 'ok',
+        result: {
+          kind: 'skill_loaded',
+          skill: {
+            id: first.id,
+            name: first.name,
+            revision: first.revision,
+            body: 'PRIVATE SKILL BODY',
+          },
+        },
+      },
+      'success',
+    );
+    const called = await insert(
+      tool,
+      {
+        status: 'ok',
+        result: {
+          kind: 'remote_mcp_result',
+          source: {
+            server_id: serverId,
+            server_slug: 'history',
+            catalog_revision: 1,
+            tool_name: 'search',
+            model_name: tool,
+          },
+          fetched_at: '2026-10-28T09:00:00.000Z',
+          content: [{ type: 'text', text: 'PRIVATE RAW MCP RESULT' }],
+        },
+      },
+      'success',
+    );
+    const failed = await insert(
+      tool,
+      { status: 'failed', error: { code: 'REMOTE_MCP_SERVICE_FAILED', message: 'PRIVATE ERROR' } },
+      'failed',
+    );
+    await insert(unusedTool, null, null);
+    await insert(
+      'load_skill',
+      { status: 'denied', error: { code: 'TOOL_INPUT_INVALID', message: 'PRIVATE ARGUMENT' } },
+      'denied',
+    );
+    const path = `${base}/${cid}/runs`;
+    for (const query of ['', '?format=wechat-v1', '?format=research-v1']) {
+      const response = await get(pool, owner, path + query);
+      expect(response.status).toBe(200);
+      expect(JSON.stringify(response.body)).not.toContain('tool_usage');
+    }
+    const result = await get(pool, owner, `${path}?format=tools-v1`);
+    expect(result.status).toBe(200);
+    expect(result.body.data).toMatchObject({
+      items: [
+        {
+          run_id: runId,
+          tool_usage: [
+            { kind: 'skill_loaded', invocation_id: loaded, name: first.name, revision: 2 },
+            { kind: 'remote_mcp', invocation_id: called, model_name: tool, outcome: 'success' },
+            { kind: 'remote_mcp', invocation_id: failed, model_name: tool, outcome: 'failed' },
+          ],
+        },
+      ],
+    });
+    const raw = JSON.stringify(result.body);
+    for (const secret of ['PRIVATE', unused.name, unusedTool, 'private catalog description']) {
+      expect(raw).not.toContain(secret);
+    }
+    expect((await get(pool, other, `${path}?format=tools-v1`)).status).toBe(403);
+  });
+
   it('projects only accepted in-scope DeepSeek evidence without exposing private tool data', async () => {
     const owner = await user(pool);
     const stranger = await user(pool);

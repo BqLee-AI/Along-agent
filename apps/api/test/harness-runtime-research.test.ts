@@ -10,7 +10,10 @@ import { RuntimeResearch } from '../src/agent/runtime/runtime-research.js';
 import { executeRuntimeLoop } from '../src/agent/runtime/runtime-loop.js';
 import { RuntimeState } from '../src/agent/runtime/runtime-state.js';
 import type { HarnessSessionOperations } from '../src/agent/runtime/session.js';
-import { selectDelegationToolDefinitions } from '../src/agent/tools/catalog.js';
+import {
+  LOAD_SKILL_RESERVED_TOOL_DEFINITION,
+  selectDelegationToolDefinitions,
+} from '../src/agent/tools/catalog.js';
 import type { ToolResult } from '../src/agent/tools/contracts.js';
 import { toolDefinition } from '../src/agent/tools/definitions.js';
 
@@ -557,6 +560,42 @@ for (const restored of [false, true]) {
   });
 }
 
+for (const restored of [false, true]) {
+  test(`load_skill is context-only during ${restored ? 'restored' : 'live'} source discovery`, async () => {
+    const loaded = {
+      view: 'full',
+      invocation_id: prefsId,
+      tool_id: 'load_skill',
+      result: {
+        status: 'ok',
+        result: {
+          kind: 'skill_loaded',
+          skill: { id: inputId, revision: 1, name: 'release', body: 'Find release links.' },
+        },
+      },
+    } satisfies HarnessObservation;
+    const search = observation(searchId, 'search', [candidate], 'find_sources');
+    const goal = completed(searchId);
+    const start = startWith([tool], restored ? [loaded, search] : []);
+    start.tools.push(LOAD_SKILL_RESERVED_TOOL_DEFINITION);
+    const fixture = loopOps(
+      [
+        ...(restored
+          ? []
+          : [
+              proposal('load_skill', { name: 'release' }),
+              proposal(tool, { query: 'release', purpose: 'find_sources' }),
+            ]),
+        proposal('finish_goal', goal),
+      ],
+      restored ? [] : [loaded, search],
+    );
+    await executeRuntimeLoop(new RuntimeState(start), start, fixture.ops);
+    expect(fixture.finished).toEqual([goal]);
+    expect(fixture.reserved).toEqual(restored ? [] : ['load_skill', tool]);
+  });
+}
+
 test('a frozen context loader does not itself satisfy source discovery or verification', () => {
   const loader = 'fixture_context_loader';
   const context = {
@@ -659,4 +698,66 @@ test('rejects mismatched receipt identity, requested sources, and restored linea
   expect(() =>
     research.restore(observation(readId, 'read', [{ ...candidate, snippet: 'Changed summary' }])),
   ).toThrow('does not match its accepted search source');
+});
+
+test('soft-guides revoked tools after an unconstrained skill load, but hard-stops after a narrowing skill load', async () => {
+  const skillId = '00000000-0000-4000-8000-000000000099';
+  const loadedOutcome: ToolResult = {
+    status: 'ok',
+    result: {
+      kind: 'skill_loaded',
+      skill: { id: skillId, revision: 1, name: 'helper', body: 'Follow the host rules.' },
+    },
+  };
+  const partial: GoalResult = {
+    status: 'blocked',
+    outcomes: [{ description: 'Unavailable tool', status: 'blocked', receipt_refs: [] }],
+    clarification: null,
+    answer: 'list_tasks is no longer available.',
+  };
+
+  for (const allowedTools of [null, ['get_user_prefs']] as const) {
+    const start = {
+      ...startWith([prefs.tool_id, 'list_tasks']),
+      tools: [
+        ...startWith([prefs.tool_id, 'list_tasks']).tools,
+        LOAD_SKILL_RESERVED_TOOL_DEFINITION,
+      ],
+    };
+    const fixture = loopOps(
+      [
+        proposal('load_skill', { name: 'helper' }),
+        proposal('list_tasks', {}),
+        proposal('finish_goal', partial),
+      ],
+      [
+        {
+          invocation_id: searchId,
+          tool_id: 'load_skill',
+          result: loadedOutcome,
+        },
+      ],
+    );
+    fixture.ops.permitsTool = async (name) => name !== 'list_tasks';
+    await executeRuntimeLoop(new RuntimeState(start), start, fixture.ops, {
+      toolPolicyContext: {
+        skillCatalog: [
+          {
+            id: skillId,
+            revision: 1,
+            name: 'helper',
+            description: 'Helper skill',
+            allowed_tools: allowedTools ? [...allowedTools] : null,
+          },
+        ],
+      },
+    });
+    if (allowedTools === null) {
+      expect(fixture.failed).toEqual([]);
+      expect(fixture.finished).toEqual([partial]);
+    } else {
+      expect(fixture.failed).toMatchObject([{ outcome: 'failed', error: { code: 'TOOL_DENIED' } }]);
+      expect(fixture.finished).toEqual([]);
+    }
+  }
 });

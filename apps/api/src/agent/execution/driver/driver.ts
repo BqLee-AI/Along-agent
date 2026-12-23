@@ -10,6 +10,7 @@ import { executeAttempt } from '../../runtime/execute.js';
 import {
   commitRetiredTerminal,
   isActiveV2Run,
+  isServerOwnedLifecycle,
   latestAttemptId,
   lockRun,
   failCompact,
@@ -393,7 +394,7 @@ export class RunDriver {
             `SELECT r.id,r.owner_id,r.conversation_id FROM agent_runs r
            JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
            LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
-           WHERE h.bot_id IS NULL AND r.frozen_context->>'execution_lifecycle'='server-owned'
+           WHERE h.bot_id IS NULL AND r.frozen_context->>'execution_lifecycle' IN ('server-owned','server-owned-skills/1')
              AND (r.status='running' OR (r.status='paused' AND EXISTS (
                SELECT 1 FROM harness_pauses p WHERE p.run_id=r.id AND p.state='paused' AND p.reason='runtime'
              ))) AND NOT (r.id=ANY($1::uuid[]))
@@ -428,7 +429,7 @@ export class RunDriver {
               if (
                 locked.run.status !== 'running' ||
                 locked.attempt.status !== 'running' ||
-                locked.run.frozen_context?.execution_lifecycle !== 'server-owned'
+                !isServerOwnedLifecycle(locked.run.frozen_context?.execution_lifecycle)
               )
                 return;
               await client.query(

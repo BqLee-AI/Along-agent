@@ -687,7 +687,10 @@ it.each([
         return new Response(sse, { headers: { 'content-type': 'text/event-stream' } });
       }
       if (url.pathname === '/api/v1/me') return ok(me);
-      if (url.pathname === `/api/v1/bots/${a}/skills`) return ok({ items: [available] });
+      if (url.pathname === `/api/v1/bots/${a}/skills`) {
+        expect(url.searchParams.get('format')).toBe('tools-v1');
+        return ok({ items: [{ ...available, allowed_tools: null }] });
+      }
       if (url.pathname === `/api/v1/conversations/${cid}/runs`) return ok(empty);
       if (url.pathname === `/api/v1/conversations/${cid}/messages`)
         return ok({ ...empty, items: archived ? [archived] : [] });
@@ -854,6 +857,7 @@ describe('Bot MCP bindings backward compatibility in Web model and settings', ()
           return ok({ items: [], default_selection: null });
         if (url.pathname === '/api/v1/workspaces') return ok({ items: [] });
         if (url.pathname === '/api/v1/skills') return ok({ items: [], next_cursor: null });
+        if (url.pathname === '/api/v1/mcp-servers') return ok({ items: [] });
         if (url.pathname === '/api/v1/browser-use/config') return ok({ enabled: false });
         if (url.pathname === `/api/v1/bots/${b}` && method === 'GET') {
           return ok({ ...botWithBindings, format: 'avatars-v1' });
@@ -894,6 +898,14 @@ describe('Bot MCP bindings backward compatibility in Web model and settings', ()
         await new Promise((resolve) => setTimeout(resolve, 20));
       });
 
+      expect(container.textContent).toContain('docs_search');
+      expect(container.textContent).toContain('docs_fetch');
+      expect(container.textContent).toContain('已失效');
+      expect(
+        [...container.querySelectorAll('button')].some((button) =>
+          button.textContent?.includes('移除绑定'),
+        ),
+      ).toBe(true);
       const nameInput = container.querySelector<HTMLInputElement>('input[id$="-name"]');
       expect(nameInput).not.toBeNull();
       await act(async () => {

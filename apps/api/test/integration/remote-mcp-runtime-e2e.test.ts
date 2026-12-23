@@ -6,7 +6,9 @@ import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT,
   RunViewSchema,
+  type GoalResult,
   type HarnessModelMessage,
   type HarnessModelStep,
   type McpServerView,
@@ -24,6 +26,14 @@ import {
 } from '../../src/features/conversations/public.js';
 import { loadTimeContext } from '../../src/features/time/public.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
+import { RunOwnership } from '../../src/agent/execution/driver/ownership.js';
+import {
+  MissingResearchEvidence,
+  validateGoalResult,
+} from '../../src/agent/execution/result/goal-result.js';
+import type { ConversationDeps, RunContext } from '../../src/agent/execution/contracts.js';
+import { withTransaction } from '../../src/db/transaction.js';
+import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
 import { cancelConversationRun } from '../../src/agent/run/run-actions.js';
 import { continueConversationPause, requestConversationPause } from '../../src/agent/run/pause.js';
 import { executeAttempt } from '../../src/agent/runtime/execute.js';
@@ -304,6 +314,407 @@ suite(
       expect(synced.status).toBe(200);
       return (synced.json.data as { server: McpServerView }).server;
     }
+
+    test('skill restrictions narrow real MCP dispatch and frozen mappings; history is read-only', async () => {
+      const owner = await seedAdmittedSession(db.pool);
+      const modelId = 'fixture-skill-mcp';
+      await configureTestModel(db.pool, owner.userId, modelId);
+      const mcp = await startControlledMcpServer({
+        tools: ['lookup', 'other'].map((name) => ({
+          name,
+          description: `${name} public facts`,
+          annotations: { readOnlyHint: true },
+          inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        })),
+        onCall: (params, _req, res, rpcId) => {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpcId,
+              result: { content: [{ type: 'text', text: `fixture-only ${params.name}` }] },
+            }),
+          );
+        },
+      });
+      const seen: CapturedModelReq[] = [];
+      const tool = 'mcp__skilldocs__lookup';
+      const excluded = 'mcp__skilldocs__other';
+      const modelServer = http.createServer((req, res) => {
+        void (async () => {
+          const body = ModelReqSchema.parse(await jsonBody(req));
+          seen.push(body);
+          const names = body.tools?.map((entry) => entry.function.name) ?? [];
+          const receipt = (body.messages as HarnessModelMessage[]).findLast(
+            (message) => message.role === 'tool',
+          );
+          let name: string;
+          let args: unknown;
+          if (names.includes('load_skill')) {
+            name = 'load_skill';
+            args = { name: 'lookup-skill' };
+          } else if (receipt && receipt.content.includes('remote_mcp_result')) {
+            const obs = JSON.parse(receipt.content) as { invocation_id: string };
+            name = 'finish_goal';
+            args = {
+              status: 'completed',
+              clarification: null,
+              answer: 'Report checked',
+              outcomes: [
+                {
+                  description: 'Read fixture facts',
+                  status: 'achieved',
+                  receipt_refs: [obs.invocation_id],
+                },
+              ],
+            };
+          } else {
+            name = tool;
+            args = {};
+          }
+          sendModelSse(res, {
+            message: {
+              content: null,
+              tool_calls: [
+                {
+                  id: randomUUID(),
+                  type: 'function',
+                  function: { name, arguments: JSON.stringify(args) },
+                },
+              ],
+            },
+            usage: { total_tokens: 5 },
+          });
+        })().catch(() => res.destroy());
+      });
+      try {
+        const modelBase = await listen(modelServer);
+        const deps = {
+          pool: db.pool,
+          timeContext: loadTimeContext('fixture-v1'),
+          remoteMcpOptions: { outboundPolicy: LOOPBACK_POLICY, syncDeadlineMs: 1000 },
+          harness: {
+            maxIterations: 8,
+            maxTokens: 8000,
+            contextPolicy: createContextPolicy({ completionCap: 512, model: modelId }),
+          },
+          modelTransport: async () => ({
+            model: createLocalFixtureModelTransport({ baseUrl: `${modelBase}/v1`, model: modelId }),
+            measure: measureSdkContext,
+          }),
+        };
+        const app = createApp({ ...deps, tzdbVersion: 'fixture-v1', apiRateLimitEnabled: false });
+        const server = await registerAndSyncServer(app, owner, { slug: 'skilldocs', url: mcp.url });
+        const created = await callApi(
+          app,
+          owner,
+          'POST',
+          '/api/v1/skills?format=tools-v1',
+          {
+            name: 'lookup-skill',
+            description: 'Read public fixture facts',
+            body: 'Find reference facts.',
+            allowed_tools: [tool],
+          },
+          { 'idempotency-key': randomUUID() },
+        );
+        expect(created.status).toBe(200);
+        const skill = z.object({ id: z.string(), revision: z.number() }).parse(created.json.data);
+        const botResponse = await callApi(app, owner, 'POST', '/api/v1/bots', {
+          name: 'Skill MCP Bot',
+          introduction: '',
+          role: 'Lookup',
+          instructions: '',
+          model_selection: null,
+          tool_ids: ['list_tasks'],
+          workspace_ids: [],
+          skill_ids: [skill.id],
+          mcp_bindings: [
+            {
+              server_id: server.id,
+              catalog_revision: server.latest_catalog_revision,
+              allowed_tools: ['lookup', 'other'],
+            },
+          ],
+        });
+        expect(botResponse.status).toBe(200);
+        const bot = botResponse.json.data as PersonalBot;
+        async function admit(selected?: typeof skill) {
+          const response = await callApi(
+            app,
+            owner,
+            'POST',
+            `/api/v1/bots/${bot.id}/conversations`,
+            {},
+            { 'idempotency-key': randomUUID() },
+          );
+          const conversationId = z
+            .object({ conversation_id: z.string() })
+            .parse(response.json.data).conversation_id;
+          const run = await startConversationRun(
+            deps,
+            owner.userId,
+            randomUUID(),
+            {
+              conversation_id: conversationId,
+              execution: 'harness',
+              authorization_revision: 'delegation/1',
+              raw_text: 'Read public fixture facts',
+              ...(selected ? { skill: selected } : {}),
+            },
+            null,
+            owner.sessionId,
+          );
+          return run.context!;
+        }
+        const explicit = await admit(skill);
+        // Even without a loader, a nonempty restriction must exclude the old
+        // unrestricted native execution profile.
+        expect(explicit.executionProfile).toBe('compact-memory/skills/1');
+        expect(explicit.allowlist).toEqual([tool]);
+        expect(explicit.mcpTools?.map((item) => item.model_name)).toEqual([tool]);
+        expect([...explicit.frozenToolPolicies!.keys()]).toEqual([tool]);
+        await executeAttempt(deps, explicit, async () => true);
+        expect(seen[0]?.tools?.map((entry) => entry.function.name)).toEqual([tool, 'finish_goal']);
+        expect(mcp.callCount).toBe(1);
+        const automatic = await admit();
+        expect(automatic.allowlist).toContain(excluded);
+        const offset = seen.length;
+        await executeAttempt(deps, automatic, async () => true);
+        expect(seen[offset]?.tools?.map((entry) => entry.function.name)).toContain('load_skill');
+        expect(seen[offset + 1]?.tools?.map((entry) => entry.function.name)).toEqual([
+          tool,
+          'finish_goal',
+        ]);
+        expect(mcp.callCount).toBe(2);
+        const { rows } = await db.pool.query(
+          'SELECT status FROM agent_runs WHERE id=ANY($1::uuid[])',
+          [[explicit.runId, automatic.runId]],
+        );
+        expect(rows).toEqual([{ status: 'done' }, { status: 'done' }]);
+        const history = await callApi(
+          app,
+          owner,
+          'GET',
+          `/api/v1/conversations/${automatic.conversationId}/runs?format=tools-v1`,
+        );
+        expect(history.status).toBe(200);
+        expect(history.json.data).toMatchObject({
+          items: [
+            {
+              tool_usage: [
+                { kind: 'skill_loaded', name: 'lookup-skill', revision: 1 },
+                { kind: 'remote_mcp', model_name: tool, outcome: 'success' },
+              ],
+            },
+          ],
+        });
+        expect(JSON.stringify(history.json)).not.toContain('fixture-only lookup');
+        expect(mcp.callCount).toBe(2);
+        expect(mcp.listCount).toBe(1);
+      } finally {
+        await closeServer(modelServer);
+        await closeServer(mcp.server);
+      }
+    });
+
+    test('loaded skill preserves source discovery but real MCP business evidence requires an actual page read', async () => {
+      const owner = await seedAdmittedSession(db.pool);
+      const modelId = 'fixture-mixed-skill';
+      await configureTestModel(db.pool, owner.userId, modelId);
+      const research = 'browser_research_public_web';
+      const tool = 'mcp__mixedskill__lookup';
+      const mcp = await startControlledMcpServer({
+        tools: [
+          {
+            name: 'lookup',
+            description: 'Read a public fixture fact',
+            annotations: { readOnlyHint: true },
+            inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+          },
+        ],
+        onCall: (_params, _req, res, rpcId) => {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpcId,
+              result: { content: [{ type: 'text', text: 'Fixture business fact' }] },
+            }),
+          );
+        },
+      });
+      const owners: RunOwnership[] = [];
+      const captured = Promise.withResolvers<RunContext>();
+      const deps: ConversationDeps = {
+        pool: db.pool,
+        timeContext: loadTimeContext('fixture-v1'),
+        remoteMcpOptions: { outboundPolicy: LOOPBACK_POLICY, syncDeadlineMs: 1000 },
+        harness: {
+          maxIterations: 16,
+          maxTokens: 8000,
+          contextPolicy: createContextPolicy({ completionCap: 512, model: modelId }),
+        },
+        runDriver: {
+          async acquire(runId) {
+            const ownership = await RunOwnership.tryAcquire(db.pool, runId);
+            if (!ownership) throw new Error('expected to acquire fixture Run');
+            owners.push(ownership);
+            return ownership;
+          },
+          release: (ownership) => ownership.close(),
+          start(_deps, ctx) {
+            captured.resolve(ctx);
+          },
+        },
+      };
+      try {
+        const app = createApp({
+          pool: db.pool,
+          tzdbVersion: 'fixture-v1',
+          remoteMcpOptions: deps.remoteMcpOptions,
+          apiRateLimitEnabled: false,
+        });
+        const server = await registerAndSyncServer(app, owner, {
+          slug: 'mixedskill',
+          url: mcp.url,
+        });
+        const skillResponse = await callApi(
+          app,
+          owner,
+          'POST',
+          '/api/v1/skills?format=tools-v1',
+          {
+            name: 'mixed-research',
+            description: 'Find public release links and read a public reference',
+            body: 'Find relevant links before combining public facts.',
+            allowed_tools: [research, tool],
+          },
+          { 'idempotency-key': randomUUID() },
+        );
+        expect(skillResponse.status).toBe(200);
+        const skill = z.object({ id: z.string() }).parse(skillResponse.json.data);
+        const botResponse = await callApi(app, owner, 'POST', '/api/v1/bots', {
+          name: 'Mixed research Bot',
+          introduction: '',
+          role: 'Research',
+          instructions: '',
+          model_selection: null,
+          tool_ids: [CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT],
+          workspace_ids: [],
+          skill_ids: [skill.id],
+          mcp_bindings: [
+            {
+              server_id: server.id,
+              catalog_revision: server.latest_catalog_revision,
+              allowed_tools: ['lookup'],
+            },
+          ],
+        });
+        expect(botResponse.status).toBe(200);
+        const bot = botResponse.json.data as PersonalBot;
+        const conv = await callApi(
+          app,
+          owner,
+          'POST',
+          `/api/v1/bots/${bot.id}/conversations`,
+          {},
+          {
+            'idempotency-key': randomUUID(),
+          },
+        );
+        const conversationId = z
+          .object({ conversation_id: z.string() })
+          .parse(conv.json.data).conversation_id;
+        const candidate = {
+          url: 'https://example.com/release',
+          title: 'Release',
+          snippet: 'Summary',
+        };
+        await withDeepSeekSearchFixture(
+          undefined,
+          ({ url }) =>
+            url.endsWith('/fetch')
+              ? Response.json({ title: 'Release', content: 'Actual release page text.' })
+              : Response.json({ results: [candidate] }),
+          async (calls) => {
+            const started = await startConversationRun(
+              deps,
+              owner.userId,
+              randomUUID(),
+              {
+                conversation_id: conversationId,
+                execution: 'harness',
+                authorization_revision: 'delegation/1',
+                raw_text: 'Find public release links and read the reference.',
+              },
+              randomUUID(),
+              owner.sessionId,
+            );
+            expect(started.serverOwned).toBe(true);
+            const ctx = await captured.promise;
+            expect(ctx.allowlist).toContain(research);
+            expect(ctx.allowlist).toContain('load_skill');
+            let slot = 0;
+            async function invoke(toolId: string, args: unknown) {
+              const reservation = await reserveToolInvocation(db.pool, ctx, {
+                toolId,
+                args,
+                callKey: `harness/${++slot}`,
+              });
+              return invokeTool(db.pool, ctx, { ...reservation, toolId, args });
+            }
+            const load = await invoke('load_skill', { name: 'mixed-research' });
+            expect(load.status).toBe('ok');
+            const search = await invoke(research, {
+              query: 'public release',
+              purpose: 'find_sources',
+            });
+            if (search.status !== 'ok' || search.result.kind !== research)
+              throw new Error('expected accepted source discovery');
+            const goal = (...refs: string[]): GoalResult => ({
+              status: 'completed',
+              clarification: null,
+              answer: 'Release references',
+              outcomes: [
+                {
+                  description: 'Read public release evidence',
+                  status: 'achieved',
+                  receipt_refs: refs,
+                },
+              ],
+            });
+            const validate = (result: GoalResult) =>
+              withTransaction(db.pool, (client) => validateGoalResult(client, ctx, result));
+            await expect(validate(goal(search.invocationId))).resolves.toEqual(
+              goal(search.invocationId),
+            );
+            const business = await invoke(tool, {});
+            expect(business.status).toBe('ok');
+            expect(mcp.callCount).toBe(1);
+            await expect(
+              validate(goal(search.invocationId, business.invocationId)),
+            ).rejects.toBeInstanceOf(MissingResearchEvidence);
+            const read = await invoke(research, { sources: [search.result.items[0]!.source_id] });
+            expect(read).toMatchObject({
+              status: 'ok',
+              result: {
+                kind: research,
+                action: 'read',
+                items: [{ page: { text: 'Actual release page text.' } }],
+              },
+            });
+            await expect(validate(goal(read.invocationId, business.invocationId))).resolves.toEqual(
+              goal(read.invocationId, business.invocationId),
+            );
+            expect(calls).toHaveLength(2);
+          },
+        );
+      } finally {
+        await Promise.all(owners.map((ownership) => ownership.close()));
+        await closeServer(mcp.server);
+      }
+    }, 30000);
 
     test('executes real local HTTP MCP calls end-to-end, proves zero outbound on invalid/forged/revoked/replayed paths, rejects in-flight cancel late results, and handles recoverable failures truthfully', async () => {
       const owner = await seedAdmittedSession(db.pool);

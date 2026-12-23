@@ -4,6 +4,8 @@ import { workspaceGrantSchema, type RunView } from '@along/contracts';
 import { ApplicationError, unauthorized } from '../../platform/errors.js';
 import {
   hasPendingPrivateTerminal,
+  isActiveExecutionProfile,
+  publicRunLifecycle,
   readBrowserReportMetadata,
   type LockedRun,
 } from '../../features/conversations/public.js';
@@ -80,7 +82,7 @@ export async function viewOf(
     !locked.readOnly &&
     run.execution === 'harness' &&
     run.frozen_context?.authorization_revision === 'delegation/1' &&
-    run.frozen_context?.execution_profile === 'compact-memory/1' &&
+    isActiveExecutionProfile(run.frozen_context?.execution_profile) &&
     modelTransportAvailable &&
     modelSelection.state === 'available' &&
     run.status === 'suspended_approval' &&
@@ -187,13 +189,13 @@ export async function viewOf(
     can_pause:
       !locked.readOnly &&
       run.execution === 'harness' &&
-      run.frozen_context?.execution_profile === 'compact-memory/1' &&
+      isActiveExecutionProfile(run.frozen_context?.execution_profile) &&
       run.status === 'running' &&
       !pause,
     can_continue:
       !locked.readOnly &&
       run.execution === 'harness' &&
-      run.frozen_context?.execution_profile === 'compact-memory/1' &&
+      isActiveExecutionProfile(run.frozen_context?.execution_profile) &&
       run.status === 'paused' &&
       pause?.state === 'paused' &&
       pause.reason === 'user' &&
@@ -202,7 +204,7 @@ export async function viewOf(
       !locked.readOnly &&
       run.execution === 'harness' &&
       run.frozen_context?.authorization_revision === 'delegation/1' &&
-      run.frozen_context?.execution_profile === 'compact-memory/1' &&
+      isActiveExecutionProfile(run.frozen_context?.execution_profile) &&
       run.status === 'suspended_approval' &&
       waiting !== null,
     attempt_no: attempt.attempt_no,
@@ -218,7 +220,7 @@ export async function viewOf(
     ...(run.frozen_context?.authorization_revision
       ? {
           authorization_revision: run.frozen_context.authorization_revision,
-          execution_lifecycle: run.frozen_context.execution_lifecycle,
+          execution_lifecycle: publicRunLifecycle(run.frozen_context.execution_lifecycle),
           goal_result:
             run.goal_result && !(await hasPendingPrivateTerminal(client, run.id))
               ? run.goal_result

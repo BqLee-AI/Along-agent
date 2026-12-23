@@ -30,6 +30,7 @@ import {
 } from './attachments.js';
 import { RecurringReminderSchema } from './recurring-reminders.js';
 import { SandboxArtifactViewSchema, SandboxRunPayloadSchema } from './sandbox.js';
+import { SkillDetailSchema } from './skills.js';
 
 export const HARNESS_CONTEXT_PROTOCOL_VERSION = 'harness/v8' as const;
 export const HARNESS_MAX_FRAME_BYTES = 1024 * 1024;
@@ -479,7 +480,17 @@ export type FollowupListedPayload = z.infer<typeof followupListed>;
 export type FollowupCancelledPayload = z.infer<typeof followupCancelled>;
 export { followupListed as FollowupPageSchema };
 
+// Skill bodies are immutable revision snapshots, not additional tool grants.
+export const SkillLoadedPayloadSchema = z
+  .object({
+    kind: z.literal('skill_loaded'),
+    skill: SkillDetailSchema.pick({ id: true, revision: true, name: true, body: true }),
+  })
+  .strict();
+export type SkillLoadedPayload = z.infer<typeof SkillLoadedPayloadSchema>;
+
 export const HarnessToolPayloadSchema = z.union([
+  SkillLoadedPayloadSchema,
   followupRegistered,
   followupListed,
   followupCancelled,

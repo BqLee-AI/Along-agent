@@ -216,6 +216,15 @@ export function ConnectorListScreen({
         }
       />
 
+      <WorkspaceLink href="/connectors?app=mcp" className={`${tileClass} justify-between`}>
+        <span>
+          <span className="block font-semibold">远程 MCP 服务</span>
+          <span className="block text-xs text-muted-foreground">
+            管理服务凭据、同步只读工具目录，并在 Bot 设置中分配工具。
+          </span>
+        </span>
+        <ChevronRight className="size-4 shrink-0" aria-hidden="true" />
+      </WorkspaceLink>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
           className="inline-flex items-center gap-1 rounded-xl border border-separator bg-muted/60 p-1"

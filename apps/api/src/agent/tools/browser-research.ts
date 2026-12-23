@@ -5,7 +5,7 @@ import {
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { permitsNewInvocation } from './run-policy.js';
-import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
+import { currentSkillAllows } from './skill-scope.js';
 import { consumePlanQuota } from '../../features/entitlements/public.js';
 import { isActiveOwner } from '../../features/identity/public.js';
 import { lockUsableRunModel } from '../../features/model-providers/public.js';
@@ -93,7 +93,7 @@ export function invokeBrowserResearch(pool: Pool, ctx: ToolContext, input: Invoc
       (stage === 'gated' ||
         (await permitsNewInvocation(client, ctx, toolId, input.invocationId))) &&
       (await lockUsableRunModel(client, ctx.ownerId, ctx.runId)) !== null &&
-      botScopeAllows(await lockRunBotScope(client, ctx), toolId)
+      (await currentSkillAllows(client, ctx, toolId))
     );
   }
 

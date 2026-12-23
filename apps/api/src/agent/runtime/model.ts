@@ -1,4 +1,7 @@
 import type { PoolClient } from 'pg';
+import { isDeepStrictEqual } from 'node:util';
+import { readRunSkillScope } from '../tools/skill-scope.js';
+import { narrowListTasksDefinition } from '../tools/catalog.js';
 import { readRunPolicy, permitsRunTool, type RunPolicy } from '../tools/run-policy.js';
 import {
   hasPendingPauseWithinTransaction,
@@ -74,6 +77,13 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       (!scope || !botScopeAllows(scope, 'workspace_read', context.followup.workspaceId))
     )
       throw forbidden('scheduled document scope revoked');
+    // Bot -> skill parents (sorted) -> MCP. Even the measurement path may
+    // not retain a stale active skill or expand beyond its frozen declaration.
+    const skillScope =
+      scope && context.executionProfile === 'compact-memory/skills/1'
+        ? await readRunSkillScope(client, context, scope)
+        : null;
+    if (scope) await assertBotPromptScope(client, context, scope);
     const liveAuthorizedMcpNames = context.mcpTools?.length
       ? await resolveLiveAuthorizedMcpModelNames(client, context.ownerId, context.mcpTools)
       : new Set<string>();
@@ -89,7 +99,9 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         (!closing &&
           context.allowlist.includes(name) &&
           (name !== 'sandbox_run' || (codeRunnerConfigured() && storageEnabled())) &&
-          (!scope || botScopeAllows(scope, name)) &&
+          (skillScope
+            ? skillScope.allowedTools.has(name)
+            : !scope || botScopeAllows(scope, name)) &&
           (!isMcpModelToolName(name) || liveAuthorizedMcpNames.has(name)) &&
           permitsRunTool(name, policy)),
     );
@@ -108,7 +120,22 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         ({ name }) => name === 'finish_goal' || permitsRunTool(name, effectivePolicy),
       );
     }
-    return { permittedTools, policy, effectivePolicy, exposesExternalMcp, scope };
+    const names = permittedTools.map(({ name }) => name);
+    // Preserve the existing descriptor bytes on ordinary Runs; only skill scope
+    // can introduce a new restriction after the initial catalog has frozen.
+    if (skillScope)
+      permittedTools = permittedTools.map((tool) => narrowListTasksDefinition(tool, names));
+    const skillCatalog = names.includes('load_skill') ? skillScope?.catalog : undefined;
+    const hasLoadedSkill = Boolean(context.skillCatalog?.length && skillScope?.active.length);
+    return {
+      permittedTools,
+      policy,
+      effectivePolicy,
+      exposesExternalMcp,
+      scope,
+      skillCatalog,
+      hasLoadedSkill,
+    };
   }
   async function permitsBatch(names: readonly string[]) {
     // Resume has no in-memory SDK request. Only proposals admitted before the
@@ -214,12 +241,15 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     if (!deps.modelTransport) throw unavailable();
     const admitted = await guarded(async (client) => {
       const selected = await resolveRunSelection(client, context.ownerId, context.runId);
-      const { permittedTools, policy, effectivePolicy } = await catalog(client);
+      const { permittedTools, policy, effectivePolicy, skillCatalog, hasLoadedSkill } =
+        await catalog(client);
       return {
         selected,
         permittedTools,
         policy,
         effectivePolicy,
+        skillCatalog,
+        hasLoadedSkill,
         researching: policy.states.some((row) => row.tool_id === 'browser_research_public_web'),
       };
     });
@@ -261,7 +291,12 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         operation: 'model',
       },
     );
-    let effective = withBotInstructions(request, context.personalBot);
+    let effective = withBotInstructions(
+      request,
+      context.personalBot,
+      admitted.skillCatalog,
+      admitted.hasLoadedSkill,
+    );
     let memory: Awaited<ReturnType<typeof readAccountMemoryForRun>> = null;
     if (context.authorizationRevision && context.personalBot && !context.compactControl) {
       if (request.type === 'measure_context') {
@@ -554,7 +589,10 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         preflightPolicy.hasOfficeEvidence !== expectedPolicy.hasOfficeEvidence ||
         preflightPolicy.taint.size !== expectedPolicy.taint.size ||
         [...preflightPolicy.taint].some((source) => !expectedPolicy.taint.has(source)) ||
-        permittedTools.some((tool) => !preflight.permittedTools.includes(tool))
+        !isDeepStrictEqual(admitted.skillCatalog, preflight.skillCatalog) ||
+        permittedTools.some(
+          (tool) => !preflight.permittedTools.some((current) => isDeepStrictEqual(current, tool)),
+        )
       ) {
         throw forbidden('Run authority changed before provider dispatch');
       }
@@ -576,7 +614,10 @@ export function createModelHandlers(environment: AttemptEnvironment) {
           policy.hasOfficeEvidence !== expectedPolicy.hasOfficeEvidence ||
           policy.taint.size !== expectedPolicy.taint.size ||
           [...policy.taint].some((source) => !expectedPolicy.taint.has(source)) ||
-          permittedTools.some((tool) => !live.permittedTools.includes(tool))
+          !isDeepStrictEqual(admitted.skillCatalog, live.skillCatalog) ||
+          permittedTools.some(
+            (tool) => !live.permittedTools.some((item) => isDeepStrictEqual(item, tool)),
+          )
         )
           throw forbidden('Run authority changed before provider dispatch');
         if (live.scope) {

@@ -7,6 +7,8 @@ import {
 } from '../../../features/memory/public.js';
 import { requireCurrentFeishuBotAuthority } from '../../tools/invocations/accepted-result.js';
 import type { RunContext } from '../contracts.js';
+import { lockRunBotScope } from '../../../features/bots/public.js';
+import { readRunSkillScope } from '../../tools/skill-scope.js';
 
 export async function hasPrivateOutput(
   client: PoolClient,
@@ -30,6 +32,10 @@ export async function authorizePrivateOutput(client: PoolClient, context: RunCon
   const memory = context.authorizationRevision
     ? await assertAccountMemoryScopeForRun(client, context)
     : null;
+  // A model can quote the loaded body without citing its receipt. Recheck
+  // active skills through the same transaction that accepts the answer.
+  if (context.executionProfile === 'compact-memory/skills/1')
+    await readRunSkillScope(client, context, await lockRunBotScope(client, context));
   // The terminal receipt needs the verified disclosure scope, not a second
   // memory read (nor an inference from whether the run's output is private).
   return { privateOutput: memory !== null, memory };

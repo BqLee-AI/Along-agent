@@ -164,6 +164,12 @@ JSON 之外有探针、SSE、OAuth 回调 303 及授权的文件附件下载。�
 
 `GET /skills` 分页读取，`GET /skills/{id}` 返回正文及版本；`POST /skills/actions/preview-import` 校验 Markdown 导入，`POST /skills` 带 `Idempotency-Key` 创建。`PATCH /skills/{id}`、`POST .../actions/disable`、`POST .../actions/enable` 与 `POST .../actions/delete` 均带 `expected_revision`；停用可重新启用，软删除从列表与 Bot 可选范围移除，同时保留已接纳历史的不可变版本。Bot 绑定 `skill_ids`，`GET /bots/{id}/skills` 返回可用元数据；消息可用 `skill:{id,revision}` 冻结一次 Run 的选择。
 
+技能列表、详情、Bot 技能列表、导入预览及写入响应统一通过 `?format=tools-v1` 协商 `allowed_tools`。结构化保存或编辑接受工具名数组；编辑时省略继承原声明，显式空数组清除额外限制。旧响应不增加字段。导入使用 Markdown 头中的 `allowed-tools` 声明；权限仍须取 Run 冻结范围、当前 Bot 和已激活技能的交集。
+
+### 14.1 本人远程 MCP
+
+`GET /mcp-servers` 和 `GET /mcp-servers/{id}` 读取本人服务及同步目录，`POST /mcp-servers` 登记，`PATCH /mcp-servers/{id}` 按 `expected_revision` 更新。`POST /mcp-servers/{id}/actions/{sync,disable,enable,delete}` 按服务修订执行同步和生命周期变更。凭据修改须显式选择保留、替换或清除，响应仅以 `has_credential` 表示存在性。管理要求本人签名会话，写入还核对 Origin 和 CSRF。Bot 配置只绑定同步目录中可选的只读工具，不允许手写动态工具名；同步或撤销不会替换原 Run 的冻结映射。
+
 ## 15. 腾讯文档空间
 
 `GET /office/tencent-docs` 返回 ownerId 和本人连接状态；`POST /spaces` 用 token 浏览候选空间，`/connect` 用 token、revision、spaceId、spacePage 复验并绑定。`/disconnect` 清除凭据及轮换 revision；`/search`、`/read`、`/create` 均提交绑定 revision，换绑须重新选材。过期版本返回 409 `STATE_CONFLICT`，`details.reason:TENCENT_DOCS_CONNECTION_CHANGED`。搜索限定实际绑定空间，读取前再核所属空间；创建包含节点及正文两步，失败可能留空白或部分写入文档，须用户核对后才可再次显式提交。纪要摘要与外部创建独立，见 [办公交付设计](../design/24-native-office-delivery.md)。

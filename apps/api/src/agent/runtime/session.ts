@@ -40,6 +40,9 @@ import { forbidden, stateConflict, validationError } from '../../platform/errors
 import { hasRejectedDocumentApproval } from '../../features/approvals/public.js';
 import { readRunContextSource } from '../tools/invocations/context-query.js';
 import { assertContextSourcesAuthorized } from '../tools/invocations/context-source.js';
+import { readRunSkillScope } from '../tools/skill-scope.js';
+import { lockRunBotScope } from '../../features/bots/public.js';
+import { assertAccountMemoryScopeForRun } from '../../features/memory/public.js';
 import { GOAL_CONTROL_TOOL } from '../tools/goal-control.js';
 import type { ConversationDeps, EventWriter, RunContext } from '../execution/contracts.js';
 import { withRunTransaction } from '../execution/driver/ownership.js';
@@ -70,7 +73,8 @@ type OperationControl =
   | { type: Exclude<SessionOperationKind, 'finish'> }
   | { type: 'finish'; outcome: 'done' | 'failed' | 'cancelled' };
 type ReplySource =
-  | { type: Exclude<SessionOperationKind, 'context_source'> }
+  | { type: Exclude<SessionOperationKind, 'context_source' | 'invoke'> }
+  | { type: 'invoke'; invocation_id: string; tool_id: string }
   | { type: 'context_source'; invocation_id: string };
 
 /** Transfer the reply synchronously without mutating it or starting the next operation. */
@@ -262,16 +266,33 @@ export async function createHarnessSession(
       request.type === 'context_source' ||
       request.type === 'model' ||
       request.type === 'model_next';
-    if (!context.feishuDocx || !potentiallyPrivate || !result) {
+    const skillAuthority =
+      context.executionProfile === 'compact-memory/skills/1' && potentiallyPrivate;
+    if ((!context.feishuDocx && !skillAuthority) || !potentiallyPrivate || !result) {
       transfer();
       return;
     }
     await guarded(async (client) => {
-      if (request.type === 'context_source')
+      if (
+        request.type === 'context_source' ||
+        (request.type === 'invoke' &&
+          request.tool_id === 'load_skill' &&
+          typeof result === 'object' &&
+          result !== null &&
+          'status' in result &&
+          result.status === 'ok')
+      ) {
+        // Source authorization already checks memory, Bot and active skills.
+        // Keep its owner check before those locks rather than acquiring it last.
         await assertContextSourcesAuthorized(client, { ...context, signal: sessionSignal }, [
           request.invocation_id,
         ]);
-      else await authorizePrivateOutput(client, context);
+      } else if (context.feishuDocx) {
+        await authorizePrivateOutput(client, context);
+      } else if (skillAuthority) {
+        await assertAccountMemoryScopeForRun(client, context);
+        await readRunSkillScope(client, context, await lockRunBotScope(client, context));
+      }
       sessionSignal.throwIfAborted();
       transfer();
     });
@@ -437,7 +458,11 @@ export async function createHarnessSession(
     reserveToolBatch: (inputs) =>
       runDirect({ type: 'reserve' }, () => toolHandlers.reserveBatch(inputs)),
     invokeTool: (input, accept, batchSignal) =>
-      transferDirect({ type: 'invoke' }, () => toolHandlers.invoke(input, batchSignal), accept),
+      transferDirect(
+        { type: 'invoke', invocation_id: input.invocation_id, tool_id: input.tool_id },
+        () => toolHandlers.invoke(input, batchSignal),
+        accept,
+      ),
     readContextSource: (input, accept) =>
       transferDirect(
         { type: 'context_source', invocation_id: input.invocation_id },

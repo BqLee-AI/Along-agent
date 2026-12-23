@@ -225,6 +225,7 @@ describe('affected CI selection', () => {
       ['scripts/test/other.test.ts', plan(['tooling'])],
       ['scripts/ci/web-e2e.sh', plan(['tooling'], 'none', false, [], true)],
       ['scripts/ci/web-e2e-host.ts', plan(['tooling'], 'none', false, [], true)],
+      ['scripts/ci/web-e2e-api.ts', plan(['tooling'], 'none', false, [], true)],
       ['scripts/check-gates-executable.mjs', plan(['tooling'], 'none', true)],
       ['scripts/d8-contracts.mjs', plan(['tooling'], 'none', true)],
       ['scripts/check.mjs', all],

@@ -22,9 +22,11 @@ import {
 import { lockViewerAccess } from '../../../features/identity/public.js';
 import type { ToolContext, ToolResult } from '../contracts.js';
 import { approvalReceiptSchema, parseResult, resultKind } from '../result-schema.js';
+import { verifySkillLoadedBody } from '../skill-scope.js';
 import {
   conversationMemorySources,
   readMemorySource,
+  isActiveExecutionProfile,
 } from '../../../features/conversations/public.js';
 import {
   validateMemoryRevisions,
@@ -44,7 +46,8 @@ export async function readMemorySourceForRecall(
      WHERE id=$1 AND owner_id=$2 AND conversation_id=$3 FOR SHARE`,
     [ctx.runId, ctx.ownerId, ctx.conversationId],
   );
-  if (profile.rows[0]?.profile !== 'compact-memory/1') throw forbidden('memory source unavailable');
+  if (!isActiveExecutionProfile(profile.rows[0]?.profile))
+    throw forbidden('memory source unavailable');
   const input = ReadMemorySourceInputSchema.parse(rawInput);
   const rows = await client.query<{
     invocation_id: string;
@@ -321,6 +324,12 @@ export async function readAcceptedInvocationResult(
     throw stateConflict('invalid Feishu observation binding');
   }
   const result = hydrateWorkspaceReadResult(row.accepted_result);
+  if (
+    result.status === 'ok' &&
+    (result.result.kind === 'skill_loaded') !== (row.tool_id === 'load_skill')
+  )
+    throw stateConflict('invalid skill observation tool');
+  await verifySkillLoadedBody(client, ctx, result);
   if (result.status === 'ok' && result.result.kind === 'feishu_docx_read')
     throw stateConflict('unexpected Feishu observation encoding');
   if (result.status === 'unknown' || resultKind(result) !== row.outcome_kind)

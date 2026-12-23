@@ -21,8 +21,8 @@ import {
 import {
   SKILL_BODY_MAX_BYTES,
   SkillInputSchema,
-  type SkillDetail,
-  type SkillImportPreview,
+  type SkillToolsDetail,
+  type SkillToolsImportPreview,
   type SkillInput,
 } from '@along/contracts';
 import { Button } from '@lorelum/lumen-ui/components/button';
@@ -47,7 +47,12 @@ export type SkillEditorTarget =
   | { kind: 'existing'; id: string; initialConfirm?: 'delete' };
 type Operation = 'reading' | 'previewing' | 'saving' | 'disabling' | 'enabling' | 'deleting';
 type ConfirmAction = 'disable' | 'delete' | null;
-const blank = { name: '', description: '', body: '' } as const satisfies SkillInput;
+const blank = {
+  name: '',
+  description: '',
+  body: '',
+  allowed_tools: null,
+} as const satisfies SkillInput;
 const SKILL_DESCRIPTION_MAX_CHARS = 1024;
 const fieldCopy = {
   name: {
@@ -67,8 +72,8 @@ const fieldCopy = {
   },
 };
 
-function draftOf({ name, description, body }: SkillInput): SkillInput {
-  return { name, description, body };
+function draftOf({ name, description, body, allowed_tools }: SkillInput): SkillInput {
+  return { name, description, body, allowed_tools: allowed_tools ?? null };
 }
 
 function formatUtf8Size(bytes: number): string {
@@ -84,18 +89,20 @@ export function SkillEditor({
 }: {
   target: SkillEditorTarget;
   onClose: () => void;
-  onSaved: (skill: SkillDetail, action?: 'saved' | 'disabled' | 'enabled') => void;
-  onDeleted?: (skill: Pick<SkillDetail, 'id' | 'name' | 'revision'>) => void;
+  onSaved: (skill: SkillToolsDetail, action?: 'saved' | 'disabled' | 'enabled') => void;
+  onDeleted?: (skill: Pick<SkillToolsDetail, 'id' | 'name' | 'revision'>) => void;
 }) {
   const formId = useId();
   const id = target.kind === 'existing' ? target.id : null;
   const initialConfirm = target.kind === 'existing' ? (target.initialConfirm ?? null) : null;
   const importing = target.kind === 'import';
-  const [base, setBase] = useState<SkillDetail | null>(null);
+  const [base, setBase] = useState<SkillToolsDetail | null>(null);
   const [draft, setDraft] = useState<SkillInput>(blank);
-  const [imported, setImported] = useState<{ filename: string; value: SkillImportPreview } | null>(
-    null,
-  );
+  const [toolText, setToolText] = useState('');
+  const [imported, setImported] = useState<{
+    filename: string;
+    value: SkillToolsImportPreview;
+  } | null>(null);
   const [draggingFile, setDraggingFile] = useState(false);
   const [operation, setOperation] = useState<Operation | null>(id ? 'reading' : null);
   const [error, setError] = useState<string | null>(null);
@@ -159,6 +166,7 @@ export function SkillEditor({
         setReloaded(preserveDraft);
         if (!preserveDraft) {
           setDraft(draftOf(latest));
+          setToolText(latest.allowed_tools?.join('\n') ?? '');
           if (initialConfirm === 'delete') setConfirmAction('delete');
         }
       }),
@@ -179,6 +187,7 @@ export function SkillEditor({
       if (signal.aborted) return;
       setImported({ filename: file.name, value });
       setDraft(draftOf(value));
+      setToolText(value.allowed_tools?.join('\n') ?? '');
     });
   }
 
@@ -197,7 +206,12 @@ export function SkillEditor({
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!canSave || request.current) return;
-    const parsed = SkillInputSchema.safeParse(draft);
+    // Empty declaration explicitly restores inherited Bot scope; unknown exact names
+    // are retained (filtering them would incorrectly broaden the restriction).
+    const parsed = SkillInputSchema.safeParse({
+      ...draft,
+      allowed_tools: toolText.trim() ? toolText.trim().split(/\s+/) : null,
+    });
     if (!parsed.success) {
       const errors = Object.fromEntries(
         parsed.error.issues.map((issue) => [issue.path.join('.'), issue.message]),
@@ -496,8 +510,7 @@ export function SkillEditor({
                 {imported && Object.keys(imported.value.extras).length > 0 ? (
                   <div className="space-y-1.5 rounded-2xl border border-separator/85 bg-muted/35 px-4 py-3 text-xs text-secondary-foreground">
                     <p className="font-medium text-foreground">
-                      附加字段仅供预览；<code className="font-mono">allowed-tools</code>{' '}
-                      不会改变授权。
+                      其他附加字段仅供预览，不会保存或改变授权。
                     </p>
                     <div className="space-y-1">
                       {Object.entries(imported.value.extras).map(([key, value]) => (
@@ -536,7 +549,7 @@ export function SkillEditor({
                 disabled={Boolean(operation) || Boolean(confirmAction)}
                 className="space-y-4 rounded-2xl border border-separator/85 bg-surface p-4.5 shadow-2xs"
               >
-                {(Object.keys(fieldCopy) as (keyof SkillInput)[]).map((field) => {
+                {(Object.keys(fieldCopy) as (keyof typeof fieldCopy)[]).map((field) => {
                   const { label, placeholder, hint } = fieldCopy[field];
                   const fieldId = `${formId}-${field}`;
                   const readOnly = Boolean(base?.disabled_at || pendingCreate);
@@ -623,6 +636,34 @@ export function SkillEditor({
                     </div>
                   );
                 })}
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor={`${formId}-allowed_tools`}
+                    className="type-label-md text-foreground"
+                  >
+                    允许的工具（可选）
+                  </label>
+                  <textarea
+                    id={`${formId}-allowed_tools`}
+                    value={toolText}
+                    onChange={(event) => setToolText(event.currentTarget.value)}
+                    readOnly={Boolean(base?.disabled_at || pendingCreate)}
+                    rows={3}
+                    className="along-skill-textarea w-full rounded-[14px] border border-border/75 bg-muted/40 px-3.5 py-2.5 font-mono text-sm"
+                    aria-describedby={`${formId}-allowed_tools-hint`}
+                  />
+                  <p id={`${formId}-allowed_tools-hint`} className="text-xs text-muted-foreground">
+                    每行一个精确工具名。非空声明只缩小 Bot
+                    已授权的工具范围，不新增授权；留空或清空即继承 Bot 权限。
+                  </p>
+                  {Object.entries(fields)
+                    .filter(([field]) => field.startsWith('allowed_tools'))
+                    .map(([field, message]) => (
+                      <p key={field} className="text-xs text-red-600 dark:text-red-400">
+                        {message}
+                      </p>
+                    ))}
+                </div>
               </fieldset>
             ) : null}
           </div>

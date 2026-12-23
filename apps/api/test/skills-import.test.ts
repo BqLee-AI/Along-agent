@@ -104,6 +104,27 @@ describe('personal skill SKILL.md import parsing and size/encoding guards', () =
     }
   });
 
+  it('normalizes exact declarations without widening unknown names', () => {
+    const raw =
+      '---\nname: sample\ndescription: ok\nallowed-tools: "search  mcp__server__read\\tload_skill search"\n---\nHello';
+    expect(parseSkillFile(raw)).toMatchObject({
+      allowed_tools: ['search', 'mcp__server__read', 'load_skill'],
+    });
+    expect(
+      parseSkillFile(raw.replace('search  mcp__server__read\\tload_skill search', '   ')),
+    ).toMatchObject({
+      allowed_tools: null,
+    });
+  });
+
+  it.each(['read*', 'read_file(path)', 'read/file', 'mcp__server', 'READ_FILE'])(
+    'rejects invalid exact declaration %s',
+    (name) => {
+      const raw = `---\nname: sample\ndescription: ok\nallowed-tools: "${name}"\n---\nHello`;
+      expect(() => parseSkillFile(raw)).toThrow('invalid skill fields');
+    },
+  );
+
   it('reads valid UTF-8 body including leading BOM within the 64 KiB budget', async () => {
     const content = '\uFEFF---\nname: sample\ndescription: ok\n---\nHello';
     const request = new Request('http://local.test/import', {

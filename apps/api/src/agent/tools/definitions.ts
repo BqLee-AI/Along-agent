@@ -33,6 +33,14 @@ const workspaceEdit = { ...localWrite, localDelivery: 'workspace-edit' } as cons
 // The original receipt is already in the whole-Run union. Paging adds no new source.
 const inherited = new Set<RunTaint>();
 const definitions: Record<ToolId, ResolvedToolPolicy> = {
+  // Loading user-authored instructions inherits Run taint, never adds private business evidence.
+  load_skill: {
+    ...localRead,
+    executionKind: 'local',
+    parallelSafe: false,
+    producesTaint: inherited,
+    contextOnly: true,
+  },
   workspace_list: localRead,
   workspace_grep: localRead,
   workspace_read: localRead,

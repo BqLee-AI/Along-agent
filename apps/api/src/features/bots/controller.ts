@@ -1,4 +1,8 @@
-import { ConversationListPageSchema, SkillMetadataSchema } from '@along/contracts';
+import {
+  ConversationListPageSchema,
+  SkillMetadataSchema,
+  SkillToolsMetadataSchema,
+} from '@along/contracts';
 import { Elysia } from 'elysia';
 import type { Pool } from 'pg';
 import { z } from 'zod';
@@ -12,6 +16,7 @@ import {
   createBotConversation,
   getConversationList,
 } from '../conversations/public.js';
+import { skillToolsFormat, skillToolsReply } from '../skills/public.js';
 import { readBotOpening } from './opening.js';
 import {
   createPersonalBot,
@@ -192,12 +197,19 @@ export function createBotController(
     )
     .get(
       '/api/v1/bots/:botId/skills',
-      async ({ actor, path, requestId }) =>
-        okEnvelope(
-          { items: await getPersonalBotSkills(db(), actor.ownerId, botIdOf(path)) },
-          requestId,
+      async ({ actor, path, request, requestId }) => {
+        const full = skillToolsFormat(queryOf(request).format);
+        const items = await getPersonalBotSkills(db(), actor.ownerId, botIdOf(path));
+        return okEnvelope({ items: items.map((item) => skillToolsReply(item, full)) }, requestId);
+      },
+      {
+        response: responses(
+          z.union([
+            z.object({ items: z.array(SkillMetadataSchema) }).strict(),
+            z.object({ items: z.array(SkillToolsMetadataSchema) }).strict(),
+          ]),
         ),
-      { response: responses(z.object({ items: z.array(SkillMetadataSchema) }).strict()) },
+      },
     )
     .post(
       '/api/v1/bots/:botId',

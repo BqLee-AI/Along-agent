@@ -6,6 +6,7 @@ import { assertCurrentWorkspaceGrant } from '../../features/workspaces/public.js
 import type { ConversationDeps, StartResult } from '../execution/contracts.js';
 import {
   ActionKeySchema,
+  isActiveExecutionProfile,
   ContinueRunBodySchema,
   PauseRunBodySchema,
   decodeRunSnapshot,
@@ -63,7 +64,7 @@ export async function requestConversationPause(
     assertWritableHistory(locked.readOnly);
     if (
       locked.run.execution !== 'harness' ||
-      locked.run.frozen_context?.execution_profile !== 'compact-memory/1' ||
+      !isActiveExecutionProfile(locked.run.frozen_context?.execution_profile) ||
       locked.run.status !== 'running' ||
       locked.attempt.status !== 'running'
     )
@@ -114,7 +115,7 @@ export async function continueConversationPause(
       if (
         locked.run.status !== 'paused' ||
         !locked.run.frozen_context ||
-        locked.run.frozen_context.execution_profile !== 'compact-memory/1' ||
+        !isActiveExecutionProfile(locked.run.frozen_context.execution_profile) ||
         !pause ||
         pause.state !== 'paused' ||
         pause.attempt_id !== locked.attempt.id ||

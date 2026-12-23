@@ -95,4 +95,13 @@ BEGIN
     EXECUTE format('GRANT INSERT ON TABLE %I.external_action_decisions TO along_app', target_schema);
     EXECUTE format('GRANT UPDATE (effect_state, permit_id, permitted_at, executor_instance_id, executor_process_identity, dispatch_ended_at, dispatch_end_reason, dispatch_end_evidence, upstream_receipt_id, upstream_receipt, effect_updated_at, blocked_by_approval_id, blocked_reason) ON %I.external_action_approvals TO along_worker', target_schema);
   END IF;
+  -- 0091 only: historical prefix bootstrap must not change grants before upgrade.
+  IF EXISTS (
+    SELECT FROM information_schema.columns
+    WHERE table_schema=target_schema AND table_name='personal_skill_revisions' AND column_name='allowed_tools'
+  ) THEN
+    EXECUTE format('REVOKE ALL ON TABLE %I.personal_skill_revisions FROM along_app, along_worker', target_schema);
+    EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.personal_skill_revisions TO along_app', target_schema);
+    EXECUTE format('GRANT SELECT ON TABLE %I.personal_skill_revisions TO along_worker', target_schema);
+  END IF;
 END $$;

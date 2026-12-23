@@ -8,6 +8,7 @@ import { assertCurrentWorkspaceGrant, WorkspaceDeniedError } from '../../workspa
 import { hasRejectedDocumentApproval } from '../../approvals/public.js';
 import type { RunAuthority } from '../contracts.js';
 import { latestAttemptId, lockRun } from './repository.js';
+import { isActiveExecutionProfile, isServerOwnedLifecycle } from './execution-profile.js';
 
 export interface ToolRunBinding {
   ownerId: string;
@@ -160,7 +161,7 @@ async function lockToolBinding(
     run.rows[0].status === 'running' &&
     row.status === 'running' &&
     row.attempt_no === latest.rows[0]?.attempt_no;
-  if (run.rows[0].frozen_context?.execution_lifecycle === 'server-owned') {
+  if (isServerOwnedLifecycle(run.rows[0].frozen_context?.execution_lifecycle)) {
     if (acceptRevokedFact) canExecute = false;
     else {
       if (!binding.ownership) throw forbidden('Run ownership required');
@@ -235,7 +236,7 @@ export async function canConfirmDocumentApprovalRun(
     !row.read_only &&
     row.execution === 'harness' &&
     row.frozen_context?.authorization_revision === 'delegation/1' &&
-    row.frozen_context?.execution_profile === 'compact-memory/1',
+    isActiveExecutionProfile(row.frozen_context?.execution_profile),
   );
 }
 
@@ -266,7 +267,7 @@ export async function lockDocumentApprovalRun(
   const canConfirm =
     canAuthorize &&
     run.frozen_context?.authorization_revision === 'delegation/1' &&
-    run.frozen_context?.execution_profile === 'compact-memory/1';
+    isActiveExecutionProfile(run.frozen_context?.execution_profile);
   if (canAuthorize)
     await validateFrozenWorkspace(client, binding.ownerId, run.frozen_context, binding);
   return { canAuthorize, canConfirm, readOnly };

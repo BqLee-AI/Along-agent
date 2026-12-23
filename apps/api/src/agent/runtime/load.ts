@@ -14,6 +14,7 @@ import { decodeRunSnapshot, lockRun } from '../../features/conversations/public.
 import { lockRunBotScope } from '../../features/bots/public.js';
 import { assertAccountMemoryScopeForRun } from '../../features/memory/public.js';
 import { assertBotPromptScope } from './bot-prompt-scope.js';
+import { readRunSkillScope } from '../tools/skill-scope.js';
 import { readSnapshot } from './restore-snapshot.js';
 import { readRunApprovalDecision } from '../execution/load-approval-decision.js';
 import {
@@ -45,9 +46,12 @@ export async function guardHarnessStart(
       const memory = await assertAccountMemoryScopeForRun(client, context);
       if (memory) context.requiredMemoryScope = memory.disclosureScope;
     }
+    if (context.personalBot) {
+      const scope = await lockRunBotScope(client, context);
+      await readRunSkillScope(client, context, scope);
+      await assertBotPromptScope(client, context, scope);
+    }
     await assertContextSourcesAuthorized(client, { ...context, signal }, snapshot?.tool_refs ?? []);
-    if (context.personalBot)
-      await assertBotPromptScope(client, context, await lockRunBotScope(client, context));
     signal.throwIfAborted();
     transfer();
   });
@@ -118,6 +122,12 @@ export async function loadHarnessSession(
     if (snapshot) {
       if (!compact) await validateR3SnapshotContext(client, context, snapshot);
       context.r3Context = compact?.context ?? snapshot.context;
+    }
+    if (snapshot && context.personalBot) {
+      await assertAccountMemoryScopeForRun(client, context);
+      const scope = await lockRunBotScope(client, context);
+      await readRunSkillScope(client, context, scope);
+      await assertBotPromptScope(client, context, scope);
     }
     const observations = snapshot ? await readSnapshotObservations(client, context, snapshot) : [];
     const approval = snapshot?.waiting

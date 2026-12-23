@@ -18,6 +18,7 @@ import {
   selectDelegationToolDefinitions,
   R3_COMPACT_MEMORY_TOOL_DEFINITIONS,
   R3_MEMORY_SOURCE_TOOL_DEFINITION,
+  LOAD_SKILL_RESERVED_TOOL_DEFINITION,
 } from '../tools/catalog.js';
 import { buildFrozenMcpToolPolicies } from '../tools/definitions.js';
 import type { ConversationDeps, RunContext } from '../execution/contracts.js';
@@ -33,6 +34,7 @@ import {
   readR3Context,
   readR3ControlContext,
   AutoCompactPolicySchema,
+  isActiveExecutionProfile,
 } from '../../features/conversations/public.js';
 import { supportsFrozenTools } from './frozen-tool-eligibility.js';
 import { resolveRunSelection } from '../../features/model-providers/public.js';
@@ -99,7 +101,7 @@ export async function contextOf(
 ): Promise<RunContext> {
   const frozen = run.frozen_context;
   if (!frozen) throw stateConflict('Run accepted input missing');
-  if (frozen.execution_profile !== 'compact-memory/1')
+  if (!isActiveExecutionProfile(frozen.execution_profile))
     throw stateConflict('retired execution profile cannot run');
   const control = run.input_message_id === null;
   if (!control && !run.input_message_id) throw stateConflict('Run accepted input missing');
@@ -211,7 +213,8 @@ export async function contextOf(
           trustedExecutionContext: frozen.trustedExecutionContext,
         }
       : {}),
-    executionProfile: 'compact-memory/1' as const,
+    executionProfile: frozen.execution_profile,
+    ...(frozen.skillCatalog ? { skillCatalog: frozen.skillCatalog } : {}),
     r3Context,
     contextPolicy,
     ...(checkpointId ? { resumeCheckpointId: checkpointId } : {}),
@@ -257,6 +260,7 @@ export function buildHarnessStart(
     ...R3_COMPACT_MEMORY_TOOL_DEFINITIONS,
     R3_MEMORY_SOURCE_TOOL_DEFINITION,
     ...mcpToolDefinitions,
+    ...(context.skillCatalog?.length ? [LOAD_SKILL_RESERVED_TOOL_DEFINITION] : []),
   ];
   const tools: HarnessR3ContextStart['tools'] = context.compactControl
     ? []

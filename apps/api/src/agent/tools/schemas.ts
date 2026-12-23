@@ -154,6 +154,7 @@ const recurringCancel = z.union([
 ]);
 
 export const TOOL_INPUT_SCHEMAS = {
+  load_skill: z.object({ name: z.string().min(1).max(128) }).strict(),
   create_reminder: CreateReminderInputSchema,
   list_recurring_reminders: z.object({}).strict(),
   create_recurring_reminder: recurringCreate,

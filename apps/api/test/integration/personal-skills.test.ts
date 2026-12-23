@@ -1,21 +1,28 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   SKILL_FILE_MAX_BYTES,
   SkillDeleteResultSchema,
   SkillDetailSchema,
   SkillImportPreviewSchema,
   SkillListPageSchema,
+  SkillMetadataSchema,
+  SkillToolsDetailSchema,
+  SkillToolsMetadataSchema,
 } from '@along/contracts';
 import { withTransaction } from '../../src/db/transaction.js';
 import type { SeededSession } from '../../src/features/identity/public.js';
 import {
   assertSkillActive,
+  freezeAssignedSkillCatalog,
   listAssignedSkills,
+  lockActiveSkillIds,
+  readFrozenSkillRevision,
   lockAdmittedSkill,
   validateAssignedSkills,
 } from '../../src/features/skills/public.js';
 import { createApp } from '../../src/http/app.js';
+import { seedPersonalBot } from '../helpers/bot-conversation.js';
 import {
   createIntegrationDatabase,
   databaseUrl,
@@ -153,6 +160,211 @@ maybe('personal text skills over HTTP', () => {
     });
   });
 
+  it('versions declarations and retains strict legacy response shapes', async () => {
+    const session = await seedAdmittedSession(db.pool);
+    const format = '?format=tools-v1';
+    const key = randomUUID();
+    const allowed_tools = ['search', 'load_skill', 'mcp__source__read'];
+    const create = {
+      session,
+      method: 'POST',
+      key,
+      body: { ...fields, allowed_tools: [...allowed_tools, 'search'] },
+    };
+    const first = await send(app, root + format, create);
+    expect(first).toMatchObject({ status: 200, data: { allowed_tools, revision: 1 } });
+    const { id } = SkillToolsDetailSchema.parse(first.data);
+    const detail = `${root}/${id}`;
+    expect(SkillDetailSchema.safeParse((await send(app, detail, { session })).data).success).toBe(
+      true,
+    );
+    expect((await send(app, root + format, { session })).data).toMatchObject({
+      items: [{ id, allowed_tools }],
+    });
+    expect((await send(app, detail + format, { session })).data).toEqual(first.data);
+    const bot = await seedPersonalBot(db.pool, session.userId, {
+      config: { tool_ids: [], skill_ids: [id] },
+    });
+    const botPath = `/api/v1/bots/${bot}/skills`;
+    expect((await send(app, botPath + format, { session })).data).toEqual({
+      items: [
+        SkillToolsMetadataSchema.parse({
+          id,
+          name: fields.name,
+          description: fields.description,
+          disabled_at: null,
+          revision: 1,
+          allowed_tools,
+        }),
+      ],
+    });
+    expect((await send(app, botPath, { session })).data).toEqual({
+      items: [
+        SkillMetadataSchema.parse({
+          id,
+          name: fields.name,
+          description: fields.description,
+          disabled_at: null,
+          revision: 1,
+        }),
+      ],
+    });
+    expect(
+      (await send(app, root + format, { ...create, body: { ...fields, allowed_tools } })).data,
+    ).toEqual(first.data);
+    expect(
+      (
+        await send(app, root + format, {
+          ...create,
+          body: { ...fields, allowed_tools: ['search'] },
+        })
+      ).status,
+    ).toBe(409);
+    const patch = { session, method: 'PATCH', body: { ...fields, expected_revision: 1 } };
+    expect(await send(app, detail + format, patch)).toMatchObject({
+      status: 200,
+      data: { allowed_tools, revision: 2 },
+    });
+    expect(
+      await send(app, `${detail}/actions/disable${format}`, {
+        session,
+        method: 'POST',
+        body: { expected_revision: 2 },
+      }),
+    ).toMatchObject({ status: 200, data: { allowed_tools } });
+    expect(
+      await send(app, `${detail}/actions/enable${format}`, {
+        session,
+        method: 'POST',
+        body: { expected_revision: 2 },
+      }),
+    ).toMatchObject({ status: 200, data: { allowed_tools } });
+    expect(
+      await send(app, detail + format, {
+        ...patch,
+        body: { ...fields, expected_revision: 2, allowed_tools: [] },
+      }),
+    ).toMatchObject({ status: 200, data: { allowed_tools: null, revision: 3 } });
+    expect((await send(app, root + format, create)).data).toEqual(first.data);
+    await withTransaction(db.pool, async (client) => {
+      expect(await lockActiveSkillIds(client, session.userId, [id, randomUUID()])).toEqual(
+        new Set([id]),
+      );
+      expect(await freezeAssignedSkillCatalog(client, session.userId, [id])).toEqual([
+        {
+          id,
+          revision: 3,
+          name: fields.name,
+          description: fields.description,
+          allowed_tools: null,
+        },
+      ]);
+      expect(await readFrozenSkillRevision(client, session.userId, id, 1)).toEqual({
+        id,
+        revision: 1,
+        name: fields.name,
+        description: fields.description,
+        body: fields.body,
+        allowed_tools,
+      });
+      expect(await freezeAssignedSkillCatalog(client, other.userId, [id])).toEqual([]);
+    });
+    const unrestrictedKey = randomUUID();
+    const unrestricted = { session, method: 'POST', key: unrestrictedKey, body: fields };
+    const old = await send(app, root, unrestricted);
+    expect(old.status).toBe(200);
+    expect(
+      await send(app, root + format, { ...unrestricted, body: { ...fields, allowed_tools: [] } }),
+    ).toMatchObject({
+      status: 200,
+      data: { ...SkillDetailSchema.parse(old.data), allowed_tools: null },
+    });
+    expect(
+      (
+        await db.pool.query(
+          'SELECT request_hash FROM personal_skill_requests WHERE owner_id=$1 AND idempotency_key=$2',
+          [session.userId, unrestrictedKey],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        request_hash: createHash('sha256')
+          .update(JSON.stringify([fields.name, fields.description, fields.body]))
+          .digest('hex'),
+      },
+    ]);
+    expect(
+      (
+        await db.pool.query(
+          'SELECT revision, allowed_tools FROM personal_skill_revisions WHERE skill_id=$1 ORDER BY revision',
+          [id],
+        )
+      ).rows,
+    ).toEqual([
+      { revision: 1, allowed_tools },
+      { revision: 2, allowed_tools },
+      { revision: 3, allowed_tools: null },
+    ]);
+  });
+
+  it('replays historical raw files before applying stricter declaration parsing', async () => {
+    const session = await seedAdmittedSession(db.pool);
+    const id = randomUUID();
+    const key = randomUUID();
+    const invalid = file.replace('allowed-tools: search', 'allowed-tools: read*');
+    const requestHash = createHash('sha256').update('file\0').update(invalid).digest('hex');
+    await withTransaction(db.pool, async (client) => {
+      await client.query('INSERT INTO personal_skills(id,owner_id) VALUES($1,$2)', [
+        id,
+        session.userId,
+      ]);
+      await client.query(
+        'INSERT INTO personal_skill_revisions(skill_id,revision,name,description,body) VALUES($1,1,$2,$3,$4)',
+        [id, fields.name, fields.description, fields.body],
+      );
+      await client.query(
+        'INSERT INTO personal_skill_requests(owner_id,idempotency_key,request_hash,skill_id) VALUES($1,$2,$3,$4)',
+        [session.userId, key, requestHash, id],
+      );
+    });
+    expect(
+      await send(app, `${root}?format=tools-v1`, { session, method: 'POST', file: invalid, key }),
+    ).toMatchObject({
+      status: 200,
+      data: { id, revision: 1, allowed_tools: null, body: fields.body },
+    });
+    expect(
+      await send(app, `${root}?format=tools-v1`, {
+        session,
+        method: 'POST',
+        file: invalid,
+        key: randomUUID(),
+      }),
+    ).toMatchObject({ status: 422 });
+    expect(
+      await send(app, `${root}?format=tools-v1`, {
+        session,
+        method: 'POST',
+        file: `${invalid}\n`,
+        key,
+      }),
+    ).toMatchObject({ status: 409 });
+  });
+
+  it('uses the same normalized declaration for file preview and creation', async () => {
+    const session = await seedAdmittedSession(db.pool);
+    const format = '?format=tools-v1';
+    const options = { session, method: 'POST', file };
+    expect(await send(app, `${root}/actions/preview-import${format}`, options)).toMatchObject({
+      status: 200,
+      data: { allowed_tools: ['search'] },
+    });
+    expect(await send(app, root + format, { ...options, key: randomUUID() })).toMatchObject({
+      status: 200,
+      data: { allowed_tools: ['search'] },
+    });
+  });
+
   it('rejects unsafe or invalid import and field text without creating any skill', async () => {
     const session = await seedAdmittedSession(db.pool);
     const invalidFiles = [
@@ -287,6 +499,37 @@ maybe('personal text skills over HTTP', () => {
     ).rejects.toThrow('immutable');
   });
 
+  it('freezes the first twenty active assigned revisions in assignment order, without bodies', async () => {
+    const session = await seedAdmittedSession(db.pool);
+    const ids = Array.from({ length: 23 }, () => randomUUID());
+    // The first candidate is disabled and the fourth is foreign; neither consumes a catalog slot.
+    await withTransaction(db.pool, async (client) => {
+      for (const [index, id] of ids.entries()) {
+        await client.query(
+          'INSERT INTO personal_skills(id,owner_id,disabled_at) VALUES($1,$2,CASE WHEN $3 THEN now() END)',
+          [id, index === 3 ? other.userId : session.userId, index === 0],
+        );
+        await client.query(
+          'INSERT INTO personal_skill_revisions(skill_id,revision,name,description,body,allowed_tools) VALUES($1,1,$2,$3,$4,$5)',
+          [id, fields.name, fields.description, fields.body, ['search']],
+        );
+      }
+      const catalog = await freezeAssignedSkillCatalog(client, session.userId, ids);
+      expect(catalog).toEqual(
+        ids
+          .filter((_, index) => index !== 0 && index !== 3)
+          .slice(0, 20)
+          .map((id) => ({
+            id,
+            revision: 1,
+            name: fields.name,
+            description: fields.description,
+            allowed_tools: ['search'],
+          })),
+      );
+    });
+  });
+
   it('paginates owner-scoped metadata without duplicating IDs or exposing bodies', async () => {
     const session = await seedAdmittedSession(db.pool);
     for (let i = 0; i < 3; i++) {
@@ -320,6 +563,7 @@ maybe('personal text skills over HTTP', () => {
         revision,
         name,
         body,
+        allowed_tools: null,
       });
       expect(await listAssignedSkills(client, other.userId, [id])).toEqual([]);
     });

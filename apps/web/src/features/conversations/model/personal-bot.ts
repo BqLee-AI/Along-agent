@@ -25,8 +25,7 @@ const BotConfigSchema = z
     tool_ids: z.array(z.string()),
     workspace_ids: z.array(workspaceSummarySchema.shape.workspace_id),
     skill_ids: z.array(id).optional(),
-    // Preserve optional managed MCP bindings returned by the API so Bot listing and
-    // non-MCP settings edits stay compatible before the dedicated Web MCP UI ships.
+    // Optional for legacy Bots; keep stale bindings until the user explicitly removes them.
     mcp_bindings: PersonalBotMcpBindingsSchema.optional(),
   })
   .strict();

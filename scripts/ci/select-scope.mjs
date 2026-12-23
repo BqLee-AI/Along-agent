@@ -152,6 +152,7 @@ export function classifyChanges(changes, runtimeTests = []) {
     } else if (
       path === 'scripts/ci/web-e2e.sh' ||
       path === 'scripts/ci/web-e2e-host.ts' ||
+      path === 'scripts/ci/web-e2e-api.ts' ||
       path === 'scripts/ci/verify-web-e2e-report.mjs'
     ) {
       checks.add('tooling');

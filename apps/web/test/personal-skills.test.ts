@@ -22,6 +22,7 @@ const input = {
   name: 'weekly-report',
   description: 'Organize this week’s notes',
   body: 'Use conclusions and evidence.',
+  allowed_tools: ['workspace_read'],
 };
 const metadata = {
   id,
@@ -29,6 +30,7 @@ const metadata = {
   description: input.description,
   revision: 1,
   disabled_at: null,
+  allowed_tools: input.allowed_tools,
 };
 const detail = { ...metadata, body: input.body };
 const me = { user: { id, display_name: 'Owner' }, csrf_token: 'csrf', confirmed_timezone: null };
@@ -46,7 +48,7 @@ it('previews the original file bytes without saving, and creates only the confir
   const client = createBrowserApi(async (request, init) => {
     calls.push(`${init?.method} ${request}`);
     if (request === '/api/v1/me') return ok(me);
-    if (request !== '/api/v1/skills' || init?.method !== 'POST')
+    if (request !== '/api/v1/skills?format=tools-v1' || init?.method !== 'POST')
       throw new Error('unexpected request');
     const headers = new Headers(init.headers);
     expect(headers.get('x-csrf-token')).toBe('csrf');
@@ -64,7 +66,7 @@ it('previews the original file bytes without saving, and creates only the confir
     const body = init?.body;
     if (!(body instanceof Blob)) throw new Error('preview did not send a Blob');
     expect(new Uint8Array(await body.arrayBuffer())).toEqual(raw);
-    return ok({ ...input, extras: { 'allowed-tools': 'workspace_write' } });
+    return ok({ ...input, extras: {} });
   }) as typeof fetch;
   const signal = new AbortController().signal;
   const { extras, ...reviewed } = await previewSkillImport(
@@ -73,14 +75,17 @@ it('previews the original file bytes without saving, and creates only the confir
     client,
     preview,
   );
-  expect(extras).toEqual({ 'allowed-tools': 'workspace_write' });
-  expect(calls).toEqual(['GET /api/v1/me', 'POST /api/v1/skills/actions/preview-import']);
+  expect(extras).toEqual({});
+  expect(calls).toEqual([
+    'GET /api/v1/me',
+    'POST /api/v1/skills/actions/preview-import?format=tools-v1',
+  ]);
   await expect(createSkill(reviewed, key, signal, client)).resolves.toEqual(detail);
   expect(calls).toEqual([
     'GET /api/v1/me',
-    'POST /api/v1/skills/actions/preview-import',
+    'POST /api/v1/skills/actions/preview-import?format=tools-v1',
     'GET /api/v1/me',
-    'POST /api/v1/skills',
+    'POST /api/v1/skills?format=tools-v1',
   ]);
 });
 
@@ -90,6 +95,7 @@ it('reads the skill cursor and detail, surfaces field errors, and submits the ex
   const client = createBrowserApi(async (request, init) => {
     const url = new URL(String(request), 'http://web.test');
     if (url.pathname === '/api/v1/me') return ok(me);
+    if (!url.pathname.endsWith('/delete')) expect(url.searchParams.get('format')).toBe('tools-v1');
     if (url.pathname === '/api/v1/skills') {
       expect(url.searchParams.get('cursor')).toBe(cursor);
       return ok({ items: [metadata], next_cursor: null });

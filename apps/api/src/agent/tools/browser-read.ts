@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import { BrowserReadPublicPagePayloadSchema, decodeChatMessage } from '@along/contracts';
-import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
+import { currentSkillAllows } from './skill-scope.js';
 import { lockToolRunBinding } from '../../features/conversations/public.js';
 import { withRunTransaction } from '../execution/driver/ownership.js';
 import type { InvocationInput, ToolContext, ToolResult } from './contracts.js';
@@ -47,7 +47,7 @@ export async function invokeBrowserRead(pool: Pool, ctx: ToolContext, input: Inv
       !ctx.signal?.aborted &&
       (await lockToolRunBinding(client, ctx)).canExecute &&
       (!dispatch || (await permitsNewInvocation(client, ctx, toolId, input.invocationId))) &&
-      botScopeAllows(await lockRunBotScope(client, ctx), toolId)
+      (await currentSkillAllows(client, ctx, toolId))
     );
   }
   return executeReadOnlyInvocation(

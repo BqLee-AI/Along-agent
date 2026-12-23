@@ -108,6 +108,7 @@ async function withTaskHarness(
                 description: 'Organize notes',
                 revision: 1,
                 disabled_at: null,
+                allowed_tools: null,
               },
             ],
           });

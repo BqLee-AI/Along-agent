@@ -1,4 +1,9 @@
-import { listRunEvents, requirePool, type LockedRun } from '../../features/conversations/public.js';
+import {
+  listRunEvents,
+  requirePool,
+  isServerOwnedLifecycle,
+  type LockedRun,
+} from '../../features/conversations/public.js';
 import type { PoolClient } from 'pg';
 import { withOwnerRead } from '../../db/transaction.js';
 import { runWithDbOwner } from '../../db/rls-context.js';
@@ -40,7 +45,12 @@ export async function resumeRun(
     ),
   );
   let ownership: RunOwnership | undefined;
-  if (rows[0]?.lifecycle === 'server-owned' && !rows[0].prior && !rows[0].read_only) {
+  if (
+    rows[0] &&
+    isServerOwnedLifecycle(rows[0].lifecycle) &&
+    !rows[0].prior &&
+    !rows[0].read_only
+  ) {
     if (!deps.runDriver) throw unavailable();
     ownership = await runWithDbOwner(ownerId, () => deps.runDriver!.acquire(runId, true));
   }
@@ -67,7 +77,7 @@ export async function resumeRun(
         const prior = rows[0];
         if (!prior) {
           assertWritableHistory(locked.readOnly);
-          if (locked.run.frozen_context?.execution_lifecycle === 'server-owned' && !ownership)
+          if (isServerOwnedLifecycle(locked.run.frozen_context?.execution_lifecycle) && !ownership)
             throw stateConflict('Run ownership required');
           // A fresh successor must share the owner's admission lock with new Runs.
           // Existing receipts replay without competing for an execution slot.

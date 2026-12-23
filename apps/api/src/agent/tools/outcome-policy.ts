@@ -15,7 +15,8 @@ export type OutcomeClassification =
   | 'unresolved'
   | 'failed'
   | 'recoverable_read_failure'
-  | 'recoverable_research_failure';
+  | 'recoverable_research_failure'
+  | 'recoverable_skill_input';
 
 // Recovery after an accepted operational failure is distinct from proving the
 // goal complete. Only research has an independent later evidence requirement
@@ -24,7 +25,10 @@ export type OutcomeClassification =
 export function classifyToolOutcome(
   toolId: string,
   outcome: ToolResult['status'] | LedgerOutcome,
+  errorCode?: string | null,
 ): Exclude<OutcomeClassification, 'unresolved'> {
+  if (toolId === 'load_skill' && outcome === 'denied' && errorCode === 'TOOL_INPUT_INVALID')
+    return 'recoverable_skill_input';
   if (outcome === 'ok') return 'success';
   if (outcome !== 'failed') return outcome;
   // Managed remote MCP tools are Phase 1 read-only external observations; completed
@@ -48,14 +52,19 @@ export function classifyLedgerOutcome(row: {
   tool_id: string;
   state: 'reserved' | 'unknown' | 'completed';
   outcome_kind: LedgerOutcome | null;
+  error_code?: string | null;
 }): OutcomeClassification {
   if (row.state === 'unknown') return 'unknown';
   if (row.state !== 'completed' || row.outcome_kind === null) return 'unresolved';
-  return classifyToolOutcome(row.tool_id, row.outcome_kind);
+  return classifyToolOutcome(row.tool_id, row.outcome_kind, row.error_code);
 }
 
 export function isRecoverableToolFailure(outcome: OutcomeClassification): boolean {
-  return outcome === 'recoverable_read_failure' || outcome === 'recoverable_research_failure';
+  return (
+    outcome === 'recoverable_read_failure' ||
+    outcome === 'recoverable_research_failure' ||
+    outcome === 'recoverable_skill_input'
+  );
 }
 
 // Only explicitly classified context loaders and the control exit are exempt

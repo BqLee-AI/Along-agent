@@ -45,6 +45,7 @@ suite('native server-owned compact over HTTP', () => {
     mode:
       | 'active'
       | 'pending-tool'
+      | 'loaded-skill'
       | 'pending-tool-unknown'
       | 'pending-goal'
       | 'idle'
@@ -138,7 +139,7 @@ suite('native server-owned compact over HTTP', () => {
           return;
         }
         taskCalls++;
-        if (taskCalls === 1) {
+        if (taskCalls === (mode === 'loaded-skill' ? 2 : 1)) {
           continuationEntered.resolve();
           await releaseContinuation.promise;
         }
@@ -151,17 +152,23 @@ suite('native server-owned compact over HTTP', () => {
                 id: `task-${taskCalls}`,
                 type: 'function',
                 function:
-                  taskCalls === 1 && mode !== 'pending-goal'
-                    ? { name: 'get_user_prefs', arguments: '{}' }
-                    : {
-                        name: 'finish_goal',
-                        arguments: JSON.stringify({
-                          status: 'completed',
-                          outcomes: [{ description: '回答', status: 'achieved', receipt_refs: [] }],
-                          clarification: null,
-                          answer: '完成',
-                        }),
-                      },
+                  taskCalls === 1 && mode === 'loaded-skill'
+                    ? { name: 'load_skill', arguments: '{"name":"compact-recipe"}' }
+                    : taskCalls === 2 && mode === 'loaded-skill'
+                      ? { name: 'list_tasks', arguments: '{}' }
+                      : taskCalls === 1 && mode !== 'pending-goal'
+                        ? { name: 'get_user_prefs', arguments: '{}' }
+                        : {
+                            name: 'finish_goal',
+                            arguments: JSON.stringify({
+                              status: 'completed',
+                              outcomes: [
+                                { description: '回答', status: 'achieved', receipt_refs: [] },
+                              ],
+                              clarification: null,
+                              answer: '完成',
+                            }),
+                          },
               },
             ],
           },
@@ -298,6 +305,30 @@ suite('native server-owned compact over HTTP', () => {
         body: JSON.stringify(body),
       });
     const get = (path: string, auth = headers) => fetch(`${base}${path}`, { headers: auth });
+    let skillId: string | undefined;
+    if (mode === 'loaded-skill') {
+      const created = await post(
+        '/api/v1/skills?format=tools-v1',
+        {
+          name: 'compact-recipe',
+          description: 'Summarize task lists',
+          body: 'frozen-compact-skill-body',
+          allowed_tools: ['list_tasks'],
+        },
+        randomUUID(),
+      );
+      expect(created.status).toBe(200);
+      skillId = z.object({ data: z.object({ id: z.string().uuid() }) }).parse(await created.json())
+        .data.id;
+      await db.pool.query(
+        `UPDATE personal_bots SET config=config || $2::jsonb
+         WHERE id=(SELECT bot_id FROM conversations WHERE id=$1)`,
+        [
+          conversationId,
+          JSON.stringify({ skill_ids: [skillId], tool_ids: ['list_tasks', 'get_user_prefs'] }),
+        ],
+      );
+    }
     const receipt = async (response: Response): Promise<Receipt> => {
       expect(response.status).toBe(200);
       return ((await response.json()) as { data: Receipt }).data;
@@ -352,8 +383,8 @@ suite('native server-owned compact over HTTP', () => {
       await driver.shutdown();
       for (const server of [api, modelServer]) {
         const closed = once(server, 'close');
-        server.closeAllConnections();
         server.close();
+        server.closeAllConnections();
         await closed;
       }
     };
@@ -361,6 +392,7 @@ suite('native server-owned compact over HTTP', () => {
       owner,
       conversationId,
       sourceId,
+      skillId,
       foreignHeaders,
       post,
       get,
@@ -702,6 +734,97 @@ suite('native server-owned compact over HTTP', () => {
       }
     }, 45000);
   }
+
+  it('retains activated frozen skill restrictions and disclosure across compact continuation', async () => {
+    const f = await fixture('loaded-skill');
+    try {
+      const started = await f.post(
+        '/api/v1/conversations/messages',
+        {
+          conversation_id: f.conversationId,
+          execution: 'harness',
+          authorization_revision: 'delegation/1',
+          raw_text: 'Summarize my task list.',
+        },
+        randomUUID(),
+      );
+      expect(started.status).toBe(200);
+      const runId = started.headers.get('x-run-id')!;
+      const path = `/api/v1/conversations/${f.conversationId}/runs/${runId}`;
+      await f.continuationEntered.promise;
+      // Legacy orphan recovery only scans the exact server-owned marker;
+      // legacy resume likewise accepts only compact-memory/1.
+      const persisted = await db.pool.query(
+        `SELECT status,
+          frozen_context->>'execution_lifecycle' AS lifecycle,
+          frozen_context->>'execution_profile' AS profile
+         FROM agent_runs WHERE id=$1`,
+        [runId],
+      );
+      expect(persisted.rows).toEqual([
+        {
+          status: 'running',
+          lifecycle: 'server-owned-skills/1',
+          profile: 'compact-memory/skills/1',
+        },
+      ]);
+      const receipt = await f.receipt(await f.post(`${path}/actions/compact`, {}, randomUUID()));
+      expect(receipt.status).toBe('pending');
+      f.releaseContinuation.resolve();
+      await f.waitCompact(path, receipt.pause_id);
+      // A new revision may be wider but an in-flight Run cannot acquire it.
+      expect(
+        (
+          await f.post(
+            `/api/v1/skills/${f.skillId}?format=tools-v1`,
+            {
+              expected_revision: 1,
+              name: 'compact-recipe',
+              description: 'Summarize task lists',
+              body: 'new-compact-skill-body',
+              allowed_tools: [],
+            },
+            randomUUID(),
+            undefined,
+            'PATCH',
+          )
+        ).status,
+      ).toBe(200);
+      f.releaseCompact.resolve();
+      const final = await f.until(
+        async () => f.receipt(await f.get(`${path}/compacts/${receipt.pause_id}`)),
+        (value) => value.status === 'continued' || value.status === 'failed',
+      );
+      expect(final.status).toBe('continued');
+      expect(frames(await (await f.get(`${path}/events`)).text()).at(-1)?.type).toBe(
+        'thread.completed',
+      );
+      expect(f.counts()).toEqual({ compact: 1, task: 3 });
+      const resumed = z
+        .object({
+          messages: z.array(z.object({ content: z.string().nullable() })),
+          tools: z.array(z.object({ function: z.object({ name: z.string() }) })),
+        })
+        .parse(f.requests.at(-1));
+      expect(resumed.tools.map(({ function: tool }) => tool.name)).toEqual([
+        'list_tasks',
+        'finish_goal',
+      ]);
+      const messages = JSON.stringify(resumed.messages);
+      expect(messages).toContain('frozen-compact-skill-body');
+      expect(messages).not.toContain('new-compact-skill-body');
+      const { rows } = await db.pool.query(
+        `SELECT tool_id,state FROM tool_invocations WHERE run_id=$1 ORDER BY call_key`,
+        [runId],
+      );
+      expect(rows).toEqual([
+        { tool_id: 'load_skill', state: 'completed' },
+        { tool_id: 'list_tasks', state: 'completed' },
+      ]);
+    } finally {
+      await f.close();
+    }
+  }, 45000);
 
   it('cancels a pending tool response during compact without executing or replaying it', async () => {
     const f = await fixture('pending-tool');

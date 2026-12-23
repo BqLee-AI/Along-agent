@@ -1,7 +1,10 @@
 import type { PoolClient } from 'pg';
 import { HarnessR3SnapshotSchema, type HarnessR3Snapshot } from '@along/contracts';
 import { stateConflict } from '../../platform/errors.js';
-import { readLatestRunSnapshotPayload } from '../../features/conversations/public.js';
+import {
+  readLatestRunSnapshotPayload,
+  isActiveExecutionProfile,
+} from '../../features/conversations/public.js';
 import { readRunInvocationStates } from '../tools/invocations/run-state.js';
 import {
   readRunContextObservations,
@@ -34,7 +37,7 @@ export function createSnapshotValidator(context: RunContext, state: SnapshotStat
     )
       throw stateConflict('snapshot usage must match accepted model steps');
     if (
-      context.executionProfile !== 'compact-memory/1' ||
+      !isActiveExecutionProfile(context.executionProfile) ||
       canonicalJson(snapshot.context, 'invalid snapshot context') !==
         canonicalJson(context.r3Context, 'invalid snapshot context')
     )

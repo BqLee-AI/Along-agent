@@ -180,6 +180,76 @@ export async function listRunHistory(
   return result.rows;
 }
 
+type ToolUsage = NonNullable<ConversationRunHistoryItem['tool_usage']>;
+
+/** A history receipt describes an accepted call, not a currently available tool.
+ * Only narrow metadata leaves PostgreSQL; editing or disconnecting the source
+ * cannot reinterpret an immutable receipt or trigger any external request.
+ */
+export async function listRunToolUsage(
+  client: PoolClient,
+  ownerId: string,
+  conversationId: string,
+  runIds: readonly string[],
+): Promise<Map<string, ToolUsage>> {
+  const usage = new Map<string, ToolUsage>();
+  if (!runIds.length) return usage;
+  const { rows } = await client.query<{ run_id: string; usage: ToolUsage[number] }>(
+    `SELECT i.run_id,
+        CASE WHEN i.tool_id='load_skill' THEN jsonb_build_object(
+          'kind','skill_loaded','invocation_id',i.invocation_id,
+          'name',i.accepted_result->'result'->'skill'->'name',
+          'revision',i.accepted_result->'result'->'skill'->'revision'
+        ) ELSE jsonb_build_object(
+          'kind','remote_mcp','invocation_id',i.invocation_id,
+          'model_name',i.tool_id,'outcome',i.outcome_kind
+        ) END AS usage
+      FROM tool_invocations i
+      JOIN agent_runs r ON r.id=i.run_id AND r.owner_id=i.owner_id AND r.conversation_id=i.conversation_id
+      WHERE i.owner_id=$1 AND i.conversation_id=$2 AND i.run_id=ANY($3::uuid[])
+        AND r.execution='harness' AND i.state='completed' AND i.result_version=1
+        AND r.tools_allowlist @> jsonb_build_array(i.tool_id)
+        AND (
+          (i.tool_id='load_skill' AND i.execution_kind='local'
+           AND i.outcome_kind='success' AND i.accepted_result->>'status'='ok'
+           AND i.accepted_result->'result'->>'kind'='skill_loaded'
+           AND EXISTS (
+             SELECT 1 FROM jsonb_array_elements(CASE
+               WHEN jsonb_typeof(r.frozen_context->'skillCatalog')='array'
+               THEN r.frozen_context->'skillCatalog' ELSE '[]'::jsonb END) s
+             WHERE s->'id'=i.accepted_result->'result'->'skill'->'id'
+               AND s->'revision'=i.accepted_result->'result'->'skill'->'revision'
+               AND s->'name'=i.accepted_result->'result'->'skill'->'name'
+           ))
+          OR (i.execution_kind='read_only' AND left(i.tool_id,5)='mcp__'
+            AND EXISTS (
+              SELECT 1 FROM jsonb_array_elements(CASE
+                WHEN jsonb_typeof(r.frozen_context->'mcpTools')='array'
+                THEN r.frozen_context->'mcpTools' ELSE '[]'::jsonb END) m
+              WHERE m->>'model_name'=i.tool_id AND m->>'classification'='read_only'
+                AND (
+                  (i.outcome_kind IN ('failed','denied') AND i.accepted_result->>'status'=i.outcome_kind)
+                  OR (i.outcome_kind='success' AND i.accepted_result->>'status'='ok'
+                    AND i.accepted_result->'result'->>'kind'='remote_mcp_result'
+                    AND i.accepted_result->'result'->'source'->'server_id'=m->'server_id'
+                    AND i.accepted_result->'result'->'source'->'server_slug'=m->'server_slug'
+                    AND i.accepted_result->'result'->'source'->'catalog_revision'=m->'catalog_revision'
+                    AND i.accepted_result->'result'->'source'->'tool_name'=m->'original_name'
+                    AND i.accepted_result->'result'->'source'->'model_name'=m->'model_name')
+                )
+            ))
+        )
+      ORDER BY i.accepted_at,i.invocation_id`,
+    [ownerId, conversationId, runIds],
+  );
+  for (const row of rows) {
+    let facts = usage.get(row.run_id);
+    if (!facts) usage.set(row.run_id, (facts = []));
+    facts.push(row.usage);
+  }
+  return usage;
+}
+
 type ResearchObservation = {
   source: PublicWebResearchReceipt['sources'][number];
   included: boolean;

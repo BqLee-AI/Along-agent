@@ -1,0 +1,14 @@
+{
+  "version": "0091",
+  "tables": [],
+  "columns": [
+    {
+      "table": "personal_skill_revisions",
+      "name": "allowed_tools",
+      "type": "_text",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "constraints": []
+}

@@ -1,5 +1,5 @@
 import { MAX_PARALLEL_READ_CALLS, workspaceGrantSchema } from '@along/contracts';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import { botScopeAllows, lockRunBotScope } from '../../../features/bots/public.js';
@@ -13,12 +13,11 @@ import {
   canOpenWorkspaceFile,
 } from '../../../features/workspaces/public.js';
 import { hasRunBoundAttachment } from '../../../features/conversations/public.js';
-import { canonicalJson as serializeCanonicalJson } from '../../../platform/canonical-json.js';
+import { canonicalJson } from './args.js';
 import { ApplicationError, forbidden, notFound } from '../../../platform/errors.js';
 import type { InvocationInput, ToolContext, ToolResult } from '../contracts.js';
 import { resultKind } from '../result-schema.js';
-
-const HASH_DOMAIN = 'along/tool-args/v1\0';
+import { assertSkillLoadDisclosure, readRunSkillScope } from '../skill-scope.js';
 
 export const frozenSchema = z
   .object({
@@ -127,19 +126,6 @@ export const invocationSchema = z.object({
 });
 
 export type Invocation = z.infer<typeof invocationSchema>;
-
-export const canonicalJson = (value: unknown) =>
-  serializeCanonicalJson(value, 'tool arguments must be JSON');
-
-// JSON identity is computed before tool schemas supply defaults. Nothing here
-// trims strings, normalizes Unicode, or persists the original arguments.
-export function digestInvocationArgs(args: unknown): { argsHash: string; argsBytes: number } {
-  const canonical = canonicalJson(args);
-  return {
-    argsHash: createHash('sha256').update(HASH_DOMAIN).update(canonical).digest('hex'),
-    argsBytes: Buffer.byteLength(canonical, 'utf8'),
-  };
-}
 
 // Only explicit, trusted domain failures become durable failed results. In
 // particular pg errors and unknown exceptions must abort the whole transaction.
@@ -277,22 +263,45 @@ export async function liveBotAllows(
   ctx: ToolContext,
   row: Invocation,
 ): Promise<boolean> {
-  const scope = await lockRunBotScope(client, ctx);
-  if (row.tool_id === 'sandbox_run') {
-    if (!botScopeAllows(scope, 'sandbox_run')) return false;
-    // Check EVERY workspace mount in frozen sandboxMounts so revoking one workspace
-    // while keeping sandbox_run enabled blocks dispatch, in-flight execution, and acceptance.
-    for (const mount of row.frozen_context.sandboxMounts ?? []) {
-      if (
-        mount.source === 'workspace' &&
-        !botScopeAllows(scope, 'sandbox_run', mount.workspace_grant.workspace_id)
-      ) {
-        return false;
-      }
+  try {
+    const scope = await lockRunBotScope(client, ctx);
+    // Historical content retains its source permission, not the narrowed new-call
+    // capability. Revoked activated skills invalidate every subsequent disclosure.
+    if (
+      row.tool_id === 'load_skill' &&
+      row.state === 'completed' &&
+      row.outcome_kind === 'success'
+    ) {
+      await assertSkillLoadDisclosure(client, ctx, scope, row.invocation_id);
+      return true;
     }
-    return true;
+    const skill = await readRunSkillScope(client, ctx, scope);
+    if (row.tool_id === 'load_skill')
+      return row.state === 'completed' || skill.allowedTools.has('load_skill');
+    if (row.tool_id === 'sandbox_run') {
+      if (row.state !== 'completed' && !skill.allowedTools.has('sandbox_run')) return false;
+      if (!botScopeAllows(scope, 'sandbox_run')) return false;
+      // Check EVERY workspace mount in frozen sandboxMounts so revoking one workspace
+      // while keeping sandbox_run enabled blocks dispatch, in-flight execution, and acceptance.
+      for (const mount of row.frozen_context.sandboxMounts ?? []) {
+        if (
+          mount.source === 'workspace' &&
+          !botScopeAllows(scope, 'sandbox_run', mount.workspace_grant.workspace_id)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    }
+    return (
+      (row.state === 'completed' || skill.allowedTools.has(row.tool_id)) &&
+      botScopeAllows(scope, row.tool_id, row.frozen_context.workspaceGrant?.workspace_id)
+    );
+  } catch (error) {
+    // An external fact may still require accounting after permission is lost.
+    if (error instanceof ApplicationError && error.errorCode === 'FORBIDDEN') return false;
+    throw error;
   }
-  return botScopeAllows(scope, row.tool_id, row.frozen_context.workspaceGrant?.workspace_id);
 }
 
 export async function executionContext(

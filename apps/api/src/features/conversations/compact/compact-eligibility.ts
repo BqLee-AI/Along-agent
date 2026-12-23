@@ -3,6 +3,7 @@ import { forbidden, notFound, stateConflict } from '../../../platform/errors.js'
 import { isActiveOwner } from '../../identity/public.js';
 import { lockUsableRunModel } from '../../model-providers/public.js';
 import { lockRun } from '../run/repository.js';
+import { isActiveExecutionProfile, isServerOwnedLifecycle } from '../run/execution-profile.js';
 import type { RunAuthority } from '../contracts.js';
 
 export interface CompactBinding {
@@ -38,11 +39,12 @@ export async function lockCompactAuthority(
     locked.run.status !== 'paused' ||
     locked.attempt.status !== 'done' ||
     !frozenContext ||
-    (frozenContext.execution_profile as string | undefined) !== 'compact-memory/1' ||
-    (locked.run.input_message_id === null && frozenContext.execution_lifecycle !== 'server-owned')
+    !isActiveExecutionProfile(frozenContext.execution_profile) ||
+    (locked.run.input_message_id === null &&
+      !isServerOwnedLifecycle(frozenContext.execution_lifecycle))
   )
     throw stateConflict('compact Run is not eligible');
-  if (frozenContext.execution_lifecycle === 'server-owned') {
+  if (isServerOwnedLifecycle(frozenContext.execution_lifecycle)) {
     if (!binding.ownership) throw stateConflict('Run ownership required');
     await binding.ownership.assert(client, binding.runId, binding.attemptId);
   }

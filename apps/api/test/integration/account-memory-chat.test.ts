@@ -19,6 +19,7 @@ import {
   conversationMemorySources,
 } from '../../src/features/conversations/public.js';
 import { createMemoryService } from '../../src/features/memory/public.js';
+import { createPersonalSkill } from '../../src/features/skills/public.js';
 import {
   addModel,
   createProvider,
@@ -47,6 +48,7 @@ import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
     const resume = Promise.withResolvers<void>();
     const denied = Promise.withResolvers<void>();
     const replacement = Promise.withResolvers<void>();
+    const pureMemory = Promise.withResolvers<void>();
     try {
       const { userId: ownerId, sessionId } = await seedAdmittedSession(db.pool);
       const { id: provider_id } = await createProvider(db.pool, ownerId, 'Presentation coach');
@@ -71,6 +73,12 @@ import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
       };
       const entry = await account.create(ownerId, randomUUID(), topic);
       const summaries: string[] = [];
+      const skill = await createPersonalSkill(
+        db.pool,
+        { ownerId, sessionId, displayName: 'Fixture', timezoneId: 'Asia/Shanghai' },
+        randomUUID(),
+        { name: 'presentation', description: 'Help with presentations', body: 'Organize ideas.' },
+      );
       let sent = 0;
       const modelTransport: ModelTransportFactory = async () => ({
         measure: measureSdkContext,
@@ -82,7 +90,13 @@ import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
           );
           summaries.push(String(material?.content));
           const names = tools.map((tool) => tool.name);
-          expect(names).toContain('learn_docs_search');
+          if (summaries.length === 3) {
+            expect(names).toContain('load_skill');
+            expect(names).not.toContain('learn_docs_search');
+          } else {
+            expect(names).toContain('learn_docs_search');
+            expect(names).not.toContain('load_skill');
+          }
           expect(names).not.toContain('browser_search_public_web');
           expect(names).not.toContain('browser_research_public_web');
           if (summaries.length === 1) {
@@ -98,6 +112,7 @@ import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
             throw error;
           }
           replacement.resolve();
+          if (summaries.length === 3) pureMemory.resolve();
           yield {
             type: 'complete',
             reply: {
@@ -126,10 +141,17 @@ import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
           };
         },
       });
-      async function ask() {
+      async function ask(readOnlySkill = false) {
         const conversation_id = await createFixtureConversation(db.pool, ownerId, {
           modelSelection: model,
         });
+        if (readOnlySkill) {
+          await db.pool.query(
+            `UPDATE personal_bots SET config=config || $2::jsonb
+             WHERE id=(SELECT bot_id FROM conversations WHERE id=$1)`,
+            [conversation_id, { tool_ids: ['list_tasks'], skill_ids: [skill.id] }],
+          );
+        }
         return startConversationRun(
           {
             pool: db.pool,
@@ -148,7 +170,9 @@ import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
             conversation_id,
             execution: 'harness',
             authorization_revision: 'delegation/1',
-            raw_text: '客户演示怎么开头？',
+            // A bare topic is not the advice classifier's special case. The
+            // read-only tool set plus a loader must still enable full recall.
+            raw_text: readOnlySkill ? '客户演示' : '客户演示怎么开头？',
           },
           randomUUID(),
           sessionId,
@@ -166,6 +190,10 @@ import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
       expect(summaries[1]).toContain('先说客户面临的问题。');
       expect(summaries[1]).not.toContain(topic.summary);
       expect(sent).toBe(1);
+      await ask(true);
+      await pureMemory.promise;
+      expect(summaries[2]).toContain('先说客户面临的问题。');
+      expect(sent).toBe(2);
     } finally {
       resume.resolve();
       try {

@@ -1,7 +1,11 @@
 import type { PoolClient } from 'pg';
 import type { HarnessR3Snapshot } from '@along/contracts';
 import { stateConflict } from '../../platform/errors.js';
-import { readRunSnapshotPayload, type RunRow } from '../../features/conversations/public.js';
+import {
+  readRunSnapshotPayload,
+  isActiveExecutionProfile,
+  type RunRow,
+} from '../../features/conversations/public.js';
 import { decodeCompactSnapshot } from './snapshot-codec.js';
 
 export async function readSnapshot(
@@ -9,7 +13,7 @@ export async function readSnapshot(
   run: RunRow,
   checkpointId: string,
 ): Promise<HarnessR3Snapshot> {
-  if (run.frozen_context?.execution_profile !== 'compact-memory/1')
+  if (!isActiveExecutionProfile(run.frozen_context?.execution_profile))
     throw stateConflict('retired historical snapshot cannot resume');
   const payload = await readRunSnapshotPayload(
     client,

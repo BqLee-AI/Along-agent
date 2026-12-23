@@ -18,6 +18,8 @@ import { isActiveOwner } from '../../../features/identity/public.js';
 import { hydrateWorkspaceReadResult, requireCurrentFeishuBotAuthority } from './accepted-result.js';
 import type { ToolContext } from '../contracts.js';
 import { findFrozenMcpTool } from '../definitions.js';
+import { assertSkillLoadDisclosure, readRunSkillScope } from '../skill-scope.js';
+import { assertAccountMemoryScopeForRun } from '../../../features/memory/public.js';
 
 export function contextSourceCorrupt(): ApplicationError {
   return new ApplicationError(422, 'HARNESS_PROTOCOL_ERROR', '原接受工具来源缺失或损坏。');
@@ -166,6 +168,13 @@ export async function authorizeContextSource(
     row.result_status === 'denied'
   )
     return;
+  if (row.tool_id === 'load_skill') {
+    if (row.outcome_kind === 'success') {
+      if (row.kind !== 'skill_loaded' || row.result_status !== 'ok') throw contextSourceCorrupt();
+      if (scope) await assertSkillLoadDisclosure(client, ctx, scope, row.invocation_id);
+    }
+    return;
+  }
   const workspace = workspaceGrantSchema.safeParse(row.frozen_context.workspaceGrant);
   if (
     scope &&
@@ -325,7 +334,9 @@ export async function assertContextSourceAuthorized(
   if (!(await isActiveOwner(client, ctx.ownerId))) throw forbidden('owner authorization revoked');
   const row = (await readContextSourceMetadata(client, ctx, [invocationId])).get(invocationId);
   if (!row || row.state !== 'completed') throw forbidden();
+  await assertAccountMemoryScopeForRun(client, ctx);
   const scope = await lockRunBotScope(client, ctx);
+  await readRunSkillScope(client, ctx, scope);
   await authorizeContextSource(client, ctx, row, scope);
   if (row.result_version !== 1 || !row.shape_valid) throw contextSourceCorrupt();
   await authorizeSliceOrigin(client, ctx, row, scope);
@@ -342,7 +353,9 @@ export async function assertContextSourcesAuthorized(
   if (!(await isActiveOwner(client, ctx.ownerId, { lock: 'share' })))
     throw forbidden('owner authorization revoked');
   if (!invocationIds.length) return;
+  await assertAccountMemoryScopeForRun(client, ctx);
   const scope = await lockRunBotScope(client, ctx);
+  await readRunSkillScope(client, ctx, scope);
   const metadata = await readContextSourceMetadata(client, ctx, invocationIds);
   let privateContent = false;
   for (const id of invocationIds) {

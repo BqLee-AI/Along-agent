@@ -592,21 +592,26 @@ export const DELEGATION_TOOL_DEFINITIONS = [
   },
 ];
 
+/** Select the same list_tasks parameter surface for frozen and narrowed catalogs. */
+export function narrowListTasksDefinition(
+  tool: HarnessTool,
+  allowedTools: readonly string[],
+): HarnessTool {
+  return tool.name === 'list_tasks' && !canPaginateTaskList(allowedTools)
+    ? RESTRICTED_LIST_TASKS_TOOL_DEFINITION
+    : tool;
+}
+
 /** Select active model-facing tool descriptors matching the Run allowlist and capabilities. */
 export function selectDelegationToolDefinitions(
   allowlist: readonly string[],
   extraTools: ReadonlyArray<HarnessTool>,
 ): HarnessTool[] {
-  const paginatedTasks = canPaginateTaskList(allowlist);
   const selected: HarnessTool[] = [];
   for (const catalog of [DELEGATION_TOOL_DEFINITIONS, extraTools]) {
     for (const tool of catalog) {
       if (!allowlist.includes(tool.name)) continue;
-      selected.push(
-        tool.name === 'list_tasks' && !paginatedTasks
-          ? RESTRICTED_LIST_TASKS_TOOL_DEFINITION
-          : tool,
-      );
+      selected.push(narrowListTasksDefinition(tool, allowlist));
     }
   }
   return selected;

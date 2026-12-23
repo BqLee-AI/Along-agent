@@ -13,7 +13,9 @@ export function useConversationPresentation(task: ConversationTask) {
   const entries = useMemo(
     () =>
       conversationRunEntries(runs, selected).filter(
-        ({ runId }) =>
+        ({ runId, history }) =>
+          // Accepted tool facts belong in history even when the run required no approval.
+          history?.tool_usage?.length ||
           task.transcript.get(runId)?.approvals.length ||
           (runId === selected?.runId && run?.waiting),
       ),

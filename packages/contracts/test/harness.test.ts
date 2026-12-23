@@ -8,6 +8,29 @@ import {
   RunViewSchema,
 } from '../src/harness.js';
 
+it('accepts a bounded frozen skill body as a strict full tool payload', () => {
+  const result = {
+    kind: 'skill_loaded' as const,
+    skill: {
+      id: '00000000-0000-4000-8000-000000000001',
+      revision: 1,
+      name: 'recipe',
+      body: 'steps',
+    },
+  };
+  expect(HarnessToolPayloadSchema.parse(result)).toEqual(result);
+  expect(
+    HarnessToolPayloadSchema.safeParse({
+      ...result,
+      skill: { ...result.skill, body: '界'.repeat(6000) },
+    }).success,
+  ).toBe(false);
+  expect(
+    HarnessToolPayloadSchema.safeParse({ ...result, skill: { ...result.skill, allowed_tools: [] } })
+      .success,
+  ).toBe(false);
+});
+
 const approvalId = '00000000-0000-4000-8000-000000000001';
 const taskId = '00000000-0000-4000-8000-000000000002';
 const invocationId = '00000000-0000-4000-8000-000000000003';

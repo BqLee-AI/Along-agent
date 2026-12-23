@@ -16,9 +16,9 @@ import type { InvocationInput, ToolContext, ToolOutcome, ToolResult } from '../c
 import { parseResult } from '../result-schema.js';
 import { accept, denyInvocation, gate } from './accept.js';
 import { readAcceptedInvocationResult } from './accepted-result.js';
+import { canonicalJson } from './args.js';
 import {
   audit,
-  canonicalJson,
   denied,
   executionContext,
   failed,

@@ -3,6 +3,7 @@ import { assertWritableHistory } from '../../../db/legacy-history.js';
 import type {
   ExecutionKind,
   FrozenMcpTool,
+  FrozenSkillCandidate,
   RunView,
   CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT,
   WorkspaceGrant,
@@ -15,6 +16,11 @@ import type { RunContext } from '../contracts.js';
 import type { ReminderDateSource } from './reminder-date-continuation.js';
 import type { AutoCompactPolicy } from '../compact/auto-compact-policy.js';
 import type { FeishuBotDocxGrant } from '../../office-connectors/public.js';
+import {
+  isServerOwnedLifecycle,
+  type RunLifecycle,
+  type ActiveExecutionProfile,
+} from './execution-profile.js';
 
 export interface RunRow {
   id: string;
@@ -64,8 +70,9 @@ export interface FrozenContext {
   browserUse?: { url: string };
   createResolutionRevision?: 'create-resolution/1' | 'create-resolution/2';
   authorization_revision?: 'delegation/1';
-  execution_lifecycle?: 'request-bound' | 'server-owned';
-  execution_profile?: 'pause/1' | 'pause-memory/1' | 'compact-memory/1';
+  execution_lifecycle?: RunLifecycle;
+  execution_profile?: 'pause/1' | 'pause-memory/1' | ActiveExecutionProfile;
+  skillCatalog?: FrozenSkillCandidate[];
   compactControl?: true;
   autoCompactPolicy?: AutoCompactPolicy;
   compactCompletionCap?: number;
@@ -120,7 +127,7 @@ export async function lockRun(
   ).rows[0]?.attempt_no;
   if (latest !== attempt.attempt_no)
     throw stateConflict('stale Run attempt', { reason: 'STALE_ATTEMPT' });
-  if (executable && run.frozen_context?.execution_lifecycle === 'server-owned') {
+  if (executable && isServerOwnedLifecycle(run.frozen_context?.execution_lifecycle)) {
     if (!binding.ownership) throw stateConflict('Run ownership required');
     await binding.ownership.assert(client, binding.runId, binding.attemptId);
   }
