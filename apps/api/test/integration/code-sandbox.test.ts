@@ -78,7 +78,7 @@ class MemoryStorage implements ObjectStorage {
 }
 
 dbTests(
-  'code sandbox PG16 integration (0088, RLS, roles, pending storage, live acceptance, WeChat exclusion)',
+  'code sandbox PG16 integration (0089, RLS, roles, pending storage, live acceptance, WeChat exclusion)',
   () => {
     const admin = new pg.Pool({ connectionString, max: 4 });
     const suffix = randomUUID().replaceAll('-', '').slice(0, 12);

@@ -9,9 +9,9 @@ BEGIN;
 LOCK TABLE schema_migrations IN EXCLUSIVE MODE;
 DO $migration$
 BEGIN
-  IF EXISTS (SELECT FROM schema_migrations WHERE version = '0088') THEN RETURN; END IF;
-  IF NOT EXISTS (SELECT FROM schema_migrations WHERE version = '0087') THEN
-    RAISE EXCEPTION '0087 must be applied before 0088';
+  IF EXISTS (SELECT FROM schema_migrations WHERE version = '0089') THEN RETURN; END IF;
+  IF NOT EXISTS (SELECT FROM schema_migrations WHERE version = '0088') THEN
+    RAISE EXCEPTION '0088 must be applied before 0089';
   END IF;
 
   -- Strip any pre-existing inert 'sandbox_run' string from historical Bot tool_ids so upgrading
@@ -126,7 +126,7 @@ BEGIN
     GRANT SELECT ON TABLE run_artifacts, run_chart_inspections TO along_worker;
   END IF;
 
-  INSERT INTO schema_migrations (version) VALUES ('0088');
+  INSERT INTO schema_migrations (version) VALUES ('0089');
 END;
 $migration$;
 COMMIT;
