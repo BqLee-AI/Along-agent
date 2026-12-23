@@ -40,7 +40,15 @@ jobs:
             done
             test -S /run/along-sandbox/runner.sock
           '
-          docker compose exec -T -e TEST_SANDBOX_SECRET="$SECRET" code-runner node --test --test-concurrency=1 test/isolation.test.mjs
+          # Run the test client outside code-runner's mem_limit/pids_limit cgroup
+          # (matching real cross-container Unix socket callers) so OOM/fork tests
+          # inside code-runner cannot terminate the Node test runner process.
+          docker run --rm --network none --user 10001:10001 --group-add 10004 \
+            -v along-sandbox-ci_sandbox_runner_socket:/run/along-sandbox:ro \
+            -e TEST_SANDBOX_SECRET="$SECRET" \
+            --entrypoint node \
+            along-sandbox-ci-code-runner \
+            --test --test-concurrency=1 test/isolation.test.mjs
       - name: Verify cross-container API group_add Unix socket + HMAC access
         run: |
           SECRET="$(openssl rand -hex 32)"
