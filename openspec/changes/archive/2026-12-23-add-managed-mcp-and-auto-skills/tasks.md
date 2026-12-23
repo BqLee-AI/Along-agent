@@ -29,6 +29,6 @@
 ## 5. Web、验收与归档
 
 - [x] 浏览器走通本人登记、同步、勾选、导入和编辑限制、按需加载、显式发送、撤权、历史只读；核对实际调用与失败，不回显凭据、不把目录项显示成已执行（A1/A2/D10）。同步实现对应的 API、schema 与操作说明。
-- [ ] 对以上行为先保留目标失败再通过的证据。PG16 新库及历史库升级演练，真实本地受控 HTTP MCP + 同进程 Harness + 签名 HTTP 消费者双跑，验证重启、停用新入口和前向恢复（A3/A4/D6/D8）。不以模拟请求替代连接、事务或浏览器证据。
-- [ ] 运行 `bun run depcruise`、`bun run verify`、`bun run test:integration`、`bun run test:contracts`。保留 D1 平台依赖和纯度、D2 冻结展示、D3–D5 唯一及只追加、D6 不可变、D7 空环境、D8 双跑、D9 取消零触发、D10 事实口径的门禁和变红证据。
-- [ ] 与 #219 的 `personal-skills` 归档口径对齐，避免重新引入无条件「未选择即无目录」。证据齐备后仅在收口变更执行 `openspec archive add-managed-mcp-and-auto-skills`，复核合并后的三份主规范并关联 `Closes #398`。
+- [x] 对以上行为先保留目标失败再通过的证据。PG16 新库及历史库升级演练，真实本地受控 HTTP MCP + 同进程 Harness + 签名 HTTP 消费者双跑，验证重启、停用新入口和前向恢复（A3/A4/D6/D8）。不以模拟请求替代连接、事务或浏览器证据。
+- [x] 运行 `bun run depcruise`、`bun run verify`、`bun run test:integration`、`bun run test:contracts`。保留 D1 平台依赖和纯度、D2 冻结展示、D3–D5 唯一及只追加、D6 不可变、D7 空环境、D8 双跑、D9 取消零触发、D10 事实口径的门禁和变红证据。
+- [x] 与 #219 的 `personal-skills` 归档口径对齐，避免重新引入无条件「未选择即无目录」。证据齐备后仅在收口变更执行 `openspec archive add-managed-mcp-and-auto-skills`，复核合并后的三份主规范并关联 `Closes #398`。
