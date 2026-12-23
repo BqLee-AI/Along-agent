@@ -21,6 +21,7 @@ import { connectionOf } from './transport/metadata.js';
 import {
   consumeApiRateLimit,
   resolveApiRateLimitPolicy,
+  resolveEffectiveApiRateLimitPolicy,
   type ApiRateLimitPolicy,
 } from '../platform/rate-limit/api-rate-limit.js';
 
@@ -53,19 +54,21 @@ export function normalizeRequestId(incoming: string | null | undefined): string 
 export function createAccess(
   deps: Pick<AppDeps, 'pool' | 'resolveActor' | 'apiRateLimitEnabled' | 'apiRateLimitKey'>,
 ) {
-  const enabled =
-    deps.apiRateLimitEnabled ??
-    !['false', '0'].includes(process.env.API_RATE_LIMIT_ENABLED ?? 'true');
-  const multiplier = Number(process.env.API_RATE_LIMIT_MULTIPLIER ?? 1);
-  if (
-    enabled &&
-    (!Number.isFinite(multiplier) || multiplier <= 0 || multiplier * 120 >= 2147483647)
-  )
-    throw new Error('Invalid API_RATE_LIMIT_MULTIPLIER');
+  // Validate env flags eagerly at startup using the shared policy resolver.
+  const basePolicyCheck = resolveEffectiveApiRateLimitPolicy(
+    { scope: 'owner:write', dimension: 'owner', limit: 120, windowSeconds: 60 },
+    process.env,
+    deps.apiRateLimitEnabled,
+  );
+  const enabled = basePolicyCheck.enabled;
   async function charge(policy: ApiRateLimitPolicy, subject: string) {
     if (!enabled || !deps.pool) return;
-    const limit = Math.max(1, Math.floor(policy.limit * multiplier));
-    await consumeApiRateLimit(deps.pool, { ...policy, limit, subject }, deps.apiRateLimitKey);
+    const effective = resolveEffectiveApiRateLimitPolicy(policy, process.env, enabled);
+    await consumeApiRateLimit(
+      deps.pool,
+      { ...policy, limit: effective.limit, subject },
+      deps.apiRateLimitKey,
+    );
   }
   async function chargeRequest(request: Request, actor?: Actor) {
     if (!enabled || !deps.pool) return;

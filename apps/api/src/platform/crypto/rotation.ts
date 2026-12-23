@@ -1,7 +1,8 @@
 import type { Pool, PoolClient } from 'pg';
 import { withSystemClient, withSystemTransaction } from '../../db/transaction.js';
 import { recordSecurityAuditEvent } from '../audit/security-audit.js';
-import { needsReencryption } from './index.js';
+import { needsReencryption } from './envelope.js';
+import { decryptCredential, encryptCredential } from './credentials.js';
 
 export interface RotationOptions {
   apply: boolean;
@@ -29,6 +30,17 @@ export function sumRotationCounts(counts: readonly RotationCounts[]): RotationCo
 export interface CredentialCodec {
   open(ciphertext: string): string;
   seal(plaintext: string): string;
+}
+
+export function credentialRotationCodec(
+  key: () => Buffer,
+  ownerId: string,
+  purpose: string,
+): CredentialCodec {
+  return {
+    open: (ciphertext) => decryptCredential(key(), ownerId, purpose, ciphertext),
+    seal: (plaintext) => encryptCredential(key(), ownerId, purpose, plaintext),
+  };
 }
 
 type Column<Row> = Extract<keyof Row, string>;

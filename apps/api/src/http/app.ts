@@ -38,7 +38,7 @@ import { createTaskController, taskWriteScopes } from '../features/tasks/control
 import { createMemoryController, memoryWriteScopes } from '../features/memory/controller.js';
 import { syncDefaultAccountMemoryGrantInTx } from '../features/memory/public.js';
 import { createNewsController } from '../features/news-briefings/controller.js';
-import { createWechatController } from '../features/news-briefings/wechat-controller.js';
+import { createChannelsController } from '../features/channels/controller.js';
 import { adminSearchBudgetPath, createSearchBudgetController } from './search-budget-controller.js';
 import { createFeishuController } from '../features/office-connectors/controller.js';
 import { createOfficeLearningController } from '../features/office-connectors/learning/controller.js';
@@ -330,7 +330,7 @@ export function createApp(deps: AppDeps) {
       )
       .use(createTencentDocsController(deps.pool, access))
       .use(createNewsController(deps.pool, access))
-      .use(createWechatController(deps.pool, access))
+      .use(createChannelsController(deps.pool, access))
       .use(
         createConversationController(
           {
